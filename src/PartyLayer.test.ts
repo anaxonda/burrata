@@ -14,7 +14,7 @@ const h = vi.hoisted(() => ({
   nativeFullscreenGate: null as Promise<void> | null,
 }));
 const link = { code: "A", display: "A", url: null, link: "https://h/#party=A", qrSvg: "<svg id=\"kq\"></svg>", expiresAt: 0 };
-const full = () => ({
+const partyState = () => ({
   active: true, connected: 4, partyName: "Lena's party", settings: {},
   skip: { mode: "vote", votes: 1, needed: 3 },
   nowPlaying: { entryId: "e0", track: { id: "n", title: "Big Song", artist: "Band", artworkUrl: "cover.png", durationSeconds: 200 }, addedBy: "Ann", position: 50, duration: 200, paused: false },
@@ -57,7 +57,7 @@ const q = (target: HTMLElement, id: string) => target.querySelector(`[data-testi
 
 describe("PartyLayer", () => {
   it("says who paused the party while it stays paused", async () => {
-    const state = full() as { nowPlaying: Record<string, unknown> };
+    const state = partyState() as { nowPlaying: Record<string, unknown> };
     const { target } = await open({ ...state, nowPlaying: { ...state.nowPlaying, paused: true, pausedBy: "Ann" } }, [1920, 1080]);
     expect(q(target, "kiosk-paused-by")!.textContent).toBe("Paused by Ann");
   });
@@ -67,7 +67,7 @@ describe("PartyLayer", () => {
     vi.stubGlobal("__BURRATA_NATIVE_OUTPUT__", true);
     const channel = { postMessage: vi.fn(), onmessage: null as ((event: MessageEvent<string>) => void) | null };
     vi.stubGlobal("BurrataPartyFullscreen", channel);
-    const { target } = await open(full());
+    const { target } = await open(partyState());
     const button = q(target, "kiosk-fullscreen") as HTMLButtonElement;
     button.click();
     await settle();
@@ -90,7 +90,7 @@ describe("PartyLayer", () => {
   it("hides fullscreen in an older Android shell without the channel", async () => {
     h.caps = { web: true };
     vi.stubGlobal("__BURRATA_NATIVE_OUTPUT__", true);
-    const { target } = await open(full());
+    const { target } = await open(partyState());
     expect(q(target, "kiosk-fullscreen")).toBeNull();
   });
 
@@ -98,12 +98,12 @@ describe("PartyLayer", () => {
     h.caps = { web: true };
     vi.stubGlobal("BurrataAndroid", { connectRemote: vi.fn() });
     vi.stubGlobal("BurrataPartyFullscreen", { postMessage: vi.fn() });
-    const { target } = await open(full());
+    const { target } = await open(partyState());
     expect(q(target, "kiosk-fullscreen")).toBeNull();
   });
 
   it.each([[412, 915], [915, 412]] as [number, number][])("narrow: all controls stay reachable (in a ... menu), QR toggles independently, Up next is a scrollable list at %i by %i", async (width, height) => {
-    const playing = full();
+    const playing = partyState();
     const { target } = await open({ ...playing, queue: Array.from({ length: 6 }, (_, index) => ({
       entryId: `next-${index}`, track: { id: `track-${index}`, title: `Queued track ${index}` },
     })) }, [width, height]);
@@ -131,7 +131,7 @@ describe("PartyLayer", () => {
   it("hides the control row until activity, reveals it on pointer/focus, and fades it out again", async () => {
     vi.useFakeTimers();
     try {
-      const { target } = await open(full(), [1280, 800]);
+      const { target } = await open(partyState(), [1280, 800]);
       const controls = q(target, "party-controls")!;
       expect(controls.getAttribute("data-shown")).toBe("false");
       window.dispatchEvent(new Event("pointermove")); await settle();
@@ -145,7 +145,7 @@ describe("PartyLayer", () => {
 
   it("host: clicking an Up next entry jumps playback to it", async () => {
     const onJump = vi.fn();
-    h.state = { ...full(), queue: [1, 2, 3].map(i => ({ entryId: `e${i}`, track: { id: `q${i}`, title: `Song ${i}` }, addedBy: "Ana" })) };
+    h.state = { ...partyState(), queue: [1, 2, 3].map(i => ({ entryId: `e${i}`, track: { id: `q${i}`, title: `Song ${i}` }, addedBy: "Ana" })) };
     Object.assign(window, { innerWidth: 1280, innerHeight: 800 });
     const target = document.createElement("div"); document.body.append(target);
     const instance = mount(PartyLayer, { target, props: { onclose: vi.fn(), intervalMs: 60_000, onJump } }); destroy = () => unmount(instance); await settle();
@@ -156,13 +156,13 @@ describe("PartyLayer", () => {
   });
 
   it("without a jump handler (guest) the Up next rows are plain text", async () => {
-    const { target } = await open({ ...full(), queue: [{ entryId: "e1", track: { id: "q", title: "Song" }, addedBy: null }] }, [1280, 800]);
+    const { target } = await open({ ...partyState(), queue: [{ entryId: "e1", track: { id: "q", title: "Song" }, addedBy: null }] }, [1280, 800]);
     expect(q(target, "kiosk-next-item")).toBeNull();
     expect(q(target, "kiosk-next")!.textContent).toContain("Song");
   });
 
   it.each([[1920, 1080], [570, 900]] as [number, number][])("unmounting leaves nothing of the party layer in the document at %i by %i", async (width, height) => {
-    const { target } = await open(full(), [width, height]);
+    const { target } = await open(partyState(), [width, height]);
     expect(document.querySelector("[data-testid=party-layer]")).not.toBeNull();
     destroy?.(); destroy = undefined;
     // Every fixed child (title, controls, QR card, Up next) lives inside the one root, so removing it removes them all.
@@ -171,7 +171,7 @@ describe("PartyLayer", () => {
   });
 
   it("keeps the empty kiosk usable when the QR is hidden", async () => {
-    const { target } = await open({ ...full(), nowPlaying: null, queue: [] }, [1280, 800]);
+    const { target } = await open({ ...partyState(), nowPlaying: null, queue: [] }, [1280, 800]);
     (q(target, "kiosk-qr-toggle") as HTMLButtonElement).click();
     await settle();
     expect(target.querySelector("#kq")).toBeNull();
@@ -180,7 +180,7 @@ describe("PartyLayer", () => {
   });
 
   it("uses native window fullscreen and releases it when the Kiosk closes", async () => {
-    const { target } = await open(full(), [1280, 800]);
+    const { target } = await open(partyState(), [1280, 800]);
     const fullscreen = q(target, "kiosk-fullscreen") as HTMLButtonElement;
     fullscreen.click();
     await settle();
@@ -196,7 +196,7 @@ describe("PartyLayer", () => {
   it("restores the native window when Kiosk closes during fullscreen entry", async () => {
     let allowFullscreen!: () => void;
     h.nativeFullscreenGate = new Promise<void>(resolve => { allowFullscreen = resolve; });
-    const { target } = await open(full(), [1280, 800]);
+    const { target } = await open(partyState(), [1280, 800]);
     const fullscreen = q(target, "kiosk-fullscreen") as HTMLButtonElement;
     fullscreen.click();
     await settle();
@@ -214,7 +214,7 @@ describe("PartyLayer", () => {
 
   it("keeps a native fullscreen session that was already active", async () => {
     h.nativeFullscreen = true;
-    const { target } = await open(full(), [1280, 800]);
+    const { target } = await open(partyState(), [1280, 800]);
     (q(target, "kiosk-fullscreen") as HTMLButtonElement).click();
     await settle();
     destroy!();
@@ -225,18 +225,18 @@ describe("PartyLayer", () => {
   });
 
   it("follows the screen size: stacked on a portrait tablet and compact on a phone", async () => {
-    let view = await open(full(), [800, 1280]);
+    let view = await open(partyState(), [800, 1280]);
     expect(view.target.querySelector(".pl")!.getAttribute("data-layout")).toBe("stacked");
     expect(q(view.target, "kiosk-next")).not.toBeNull();
     destroy!(); document.body.innerHTML = "";
-    view = await open(full(), [412, 915]);
+    view = await open(partyState(), [412, 915]);
     expect(view.target.querySelector(".pl")!.getAttribute("data-layout")).toBe("phone");
     expect(q(view.target, "kiosk-next")).not.toBeNull();
     expect(q(view.target, "kiosk-join")).not.toBeNull();
   });
 
   it("goes to a big centred QR with 'Add the first song' when nothing is playing or queued", async () => {
-    const { target } = await open({ ...full(), nowPlaying: null, queue: [] }, [1920, 1080]);
+    const { target } = await open({ ...partyState(), nowPlaying: null, queue: [] }, [1920, 1080]);
     expect(q(target, "kiosk-empty")!.textContent).toContain("Add the first song");
     expect(q(target, "kiosk-empty")!.textContent).toContain("Scan to add songs");
     expect(q(target, "kiosk-title")).toBeNull();
@@ -258,8 +258,8 @@ describe("PartyLayer", () => {
     document.dispatchEvent(new Event("visibilitychange"));
     await settle();
     expect(partyCalls()).toBe(1);
-    h.state = { ...full(), partyName: "Updated party" };
-    resolveFirst(full());
+    h.state = { ...partyState(), partyName: "Updated party" };
+    resolveFirst(partyState());
     await settle();
     expect(partyCalls()).toBe(2);
     expect(q(target, "kiosk-name")!.textContent).toBe("Updated party");
@@ -269,7 +269,7 @@ describe("PartyLayer", () => {
 
   it("closes itself when the party it was showing ends, but still says so when opened with no party", async () => {
     vi.useFakeTimers();
-    h.state = full();
+    h.state = partyState();
     const target = document.createElement("div");
     document.body.append(target);
     const onclose = vi.fn();
@@ -289,7 +289,7 @@ describe("PartyLayer", () => {
   });
 
   it("draws the party layer over Now Playing: name, Up next with who added it, the join QR with the plain link, guests, skip votes", async () => {
-    const { target, onclose } = await open(full(), [1920, 1080]);
+    const { target, onclose } = await open(partyState(), [1920, 1080]);
     expect(q(target, "kiosk-name")!.textContent).toBe("Lena's party");
     expect(q(target, "kiosk-next")!.textContent).toContain("Next Song");
     expect(q(target, "kiosk-next")!.textContent).toContain("added by Maria");
@@ -309,7 +309,7 @@ describe("PartyLayer", () => {
   it("offers the Display menu to the host only", async () => {
     const host = vi.fn();
     const mountWith = async (guest: boolean) => {
-      h.caps = { tauri: true, guest }; h.state = full();
+      h.caps = { tauri: true, guest }; h.state = partyState();
       const target = document.createElement("div"); document.body.append(target);
       const instance = mount(PartyLayer, { target, props: { onclose: vi.fn(), intervalMs: 60_000, onOpenDisplay: host } });
       destroy = () => unmount(instance); await settle(); return target;
@@ -325,7 +325,7 @@ describe("PartyLayer", () => {
   it("offers Party settings to the host only", async () => {
     const open = vi.fn();
     const mountWith = async (guest: boolean) => {
-      h.caps = { tauri: true, guest }; h.state = full();
+      h.caps = { tauri: true, guest }; h.state = partyState();
       const target = document.createElement("div"); document.body.append(target);
       const instance = mount(PartyLayer, { target, props: { onclose: vi.fn(), intervalMs: 60_000, onOpenSettings: open } });
       destroy = () => unmount(instance); await settle(); return target;
@@ -338,7 +338,7 @@ describe("PartyLayer", () => {
   });
 
   it("says who paused and draws its own backdrop only when nothing is playing", async () => {
-    const state = full() as { nowPlaying: Record<string, unknown> };
+    const state = partyState() as { nowPlaying: Record<string, unknown> };
     state.nowPlaying = { ...state.nowPlaying, paused: true, pausedBy: "Ana" };
     const { target } = await open(state);
     expect(q(target, "kiosk-paused-by")!.textContent).toBe("Paused by Ana");

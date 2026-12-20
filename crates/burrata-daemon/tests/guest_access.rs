@@ -440,7 +440,7 @@ async fn a_permissioned_guest_reaches_only_what_its_switches_allow() {
         .await;
     assert!(
         refused(status, &body),
-        "stored full grant cannot queue: {body}"
+        "stored grant cannot queue: {body}"
     );
     let (status, body) = net
         .cookie_call(
