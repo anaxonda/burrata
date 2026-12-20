@@ -174,6 +174,51 @@ pub async fn jellyfin_create_key(
 }
 
 impl BuiltinConnections {
+    fn import_key(
+        &self,
+        provider: &str,
+        item: &ConnItem,
+        force: bool,
+    ) -> Result<&'static str, String> {
+        use sha2::{Digest, Sha256};
+        let current = self.manager.credential(provider)?.filter(|s| !s.is_empty());
+        let retry = !force && current.is_some();
+        let endpoint = matches!(provider, "slskd" | "lidarr");
+        let marker = format!("incomplete-import:{provider}");
+        // Bind recovery to this exact credential and configuration, without
+        // copying the credential or URL into sync metadata.
+        let mut digest = Sha256::new();
+        digest.update(serde_json::to_vec(&(provider, &item.settings)).map_err(|e| e.to_string())?);
+        digest.update(item.secret.as_bytes());
+        let identity = format!("{:x}", digest.finalize());
+        if retry {
+            if !endpoint
+                || current.as_deref() != Some(item.secret.as_str())
+                || self.store.sync_meta(&marker)?.as_ref() != Some(&identity)
+            {
+                return Ok("kept-existing");
+            }
+        } else {
+            if endpoint {
+                self.store.sync_set_meta(&marker, &identity)?;
+            }
+            if let Err(error) = self.manager.set_credential(provider, &item.secret, false) {
+                if endpoint {
+                    self.store.sync_delete_meta(&marker)?;
+                }
+                return Err(error);
+            }
+        }
+        if endpoint {
+            let changed = self.complete_endpoint(provider, item)?;
+            self.store.sync_delete_meta(&marker)?;
+            if retry && !changed {
+                return Ok("kept-existing");
+            }
+        }
+        Ok("copied")
+    }
+
     /// Fill in the endpoint a received slskd or Lidarr credential needs, when this
     /// device has none yet. Ok(true) when something was written. Read and write
     /// errors are reported, never swallowed.
@@ -253,24 +298,7 @@ impl ConnectionsHost for BuiltinConnections {
         Box::pin(async move {
             match item.provider.as_str() {
                 p @ ("slskd" | "discogs" | "lastfm" | "acoustid" | "lidarr") => {
-                    if self.credential(p).is_some() && !force {
-                        // The credential is the user's own and stays. An earlier import
-                        // may have stored it and then failed to save the endpoint, which
-                        // leaves the service unusable: finish only that missing part.
-                        return match self.complete_endpoint(p, &item) {
-                            Ok(true) => "copied".into(),
-                            Ok(false) => "kept-existing".into(),
-                            Err(_) => "failed".into(),
-                        };
-                    }
-                    if self.manager.set_credential(p, &item.secret, false).is_err() {
-                        return "failed".into();
-                    }
-                    match self.complete_endpoint(p, &item) {
-                        Ok(_) => "copied".into(),
-                        // The credential is stored; the next import retries the endpoint.
-                        Err(_) => "failed".into(),
-                    }
+                    self.import_key(p, &item, force).unwrap_or("failed").into()
                 }
                 "jellyfin" | "navidrome" | "spotify" | "youtube" => {
                     let Some(host) = &self.sign_ins else {

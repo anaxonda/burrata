@@ -688,11 +688,11 @@ async fn jellyfin_sync_import_rejected_key_fails_without_password_fallback() {
 }
 
 #[tokio::test]
-async fn slskd_and_lidarr_imports_finish_a_missing_endpoint_and_keep_the_existing_credential() {
+async fn slskd_and_lidarr_imports_preserve_unrelated_local_configuration() {
     let root = tempfile::tempdir().unwrap();
     let (store, service) = jellyfin_service(root.path());
     let builtin = builtin_connections(store.clone(), root.path(), service);
-    // An earlier import stored the credential but could not save the endpoint.
+    // Local credentials have no pending import, even when the same key is offered.
     builtin
         .manager
         .set_credential("slskd", "stored-secret", false)
@@ -713,10 +713,10 @@ async fn slskd_and_lidarr_imports_finish_a_missing_endpoint_and_keep_the_existin
         secret: "other-secret".into(),
         settings: json!({"baseUrl": "http://slskd.example:5030"}),
     };
-    assert_eq!(builtin.import(slskd, "Phone", false).await, "copied");
+    assert_eq!(builtin.import(slskd, "Phone", false).await, "kept-existing");
     let settings = builtin.manager.settings().unwrap();
-    assert_eq!(settings.slskd.base_url, "http://slskd.example:5030");
-    assert!(settings.slskd.enabled);
+    assert!(settings.slskd.base_url.is_empty());
+    assert!(!settings.slskd.enabled);
     assert_eq!(
         builtin.manager.credential("slskd").unwrap().as_deref(),
         Some("stored-secret"),
@@ -724,18 +724,62 @@ async fn slskd_and_lidarr_imports_finish_a_missing_endpoint_and_keep_the_existin
     );
     let lidarr = ConnItem {
         provider: "lidarr".into(),
-        secret: "other-lidarr".into(),
+        secret: "stored-lidarr".into(),
         settings: json!({"url": "http://lidarr.example:8686"}),
     };
-    assert_eq!(builtin.import(lidarr, "Phone", false).await, "copied");
+    assert_eq!(
+        builtin.import(lidarr, "Phone", false).await,
+        "kept-existing"
+    );
     let saved = crate::connectors::load_settings(&store).unwrap();
-    assert_eq!(saved.lidarr.url, "http://lidarr.example:8686");
-    assert!(saved.lidarr.enabled);
-    // Fully configured: nothing left to do.
+    assert!(saved.lidarr.url.is_empty());
+    assert!(!saved.lidarr.enabled);
+    // Another server cannot claim the credential either.
     let again = ConnItem {
         provider: "slskd".into(),
         secret: "x".into(),
         settings: json!({"baseUrl": "http://elsewhere.example"}),
     };
     assert_eq!(builtin.import(again, "Phone", false).await, "kept-existing");
+}
+
+#[tokio::test]
+async fn lidarr_import_recovers_only_the_original_endpoint() {
+    let root = tempfile::tempdir().unwrap();
+    let (store, service) = jellyfin_service(root.path());
+    let builtin = builtin_connections(store.clone(), root.path(), service);
+    let original = ConnItem {
+        provider: "lidarr".into(),
+        secret: "fixture-key".into(),
+        settings: json!({"url":"http://original.example"}),
+    };
+    store
+        .set_json_preference("libraryConnectors.v1", &json!("invalid"))
+        .unwrap();
+    assert_eq!(
+        builtin.import(original.clone(), "Phone", false).await,
+        "failed"
+    );
+    crate::connectors::save_settings(&store, &Default::default()).unwrap();
+    let mut other = original.clone();
+    other.settings = json!({"url":"http://other.example"});
+    assert_eq!(builtin.import(other, "Phone", false).await, "kept-existing");
+    assert!(crate::connectors::load_settings(&store)
+        .unwrap()
+        .lidarr
+        .url
+        .is_empty());
+    assert_eq!(
+        builtin.import(original.clone(), "Phone", false).await,
+        "copied"
+    );
+    assert_eq!(
+        crate::connectors::load_settings(&store).unwrap().lidarr.url,
+        "http://original.example"
+    );
+    crate::connectors::save_settings(&store, &Default::default()).unwrap();
+    assert_eq!(
+        builtin.import(original, "Phone", false).await,
+        "kept-existing"
+    );
 }
