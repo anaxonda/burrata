@@ -12,7 +12,7 @@
   "steps": [
    {
     "clickText": [
-     "button,a,li,[role=button],[role=tab]",
+     "button,a,li,[role=button],[role=tab],span,div",
      "Tracks"
     ]
    },
@@ -26,7 +26,7 @@
   "steps": [
    {
     "clickText": [
-     "button,a,li,[role=button],[role=tab]",
+     "button,a,li,[role=button],[role=tab],span,div",
      "Tracks"
     ]
    },
@@ -49,7 +49,7 @@
   "steps": [
    {
     "clickText": [
-     "button,a,li,[role=button],[role=tab]",
+     "button,a,li,[role=button],[role=tab],span,div",
      "Playlists"
     ]
    },
@@ -63,7 +63,7 @@
   "steps": [
    {
     "clickText": [
-     "button,a,li,[role=button],[role=tab]",
+     "button,a,li,[role=button],[role=tab],span,div",
      "Playlists"
     ]
    },
@@ -72,43 +72,12 @@
    },
    {
     "clickText": [
-     "button,a,li,[role=button],[role=tab]",
+     "button,a,li,[role=button],[role=tab],span,div",
      "Late night"
     ]
    },
    {
     "wait": 1500
-   }
-  ]
- },
- {
-  "name": "playlist-select",
-  "steps": [
-   {
-    "clickText": [
-     "button,a,li,[role=button],[role=tab]",
-     "Playlists"
-    ]
-   },
-   {
-    "wait": 800
-   },
-   {
-    "clickText": [
-     "button,a,li,[role=button],[role=tab]",
-     "Late night"
-    ]
-   },
-   {
-    "wait": 1500
-   },
-   {
-    "eval": "const r=document.querySelector('.shared-track-list li'); r?.dispatchEvent(new MouseEvent('contextmenu',{bubbles:true,clientX:100,clientY:100})); r",
-    "wait": 800
-   },
-   {
-    "eval": "[...document.querySelectorAll('button,[role=menuitem]')].find(e=>/^select/i.test(e.textContent.trim()))?.click()",
-    "wait": 900
    }
   ]
  },
@@ -118,35 +87,12 @@
   "steps": [
    {
     "clickText": [
-     "button,a,li,[role=button],[role=tab]",
+     "button,a,li,[role=button],[role=tab],span,div",
      "History"
     ]
    },
    {
     "wait": 1500
-   }
-  ]
- },
- {
-  "name": "artist",
-  "steps": [
-   {
-    "clickText": [
-     "button,a,li,[role=button],[role=tab]",
-     "Artists"
-    ]
-   },
-   {
-    "wait": 1200
-   },
-   {
-    "clickText": [
-     "button,a,li,[role=button],[role=tab]",
-     "Aurora Vale"
-    ]
-   },
-   {
-    "wait": 4000
    }
   ]
  },
@@ -159,7 +105,7 @@
    },
    {
     "clickText": [
-     "button,a,li,[role=button],[role=tab]",
+     "button,a,li,[role=button],[role=tab],span,div",
      "Playback"
     ]
    },
@@ -177,7 +123,7 @@
    },
    {
     "clickText": [
-     "button,a,li,[role=button],[role=tab]",
+     "button,a,li,[role=button],[role=tab],span,div",
      "Connections"
     ]
    },
@@ -199,7 +145,7 @@
    },
    {
     "clickText": [
-     "button,a,li,[role=button],[role=tab]",
+     "button,a,li,[role=button],[role=tab],span,div",
      "Queue"
     ]
    },
@@ -234,7 +180,7 @@
    },
    {
     "clickText": [
-     "button,a,li,[role=button],[role=tab]",
+     "button,a,li,[role=button],[role=tab],span,div",
      "Lyrics"
     ]
    },
@@ -270,32 +216,162 @@
   ]
  },
  {
+  "name": "playlist-select",
+  "steps": [
+   {
+    "clickText": [
+     "button,a,li,[role=button],[role=tab],span,div",
+     "Playlists"
+    ],
+    "wait": 800
+   },
+   {
+    "clickText": [
+     "button,a,li,[role=button],[role=tab],span,div",
+     "Late night"
+    ],
+    "wait": 1500
+   },
+   {
+    "eval": "document.querySelector('[aria-label=\"Page options\"], [aria-label=\"Select playlist tracks\"], .start-selection')?.click()",
+    "wait": 700
+   },
+   {
+    "clickText": [
+     "button,a,li,[role=button],[role=tab],span,div",
+     "Select tracks"
+    ],
+    "wait": 900
+   },
+   {
+    "eval": "(document.querySelector('.shared-track-list li button, .shared-track-list li [role=button], .shared-track-list li'))?.click()",
+    "wait": 700
+   }
+  ]
+ },
+ {
   "name": "tracks-select",
   "steps": [
    {
     "clickText": [
-     "button,a,li,[role=button],[role=tab]",
+     "button,a,li,[role=button],[role=tab],span,div",
      "Tracks"
     ],
     "wait": 1500
    },
    {
-    "eval": "document.querySelector('.start-selection')?.click(); document.querySelectorAll('.shared-track-list li')[1]?.click()",
-    "wait": 1000
+    "eval": "document.querySelector('.start-selection')?.click()",
+    "wait": 700
+   },
+   {
+    "eval": "(document.querySelector('.shared-track-list li button, .shared-track-list li [role=button], .shared-track-list li'))?.click()",
+    "wait": 700
    }
   ]
  },
  {
-  "name": "search-typed",
+  "name": "search-results",
+  "init": "(() => { const inv = window.__TAURI__.core.invoke; const row = (i, kind, title, sub, src) => ({ id: src + \":\" + kind + i, kind, sourceId: src, title, subtitle: sub, url: \"https://x/\" + i, track: kind === \"track\" ? { id: src + i, provider: src, providerId: String(i), sourceUrl: \"\", artist: sub, title, album: \"Glass Harbour\", durationSeconds: 200 + i, favorite: false, provenance: {} } : null });\n window.__TAURI__.core.invoke = async (c, a) => { const n = c === \"call_shared_tool\" ? a.name : c; const args = c === \"call_shared_tool\" ? a.arguments : a;\n  if (n === \"search_source\" || n === \"poll_search_source\") { const src = (args?.sourceIds ?? [\"spotify\"])[0]; const kinds = args?.kinds ?? [\"track\",\"album\",\"artist\"]; const out = []; for (const k of kinds) for (let i = 0; i < 4; i++) out.push(row(i, k, k === \"artist\" ? [\"Aurora Vale\",\"Aurora Lane\",\"Auroras\",\"Aurora Hill\"][i] : [\"Night Drive\",\"Glass Harbour\",\"Paper Moons\",\"Slow Bloom\"][i] + (k === \"album\" ? \" (Deluxe Edition)\" : \"\"), \"Aurora Vale\", src)); return { complete: true, nextCursor: null, results: out, warnings: [] }; }\n  return inv(c, a); }; })();",
   "steps": [
    {
-    "click": ".phone-tab[aria-label='Search'], [aria-label='Search']",
-    "wait": 1000
+    "click": ".phone-tab[aria-label='Search'], [aria-label='Search'], button[aria-label^='Search']",
+    "wait": 1500
    },
    {
-    "eval": "(()=>{const i=document.querySelector('main input, input[type=search], input[placeholder*=Track]'); if(!i) return 'noinput'; i.focus(); i.value='aurora'; i.dispatchEvent(new Event('input',{bubbles:true})); i.dispatchEvent(new KeyboardEvent('keydown',{key:'Enter',bubbles:true})); i.form?.requestSubmit?.(); return 'ok'})()",
+    "eval": "(()=>{const i=document.querySelector('main input[type=search], main input[type=text], input[placeholder*=\"Track, artist\"], input[placeholder*=\"earch\"]'); if(!i) return 'noinput'; i.focus(); i.value='aurora'; i.dispatchEvent(new Event('input',{bubbles:true})); i.dispatchEvent(new KeyboardEvent('keydown',{key:'Enter',bubbles:true,code:'Enter'})); (i.form||document.querySelector('main form'))?.requestSubmit?.(); return 'ok'})()",
     "print": true,
+    "wait": 3500
+   }
+  ]
+ },
+ {
+  "name": "search-in-list",
+  "steps": [
+   {
+    "clickText": [
+     "button,a,li,[role=button],[role=tab],span,div",
+     "Tracks"
+    ],
+    "wait": 1500
+   },
+   {
+    "eval": "document.querySelector('[aria-label^=\"Show filter\"]')?.click()",
+    "wait": 700
+   },
+   {
+    "eval": "(()=>{const i=[...document.querySelectorAll('main input')].find(e=>e.offsetWidth>0); if(!i) return 'noinput'; i.focus(); i.value='aurora'; i.dispatchEvent(new Event('input',{bubbles:true})); return 'ok'})()",
+    "print": true,
+    "wait": 900
+   }
+  ]
+ },
+ {
+  "name": "album",
+  "steps": [
+   {
+    "clickText": [
+     "button,a,li,[role=button],[role=tab],span,div",
+     "Albums"
+    ],
+    "wait": 1200
+   },
+   {
+    "clickText": [
+     "button,a,li,[role=button],[role=tab],span,div",
+     "Greatest Hits"
+    ],
     "wait": 2500
+   }
+  ]
+ },
+ {
+  "name": "artist-overview",
+  "steps": [
+   {
+    "clickText": [
+     "button,a,li,[role=button],[role=tab],span,div",
+     "Tracks"
+    ],
+    "wait": 1500
+   },
+   {
+    "eval": "(() => { const row = document.querySelector('.shared-track-list li'); const link = row?.querySelector('.artist-link'); if (link) { link.click(); return 'link'; } row?.querySelector('[aria-label^=\"Actions for\"]')?.click(); return 'menu'; })()",
+    "wait": 900
+   },
+   {
+    "eval": "document.querySelector('[data-action=\"artist\"]')?.click()",
+    "wait": 4500
+   },
+   {
+    "eval": "[...document.querySelectorAll('body *')].filter(e=>{const b=e.getBoundingClientRect();return b.width&&b.right>392&&getComputedStyle(e).position!=='fixed'}).slice(0,6).map(e=>e.tagName+'.'+(e.className.baseVal??e.className)+' '+Math.round(e.getBoundingClientRect().left)+'-'+Math.round(e.getBoundingClientRect().right)+' parent:'+(e.parentElement.className||'').toString().slice(0,40)).join('\\n')",
+    "print": true
+   }
+  ]
+ },
+ {
+  "name": "artist-discography",
+  "steps": [
+   {
+    "clickText": [
+     "button,a,li,[role=button],[role=tab],span,div",
+     "Tracks"
+    ],
+    "wait": 1500
+   },
+   {
+    "eval": "(() => { const row = document.querySelector('.shared-track-list li'); const link = row?.querySelector('.artist-link'); if (link) { link.click(); return 'link'; } row?.querySelector('[aria-label^=\"Actions for\"]')?.click(); return 'menu'; })()",
+    "wait": 900
+   },
+   {
+    "eval": "document.querySelector('[data-action=\"artist\"]')?.click()",
+    "wait": 4500
+   },
+   {
+    "clickText": [
+     "button,a,li,[role=button],[role=tab],span,div",
+     "Discography"
+    ],
+    "wait": 2000
    }
   ]
  }

@@ -637,7 +637,9 @@ html:has(.app-shell.phone) { -webkit-text-size-adjust: 100%; text-size-adjust: 1
 /* Keep queue controls reachable without reserving three rows on every visit. */
 .app-shell.phone .playback-queue-panel .phone-sheet-handle { height: 16px; flex: none; }
 .app-shell.phone .playback-queue-panel .queue-header { padding: 0 8px; gap: 4px; }
-.app-shell.phone .queue-header .queue-tools-toggle { border: none; background: transparent; font-size: 20px; }
+.app-shell.phone .queue-header .queue-tools-toggle, .app-shell.phone .playback-queue-panel .list-header .queue-tools-toggle { border: none; background: transparent; font-size: 20px; }
+/* Inline phone queue: the count and the tools button share the filter/sort row. */
+.app-shell.phone .playback-queue-panel .list-header .queue-count { margin-left: auto; font-size: 14px; white-space: nowrap; }
 .app-shell.phone .playback-queue-panel :is(button, summary, select) { min-width: 44px; min-height: 44px; }
 .app-shell.phone .playback-queue-panel .queue-selection { flex-wrap: wrap; }
 .app-shell.phone .playback-queue-panel .queue-selection span { min-width: 52px; }

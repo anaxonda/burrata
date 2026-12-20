@@ -35,13 +35,13 @@ for (const theme of THEMES) for (const [w, h] of VPS) for (const sc of scenes) {
   for (const st of sc.steps) {
     if (st.eval) { const v = await p.eval(st.eval); if (st.print) console.log("EVAL", JSON.stringify(v)); }
     if (st.click) await p.eval(click(st.click));
-    if (st.clickText) await p.eval(clickText(st.clickText[0], st.clickText[1]));
+    if (st.clickText) await p.eval(`(() => { const t = ${JSON.stringify(st.clickText[1])}; const el = [...document.querySelectorAll(${JSON.stringify(st.clickText[0])})].filter(e => { const b = e.getBoundingClientRect(); return b.width > 0 && b.height > 0 && getComputedStyle(e).visibility !== "hidden"; }).filter(e => (e.textContent || "").includes(t)).sort((a, b) => (a.textContent || "").length - (b.textContent || "").length)[0]; if (!el) return false; el.click(); return true; })()`);
     await sleep(st.wait ?? 600);
   }
   const file = path.join(OUT, `${sc.name}-${w}x${h}-${theme}.png`);
   await p.shot(file);
   const ov = await p.eval(`(() => { const o = []; for (const e of document.querySelectorAll("body *")) { const b = e.getBoundingClientRect(); if (b.width && (b.right > innerWidth + 1 || b.left < -1) && getComputedStyle(e).position !== "fixed" && !e.closest("[aria-hidden=true],.sr-only")) { o.push((e.className?.baseVal ?? e.className ?? "").toString().slice(0, 40) + "@" + Math.round(b.left) + "-" + Math.round(b.right)); if (o.length > 4) break; } } return o.join(" | "); })()`);
-  console.log(path.basename(file), ov ? "OVERFLOW " + ov : "", p.errors().slice(0, 2));
+  console.log(path.basename(file), ov ? "OVERFLOW " + ov : "", p.errors().slice(0, 2), process.env.UNK ? await p.eval("JSON.stringify([...new Set(window.__unknown)])") : "");
   p.close();
 }
 process.exit(0);
