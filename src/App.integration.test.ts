@@ -3920,6 +3920,29 @@ describe("saved recording navigation", () => {
     expect(document.querySelector(".shared-track-list")?.textContent).not.toContain("Existing Collection Member");
   });
 
+  it("removes the stored-order copy when the playlist is displayed in a different order", async () => {
+    delayedBrowserImports = Promise.resolve([]);
+    const other = { ...collectionTrack, id: "other-track", title: "Other Track" };
+    // Displayed descending: stored order is A(1), B(2), A(3); the visually-first A is the stored second copy.
+    mockCollectionRows = [
+      { ...collectionTrack, provenance: { playlistPosition: 3 } },
+      { ...other, provenance: { playlistPosition: 2 } },
+      { ...collectionTrack, provenance: { playlistPosition: 1 } },
+    ];
+    automationTrackLookup = [collectionTrack, other];
+    const instance = mount(App, { target: document.body });
+    unmountApp = () => { void unmount(instance); };
+    await settle();
+    collectionCard().click(); await settle();
+    mocks.call.mockClear();
+    const rows = [...document.querySelectorAll<HTMLElement>(".shared-track-list > li")];
+    expect(rows).toHaveLength(3);
+    rows[0]!.querySelector<HTMLButtonElement>(".row-more")!.click(); await settle();
+    [...document.querySelectorAll<HTMLButtonElement>(".track-menu button")].find(item => item.textContent?.includes("Remove from playlist"))!.click(); await settle();
+    document.querySelector<HTMLButtonElement>(".confirm-action")?.click(); await settle();
+    expect(mocks.call).toHaveBeenCalledWith("remove_playlist_entries", { playlistId: "collection-full", entries: [{ trackId: collectionTrack.id, ordinal: 1 }] });
+  });
+
   it("removes only the chosen copy of a duplicated recording through the row menu", async () => {
     delayedBrowserImports = Promise.resolve([]);
     mockCollectionRows = [
@@ -14550,6 +14573,28 @@ describe("narrow phone navigation", () => {
     expect(document.querySelector(".phone-recent")).toBeNull();
     await openHome("History");
     expect(document.querySelector("main")?.dataset.view).toBe("history");
+  });
+  it("does not show the filtered count as the total when the unfiltered count request fails", async () => {
+    historyEntries = Array.from({ length: 3 }, (_, index) => {
+      const track = { ...savedTrack, id: `clear-history-${index}`, title: `Clear history ${index}` };
+      return { id: `clear-history-${index}`, track, provider: "youtube", sessionId: `clear-history-session-${index}`, playedAt: new Date(Date.UTC(2026, 0, 2, 0, index)).toISOString() };
+    });
+    await mountPhone();
+    await openHome("History");
+    const original = mocks.call.getMockImplementation()!;
+    mocks.call.mockImplementation(async (command: string, args?: Record<string, unknown>) => {
+      if (command === "search_playback_history" && (args?.options as { limit?: number } | undefined)?.limit === 1) throw new Error("offline");
+      return original(command, args);
+    });
+    document.querySelector<HTMLElement>("main#main-content")!.querySelector<HTMLButtonElement>('[aria-label="Page options"]')!.click();
+    await settle();
+    [...document.querySelectorAll<HTMLButtonElement>('dialog[aria-label="Page options"] button')].find(button => button.textContent?.trim() === "Clear history")!.click();
+    await settle();
+    const dialog = document.querySelector(".confirm-dialog")!;
+    expect(dialog.textContent).toContain("ALL of your listening history");
+    expect(dialog.textContent).not.toMatch(/\d+ plays?/);
+    expect(dialog.textContent).toContain("Export first");
+    mocks.call.mockImplementation(original);
   });
   it("asks before clearing the whole listening history and clears nothing on cancel", async () => {
     historyEntries = Array.from({ length: 3 }, (_, index) => {

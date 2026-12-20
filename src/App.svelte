@@ -556,7 +556,7 @@ import { ObservedWaveformCache, prepareObservedWaveformBinding, type PreparedObs
   import { invertSelection } from "./lib/selection";
   import { LatestRequest } from "./lib/latest-request";
   import { choosePreviewCandidate, isLinkedAudioSearchCandidate } from "./lib/preview-source";
-  import { playlistPosition } from "./lib/source-position";
+  import { playlistPosition, storedPlaylistOrdinals } from "./lib/source-position";
   import { openNoteEditor } from "./lib/note-editor";
   import { rowWindow } from "./lib/table";
 
@@ -4382,11 +4382,15 @@ import { radioMarking } from "./lib/radio-marking.svelte";
   let selectedLocalOccurrences = $state<string[]>([]);
   let localPlaylistSelectionMode = $state(false);
   const localOccurrenceRows = $derived.by(() => {
+    // Ordinals are the n-th copy in STORED playlist order (what the server resolves), never the sorted/filtered display order.
+    const displayIsStored = sort === "rank" && !descending && !appliedFilter.trim() && localFilter === "all" && !durationMinimum && !durationMaximum && !notedOnly;
+    const stored = view === "collections" ? storedPlaylistOrdinals(sorted, displayIsStored) : sorted.map(() => null);
     const counts = new Map<string, number>();
-    return sorted.map(track => {
-      const ordinal = counts.get(track.id) ?? 0;
-      counts.set(track.id, ordinal + 1);
-      return { key: JSON.stringify([track.id, ordinal]), track };
+    return sorted.map((track, index) => {
+      const displayOrdinal = counts.get(track.id) ?? 0;
+      counts.set(track.id, displayOrdinal + 1);
+      const ordinal = stored[index];
+      return { key: JSON.stringify([track.id, ordinal ?? `d${displayOrdinal}`]), track, ordinal };
     });
   });
   const selectedLocalOccurrenceSet = $derived(new Set(selectedLocalOccurrences));
@@ -9873,7 +9877,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
     // The Downloads playlist is virtual and lists each file once, so removing the recording is exactly one entry.
     if (collectionId === DOWNLOADS_PLAYLIST_ID) { await removePlaylistRecordingOccurrences(track); return; }
     const row = localOccurrenceRows[absoluteIndex];
-    const ordinal = row && row.track.id === track.id ? (JSON.parse(row.key) as [string, number])[1] : null;
+    const ordinal = row && row.track.id === track.id ? row.ordinal : null;
     // Never widen to every copy of the recording when this exact entry cannot be resolved.
     if (ordinal === null) { setNotice("Could not tell which entry to remove. Nothing was removed; reload the playlist and try again."); return; }
     const targetId = collectionId, targetContext = activeContext;
@@ -9894,7 +9898,8 @@ import { radioMarking } from "./lib/radio-marking.svelte";
   /** Removes exactly the selected playlist entries (by occurrence key), leaving other copies of the same recording. */
   async function removePlaylistOccurrenceKeys(keys: string[]) {
     if (view !== "collections" || !collectionId || !keys.length) return;
-    const entries = keys.flatMap(key => { try { const [trackId, ordinal] = JSON.parse(key) as [string, number]; return typeof trackId === "string" && Number.isInteger(ordinal) ? [{ trackId, ordinal }] : []; } catch { return []; } });
+    const byKey = new Map(localOccurrenceRows.map(row => [row.key, row]));
+    const entries = keys.flatMap(key => { const row = byKey.get(key); return row && row.ordinal !== null ? [{ trackId: row.track.id, ordinal: row.ordinal }] : []; });
     if (entries.length !== keys.length) { setNotice("Could not tell which entries to remove. Nothing was removed; reload the playlist and try again."); return; }
     if (collectionId === DOWNLOADS_PLAYLIST_ID) {
       const picked = localOccurrenceRows.filter(row => keys.includes(row.key)).map(row => row.track);
@@ -11570,16 +11575,17 @@ import { radioMarking } from "./lib/radio-marking.svelte";
   /** Deletes the WHOLE listening history (not just the filtered view), after an explicit confirmation with the real total and an Export-first option. */
   async function clearListeningHistory() {
     pinPage = null;
-    let total = historyTotal;
+    let total = 0, totalKnown = false;
     try {
       const all = await call<{ total: number }>("search_playback_history", { options: { limit: 1, offset: 0 } });
-      total = all.total;
-    } catch { /* fall back to the visible total below */ }
+      total = all.total; totalKnown = true;
+    } catch { /* the unfiltered total is unknown: the dialog says so instead of showing a filtered count */ }
     const filtered = Boolean(historyQuery || historyProvider || historyStationId || historyFrom || historyTo || historyDownloadAvailability !== "all");
-    const count = total === 1 ? "1 play" : `${total.toLocaleString()} plays`;
+    // Without the unfiltered total, never show the filtered number as if it were everything.
+    const count = totalKnown ? (total === 1 ? "1 play" : `${total.toLocaleString()} plays`) : "";
     const confirmed = await confirmDialog(
-      `This permanently deletes ALL of your listening history (${count})${filtered ? ", including plays hidden by the current search and filters" : ""}. It cannot be undone. Export the history first if you may want it back.`,
-      { title: "Delete all listening history?", confirmLabel: `Delete ${count}`, danger: true, extra: { label: "Export first…", run: () => { showPortableHistory = true; } } },
+      `This permanently deletes ALL of your listening history${count ? ` (${count})` : ""}${filtered ? ", including plays hidden by the current search and filters" : ""}. It cannot be undone. Export the history first if you may want it back.`,
+      { title: "Delete all listening history?", confirmLabel: count ? `Delete ${count}` : "Delete all history", danger: true, extra: { label: "Export first…", run: () => { showPortableHistory = true; } } },
     );
     if (!confirmed) return;
     await run(async () => {

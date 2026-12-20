@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { playlistPosition, sourcePosition } from "./source-position";
+import { playlistPosition, sourcePosition, storedPlaylistOrdinals } from "./source-position";
 import type { Track } from "./types";
 const track = (rank: number | null, provenance: unknown) => ({ rank, provenance }) as Track;
 describe("source position", () => {
@@ -16,5 +16,19 @@ describe("source position", () => {
       expect(playlistPosition(track(null, { playlistPosition: value }))).toBeNull();
     }
     expect(sourcePosition(track(null, null))).toBeNull();
+  });
+});
+
+describe("stored playlist ordinals", () => {
+  const row = (id: string, position: number | null) => ({ id, provenance: position === null ? null : { playlistPosition: position } }) as unknown as Track;
+  it("uses stored order for a descending A,B,A view", () => {
+    expect(storedPlaylistOrdinals([row("a", 3), row("b", 2), row("a", 1)], false)).toEqual([1, 0, 0]);
+  });
+  it("refuses when an earlier stored position is not loaded", () => {
+    expect(storedPlaylistOrdinals([row("a", 3), row("a", 2)], false)).toEqual([null, null]);
+  });
+  it("falls back to display order only when it is the stored order", () => {
+    expect(storedPlaylistOrdinals([row("a", null), row("a", null)], true)).toEqual([0, 1]);
+    expect(storedPlaylistOrdinals([row("a", null), row("a", null)], false)).toEqual([null, null]);
   });
 });
