@@ -16,12 +16,15 @@ use std::{
 };
 
 #[derive(Default)]
-struct MemoryKeyring(Mutex<HashMap<String, String>>);
+struct MemoryKeyring(Mutex<HashMap<String, String>>, std::sync::atomic::AtomicBool);
 impl CredentialStore for MemoryKeyring {
     fn get(&self, p: &str) -> Result<Option<String>, String> {
         Ok(self.0.lock().unwrap().get(p).cloned())
     }
     fn set(&self, p: &str, s: &str) -> Result<(), String> {
+        if self.1.load(std::sync::atomic::Ordering::SeqCst) {
+            return Err("keyring unavailable".into());
+        }
         self.0.lock().unwrap().insert(p.into(), s.into());
         Ok(())
     }
@@ -1198,6 +1201,7 @@ fn signed_device_record(
 
 fn device_op(id: &str, payload: Value) -> burrata_store::storage::device_sync::SyncOp {
     burrata_store::storage::device_sync::SyncOp {
+        base: None,
         kind: burrata_store::storage::device_sync::KIND_DEVICE.into(),
         key: id.into(),
         hlc: burrata_store::storage::device_sync::format_hlc(
@@ -1489,6 +1493,7 @@ async fn a_sealed_secret_with_a_bad_signature_is_not_imported() {
     )
     .unwrap();
     let op = SyncOp {
+        base: None,
         kind: KIND_SEALED.into(),
         key: format!("slskd/{phone_id}"),
         hlc: format_hlc(chrono::Utc::now().timestamp_millis(), 0, &desktop_id),
@@ -1502,6 +1507,45 @@ async fn a_sealed_secret_with_a_bad_signature_is_not_imported() {
     assert!(phone.sync().status().unwrap()["connections"]
         .to_string()
         .contains("rejected"));
+}
+
+/// A connection import that fails on a storage error is not acknowledged: the same sealed
+/// record is retried on a later exchange and then succeeds.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_failed_connection_import_is_retried_not_acknowledged() {
+    const SECRET: &str = "slskd-retry-secret-7731";
+    let (desktop, phone) = (node("Desktop", false).await, node("Phone", false).await);
+    desktop.pair_to(&phone, Tier::Manage);
+    join(&desktop, &phone, all()).await;
+    desktop.keyring.set("slskd", SECRET).unwrap();
+    phone
+        .keyring
+        .1
+        .store(true, std::sync::atomic::Ordering::SeqCst);
+    sync_all(&[&desktop, &phone, &desktop, &phone]).await;
+    let phone_id = phone.sync().device_id().unwrap();
+    let key = format!("slskd/{phone_id}");
+    assert!(phone.keyring.get("slskd").unwrap().is_none());
+    assert!(phone.sync().can_open_sealed(&key), "the secret did arrive");
+    assert!(
+        phone
+            .store()
+            .sync_meta(&format!("sealed-applied:{key}"))
+            .unwrap()
+            .is_none(),
+        "a failed import is not acknowledged"
+    );
+    // The storage recovers; the backoff delay is skipped for the test.
+    phone
+        .keyring
+        .1
+        .store(false, std::sync::atomic::Ordering::SeqCst);
+    phone
+        .store()
+        .sync_delete_meta(&format!("sealed-retry:{key}"))
+        .unwrap();
+    phone.sync().receive_sealed().await.unwrap();
+    assert_eq!(phone.keyring.get("slskd").unwrap().as_deref(), Some(SECRET));
 }
 
 /// S3 and S8: admissions are replaced (the old token dies), and a hub the group
@@ -1600,6 +1644,7 @@ fn op_at(
     payload: Value,
 ) -> burrata_store::storage::device_sync::SyncOp {
     burrata_store::storage::device_sync::SyncOp {
+        base: None,
         kind: kind.into(),
         key: key.into(),
         hlc: burrata_store::storage::device_sync::format_hlc(

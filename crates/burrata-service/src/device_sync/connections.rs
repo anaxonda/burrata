@@ -173,6 +173,46 @@ pub async fn jellyfin_create_key(
         .ok_or_else(|| "Jellyfin did not return the new key".to_string())
 }
 
+impl BuiltinConnections {
+    /// Fill in the endpoint a received slskd or Lidarr credential needs, when this
+    /// device has none yet. Ok(true) when something was written. Read and write
+    /// errors are reported, never swallowed.
+    fn complete_endpoint(&self, provider: &str, item: &ConnItem) -> Result<bool, String> {
+        match provider {
+            "slskd" => {
+                let Some(url) = item.settings["baseUrl"].as_str() else {
+                    return Ok(false);
+                };
+                let mut s = self.manager.settings()?;
+                if !s.slskd.base_url.is_empty() {
+                    return Ok(false);
+                }
+                s.slskd.base_url = url.to_owned();
+                s.slskd.enabled = true;
+                self.manager.update(ConnectionUpdate {
+                    settings: s,
+                    ..Default::default()
+                })?;
+                Ok(true)
+            }
+            "lidarr" => {
+                let Some(url) = item.settings["url"].as_str() else {
+                    return Ok(false);
+                };
+                let mut s = crate::connectors::load_settings(&self.store)?;
+                if !s.lidarr.url.is_empty() {
+                    return Ok(false);
+                }
+                s.lidarr.url = url.to_owned();
+                s.lidarr.enabled = true;
+                crate::connectors::save_settings(&self.store, &s)?;
+                Ok(true)
+            }
+            _ => Ok(false),
+        }
+    }
+}
+
 impl ConnectionsHost for BuiltinConnections {
     fn export(&self) -> BoxFuture<'_, Vec<ConnItem>> {
         Box::pin(async move {
@@ -214,38 +254,23 @@ impl ConnectionsHost for BuiltinConnections {
             match item.provider.as_str() {
                 p @ ("slskd" | "discogs" | "lastfm" | "acoustid" | "lidarr") => {
                     if self.credential(p).is_some() && !force {
-                        return "kept-existing".into();
+                        // The credential is the user's own and stays. An earlier import
+                        // may have stored it and then failed to save the endpoint, which
+                        // leaves the service unusable: finish only that missing part.
+                        return match self.complete_endpoint(p, &item) {
+                            Ok(true) => "copied".into(),
+                            Ok(false) => "kept-existing".into(),
+                            Err(_) => "failed".into(),
+                        };
                     }
                     if self.manager.set_credential(p, &item.secret, false).is_err() {
                         return "failed".into();
                     }
-                    if p == "slskd" {
-                        if let (Ok(mut s), Some(url)) =
-                            (self.manager.settings(), item.settings["baseUrl"].as_str())
-                        {
-                            if s.slskd.base_url.is_empty() {
-                                s.slskd.base_url = url.to_owned();
-                                s.slskd.enabled = true;
-                                let _ = self.manager.update(ConnectionUpdate {
-                                    settings: s,
-                                    ..Default::default()
-                                });
-                            }
-                        }
+                    match self.complete_endpoint(p, &item) {
+                        Ok(_) => "copied".into(),
+                        // The credential is stored; the next import retries the endpoint.
+                        Err(_) => "failed".into(),
                     }
-                    if p == "lidarr" {
-                        if let (Ok(mut s), Some(url)) = (
-                            crate::connectors::load_settings(&self.store),
-                            item.settings["url"].as_str(),
-                        ) {
-                            if s.lidarr.url.is_empty() {
-                                s.lidarr.url = url.to_owned();
-                                s.lidarr.enabled = true;
-                                let _ = crate::connectors::save_settings(&self.store, &s);
-                            }
-                        }
-                    }
-                    "copied".into()
                 }
                 "jellyfin" | "navidrome" | "spotify" | "youtube" => {
                     let Some(host) = &self.sign_ins else {

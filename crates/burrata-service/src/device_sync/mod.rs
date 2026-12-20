@@ -91,6 +91,9 @@ fn last_heard_over(last: &Option<String>, limit: Duration) -> bool {
 /// How long a link counts as syncing after its last batch.
 const PROGRESS_IDLE: Duration = Duration::from_secs(10);
 
+/// How often a failed connection import is attempted before it is acknowledged as failed.
+const SEALED_IMPORT_ATTEMPTS: u32 = 8;
+
 /// Who is calling `device_sync_peer`; set by the network listener from the
 /// authenticated token. Absent for local callers (UI, CLI, loopback).
 #[derive(Debug, Clone)]
@@ -3168,6 +3171,9 @@ impl DeviceSyncService {
     }
 
     /// Open secrets sealed for this device and hand them to the connection host.
+    /// An import that fails with a storage error is not acknowledged: it is retried
+    /// on later exchanges (30 s, 1 min, 2 min, ... capped at 6 h) for a bounded
+    /// number of attempts, then acknowledged as failed.
     pub async fn receive_sealed(&self) -> Result<usize, CommandError> {
         if !self.receives_connections() {
             return Ok(0);
@@ -3183,6 +3189,20 @@ impl DeviceSyncService {
             }
             let marker = format!("sealed-applied:{key}");
             if self.store.sync_meta(&marker).map_err(fail)?.as_deref() == Some(hlc.as_str()) {
+                continue;
+            }
+            // A failed import is retried with a growing delay (see below).
+            let retry_key = format!("sealed-retry:{key}");
+            let (mut attempts, mut retry_at) = (0u32, 0i64);
+            if let Some(state) = self.store.sync_meta(&retry_key).map_err(fail)? {
+                let mut parts = state.splitn(3, '|');
+                if parts.next() == Some(hlc.as_str()) {
+                    attempts = parts.next().and_then(|v| v.parse().ok()).unwrap_or(0);
+                    retry_at = parts.next().and_then(|v| v.parse().ok()).unwrap_or(0);
+                }
+            }
+            let now_ms = chrono::Utc::now().timestamp_millis();
+            if attempts > 0 && now_ms < retry_at {
                 continue;
             }
             let provider = payload["provider"].as_str().unwrap_or_default().to_owned();
@@ -3226,7 +3246,21 @@ impl DeviceSyncService {
                     Err(_) => "unreadable".to_owned(),
                 }
             };
+            if outcome == "failed" && attempts + 1 < SEALED_IMPORT_ATTEMPTS {
+                // A storage failure is not a decision: leave the record unacknowledged
+                // so a later exchange tries again, with a bounded backoff.
+                attempts += 1;
+                let delay_ms = (30_000i64 << attempts.min(10)).min(6 * 3600 * 1000);
+                self.store
+                    .sync_set_meta(&retry_key, &format!("{hlc}|{attempts}|{}", now_ms + delay_ms))
+                    .map_err(fail)?;
+                if let Ok(mut inner) = self.inner.lock() {
+                    inner.outcomes.insert(provider, outcome);
+                }
+                continue;
+            }
             self.store.sync_set_meta(&marker, &hlc).map_err(fail)?;
+            let _ = self.store.sync_delete_meta(&retry_key);
             if let Ok(mut inner) = self.inner.lock() {
                 inner.outcomes.insert(provider, outcome);
             }

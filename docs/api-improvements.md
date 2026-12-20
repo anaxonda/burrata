@@ -445,3 +445,8 @@ Set the download daemon's music directory to the existing music library before e
 - `search_tracks` MusicBrainz: plain "artist title" queries are now ranked by artist credit + title; no CLI/MCP flag yet to ask for covers/remixes explicitly (it is inferred from the query words).
 - No tool reports free space of the disk SQLite temp files use; the "database or disk is full" error now names the folder.
 - `burrata-cli --read-only call get_output_delay` is refused ("changes app state") although the tool is scope read with no effects; the CLI read-only classification disagrees with commands.json (found 2026-12-20).
+
+## Device sync audit fixes (claude-audit-fix-1, 2026-12-20)
+- [sync] `get_device_sync_status` shows a failed connection import as outcome `failed` but not that it is being retried (attempt count, next try). Surface `retryAt`/`attempts` per provider (kept in `sealed-retry:*` meta).
+- [sync] No tool lists the records still waiting to be written into the live tables (`unmat:*` markers, now set for every received record until it is materialized); `get_device_sync_status` should report the pending count.
+- [sync] History, settings and sources share the `@library:<origin>` cursor with library records (audit S2): a category enabled later can miss older records. A per-category cursor needs new capability-negotiated wire keys; status should at least warn when a link's categories changed after its first exchange.
