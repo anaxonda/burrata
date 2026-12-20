@@ -24,11 +24,18 @@ pub(super) const NAMES: &[&str] = &[
 /// A record with the track's current display fields.
 pub fn describe(store: &Store, record: &EnrichmentRecord) -> Value {
     let track = store.get_track(&record.track_id).ok().flatten();
+    // The merge snapshot contains private library links, not display fields.
+    let retag = record.matched["source"] == "local-retag";
+    let matched = if retag {
+        json!({"source":"local-retag","artist":record.matched["artist"],"title":record.matched["title"],"targetId":record.matched["targetId"]})
+    } else {
+        record.matched.clone()
+    };
     json!({
         "trackId": record.track_id,
         "state": record.state,
-        "match": record.matched,
-        "changes": record.changes,
+        "match": matched,
+        "changes": if retag { None } else { Some(&record.changes) },
         "attempts": record.attempts,
         "updatedAt": record.updated_at,
         "track": track.map(|t| json!({

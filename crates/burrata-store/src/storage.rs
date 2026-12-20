@@ -7108,8 +7108,6 @@ impl Store {
         sync_hierarchy_occurrences(&tx, collection_id, &occurrences)?;
         tx.commit().map_err(err)
     }
-    /// What `merge_recordings(primary, [other])` will change, captured so it can be undone.
-    /// Refuses a duplicate that owns local files or confirmed sources: those are not restorable here.
     /// Remember whether the last attempt to play a radio-identified song found a source, so the
     /// library can mark only the songs that genuinely cannot play. Name-only (unsaved) rows are ignored.
     pub fn record_radio_song_playback(&self, id: &str, failed: bool) -> Result<()> {
@@ -7138,6 +7136,17 @@ impl Store {
         other_listing: &str,
     ) -> Result<serde_json::Value> {
         let conn = self.lock_connection()?;
+        Self::merge_snapshot_in(&conn, primary_listing, other_listing, None)
+    }
+
+    // Automatic radio reconciliation cannot move files. An explicit retag
+    // confirmation may move only the one asset captured by its suggestion.
+    fn merge_snapshot_in(
+        conn: &Connection,
+        primary_listing: &str,
+        other_listing: &str,
+        allowed_asset: Option<&str>,
+    ) -> Result<serde_json::Value> {
         let side = |listing: &str| -> Result<serde_json::Value> {
             let (recording, in_library): (String, bool) = conn
                 .query_row(
@@ -7175,8 +7184,8 @@ impl Store {
         let recording = other["recording"].as_str().unwrap_or_default().to_owned();
         let owned: i64 = conn
             .query_row(
-                "SELECT (SELECT COUNT(*) FROM local_assets WHERE recording_id=?1)+(SELECT COUNT(*) FROM verified_playback_sources WHERE recording_id=?1)",
-                [&recording],
+                "SELECT (SELECT COUNT(*) FROM local_assets WHERE recording_id=?1 AND id IS NOT ?2)+(SELECT COUNT(*) FROM verified_playback_sources WHERE recording_id=?1)",
+                params![recording, allowed_asset],
                 |r| r.get(0),
             )
             .map_err(err)?;
@@ -7188,12 +7197,17 @@ impl Store {
     /// Reverse a merge made after `recording_merge_snapshot`: the duplicate listing becomes its own
     /// recording again with its flags and playlist positions; the survivor loses what the merge added.
     pub fn undo_recording_merge(&self, snapshot: &serde_json::Value) -> Result<()> {
+        let mut conn = self.lock_connection()?;
+        let tx = conn.transaction().map_err(err)?;
+        Self::undo_merge_in(&tx, snapshot)?;
+        tx.commit().map_err(err)
+    }
+
+    fn undo_merge_in(tx: &Connection, snapshot: &serde_json::Value) -> Result<()> {
         let text = |v: &serde_json::Value, k: &str| v[k].as_str().unwrap_or_default().to_owned();
         let (primary, other) = (&snapshot["primary"], &snapshot["other"]);
         let (other_listing, other_recording) = (text(other, "listing"), text(other, "recording"));
         let primary_recording = text(primary, "recording");
-        let mut conn = self.lock_connection()?;
-        let tx = conn.transaction().map_err(err)?;
         tx.execute(
             "UPDATE catalog_listings SET recording_id=?2,in_library=?3 WHERE id=?1",
             params![
@@ -7212,17 +7226,24 @@ impl Store {
             ],
         )
         .map_err(err)?;
+        // Reverse only values still equal to the merge result. In particular,
+        // a later favorite or disposition edit belongs to the surviving track.
         tx.execute(
-            "UPDATE recordings SET favorite=?2,disposition=?3 WHERE id=?1",
+            "UPDATE recordings SET
+                favorite=CASE WHEN favorite=MAX(?2,?4) THEN ?2 ELSE favorite END,
+                disposition=CASE WHEN disposition IS COALESCE(?3,?5) THEN ?3 ELSE disposition END
+             WHERE id=?1",
             params![
                 primary_recording,
                 primary["favorite"].as_bool().unwrap_or(false),
-                primary["disposition"].as_str()
+                primary["disposition"].as_str(),
+                other["favorite"].as_bool().unwrap_or(false),
+                other["disposition"].as_str()
             ],
         )
         .map_err(err)?;
         tx.execute(
-            "UPDATE catalog_listings SET in_library=?2 WHERE id=?1",
+            "UPDATE catalog_listings SET in_library=?2 WHERE id=?1 AND in_library=1",
             params![
                 text(primary, "listing"),
                 primary["inLibrary"].as_bool().unwrap_or(false)
@@ -7253,7 +7274,7 @@ impl Store {
             )
             .map_err(err)?;
         }
-        tx.commit().map_err(err)
+        Ok(())
     }
     /// Explicit user verification is required; names alone never invoke this operation.
     pub fn merge_recordings(&self, primary_id: &str, other_ids: &[String]) -> Result<()> {
@@ -7262,6 +7283,11 @@ impl Store {
         }
         let mut conn = self.lock_connection()?;
         let tx = conn.transaction().map_err(err)?;
+        Self::merge_recordings_in(&tx, primary_id, other_ids)?;
+        tx.commit().map_err(err)
+    }
+
+    fn merge_recordings_in(tx: &Connection, primary_id: &str, other_ids: &[String]) -> Result<()> {
         let primary: String = tx
             .query_row(
                 "SELECT recording_id FROM catalog_listings WHERE id=?1",
@@ -7322,9 +7348,9 @@ impl Store {
         }
         for other in other_ids {
             // Sync tells a replacement from a deletion: the old record's tombstone carries this.
-            device_sync::meta_set(&tx, &format!("replaced|{other}"), primary_id)?;
+            device_sync::meta_set(tx, &format!("replaced|{other}"), primary_id)?;
         }
-        tx.commit().map_err(err)
+        Ok(())
     }
     pub fn save_chart(&self, chart: &Chart) -> Result<Chart> {
         let mut conn = self.lock_connection()?;
@@ -9722,6 +9748,38 @@ impl Store {
         Self::relink_verified_copy(&conn, asset, path, hash)
     }
 
+    /// Revalidate the locator checked by the importer before following a move.
+    pub fn register_verified_copy(
+        &self,
+        checked: &LocalAsset,
+        path: &str,
+        survives: bool,
+    ) -> Result<Track> {
+        let _permit = self.try_library_write()?;
+        let mut conn = self.lock_connection()?;
+        let tx = conn
+            .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+            .map_err(err)?;
+        let raw: String = tx
+            .query_row(
+                "SELECT payload FROM local_assets WHERE id=?1 AND path=?2 AND hash=?3",
+                params![checked.id, checked.path, checked.hash],
+                |r| r.get(0),
+            )
+            .optional()
+            .map_err(err)?
+            .ok_or("The registered copy changed during import")?;
+        let existing: LocalAsset = decode(raw)?;
+        let mut track = existing.track.clone();
+        if !survives {
+            Self::relink_verified_copy(&tx, existing, path, &checked.hash)?;
+            track.local_path = Some(path.to_owned());
+        }
+        let track = hydrate(self.hooks.as_ref(), &tx, track)?;
+        tx.commit().map_err(err)?;
+        Ok(track)
+    }
+
     fn relink_verified_copy(
         conn: &Connection,
         mut asset: LocalAsset,
@@ -9759,7 +9817,6 @@ impl Store {
         new_hash: &str,
         audio: Option<&str>,
         read: &Track,
-        legacy_matches: impl FnOnce(&Track, &Track) -> bool,
     ) -> Result<Option<Track>> {
         let asset_id = &previous.id;
         let expected_hash = &previous.hash;
@@ -9781,12 +9838,7 @@ impl Store {
         if asset.hash != *expected_hash || asset.path != previous.path {
             return Err("The file record changed while it was being re-read".into());
         }
-        // The original bytes at this path are gone. Only legacy imports without
-        // prior packet evidence can use this fallback: codec and duration (±1 s)
-        // must agree, and both embedded tags must match apart from formatting.
-        // Compare the stored file snapshot, never hydrated manual overrides. Once
-        // packets are known, missing or different new packets always mean a split.
-        // Check inside the transaction so backfill cannot race this decision.
+        // Only matching packet evidence can carry identity across a digest change.
         let packets: Option<String> = tx
             .query_row(
                 "SELECT packet_hash FROM local_audio_hashes WHERE file_hash=?1",
@@ -9795,11 +9847,7 @@ impl Store {
             )
             .optional()
             .map_err(err)?;
-        let matches = match packets {
-            Some(expected) => audio == Some(expected.as_str()),
-            None => asset.processing == "existing-local-file" && legacy_matches(&asset.track, read),
-        };
-        if !matches {
+        if packets.is_none() || packets.as_deref() != audio {
             return Ok(None);
         }
         let other: bool = tx
@@ -9844,6 +9892,7 @@ impl Store {
         previous: &LocalAsset,
         replacement: &LocalAsset,
         checked_copy: Option<(&LocalAsset, bool)>,
+        suggest_retag: impl FnOnce(&Track, &Track) -> bool,
     ) -> Result<Track> {
         let _permit = self.try_library_write()?;
         let mut conn = self.lock_connection()?;
@@ -9909,6 +9958,12 @@ impl Store {
             }
             (None, None) => {
                 Self::save_asset_in(&tx, replacement)?;
+                // Compare raw embedded tags, never hydrated manual overrides.
+                if asset.processing == "existing-local-file"
+                    && suggest_retag(&asset.track, &replacement.track)
+                {
+                    Self::suggest_retag(&tx, &asset, replacement)?;
+                }
                 replacement.track.clone()
             }
             _ => return Err("The registered copy changed during import".into()),

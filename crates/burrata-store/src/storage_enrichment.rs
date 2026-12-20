@@ -1,4 +1,4 @@
-//! Catalog enrichment records for YouTube rows (item 54): one row per track
+//! Catalog enrichment records for YouTube rows and local retags: one row per track
 //! with its state (suggested, applied, dismissed, undone, nomatch), the
 //! scored match and, for applied enrichment, the per-field undo record.
 //! Additive schema created on open; it does not change `user_version`.
@@ -57,6 +57,143 @@ fn record_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<EnrichmentRecord
 const COLUMNS: &str = "track_id,state,matched,changes,attempts,updated_at";
 
 impl Store {
+    pub(super) fn suggest_retag(
+        conn: &Connection,
+        old: &LocalAsset,
+        new: &LocalAsset,
+    ) -> Result<()> {
+        let recording = |id: &str| {
+            conn.query_row(
+                "SELECT recording_id FROM local_assets WHERE id=?1",
+                [id],
+                |row| row.get::<_, String>(0),
+            )
+            .map_err(err)
+        };
+        let matched = serde_json::json!({
+            "originalRecording":recording(&old.id)?, "newRecording":recording(&new.id)?,
+            "source":"local-retag", "targetId":old.track.id, "artist":old.track.artist,
+            "title":old.track.title, "assetId":new.id, "oldAssetId":old.id,
+            "oldHash":old.hash, "newHash":new.hash,
+        });
+        // Never replace a previous decision or an applied merge's undo record.
+        conn.execute(
+            "INSERT OR IGNORE INTO catalog_enrichment(track_id,state,matched,updated_at)
+            SELECT ?1,'suggested',?2,?3 WHERE NOT EXISTS
+            (SELECT 1 FROM local_audio_hashes WHERE file_hash=?4)",
+            params![
+                new.track.id,
+                encode(&matched)?,
+                chrono::Utc::now().to_rfc3339(),
+                old.hash
+            ],
+        )
+        .map_err(err)?;
+        Ok(())
+    }
+
+    /// Keep the decision, recording links, file ownership and undo data atomic.
+    pub fn review_retag(&self, record: &EnrichmentRecord) -> Result<EnrichmentRecord> {
+        let _permit = self.try_library_write()?;
+        let mut conn = self.lock_connection()?;
+        let tx = conn
+            .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+            .map_err(err)?;
+        let mut current = tx
+            .query_row(
+                &format!("SELECT {COLUMNS} FROM catalog_enrichment WHERE track_id=?1"),
+                [&record.track_id],
+                record_from_row,
+            )
+            .map_err(err)?;
+        let stale = "This retag suggestion no longer matches the Library";
+        if &current != record || record.matched["source"] != "local-retag" {
+            return Err(stale.into());
+        }
+        let field = |key: &str| record.matched[key].as_str().ok_or(stale);
+        let target = field("targetId")?;
+        let asset = field("assetId")?;
+        let listing = &record.track_id;
+        let key = format!("replaced|{listing}");
+        let valid: bool = tx.query_row(
+            "SELECT EXISTS(SELECT 1 FROM local_assets a JOIN catalog_listings l ON l.recording_id=a.recording_id
+                WHERE a.id=?1 AND (?2 IS NULL OR a.hash=?2) AND l.id=?3 AND l.in_library=1
+                AND json_extract(a.payload,'$.track.id')=l.id)",
+            params![asset,(record.state=="suggested").then_some(field("newHash")?),listing], |r|r.get(0)).map_err(err)?;
+        if !valid {
+            return Err(stale.into());
+        }
+        match record.state.as_str() {
+            "suggested" => {
+                let snapshot = Self::merge_snapshot_in(&tx, target, listing, Some(asset))?;
+                let primary = snapshot["primary"]["recording"].as_str().ok_or(stale)?;
+                let other = snapshot["other"]["recording"].as_str().ok_or(stale)?;
+                // A later relink, another merge or a second alias invalidates
+                // the original pair. Undo only knows about one new listing.
+                let valid: bool = tx.query_row(
+                    "SELECT EXISTS(SELECT 1 FROM local_assets WHERE id=?1 AND hash=?2 AND recording_id=?3
+                      AND path=(SELECT path FROM local_assets WHERE id=?6) || '.replaced-' || substr(hash,1,12))
+                     AND (SELECT COUNT(*) FROM catalog_listings WHERE recording_id=?4)=1
+                     AND NOT EXISTS(SELECT 1 FROM sync_meta WHERE key=?5)",
+                    params![field("oldAssetId")?,field("oldHash")?,primary,other,key,asset], |r|r.get(0)).map_err(err)?;
+                if !valid
+                    || primary == other
+                    || primary != field("originalRecording")?
+                    || other != field("newRecording")?
+                {
+                    return Err(stale.into());
+                }
+                Self::merge_recordings_in(&tx, target, std::slice::from_ref(listing))?;
+                current.changes = snapshot;
+                current.state = "applied".into();
+            }
+            "applied" => {
+                let snapshot = &current.changes;
+                let primary = snapshot["primary"]["recording"].as_str().ok_or(stale)?;
+                let other = snapshot["other"]["recording"].as_str().ok_or(stale)?;
+                let valid: bool = tx.query_row(
+                    "SELECT EXISTS(SELECT 1 FROM catalog_listings WHERE id=?1 AND recording_id=?2)
+                     AND NOT EXISTS(SELECT 1 FROM catalog_listings WHERE recording_id=?3)
+                     AND EXISTS(SELECT 1 FROM sync_meta WHERE key=?4 AND value=?1)",
+                    params![target,primary,other,key],|r|r.get(0)).map_err(err)?;
+                if !valid
+                    || snapshot["other"]["listing"] != *listing
+                    || snapshot["primary"]["listing"] != target
+                {
+                    return Err(stale.into());
+                }
+                if tx
+                    .execute(
+                        "UPDATE local_assets SET recording_id=?1 WHERE id=?2 AND recording_id=?3",
+                        params![other, asset, primary],
+                    )
+                    .map_err(err)?
+                    != 1
+                {
+                    return Err(stale.into());
+                }
+                Self::undo_merge_in(&tx, snapshot)?;
+                tx.execute("DELETE FROM sync_meta WHERE key=?1", [key])
+                    .map_err(err)?;
+                current.state = "undone".into();
+                current.changes = serde_json::Value::Null;
+            }
+            _ => return Err(stale.into()),
+        }
+        current.updated_at = chrono::Utc::now().to_rfc3339();
+        let changes = encode(&current.changes)?;
+        if changes.len() > MAX_ENRICHMENT_PAYLOAD_BYTES {
+            return Err("Retag undo record is too large".into());
+        }
+        tx.execute(
+            "UPDATE catalog_enrichment SET state=?2,changes=?3,updated_at=?4 WHERE track_id=?1",
+            params![listing, current.state, changes, current.updated_at],
+        )
+        .map_err(err)?;
+        tx.commit().map_err(err)?;
+        Ok(current)
+    }
+
     pub fn get_enrichment(&self, track_id: &str) -> Result<Option<EnrichmentRecord>> {
         let conn = self.lock_connection()?;
         conn.query_row(

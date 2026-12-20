@@ -34,13 +34,14 @@
     busy = false;
     await load();
   }
+  const retagTarget = (item: EnrichmentItem) => [item.match?.artist, item.match?.title].filter(Boolean).join(" · ");
   const label = (item: EnrichmentItem) => item.track?.title ?? item.trackId;
 </script>
 {#if open}
   <dialog use:modalDialog={onClose} class="enrichment-review" aria-modal="true" aria-labelledby="enrichment-review-title">
     <header>
       <div><h2 id="enrichment-review-title">Review catalog suggestions</h2>
-        <p>YouTube videos without artist or album information. Strong matches were filled in automatically and can be undone; the rest wait here for your decision.</p></div>
+        <p>Review missing YouTube metadata and possible retags of local files. Accepting a retag merges the recordings. You can undo the merge here.</p></div>
       <button type="button" aria-label="Close suggestions review" onclick={onClose}>Close</button>
     </header>
     {#if error}<p class="enrichment-error" role="alert">{error}</p>{/if}
@@ -48,18 +49,20 @@
     <h3>Suggestions ({suggested.total})</h3>
     {#if suggested.items.length}
       <ul aria-label="Pending suggestions">{#each suggested.items as item (item.trackId)}
-        <li><span><strong>{label(item)}</strong><small>Looks like {enrichmentLooksLike(item.match)} · {enrichmentSourceName(item.match?.source)}</small></span>
+        <li><span><strong>{label(item)}</strong><small>{#if item.match?.source === "local-retag"}Looks like the same recording as {retagTarget(item)} (retagged)
+            {:else}Looks like {enrichmentLooksLike(item.match)} · {enrichmentSourceName(item.match?.source)}{/if}</small></span>
           <button type="button" disabled={busy} onclick={() => void act("accept_enrichment_suggestion", item)}>Accept</button>
           <button type="button" disabled={busy} onclick={() => void act("dismiss_enrichment_suggestion", item)}>Dismiss</button></li>
       {/each}</ul>
     {:else if !busy}<p class="enrichment-empty">No suggestions are waiting.</p>{/if}
-    <h3>Filled automatically ({applied.total})</h3>
+    <h3>Applied ({applied.total})</h3>
     {#if applied.items.length}
-      <ul aria-label="Automatically filled">{#each applied.items as item (item.trackId)}
-        <li><span><strong>{label(item)}</strong><small>Filled {enrichmentFieldList(item.changes)} · {enrichmentSourceName(item.match?.source)}</small></span>
+      <ul aria-label="Applied suggestions">{#each applied.items as item (item.trackId)}
+        <li><span><strong>{label(item)}</strong><small>{#if item.match?.source === "local-retag"}Merged with {retagTarget(item)}
+            {:else}Filled {enrichmentFieldList(item.changes)} · {enrichmentSourceName(item.match?.source)}{/if}</small></span>
           <button type="button" disabled={busy} onclick={() => void act("undo_enrichment", item)}>Undo</button></li>
       {/each}</ul>
-    {:else if !busy}<p class="enrichment-empty">Nothing has been filled automatically.</p>{/if}
+    {:else if !busy}<p class="enrichment-empty">No changes to undo.</p>{/if}
   </dialog>
 {/if}
 <style>

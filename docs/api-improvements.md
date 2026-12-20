@@ -12,6 +12,8 @@ Format: `- [area] problem → proposed fix (found by, date)`
 
 ## Open
 
+- [enrichment] Review actions identify only a track, so a client cannot bind confirmation to the exact suggestion it displayed → add an optional suggestion revision to accept, dismiss and undo (Codex, 2026-12-20)
+
 - [library] Folder scan status cannot show whether packet identity backfill has reached older files → expose aggregate progress and skipped file counts without paths (Codex, 2026-12-20)
 
 - [sync] The conflict log only describes retained second texts. A local note saved during a pending deletion can survive without a visible explanation → distinguish a recovered edit from a two-text merge in sync status and the device UI (Codex, 2026-12-20).
