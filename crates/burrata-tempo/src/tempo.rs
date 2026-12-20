@@ -93,12 +93,16 @@ pub fn analyze_tempo(samples: &[f32]) -> Option<TempoAnalysis> {
 }
 
 pub fn analyze_tempo_with(samples: &[f32], params: &TempoParams) -> Option<TempoAnalysis> {
-    analyze_tempo_while(samples,params,&||true)
+    analyze_tempo_while(samples, params, &|| true)
 }
 
-pub fn analyze_tempo_while(samples:&[f32],params:&TempoParams,active:&dyn Fn()->bool)->Option<TempoAnalysis>{
-    let onsets=onsets_while(samples,active)?;
-    analyze_onsets(&onsets,params,active)
+pub fn analyze_tempo_while(
+    samples: &[f32],
+    params: &TempoParams,
+    active: &dyn Fn() -> bool,
+) -> Option<TempoAnalysis> {
+    let onsets = onsets_while(samples, active)?;
+    analyze_onsets(&onsets, params, active)
 }
 
 fn detrend(env: &[f32]) -> Vec<f32> {
@@ -125,7 +129,7 @@ fn detrend(env: &[f32]) -> Vec<f32> {
 }
 
 /// Unbiased autocorrelation for lags `0..=max_lag`, normalised by lag 0.
-fn autocorrelation(env: &[f32], max_lag: usize,active:&dyn Fn()->bool) -> Option<Vec<f32>> {
+fn autocorrelation(env: &[f32], max_lag: usize, active: &dyn Fn() -> bool) -> Option<Vec<f32>> {
     let n = env.len();
     let mut acf = vec![0.0f32; max_lag + 1];
     let zero: f64 = env.iter().map(|v| (*v as f64) * (*v as f64)).sum::<f64>() / n as f64;
@@ -133,7 +137,9 @@ fn autocorrelation(env: &[f32], max_lag: usize,active:&dyn Fn()->bool) -> Option
         return Some(acf);
     }
     for lag in 0..=max_lag.min(n.saturating_sub(1)) {
-        if !active(){return None;}
+        if !active() {
+            return None;
+        }
         let mut s = 0.0f32;
         for i in 0..n - lag {
             s += env[i] * env[i + lag];
@@ -165,7 +171,11 @@ fn salience(acf: &[f32], lag: f64) -> f32 {
     at(acf, lag) + 0.5 * at(acf, lag * 2.0) + 0.25 * at(acf, lag * 4.0)
 }
 
-fn analyze_onsets(onsets: &Onsets, params: &TempoParams,active:&dyn Fn()->bool) -> Option<TempoAnalysis> {
+fn analyze_onsets(
+    onsets: &Onsets,
+    params: &TempoParams,
+    active: &dyn Fn() -> bool,
+) -> Option<TempoAnalysis> {
     let n = onsets.combined.len();
     if (n as f64) < FRAME_RATE * 8.0 {
         return None;
@@ -175,9 +185,9 @@ fn analyze_onsets(onsets: &Onsets, params: &TempoParams,active:&dyn Fn()->bool) 
         return None;
     }
     let max_lag = (bpm_to_lag(MIN_BPM) * 4.0) as usize + 2;
-    let acf = autocorrelation(&combined, max_lag,active)?;
+    let acf = autocorrelation(&combined, max_lag, active)?;
     let band_acfs: Vec<Vec<f32>> = (0..BANDS)
-        .map(|b| autocorrelation(&detrend(&onsets.bands[b]), max_lag,active))
+        .map(|b| autocorrelation(&detrend(&onsets.bands[b]), max_lag, active))
         .collect::<Option<_>>()?;
 
     let (lag_lo, lag_hi) = (bpm_to_lag(MAX_BPM), bpm_to_lag(MIN_BPM));
@@ -210,7 +220,7 @@ fn analyze_onsets(onsets: &Onsets, params: &TempoParams,active:&dyn Fn()->bool) 
     let mut bpm0 = lag_to_bpm(lag0);
 
     // Candidate octave set; choose the one whose beat grid explains the audio best.
-    let mut beats_frames = track_while(&combined, bpm_to_lag(bpm0), params.dp_tightness,active);
+    let mut beats_frames = track_while(&combined, bpm_to_lag(bpm0), params.dp_tightness, active);
     let mut octave_conf = 0.5;
     let mut alt = None;
     if beats_frames.len() >= 8 {
@@ -225,7 +235,8 @@ fn analyze_onsets(onsets: &Onsets, params: &TempoParams,active:&dyn Fn()->bool) 
             if doubled <= MAX_BPM {
                 alt = Some(bpm0);
                 bpm0 = doubled;
-                beats_frames = track_while(&combined, bpm_to_lag(bpm0), params.dp_tightness,active);
+                beats_frames =
+                    track_while(&combined, bpm_to_lag(bpm0), params.dp_tightness, active);
             }
         }
     }
@@ -283,10 +294,10 @@ fn refine_peak(lags: &[f64], score: &[f64], i: usize) -> f64 {
 
 /// Ellis-style dynamic-programming beat tracker. Returns beat frame indices.
 pub fn track_beats(env: &[f32], period: f64, tightness: f64) -> Vec<usize> {
-    track_while(env,period,tightness,&||true)
+    track_while(env, period, tightness, &|| true)
 }
 
-fn track_while(env:&[f32],period:f64,tightness:f64,active:&dyn Fn()->bool)->Vec<usize>{
+fn track_while(env: &[f32], period: f64, tightness: f64, active: &dyn Fn() -> bool) -> Vec<usize> {
     let n = env.len();
     let mut cum = vec![0.0f64; n];
     let mut prev = vec![usize::MAX; n];
@@ -302,7 +313,9 @@ fn track_while(env:&[f32],period:f64,tightness:f64,active:&dyn Fn()->bool)->Vec<
         })
         .collect();
     for t in 0..n {
-        if t%128==0 && !active(){return Vec::new();}
+        if t % 128 == 0 && !active() {
+            return Vec::new();
+        }
         let mut best = f64::NEG_INFINITY;
         let mut best_p = usize::MAX;
         if t >= lo {
@@ -764,12 +777,35 @@ mod tests {
 
 #[test]
 fn cancellation_inside_fft_blocks() {
-    let samples=vec![0.25;22050*32];
-    for key in [false,true] {
-        let calls=std::cell::Cell::new(0);
-        let active=|| { calls.set(calls.get()+1);calls.get()<32 };
-        if key {assert!(crate::key::estimate_key_while(&samples,&Default::default(),&active).is_none());}
-        else {assert!(analyze_tempo_while(&samples,&Default::default(),&active).is_none());}
-        assert_eq!(calls.get(),32);
+    use std::cell::Cell;
+    use std::time::Instant;
+    let samples = vec![0.25; 22050 * 32];
+    for key in [false, true] {
+        // Compare stage-boundary cancellation with stopping at the next
+        // frame. Both reach the same checkpoint inside the FFT loop.
+        for interrupt in [false, true] {
+            let calls = Cell::new(0);
+            let requested = Cell::new(None);
+            let active = || {
+                calls.set(calls.get() + 1);
+                if calls.get() == 32 {
+                    requested.set(Some(Instant::now()));
+                }
+                !interrupt || calls.get() < 32
+            };
+            let result = if key {
+                crate::key::estimate_key_while(&samples, &Default::default(), &active).is_some()
+            } else {
+                analyze_tempo_while(&samples, &Default::default(), &active).is_some()
+            };
+            let elapsed = requested.get().unwrap().elapsed();
+            eprintln!("key={key} interrupt={interrupt} cancellation to return {elapsed:?}");
+            if interrupt {
+                assert!(!result);
+                assert_eq!(calls.get(), 32);
+            } else {
+                assert!(calls.get() > 32);
+            }
+        }
     }
 }

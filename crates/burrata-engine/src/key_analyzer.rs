@@ -10,17 +10,17 @@ pub struct NativeKeyAnalyzer;
 
 impl KeyAnalyzer for NativeKeyAnalyzer {
     fn analyze(&self, samples: &[f32], sample_rate: u32) -> (i32, f64, f64) {
-        CancellableKey(&||true).analyze(samples,sample_rate)
+        CancellableKey(&|| true).analyze(samples, sample_rate)
     }
 }
 
-pub(crate) struct CancellableKey<'a>(pub &'a (dyn Fn()->bool + Sync));
+pub(crate) struct CancellableKey<'a>(pub &'a (dyn Fn() -> bool + Sync));
 impl KeyAnalyzer for CancellableKey<'_> {
-    fn analyze(&self,samples:&[f32],sample_rate:u32)->(i32,f64,f64){
+    fn analyze(&self, samples: &[f32], sample_rate: u32) -> (i32, f64, f64) {
         if sample_rate != burrata_providers::media::KEY_SAMPLE_RATE {
             return (-1, 0.0, 0.0);
         }
-        match burrata_tempo::key::estimate_key_while(samples,&Default::default(),self.0) {
+        match burrata_tempo::key::estimate_key_while(samples, &Default::default(), self.0) {
             // Enum compatible with the previous detector: 0 = A major, 1 = A minor, 2 = Bb major ...
             Some(key) => (
                 ((i32::from(key.tonic) + 12 - 9) % 12) * 2 + i32::from(key.minor),

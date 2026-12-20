@@ -196,12 +196,16 @@ pub async fn detect_tempo(
 pub fn beat_grid_from_pcm(
     samples: &[f32],
 ) -> Option<burrata_core::analysis_model::BeatGridMeasurement> {
-    beat_grid_while(samples,&||true)
+    beat_grid_while(samples, &|| true)
 }
 
-pub fn beat_grid_while(samples:&[f32], active:&dyn Fn()->bool)->Option<burrata_core::analysis_model::BeatGridMeasurement>{
+pub fn beat_grid_while(
+    samples: &[f32],
+    active: &dyn Fn() -> bool,
+) -> Option<burrata_core::analysis_model::BeatGridMeasurement> {
     use burrata_core::analysis_model::{BeatGridMeasurement, BeatGridSection};
-    let t = burrata_tempo::tempo::analyze_tempo_while(samples,&Default::default(),active).filter(|t|t.confidence>=TEMPO_MIN_CONFIDENCE)?;
+    let t = burrata_tempo::tempo::analyze_tempo_while(samples, &Default::default(), active)
+        .filter(|t| t.confidence >= TEMPO_MIN_CONFIDENCE)?;
     let ms = |s: f64| (s * 1000.0).round();
     let beats = t.beat_deltas_ms();
     Some(BeatGridMeasurement {
@@ -492,13 +496,20 @@ pub fn analyze_resampled_mono_pcm(
     bpm_samples: &[f32],
     key_samples: &[f32],
 ) -> (Option<BpmAnalysis>, Option<KeyAnalysis>) {
-    analyze_pcm_while(analyzer,bpm_samples,key_samples,&||true)
+    analyze_pcm_while(analyzer, bpm_samples, key_samples, &|| true)
 }
 
-pub fn analyze_pcm_while(analyzer:&dyn KeyAnalyzer,bpm_samples:&[f32],key_samples:&[f32],active:&dyn Fn()->bool)->(Option<BpmAnalysis>,Option<KeyAnalysis>){
+pub fn analyze_pcm_while(
+    analyzer: &dyn KeyAnalyzer,
+    bpm_samples: &[f32],
+    key_samples: &[f32],
+    active: &dyn Fn() -> bool,
+) -> (Option<BpmAnalysis>, Option<KeyAnalysis>) {
     let mut accumulator = BpmEnvelopeAccumulator::default();
-    for (i,sample) in bpm_samples.iter().enumerate() {
-        if i%16384==0 && !active(){return (None,None);}
+    for (i, sample) in bpm_samples.iter().enumerate() {
+        if i % 16384 == 0 && !active() {
+            return (None, None);
+        }
         let bounded = if sample.is_finite() {
             sample.clamp(-1.0, 1.0)
         } else {
@@ -509,8 +520,12 @@ pub fn analyze_pcm_while(analyzer:&dyn KeyAnalyzer,bpm_samples:&[f32],key_sample
     accumulator.finish_frame();
     let envelopes = accumulator.into_envelopes();
     (
-        bpm_envelopes_while(&envelopes.0, &envelopes.1,active).0,
-        if active(){estimate_key(analyzer, key_samples)}else{None},
+        bpm_envelopes_while(&envelopes.0, &envelopes.1, active).0,
+        if active() {
+            estimate_key(analyzer, key_samples)
+        } else {
+            None
+        },
     )
 }
 
@@ -702,13 +717,19 @@ fn estimate_bpm_envelopes_with_diagnostics(
     envelope: &[f64],
     high_pass_envelope: &[f64],
 ) -> (Option<BpmAnalysis>, BpmDiagnostics) {
-    bpm_envelopes_while(envelope,high_pass_envelope,&||true)
+    bpm_envelopes_while(envelope, high_pass_envelope, &|| true)
 }
 
-fn bpm_envelopes_while(envelope:&[f64],high_pass_envelope:&[f64],active:&dyn Fn()->bool)->(Option<BpmAnalysis>,BpmDiagnostics){
-    let (standard, standard_diagnostics) = bpm_while(envelope,active);
-    if !active(){return (None,standard_diagnostics);}
-    let (high_pass, high_pass_diagnostics) = bpm_while(high_pass_envelope,active);
+fn bpm_envelopes_while(
+    envelope: &[f64],
+    high_pass_envelope: &[f64],
+    active: &dyn Fn() -> bool,
+) -> (Option<BpmAnalysis>, BpmDiagnostics) {
+    let (standard, standard_diagnostics) = bpm_while(envelope, active);
+    if !active() {
+        return (None, standard_diagnostics);
+    }
+    let (high_pass, high_pass_diagnostics) = bpm_while(high_pass_envelope, active);
     let standard_kurtosis = onset_kurtosis(envelope);
     let high_pass_kurtosis = onset_kurtosis(high_pass_envelope);
 
@@ -757,10 +778,10 @@ pub fn estimate_bpm(envelope: &[f64]) -> Option<BpmAnalysis> {
 }
 
 fn estimate_bpm_with_diagnostics(envelope: &[f64]) -> (Option<BpmAnalysis>, BpmDiagnostics) {
-    bpm_while(envelope,&||true)
+    bpm_while(envelope, &|| true)
 }
 
-fn bpm_while(envelope:&[f64],active:&dyn Fn()->bool)->(Option<BpmAnalysis>,BpmDiagnostics){
+fn bpm_while(envelope: &[f64], active: &dyn Fn() -> bool) -> (Option<BpmAnalysis>, BpmDiagnostics) {
     let frame_seconds = BPM_FRAME_SAMPLES as f64 / f64::from(BPM_SAMPLE_RATE);
     let min_lag = (60.0 / (200.0 * frame_seconds)).round() as usize;
     let max_lag = (60.0 / (60.0 * frame_seconds)).round() as usize;
@@ -785,7 +806,9 @@ fn bpm_while(envelope:&[f64],active:&dyn Fn()->bool)->(Option<BpmAnalysis>,BpmDi
     }
     let mut correlations = vec![0.0; max_lag + 1];
     for lag in min_lag..=max_lag {
-        if !active(){return (None,diagnostics);}
+        if !active() {
+            return (None, diagnostics);
+        }
         if envelope.len() / lag < 8 {
             continue;
         }

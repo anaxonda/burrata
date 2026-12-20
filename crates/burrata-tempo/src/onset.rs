@@ -23,27 +23,29 @@ pub struct Onsets {
 
 /// Halve the sample rate with a [1 2 1]/4 low-pass (cheap, adequate for envelopes).
 pub fn decimate2(x: &[f32]) -> Vec<f32> {
-    decimate_while(x,&||true).unwrap()
+    decimate_while(x, &|| true).unwrap()
 }
 
-pub(crate) fn decimate_while(x:&[f32],active:&dyn Fn()->bool)->Option<Vec<f32>> {
-    let mut out=Vec::with_capacity(x.len()/2);
-    for i in 0..x.len()/2 {
-        if i%16384==0 && !active(){return None;}
-            let c = 2 * i;
-            let l = if c > 0 { x[c - 1] } else { x[c] };
-            let r = x.get(c + 1).copied().unwrap_or(x[c]);
-            out.push(0.25 * l + 0.5 * x[c] + 0.25 * r);
+pub(crate) fn decimate_while(x: &[f32], active: &dyn Fn() -> bool) -> Option<Vec<f32>> {
+    let mut out = Vec::with_capacity(x.len() / 2);
+    for i in 0..x.len() / 2 {
+        if i % 16384 == 0 && !active() {
+            return None;
+        }
+        let c = 2 * i;
+        let l = if c > 0 { x[c - 1] } else { x[c] };
+        let r = x.get(c + 1).copied().unwrap_or(x[c]);
+        out.push(0.25 * l + 0.5 * x[c] + 0.25 * r);
     }
     Some(out)
 }
 
 pub fn onset_strength(samples: &[f32]) -> Onsets {
-    onsets_while(samples,&||true).unwrap()
+    onsets_while(samples, &|| true).unwrap()
 }
 
-pub(crate) fn onsets_while(samples:&[f32], active:&dyn Fn()->bool)->Option<Onsets>{
-    let x = decimate_while(samples,active)?;
+pub(crate) fn onsets_while(samples: &[f32], active: &dyn Fn() -> bool) -> Option<Onsets> {
+    let x = decimate_while(samples, active)?;
     let fft = Fft::new(FFT_SIZE);
     let window: Vec<f32> = (0..FFT_SIZE)
         .map(|i| 0.5 - 0.5 * (2.0 * std::f32::consts::PI * i as f32 / FFT_SIZE as f32).cos())
@@ -66,7 +68,9 @@ pub(crate) fn onsets_while(samples:&[f32], active:&dyn Fn()->bool)->Option<Onset
     let norm = LOG_GAIN * 2.0 / FFT_SIZE as f32;
     let mut f = 0;
     while f < frames {
-        if !active(){return None;}
+        if !active() {
+            return None;
+        }
         // Two real frames per complex FFT: frame f in re, frame f+1 in im.
         let g = (f + 1).min(frames - 1);
         let (o1, o2) = (f * HOP, g * HOP);
@@ -92,7 +96,9 @@ pub(crate) fn onsets_while(samples:&[f32], active:&dyn Fn()->bool)->Option<Onset
     }
     let mut bands = Vec::with_capacity(BANDS);
     for lv in &levels {
-        if !active(){return None;}
+        if !active() {
+            return None;
+        }
         let mut flux = vec![0.0f32; frames];
         for f in 1..frames {
             // Compare with the max of the two previous frames so sustained
