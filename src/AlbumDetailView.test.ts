@@ -250,7 +250,7 @@ describe("AlbumDetailView", () => {
 
   describe("connected to a server", () => {
     function connect(callTool: (tool: string, args: Record<string, unknown>) => unknown, guest = false) {
-      const http = { callTool: vi.fn(async (tool: string, args: Record<string, unknown> = {}) => callTool(tool, args)) };
+      const http = { callTool: vi.fn(async (tool: string, args: Record<string, unknown> = {}) => callTool(tool, args)), listenServer: vi.fn(async () => () => undefined), setGuestPermissions: vi.fn(), setGuestCollections: vi.fn() };
       webDevice.attach({ otherSession: async () => null } as never, http as never, guest);
       return http;
     }

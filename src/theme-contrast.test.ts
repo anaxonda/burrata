@@ -119,7 +119,7 @@ describe("accent backgrounds always use the accent ink", () => {
   const textless = [
     ".live-dot", "radio-live::before", ".dot", ".status-dot", "setting-switch:checked", ".phone-tab-badge", ".nav-badge", ".tab-badge",
     ".settings-badge", ".mini-progress", "progress::-webkit-progress-value", "progress::-moz-progress-bar", ".np-indicator",
-    ".bookmark-marker", ".waveform-elapsed-rail", ".queue-panel-resize", ".player-live-pill",
+    ".bookmark-marker", ".waveform-elapsed-rail", ".queue-panel-resize", ".player-live-pill", "::-webkit-slider-thumb", "::-moz-range-thumb",
   ];
   it("every rule with an accent fill (>=40% accent) sets --accent-ink, unless it is a listed text-less mark", () => {
     const offenders: string[] = [];

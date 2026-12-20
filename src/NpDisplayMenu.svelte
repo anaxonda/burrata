@@ -115,7 +115,7 @@
   /* The phone sheet and the popover style every button as a full-width row: these are chips. */
   .dm :is(.dm-seg button, .dm-chip, .dm-actions button, .dm-name button, .dm-link) { width: auto !important; flex: 0 0 auto; justify-content: center; text-align: center; }
   .dm-seg button, .dm-chip, .dm-actions button, .dm-name button { min-height: 36px; padding: 0 12px; border-radius: 999px; border: 1px solid var(--line); background: transparent; color: var(--text); font: inherit; font-size: 13px; cursor: pointer; }
-  .dm-seg button.on, .dm-chip.on { background: var(--accent); border-color: var(--accent); color: var(--accent-contrast, #0b0b0b); font-weight: 600; }
+  .dm-seg button.on, .dm-chip.on { background: var(--accent); border-color: var(--accent); color: var(--accent-ink); font-weight: 600; }
   .dm-chip.custom { border-style: dashed; color: var(--muted); cursor: default; display: inline-flex; align-items: center; }
   .dm-presets, .dm-actions { display: flex; flex-wrap: wrap; gap: 6px; }
   .dm-actions button { border-style: dashed; }

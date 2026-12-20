@@ -21,7 +21,7 @@ import { webDevice } from "./web-device.svelte";
 const GROUP = "0a1b2c3d-4e5f-4a6b-8c7d-9e0f1a2b3c4d";
 
 function connect(callTool: (tool: string, args: Record<string, unknown>) => unknown, guest = false) {
-  const http = { callTool: vi.fn(async (tool: string, args: Record<string, unknown> = {}) => callTool(tool, args)) };
+  const http = { callTool: vi.fn(async (tool: string, args: Record<string, unknown> = {}) => callTool(tool, args)), listenServer: vi.fn(async () => () => undefined), setGuestPermissions: vi.fn(), setGuestCollections: vi.fn() };
   webDevice.attach({ otherSession: async () => null } as never, http as never, guest);
   return http;
 }
