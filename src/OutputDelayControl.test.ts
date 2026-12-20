@@ -24,7 +24,11 @@ it("shows the device delay with its source and offers Measure exactly and Reset"
   const all = [...target.querySelectorAll<HTMLButtonElement>(".od-actions button")];
   const measure = all.find((b) => b.textContent === "Measure exactly")!, reset = all.find((b) => b.textContent === "Reset")!;
   measure.click(); reset.click();
+  expect(target.textContent).toContain("Measure with the music");
+  expect(onMeasure).toHaveBeenCalledWith("signal");
   expect(onMeasure).toHaveBeenCalledOnce(); expect(onReset).toHaveBeenCalledOnce();
+  all.find(b => b.textContent === "Measure with the music")!.click();
+  expect(onMeasure).toHaveBeenLastCalledWith("music");
 });
 
 it("asks before saving a result and shows weak-signal errors", async () => {
@@ -32,6 +36,8 @@ it("asks before saving a result and shows weak-signal errors", async () => {
   const target = render({ record, pending: { delayMs: 1790, confidence: 12.3 }, onAccept, onDiscard });
   await tick();
   expect(target.querySelector(".od-confirm")?.textContent).toContain("+1.79 s");
+  expect(target.querySelector(".od-confirm")?.textContent).toContain("+1.50 s");
+  expect(target.querySelector(".od-confirm")?.textContent).toContain("+1.84 s");
   target.querySelectorAll<HTMLButtonElement>(".od-confirm button")[0].click();
   expect(onAccept).toHaveBeenCalledOnce();
   destroy?.(); document.body.innerHTML = "";

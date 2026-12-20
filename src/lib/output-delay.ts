@@ -5,15 +5,15 @@
  *
  * - Native (desktop/Android app): the host reports the record (`get_output_delay` / `set_output_delay` tools);
  *   the Rust side (`crates/burrata-engine/src/output_delay.rs`) correlates microphone audio with the PCM the engine
- *   played. The TS here only does the math and the display text.
+ *   played, using the selected native mixer even when a remote server supplies the track.
  * - Browser (web player, phone browsers, LAN guests): the record lives in localStorage per browser output; the
  *   system part is `AudioContext.outputLatency + baseLatency`; "Measure exactly" records the microphone
- *   (getUserMedia, HTTPS or localhost only, on a user click) against the media element's own audio and uses the
+ *   (getUserMedia, HTTPS only, on a user click) against the sweeps or the media element and uses the
  *   same correlation as the Rust side (`estimateDelay`, mirrored from `estimate_delay`).
  */
 
 export const MANUAL_LIMIT_MS = 2000;
-export const MAX_DELAY_SECONDS = 3;
+export const MAX_DELAY_SECONDS = 4;
 export const MEASURE_SECONDS = 8;
 export const MIN_CONFIDENCE = 7;
 export const WEAK_MESSAGE = "Too quiet or too noisy — try again";
@@ -21,6 +21,13 @@ export const INSECURE_MESSAGE = "Measuring needs a secure connection — use the
 const CORRELATION_RATE = 8000;
 
 import type { MeasureMethod } from "./tap-delay";
+import type { TransportCapabilities } from "./transport";
+
+/** Remote desktop uses native decoders behind its media-element adapter.
+ * A web controller can also switch the audible player to daemon speakers. */
+export function nativeDelayOutput(caps: Pick<TransportCapabilities, "tauri" | "remoteServer" | "webPlayback" | "browserAudio">): boolean {
+  return Boolean(caps.tauri || caps.remoteServer || (caps.webPlayback && !caps.browserAudio));
+}
 
 export type DelaySource = "measured" | "system" | "none";
 
@@ -168,6 +175,45 @@ export function estimateDelay(reference: Float32Array, mic: Float32Array): Delay
   const r = reference.length, m = mic.length;
   if (m < fs * 4 || r <= m) return { ok: false, reason: "short", message: "Play music for at least ten seconds first" };
   if (rms(reference) < 1e-4 || rms(mic) < 1e-5) return { ok: false, reason: "silent", message: WEAK_MESSAGE };
+  const history = r - m;
+  const votes: Extract<DelayEstimate, { ok: true }>[] = [];
+  for (let i = 0; i < 4; i++) {
+    const start = Math.floor(i * m / 4), end = Math.floor((i + 1) * m / 4);
+    const v = correlate(reference.subarray(start, history + end), mic.subarray(start, end), false);
+    if (v.ok) votes.push(v);
+  }
+  if (votes.length < 3) return { ok: false, reason: "weak", message: WEAK_MESSAGE };
+  votes.sort((a, b) => a.delayMs - b.delayMs);
+  if (votes.length === 4 && votes[3].delayMs - votes[0].delayMs <= 20) {
+    return { ok: true, delayMs: (votes[1].delayMs + votes[2].delayMs) / 2, confidence: Math.min(votes[1].confidence, votes[2].confidence) };
+  }
+  for (let i = 2; i < votes.length; i++) if (votes[i].delayMs - votes[i - 2].delayMs <= 20) return votes[i - 1];
+  return { ok: false, reason: "ambiguous", message: "Inconsistent music delays — try the test sound" };
+}
+
+export function calibrationSignal(rate: number): Float32Array {
+  const n = Math.floor(rate * 1.5);
+  return Float32Array.from({ length: n * 2 }, (_, i) => {
+    const t = (i % n) / rate;
+    const edge = Math.min(t, 1.5 - t, 0.06) / 0.06;
+    const cycles = i < n ? 350 * t + 700 * t * t : 2450 * t - 700 * t * t;
+    return 0.04 * (1 - Math.cos(Math.PI * edge)) * Math.sin(2 * Math.PI * cycles);
+  });
+}
+
+export function estimateSignal(mic: Float32Array): DelayEstimate {
+  const signal = calibrationSignal(CORRELATION_RATE);
+  const n = signal.length / 2, width = n + MAX_DELAY_SECONDS * CORRELATION_RATE;
+  if (mic.length < n + width || rms(mic) < 1e-5) return { ok: false, reason: "silent", message: "No test signal heard — check the microphone and volume" };
+  const measure = (i: number) => correlate(mic.subarray(i, i + width), signal.subarray(i, i + n), true);
+  const a = measure(0), b = measure(n);
+  if (!a.ok || !b.ok) return { ok: false, reason: "weak", message: "Too noisy to hear the test signal — try again" };
+  if (Math.abs(a.delayMs - b.delayMs) > 20) return { ok: false, reason: "ambiguous", message: "Inconsistent delays — keep the microphone still and try again" };
+  return { ok: true, delayMs: (a.delayMs + b.delayMs) / 2, confidence: Math.min(a.confidence, b.confidence) };
+}
+
+function correlate(reference: Float32Array, mic: Float32Array, signal: boolean): DelayEstimate {
+  const fs = CORRELATION_RATE, r = reference.length, m = mic.length;
   const maxLag = Math.min(MAX_DELAY_SECONDS * fs, r - m);
   let size = 1; while (size < r + m) size <<= 1;
   const ar = new Float64Array(size), ai = new Float64Array(size), br = new Float64Array(size), bi = new Float64Array(size);
@@ -190,20 +236,19 @@ export function estimateDelay(reference: Float32Array, mic: Float32Array): Delay
   }
   fft(cr, ci, true);
   const base = r - m;
-  const at = (lag: number) => cr[base - lag];
+  const at = (lag: number) => Math.abs(cr[signal ? lag : base - lag]);
   let best = -Infinity, bestLag = 0;
   for (let lag = 0; lag <= maxLag; lag++) if (at(lag) > best) { best = at(lag); bestLag = lag; }
   const guard = Math.floor(0.05 * fs);
-  let sum = 0, sum2 = 0, count = 0, second = -Infinity;
+  let sum = 0, sum2 = 0, count = 0;
   for (let lag = 0; lag <= maxLag; lag++) {
     if (Math.abs(lag - bestLag) <= guard) continue;
-    const v = at(lag); sum += v; sum2 += v * v; count++; if (v > second) second = v;
+    const v = at(lag); sum += v; sum2 += v * v; count++;
   }
   if (count < 16) return { ok: false, reason: "short", message: "Play music for at least ten seconds first" };
   const mean = sum / count, std = Math.sqrt(Math.max(0, sum2 / count - mean * mean));
   const confidence = std > 0 ? (best - mean) / std : 0;
   if (confidence < MIN_CONFIDENCE) return { ok: false, reason: "weak", message: WEAK_MESSAGE, confidence };
-  if (second - mean > 0.85 * (best - mean)) return { ok: false, reason: "ambiguous", message: "The music repeats too exactly to tell the delay — try another song", confidence };
   let lagF = bestLag;
   if (bestLag > 0 && bestLag < maxLag) {
     const y0 = at(bestLag - 1), y2 = at(bestLag + 1), d = y0 - 2 * best + y2;
@@ -223,67 +268,110 @@ export function webAudioContext(): AudioContext | null {
   return sharedContext;
 }
 
-export function canMeasureWithMic(win: { isSecureContext?: boolean; navigator?: { mediaDevices?: { getUserMedia?: unknown } } } = globalThis as any): boolean {
-  return !!win.isSecureContext && typeof win.navigator?.mediaDevices?.getUserMedia === "function";
+export function canMeasureWithMic(win: { isSecureContext?: boolean; location?: { protocol: string }; navigator?: { mediaDevices?: { getUserMedia?: unknown } } } = globalThis as any): boolean {
+  return win.location?.protocol === "https:" && !!win.isSecureContext && typeof win.navigator?.mediaDevices?.getUserMedia === "function";
 }
 
 const tapped = new WeakMap<HTMLMediaElement, { ctx: AudioContext; source: MediaElementAudioSourceNode }>();
 
-/**
- * Measure in a browser: records the microphone (user action required; HTTPS or localhost) while the given media
- * element plays, and correlates it with that element's own audio, tapped through the same AudioContext clock.
- * Routing an element through WebAudio is permanent for that element, which is why this only runs on a click.
- */
-export async function measureInBrowser(audio: HTMLMediaElement, seconds = MEASURE_SECONDS): Promise<DelayEstimate & { cpuMs?: number }> {
+export async function withMusicPaused<T>(audio: HTMLMediaElement, run: () => Promise<T>, stillPlaying = () => true): Promise<T> {
+  const resume = !audio.paused, src = audio.src;
+  if (resume) audio.pause();
+  const position = audio.currentTime;
+  try { return await run(); }
+  finally {
+    if (resume && stillPlaying() && audio.paused && audio.src === src && audio.currentTime === position) await audio.play();
+  }
+}
+
+export async function measureInBrowser(audio: HTMLMediaElement, method: "signal" | "music" = "signal", stillPlaying = () => true): Promise<DelayEstimate> {
   if (!canMeasureWithMic()) return { ok: false, reason: "weak", message: INSECURE_MESSAGE };
-  if (audio.paused) return { ok: false, reason: "short", message: "Play some music, then measure" };
+  if (method === "music" && audio.paused) return { ok: false, reason: "short", message: "Play some music, then measure" };
+  const ctx = webAudioContext();
+  if (!ctx) return { ok: false, reason: "weak", message: "This browser cannot measure the delay — use the slider" };
+  await ctx.resume();
+  const sink = audio.sinkId ?? "";
+  const routed = ctx as AudioContext & { sinkId?: string; setSinkId?: (id: string) => Promise<void> };
+  if (sink !== (routed.sinkId ?? "")) {
+    if (!routed.setSinkId) return { ok: false, reason: "weak", message: "This browser cannot measure the selected output" };
+    await routed.setSinkId(sink);
+  }
+  const initialSrc = audio.src;
   const stream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: false, noiseSuppression: false, autoGainControl: false } });
   try {
+    if (audio.src !== initialSrc || (audio.sinkId ?? "") !== sink) throw Error("Playback changed during measurement");
     let tap = tapped.get(audio);
     if (!tap) {
-      const ctx = webAudioContext();
-      if (!ctx) return { ok: false, reason: "weak", message: "This browser cannot measure the delay — use the slider" };
       tap = { ctx, source: ctx.createMediaElementSource(audio) };
       tap.source.connect(ctx.destination);
       tapped.set(audio, tap);
     }
-    const { ctx, source } = tap;
-    await ctx.resume();
-    const rate = ctx.sampleRate;
-    const keep = Math.ceil((seconds + MAX_DELAY_SECONDS + 0.5) * rate);
-    const ref = new Float32Array(keep); let refFill = 0;
-    const micBuf = new Float32Array(Math.ceil(seconds * rate)); let micFill = 0;
-    const micSource = ctx.createMediaStreamSource(stream);
-    const silent = ctx.createGain(); silent.gain.value = 0; silent.connect(ctx.destination);
-    const refNode = ctx.createScriptProcessor(2048, 1, 1), micNode = ctx.createScriptProcessor(2048, 1, 1);
-    source.connect(refNode); refNode.connect(silent);
-    let refEnd = -1; // reference fill at the moment the recording completed, so both end together
-    refNode.onaudioprocess = (e) => {
-      if (refEnd >= 0) return;
-      const d = e.inputBuffer.getChannelData(0);
-      if (refFill + d.length > keep) { ref.copyWithin(0, d.length); refFill = keep - d.length; }
-      ref.set(d, refFill); refFill += d.length;
+    const source = tap.source;
+    // Keep the sweep peak below the recent music RMS as well as the
+    // element volume cap. A paused element has no live samples to meter.
+    let amplitude = audio.volume * 0.5;
+    if (method === "signal" && !audio.paused) {
+      const meter = ctx.createAnalyser();
+      meter.fftSize = 8192;
+      source.connect(meter);
+      try {
+        await new Promise(resolve => setTimeout(resolve, 250));
+        const recent = new Float32Array(meter.fftSize);
+        meter.getFloatTimeDomainData(recent);
+        amplitude = Math.min(audio.volume, rms(recent) / 0.08);
+      } finally { source.disconnect(meter); }
+    }
+    const capture = async (): Promise<DelayEstimate> => {
+      // Capture both channels in the same render blocks. The rendered reference
+      // gives us the sweep onset independently of permission and startup latency.
+      const rate = ctx.sampleRate, signal = method === "signal";
+      const length = rate * (MEASURE_SECONDS + (signal ? 0 : MAX_DELAY_SECONDS));
+      const ref = new Float32Array(length), mic = new Float32Array(length);
+      const input = ctx.createMediaStreamSource(stream), pair = ctx.createChannelMerger(2);
+      const node = ctx.createScriptProcessor(2048, 2, 1);
+      const test = ctx.createBufferSource();
+      const reference = signal ? test : source;
+      let fill = 0;
+      try {
+        reference.connect(pair, 0, 0);
+        input.connect(pair, 0, 1);
+        pair.connect(node);
+        node.onaudioprocess = ({ inputBuffer }) => {
+          const n = Math.min(length - fill, inputBuffer.length);
+          ref.set(inputBuffer.getChannelData(0).subarray(0, n), fill);
+          mic.set(inputBuffer.getChannelData(1).subarray(0, n), fill);
+          fill += n;
+        };
+        node.connect(ctx.destination);
+        if (signal) {
+          const samples = calibrationSignal(rate);
+          const buffer = ctx.createBuffer(1, samples.length, rate);
+          buffer.getChannelData(0).set(samples.map(v => audio.muted ? 0 : v * amplitude));
+          test.buffer = buffer;
+          test.connect(ctx.destination);
+          test.start(ctx.currentTime + 0.25);
+        }
+        const deadline = performance.now() + (length / rate + 3) * 1000;
+        while (fill < length && performance.now() < deadline) {
+          await new Promise(r => setTimeout(r, 50));
+          if (audio.src !== initialSrc || (audio.sinkId ?? "") !== sink || (signal && (!audio.paused || audio.muted || audio.volume < amplitude))) {
+            throw Error("Playback changed during measurement");
+          }
+        }
+        if (fill < length) return { ok: false, reason: "short", message: "Microphone capture interrupted" };
+      } finally {
+        node.onaudioprocess = null;
+        if (test.buffer) test.stop();
+        reference.disconnect(pair);
+        for (const n of [test, input, pair, node]) n.disconnect();
+      }
+      if (signal) {
+        const onset = ref.findIndex(v => v !== 0);
+        return estimateSignal(downsampleTo8k(onset < 0 ? new Float32Array() : mic.subarray(Math.max(0, onset - 1)), rate));
+      }
+      return estimateDelay(downsampleTo8k(ref, rate), downsampleTo8k(mic.subarray(MAX_DELAY_SECONDS * rate), rate));
     };
-    micNode.onaudioprocess = (e) => {
-      if (micFill >= micBuf.length) return;
-      const d = e.inputBuffer.getChannelData(0);
-      const n = Math.min(d.length, micBuf.length - micFill);
-      micBuf.set(d.subarray(0, n), micFill); micFill += n;
-      if (micFill >= micBuf.length) refEnd = refFill;
-    };
-    // The estimator needs a reference longer than the recording by the whole search window: record the
-    // reference alone for that long (pre-roll) before the microphone starts.
-    await new Promise((r) => setTimeout(r, MAX_DELAY_SECONDS * 1000));
-    micSource.connect(micNode); micNode.connect(silent);
-    const started = performance.now();
-    while (refEnd < 0 && performance.now() - started < (seconds + 3) * 1000) await new Promise((r) => setTimeout(r, 50));
-    refNode.onaudioprocess = null; micNode.onaudioprocess = null;
-    for (const n of [refNode, micNode, micSource, silent]) { try { n.disconnect(); } catch { /* already */ } }
-    try { source.disconnect(refNode); } catch { /* already */ }
-    if (refEnd < 0) return { ok: false, reason: "silent", message: WEAK_MESSAGE };
-    const t0 = performance.now();
-    const result = estimateDelay(downsampleTo8k(ref.subarray(0, refEnd), rate), downsampleTo8k(micBuf.subarray(0, micFill), rate));
-    return result.ok ? { ...result, cpuMs: performance.now() - t0 } : result;
+    return await (method === "signal" ? withMusicPaused(audio, capture, stillPlaying) : capture());
   } finally {
     for (const t of stream.getTracks()) t.stop();
   }
