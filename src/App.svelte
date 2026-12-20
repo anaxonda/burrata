@@ -235,6 +235,7 @@ import { ObservedWaveformCache, prepareObservedWaveformBinding, type PreparedObs
   import PlaybackQuality from "./PlaybackQuality.svelte";
   import PlayerOverflowMenu, { type OverflowItem } from "./PlayerOverflowMenu.svelte";
   import NpDisplayMenu from "./NpDisplayMenu.svelte";
+  import NpTimingMenu from "./NpTimingMenu.svelte";
   import { activePresetKey, allPresets, deletePreset as deleteNpPreset, findPreset, loadPartyDisplay, matchingPresetId, savePartyDisplay, parseUserPresets, renamePreset as renameNpPreset, savePreset as saveNpPreset, serializeUserPresets, type NpDisplayConfig } from "./lib/np-display";
   import OutputSelector from "./OutputSelector.svelte";
   import WebOfferBanner from "./WebOfferBanner.svelte";
@@ -461,7 +462,8 @@ import { ObservedWaveformCache, prepareObservedWaveformBinding, type PreparedObs
   import { preferAhead, streamGridForPlayback, trackWithStreamGrid } from "./lib/stream-grid";
   import { TempoLock, lockedAsEstimate } from "./lib/tempo-lock";
   import { createIdleHide, hideControlsKey, parseHideControls, type IdleHide } from "./lib/idle-hide";
-  import { nativeDelayOutput, recordFromHost, loadWebRecord, saveWebRecord, webDeviceKey, webSystemDelayMs, webAudioContext, measureInBrowser, canMeasureWithMic, deviceDelayMs as recordDeviceDelayMs, clampManual, INSECURE_MESSAGE, type OutputDelayRecord } from "./lib/output-delay";
+  import { acceptBlockReason, nativeDelayOutput, recordFromHost, loadWebRecord, saveWebRecord, webDeviceKey, webSystemDelayMs, webAudioContext, measureInBrowser, canMeasureWithMic, deviceDelayMs as recordDeviceDelayMs, clampManual, INSECURE_MESSAGE, type OutputDelayRecord } from "./lib/output-delay";
+  import { humanMessage } from "./lib/user-error";
   import { activeWebAudio } from "./lib/web-playback";
   import { androidOutputRoute, ensureAndroidMic } from "./lib/android-output";
   import { estimateTapDelay, periodicBeats, playClickTrack, CLICK_PERIOD_MS, TAPS_WANTED, type MeasureMethod } from "./lib/tap-delay";
@@ -1359,7 +1361,8 @@ import { radioMarking } from "./lib/radio-marking.svelte";
     if (location.protocol !== "https:") return INSECURE_MESSAGE;
     return outputDelay?.kind !== "web" || canMeasureWithMic() ? "" : INSECURE_MESSAGE;
   });
-  async function refreshOutputDelay() {
+  /** Returns whether the current route was read; with `surface` a failure is shown to the user. */
+  async function refreshOutputDelay(surface = false): Promise<boolean> {
     let record: OutputDelayRecord;
     try {
       if (nativeOutputDelay()) {
@@ -1372,7 +1375,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
       } else {
         record = loadWebRecord(localStorage, webDeviceKey(activeWebAudio()?.sinkId), "This browser", webSystemDelayMs(webAudioContext()));
       }
-    } catch { return; }
+    } catch (error) { if (surface) outputDelayError = humanMessage(error instanceof Error ? error.message : String(error)); return false; }
     const changed = !outputDelay || outputDelay.deviceKey !== record.deviceKey;
     outputDelay = record;
     if (changed) {
@@ -1388,6 +1391,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
       npBeatLatency = manual;
       if (manual !== record.manualAdjustMs || manual !== 0) void persistOutputDelay({ manualAdjustMs: manual });
     }
+    return true;
   }
   async function persistOutputDelay(patch: { manualAdjustMs?: number; measuredDelayMs?: number | null; method?: MeasureMethod; reset?: boolean }) {
     const current = outputDelay;
@@ -1404,7 +1408,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
         saveWebRecord(localStorage, next);
         outputDelay = next;
       }
-    } catch (error) { outputDelayError = error instanceof Error ? error.message : String(error); }
+    } catch (error) { outputDelayError = humanMessage(error instanceof Error ? error.message : String(error)); }
   }
   $effect(() => {
     const manual = npBeatLatency;
@@ -1422,7 +1426,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
   async function measureOutputDelayNow(method: "signal" | "music") {
     outputDelayBusy = true; outputDelayError = ""; outputDelayPending = null;
     try {
-      await refreshOutputDelay();
+      if (!(await refreshOutputDelay(true))) return;
       const measuredKey = outputDelay?.deviceKey ?? "";
       if (nativeOutputDelay()) {
         if (!(await ensureAndroidMic())) { outputDelayError = "Microphone access was not allowed — use the slider"; return; }
@@ -1437,16 +1441,17 @@ import { radioMarking } from "./lib/radio-marking.svelte";
       }
     } catch (error) {
       const text = error instanceof Error ? error.message : String(error);
-      outputDelayError = /denied|NotAllowed|Permission/i.test(text) ? "Microphone access was not allowed — use the slider" : text;
+      outputDelayError = /denied|NotAllowed|Permission/i.test(text) ? "Microphone access was not allowed — use the slider" : humanMessage(text);
     } finally { outputDelayBusy = false; }
   }
   async function acceptOutputDelay() {
     const pending = outputDelayPending;
     outputDelayPending = null;
     if (!pending) return;
-    await refreshOutputDelay();
-    // The route may have changed since the measurement: never store it against a different output.
-    if (pending.deviceKey && outputDelay && pending.deviceKey !== outputDelay.deviceKey) { outputDelayError = "The output changed since this was measured — measure again"; return; }
+    const refreshed = await refreshOutputDelay(true);
+    // The route may have changed (or be unknown) since the measurement: never store it against a different or unidentified output.
+    const blocked = acceptBlockReason(pending.deviceKey, refreshed, outputDelay?.deviceKey);
+    if (blocked) { outputDelayError = blocked; return; }
     await persistOutputDelay({ measuredDelayMs: pending.delayMs, method: pending.method });
   }
 
@@ -1578,6 +1583,8 @@ import { radioMarking } from "./lib/radio-marking.svelte";
   });
   const sideBySideCapable = $derived.by(() => sideBySideActive(true, phone, screenWidth));
   let showDisplayMenu = $state(false);
+  let showTimingMenu = $state(false);
+  function openTimingMenu(rect?: DOMRect | null) { displayMenuAnchor = rect ? { left: rect.left, top: rect.top, right: rect.right, bottom: rect.bottom, width: rect.width, height: rect.height } : null; showTimingMenu = true; }
   let displayMenuAnchor = $state<{ left: number; top: number; right: number; bottom: number; width: number; height: number } | null>(null);
   function openDisplayMenu(rect?: DOMRect | null) { displayMenuAnchor = rect ? { left: rect.left, top: rect.top, right: rect.right, bottom: rect.bottom, width: rect.width, height: rect.height } : null; showDisplayMenu = true; }
   function applyNpPreset(id: string) { const preset = findPreset(npUserPresets, id); if (!preset) return; applyNpConfig(preset.config); npActivePreset = preset.id; }
@@ -1673,6 +1680,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
     if (showFullNowPlaying && playingTrack && partyScreenAvailable) items.push({ id: "partyScreen", icon: "🎉", label: kioskOpen ? "Close party screen" : "Party screen", pressed: kioskOpen, onSelect: () => { if (kioskOpen) closeKiosk(); else void openPartyScreen(); } });
     if (showFullNowPlaying && playingTrack) items.push({ id: "translation", icon: "文", label: "Translate lyrics", onSelect: () => { void toggleLyricsTranslation(); } });
     if (showFullNowPlaying && playingTrack && !capabilities().guest) items.push({ id: "display", icon: "◐", label: "Display…", onSelect: () => openDisplayMenu(document.querySelector(".player-overflow-trigger")?.getBoundingClientRect() ?? null) });
+    if (showFullNowPlaying && playingTrack && !capabilities().guest) items.push({ id: "timing", icon: "⏱", label: "Timing & controls…", onSelect: () => openTimingMenu(document.querySelector(".player-overflow-trigger")?.getBoundingClientRect() ?? null) });
     if (playingTrack && !liveRadioPlayback && !playingRadioStation && !capabilities().guest) items.push({ id: "addBookmark", icon: "🔖", label: "Add bookmark", onSelect: () => { void addPlayingBookmark(playerPosition); } });
     return items;
   });
@@ -13656,7 +13664,8 @@ import { radioMarking } from "./lib/radio-marking.svelte";
   <NoteEditorHost />
   {#if bookmarksDialogTrack}<TrackBookmarksDialog track={bookmarksDialogTrack} {call} onPlay={bookmark => playTrackBookmark(bookmark)} onSave={savePlayingBookmark} onDelete={deletePlayingBookmark} onClose={() => bookmarksDialogTrack = null} />{/if}
   {#if bookmarkNoteEditor}<BookmarkEditDialog bookmark={bookmarkNoteEditor} focus="note" noteOnly onSave={savePlayingBookmark} onClose={() => bookmarkNoteEditor = null} />{/if}
-  {#if showDisplayMenu && (showFullNowPlaying || kioskOpen)}<NpDisplayMenu config={npConfig} presets={allPresets(npUserPresets)} activeId={npActiveId} canSideBySide={sideBySideCapable} latencyMs={npBeatLatency} onLatency={(ms) => { npBeatLatency = parseBeatLatency(ms); }} outputDelay={outputDelayControlProps} coverTint={npCoverTint} onCoverTint={(value) => { npCoverTint = parseCoverTintMode(value); }} spinMultiplier={npSpinMultiplier} onSpinMultiplier={(value) => { npSpinMultiplier = parseSpinMultiplier(value); }} hideControls={npHideControls} onHideControls={(value) => { npHideControls = value; }} beatInfo={npBeatInfo} onEnableLiveBpm={() => { settings.liveBpmEnabled = true; void saveSettingsFields(["liveBpmEnabled"], "Live playback estimate preference saved."); }} partyScreen={partyScreenAvailable ? { label: kioskOpen ? "Close party screen" : "Party screen", onOpen: () => { if (kioskOpen) closeKiosk(); else void openPartyScreen(); } } : undefined} anchorRect={displayMenuAnchor} onChange={applyNpConfig} onApplyPreset={applyNpPreset} onSavePreset={saveCurrentNpPreset} onRenamePreset={renameCurrentNpPreset} onDeletePreset={deleteCurrentNpPreset} onMoreSettings={openNowPlayingSettings} onClose={() => { showDisplayMenu = false; }} />{/if}
+  {#if showDisplayMenu && (showFullNowPlaying || kioskOpen)}<NpDisplayMenu config={npConfig} presets={allPresets(npUserPresets)} activeId={npActiveId} canSideBySide={sideBySideCapable} showFullArtwork={showFullArtwork} onShowFullArtworkChange={changeFullscreenArtworkFit} coverTint={npCoverTint} onCoverTint={(value) => { npCoverTint = parseCoverTintMode(value); }} spinMultiplier={npSpinMultiplier} onSpinMultiplier={(value) => { npSpinMultiplier = parseSpinMultiplier(value); }} anchorRect={displayMenuAnchor} onChange={applyNpConfig} onApplyPreset={applyNpPreset} onSavePreset={saveCurrentNpPreset} onRenamePreset={renameCurrentNpPreset} onDeletePreset={deleteCurrentNpPreset} onClose={() => { showDisplayMenu = false; }} />{/if}
+  {#if showTimingMenu && (showFullNowPlaying || kioskOpen)}<NpTimingMenu config={npConfig} latencyMs={npBeatLatency} onLatency={(ms) => { npBeatLatency = parseBeatLatency(ms); }} outputDelay={outputDelayControlProps} hideControls={npHideControls} onHideControls={(value) => { npHideControls = value; }} beatInfo={npBeatInfo} onEnableLiveBpm={() => { settings.liveBpmEnabled = true; void saveSettingsFields(["liveBpmEnabled"], "Live playback estimate preference saved."); }} partyScreen={partyScreenAvailable ? { label: kioskOpen ? "Close party screen" : "Party screen", onOpen: () => { if (kioskOpen) closeKiosk(); else void openPartyScreen(); } } : undefined} anchorRect={displayMenuAnchor} onChange={applyNpConfig} onMoreSettings={openNowPlayingSettings} onClose={() => { showTimingMenu = false; }} />{/if}
   {#if seekBookmarkRequest}<SeekBookmarkMenu request={seekBookmarkRequest} playerHeight={phoneNowPlaying ? 0 : playerHeight} onAdd={addPlayingBookmark} onSeek={(value) => void seekPlayer(value)} onSave={savePlayingBookmark} onDelete={deletePlayingBookmark} onClose={() => seekBookmarkRequest = null} />{/if}
   {#if infoSearchTarget}<TrackInfoSearch track={infoSearchTarget.track} candidate={infoSearchTarget.candidate} chapterTitle={infoSearchTarget.chapterTitle} onClose={() => (infoSearchTarget=null)} onCatalogSearch={openCatalogInfoSearch} onWebSearch={openWebInfoSearch} onOpenSource={openInfoSource} />{/if}
   {#if npSlimKeep && showFullNowPlaying && !npGridMode && npControlsHidden && playingTrack && !liveRadioPlayback && playerDuration > 0}

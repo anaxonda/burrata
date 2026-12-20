@@ -23,7 +23,8 @@ const group = (label: string) => q(`[role="radiogroup"][aria-label="${label}"]`)
 it("shows the sections: presets, background, cover, beat, layout and a More settings link", async () => {
   setup(); await tick();
   for (const name of ["Presets", "Background", "Cover", "Beat", "Layout"]) expect(q(`section[aria-label="${name}"]`)).toBeTruthy();
-  expect(byText("More settings…")).toBeTruthy();
+  // Display items only: nothing about timing, controls, party or settings.
+  for (const gone of ["More settings", "Party screen", "Output delay", "Fine adjustment", "Hide controls when idle", "slim seek bar", "Analyzing"]) expect(document.body.textContent).not.toContain(gone);
   expect(byText("Clean").getAttribute("aria-pressed")).toBe("true");
   expect(byText("Night").getAttribute("aria-pressed")).toBe("false");
 });
@@ -45,7 +46,6 @@ it("hides the grid and record rows when they do not apply, and side-by-side on n
   expect(document.querySelector('[aria-label="Record label"]')).toBeNull();
   expect(document.querySelector('[aria-label="Grid placement"]')).toBeNull();
   expect(document.body.textContent).not.toContain("Lyrics side by side");
-  expect(document.body.textContent).toContain("Keep a slim seek bar");
 });
 
 it("applies a preset, saves the current look under a name, and only saved presets can be renamed or deleted", async () => {
@@ -66,57 +66,6 @@ it("renames and deletes the active saved preset", async () => {
   expect(input.value).toBe("Night");
   input.value = "Late"; input.dispatchEvent(new Event("input", { bubbles: true })); await tick();
   byText("Rename").click(); expect(h.onRenamePreset).toHaveBeenCalledWith("u1", "Late");
-});
-
-it("More settings and the optional party entry close the menu after acting", async () => {
-  const h = setup({ activeId: null, partyScreen: { label: "Party screen", onOpen: () => h.onParty() } }); await tick();
-  expect(document.body.textContent).toContain("Custom");
-  byText("More settings…").click(); expect(h.onMoreSettings).toHaveBeenCalled(); expect(h.onClose).toHaveBeenCalled();
-  byText("Party screen").click(); expect(h.onParty).toHaveBeenCalled();
-});
-
-it("puts auto-hide and the slim seek bar in the Layout group and applies them live", async () => {
-  const onHideControls = vi.fn();
-  const h = setup({ hideControls: true, onHideControls }); await tick();
-  const layout = q('section[aria-label="Layout"]');
-  const hide = [...layout.querySelectorAll<HTMLInputElement>("label")].find(l => /Hide controls when idle/.test(l.textContent ?? ""))!.querySelector("input")!;
-  expect(hide.checked).toBe(true);
-  hide.click(); expect(onHideControls).toHaveBeenCalledWith(false);
-  const slim = [...layout.querySelectorAll("label")].find(l => /slim seek bar/.test(l.textContent ?? ""))!.querySelector("input")!;
-  slim.click(); expect(h.onChange).toHaveBeenCalledWith({ slimKeep: false });
-});
-
-it("says what Pulse and Ring follow, or that there is no beat info, instead of doing nothing silently", async () => {
-  const on = vi.fn();
-  setup({ config: { ...DEFAULT_NP_DISPLAY, ring: "subtle" }, beatInfo: { kind: "none" }, onEnableLiveBpm: on }); await tick();
-  expect(q(".dm-beatinfo").textContent).toMatch(/No beat info for this track yet/);
-  byText("Turn on live tempo").click(); expect(on).toHaveBeenCalled();
-});
-it("beat status variants and hidden when both effects are off", async () => {
-  setup({ config: { ...DEFAULT_NP_DISPLAY, pulse: "strong" }, beatInfo: { kind: "analyzing" } }); await tick();
-  expect(q(".dm-beatinfo").textContent).toMatch(/Analyzing/);
-  cleanup?.(); document.body.innerHTML = "";
-  setup({ beatInfo: { kind: "none" } }); await tick();
-  expect(document.querySelector(".dm-beatinfo")).toBeNull();
-  cleanup?.(); document.body.innerHTML = "";
-  setup({ config: { ...DEFAULT_NP_DISPLAY, ring: "strong" }, beatInfo: { kind: "tempo", bpm: 83 } }); await tick();
-  expect(q(".dm-beatinfo").textContent).toMatch(/83 BPM.*approximate/);
-});
-
-it("Visual delay slider spans -2 s to +2 s in 10 ms steps and applies live", async () => {
-  const onLatency = vi.fn();
-  setup({ latencyMs: 1800, onLatency }); await tick();
-  const range = q("#dm-visual-delay") as HTMLInputElement;
-  expect([range.min, range.max, range.step]).toEqual(["-2000", "2000", "10"]);
-  expect(q('label[for="dm-visual-delay"]').textContent).toMatch(/\+1\.80 s/);
-  range.value = "1500"; range.dispatchEvent(new Event("input", { bubbles: true }));
-  expect(onLatency).toHaveBeenCalledWith(1500);
-  byText("Reset").click(); expect(onLatency).toHaveBeenCalledWith(0);
-});
-
-it("says when the beat grid comes from this stream's own analysis", async () => {
-  setup({ config: { ...DEFAULT_NP_DISPLAY, ring: "subtle" }, beatInfo: { kind: "grid", origin: "stream" } }); await tick();
-  expect(q(".dm-beatinfo").textContent).toContain("Analysed beat grid (from this stream)");
 });
 
 it("Spin speed appears only for the Record cover, applies live and is part of the config", async () => {
@@ -141,4 +90,26 @@ it("wraps spin speed arrows past the step buttons with one radio tab stop", asyn
     expect(document.activeElement).toBe(radios[index]);
     expect(h.onChange).toHaveBeenLastCalledWith({ spinSpeed });
   }
+});
+
+it("every segmented radio group has one tab stop and arrow-key navigation", async () => {
+  const h = setup({ config: { ...DEFAULT_NP_DISPLAY, style: "record" } }); await tick();
+  const cover = group("Cover");
+  const radios = [...cover.querySelectorAll<HTMLButtonElement>('[role="radio"]')];
+  expect(radios.map(button => button.tabIndex)).toEqual([-1, 0]);
+  for (const g of document.querySelectorAll('[role="radiogroup"]')) {
+    expect([...g.querySelectorAll<HTMLButtonElement>('[role="radio"]')].filter(b => b.tabIndex === 0)).toHaveLength(1);
+  }
+  radios[1].focus();
+  document.activeElement!.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowLeft", bubbles: true }));
+  expect(document.activeElement).toBe(radios[0]);
+  expect(h.onChange).toHaveBeenLastCalledWith({ style: "square" });
+});
+
+it("Show full artwork lives in the Display menu", async () => {
+  const onShow = vi.fn();
+  setup({ showFullArtwork: false, onShowFullArtworkChange: onShow }); await tick();
+  const box = [...document.querySelectorAll("label")].find(l => /Show full artwork/.test(l.textContent ?? ""))!.querySelector("input")!;
+  expect(box.checked).toBe(false);
+  box.click(); expect(onShow).toHaveBeenCalledWith(true);
 });

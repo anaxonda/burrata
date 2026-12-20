@@ -165,10 +165,11 @@
 <svelte:document onvisibilitychange={() => pageHidden = document.visibilityState === "hidden"} />
 <svelte:window onkeydown={(event) => { if (event.key === "Escape" && !panelOpen && !event.defaultPrevented) { event.preventDefault(); onClose(); } }} />
 <section bind:this={view} class="now-playing-view" class:ambient={ambientBackground} class:side-by-side={sideBySide && Boolean(loadLyrics)} style:bottom={`${playerInset}px`} style:--player-inset={`${playerInset}px`} aria-label="Expanded Now Playing" tabindex="-1">
-  {#if onToggleImmersive || onShowFullArtworkChange || onOpenDisplay}
+  {#if onToggleImmersive || onOpenDisplay}
     <div class="fullscreen-corner">
-      {#if onOpenDisplay}<button type="button" class="artwork-fit-button display-button" aria-haspopup="dialog" onclick={(event) => onOpenDisplay?.(event.currentTarget.getBoundingClientRect())}>Display</button>{/if}
-      {#if onShowFullArtworkChange}<button type="button" class="artwork-fit-button" aria-pressed={showFullArtwork} onclick={() => onShowFullArtworkChange?.(!showFullArtwork)}>Show full artwork</button>{/if}
+      {#if onOpenDisplay}<button type="button" class="true-fullscreen-button display-button" aria-label="Display" title="Display" aria-haspopup="dialog" onclick={(event) => onOpenDisplay?.(event.currentTarget.getBoundingClientRect())}>
+        <svg viewBox="0 0 24 24" width="19" height="19" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><path d="M4 7h9m4 0h3M4 17h3m4 0h9M4 12h5m4 0h7"/><circle cx="15" cy="7" r="2"/><circle cx="9" cy="17" r="2"/><circle cx="11" cy="12" r="2"/></svg>
+      </button>{/if}
       {#if onToggleImmersive}
       <button type="button" class="true-fullscreen-button" aria-label={immersive ? "Exit true fullscreen" : "Enter true fullscreen"} aria-pressed={immersive} title={immersive ? "Exit true fullscreen (Escape)" : "Enter true fullscreen"} onclick={onToggleImmersive}>
         <svg viewBox="0 0 24 24" width="19" height="19" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><path d="M9 4H4v5m11-5h5v5M4 15v5h5m11-5v5h-5"/></svg>

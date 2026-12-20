@@ -1,8 +1,6 @@
 <script lang="ts">
-  import OutputDelayControl from "./OutputDelayControl.svelte";
-  import type { ComponentProps } from "svelte";
-  /**
-   * Now Playing "Display" menu: presets, background, cover, beat effects and layout in one place. Changes apply live (the parent owns the
+    /**
+   * Now Playing "Display" menu: display-related items only (presets, background, cover, beat grid and effects, lyrics layout, full artwork). Timing, controls and settings live in the ⋯ menu (NpTimingMenu). Changes apply live (the parent owns the
    * state). Popover on desktop, bottom sheet on phones (ActionSheet). Fine-tuning (spin speed, latency, grid zoom) stays in Settings.
    */
   import ActionSheet from "./ActionSheet.svelte";
@@ -12,23 +10,14 @@
   import { stepSpinMultiplier, spinMultiplierLabel, SPIN_MULTIPLIERS } from "./lib/np-appearance";
   import type { BackgroundMovement, BeatStrength, GridPlacement, GridVertical } from "./lib/np-appearance";
 
-  let { config, presets, activeId = null, canSideBySide = true, anchorRect = null, hideControls = true, onHideControls, spinMultiplier = 1, onSpinMultiplier, coverTint = "fullscreen", onCoverTint, latencyMs = 0, onLatency, outputDelay = null, beatInfo = null, onEnableLiveBpm, partyScreen, onChange, onApplyPreset, onSavePreset, onRenamePreset, onDeletePreset, onMoreSettings, onClose }: {
+  let { config, presets, activeId = null, canSideBySide = true, anchorRect = null, showFullArtwork = false, onShowFullArtworkChange, spinMultiplier = 1, onSpinMultiplier, coverTint = "fullscreen", onCoverTint, onChange, onApplyPreset, onSavePreset, onRenamePreset, onDeletePreset, onClose }: {
     config: NpDisplayConfig; presets: NpPreset[]; activeId?: string | null; canSideBySide?: boolean; anchorRect?: MenuAnchorRect | null;
-    /** Auto-hide of the playback controls in the artwork view (a separate stored setting, not part of presets). */
-    hideControls?: boolean; onHideControls?: (value: boolean) => void;
+    /** Show the whole cover instead of filling the view. */ showFullArtwork?: boolean; onShowFullArtworkChange?: (show: boolean) => void;
     /** Tint the player chrome with the cover colours (a device setting, not part of presets). */ coverTint?: CoverTintMode; onCoverTint?: (value: CoverTintMode) => void;
     /** Manual record speed: multiplier on the selected spin mode. */ spinMultiplier?: number; onSpinMultiplier?: (value: number) => void;
-    /** Visual delay in ms (positive = beat effects later), the same stored offset as Settings → Beat latency offset. */
-    latencyMs?: number; onLatency?: (ms: number) => void;
-    /** Output delay of the current device (system report, measurement) shown above the fine adjustment. */
-    outputDelay?: ComponentProps<typeof OutputDelayControl> | null;
-    /** What drives Pulse and Ring for the playing track; the menu says so instead of silently doing nothing. */
-    beatInfo?: { kind: "grid" | "live" | "tempo" | "analyzing" | "none"; bpm?: number | null; origin?: "library" | "stream" } | null; onEnableLiveBpm?: () => void;
-    /** "Party screen" entry (starts a party when none is running). */
-    partyScreen?: { label: string; onOpen: () => void };
     onChange: (patch: Partial<NpDisplayConfig>) => void;
     onApplyPreset: (id: string) => void; onSavePreset: (name: string) => void; onRenamePreset: (id: string, name: string) => void; onDeletePreset: (id: string) => void;
-    onMoreSettings: () => void; onClose: () => void;
+    onClose: () => void;
   } = $props();
 
   let naming = $state<"save" | "rename" | null>(null);
@@ -42,7 +31,7 @@
     if (naming === "save") onSavePreset(name); else if (userActive) onRenamePreset(userActive.id, name);
     naming = null; nameText = "";
   }
-  function navigateSpin(event: KeyboardEvent & { currentTarget: HTMLButtonElement }) {
+  function navigateRadio(event: KeyboardEvent & { currentTarget: HTMLButtonElement }) {
     const step = event.key === "ArrowRight" || event.key === "ArrowDown" ? 1
       : event.key === "ArrowLeft" || event.key === "ArrowUp" ? -1 : 0;
     if (!step) return;
@@ -61,7 +50,7 @@
 {#snippet seg<T extends string>(label: string, options: { value: T; label: string }[], value: T, pick: (value: T) => void, hint?: string)}
   <div class="dm-row" role="radiogroup" aria-label={label}>
     <span class="dm-label">{label}</span>
-    <span class="dm-seg">{#each options as option (option.value)}<button type="button" role="radio" aria-checked={value === option.value} class:on={value === option.value} onclick={() => pick(option.value)}>{option.label}</button>{/each}</span>
+    <span class="dm-seg">{#each options as option (option.value)}<button type="button" role="radio" tabindex={value === option.value ? 0 : -1} onkeydown={navigateRadio} aria-checked={value === option.value} class:on={value === option.value} onclick={() => pick(option.value)}>{option.label}</button>{/each}</span>
     {#if hint}<small>{hint}</small>{/if}
   </div>
 {/snippet}
@@ -104,7 +93,7 @@
             <span class="dm-label">Spin speed{#if spinMultiplier !== 1} <button type="button" class="dm-link dm-mult" title="Back to ×1" aria-label={`Speed ${spinMultiplierLabel(spinMultiplier)}, reset to ×1`} onclick={() => onSpinMultiplier?.(1)}>{spinMultiplierLabel(spinMultiplier)}</button>{/if}</span>
             <span class="dm-seg">
               <button type="button" class="dm-step" aria-label="Slower" title="Slower" disabled={config.spinSpeed === "still" || spinMultiplier <= SPIN_MULTIPLIERS[0]} onclick={() => onSpinMultiplier?.(stepSpinMultiplier(spinMultiplier, -1))}>−</button>
-              {#each [{ value: "still", label: "Still" }, { value: "record", label: "33⅓ rpm" }, { value: "bar", label: "One turn per bar" }, { value: "beat", label: "One turn per beat" }] as option (option.value)}<button type="button" role="radio" tabindex={config.spinSpeed === option.value ? 0 : -1} onkeydown={navigateSpin} aria-checked={config.spinSpeed === option.value} class:on={config.spinSpeed === option.value} onclick={() => onChange({ spinSpeed: option.value as NpDisplayConfig["spinSpeed"] })}>{option.label}</button>{/each}
+              {#each [{ value: "still", label: "Still" }, { value: "record", label: "33⅓ rpm" }, { value: "bar", label: "One turn per bar" }, { value: "beat", label: "One turn per beat" }] as option (option.value)}<button type="button" role="radio" tabindex={config.spinSpeed === option.value ? 0 : -1} onkeydown={navigateRadio} aria-checked={config.spinSpeed === option.value} class:on={config.spinSpeed === option.value} onclick={() => onChange({ spinSpeed: option.value as NpDisplayConfig["spinSpeed"] })}>{option.label}</button>{/each}
               <button type="button" class="dm-step" aria-label="Faster" title="Faster" disabled={config.spinSpeed === "still" || spinMultiplier >= SPIN_MULTIPLIERS[SPIN_MULTIPLIERS.length - 1]} onclick={() => onSpinMultiplier?.(stepSpinMultiplier(spinMultiplier, 1))}>+</button>
             </span>
           </div>
@@ -121,23 +110,6 @@
         {/if}
         {@render seg("Pulse", strengths, config.pulse, (value) => onChange({ pulse: value }))}
         {@render seg("Ring", strengths, config.ring, (value) => onChange({ ring: value }))}
-        {#if onLatency}
-          <div class="dm-row">
-            {#if outputDelay}<OutputDelayControl {...outputDelay} />{/if}
-            <label class="dm-label" for="dm-visual-delay">{outputDelay ? "Fine adjustment" : "Visual delay"} <output>{latencyMs > 0 ? "+" : ""}{(latencyMs / 1000).toFixed(2)} s</output></label>
-            <input id="dm-visual-delay" type="range" min="-2000" max="2000" step="10" value={latencyMs} aria-label="Visual delay" oninput={(event) => onLatency?.(Number(event.currentTarget.value))} />
-            <small>Added on top of the output delay for lyrics, Pulse, Ring and the beat grid: later (+) or earlier (−).{#if latencyMs !== 0} <button type="button" class="dm-link" onclick={() => onLatency?.(0)}>Reset</button>{/if}</small>
-          </div>
-        {/if}
-        {#if beatInfo && (config.pulse !== "off" || config.ring !== "off")}
-          <p class="dm-beatinfo" role="status" data-kind={beatInfo.kind}>
-            {#if beatInfo.kind === "grid"}{beatInfo.origin === "stream" ? "Analysed beat grid (from this stream)." : "Analysed beat grid."}
-            {:else if beatInfo.kind === "live"}Following the live tempo{beatInfo.bpm ? ` (${Math.round(beatInfo.bpm)} BPM)` : ""}.
-            {:else if beatInfo.kind === "tempo"}Live tempo {beatInfo.bpm ? `${Math.round(beatInfo.bpm)} BPM` : ""}: the beat position is approximate, so effects stay subtle.
-            {:else if beatInfo.kind === "analyzing"}No beat info for this track yet. Analyzing…
-            {:else}No beat info for this track yet, so Pulse and Ring have nothing to follow.{#if onEnableLiveBpm} <button type="button" class="dm-link" onclick={onEnableLiveBpm}>Turn on live tempo</button>{/if}{/if}
-          </p>
-        {/if}
       </section>
 
       <section aria-label="Layout">
@@ -145,14 +117,8 @@
         {#if canSideBySide}
           <label class="dm-check"><input type="checkbox" checked={config.sideBySide} onchange={(event) => onChange({ sideBySide: event.currentTarget.checked })} /><span>Lyrics side by side</span></label>
         {/if}
-        {#if onHideControls}<label class="dm-check"><input type="checkbox" checked={hideControls} onchange={(event) => onHideControls?.(event.currentTarget.checked)} /><span>Hide controls when idle</span></label>{/if}
-        <label class="dm-check"><input type="checkbox" checked={config.slimKeep} onchange={(event) => onChange({ slimKeep: event.currentTarget.checked })} /><span>Keep a slim seek bar when controls hide</span></label>
+        {#if onShowFullArtworkChange}<label class="dm-check"><input type="checkbox" checked={showFullArtwork} onchange={(event) => onShowFullArtworkChange?.(event.currentTarget.checked)} /><span>Show full artwork</span></label>{/if}
       </section>
-
-      <div class="dm-foot">
-        {#if partyScreen}<button type="button" class="dm-link" onclick={() => { partyScreen.onOpen(); onClose(); }}>{partyScreen.label}</button>{/if}
-        <button type="button" class="dm-link" onclick={() => { onMoreSettings(); onClose(); }}>More settings…</button>
-      </div>
     </div>
   {/snippet}
 </ActionSheet>
@@ -163,7 +129,6 @@
   h3 { margin: 0; font-size: 11px; letter-spacing: .12em; text-transform: uppercase; color: var(--muted); font-weight: 600; }
   .dm-row { display: grid; gap: 5px; }
   .dm-label { font-size: 13px; color: var(--text); }
-  .dm-row small { color: var(--muted); font-size: 12px; }
   .dm-mult { margin-left: 4px; font-variant-numeric: tabular-nums; }
   .dm-step { min-width: 36px; padding: 0 !important; }
   .dm-seg { display: flex; flex-wrap: wrap; gap: 4px; }
@@ -177,14 +142,9 @@
   .dm-actions .danger { color: var(--danger, #e5484d); }
   .dm-name { display: flex; gap: 6px; flex-wrap: wrap; }
   .dm-name input { flex: 1 1 140px; min-height: 36px; padding: 0 10px; border-radius: 8px; border: 1px solid var(--line); background: var(--surface); color: var(--text); font: inherit; }
-  .dm-beatinfo { margin: 0; font-size: 12px; color: var(--muted); line-height: 1.4; }
-  .dm-beatinfo .dm-link { padding: 0; min-height: 0; font-size: 12px; }
-  .dm-row input[type=range] { width: 100%; }
-  .dm-row output { color: var(--muted); font-variant-numeric: tabular-nums; margin-left: 6px; }
-  .dm-row small .dm-link { padding: 0; min-height: 0; font-size: 12px; }
-  .dm-check { display: flex; align-items: center; gap: 10px; min-height: 40px; font-size: 14px; }
-  .dm-check input { width: 18px; height: 18px; }
-  .dm-foot { display: flex; flex-wrap: wrap; gap: 6px 18px; padding-top: 4px; border-top: 1px solid var(--line); }
+  /* The global label rule stacks its children and adds a margin; a toggle row is left-aligned and compact. */
+  .dm .dm-check { display: flex; flex-direction: row; align-items: center; justify-content: flex-start; text-align: left; gap: 10px; min-height: 32px; margin: 0; font-size: 14px; color: var(--text); cursor: pointer; }
+  .dm-check input { width: 18px; height: 18px; flex: none; margin: 0; }
   .dm-link { background: transparent; border: 0; padding: 10px 0; min-height: 40px; color: var(--accent); font: inherit; cursor: pointer; text-decoration: underline; text-underline-offset: .2em; }
   :global(.app-shell.light) .dm :is(.dm-seg button.on, .dm-chip.on) { color: #fff; }
   button:focus-visible, input:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }

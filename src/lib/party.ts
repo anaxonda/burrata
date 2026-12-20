@@ -1,6 +1,7 @@
 /** Party mode (item 73c): shared types and helpers for the guest view, the host panel and the kiosk. */
 import { call, capabilities } from "./api";
 import { transport } from "./transport";
+import { humanMessage } from "./user-error";
 
 /** The online sources a party guest may search (the server allow-lists the same ids; Spotify and Soulseek stay the host's). */
 export const GUEST_SEARCH_SOURCES: { id: string; name: string; kinds?: string[] }[] = [
@@ -136,7 +137,7 @@ export function partyTool<T>(tool: string, args: Record<string, unknown> = {}): 
 }
 
 export function errorText(failure: unknown, fallback: string): string {
-  return typeof failure === "string" ? failure : failure instanceof Error ? failure.message : fallback;
+  return humanMessage(typeof failure === "string" ? failure : failure instanceof Error ? failure.message : fallback);
 }
 
 /** "2 of 3 queued". */
