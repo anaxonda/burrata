@@ -472,6 +472,46 @@ impl ObservedAnalysis {
         persist_stream_analysis_record(&self.store, &saved)
     }
 
+    // Once the file decoder has verified the whole resource, release the
+    // fallback PCM lanes and avoid a second analysis at playback EOF.
+    pub(crate) fn complete_ahead(
+        &self,
+        generation: u64,
+        source_id: &str,
+        record: &WholeTrackAnalysis,
+    ) {
+        let Ok(identity) = record.resource.cache_identity() else {
+            return;
+        };
+        if self.cache_record(record.clone()).is_err() {
+            return;
+        }
+        if let Ok(mut captures) = self.captures.lock() {
+            if let Some(active) = captures.get(&generation) {
+                if active.resource_identity == identity {
+                    active.cancel.send_replace(true);
+                    captures.remove(&generation);
+                }
+            }
+        }
+        if let AnalysisResource::Stream {
+            provider,
+            recording_id,
+            ..
+        } = &record.resource
+        {
+            self.emit_stream_update(
+                generation,
+                recording_id,
+                provider,
+                source_id,
+                &record.resource,
+                "completed",
+                Some(record),
+            );
+        }
+    }
+
     pub fn cached_resource(&self, resource: &AnalysisResource) -> Option<WholeTrackAnalysis> {
         self.cache.lock().ok()?.get(resource).cloned()
     }
@@ -598,12 +638,20 @@ impl ObservedAnalysis {
         // A generation may be reused by a resolver refresh. Revoke any prior
         // capture/result for it before binding a new source owner.
         self.cancel_generation(generation);
-        if let Some(record) = self
+        let cached = self
             .cache
             .lock()
             .ok()
-            .and_then(|cache| cache.get(&resource).cloned())
-        {
+            .and_then(|cache| cache.get_for_duration(&resource, duration).cloned());
+        tap.ahead.register(
+            generation,
+            candidate.map(|c| c.id.as_str()).unwrap_or_default(),
+            resource.clone(),
+            duration,
+            Arc::downgrade(self),
+            cached.as_ref(),
+        );
+        if let Some(record) = cached {
             if let Some(candidate) = candidate {
                 self.emit_stream_update(
                     generation,

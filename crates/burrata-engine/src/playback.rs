@@ -4889,12 +4889,13 @@ impl PlaybackService {
         let state = self.inner.state.lock().unwrap_or_else(|e| e.into_inner());
         let generation = state.generation;
         drop(state);
-        self.inner.output.tap().waveform_snapshot_range(
-            generation,
-            start_seconds,
-            duration_seconds,
-            1200,
-        )
+        let tap = self.inner.output.tap();
+        let mut result =
+            tap.waveform_snapshot_range(generation, start_seconds, duration_seconds, 1200)?;
+        if start_seconds == 0.0 {
+            result.ahead = tap.ahead.preview(generation, duration_seconds);
+        }
+        Ok(result)
     }
 
     fn snapshot_without_queue(&self) -> Value {
