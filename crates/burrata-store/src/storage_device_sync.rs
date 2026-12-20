@@ -98,7 +98,7 @@ fn cursor(sender: &str, stream: &str, origin: &str) -> String {
     format!("@2:{sender}:{stream}:{origin}")
 }
 
-/// Most device and removal records one store keeps (a relay cannot flood it).
+/// Most live device and removal records one store keeps (a relay cannot flood it).
 pub const MAX_DEVICE_RECORDS: i64 = 64;
 pub const CATEGORY_LIBRARY: &str = "library";
 pub const CATEGORY_CONNECTIONS: &str = "connections";
@@ -1691,7 +1691,7 @@ impl Store {
                 {
                     let held: i64 = tx
                         .query_row(
-                            "SELECT COUNT(*) FROM sync_records WHERE kind IN (?1,?2)",
+                            "SELECT COUNT(*) FROM sync_records WHERE kind IN (?1,?2) AND deleted=0",
                             params![KIND_DEVICE, KIND_REMOVAL],
                             |r| r.get(0),
                         )
@@ -1700,7 +1700,7 @@ impl Store {
                         // Make room by dropping the oldest record nobody confirmed.
                         let mut stmt = tx
                             .prepare(
-                                "SELECT kind,key FROM sync_records WHERE kind IN (?1,?2) ORDER BY hlc",
+                                "SELECT kind,key FROM sync_records WHERE kind IN (?1,?2) AND deleted=0 ORDER BY hlc",
                             )
                             .map_err(err)?;
                         let all: Vec<(String, String)> = stmt
@@ -3824,7 +3824,7 @@ impl Store {
         let me = sync_device_id_in(&conn)?;
         let cutoff = chrono::Utc::now().timestamp_millis() - max_age_ms;
         let mut stmt = conn
-            .prepare("SELECT kind,key,hlc FROM sync_records WHERE kind IN (?1,?2)")
+            .prepare("SELECT kind,key,hlc FROM sync_records WHERE kind IN (?1,?2) AND deleted=0")
             .map_err(err)?;
         let rows: Vec<(String, String, String)> = stmt
             .query_map(params![KIND_DEVICE, KIND_REMOVAL], |r| {
@@ -7858,6 +7858,68 @@ mod tests {
         let hlc = a.sync_record(KIND_DEVICE, "me").unwrap().unwrap().0;
         let (wall, counter, _) = parse_hlc(&hlc).expect("the next local clock still parses");
         assert!(counter < 10 && wall - now < 60_000, "{hlc}");
+    }
+
+    #[test]
+    fn category_v2_membership_cleanup_cannot_erase_a_deletion() {
+        let (_dir, store) = open();
+        let origin = "member";
+        let old = format_hlc(1_700_000_000_000, 0, origin);
+        let deleted = format_hlc(1_700_000_000_000, 1, origin);
+        {
+            let conn = store.lock_connection().unwrap();
+            write_record(
+                &conn,
+                KIND_REMOVAL,
+                "forgotten",
+                &deleted,
+                origin,
+                true,
+                "",
+                &Value::Null,
+            )
+            .unwrap();
+        }
+        // Neither age-based expiry nor making room for a new member may
+        // remove evidence that a certificate was withdrawn.
+        store.sync_expire_unconfirmed(1_000).unwrap();
+        let records: Vec<_> = (0..=MAX_DEVICE_RECORDS)
+            .map(|n| {
+                let key = format!("device-{n}");
+                SyncOp {
+                    kind: KIND_DEVICE.into(),
+                    key: key.clone(),
+                    origin: key.clone(),
+                    hlc: format_hlc(1_700_000_000_001, 0, &key),
+                    delivery: None,
+                    base: None,
+                    deleted: false,
+                    payload: json!({}),
+                }
+            })
+            .collect();
+        store.sync_apply_with(&records, &all(), false).unwrap();
+        assert_eq!(
+            store.sync_records_of_kind(KIND_DEVICE).unwrap().len() as i64,
+            MAX_DEVICE_RECORDS
+        );
+        let stale = SyncOp {
+            delivery: None,
+            base: None,
+            kind: KIND_REMOVAL.into(),
+            key: "forgotten".into(),
+            hlc: old,
+            origin: origin.into(),
+            deleted: false,
+            payload: json!({}),
+        };
+        assert_eq!(
+            store
+                .sync_apply_with(&[stale], &all(), false)
+                .unwrap()
+                .stale,
+            1
+        );
     }
 
     #[test]
