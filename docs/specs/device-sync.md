@@ -138,6 +138,19 @@ fingerprint, owner token) in the platform store; the responder is stateless apar
   copies cannot replace them. A newer deliberate library restore wins normally. History session
   deletions are permanent even if a peer collects the same old session under a later HLC.
 
+- History tombstones carry a null payload from creation. Each compaction pass examines at
+  most 2,000 candidate records in one transaction and persists the last clock, kind and key.
+  A pass can compact zero rows before reaching the end. Later passes wrap and revisit skipped
+  records. Collection uses a partial index excluding compacted evidence.
+- For a UUID session and 32-character device id, estimate roughly 550–830 bytes per compacted
+  deletion including the replica, delivery row and indexes. The partial tombstone index now
+  excludes compacted rows on new installations. Older databases retaining the previous index
+  may still use roughly 600–900 bytes. These estimates exclude WAL and free pages.
+
+**Future work.** Introduce a 128 MiB soft budget per profile and a protocol for authoritative
+checkpoints or retired origin generations. Require stale replicas to resynchronize before
+discarding their deletion evidence. Age or size alone cannot safely authorize eviction.
+
 ## 6. Wire protocol
 
 Tool `device_sync_peer` runs over the existing owner-authenticated `POST /v1/call` with scope

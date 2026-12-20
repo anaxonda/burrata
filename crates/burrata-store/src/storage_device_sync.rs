@@ -234,6 +234,8 @@ pub(super) fn initialize(conn: &Connection) -> Result<()> {
             deleted INTEGER NOT NULL DEFAULT 0,fp TEXT NOT NULL DEFAULT '',payload TEXT NOT NULL DEFAULT 'null',
             PRIMARY KEY(kind,key));
          CREATE INDEX IF NOT EXISTS sync_records_hlc ON sync_records(hlc);
+         CREATE INDEX IF NOT EXISTS sync_records_collect ON sync_records(kind,key)
+            WHERE fp<>'compacted';
          CREATE TABLE IF NOT EXISTS sync_outbox(
             seq INTEGER PRIMARY KEY AUTOINCREMENT,kind TEXT NOT NULL,key TEXT NOT NULL,
             origin TEXT NOT NULL,stream TEXT NOT NULL, UNIQUE(kind,key));
@@ -809,7 +811,7 @@ impl Store {
                 crate::android_sync_io::sample_collect_detail("collect_existing_fingerprints");
             let conn = self.lock_read_connection()?;
             let mut stmt = conn
-                .prepare("SELECT kind,key,fp,deleted FROM sync_records WHERE kind IN (SELECT value FROM json_each(?1))")
+                .prepare("SELECT kind,key,fp,deleted FROM sync_records INDEXED BY sync_records_collect WHERE fp<>'compacted' AND kind IN (SELECT value FROM json_each(?1))")
                 .map_err(err)?;
             let rows = stmt
                 .query_map(
@@ -1315,11 +1317,11 @@ impl Store {
         let conn = self.lock_connection()?;
         let mut stmt = conn
             .prepare(
-                "SELECT kind,key,hlc,payload FROM sync_records WHERE deleted=1 ORDER BY hlc DESC",
+                "SELECT kind,key,hlc,payload FROM sync_records WHERE deleted=1 AND fp<>'compacted' AND hlc>=?1 AND kind<>?2 ORDER BY hlc DESC",
             )
             .map_err(err)?;
         let rows = stmt
-            .query_map([], |r| {
+            .query_map(params![format_hlc(cutoff, 0, ""), KIND_HISTORY], |r| {
                 Ok((
                     r.get::<_, String>(0)?,
                     r.get::<_, String>(1)?,
@@ -1445,7 +1447,9 @@ impl Store {
         let mut peers: Vec<SyncPeer> = Vec::new();
         // Read link categories and acknowledgements under the
         // same writer as compaction, including concurrent reactivation.
-        let conn = self.lock_connection()?;
+        const BATCH: usize = 2000;
+        let mut writer = self.lock_connection()?;
+        let conn = writer.transaction().map_err(err)?;
         for p in Self::sync_peers_in(&conn)? {
             if p.state == "active" || meta_get(&conn, &format!("removed:{}", p.peer_id))?.is_none()
             {
@@ -1459,28 +1463,52 @@ impl Store {
         // the optional index can't be added, the original scan still works.
         let _ = conn.execute_batch(
             "CREATE INDEX IF NOT EXISTS sync_records_tombstones_hlc
-             ON sync_records(hlc) WHERE deleted=1;",
+             ON sync_records(hlc,kind,key) WHERE deleted=1 AND fp<>'compacted';",
         );
+        // Move past unacknowledged rows as well. Wrap at the end to
+        // reconsider keys that have since become eligible.
+        let after: (String, String, String) = meta_get(&conn, "compact-after")?
+            .map(|s| serde_json::from_str(&s).map_err(err))
+            .transpose()?
+            .unwrap_or_default();
         let mut stmt = conn
             .prepare(
-                "SELECT r.kind,r.key,r.hlc,r.origin,o.seq FROM sync_records r JOIN sync_outbox o ON o.kind=r.kind AND o.key=r.key WHERE r.deleted=1 AND r.fp<>'compacted'",
+                "SELECT r.kind,r.key,r.hlc,r.origin,o.seq FROM sync_records r
+                 CROSS JOIN sync_outbox o ON o.kind=r.kind AND o.key=r.key
+                 WHERE r.deleted=1 AND r.fp<>'compacted' AND (r.hlc,r.kind,r.key)>(?1,?2,?3)
+                 AND r.hlc<?4 ORDER BY r.hlc,r.kind,r.key LIMIT ?5",
             )
             .map_err(err)?;
         let dead = stmt
-            .query_map([], |r| {
-                Ok((
-                    r.get::<_, String>(0)?,
-                    r.get::<_, String>(1)?,
-                    r.get::<_, String>(2)?,
-                    r.get::<_, String>(3)?,
-                    r.get::<_, i64>(4)?,
-                ))
-            })
+            .query_map(
+                params![
+                    after.0,
+                    after.1,
+                    after.2,
+                    format_hlc(cutoff.clamp(0, 9_999_999_999_999), 0, ""),
+                    BATCH
+                ],
+                |r| {
+                    Ok((
+                        r.get::<_, String>(0)?,
+                        r.get::<_, String>(1)?,
+                        r.get::<_, String>(2)?,
+                        r.get::<_, String>(3)?,
+                        r.get::<_, i64>(4)?,
+                    ))
+                },
+            )
             .map_err(err)?
             .collect::<std::result::Result<Vec<_>, _>>()
             .map_err(err)?;
         drop(stmt);
         let sender = sync_device_id_in(&conn)?;
+        let next = if dead.len() == BATCH {
+            let (kind, key, hlc, _, _) = &dead[BATCH - 1];
+            (hlc.clone(), kind.clone(), key.clone())
+        } else {
+            Default::default()
+        };
         let mut removed = 0;
         for (kind, key, hlc, origin, seq) in dead {
             let name = stream(&kind, &key, true);
@@ -1499,6 +1527,14 @@ impl Store {
                     .map_err(err)?;
             }
         }
+        if next != after {
+            meta_set(
+                &conn,
+                "compact-after",
+                &serde_json::to_string(&next).map_err(err)?,
+            )?;
+        }
+        conn.commit().map_err(err)?;
         Ok(removed)
     }
 
@@ -8162,5 +8198,41 @@ mod tests {
         op.payload = json!({"track":"legacy"});
         b.sync_apply(&[op], &all()).unwrap();
         assert!(tomb(&b).payload.is_null());
+    }
+
+    #[test]
+    fn rr3_compact_resumes_after_bounded_batch() {
+        let (_d, a) = open();
+        a.sync_peer_activate("b", "B", &[CATEGORY_LIBRARY.into()], "initiator")
+            .unwrap();
+        {
+            let mut conn = a.lock_connection().unwrap();
+            let tx = conn.transaction().unwrap();
+            for i in 0..2001 {
+                write_record(
+                    &tx,
+                    KIND_HISTORY,
+                    &i.to_string(),
+                    &format_hlc(1, i, "peer"),
+                    "peer",
+                    true,
+                    "",
+                    &Value::Null,
+                )
+                .unwrap();
+            }
+            tx.commit().unwrap();
+        }
+        assert_eq!(a.sync_compact_at(i64::MAX).unwrap(), 2000);
+        assert_eq!(a.sync_compact_at(i64::MAX).unwrap(), 1);
+        assert_eq!(a.sync_compact_at(i64::MAX).unwrap(), 0);
+    }
+    #[test]
+    fn rr3_collection_never_decodes_compacted_keys() {
+        let (_d, a) = open();
+        history(&a);
+        // Non-UTF8 sentinel makes an accidental String decode fail.
+        a.lock_connection().unwrap().execute("INSERT INTO sync_records(kind,key,hlc,origin,deleted,fp) VALUES(?1,CAST(X'FF' AS TEXT),'old','peer',1,'compacted')",[KIND_HISTORY]).unwrap();
+        a.sync_collect().unwrap();
     }
 }
