@@ -159,6 +159,18 @@ async fn sync_all(nodes: &[&Node]) {
     }
 }
 
+/// A protocol 2 receipt is scoped to the sending hop, stream and original author.
+fn receipt(receiver: &Node, sender: &Node, stream: &str, origin: &Node) -> i64 {
+    let sender_id = sender.sync().device_id().unwrap();
+    let origin_id = origin.sync().device_id().unwrap();
+    receiver
+        .store()
+        .sync_vv_for(&sender_id)
+        .unwrap()
+        .get(&format!("@2:{sender_id}:{stream}:{origin_id}"))
+        .map_or(0, |seq| seq.parse().unwrap())
+}
+
 fn peer_state(node: &Node, name: &str) -> String {
     node.sync().status().unwrap()["peers"]
         .as_array()
@@ -489,15 +501,18 @@ async fn device_sync_replays_liked_songs_on_the_first_upgraded_exchange() {
         .store()
         .sync_select_favorites(&json!({"favoritesPlaylistId": playlist}))
         .unwrap();
-    // A legacy receiver acknowledged newer library entries, not this choice.
-    let mut stale = desktop.store().sync_vv().unwrap();
-    stale.retain(|key, _| !key.starts_with("@2:"));
+    // Preserve the phone's library progress but omit the Liked Songs receipt.
+    let desktop_id = desktop.sync().device_id().unwrap();
+    let mut stale = phone.store().sync_vv_for(&desktop_id).unwrap();
+    stale.remove(&format!("@2:{desktop_id}:liked_songs:{desktop_id}"));
+    assert!(!stale.is_empty());
     desktop
         .store()
         .sync_peer_progress(&peer_id, Some(&stale), 0, None)
         .unwrap();
     let synced = desktop.sync().sync_now(Some(&phone.name)).await.unwrap();
     assert_eq!(synced["peers"][0]["ok"], true);
+    assert!(receipt(&phone, &desktop, "liked_songs", &desktop) > 0);
     assert!(
         phone
             .store()
@@ -3403,6 +3418,8 @@ async fn hub_connection_permission_withholds_envelopes_and_replays_after_library
     phone.sync().approve_device("Desktop").await.unwrap();
     let phone_id = phone.sync().device_id().unwrap();
     let envelope = format!("slskd/{phone_id}");
+    let sealed_before = receipt(&phone, &hub, "sealed_secret", &desktop);
+    let notes_before = receipt(&phone, &hub, "note", &desktop);
     set_peer_connections(&hub, "Phone", false);
     desktop
         .keyring
@@ -3443,9 +3460,15 @@ async fn hub_connection_permission_withholds_envelopes_and_replays_after_library
             .0
             > envelope_clock
     );
+    assert!(receipt(&phone, &hub, "note", &desktop) > notes_before);
+    assert_eq!(
+        receipt(&phone, &hub, "sealed_secret", &desktop),
+        sealed_before
+    );
     set_peer_connections(&hub, "Phone", true);
     // Only the recipient exchanges, so the fixture exercises relay replay.
     sync_all(&[&phone]).await;
+    assert!(receipt(&phone, &hub, "sealed_secret", &desktop) > sealed_before);
     assert_eq!(
         phone
             .store()
@@ -3765,6 +3788,7 @@ async fn legacy_peer_cannot_send_or_receive_withheld_library_and_can_upgrade_in_
         .sync_ops_for(&Default::default(), &cats(all()), 10)
         .unwrap();
     let exchange = json!({"op":"exchange","from":phone_id,"vv":{},"ops":ops});
+    let before = receipt(&desktop, &phone, "note", &phone);
     for enabled in [false, true] {
         set_peer_sync_permissions(&desktop, "Phone", enabled, true);
         let error = client
@@ -3772,6 +3796,7 @@ async fn legacy_peer_cannot_send_or_receive_withheld_library_and_can_upgrade_in_
             .await
             .unwrap_err();
         assert!(error.to_string().contains("incompatible sync version"));
+        assert_eq!(receipt(&desktop, &phone, "note", &phone), before);
         assert!(desktop
             .store()
             .get_note("artist", "name:phone")
@@ -3780,6 +3805,8 @@ async fn legacy_peer_cannot_send_or_receive_withheld_library_and_can_upgrade_in_
     }
 
     sync_all(&[&phone]).await;
+    assert!(receipt(&desktop, &phone, "note", &phone) > before);
+    assert!(receipt(&phone, &desktop, "note", &desktop) > 0);
     assert!(phone
         .store()
         .get_note("artist", "name:desktop")
