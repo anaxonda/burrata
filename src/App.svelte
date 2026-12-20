@@ -1379,7 +1379,8 @@ import { radioMarking } from "./lib/radio-marking.svelte";
   });
   $effect(() => {
     if (!playingTrack) return;
-    void refreshOutputDelay();
+    // untrack: outside the native app refresh runs synchronously and reads/writes outputDelay, which would re-trigger this effect forever.
+    untrack(() => { void refreshOutputDelay(); });
     const timer = setInterval(() => { if (!document.hidden) void refreshOutputDelay(); }, 15000);
     return () => clearInterval(timer);
   });

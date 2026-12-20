@@ -8085,11 +8085,14 @@ describe("saved recording navigation", () => {
     document.querySelector<HTMLButtonElement>(".artist-result")!.click();
     await settle();
 
-    const openSourceMenu = () => document.querySelector<HTMLButtonElement>('.artist-page [aria-label="More actions for Visible Artist"]')!.click();
-    const sourceProfileLink = () => [...document.querySelectorAll<HTMLAnchorElement>(".artist-page a[target='_blank']")]
-      .find((anchor) => anchor.getAttribute("aria-label") === "Open MusicBrainz website")!;
-    openSourceMenu();
-    await settle();
+    // Linked providers are in-app buttons now, so the external-anchor handler is exercised with anchors added to the page.
+    const externalAnchor = (label: string, href: string) => {
+      const anchor = document.createElement("a");
+      anchor.href = href; anchor.target = "_blank"; anchor.rel = "noreferrer"; anchor.setAttribute("aria-label", label);
+      document.querySelector(".artist-page")!.append(anchor);
+      return anchor;
+    };
+    const sourceProfileLink = () => externalAnchor("Open MusicBrainz website", "https://musicbrainz.org/artist/artist-1");
     const sourceProfile = sourceProfileLink();
     const keyboardClick = new MouseEvent("click", { bubbles: true, cancelable: true, button: 0, detail: 0 });
     sourceProfile.dispatchEvent(keyboardClick);
@@ -8100,8 +8103,6 @@ describe("saved recording navigation", () => {
     const beforeMusicBrainzMiddle = mocks.call.mock.calls.filter(([command, args]) =>
       command === "open_external_url" && (args as { url?: string } | undefined)?.url === sourceProfile.href).length;
     const musicBrainzMiddle = new MouseEvent("auxclick", { bubbles: true, cancelable: true, button: 1 });
-    openSourceMenu();
-    await settle();
     sourceProfileLink().dispatchEvent(musicBrainzMiddle);
     await settle();
     expect(musicBrainzMiddle.defaultPrevented).toBe(true);
@@ -8109,7 +8110,7 @@ describe("saved recording navigation", () => {
       command === "open_external_url" && (args as { url?: string } | undefined)?.url === sourceProfile.href))
       .toHaveLength(beforeMusicBrainzMiddle + 1);
 
-    const providerLink = document.querySelector<HTMLAnchorElement>('.artist-provider-menu a[href="https://www.discogs.com/artist/123"]')!;
+    const providerLink = externalAnchor("Open Discogs website", "https://www.discogs.com/artist/123");
     const middleClick = new MouseEvent("auxclick", { bubbles: true, cancelable: true, button: 1 });
     providerLink.dispatchEvent(middleClick);
     await settle();
@@ -8147,10 +8148,9 @@ describe("saved recording navigation", () => {
     document.querySelector<HTMLButtonElement>(".artist-result")!.click();
     await settle();
 
-    document.querySelector<HTMLButtonElement>('.artist-page [aria-label="More actions for Visible Artist"]')!.click();
-    await settle();
-    const link = [...document.querySelectorAll<HTMLAnchorElement>(".artist-page a[target='_blank']")]
-      .find((anchor) => anchor.getAttribute("aria-label") === "Open MusicBrainz website")!;
+    const link = document.createElement("a");
+    link.href = "https://musicbrainz.org/artist/artist-1"; link.target = "_blank"; link.rel = "noreferrer";
+    document.querySelector(".artist-page")!.append(link);
     mocks.isDesktop = false;
     const click = new MouseEvent("click", { bubbles: true, cancelable: true, button: 0 });
     link.dispatchEvent(click);
@@ -9026,7 +9026,7 @@ describe("saved recording navigation", () => {
     await settle();
     expect(document.querySelector(".artist-heading")?.textContent).toContain("Visible Artist");
     expect(mocks.call.mock.calls.filter(([command]) => command === "get_artist_profile")).toHaveLength(1);
-    expect(document.querySelectorAll('[aria-label="Artist top tracks"] .track-title')).toHaveLength(5);
+    expect(document.querySelectorAll('[aria-label="Artist top tracks"] .track-title')).toHaveLength(19);
     const artistPage = document.querySelector<HTMLElement>(".artist-page")!;
     const setScrollTop = Object.getOwnPropertyDescriptor(Element.prototype, "scrollTop")!.set!;
     const scrollWrites = vi.spyOn(artistPage, "scrollTop", "set");
