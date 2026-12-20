@@ -268,5 +268,35 @@
     "wait": 600
    }
   ]
+ },
+ {
+  "name": "tracks-select",
+  "steps": [
+   {
+    "clickText": [
+     "button,a,li,[role=button],[role=tab]",
+     "Tracks"
+    ],
+    "wait": 1500
+   },
+   {
+    "eval": "document.querySelector('.start-selection')?.click(); document.querySelectorAll('.shared-track-list li')[1]?.click()",
+    "wait": 1000
+   }
+  ]
+ },
+ {
+  "name": "search-typed",
+  "steps": [
+   {
+    "click": ".phone-tab[aria-label='Search'], [aria-label='Search']",
+    "wait": 1000
+   },
+   {
+    "eval": "(()=>{const i=document.querySelector('main input, input[type=search], input[placeholder*=Track]'); if(!i) return 'noinput'; i.focus(); i.value='aurora'; i.dispatchEvent(new Event('input',{bubbles:true})); i.dispatchEvent(new KeyboardEvent('keydown',{key:'Enter',bubbles:true})); i.form?.requestSubmit?.(); return 'ok'})()",
+    "print": true,
+    "wait": 2500
+   }
+  ]
  }
 ]
