@@ -3,7 +3,7 @@
 //! `burrata_engine::output_delay`). `get_output_delay` reads the current
 //! device (system report + stored measurement and manual adjustment),
 //! `set_output_delay` stores them, `measure_output_delay` listens with the
-//! microphone while music plays and returns the result without saving it.
+//! microphone during test sweeps or music and returns the result without saving it.
 use crate::{args::present, BoxFuture, CommandError, ErrorCode, ServiceCtx};
 use burrata_engine::output_delay as od;
 use serde_json::{json, Value};
@@ -127,9 +127,9 @@ pub(super) fn call<'a>(
                     } else {
                         let ms = v
                             .as_f64()
-                            .filter(|m| (0.0..=3000.0).contains(m))
+                            .filter(|m| (0.0..=4000.0).contains(m))
                             .ok_or_else(|| {
-                                CommandError::invalid_argument("measuredDelayMs must be 0–3000")
+                                CommandError::invalid_argument("measuredDelayMs must be 0–4000")
                             })?;
                         rec.measured_delay_ms = Some(ms.round());
                         let method = a.get("method").and_then(Value::as_str).unwrap_or("mic");
@@ -156,7 +156,7 @@ pub(super) fn call<'a>(
                     CommandError::new(ErrorCode::Unsupported, "Native playback unavailable")
                 })?;
                 let mut result = playback
-                    .measure_output_delay()
+                    .measure_output_delay(use_signal(&a)?)
                     .await
                     .map_err(CommandError::failed)?;
                 let current = current_view(ctx, None).await;
@@ -169,4 +169,22 @@ pub(super) fn call<'a>(
             _ => Err(CommandError::new(ErrorCode::NotFound, "Unknown tool")),
         }
     })
+}
+
+fn use_signal(args: &Value) -> Result<bool, CommandError> {
+    match args.get("method").map(Value::as_str) {
+        None | Some(Some("signal")) => Ok(true),
+        Some(Some("music")) => Ok(false),
+        _ => Err(CommandError::invalid_argument(
+            "method must be signal or music",
+        )),
+    }
+}
+
+#[test]
+fn output_delay_method_defaults_to_test_signal() {
+    assert!(use_signal(&json!({})).unwrap());
+    assert!(use_signal(&json!({"method":"signal"})).unwrap());
+    assert!(!use_signal(&json!({"method":"music"})).unwrap());
+    assert!(use_signal(&json!({"method":"other"})).is_err());
 }

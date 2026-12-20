@@ -249,6 +249,12 @@ pub struct FirstPcmGate {
 
 #[derive(Debug)]
 pub enum OutputCommand {
+    Calibrate {
+        generation: u64,
+        lifetime: std::sync::Weak<()>,
+        onset: Arc<std::sync::OnceLock<Instant>>,
+        level: f32,
+    },
     Load {
         generation: u64,
         /// Absolute deadline for this request's first audio. Reader setup must
@@ -1188,12 +1194,56 @@ fn coalesce_seeks(
 
 use output_progress::OutputProgressWatch;
 
+// Keep the music decoder in place. The service retains its transport state,
+// so explicit pause/resume commands still supersede a measurement.
+struct Calibration {
+    signal: Player,
+    lifetime: std::sync::Weak<()>,
+    level: f32,
+}
+
+impl Calibration {
+    fn begin(
+        music: &Player,
+        mixer: &rodio::mixer::Mixer,
+        rate: NonZeroU32,
+        lifetime: std::sync::Weak<()>,
+        onset: Arc<std::sync::OnceLock<Instant>>,
+        level: f32,
+    ) -> Self {
+        let signal = Player::connect_new(mixer);
+        signal.set_volume(music.volume() * level);
+        let source = rodio::buffer::SamplesBuffer::new(
+            NonZeroU16::MIN,
+            rate,
+            crate::output_delay::calibration_signal(rate.get()),
+        )
+        .periodic_access(Duration::from_secs(5), move |_| {
+            let _ = onset.set(Instant::now());
+        });
+        music.pause();
+        signal.append(source);
+        Self {
+            signal,
+            lifetime,
+            level,
+        }
+    }
+    fn finish(self, music: &Player, paused: bool) {
+        self.signal.stop();
+        if !paused {
+            music.play();
+        }
+    }
+}
+
 fn run_worker(
     rx: std_mpsc::Receiver<OutputCommand>,
     events: UnboundedSender<OutputEvent>,
     tap: Arc<crate::pcm_tap::PcmTap>,
     progress: Arc<output_progress::LatestProgress>,
 ) {
+    let mut calibration: Option<Calibration> = None;
     let mut player: Option<Playback> = None;
     let mut sink: Option<rodio::MixerDeviceSink> = None;
     let device_lost = Arc::new(AtomicBool::new(false));
@@ -1321,7 +1371,49 @@ fn run_worker(
             }
             other => other,
         };
+        if calibration.as_ref().is_some_and(|c| {
+            c.lifetime.strong_count() == 0
+                || device_lost.load(Ordering::Relaxed)
+                || matches!(
+                    &command,
+                    Ok(OutputCommand::Load { .. }
+                        | OutputCommand::Stop
+                        | OutputCommand::Seek { .. }
+                        | OutputCommand::Resume
+                        | OutputCommand::Pause
+                        | OutputCommand::FadeToPreload { .. })
+                )
+        }) {
+            if let (Some(c), Some(current)) = (calibration.take(), player.as_ref()) {
+                c.finish(
+                    &current.player,
+                    current.paused || matches!(&command, Ok(OutputCommand::Pause)),
+                );
+            }
+        }
         match command {
+            Ok(OutputCommand::Calibrate {
+                generation,
+                lifetime,
+                onset,
+                level,
+            }) => {
+                if let (Some(current), Some(device)) = (player.as_ref(), sink.as_ref()) {
+                    if calibration.is_none()
+                        && lifetime.strong_count() > 0
+                        && current.active_generation.load(Ordering::Acquire) == generation
+                    {
+                        calibration = Some(Calibration::begin(
+                            &current.player,
+                            device.mixer(),
+                            device.config().sample_rate(),
+                            lifetime,
+                            onset,
+                            level,
+                        ));
+                    }
+                }
+            }
             Ok(OutputCommand::Shutdown) => break,
             Ok(OutputCommand::LoadWithNormalization { .. })
             | Ok(OutputCommand::LoadWithNormalizationPlan { .. })
@@ -1560,6 +1652,9 @@ fn run_worker(
             }
             Ok(OutputCommand::Volume(value)) => {
                 volume = value.clamp(0.0, 1.0);
+                if let Some(c) = &calibration {
+                    c.signal.set_volume(volume * c.level);
+                }
                 if let Some(current) = player.as_ref() {
                     current.player.set_volume(volume);
                 }
@@ -1718,7 +1813,8 @@ fn run_worker(
             if progress_watch.stalled(
                 current.active_generation.load(Ordering::Acquire),
                 current.samples.load(Ordering::Relaxed),
-                !current.paused
+                calibration.is_none()
+                    && !current.paused
                     && !current.buffering.load(Ordering::Relaxed)
                     && !current.player.empty(),
                 Instant::now(),
@@ -9503,6 +9599,53 @@ pub(crate) mod tests {
 #[cfg(test)]
 mod seek_queue_tests {
     use super::*;
+    #[test]
+    fn output_delay_holds_decoder_and_restores_transport() {
+        for paused in [true, false] {
+            let rate = NonZeroU32::new(8000).unwrap();
+            let (mixer, mut render) = rodio::mixer::mixer(NonZeroU16::MIN, rate);
+            let music = Player::connect_new(&mixer);
+            music.set_volume(0.25);
+            music.append(rodio::buffer::SamplesBuffer::new(
+                NonZeroU16::MIN,
+                rate,
+                vec![0.5; 64000],
+            ));
+            for _ in 0..800 {
+                render.next();
+            }
+            if paused {
+                music.pause();
+            }
+            let onset = Arc::new(std::sync::OnceLock::new());
+            let guard = Arc::new(());
+            let c = Calibration::begin(
+                &music,
+                &mixer,
+                rate,
+                Arc::downgrade(&guard),
+                onset.clone(),
+                1.0,
+            );
+            for _ in 0..120 {
+                render.next();
+            }
+            let held = music.get_pos();
+            let peak = render
+                .by_ref()
+                .take(24000)
+                .fold(0.0_f32, |p, x| p.max(x.abs()));
+            assert!(onset.get().is_some() && peak > 0.01 && peak <= 0.021);
+            assert_eq!(music.get_pos(), held);
+            c.finish(&music, paused);
+            for _ in 0..800 {
+                render.next();
+            }
+            assert_eq!(music.is_paused(), paused);
+            assert_eq!(music.get_pos() == held, paused);
+        }
+    }
+
     #[test]
     fn latest_seek_wins_without_crossing_pause() {
         let (tx, rx) = std_mpsc::channel();

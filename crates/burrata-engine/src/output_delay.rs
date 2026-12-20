@@ -539,7 +539,10 @@ pub fn current_device() -> Option<OutputDevice> {
 
 /// Record `seconds` from the default input as mono f32 plus its sample rate.
 /// Blocking; call from a worker thread. The stream exists only for this call.
-pub fn record_microphone(seconds: f64) -> Result<(u32, Vec<f32>), String> {
+pub fn record_microphone(
+    seconds: f64,
+    ready: impl FnOnce() -> Result<(), String>,
+) -> Result<(u32, Vec<f32>, std::time::Instant), String> {
     use rodio::cpal::{
         traits::{DeviceTrait, HostTrait, StreamTrait},
         SampleFormat,
@@ -560,8 +563,12 @@ pub fn record_microphone(seconds: f64) -> Result<(u32, Vec<f32>), String> {
     // playback reference right then instead of up to a polling interval later.
     let full = Arc::new((Mutex::new(false), std::sync::Condvar::new()));
     let signal = full.clone();
-    let push = move |frames: &mut dyn Iterator<Item = f32>| {
+    let (first, started) = std::sync::mpsc::sync_channel(1);
+    let push = move |info: &rodio::cpal::InputCallbackInfo,
+                     frames: &mut dyn Iterator<Item = f32>| {
+        let now = std::time::Instant::now();
         let mut buf = sink.lock().unwrap_or_else(|e| e.into_inner());
+        let initial = buf.is_empty();
         let mut acc = 0.0f32;
         let mut n = 0usize;
         for s in frames {
@@ -575,6 +582,18 @@ pub fn record_microphone(seconds: f64) -> Result<(u32, Vec<f32>), String> {
                 n = 0;
             }
         }
+        if initial && !buf.is_empty() {
+            // Translate the first captured frame to the mixer's monotonic clock.
+            // AAudio reports identical timestamps, so allow at least one block.
+            let stamp = info.timestamp();
+            let block = std::time::Duration::from_secs_f64(buf.len() as f64 / rate as f64);
+            let age = stamp
+                .callback
+                .duration_since(&stamp.capture)
+                .unwrap_or_default()
+                .max(block);
+            let _ = first.try_send(now.checked_sub(age).unwrap_or(now));
+        }
         if buf.len() >= want {
             *signal.0.lock().unwrap_or_else(|e| e.into_inner()) = true;
             signal.1.notify_all();
@@ -585,19 +604,24 @@ pub fn record_microphone(seconds: f64) -> Result<(u32, Vec<f32>), String> {
     let stream = match config.sample_format() {
         SampleFormat::F32 => device.build_input_stream(
             &stream_config,
-            move |d: &[f32], _| push(&mut d.iter().copied()),
+            move |d: &[f32], info| push(info, &mut d.iter().copied()),
             on_error,
             None,
         ),
         SampleFormat::I16 => device.build_input_stream(
             &stream_config,
-            move |d: &[i16], _| push(&mut d.iter().map(|v| f32::from(*v) / 32768.0)),
+            move |d: &[i16], info| push(info, &mut d.iter().map(|v| f32::from(*v) / 32768.0)),
             on_error,
             None,
         ),
         SampleFormat::U16 => device.build_input_stream(
             &stream_config,
-            move |d: &[u16], _| push(&mut d.iter().map(|v| (f32::from(*v) - 32768.0) / 32768.0)),
+            move |d: &[u16], info| {
+                push(
+                    info,
+                    &mut d.iter().map(|v| (f32::from(*v) - 32768.0) / 32768.0),
+                )
+            },
             on_error,
             None,
         ),
@@ -607,6 +631,10 @@ pub fn record_microphone(seconds: f64) -> Result<(u32, Vec<f32>), String> {
     stream
         .play()
         .map_err(|e| format!("The microphone cannot be started: {e}"))?;
+    let origin = started
+        .recv_timeout(std::time::Duration::from_secs(3))
+        .map_err(|_| "The microphone did not deliver audio")?;
+    ready()?;
     {
         let (lock, condvar) = &*full;
         let guard = lock.lock().unwrap_or_else(|e| e.into_inner());
@@ -623,7 +651,79 @@ pub fn record_microphone(seconds: f64) -> Result<(u32, Vec<f32>), String> {
     }
     drop(stream);
     let data = std::mem::take(&mut *buffer.lock().unwrap_or_else(|e| e.into_inner()));
-    Ok((rate, data))
+    Ok((rate, data, origin))
+}
+
+/// Blocking measurement on the exact mixer that owns the decoder. Desktop
+/// remote mode and the shared playback service use different engine instances.
+pub(crate) fn measure_native(
+    output: &crate::native_output::NativeOutput,
+    generation: u64,
+    signal: bool,
+) -> Result<Value, String> {
+    use crate::native_output::OutputCommand;
+    use std::sync::Arc;
+    let tap = output.tap();
+    if !signal && tap.available_seconds(generation) < MAX_DELAY_SECONDS {
+        return Err(DelayError::TooShort.message());
+    }
+    let compensated_ms = crate::output_buffer::extra_latency_seconds() * 1000.0;
+    static BUSY: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    let _exclusive = BUSY
+        .try_lock()
+        .map_err(|_| "Already measuring output delay")?;
+    let started = std::time::Instant::now();
+    let lifetime = Arc::new(());
+    let onset = Arc::new(std::sync::OnceLock::new());
+    let signal_level = if signal {
+        tap.capture_pcm(generation, 2.0)
+            .map(|(_, _, pcm)| (level(&pcm) as f32 / 0.08).min(1.0))
+            .unwrap_or(0.5)
+    } else {
+        0.0
+    };
+    let (mic_rate, mic, origin) = record_microphone(MEASURE_SECONDS, || {
+        if signal {
+            output.send(OutputCommand::Calibrate {
+                generation,
+                lifetime: Arc::downgrade(&lifetime),
+                onset: onset.clone(),
+                level: signal_level,
+            })?;
+        }
+        Ok(())
+    })?;
+    drop(lifetime);
+    let cpu_started = std::time::Instant::now();
+    let mic_level = level(&mic);
+    let estimate = if signal {
+        let start = onset
+            .get()
+            .ok_or("No test signal played — load a track on this output first")?;
+        let offset = (start.saturating_duration_since(origin).as_secs_f64() * mic_rate as f64)
+            .round() as usize;
+        let samples = mic
+            .get(offset..)
+            .ok_or("The output started too late — try again")?;
+        estimate_signal(&to_mono_8k(samples, mic_rate, 1))
+    } else {
+        let (rate, channels, pcm) = tap.capture_pcm(generation, REFERENCE_SECONDS)?;
+        let reference = to_mono_8k(&pcm, rate, channels);
+        estimate_delay(&reference, &to_mono_8k(&mic, mic_rate, 1)).map_err(|e| e.message())
+    };
+    let cpu_ms = cpu_started.elapsed().as_secs_f64() * 1000.0;
+    let wall_s = started.elapsed().as_secs_f64();
+    let estimate = estimate?;
+    let reported = (estimate.delay_ms - compensated_ms).max(0.0);
+    Ok(json!({
+        "delayMs": reported.round(),
+        "rawDelayMs": estimate.delay_ms.round(),
+        "bufferCompensatedMs": compensated_ms.round(),
+        "confidence": (estimate.confidence * 10.0).round() / 10.0,
+        "micLevel": mic_level,
+        "analysisCpuMs": cpu_ms.round(),
+        "recordedSeconds": (wall_s * 10.0).round() / 10.0,
+    }))
 }
 
 #[cfg(test)]
@@ -719,6 +819,16 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn music_votes_out_a_louder_wrong_window() {
+        let (reference, mut mic) = scenario(2270.0, 0.0, 0.05);
+        for i in 0..16000 {
+            mic[i] = reference[32000 + i - 400];
+        }
+        let estimate = estimate_delay(&reference, &mic).unwrap();
+        assert!((estimate.delay_ms - 2270.0).abs() < 1.0);
     }
 
     #[test]

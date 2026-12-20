@@ -238,12 +238,46 @@ async fn playback_tools_are_unsupported_without_the_engine() {
     assert_eq!(state["outputAvailable"], false, "{state}");
     assert_eq!(state["queueLength"], 0);
     for (tool, arguments) in [
+        ("measure_output_delay", json!({})),
+        ("measure_output_delay", json!({"method":"music"})),
         ("pause_playback", json!({})),
         ("queue_tracks", json!({"trackIds":["x"]})),
     ] {
         let outcome = t.call(&t.full_token, tool, arguments).await;
         assert_eq!(outcome.unwrap_err(), "UNSUPPORTED", "{tool}");
     }
+    daemon.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn output_delay_round_trips_long_routes_without_opening_the_mic() {
+    let _serial = SERIAL.lock().await;
+    let dir = tempfile::tempdir().unwrap();
+    let daemon = start_daemon(dir.path(), false).await;
+    let t = target(&daemon);
+    for ms in [3800, 4000] {
+        let args = json!({"deviceKey":"test-route","measuredDelayMs":ms});
+        t.call(&t.full_token, "set_output_delay", args)
+            .await
+            .unwrap();
+        let saved = t
+            .call(
+                &t.read_token,
+                "get_output_delay",
+                json!({"deviceKey":"test-route"}),
+            )
+            .await
+            .unwrap();
+        assert_eq!(saved["measuredDelayMs"].as_f64(), Some(ms as f64));
+    }
+    assert!(t
+        .call(
+            &t.full_token,
+            "set_output_delay",
+            json!({"deviceKey":"test-route","measuredDelayMs":4001})
+        )
+        .await
+        .is_err());
     daemon.shutdown().await;
 }
 

@@ -441,6 +441,7 @@ Set the download daemon's music directory to the existing music library before e
   - Windows and macOS report no system delay yet (`system_delay` is null there; TODO in `burrata_engine::output_delay::current_device`). Android's native route/AudioTrack latency is not reported by the headless/daemon path; the Android app falls back to the webview's `AudioContext.outputLatency`.
   - Microphone measurement has no automation-safe way to grant the OS microphone permission; an agent can only call the tool when the host already has access.
   - Browser clients keep their record in `localStorage` (`burrata.output-delay.v1`), so no tool can read or set a browser's delay.
+  - The measurement tool uses the microphone and mixer on the playback host. It cannot use a remote controller’s microphone to measure another machine’s speakers. The saved `mic` method covers both sweeps and music for compatibility. The API does not retain which one was used or the two individual sweep estimates.
 ## QA f817a823 findings (gate 5), moved from the QA notes 2026-12-19 (claude ML, branch claude-linking-fix-1219)
 
 - [artist links] `preview_artist_links` answered "Artist link preview is unavailable" on the headless daemon (no app host) → done: the shared service runs the preview itself when no host is registered.
