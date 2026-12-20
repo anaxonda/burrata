@@ -439,6 +439,11 @@ pub(super) fn call<'a>(
             "remove_download_job" => {
                 let job_id = str_arg(&a, "jobId", 300)?;
                 let job = ctx.store.get_job(&job_id).map_err(CommandError::failed)?;
+                // A Soulseek watch that queued this job must learn how it ended before the record is gone.
+                ctx.acquisition
+                    .settle_watches_for_removed_job(&job)
+                    .await
+                    .map_err(CommandError::failed)?;
                 if is_unavailable(&job) {
                     ctx.store
                         .delete_unavailable_job(&job_id)
@@ -452,14 +457,14 @@ pub(super) fn call<'a>(
             }
             "remove_unavailable_downloads" => {
                 // Records only, never files: failed/cancelled/interrupted jobs and finished ones whose file is gone.
-                let doomed: Vec<_> = ctx
+                let doomed_jobs: Vec<_> = ctx
                     .store
                     .list_jobs()
                     .map_err(CommandError::failed)?
                     .into_iter()
                     .filter(is_unavailable)
-                    .map(|job| job.id)
                     .collect();
+                let doomed: Vec<_> = doomed_jobs.iter().map(|job| job.id.clone()).collect();
                 if dry_run_requested(&a)? {
                     return Ok(planned_change(
                         "remove_unavailable_downloads",
@@ -467,7 +472,9 @@ pub(super) fn call<'a>(
                     ));
                 }
                 let mut removed = 0usize;
-                for id in &doomed {
+                for job in &doomed_jobs {
+                    let id = &job.id;
+                    let _ = ctx.acquisition.settle_watches_for_removed_job(job).await;
                     if ctx.store.delete_unavailable_job(id).is_ok() {
                         removed += 1;
                     }

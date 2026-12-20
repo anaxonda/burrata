@@ -5136,7 +5136,7 @@ pub fn recover_download_publications(
         acknowledge_publication(settings, &id)?;
     }
     // A crash may follow the last individual chapter acknowledgement.
-    for job in store.list_jobs()? {
+    for job in store.list_retryable_jobs()? {
         if job.state == "interrupted" && job.chapter_ids.as_ref().is_some_and(|ids| !ids.is_empty())
         {
             chapters.insert(job.id);

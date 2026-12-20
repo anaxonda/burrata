@@ -45,33 +45,67 @@ pub fn mark(path: &Path, job_id: &str) -> Result<(), String> {
 /// Old versions moved the only copy here, sometimes without writing the
 /// receipt. Neither the marker nor a receipt proves a second copy exists.
 pub fn legacy_inventory(music: &Path, id: &str) -> Result<Vec<std::path::PathBuf>, String> {
+    let ids = HashSet::from([id]);
+    Ok(legacy_inventories(music, &ids)?
+        .remove(id)
+        .unwrap_or_default())
+}
+
+/// [`legacy_inventory`] for many jobs from one pass over the staging folder: the sources held for each
+/// job id (a job without any is absent from the map).
+pub fn legacy_inventories(
+    music: &Path,
+    ids: &HashSet<&str>,
+) -> Result<std::collections::HashMap<String, Vec<std::path::PathBuf>>, String> {
     let root = music.join(".burrata-staging");
-    let mut paths = Vec::new();
-    if !root
-        .try_exists()
-        .map_err(|_| "Cannot inspect old staging")?
+    let mut found = std::collections::HashMap::<String, Vec<std::path::PathBuf>>::new();
+    if ids.is_empty()
+        || !root
+            .try_exists()
+            .map_err(|_| "Cannot inspect old staging")?
     {
-        return Ok(paths);
+        return Ok(found);
     }
     burrata_core::safe_copy::directory(&root, false)?;
     for entry in std::fs::read_dir(&root).map_err(|_| "Cannot inventory old downloads")? {
         let entry = entry.map_err(|_| "Cannot inspect old download")?;
         let name = entry.file_name();
         let name = name.to_string_lossy();
-        if name != id && !name.starts_with(&format!("verification-{id}-")) {
+        // The folder of job `id` is named `id` or `verification-<id>-<suffix>`.
+        let mut owners: Vec<&str> = Vec::new();
+        if let Some(owner) = ids.get(name.as_ref()) {
+            owners.push(*owner);
+        }
+        if let Some(rest) = name.strip_prefix("verification-") {
+            for (dash, _) in rest.match_indices('-') {
+                if let Some(owner) = ids.get(&rest[..dash]) {
+                    owners.push(*owner);
+                }
+            }
+        }
+        if owners.is_empty() {
             continue;
         }
         let path = entry.path();
         burrata_core::safe_copy::directory(&path, false)?;
+        let mut sources = Vec::new();
         for item in std::fs::read_dir(&path).map_err(|_| "Cannot inventory old transfer")? {
             let item = item.map_err(|_| "Cannot inspect old transfer")?;
             if item.file_name().to_string_lossy().starts_with("source.") {
-                paths.push(item.path());
+                sources.push(item.path());
             }
         }
+        for owner in owners {
+            found
+                .entry(owner.to_owned())
+                .or_default()
+                .extend(sources.iter().cloned());
+        }
     }
-    paths.sort();
-    Ok(paths)
+    for paths in found.values_mut() {
+        paths.sort();
+    }
+    Ok(found)
 }
 
 pub fn inventory_interrupted(
@@ -82,11 +116,14 @@ pub fn inventory_interrupted(
     if music.as_os_str().is_empty() {
         return Ok(());
     }
-    for job in jobs {
-        if !crate::acquisition::can_retry(&job.state) {
-            continue;
-        }
-        let legacy = legacy_inventory(music, &job.id)?;
+    let retryable: Vec<&DownloadJob> = jobs
+        .iter()
+        .filter(|job| crate::acquisition::can_retry(&job.state))
+        .collect();
+    let ids: HashSet<&str> = retryable.iter().map(|job| job.id.as_str()).collect();
+    let mut inventory = legacy_inventories(music, &ids)?;
+    for job in retryable {
+        let legacy = inventory.remove(&job.id).unwrap_or_default();
         if !legacy.is_empty() {
             let mut held = job.clone();
             held.state = "failed".into();
@@ -190,6 +227,38 @@ pub fn cleanup_interrupted(music: &Path, jobs: &[DownloadJob]) -> Result<usize, 
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn one_pass_inventory_matches_the_per_job_inventory() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().join(".burrata-staging");
+        let (a, b, c) = (
+            uuid::Uuid::new_v4().to_string(),
+            uuid::Uuid::new_v4().to_string(),
+            uuid::Uuid::new_v4().to_string(),
+        );
+        for name in [
+            a.clone(),
+            format!("verification-{a}-x"),
+            format!("verification-{b}-y"),
+        ] {
+            let dir = root.join(&name);
+            std::fs::create_dir_all(&dir).unwrap();
+            std::fs::write(dir.join("source.flac"), b"only copy").unwrap();
+            std::fs::write(dir.join("other.txt"), b"ignored").unwrap();
+        }
+        let ids: HashSet<&str> = [a.as_str(), b.as_str(), c.as_str()].into();
+        let all = legacy_inventories(tmp.path(), &ids).unwrap();
+        assert_eq!(all.get(&a).map(Vec::len), Some(2));
+        assert_eq!(all.get(&b).map(Vec::len), Some(1));
+        assert!(!all.contains_key(&c));
+        for id in [&a, &b, &c] {
+            assert_eq!(
+                legacy_inventory(tmp.path(), id).unwrap(),
+                all.get(id).cloned().unwrap_or_default()
+            );
+        }
+    }
+
     #[test]
     fn legacy_only_transfers_survive_two_boots_with_or_without_receipts() {
         // Keep the on-disk fixture independent of the current writer.

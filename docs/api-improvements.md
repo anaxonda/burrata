@@ -452,3 +452,7 @@ Set the download daemon's music directory to the existing music library before e
 - `POST /v1/stream/sign` with `probe:true` now returns `probeError:{status}` when the server-side probe is refused (browser skips the repeat HEAD). Other clients may ignore it.
 - Playing/shuffling a whole artist or album still reads track pages from the client (now 5 pages in parallel); a server-side `play_tracks_by_query` (snapshot-validated, ordered) would remove up to 50 round trips (audit perf #11).
 - `measure_output_delay` returns no `deviceKey` of the measured output; callers must remember the key at start (audit bugs S8).
+## 2026-12-20 audit fixes (store/daemon)
+- `download_jobs` has no "any active work" query: Android's keep-alive check now reads `busy` from `get_app_status` (also true while playing or analysing). A dedicated `activeDownloads` count in `get_app_status` would be cleaner.
+- Server download operations only have a per-operation detail call (`get_download_operation`); the web client now caches finished operations, but a batched "operations with revisions" call would remove the per-operation requests.
+- When a folder-indexed file is replaced by different audio, the old recording's file record moves to `<path>.replaced-<hash>` (shows as a missing file). No tool lists or relinks these by reason yet.

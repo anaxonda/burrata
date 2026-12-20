@@ -274,12 +274,9 @@ class PlaybackService : Service() {
 
   private fun sharingOrDownloading(): Boolean {
     if (call("get_network_share")?.optBoolean("running", false) == true) return true
-    val items = call("download_jobs", JSONObject().put("limit", 100))?.optJSONArray("items") ?: return false
-    for (i in 0 until items.length()) {
-      val state = items.optJSONObject(i)?.optString("state", "") ?: ""
-      if (state !in setOf("completed", "failed", "cancelled", "interrupted", "")) return true
-    }
-    return false
+    // One count query on the server (running downloads and analyses, or playback in progress), never the
+    // download history: this runs every ten seconds for as long as the service lives.
+    return call("get_app_status")?.optBoolean("busy", false) == true
   }
 
   // ---- audio focus ----

@@ -180,6 +180,26 @@ pub async fn import_file(
         track: t.clone(),
     };
     if let Some(existing) = store.find_asset_by_hash(&asset.hash)? {
+        // The same contents at a new path: when the registered file is gone, this is a rename or move.
+        // Follow it so playback finds the file. When the old file still exists this is a second copy,
+        // and the registered one stays.
+        if existing.path != asset.path
+            && matches!(
+                std::fs::metadata(&existing.path),
+                Err(ref e) if e.kind() == std::io::ErrorKind::NotFound
+            )
+        {
+            // Best effort: when the record cannot follow, the existing track is still the answer.
+            let _ = store.locate_missing_track_file(
+                &existing.track.id,
+                &existing.id,
+                &asset.path,
+                &asset.hash,
+            );
+            return store
+                .get_track(&existing.track.id)?
+                .ok_or_else(|| "Imported track disappeared".into());
+        }
         return Ok(existing.track);
     }
     store.save_asset(&asset)?;

@@ -188,8 +188,39 @@ pub fn write(
         }
     }
     // Cleanup is best effort; failure must not prevent displaying fetched art.
-    let _ = prune(directory, BUDGET, &path);
+    note_write_and_prune(directory, bytes.len() as u64 + name.len() as u64, &path);
     Ok(path)
+}
+
+/// Bytes believed to be in each cache directory since it was last measured by a full pass. Listing and
+/// sorting every cached image on every write made a grid of new covers quadratic; the directory is now
+/// measured once per process and again only when the running estimate says it may be over budget.
+fn estimated_sizes() -> &'static std::sync::Mutex<std::collections::HashMap<PathBuf, u64>> {
+    static SIZES: std::sync::OnceLock<std::sync::Mutex<std::collections::HashMap<PathBuf, u64>>> =
+        std::sync::OnceLock::new();
+    SIZES.get_or_init(Default::default)
+}
+
+fn note_write_and_prune(directory: &Path, written: u64, keep: &Path) {
+    let due = {
+        let mut sizes = estimated_sizes().lock().unwrap_or_else(|e| e.into_inner());
+        match sizes.get_mut(directory) {
+            // Rewriting an entry already there over-counts; that only makes the next full pass earlier.
+            Some(total) => {
+                *total = total.saturating_add(written);
+                *total > BUDGET
+            }
+            None => true,
+        }
+    };
+    if due {
+        if let Ok(total) = prune(directory, BUDGET, keep) {
+            estimated_sizes()
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .insert(directory.to_path_buf(), total);
+        }
+    }
 }
 
 fn safe_cache_directory(directory: &Path) -> bool {
@@ -264,7 +295,8 @@ pub fn read_regular_file_limited(path: &Path, limit: u64) -> std::io::Result<Vec
     Ok(bytes)
 }
 
-fn prune(directory: &Path, budget: u64, keep: &Path) -> std::io::Result<()> {
+/// Measure the cache and, only when it is over `budget`, evict oldest-first. Returns the size afterwards.
+fn prune(directory: &Path, budget: u64, keep: &Path) -> std::io::Result<u64> {
     let mut files = Vec::new();
     let mut total = 0;
     for entry in std::fs::read_dir(directory)?.flatten() {
@@ -288,6 +320,9 @@ fn prune(directory: &Path, budget: u64, keep: &Path) -> std::io::Result<()> {
         total += metadata.len();
         files.push((metadata.modified()?, path, metadata.len()));
     }
+    if total <= budget {
+        return Ok(total);
+    }
     files.sort_by_key(|file| file.0);
     for (_, path, bytes) in files {
         if total <= budget {
@@ -297,7 +332,7 @@ fn prune(directory: &Path, budget: u64, keep: &Path) -> std::io::Result<()> {
             total = total.saturating_sub(bytes);
         }
     }
-    Ok(())
+    Ok(total)
 }
 
 /// Fetch (or find) the artwork for `url` in the cache at `directory` and

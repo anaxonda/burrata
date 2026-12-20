@@ -413,17 +413,45 @@ pub fn parse_default_sink(
 pub fn current_device() -> Option<OutputDevice> {
     #[cfg(target_os = "linux")]
     {
-        use std::{process::Command, sync::mpsc, time::Duration};
+        use std::{
+            io::Read,
+            process::{Command, Stdio},
+            time::{Duration, Instant},
+        };
+        // One probe at a time: a hung audio service must not collect a blocked process per refresh.
+        static PROBE: std::sync::Mutex<()> = std::sync::Mutex::new(());
+        let _one_at_a_time = PROBE.lock().unwrap_or_else(|e| e.into_inner());
         fn run(args: &'static [&'static str]) -> Option<String> {
-            let (tx, rx) = mpsc::channel();
-            std::thread::spawn(move || {
-                let _ = tx.send(Command::new("pactl").args(args).output().ok());
+            let mut child = Command::new("pactl")
+                .args(args)
+                .stdin(Stdio::null())
+                .stdout(Stdio::piped())
+                .stderr(Stdio::null())
+                .spawn()
+                .ok()?;
+            let mut stdout = child.stdout.take()?;
+            let reader = std::thread::spawn(move || {
+                let mut text = String::new();
+                let _ = stdout.read_to_string(&mut text);
+                text
             });
-            let output = rx.recv_timeout(Duration::from_millis(1500)).ok()??;
-            output
-                .status
-                .success()
-                .then(|| String::from_utf8_lossy(&output.stdout).into_owned())
+            let deadline = Instant::now() + Duration::from_millis(1500);
+            let status = loop {
+                match child.try_wait() {
+                    Ok(Some(status)) => break Some(status),
+                    Ok(None) if Instant::now() < deadline => {
+                        std::thread::sleep(Duration::from_millis(10))
+                    }
+                    // Timed out (or lost track of it): end the process so neither it nor its reader lingers.
+                    _ => {
+                        let _ = child.kill();
+                        let _ = child.wait();
+                        break None;
+                    }
+                }
+            };
+            let text = reader.join().ok()?;
+            status?.success().then_some(text)
         }
         let name = run(&["get-default-sink"])?;
         let sinks = run(&["--format=json", "list", "sinks"])?;

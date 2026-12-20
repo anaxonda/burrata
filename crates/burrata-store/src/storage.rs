@@ -7691,6 +7691,30 @@ impl Store {
             .map_err(err)?;
         raw.map(decode).transpose()
     }
+    /// The jobs that exist among `ids`, in one query (missing ids are absent, not an error).
+    pub fn get_jobs_if_exist(&self, ids: &[&str]) -> Result<HashMap<String, DownloadJob>> {
+        if ids.is_empty() {
+            return Ok(HashMap::new());
+        }
+        let wanted = serde_json::to_string(ids).map_err(err)?;
+        let conn = self.lock_connection()?;
+        let mut stmt = conn
+            .prepare_cached(
+                "SELECT id,payload FROM download_jobs WHERE id IN (SELECT value FROM json_each(?1))",
+            )
+            .map_err(err)?;
+        let rows = stmt
+            .query_map([wanted], |r| {
+                Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))
+            })
+            .map_err(err)?;
+        let mut jobs = HashMap::new();
+        for row in rows {
+            let (id, payload) = row.map_err(err)?;
+            jobs.insert(id, decode(payload)?);
+        }
+        Ok(jobs)
+    }
     /// Jobs whose state is not terminal. Startup only needs these, and decoding
     /// the whole download history there delayed every launch.
     pub fn list_unfinished_jobs(&self) -> Result<Vec<DownloadJob>> {
@@ -7700,6 +7724,18 @@ impl Store {
                 "SELECT payload FROM download_jobs
                  WHERE state IS NULL OR state NOT IN ('completed','failed','cancelled','interrupted')
                  ORDER BY rowid DESC",
+            )
+            .map_err(err)?;
+        let rows = stmt.query_map([], |r| r.get::<_, String>(0)).map_err(err)?;
+        rows.map(|r| decode(r.map_err(err)?)).collect()
+    }
+    /// Jobs a person can retry (failed, cancelled or interrupted), for startup recovery that has no use
+    /// for the rest of the history.
+    pub fn list_retryable_jobs(&self) -> Result<Vec<DownloadJob>> {
+        let conn = self.lock_connection()?;
+        let mut stmt = conn
+            .prepare(
+                "SELECT payload FROM download_jobs WHERE state IN ('failed','cancelled','interrupted') ORDER BY rowid DESC",
             )
             .map_err(err)?;
         let rows = stmt.query_map([], |r| r.get::<_, String>(0)).map_err(err)?;
@@ -9651,6 +9687,102 @@ impl Store {
         Ok(())
     }
 
+    /// A registered file's bytes changed but its audio is the same (a tag edit): store the new file digest and
+    /// the file's new tags on the same asset and recording. The tags go into the listing's base metadata,
+    /// never into the manual overrides, so deliberate edits keep winning.
+    pub fn refresh_local_file_tags(
+        &self,
+        asset_id: &str,
+        expected_hash: &str,
+        new_hash: &str,
+        read: &Track,
+    ) -> Result<Track> {
+        let _permit = self.try_library_write()?;
+        let mut conn = self.lock_connection()?;
+        let tx = conn
+            .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+            .map_err(err)?;
+        let raw: String = tx
+            .query_row(
+                "SELECT payload FROM local_assets WHERE id=?1",
+                [asset_id],
+                |row| row.get(0),
+            )
+            .optional()
+            .map_err(err)?
+            .ok_or("This file record no longer exists")?;
+        let mut asset: LocalAsset = decode(raw)?;
+        if asset.hash != expected_hash {
+            return Err("The file record changed while it was being re-read".into());
+        }
+        let other: bool = tx
+            .query_row(
+                "SELECT EXISTS(SELECT 1 FROM local_assets WHERE hash=?1 AND id<>?2)",
+                params![new_hash, asset_id],
+                |row| row.get(0),
+            )
+            .map_err(err)?;
+        if other {
+            return Err("Another Library file already has these exact contents".into());
+        }
+        let base_raw: String = tx
+            .query_row(
+                "SELECT metadata FROM catalog_listings WHERE id=?1",
+                [&asset.track.id],
+                |row| row.get(0),
+            )
+            .map_err(err)?;
+        let mut base: Track = decode(base_raw)?;
+        apply_file_tags(&mut base, read);
+        apply_file_tags(&mut asset.track, read);
+        upsert_track(&tx, &base, false)?;
+        asset.hash = new_hash.to_owned();
+        tx.execute(
+            "UPDATE local_assets SET hash=?1,payload=?2 WHERE id=?3",
+            params![new_hash, encode(&asset)?, asset_id],
+        )
+        .map_err(err)?;
+        let track = hydrate(self.hooks.as_ref(), &tx, base)?;
+        tx.commit().map_err(err)?;
+        Ok(track)
+    }
+
+    /// The file at an asset's path was replaced by different audio. The recording keeps its history and
+    /// playlists but stops claiming the new file: its record moves to a path that does not exist, so it
+    /// shows as a missing file (relinkable with the original, or removable by the user). Nothing is deleted.
+    pub fn retire_replaced_file_record(&self, asset_id: &str, expected_hash: &str) -> Result<()> {
+        let _permit = self.try_library_write()?;
+        let mut conn = self.lock_connection()?;
+        let tx = conn
+            .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+            .map_err(err)?;
+        let raw: String = tx
+            .query_row(
+                "SELECT payload FROM local_assets WHERE id=?1",
+                [asset_id],
+                |row| row.get(0),
+            )
+            .optional()
+            .map_err(err)?
+            .ok_or("This file record no longer exists")?;
+        let mut asset: LocalAsset = decode(raw)?;
+        if asset.hash != expected_hash {
+            return Err("The file record changed while it was being re-read".into());
+        }
+        let marker = format!(
+            "{}.replaced-{}",
+            asset.path,
+            expected_hash.chars().take(12).collect::<String>()
+        );
+        Self::relink_file_record(&mut asset, &marker);
+        tx.execute(
+            "UPDATE local_assets SET path=?1,payload=?2 WHERE id=?3",
+            params![marker, encode(&asset)?, asset_id],
+        )
+        .map_err(err)?;
+        tx.commit().map_err(err)
+    }
+
     pub fn apply_relocate_assets_tx(
         &self,
         log: &burrata_core::relocate_log::RelocateMoveLog,
@@ -10563,6 +10695,27 @@ fn add_downloads_track(conn: &Connection, track: &Track) -> Result<()> {
         params![DOWNLOADS_COLLECTION_ID, track.id],
     ).map_err(err)?;
     Ok(())
+}
+/// Copy the tags a re-read file gives onto a track (identity, favourites and history stay).
+fn apply_file_tags(old: &mut Track, read: &Track) {
+    old.title = read.title.clone();
+    old.artist = read.artist.clone();
+    old.album = read.album.clone();
+    old.album_artist = read.album_artist.clone();
+    old.version = read.version.clone();
+    old.recording_date = read.recording_date.clone();
+    old.release_date = read.release_date.clone();
+    old.track_number = read.track_number;
+    old.track_total = read.track_total;
+    old.disc_number = read.disc_number;
+    old.disc_total = read.disc_total;
+    old.genre = read.genre.clone();
+    old.label = read.label.clone();
+    old.bpm = read.bpm;
+    old.key = read.key.clone();
+    old.isrc = read.isrc.clone();
+    old.catalog_number = read.catalog_number.clone();
+    old.duration_seconds = read.duration_seconds;
 }
 fn ensure_track(conn: &Connection, track: &Track) -> Result<()> {
     if track.id != format!("{}:{}", track.provider, track.provider_id) {

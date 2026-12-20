@@ -2380,7 +2380,9 @@ impl Store {
         let metadata = "CASE WHEN r.manual_metadata='{}' THEN l.metadata ELSE json_patch(l.metadata,COALESCE(r.manual_metadata,'{}')) END";
         conn.execute_batch("CREATE TEMP TABLE IF NOT EXISTS library_present_recordings(recording_id TEXT PRIMARY KEY); DELETE FROM library_present_recordings;").map_err(err)?;
         if availability != "all" {
-            let paths=conn.prepare("SELECT recording_id,path FROM local_assets UNION ALL SELECT b.catalog_listing_id,a.path FROM library_local_album_tracks b JOIN local_assets a ON a.id=b.asset_id AND a.hash=b.file_hash").map_err(err)?.query_map([],|r|Ok((r.get::<_,String>(0)?,r.get::<_,String>(1)?))).map_err(err)?.collect::<rusqlite::Result<Vec<_>>>().map_err(err)?;
+            // Only this entity's recordings are checked on disk, not every local file of the library.
+            let candidates = "SELECT l2.recording_id FROM library_entity_tracks t2 JOIN catalog_listings l2 ON l2.id=t2.listing_id WHERE t2.entity_id=?1 UNION SELECT t3.listing_id FROM library_entity_tracks t3 WHERE t3.entity_id=?1";
+            let paths=conn.prepare(&format!("SELECT recording_id,path FROM local_assets WHERE recording_id IN ({candidates}) UNION ALL SELECT b.catalog_listing_id,a.path FROM library_local_album_tracks b JOIN local_assets a ON a.id=b.asset_id AND a.hash=b.file_hash WHERE b.catalog_listing_id IN ({candidates})")).map_err(err)?.query_map([&id],|r|Ok((r.get::<_,String>(0)?,r.get::<_,String>(1)?))).map_err(err)?.collect::<rusqlite::Result<Vec<_>>>().map_err(err)?;
             for (recording, path) in paths {
                 if burrata_core::local_source::is_file_without_host(Path::new(&path)) {
                     conn.execute(

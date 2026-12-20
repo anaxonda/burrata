@@ -384,7 +384,12 @@ impl Store {
         let plain: Vec<String> = {
             let mut stmt = tx
                 .prepare(
-                    "SELECT key FROM settings WHERE key GLOB 'playlistSnapshot.v1.*' AND length(value)>?1 AND substr(value,1,200) NOT LIKE '%\"contentsZ\"%' AND value LIKE '%\"contents\":%' LIMIT ?2",
+                    // The encoder compresses on the byte length of the `contents` text, so select on exactly that:
+                    // a row whose JSON is long but whose contents are short would never change and would be
+                    // selected again by every batch.
+                    "SELECT key FROM settings WHERE key GLOB 'playlistSnapshot.v1.*' AND substr(value,1,200) NOT LIKE '%\"contentsZ\"%' AND value LIKE '%\"contents\":%'
+                     AND CASE WHEN json_valid(value) AND json_type(value,'$.contents')='text'
+                         THEN length(CAST(json_extract(value,'$.contents') AS BLOB))>=?1 ELSE 0 END LIMIT ?2",
                 )
                 .map_err(err)?;
             let rows = stmt
@@ -394,6 +399,7 @@ impl Store {
                 .map_err(err)?;
             rows.collect::<std::result::Result<_, _>>().map_err(err)?
         };
+        let mut changed = 0usize;
         for key in &plain {
             let raw: String = tx
                 .query_row("SELECT value FROM settings WHERE key=?1", [key], |row| {
@@ -408,67 +414,91 @@ impl Store {
                     params![encode(&packed)?, key],
                 )
                 .map_err(err)?;
+                changed += 1;
             }
         }
         tx.commit().map_err(err)?;
-        Ok(if plain.len() < limit { 0 } else { plain.len() })
+        // A full batch that changed nothing cannot make progress by running again.
+        Ok(if plain.len() < limit || changed == 0 {
+            0
+        } else {
+            plain.len()
+        })
     }
 
     /// Delete expired provider-cache rows, then evict the soonest-expiring rows (permanent rows
     /// last, `library.*` namespaces never) until the cache fits `max_bytes`.
     pub fn prune_provider_cache(&self, max_bytes: u64) -> Result<CachePruneReport> {
+        // Payload sizes are UTF-8 bytes (SQLite `length(TEXT)` counts characters, which undercounts
+        // non-ASCII metadata against a byte budget). The live total is read once; what is removed is
+        // subtracted as it goes instead of scanning every payload again.
+        const BYTES: &str = "COALESCE(SUM(length(CAST(payload AS BLOB))),0)";
+        const EXPIRED: &str =
+            "expires_at<=?1 AND expires_at<>?2 AND namespace NOT LIKE 'library.%'";
+        const BATCH: usize = 500;
         let conn = self.lock_connection()?;
         let tx = conn.unchecked_transaction().map_err(err)?;
-        let total = |tx: &rusqlite::Transaction<'_>| -> Result<u64> {
-            tx.query_row(
-                "SELECT COALESCE(SUM(length(payload)),0) FROM provider_cache",
-                [],
+        let now = chrono::Utc::now().to_rfc3339();
+        let bytes_before = tx
+            .query_row(&format!("SELECT {BYTES} FROM provider_cache"), [], |row| {
+                row.get::<_, i64>(0)
+            })
+            .map(|bytes| bytes as u64)
+            .map_err(err)?;
+        let mut report = CachePruneReport {
+            bytes_before,
+            ..Default::default()
+        };
+        let expired_bytes = tx
+            .query_row(
+                &format!("SELECT {BYTES} FROM provider_cache WHERE {EXPIRED}"),
+                params![now, PERMANENT],
                 |row| row.get::<_, i64>(0),
             )
             .map(|bytes| bytes as u64)
-            .map_err(err)
-        };
-        let mut report = CachePruneReport {
-            bytes_before: total(&tx)?,
-            ..Default::default()
-        };
-        let now = chrono::Utc::now().to_rfc3339();
+            .map_err(err)?;
         report.expired_deleted = tx
             .execute(
-                "DELETE FROM provider_cache WHERE expires_at<=?1 AND expires_at<>?2 AND namespace NOT LIKE 'library.%'",
+                &format!("DELETE FROM provider_cache WHERE {EXPIRED}"),
                 params![now, PERMANENT],
             )
             .map_err(err)?;
-        let mut size = total(&tx)?;
+        let mut size = bytes_before.saturating_sub(expired_bytes);
         if size > max_bytes {
             let target = max_bytes / 10 * 9;
-            let victims: Vec<(String, String, u64)> = {
-                let mut stmt = tx
-                    .prepare(
-                        "SELECT namespace,key,length(payload) FROM provider_cache WHERE namespace NOT LIKE 'library.%' ORDER BY expires_at=?1, expires_at",
-                    )
-                    .map_err(err)?;
-                let rows = stmt
-                    .query_map([PERMANENT], |row| {
-                        Ok((row.get(0)?, row.get(1)?, row.get::<_, i64>(2)? as u64))
-                    })
-                    .map_err(err)?;
-                rows.collect::<std::result::Result<_, _>>().map_err(err)?
-            };
-            for (namespace, key, bytes) in victims {
-                if size <= target {
+            // Evict in bounded batches, soonest-expiring first; deleted rows drop out of the next batch.
+            while size > target {
+                let victims: Vec<(String, String, u64)> = {
+                    let mut stmt = tx
+                        .prepare_cached(
+                            "SELECT namespace,key,length(CAST(payload AS BLOB)) FROM provider_cache WHERE namespace NOT LIKE 'library.%' ORDER BY expires_at=?1, expires_at LIMIT ?2",
+                        )
+                        .map_err(err)?;
+                    let rows = stmt
+                        .query_map(params![PERMANENT, BATCH as i64], |row| {
+                            Ok((row.get(0)?, row.get(1)?, row.get::<_, i64>(2)? as u64))
+                        })
+                        .map_err(err)?;
+                    rows.collect::<std::result::Result<_, _>>().map_err(err)?
+                };
+                if victims.is_empty() {
                     break;
                 }
-                report.evicted += tx
-                    .execute(
-                        "DELETE FROM provider_cache WHERE namespace=?1 AND key=?2",
-                        params![namespace, key],
-                    )
-                    .map_err(err)?;
-                size = size.saturating_sub(bytes);
+                for (namespace, key, bytes) in victims {
+                    if size <= target {
+                        break;
+                    }
+                    report.evicted += tx
+                        .execute(
+                            "DELETE FROM provider_cache WHERE namespace=?1 AND key=?2",
+                            params![namespace, key],
+                        )
+                        .map_err(err)?;
+                    size = size.saturating_sub(bytes);
+                }
             }
         }
-        report.bytes_after = total(&tx)?;
+        report.bytes_after = size;
         tx.commit().map_err(err)?;
         Ok(report)
     }
@@ -793,6 +823,26 @@ mod tests {
             .unwrap();
         assert_eq!(done.snapshots.unwrap().rows_deleted, 11);
         assert_eq!(count(&store), 4);
+    }
+
+    #[test]
+    fn snapshots_just_under_the_compression_threshold_do_not_loop_forever() {
+        let (_dir, store) = store();
+        // Contents below the encoder's threshold inside JSON that is longer than the threshold.
+        for n in 1..=9 {
+            store
+                .set_json_preference(
+                    &snapshot_key(n),
+                    &serde_json::json!({"revision": format!("r{n}"), "capturedAt": "2026-01-01T00:00:00Z",
+                        "contents": "x".repeat(COMPRESS_MIN_BYTES - 50), "padding": "y".repeat(200)}),
+                )
+                .unwrap();
+        }
+        let mut rounds = 0;
+        while store.compress_playlist_snapshots_batch(8).unwrap() > 0 {
+            rounds += 1;
+            assert!(rounds < 3, "a batch that changes nothing must end the loop");
+        }
     }
 
     #[test]

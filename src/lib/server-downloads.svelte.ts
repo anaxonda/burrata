@@ -173,6 +173,8 @@ export class ServerDownloadTracker {
   items = $state.raw<ServerDownloadItem[]>([]);
   error = $state("");
   private reports = new Map<string, ImportReport>();
+  /** The full detail of finished operations, reused while their summary is unchanged (one request per operation per refresh otherwise). */
+  private details = new Map<string, { signature: string; full: OperationFull }>();
   private stops: (() => void)[] = [];
   private timer: ReturnType<typeof setTimeout> | null = null;
   private poll: ReturnType<typeof setInterval> | null = null;
@@ -215,6 +217,8 @@ export class ServerDownloadTracker {
       this.reports.set(jobId, { status, message });
       // Bounded: only recent jobs need a live report; older ones are in the persisted job state.
       while (this.reports.size > MAX_REPORTS) this.reports.delete(this.reports.keys().next().value as string);
+      // An import verdict can change what a finished operation's tracks show.
+      this.details.clear();
     }
   }
 
@@ -239,9 +243,9 @@ export class ServerDownloadTracker {
         http.callTool<{ items: ServerJob[] }>("download_jobs", { limit: 100 }),
         http.callTool<{ items: OperationSummary[] }>("list_download_operations"),
       ]);
-      const full = await Promise.all(
-        operations.items.map((op) => http.callTool<OperationFull>("get_download_operation", { operationId: op.operationId }).catch(() => op as OperationFull)),
-      );
+      const full = await Promise.all(operations.items.map((op) => this.operationDetail(http, op)));
+      const listed = new Set(operations.items.map((op) => op.operationId));
+      for (const id of this.details.keys()) if (!listed.has(id)) this.details.delete(id);
       const grouped = new Set(
         full.flatMap((op) => (op.tracks ?? []).map((t) => t.jobId).filter((id): id is string => Boolean(id))),
       );
@@ -255,6 +259,21 @@ export class ServerDownloadTracker {
       this.error = "";
     } catch (failure) {
       this.error = failure instanceof Error ? failure.message : String(failure);
+    }
+  }
+
+  private async operationDetail(http: NonNullable<ReturnType<typeof serverClient>>, op: OperationSummary): Promise<OperationFull> {
+    const finished = ["completed", "failed", "cancelled"].includes(String(op.state));
+    const signature = JSON.stringify([op.state, op.counts]);
+    const cached = this.details.get(op.operationId);
+    if (finished && cached?.signature === signature) return cached.full;
+    try {
+      const full = await http.callTool<OperationFull>("get_download_operation", { operationId: op.operationId });
+      if (finished) this.details.set(op.operationId, { signature, full });
+      else this.details.delete(op.operationId);
+      return full;
+    } catch {
+      return op as OperationFull;
     }
   }
 

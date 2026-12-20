@@ -379,10 +379,11 @@ pub fn start_index(
     }
     let id = job.job_id.clone();
     tokio::spawn(async move {
+        let mut visited = ImportVisited::default();
         loop {
             let result = {
                 let _guard = mutations.lock().await;
-                import_folder(&store, host.clone(), &folder, 50).await
+                import_folder_resuming(&store, host.clone(), &folder, 50, &mut visited).await
             };
             match result {
                 Ok(batch) => {
@@ -395,7 +396,7 @@ pub fn start_index(
                         j.total =
                             Some(j.completed + batch.remaining + batch.failed.min(batch.remaining));
                     });
-                    if batch.imported == 0 || batch.remaining == 0 {
+                    if batch.remaining == 0 {
                         break;
                     }
                 }
@@ -506,6 +507,26 @@ pub async fn import_folder(
     folder: &SafFolder,
     limit: usize,
 ) -> Result<ImportSummary, String> {
+    import_folder_resuming(store, host, folder, limit, &mut ImportVisited::default()).await
+}
+
+/// Documents a pass has already examined without registering them (hash duplicates of a file registered
+/// elsewhere, and unreadable ones). A multi-batch pass keeps one so the next batch moves on to the
+/// documents after them instead of examining the same ones again and never reaching the new songs.
+#[derive(Debug, Default)]
+pub struct ImportVisited {
+    duplicates: std::collections::HashSet<String>,
+    failed: std::collections::HashSet<String>,
+}
+
+/// [`import_folder`] for a pass made of several batches (see [`ImportVisited`]).
+pub async fn import_folder_resuming(
+    store: &burrata_store::storage::Store,
+    host: Arc<dyn SafLibraryHost>,
+    folder: &SafFolder,
+    limit: usize,
+    visited: &mut ImportVisited,
+) -> Result<ImportSummary, String> {
     use burrata_core::models::LocalAsset;
     use burrata_store::storage::locators::AssetLocator;
     let scan_host = host.clone();
@@ -524,6 +545,14 @@ pub async fn import_folder(
             summary.already_imported += 1;
             continue;
         }
+        if visited.duplicates.contains(&doc.locator) {
+            summary.already_imported += 1;
+            continue;
+        }
+        if visited.failed.contains(&doc.locator) {
+            summary.failed += 1;
+            continue;
+        }
         if tried >= limit {
             summary.remaining += 1;
             continue;
@@ -533,6 +562,7 @@ pub async fn import_folder(
             Ok(file) => file,
             Err(e) => {
                 summary.failed += 1;
+                visited.failed.insert(doc.locator.clone());
                 summary.first_error.get_or_insert(format!("open: {e}"));
                 continue;
             }
@@ -555,6 +585,7 @@ pub async fn import_folder(
                 Ok(reader) => reader,
                 Err(e) => {
                     summary.failed += 1;
+                    visited.failed.insert(doc.locator.clone());
                     summary.first_error.get_or_insert(format!("read: {e}"));
                     continue;
                 }
@@ -567,6 +598,7 @@ pub async fn import_folder(
                 Ok(hash) => hash,
                 Err(e) => {
                     summary.failed += 1;
+                    visited.failed.insert(doc.locator.clone());
                     summary.first_error.get_or_insert(format!("read: {e}"));
                     continue;
                 }
@@ -574,6 +606,7 @@ pub async fn import_folder(
         };
         if store.find_asset_by_hash(&hash)?.is_some() {
             summary.already_imported += 1;
+            visited.duplicates.insert(doc.locator.clone());
             continue;
         }
         let mut track = match burrata_providers::media::inspect_local_document(
@@ -587,6 +620,7 @@ pub async fn import_folder(
             Ok(track) => track,
             Err(e) => {
                 summary.failed += 1;
+                visited.failed.insert(doc.locator.clone());
                 summary.first_error.get_or_insert(format!(
                     "inspect: {}",
                     e.chars().take(300).collect::<String>()
