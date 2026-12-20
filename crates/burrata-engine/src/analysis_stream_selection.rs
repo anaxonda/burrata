@@ -1328,6 +1328,7 @@ mod tests {
                 agreement_count: 4,
             }),
             waveform: None,
+            beat_grid: None,
         }
     }
 

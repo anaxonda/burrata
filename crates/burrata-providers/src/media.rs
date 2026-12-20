@@ -192,6 +192,22 @@ pub async fn detect_tempo(
         .map_err(|e| format!("BPM analysis worker failed: {e}"))
 }
 
+/// Compact beat grid (first beat, tempo sections, downbeat) from 22.05 kHz mono PCM; None below the tempo confidence floor.
+pub fn beat_grid_from_pcm(samples: &[f32]) -> Option<burrata_core::analysis_model::BeatGridMeasurement> {
+    use burrata_core::analysis_model::{BeatGridMeasurement, BeatGridSection};
+    let t = tempo_from_pcm(samples)?;
+    let ms = |s: f64| (s * 1000.0).round();
+    Some(BeatGridMeasurement {
+        version: 1,
+        first_beat_ms: ms(t.first_beat_seconds()?),
+        beats_per_bar: t.beats_per_bar,
+        downbeat_offset_ms: t.first_downbeat_seconds().map(ms),
+        downbeat_confidence: (t.downbeat_confidence * 100.0).round() / 100.0,
+        beat_count: t.beats.len(),
+        sections: t.sections.iter().map(|s| BeatGridSection { start_ms: ms(s.start_seconds), bpm: (s.bpm * 100.0).round() / 100.0 }).collect(),
+    })
+}
+
 fn tempo_from_pcm(samples: &[f32]) -> Option<burrata_tempo::TempoAnalysis> {
     burrata_tempo::analyze_tempo(samples).filter(|t| t.confidence >= TEMPO_MIN_CONFIDENCE)
 }
@@ -8976,5 +8992,47 @@ mod tests {
         let placed_str = placed.to_string_lossy();
         assert!(placed_str.contains("Embedded Artist"));
         assert!(placed_str.contains("Embedded Album"));
+    }
+}
+
+#[cfg(test)]
+mod beat_grid_from_pcm_tests {
+    use super::*;
+
+    /// 40 s of 22.05 kHz mono: a kick on every beat (accent on the bar's first), first beat at 0.5 s.
+    fn click_track(bpm: f64) -> Vec<f32> {
+        let rate = 22_050usize;
+        let mut pcm = vec![0.0f32; rate * 40];
+        let period = 60.0 / bpm;
+        let mut beat = 0usize;
+        loop {
+            let at = ((0.5 + beat as f64 * period) * rate as f64) as usize;
+            if at + 2000 >= pcm.len() {
+                break;
+            }
+            let gain = if beat % 4 == 0 { 1.0 } else { 0.6 };
+            for k in 0..2000 {
+                let t = k as f64 / rate as f64;
+                pcm[at + k] += (gain * (std::f64::consts::TAU * 90.0 * t).sin() * (-t * 40.0).exp()) as f32;
+            }
+            beat += 1;
+        }
+        pcm
+    }
+
+    #[test]
+    fn stream_pcm_yields_a_beat_grid_with_first_beat_and_downbeat() {
+        let grid = beat_grid_from_pcm(&click_track(120.0)).expect("grid for a clear click track");
+        assert_eq!(grid.version, 1);
+        assert!((grid.sections[0].bpm - 120.0).abs() < 1.5, "{:?}", grid.sections);
+        assert!((grid.first_beat_ms - 500.0).abs() < 60.0 || (grid.first_beat_ms % 500.0).abs() < 60.0, "{}", grid.first_beat_ms);
+        assert_eq!(grid.beats_per_bar, 4);
+        assert!(grid.downbeat_offset_ms.is_some());
+        assert!(grid.validate(40.0).is_ok());
+    }
+
+    #[test]
+    fn silence_has_no_grid() {
+        assert!(beat_grid_from_pcm(&vec![0.0f32; 22_050 * 20]).is_none());
     }
 }

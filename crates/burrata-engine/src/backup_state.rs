@@ -8235,6 +8235,7 @@ mod tests {
             }),
             key: None,
             waveform: None,
+            beat_grid: None,
         }
     }
 

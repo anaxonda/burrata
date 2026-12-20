@@ -829,6 +829,7 @@ mod tests {
                 agreement_count: 4,
             }),
             waveform: None,
+            beat_grid: None,
         }
     }
 
@@ -1124,6 +1125,7 @@ mod tests {
                     complete: true,
                     measured_at: "2026-10-25T12:00:00Z".into(),
                 }),
+                beat_grid: None,
             })
             .unwrap();
 
