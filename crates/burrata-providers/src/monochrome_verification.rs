@@ -3,7 +3,7 @@
 //! Monochrome asks for an `X-Turnstile-JWT` header that only a person can earn
 //! by ticking the Turnstile box on monochrome.st. A managed in-app webview
 //! hands the captured JWT to [`MonochromeVerification::store`]; it lives only
-//! in memory (never written to disk, never logged), expires after about an
+//! in memory (never written to disk by Burrata, never logged; a session the site itself saved in the check window's profile is only read), expires after about an
 //! hour, and is renewed by repeating the check.
 
 use crate::monochrome_playback::{
@@ -12,6 +12,7 @@ use crate::monochrome_playback::{
 use crate::monochrome_resolver::{AuthConfig, ResolverFailure};
 use base64::Engine;
 use serde::Serialize;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
@@ -93,8 +94,71 @@ struct SessionStored {
     origin: String,
 }
 
+/// Where the check window's persistent profile lives, and the one session value the site refused (so it is not re-read from disk).
 #[derive(Default)]
-pub struct MonochromeVerification(Mutex<Option<Stored>>, Mutex<Option<SessionStored>>);
+struct PersistedSource {
+    dir: Option<PathBuf>,
+    rejected: Option<String>,
+}
+
+#[derive(Default)]
+pub struct MonochromeVerification(
+    Mutex<Option<Stored>>,
+    Mutex<Option<SessionStored>>,
+    Mutex<PersistedSource>,
+);
+
+/// A persisted session must still have this much life left to be used.
+const PERSISTED_MARGIN: Duration = Duration::from_secs(60);
+
+/// The session monochrome.st itself earned and keeps in the check window's own profile
+/// (`localStorage["playback-session"]` = `{"session": "...", "expires": <unix seconds>}`), read-only.
+/// `profile` is the check window's data directory. The value is UTF-16LE in WebKit's SQLite `ItemTable`.
+/// Returns (session, expires) when present, well formed and not about to expire. Nothing is logged or written.
+pub fn read_persisted_session(profile: &Path, now: SystemTime) -> Option<(String, u64)> {
+    let candidates = [
+        profile.join("localstorage").join("https_monochrome.st_0.localstorage"),
+        profile.join("https_monochrome.st_0.localstorage"),
+    ];
+    let file = candidates.iter().find(|path| path.is_file())?;
+    let connection = rusqlite::Connection::open_with_flags(
+        file,
+        rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY | rusqlite::OpenFlags::SQLITE_OPEN_NO_MUTEX,
+    )
+    .ok()?;
+    let raw: Vec<u8> = connection
+        .query_row(
+            "SELECT value FROM ItemTable WHERE key = 'playback-session'",
+            [],
+            |row| match row.get_ref(0)? {
+                rusqlite::types::ValueRef::Blob(bytes) => Ok(bytes.to_vec()),
+                rusqlite::types::ValueRef::Text(bytes) => Ok(bytes.to_vec()),
+                _ => Err(rusqlite::Error::InvalidQuery),
+            },
+        )
+        .ok()?;
+    let text = decode_storage_value(&raw)?;
+    let value: serde_json::Value = serde_json::from_str(&text).ok()?;
+    let session = value.get("session")?.as_str()?.trim().to_owned();
+    let expires = value.get("expires")?.as_f64()?;
+    if !expires.is_finite() || expires <= 0.0 {
+        return None;
+    }
+    let expires = expires as u64;
+    if (UNIX_EPOCH + Duration::from_secs(expires)) <= now + PERSISTED_MARGIN {
+        return None;
+    }
+    Some((session, expires))
+}
+
+/// WebKit stores localStorage values as UTF-16LE; tolerate plain UTF-8 too.
+fn decode_storage_value(raw: &[u8]) -> Option<String> {
+    if raw.len() >= 2 && raw.len() % 2 == 0 && raw.iter().skip(1).step_by(2).filter(|b| **b == 0).count() * 2 >= raw.len() / 2 {
+        let units: Vec<u16> = raw.chunks_exact(2).map(|c| u16::from_le_bytes([c[0], c[1]])).collect();
+        return String::from_utf16(&units).ok();
+    }
+    String::from_utf8(raw.to_vec()).ok()
+}
 
 impl std::fmt::Debug for MonochromeVerification {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -293,6 +357,41 @@ impl MonochromeVerification {
         *self.1.lock().unwrap() = None;
     }
 
+    /// Where the check window keeps its persistent profile; sessions the person already earned there are reused after restarts and upgrades.
+    pub fn set_persisted_profile(&self, dir: PathBuf) {
+        self.2.lock().unwrap().dir = Some(dir);
+    }
+
+    /// Use the session persisted in the check window's profile when none is held in memory. The lifetime is the site's own `expires`,
+    /// capped at [`MAX_SESSION_LIFETIME`] from now, never extended. A session the site already refused is not used again.
+    pub fn load_persisted_session(&self) -> bool {
+        self.load_persisted_session_at(SystemTime::now())
+    }
+
+    pub(crate) fn load_persisted_session_at(&self, now: SystemTime) -> bool {
+        if self.current_session_at(now).is_some() {
+            return true;
+        }
+        let (dir, rejected) = {
+            let source = self.2.lock().unwrap();
+            (source.dir.clone(), source.rejected.clone())
+        };
+        let Some(dir) = dir else { return false };
+        let Some((session, expires)) = read_persisted_session(&dir, now) else { return false };
+        if rejected.as_deref() == Some(session.as_str()) {
+            return false;
+        }
+        self.store_session_at(&session, Some(expires), None, now).is_ok()
+    }
+
+    /// The site answered 401 to the held session: drop it and remember it so the persisted copy is not loaded again.
+    pub fn reject_session(&self) {
+        let held = self.1.lock().unwrap().take().map(|stored| stored.session);
+        if let Some(session) = held {
+            self.2.lock().unwrap().rejected = Some(session);
+        }
+    }
+
     pub fn status(&self) -> VerificationStatus {
         self.status_at(SystemTime::now())
     }
@@ -406,6 +505,7 @@ impl MonochromeAuthSource for VerificationAuthSource {
     }
 
     async fn current_session(&self) -> Option<crate::monochrome_playback::PlaybackSession> {
+        self.verification.load_persisted_session();
         self.verification
             .current_session_at(SystemTime::now())
             .map(
@@ -415,7 +515,7 @@ impl MonochromeAuthSource for VerificationAuthSource {
 
     /// The site refused the session (401): forget it and ask the person again.
     async fn session_rejected(&self) {
-        self.verification.clear_session();
+        self.verification.reject_session();
         self.notify("expired");
     }
 }
@@ -662,5 +762,90 @@ mod tests {
             .unwrap();
         assert!(source.auth_at(now).is_some());
         assert!(source.auth_at(now + Duration::from_secs(3600)).is_none());
+    }
+
+    fn fixture(dir: &std::path::Path, value: Option<Vec<u8>>) -> std::path::PathBuf {
+        let folder = dir.join("localstorage");
+        std::fs::create_dir_all(&folder).unwrap();
+        let path = folder.join("https_monochrome.st_0.localstorage");
+        let db = rusqlite::Connection::open(&path).unwrap();
+        db.execute_batch("CREATE TABLE IF NOT EXISTS ItemTable (key TEXT UNIQUE ON CONFLICT REPLACE, value BLOB NOT NULL ON CONFLICT FAIL);").unwrap();
+        if let Some(value) = value {
+            db.execute("INSERT INTO ItemTable (key, value) VALUES ('playback-session', ?1)", [value]).unwrap();
+        }
+        dir.to_path_buf()
+    }
+    fn utf16(text: &str) -> Vec<u8> {
+        text.encode_utf16().flat_map(|u| u.to_le_bytes()).collect()
+    }
+    fn json(session: &str, expires: u64) -> String {
+        format!(r#"{{"session":"{session}","expires":{expires}}}"#)
+    }
+
+    #[test]
+    fn persisted_session_is_read_from_the_check_profile_and_bounded() {
+        let dir = tempfile::tempdir().unwrap();
+        let now = at(1_000_000);
+        // 30 h of life left: used, but capped at 24 h from now.
+        fixture(dir.path(), Some(utf16(&json("abc.DEF-123", 1_000_000 + 30 * 3600))));
+        let v = MonochromeVerification::new();
+        v.set_persisted_profile(dir.path().to_path_buf());
+        assert!(v.load_persisted_session_at(now));
+        let (session, _) = v.current_session_at(now).unwrap();
+        assert_eq!(session, "abc.DEF-123");
+        assert!(v.current_session_at(at(1_000_000 + 24 * 3600 + 120)).is_none(), "never extended past the 24 h cap");
+        assert!(!format!("{v:?}").contains("abc.DEF-123"), "the value is never printed");
+    }
+
+    #[test]
+    fn persisted_session_expired_malformed_or_missing_is_ignored() {
+        let now = at(1_000_000);
+        for value in [
+            Some(utf16(&json("old", 1_000_000 - 5))),
+            Some(utf16(&json("soon", 1_000_000 + 30))),
+            Some(utf16("not json")),
+            Some(utf16(r#"{"session":"has spaces!","expires":2000000}"#)),
+            Some(utf16(r#"{"expires":2000000}"#)),
+            None,
+        ] {
+            let dir = tempfile::tempdir().unwrap();
+            fixture(dir.path(), value);
+            let v = MonochromeVerification::new();
+            v.set_persisted_profile(dir.path().to_path_buf());
+            assert!(!v.load_persisted_session_at(now));
+            assert!(v.current_session_at(now).is_none());
+        }
+        let empty = tempfile::tempdir().unwrap();
+        let v = MonochromeVerification::new();
+        v.set_persisted_profile(empty.path().to_path_buf());
+        assert!(!v.load_persisted_session_at(now), "no storage file at all");
+        assert!(!MonochromeVerification::new().load_persisted_session_at(now), "no profile configured");
+    }
+
+    #[test]
+    fn a_rejected_persisted_session_is_not_loaded_again_but_a_new_one_is() {
+        let dir = tempfile::tempdir().unwrap();
+        let now = at(1_000_000);
+        fixture(dir.path(), Some(utf16(&json("first", 1_000_000 + 7200))));
+        let v = MonochromeVerification::new();
+        v.set_persisted_profile(dir.path().to_path_buf());
+        assert!(v.load_persisted_session_at(now));
+        v.reject_session();
+        assert!(!v.load_persisted_session_at(now), "401: the same value is not reused");
+        fixture(dir.path(), Some(utf16(&json("second", 1_000_000 + 7200))));
+        assert!(v.load_persisted_session_at(now));
+        assert_eq!(v.current_session_at(now).unwrap().0, "second");
+    }
+
+    #[test]
+    fn in_memory_session_wins_over_the_persisted_one() {
+        let dir = tempfile::tempdir().unwrap();
+        let now = at(1_000_000);
+        fixture(dir.path(), Some(utf16(&json("persisted", 1_000_000 + 7200))));
+        let v = MonochromeVerification::new();
+        v.set_persisted_profile(dir.path().to_path_buf());
+        v.store_session_at("live", Some(1_000_000 + 3600), None, now).unwrap();
+        assert!(v.load_persisted_session_at(now));
+        assert_eq!(v.current_session_at(now).unwrap().0, "live");
     }
 }
