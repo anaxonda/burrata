@@ -2036,10 +2036,12 @@ impl DeviceSyncService {
         let send_categories =
             self.peer_categories(&link, &peer_vv, permissions, send_categories)?;
         let wire_peer_vv = peer_vv.clone();
+        let peer = id.clone();
         let (served, _gate) = on_store_gated(&self.store, gate, move |s| {
             #[cfg(all(target_os = "android", debug_assertions))]
             let _sync_io = android_sync_io::sample("responder_select");
-            let (out, more) = s.sync_ops_for(&peer_vv, &send_categories, BATCH)?;
+            let (out, more) =
+                s.sync_responder_ops(&peer, &peer_vv, &send_categories, BATCH, !first)?;
             Ok::<_, String>((out, more, s.sync_vv()?))
         })
         .await?;
@@ -2738,7 +2740,7 @@ impl DeviceSyncService {
             let prepare_probe = sync_fixture_phase(sample, round, "collect_select");
             // The gate is held only around local store work, never across the
             // network, so two devices linked both ways cannot deadlock.
-            let (ops, more_out, our_vv) = {
+            let (ops, more_out, our_vv, receipt) = {
                 let gate = Arc::clone(&self.gate).lock_owned().await;
                 let peer = link.peer_id.clone();
                 let permissions = self.peer_permissions(&peer)?;
@@ -2755,7 +2757,7 @@ impl DeviceSyncService {
                         &receive,
                         first && library_negotiated,
                     )?;
-                    let (mut ops, more) = s.sync_ops_for(&pv, &send, BATCH)?;
+                    let (mut ops, more, receipt) = s.sync_peer_ops(&peer, &pv, &send, BATCH)?;
                     // Refresh the responder's switch before uploading library. If a
                     // first batch contains library ops, defer the full batch so an
                     // older responder's shared cursor cannot skip a deferred record.
@@ -2763,15 +2765,21 @@ impl DeviceSyncService {
                     if probe {
                         ops.clear();
                     }
-                    Ok::<_, String>((ops, more || probe, s.sync_vv()?))
+                    Ok::<_, String>((
+                        ops,
+                        more || probe,
+                        s.sync_vv()?,
+                        if probe { None } else { receipt },
+                    ))
                 })
                 .await?;
-                let (ops, more, vv) = result.map_err(fail)?;
+                let (ops, more, vv, receipt) = result.map_err(fail)?;
                 let vv = connection_wire_vv(vv, &peer_vv, permissions.connections);
                 (
                     ops,
                     more,
                     library_wire_vv(vv, &peer_vv, permissions.library),
+                    receipt,
                 )
             };
             finish_sync_fixture_phase(prepare_probe, round, "collect_select");
@@ -2860,6 +2868,9 @@ impl DeviceSyncService {
                     Self::notify_playlist_organization(events.as_deref());
                 }
                 s.sync_peer_progress(&peer_id, Some(&vv), outcome.conflicts as i64, None)?;
+                if let Some(page) = receipt.filter(|_| peer_allows_library(&vv)) {
+                    s.sync_ack_category_page(&peer_id, page)?;
+                }
                 Ok::<_, String>(outcome.skewed > 0)
             })
             .await?;

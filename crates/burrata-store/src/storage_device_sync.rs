@@ -88,6 +88,28 @@ pub fn is_library_kind(kind: &str) -> bool {
     !matches!(kind, KIND_SEALED | KIND_DEVICE | KIND_GRANT | KIND_REMOVAL)
 }
 
+// These categories share the library clock but can be selected independently.
+fn selective_kind(kind: &str) -> bool {
+    matches!(kind, KIND_HISTORY | KIND_SETTING | KIND_PLAYBACK_SOURCE)
+}
+
+fn replay_selected(categories: &[String]) -> bool {
+    [KIND_HISTORY, KIND_SETTING, KIND_PLAYBACK_SOURCE]
+        .iter()
+        .any(|k| kind_allowed(k, categories))
+}
+
+fn replay_key(peer: &str) -> String {
+    format!("category-replay:{peer}")
+}
+
+/// Local receipt only. A new activation invalidates outstanding pages.
+#[derive(serde::Serialize, serde::Deserialize)]
+pub struct CategoryPage {
+    previous: String,
+    next: Option<String>,
+}
+
 pub fn library_replay_key(peer: &str) -> String {
     format!("library-needs-v1:{peer}")
 }
@@ -1019,7 +1041,85 @@ impl Store {
         let _sync_io = crate::android_sync_io::sample_collect_detail("initiator_select_ops");
         // Read-only: a WAL reader, so a batch listing never holds the writer.
         let conn = self.lock_read_connection()?;
-        ops_for_in(&conn, peer_vv, categories, limit)
+        ops_for_in(&conn, peer_vv, categories, limit, None)
+    }
+
+    /// Re-offer selected records in normal clock order, keeping the wire
+    /// vector unchanged. Never advance the replay just for selecting a page.
+    pub fn sync_peer_ops(
+        &self,
+        peer: &str,
+        vv: &BTreeMap<String, String>,
+        categories: &[String],
+        limit: usize,
+    ) -> Result<(Vec<SyncOp>, bool, Option<CategoryPage>)> {
+        let conn = self.lock_read_connection()?;
+        let replay = meta_get(&conn, &replay_key(peer))?.filter(|_| replay_selected(categories));
+        let after = replay
+            .as_deref()
+            .and_then(|v| v.split_once('|'))
+            .map(|(_, h)| h);
+        let (ops, more) = ops_for_in(&conn, vv, categories, limit, after)?;
+        let receipt = replay.map(|previous| {
+            let next = if more {
+                let generation = previous
+                    .split_once('|')
+                    .map_or(previous.as_str(), |(id, _)| id);
+                let last = ops.last().map(|o| o.hlc.as_str()).unwrap_or_default();
+                Some(format!("{generation}|{last}"))
+            } else {
+                None
+            };
+            CategoryPage { previous, next }
+        });
+        Ok((ops, more, receipt))
+    }
+
+    pub fn sync_ack_category_page(&self, peer: &str, page: CategoryPage) -> Result<()> {
+        let conn = self.lock_connection()?;
+        if let Some(next) = page.next {
+            conn.execute(
+                "UPDATE sync_meta SET value=?3 WHERE key=?1 AND value=?2",
+                params![replay_key(peer), page.previous, next],
+            )
+            .map_err(err)?;
+        } else {
+            conn.execute(
+                "DELETE FROM sync_meta WHERE key=?1 AND value=?2",
+                params![replay_key(peer), page.previous],
+            )
+            .map_err(err)?;
+        }
+        Ok(())
+    }
+
+    /// The next continuation confirms the initiator applied our response.
+    /// A new session after a lost response retries the unconfirmed page.
+    pub fn sync_responder_ops(
+        &self,
+        peer: &str,
+        vv: &BTreeMap<String, String>,
+        categories: &[String],
+        limit: usize,
+        continuation: bool,
+    ) -> Result<(Vec<SyncOp>, bool)> {
+        let offered = format!("category-offer:{peer}");
+        if let Some(page) = self.sync_meta(&offered)? {
+            if continuation && replay_selected(categories) {
+                self.sync_ack_category_page(peer, serde_json::from_str(&page).map_err(err)?)?;
+            }
+            self.sync_delete_meta(&offered)?;
+        }
+        let (ops, more, page) = self.sync_peer_ops(peer, vv, categories, limit)?;
+        if let Some(page) = page {
+            if ops.is_empty() {
+                self.sync_ack_category_page(peer, page)?;
+            } else {
+                self.sync_set_meta(&offered, &serde_json::to_string(&page).map_err(err)?)?;
+                return Ok((ops, true));
+            }
+        }
+        Ok((ops, more))
     }
 
     /// Records not yet seen by this peer (the "pending changes" count).
@@ -1028,7 +1128,16 @@ impl Store {
             return Ok(0);
         };
         let conn = self.lock_read_connection()?;
-        pending_ops_in(&conn, &peer.vv, &peer.categories)
+        let replay = meta_get(&conn, &replay_key(peer_id))?;
+        pending_ops_in(
+            &conn,
+            &peer.vv,
+            &peer.categories,
+            replay
+                .as_deref()
+                .and_then(|v| v.split_once('|'))
+                .map(|(_, h)| h),
+        )
     }
 
     /// Insert or change a record that is not mirrored from a live table
@@ -1403,15 +1512,18 @@ impl Store {
         let cutoff = now_ms - TRASH_DAYS * 24 * 3600 * 1000;
         // A stopped link still holds a copy: only removing the device releases it.
         let mut peers: Vec<SyncPeer> = Vec::new();
-        for p in self.sync_peers()? {
-            if p.state == "active" || !self.sync_device_removed(&p.peer_id)? {
+        // Read link categories, acknowledgements and replay state under the
+        // same writer as compaction, including concurrent reactivation.
+        let conn = self.lock_connection()?;
+        for p in Self::sync_peers_in(&conn)? {
+            if p.state == "active" || meta_get(&conn, &format!("removed:{}", p.peer_id))?.is_none()
+            {
                 peers.push(p);
             }
         }
         if peers.is_empty() {
             return Ok(0);
         }
-        let conn = self.lock_connection()?;
         // Build this once, during compaction rather than on profile open. If
         // the optional index can't be added, the original scan still works.
         let _ = conn.execute_batch(
@@ -1438,7 +1550,8 @@ impl Store {
             .into_iter()
             .map(|p| {
                 let library_withheld = meta_get(&conn, &library_replay_key(&p.peer_id))?.is_some();
-                Ok((p, library_withheld))
+                let replay = meta_get(&conn, &replay_key(&p.peer_id))?.is_some();
+                Ok((p, library_withheld, replay))
             })
             .collect::<Result<Vec<_>>>()?;
         let mut removed = 0;
@@ -1447,7 +1560,10 @@ impl Store {
             let connection_key = format!("@connections:{origin}");
             let library_key = format!("@library:{origin}");
             let acked = expired
-                && peers.iter().all(|(p, library_withheld)| {
+                && peers.iter().all(|(p, library_withheld, replay)| {
+                    if selective_kind(&kind) && (*replay || !kind_allowed(&kind, &p.categories)) {
+                        return false;
+                    }
                     // Progress in another stream cannot acknowledge a withheld deletion.
                     let cursor = if kind == KIND_SEALED {
                         &connection_key
@@ -1901,6 +2017,10 @@ impl Store {
 
     pub fn sync_peers(&self) -> Result<Vec<SyncPeer>> {
         let conn = self.lock_connection()?;
+        Self::sync_peers_in(&conn)
+    }
+
+    fn sync_peers_in(conn: &Connection) -> Result<Vec<SyncPeer>> {
         let mut stmt = conn
             .prepare("SELECT peer_id,name,categories,state,role,vv,last_sync_at,conflicts_resolved,last_error FROM sync_peers ORDER BY name")
             .map_err(err)?;
@@ -1932,14 +2052,35 @@ impl Store {
         categories: &[String],
         role: &str,
     ) -> Result<()> {
-        self.lock_connection()?
-            .execute(
+        let mut conn = self.lock_connection()?;
+        let tx = conn.transaction().map_err(err)?;
+        let previous: Option<String> = tx
+            .query_row(
+                "SELECT categories FROM sync_peers WHERE peer_id=?1",
+                [peer_id],
+                |r| r.get(0),
+            )
+            .optional()
+            .map_err(err)?;
+        let encoded = serde_json::to_string(categories).map_err(err)?;
+        if previous.as_ref() != Some(&encoded) {
+            if replay_selected(categories) {
+                meta_set(
+                    &tx,
+                    &replay_key(peer_id),
+                    &format!("{}|", uuid::Uuid::new_v4()),
+                )?;
+            } else {
+                tx.execute("DELETE FROM sync_meta WHERE key=?1", [replay_key(peer_id)])
+                    .map_err(err)?;
+            }
+        }
+        tx.execute(
                 "INSERT INTO sync_peers(peer_id,name,categories,state,role,vv) VALUES(?1,?2,?3,'active',?4,'{}')
                  ON CONFLICT(peer_id) DO UPDATE SET name=?2,categories=?3,state='active',role=?4,vv='{}',last_error=NULL",
-                params![peer_id, name, serde_json::to_string(categories).map_err(err)?, role],
-            )
-            .map_err(err)?;
-        Ok(())
+                params![peer_id,name,encoded,role],
+            ).map_err(err)?;
+        tx.commit().map_err(err)
     }
 
     pub fn sync_peer_stop(&self, peer_id: &str) -> Result<bool> {
@@ -2118,6 +2259,7 @@ fn sync_op_candidates_sql(has_library: bool, include_payload: bool) -> String {
 }
 
 struct SyncOpSelection<'a> {
+    replay: Option<&'a str>,
     peer_vv: &'a BTreeMap<String, String>,
     categories: &'a [String],
     has_library: bool,
@@ -2135,6 +2277,7 @@ fn sync_op_selection<'a>(
     conn: &Connection,
     peer_vv: &'a BTreeMap<String, String>,
     categories: &'a [String],
+    replay: Option<&'a str>,
 ) -> Result<SyncOpSelection<'a>> {
     // Only origins we hold affect the clock floors.
     let ours = vv_in(conn)?;
@@ -2221,7 +2364,12 @@ fn sync_op_selection<'a>(
     } else {
         String::new()
     };
+    let library_floor = match replay {
+        Some(after) => library_floor.min(after.to_owned()),
+        None => library_floor,
+    };
     Ok(SyncOpSelection {
+        replay,
         peer_vv,
         categories,
         has_library,
@@ -2241,7 +2389,21 @@ fn sync_op_selection<'a>(
 }
 
 impl SyncOpSelection<'_> {
+    fn liked_songs_floor(&self) -> Option<&str> {
+        let clock = self.liked_songs_clock?;
+        Some(match self.replay {
+            Some(after) if kind_allowed(KIND_SETTING, self.categories) => clock.min(after),
+            _ => clock,
+        })
+    }
+
     fn matches(&self, kind: &str, key: &str, deleted: bool, hlc: &str, origin: &str) -> bool {
+        if selective_kind(kind)
+            && self.replay.is_some_and(|after| hlc > after)
+            && kind_allowed(kind, self.categories)
+        {
+            return true;
+        }
         if kind == KIND_SETTING && key == FAVORITES_KEY && !deleted {
             if let Some(clock) = self.liked_songs_clock {
                 return clock < hlc;
@@ -2271,11 +2433,12 @@ fn pending_ops_in(
     conn: &Connection,
     peer_vv: &BTreeMap<String, String>,
     categories: &[String],
+    replay: Option<&str>,
 ) -> Result<i64> {
     if categories.is_empty() {
         return Ok(0);
     }
-    let selection = sync_op_selection(conn, peer_vv, categories)?;
+    let selection = sync_op_selection(conn, peer_vv, categories, replay)?;
     let mut stmt = conn
         .prepare(&sync_op_candidates_sql(selection.has_library, false))
         .map_err(err)?;
@@ -2286,7 +2449,7 @@ fn pending_ops_in(
             selection.has_connections,
             selection.sections_floor,
             selection.has_sections,
-            selection.liked_songs_clock,
+            selection.liked_songs_floor(),
         ])
         .map_err(err)?;
     let mut pending = 0;
@@ -2330,11 +2493,12 @@ fn ops_for_in(
     peer_vv: &BTreeMap<String, String>,
     categories: &[String],
     limit: usize,
+    replay: Option<&str>,
 ) -> Result<(Vec<SyncOp>, bool)> {
     if categories.is_empty() {
         return Ok((Vec::new(), false));
     }
-    let selection = sync_op_selection(conn, peer_vv, categories)?;
+    let selection = sync_op_selection(conn, peer_vv, categories, replay)?;
     let mut stmt = conn
         .prepare(&sync_op_candidates_sql(selection.has_library, true))
         .map_err(err)?;
@@ -2345,7 +2509,7 @@ fn ops_for_in(
             selection.has_connections,
             selection.sections_floor,
             selection.has_sections,
-            selection.liked_songs_clock,
+            selection.liked_songs_floor(),
         ])
         .map_err(err)?;
     let mut ops = Vec::new();
@@ -4915,6 +5079,68 @@ mod tests {
             .unwrap();
         a.sync_retry_unmaterialized().unwrap();
         assert_eq!(a.get_note("artist", "name:x").unwrap().unwrap().body, body);
+    }
+
+    #[test]
+    fn recovery_category_replay_retains_withheld_deletions() {
+        let (_dir, a) = open();
+        let limited = vec![CATEGORY_LIBRARY.to_string()];
+        a.sync_peer_activate("p", "P", &limited, "initiator")
+            .unwrap();
+        {
+            let conn = a.lock_connection().unwrap();
+            for (i, kind) in [KIND_HISTORY, KIND_SETTING, KIND_PLAYBACK_SOURCE, KIND_NOTE]
+                .into_iter()
+                .enumerate()
+            {
+                let hlc = format_hlc(1_700_000_000_000, i as u32, "origin");
+                write_record(
+                    &conn,
+                    kind,
+                    "key",
+                    &hlc,
+                    "origin",
+                    kind == KIND_HISTORY,
+                    "",
+                    &json!({}),
+                )
+                .unwrap();
+            }
+        }
+        let vv = a.sync_vv().unwrap();
+        a.sync_peer_progress("p", Some(&vv), 0, None).unwrap();
+        let later = chrono::Utc::now().timestamp_millis() + 31 * 86400000;
+        assert_eq!(a.sync_compact_at(later).unwrap(), 0);
+        a.sync_peer_activate("p", "P", &all(), "initiator").unwrap();
+        a.sync_peer_progress("p", Some(&vv), 0, None).unwrap();
+        assert_eq!(a.sync_compact_at(later).unwrap(), 0);
+        assert_eq!(a.sync_pending_for("p").unwrap(), 3);
+        let (initial, more, _) = a.sync_peer_ops("p", &vv, &all(), 1).unwrap();
+        assert!(more && initial[0].deleted);
+        let mut seen = Vec::new();
+        loop {
+            let (ops, more, receipt) = a.sync_peer_ops("p", &vv, &all(), 1).unwrap();
+            seen.push(ops[0].kind.clone());
+            a.sync_ack_category_page("p", receipt.unwrap()).unwrap();
+            if !more {
+                break;
+            }
+        }
+        assert_eq!(seen, [KIND_HISTORY, KIND_SETTING, KIND_PLAYBACK_SOURCE]);
+        assert_eq!(a.sync_pending_for("p").unwrap(), 0);
+        assert_eq!(a.sync_compact_at(later).unwrap(), 1);
+        a.sync_peer_activate("q", "Q", &all(), "responder").unwrap();
+        let page = |continuation| {
+            a.sync_responder_ops("q", &vv, &all(), 1, continuation)
+                .unwrap()
+        };
+        let first = page(false);
+        assert_eq!(first, page(false));
+        assert!(first.1);
+        let second = page(true);
+        assert_ne!(first.0, second.0);
+        assert!(second.1);
+        assert_eq!(page(true), (vec![], false));
     }
 
     #[test]
