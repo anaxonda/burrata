@@ -301,6 +301,9 @@ pub fn accept(store: &Store, track_id: &str) -> Result<EnrichmentRecord, String>
         .get_enrichment(track_id)?
         .filter(|r| r.state == "suggested")
         .ok_or("There is no pending suggestion for this track")?;
+    if record.matched["source"] == "local-retag" {
+        return store.review_retag(&record);
+    }
     let found: Match = serde_json::from_value(record.matched.clone())
         .map_err(|_| "The stored suggestion is unreadable")?;
     let changes = apply_match(store, track_id, &found)?;
@@ -335,6 +338,9 @@ pub fn undo(store: &Store, track_id: &str) -> Result<EnrichmentRecord, String> {
         .get_enrichment(track_id)?
         .filter(|r| r.state == "applied")
         .ok_or("This track has no applied enrichment to undo")?;
+    if record.matched["source"] == "local-retag" {
+        return store.review_retag(&record);
+    }
     let changes = record.changes.as_array().cloned().unwrap_or_default();
     store.edit_listing_metadata(track_id, |metadata| {
         let mut changed = false;

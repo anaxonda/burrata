@@ -512,7 +512,7 @@ pub fn index_folder(ctx: &crate::ServiceCtx, root_id: &str) -> Result<bool, Stri
 /// Index every folder this host has, once at start: registered roots (and watch them) and granted folders.
 /// Must be called inside the host's tokio runtime.
 pub fn start_all(ctx: &crate::ServiceCtx) {
-    crate::local_import::start_backfill(ctx);
+    crate::local_import::start_backfill(&ctx.store, &ctx.mutations);
     if let Some(browser) = &ctx.directory_browser {
         for root in browser.roots().unwrap_or_default() {
             let _ = index_folder(ctx, &root.id);
@@ -762,7 +762,43 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn legacy_retag_uses_file_tags_then_requires_packet_match() {
+    async fn legacy_replacement_can_be_dismissed_without_inheriting_identity() {
+        if !have_ffprobe() {
+            return;
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let store = open_store(dir.path());
+        let path = dir.path().join("master.wav");
+        let mut bytes = wav("Same title");
+        std::fs::write(&path, &bytes).unwrap();
+        let hash = burrata_core::file_identity::hash_file(&path).unwrap();
+        let first = crate::local_import::inspect(&path, &store).await.unwrap();
+        let legacy = crate::local_import::imported_asset(&path, hash, first);
+        store.save_asset(&legacy).unwrap();
+        bytes[100] = 42;
+        std::fs::write(&path, bytes).unwrap();
+        let (new, updated) = crate::local_import::import_path(&store, &path, None)
+            .await
+            .unwrap();
+        assert!(!updated);
+        assert_ne!(new.id, legacy.track.id);
+        let page = crate::handlers::catalog_enrichment::list(
+            &store,
+            &serde_json::json!({"status":"suggested"}),
+        )
+        .unwrap();
+        assert_eq!(page["items"][0]["match"]["targetId"], legacy.track.id);
+        use burrata_providers::youtube_enrichment_apply as apply;
+        assert_eq!(apply::dismiss(&store, &new.id).unwrap().state, "dismissed");
+        assert!(apply::accept(&store, &new.id).is_err());
+        assert_ne!(
+            store.recording_id(&new.id).unwrap(),
+            store.recording_id(&legacy.track.id).unwrap()
+        );
+    }
+
+    #[tokio::test]
+    async fn legacy_retag_requires_explicit_reversible_merge() {
         if !have_ffprobe() {
             return;
         }
@@ -786,21 +822,78 @@ mod tests {
         let mut bytes = wav("FIRST - song");
         std::fs::write(&path, &bytes).unwrap();
         let (track, updated) = import().await.unwrap();
-        assert!(updated);
-        assert_eq!(track.id, legacy.track.id);
-        assert_eq!(track.title, manual.title);
-        assert_eq!(store.list_assets().unwrap()[0].id, legacy.id);
+        assert!(!updated);
+        assert_ne!(track.id, legacy.track.id);
+        assert_eq!(store.list_assets().unwrap().len(), 2);
+        let old = store.recording_id(&legacy.track.id).unwrap();
+        let new = store.recording_id(&track.id).unwrap();
+        assert_ne!(old, new);
+        let suggestions = store.list_enrichments("suggested", 50, 0).unwrap();
+        assert_eq!(suggestions.len(), 1);
+        assert_eq!(suggestions[0].track_id, track.id);
+        assert_eq!(suggestions[0].matched["targetId"], legacy.track.id);
+        use burrata_providers::youtube_enrichment_apply as apply;
+        assert!(!store
+            .playlist_asset_paths("favorites")
+            .unwrap()
+            .contains(&legacy.path));
+        assert_eq!(apply::accept(&store, &track.id).unwrap().state, "applied");
+        assert_eq!(store.recording_id(&track.id).unwrap(), old);
+        assert_eq!(
+            store.get_track(&legacy.track.id).unwrap().unwrap().title,
+            manual.title
+        );
         for id in ["favorites", playlist.id.as_str()] {
-            assert_eq!(
-                store.playlist_asset_paths(id).unwrap(),
-                [legacy.path.clone()]
-            );
+            assert!(store
+                .playlist_asset_paths(id)
+                .unwrap()
+                .contains(&legacy.path));
+        }
+        store.set_disposition(&manual, Some("shortlist")).unwrap();
+        assert_eq!(apply::undo(&store, &track.id).unwrap().state, "undone");
+        assert_eq!(
+            store
+                .get_track(&manual.id)
+                .unwrap()
+                .unwrap()
+                .disposition
+                .as_deref(),
+            Some("shortlist")
+        );
+        assert_eq!(store.recording_id(&track.id).unwrap(), new);
+        for id in ["favorites", playlist.id.as_str()] {
+            assert!(!store
+                .playlist_asset_paths(id)
+                .unwrap()
+                .contains(&legacy.path));
         }
         bytes[100] = 42;
         std::fs::write(&path, bytes).unwrap();
         let (next, updated) = import().await.unwrap();
         assert!(!updated);
         assert_ne!(next.id, track.id);
+        assert!(store.get_enrichment(&next.id).unwrap().is_none());
+    }
+
+    #[tokio::test]
+    async fn startup_backfills_while_the_first_scan_holds_the_mutation_lock() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = open_store(dir.path());
+        let path = dir.path().join("startup.wav");
+        std::fs::write(&path, wav("Startup")).unwrap();
+        let hash = burrata_core::file_identity::hash_file(&path).unwrap();
+        let legacy = crate::local_import::imported_asset(&path, hash.clone(), Default::default());
+        store.save_asset(&legacy).unwrap();
+        let mutations = Arc::new(tokio::sync::Mutex::new(()));
+        let _scan = mutations.lock().await;
+        crate::local_import::start_backfill(&store, &mutations);
+        tokio::time::timeout(std::time::Duration::from_secs(5), async {
+            while store.local_audio_hash(&hash).unwrap().is_none() {
+                tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+            }
+        })
+        .await
+        .expect("startup must not sleep or wait for the first scan");
     }
 
     #[tokio::test]

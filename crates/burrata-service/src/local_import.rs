@@ -112,10 +112,13 @@ pub fn collect_audio_files(directory: &Path, depth: usize, files: &mut Vec<PathB
 
 /// One low-priority worker per host startup. Never hold a store lock across
 /// file I/O, queue work on the async executor or retain a closed profile.
-pub(super) fn start_backfill(ctx: &crate::ServiceCtx) {
+pub(super) fn start_backfill(
+    store: &std::sync::Arc<Store>,
+    mutations: &std::sync::Arc<tokio::sync::Mutex<()>>,
+) {
     use std::{sync::Arc, time::Duration};
-    let store = Arc::downgrade(&ctx.store);
-    let mutations = Arc::downgrade(&ctx.mutations);
+    let store = Arc::downgrade(store);
+    let mutations = Arc::downgrade(mutations);
     let _ = std::thread::Builder::new()
         .name("audio-identity".into())
         .spawn(move || {
@@ -124,15 +127,17 @@ pub(super) fn start_backfill(ctx: &crate::ServiceCtx) {
             unsafe {
                 libc::nice(15);
             }
-            std::thread::sleep(Duration::from_secs(15));
+            let mut first_batch = true;
             loop {
                 {
                     let (Some(store), Some(mutations)) = (store.upgrade(), mutations.upgrade())
                     else {
                         break;
                     };
-                    // Give interactive edits and scans first use of the disk.
-                    if mutations.try_lock().is_ok() {
+                    // Start immediately even when startup indexing already has
+                    // the mutation lock. Later batches yield to interactive work.
+                    if first_batch || mutations.try_lock().is_ok() {
+                        first_batch = false;
                         let limit = if cfg!(target_os = "android") { 1 } else { 4 };
                         if !matches!(backfill_batch(&store, limit), Ok(true)) {
                             break;
@@ -186,7 +191,7 @@ fn legacy_tags_match(old: &Track, read: &Track) -> bool {
     use burrata_core::matching::normalize;
     let same_tag = |a: &str, b: &str| {
         let key = normalize(a);
-        a == b || (!key.is_empty() && key == normalize(b))
+        !key.is_empty() && key == normalize(b)
     };
     let codec = old.provenance["codec"].as_str();
     codec.is_some_and(|c| {
@@ -309,13 +314,9 @@ pub(super) async fn import_path(
         // recordings have identical packets (e.g. two tagged copies swapped).
         let existing = store.find_asset_by_hash(&hash)?;
         if existing.is_none() {
-            if let Some(track) = store.try_refresh_local_file_tags(
-                &old,
-                &hash,
-                audio.as_deref(),
-                &t,
-                legacy_tags_match,
-            )? {
+            if let Some(track) =
+                store.try_refresh_local_file_tags(&old, &hash, audio.as_deref(), &t)?
+            {
                 return Ok((track, true));
             }
         }
@@ -332,6 +333,7 @@ pub(super) async fn import_path(
                 &old,
                 &replacement,
                 existing.as_ref().map(|copy| (copy, survives)),
+                legacy_tags_match,
             )?,
             false,
         ));
@@ -420,6 +422,9 @@ mod tests {
             provenance: serde_json::json!({"codec":"flac"}),
             ..Track::default()
         };
+        let mut empty = original.clone();
+        empty.artist.clear();
+        assert!(!legacy_tags_match(&empty, &empty));
         let mut edited = original.clone();
         edited.duration_seconds = Some(121.0);
         edited.artist = "TEST  artist".into();
