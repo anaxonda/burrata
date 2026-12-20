@@ -66,7 +66,7 @@ describe("live phase", () => {
     expect(s(10_150).phase).toBeCloseTo(0.5, 6);
     expect(s(10_400).beat).toBe(1);
     expect(s(10_150, 50).msSinceBeat).toBeCloseTo(200, 3);
-    expect(s(10_000).confidence).toBe(0.6);
+    expect(s(10_000).confidence).toBe(0.8) // phase concentration 0.6 is past the full-confidence point, so the tempo confidence (0.8) rules;
     expect(s(10_000).bar).toBeNull();
   });
   it("needs a beat phase and a sane tempo", () => {
@@ -77,6 +77,12 @@ describe("live phase", () => {
     const src = beatSource(resolveBeatModel({ live: tempo })!, { positionSec: 0, nowMs: 5_000 + 1000 }, 0);
     expect(src.source).toBe("live"); expect(src.bpm).toBe(83); expect(src.msSinceBeat).toBeGreaterThanOrEqual(0); expect(src.msSinceBeat).toBeLessThan(src.periodMs);
     expect(liveBeatFrom({ ...est, bpm: 10, lastBeatAgoMs: null }, 0, 4, true)).toBeNull();
+    // Real music folds to a modest phase concentration: 0.25 must still drive the effects (rescaled), noise-level (<=0.1) falls back to tempo-only.
+    const music = liveBeatFrom({ ...est, confidence: 0.9, beatPhaseConfidence: 0.25 }, 0, 4, true)!;
+    expect(music.confidence).toBeGreaterThanOrEqual(0.3); expect(music.lastBeatAtMs).toBe(-100);
+    const noise = liveBeatFrom({ ...est, confidence: 0.9, beatPhaseConfidence: 0.05 }, 7, 4, true)!;
+    expect(noise.lastBeatAtMs).toBe(7); expect(noise.confidence).toBeLessThanOrEqual(0.45);
+    expect(liveBeatFrom({ ...est, beatPhaseConfidence: 0.05 }, 0)).not.toBeNull(); // grid view path unchanged: needs a real phase value
     expect(liveBeatFrom({ ...est, bpm: 10 }, 0)).toBeNull();
   });
   it("prefers the grid when the track is analysed", () => {
@@ -136,9 +142,9 @@ describe("PositionClock", () => {
 });
 
 describe("settings parsing", () => {
-  it("clamps the latency offset to +-200 ms and ignores junk", () => {
-    expect(parseBeatLatency("350")).toBe(BEAT_LATENCY_LIMIT_MS);
-    expect(parseBeatLatency("-999")).toBe(-BEAT_LATENCY_LIMIT_MS);
+  it("clamps the latency offset to +-2 s and ignores junk", () => {
+    expect(parseBeatLatency("9999")).toBe(BEAT_LATENCY_LIMIT_MS);
+    expect(parseBeatLatency("-99999")).toBe(-BEAT_LATENCY_LIMIT_MS);
     expect(parseBeatLatency("42.4")).toBe(42);
     expect(parseBeatLatency("abc")).toBe(0);
     expect(parseBeatLatency(null)).toBe(0);
