@@ -939,18 +939,15 @@ describe("ArtistPage", () => {
     expect(target.querySelector(".tabs button.active")?.textContent).toBe("Discography");
     expect(target.textContent).toContain("Time (The Revelator)");
   });
-  it("shows five top tracks in Overview with Show all opening the Tracks tab", async () => {
+  it("shows every loaded top track in Overview, not just five", async () => {
     const ref = artist("top-five", "Top Five Artist");
-    const topTracks = ["A", "B", "C", "D", "E", "F", "G"].map(title => ({ id: title, provider: "lastfm", providerId: title, sourceUrl: "", artist: "Top Five Artist", title, durationSeconds: 100, favorite: false, provenance: {} }));
+    const topTracks = ["A", "B", "C", "D", "E", "F", "G"].map(title => ({ id: title, provider: "lastfm", providerId: title, sourceUrl: "", artist: "Top Five Artist", title, durationSeconds: 100, favorite: false, provenance: [] }));
     const result = profile(ref);
     result.topTracks = topTracks;
     const target = render({ initialArtistRef: ref.artist, initialSection: "overview", getArtistProfile: async () => result });
     await settle();
-    expect([...target.querySelectorAll('[aria-label="Artist top tracks"] .track-title')].map(button => button.textContent?.trim())).toEqual(["A", "B", "C", "D", "E"]);
+    expect([...target.querySelectorAll('[aria-label="Artist top tracks"] .track-title')].map(button => button.textContent?.trim())).toEqual(["A", "B", "C", "D", "E", "F", "G"]);
     expect([...target.querySelectorAll('[aria-label="Artist sections"] button')].map(button => button.textContent)).toEqual(["Overview", "Discography", "Tracks"]);
-    [...target.querySelectorAll<HTMLButtonElement>('[aria-label="Artist top tracks"] .show-all')].find(button => button.textContent === "Show all")!.click();
-    await settle();
-    expect(target.querySelector(".tabs button.active")?.textContent).toBe("Tracks");
   });
   it("defaults the shared artist Top Tracks selector to the loaded YouTube Music shelf", async () => {
     const ref = artist("top-source-mb", "Top Source Artist");

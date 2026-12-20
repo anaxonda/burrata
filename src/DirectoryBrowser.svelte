@@ -539,7 +539,7 @@
 
 {#snippet rootList()}
   <div class="phone-folder-scroll" aria-label="Music folders">
-    <ListHeader bind:value={rootNameQuery} ariaLabel="Filter music folders" listName="music folders" />
+    <ListHeader bind:value={rootNameQuery} ariaLabel="Filter music folders" listName="music folders" resultCount={visibleRoots.length} totalCount={roots.length} noun="folder" />
     {#each visibleRoots as { root, label } (root.id)}
       <ListRow class="phone-folder-row" icon="📁" title={label} meta="›" onclick={() => { rootsLevel = false; void selectLocation({ rootId: root.id, relativePath: "" }, true); }} />
     {/each}
@@ -633,7 +633,7 @@
   {#if phone && rootsLevel}{@render rootList()}
   {:else if selectedRoot}
     {#if page && !loadingPage && folderTracks.length && onPlayAll}<CollectionActions class="directory-collection-actions" name={page.breadcrumbs?.[page.breadcrumbs.length - 1]?.name ?? selectedRoot.name} playTitle="Play all files in this folder" onPlay={() => onPlayAll?.(folderTracks, false, folderPlayView())} onShuffle={() => onPlayAll?.(folderTracks, true, folderPlayView())} />{/if}
-    <ListHeader dock bind:value={query} ariaLabel="Filter directory tracks" listName="this folder" oninput={filterChanged} spec={filterSpec} bind:filter={() => filterView, setFilterView} />
+    <ListHeader dock bind:value={query} ariaLabel="Filter directory tracks" listName="this folder" resultCount={displayedFiles.length} totalCount={page ? Math.max(page.total, displayedFiles.length) : undefined} noun="track" oninput={filterChanged} spec={filterSpec} bind:filter={() => filterView, setFilterView} />
     <ListStatusLine spec={filterSpec} filter={filterView} shown={0} onReset={setFilterView} hideCount />
     {#if availabilityState === "pending"}<p class="directory-sort-availability" role="status">Checking sort fields across this folder…</p>{:else if availabilityError}<p class="directory-sort-availability" role="status">{availabilityError}</p>{/if}
     {#if durationProblem}<p class="directory-error" role="alert">{durationProblem}</p>{/if}

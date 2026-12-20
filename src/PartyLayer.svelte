@@ -10,7 +10,9 @@
   import { partyTool, skipText, trackLine, type PartyHostState } from "./lib/party";
   import { canControlParty, keepScreenAwake, partyIsEmpty, plainLink, screenLayout } from "./lib/party-screen";
 
-  let { onclose, intervalMs = 2000, standalone = false, paused, onOpenDisplay, onJump }: {
+  let { onclose, intervalMs = 2000, standalone = false, paused, onOpenDisplay, onOpenSettings, onJump }: {
+    /** Host only: opens Party settings (Devices & Sharing). */
+    onOpenSettings?: () => void;
     onclose: () => void; intervalMs?: number;
     /** No Now Playing behind the layer (nothing is playing): it draws its own backdrop. */
     standalone?: boolean; paused?: boolean;
@@ -225,6 +227,7 @@
           {#if menuOpen}
             <div class="pl-menu" role="menu">
               {#if host && onOpenDisplay}<button type="button" role="menuitem" data-testid="party-display" onclick={(event) => { menuOpen = false; onOpenDisplay?.(event.currentTarget.getBoundingClientRect()); }}>Display</button>{/if}
+              {#if host && onOpenSettings}<button type="button" role="menuitem" data-testid="party-settings-menu" onclick={() => { menuOpen = false; onOpenSettings?.(); }}>Party settings</button>{/if}
               {#if canFullscreen}<button type="button" role="menuitem" data-testid="kiosk-fullscreen-menu" disabled={fullscreenPending} onclick={() => { menuOpen = false; void toggleFullscreen(); }}>{fullscreen ? "Exit full screen" : "Full screen"}</button>{/if}
               {#if party?.active}<button type="button" role="menuitem" data-testid="kiosk-qr-toggle-menu" onclick={() => { menuOpen = false; showQr = !showQr; }}>{showQr ? "Hide QR" : "Show QR"}</button>{/if}
             </div>
@@ -232,6 +235,7 @@
         </div>
       {:else}
         {#if host && onOpenDisplay}<button type="button" class="pl-btn" data-testid="party-display" aria-haspopup="dialog" onclick={(event) => onOpenDisplay?.(event.currentTarget.getBoundingClientRect())}>Display</button>{/if}
+        {#if host && onOpenSettings}<button type="button" class="pl-btn" data-testid="party-settings" onclick={() => onOpenSettings?.()}>Party settings</button>{/if}
         {#if canFullscreen}<button type="button" class="pl-btn" data-testid="kiosk-fullscreen" aria-pressed={fullscreen} disabled={fullscreenPending} onclick={() => void toggleFullscreen()}>{fullscreen ? "Exit full screen" : "Full screen"}</button>{/if}
         {#if party?.active}<button type="button" class="pl-btn" data-testid="kiosk-qr-toggle" aria-expanded={showQr} onclick={() => showQr = !showQr}>{showQr ? "Hide QR" : "Show QR"}</button>{/if}
       {/if}

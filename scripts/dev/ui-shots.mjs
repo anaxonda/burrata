@@ -150,7 +150,7 @@ if (import.meta.url === `file://${process.argv[1]}`) {
         const p = await session(vp, theme);
         await p.goto(URL_BASE + "/");
         for (const step of scene.steps) {
-          if (step.eval) await p.eval(step.eval);
+          if (step.eval) { const v = await p.eval(step.eval); if (step.print) console.log("EVAL", JSON.stringify(v)); }
           if (step.click) await p.eval(click(step.click));
           if (step.clickText) await p.eval(clickText(step.clickText[0], step.clickText[1]));
           if (step.contextmenu) await p.eval(`(() => { const el = document.querySelector(${JSON.stringify(step.contextmenu)}); if (!el) return false; const r = el.getBoundingClientRect(); el.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true, clientX: r.left + 4, clientY: r.bottom })); return true; })()`);

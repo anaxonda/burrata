@@ -216,5 +216,25 @@
     "wait": 1500
    }
   ]
+ },
+ {
+  "name": "artist-page",
+  "steps": [
+   {
+    "wait": 4000
+   },
+   {
+    "clickText": [
+     "button",
+     "Tracks"
+    ],
+    "wait": 1500
+   },
+   {
+    "eval": "(() => { const el=[...document.querySelectorAll('button, a, span')].find(e=>e.children.length===0 && /^Aurora Vale$/.test((e.textContent||'').trim()) && e.closest('li, [role=row], .track-row')); if(!el) return 'none'; (el.closest('button,a')||el).click(); return el.tagName+'.'+el.className; })()",
+    "wait": 4000,
+    "print": true
+   }
+  ]
  }
 ]

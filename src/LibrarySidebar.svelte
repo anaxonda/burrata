@@ -446,7 +446,7 @@
     inert={!expanded} bind:this={sidebarContent} oncontextmenu={openSidebarMenu} onkeydown={openSidebarMenu}>
     {#if phoneRows && sheetMode === "more"}<div class="drawer-heading"><strong>Playlists</strong><button aria-label="Close library menu" onclick={closeDrawer}>×</button></div>{/if}
     <div class="sidebar-tools sticky-toolbar">
-      <ListHeader bind:value={playlistFilter} ariaLabel="Filter playlists by name or owner" listName="playlists and sources" />
+      <ListHeader bind:value={playlistFilter} ariaLabel="Filter playlists by name or owner" listName="playlists" />
       <button class="collapse-sidebar" type="button" aria-label="Collapse all sidebar items" title="Collapse all sidebar items" onclick={collapseSidebar}>
         <svg aria-hidden="true" width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"><path d="m5 3 3 3 3-3M4 8h8m-7 5 3-3 3 3" /></svg>
       </button>
@@ -640,7 +640,8 @@
   .primary-icon { width: 20px; text-align: center; font-size: 20px; line-height: 1; }
   .library-scroll { min-height: 0; flex: 1; overflow-y: auto; overscroll-behavior: contain; scrollbar-width: thin; }
   .sidebar-tools { display:flex; align-items:center; gap:5px; margin:0 0 12px; padding-block-start:0; background:var(--surface); }
-  .collapse-sidebar { display:grid; place-items:center; flex:none; width:34px; min-height:34px; padding:0; color:var(--muted); }
+  .collapse-sidebar { display:grid; place-items:center; flex:none; width:34px; min-height:34px; padding:0; color:var(--muted); border:0; background:transparent; box-shadow:none; }
+  .collapse-sidebar:hover { color:var(--text); background:color-mix(in srgb, var(--text) 8%, transparent); }
   .sidebar-section-title {
     display: flex;
     align-items: center;
