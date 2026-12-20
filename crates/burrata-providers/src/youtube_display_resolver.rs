@@ -1,0 +1,385 @@
+//! Display-only artist for YouTube rows without one (queue, Now Playing,
+//! search results). The caption is split both ways ("Artist - Title" and
+//! "Title - Artist"); a quick catalog lookup (the same MusicBrainz / YouTube
+//! Music search item 54 uses) picks the reading that is a real recording, the
+//! uploader's channel breaks ties, and otherwise the artist stays unknown.
+//! Nothing is written to saved rows: callers overlay the result on their copy
+//! and mark `provenance.artistSource = "title"`.
+use crate::models::Track;
+use crate::youtube_enrichment::{self, Match, Strength, Subject};
+use burrata_core::youtube_display_artist::{self as display, Basis, DisplayParse};
+use serde_json::{json, Value};
+use std::collections::HashMap;
+use std::future::Future;
+use std::sync::{Arc, Mutex, OnceLock};
+use std::time::{Duration, Instant};
+
+/// Catalogs asked for each reading (Spotify needs a connection; skipped).
+const SOURCES: [&str; 2] = ["musicbrainz", "youtube-music"];
+/// Minimum spacing between two lookups.
+const LOOKUP_SPACING: Duration = Duration::from_secs(2);
+/// How often the queue is checked for rows that still need a lookup.
+const POLL: Duration = Duration::from_secs(3);
+/// A lookup that found nothing is not repeated for this long.
+const NEGATIVE_TTL: Duration = Duration::from_secs(3600);
+const CACHE_LIMIT: usize = 1000;
+/// The playing row and this many upcoming rows are resolved.
+pub const AHEAD: usize = 4;
+
+/// The part of a queue row the lookup needs.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Target {
+    pub id: String,
+    pub title: String,
+    pub channel: String,
+    pub duration_seconds: Option<f64>,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct Resolution {
+    pub artist: String,
+    pub title: String,
+    /// Filled only from a confident catalog match.
+    pub album: Option<String>,
+    pub artwork_url: Option<String>,
+    /// "catalog" or "channel".
+    pub basis: &'static str,
+}
+
+/// Whether the row is a plain YouTube video that could use a display artist.
+pub fn wants_display_artist(track: &Track) -> bool {
+    track.provider == "youtube"
+        && track.playback_range.is_none()
+        && track.id == format!("youtube:{}", track.provider_id)
+        && track.artist.trim().is_empty()
+        && track.provenance["manualFields"]["artist"] != true
+        && track.provenance["displayDerived"].is_null()
+}
+
+pub fn target_of(track: &Track) -> Target {
+    let subject = Subject::from_track(track);
+    Target {
+        id: track.id.clone(),
+        title: track.title.clone(),
+        channel: subject.channel,
+        duration_seconds: subject.duration_seconds,
+    }
+}
+
+/// A match is confident when the catalog agreed on title, artist and runtime.
+fn confident(found: &Match) -> bool {
+    found.strength == Strength::Strong
+        || ["title", "artist", "runtime"]
+            .iter()
+            .all(|needed| found.evidence.iter().any(|e| e == needed))
+}
+
+/// Resolve one row. `search(source, query)` is the catalog search.
+pub async fn resolve_with<F, Fut>(target: &Target, search: F) -> Option<Resolution>
+where
+    F: Fn(&'static str, String) -> Fut,
+    Fut: Future<Output = Option<(Vec<Track>, bool)>>,
+{
+    let parse: DisplayParse = display::parse_display(&target.title, &target.channel);
+    let mut matches: Vec<Option<Match>> = Vec::new();
+    for reading in &parse.readings {
+        let subject = Subject {
+            track_id: target.id.clone(),
+            title: format!("{} - {}", reading.artist, reading.title),
+            channel: target.channel.clone(),
+            duration_seconds: target.duration_seconds,
+            ..Subject::default()
+        };
+        let search = &search;
+        let found = youtube_enrichment::find_match_in(&subject, &SOURCES, |source, query| {
+            search(source, query)
+        })
+        .await
+        .unwrap_or(None);
+        matches.push(found.filter(confident));
+    }
+    let flags: Vec<bool> = matches.iter().map(Option::is_some).collect();
+    let decision = display::decide(&parse, &flags)?;
+    let hit = match decision.basis {
+        Basis::Catalog => flags
+            .iter()
+            .position(|f| *f)
+            .and_then(|i| matches[i].as_ref()),
+        Basis::Channel => None,
+    };
+    Some(Resolution {
+        artist: hit
+            .map(|m| m.artist.clone())
+            .filter(|a| !a.trim().is_empty())
+            .unwrap_or(decision.artist),
+        title: decision.title,
+        album: hit.and_then(|m| m.album.clone()),
+        artwork_url: hit.and_then(|m| m.artwork_url.clone()),
+        basis: if hit.is_some() { "catalog" } else { "channel" },
+    })
+}
+
+/// Overlay a resolution on a row that still has no artist. Fills album and
+/// artwork only when empty and not manual. Returns whether anything changed.
+pub fn apply_resolution(track: &mut Track, resolution: &Resolution) -> bool {
+    if !wants_display_artist(track) {
+        return false;
+    }
+    if !track.provenance.is_object() {
+        track.provenance = json!({});
+    }
+    let original_title = track.title.clone();
+    track.artist = resolution.artist.clone();
+    track.title = resolution.title.clone();
+    track.provenance["artistSource"] = json!(display::ARTIST_SOURCE);
+    track.provenance["displayDerived"] = json!({
+        "basis": resolution.basis,
+        "originalTitle": original_title,
+    });
+    let manual = |name: &str| track.provenance["manualFields"][name] == true;
+    let (album_ok, art_ok) = (!manual("album"), !manual("artworkUrl"));
+    let blank = |v: &Option<String>| v.as_deref().is_none_or(|s| s.trim().is_empty());
+    if album_ok && blank(&track.album) {
+        track.album = resolution.album.clone();
+    }
+    if art_ok && blank(&track.artwork_url) {
+        track.artwork_url = resolution.artwork_url.clone();
+    }
+    true
+}
+
+enum Cached {
+    Found(Resolution),
+    Nothing(Instant),
+}
+
+static CACHE: OnceLock<Mutex<HashMap<String, Cached>>> = OnceLock::new();
+
+fn cache() -> &'static Mutex<HashMap<String, Cached>> {
+    CACHE.get_or_init(Default::default)
+}
+
+/// The cached outcome for a row: `Some(Some(_))` found, `Some(None)` recently
+/// looked up without result, `None` not looked up (or the negative expired).
+fn cached(id: &str) -> Option<Option<Resolution>> {
+    let map = cache().lock().unwrap_or_else(|e| e.into_inner());
+    match map.get(id)? {
+        Cached::Found(r) => Some(Some(r.clone())),
+        Cached::Nothing(at) if at.elapsed() < NEGATIVE_TTL => Some(None),
+        Cached::Nothing(_) => None,
+    }
+}
+
+fn remember(id: &str, outcome: Option<Resolution>) {
+    let mut map = cache().lock().unwrap_or_else(|e| e.into_inner());
+    if map.len() >= CACHE_LIMIT {
+        map.clear();
+    }
+    map.insert(
+        id.to_owned(),
+        outcome.map_or_else(|| Cached::Nothing(Instant::now()), Cached::Found),
+    );
+}
+
+/// Start the lazy driver. `targets()` lists the rows that want a display
+/// artist (current first, then the next few); `apply(id, resolution)`
+/// overlays a result on the owner's queue and returns whether it changed.
+pub fn start(
+    discovery: Arc<crate::discovery::DiscoveryService>,
+    targets: Arc<dyn Fn() -> Vec<Target> + Send + Sync>,
+    apply: Arc<dyn Fn(&str, &Resolution) -> bool + Send + Sync>,
+) {
+    burrata_core::rt::spawn(async move {
+        tokio::time::sleep(Duration::from_secs(5)).await;
+        loop {
+            tokio::time::sleep(POLL).await;
+            let mut looked_up = false;
+            for target in targets() {
+                match cached(&target.id) {
+                    Some(Some(resolution)) => {
+                        apply(&target.id, &resolution);
+                    }
+                    Some(None) => {}
+                    None => {
+                        while crate::search_result_preparation::foreground_loading() {
+                            tokio::time::sleep(Duration::from_secs(2)).await;
+                        }
+                        let outcome = resolve_with(&target, |source, query| {
+                            youtube_enrichment::discovery_search(&discovery, source, query)
+                        })
+                        .await;
+                        remember(&target.id, outcome.clone());
+                        if let Some(resolution) = outcome {
+                            apply(&target.id, &resolution);
+                        }
+                        looked_up = true;
+                        break;
+                    }
+                }
+            }
+            if looked_up {
+                tokio::time::sleep(LOOKUP_SPACING).await;
+            }
+        }
+    });
+}
+
+#[allow(dead_code)]
+fn _assert_value(_: Value) {}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn catalog_track(artist: &str, title: &str, secs: f64) -> Track {
+        Track {
+            id: "musicbrainz:rec1".into(),
+            provider: "musicbrainz".into(),
+            provider_id: "rec1".into(),
+            source_url: "https://example.com/rec1".into(),
+            artist: artist.into(),
+            title: title.into(),
+            album: Some("Navidad con la Sonora".into()),
+            duration_seconds: Some(secs),
+            release_date: Some("1958".into()),
+            artwork_url: Some("https://img.example.com/a.jpg".into()),
+            provenance: json!({"catalog":{"ambiguousRelease":false}}),
+            ..Track::default()
+        }
+    }
+
+    fn target(title: &str, channel: &str, secs: Option<f64>) -> Target {
+        Target {
+            id: "youtube:WvRfnd6_bzw".into(),
+            title: title.into(),
+            channel: channel.into(),
+            duration_seconds: secs,
+        }
+    }
+
+    async fn run(t: &Target, catalog: Vec<Track>) -> Option<Resolution> {
+        resolve_with(t, |_source, _query| {
+            let catalog = catalog.clone();
+            async move { Some((catalog, true)) }
+        })
+        .await
+    }
+
+    #[tokio::test]
+    async fn catalog_picks_the_swapped_reading() {
+        let t = target(
+            "Llegaron las Navidades - La Sonora Matancera (Audio) | Discos Fuentes",
+            "Discos Fuentes",
+            Some(181.0),
+        );
+        let r = run(
+            &t,
+            vec![catalog_track(
+                "La Sonora Matancera",
+                "Llegaron las Navidades",
+                180.0,
+            )],
+        )
+        .await
+        .unwrap();
+        assert_eq!(r.artist, "La Sonora Matancera");
+        assert_eq!(r.title, "Llegaron las Navidades");
+        assert_eq!(r.basis, "catalog");
+        assert_eq!(r.album.as_deref(), Some("Navidad con la Sonora"));
+        assert!(r.artwork_url.is_some());
+    }
+
+    #[tokio::test]
+    async fn catalog_picks_the_written_reading() {
+        let t = target(
+            "La Sonora Matancera - Llegaron las Navidades (Official Audio)",
+            "Someone",
+            Some(180.0),
+        );
+        let r = run(
+            &t,
+            vec![catalog_track(
+                "La Sonora Matancera",
+                "Llegaron las Navidades",
+                180.0,
+            )],
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            (r.artist.as_str(), r.basis),
+            ("La Sonora Matancera", "catalog")
+        );
+    }
+
+    #[tokio::test]
+    async fn no_match_and_label_channel_stays_unknown() {
+        let t = target(
+            "Llegaron las Navidades - La Sonora Matancera",
+            "Discos Fuentes",
+            Some(180.0),
+        );
+        assert_eq!(run(&t, vec![]).await, None);
+        // Wrong runtime is not a match either.
+        let far = catalog_track("La Sonora Matancera", "Llegaron las Navidades", 240.0);
+        assert_eq!(run(&t, vec![far]).await, None);
+        // No runtime on the row: never confident.
+        let t = target(
+            "Llegaron las Navidades - La Sonora Matancera",
+            "Discos Fuentes",
+            None,
+        );
+        let hit = catalog_track("La Sonora Matancera", "Llegaron las Navidades", 180.0);
+        assert_eq!(run(&t, vec![hit]).await, None);
+    }
+
+    #[tokio::test]
+    async fn no_match_falls_back_to_the_channel_name() {
+        let t = target(
+            "Llegaron las Navidades - La Sonora Matancera",
+            "La Sonora Matancera",
+            Some(180.0),
+        );
+        let r = run(&t, vec![]).await.unwrap();
+        assert_eq!(
+            (r.artist.as_str(), r.basis),
+            ("La Sonora Matancera", "channel")
+        );
+        assert_eq!(r.album, None);
+    }
+
+    #[test]
+    fn apply_marks_the_source_and_keeps_the_original() {
+        let mut track = Track {
+            id: "youtube:abc".into(),
+            provider: "youtube".into(),
+            provider_id: "abc".into(),
+            title: "A - B (Audio)".into(),
+            provenance: json!({"artistSource":"unknown"}),
+            ..Track::default()
+        };
+        let r = Resolution {
+            artist: "A".into(),
+            title: "B".into(),
+            album: Some("Alb".into()),
+            artwork_url: None,
+            basis: "catalog",
+        };
+        assert!(apply_resolution(&mut track, &r));
+        assert_eq!(track.artist, "A");
+        assert_eq!(track.provenance["artistSource"], "title");
+        assert_eq!(
+            track.provenance["displayDerived"]["originalTitle"],
+            "A - B (Audio)"
+        );
+        assert_eq!(track.album.as_deref(), Some("Alb"));
+        assert!(!apply_resolution(&mut track, &r));
+        let mut manual = Track {
+            provenance: json!({"manualFields":{"artist":true}}),
+            ..track.clone()
+        };
+        manual.artist.clear();
+        manual.provenance["displayDerived"] = Value::Null;
+        assert!(!apply_resolution(&mut manual, &r));
+    }
+}

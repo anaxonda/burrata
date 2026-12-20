@@ -54,6 +54,7 @@ pub mod spotify_role_context;
 pub mod text_fold;
 pub mod track_fingerprint;
 pub mod track_sort_text;
+pub mod youtube_display_artist;
 pub mod youtube_recording_metadata;
 pub mod youtube_title_parse;
 pub mod ytdlp_health;

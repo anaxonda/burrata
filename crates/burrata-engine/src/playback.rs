@@ -4573,6 +4573,55 @@ impl PlaybackService {
         self.recording_in_use_locked(&state, recording_id)
     }
 
+    /// The playing queue row and the next few YouTube rows that have no artist
+    /// and have not been given a display artist (current row first).
+    pub fn youtube_display_targets(
+        &self,
+        ahead: usize,
+    ) -> Vec<burrata_providers::youtube_display_resolver::Target> {
+        let state = self.inner.state.lock().unwrap_or_else(|e| e.into_inner());
+        if state.station.is_some() {
+            return Vec::new();
+        }
+        state
+            .queue
+            .iter()
+            .skip(state.index)
+            .take(ahead + 1)
+            .filter(|track| {
+                burrata_providers::youtube_display_resolver::wants_display_artist(track)
+            })
+            .map(burrata_providers::youtube_display_resolver::target_of)
+            .collect()
+    }
+
+    /// Show a caption-derived artist for queued copies of this YouTube video.
+    /// The saved row is untouched; the copy is marked `artistSource: "title"`.
+    pub fn apply_youtube_display_artist(
+        &self,
+        track_id: &str,
+        resolution: &burrata_providers::youtube_display_resolver::Resolution,
+    ) -> bool {
+        let changed = {
+            let mut state = self.inner.state.lock().unwrap_or_else(|e| e.into_inner());
+            let mut changed = false;
+            for queued in state.queue.iter_mut().filter(|t| t.id == track_id) {
+                changed |= burrata_providers::youtube_display_resolver::apply_resolution(
+                    queued, resolution,
+                );
+            }
+            if changed {
+                state.queue_revision = state.queue_revision.wrapping_add(1);
+                state.revision += 1;
+            }
+            changed
+        };
+        if changed {
+            self.publish();
+        }
+        changed
+    }
+
     pub fn snapshot(&self) -> Value {
         let state = self.inner.state.lock().unwrap_or_else(|e| e.into_inner());
         let mut value = state.snapshot_with_failure_history(self.native_enabled(), true);

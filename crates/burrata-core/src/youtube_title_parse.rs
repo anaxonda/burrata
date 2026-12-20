@@ -183,6 +183,20 @@ fn year_label(label: &str) -> Option<u16> {
         .filter(|year| (1900..=2100).contains(year))
 }
 
+/// Strip only trailing "(Audio)" / "[HD]" groups (never a dash tail).
+pub(crate) fn strip_bracket_noise(title: &str) -> String {
+    let mut text = title.trim().to_owned();
+    while let Some((base, label)) = split_balanced_trailing_parenthetical(&text)
+        .or_else(|| split_balanced_trailing_square_group(&text))
+    {
+        if !noise_label(label) {
+            break;
+        }
+        text = base.trim_end().to_owned();
+    }
+    text
+}
+
 /// Strip trailing presentation noise and a year; returns (title, year).
 pub fn strip_presentation_noise(title: &str) -> (String, Option<u16>) {
     let mut text = title.trim().to_owned();
@@ -230,7 +244,7 @@ pub fn strip_presentation_noise(title: &str) -> (String, Option<u16>) {
     (text, year)
 }
 
-fn split_first_dash(text: &str) -> Option<(&str, &str)> {
+pub(crate) fn split_first_dash(text: &str) -> Option<(&str, &str)> {
     [" - ", " \u{2013} ", " \u{2014} "]
         .into_iter()
         .filter_map(|separator| {
@@ -269,7 +283,7 @@ fn split_composer_colon(text: &str) -> Option<(&str, &str)> {
     Some((left, right))
 }
 
-fn split_feature(artist: &str) -> (String, Vec<String>) {
+pub(crate) fn split_feature(artist: &str) -> (String, Vec<String>) {
     let lower = artist.to_lowercase();
     for marker in [
         " feat. ",
@@ -293,7 +307,7 @@ fn split_feature(artist: &str) -> (String, Vec<String>) {
     (artist.trim().to_owned(), Vec::new())
 }
 
-fn split_credit_names(credit: &str) -> Vec<String> {
+pub(crate) fn split_credit_names(credit: &str) -> Vec<String> {
     credit
         .replace(" & ", ", ")
         .replace(" and ", ", ")
@@ -304,7 +318,7 @@ fn split_credit_names(credit: &str) -> Vec<String> {
         .collect()
 }
 
-fn names_match(left: &str, right: &str) -> bool {
+pub(crate) fn names_match(left: &str, right: &str) -> bool {
     let (left, right) = (search_fold(left), search_fold(right));
     !left.is_empty() && left == right
 }

@@ -492,12 +492,25 @@ where
     F: Fn(&'static str, String) -> Fut,
     Fut: Future<Output = Option<(Vec<Track>, bool)>>,
 {
+    find_match_in(subject, &SOURCES, search).await
+}
+
+/// `find_match` over a chosen subset of the catalogs.
+pub async fn find_match_in<F, Fut>(
+    subject: &Subject,
+    sources: &[&'static str],
+    search: F,
+) -> Result<Option<Match>, String>
+where
+    F: Fn(&'static str, String) -> Fut,
+    Fut: Future<Output = Option<(Vec<Track>, bool)>>,
+{
     let parsed = youtube_title_parse::parse(&subject.title, &subject.channel);
     let mut candidates = Vec::new();
     let mut complete = true;
     let mut failed = false;
     for query in queries(&parsed) {
-        for source in SOURCES {
+        for source in sources.iter().copied() {
             let Some((tracks, whole)) = search(source, query.clone()).await else {
                 failed = true;
                 continue;
