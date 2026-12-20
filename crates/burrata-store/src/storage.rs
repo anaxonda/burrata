@@ -6555,6 +6555,10 @@ impl Store {
         if !active {
             return Err("Playlist not found".into());
         }
+        Self::ensure_playlist_occurrence_ids_in(&tx, collection_id)?;
+        tx.commit().map_err(err)
+    }
+    fn ensure_playlist_occurrence_ids_in(tx: &Transaction<'_>, collection_id: &str) -> Result<()> {
         let inserted = tx
             .execute(
                 "INSERT OR IGNORE INTO playlist_ordered_collections(collection_id) VALUES(?1)",
@@ -6570,10 +6574,10 @@ impl Store {
                 [collection_id],
             )
             .map_err(err)?;
-            let rows = ordered_occurrence_rows(&tx, collection_id)?;
-            sync_hierarchy_occurrences(&tx, collection_id, &rows)?;
+            let rows = ordered_occurrence_rows(tx, collection_id)?;
+            sync_hierarchy_occurrences(tx, collection_id, &rows)?;
         }
-        tx.commit().map_err(err)
+        Ok(())
     }
     /// Add a managed audio asset to the stable system Downloads collection.
     /// Repeated calls (including publication retries) leave membership unchanged.

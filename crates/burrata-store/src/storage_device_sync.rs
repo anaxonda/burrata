@@ -3264,26 +3264,20 @@ impl Store {
         Ok(changed)
     }
 
-    /// Write the winning state of the touched records into the live tables.
-    /// Record, inside the caller's transaction, local edits to one playlist's
-    /// entries as sync records. With `base` None every difference counts (new,
-    /// moved and removed entries). With a base (the local entry ids when its
-    /// pending batch was merged) only entries added since and entries removed
-    /// since are recorded: records that arrived meanwhile are never removed.
+    /// At rebuild, compare the relative order of surviving occurrences.
+    /// A missing baseline permits additions and moves but proves no removals.
     fn collect_playlist_entries_in(
         &self,
-        tx: &Connection,
+        tx: &Transaction<'_>,
         device: &str,
         pid: &str,
-        base: Option<&HashSet<String>>,
+        base: Option<&[(String, String, String)]>,
     ) -> Result<usize> {
         #[cfg(test)]
         PRECOLLECTIONS.with(|n| n.set(n.get() + 1));
         let readable: bool = tx
             .query_row(
-                "SELECT EXISTS(SELECT 1 FROM playlist_ordered_collections o
-                    JOIN collections c ON c.id=o.collection_id
-                    WHERE o.collection_id=?1 AND c.deleted_at IS NULL)",
+                "SELECT EXISTS(SELECT 1 FROM collections WHERE id=?1 AND deleted_at IS NULL)",
                 [pid],
                 |r| r.get(0),
             )
@@ -3291,6 +3285,13 @@ impl Store {
         if !readable || SYSTEM_PLAYLIST_IDS.contains(&pid) || pid == DOWNLOADS_COLLECTION_ID {
             return Ok(0);
         }
+        Self::ensure_playlist_occurrence_ids_in(tx, pid)?;
+        let base_ids: HashSet<_> = base
+            .unwrap_or_default()
+            .iter()
+            .map(|b| b.0.as_str())
+            .collect();
+        let mut reordered = false;
         let mut snap = Snapshot::default();
         {
             let mut stmt = tx
@@ -3322,6 +3323,17 @@ impl Store {
                     row.get::<_, Option<String>>(2).map_err(err)?,
                 ));
             }
+            if let Some(base) = base {
+                let live: HashSet<_> = pending.iter().map(|l| l.0.as_str()).collect();
+                reordered = base
+                    .iter()
+                    .map(|b| b.0.as_str())
+                    .filter(|id| live.contains(id))
+                    .ne(pending
+                        .iter()
+                        .map(|l| l.0.as_str())
+                        .filter(|id| base_ids.contains(id)));
+            }
             Self::snapshot_playlist_entries(&mut snap, pid, &mut pending, &metadata);
         }
         let prefix = format!("{pid}/");
@@ -3342,7 +3354,11 @@ impl Store {
         let mut changed = 0;
         for ((_, key), payload) in &snap.records {
             let id = key.strip_prefix(&prefix).unwrap_or(key);
-            if base.is_some_and(|base| base.contains(id)) {
+            if base.is_some()
+                && ((!reordered && base_ids.contains(id))
+                    || existing.get(key).is_some_and(|(_, dead)| *dead)
+                    || meta_get(tx, &format!("unmat:{KIND_ENTRY}|{key}"))?.is_some())
+            {
                 continue;
             }
             let fp = fingerprint(KIND_ENTRY, payload);
@@ -3362,7 +3378,7 @@ impl Store {
                 || snap
                     .records
                     .contains_key(&(KIND_ENTRY.to_owned(), key.clone()))
-                || base.is_some_and(|base| !base.contains(id))
+                || (base.is_some() && !base_ids.contains(id))
                 || meta_get(tx, &format!("unmat:{KIND_ENTRY}|{key}"))?.is_some()
             {
                 continue;
@@ -4403,10 +4419,12 @@ impl Store {
             meta_set(&tx, &format!("unmat:{KIND_ENTRY}|{key}"), "1")?;
         }
         entries.sort_by(|a, b| (&a.0, &a.1).cmp(&(&b.0, &b.1)));
+        Self::ensure_playlist_occurrence_ids_in(&tx, pid)?;
         let local = local_entry_list(&tx, pid)?;
-        if let Some(base) = meta_get(&tx, &base_key)? {
-            let base: Vec<(String, String, String)> =
-                serde_json::from_str(&base).unwrap_or_default();
+        let baseline = meta_get(&tx, &base_key)?
+            .and_then(|value| serde_json::from_str::<Vec<(String, String, String)>>(&value).ok());
+        if baseline.is_some() || meta_get(&tx, &format!("unmat:entries|{pid}"))?.is_some() {
+            let base = baseline.unwrap_or_default();
             if base
                 .iter()
                 .map(|b| (&b.0, &b.1))
@@ -4414,9 +4432,8 @@ impl Store {
             {
                 // The playlist was edited after this batch was merged: record
                 // those edits, then rebuild again from the complete records.
-                let base_ids: HashSet<String> = base.into_iter().map(|b| b.0).collect();
                 let device = sync_device_id_in(&tx)?;
-                self.collect_playlist_entries_in(&tx, &device, pid, Some(&base_ids))?;
+                self.collect_playlist_entries_in(&tx, &device, pid, Some(&base))?;
                 let fresh = serde_json::to_string(&local).map_err(err)?;
                 meta_set(&tx, &base_key, &fresh)?;
                 tx.commit().map_err(err)?;
@@ -4792,6 +4809,51 @@ mod tests {
             .unwrap();
         assert_eq!(stale.stale, APPLY_CHUNK + 1);
         PRECOLLECTIONS.with(|n| assert_eq!(n.get(), 2));
+    }
+
+    #[test]
+    fn recovery_preserves_reorders_even_without_a_valid_base() {
+        for base in [None, Some("broken"), Some("")] {
+            let (_da, a, _db, b, pid) = synced_playlist_pair();
+            merge_fourth(&a, &b, &pid);
+            let key = format!("entries-base|{pid}");
+            match base {
+                None => {}
+                Some("") => a.sync_delete_meta(&key).unwrap(),
+                Some(value) => a.sync_set_meta(&key, value).unwrap(),
+            }
+            a.replace_playlist_entries(&pid, &["3", "1", "2"].map(track))
+                .unwrap();
+            a.sync_retry_unmaterialized().unwrap();
+            let mut titles = entry_titles(&a, &pid);
+            assert_eq!(titles.len(), 4);
+            titles.retain(|id| id != "fixture:4");
+            assert_eq!(titles, ["fixture:3", "fixture:1", "fixture:2"]);
+            settle(&a, &b);
+            assert_eq!(entry_titles(&a, &pid), entry_titles(&b, &pid));
+        }
+    }
+
+    #[test]
+    fn recovery_upgrades_legacy_members_before_merging() {
+        let (_da, a, _db, b, pid) = synced_playlist_pair();
+        let conn = a.lock_connection().unwrap();
+        conn.execute(
+            "DELETE FROM playlist_ordered_entries WHERE collection_id=?1",
+            [&pid],
+        )
+        .unwrap();
+        conn.execute(
+            "DELETE FROM playlist_ordered_collections WHERE collection_id=?1",
+            [&pid],
+        )
+        .unwrap();
+        conn.execute("DELETE FROM sync_records WHERE kind=?1", [KIND_ENTRY])
+            .unwrap();
+        drop(conn);
+        merge_fourth(&a, &b, &pid);
+        a.sync_retry_unmaterialized().unwrap();
+        assert_eq!(entry_titles(&a, &pid).len(), 4);
     }
 
     fn synced_playlist_pair() -> (tempfile::TempDir, Store, tempfile::TempDir, Store, String) {
