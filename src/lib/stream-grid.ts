@@ -23,3 +23,24 @@ export function trackWithStreamGrid(track: Track, analysis: StreamGridAnalysis |
   const candidate: Track = { ...track, provenance: { ...prov, bpmAnalysis: { source: "stream analysis", status: "complete", bpm, confidence: analysis?.bpm?.confidence ?? 0.6, beatGrid: grid } } as Track["provenance"] };
   return parseBeatGrid(candidate.provenance) ? { track: candidate, origin: "stream" } : { track, origin: null };
 }
+
+export function streamGridForPlayback(...sources: (StreamGridAnalysis | null | undefined)[]) {
+  return sources.find(source => source?.beatGrid);
+}
+
+type Peaks = import("./waveform-data").WaveformSnapshot["bins"];
+
+/** Keep high-resolution observed peaks and fill gaps from the decoded prefix.
+ * Never put this display composite into the observed-playback cache. */
+export function preferAhead(observed: Peaks, ahead: Peaks): Peaks {
+  if (!Array.isArray(ahead) || !ahead.length || ahead.length > 4096) return observed;
+  let merged: Peaks | undefined;
+  for (let i = 0; i < observed.length; i++) {
+    if (observed[i]) continue;
+    const peak = ahead[Math.floor((i + 0.5) * ahead.length / observed.length)];
+    if (!peak || !Number.isFinite(peak.min) || !Number.isFinite(peak.max) || peak.min < -1 || peak.max > 1 || peak.max < peak.min) continue;
+    merged ??= observed.slice();
+    merged[i] = peak;
+  }
+  return merged ?? observed;
+}

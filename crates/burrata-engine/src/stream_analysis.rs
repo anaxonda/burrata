@@ -595,6 +595,33 @@ impl WholeTrackCapture {
         Ok(())
     }
 
+    // Avoid geometric Vec growth (and temporary copies of long PCM lanes).
+    pub(crate) fn reserve_pcm(&mut self) -> Option<()> {
+        let seconds = self
+            .duration_precision
+            .maximum_duration(self.expected_duration);
+        if let Some(lane) = &mut self.key_pcm {
+            lane.output
+                .try_reserve_exact((seconds * f64::from(KEY_PCM_RATE)).ceil() as usize)
+                .ok()?;
+        }
+        if let Some(lane) = &mut self.bpm_pcm {
+            lane.output
+                .try_reserve_exact((seconds * f64::from(BPM_PCM_RATE)).ceil() as usize)
+                .ok()?;
+        }
+        Some(())
+    }
+
+    pub(crate) fn preview_bins(&self) -> Option<Vec<Option<StreamWaveformBin>>> {
+        self.waveform_bins.clone()
+    }
+
+    pub(crate) fn preview_grid(&self) -> Option<BeatGridMeasurement> {
+        burrata_providers::media::beat_grid_from_pcm(self.key_pcm.as_ref()?.output())
+            .filter(|grid| grid.validate(self.expected_duration).is_ok())
+    }
+
     /// Mark any tap-reported gap, overload, seek, or generation discontinuity.
     pub fn invalidate(&mut self) {
         self.invalid = Some(AnalysisError::DiscontinuousCapture);
@@ -620,7 +647,7 @@ impl WholeTrackCapture {
         if self.duration_precision != StreamDurationPrecision::Exact {
             return Err(AnalysisError::UnsupportedDuration);
         }
-        self.finish_inner(natural_end_position, measured_at, false)
+        self.finish_inner(natural_end_position, measured_at, false, || true)
     }
 
     pub fn finish_with_rounded_duration(
@@ -631,7 +658,17 @@ impl WholeTrackCapture {
         if self.duration_precision != StreamDurationPrecision::RoundedToSecond {
             return Err(AnalysisError::UnsupportedDuration);
         }
-        self.finish_inner(natural_end_position, measured_at, true)
+        self.finish_inner(natural_end_position, measured_at, true, || true)
+    }
+
+    pub(crate) fn finish_ahead(
+        self,
+        end: f64,
+        now: String,
+        active: impl Fn() -> bool,
+    ) -> Result<WholeTrackAnalysis, AnalysisError> {
+        let rounded = self.duration_precision == StreamDurationPrecision::RoundedToSecond;
+        self.finish_inner(end, now, rounded, active)
     }
 
     fn finish_inner(
@@ -639,6 +676,7 @@ impl WholeTrackCapture {
         natural_end_position: f64,
         measured_at: String,
         use_measured_duration: bool,
+        active: impl Fn() -> bool,
     ) -> Result<WholeTrackAnalysis, AnalysisError> {
         if let Some(error) = self.invalid {
             return Err(error);
@@ -669,11 +707,17 @@ impl WholeTrackCapture {
         // The 22.05 kHz mono key stream is burrata-tempo's native input: derive the beat grid of this audio content from it.
         let beat_grid = burrata_providers::media::beat_grid_from_pcm(&key_pcm.output)
             .filter(|grid| grid.validate(analysis_duration).is_ok());
+        if !active() {
+            return Err(AnalysisError::Cancelled);
+        }
         let (bpm, key) = burrata_providers::media::analyze_resampled_mono_pcm(
             crate::key_analyzer::native().as_ref(),
             &bpm_pcm,
             &key_pcm.output,
         );
+        if !active() {
+            return Err(AnalysisError::Cancelled);
+        }
         let waveform = self
             .waveform_bins
             .map(|bins| -> Result<StreamWaveform, AnalysisError> {

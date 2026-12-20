@@ -3,7 +3,7 @@
  */
 
 export type WaveformBin = { min: number; max: number };
-export type WaveformSource = "observed-playback" | "local-analysis" | "stream-analysis";
+export type WaveformSource = "observed-playback" | "local-analysis" | "stream-analysis" | "stream-ahead";
 export type WaveformSnapshot = {
   generation: number;
   trackId: string;
@@ -167,6 +167,7 @@ export function waveformCoverage(snapshot: WaveformSnapshot): { observedBins: nu
  * track waveform, even after every visible bin happens to be populated.
  */
 export function waveformStatus(snapshot: WaveformSnapshot): string {
+  if (snapshot.source === "stream-ahead") return snapshot.complete ? "Full stream waveform" : "Partial waveform from downloaded audio";
   if (snapshot.source === "stream-analysis" && snapshot.complete) return "Full verified stream waveform";
   if (snapshot.source === "stream-analysis") return "Stream waveform analysis is incomplete; unmeasured regions remain blank.";
   if (snapshot.source === "local-analysis" && snapshot.scope === "playbackRange") return "Full waveform data for this playback range; the complete recording remains cached.";

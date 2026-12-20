@@ -58,6 +58,7 @@ pub mod recording_timing_identity;
 pub mod remote_player;
 pub mod restore_work_policy;
 pub mod storage_open;
+mod stream_ahead;
 pub mod stream_analysis;
 pub mod stream_loudness;
 pub mod waveform_analysis;

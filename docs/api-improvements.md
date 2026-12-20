@@ -13,6 +13,9 @@ Format: `- [area] problem → proposed fix (found by, date)`
 ## Open
 
 - [enrichment] Retag acceptance checks the displayed updatedAt revision, but dismissal and undo still identify only a track → support a revision on those actions too (Codex, 2026-12-20)
+- [playback] The waveform command accepts a generation and bin count but the host selects both itself. Its description also omits the optional downloaded prefix and provisional grid → document the response and honor the requested generation and resolution (Codex, 2026-12-20).
+
+- [enrichment] Review actions identify only a track, so a client cannot bind confirmation to the exact suggestion it displayed → add an optional suggestion revision to accept, dismiss and undo (Codex, 2026-12-20)
 - [sync] `removeDevice` reports local removal even when the immediate exchange fails. Callers cannot tell which links still need the certificate → report pending delivery per link and distinguish a receipt from verified revocation (Codex, 2026-12-20).
 
 - [sync] Peer delivery warnings describe a rejection but cannot identify the affected category or the number of blocked streams → expose per-category counts and retry state without keys or payloads (Codex, 2026-12-20).

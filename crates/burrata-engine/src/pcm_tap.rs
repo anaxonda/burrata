@@ -134,6 +134,8 @@ pub struct WaveformPeak {
 #[derive(Debug, Clone, PartialEq, serde::Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ObservedWaveform {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub ahead: Option<crate::stream_ahead::Preview>,
     pub generation: u64,
     pub duration_seconds: f64,
     pub bins: Vec<Option<WaveformPeak>>,
@@ -227,6 +229,7 @@ pub struct PcmCaptureTiming {
 /// A generation-scoped tap fed by samples at the moment the output consumes
 /// them. It retains at most twelve seconds of interleaved PCM in a worker task.
 pub struct PcmTap {
+    pub(crate) ahead: crate::stream_ahead::Slots,
     samples: mpsc::Sender<SampleBatch>,
     captures: mpsc::UnboundedSender<CaptureRequest>,
     worker_requests: mpsc::UnboundedSender<WorkerRequest>,
@@ -243,6 +246,7 @@ impl PcmTap {
         let (request_tx, mut request_rx) = mpsc::unbounded_channel::<WorkerRequest>();
         let subscribers = Arc::new(Mutex::new(HashMap::<u64, TapSubscriber>::new()));
         let tap = Arc::new(Self {
+            ahead: Default::default(),
             samples: sample_tx,
             captures: capture_tx,
             worker_requests: request_tx,
@@ -1171,6 +1175,7 @@ fn snapshot_waveform(
         Some("The entire audio duration has not been observed.".into())
     };
     Ok(ObservedWaveform {
+        ahead: None,
         generation,
         duration_seconds,
         bins,

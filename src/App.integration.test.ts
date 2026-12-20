@@ -11651,6 +11651,25 @@ describe("native playback frontend", () => {
     expect(analysisCache.get(cacheKey)).toMatchObject({ key: cacheKey, bins: expect.arrayContaining([[-0.4, 0.5]]) });
   });
 
+  it("displays ahead peaks without storing them as listened audio", async () => {
+    const track = { ...savedTrack, provider: "youtube", durationSeconds: 240 };
+    const candidate = youtubeCandidate(track);
+    const peak = { min: -0.3, max: 0.4 };
+    const bins = Array.from({ length: 1200 }, (_, i) => i === 0 ? peak : null);
+    const ahead = { bins: bins.map((_, i) => i < 24 ? peak : null), complete: false };
+    const original = mocks.call.getMockImplementation()!;
+    mocks.call.mockImplementation(async (command: string, args?: Record<string, unknown>) => command === "get_playback_waveform"
+      ? { generation: 14, durationSeconds: 240, bins, complete: false, ahead }
+      : original(command, args));
+    localStorage.setItem("burrata.waveform-enabled.v1", "true");
+    mountNative(makeNativeSnapshot({ generation: 14, status: "paused", trackId: track.id, track, candidate,
+      queue: [track], currentIndex: 0, paused: true, duration: 240 }));
+    await waitFor(() => expect(document.querySelectorAll(".waveform rect")).toHaveLength(24));
+    window.dispatchEvent(new Event("pagehide"));
+    const saved = JSON.parse(localStorage.getItem("burrata.observed-waveform-cache.v1") ?? '{"records":[]}');
+    for (const record of saved.records) expect(record.bins[23]).toBeNull();
+  });
+
   it("merges newly observed native bins into restored cache coverage", async () => {
     const track = { ...savedTrack, provider: "youtube", durationSeconds: 240 };
     const candidate = youtubeCandidate(track);

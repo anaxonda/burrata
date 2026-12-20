@@ -615,14 +615,14 @@ impl Drop for NativeOutput {
 
 type RodioDecoder = rodio::Decoder<BufReader<Box<dyn ReadSeekSend>>>;
 
-enum NativeDecoder {
+pub(crate) enum NativeDecoder {
     Rodio(RodioDecoder),
     #[cfg(feature = "experimental-opus")]
     Opus(crate::opus_experiment::OpusSource),
 }
 
 impl NativeDecoder {
-    fn failure_handle(&self) -> Option<Arc<std::sync::Mutex<Option<String>>>> {
+    pub(crate) fn failure_handle(&self) -> Option<Arc<std::sync::Mutex<Option<String>>>> {
         match self {
             Self::Rodio(_) => None,
             #[cfg(feature = "experimental-opus")]
@@ -697,6 +697,7 @@ impl Source for NativeDecoder {
 /// Only the decode worker takes `decoder`; the audio callback never locks it.
 #[derive(Default)]
 pub struct DecoderSession {
+    ahead: std::sync::OnceLock<std::sync::Weak<crate::stream_ahead::Job>>,
     decode_thread_finished: AtomicBool,
     #[cfg(any(test, feature = "test-support"))]
     force_legacy_opus_probe: AtomicBool,
@@ -2241,6 +2242,9 @@ fn start_playback_with_reserve_policy_and_gain(
     let source_rate = Arc::new(std::sync::atomic::AtomicU32::new(output_rate));
     let source_channels = Arc::new(std::sync::atomic::AtomicU32::new(output_channels as u32));
     let cancel = Arc::new(AtomicBool::new(false));
+    if let Some(job) = tap.ahead.pending(generation) {
+        let _ = decoder_session.ahead.set(job);
+    }
     decoder_session.bind(&cancel);
     let worker_session = decoder_session.clone();
     let (activation_tx, activation_rx) = std_mpsc::channel();
@@ -2478,6 +2482,9 @@ fn append_source(
         normalization_plan: shared_normalization_plan,
     });
     let decoder_session = Arc::new(DecoderSession::default());
+    if let Some(job) = tap.ahead.pending(generation) {
+        let _ = decoder_session.ahead.set(job);
+    }
     decoder_session.bind(&cancel);
     let worker_session = decoder_session.clone();
     let queue_source = source.clone();
@@ -3565,6 +3572,7 @@ pub fn decode_with_session_and_diagnostics(
         .stream_stats
         .synthetic_silence_samples
         .store(0, Ordering::Relaxed);
+    let mut ahead_start = None;
     let reused = cached.is_some();
     let mut reader_setup_ms = None;
     let mut decoder_setup_ms = None;
@@ -3594,6 +3602,7 @@ pub fn decode_with_session_and_diagnostics(
                 .decoder_hint
                 .as_ref()
                 .and_then(|hint| hint.content_length);
+            let ahead = session.ahead.get().cloned();
             let storage_faults = session.storage_faults.clone();
             let stream_stats = session.stream_stats.clone();
             stream_stats.network_reader.store(true, Ordering::Relaxed);
@@ -3667,15 +3676,28 @@ pub fn decode_with_session_and_diagnostics(
                     let range_total = content_range_total(stream.header("content-range"));
                     let received = Arc::new(AtomicU64::new(0));
                     let progress = received.clone();
+                    let local = Arc::new(std::sync::OnceLock::new());
+                    let prefix = Arc::new(AtomicU64::new(0));
+                    let contiguous = prefix.clone();
                     // Live radio must not grow a temporary file for the entire listening session.
                     let storage = AdaptiveStorageProvider::new(
                         storage_fault::Observed {
                             inner: TempStorageProvider::with_tempfile_builder({
+                                let local = local.clone();
+                                let requested = ahead.is_some();
                                 let faults = storage_faults.clone();
                                 move || {
                                     let result =
                                         stream_download::storage::temp::tempfile::Builder::new()
                                             .tempfile();
+                                    if requested {
+                                        if let Ok(file) = &result {
+                                            // reopen gives the analysis decoder an independent cursor.
+                                            if let Ok(reader) = file.reopen() {
+                                                let _ = local.set(reader);
+                                            }
+                                        }
+                                    }
                                     if let Err(error) = &result {
                                         faults.record(storage_fault::Operation::Create, error);
                                     }
@@ -3693,6 +3715,10 @@ pub fn decode_with_session_and_diagnostics(
                             .prefetch_bytes(32 * 1024)
                             .fail_on_stream_error()
                             .on_progress(move |_stream, state, _| {
+                                if state.current_chunk.start == 0 {
+                                    contiguous
+                                        .fetch_max(state.current_chunk.end, Ordering::Release);
+                                }
                                 progress.fetch_max(state.current_chunk.end, Ordering::Relaxed);
                                 let end = state.current_chunk.end;
                                 let old = stream_stats
@@ -3708,10 +3734,32 @@ pub fn decode_with_session_and_diagnostics(
                     .await
                     .map_err(|e| e.to_string())?;
                     let byte_len = reader.content_length();
-                    Ok::<_, String>((reader, byte_len, content_type, range_total, received))
+                    Ok::<_, String>((
+                        reader,
+                        byte_len,
+                        content_type,
+                        range_total,
+                        received,
+                        local,
+                        prefix,
+                        ahead,
+                    ))
                 },
             )?;
-            let (reader, byte_len, content_type, range_total, received) = reader;
+            let (reader, byte_len, content_type, range_total, received, local, prefix, ahead) =
+                reader;
+            if let Some(job) = ahead {
+                let stop = cancelled.clone();
+                ahead_start = Some(move || {
+                    let _ = crate::stream_ahead::start(
+                        job,
+                        Arc::into_inner(local).and_then(|file| file.into_inner()),
+                        byte_len,
+                        prefix,
+                        stop,
+                    );
+                });
+            }
             *session
                 .http_download
                 .lock()
@@ -4020,6 +4068,13 @@ pub fn decode_with_session_and_diagnostics(
                 .stream_stats
                 .pcm_produced_samples
                 .store(sent_samples, Ordering::Relaxed);
+            // Give playback the first quarter second of PCM before starting
+            // any competing decoder. Never run this on the mixer callback.
+            if sent_samples >= u64::from(output_rate) * u64::from(output_channels) / 4 {
+                if let Some(start) = ahead_start.take() {
+                    start();
+                }
+            }
             block = Vec::with_capacity(4096);
         }
     }
@@ -4834,7 +4889,7 @@ fn decode_ffmpeg_with_diagnostics(
 }
 
 #[allow(unused_mut)] // The optional Opus header probe rewinds this reader.
-fn build_native_decoder(
+pub(crate) fn build_native_decoder(
     mut data: BufReader<Box<dyn ReadSeekSend>>,
     byte_len: Option<u64>,
 ) -> Result<NativeDecoder, String> {
@@ -4866,7 +4921,7 @@ fn build_native_decoder(
     Ok(NativeDecoder::Rodio(decoder))
 }
 
-trait ReadSeekSend: Read + std::io::Seek + Send + Sync {}
+pub(crate) trait ReadSeekSend: Read + std::io::Seek + Send + Sync {}
 impl<T: Read + std::io::Seek + Send + Sync> ReadSeekSend for T {}
 
 struct CountingReader {
@@ -4893,7 +4948,7 @@ fn content_range_total(value: Option<&str>) -> Option<u64> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use std::io::Cursor;
     use std::io::Write;
@@ -6974,7 +7029,7 @@ mod tests {
         ));
     }
 
-    fn pcm_wav(rate: u32, channels: u16, seconds: u32) -> Vec<u8> {
+    pub(crate) fn pcm_wav(rate: u32, channels: u16, seconds: u32) -> Vec<u8> {
         let data_len = rate * u32::from(channels) * 2 * seconds;
         let mut wav = Vec::with_capacity(44 + data_len as usize);
         wav.extend_from_slice(b"RIFF");

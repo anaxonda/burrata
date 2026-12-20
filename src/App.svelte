@@ -458,7 +458,7 @@ import { ObservedWaveformCache, prepareObservedWaveformBinding, type PreparedObs
   import SlimSeekLine from "./SlimSeekLine.svelte";
   import { createReveal, gridBarKey, gridZoomKey, migrateGridBar, nearBottomEdge, parseBoolSetting, parseGridZoom, slimSeekKey, snapBeatKey, type GridZoom, type Reveal } from "./lib/beat-grid-seek";
   import { liveBeatFrom, parseBeatGrid, PositionClock, gridBeatPosition, gridBeatTimeMs } from "./lib/beat-source";
-  import { trackWithStreamGrid } from "./lib/stream-grid";
+  import { preferAhead, streamGridForPlayback, trackWithStreamGrid } from "./lib/stream-grid";
   import { TempoLock, lockedAsEstimate } from "./lib/tempo-lock";
   import { createIdleHide, hideControlsKey, parseHideControls, type IdleHide } from "./lib/idle-hide";
   import { recordFromHost, loadWebRecord, saveWebRecord, webDeviceKey, webSystemDelayMs, webAudioContext, measureInBrowser, canMeasureWithMic, deviceDelayMs as recordDeviceDelayMs, clampManual, INSECURE_MESSAGE, type OutputDelayRecord } from "./lib/output-delay";
@@ -1550,11 +1550,15 @@ import { radioMarking } from "./lib/radio-marking.svelte";
   let npActivePreset = $state<string | null>(readNpSetting(activePresetKey));
   $effect(() => { try { if (npActivePreset) localStorage.setItem(activePresetKey, npActivePreset); else localStorage.removeItem(activePresetKey); } catch {} });
   const npActiveId = $derived(matchingPresetId(npConfig, npUserPresets, npActivePreset));
-  /** Grid precedence: library grid > the verified whole-track analysis of this stream's audio content > live tempo (handled by the views). */
+  /** Library and verified whole-track grids take precedence over a provisional grid and live tempo. */
+  type AheadPreview = Pick<WholeTrackAnalysisDto, "beatGrid"> & { bins: WaveformSnapshot["bins"]; complete: boolean };
+  let aheadPreview = $state.raw<{ owner: string; data: AheadPreview } | null>(null);
+  const currentAhead = $derived(aheadPreview?.owner === cachedStreamAnalysisCurrentOwnerKey ? aheadPreview.data : null);
   const npBeatGrid = $derived.by(() => {
     if (!playingTrack) return { track: null as Track | null, origin: null as "library" | "stream" | null };
     const analysis = cachedStreamAnalysis && cachedStreamAnalysisOwnerKey === cachedStreamAnalysisCurrentOwnerKey ? cachedStreamAnalysis : null;
-    return trackWithStreamGrid(expandedPlayingTrack ?? playingTrack, analysis);
+    return trackWithStreamGrid(expandedPlayingTrack ?? playingTrack, streamGridForPlayback(
+      analysis, currentPlaybackAnalysisEstimate?.resource.kind === "stream" ? currentPlaybackAnalysisEstimate : null, currentAhead));
   });
   const npBeatInfo = $derived.by((): { kind: "grid" | "live" | "tempo" | "analyzing" | "none"; bpm?: number | null; origin?: "library" | "stream" } | null => {
     if (!playingTrack) return null;
@@ -2999,7 +3003,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
           nativeSnapshot?.generation !== generation || result.scope !== "wholeTrack" || result.resource?.kind !== "stream" ||
           result.resource.recordingId !== trackId || result.resource.provider !== resource.provider ||
           result.resource.sourceIdentitySha256 !== digest || (result.resource.audioVariantSha256 ?? null) !== activeVariantDigest || !Number.isFinite(result.durationSeconds) ||
-          !(8 <= result.durationSeconds && result.durationSeconds <= 900) || (!result.bpm && !result.key)) return;
+          !(8 <= result.durationSeconds && result.durationSeconds <= 900) || (!result.bpm && !result.key && !result.beatGrid)) return;
       cachedStreamAnalysis = result;
       cachedStreamAnalysisOwnerKey = `${trackId}:${generation}:${resource.key}`;
     } catch {
@@ -3029,7 +3033,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
       if (analysis.scope === "wholeTrack" && analysis.resource?.kind === "stream" &&
           analysis.resource.recordingId === event.trackId && analysis.resource.provider === event.provider &&
           analysis.resource.sourceIdentitySha256 === event.sourceIdentitySha256 &&
-          (analysis.resource.audioVariantSha256 ?? null) === activeVariantDigest && (analysis.bpm || analysis.key)) {
+          (analysis.resource.audioVariantSha256 ?? null) === activeVariantDigest && (analysis.bpm || analysis.key || analysis.beatGrid)) {
         cachedStreamAnalysis = analysis;
         cachedStreamAnalysisOwnerKey = ownerKey;
         return;
@@ -3048,6 +3052,11 @@ import { radioMarking } from "./lib/radio-marking.svelte";
       const binding = playbackWaveform.resource;
       if (!resource || !binding || resource.trackId !== waveformTrackId || resource.trackId !== playbackWaveform.trackId ||
           resource.provider !== binding.provider || resource.sourceId !== binding.sourceId || binding.bindingKey !== resource.key) return null;
+    }
+    if (playbackWaveform?.source === "observed-playback" && currentAhead &&
+        playbackWaveform.trackId === waveformTrackId && playbackWaveform.generation === waveformGeneration) {
+      const bins = preferAhead(playbackWaveform.bins, currentAhead.bins);
+      if (bins !== playbackWaveform.bins) return { ...playbackWaveform, bins, source: "stream-ahead" as const, complete: currentAhead.complete && bins.every(Boolean) };
     }
     return playbackWaveform;
   });
@@ -5380,7 +5389,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
     if (jobId) void call("cancel_local_waveform_analysis", { jobId }).catch(() => {});
   });
   $effect(() => {
-    const enabled = waveformEnabled;
+    const enabled = waveformEnabled || npGridBar;
     const resource = currentStreamMediaResource();
     const generation = waveformGeneration;
     const playerDurationSeconds = playerDuration;
@@ -5406,7 +5415,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
           playbackWaveformReason = "No complete cached waveform is available for this stream; observed playback remains partial.";
           return;
         }
-        const stillOwnsLookup = () => active && waveformEnabled && waveformGeneration === generation &&
+        const stillOwnsLookup = () => active && (waveformEnabled || npGridBar) && waveformGeneration === generation &&
           currentStreamMediaResource()?.key === resource.key;
         if (await installStreamMediaWaveform(analysis, resource, generation, stillOwnsLookup)) {
           if (!stillOwnsLookup()) return;
@@ -5454,6 +5463,8 @@ import { radioMarking } from "./lib/radio-marking.svelte";
       const completeAnalysisWaveformIsCurrent = playbackWaveform?.source === "local-analysis" && playbackWaveform.complete &&
         playbackWaveform.trackId === trackId && playbackWaveform.generation === generation || currentStreamWaveformMatchesPlayback() &&
         playbackWaveform?.trackId === trackId && playbackWaveform.generation === generation;
+      const previewOwner = cachedStreamAnalysisCurrentOwnerKey;
+      if (currentAhead?.complete && playbackWaveform?.generation === generation) return;
       const observedComplete = playbackWaveform?.source === "observed-playback" && playbackWaveform.complete && playbackWaveform.trackId === trackId && playbackWaveform.generation === generation;
       if (!active || inFlight || localWaveformAnalysisJobId || localWaveformCacheRebindOwnerKey === owner || completeAnalysisWaveformIsCurrent || observedComplete) return;
       if (!supports("get_playback_waveform")) return;
@@ -5461,6 +5472,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
       try {
         const result = await call<{
           generation: number; durationSeconds: number; bins: Array<{ min: number; max: number } | null>;
+          ahead?: AheadPreview;
           observedFraction: number; continuousFromZero: boolean; observedEndSeconds: number | null;
           complete: boolean; reason?: string | null;
         } | null>("get_playback_waveform", { generation, startSeconds, durationSeconds, binCount: 1200 });
@@ -5475,6 +5487,10 @@ import { radioMarking } from "./lib/radio-marking.svelte";
           playbackWaveformReason = "Waveform data is unavailable for this playback position.";
           return;
         }
+        if (previewOwner !== cachedStreamAnalysisCurrentOwnerKey) return;
+        if (result.ahead && Array.isArray(result.ahead.bins) && result.ahead.bins.length <= 4096) {
+          aheadPreview = { owner: previewOwner, data: result.ahead };
+        } else aheadPreview = null;
         // Unchanged result (same coverage, same owner): keep the current snapshot so nothing downstream recomputes.
         const pollKey = `${owner}|${result.durationSeconds}|${result.observedFraction}|${result.observedEndSeconds}|${result.complete}|${result.bins.length}`;
         if (pollKey === lastWaveformPollKey && playbackWaveform?.source === "observed-playback" && playbackWaveform.trackId === trackId && playbackWaveform.generation === generation) return;
@@ -10627,8 +10643,8 @@ import { radioMarking } from "./lib/radio-marking.svelte";
       const identifyCancelListenerReady = register<{captureId:string}>("automation-identify-cancelled", request => cancelAutomationIdentify(request));
       const layoutListenerReady = register<{requestId:string}>("automation-inspect-playback-layout", request => {
         const layout = measurePlaybackLayout(document, {width:window.innerWidth,height:window.innerHeight});
-        const waveform = playbackWaveform;
         const displayedWaveform = playbackWaveformForDisplay;
+        const waveform = displayedWaveform ?? playbackWaveform;
         const waveformDurationMatches = Boolean(waveform && Number.isFinite(playerDuration) && playerDuration > 0 &&
           Math.abs(waveform.durationSeconds - playerDuration) <= 0.25);
         const waveformGenerationMatches = Boolean(waveform && waveform.generation === waveformGeneration);
