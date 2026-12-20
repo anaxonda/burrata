@@ -14,8 +14,6 @@ export interface TileRequest {
   colors: StripColors;
   waveform: WaveformSnapshot | null; gain: number;
   grid: BeatGrid | null; cum: number[];
-  /** Bookmark times (s) drawn as small dots near the bottom edge. */
-  bookmarks?: number[];
 }
 
 const usable = (b: WaveformSnapshot["bins"][number]) => Boolean(b && Number.isFinite(b.min) && Number.isFinite(b.max));
@@ -101,7 +99,6 @@ export function drawTile(canvas: HTMLCanvasElement, r: TileRequest): void {
     ctx.closePath(); ctx.fillStyle = grad; ctx.fill();
     ctx.beginPath(); pts.forEach((a, i) => (i ? ctx.lineTo(i * step, mid - a) : ctx.moveTo(0, mid - a)));
     ctx.strokeStyle = withAlpha(r.colors.accent, 0.9); ctx.lineWidth = 1; ctx.lineJoin = "round"; ctx.stroke();
-    drawTileBookmarks(ctx, r, h);
     return;
   }
   const pitch = r.variant === "b" ? 2.2 : 3.8, width = r.variant === "b" ? 1.1 : 2.3;
@@ -114,16 +111,6 @@ export function drawTile(canvas: HTMLCanvasElement, r: TileRequest): void {
     ctx.moveTo(x, mid - half); ctx.lineTo(x, mid + half);
   }
   ctx.stroke();
-  drawTileBookmarks(ctx, r, h);
-}
-
-function drawTileBookmarks(ctx: CanvasRenderingContext2D, r: TileRequest, h: number) {
-  for (const b of r.bookmarks ?? []) {
-    if (b < r.startSec || b > r.startSec + TILE_SECONDS) continue;
-    const x = (b - r.startSec) * r.pps;
-    ctx.beginPath(); ctx.arc(x, h - 6, 3.4, 0, 7); ctx.fillStyle = "rgba(255,255,255,.9)"; ctx.fill();
-    ctx.beginPath(); ctx.arc(x, h - 6, 2, 0, 7); ctx.fillStyle = r.colors.accent; ctx.fill();
-  }
 }
 
 /** "#rrggbb" + alpha as rgba(). */
@@ -132,18 +119,81 @@ export function withAlpha(hex: string, alpha: number): string {
   return `rgba(${(n >> 16) & 255}, ${(n >> 8) & 255}, ${n & 255}, ${alpha})`;
 }
 
-export interface WholeRequest { width: number; height: number; dpr: number; waveform: WaveformSnapshot | null; gain: number; duration: number; color: string; lines: number[]; lineColor: string; phraseKind: "bar" | "phrase8" | "phrase16" | "none" }
-/** The whole track at once, drawn once per size/waveform/colour: peak bars every 2 px plus bar or phrase marks. Drawn twice (dim and accent) for the played tint. */
+export interface WholeRequest {
+  width: number; height: number; dpr: number; waveform: WaveformSnapshot | null; gain: number; duration: number; color: string;
+  /** Bar or phrase lines (s); empty or omitted when beat lines are off (the playback bar's default). */
+  lines?: number[]; lineColor?: string; phraseKind?: "bar" | "phrase8" | "phrase16" | "none";
+  /** "peaks": a symmetric peak bar every 2 px (beat grid). "minmax": one bar per analysis bin from its min to its max, quiet files scaled up,
+   *  unobserved stretches as a dotted rail (playback bar). */
+  style?: "peaks" | "minmax";
+  /** minmax only: outline of the bars, the centre line and the unknown rail. */
+  stroke?: string; centreLine?: string; rail?: string;
+}
+
+/** A waveform bin that can be drawn: finite and inside -1..1 (the playback bar is strict about it, the strip only needs finite values). */
+export function isUsableBin(bin: WaveformSnapshot["bins"][number]): bin is NonNullable<WaveformSnapshot["bins"][number]> {
+  return Boolean(bin && Number.isFinite(bin.min) && Number.isFinite(bin.max) && bin.min >= -1 && bin.max <= 1 && bin.min <= bin.max);
+}
+/** Display-only multiplier for quiet files (never changes the audio or the stored data). */
+export function minmaxScale(w: WaveformSnapshot | null): number {
+  if (!w) return 1;
+  let peak = 0;
+  for (const b of w.bins) if (isUsableBin(b)) peak = Math.max(peak, Math.abs(b.min), Math.abs(b.max));
+  return peak > 0 ? Math.min(14, 0.88 / peak) : 1;
+}
+/** What the min/max style draws, in bin and 0..100 units: one bar per observed bin and the runs of bins with no data. */
+export function minmaxPlan(w: WaveformSnapshot | null): { bars: { x: number; top: number; bottom: number }[]; unknown: [number, number][] } {
+  const bars: { x: number; top: number; bottom: number }[] = [], unknown: [number, number][] = [];
+  if (!w) return { bars, unknown };
+  const scale = minmaxScale(w), amp = (v: number) => Math.max(-1, Math.min(1, v * scale));
+  let run: number | null = null;
+  for (let i = 0; i <= w.bins.length; i++) {
+    const bin = i < w.bins.length ? w.bins[i] : null;
+    const observed = i < w.bins.length && isUsableBin(bin);
+    if (!observed && run === null) run = i;
+    if ((observed || i === w.bins.length) && run !== null) { unknown.push([run, i]); run = null; }
+    if (observed) {
+      const a = Math.max(0, Math.min(100, 50 - amp(bin!.max) * 46)), b = Math.max(0, Math.min(100, 50 - amp(bin!.min) * 46));
+      bars.push({ x: i, top: Math.min(a, b), bottom: Math.max(a, b) });
+    }
+  }
+  return { bars, unknown };
+}
+
+function drawMinMax(ctx: CanvasRenderingContext2D, r: WholeRequest, w: number, h: number) {
+  const wf = r.waveform, n = wf?.bins.length ?? 0;
+  if (!wf || !n) return;
+  const plan = minmaxPlan(wf), px = w / n, v = h / 100;
+  ctx.globalAlpha = 0.9; ctx.strokeStyle = r.centreLine ?? r.color; ctx.lineWidth = 1;
+  ctx.beginPath(); ctx.moveTo(0, h / 2); ctx.lineTo(w, h / 2); ctx.stroke(); ctx.globalAlpha = 1;
+  if (plan.unknown.length) {
+    ctx.save(); ctx.strokeStyle = r.rail ?? r.color; ctx.globalAlpha = 0.58; ctx.lineWidth = 2; ctx.lineCap = "round"; ctx.setLineDash([2 * px, 2.8 * px]);
+    ctx.beginPath(); for (const [a, b] of plan.unknown) { ctx.moveTo(a * px, 0.91 * h); ctx.lineTo(b * px, 0.91 * h); } ctx.stroke(); ctx.restore();
+  }
+  const bw = Math.max(0.5, 0.7 * px);
+  ctx.fillStyle = r.color;
+  for (const b of plan.bars) ctx.fillRect(b.x * px + 0.15 * px, b.top * v, bw, Math.max(1, (b.bottom - b.top)) * v);
+  if (r.stroke) {
+    ctx.strokeStyle = r.stroke; ctx.globalAlpha = 0.2; ctx.lineWidth = 0.28 * Math.min(px, v);
+    for (const b of plan.bars) ctx.strokeRect(b.x * px + 0.15 * px, b.top * v, bw, Math.max(1, (b.bottom - b.top)) * v);
+    ctx.globalAlpha = 1;
+  }
+}
+
+/** The whole track at once, drawn once per size/waveform/colour. Style "peaks": peak bars every 2 px plus optional bar or phrase marks, drawn twice
+ *  (dim and accent) by the beat grid for the played tint. Style "minmax": the playback bar's per-bin min/max bars. */
 export function drawWhole(canvas: HTMLCanvasElement, r: WholeRequest): void {
   const w = Math.max(1, Math.round(r.width)), h = r.height;
   canvas.width = Math.ceil(w * r.dpr); canvas.height = Math.ceil(h * r.dpr);
   canvas.style.width = `${w}px`; canvas.style.height = `${h}px`;
   const ctx = canvas.getContext("2d"); if (!ctx) return;
   ctx.setTransform(r.dpr, 0, 0, r.dpr, 0, 0); ctx.clearRect(0, 0, w, h);
+  if (r.style === "minmax") { drawMinMax(ctx, r, w, h); return; }
   const mid = h / 2, usableH = h * 0.5 - 5;
-  ctx.strokeStyle = r.lineColor; ctx.lineWidth = r.phraseKind === "bar" ? 1 : 1.4;
+  const lines = r.lines ?? [];
+  ctx.strokeStyle = r.lineColor ?? r.color; ctx.lineWidth = r.phraseKind === "bar" ? 1 : 1.4;
   ctx.beginPath();
-  for (const t of r.lines) { const x = Math.round(t / r.duration * w) + 0.5; ctx.moveTo(x, r.phraseKind === "bar" ? h * 0.3 : 6); ctx.lineTo(x, r.phraseKind === "bar" ? h * 0.7 : h - 6); }
+  for (const t of lines) { const x = Math.round(t / r.duration * w) + 0.5; ctx.moveTo(x, r.phraseKind === "bar" ? h * 0.3 : 6); ctx.lineTo(x, r.phraseKind === "bar" ? h * 0.7 : h - 6); }
   ctx.stroke();
   const wf = r.waveform;
   ctx.strokeStyle = r.color; ctx.lineWidth = 1.3; ctx.lineCap = "round"; ctx.beginPath();

@@ -4,15 +4,18 @@
   import SeekSlider from "./SeekSlider.svelte";
   import { formatSeekTime as timeLabel } from "./lib/seek-preview";
   import { waveformStatus, type WaveformSnapshot } from "./lib/waveform-data";
-  import { detectionMarkers } from "./lib/detection-markers";
   import type { DetectedTrackObservation } from "./lib/playing-track-detection";
-  import SeekNoteAnchors from "./SeekNoteAnchors.svelte";
-  import { isPhone } from "./lib/phone.svelte";
+  import SeekMarkers from "./SeekMarkers.svelte";
+  import { untrack } from "svelte";
+  import { drawWhole, isUsableBin, minmaxPlan, } from "./lib/beat-strip-render";
+  import { createRedrawGate, readCssColors, watchThemeColors } from "./lib/seek-canvas";
+  import { wholeTrackLines } from "./lib/beat-grid-seek";
+  import type { BeatGrid } from "./lib/beat-source";
   import SeekDragBubble from "./SeekDragBubble.svelte";
   import type { NoteAnchor } from "./lib/notes";
-  import { bookmarkMarkerTitle, contextMenuSeekPosition, visibleBookmarkMarkers, clusterBookmarkMarkers, type SeekBookmarkMarker, type SeekBookmarkRequest } from "./lib/track-bookmarks";
+  import { contextMenuSeekPosition, type SeekBookmarkMarker, type SeekBookmarkRequest } from "./lib/track-bookmarks";
 
-  let { position, duration, disabled, onSeek, waveform = null, generation, trackId, detections = [], detectionSourceOffset = 0, playing = false, playbackIdentity = null, seekIdentity, bookmarks = [], noteAnchors = [], onBookmarkRequest }: {
+  let { position, duration, disabled, onSeek, waveform = null, generation, trackId, detections = [], detectionSourceOffset = 0, beatGrid = null, playing = false, playbackIdentity = null, seekIdentity, bookmarks = [], noteAnchors = [], onBookmarkRequest }: {
     noteAnchors?: NoteAnchor[];
     bookmarks?: SeekBookmarkMarker[];
     onBookmarkRequest?: (request: SeekBookmarkRequest) => void;
@@ -28,6 +31,8 @@
     trackId: string | null;
     detections?: DetectedTrackObservation[];
     detectionSourceOffset?: number;
+    /** Beat and bar lines under the waveform (off by default: the bar looks like a plain waveform). */
+    beatGrid?: BeatGrid | null;
   } = $props();
 
   const animated = smoothPlaybackPosition(() => ({ position, duration, playing, identity: playbackIdentity }));
@@ -38,10 +43,6 @@
   const safePosition = $derived(hasTimeline && Number.isFinite(position)
     ? Math.max(0, Math.min(duration, animated.value))
     : 0);
-  function isUsableBin(bin: WaveformSnapshot["bins"][number]): bin is NonNullable<WaveformSnapshot["bins"][number]> {
-    return Boolean(bin && Number.isFinite(bin.min) && Number.isFinite(bin.max) &&
-      bin.min >= -1 && bin.max <= 1 && bin.min <= bin.max);
-  }
   // Keep the native thumb mounted if analysis finishes during a fallback seek.
   let fallbackActive = $state(false);
   const current = $derived.by(() => {
@@ -50,59 +51,38 @@
     return waveform;
   });
   $effect(() => { if (!current) gesture.cancel(); });
-  // Scale quiet files for display only. Missing bins stay missing, and this
-  // bounded multiplier never changes the audio or the stored waveform data.
-  const displayScale = $derived.by(() => {
-    if (!current) return 1;
-    let peak = 0;
-    for (const bin of current.bins) {
-      if (isUsableBin(bin)) peak = Math.max(peak, Math.abs(bin.min), Math.abs(bin.max));
-    }
-    return peak > 0 ? Math.min(14, 0.88 / peak) : 1;
-  });
-  const displayAmplitude = (value: number) => Math.max(-1, Math.min(1, value * displayScale));
-  const unknownRailPath = $derived.by(() => {
-    if (!current) return "";
-    const segments: string[] = [];
-    let runStart: number | null = null;
-    for (let index = 0; index <= current.bins.length; index++) {
-      const observed = index < current.bins.length && isUsableBin(current.bins[index]!);
-      if (!observed && runStart === null) runStart = index;
-      if ((observed || index === current.bins.length) && runStart !== null) {
-        segments.push(`M${runStart} 91H${index}`);
-        runStart = null;
-      }
-    }
-    return segments.join("");
-  });
-  const markers = $derived(detectionMarkers(detections, duration, detectionSourceOffset));
   const previewPosition = $derived(gesture.preview);
-  const bookmarkMarkers = $derived(visibleBookmarkMarkers(bookmarks, duration));
-  let controlWidth = $state(0);
+  let controlWidth = $state(0), controlHeight = $state(0), themeTick = $state(0);
   function measureWidth(node: HTMLElement) {
-    const read = () => { controlWidth = node.clientWidth; };
+    const read = () => { controlWidth = node.clientWidth; controlHeight = node.clientHeight; };
     read();
     if (typeof ResizeObserver === "undefined") return;
     const observer = new ResizeObserver(read);
     observer.observe(node);
     return { destroy: () => observer.disconnect() };
   }
-  // On a phone, marks closer than a finger merge into one count bubble that opens the list.
-  const bookmarkClusters = $derived(clusterBookmarkMarkers(bookmarkMarkers, duration, controlWidth, isPhone() ? 30 : 0));
-  function clusterRequest(event: MouseEvent, cluster: { bookmarks: SeekBookmarkMarker[] }) {
-    onBookmarkRequest?.({ kind: "cluster", bookmarks: cluster.bookmarks, anchor: { x: event.clientX, y: event.clientY } });
-  }
+  // The waveform is one canvas, drawn when the data, the size or the colours change (never per frame); the played tint is a DOM overlay.
+  let canvas = $state.raw<HTMLCanvasElement>();
+  const gate = createRedrawGate();
+  const dpr = typeof window !== "undefined" ? Math.min(3, window.devicePixelRatio || 1) : 1;
+  $effect(() => watchThemeColors(() => { themeTick++; }));
+  const plan = $derived(current ? minmaxPlan(current) : { bars: [], unknown: [] });
+  $effect(() => {
+    void themeTick;
+    const cv = canvas, wf = current, w = controlWidth, h = controlHeight, grid = beatGrid, dur = duration;
+    if (!cv || !wf || w <= 0 || h <= 0) return;
+    untrack(() => {
+      const c = readCssColors(cv, { accent: "--accent|#71bda2", text: "--text|#eef5f0", line: "--line|#69726f", muted: "--muted|#9ca6a0" });
+      if (!gate.changed(JSON.stringify([w, h, dpr, c, grid]), wf)) return;
+      const lines = wholeTrackLines(grid, dur, w);
+      drawWhole(cv, { style: "minmax", width: w, height: h, dpr, waveform: wf, gain: 1, duration: dur, color: c.accent, stroke: c.text, centreLine: c.line, rail: c.muted, lines: lines.times, phraseKind: lines.kind, lineColor: c.muted });
+    });
+  });
   function seekContextMenu(event: MouseEvent & { currentTarget: HTMLInputElement }) {
     if (!onBookmarkRequest || disabled || !hasTimeline) return;
     event.preventDefault();
     gesture.cancel();
     onBookmarkRequest({ kind: "add", positionSeconds: contextMenuSeekPosition(event, event.currentTarget, duration, safePosition), anchor: { x: event.clientX, y: event.clientY } });
-  }
-  function bookmarkContextMenu(event: MouseEvent, bookmark: SeekBookmarkMarker) {
-    if (!onBookmarkRequest) return;
-    event.preventDefault();
-    event.stopPropagation();
-    onBookmarkRequest({ kind: "bookmark", bookmark, anchor: { x: event.clientX, y: event.clientY } });
   }
   const status = $derived.by(() => {
     if (!hasTimeline) return "Playback timeline unavailable because the recording duration is unknown.";
@@ -128,24 +108,7 @@
 <div class="waveform-seek-frame">
   <div class="waveform-seek" class:empty={!current} class:disabled use:measureWidth>
     <div class="waveform-played-region" style={`transform:scaleX(${safePosition / duration})`} aria-hidden="true"></div>
-    {#each markers as marker, index (`${marker.startSeconds}:${marker.endSeconds}:${index}`)}
-      <span class={`detection-marker detection-color-${marker.colorIndex}`} style={`left:${100 * marker.startSeconds / duration}%;width:${100 * (marker.endSeconds - marker.startSeconds) / duration}%`} title={`Approximate observed span for ${marker.title}`} aria-hidden="true"></span>
-    {/each}
-    <svg class="waveform" viewBox={`0 0 ${current?.bins.length ?? 1} 100`} preserveAspectRatio="none" aria-hidden="true">
-      {#if unknownRailPath}<path class="waveform-unknown-rail" d={unknownRailPath} />{/if}
-      <line x1="0" y1="50" x2={current?.bins.length ?? 1} y2="50" />
-      {#if current}
-        {#each current.bins as bin, index (index)}
-          {#if isUsableBin(bin)}
-            {@const top = Math.max(0, Math.min(100, 50 - displayAmplitude(bin.max) * 46))}
-            {@const bottom = Math.max(0, Math.min(100, 50 - displayAmplitude(bin.min) * 46))}
-            {@const upper = Math.min(top, bottom)}
-            {@const lower = Math.max(top, bottom)}
-            <rect x={index + 0.15} y={upper} width="0.7" height={Math.max(1, lower - upper)} />
-          {/if}
-      {/each}
-      {/if}
-    </svg>
+    <canvas class="waveform" bind:this={canvas} aria-hidden="true" data-bars={plan.bars.length} data-unknown-runs={plan.unknown.length}></canvas>
     <div class="waveform-elapsed-rail" style={`transform:scaleX(${safePosition / duration})`} aria-hidden="true"></div>
     <input class="waveform-range" type="range" min="0" max={duration} step="0.1"
       value={gesture.target ?? safePosition} {disabled} aria-label="Playback position, waveform" aria-describedby={waveformId}
@@ -162,15 +125,7 @@
       onpointercancel={gesture.pointerCancel}
       onblur={gesture.commit}
     />
-    {#each bookmarkClusters as cluster (cluster.bookmarks[0].id)}
-      {#if cluster.bookmarks.length > 1}
-        <button type="button" class="bookmark-marker bookmark-cluster" style={`left:${100 * Math.min(cluster.positionSeconds, duration) / duration}%`} aria-label={`${cluster.bookmarks.length} bookmarks near ${timeLabel(cluster.positionSeconds)}`} disabled={disabled} onclick={(event) => clusterRequest(event, cluster)}>{cluster.bookmarks.length}</button>
-      {:else}
-        {@const bookmark = cluster.bookmarks[0]}
-        <button type="button" class="bookmark-marker" style={`left:${100 * Math.min(bookmark.positionSeconds, duration) / duration}%`} aria-label={`Bookmark ${bookmark.name} at ${timeLabel(bookmark.positionSeconds)}`} title={bookmarkMarkerTitle(bookmark)} disabled={disabled} onclick={() => onSeek(bookmark.positionSeconds)} oncontextmenu={(event) => bookmarkContextMenu(event, bookmark)}></button>
-      {/if}
-    {/each}
-    <SeekNoteAnchors anchors={noteAnchors} {duration} {disabled} {onSeek} />
+    <SeekMarkers {duration} width={controlWidth} {disabled} {bookmarks} {noteAnchors} {detections} {detectionSourceOffset} {onSeek} {onBookmarkRequest} />
     {#if previewPosition !== null && !disabled && gesture.target === null}
       <span class="waveform-hover-guide" style={`left:${100 * previewPosition / duration}%`} aria-hidden="true"></span>
       <span class="waveform-hover-time" style={`left:clamp(32px, ${100 * previewPosition / duration}%, calc(100% - 32px))`} aria-hidden="true">{timeLabel(previewPosition)}</span>
@@ -186,22 +141,10 @@
   .waveform-seek{position:relative;isolation:isolate;contain:layout paint;overflow:hidden;width:100%;height:2rem;display:grid;grid-template:2rem / minmax(0,1fr);align-items:center;touch-action:pan-y;border-radius:5px;background:color-mix(in srgb,var(--text,#eef5f0) 7%,transparent);box-shadow:inset 0 0 0 1px color-mix(in srgb,var(--muted,#9ca6a0) 35%,transparent);transition:background 120ms,box-shadow 120ms}
   .waveform-seek:not(.disabled):hover{background:color-mix(in srgb,var(--text,#eef5f0) 11%,transparent);box-shadow:inset 0 0 0 1px color-mix(in srgb,var(--accent,#71bda2) 65%,transparent)}
   .waveform-played-region{position:absolute;inset:0 auto 0 0;width:100%;transform-origin:left center;background:color-mix(in srgb,var(--accent,#71bda2) 12%,transparent);pointer-events:none}
-  .detection-marker{position:absolute;z-index:1;top:0;height:3px;min-width:2px;opacity:.9;pointer-events:none}
-  .bookmark-marker{position:absolute;z-index:3;top:0;bottom:0;width:7px;min-width:0;min-height:0;margin:0 0 0 -3.5px;padding:0;border:0;background:linear-gradient(var(--accent,#71bda2) 0 8px,color-mix(in srgb,var(--accent,#71bda2) 55%,transparent) 8px) center/2px 100% no-repeat;cursor:pointer}
-  .bookmark-marker::before{content:"";position:absolute;top:0;left:0;width:7px;height:7px;border-radius:0 0 50% 50%;background:var(--accent,#71bda2)}
-  .bookmark-cluster{width:auto;min-width:18px;top:0;bottom:auto;height:16px;padding:0 4px;font-size:.62rem;line-height:16px;color:var(--accent-ink);background:var(--accent,#71bda2);border-radius:8px}
-  .bookmark-marker:hover::before,.bookmark-marker:focus-visible::before{background:var(--text,#eef5f0)}
-  .bookmark-marker:focus-visible{outline:none}
-  .bookmark-marker:disabled{cursor:default;opacity:.6}
-  .detection-color-0{background:#62d6b0}.detection-color-1{background:#f2b84b}.detection-color-2{background:#e879a9}.detection-color-3{background:#78aaff}.detection-color-4{background:#bf91f5}.detection-color-5{background:#f27d61}
   .waveform-hover-guide{position:absolute;inset-block:0;width:1px;background:var(--text,#eef5f0);opacity:.65;pointer-events:none}
   .waveform-hover-time{position:absolute;top:2px;transform:translateX(-50%);padding:2px 5px;border-radius:3px;background:var(--surface,#17191c);color:var(--text,#eef5f0);font-size:10px;line-height:1.2;font-variant-numeric:tabular-nums;pointer-events:none;box-shadow:0 1px 4px #0006}
   .waveform{position:relative;grid-area:1 / 1;width:100%;height:2rem;display:block;overflow:hidden;pointer-events:none}
-  .waveform line{stroke:var(--line,#69726f);stroke-width:1;opacity:.9}
-  .waveform .waveform-unknown-rail{fill:none;stroke:var(--muted,#9ca6a0);stroke-width:2;stroke-dasharray:2 2.8;stroke-linecap:round;opacity:.58;pointer-events:none}
   .waveform-elapsed-rail{position:absolute;left:0;bottom:1.75%;width:100%;height:2.5%;transform-origin:left center;border-radius:999px;background:var(--accent,#71bda2);pointer-events:none}
-  .waveform rect{fill:var(--accent,#71bda2);stroke:var(--text,#eef5f0);stroke-opacity:.2;stroke-width:.28;opacity:1}
-  .waveform-seek.empty .waveform rect{display:none}
   .waveform-range{touch-action:none;position:relative;grid-area:1 / 1;box-sizing:border-box;min-width:0;min-height:0;width:100%;height:2rem;margin:0;padding:0;border:0;appearance:none;-webkit-appearance:none;background:transparent;cursor:pointer}
   .waveform-range:disabled{cursor:default;opacity:.55}
   .waveform-range:focus-visible{outline:2px solid var(--accent,#71bda2);outline-offset:-2px;border-radius:5px}

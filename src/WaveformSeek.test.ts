@@ -9,9 +9,20 @@ import WaveformSeek from "./WaveformSeek.svelte";
 import SeekSlider from "./SeekSlider.svelte";
 import { emptyWaveform, localWaveformSnapshot, observeWaveformSegment } from "./lib/waveform-data";
 import type { DetectedTrackObservation } from "./lib/playing-track-detection";
+import { minmaxPlan } from "./lib/beat-strip-render";
+
+/** The waveform is one canvas: what was observed is on its data attributes, what was drawn is counted through a stubbed 2D context. */
+const barsOf = (t: ParentNode) => Number(t.querySelector(".waveform")?.getAttribute("data-bars"));
+const runsOf = (t: ParentNode) => Number(t.querySelector(".waveform")?.getAttribute("data-unknown-runs"));
+function stubCanvas() {
+  const counts = { fillRect: 0, strokeRect: 0 };
+  const ctx = new Proxy({}, { get: (_t, k: string) => k === "fillRect" ? () => { counts.fillRect++; } : k === "strokeRect" ? () => { counts.strokeRect++; } : () => {}, set: () => true });
+  const spy = vi.spyOn(HTMLCanvasElement.prototype, "getContext").mockReturnValue(ctx as never);
+  return { counts, restore: () => spy.mockRestore() };
+}
 
 let destroy: (() => void) | undefined;
-afterEach(() => { destroy?.(); destroy = undefined; document.body.innerHTML = ""; vi.useRealTimers(); });
+afterEach(() => { destroy?.(); destroy = undefined; document.body.innerHTML = ""; vi.useRealTimers(); vi.restoreAllMocks(); });
 async function settle() { for (let i = 0; i < 8; i++) await Promise.resolve(); await tick(); }
 
 describe("WaveformSeek", () => {
@@ -28,10 +39,10 @@ describe("WaveformSeek", () => {
     const status = target.querySelector(`#${input?.getAttribute("aria-describedby")}`);
     expect(status?.tagName).toBe("SPAN");
     expect(status?.classList.contains("sr-only")).toBe(true);
-    expect(target.querySelectorAll("svg rect")).toHaveLength(2);
+    expect(barsOf(target)).toBe(2);
     expect(target.textContent).toContain("Observed playback only");
     expect(target.textContent).toContain("blank areas have not been analyzed");
-    expect(target.querySelector(".waveform-unknown-rail")?.getAttribute("d")).toBeTruthy();
+    expect(runsOf(target)).toBeGreaterThan(0);
     expect(target.querySelector(".waveform-elapsed-rail")).not.toBeNull();
   });
 
@@ -46,8 +57,9 @@ describe("WaveformSeek", () => {
     } as never });
     destroy = () => unmount(instance); await settle();
 
-    expect(target.querySelectorAll(".waveform rect")).toHaveLength(50);
-    expect(target.querySelector(".waveform-unknown-rail")?.getAttribute("d")).toContain("M50 91H1200");
+    expect(barsOf(target)).toBe(50);
+    expect(runsOf(target)).toBe(1);
+    expect(minmaxPlan(waveform).unknown).toEqual([[50, 1200]]);
     expect(target.querySelector<HTMLElement>(".waveform-elapsed-rail")?.style.transform).toBe("scaleX(0.041666666666666664)");
     const range = target.querySelector<HTMLInputElement>('[aria-label="Playback position, waveform"]')!;
     expect(range.min).toBe("0");
@@ -118,7 +130,7 @@ describe("WaveformSeek", () => {
     const target = document.createElement("div"); document.body.append(target);
     const instance = mount(WaveformSeek, { target, props: { position: 8, duration: 100, disabled: false, onSeek: vi.fn(), waveform, generation: 3, trackId: "new-song" } as never });
     destroy = () => unmount(instance); await settle();
-    expect(target.querySelectorAll("svg rect")).toHaveLength(0);
+    expect(target.querySelector(".waveform")).toBeNull();
     const input = target.querySelector<HTMLInputElement>('[aria-label="Playback position"]');
     expect(input).not.toBeNull();
     expect(input?.value).toBe("8");
@@ -169,7 +181,7 @@ describe("WaveformSeek", () => {
     await settle();
     expect(target.querySelector('[aria-label="Playback position, waveform"]')).not.toBeNull();
     expect(target.querySelector('[aria-label="Playback position"]')).toBeNull();
-    expect(target.querySelectorAll(".waveform rect")).toHaveLength(1);
+    expect(barsOf(target)).toBe(1);
   });
 
   it("shows a disabled timeline label when duration is unknown or invalid", async () => {
@@ -202,10 +214,11 @@ describe("WaveformSeek", () => {
     } as never });
     destroy = () => unmount(instance); await settle();
 
-    const bars = [...target.querySelectorAll<SVGRectElement>("svg rect")];
+    const bars = minmaxPlan(waveform).bars;
+    expect(barsOf(target)).toBe(2);
     expect(bars).toHaveLength(2);
-    expect(Number(bars[0]?.getAttribute("height"))).toBeGreaterThan(10);
-    expect(Number(bars[1]?.getAttribute("height"))).toBeGreaterThan(10);
+    expect(bars[0]!.bottom - bars[0]!.top).toBeGreaterThan(10);
+    expect(bars[1]!.bottom - bars[1]!.top).toBeGreaterThan(10);
   });
 
   it("moves HTML progress overlays while keeping dense waveform bars static", async () => {
@@ -214,16 +227,19 @@ describe("WaveformSeek", () => {
       bins: Array.from({ length: 1_200 }, (_, index) => ({ min: -0.4 + index % 3 / 100, max: 0.45 - index % 5 / 100 })),
       complete: true,
     });
+    const canvas = stubCanvas();
     const target = document.createElement("div"); document.body.append(target);
+    Object.defineProperty(HTMLElement.prototype, "clientWidth", { configurable: true, get: () => 600 });
+    Object.defineProperty(HTMLElement.prototype, "clientHeight", { configurable: true, get: () => 32 });
     const instance = createClassComponent({ component: WaveformSeek, target, props: {
       position: 30, duration: 120, disabled: false, onSeek: vi.fn(), waveform, generation: 11, trackId: "dense-long-song",
     } as never }) as unknown as { $set: (props: { position: number }) => void };
     destroy = () => unmount(instance as never); await settle();
-    const bars = [...target.querySelectorAll<SVGRectElement>(".waveform rect")];
-    const firstBar = bars[0]?.getAttribute("y");
+    const drawn = canvas.counts.fillRect;
     const rail = target.querySelector<HTMLElement>(".waveform-elapsed-rail")!;
     const played = target.querySelector<HTMLElement>(".waveform-played-region")!;
-    expect(bars).toHaveLength(1_200);
+    expect(barsOf(target)).toBe(1_200);
+    expect(drawn).toBe(1_200);
     expect(rail.tagName).toBe("DIV");
     expect(rail.getAttribute("aria-hidden")).toBe("true");
     expect(rail.style.transform).toBe("scaleX(0.25)");
@@ -232,8 +248,8 @@ describe("WaveformSeek", () => {
     instance.$set({ position: 60 }); await settle();
     expect(rail.style.transform).toBe("scaleX(0.5)");
     expect(played.style.transform).toBe("scaleX(0.5)");
-    expect(target.querySelectorAll(".waveform rect")).toHaveLength(1_200);
-    expect(target.querySelector<SVGRectElement>(".waveform rect")?.getAttribute("y")).toBe(firstBar);
+    expect(canvas.counts.fillRect).toBe(drawn); // moving the playhead never redraws the canvas
+    delete (HTMLElement.prototype as { clientWidth?: number }).clientWidth; delete (HTMLElement.prototype as { clientHeight?: number }).clientHeight;
     expect(target.querySelector<HTMLInputElement>('[aria-label="Playback position, waveform"]')?.value).toBe("60");
   });
 
@@ -256,7 +272,7 @@ describe("WaveformSeek", () => {
     expect(marker?.style.left).toBe("20%");
     expect(marker?.style.width).toBe("25%");
     expect(marker?.title).toContain("Artist — Song");
-    expect(target.querySelectorAll("svg rect")).toHaveLength(10);
+    expect(barsOf(target)).toBe(10);
     expect(target.querySelector(".waveform-status")?.textContent).toBe("Full audio waveform");
   });
 
