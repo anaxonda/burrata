@@ -9,6 +9,7 @@ export type EnrichmentMatch = {
 };
 export type EnrichmentItem = {
   trackId: string;
+  updatedAt?: string;
   state: "suggested" | "applied" | "dismissed" | "undone" | "nomatch";
   match?: EnrichmentMatch | null;
   changes?: { field: string; value: unknown }[] | null;

@@ -46,7 +46,14 @@
   async function act(command: string, item: EnrichmentItem) {
     if (busy) return;
     busy = true; error = "";
-    try { await call(command, { trackId: item.trackId }); onChanged(); }
+    try {
+      const args: Record<string, unknown> = { trackId: item.trackId };
+      if (command === "accept_enrichment_suggestion" && item.match?.source === "local-retag") {
+        args.revision = item.updatedAt;
+      }
+      await call(command, args);
+      onChanged();
+    }
     catch (failure) { error = failure instanceof Error ? failure.message : String(failure); }
     busy = false;
     await load(error);

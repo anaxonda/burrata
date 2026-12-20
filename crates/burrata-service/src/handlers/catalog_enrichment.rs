@@ -96,7 +96,11 @@ pub(super) fn call<'a>(
                 let store = ctx.store.clone();
                 let tool = name.to_owned();
                 let record = tokio::task::spawn_blocking(move || match tool.as_str() {
-                    "accept_enrichment_suggestion" => apply::accept(&store, &id),
+                    "accept_enrichment_suggestion" => apply::accept_revision(
+                        &store,
+                        &id,
+                        a.get("revision").and_then(Value::as_str),
+                    ),
                     "dismiss_enrichment_suggestion" => apply::dismiss(&store, &id),
                     _ => apply::undo(&store, &id),
                 })

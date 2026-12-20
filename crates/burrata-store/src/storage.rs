@@ -21279,6 +21279,27 @@ mod tests {
         assert_eq!(retag_review_members(&s, &id), vec![(b.id, 0), (a.id, 2)]);
     }
 
+    #[test]
+    fn retag_review_rechecks_both_identities() {
+        for sql in [
+            "UPDATE recordings SET manual_metadata='{\"title\":\"corrected\"}' WHERE id='fixture:a'",
+            "UPDATE catalog_listings SET metadata=json_set(metadata,'$.artist','corrected') WHERE id='fixture:b'",
+            "UPDATE local_assets SET payload=json_set(payload,'$.finalCodec','mp3') WHERE id='old'",
+            "UPDATE local_assets SET payload=json_set(payload,'$.durationSeconds',42) WHERE id='new'",
+            "UPDATE catalog_listings SET recording_id='fixture:a' WHERE id='fixture:c'",
+            "UPDATE local_assets SET hash='new-content' WHERE id='new'",
+        ] {
+            let (_dir, s, _a, b) = retag_review_fixture();
+            s.save_track(&track("c", "")).unwrap();
+            let pending = s.get_enrichment(&b.id).unwrap().unwrap();
+            s.lock_connection().unwrap().execute(sql, []).unwrap();
+            assert!(s.review_retag(&pending).is_err(), "{sql}");
+            assert!(s.get_enrichment(&b.id).unwrap().is_none());
+            assert!(s.list_enrichments("suggested", 50, 0).unwrap().is_empty());
+            assert_eq!(s.count_enrichments("suggested").unwrap(), 0);
+        }
+    }
+
     fn asset(id: &str, track: &Track, path: &Path, hash: &str) -> LocalAsset {
         LocalAsset {
             id: id.into(),

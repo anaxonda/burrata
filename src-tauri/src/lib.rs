@@ -4707,13 +4707,13 @@ async fn list_enrichment_suggestions(
 async fn accept_enrichment_suggestion(
     state: State<'_, AppState>,
     track_id: String,
+    revision: Option<String>,
 ) -> Result<serde_json::Value> {
-    service_tool(
-        &state,
-        "accept_enrichment_suggestion",
-        serde_json::json!({"trackId": track_id}),
-    )
-    .await
+    let mut args = serde_json::json!({"trackId": track_id});
+    if let Some(revision) = revision {
+        args["revision"] = revision.into();
+    }
+    service_tool(&state, "accept_enrichment_suggestion", args).await
 }
 #[tauri::command]
 async fn dismiss_enrichment_suggestion(

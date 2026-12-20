@@ -189,6 +189,59 @@ fn undo_retag(
     Ok(())
 }
 
+// Include every listing (aliases included) and asset on both sides. Keep the
+// digest private and omit mutable playback, favorite and disposition fields.
+fn retag_identity(conn: &Connection, matched: &serde_json::Value) -> Result<String> {
+    use sha2::{Digest, Sha256};
+    let mut digest = Sha256::new();
+    let mut stmt=conn.prepare_cached(
+        "SELECT json_array(r.id,r.version,r.manual_metadata,
+            (SELECT json_group_array(json_array(id,in_library,
+                json_extract(metadata,'$.artist','$.title','$.durationSeconds','$.version',
+                    '$.assetId','$.codec','$.localPath')) ORDER BY id)
+                FROM catalog_listings WHERE recording_id=r.id),
+            (SELECT json_group_array(json_array(id,path,hash,
+                json_extract(payload,'$.sourceCodec','$.finalCodec','$.durationSeconds',
+                    '$.track.id','$.track.artist','$.track.title','$.track.durationSeconds')) ORDER BY id)
+                FROM local_assets WHERE recording_id=r.id))
+         FROM recordings r WHERE r.id=?1"
+    ).map_err(err)?;
+    for key in ["originalRecording", "newRecording"] {
+        let row = stmt
+            .query_row([matched[key].as_str()], |r| r.get::<_, String>(0))
+            .optional()
+            .map_err(err)?;
+        digest.update(row.unwrap_or_default().as_bytes());
+    }
+    Ok(format!("{:x}", digest.finalize()))
+}
+
+fn stale_retag(conn: &Connection, record: &EnrichmentRecord) -> Result<bool> {
+    Ok(record.state == "suggested"
+        && record.matched["source"] == "local-retag"
+        && record.matched["identity"] != retag_identity(conn, &record.matched)?)
+}
+
+// Filter before LIMIT/OFFSET so a stale suggestion never consumes a page slot.
+fn stale_suggestions(conn: &Connection, state: &str) -> Result<String> {
+    let mut ids = Vec::new();
+    if state == "suggested" {
+        let mut stmt = conn
+            .prepare(&format!(
+                "SELECT {COLUMNS} FROM catalog_enrichment
+            WHERE state='suggested' AND json_extract(matched,'$.source')='local-retag'"
+            ))
+            .map_err(err)?;
+        for row in stmt.query_map([], record_from_row).map_err(err)? {
+            let record = row.map_err(err)?;
+            if stale_retag(conn, &record)? {
+                ids.push(record.track_id);
+            }
+        }
+    }
+    encode(&ids)
+}
+
 impl Store {
     pub(super) fn suggest_retag(
         conn: &Connection,
@@ -203,12 +256,13 @@ impl Store {
             )
             .map_err(err)
         };
-        let matched = serde_json::json!({
+        let mut matched = serde_json::json!({
             "originalRecording":recording(&old.id)?, "newRecording":recording(&new.id)?,
             "source":"local-retag", "targetId":old.track.id, "artist":old.track.artist,
             "title":old.track.title, "assetId":new.id, "oldAssetId":old.id,
             "oldHash":old.hash, "newHash":new.hash,
         });
+        matched["identity"] = retag_identity(conn, &matched)?.into();
         // Never replace a previous decision or an applied merge's undo record.
         conn.execute(
             "INSERT OR IGNORE INTO catalog_enrichment(track_id,state,matched,updated_at)
@@ -240,7 +294,10 @@ impl Store {
             )
             .map_err(err)?;
         let stale = "This retag suggestion no longer matches the Library";
-        if &current != record || record.matched["source"] != "local-retag" {
+        if &current != record
+            || record.matched["source"] != "local-retag"
+            || stale_retag(&tx, record)?
+        {
             return Err(stale.into());
         }
         let field = |key: &str| record.matched[key].as_str().ok_or(stale);
@@ -331,13 +388,20 @@ impl Store {
 
     pub fn get_enrichment(&self, track_id: &str) -> Result<Option<EnrichmentRecord>> {
         let conn = self.lock_connection()?;
-        conn.query_row(
-            &format!("SELECT {COLUMNS} FROM catalog_enrichment WHERE track_id=?1"),
-            [track_id],
-            record_from_row,
-        )
-        .optional()
-        .map_err(err)
+        let record = conn
+            .query_row(
+                &format!("SELECT {COLUMNS} FROM catalog_enrichment WHERE track_id=?1"),
+                [track_id],
+                record_from_row,
+            )
+            .optional()
+            .map_err(err)?;
+        if let Some(r) = &record {
+            if stale_retag(&conn, r)? {
+                return Ok(None);
+            }
+        }
+        Ok(record)
     }
 
     /// Insert or replace the record; `updated_at` is set here.
@@ -385,12 +449,18 @@ impl Store {
         let mut statement = conn
             .prepare(&format!(
                 "SELECT {COLUMNS} FROM catalog_enrichment WHERE state=?1
+                 AND track_id NOT IN (SELECT value FROM json_each(?4))
                  ORDER BY updated_at DESC,track_id LIMIT ?2 OFFSET ?3"
             ))
             .map_err(err)?;
         let rows = statement
             .query_map(
-                params![state, limit.min(500) as i64, offset as i64],
+                params![
+                    state,
+                    limit.min(500) as i64,
+                    offset as i64,
+                    stale_suggestions(&conn, state)?
+                ],
                 record_from_row,
             )
             .map_err(err)?
@@ -402,8 +472,8 @@ impl Store {
     pub fn count_enrichments(&self, state: &str) -> Result<u64> {
         let conn = self.lock_read_connection()?;
         conn.query_row(
-            "SELECT COUNT(*) FROM catalog_enrichment WHERE state=?1",
-            [state],
+            "SELECT COUNT(*) FROM catalog_enrichment WHERE state=?1 AND track_id NOT IN (SELECT value FROM json_each(?2))",
+            params![state,stale_suggestions(&conn,state)?],
             |row| row.get::<_, i64>(0),
         )
         .map(|count| count.max(0) as u64)

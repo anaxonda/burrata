@@ -31,7 +31,7 @@ it("lists suggestions and auto-applied changes and acts on a row", async () => {
 });
 
 it("identifies a local retag and offers undo after confirmation", async () => {
-  const item = { trackId: "local:b", match: { source: "local-retag", artist: "Tester", title: "First Song" } };
+  const item = { trackId: "local:b", updatedAt: "revision-1", match: { source: "local-retag", artist: "Tester", title: "First Song" } };
   let state = "suggested";
   const call = vi.fn(async (command: string, args?: Record<string, unknown>) => {
     if (command === "list_enrichment_suggestions") return args?.status === state ? { total: 1, items: [item] } : { total: 0, items: [] };
@@ -42,6 +42,7 @@ it("identifies a local retag and offers undo after confirmation", async () => {
   expect(document.body.textContent).toContain("same recording as Tester · First Song (retagged)");
   const button = (label: string) => [...document.querySelectorAll("button")].find(b => b.textContent === label)!;
   button("Accept").click(); await settle();
+  expect(call).toHaveBeenCalledWith("accept_enrichment_suggestion", { trackId: "local:b", revision: "revision-1" });
   expect(document.body.textContent).toContain("Merged with Tester · First Song");
   button("Undo").click(); await settle();
   expect(call).toHaveBeenCalledWith("undo_enrichment", { trackId: "local:b" });
