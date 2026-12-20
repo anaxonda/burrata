@@ -113,3 +113,8 @@ it("Visual delay slider spans -2 s to +2 s in 10 ms steps and applies live", asy
   expect(onLatency).toHaveBeenCalledWith(1500);
   byText("Reset").click(); expect(onLatency).toHaveBeenCalledWith(0);
 });
+
+it("says when the beat grid comes from this stream's own analysis", async () => {
+  setup({ config: { ...DEFAULT_NP_DISPLAY, ring: "subtle" }, beatInfo: { kind: "grid", origin: "stream" } }); await tick();
+  expect(q(".dm-beatinfo").textContent).toContain("Analysed beat grid (from this stream)");
+});

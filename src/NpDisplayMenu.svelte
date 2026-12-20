@@ -15,7 +15,7 @@
     /** Visual delay in ms (positive = beat effects later), the same stored offset as Settings → Beat latency offset. */
     latencyMs?: number; onLatency?: (ms: number) => void;
     /** What drives Pulse and Ring for the playing track; the menu says so instead of silently doing nothing. */
-    beatInfo?: { kind: "grid" | "live" | "tempo" | "analyzing" | "none"; bpm?: number | null } | null; onEnableLiveBpm?: () => void;
+    beatInfo?: { kind: "grid" | "live" | "tempo" | "analyzing" | "none"; bpm?: number | null; origin?: "library" | "stream" } | null; onEnableLiveBpm?: () => void;
     /** "Party screen" entry (starts a party when none is running). */
     partyScreen?: { label: string; onOpen: () => void };
     onChange: (patch: Partial<NpDisplayConfig>) => void;
@@ -101,7 +101,7 @@
         {/if}
         {#if beatInfo && (config.pulse !== "off" || config.ring !== "off")}
           <p class="dm-beatinfo" role="status" data-kind={beatInfo.kind}>
-            {#if beatInfo.kind === "grid"}Following this track's analysed beat grid.
+            {#if beatInfo.kind === "grid"}{beatInfo.origin === "stream" ? "Analysed beat grid (from this stream)." : "Analysed beat grid."}
             {:else if beatInfo.kind === "live"}Following the live tempo{beatInfo.bpm ? ` (${Math.round(beatInfo.bpm)} BPM)` : ""}.
             {:else if beatInfo.kind === "tempo"}Live tempo {beatInfo.bpm ? `${Math.round(beatInfo.bpm)} BPM` : ""}: the beat position is approximate, so effects stay subtle.
             {:else if beatInfo.kind === "analyzing"}No beat info for this track yet. Analyzing…
