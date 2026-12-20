@@ -80,8 +80,8 @@
   const colors = $derived(lightUi
     ? { accent: palette.accentLight, tint: palette.tintLight, line: "rgba(24,22,30,.14)", barLine: withAlpha(palette.accentLight, 0.5) }
     : { accent: palette.accent, tint: palette.tint, line: "rgba(255,255,255,.12)", barLine: withAlpha(palette.accent, 0.55) });
-  const tileKey = $derived(JSON.stringify([pps, height, dpr, colors, gridModel?.grid]));
-  const wholeKey = $derived(JSON.stringify([width, height, dpr, colors, duration, gridModel?.grid]));
+  const tileKey = $derived(JSON.stringify([pps, height, dpr, colors, gain, gridModel?.grid]));
+  const wholeKey = $derived(JSON.stringify([width, height, dpr, colors, gain, duration, gridModel?.grid]));
 
   $effect(() => { const url = coverUrl; let current = true; void loadCoverPalette(url).then(p => { if (current) palette = p; }); return () => { current = false; }; });
   $effect(() => { if (!dragging) clock.update(positionSec, performance.now(), playing); });
