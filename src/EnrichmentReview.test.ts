@@ -46,3 +46,21 @@ it("identifies a local retag and offers undo after confirmation", async () => {
   button("Undo").click(); await settle();
   expect(call).toHaveBeenCalledWith("undo_enrichment", { trackId: "local:b" });
 });
+
+it("pages through Applied and can undo an older merge", async () => {
+  const rows = Array.from({ length: 51 }, (_, i) => row(String(i), "applied"));
+  const call = vi.fn(async (command: string, args?: Record<string, unknown>) => {
+    if (command === "undo_enrichment") throw new Error("Cannot safely undo");
+    const start = Number(args?.offset);
+    return args?.status === "applied" ? { total: rows.length, items: rows.slice(start, start + Number(args?.limit)) } : { total: 0, items: [] };
+  });
+  instance = mount(EnrichmentReview, { target: document.body, props: { open: true, call } as never }); await settle();
+  const more = () => [...document.querySelectorAll("button")].find(b => b.textContent === "Show more");
+  more()!.click(); await settle();
+  expect(more()).toBeUndefined();
+  const buttons = document.querySelectorAll<HTMLButtonElement>("li button");
+  expect(buttons).toHaveLength(51);
+  buttons[50].click(); await settle();
+  expect(call).toHaveBeenCalledWith("undo_enrichment", { trackId: "50" });
+  expect(document.querySelector('[role="alert"]')?.textContent).toContain("Cannot safely undo");
+});
