@@ -11693,18 +11693,24 @@ import { radioMarking } from "./lib/radio-marking.svelte";
   // During a party the queue panel shows who added each track and lets the host block a guest.
   let partyQueueItems = $state<Record<string, { addedBy: string | null; addedById?: string | null }>>({});
   $effect(() => {
-    if (!showQueue || startupPending || capabilities().guest) { partyQueueItems = {}; return; }
+    if (!showQueue || startupPending || capabilities().guest) { if (Object.keys(untrack(() => partyQueueItems)).length) partyQueueItems = {}; return; }
     let stopped = false;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const clearItems = () => { if (Object.keys(partyQueueItems).length) partyQueueItems = {}; };
     const poll = async () => {
+      let active = false;
       try {
         const party = await partyTool<PartyHostState>("get_party");
         if (stopped) return;
-        partyQueueItems = party.active ? Object.fromEntries((party.queue ?? []).map(item => [item.entryId, { addedBy: item.addedBy, addedById: item.addedById }])) : {};
-      } catch { if (!stopped) partyQueueItems = {}; }
+        active = Boolean(party.active);
+        if (active) partyQueueItems = Object.fromEntries((party.queue ?? []).map(item => [item.entryId, { addedBy: item.addedBy, addedById: item.addedById }]));
+        else clearItems();
+      } catch { if (!stopped) clearItems(); }
+      // Solo playback has no party: ask less often.
+      if (!stopped) timer = setTimeout(() => void poll(), active ? 3000 : 15000);
     };
     void poll();
-    const timer = setInterval(() => void poll(), 3000);
-    return () => { stopped = true; clearInterval(timer); };
+    return () => { stopped = true; clearTimeout(timer); };
   });
   async function blockPartyGuest(guestId: string, name: string) {
     try { await partyTool("party_block_guest", { guestId, removeQueued: true }); setNotice(`Blocked ${name}`); }

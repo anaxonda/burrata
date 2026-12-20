@@ -236,22 +236,34 @@
     }
   });
   let artworkRequest = 0;
-  async function loadPlaylistArtwork(ids: string[]) {
+  // Artwork already loaded per playlist, keyed by its track count: an unchanged playlist is not asked for again.
+  const artworkRevision = new Map<string, number>();
+  async function loadPlaylistArtwork(items: { id: string; trackCount: number }[], force = false) {
     if (!call) return;
     const request = ++artworkRequest;
-    const next: Record<string, string[]> = {};
+    const live = new Set(items.map(item => item.id));
+    for (const id of [...artworkRevision.keys()]) if (!live.has(id)) artworkRevision.delete(id);
+    const stale = items.filter(item => force || artworkRevision.get(item.id) !== item.trackCount);
     try {
-      for (let offset = 0; offset < ids.length; offset += 200) {
-        const result = await call<Record<string, string[]>>("get_playlist_artwork", { collectionIds: ids.slice(offset, offset + 200) });
+      for (let offset = 0; offset < stale.length; offset += 200) {
+        const batch = stale.slice(offset, offset + 200);
+        const result = await call<Record<string, string[]>>("get_playlist_artwork", { collectionIds: batch.map(item => item.id) });
         if (request !== artworkRequest) return;
-        for (const id of ids.slice(offset, offset + 200)) if (Array.isArray(result?.[id])) next[id] = result[id];
+        // Publish each batch as it arrives instead of after the whole collection.
+        const next = { ...playlistArtwork };
+        for (const item of batch) {
+          if (Array.isArray(result?.[item.id])) next[item.id] = result[item.id]; else delete next[item.id];
+          artworkRevision.set(item.id, item.trackCount);
+        }
+        for (const id of Object.keys(next)) if (!live.has(id)) delete next[id];
+        playlistArtwork = next;
       }
-      if (request === artworkRequest) playlistArtwork = next;
     } catch { /* Artwork is optional; preserve usable playlist navigation. */ }
   }
+  const artworkItems = () => collections.filter(item => item.trackCount > 0 && !isTopPlaylist(item.id)).map(item => ({ id: item.id, trackCount: item.trackCount }));
   $effect(() => {
-    const ids = collections.filter(item => item.trackCount > 0 && !isTopPlaylist(item.id)).map(item => item.id);
-    untrack(() => void loadPlaylistArtwork(ids));
+    const items = artworkItems();
+    untrack(() => void loadPlaylistArtwork(items));
     return () => { artworkRequest++; };
   });
   let notedPlaylists = $state(new Set<string>());
@@ -264,7 +276,7 @@
   });
   onMount(() => {
     stationArtworkActive = true;
-    const refresh = () => void loadPlaylistArtwork(collections.filter(item => item.trackCount > 0 && !isTopPlaylist(item.id)).map(item => item.id));
+    const refresh = () => void loadPlaylistArtwork(artworkItems(), true);
     window.addEventListener("library-changed", refresh);
     return () => {
       stationArtworkActive = false;
