@@ -285,6 +285,36 @@ pub(super) fn initialize(conn: &Connection) -> Result<()> {
         meta_set(&tx, "delivery-v2", "1")?;
         tx.commit().map_err(err)?;
     }
+    scrub_history_tombstones(conn)
+}
+
+// Older replicas kept playback details until every peer acknowledged the
+// deletion. Drain a batch on open and during maintenance, even without peers.
+// Keep clocks, fingerprints and outbox sequence numbers intact.
+fn scrub_history_tombstones(conn: &Connection) -> Result<()> {
+    // Bound reads too, using the (kind,key) primary key. Wrap to catch
+    // profiles reopened by an older version between maintenance passes.
+    const CURSOR: &str = "history-scrub-after";
+    let after = meta_get(conn, CURSOR)?.unwrap_or_default();
+    let end: Option<String> = conn
+        .query_row(
+            "SELECT max(key) FROM (SELECT key FROM sync_records
+         WHERE kind=?1 AND key>?2 ORDER BY key LIMIT 2000)",
+            params![KIND_HISTORY, after],
+            |r| r.get(0),
+        )
+        .map_err(err)?;
+    if let Some(end) = end {
+        conn.execute(
+            "UPDATE sync_records SET payload='null'
+             WHERE kind=?1 AND key>?2 AND key<=?3 AND deleted=1 AND payload<>'null'",
+            params![KIND_HISTORY, after, end],
+        )
+        .map_err(err)?;
+        meta_set(conn, CURSOR, &end)?;
+    } else if !after.is_empty() {
+        meta_set(conn, CURSOR, "")?;
+    }
     Ok(())
 }
 
@@ -968,17 +998,17 @@ impl Store {
             let device = sync_device_id_in(&conn)?;
             let tx = conn.transaction().map_err(err)?;
             for k in chunk {
-                let live: Option<bool> = tx
+                let previous: Option<String> = tx
                     .query_row(
-                        "SELECT deleted=0 FROM sync_records WHERE kind=?1 AND key=?2",
+                        "SELECT hlc FROM sync_records WHERE deleted=0 AND kind=?1 AND key=?2",
                         params![k.0, k.1],
                         |r| r.get(0),
                     )
                     .optional()
                     .map_err(err)?;
-                if live != Some(true) {
+                let Some(previous) = previous else {
                     continue;
-                }
+                };
                 // A record that could not be written into the live tables is not
                 // a deletion: never turn it into a tombstone.
                 if materialization_pending(&tx, &k.0, &k.1)? {
@@ -999,6 +1029,7 @@ impl Store {
                         last["replacedBy"] = Value::String(new_id);
                     }
                 }
+                extend_lineage(&tx, &k.0, &k.1, &previous)?;
                 write_record(&tx, &k.0, &k.1, &hlc, &device, true, "", &last)?;
                 changed += 1;
             }
@@ -1110,7 +1141,12 @@ impl Store {
             let seq: i64 = row.get(0).map_err(err)?;
             let kind: String = row.get(1).map_err(err)?;
             let key: String = row.get(2).map_err(err)?;
-            let payload: String = row.get(5).map_err(err)?;
+            let deleted: bool = row.get(4).map_err(err)?;
+            let payload: String = if deleted && kind == KIND_HISTORY {
+                "null".into()
+            } else {
+                row.get(5).map_err(err)?
+            };
             if payload.len() > MAX_PAYLOAD_BYTES || key.len() > MAX_KEY_BYTES || key.is_empty() {
                 // A pre-upgrade replica may already contain an unsendable record.
                 oversize = true;
@@ -1127,7 +1163,6 @@ impl Store {
             }
             bytes += size;
             leader.get_or_insert_with(|| (name.clone(), origin.clone()));
-            let deleted: bool = row.get(4).map_err(err)?;
             let base = clocks.next();
             let ancestors: Vec<_> = clocks.collect();
             ops.push(SyncOp {
@@ -1530,21 +1565,22 @@ impl Store {
             let mut conn = self.lock_connection()?;
             let device = sync_device_id_in(&conn)?;
             let tx = conn.transaction().map_err(err)?;
-            let row: Option<(i64, String)> = tx
+            let row: Option<(i64, String, String)> = tx
                 .query_row(
-                    "SELECT deleted,payload FROM sync_records WHERE kind=?1 AND key=?2",
+                    "SELECT deleted,payload,hlc FROM sync_records WHERE kind=?1 AND key=?2",
                     params![kind, key],
-                    |r| Ok((r.get(0)?, r.get(1)?)),
+                    |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
                 )
                 .optional()
                 .map_err(err)?;
-            let Some((1, raw)) = row else {
+            let Some((1, raw, previous)) = row else {
                 return Err("That item is not in the Trash".into());
             };
             let payload: Value = serde_json::from_str(&raw).unwrap_or(Value::Null);
             if payload.is_null() || !LIBRARY_KINDS.contains(&kind) {
                 return Err("That item cannot be restored".into());
             }
+            extend_lineage(&tx, kind, key, &previous)?;
             let hlc = Self::next_hlc(&tx, &device)?;
             write_record(
                 &tx,
@@ -1614,6 +1650,7 @@ impl Store {
         // same writer as compaction, including concurrent reactivation.
         const BATCH: usize = 2000;
         let mut writer = self.lock_connection()?;
+        scrub_history_tombstones(&writer)?;
         let conn = writer.transaction().map_err(err)?;
         for p in Self::sync_peers_in(&conn)? {
             if p.state == "active" || meta_get(&conn, &format!("removed:{}", p.peer_id))?.is_none()
@@ -1973,8 +2010,8 @@ impl Store {
                     let differs = *cur_fp != fp || *cur_dead != op.deleted;
                     // An edit made with this device's current version in view
                     // replaces it; only an edit made without it is concurrent.
-                    let descendant = incoming.contains(hlc);
-                    let sequential = descendant || prior.contains(&op.hlc);
+                    let descendant = covers_clock(&incoming, hlc);
+                    let sequential = descendant || covers_clock(&prior, &op.hlc);
                     let cross =
                         *cur_origin == device && op.origin != device && differs && !sequential;
                     // History session IDs are immutable. A device collecting an
@@ -2027,7 +2064,7 @@ impl Store {
                             }
                         }
                     }
-                    if descendant || losing_text.is_some() {
+                    if descendant || losing_text.is_some() || *cur_dead || op.deleted {
                         incoming.push(hlc.clone());
                         incoming.append(&mut prior);
                     }
@@ -2380,7 +2417,17 @@ fn lineage(conn: &Connection, kind: &str, key: &str) -> Result<Vec<String>> {
     Ok(clocks)
 }
 
+// Once the window fills, prefer supersession to appending potentially
+// deleted text below its oldest retained clock. Apply the same rule when
+// a lagging replica receives the newer version first.
+fn covers_clock(clocks: &[String], clock: &String) -> bool {
+    clocks.contains(clock) || (clocks.len() >= MAX_ANCESTORS && clocks.iter().all(|h| clock <= h))
+}
+
 fn extend_lineage(conn: &Connection, kind: &str, key: &str, previous: &str) -> Result<()> {
+    if !matches!(kind, KIND_NOTE | KIND_BOOKMARK) {
+        return Ok(());
+    }
     let mut clocks = lineage(conn, kind, key)?;
     clocks.insert(0, previous.to_owned());
     save_lineage(conn, kind, key, clocks)
@@ -2595,11 +2642,16 @@ fn write_record(
 ) -> Result<()> {
     // History has no Trash restore. Strip even legacy peers' playback
     // details before the deletion enters the replica or relay outbox.
-    let body = if deleted && kind == KIND_HISTORY {
+    let mut body = if deleted && kind == KIND_HISTORY {
         "null".to_owned()
     } else {
         payload.to_string()
     };
+    // A legacy live record may predate the payload limit. Its deletion
+    // must still travel even when we cannot offer a Trash restore.
+    if deleted && body.len() > MAX_PAYLOAD_BYTES {
+        body = "null".into();
+    }
     if key.is_empty() || key.len() > MAX_KEY_BYTES || body.len() > MAX_PAYLOAD_BYTES {
         return Err(format!(
             "Cannot sync {kind}. The record exceeds the 256 KiB payload or 512-byte key limit."
@@ -4706,6 +4758,7 @@ impl Store {
             // after merge. Publish that deletion before retiring its marker.
             let device = sync_device_id_in(&tx)?;
             let hlc = Self::next_hlc(&tx, &device)?;
+            extend_lineage(&tx, KIND_NOTE, record_key, &previous)?;
             write_record(&tx, KIND_NOTE, record_key, &hlc, &device, true, "", &p)?;
         } else if revision.is_some_and(|rev| rev != base) {
             let device = sync_device_id_in(&tx)?;
@@ -8460,7 +8513,138 @@ mod tests {
     }
 
     #[test]
-    fn rr3_pending_note_deletion_survives_recovery() {
+    fn rr4_delete_recreate_and_restore_reject_relay() {
+        let (_da, a) = open();
+        let (_db, b) = open();
+        let bm = a
+            .create_track_bookmark("src:1", None, &track("1"), 1.0, Some("Intro"))
+            .unwrap();
+        a.update_track_bookmark(&bm.id, "Intro", "old").unwrap();
+        a.set_note("artist", "name:x", "X", "old", None).unwrap();
+        a.sync_collect().unwrap();
+        let (old, _) = a.sync_ops_for(&BTreeMap::new(), &all(), 100).unwrap();
+        b.sync_apply(&old, &all()).unwrap();
+        b.delete_note("artist", "name:x").unwrap();
+        b.delete_track_bookmark(&bm.id).unwrap();
+        b.sync_collect().unwrap();
+        let tomb = b
+            .sync_ops_for(&BTreeMap::new(), &all(), 100)
+            .unwrap()
+            .0
+            .into_iter()
+            .find(|o| o.kind == KIND_BOOKMARK && o.deleted)
+            .unwrap();
+        b.sync_restore(KIND_BOOKMARK, &bm.id).unwrap();
+        assert_eq!(
+            lineage(&b.lock_connection().unwrap(), KIND_BOOKMARK, &bm.id)
+                .unwrap()
+                .first(),
+            Some(&tomb.hlc)
+        );
+        b.update_track_bookmark(&bm.id, "Intro", "new").unwrap();
+        b.set_note("artist", "name:x", "X", "new", None).unwrap();
+        b.sync_collect().unwrap();
+        b.sync_apply(&old, &all()).unwrap();
+        assert_eq!(b.get_note("artist", "name:x").unwrap().unwrap().body, "new");
+        assert_eq!(b.get_track_bookmark(&bm.id).unwrap().unwrap().note, "new");
+        assert_eq!(b.sync_conflict_log(10).unwrap().0, 0);
+    }
+
+    #[test]
+    fn rr4_oversized_legacy_deletion_keeps_delivery_moving() {
+        let (_d, a) = open();
+        a.set_note("artist", "name:x", "X", "old", None).unwrap();
+        a.sync_collect().unwrap();
+        a.lock_connection()
+            .unwrap()
+            .execute(
+                "UPDATE sync_records SET payload=? WHERE kind=?",
+                params![
+                    json!({"body":"x".repeat(MAX_PAYLOAD_BYTES)}).to_string(),
+                    KIND_NOTE
+                ],
+            )
+            .unwrap();
+        a.delete_note("artist", "name:x").unwrap();
+        a.set_note("artist", "name:y", "Y", "new", None).unwrap();
+        a.sync_collect().unwrap();
+        let (ops, _) = a.sync_ops_for(&BTreeMap::new(), &all(), 100).unwrap();
+        assert!(ops
+            .iter()
+            .any(|o| o.kind == KIND_NOTE && o.deleted && o.payload.is_null()));
+        assert!(ops
+            .iter()
+            .any(|o| o.kind == KIND_NOTE && !o.deleted && o.payload["body"] == "new"));
+    }
+
+    #[test]
+    fn rr4_legacy_history_private_on_send_and_without_peers() {
+        let (_d, a) = open();
+        {
+            let conn = a.lock_connection().unwrap();
+            write_record(
+                &conn,
+                KIND_HISTORY,
+                "session",
+                &format_hlc(1, 0, "peer"),
+                "peer",
+                true,
+                "",
+                &Value::Null,
+            )
+            .unwrap();
+            conn.execute(
+                "UPDATE sync_records SET payload=? WHERE kind=?",
+                params![json!({"track":"private"}).to_string(), KIND_HISTORY],
+            )
+            .unwrap();
+        }
+        let (ops, _) = a.sync_ops_for(&BTreeMap::new(), &all(), 100).unwrap();
+        assert!(ops
+            .iter()
+            .find(|o| o.kind == KIND_HISTORY)
+            .unwrap()
+            .payload
+            .is_null());
+        initialize(&a.lock_connection().unwrap()).unwrap();
+        let raw: String = a
+            .lock_connection()
+            .unwrap()
+            .query_row(
+                "SELECT payload FROM sync_records WHERE kind=?",
+                [KIND_HISTORY],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(raw, "null");
+    }
+
+    #[test]
+    fn rr4_history_scrub_resumes_without_peers() {
+        let (_d, a) = open();
+        {
+            let conn = a.lock_connection().unwrap();
+            conn.execute(
+                "WITH RECURSIVE ids(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM ids WHERE i<2001)
+                 INSERT INTO sync_records(kind,key,hlc,origin,deleted,payload)
+                 SELECT ?1,printf('%05d',i),'old','peer',1,'{}' FROM ids",
+                [KIND_HISTORY],
+            )
+            .unwrap();
+        }
+        let remaining = || {
+            a.lock_connection().unwrap().query_row(
+            "SELECT count(*) FROM sync_records WHERE kind=? AND deleted=1 AND payload<>'null'",
+            [KIND_HISTORY],|r|r.get::<_,i64>(0)).unwrap()
+        };
+        a.sync_compact().unwrap();
+        assert_eq!(remaining(), 1);
+        a.sync_compact().unwrap();
+        assert_eq!(remaining(), 0);
+    }
+
+    #[test]
+    fn rr4_pending_note_deletion_survives_recovery() {
         let (_da, a) = open();
         let (_db, b) = open();
         a.set_note("artist", "name:x", "X", "first", None).unwrap();
@@ -8475,6 +8659,7 @@ mod tests {
         let (out, _) = a.sync_ops_for(&BTreeMap::new(), &all(), 100).unwrap();
         assert!(out.iter().any(|o| o.kind == KIND_NOTE
             && o.deleted
+            && o.base.as_ref() == Some(&ops.iter().find(|op| op.kind == KIND_NOTE).unwrap().hlc)
             && o.hlc > ops.iter().find(|op| op.kind == KIND_NOTE).unwrap().hlc));
         settle(&a, &b);
         assert!(b.get_note("artist", "name:x").unwrap().is_none());
@@ -8573,7 +8758,16 @@ mod tests {
     }
 
     #[test]
+    fn rr4_window_delayed_ancestors_in_both_directions() {
+        check_delayed_ancestors(MAX_ANCESTORS + 2);
+    }
+
+    #[test]
     fn rr3_delayed_ancestors_in_both_directions() {
+        check_delayed_ancestors(1);
+    }
+
+    fn check_delayed_ancestors(edits: usize) {
         let (_da, a) = open();
         let (_db, b) = open();
         a.save_track(&track("1")).unwrap();
@@ -8588,7 +8782,9 @@ mod tests {
         edit(&a, "old");
         let (old, _) = a.sync_ops_for(&BTreeMap::new(), &all(), 100).unwrap();
         b.sync_apply(&old, &all()).unwrap();
-        edit(&b, "middle");
+        for i in 0..edits {
+            edit(&b, &i.to_string());
+        }
         edit(&b, "latest");
         b.sync_apply(&old, &all()).unwrap();
         push(&b, &a);
