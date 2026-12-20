@@ -73,45 +73,29 @@ pub const KIND_SEALED: &str = "sealed_secret";
 /// removal certificate (checked by the service) makes a removal count; the
 /// store never trusts a tombstone of a device record.
 pub const KIND_REMOVAL: &str = "device_removal";
-pub const LIBRARY_CURSOR: &str = "@library-v1";
 pub const LIBRARY_ENABLED: &str = "@library-enabled";
-pub const PLAYLIST_SECTIONS_CURSOR: &str = "@playlist-sections-v1";
-pub const PLAYLIST_SECTIONS_VV_PREFIX: &str = "@playlist-sections:";
-pub const LIKED_SONGS_CURSOR: &str = "@liked-songs-v1";
-pub const LIKED_SONGS_CLOCK: &str = "@liked-songs";
+const LIKED_STREAM: &str = "liked_songs";
 
-pub fn supports_playlist_sections(vv: &BTreeMap<String, String>) -> bool {
-    vv.get(PLAYLIST_SECTIONS_CURSOR).is_some_and(|v| v == "~1")
+/// Give every kind its own stream. The live Liked Songs choice can also
+/// travel on library-only links, independently of other settings.
+fn stream<'a>(kind: &'a str, key: &str, deleted: bool) -> &'a str {
+    if kind == KIND_SETTING && key == FAVORITES_KEY && !deleted {
+        LIKED_STREAM
+    } else {
+        kind
+    }
 }
 
-pub fn is_library_kind(kind: &str) -> bool {
-    !matches!(kind, KIND_SEALED | KIND_DEVICE | KIND_GRANT | KIND_REMOVAL)
+fn stream_allowed(name: &str, categories: &[String]) -> bool {
+    if name == LIKED_STREAM {
+        kind_allowed(KIND_SETTING, categories) || categories.iter().any(|c| c == CATEGORY_LIBRARY)
+    } else {
+        kind_allowed(name, categories)
+    }
 }
 
-// These categories share the library clock but can be selected independently.
-fn selective_kind(kind: &str) -> bool {
-    matches!(kind, KIND_HISTORY | KIND_SETTING | KIND_PLAYBACK_SOURCE)
-}
-
-fn replay_selected(categories: &[String]) -> bool {
-    [KIND_HISTORY, KIND_SETTING, KIND_PLAYBACK_SOURCE]
-        .iter()
-        .any(|k| kind_allowed(k, categories))
-}
-
-fn replay_key(peer: &str) -> String {
-    format!("category-replay:{peer}")
-}
-
-/// Local receipt only. A new activation invalidates outstanding pages.
-#[derive(serde::Serialize, serde::Deserialize)]
-pub struct CategoryPage {
-    previous: String,
-    next: Option<String>,
-}
-
-pub fn library_replay_key(peer: &str) -> String {
-    format!("library-needs-v1:{peer}")
+fn cursor(sender: &str, stream: &str, origin: &str) -> String {
+    format!("@2:{sender}:{stream}:{origin}")
 }
 
 /// Most device and removal records one store keeps (a relay cannot flood it).
@@ -187,6 +171,9 @@ const SYSTEM_PLAYLIST_IDS: [&str; 1] = [DOWNLOADS_COLLECTION_ID];
 #[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SyncOp {
+    /// Immediate sender and its local delivery sequence. Replaced at every hop.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub delivery: Option<(String, i64)>,
     pub kind: String,
     pub key: String,
     pub hlc: String,
@@ -232,7 +219,7 @@ pub struct SyncPeer {
     pub state: String,
     /// `initiator` (holds the connection) or `responder`.
     pub role: String,
-    /// The peer's version vector as it last reported it.
+    /// The peer's receipts for our streams at the last exchange.
     pub vv: BTreeMap<String, String>,
     pub last_sync_at: Option<String>,
     pub conflicts_resolved: i64,
@@ -247,10 +234,22 @@ pub(super) fn initialize(conn: &Connection) -> Result<()> {
             deleted INTEGER NOT NULL DEFAULT 0,fp TEXT NOT NULL DEFAULT '',payload TEXT NOT NULL DEFAULT 'null',
             PRIMARY KEY(kind,key));
          CREATE INDEX IF NOT EXISTS sync_records_hlc ON sync_records(hlc);
-         CREATE TABLE IF NOT EXISTS sync_vv(origin TEXT PRIMARY KEY,hlc TEXT NOT NULL);
-         CREATE TABLE IF NOT EXISTS sync_connection_vv(origin TEXT PRIMARY KEY,hlc TEXT NOT NULL);
-         CREATE TABLE IF NOT EXISTS sync_library_vv(origin TEXT PRIMARY KEY,hlc TEXT NOT NULL);
-         CREATE TABLE IF NOT EXISTS sync_playlist_sections_vv(origin TEXT PRIMARY KEY,hlc TEXT NOT NULL);
+         CREATE TABLE IF NOT EXISTS sync_outbox(
+            seq INTEGER PRIMARY KEY AUTOINCREMENT,kind TEXT NOT NULL,key TEXT NOT NULL,
+            origin TEXT NOT NULL,stream TEXT NOT NULL, UNIQUE(kind,key));
+         CREATE INDEX IF NOT EXISTS sync_outbox_stream ON sync_outbox(stream,origin,seq);
+         CREATE TABLE IF NOT EXISTS sync_streams(
+            stream TEXT NOT NULL,origin TEXT NOT NULL,latest INTEGER NOT NULL,PRIMARY KEY(stream,origin));
+         CREATE TABLE IF NOT EXISTS sync_receipts(
+            sender TEXT NOT NULL,stream TEXT NOT NULL,origin TEXT NOT NULL,seq INTEGER NOT NULL,
+            PRIMARY KEY(sender,stream,origin));
+         CREATE TRIGGER IF NOT EXISTS sync_outbox_latest AFTER INSERT ON sync_outbox BEGIN
+            INSERT INTO sync_streams VALUES(NEW.stream,NEW.origin,NEW.seq)
+            ON CONFLICT(stream,origin) DO UPDATE SET latest=excluded.latest;
+         END;
+         CREATE TRIGGER IF NOT EXISTS sync_outbox_remove AFTER DELETE ON sync_records BEGIN
+            DELETE FROM sync_outbox WHERE kind=OLD.kind AND key=OLD.key;
+         END;
          CREATE TABLE IF NOT EXISTS sync_peers(
             peer_id TEXT PRIMARY KEY,name TEXT NOT NULL,categories TEXT NOT NULL,state TEXT NOT NULL,
             role TEXT NOT NULL,vv TEXT NOT NULL DEFAULT '{}',
@@ -262,7 +261,23 @@ pub(super) fn initialize(conn: &Connection) -> Result<()> {
             id INTEGER PRIMARY KEY AUTOINCREMENT,at TEXT NOT NULL,kind TEXT NOT NULL,key TEXT NOT NULL,
             label TEXT NOT NULL,other_device TEXT NOT NULL,kept_both INTEGER NOT NULL DEFAULT 0);",
     )
-    .map_err(err)
+    .map_err(err)?;
+    // v1 maxima cannot prove receipt of any stream, even for unchanged links.
+    // Seed only the local sending order. Never infer a remote acknowledgement.
+    if meta_get(conn, "delivery-v2")?.is_none() {
+        let tx = conn.unchecked_transaction().map_err(err)?;
+        tx.execute_batch(
+            "INSERT OR IGNORE INTO sync_outbox(kind,key,origin,stream)
+             SELECT kind,key,origin,CASE WHEN kind='setting' AND key='favoritesPlaylistId'
+                AND deleted=0 THEN 'liked_songs' ELSE kind END FROM sync_records ORDER BY hlc,kind,key;
+             UPDATE sync_peers SET vv='{}';
+             DELETE FROM sync_meta WHERE key GLOB 'category-replay:*' OR key GLOB 'category-offer:*'
+                OR key GLOB 'library-needs-v1:*' OR key GLOB 'connections-needs-v1:*';"
+        ).map_err(err)?;
+        meta_set(&tx, "delivery-v2", "1")?;
+        tx.commit().map_err(err)?;
+    }
+    Ok(())
 }
 
 // ---------------------------------------------------------------- clocks
@@ -966,74 +981,24 @@ impl Store {
         Ok(changed)
     }
 
-    /// This device's version vector: per origin, the highest clock seen.
+    /// Receipts from this immediate sender only. Do not disclose other links'
+    /// progress, or let different paths to the same origin cover one another.
+    pub fn sync_vv_for(&self, sender: &str) -> Result<BTreeMap<String, String>> {
+        let conn = self.lock_read_connection()?;
+        receipts(&conn, Some(sender))
+    }
+
+    /// Local diagnostics and in-process transfers. The wire uses sync_vv_for.
     pub fn sync_vv(&self) -> Result<BTreeMap<String, String>> {
-        let mut conn = self.lock_connection()?;
-        // Build the library watermark on the first exchange after upgrading. The
-        // old shared watermark also includes membership and connections clocks.
-        if meta_get(&conn, "library-cursor-v1")?.is_none() {
-            let tx = conn.transaction().map_err(err)?;
-            tx.execute(
-                "INSERT INTO sync_library_vv(origin,hlc)
-                   SELECT origin,MAX(hlc) FROM sync_records WHERE kind NOT IN (?1,?2,?3,?4,?5)
-                   GROUP BY origin
-                 ON CONFLICT(origin) DO UPDATE SET hlc=MAX(hlc,excluded.hlc)",
-                params![
-                    KIND_SEALED,
-                    KIND_DEVICE,
-                    KIND_GRANT,
-                    KIND_REMOVAL,
-                    KIND_PLAYLIST_SECTION_ASSIGNMENT
-                ],
-            )
-            .map_err(err)?;
-            meta_set(&tx, "library-cursor-v1", "1")?;
-            tx.commit().map_err(err)?;
-        }
-        let mut vv = vv_in(&conn)?;
-        // Reserved map entries negotiate independent connection cursors without adding
-        // request fields that older command schemas reject. Legacy peers ignore them.
-        vv.insert("@connections-v1".into(), "1".into());
-        vv.insert(LIBRARY_CURSOR.into(), "~1".into());
-        vv.insert(PLAYLIST_SECTIONS_CURSOR.into(), "~1".into());
-        vv.insert(LIKED_SONGS_CURSOR.into(), "~1".into());
-        // This singleton needs its own acknowledgment: an older build may
-        // already have acknowledged newer playlist operations on a library-only
-        // link without ever receiving the group's Liked Songs choice.
-        let choice_clock: Option<String> = conn
-            .query_row(
-                "SELECT hlc FROM sync_records WHERE kind=?1 AND key=?2 AND deleted=0",
-                params![KIND_SETTING, FAVORITES_KEY],
-                |row| row.get(0),
-            )
-            .optional()
-            .map_err(err)?;
-        if let Some(clock) = choice_clock {
-            vv.insert(LIKED_SONGS_CLOCK.into(), clock);
-        }
-        for (prefix, sql) in [
-            ("@connections:", "SELECT origin,hlc FROM sync_connection_vv"),
-            ("@library:", "SELECT origin,hlc FROM sync_library_vv"),
-            (
-                PLAYLIST_SECTIONS_VV_PREFIX,
-                "SELECT origin,hlc FROM sync_playlist_sections_vv",
-            ),
-        ] {
-            let mut stmt = conn.prepare(sql).map_err(err)?;
-            let rows = stmt
-                .query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))
-                .map_err(err)?;
-            for row in rows {
-                let (origin, hlc) = row.map_err(err)?;
-                vv.insert(format!("{prefix}{origin}"), hlc);
-            }
+        let sender = self.sync_device_id()?;
+        let conn = self.lock_read_connection()?;
+        let mut vv = receipts(&conn, None)?;
+        for (name, origin, latest) in streams(&conn)? {
+            vv.insert(cursor(&sender, &name, &origin), latest.to_string());
         }
         Ok(vv)
     }
 
-    /// Records the peer has not seen, in clock order (so a version vector
-    /// advanced by a partial batch never skips an older record). `more` is
-    /// true when the batch was cut at `limit`.
     pub fn sync_ops_for(
         &self,
         peer_vv: &BTreeMap<String, String>,
@@ -1042,105 +1007,65 @@ impl Store {
     ) -> Result<(Vec<SyncOp>, bool)> {
         #[cfg(all(target_os = "android", debug_assertions))]
         let _sync_io = crate::android_sync_io::sample_collect_detail("initiator_select_ops");
-        // Read-only: a WAL reader, so a batch listing never holds the writer.
+        let sender = self.sync_device_id()?;
         let conn = self.lock_read_connection()?;
-        ops_for_in(&conn, peer_vv, categories, limit, None)
-    }
-
-    /// Re-offer selected records in normal clock order, keeping the wire
-    /// vector unchanged. Never advance the replay just for selecting a page.
-    pub fn sync_peer_ops(
-        &self,
-        peer: &str,
-        vv: &BTreeMap<String, String>,
-        categories: &[String],
-        limit: usize,
-    ) -> Result<(Vec<SyncOp>, bool, Option<CategoryPage>)> {
-        let conn = self.lock_read_connection()?;
-        let replay = meta_get(&conn, &replay_key(peer))?.filter(|_| replay_selected(categories));
-        let after = replay
-            .as_deref()
-            .and_then(|v| v.split_once('|'))
-            .map(|(_, h)| h);
-        let (ops, more) = ops_for_in(&conn, vv, categories, limit, after)?;
-        let receipt = replay.map(|previous| {
-            let next = if more {
-                let generation = previous
-                    .split_once('|')
-                    .map_or(previous.as_str(), |(id, _)| id);
-                let last = ops.last().map(|o| o.hlc.as_str()).unwrap_or_default();
-                Some(format!("{generation}|{last}"))
-            } else {
-                None
-            };
-            CategoryPage { previous, next }
-        });
-        Ok((ops, more, receipt))
-    }
-
-    pub fn sync_ack_category_page(&self, peer: &str, page: CategoryPage) -> Result<()> {
-        let conn = self.lock_connection()?;
-        if let Some(next) = page.next {
-            conn.execute(
-                "UPDATE sync_meta SET value=?3 WHERE key=?1 AND value=?2",
-                params![replay_key(peer), page.previous, next],
-            )
-            .map_err(err)?;
-        } else {
-            conn.execute(
-                "DELETE FROM sync_meta WHERE key=?1 AND value=?2",
-                params![replay_key(peer), page.previous],
-            )
-            .map_err(err)?;
-        }
-        Ok(())
-    }
-
-    /// The next continuation confirms the initiator applied our response.
-    /// A new session after a lost response retries the unconfirmed page.
-    pub fn sync_responder_ops(
-        &self,
-        peer: &str,
-        vv: &BTreeMap<String, String>,
-        categories: &[String],
-        limit: usize,
-        continuation: bool,
-    ) -> Result<(Vec<SyncOp>, bool)> {
-        let offered = format!("category-offer:{peer}");
-        if let Some(page) = self.sync_meta(&offered)? {
-            if continuation && replay_selected(categories) {
-                self.sync_ack_category_page(peer, serde_json::from_str(&page).map_err(err)?)?;
-            }
-            self.sync_delete_meta(&offered)?;
-        }
-        let (ops, more, page) = self.sync_peer_ops(peer, vv, categories, limit)?;
-        if let Some(page) = page {
-            if ops.is_empty() {
-                self.sync_ack_category_page(peer, page)?;
-            } else {
-                self.sync_set_meta(&offered, &serde_json::to_string(&page).map_err(err)?)?;
-                return Ok((ops, true));
-            }
-        }
+        let mut ops = Vec::new();
+        let mut bytes = 0;
+        let more = visit_pending(
+            &conn,
+            &sender,
+            peer_vv,
+            categories,
+            |row, seq, kind, key, origin| {
+                if ops.len() >= limit {
+                    return Ok(false);
+                }
+                let payload: String = row.get(6).map_err(err)?;
+                let size = payload.len() + key.len() + 192;
+                if !ops.is_empty() && bytes + size > MAX_BATCH_BYTES {
+                    return Ok(false);
+                }
+                bytes += size;
+                let deleted: bool = row.get(5).map_err(err)?;
+                let base = if matches!(kind, KIND_NOTE | KIND_BOOKMARK) && !deleted {
+                    meta_get(&conn, &base_meta_key(kind, key))?
+                } else {
+                    None
+                };
+                ops.push(SyncOp {
+                    delivery: Some((sender.clone(), seq)),
+                    kind: kind.into(),
+                    key: key.into(),
+                    origin: origin.into(),
+                    hlc: row.get(4).map_err(err)?,
+                    deleted,
+                    base,
+                    payload: serde_json::from_str(&payload).unwrap_or(Value::Null),
+                });
+                Ok(true)
+            },
+        )?;
         Ok((ops, more))
     }
 
-    /// Records not yet seen by this peer (the "pending changes" count).
     pub fn sync_pending_for(&self, peer_id: &str) -> Result<i64> {
         let Some(peer) = self.sync_peer(peer_id)? else {
             return Ok(0);
         };
+        let sender = self.sync_device_id()?;
         let conn = self.lock_read_connection()?;
-        let replay = meta_get(&conn, &replay_key(peer_id))?;
-        pending_ops_in(
+        let mut pending = 0;
+        visit_pending(
             &conn,
+            &sender,
             &peer.vv,
             &peer.categories,
-            replay
-                .as_deref()
-                .and_then(|v| v.split_once('|'))
-                .map(|(_, h)| h),
-        )
+            |_, _, _, _, _| {
+                pending += 1;
+                Ok(true)
+            },
+        )?;
+        Ok(pending)
     }
 
     /// Insert or change a record that is not mirrored from a live table
@@ -1506,8 +1431,8 @@ impl Store {
         meta_set(&conn, key, value)
     }
 
-    /// Retire acknowledged Trash payloads. Keep the deletion at its original
-    /// clock forever, both to reject stale uploads and to inform new links.
+    /// Retire acknowledged Trash payloads. A deletion stays at its original
+    /// clock until explicitly superseded, so new links also learn of it.
     pub fn sync_compact(&self) -> Result<usize> {
         self.sync_compact_at(chrono::Utc::now().timestamp_millis())
     }
@@ -1518,7 +1443,7 @@ impl Store {
         let cutoff = now_ms - TRASH_DAYS * 24 * 3600 * 1000;
         // A stopped link still holds a copy: only removing the device releases it.
         let mut peers: Vec<SyncPeer> = Vec::new();
-        // Read link categories, acknowledgements and replay state under the
+        // Read link categories and acknowledgements under the
         // same writer as compaction, including concurrent reactivation.
         let conn = self.lock_connection()?;
         for p in Self::sync_peers_in(&conn)? {
@@ -1538,7 +1463,7 @@ impl Store {
         );
         let mut stmt = conn
             .prepare(
-                "SELECT kind,key,hlc,origin FROM sync_records WHERE deleted=1 AND fp<>'compacted'",
+                "SELECT r.kind,r.key,r.hlc,r.origin,o.seq FROM sync_records r JOIN sync_outbox o ON o.kind=r.kind AND o.key=r.key WHERE r.deleted=1 AND r.fp<>'compacted'",
             )
             .map_err(err)?;
         let dead = stmt
@@ -1548,45 +1473,21 @@ impl Store {
                     r.get::<_, String>(1)?,
                     r.get::<_, String>(2)?,
                     r.get::<_, String>(3)?,
+                    r.get::<_, i64>(4)?,
                 ))
             })
             .map_err(err)?
             .collect::<std::result::Result<Vec<_>, _>>()
             .map_err(err)?;
         drop(stmt);
-        let peers = peers
-            .into_iter()
-            .map(|p| {
-                let library_withheld = meta_get(&conn, &library_replay_key(&p.peer_id))?.is_some();
-                let replay = meta_get(&conn, &replay_key(&p.peer_id))?.is_some();
-                Ok((p, library_withheld, replay))
-            })
-            .collect::<Result<Vec<_>>>()?;
+        let sender = sync_device_id_in(&conn)?;
         let mut removed = 0;
-        for (kind, key, hlc, origin) in dead {
-            let expired = parse_hlc(&hlc).is_some_and(|(wall, _, _)| wall < cutoff);
-            let connection_key = format!("@connections:{origin}");
-            let library_key = format!("@library:{origin}");
-            let acked = expired
-                && peers.iter().all(|(p, library_withheld, replay)| {
-                    if selective_kind(&kind) && (*replay || !kind_allowed(&kind, &p.categories)) {
-                        return false;
-                    }
-                    // Progress in another stream cannot acknowledge a withheld deletion.
-                    let cursor = if kind == KIND_SEALED {
-                        &connection_key
-                    } else if is_library_kind(&kind) {
-                        if p.vv.get(LIBRARY_CURSOR).is_some_and(|v| v == "~1") {
-                            &library_key
-                        } else if *library_withheld {
-                            return false;
-                        } else {
-                            &origin
-                        }
-                    } else {
-                        &origin
-                    };
-                    p.vv.get(cursor).is_some_and(|seen| *seen >= hlc)
+        for (kind, key, hlc, origin, seq) in dead {
+            let name = stream(&kind, &key, true);
+            let acked = parse_hlc(&hlc).is_some_and(|(wall, _, _)| wall < cutoff)
+                && peers.iter().all(|peer| {
+                    !stream_allowed(name, &peer.categories)
+                        || acknowledged(&peer.vv, &sender, name, &origin, i64::MAX) >= seq
                 });
             if acked && !materialization_pending(&conn, &kind, &key)? {
                 removed += conn
@@ -1610,12 +1511,8 @@ impl Store {
     /// `collect` folds local edits into the change log first. A session that pages through a large
     /// library collects once, on its first batch: diffing the whole library for every 500 records
     /// made a first sync O(library x batches).
-    /// Apply a mixed-category exchange without losing withheld connection records to
-    /// the shared version vector. Ciphertext from a denied link is durably quarantined
-    /// before acknowledgment; it is neither materialized nor relayed. Re-enabling
-    /// merges that backlog under its original clocks. Connection cursors are advanced
-    /// only by accepted connection records, independently of library progress.
-    /// The caller serializes this with other exchanges on its service gate.
+    /// Preserve quarantined ciphertext across permission changes. It is
+    /// neither relayed nor acknowledged until accepted on an enabled link.
     pub fn sync_apply_peer_with(
         &self,
         peer: &str,
@@ -1643,7 +1540,12 @@ impl Store {
                 .transpose()?
                 .unwrap_or_default();
             if connections_allowed {
-                incoming.extend(held.into_values());
+                // Quarantined entries are coalesced by key, not a complete
+                // ordered page. Only normal delivery can advance the receipt.
+                incoming.extend(held.into_values().map(|mut op| {
+                    op.delivery = None;
+                    op
+                }));
                 incoming.extend_from_slice(ops);
             } else {
                 for op in ops {
@@ -1664,9 +1566,8 @@ impl Store {
                         held.insert(op.key.clone(), op.clone());
                     }
                     Self::observe_hlc(&tx, &op.hlc)?;
-                    vv_bump(&tx, &op.origin, &op.hlc)?;
                 }
-                // Store ciphertext before acknowledging its shared clock.
+
                 tx.execute("INSERT INTO sync_meta(key,value) VALUES(?1,?2) ON CONFLICT(key) DO UPDATE SET value=?2",
                     params![pending_key, serde_json::to_string(&held).map_err(err)?]).map_err(err)?;
             }
@@ -1674,8 +1575,6 @@ impl Store {
         }
         let outcome = self.sync_apply_with(&incoming, categories, collect)?;
         if connections_allowed {
-            // Original operation clocks remain intact. The separate connection cursor
-            // acknowledges the backlog, even when the shared cursor had already passed it.
             let conn = self.lock_connection()?;
             conn.execute("DELETE FROM sync_meta WHERE key=?1", [&pending_key])
                 .map_err(err)?;
@@ -1723,6 +1622,9 @@ impl Store {
             .collect();
         // Short transactions: the writer is released every APPLY_CHUNK ops so a large
         // incoming batch does not hold up every other request behind it.
+        // Never acknowledge past a rejected operation in the same stream,
+        // including across transaction boundaries.
+        let mut blocked = HashSet::new();
         for chunk in ops.chunks(APPLY_CHUNK) {
             let mut conn = self.lock_connection()?;
             let device = sync_device_id_in(&conn)?;
@@ -1731,21 +1633,16 @@ impl Store {
             let verifier = self.sync_verifier.lock().map_err(err)?.clone();
             let mut precollected = HashSet::new();
             for op in chunk {
-                let library_choice = op.kind == KIND_SETTING
-                    && op.key == FAVORITES_KEY
-                    && !op.deleted
-                    && categories
-                        .iter()
-                        .any(|category| category == CATEGORY_LIBRARY);
-                if validate_op(op).is_err()
-                    || !(library_choice || kind_allowed(&op.kind, categories))
-                {
+                let name = stream(&op.kind, &op.key, op.deleted);
+                if validate_op(op).is_err() || !stream_allowed(name, categories) {
+                    blocked.insert((name, op.origin.as_str()));
                     outcome.rejected += 1;
                     continue;
                 }
                 if !op.deleted && op.kind == KIND_DEVICE {
                     if let Some(check) = &verifier {
                         if !check(&op.kind, &op.key, &op.payload) {
+                            blocked.insert((name, op.origin.as_str()));
                             outcome.rejected += 1;
                             continue;
                         }
@@ -1753,6 +1650,7 @@ impl Store {
                 }
                 let (wall, _, origin) = parse_hlc(&op.hlc).expect("validated");
                 if wall - now > MAX_CLOCK_SKEW_MS || origin != op.origin {
+                    blocked.insert((name, op.origin.as_str()));
                     outcome.rejected += 1;
                     if wall - now > MAX_CLOCK_SKEW_MS {
                         outcome.skewed += 1;
@@ -1760,8 +1658,7 @@ impl Store {
                     continue;
                 }
                 Self::observe_hlc(&tx, &op.hlc)?;
-                vv_bump(&tx, &op.origin, &op.hlc)?;
-                category_vv_bump(&tx, &op.kind, &op.origin, &op.hlc)?;
+
                 let entry_playlist = (op.kind == KIND_ENTRY)
                     .then(|| op.key.split_once('/').map(|(pid, _)| pid.to_owned()))
                     .flatten();
@@ -1827,9 +1724,17 @@ impl Store {
                             }
                         }
                         if !evicted {
+                            blocked.insert((name, op.origin.as_str()));
                             outcome.rejected += 1;
                             continue;
                         }
+                    }
+                }
+                if let Some((sender, seq)) = &op.delivery {
+                    if *seq > 0 && !blocked.contains(&(name, op.origin.as_str())) {
+                        tx.execute("INSERT INTO sync_receipts(sender,stream,origin,seq) VALUES(?1,?2,?3,?4)
+                            ON CONFLICT(sender,stream,origin) DO UPDATE SET seq=MAX(seq,excluded.seq)",
+                            params![sender,name,op.origin,seq]).map_err(err)?;
                     }
                 }
                 let mut losing_text = None;
@@ -2082,8 +1987,8 @@ impl Store {
             .map_err(err)
     }
 
-    /// Create or reactivate a link. Cursors restart from zero on a new link:
-    /// the merge is idempotent, so a full exchange is harmless.
+    /// Create or reactivate a link. Forget cached outbound progress until
+    /// the peer reports fresh receipts. Durable inbound receipts survive.
     pub fn sync_peer_activate(
         &self,
         peer_id: &str,
@@ -2093,27 +1998,7 @@ impl Store {
     ) -> Result<()> {
         let mut conn = self.lock_connection()?;
         let tx = conn.transaction().map_err(err)?;
-        let previous: Option<String> = tx
-            .query_row(
-                "SELECT categories FROM sync_peers WHERE peer_id=?1",
-                [peer_id],
-                |r| r.get(0),
-            )
-            .optional()
-            .map_err(err)?;
         let encoded = serde_json::to_string(categories).map_err(err)?;
-        if previous.as_ref() != Some(&encoded) {
-            if replay_selected(categories) {
-                meta_set(
-                    &tx,
-                    &replay_key(peer_id),
-                    &format!("{}|", uuid::Uuid::new_v4()),
-                )?;
-            } else {
-                tx.execute("DELETE FROM sync_meta WHERE key=?1", [replay_key(peer_id)])
-                    .map_err(err)?;
-            }
-        }
         tx.execute(
                 "INSERT INTO sync_peers(peer_id,name,categories,state,role,vv) VALUES(?1,?2,?3,'active',?4,'{}')
                  ON CONFLICT(peer_id) DO UPDATE SET name=?2,categories=?3,state='active',role=?4,vv='{}',last_error=NULL",
@@ -2155,26 +2040,23 @@ impl Store {
         let at = chrono::Utc::now().to_rfc3339();
         let conn = self.lock_connection()?;
         if let Some(vv) = peer_vv {
-            // A peer cannot acknowledge clocks from the future (it would let
-            // tombstones be purged before devices saw them).
-            let limit = chrono::Utc::now().timestamp_millis() + MAX_CLOCK_SKEW_MS;
-            let vv: BTreeMap<String, String> = vv
-                .iter()
-                .filter(|(key, h)| match key.as_str() {
-                    "@connections-v1" => matches!(h.as_str(), "1" | "~1"),
-                    "@connections-enabled" => matches!(h.as_str(), "0" | "1" | "~0" | "~1"),
-                    LIBRARY_CURSOR | PLAYLIST_SECTIONS_CURSOR | LIKED_SONGS_CURSOR => {
-                        h.as_str() == "~1"
-                    }
-                    LIBRARY_ENABLED => matches!(h.as_str(), "~0" | "~1"),
-                    _ => parse_hlc(h).is_some_and(|(w, c, _)| w <= limit && c <= MAX_HLC_COUNTER),
-                })
-                .map(|(k, v)| (k.clone(), v.clone()))
-                .collect();
-            let vv = &vv;
+            let me = sync_device_id_in(&conn)?;
+            let mut valid = BTreeMap::new();
+            for (name, origin, latest) in streams(&conn)? {
+                let seen = acknowledged(vv, &me, &name, &origin, latest);
+                if seen > 0 {
+                    valid.insert(cursor(&me, &name, &origin), seen.to_string());
+                }
+            }
+            for key in [LIBRARY_ENABLED, "@connections-enabled"] {
+                if let Some(value) = vv.get(key).filter(|v| matches!(v.as_str(), "~0" | "~1")) {
+                    valid.insert(key.to_string(), value.clone());
+                }
+            }
+
             conn.execute(
                 "UPDATE sync_peers SET vv=?2 WHERE peer_id=?1",
-                params![peer_id, serde_json::to_string(vv).map_err(err)?],
+                params![peer_id, serde_json::to_string(&valid).map_err(err)?],
             )
             .map_err(err)?;
         }
@@ -2249,349 +2131,113 @@ fn pending_marker(kind: &str, key: &str, domain_kinds: &[&str]) -> Option<String
     }
 }
 
-fn vv_in(conn: &Connection) -> Result<BTreeMap<String, String>> {
+fn receipts(conn: &Connection, sender: Option<&str>) -> Result<BTreeMap<String, String>> {
     let mut stmt = conn
-        .prepare("SELECT origin,hlc FROM sync_vv")
+        .prepare("SELECT sender,stream,origin,seq FROM sync_receipts WHERE ?1 IS NULL OR sender=?1")
         .map_err(err)?;
     let rows = stmt
-        .query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))
-        .map_err(err)?;
-    rows.collect::<std::result::Result<_, _>>().map_err(err)
-}
-
-fn vv_bump(conn: &Connection, origin: &str, hlc: &str) -> Result<()> {
-    conn.execute(
-        "INSERT INTO sync_vv(origin,hlc) VALUES(?1,?2) ON CONFLICT(origin) DO UPDATE SET hlc=?2 WHERE hlc<?2",
-        params![origin, hlc],
-    )
-    .map_err(err)?;
-    Ok(())
-}
-
-fn sync_op_candidates_sql(has_library: bool, include_payload: bool) -> String {
-    let (columns, order) = if include_payload {
-        ("kind,hlc,origin,key,deleted,payload", "ORDER BY hlc")
-    } else {
-        ("kind,hlc,origin,key,deleted", "")
-    };
-    // Each stream must be bounded by its own clock.
-    let shared_records = if has_library {
-        "sync_records INDEXED BY sync_records_hlc
-         WHERE kind NOT IN ('sealed_secret', 'playlist_section_assignment') AND hlc>?1
-         AND (?6 IS NULL OR (kind,key)!=('setting','favoritesPlaylistId') OR deleted<>0)"
-    } else {
-        "sync_records WHERE kind IN ('device', 'link_grant', 'device_removal') AND hlc>?1"
-    };
-    format!(
-        "SELECT {columns} FROM {shared_records}
-         UNION ALL
-         SELECT {columns} FROM sync_records INDEXED BY sqlite_autoindex_sync_records_1
-         WHERE kind='sealed_secret' AND hlc>?2 AND ?3
-         UNION ALL
-         SELECT {columns} FROM sync_records INDEXED BY sqlite_autoindex_sync_records_1
-         WHERE kind='playlist_section_assignment' AND hlc>?4 AND ?5
-         UNION ALL
-         SELECT {columns} FROM sync_records
-         WHERE kind='setting' AND key='favoritesPlaylistId' AND deleted=0 AND hlc>?6
-         {order}"
-    )
-}
-
-struct SyncOpSelection<'a> {
-    replay: Option<&'a str>,
-    peer_vv: &'a BTreeMap<String, String>,
-    categories: &'a [String],
-    has_library: bool,
-    has_connections: bool,
-    separate_library: bool,
-    separate_connections: bool,
-    library_floor: String,
-    connection_floor: String,
-    sections_floor: String,
-    has_sections: bool,
-    liked_songs_clock: Option<&'a str>,
-}
-
-fn sync_op_selection<'a>(
-    conn: &Connection,
-    peer_vv: &'a BTreeMap<String, String>,
-    categories: &'a [String],
-    replay: Option<&'a str>,
-) -> Result<SyncOpSelection<'a>> {
-    // Only origins we hold affect the clock floors.
-    let ours = vv_in(conn)?;
-    let separate_connections = peer_vv
-        .get("@connections-v1")
-        .is_some_and(|v| matches!(v.as_str(), "1" | "~1"));
-    let has_connections = categories.iter().any(|c| c == CATEGORY_CONNECTIONS);
-    let has_library = categories.iter().any(|c| c != CATEGORY_CONNECTIONS);
-    let separate_library = peer_vv.get(LIBRARY_CURSOR).is_some_and(|v| v == "~1");
-    let shared_floor = ours
-        .keys()
-        .map(|o| peer_vv.get(o))
-        .collect::<Option<Vec<_>>>()
-        .and_then(|clocks| clocks.into_iter().min().cloned())
-        .unwrap_or_default();
-    let library_floor = if separate_library && has_library {
-        let mut stmt = conn
-            .prepare("SELECT origin FROM sync_library_vv")
-            .map_err(err)?;
-        let origins = stmt
-            .query_map([], |r| r.get::<_, String>(0))
-            .map_err(err)?
-            .collect::<std::result::Result<Vec<_>, _>>()
-            .map_err(err)?;
-        // Before the first exchange this installation may still need to seed its
-        // independent vector. A conservative floor also covers that first listing.
-        if meta_get(conn, "library-cursor-v1")?.is_some() {
-            let independent_floor = origins
-                .iter()
-                .map(|o| peer_vv.get(&format!("@library:{o}")))
-                .collect::<Option<Vec<_>>>()
-                .and_then(|clocks| clocks.into_iter().min().cloned());
-            independent_floor.map_or_else(
-                || {
-                    if origins.is_empty() {
-                        shared_floor.clone()
-                    } else {
-                        String::new()
-                    }
-                },
-                |clock| clock.min(shared_floor.clone()),
-            )
-        } else {
-            String::new()
-        }
-    } else {
-        shared_floor.clone()
-    };
-    let connection_floor = if separate_connections && has_connections {
-        let mut stmt = conn
-            .prepare("SELECT DISTINCT origin FROM sync_records WHERE kind=?1")
-            .map_err(err)?;
-        let origins = stmt
-            .query_map([KIND_SEALED], |r| r.get::<_, String>(0))
-            .map_err(err)?
-            .collect::<std::result::Result<Vec<_>, _>>()
-            .map_err(err)?;
-        origins
-            .iter()
-            .map(|o| peer_vv.get(&format!("@connections:{o}")))
-            .collect::<Option<Vec<_>>>()
-            .and_then(|clocks| clocks.into_iter().min().cloned())
-            .unwrap_or_default()
-    } else {
-        shared_floor
-    };
-    let has_sections =
-        supports_playlist_sections(peer_vv) && categories.iter().any(|c| c == CATEGORY_LIBRARY);
-    let sections_floor = if has_sections {
-        let mut stmt = conn
-            .prepare("SELECT origin FROM sync_playlist_sections_vv")
-            .map_err(err)?;
-        let origins = stmt
-            .query_map([], |r| r.get::<_, String>(0))
-            .map_err(err)?
-            .collect::<std::result::Result<Vec<_>, _>>()
-            .map_err(err)?;
-        origins
-            .iter()
-            .map(|origin| peer_vv.get(&format!("{PLAYLIST_SECTIONS_VV_PREFIX}{origin}")))
-            .collect::<Option<Vec<_>>>()
-            .and_then(|clocks| clocks.into_iter().min().cloned())
-            .unwrap_or_default()
-    } else {
-        String::new()
-    };
-    let library_floor = match replay {
-        Some(after) => library_floor.min(after.to_owned()),
-        None => library_floor,
-    };
-    Ok(SyncOpSelection {
-        replay,
-        peer_vv,
-        categories,
-        has_library,
-        has_connections,
-        separate_library,
-        separate_connections,
-        library_floor,
-        connection_floor,
-        sections_floor,
-        has_sections,
-        liked_songs_clock: (categories
-            .iter()
-            .any(|category| category == CATEGORY_LIBRARY)
-            && peer_vv.get(LIKED_SONGS_CURSOR).is_some_and(|v| v == "~1"))
-        .then(|| peer_vv.get(LIKED_SONGS_CLOCK).map_or("", String::as_str)),
-    })
-}
-
-impl SyncOpSelection<'_> {
-    fn liked_songs_floor(&self) -> Option<&str> {
-        let clock = self.liked_songs_clock?;
-        Some(match self.replay {
-            Some(after) if kind_allowed(KIND_SETTING, self.categories) => clock.min(after),
-            _ => clock,
+        .query_map([sender], |r| {
+            Ok((
+                cursor(
+                    &r.get::<_, String>(0)?,
+                    &r.get::<_, String>(1)?,
+                    &r.get::<_, String>(2)?,
+                ),
+                r.get::<_, i64>(3)?.to_string(),
+            ))
         })
-    }
-
-    fn matches(&self, kind: &str, key: &str, deleted: bool, hlc: &str, origin: &str) -> bool {
-        if selective_kind(kind)
-            && self.replay.is_some_and(|after| hlc > after)
-            && kind_allowed(kind, self.categories)
-        {
-            return true;
-        }
-        if kind == KIND_SETTING && key == FAVORITES_KEY && !deleted {
-            if let Some(clock) = self.liked_songs_clock {
-                return clock < hlc;
-            }
-        }
-        let cursor_key = if kind == KIND_PLAYLIST_SECTION_ASSIGNMENT {
-            if !self.has_sections {
-                return false;
-            }
-            Some(format!("{PLAYLIST_SECTIONS_VV_PREFIX}{origin}"))
-        } else if kind == KIND_SEALED && self.separate_connections {
-            Some(format!("@connections:{origin}"))
-        } else if self.separate_library && is_library_kind(kind) {
-            Some(format!("@library:{origin}"))
-        } else {
-            None
-        };
-        !self
-            .peer_vv
-            .get(cursor_key.as_deref().unwrap_or(origin))
-            .is_some_and(|seen| seen.as_str() >= hlc)
-            && kind_allowed(kind, self.categories)
-    }
+        .map_err(err)?;
+    rows.collect::<rusqlite::Result<_>>().map_err(err)
 }
 
-fn pending_ops_in(
-    conn: &Connection,
-    peer_vv: &BTreeMap<String, String>,
-    categories: &[String],
-    replay: Option<&str>,
-) -> Result<i64> {
-    if categories.is_empty() {
-        return Ok(0);
-    }
-    let selection = sync_op_selection(conn, peer_vv, categories, replay)?;
+fn streams(conn: &Connection) -> Result<Vec<(String, String, i64)>> {
     let mut stmt = conn
-        .prepare(&sync_op_candidates_sql(selection.has_library, false))
+        .prepare("SELECT stream,origin,latest FROM sync_streams")
         .map_err(err)?;
-    let mut rows = stmt
-        .query(params![
-            selection.library_floor,
-            selection.connection_floor,
-            selection.has_connections,
-            selection.sections_floor,
-            selection.has_sections,
-            selection.liked_songs_floor(),
-        ])
+    let rows = stmt
+        .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
         .map_err(err)?;
-    let mut pending = 0;
-    while let Some(row) = rows.next().map_err(err)? {
-        let kind: &str = row
-            .get_ref(0)
-            .map_err(err)?
-            .as_str()
-            .map_err(|e| e.to_string())?;
-        let hlc: &str = row
-            .get_ref(1)
-            .map_err(err)?
-            .as_str()
-            .map_err(|e| e.to_string())?;
-        let origin: &str = row
-            .get_ref(2)
-            .map_err(err)?
-            .as_str()
-            .map_err(|e| e.to_string())?;
-        let key: &str = row
-            .get_ref(3)
-            .map_err(err)?
-            .as_str()
-            .map_err(|e| e.to_string())?;
-        let deleted = row.get::<_, i64>(4).map_err(err)? != 0;
-        if selection.matches(kind, key, deleted, hlc, origin) {
-            pending += 1;
+    rows.collect::<rusqlite::Result<_>>().map_err(err)
+}
+
+fn acknowledged(
+    vv: &BTreeMap<String, String>,
+    sender: &str,
+    name: &str,
+    origin: &str,
+    latest: i64,
+) -> i64 {
+    vv.get(&cursor(sender, name, origin))
+        .and_then(|v| v.parse().ok())
+        .filter(|n| (0..=latest).contains(n))
+        .unwrap_or(0)
+}
+
+const PENDING_SQL: &str = "SELECT o.seq,o.kind,o.key,o.origin,r.hlc,r.deleted,r.payload
+    FROM sync_outbox o CROSS JOIN sync_records r ON r.kind=o.kind AND r.key=o.key
+    WHERE o.seq>?1 ORDER BY o.seq";
+
+/// One ordered scan for both paging and status. Streams that have drained
+/// don't lower the seek position. Don't decode payloads until a row qualifies.
+fn visit_pending(
+    conn: &Connection,
+    sender: &str,
+    vv: &BTreeMap<String, String>,
+    categories: &[String],
+    mut visit: impl FnMut(&rusqlite::Row<'_>, i64, &str, &str, &str) -> Result<bool>,
+) -> Result<bool> {
+    let mut pending = BTreeMap::<String, BTreeMap<String, i64>>::new();
+    let mut floor = i64::MAX;
+    let mut next = conn.prepare_cached(
+        "SELECT seq FROM sync_outbox WHERE stream=?1 AND origin=?2 AND seq>?3 ORDER BY seq LIMIT 1"
+    ).map_err(err)?;
+    for (name, origin, latest) in streams(conn)? {
+        if !stream_allowed(&name, categories) {
+            continue;
+        }
+        let seen = acknowledged(vv, sender, &name, &origin, latest);
+        if seen < latest {
+            // A different origin can supersede the last record of a stream.
+            // Seek to its first remaining row so an obsolete high-water mark
+            // cannot force a full replica scan on every page.
+            let Some(first) = next
+                .query_row(params![name, origin, seen], |r| r.get::<_, i64>(0))
+                .optional()
+                .map_err(err)?
+            else {
+                continue;
+            };
+            floor = floor.min(first - 1);
+            pending.entry(name).or_default().insert(origin, seen);
         }
     }
-    Ok(pending)
+    if pending.is_empty() {
+        return Ok(false);
+    }
+    let mut stmt = conn.prepare(PENDING_SQL).map_err(err)?;
+    let mut rows = stmt.query([floor]).map_err(err)?;
+    while let Some(row) = rows.next().map_err(err)? {
+        let seq: i64 = row.get(0).map_err(err)?;
+        let kind: String = row.get(1).map_err(err)?;
+        let key: String = row.get(2).map_err(err)?;
+        let origin: String = row.get(3).map_err(err)?;
+        let name = stream(&kind, &key, row.get(5).map_err(err)?);
+        if pending
+            .get(name)
+            .and_then(|origins| origins.get(&origin))
+            .is_some_and(|seen| seq > *seen)
+            && !visit(row, seq, &kind, &key, &origin)?
+        {
+            return Ok(true);
+        }
+    }
+    Ok(false)
 }
 
 fn saved_track_payload(payload: &Value) -> Option<Track> {
     serde_json::from_value::<Track>(payload["track"].clone())
         .ok()
         .filter(|track| track.provider != "local")
-}
-
-fn ops_for_in(
-    conn: &Connection,
-    peer_vv: &BTreeMap<String, String>,
-    categories: &[String],
-    limit: usize,
-    replay: Option<&str>,
-) -> Result<(Vec<SyncOp>, bool)> {
-    if categories.is_empty() {
-        return Ok((Vec::new(), false));
-    }
-    let selection = sync_op_selection(conn, peer_vv, categories, replay)?;
-    let mut stmt = conn
-        .prepare(&sync_op_candidates_sql(selection.has_library, true))
-        .map_err(err)?;
-    let mut rows = stmt
-        .query(params![
-            selection.library_floor,
-            selection.connection_floor,
-            selection.has_connections,
-            selection.sections_floor,
-            selection.has_sections,
-            selection.liked_songs_floor(),
-        ])
-        .map_err(err)?;
-    let mut ops = Vec::new();
-    let mut bytes = 0usize;
-    while let Some(row) = rows.next().map_err(err)? {
-        let kind: String = row.get(0).map_err(err)?;
-        let hlc: String = row.get(1).map_err(err)?;
-        let origin: String = row.get(2).map_err(err)?;
-        let key: &str = row
-            .get_ref(3)
-            .map_err(err)?
-            .as_str()
-            .map_err(|e| e.to_string())?;
-        let deleted = row.get::<_, i64>(4).map_err(err)? != 0;
-        if !selection.matches(&kind, key, deleted, &hlc, &origin) {
-            continue;
-        }
-        // Once this page is full, the next eligible row is enough to report another page.
-        if ops.len() >= limit {
-            return Ok((ops, true));
-        }
-        let payload: String = row.get(5).map_err(err)?;
-        let size = payload.len() + key.len() + 128;
-        if !ops.is_empty() && bytes + size > MAX_BATCH_BYTES {
-            return Ok((ops, true));
-        }
-        bytes += size;
-        let base = if matches!(kind.as_str(), KIND_NOTE | KIND_BOOKMARK) && !deleted {
-            meta_get(conn, &base_meta_key(&kind, key))?
-        } else {
-            None
-        };
-        ops.push(SyncOp {
-            kind,
-            key: key.to_owned(),
-            hlc,
-            origin,
-            deleted,
-            payload: serde_json::from_str(&payload).unwrap_or(Value::Null),
-            base,
-        });
-    }
-    Ok((ops, false))
 }
 
 /// A device record is protected once someone confirmed it here (or it is this
@@ -2681,24 +2327,13 @@ fn write_record(
         params![kind, key, hlc, origin, deleted as i64, fp, body],
     )
     .map_err(err)?;
-    vv_bump(conn, origin, hlc)?;
-    category_vv_bump(conn, kind, origin, hlc)
-}
-
-fn category_vv_bump(conn: &Connection, kind: &str, origin: &str, hlc: &str) -> Result<()> {
-    let sql = if kind == KIND_SEALED {
-        "INSERT INTO sync_connection_vv(origin,hlc) VALUES(?1,?2)
-         ON CONFLICT(origin) DO UPDATE SET hlc=?2 WHERE hlc<?2"
-    } else if kind == KIND_PLAYLIST_SECTION_ASSIGNMENT {
-        "INSERT INTO sync_playlist_sections_vv(origin,hlc) VALUES(?1,?2)
-         ON CONFLICT(origin) DO UPDATE SET hlc=?2 WHERE hlc<?2"
-    } else if is_library_kind(kind) {
-        "INSERT INTO sync_library_vv(origin,hlc) VALUES(?1,?2)
-         ON CONFLICT(origin) DO UPDATE SET hlc=?2 WHERE hlc<?2"
-    } else {
-        return Ok(());
-    };
-    conn.execute(sql, params![origin, hlc]).map_err(err)?;
+    // The sender's sequence, unlike the origin's HLC, is monotone even
+    // when this write is an old operation arriving late through a relay.
+    conn.execute(
+        "INSERT OR REPLACE INTO sync_outbox(kind,key,origin,stream) VALUES(?1,?2,?3,?4)",
+        params![kind, key, origin, stream(kind, key, deleted)],
+    )
+    .map_err(err)?;
     Ok(())
 }
 
@@ -5368,68 +5003,6 @@ mod tests {
     }
 
     #[test]
-    fn recovery_category_replay_retains_withheld_deletions() {
-        let (_dir, a) = open();
-        let limited = vec![CATEGORY_LIBRARY.to_string()];
-        a.sync_peer_activate("p", "P", &limited, "initiator")
-            .unwrap();
-        {
-            let conn = a.lock_connection().unwrap();
-            for (i, kind) in [KIND_HISTORY, KIND_SETTING, KIND_PLAYBACK_SOURCE, KIND_NOTE]
-                .into_iter()
-                .enumerate()
-            {
-                let hlc = format_hlc(1_700_000_000_000, i as u32, "origin");
-                write_record(
-                    &conn,
-                    kind,
-                    "key",
-                    &hlc,
-                    "origin",
-                    kind == KIND_HISTORY,
-                    "",
-                    &json!({}),
-                )
-                .unwrap();
-            }
-        }
-        let vv = a.sync_vv().unwrap();
-        a.sync_peer_progress("p", Some(&vv), 0, None).unwrap();
-        let later = chrono::Utc::now().timestamp_millis() + 31 * 86400000;
-        assert_eq!(a.sync_compact_at(later).unwrap(), 0);
-        a.sync_peer_activate("p", "P", &all(), "initiator").unwrap();
-        a.sync_peer_progress("p", Some(&vv), 0, None).unwrap();
-        assert_eq!(a.sync_compact_at(later).unwrap(), 0);
-        assert_eq!(a.sync_pending_for("p").unwrap(), 3);
-        let (initial, more, _) = a.sync_peer_ops("p", &vv, &all(), 1).unwrap();
-        assert!(more && initial[0].deleted);
-        let mut seen = Vec::new();
-        loop {
-            let (ops, more, receipt) = a.sync_peer_ops("p", &vv, &all(), 1).unwrap();
-            seen.push(ops[0].kind.clone());
-            a.sync_ack_category_page("p", receipt.unwrap()).unwrap();
-            if !more {
-                break;
-            }
-        }
-        assert_eq!(seen, [KIND_HISTORY, KIND_SETTING, KIND_PLAYBACK_SOURCE]);
-        assert_eq!(a.sync_pending_for("p").unwrap(), 0);
-        assert_eq!(a.sync_compact_at(later).unwrap(), 1);
-        a.sync_peer_activate("q", "Q", &all(), "responder").unwrap();
-        let page = |continuation| {
-            a.sync_responder_ops("q", &vv, &all(), 1, continuation)
-                .unwrap()
-        };
-        let first = page(false);
-        assert_eq!(first, page(false));
-        assert!(first.1);
-        let second = page(true);
-        assert_ne!(first.0, second.0);
-        assert!(second.1);
-        assert_eq!(page(true), (vec![], false));
-    }
-
-    #[test]
     fn recovery_pending_setting_is_not_overwritten_by_live_default() {
         let (_da, a) = open();
         let (_db, b) = open();
@@ -5876,9 +5449,10 @@ mod tests {
         for (from, to) in [(&a, &hub), (&hub, &b)] {
             // Simulate an older peer that received newer playlists but skipped
             // the Liked Songs choice because it did not enable Settings.
-            let mut legacy_vv = to.sync_vv().unwrap();
-            legacy_vv.remove(LIKED_SONGS_CURSOR);
-            let (ops, _) = from.sync_ops_for(&legacy_vv, &library, 100).unwrap();
+            let (mut ops, _) = from
+                .sync_ops_for(&to.sync_vv().unwrap(), &library, 100)
+                .unwrap();
+            ops.retain(|op| op.key != FAVORITES_KEY);
             assert!(!ops.iter().any(|op| op.kind == KIND_SETTING));
             to.sync_apply_with(&ops, &library, false).unwrap();
             assert_eq!(entry_titles(to, &later), ["fixture:later"]);
@@ -6215,7 +5789,14 @@ mod tests {
         let (relayed, _) = hub
             .sync_ops_for(&b.sync_vv().unwrap(), &all(), 100_000)
             .unwrap();
-        assert_eq!(relayed, assignments);
+        let mut expected = assignments;
+        assert_eq!(relayed.len(), 1);
+        assert_eq!(
+            relayed[0].delivery.as_ref().unwrap().0,
+            hub.sync_device_id().unwrap()
+        );
+        expected[0].delivery = relayed[0].delivery.clone();
+        assert_eq!(relayed, expected);
         b.sync_apply(&relayed, &all()).unwrap();
         assert_eq!(b.sync_collect().unwrap(), 0);
         let (layout, other): (Vec<_>, Vec<_>) = structural
@@ -6987,6 +6568,7 @@ mod tests {
         );
         // A malicious peer cannot write a setting that is not on the list.
         let bad = SyncOp {
+            delivery: None,
             base: None,
             kind: KIND_SETTING.into(),
             key: "musicDirectory".into(),
@@ -7003,6 +6585,7 @@ mod tests {
         let (_dir, store) = open();
         let now = chrono::Utc::now().timestamp_millis();
         let mut op = SyncOp {
+            delivery: None,
             base: None,
             kind: KIND_SIDEBAR.into(),
             key: SIDEBAR_KEY.into(),
@@ -7070,6 +6653,7 @@ mod tests {
         assert!(a.get_json_preference(SIDEBAR_PREFERENCE).unwrap().is_some());
         // A field this version does not know is dropped, not stored (the reader refuses it).
         let extra = SyncOp {
+            delivery: None,
             base: None,
             kind: KIND_SIDEBAR.into(),
             key: SIDEBAR_KEY.into(),
@@ -7089,6 +6673,7 @@ mod tests {
     fn far_future_clocks_and_bad_ops_are_rejected() {
         let (_d, a) = open();
         let future = SyncOp {
+            delivery: None,
             base: None,
             kind: KIND_NOTE.into(),
             key: "artist|x".into(),
@@ -7102,6 +6687,7 @@ mod tests {
             payload: json!({"kind":"artist","key":"x","body":"b"}),
         };
         let unknown = SyncOp {
+            delivery: None,
             base: None,
             kind: "secrets".into(),
             ..future.clone()
@@ -7178,34 +6764,26 @@ mod tests {
     }
 
     #[test]
-    fn independent_connection_query_uses_separate_existing_indexes() {
+    fn delivery_pages_seek_by_sequence_and_lookup_records_by_key() {
         let (_dir, store) = open();
         let conn = store.lock_connection().unwrap();
         let mut stmt = conn
-            .prepare(&format!(
-                "EXPLAIN QUERY PLAN {}",
-                sync_op_candidates_sql(true, true)
-            ))
+            .prepare(&format!("EXPLAIN QUERY PLAN {PENDING_SQL}"))
             .unwrap();
         let plan = stmt
-            .query_map(params!["", "", true, "", true, ""], |r| {
-                r.get::<_, String>(3)
-            })
+            .query_map([0], |r| r.get::<_, String>(3))
             .unwrap()
-            .collect::<std::result::Result<Vec<_>, _>>()
+            .collect::<rusqlite::Result<Vec<_>>>()
             .unwrap()
             .join("\n");
         assert!(
-            plan.contains("SEARCH sync_records USING INDEX sync_records_hlc (hlc>?)"),
+            plan.contains("SEARCH o USING INTEGER PRIMARY KEY (rowid>?)"),
             "{plan}"
         );
         assert!(
-            plan.contains(
-                "SEARCH sync_records USING INDEX sqlite_autoindex_sync_records_1 (kind=?)"
-            ),
+            plan.contains("SEARCH r USING INDEX sqlite_autoindex_sync_records_1"),
             "{plan}"
         );
-        assert!(!plan.contains("SCAN sync_records"), "{plan}");
     }
 
     #[test]
@@ -7237,7 +6815,7 @@ mod tests {
             "unknown-peer-origin".into(),
             "0000000000000-000000-unknown".into(),
         );
-        vv.remove(&format!("@connections:{origin}"));
+        vv.remove(&cursor(&origin, KIND_SEALED, &origin));
         let (ops, more) = store.sync_ops_for(&vv, &all(), 1).unwrap();
         assert_eq!(ops, vec![connection]);
         assert!(!more);
@@ -7247,7 +6825,12 @@ mod tests {
         store
             .sync_peer_progress("modern", Some(&vv), 0, None)
             .unwrap();
-        assert_eq!(store.sync_peer("modern").unwrap().unwrap().vv, vv);
+        assert!(!store
+            .sync_peer("modern")
+            .unwrap()
+            .unwrap()
+            .vv
+            .contains_key("unknown-peer-origin"));
         assert_eq!(store.sync_pending_for("modern").unwrap(), 1);
     }
 
@@ -7259,6 +6842,7 @@ mod tests {
         let origin = desktop.sync_device_id().unwrap();
         let hlc = format_hlc(chrono::Utc::now().timestamp_millis(), 1, &origin);
         let assignment = SyncOp {
+            delivery: None,
             base: None,
             kind: KIND_PLAYLIST_SECTION_ASSIGNMENT.into(),
             key: "playlist/stable-entry".into(),
@@ -7269,6 +6853,7 @@ mod tests {
         };
         assert!(validate_op(&assignment).is_ok());
         assert!(validate_op(&SyncOp {
+            delivery: None,
             base: None,
             payload: json!({}),
             ..assignment.clone()
@@ -7283,25 +6868,17 @@ mod tests {
         );
 
         let mut legacy_vv = phone.sync_vv().unwrap();
-        legacy_vv.remove(PLAYLIST_SECTIONS_CURSOR);
+
         legacy_vv.insert(origin.clone(), hlc.clone());
         legacy_vv.insert(format!("@library:{origin}"), hlc);
-        let (legacy_ops, _) = desktop.sync_ops_for(&legacy_vv, &all(), 100).unwrap();
-        assert!(!legacy_ops
-            .iter()
-            .any(|op| op.kind == KIND_PLAYLIST_SECTION_ASSIGNMENT));
-
-        // The upgraded hub receives the original op. The phone's separate
-        // stream starts empty even though its old library cursor passed it.
         assert_eq!(push(&desktop, &hub).rejected, 0);
-        legacy_vv.insert(PLAYLIST_SECTIONS_CURSOR.into(), "~1".into());
         let (ops, _) = hub.sync_ops_for(&legacy_vv, &all(), 100).unwrap();
-        assert!(ops.contains(&assignment));
+        assert!(ops.iter().any(|op| op.hlc == assignment.hlc));
         assert_eq!(phone.sync_apply(&ops, &all()).unwrap().rejected, 0);
         let (repeat, _) = hub
             .sync_ops_for(&phone.sync_vv().unwrap(), &all(), 100)
             .unwrap();
-        assert!(!repeat.contains(&assignment));
+        assert!(!repeat.iter().any(|op| op.hlc == assignment.hlc));
     }
 
     #[test]
@@ -7322,14 +6899,19 @@ mod tests {
             .sync_delete_local(KIND_SEALED, "slskd/recipient")
             .unwrap();
         let mut vv = store.sync_vv().unwrap();
-        let clock = vv.remove(&format!("@connections:{origin}")).unwrap();
+        let clock = vv.remove(&cursor(&origin, KIND_SEALED, &origin)).unwrap();
         vv.insert("@connections-enabled".into(), "0".into());
         store
             .sync_peer_progress("phone", Some(&vv), 0, None)
             .unwrap();
-        assert_eq!(store.sync_peer("phone").unwrap().unwrap().vv, vv);
+        assert!(!store
+            .sync_peer("phone")
+            .unwrap()
+            .unwrap()
+            .vv
+            .contains_key(&cursor(&origin, KIND_SEALED, &origin)));
         assert_eq!(store.sync_compact_at(i64::MAX).unwrap(), 0);
-        vv.insert(format!("@connections:{origin}"), clock);
+        vv.insert(cursor(&origin, KIND_SEALED, &origin), clock);
         vv.insert("@connections-enabled".into(), "1".into());
         store
             .sync_peer_progress("phone", Some(&vv), 0, None)
@@ -7341,7 +6923,7 @@ mod tests {
     fn shared_progress_cannot_acknowledge_a_withheld_library_deletion() {
         let (_dir, store) = open();
         let origin = store.sync_device_id().unwrap();
-        let library_key = format!("@library:{origin}");
+        let library_key = cursor(&origin, KIND_NOTE, &origin);
         store
             .sync_peer_activate("phone", "Phone", &all(), "responder")
             .unwrap();
@@ -7362,21 +6944,24 @@ mod tests {
 
         let mut vv = store.sync_vv().unwrap();
         let tombstone = vv.insert(library_key.clone(), live).unwrap();
-        assert!(vv[&origin] > tombstone);
+        assert!(vv.contains_key(&cursor(&origin, KIND_SEALED, &origin)));
         store
             .sync_peer_progress("phone", Some(&vv), 0, None)
             .unwrap();
         assert_eq!(store.sync_compact_at(i64::MAX).unwrap(), 0);
         let (ops, _) = store.sync_ops_for(&vv, &all(), 100).unwrap();
-        assert!(ops
-            .iter()
-            .any(|op| op.kind == KIND_NOTE && op.deleted && op.hlc == tombstone));
+        assert!(ops.iter().any(|op| op.kind == KIND_NOTE
+            && op.deleted
+            && op.delivery.as_ref().unwrap().1.to_string() == tombstone));
 
-        store
-            .sync_set_meta(&library_replay_key("phone"), "1")
-            .unwrap();
-        let mut legacy = vv.clone();
-        legacy.retain(|key, _| !key.starts_with("@library"));
+        let legacy = BTreeMap::from([(
+            origin.clone(),
+            store
+                .sync_record(KIND_SEALED, "slskd/recipient")
+                .unwrap()
+                .unwrap()
+                .0,
+        )]);
         store
             .sync_peer_progress("phone", Some(&legacy), 0, None)
             .unwrap();
@@ -7413,15 +6998,12 @@ mod tests {
             .0
             .iter()
             .all(|op| op.kind != KIND_SEALED));
-        // Advancing the shared cursor acknowledges the ciphertext only after durable quarantine.
-        assert_eq!(
-            b.sync_vv().unwrap().get(&a.sync_device_id().unwrap()),
-            a.sync_vv().unwrap().get(&a.sync_device_id().unwrap())
-        );
-        assert!(!b
-            .sync_vv()
-            .unwrap()
-            .contains_key(&format!("@connections:{}", a.sync_device_id().unwrap())));
+        // Quarantined envelopes never advance a receipt.
+        assert!(!b.sync_vv().unwrap().contains_key(&cursor(
+            &a.sync_device_id().unwrap(),
+            KIND_SEALED,
+            &a.sync_device_id().unwrap()
+        )));
         a.set_note("artist", "name:later", "Later", "library", None)
             .unwrap();
         a.sync_collect().unwrap();
@@ -7444,22 +7026,13 @@ mod tests {
             .unwrap()
             .is_some());
         // A receiver whose library cursor has advanced still requests the original envelope.
-        let mut cursor = a.sync_vv().unwrap();
-        cursor.remove(&format!("@connections:{}", a.sync_device_id().unwrap()));
-        let legacy_cursor = cursor
-            .iter()
-            .filter(|(key, _)| !key.starts_with('@'))
-            .map(|(key, value)| (key.clone(), value.clone()))
-            .collect();
-        assert!(
-            a.sync_ops_for(&legacy_cursor, &all(), 100_000)
-                .unwrap()
-                .0
-                .iter()
-                .all(|op| op.kind != KIND_SEALED),
-            "legacy shared vectors cannot recover the withheld category"
-        );
-        let (replayed, _) = a.sync_ops_for(&cursor, &all(), 100_000).unwrap();
+        let mut vector = a.sync_vv().unwrap();
+        vector.remove(&cursor(
+            &a.sync_device_id().unwrap(),
+            KIND_SEALED,
+            &a.sync_device_id().unwrap(),
+        ));
+        let (replayed, _) = a.sync_ops_for(&vector, &all(), 100_000).unwrap();
         let replay = replayed.iter().find(|op| op.kind == KIND_SEALED).unwrap();
         assert_eq!(
             replay,
@@ -7589,6 +7162,8 @@ mod tests {
         let old = format_hlc(now - (TRASH_DAYS + 1) * 24 * 3600 * 1000, 0, origin);
         {
             let conn = store.lock_connection().unwrap();
+            conn.execute("DELETE FROM sync_meta WHERE key='delivery-v2'", [])
+                .unwrap();
             conn.execute(
                 "INSERT INTO sync_records(kind,key,hlc,origin,deleted) VALUES
                      (?1,'fixture-live',?2,?4,0),
@@ -7625,7 +7200,7 @@ mod tests {
         reopened
             .sync_peer_activate("peer", "Peer", &all(), "initiator")
             .unwrap();
-        let acknowledged = BTreeMap::from([(origin.to_owned(), recent)]);
+        let acknowledged = reopened.sync_vv().unwrap();
         reopened
             .sync_peer_progress("peer", Some(&acknowledged), 0, None)
             .unwrap();
@@ -7817,6 +7392,7 @@ mod tests {
         let (_d, a) = open();
         let now = chrono::Utc::now().timestamp_millis();
         let op = |key: String, deleted: bool| SyncOp {
+            delivery: None,
             base: None,
             kind: KIND_DEVICE.into(),
             key: key.clone(),
@@ -7865,6 +7441,7 @@ mod tests {
             .map(|(index, id)| {
                 let track = track(id);
                 SyncOp {
+                    delivery: None,
                     base: None,
                     kind: KIND_SAVED_TRACK.into(),
                     key: track.id.clone(),
@@ -7936,8 +7513,6 @@ mod tests {
             .unwrap()
             .insert("session".into(), json!({"track":"private"}));
         a.sync_peer_activate("b", "B", &all(), "initiator").unwrap();
-        // Model an unchanged link after the old one-time page was confirmed.
-        a.sync_delete_meta("category-replay:b").unwrap();
         push(&a, &b);
         push(&a, &c);
         h.0.lock().unwrap().clear();
@@ -7971,6 +7546,231 @@ mod tests {
             .any(|op| op.key == "session" && op.deleted && op.payload.is_null()));
         c.sync_apply(&out, &all()).unwrap();
         assert!(old.0.lock().unwrap().is_empty());
+    }
+
+    #[test]
+    fn category_v2_history_first_then_library() {
+        let (_da, a) = open();
+        let (_db, b) = open();
+        let h = history(&a);
+        history(&b);
+        a.set_note("artist", "name:x", "X", "older", None).unwrap();
+        a.sync_collect().unwrap();
+        h.0.lock().unwrap().insert("later".into(), json!({}));
+        a.sync_collect().unwrap();
+        let only = vec![CATEGORY_HISTORY.to_string()];
+        let (ops, _) = a.sync_ops_for(&b.sync_vv().unwrap(), &only, 100).unwrap();
+        assert_eq!(ops.len(), 1);
+        b.sync_apply(&ops, &only).unwrap();
+        assert!(b.get_note("artist", "name:x").unwrap().is_none());
+        push(&a, &b);
+        assert_eq!(
+            b.get_note("artist", "name:x").unwrap().unwrap().body,
+            "older"
+        );
+    }
+
+    #[test]
+    fn category_v2_late_relay_even_within_one_origin_and_kind() {
+        let (_da, a) = open();
+        let (_dh, hub) = open();
+        let (_db, b) = open();
+        for s in [&a, &hub, &b] {
+            history(s);
+        }
+        for (i, key) in ["first", "second"].into_iter().enumerate() {
+            write_record(
+                &a.lock_connection().unwrap(),
+                KIND_HISTORY,
+                key,
+                &format_hlc(1700000000000, i as u32, "a"),
+                "a",
+                false,
+                "{}",
+                &json!({}),
+            )
+            .unwrap();
+        }
+        let (ops, _) = a.sync_ops_for(&BTreeMap::new(), &all(), 100).unwrap();
+        for op in ops.iter().rev() {
+            // Two paths hold disjoint subsets left by a v1 exchange. Both
+            // send a complete v2 page to the hub, newer HLC first.
+            let (_dir, path) = open();
+            history(&path);
+            path.sync_apply_with(std::slice::from_ref(op), &all(), false)
+                .unwrap();
+            push(&path, &hub);
+            push(&hub, &b);
+        }
+        assert!(b.sync_record(KIND_HISTORY, "first").unwrap().is_some());
+        assert!(b.sync_record(KIND_HISTORY, "second").unwrap().is_some());
+    }
+
+    #[test]
+    fn category_v2_history_ack_cannot_compact_a_library_deletion() {
+        let (_da, a) = open();
+        let (_db, b) = open();
+        let h = history(&a);
+        history(&b);
+        a.sync_peer_activate("b", "B", &all(), "initiator").unwrap();
+        a.set_note("artist", "name:x", "X", "older", None).unwrap();
+        push(&a, &b);
+        a.delete_note("artist", "name:x").unwrap();
+        a.sync_collect().unwrap();
+        h.0.lock().unwrap().insert("later".into(), json!({}));
+        a.sync_collect().unwrap();
+        let only = vec![CATEGORY_HISTORY.to_string()];
+        let (ops, _) = a.sync_ops_for(&b.sync_vv().unwrap(), &only, 100).unwrap();
+        b.sync_apply(&ops, &only).unwrap();
+        a.sync_peer_progress("b", Some(&b.sync_vv().unwrap()), 0, None)
+            .unwrap();
+        assert_eq!(a.sync_compact_at(i64::MAX).unwrap(), 0);
+        push(&a, &b);
+        a.sync_peer_progress("b", Some(&b.sync_vv().unwrap()), 0, None)
+            .unwrap();
+        assert_eq!(a.sync_compact_at(i64::MAX).unwrap(), 1);
+    }
+
+    #[test]
+    fn category_v2_migration_reoffers_unchanged_links_and_resumes_pages() {
+        let (dir, a) = open();
+        let (other, b) = open();
+        let id = a.sync_device_id().unwrap();
+        let peer = b.sync_device_id().unwrap();
+        a.sync_peer_activate(&peer, "B", &all(), "initiator")
+            .unwrap();
+        {
+            let conn = a.lock_connection().unwrap();
+            // A pre-v2 database has no usable receipt, even if its legacy
+            // library cursor is later than every remaining operation.
+            let high = format_hlc(1_700_000_000_000, 10, &id);
+            conn.execute(
+                "UPDATE sync_peers SET vv=?1",
+                [
+                    json!({(id.clone()):high,"@library-v1":"~1",(format!("@library:{id}")):high})
+                        .to_string(),
+                ],
+            )
+            .unwrap();
+            conn.execute("DELETE FROM sync_meta WHERE key='delivery-v2'", [])
+                .unwrap();
+            meta_set(&conn, &format!("category-replay:{peer}"), "finished|high").unwrap();
+            for (n, (kind, key)) in [
+                (KIND_HISTORY, "session"),
+                (KIND_SETTING, "theme"),
+                (KIND_PLAYBACK_SOURCE, "r|fp|provider"),
+                (KIND_NOTE, "artist|name:x"),
+            ]
+            .into_iter()
+            .enumerate()
+            {
+                conn.execute(
+                    "INSERT INTO sync_records(kind,key,hlc,origin,deleted) VALUES(?1,?2,?3,?4,1)",
+                    params![kind, key, format_hlc(1_700_000_000_000, n as u32, &id), id],
+                )
+                .unwrap();
+            }
+        }
+        drop(a);
+        let reopen = |dir: &tempfile::TempDir| {
+            Store::open(
+                &dir.path().join("l.sqlite"),
+                Arc::new(crate::hooks::NoopStoreHooks),
+            )
+            .unwrap()
+        };
+        let a = reopen(&dir);
+        assert!(a.sync_peer(&peer).unwrap().unwrap().vv.is_empty());
+        assert!(a
+            .sync_meta(&format!("category-replay:{peer}"))
+            .unwrap()
+            .is_none());
+        assert_eq!(a.sync_pending_for(&peer).unwrap(), 4);
+        assert_eq!(a.sync_compact_at(i64::MAX).unwrap(), 0);
+        let page = |b: &Store| {
+            a.sync_ops_for(&b.sync_vv_for(&id).unwrap(), &all(), 1)
+                .unwrap()
+        };
+        let first = page(&b);
+        assert!(first.1);
+        assert_eq!(first, page(&b));
+        b.sync_apply_with(&first.0, &all(), false).unwrap();
+        drop(b);
+        let b = reopen(&other);
+        assert_ne!(first, page(&b));
+        assert!(b.sync_vv_for("other").unwrap().is_empty());
+        for remaining in (0..=3).rev() {
+            a.sync_peer_progress(&peer, Some(&b.sync_vv_for(&id).unwrap()), 0, None)
+                .unwrap();
+            assert_eq!(a.sync_pending_for(&peer).unwrap(), remaining);
+            assert_eq!(a.sync_compact_at(i64::MAX).unwrap(), 1);
+            let (ops, more) = page(&b);
+            assert_eq!(more, remaining > 1);
+            assert_eq!(b.sync_apply_with(&ops, &all(), false).unwrap().rejected, 0);
+        }
+    }
+
+    #[test]
+    fn category_v2_late_history_after_library_through_hub() {
+        let (_da, a) = open();
+        let (_dh, hub) = open();
+        let (_db, b) = open();
+        let h = history(&a);
+        history(&hub);
+        let received = history(&b);
+        h.0.lock().unwrap().insert("earlier".into(), json!({}));
+        a.sync_collect().unwrap();
+        a.set_note("artist", "name:x", "X", "later", None).unwrap();
+        a.sync_collect().unwrap();
+        let only = vec![CATEGORY_LIBRARY.to_string()];
+        let transfer = |categories: &[String]| {
+            let ops = a
+                .sync_ops_for(
+                    &hub.sync_vv_for(&a.sync_device_id().unwrap()).unwrap(),
+                    categories,
+                    100,
+                )
+                .unwrap()
+                .0;
+            hub.sync_apply(&ops, categories).unwrap();
+            push(&hub, &b);
+        };
+        transfer(&only);
+        assert!(b.get_note("artist", "name:x").unwrap().is_some());
+        assert!(received.0.lock().unwrap().is_empty());
+        transfer(&all());
+        assert!(received.0.lock().unwrap().contains_key("earlier"));
+    }
+
+    #[test]
+    fn category_v2_rejected_op_blocks_only_its_stream_across_chunks() {
+        let (_da, a) = open();
+        let (_db, b) = open();
+        let h = history(&a);
+        history(&b);
+        for i in 0..=APPLY_CHUNK {
+            h.0.lock().unwrap().insert(i.to_string(), json!({}));
+        }
+        a.set_note("artist", "name:x", "X", "later", None).unwrap();
+        a.sync_collect().unwrap();
+        let id = a.sync_device_id().unwrap();
+        let page = || {
+            a.sync_ops_for(&b.sync_vv_for(&id).unwrap(), &all(), 1000)
+                .unwrap()
+                .0
+        };
+        let mut broken = page();
+        broken
+            .iter_mut()
+            .find(|op| op.kind == KIND_HISTORY)
+            .unwrap()
+            .hlc = "invalid".into();
+        assert_eq!(b.sync_apply(&broken, &all()).unwrap().rejected, 1);
+        let retry = page();
+        assert_eq!(retry.len(), APPLY_CHUNK + 1);
+        assert!(retry.iter().all(|op| op.kind == KIND_HISTORY));
+        b.sync_apply(&retry, &all()).unwrap();
+        assert!(page().is_empty());
     }
 
     struct Words(std::sync::Mutex<BTreeMap<String, Value>>);
@@ -8035,6 +7835,7 @@ mod tests {
         let (_d, a) = open();
         let now = chrono::Utc::now().timestamp_millis();
         let op = |hlc: String| SyncOp {
+            delivery: None,
             base: None,
             kind: KIND_BOOKMARK.into(),
             key: "b".into(),
@@ -8075,6 +7876,7 @@ mod tests {
         let (_d, a) = open();
         let now = chrono::Utc::now().timestamp_millis();
         let op = |origin: &str| SyncOp {
+            delivery: None,
             base: None,
             kind: KIND_DEVICE.into(),
             key: "phone".into(),
@@ -8089,6 +7891,7 @@ mod tests {
         a.sync_set_meta("removed:phone", "1").unwrap();
         // No later record clears it.
         let later = SyncOp {
+            delivery: None,
             base: None,
             hlc: format_hlc(now + 1000, 0, "phone"),
             ..op("phone")
@@ -8101,20 +7904,21 @@ mod tests {
     fn a_peer_cannot_acknowledge_clocks_from_the_future() {
         let (_d, a) = open();
         a.sync_peer_activate("p", "P", &all(), "initiator").unwrap();
-        let now = chrono::Utc::now().timestamp_millis();
-        let mut vv = BTreeMap::new();
-        vv.insert("x".to_owned(), format_hlc(now + 3_600_000, 0, "x"));
-        vv.insert("y".to_owned(), format_hlc(now, 0, "y"));
+        a.set_note("artist", "name:x", "X", "text", None).unwrap();
+        a.sync_collect().unwrap();
+        let id = a.sync_device_id().unwrap();
+        let mut vv = a.sync_vv().unwrap();
+        let key = cursor(&id, KIND_NOTE, &id);
+        vv.insert(key.clone(), i64::MAX.to_string());
         a.sync_peer_progress("p", Some(&vv), 0, None).unwrap();
-        let stored = a.sync_peer("p").unwrap().unwrap().vv;
-        assert!(stored.contains_key("y") && !stored.contains_key("x"));
+        assert!(!a.sync_peer("p").unwrap().unwrap().vv.contains_key(&key));
+        assert_eq!(a.sync_pending_for("p").unwrap(), 1);
     }
 
     #[test]
     fn paged_ops_skip_known_and_disallowed_rows_without_fetching_payloads() {
         let (_d, store) = open();
         let now = chrono::Utc::now().timestamp_millis() - 5_000;
-        let mut clocks = BTreeMap::new();
         {
             let conn = store.lock_connection().unwrap();
             let seed = |origin: &str, offset: i64, kind: &str, key: &str| {
@@ -8144,26 +7948,24 @@ mod tests {
                     params![kind, key, hlc, origin],
                 )
                 .unwrap();
-                vv_bump(&conn, origin, &hlc).unwrap();
+                conn.execute(
+                    "INSERT INTO sync_outbox(kind,key,origin,stream) VALUES(?1,?2,?3,?1)",
+                    params![kind, key, origin],
+                )
+                .unwrap();
                 hlc
             };
-            clocks.insert(
-                "seen".to_owned(),
-                seed_skipped("seen", 0, KIND_BOOKMARK, "known"),
-            );
+            seed_skipped("seen", 0, KIND_BOOKMARK, "known");
             seed_skipped("private", 1, KIND_SEALED, "excluded");
-            clocks.insert(
-                "first".to_owned(),
-                seed("first", 2, KIND_BOOKMARK, "page-one"),
-            );
-            clocks.insert(
-                "second".to_owned(),
-                seed("second", 3, KIND_BOOKMARK, "page-two"),
-            );
+            seed("first", 2, KIND_BOOKMARK, "page-one");
+            seed("second", 3, KIND_BOOKMARK, "page-two");
         }
 
         let categories = vec![CATEGORY_LIBRARY.to_owned()];
-        let peer_vv = BTreeMap::from([("seen".to_owned(), clocks["seen"].clone())]);
+        let id = store.sync_device_id().unwrap();
+        let vv = store.sync_vv().unwrap();
+        let seen = cursor(&id, KIND_BOOKMARK, "seen");
+        let peer_vv = BTreeMap::from([(seen.clone(), vv[&seen].clone())]);
         let (first, more) = store.sync_ops_for(&peer_vv, &categories, 1).unwrap();
         assert_eq!(
             first.iter().map(|op| op.key.as_str()).collect::<Vec<_>>(),
@@ -8172,7 +7974,8 @@ mod tests {
         assert!(more);
 
         let mut next_vv = peer_vv;
-        next_vv.insert("first".to_owned(), clocks["first"].clone());
+        let key = cursor(&id, KIND_BOOKMARK, "first");
+        next_vv.insert(key.clone(), vv[&key].clone());
         let (second, more) = store.sync_ops_for(&next_vv, &categories, 1).unwrap();
         assert_eq!(
             second.iter().map(|op| op.key.as_str()).collect::<Vec<_>>(),
@@ -8189,6 +7992,7 @@ mod tests {
         let now = chrono::Utc::now().timestamp_millis();
         let key = format!("{pid}/e1");
         let bad = SyncOp {
+            delivery: None,
             base: None,
             kind: KIND_ENTRY.into(),
             key: key.clone(),
