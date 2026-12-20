@@ -10,12 +10,14 @@
   import { partyTool, skipText, trackLine, type PartyHostState } from "./lib/party";
   import { canControlParty, keepScreenAwake, partyIsEmpty, plainLink, screenLayout } from "./lib/party-screen";
 
-  let { onclose, intervalMs = 2000, standalone = false, paused, onOpenDisplay }: {
+  let { onclose, intervalMs = 2000, standalone = false, paused, onOpenDisplay, onJump }: {
     onclose: () => void; intervalMs?: number;
     /** No Now Playing behind the layer (nothing is playing): it draws its own backdrop. */
     standalone?: boolean; paused?: boolean;
     /** Host only: opens the Display menu (visuals). Guests never get the party screen. */
     onOpenDisplay?: (anchor: DOMRect) => void;
+    /** Host only: jump playback to a queued entry (party entry ids are the playback queue's entry ids). */
+    onJump?: (entryId: string) => void;
   } = $props();
   let party = $state<PartyHostState | null>(null);
   let error = $state("");
@@ -23,6 +25,28 @@
   let width = $state(typeof window === "undefined" ? 1920 : window.innerWidth);
   let height = $state(typeof window === "undefined" ? 1080 : window.innerHeight);
   const layout = $derived(screenLayout(width, height));
+  const landscapePhone = $derived(layout === "phone" && width > height);
+  /** Narrow portrait layouts keep Up next in a collapsible bottom sheet; wide and phone-landscape show it as a side list. */
+  const sheet = $derived(layout !== "wide" && !landscapePhone);
+  let nextOpen = $state(false);
+  let joinOpen = $state(false);
+  let menuOpen = $state(false);
+
+  // The control row (Display, Full screen, Hide QR, close) is hidden until the pointer moves, a touch or a key arrives; it fades out again
+  // after a few idle seconds (same rule as "Hide controls when idle"). Keyboard focus reveals it and keeps it while focus is inside.
+  let controlsShown = $state(false);
+  let topEl = $state<HTMLElement>();
+  let hideTimer: ReturnType<typeof setTimeout> | null = null;
+  const HIDE_AFTER_MS = 3000;
+  function pokeControls() {
+    controlsShown = true;
+    if (hideTimer) clearTimeout(hideTimer);
+    hideTimer = setTimeout(function idle() {
+      hideTimer = null;
+      if (menuOpen || (topEl && topEl.contains(document.activeElement))) { hideTimer = setTimeout(idle, HIDE_AFTER_MS); return; }
+      controlsShown = false;
+    }, HIDE_AFTER_MS);
+  }
 
 
   // The screen leaves when the party it was showing ends, on every host.
@@ -159,12 +183,17 @@
     const key = (event: KeyboardEvent) => { if (event.key === "Escape") { event.preventDefault(); onclose(); } };
     const resize = () => { width = window.innerWidth; height = window.innerHeight; };
     const fs = () => { if (browserFullscreen) fullscreen = document.fullscreenElement != null; };
+    const poke = () => pokeControls();
+    const pokes = ["pointermove", "pointerdown", "touchstart", "keydown", "focusin"] as const;
+    for (const name of pokes) window.addEventListener(name, poke, { passive: true, capture: true });
     window.addEventListener("keydown", key, true);
     window.addEventListener("resize", resize);
     document.addEventListener("fullscreenchange", fs);
     const release = keepScreenAwake();
     return () => {
       stopTimers(); release();
+      for (const name of pokes) window.removeEventListener(name, poke, true);
+      if (hideTimer) clearTimeout(hideTimer);
       document.removeEventListener("visibilitychange", visibility);
       window.removeEventListener("keydown", key, true); window.removeEventListener("resize", resize);
       document.removeEventListener("fullscreenchange", fs);
@@ -177,19 +206,37 @@
   const empty = $derived(partyIsEmpty(playing, queue));
   const name = $derived(party?.partyName || party?.settings?.hostName || "");
   const link = $derived(plainLink(party?.link?.link));
-  const upNext = $derived(queue.slice(0, layout === "wide" ? 4 : layout === "phone" ? 2 : 3));
+  const queueCount = $derived(party?.queueTotal ?? queue.length);
+  const guestsText = $derived((party?.connected ?? 0) === 0 ? "No guests yet" : (party?.connected ?? 0) === 1 ? "1 guest" : `${party?.connected} guests`);
   const skipVotes = $derived(party?.skip && party.skip.mode === "vote" && party.skip.votes > 0 ? skipText(party.skip) : "");
   const isPaused = $derived(paused ?? playing?.paused ?? false);
   const host = canControlParty(capabilities().guest);
+  const canJump = $derived(host && Boolean(onJump));
+  function jump(entryId: string) { onJump?.(entryId); window.setTimeout(() => void refresh(), 400); }
 </script>
 
 <div class="pl" class:standalone data-layout={layout} data-phone-landscape={layout === "phone" && width > height} data-empty={empty} role="region" aria-label="Party screen" data-testid="party-layer">
-  <header class="pl-top">
+  <header class="pl-top" class:shown={controlsShown} bind:this={topEl}>
     <h3 class="pl-name" data-testid="kiosk-name">{name}</h3>
-    {#if host && onOpenDisplay}<button type="button" class="pl-btn" data-testid="party-display" aria-haspopup="dialog" onclick={(event) => onOpenDisplay?.(event.currentTarget.getBoundingClientRect())}>Display</button>{/if}
-    {#if canFullscreen}<button type="button" class="pl-btn" data-testid="kiosk-fullscreen" aria-pressed={fullscreen} disabled={fullscreenPending} onclick={() => void toggleFullscreen()}>{fullscreen ? "Exit full screen" : "Full screen"}</button>{/if}
-    {#if party?.active}<button type="button" class="pl-btn" data-testid="kiosk-qr-toggle" aria-expanded={showQr} onclick={() => showQr = !showQr}>{showQr ? "Hide QR" : "Show QR"}</button>{/if}
-    <button class="pl-btn pl-close" type="button" aria-label="Close party screen" onclick={onclose}>✕</button>
+    <div class="pl-controls" data-testid="party-controls" data-shown={controlsShown}>
+      {#if layout === "phone"}
+        <div class="pl-more">
+          <button type="button" class="pl-btn" aria-label="More party screen options" aria-haspopup="menu" aria-expanded={menuOpen} data-testid="party-more" onclick={() => menuOpen = !menuOpen}>⋯</button>
+          {#if menuOpen}
+            <div class="pl-menu" role="menu">
+              {#if host && onOpenDisplay}<button type="button" role="menuitem" data-testid="party-display" onclick={(event) => { menuOpen = false; onOpenDisplay?.(event.currentTarget.getBoundingClientRect()); }}>Display</button>{/if}
+              {#if canFullscreen}<button type="button" role="menuitem" data-testid="kiosk-fullscreen-menu" disabled={fullscreenPending} onclick={() => { menuOpen = false; void toggleFullscreen(); }}>{fullscreen ? "Exit full screen" : "Full screen"}</button>{/if}
+              {#if party?.active}<button type="button" role="menuitem" data-testid="kiosk-qr-toggle-menu" onclick={() => { menuOpen = false; showQr = !showQr; }}>{showQr ? "Hide QR" : "Show QR"}</button>{/if}
+            </div>
+          {/if}
+        </div>
+      {:else}
+        {#if host && onOpenDisplay}<button type="button" class="pl-btn" data-testid="party-display" aria-haspopup="dialog" onclick={(event) => onOpenDisplay?.(event.currentTarget.getBoundingClientRect())}>Display</button>{/if}
+        {#if canFullscreen}<button type="button" class="pl-btn" data-testid="kiosk-fullscreen" aria-pressed={fullscreen} disabled={fullscreenPending} onclick={() => void toggleFullscreen()}>{fullscreen ? "Exit full screen" : "Full screen"}</button>{/if}
+        {#if party?.active}<button type="button" class="pl-btn" data-testid="kiosk-qr-toggle" aria-expanded={showQr} onclick={() => showQr = !showQr}>{showQr ? "Hide QR" : "Show QR"}</button>{/if}
+      {/if}
+      <button class="pl-btn pl-close" type="button" aria-label="Close party screen" onclick={onclose}>✕</button>
+    </div>
   </header>
   {#if party?.active}
     {#if empty}
@@ -203,26 +250,41 @@
       </section>
     {:else}
       {#if isPaused && playing?.pausedBy}<p class="pl-paused" data-testid="kiosk-paused-by">Paused by {playing.pausedBy}</p>{/if}
-      {#if upNext.length}
-        <div class="pl-next" data-testid="kiosk-next">
-          <h3>Up next</h3>
-          <ol>
-            {#each upNext as item (item.entryId)}
-              <li><span class="pl-next-title">{trackLine(item.track)}</span>{#if item.addedBy} <small>added by {item.addedBy}</small>{/if}</li>
-            {/each}
-          </ol>
+      {#if queue.length}
+        <div class="pl-next" class:sheet class:open={!sheet || nextOpen} data-testid="kiosk-next">
+          {#if sheet}
+            <button type="button" class="pl-next-head" aria-expanded={nextOpen} data-testid="kiosk-next-toggle" onclick={() => nextOpen = !nextOpen}>Up next · {queueCount}<span aria-hidden="true">{nextOpen ? "▾" : "▴"}</span></button>
+          {:else}
+            <h3>Up next · {queueCount}</h3>
+          {/if}
+          {#if !sheet || nextOpen}
+            <ol class="pl-next-list" data-testid="kiosk-next-list">
+              {#each queue as item (item.entryId)}
+                <li>
+                  {#if canJump}
+                    <button type="button" class="pl-row" data-testid="kiosk-next-item" aria-label={`Play ${trackLine(item.track)} now`} onclick={() => jump(item.entryId)}><span class="pl-next-title">{trackLine(item.track)}</span>{#if item.addedBy} <small>added by {item.addedBy}</small>{/if}</button>
+                  {:else}
+                    <div class="pl-row"><span class="pl-next-title">{trackLine(item.track)}</span>{#if item.addedBy} <small>added by {item.addedBy}</small>{/if}</div>
+                  {/if}
+                </li>
+              {/each}
+            </ol>
+          {/if}
           {#if skipVotes}<p class="pl-votes" data-testid="kiosk-votes">{skipVotes}</p>{/if}
         </div>
       {/if}
-      <aside class="pl-join" class:qr-hidden={!showQr} data-testid="kiosk-join">
-        {#if showQr}<div class="pl-qr">{#if party.link?.qrSvg}{@html party.link.qrSvg}{/if}</div>{/if}
-        <div class="pl-join-text">
-          {#if showQr}
-            <p class="pl-scan">Scan to add songs</p>
-            <p class="pl-link" data-testid="kiosk-link">{link}</p>
-          {/if}
-          <p class="pl-guests" data-testid="kiosk-guests">{party.connected ?? 0} here</p>
-        </div>
+      <aside class="pl-join" class:qr-hidden={!showQr} class:chip={layout !== "wide"} class:open={layout === "wide" || joinOpen} data-testid="kiosk-join">
+        {#if layout !== "wide"}<button type="button" class="pl-chip" aria-expanded={joinOpen} data-testid="kiosk-join-toggle" onclick={() => joinOpen = !joinOpen}>Join · <span data-testid="kiosk-guests-chip">{guestsText}</span></button>{/if}
+        {#if layout === "wide" || joinOpen}
+          {#if showQr}<div class="pl-qr">{#if party.link?.qrSvg}{@html party.link.qrSvg}{/if}</div>{/if}
+          <div class="pl-join-text">
+            {#if showQr}
+              <p class="pl-scan">Scan to add songs</p>
+              <p class="pl-link" data-testid="kiosk-link">{link}</p>
+            {/if}
+            <p class="pl-guests" data-testid="kiosk-guests">{guestsText}</p>
+          </div>
+        {/if}
       </aside>
     {/if}
   {:else}
@@ -281,4 +343,44 @@
   .pl[data-phone-landscape="true"] .pl-next small { display: block; margin-left: 0; }
   .pl .pl-join.qr-hidden { grid-template-columns: minmax(0, 1fr); }
   @media (prefers-reduced-motion: no-preference) { .pl-join, .pl-next { transition: opacity .3s; } }
+  /* --- header: reserved row; controls hidden until activity --- */
+  .pl-top { pointer-events: none; right: 64px; flex-wrap: nowrap; justify-content: space-between; min-height: 44px; }
+  .pl-top > * { pointer-events: none; }
+  .pl-name { flex: 1 1 auto; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; user-select: none; }
+  .pl-controls { display: flex; align-items: center; gap: .5rem; flex: 0 0 auto; opacity: 0; transition: opacity .25s ease; }
+  .pl-top.shown .pl-controls, .pl-top:focus-within .pl-controls { opacity: 1; }
+  .pl-top.shown .pl-controls > *, .pl-top:focus-within .pl-controls > * { pointer-events: auto; }
+  .pl-more { position: relative; }
+  .pl-menu { position: absolute; right: 0; top: calc(100% + 6px); min-width: 10rem; display: grid; padding: 4px; border-radius: 12px; background: rgba(14,14,20,.94); border: 1px solid rgba(255,255,255,.18); text-shadow: none; z-index: 2; }
+  .pl-menu button { min-height: 44px; padding: 0 14px; text-align: left; background: transparent; border: 0; color: #fff; font: inherit; font-size: 14px; border-radius: 8px; cursor: pointer; }
+  .pl-menu button:hover, .pl-menu button:focus-visible { background: rgba(255,255,255,.12); outline: none; }
+  .pl[data-layout="phone"] .pl-top { right: max(2.4vw, env(safe-area-inset-right, 0px)); }
+  .pl[data-layout="phone"] [data-testid="kiosk-fullscreen"], .pl[data-layout="phone"] [data-testid="kiosk-qr-toggle"] { display: none; }
+  /* --- Up next: scrollable, clickable, thin overlay scrollbar --- */
+  .pl-next { overflow: visible; max-height: none; display: flex; flex-direction: column; min-height: 0; }
+  .pl-next-list { overflow-y: auto; max-height: 56vh; overscroll-behavior: contain; scrollbar-width: thin; scrollbar-color: rgba(255,255,255,.35) transparent; padding-right: 4px; }
+  .pl-next-list::-webkit-scrollbar { width: 6px; } .pl-next-list::-webkit-scrollbar-thumb { background: rgba(255,255,255,.3); border-radius: 3px; } .pl-next-list::-webkit-scrollbar-track { background: transparent; }
+  .pl-row { display: block; width: 100%; box-sizing: border-box; min-height: 44px; padding: .45em .6em; text-align: left; color: inherit; font: inherit; background: transparent; border: 0; border-radius: 10px; text-shadow: inherit; }
+  button.pl-row { cursor: pointer; }
+  button.pl-row:hover, button.pl-row:focus-visible { background: rgba(255,255,255,.14); outline: none; }
+  .pl-next li { padding: 0; }
+  .pl-next-head { display: flex; align-items: center; justify-content: center; gap: .5rem; width: 100%; min-height: 44px; padding: 0 16px; border-radius: 14px 14px 0 0; border: 0; background: rgba(10,10,16,.72); backdrop-filter: blur(8px); color: #fff; font: inherit; font-weight: 600; text-shadow: none; cursor: pointer; }
+  .pl-next.sheet { left: 0; right: 0; bottom: 0; top: auto; transform: none; width: auto; max-width: none; margin: 0 auto; text-align: left; }
+  .pl[data-layout="stacked"] .pl-next.sheet, .pl[data-layout="phone"] .pl-next.sheet { left: 50%; transform: translateX(-50%); width: min(100vw, 34rem); bottom: 0; }
+  .pl-next.sheet.open .pl-next-list { max-height: 42vh; background: rgba(10,10,16,.78); backdrop-filter: blur(8px); margin: 0; padding: 4px 8px calc(8px + env(safe-area-inset-bottom, 0px)); }
+  .pl[data-layout="stacked"] .pl-next h3, .pl[data-layout="phone"] .pl-next h3 { display: block; }
+  .pl[data-layout="phone"] .pl-next li { white-space: normal; }
+  .pl[data-layout="phone"] .pl-next small, .pl[data-layout="stacked"] .pl-next small { display: block; margin-left: 0; }
+  /* --- Join: a corner chip on narrow screens, expanding on tap; always below the header row --- */
+  .pl-join.chip { top: calc(max(1.6vmin, env(safe-area-inset-top, 0px)) + 52px); right: max(2.4vw, env(safe-area-inset-right, 0px)); transform: none; display: grid; justify-items: end; gap: .5rem; width: auto; max-width: 80vw; padding: 0; }
+  .pl-chip { min-height: 36px; padding: 0 12px; border-radius: 999px; border: 1px solid rgba(255,255,255,.28); background: rgba(10,10,16,.6); color: #fff; font: inherit; font-size: 12.5px; text-shadow: none; backdrop-filter: blur(6px); cursor: pointer; }
+  .pl-join.chip.open { grid-template-columns: auto; padding: 10px; border-radius: 14px; background: rgba(10,10,16,.78); backdrop-filter: blur(8px); text-align: left; justify-items: stretch; }
+  .pl-join.chip.open .pl-qr { width: clamp(6rem, 30vw, 9rem); justify-self: center; }
+  .pl[data-phone-landscape="true"] .pl-next { top: 50%; bottom: auto; transform: translateY(-50%); }
+
+  /* While the party screen is up: no app notices over its header (errors move to a reserved spot at the bottom), and no stray scrollbar on the view behind. */
+  :global(.app-shell:has([data-testid="party-layer"]) .notification-stack) { position: fixed; z-index: 80; inset-block-start: auto; inset-block-end: calc(64px + env(safe-area-inset-bottom, 0px)); inset-inline: 12px; margin: 0 auto; max-width: 34rem; }
+  :global(.app-shell:has([data-testid="party-layer"]) .notification-stack .banner.notice) { display: none; }
+  :global(.app-shell:has([data-testid="party-layer"]) .now-playing-view) { scrollbar-width: none; }
+  :global(.app-shell:has([data-testid="party-layer"]) .now-playing-view::-webkit-scrollbar) { display: none; }
 </style>

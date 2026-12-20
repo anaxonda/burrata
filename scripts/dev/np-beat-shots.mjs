@@ -71,6 +71,24 @@ for (const theme of themes) for (const [w, h] of sizes) {
   if (REVEALED) { if (desktop) await p.s("Input.dispatchMouseEvent", { type: "mouseMoved", x: Math.round(w / 2), y: h - 20, pointerType: "mouse" }); else await p.eval(`document.querySelector(".bgs .g-cur")?.click()`); await sleep(700); }
   if (arg("lyrics", "") === "1") { await p.eval(`document.querySelector(".lyrics-open")?.click()`); await sleep(900); }
   if (PARTY) { await p.eval(`window.dispatchEvent(new CustomEvent("burrata:open-kiosk"))`); await sleep(1500); }
+  if (arg("partycheck", "") === "1") {
+    // Layout assertions on the party screen: no two of these boxes may overlap; afterwards leaving for Settings must unmount the whole layer.
+    await sleep(800);
+    await p.s("Input.dispatchMouseEvent", { type: "mouseMoved", x: 40, y: 40, pointerType: "mouse" }); await sleep(400);
+    const boxes = await p.eval(`(() => { const r = (sel) => { const e = document.querySelector(sel); if (!e) return null; const b = e.getBoundingClientRect(); return b.width && b.height ? { l: b.left, t: b.top, r: b.right, b: b.bottom } : null; };
+      return JSON.stringify({ name: r('[data-testid=kiosk-name]'), controls: r('[data-testid=party-controls]'), join: r('[data-testid=kiosk-join]'), next: r('[data-testid=kiosk-next]'), cover: r('.bv-frame') || r('.hero-art'), title: r('.recording h1'), toast: r('.notification-stack .banner') }); })()`);
+    const bx = JSON.parse(boxes);
+    const hit = (a, b) => a && b && a.l < b.r - 1 && b.l < a.r - 1 && a.t < b.b - 1 && b.t < a.b - 1;
+    const pairs = [["name", "controls"], ["controls", "join"], ["name", "join"], ["controls", "next"], ["join", "next"], ["toast", "name"], ["toast", "controls"], ["cover", "title"]];
+    const bad = pairs.filter(([a, b]) => hit(bx[a], bx[b]));
+    console.log(`partycheck ${w}x${h}: ${bad.length ? "OVERLAP " + bad.map(x => x.join("/")).join(", ") : "no overlaps"}`, boxes);
+    if (bad.length) process.exitCode = 1;
+    await p.eval(`window.dispatchEvent(new CustomEvent("burrata:test-nav"));`);
+    await p.eval(`(() => { const b = [...document.querySelectorAll("button, a")].find(e => /^settings$/i.test((e.getAttribute("aria-label") || e.textContent || "").trim())); b?.click(); })()`); await sleep(1200);
+    const left = await p.eval(`document.querySelectorAll('[data-testid=party-layer], [data-testid=kiosk-name], [data-testid=kiosk-join], [data-testid=kiosk-next]').length`);
+    console.log(`partycheck ${w}x${h}: after navigating away, party elements in document = ${left}`);
+    if (left) process.exitCode = 1;
+  }
   if (arg("display", "")) {
     // Open the Display menu: desktop corner button, phone via the player ⋯ menu ("Display…").
     if (desktop) await p.eval(`document.querySelector(".fullscreen-corner .display-button")?.click()`);

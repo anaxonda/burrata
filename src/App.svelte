@@ -1341,12 +1341,13 @@ import { radioMarking } from "./lib/radio-marking.svelte";
   let npSideLyrics = $state((() => { try { return parseSideBySide(localStorage.getItem(sideBySideKey)); } catch { return false; } })());
   $effect(() => { try { localStorage.setItem(sideBySideKey, npSideLyrics ? "1" : "0"); } catch {} });
   // Display menu: one config over the separate settings above; presets are saved in the synced setting npDisplayPresets, the active one per device.
-  const npConfig = $derived<NpDisplayConfig>({ background: npBackground, movement: npMovement, style: npArtworkStyle, recordLabel: npRecordLabel, grid: npGridBar, gridPlacement: npGridPlacement, gridVertical: npGridVertical, pulse: npBeatPulse, ring: npBeatRing, sideBySide: npSideLyrics, slimKeep: npSlimKeep });
+  const npConfig = $derived<NpDisplayConfig>({ background: npBackground, movement: npMovement, style: npArtworkStyle, recordLabel: npRecordLabel, spinSpeed: npSpinSpeed, grid: npGridBar, gridPlacement: npGridPlacement, gridVertical: npGridVertical, pulse: npBeatPulse, ring: npBeatRing, sideBySide: npSideLyrics, slimKeep: npSlimKeep });
   function applyNpConfig(patch: Partial<NpDisplayConfig>) {
     if (patch.background !== undefined) npBackground = patch.background;
     if (patch.movement !== undefined) npMovement = patch.movement;
     if (patch.style !== undefined) npArtworkStyle = patch.style;
     if (patch.recordLabel !== undefined) npRecordLabel = patch.recordLabel;
+    if (patch.spinSpeed !== undefined) npSpinSpeed = patch.spinSpeed;
     if (patch.grid !== undefined) npGridBar = patch.grid;
     if (patch.gridPlacement !== undefined) npGridPlacement = patch.gridPlacement;
     if (patch.gridVertical !== undefined) npGridVertical = patch.gridVertical;
@@ -11595,6 +11596,19 @@ import { radioMarking } from "./lib/radio-marking.svelte";
       return pushLayer(close);
     });
   }
+  /** Party "Up next" click (host): jump playback to that queue entry; party entry ids are the playback queue's entry ids. */
+  function partyJump(entryId: string) {
+    const ids = nativeSnapshot?.queueEntryIds;
+    const index = Array.isArray(ids) ? ids.indexOf(entryId) : -1;
+    if (index >= 0) playQueueIndex(index);
+  }
+  // Leaving for another page (bottom nav, Settings, back, links) leaves the party screen too, so none of its fixed layers (title, controls,
+  // QR card, Up next) can stay on top of the app. The party keeps running; only the screen closes. One owner of the layer: it is unmounted.
+  let kioskViewSeen = view;
+  $effect(() => { const v = view; if (v !== kioskViewSeen) { kioskViewSeen = v; if (untrack(() => kioskOpen)) closeKiosk(); } });
+  // The collapse chevron (and any other way of minimising Now Playing) also leaves the party screen; the party keeps running.
+  let kioskPrevFull = false;
+  $effect(() => { const full = showFullNowPlaying; if (kioskPrevFull && !full && kioskOpen && untrack(() => Boolean(playingTrack))) closeKiosk(); kioskPrevFull = full; });
   function closeKiosk() { kioskOpen = false; if (isKioskHash(location.hash)) location.hash = ""; }
   backLayer(() => kioskOpen, () => { kioskOpen = false; });
   backLayer(() => phoneMoreOpen, () => { phoneMoreOpen = false; });
@@ -13125,7 +13139,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
     {/key}
   </main>
   {#if kioskOpen && (capabilities().tauri || (capabilities().web && !capabilities().guest))}
-    <PartyLayer onclose={closeKiosk} {paused} standalone={!playingTrack} onOpenDisplay={playingTrack ? rect => openDisplayMenu(rect) : undefined} />
+    <PartyLayer onclose={closeKiosk} onJump={partyJump} {paused} standalone={!playingTrack} onOpenDisplay={playingTrack ? rect => openDisplayMenu(rect) : undefined} />
   {/if}
   {#if playlistTrack}<div class="download-backdrop">
     <dialog class="download-dialog playlist-picker-dialog" use:activateDownloadDialog={closePlaylistPicker} aria-labelledby="playlist-picker-title" tabindex="-1">

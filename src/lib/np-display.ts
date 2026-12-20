@@ -3,7 +3,7 @@
  * beat effects, layout. A preset is a named config. Saved presets are one JSON text in the synced setting `npDisplayPresets`
  * (shared by linked devices); which preset is active stays per device (local storage), and the party screen remembers its own.
  */
-import { parseBeatStrength, parseBackgroundMovement, parseGridPlacement, parseGridVertical, parseArtworkBackground, parseArtworkStyle,
+import { parseSpinSpeed, type SpinSpeed, parseBeatStrength, parseBackgroundMovement, parseGridPlacement, parseGridVertical, parseArtworkBackground, parseArtworkStyle,
   type ArtworkBackground, type ArtworkStyle, type BackgroundMovement, type BeatStrength, type GridPlacement, type GridVertical } from "./np-appearance";
 
 export interface NpDisplayConfig {
@@ -11,6 +11,8 @@ export interface NpDisplayConfig {
   movement: BackgroundMovement;
   style: ArtworkStyle;
   recordLabel: "none" | "cover";
+  /** Record cover only: 33⅓ rpm, one turn per bar, one turn per beat. */
+  spinSpeed: SpinSpeed;
   /** Beat grid instead of the playback bar. */
   grid: boolean;
   gridPlacement: GridPlacement;
@@ -24,7 +26,7 @@ export interface NpDisplayConfig {
 }
 
 export const DEFAULT_NP_DISPLAY: NpDisplayConfig = {
-  background: "ambient", movement: "drift", style: "square", recordLabel: "none",
+  background: "ambient", movement: "drift", style: "square", recordLabel: "none", spinSpeed: "record",
   grid: false, gridPlacement: "bar", gridVertical: "bottom", pulse: "off", ring: "off", sideBySide: false, slimKeep: true,
 };
 
@@ -39,6 +41,7 @@ export function normalizeDisplayConfig(value: unknown): NpDisplayConfig {
     movement: parseBackgroundMovement(str(v.movement)),
     style: parseArtworkStyle(str(v.style)),
     recordLabel: v.recordLabel === "cover" ? "cover" : "none",
+    spinSpeed: parseSpinSpeed(str(v.spinSpeed)),
     grid: bool(v.grid, d.grid),
     gridPlacement: parseGridPlacement(str(v.gridPlacement)),
     gridVertical: parseGridVertical(str(v.gridVertical)),

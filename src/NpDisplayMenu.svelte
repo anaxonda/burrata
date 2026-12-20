@@ -80,6 +80,7 @@
       <section aria-label="Cover">
         <h3>Cover</h3>
         {@render seg("Cover", [{ value: "square", label: "Square" }, { value: "record", label: "Record" }], config.style, (value) => onChange({ style: value }))}
+        {#if config.style === "record"}{@render seg("Spin speed", [{ value: "record", label: "33⅓ rpm" }, { value: "bar", label: "One turn per bar" }, { value: "beat", label: "One turn per beat" }], config.spinSpeed, (value) => onChange({ spinSpeed: value }))}{/if}
         {#if config.style === "record"}{@render seg("Record label", [{ value: "none", label: "None" }, { value: "cover", label: "Cover" }], config.recordLabel, (value) => onChange({ recordLabel: value }))}{/if}
       </section>
 

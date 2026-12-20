@@ -118,3 +118,14 @@ it("says when the beat grid comes from this stream's own analysis", async () => 
   setup({ config: { ...DEFAULT_NP_DISPLAY, ring: "subtle" }, beatInfo: { kind: "grid", origin: "stream" } }); await tick();
   expect(q(".dm-beatinfo").textContent).toContain("Analysed beat grid (from this stream)");
 });
+
+it("Spin speed appears only for the Record cover, applies live and is part of the config", async () => {
+  const h = setup({ config: { ...DEFAULT_NP_DISPLAY, style: "record" } }); await tick();
+  const spin = group("Spin speed");
+  expect([...spin.querySelectorAll("button")].map(b => b.textContent)).toEqual(["33⅓ rpm", "One turn per bar", "One turn per beat"]);
+  byText("One turn per bar", spin).click();
+  expect(h.onChange).toHaveBeenCalledWith({ spinSpeed: "bar" });
+  cleanup?.(); document.body.innerHTML = "";
+  setup({ config: DEFAULT_NP_DISPLAY }); await tick();
+  expect(document.querySelector('[aria-label="Spin speed"]')).toBeNull();
+});
