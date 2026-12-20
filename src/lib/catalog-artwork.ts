@@ -1,5 +1,6 @@
 import type { Track } from "./types";
 import { call } from "./api";
+import { transport } from "./transport";
 import { subsonicArtworkDataUrl, subsonicTrackArtworkKey } from "./subsonic";
 import type { ArtworkLookup } from "./visible-artwork";
 
@@ -20,7 +21,9 @@ export function trackArtworkSources(track: Track): (string | null | undefined)[]
   const group = (track.provider === "musicbrainz" || provenance?.catalogProvider === "musicbrainz")
     && typeof provenance?.releaseGroupId === "string" && mbid.test(provenance.releaseGroupId)
     ? `https://coverartarchive.org/release-group/${provenance.releaseGroupId}/front-250` : null;
-  return [track.artworkUrl, group, musicBrainzCover(provenance?.requestedReleaseSourceUrl)];
+  // A browser has no file access: a local track's embedded cover comes from the daemon by track id.
+  const embedded = !track.artworkUrl && track.assetId && transport().capabilities().web ? transport().assetUrl(`track-artwork:${track.id}`) : null;
+  return [track.artworkUrl, group, musicBrainzCover(provenance?.requestedReleaseSourceUrl), ...(embedded ? [embedded] : [])];
 }
 
 /** How a track row loads artwork it does not carry as a URL (server libraries, Last.fm top tracks). */

@@ -14,6 +14,7 @@
   import type { Track } from "./lib/types";
   import { buildActionGroups, type ActionHandlers } from "./lib/track-actions";
   import { webDevice } from "./lib/web-device.svelte";
+  import { limitToGuest } from "./lib/guest-track-actions";
   import type { MenuIconName } from "./lib/menu-icon";
   import type { MenuAnchorRect } from "./lib/menu-geometry";
   let { group = false, track, onClose, onShare, shareLabel = "Share on Soulseek", onPlay, onNext, onQueue, onPlaylist, onFavorite, onDownload, onLocate, onUpgrade: _onUpgrade, onDetails, onCheckChapters, onShowRecordingCredits, onAddNote, catalogAlternatives = [], onSelect, onRemove, onRemoveFromPlaylist, onRemoveFromQueue, onRemoveFromHistory, contexts = [], onRadio, onMoreInfo, onOpenMpv, queueOnly = false, onGoToAlbum, onArtist, onSearchYouTube, onOpenSource, albumActionLabel = "Go to album", onGoToAlbumUnavailable = false, radioBusy = false, anchor = null, anchorRect = null, playerHeight = 90, videoDescription, moreActions = [], menuClass = "track-menu" }: {
@@ -65,6 +66,8 @@
     catch (error) { sourceFailure = String(error); }
   }
   const full = $derived(!queueOnly);
+  /** A browser guest sees only what the host's permissions (`get_my_permissions`) allow; the server still enforces every switch. */
+  const guest = $derived(Boolean(webDevice.active?.guest));
   /** Every context gets the full canonical set: a call site's prop wins, the app-wide default fills the rest. */
   const handlers = $derived.by<ActionHandlers>(() => {
     const h: ActionHandlers = {};
@@ -103,10 +106,10 @@
     h.removeFromQueue = onRemoveFromQueue;
     h.removeFromHistory = onRemoveFromHistory;
     h.removeRecordings = onRemove;
-    return h;
+    return guest ? limitToGuest(h, webDevice.allowed) : h;
   });
   const activeContexts = $derived([...contexts, ...(onRemoveFromPlaylist ? ["playlist"] : []), ...(onRemoveFromQueue ? ["queue"] : []), ...(onRemoveFromHistory ? ["history"] : []), ...(onRemove ? ["collection"] : [])]);
-  const groups = $derived(buildActionGroups("track", handlers, { contexts: activeContexts, hideDisabled: queueOnly }));
+  const groups = $derived(buildActionGroups("track", handlers, { contexts: activeContexts, hideDisabled: queueOnly || guest }));
 </script>
 {#if showDescription && description}<VideoDescriptionDialog title={track.title} text={description} {onClose} />{:else}
 <ActionSheet class={menuClass} label={`Actions for ${track.title}`} title={track.title} subtitle={track.artist || undefined} closeLabel="Close track actions" {anchor} {anchorRect} {playerHeight} {groups} {onClose}>

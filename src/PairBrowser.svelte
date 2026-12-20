@@ -194,7 +194,7 @@
         {#if guestEntryRequiresCode}
           <label>Guest code <input bind:value={code} autocomplete="one-time-code" autocapitalize="characters" spellcheck="false" maxlength="16" data-testid="guest-code" /></label>
         {/if}
-        <button type="submit" disabled={busy}>Continue as guest</button>
+        <button type="submit" class="primary" disabled={busy}>Continue as guest</button>
       </form>
     {:else if statusReady}
       <p>Guest sharing is closed. Ask your host to open it.</p>
@@ -236,13 +236,21 @@
     </label>
     {#if guestOpen}
       <p>This server lets anyone on the network join as a guest.</p>
-      <button type="button" disabled={busy} onclick={() => submit({ guest: true })}>Continue as guest</button>
+      <button type="button" class="primary" disabled={busy} onclick={() => submit({ guest: true })}>Continue as guest</button>
     {/if}
     {#if error}<p role="alert">{error}</p>{/if}
   </main>
 {/if}
 
 <style>
+  /* The pairing page is not inside .app-shell, which defines the theme tokens the shared button styles use. */
+  .pair-browser {
+    --raised: #202723; --text: #e5ebe7; --line: #2c352f; --accent: #b8ec8c; --accent-ink: #10140f;
+    --button-radius: 8px; --button-min-height: 40px; --button-fill: color-mix(in srgb, var(--raised) 88%, var(--text));
+  }
+  @media (prefers-color-scheme: light) {
+    .pair-browser { --raised: #eaf0e6; --text: #233229; --line: #d9e0d5; --accent: #42792e; --accent-ink: #ffffff; }
+  }
   .pair-browser { max-width: 28rem; margin: 10vh auto; padding: 1.5rem; display: grid; gap: 1rem; }
   input { font-size: 1.5rem; letter-spacing: 0.15em; }
   .pair-name input { font-size: 1rem; letter-spacing: normal; }

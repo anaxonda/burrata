@@ -494,6 +494,7 @@ pub async fn start(config: DaemonConfig) -> Result<RunningDaemon, String> {
     std::fs::create_dir_all(&data_dir)
         .map_err(|error| format!("cannot create {}: {error}", data_dir.display()))?;
     let lock = lock_data_dir(&data_dir)?;
+    burrata_store::sqlite_tmp::init(&data_dir);
 
     // A restore staged by `restore_backup` is applied now, before anything
     // opens the databases, and cleaned up once they are open.
