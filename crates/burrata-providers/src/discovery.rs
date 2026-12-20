@@ -707,8 +707,10 @@ async fn search_musicbrainz_recordings(
         .map(|s| format!("isrc:{}", s.trim()))
         .unwrap_or_else(|| {
             classical_musicbrainz_query(query)
+                .or_else(|| artist_title_musicbrainz_query(query))
                 .unwrap_or_else(|| query.split_whitespace().collect::<Vec<_>>().join(" "))
         });
+    let rank_query = isrc.is_none().then_some(query);
     let limit = limit.clamp(1, 50);
     let offset = page.saturating_sub(1).saturating_mul(limit as u32);
     let body = artists
@@ -717,10 +719,117 @@ async fn search_musicbrainz_recordings(
     let more = body["count"]
         .as_u64()
         .is_some_and(|count| count > page.saturating_mul(limit as u32) as u64);
-    Ok((
-        body["recordings"].as_array().cloned().unwrap_or_default(),
-        more,
-    ))
+    let mut recordings = body["recordings"].as_array().cloned().unwrap_or_default();
+    if let Some(query) = rank_query {
+        rank_musicbrainz_recordings(query, &mut recordings);
+    }
+    Ok((recordings, more))
+}
+
+const MAX_SPLIT_WORDS: usize = 8;
+/// Title words that mark derivative recordings; demoted unless the query asks for them.
+const DERIVATIVE_WORDS: &[&str] = &[
+    "cover", "covers", "parody", "remix", "karaoke", "tribute", "instrumental", "rework",
+];
+
+fn plain_query_words(query: &str) -> Option<Vec<String>> {
+    if query.contains([':', '"', '*', '?', '[', ']', '(', ')', '+', '-', '!', '^', '~', '\\', '/']) {
+        return None;
+    }
+    let words = crate::matching::normalize(query)
+        .split_whitespace()
+        .map(str::to_owned)
+        .collect::<Vec<_>>();
+    (2..=MAX_SPLIT_WORDS).contains(&words.len()).then_some(words)
+}
+
+/// A free-text "artist title" (or "title artist") query only searches recording titles by
+/// default, so the original recording, which does not repeat the artist in its title, is never
+/// retrieved. Also search every artist/title split of the words, then rank with
+/// [`rank_musicbrainz_recordings`].
+fn artist_title_musicbrainz_query(query: &str) -> Option<String> {
+    let words = plain_query_words(query)?;
+    let mut clauses = vec![format!("recording:({})", words.join(" "))];
+    for split in 1..words.len() {
+        let (head, tail) = words.split_at(split);
+        let (head, tail) = (head.join(" "), tail.join(" "));
+        clauses.push(format!("(artist:({head}) AND recording:({tail}))"));
+        clauses.push(format!("(artist:({tail}) AND recording:({head}))"));
+    }
+    Some(clauses.join(" OR "))
+}
+
+fn recording_credit_text(recording: &Value) -> String {
+    let mut text = String::new();
+    for credit in recording["artist-credit"].as_array().into_iter().flatten() {
+        for name in [credit["name"].as_str(), credit["artist"]["name"].as_str()]
+            .into_iter()
+            .flatten()
+        {
+            text.push(' ');
+            text.push_str(name);
+        }
+    }
+    crate::matching::normalize(&text)
+}
+
+/// Orders artist+title recordings: credited artist matches the artist words and the title matches
+/// the rest first; derivative titles (cover, parody, remix, karaoke, tribute) last unless asked for.
+/// Stable, so MusicBrainz's own order breaks ties.
+fn rank_musicbrainz_recordings(query: &str, recordings: &mut [Value]) {
+    let Some(words) = plain_query_words(query) else {
+        return;
+    };
+    let asked_derivative = words.iter().any(|word| DERIVATIVE_WORDS.contains(&word.as_str()));
+    let score = |recording: &Value| -> i64 {
+        let title = crate::matching::normalize(recording["title"].as_str().unwrap_or(""));
+        let title_words = title.split_whitespace().collect::<Vec<_>>();
+        let credit = recording_credit_text(recording);
+        let credit_words = credit.split_whitespace().collect::<Vec<_>>();
+        let in_title = |word: &String| title_words.contains(&word.as_str());
+        let in_credit = |word: &String| credit_words.contains(&word.as_str());
+        // Best artist/title split: words credited to the artist + words in the title.
+        let mut best = 0i64;
+        for split in 0..=words.len() {
+            for artist_first in [true, false] {
+                let (artist, title_part) = if artist_first {
+                    (&words[..split], &words[split..])
+                } else {
+                    (&words[words.len() - split..], &words[..words.len() - split])
+                };
+                let artist_hits = artist.iter().filter(|word| in_credit(word)).count() as i64;
+                let title_hits = title_part.iter().filter(|word| in_title(word)).count() as i64;
+                let mut value = 10 * (artist_hits + title_hits);
+                if artist_hits as usize == artist.len() && !artist.is_empty() {
+                    value += 15;
+                }
+                if title_hits as usize == title_part.len() && !title_part.is_empty() {
+                    value += 15;
+                }
+                best = best.max(value);
+            }
+        }
+        // Artist words that are only in the title (not credited) mark a cover/parody upload.
+        let credited_hit = words.iter().any(in_credit);
+        if !credited_hit {
+            best -= 40;
+        }
+        if !asked_derivative
+            && title_words.iter().any(|word| DERIVATIVE_WORDS.contains(word))
+        {
+            best -= 100;
+        }
+        best
+    };
+    let mut scored = recordings
+        .iter()
+        .cloned()
+        .map(|recording| (score(&recording), recording))
+        .collect::<Vec<_>>();
+    scored.sort_by(|a, b| b.0.cmp(&a.0));
+    for (slot, (_, recording)) in recordings.iter_mut().zip(scored) {
+        *slot = recording;
+    }
 }
 
 fn classical_musicbrainz_query(query: &str) -> Option<String> {
@@ -3447,6 +3556,39 @@ mod tests {
             super::classical_musicbrainz_query("festival concerto recording"),
             None
         );
+    }
+
+    #[test]
+    fn artist_title_query_searches_artist_credit_splits() {
+        let query = super::artist_title_musicbrainz_query("Daft Punk Get Lucky").unwrap();
+        assert!(query.contains("(artist:(daft punk) AND recording:(get lucky))"));
+        assert!(super::artist_title_musicbrainz_query("Get").is_none());
+        assert!(super::artist_title_musicbrainz_query("artist:Daft Punk").is_none());
+    }
+
+    #[test]
+    fn artist_title_ranking_prefers_the_credited_original_over_title_only_covers() {
+        let rec = |id: &str, title: &str, artist: &str| {
+            json!({"id":id,"title":title,"artist-credit":[{"name":artist,"artist":{"name":artist}}]})
+        };
+        let mut found = vec![
+            rec("cover1", "Daft Punk 'Get Lucky'", "Walt Ribeiro"),
+            rec("karaoke", "Get Lucky (Karaoke Version)", "Daft Punk"),
+            rec("remix", "Get Lucky (Remix)", "Daft Punk"),
+            rec("cover2", "Get Lucky (Daft Punk cover)", "Some Band"),
+            rec("orig", "Get Lucky", "Daft Punk"),
+        ];
+        super::rank_musicbrainz_recordings("Daft Punk Get Lucky", &mut found);
+        assert_eq!(found[0]["id"], "orig");
+        assert_eq!(found.last().unwrap()["id"], "cover2");
+        assert_eq!(found[1]["id"], "cover1");
+        // Asking for the remix lifts it to the top.
+        super::rank_musicbrainz_recordings("Daft Punk Get Lucky remix", &mut found);
+        assert_ne!(found[found.len() - 1]["id"], "remix");
+        // Title-then-artist order also works.
+        let mut found = vec![rec("cover1", "Get Lucky Daft Punk", "Walt Ribeiro"), rec("orig", "Get Lucky", "Daft Punk")];
+        super::rank_musicbrainz_recordings("Get Lucky Daft Punk", &mut found);
+        assert_eq!(found[0]["id"], "orig");
     }
 
     #[test]
