@@ -130,5 +130,67 @@
     "wait": 800
    }
   ]
+ },
+ {
+  "name": "tracks-top",
+  "steps": [
+   {
+    "wait": 600
+   },
+   {
+    "clickText": [
+     "button",
+     "Tracks"
+    ],
+    "wait": 1500
+   }
+  ]
+ },
+ {
+  "name": "tracks-scrolled",
+  "steps": [
+   {
+    "wait": 600
+   },
+   {
+    "clickText": [
+     "button",
+     "Tracks"
+    ],
+    "wait": 1500
+   },
+   {
+    "eval": "(() => { for (const el of document.querySelectorAll('main, .track-scroll, .library-browser, .tracks-scroll')) { if (el.scrollHeight > el.clientHeight + 50) el.scrollTop = 400; } return true; })()",
+    "wait": 900
+   }
+  ]
+ },
+ {
+  "name": "liked-top",
+  "steps": [
+   {
+    "wait": 600
+   },
+   {
+    "eval": "(() => { const b=[...document.querySelectorAll('button, a')].find(e=>/Liked Songs/.test(e.textContent||'')); b&&b.click(); return !!b; })()",
+    "wait": 1800
+   }
+  ]
+ },
+ {
+  "name": "liked-scrolled",
+  "steps": [
+   {
+    "wait": 600
+   },
+   {
+    "eval": "(() => { const b=[...document.querySelectorAll('button, a')].find(e=>/Liked Songs/.test(e.textContent||'')); b&&b.click(); return !!b; })()",
+    "wait": 1800
+   },
+   {
+    "eval": "(() => { for (const el of document.querySelectorAll('main, .track-scroll, .playlist-scroll, .library-browser')) { if (el.scrollHeight > el.clientHeight + 50) el.scrollTop = 500; } return true; })()",
+    "wait": 900
+   }
+  ]
  }
 ]

@@ -73,23 +73,35 @@
   $effect.pre(() => { try { shownCount = resultCount; } catch { /* The page is being torn down: keep the last count. */ } shownName = listName; shownAria = ariaLabel; shownActive = badge; });
   const label = $derived(`Search in ${shownName}`);
   const dockId = Symbol("list-header");
-  // The bar lives in the page, directly below the banner/heading. Only once its natural position has scrolled out of
-  // view does it move into the app header row (wide layouts); scrolling back returns it. A zero-height sentinel at the
-  // natural position is observed (no scroll handlers); a spacer keeps the page height unchanged while docked.
-  let sentinel = $state<HTMLElement>();
+  // The bar lives in the page, directly below the banner/heading. It is sticky there, and only once it is pinned at the
+  // top of its scroller (its natural position has scrolled out of view) does it move into the app header row (wide
+  // layouts); scrolling back returns it. A pinned element is detected with one IntersectionObserver rooted at the
+  // scroller (no scroll handlers); a spacer keeps the page height unchanged while docked.
   let barEl = $state<HTMLElement>();
+  let spacerEl = $state<HTMLElement>();
   let scrolledAway = $state(false);
   let barHeight = $state(0);
+  function scrollParent(node: HTMLElement): HTMLElement | null {
+    for (let parent = node.parentElement; parent; parent = parent.parentElement) {
+      if (/(auto|scroll|overlay)/.test(getComputedStyle(parent).overflowY)) return parent;
+    }
+    return null;
+  }
   $effect(() => {
-    if (!dock || phone || !sentinel || typeof IntersectionObserver === "undefined") { scrolledAway = false; return; }
+    const target = scrolledAway ? spacerEl : barEl;
+    if (!target) return;
+    if (!dock || phone || typeof IntersectionObserver === "undefined") { scrolledAway = false; return; }
+    const root = scrollParent(target);
     const observer = new IntersectionObserver(entries => {
       const entry = entries[entries.length - 1];
       if (!entry) return;
-      if (!entry.isIntersecting && barEl && !docked) barHeight = barEl.offsetHeight;
-      // Out of view above the viewport only; below it (not yet reached) the bar stays in the page.
-      scrolledAway = !entry.isIntersecting && (entry.boundingClientRect?.top ?? 0) < (entry.rootBounds?.top ?? 0) + 1;
-    });
-    observer.observe(sentinel);
+      // Pinned: clipped by the scroller's top edge while the scroller has been scrolled.
+      const clippedTop = (entry.boundingClientRect?.top ?? 0) < (entry.rootBounds?.top ?? 0);
+      const pinned = (!entry.isIntersecting || (entry.intersectionRatio ?? 0) < 1) && clippedTop && (root ? root.scrollTop > 0 : window.scrollY > 0);
+      if (pinned && !scrolledAway) { barHeight = barEl?.offsetHeight ?? barHeight; scrolledAway = true; }
+      else if (!pinned && scrolledAway) scrolledAway = false;
+    }, { root, rootMargin: "-1px 0px 0px 0px", threshold: [0, 0.99, 1] });
+    observer.observe(target);
     return () => observer.disconnect();
   });
   $effect(() => {
@@ -137,13 +149,12 @@
   {@render trailing?.()}
 </div>
 {/snippet}
-{#if dock && !phone}<span class="list-header-sentinel" bind:this={sentinel} aria-hidden="true"></span>{/if}
-{#if !docked}{@render bar()}{:else}<div class="list-header-spacer" style:height="{barHeight}px" aria-hidden="true"></div>{/if}
+{#if !docked}{@render bar()}{:else}<div class="list-header-spacer" bind:this={spacerEl} style:height="{barHeight}px" aria-hidden="true"></div>{/if}
 {#if open && phone && hasOptions}<PhoneSheet label="Sort and filter" title="Sort & filter" onClose={close} closeLabel="Done" closeX footer={!spec} expandable={Boolean(spec)} onClear={spec ? undefined : onClear}>{@render filterControls()}</PhoneSheet>{/if}
 
 <style>
   .list-header { position: sticky; top: 0; z-index: 4; background: var(--panel, var(--surface)); display: flex; align-items: center; gap: 6px; width: 100%; min-width: 0; box-sizing: border-box; }
-  .list-header-sentinel { display: block; height: 1px; margin-bottom: -1px; pointer-events: none; }
+  .list-header-spacer { position: sticky; top: 0; }
   .list-header.docked { position: static; z-index: auto; flex: 1 1 auto; background: none; }
   /* The Back button comes first on every list page, wherever the page's trailing actions put it. */
   .list-header > :global(.mobile-list-back) { order: -1; }
