@@ -1510,8 +1510,15 @@ mod live_bpm_settings_tests {
         assert!(round_trip.live_bpm_enabled);
         // Look-ahead analysis defaults on for profiles that never saved the key.
         let mut legacy = serde_json::to_value(Settings::default()).unwrap();
-        legacy.as_object_mut().unwrap().remove("analyzeStreamsAhead");
-        assert!(Settings::from_persisted_value(legacy).unwrap().analyze_streams_ahead);
+        legacy
+            .as_object_mut()
+            .unwrap()
+            .remove("analyzeStreamsAhead");
+        assert!(
+            Settings::from_persisted_value(legacy)
+                .unwrap()
+                .analyze_streams_ahead
+        );
     }
 }
 

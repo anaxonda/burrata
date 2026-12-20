@@ -5,9 +5,9 @@ use crate::{
 };
 use rodio::Source;
 use std::{
+    collections::HashMap,
     fs::File,
     io::{self, BufReader, Read, Seek, SeekFrom},
-    collections::HashMap,
     sync::{
         atomic::{AtomicBool, AtomicU64, Ordering},
         Arc, Mutex, OnceLock, Weak,
@@ -295,7 +295,15 @@ pub(crate) fn start(
     cancel: Arc<AtomicBool>,
     reserve: Reserve,
 ) -> Option<thread::JoinHandle<()>> {
-    start_with(job, file, length, available, cancel, reserve, demand().clone())
+    start_with(
+        job,
+        file,
+        length,
+        available,
+        cancel,
+        reserve,
+        demand().clone(),
+    )
 }
 
 pub(crate) fn start_with(
@@ -495,7 +503,15 @@ mod tests {
         cancel: Arc<AtomicBool>,
         reserve: Reserve,
     ) -> Option<thread::JoinHandle<()>> {
-        start_with(job, file, length, available, cancel, reserve, Demand::always())
+        start_with(
+            job,
+            file,
+            length,
+            available,
+            cancel,
+            reserve,
+            Demand::always(),
+        )
     }
     fn resource() -> AnalysisResource {
         AnalysisResource::Stream {
@@ -809,7 +825,14 @@ mod tests {
         let store = Arc::new(crate::open_test_store(&dir.path().join("library.sqlite")).unwrap());
         let manager = ObservedAnalysis::new(store.clone());
         let slots = Slots::default();
-        slots.register(7, "fixture", resource(), 32., Arc::downgrade(&manager), None);
+        slots.register(
+            7,
+            "fixture",
+            resource(),
+            32.,
+            Arc::downgrade(&manager),
+            None,
+        );
         assert!(slots.pending(7).is_some(), "on by default");
         let mut settings = store.settings().unwrap();
         settings.analyze_streams_ahead = false;

@@ -1311,7 +1311,10 @@ mod tests {
 
     #[cfg(target_os = "linux")]
     fn cpu_ms() -> f64 {
-        let mut ts = libc::timespec { tv_sec: 0, tv_nsec: 0 };
+        let mut ts = libc::timespec {
+            tv_sec: 0,
+            tv_nsec: 0,
+        };
         // SAFETY: clock_gettime fills the provided timespec.
         unsafe { libc::clock_gettime(libc::CLOCK_PROCESS_CPUTIME_ID, &mut ts) };
         ts.tv_sec as f64 * 1000. + ts.tv_nsec as f64 / 1e6
@@ -1334,20 +1337,29 @@ mod tests {
     fn observer_cost_report() {
         use crate::pcm_tap::{PcmTap, PcmTapEvent};
         for minutes in [3u64, 5, 15] {
-            let rt = tokio::runtime::Builder::new_multi_thread().worker_threads(2).enable_all().build().unwrap();
+            let rt = tokio::runtime::Builder::new_multi_thread()
+                .worker_threads(2)
+                .enable_all()
+                .build()
+                .unwrap();
             let rate = 44_100u32;
             let seconds = minutes * 60;
             let resource = AnalysisResource::Stream {
                 recording_id: format!("cost{minutes}"),
                 provider: "youtube".into(),
-                source_identity_sha256: crate::stream_analysis::stream_source_identity_digest("youtube", &format!("cost{minutes}")).unwrap(),
+                source_identity_sha256: crate::stream_analysis::stream_source_identity_digest(
+                    "youtube",
+                    &format!("cost{minutes}"),
+                )
+                .unwrap(),
                 audio_variant_sha256: None,
             };
             let (rss0, cpu0) = (status_kb("VmRSS:"), cpu_ms());
             let (tap_cpu, push_cpu, finish_cpu, lease_mb, rss_peak_kb, ok) = rt.block_on(async {
                 let tap = PcmTap::new();
                 let mut sub = tap.subscribe_until_verified_end(1, 512).unwrap();
-                let mut capture = WholeTrackCapture::new_with_waveform(1, resource, seconds as f64, 0.0).unwrap();
+                let mut capture =
+                    WholeTrackCapture::new_with_waveform(1, resource, seconds as f64, 0.0).unwrap();
                 capture.budget_observer().unwrap();
                 let lease_mb = crate::stream_analysis::pcm_used_bytes() as f64 / 1048576.;
                 let mut writer = tap.writer(1, rate, 2);
@@ -1357,7 +1369,9 @@ mod tests {
                         .map(|frame| {
                             let t = (frame % beat) as f32 / rate as f32;
                             0.6 * (std::f32::consts::TAU * 70. * t).sin() * (-t / 0.05).exp()
-                                + 0.1 * (std::f32::consts::TAU * 440. * frame as f32 / rate as f32).sin()
+                                + 0.1
+                                    * (std::f32::consts::TAU * 440. * frame as f32 / rate as f32)
+                                        .sin()
                         })
                         .collect();
                     for frame in 0..(seconds as usize * rate as usize) {
@@ -1369,7 +1383,10 @@ mod tests {
                             std::thread::sleep(std::time::Duration::from_millis(8));
                         }
                     }
-                    let mut ts = libc::timespec { tv_sec: 0, tv_nsec: 0 };
+                    let mut ts = libc::timespec {
+                        tv_sec: 0,
+                        tv_nsec: 0,
+                    };
                     // SAFETY: clock_gettime fills the provided timespec.
                     unsafe { libc::clock_gettime(libc::CLOCK_THREAD_CPUTIME_ID, &mut ts) };
                     (writer, ts.tv_sec as f64 * 1000. + ts.tv_nsec as f64 / 1e6)
@@ -1381,19 +1398,39 @@ mod tests {
                 let mut producer_cpu = 0.;
                 let mut producer = Some(producer);
                 loop {
-                    let wait = tokio::time::timeout(std::time::Duration::from_millis(500), sub.recv()).await;
+                    let wait =
+                        tokio::time::timeout(std::time::Duration::from_millis(500), sub.recv())
+                            .await;
                     let Ok(Some(event)) = wait else {
                         if producer.as_ref().is_some_and(|p| p.is_finished()) {
                             let (w, cpu) = producer.take().unwrap().join().unwrap();
                             writer_done = Some(w);
                             producer_cpu = cpu;
                         }
-                        if writer_done.is_some() { break; } else { continue; }
+                        if writer_done.is_some() {
+                            break;
+                        } else {
+                            continue;
+                        }
                     };
-                    if let PcmTapEvent::Samples { generation, sample_rate, channels, end_position_seconds: Some(end), samples, .. } = event {
+                    if let PcmTapEvent::Samples {
+                        generation,
+                        sample_rate,
+                        channels,
+                        end_position_seconds: Some(end),
+                        samples,
+                        ..
+                    } = event
+                    {
                         received += samples.len();
                         let c = cpu_ms();
-                        let _ = capture.push(PcmBatch { generation, sample_rate, channels, end_position_seconds: end, interleaved: &samples });
+                        let _ = capture.push(PcmBatch {
+                            generation,
+                            sample_rate,
+                            channels,
+                            end_position_seconds: end,
+                            interleaved: &samples,
+                        });
                         push_cpu += cpu_ms() - c;
                     }
                 }
@@ -1402,8 +1439,18 @@ mod tests {
                 let c = cpu_ms();
                 let result = capture.finish(seconds as f64, "now".into());
                 let finish_cpu = cpu_ms() - c;
-                eprintln!("  received {:.1}% of samples", 100. * received as f64 / (seconds as f64 * rate as f64 * 2.));
-                (tap_cpu, push_cpu, finish_cpu, lease_mb, rss_peak_kb, result.is_ok())
+                eprintln!(
+                    "  received {:.1}% of samples",
+                    100. * received as f64 / (seconds as f64 * rate as f64 * 2.)
+                );
+                (
+                    tap_cpu,
+                    push_cpu,
+                    finish_cpu,
+                    lease_mb,
+                    rss_peak_kb,
+                    result.is_ok(),
+                )
             });
             eprintln!(
                 "{minutes} min: tap worker (excl. synthetic producer) {:.0} ms, capture push {:.0} ms, finish {:.0} ms, observer lanes {:.1} MB, RSS {} -> peak {} MB, ok={}",
