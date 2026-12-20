@@ -11,3 +11,9 @@ describe("mini player artwork for a radio station", () => {
     expect(art.indexOf("<StationLogo")).toBeLessThan(art.lastIndexOf("♫"));
   });
 });
+
+describe("playback bar sharing chip", () => {
+  it("opens the party screen while a party runs and Devices & Sharing otherwise", () => {
+    expect(app).toMatch(/onOpen=\{\(\) => \{ if \(sharing === "party"\) window\.dispatchEvent\(new CustomEvent\("burrata:open-kiosk"\)\); else openShareSettings\(\); \}\}/);
+  });
+});
