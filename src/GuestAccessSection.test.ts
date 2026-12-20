@@ -222,7 +222,7 @@ describe("GuestAccessSection", () => {
     await settle();
     byId("guest-defaults-save")!.click();
     await settle();
-    expect(writes().at(-1)).toMatchObject({ permissions: { searchOnline: false, browserPlaylists: false, savePlaylistsOnServer: false, canStartParty: false } });
+    expect(writes()[writes().length - 1]).toMatchObject({ permissions: { searchOnline: false, browserPlaylists: false, savePlaylistsOnServer: false, canStartParty: false } });
   });
 
   it("starts with the new-guest default on the explicit QR action and reuses an active link without extending it", async () => {
