@@ -5459,7 +5459,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
     // including while paused, so restored coverage cannot replace new bins.
     const observerBinding = observedWaveformBinding;
     void observerBinding;
-    if (!waveformEnabled && !npGridBar) return;
+    if (!waveformDemandWanted) return;
     if (!trackId || generation === null || !Number.isFinite(durationSeconds) || durationSeconds <= 0 || durationSeconds > 86_400) {
       playbackWaveform = null;
       playbackWaveformReason = "";
