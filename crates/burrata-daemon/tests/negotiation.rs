@@ -205,7 +205,8 @@ async fn guests_get_a_safe_settings_subset_and_no_server_private_tools() {
         "a paired device still sees the full settings"
     );
 
-    // Server-private reads are refused for guests, allowed for devices.
+    // Server-private reads are refused for guests, allowed for devices. (get_cached_track_album and
+    // resolve_track_album are gated by the guest's named-track rule instead; see guest_access.)
     for tool in [
         "get_connections",
         "check_dependencies",
@@ -213,7 +214,6 @@ async fn guests_get_a_safe_settings_subset_and_no_server_private_tools() {
         "list_saf_library_folders",
         "get_automation_audit",
         "list_backups",
-        "get_cached_track_album",
         "catalog_artist_corroborate",
         "catalog_artist_suggestions",
         "match_artist_playback_sources",
@@ -256,7 +256,6 @@ async fn guests_get_a_safe_settings_subset_and_no_server_private_tools() {
             .collect();
         assert!(names.contains(&"library_stats"));
         assert!(names.contains(&"catalog_search_identity_links"));
-        assert!(!names.contains(&"get_cached_track_album"));
         assert!(!names.contains(&"catalog_artist_corroborate"));
         assert!(names.contains(&"catalog_artist_suggestions"));
         assert!(!names.contains(&"get_connections") && !names.contains(&"list_backups"));

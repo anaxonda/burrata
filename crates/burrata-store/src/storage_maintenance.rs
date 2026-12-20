@@ -477,13 +477,16 @@ impl Store {
     /// playlist snapshots in small batches, then the daily provider-cache prune. Never runs
     /// inside store opening. Progress is visible through [`maintenance_status`].
     pub fn spawn_background_maintenance(self: &std::sync::Arc<Self>, delay: std::time::Duration) {
-        let store = std::sync::Arc::clone(self);
+        // A weak handle: the sleeping worker must not keep a stopped daemon's database open.
+        let store = std::sync::Arc::downgrade(self);
         set_status(serde_json::json!({"task":"playlistSnapshots","state":"pending"}));
         let _ = std::thread::Builder::new()
             .name("burrata-maintenance".into())
             .spawn(move || {
                 std::thread::sleep(delay);
-                store.run_background_maintenance();
+                if let Some(store) = store.upgrade() {
+                    store.run_background_maintenance();
+                }
             });
     }
 
