@@ -2369,7 +2369,6 @@ import { compareTrackText } from "./lib/track-sort";
             {#if !bandcampLabel}<button type="button" data-testid="artist-note-action" onclick={editArtistNote}>{artistHasNote ? "Edit artist note" : "Add artist note"}</button>{/if}
             {#if !bandcampLabel && imageChoices.options.length > 1 && imageChoices.selected}<label class="data-source-picker">Photo from <select aria-label="Photo source" value={imageChoices.selected.source} onchange={(event) => chooseSource("image", event.currentTarget.value)}>{#each imageChoices.options as option (option.source)}<option value={option.source}>{artistSourceLabel(option.source)}</option>{/each}</select></label>{/if}
             {#if !bandcampLabel}<button type="button" data-testid="artist-history-action" onclick={() => void loadSection("history")}>Listening history</button>{/if}
-            {#if !bandcampLabel && onLoadLocalAssetsPage}<button type="button" data-testid="artist-library-action" onclick={() => void loadSection("local")}>In your library</button>{/if}
             {#if !bandcampLabel && artistProviderOnly && onShowMergedArtist}<button onclick={() => { releaseProvider = "All sources"; void onShowMergedArtist?.(); }}>Show merged artist</button>{/if}
             {#if !bandcampLabel && artistProviderOnly}
               {#if providerMenuRows.length}<hr class="provider-menu-divider" />{/if}
@@ -2406,9 +2405,9 @@ import { compareTrackText } from "./lib/track-sort";
     </ArtistBanner>
     {#snippet findThisArtist()}<button type="button" class="find-artist-action entity-link" onclick={() => { query = artistName?.trim() || query; backToResults(); }}>Find this artist</button>{/snippet}
     <nav class="tabs section-switcher" aria-label="Artist sections">
-      {#each [["overview", "Overview"], ["releases", "Discography"], ["tracks", "Tracks"], ...(section === "local" ? [["local", "In library"]] : section === "history" ? [["history", "History"]] : [])] as item}
+      {#each [["overview", "Overview"], ["releases", "Discography"], ["tracks", "Tracks"], ...(onLoadLocalAssetsPage && !bandcampLabel ? [["local", "In library"]] : []), ...(section === "history" ? [["history", "History"]] : [])] as item}
         {#if !bandcampLabel || item[0] === "releases"}
-          <button class:active={section === item[0]} aria-pressed={section === item[0]} onclick={() => void loadSection(item[0] as typeof section)}>{item[1]}</button>
+          <button data-testid={`artist-tab-${item[0]}`} class:active={section === item[0]} aria-pressed={section === item[0]} onclick={() => void loadSection(item[0] as typeof section)}>{item[1]}</button>
         {/if}
       {/each}
     </nav>

@@ -8875,7 +8875,7 @@ describe("saved recording navigation", () => {
     await settle();
     expect(mocks.call).toHaveBeenCalledWith("match_artist_playback_sources", { artistNames: ["Visible Artist"], sourceTracks: [savedTrack] });
     expect(mocks.call.mock.calls.some(([command]) => command === "list_assets")).toBe(false);
-    document.querySelector<HTMLButtonElement>('[data-testid="artist-library-action"]')!.click();
+    document.querySelector<HTMLButtonElement>('[data-testid="artist-tab-local"]')!.click();
     await settle();
     expect(mocks.call).toHaveBeenCalledWith("list_artist_local_assets_page", {
       names: ["Visible Artist"], limit: 200, offset: 0, query: "", sortField: "sourceOrder", direction: "asc", availability: "all", scope: "library", provider: "all",
@@ -8915,7 +8915,7 @@ describe("saved recording navigation", () => {
     expect(mocks.call).toHaveBeenCalledWith("playback_command", {command:expect.objectContaining({action:"play",tracks:expect.arrayContaining([expect.objectContaining({
       id: savedTrack.id, provider: savedTrack.provider, providerId: savedTrack.providerId, localPath: "/music/saved.flac", assetId: "asset-saved",
     })])})});
-    document.querySelector<HTMLButtonElement>('[data-testid="artist-library-action"]')!.click();
+    document.querySelector<HTMLButtonElement>('[data-testid="artist-tab-local"]')!.click();
     await settle();
     const sort = document.querySelector<HTMLSelectElement>('[aria-label="Sort local artist tracks"]')!;
     sort.value = "title"; sort.dispatchEvent(new Event("change", { bubbles: true })); await settle();
@@ -8958,7 +8958,7 @@ describe("saved recording navigation", () => {
     await settle();
     document.querySelector<HTMLButtonElement>(".artist-result")!.click();
     await settle();
-    document.querySelector<HTMLButtonElement>('[data-testid="artist-library-action"]')!.click();
+    document.querySelector<HTMLButtonElement>('[data-testid="artist-tab-local"]')!.click();
     await settle();
     expect(finishStaleInventory).toBeDefined();
 

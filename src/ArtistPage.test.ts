@@ -1228,7 +1228,7 @@ describe("ArtistPage", () => {
     });
     await settle();
 
-    target.querySelector<HTMLButtonElement>('[data-testid="artist-library-action"]')!.click();
+    target.querySelector<HTMLButtonElement>('[data-testid="artist-tab-local"]')!.click();
     await settle();
     expect(loadPage).toHaveBeenCalledTimes(1);
     expect(pending[0].request).toEqual(expect.objectContaining({ names: ["Exact Local Artist"], offset: 0 }));
