@@ -66,12 +66,17 @@ name = "burrata-playback-core-audit"
 version = "0.0.0"
 dependencies = [
  "burrata-core",
+ "burrata-tempo",
  "serde",
  "serde_json",
  "sha2",
  "tokio",
  "uuid",
 ]
+
+[[package]]
+name = "burrata-tempo"
+version = "0.1.0"
 
 [[package]]
 name = "cc"
