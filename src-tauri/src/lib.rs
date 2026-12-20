@@ -10218,6 +10218,16 @@ pub fn run() {
             backup_manager.start_scheduler(app_context::TauriAppContext::new(app.handle().clone()).events());
             automation.set_playback_service(playback.clone());
             startup_mark("playback.ready");
+            {
+                // Display-only artist for queued YouTube rows without one.
+                let for_targets = playback.clone();
+                let for_apply = playback.clone();
+                burrata_providers::youtube_display_resolver::start(
+                    discovery.clone(),
+                    Arc::new(move || for_targets.youtube_display_targets(burrata_providers::youtube_display_resolver::AHEAD)),
+                    Arc::new(move |id, resolution| for_apply.apply_youtube_display_artist(id, resolution)),
+                );
+            }
             let system_media = match system_media::SystemMediaService::start(app.handle().clone(), playback.clone()) { Ok(service)=>Some(service),Err(error)=>{diagnostics.push(format!("System media controls unavailable: {error}"));None} };
             let local_audio = local_audio::LocalAudioManager::new(store.clone());
             let media_secrets: Arc<dyn subsonic::ServerSecrets> = Arc::new(media_secrets::KeyringSecrets);

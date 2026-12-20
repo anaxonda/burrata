@@ -116,7 +116,27 @@ pub async fn enrich_search_result(store: &Store, mut track: Track) -> Result<Tra
     track.provenance["sourceMetadata"] = source;
     track.provenance["audioCandidate"] =
         serde_json::to_value(candidate).map_err(|e| e.to_string())?;
-    store.cache_track(&track)
+    let mut saved = store.cache_track(&track)?;
+    // Still no artist: read it from the caption on channel evidence only (the
+    // catalog lookup runs for queued rows). Display overlay; never saved.
+    if burrata_providers::youtube_display_resolver::wants_display_artist(&saved) {
+        let target = burrata_providers::youtube_display_resolver::target_of(&saved);
+        let parse =
+            burrata_core::youtube_display_artist::parse_display(&target.title, &target.channel);
+        if let Some(decision) = burrata_core::youtube_display_artist::decide(&parse, &[]) {
+            burrata_providers::youtube_display_resolver::apply_resolution(
+                &mut saved,
+                &burrata_providers::youtube_display_resolver::Resolution {
+                    artist: decision.artist,
+                    title: decision.title,
+                    album: None,
+                    artwork_url: None,
+                    basis: "channel",
+                },
+            );
+        }
+    }
+    Ok(saved)
 }
 
 /// For each requested track (at most 64), the video id of its exact verified

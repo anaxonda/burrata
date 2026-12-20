@@ -76,6 +76,7 @@ pub mod search_names;
 pub mod song_artwork;
 pub mod youtube_autoplay_metadata;
 pub mod youtube_channel;
+pub mod youtube_display_resolver;
 pub mod youtube_enrichment;
 pub mod youtube_enrichment_apply;
 pub mod youtube_enrichment_runner;
