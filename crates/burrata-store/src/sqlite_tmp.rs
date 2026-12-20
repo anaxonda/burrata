@@ -72,7 +72,9 @@ mod tests {
         assert_eq!(used, stale_dir);
         assert_eq!(std::env::var_os(ENV).unwrap(), stale_dir.as_os_str());
         assert!(!stale_dir.join("etilqs_stale").exists());
-        assert!(explain("database or disk is full".into()).contains(&stale_dir.display().to_string()));
+        assert!(
+            explain("database or disk is full".into()).contains(&stale_dir.display().to_string())
+        );
         assert_eq!(explain("other".into()), "other");
 
         // An already-set value wins and nothing is created.

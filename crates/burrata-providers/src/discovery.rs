@@ -729,18 +729,29 @@ async fn search_musicbrainz_recordings(
 const MAX_SPLIT_WORDS: usize = 8;
 /// Title words that mark derivative recordings; demoted unless the query asks for them.
 const DERIVATIVE_WORDS: &[&str] = &[
-    "cover", "covers", "parody", "remix", "karaoke", "tribute", "instrumental", "rework",
+    "cover",
+    "covers",
+    "parody",
+    "remix",
+    "karaoke",
+    "tribute",
+    "instrumental",
+    "rework",
 ];
 
 fn plain_query_words(query: &str) -> Option<Vec<String>> {
-    if query.contains([':', '"', '*', '?', '[', ']', '(', ')', '+', '-', '!', '^', '~', '\\', '/']) {
+    if query.contains([
+        ':', '"', '*', '?', '[', ']', '(', ')', '+', '-', '!', '^', '~', '\\', '/',
+    ]) {
         return None;
     }
     let words = crate::matching::normalize(query)
         .split_whitespace()
         .map(str::to_owned)
         .collect::<Vec<_>>();
-    (2..=MAX_SPLIT_WORDS).contains(&words.len()).then_some(words)
+    (2..=MAX_SPLIT_WORDS)
+        .contains(&words.len())
+        .then_some(words)
 }
 
 /// A free-text "artist title" (or "title artist") query only searches recording titles by
@@ -780,7 +791,9 @@ fn rank_musicbrainz_recordings(query: &str, recordings: &mut [Value]) {
     let Some(words) = plain_query_words(query) else {
         return;
     };
-    let asked_derivative = words.iter().any(|word| DERIVATIVE_WORDS.contains(&word.as_str()));
+    let asked_derivative = words
+        .iter()
+        .any(|word| DERIVATIVE_WORDS.contains(&word.as_str()));
     let score = |recording: &Value| -> i64 {
         let title = crate::matching::normalize(recording["title"].as_str().unwrap_or(""));
         let title_words = title.split_whitespace().collect::<Vec<_>>();
@@ -815,7 +828,9 @@ fn rank_musicbrainz_recordings(query: &str, recordings: &mut [Value]) {
             best -= 40;
         }
         if !asked_derivative
-            && title_words.iter().any(|word| DERIVATIVE_WORDS.contains(word))
+            && title_words
+                .iter()
+                .any(|word| DERIVATIVE_WORDS.contains(word))
         {
             best -= 100;
         }
@@ -3568,9 +3583,7 @@ mod tests {
 
     #[test]
     fn artist_title_ranking_prefers_the_credited_original_over_title_only_covers() {
-        let rec = |id: &str, title: &str, artist: &str| {
-            json!({"id":id,"title":title,"artist-credit":[{"name":artist,"artist":{"name":artist}}]})
-        };
+        let rec = |id: &str, title: &str, artist: &str| json!({"id":id,"title":title,"artist-credit":[{"name":artist,"artist":{"name":artist}}]});
         let mut found = vec![
             rec("cover1", "Daft Punk 'Get Lucky'", "Walt Ribeiro"),
             rec("karaoke", "Get Lucky (Karaoke Version)", "Daft Punk"),
@@ -3586,7 +3599,10 @@ mod tests {
         super::rank_musicbrainz_recordings("Daft Punk Get Lucky remix", &mut found);
         assert_ne!(found[found.len() - 1]["id"], "remix");
         // Title-then-artist order also works.
-        let mut found = vec![rec("cover1", "Get Lucky Daft Punk", "Walt Ribeiro"), rec("orig", "Get Lucky", "Daft Punk")];
+        let mut found = vec![
+            rec("cover1", "Get Lucky Daft Punk", "Walt Ribeiro"),
+            rec("orig", "Get Lucky", "Daft Punk"),
+        ];
         super::rank_musicbrainz_recordings("Get Lucky Daft Punk", &mut found);
         assert_eq!(found[0]["id"], "orig");
     }

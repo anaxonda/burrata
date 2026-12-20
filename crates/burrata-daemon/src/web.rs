@@ -2490,13 +2490,17 @@ async fn track_artwork(
     if !any_reader(&state, &headers) {
         return error_response(StatusCode::UNAUTHORIZED, "UNAUTHORIZED", "Unauthorized");
     }
-    if query.track.is_empty() || query.track.len() > 300 || query.track.chars().any(char::is_control)
+    if query.track.is_empty()
+        || query.track.len() > 300
+        || query.track.chars().any(char::is_control)
     {
         return error_response(StatusCode::BAD_REQUEST, "INVALID_ARGUMENT", "bad track id");
     }
     let ctx = &state.remote.service().ctx;
     let device = session_device(&state, &headers);
-    if device.as_ref().is_some_and(|device| device.is_party_guest())
+    if device
+        .as_ref()
+        .is_some_and(|device| device.is_party_guest())
         && !crate::party::guest_may_stream(ctx, &query.track)
     {
         return error_response(StatusCode::FORBIDDEN, "TOKEN_SCOPE_DENIED", "not shared");
@@ -2518,7 +2522,10 @@ async fn track_artwork(
     let id = query.track.clone();
     let key = tokio::task::spawn_blocking(move || {
         let track = store.get_track(&id).ok().flatten()?;
-        let asset = store.get_asset_by_id(track.asset_id.as_deref()?).ok().flatten()?;
+        let asset = store
+            .get_asset_by_id(track.asset_id.as_deref()?)
+            .ok()
+            .flatten()?;
         Some(format!("asset:{}:{}", asset.id, asset.hash))
     })
     .await
