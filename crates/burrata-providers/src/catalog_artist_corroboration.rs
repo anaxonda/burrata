@@ -476,6 +476,61 @@ fn artist_canonical_key(artist: &ArtistRef) -> Option<String> {
     }
 }
 
+/// The seed artist's own links name this candidate, or the candidate's links name the seed
+/// artist. Such a reference is evidence (proof X) whatever script either name is written in.
+fn directly_referenced(
+    seed_artist: Option<&ArtistRef>,
+    seed: &CatalogEvidence,
+    candidate: &Candidate,
+) -> bool {
+    if let Some(cand_key) = artist_canonical_key(&candidate.artist) {
+        let seeded = artist_reference_urls(
+            &seed.external_urls,
+            seed_artist.map(|artist| artist.provider.as_str()),
+            &candidate.artist.provider,
+        )
+        .filter_map(canonical_external_url)
+        .any(|url| url == cand_key);
+        if seeded {
+            return true;
+        }
+    }
+    match (
+        seed_artist.and_then(artist_canonical_key),
+        candidate.catalog.as_ref(),
+    ) {
+        (Some(anchor), Some(cat)) => cat
+            .external_urls
+            .iter()
+            .filter_map(|url| canonical_external_url(url))
+            .any(|url| url == anchor),
+        _ => false,
+    }
+}
+
+/// A MusicBrainz relation may name a candidate whose display name is a transliteration of the
+/// artist (not a vetted alias). That is accepted only across scripts ("조용필" and "Yong Pil
+/// Cho"); two names in one script must still match, as the evidence rule requires.
+fn referenced_in_another_script(
+    name: &str,
+    seed_artist: Option<&ArtistRef>,
+    candidate: &Candidate,
+) -> bool {
+    seed_artist.is_some_and(|artist| artist.provider == "musicbrainz")
+        && matches!(
+            (name_script(name), name_script(&candidate.name)),
+            (Some(a), Some(b)) if a != b
+        )
+}
+
+/// Proof X that rests on a direct reference between the two artists (not on an official channel
+/// whose releases happen to overlap).
+fn is_direct_reference_proof(proof: &Proof, candidate: &Candidate) -> bool {
+    matches!(proof, Proof::X { sources }
+        if sources.iter().any(|source| !source.starts_with("official-channel:"))
+            && !candidate.is_label)
+}
+
 fn cross_reference_sources(
     name: &str,
     aliases: &[String],
@@ -553,6 +608,40 @@ enum TextScript {
     Hangul,
 }
 
+fn script_index(ch: char) -> Option<usize> {
+    let code = ch as u32;
+    if matches!(code, 0x0041..=0x024F | 0x1E00..=0x1EFF) {
+        Some(0)
+    } else if matches!(code, 0x0400..=0x04FF | 0x0500..=0x052F) {
+        Some(1)
+    } else if matches!(code, 0x0600..=0x06FF | 0x0750..=0x077F) {
+        Some(2)
+    } else if matches!(code, 0x0370..=0x03FF) {
+        Some(3)
+    } else if matches!(code, 0x0590..=0x05FF) {
+        Some(4)
+    } else if matches!(code, 0x3040..=0x30FF | 0x4E00..=0x9FFF | 0x3400..=0x4DBF) {
+        Some(5)
+    } else if matches!(code, 0xAC00..=0xD7AF | 0x1100..=0x11FF) {
+        Some(6)
+    } else {
+        None
+    }
+}
+
+/// Script of a name: the one script its letters use, when they all use the same one.
+fn name_script(name: &str) -> Option<usize> {
+    let mut found = None;
+    for idx in name.chars().filter(|c| c.is_alphabetic()).map(script_index) {
+        match (found, idx?) {
+            (None, idx) => found = Some(idx),
+            (Some(a), b) if a != b => return None,
+            _ => {}
+        }
+    }
+    found
+}
+
 fn dominant_script(catalog: &CatalogEvidence) -> Option<TextScript> {
     let mut counts = [0usize; 7];
     let texts = catalog
@@ -565,24 +654,7 @@ fn dominant_script(catalog: &CatalogEvidence) -> Option<TextScript> {
             if !ch.is_alphabetic() {
                 continue;
             }
-            let code = ch as u32;
-            let idx = if matches!(code, 0x0041..=0x024F | 0x1E00..=0x1EFF) {
-                Some(0)
-            } else if matches!(code, 0x0400..=0x04FF | 0x0500..=0x052F) {
-                Some(1)
-            } else if matches!(code, 0x0600..=0x06FF | 0x0750..=0x077F) {
-                Some(2)
-            } else if matches!(code, 0x0370..=0x03FF) {
-                Some(3)
-            } else if matches!(code, 0x0590..=0x05FF) {
-                Some(4)
-            } else if matches!(code, 0x3040..=0x30FF | 0x4E00..=0x9FFF | 0x3400..=0x4DBF) {
-                Some(5)
-            } else if matches!(code, 0xAC00..=0xD7AF | 0x1100..=0x11FF) {
-                Some(6)
-            } else {
-                None
-            };
+            let idx = script_index(ch);
             if let Some(idx) = idx {
                 counts[idx] += 1;
             }
@@ -989,7 +1061,10 @@ pub fn resolve_with_settings(
         if candidate.is_label
             || candidate.artist.provider != provider
             || candidate.artist.id.is_empty()
-            || (!candidate.verified_alias_match && !name_matches(name, &[], &candidate.name))
+            || (!candidate.verified_alias_match
+                && !name_matches(name, &[], &candidate.name)
+                && !(directly_referenced(seed_artist, seed, candidate)
+                    && referenced_in_another_script(name, seed_artist, candidate)))
             || !seen.insert(&candidate.artist.id)
         {
             continue;
@@ -1027,7 +1102,15 @@ pub fn resolve_with_settings(
         }
     }
 
-    if complete && qualified.len() == 1 {
+    // A direct reference between the artists decides the link by itself: another same-name
+    // candidate whose catalog could not be read in time does not undo it. Two directly referenced
+    // candidates stay ambiguous (`qualified.len() == 1` is required).
+    let direct = qualified.len() == 1
+        && matching_rows
+            .iter()
+            .find(|row| row.artist == qualified[0].0)
+            .is_some_and(|row| is_direct_reference_proof(&qualified[0].1, row));
+    if (complete || direct) && qualified.len() == 1 {
         let (artist, evidence) = qualified.pop().expect("one qualified artist");
         return Resolution::Linked { artist, evidence };
     }
@@ -1728,5 +1811,223 @@ mod tests {
         assert!(!name_matches("Сергей", &[], "Sergey"));
         assert!(!eligible_recording("track 99", "Kaval", &[]));
         assert!(eligible_release("live at wembley", "Kaval", &[]));
+    }
+
+    fn seed_with_anchor_url(url: &str) -> CatalogEvidence {
+        CatalogEvidence {
+            external_urls: vec![url.into()],
+            ..CatalogEvidence::default()
+        }
+    }
+
+    #[test]
+    fn direct_reference_links_a_differently_named_candidate() {
+        // The anchor's own link names a channel whose display name is a romanisation that is
+        // not a vetted alias: the reference alone decides, in any script.
+        let anchor = ArtistRef {
+            provider: "musicbrainz".into(),
+            id: "f1fa5a60-33f7-42fb-8c59-de7a0765e6d0".into(),
+        };
+        let channel = "UCRUKpwxcXCNnJDQdaIHrDBA";
+        let seed = seed_with_anchor_url(&format!("https://www.youtube.com/channel/{channel}"));
+        let result = resolve_with_settings(
+            "조용필",
+            &[],
+            Some(&anchor),
+            "youtube-music",
+            true,
+            false,
+            &seed,
+            &[candidate(channel, "Yong Pil Cho", vec![])],
+            &ArtistLinkingSettings::default(),
+        );
+        assert!(matches!(
+            result,
+            Resolution::Linked { artist, evidence: Proof::X { .. } } if artist.id == channel
+        ));
+        // A same-script lookalike that nothing references stays out.
+        let other = resolve_with_settings(
+            "조용필",
+            &[],
+            Some(&anchor),
+            "youtube-music",
+            true,
+            false,
+            &seed,
+            &[candidate(
+                "UCsomeoneelse000000000000",
+                "Yong Pil Cho",
+                vec![],
+            )],
+            &ArtistLinkingSettings::default(),
+        );
+        assert!(!matches!(other, Resolution::Linked { .. }));
+    }
+
+    #[test]
+    fn direct_reference_is_not_undone_by_an_unread_same_name_candidate() {
+        // Native and Latin seeds must agree: the referenced artist wins even when another
+        // candidate's catalog could not be read in time.
+        let anchor = ArtistRef {
+            provider: "musicbrainz".into(),
+            id: "338bbb53-5b96-447a-9444-8906844a0790".into(),
+        };
+        let seed = seed_with_anchor_url("https://www.discogs.com/artist/726742");
+        let mk = |id: &str, name: &str, catalog: bool| {
+            let mut row = candidate(id, name, vec![]);
+            row.artist.provider = "discogs".into();
+            row.verified_alias_match = true;
+            if !catalog {
+                row.catalog = None;
+            }
+            row
+        };
+        for name in ["فيروز", "Fairuz"] {
+            let result = resolve_with_settings(
+                name,
+                &[],
+                Some(&anchor),
+                "discogs",
+                true,
+                false,
+                &seed,
+                &[
+                    mk("726742", "Fairuz", true),
+                    mk("1639685", "Fairouz", false),
+                ],
+                &ArtistLinkingSettings::default(),
+            );
+            assert!(
+                matches!(&result, Resolution::Linked { artist, .. } if artist.id == "726742"),
+                "{name}: {result:?}"
+            );
+        }
+        // Two referenced candidates remain ambiguous.
+        let two = seed_with_anchor_url("https://www.discogs.com/artist/726742");
+        let mut two = two;
+        two.external_urls
+            .push("https://www.discogs.com/artist/1639685".into());
+        let result = resolve_with_settings(
+            "Fairuz",
+            &[],
+            Some(&anchor),
+            "discogs",
+            true,
+            false,
+            &two,
+            &[
+                mk("726742", "Fairuz", false),
+                mk("1639685", "Fairouz", false),
+            ],
+            &ArtistLinkingSettings::default(),
+        );
+        assert!(matches!(result, Resolution::Possible { .. }), "{result:?}");
+    }
+
+    #[test]
+    fn several_referenced_unread_artists_are_possible_not_an_error() {
+        // Lata Mangeshkar: MusicBrainz lists three Discogs pages. None is read; none is saved.
+        let anchor = ArtistRef {
+            provider: "musicbrainz".into(),
+            id: "aeb71bd8-447d-4415-8ea1-2b7d664f67e1".into(),
+        };
+        let seed = CatalogEvidence {
+            external_urls: ["11689613", "342906", "7244812"]
+                .iter()
+                .map(|id| format!("https://www.discogs.com/artist/{id}"))
+                .collect(),
+            ..CatalogEvidence::default()
+        };
+        let rows: Vec<Candidate> = ["11689613", "342906", "7244812"]
+            .iter()
+            .map(|id| {
+                let mut row = candidate(id, "Lata Mangeshkar", Vec::new());
+                row.artist.provider = "discogs".into();
+                row.catalog = None;
+                row
+            })
+            .collect();
+        let result = resolve_with_settings(
+            "Lata Mangeshkar",
+            &[],
+            Some(&anchor),
+            "discogs",
+            true,
+            false,
+            &seed,
+            &rows,
+            &ArtistLinkingSettings::default(),
+        );
+        assert!(
+            matches!(&result, Resolution::Possible { artists } if artists.len() == 3),
+            "{result:?}"
+        );
+    }
+
+    #[test]
+    fn numbered_discography_links_by_matching_releases_across_scripts() {
+        // Cho Yong-pil: MusicBrainz lists bare titles, Discogs prefixes the album number.
+        let seed = CatalogEvidence {
+            releases: vec![
+                release("Eternally", 1997, 10),
+                release("Ambition", 1998, 10),
+                release("Over the Rainbow", 2003, 12),
+                release("Hello", 2013, 10),
+                release("Sailing Sound", 1990, 10),
+            ],
+            ..CatalogEvidence::default()
+        };
+        let mut real = candidate(
+            "2380377",
+            "Cho Yong-Pil",
+            vec![
+                release("16 Eternally", 1997, 10),
+                release("17집 Ambition", 1998, 10),
+                release("18집 Over The Rainbow", 2003, 12),
+                release("19th Hello", 2013, 10),
+                release("12집 Sailing Sound", 1990, 10),
+            ],
+        );
+        real.artist.provider = "discogs".into();
+        let mut band = candidate(
+            "7735728",
+            "조용필과 위대한 탄생",
+            vec![release("Some Other Record", 1990, 10)],
+        );
+        band.artist.provider = "discogs".into();
+        let result = resolve_with_settings(
+            "조용필",
+            &[],
+            None,
+            "discogs",
+            true,
+            false,
+            &seed,
+            &[band.clone(), real.clone()],
+            &ArtistLinkingSettings::default(),
+        );
+        assert!(matches!(
+            result,
+            Resolution::Linked { artist, evidence: Proof::M { .. } } if artist.id == "2380377"
+        ));
+        // A namesake with unrelated releases is not linked.
+        let mut stranger = candidate(
+            "999",
+            "Cho Yong-Pil",
+            vec![release("Moon River", 2001, 9), release("Gold", 1976, 8)],
+        );
+        stranger.artist.provider = "discogs".into();
+        let result = resolve_with_settings(
+            "조용필",
+            &[],
+            None,
+            "discogs",
+            true,
+            false,
+            &seed,
+            &[stranger],
+            &ArtistLinkingSettings::default(),
+        );
+        assert!(!matches!(result, Resolution::Linked { .. }), "{result:?}");
     }
 }
