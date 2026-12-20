@@ -1564,13 +1564,9 @@ impl Store {
         categories: &[String],
         collect: bool,
     ) -> Result<ApplyOutcome> {
-        let (mut outcome, touched, keep_both) =
-            self.sync_apply_records(ops, categories, collect)?;
+        let (mut outcome, touched) = self.sync_apply_records(ops, categories, collect)?;
         if !touched.is_empty() {
             outcome.playlist_organization_changed |= self.sync_materialize(&touched)?;
-        }
-        for (kind, key, text, name) in keep_both {
-            self.keep_both_texts(&kind, &key, &text, &name)?;
         }
         Ok(outcome)
     }
@@ -1584,11 +1580,7 @@ impl Store {
         ops: &[SyncOp],
         categories: &[String],
         collect: bool,
-    ) -> Result<(
-        ApplyOutcome,
-        Vec<(String, String)>,
-        Vec<(String, String, String, String)>,
-    )> {
+    ) -> Result<(ApplyOutcome, Vec<(String, String)>)> {
         // Fold in local edits first so they take part in the merge.
         let mut outcome = ApplyOutcome::default();
         if collect {
@@ -1597,8 +1589,6 @@ impl Store {
             self.collect_after_retry()?;
         }
         let mut touched: Vec<(String, String)> = Vec::new();
-        // Concurrent edits of one note: (kind, key, losing text, losing device's name).
-        let mut keep_both: Vec<(String, String, String, String)> = Vec::new();
         let domain_kinds: Vec<&'static str> = self
             .sync_domains
             .lock()
@@ -1717,6 +1707,7 @@ impl Store {
                         }
                     }
                 }
+                let mut losing_text = None;
                 if let Some((hlc, cur_origin, cur_fp, cur_dead)) = &current {
                     let differs = *cur_fp != fp || *cur_dead != op.deleted;
                     // An edit made with this device's current version in view
@@ -1732,7 +1723,11 @@ impl Store {
                             if !*cur_dead && !op.deleted {
                                 if let Some(text) = loser_text(&op.kind, &op.payload) {
                                     let name = device_name_in(&tx, &op.origin)?;
-                                    keep_both.push((op.kind.clone(), op.key.clone(), text, name));
+                                    if Self::keep_both_texts(
+                                        &tx, &op.kind, &op.key, &text, &name, &device,
+                                    )? {
+                                        touched.push((op.kind.clone(), op.key.clone()));
+                                    }
                                 }
                             }
                         }
@@ -1755,7 +1750,7 @@ impl Store {
                                 .unwrap_or(Value::Null);
                             if let Some(text) = loser_text(&op.kind, &old) {
                                 let name = device_name_in(&tx, cur_origin)?;
-                                keep_both.push((op.kind.clone(), op.key.clone(), text, name));
+                                losing_text = Some((text, name));
                             }
                         }
                     }
@@ -1797,6 +1792,9 @@ impl Store {
                     }
                     meta_set(&tx, &marker, "1")?;
                 }
+                if let Some((text, name)) = losing_text {
+                    Self::keep_both_texts(&tx, &op.kind, &op.key, &text, &name, &device)?;
+                }
                 outcome.applied += 1;
                 touched.push((op.kind.clone(), op.key.clone()));
             }
@@ -1804,26 +1802,27 @@ impl Store {
             drop(conn);
             std::thread::sleep(std::time::Duration::from_millis(1));
         }
-        Ok((outcome, touched, keep_both))
+        Ok((outcome, touched))
     }
 
-    /// Two devices changed the same note at once: the later edit won; the other text is added to
-    /// the winner as "Note (from <device>)" and the conflict is logged. Both devices do the same
-    /// thing, so they end with identical text.
-    fn keep_both_texts(&self, kind: &str, key: &str, loser: &str, device: &str) -> Result<()> {
-        let winner: Option<String> = {
-            let conn = self.lock_connection()?;
-            conn.query_row(
-                "SELECT payload FROM sync_records WHERE kind=?1 AND key=?2 AND deleted=0",
+    /// Publish the combined edit, its pending marker and conflict receipt
+    /// together. A crash before materialization must preserve both texts.
+    fn keep_both_texts(
+        conn: &Connection,
+        kind: &str,
+        key: &str,
+        loser: &str,
+        device: &str,
+        me: &str,
+    ) -> Result<bool> {
+        let (previous, winner): (String, String) = conn
+            .query_row(
+                "SELECT hlc,payload FROM sync_records WHERE kind=?1 AND key=?2 AND deleted=0",
                 params![kind, key],
-                |r| r.get(0),
+                |r| Ok((r.get(0)?, r.get(1)?)),
             )
-            .optional()
-            .map_err(err)?
-        };
-        let Some(mut payload) = winner.and_then(|t| serde_json::from_str::<Value>(&t).ok()) else {
-            return Ok(());
-        };
+            .map_err(err)?;
+        let mut payload: Value = serde_json::from_str(&winner).map_err(err)?;
         let field = if kind == KIND_NOTE { "body" } else { "note" };
         let current = payload[field].as_str().unwrap_or_default().to_owned();
         let label = payload["label"]
@@ -1831,22 +1830,23 @@ impl Store {
             .or_else(|| payload["name"].as_str())
             .unwrap_or_default()
             .to_owned();
-        let kept = current.trim() != loser.trim() && !current.contains(loser.trim());
-        if kept {
-            payload[field] = json!(format!("{current}\n\nNote (from {device}):\n{loser}"));
-            if kind == KIND_NOTE {
-                // An entry note whose occurrence is not built yet stays pending
-                // (its marker is set by materialization); that is not a failure.
-                let _ = self.apply_note(false, &payload, key);
-            } else {
-                self.apply_bookmark(key, false, &payload)?;
-            }
+        if current.contains(loser.trim()) {
+            return Ok(false);
         }
-        if !kept {
-            // Already merged by an earlier pass (both devices merge): not a new conflict.
-            return Ok(());
-        }
-        let conn = self.lock_connection()?;
+        payload[field] = json!(format!("{current}\n\nNote (from {device}):\n{loser}"));
+        let hlc = Self::next_hlc(conn, me)?;
+        write_record(
+            conn,
+            kind,
+            key,
+            &hlc,
+            me,
+            false,
+            &fingerprint(kind, &payload),
+            &payload,
+        )?;
+        meta_set(conn, &base_meta_key(kind, key), &previous)?;
+        meta_set(conn, &format!("unmat:{kind}|{key}"), "1")?;
         conn.execute(
             "INSERT INTO sync_conflicts(at,kind,key,label,other_device,kept_both) VALUES(?1,?2,?3,?4,?5,?6)",
             params![
@@ -1864,7 +1864,7 @@ impl Store {
             [],
         )
         .map_err(err)?;
-        Ok(())
+        Ok(true)
     }
 
     /// The newest resolved conflicts (most recent first) and how many are on record.
@@ -3637,7 +3637,7 @@ impl Store {
             );
         }
         for (_, key, dead, payload) in of(KIND_NOTE) {
-            note(KIND_NOTE, key, self.apply_note(*dead, payload, key).is_ok());
+            note(KIND_NOTE, key, self.apply_note(*dead, payload, key)?);
         }
         for pid in &playlists {
             self.replay_entry_notes(pid)?;
@@ -4474,19 +4474,19 @@ impl Store {
         finish(tx)
     }
 
-    fn apply_note(&self, dead: bool, p: &Value, record_key: &str) -> Result<()> {
+    fn apply_note(&self, dead: bool, p: &Value, record_key: &str) -> Result<bool> {
         let (kind, key) = match (p["kind"].as_str(), p["key"].as_str()) {
             (Some(k), Some(v)) => (k.to_owned(), v.to_owned()),
             _ => match record_key.split_once('|') {
                 Some((k, v)) => (k.to_owned(), v.to_owned()),
-                None => return Ok(()),
+                None => return Ok(true),
             },
         };
         let mut local_key = key.clone();
         let conn = self.lock_connection()?;
         if kind == "playlist_entry" {
             let Some((pid, entry)) = key.rsplit_once('/') else {
-                return Ok(());
+                return Ok(true);
             };
             let occ: Option<String> = conn
                 .query_row(
@@ -4499,15 +4499,9 @@ impl Store {
                 .optional()
                 .map_err(err)?;
             let Some(occ) = occ else {
-                // A live note whose occurrence has not been built here yet
-                // (its playlist or entries are still in flight) stays pending:
-                // returning success would clear its marker and let the next
-                // collection turn the missing note into a deletion.
-                return if dead {
-                    Ok(())
-                } else {
-                    Err("the note's playlist entry has not been built yet".into())
-                };
+                // Only a missing live occurrence is deferred. SQL failures
+                // remain errors and the durable marker is left for retry.
+                return Ok(dead);
             };
             local_key = format!("{pid}/{occ}");
         }
@@ -4517,10 +4511,10 @@ impl Store {
                 params![kind, local_key],
             )
             .map_err(err)?;
-            return Ok(());
+            return Ok(true);
         }
         if !notes::is_note_kind(&kind) {
-            return Ok(());
+            return Ok(true);
         }
         conn.execute(
             "INSERT INTO notes(id,target_kind,target_key,target_label,body,position_seconds,created_at,updated_at)
@@ -4538,7 +4532,7 @@ impl Store {
             ],
         )
         .map_err(err)?;
-        Ok(())
+        Ok(true)
     }
 }
 
@@ -4880,7 +4874,7 @@ mod tests {
         let (ops, _) = b.sync_ops_for(&a.sync_vv().unwrap(), &all(), 100).unwrap();
         a.sync_apply_records(&ops, &all(), false).unwrap();
         a.lock_connection().unwrap().execute_batch("CREATE TEMP TRIGGER block BEFORE UPDATE ON notes BEGIN SELECT RAISE(ABORT,'busy'); END;").unwrap();
-        a.sync_collect().unwrap();
+        a.sync_collect().unwrap_err();
         assert_eq!(
             a.sync_record(KIND_NOTE, "artist|name:x")
                 .unwrap()
@@ -4894,6 +4888,33 @@ mod tests {
             .unwrap();
         a.sync_collect().unwrap();
         assert_eq!(a.get_note("artist", "name:x").unwrap().unwrap().body, "new");
+    }
+
+    #[test]
+    fn recovery_conflict_survives_failed_note_storage() {
+        let (_da, a) = open();
+        let (_db, b) = open();
+        for (store, text) in [(&a, "left"), (&b, "right")] {
+            store.set_note("artist", "name:x", "X", text, None).unwrap();
+            store.sync_collect().unwrap();
+        }
+        let (ops, _) = b.sync_ops_for(&a.sync_vv().unwrap(), &all(), 100).unwrap();
+        a.lock_connection().unwrap().execute_batch("CREATE TEMP TRIGGER block BEFORE UPDATE ON notes BEGIN SELECT RAISE(ABORT,'busy'); END;").unwrap();
+        a.sync_apply_with(&ops, &all(), false).unwrap_err();
+        let payload = a
+            .sync_record(KIND_NOTE, "artist|name:x")
+            .unwrap()
+            .unwrap()
+            .1;
+        let body = payload["body"].as_str().unwrap();
+        assert!(body.contains("left") && body.contains("right"));
+        assert_eq!(a.sync_conflict_log(10).unwrap().0, 1);
+        a.lock_connection()
+            .unwrap()
+            .execute_batch("DROP TRIGGER block")
+            .unwrap();
+        a.sync_retry_unmaterialized().unwrap();
+        assert_eq!(a.get_note("artist", "name:x").unwrap().unwrap().body, body);
     }
 
     #[test]
@@ -4973,7 +4994,7 @@ mod tests {
             .sync_ops_for(&a.sync_vv().unwrap(), &all(), 100_000)
             .unwrap();
         a.sync_collect().unwrap();
-        let (_, touched, _) = a.sync_apply_records(&ops, &all(), false).unwrap();
+        let (_, touched) = a.sync_apply_records(&ops, &all(), false).unwrap();
         // The edit arrives after the batch was merged, before the rebuild:
         // a song is added and another removed.
         a.save_track(&track("5")).unwrap();
