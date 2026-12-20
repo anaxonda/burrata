@@ -129,3 +129,16 @@ it("Spin speed appears only for the Record cover, applies live and is part of th
   setup({ config: DEFAULT_NP_DISPLAY }); await tick();
   expect(document.querySelector('[aria-label="Spin speed"]')).toBeNull();
 });
+
+it("wraps spin speed arrows past the step buttons with one radio tab stop", async () => {
+  const h = setup({ config: { ...DEFAULT_NP_DISPLAY, style: "record", spinSpeed: "still" } });
+  await tick();
+  const radios = [...group("Spin speed").querySelectorAll<HTMLButtonElement>('[role="radio"]')];
+  expect(radios.map(button => button.tabIndex)).toEqual([0, -1, -1, -1]);
+  radios[0].focus();
+  for (const [key, index, spinSpeed] of [["ArrowLeft", 3, "beat"], ["ArrowDown", 0, "still"], ["ArrowRight", 1, "record"], ["ArrowUp", 0, "still"]] as const) {
+    document.activeElement!.dispatchEvent(new KeyboardEvent("keydown", { key, bubbles: true }));
+    expect(document.activeElement).toBe(radios[index]);
+    expect(h.onChange).toHaveBeenLastCalledWith({ spinSpeed });
+  }
+});

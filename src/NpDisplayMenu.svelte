@@ -42,6 +42,16 @@
     if (naming === "save") onSavePreset(name); else if (userActive) onRenamePreset(userActive.id, name);
     naming = null; nameText = "";
   }
+  function navigateSpin(event: KeyboardEvent & { currentTarget: HTMLButtonElement }) {
+    const step = event.key === "ArrowRight" || event.key === "ArrowDown" ? 1
+      : event.key === "ArrowLeft" || event.key === "ArrowUp" ? -1 : 0;
+    if (!step) return;
+    event.preventDefault();
+    const radios = [...event.currentTarget.parentElement!.querySelectorAll<HTMLButtonElement>('[role="radio"]')];
+    const next = radios[(radios.indexOf(event.currentTarget) + step + radios.length) % radios.length];
+    next.focus();
+    next.click();
+  }
   const strengths: { value: BeatStrength; label: string }[] = [{ value: "off", label: "Off" }, { value: "subtle", label: "Subtle" }, { value: "strong", label: "Strong" }];
   const movements: { value: BackgroundMovement; label: string }[] = [{ value: "still", label: "Still" }, { value: "drift", label: "Slow drift" }, { value: "lively", label: "Lively" }];
   const placements: { value: GridPlacement; label: string }[] = [{ value: "bar", label: "In bar" }, { value: "across", label: "Across artwork" }, { value: "full", label: "Full width" }];
@@ -94,7 +104,7 @@
             <span class="dm-label">Spin speed{#if spinMultiplier !== 1} <button type="button" class="dm-link dm-mult" title="Back to ×1" aria-label={`Speed ${spinMultiplierLabel(spinMultiplier)}, reset to ×1`} onclick={() => onSpinMultiplier?.(1)}>{spinMultiplierLabel(spinMultiplier)}</button>{/if}</span>
             <span class="dm-seg">
               <button type="button" class="dm-step" aria-label="Slower" title="Slower" disabled={config.spinSpeed === "still" || spinMultiplier <= SPIN_MULTIPLIERS[0]} onclick={() => onSpinMultiplier?.(stepSpinMultiplier(spinMultiplier, -1))}>−</button>
-              {#each [{ value: "still", label: "Still" }, { value: "record", label: "33⅓ rpm" }, { value: "bar", label: "One turn per bar" }, { value: "beat", label: "One turn per beat" }] as option (option.value)}<button type="button" role="radio" aria-checked={config.spinSpeed === option.value} class:on={config.spinSpeed === option.value} onclick={() => onChange({ spinSpeed: option.value as NpDisplayConfig["spinSpeed"] })}>{option.label}</button>{/each}
+              {#each [{ value: "still", label: "Still" }, { value: "record", label: "33⅓ rpm" }, { value: "bar", label: "One turn per bar" }, { value: "beat", label: "One turn per beat" }] as option (option.value)}<button type="button" role="radio" tabindex={config.spinSpeed === option.value ? 0 : -1} onkeydown={navigateSpin} aria-checked={config.spinSpeed === option.value} class:on={config.spinSpeed === option.value} onclick={() => onChange({ spinSpeed: option.value as NpDisplayConfig["spinSpeed"] })}>{option.label}</button>{/each}
               <button type="button" class="dm-step" aria-label="Faster" title="Faster" disabled={config.spinSpeed === "still" || spinMultiplier >= SPIN_MULTIPLIERS[SPIN_MULTIPLIERS.length - 1]} onclick={() => onSpinMultiplier?.(stepSpinMultiplier(spinMultiplier, 1))}>+</button>
             </span>
           </div>
