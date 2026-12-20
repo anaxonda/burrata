@@ -819,6 +819,43 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn swapped_files_follow_both_recordings() {
+        if !have_ffprobe() {
+            return;
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let music = dir.path().join("music");
+        std::fs::create_dir_all(&music).unwrap();
+        let a = music.join("a.wav");
+        let b = music.join("b.wav");
+        std::fs::write(&a, wav("First")).unwrap();
+        std::fs::write(&b, wav_of("Second", 32000)).unwrap();
+        let store = open_store(dir.path());
+        let mutations = Arc::new(tokio::sync::Mutex::new(()));
+        let pass = || index_root_path(store.clone(), mutations.clone(), "swap", &music, || {});
+        pass().await;
+        let before = store.list_assets().unwrap();
+        assert_eq!(before.len(), 2);
+        std::fs::write(&a, wav_of("Second", 32000)).unwrap();
+        std::fs::write(&b, wav("First")).unwrap();
+        pass().await;
+        pass().await;
+        assert_eq!(status(Some("swap"))[0].total, 0);
+        assert_eq!(store.list_assets().unwrap().len(), 2);
+        for old in before {
+            let path = if old.path.ends_with("a.wav") { &b } else { &a };
+            let now = store
+                .get_asset_by_path(&path.to_string_lossy())
+                .unwrap()
+                .unwrap();
+            assert_eq!(
+                (now.id, now.hash, now.track.id),
+                (old.id, old.hash, old.track.id)
+            );
+        }
+    }
+
+    #[tokio::test]
     async fn a_renamed_file_moves_its_registered_asset() {
         if !have_ffprobe() {
             return;

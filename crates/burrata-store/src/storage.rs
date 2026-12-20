@@ -9700,17 +9700,17 @@ impl Store {
     ) -> Result<()> {
         let _permit = self.try_library_write()?;
         let conn = self.lock_connection()?;
-        Self::locate_missing_in(&conn, track_id, asset_id, path, hash)
+        let asset = Self::missing_track_file(&conn, track_id, asset_id)?;
+        Self::relink_verified_copy(&conn, asset, path, hash)
     }
 
-    fn locate_missing_in(
+    fn relink_verified_copy(
         conn: &Connection,
-        track_id: &str,
-        asset_id: &str,
+        mut asset: LocalAsset,
         path: &str,
         hash: &str,
     ) -> Result<()> {
-        let mut asset = Self::missing_track_file(conn, track_id, asset_id)?;
+        let asset_id = asset.id.as_str();
         if asset.hash != hash || !burrata_core::local_source::is_file_without_host(Path::new(path))
         {
             return Err("Choose a copy of the original downloaded file".into());
@@ -9726,7 +9726,7 @@ impl Store {
         Self::relink_file_record(&mut asset, path);
         conn.execute(
             "UPDATE local_assets SET path=?1,payload=?2 WHERE id=?3",
-            params![path, encode(&asset)?, asset_id],
+            params![path, encode(&asset)?, asset.id],
         )
         .map_err(err)?;
         Ok(())
@@ -9795,10 +9795,13 @@ impl Store {
     /// The file at an asset's path was replaced by different audio. The recording keeps its history and
     /// playlists but stops claiming the new file: its record moves to a path that does not exist, so it
     /// shows as a missing file (relinkable with the original, or removable by the user). Nothing is deleted.
+    /// `checked_copy` identifies the preflight hash match and whether its original
+    /// locator still holds those bytes. Fail closed if the claim changed during I/O.
     pub fn replace_local_file(
         &self,
         previous: &LocalAsset,
         replacement: &LocalAsset,
+        checked_copy: Option<(&LocalAsset, bool)>,
     ) -> Result<Track> {
         let _permit = self.try_library_write()?;
         let mut conn = self.lock_connection()?;
@@ -9841,23 +9844,32 @@ impl Store {
             )
             .optional()
             .map_err(err)?;
-        let track = if let Some(raw) = existing {
-            let mut existing: LocalAsset = decode(raw)?;
-            if matches!(std::fs::metadata(&existing.path), Err(e) if e.kind() == std::io::ErrorKind::NotFound)
-            {
-                Self::locate_missing_in(
-                    &tx,
-                    &existing.track.id,
-                    &existing.id,
-                    &replacement.path,
-                    &replacement.hash,
-                )?;
-                existing.track.local_path = Some(replacement.path.clone());
+        let track = match (existing, checked_copy) {
+            (Some(raw), Some((checked, survives))) => {
+                let existing: LocalAsset = decode(raw)?;
+                if existing.id != checked.id
+                    || existing.path != checked.path
+                    || existing.hash != checked.hash
+                {
+                    return Err("The registered copy changed during import".into());
+                }
+                let mut track = existing.track.clone();
+                if !survives {
+                    Self::relink_verified_copy(
+                        &tx,
+                        existing,
+                        &replacement.path,
+                        &replacement.hash,
+                    )?;
+                    track.local_path = Some(replacement.path.clone());
+                }
+                track
             }
-            existing.track
-        } else {
-            Self::save_asset_in(&tx, replacement)?;
-            replacement.track.clone()
+            (None, None) => {
+                Self::save_asset_in(&tx, replacement)?;
+                replacement.track.clone()
+            }
+            _ => return Err("The registered copy changed during import".into()),
         };
         let track = hydrate(self.hooks.as_ref(), &tx, track)?;
         tx.commit().map_err(err)?;

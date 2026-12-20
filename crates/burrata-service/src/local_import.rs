@@ -216,12 +216,54 @@ pub(super) async fn import_path(
         return Err(changed.into());
     }
     if let Some(old) = previous {
-        if audio.is_some() && store.local_audio_hash(&old.hash)? == audio {
+        // An exact match to another asset takes precedence even when both
+        // recordings have identical packets (e.g. two tagged copies swapped).
+        let existing = store.find_asset_by_hash(&hash)?;
+        if existing.is_none() && audio.is_some() && store.local_audio_hash(&old.hash)? == audio {
             let track = store.refresh_local_file_tags(&old.id, &old.hash, &hash, &t)?;
             return Ok((track, true));
         }
         let replacement = imported_asset(&path, hash, t);
-        return Ok((store.replace_local_file(&old, &replacement)?, false));
+        // Check the other locator outside the write transaction. A swap
+        // leaves both paths present, but neither still holds its old bytes.
+        let survives = if let Some(copy) = &existing {
+            let other = PathBuf::from(&copy.path);
+            let digest = tokio::task::spawn_blocking(move || {
+                if burrata_core::local_source::is_saf(&other) {
+                    let mut file =
+                        burrata_core::local_source::open(&other).map_err(|e| e.to_string())?;
+                    return burrata_core::file_identity::hash_reader(&mut file).map(Some);
+                }
+                match std::fs::metadata(&other) {
+                    Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+                    Ok(meta) if meta.is_file() => {
+                        let seal = file_seal(&other)?;
+                        let hash = burrata_core::file_identity::hash_file(&other)?;
+                        if file_seal(&other)? != seal {
+                            return Err(changed.into());
+                        }
+                        Ok(Some(hash))
+                    }
+                    _ => Err("Could not verify the registered copy".into()),
+                }
+            })
+            .await
+            .map_err(|e| e.to_string())??;
+            if file_seal(&path)? != before {
+                return Err(changed.into());
+            }
+            digest.as_ref() == Some(&copy.hash)
+        } else {
+            false
+        };
+        return Ok((
+            store.replace_local_file(
+                &old,
+                &replacement,
+                existing.as_ref().map(|copy| (copy, survives)),
+            )?,
+            false,
+        ));
     }
     let asset = imported_asset(&path, hash, t);
     register(store, &asset).map(|track| (track, false))
@@ -238,13 +280,13 @@ fn register(store: &Store, asset: &LocalAsset) -> Result<Track> {
                 Err(ref e) if e.kind() == std::io::ErrorKind::NotFound
             )
         {
-            // Best effort: when the record cannot follow, the existing track is still the answer.
-            let _ = store.locate_missing_track_file(
+            // A failed move must leave this path eligible for a scan retry.
+            store.locate_missing_track_file(
                 &existing.track.id,
                 &existing.id,
                 &asset.path,
                 &asset.hash,
-            );
+            )?;
             return store
                 .get_track(&existing.track.id)?
                 .ok_or_else(|| "Imported track disappeared".into());
