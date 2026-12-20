@@ -819,6 +819,10 @@ fn bool_key(key: &str) -> bool {
     matches!(
         key,
         "accepted"
+            | "hasIsrc"
+            | "replaced"
+            | "needsCheck"
+            | "lossless"
             | "retryable"
             | "ok"
             | "cancelled"
@@ -1334,7 +1338,41 @@ fn enum_values(key: &str) -> Option<&'static [&'static str]> {
             "recent_direct_format_miss",
             "different_leading_row",
             "spotify_role_context_arrived",
+            "lossless_disabled",
+            "pinned_or_user_selected",
+            "retry_after_failure",
+            "own_provider_source",
+            "insufficient_metadata",
+            "service_unavailable",
+            "already_attempted",
+            "auth_unavailable",
+            "auth_failed",
+            "resolver_unauthorized",
+            "resolver_forbidden",
+            "resolver_verification_required",
+            "resolver_rate_limited",
+            "resolver_not_found",
+            "resolver_http_error",
+            "resolver_invalid_request",
+            "resolver_invalid_auth",
+            "resolver_transport_error",
+            "resolver_response_too_large",
+            "resolver_invalid_response",
+            "match_missing_identity",
+            "match_source_binding",
+            "match_conflicting_isrc",
+            "match_unsupported_resource",
+            "match_rejected",
+            "resource_unavailable",
+            "cancelled",
+            "deadline",
+            "relay_failed",
+            "no_catalog_match",
+            "not_lossless",
+            "session_missing",
+            "session_rejected",
         ]),
+        "preferredSource" => Some(&["youtube", "soundcloud", "monochrome", "bandcamp"]),
         "failedStage" => Some(&["identity", "direct", "combine"]),
         "decision" => Some(&["inspect"]),
         "sharedAction" => Some(&["inspect", "accept", "enrich", "reject"]),
@@ -1646,6 +1684,7 @@ pub fn phase_is_allowed(value: &str) -> bool {
             | "provider_cooldown"
             | "monochrome_resolver_end"
             | "monochrome_attempt"
+            | "muxed_format_replaced"
             | "monochrome_skipped"
             | "monochrome_client_setup_start"
             | "monochrome_client_setup_end"
@@ -1750,6 +1789,18 @@ mod tests {
             "provider":"youtube",
             "details":{"role":"head","status":302,"ok":false}
         })
+    }
+
+    #[test]
+    fn monochrome_attempt_details_survive_sanitizing() {
+        let details = sanitize_details(serde_json::json!({
+            "ok":false,"reason":"auth_unavailable","needsCheck":true,"hasIsrc":true,
+            "preferredSource":"youtube","jwt":"secret"}));
+        assert_eq!(details["reason"], "auth_unavailable");
+        assert_eq!(details["needsCheck"], true);
+        assert_eq!(details["hasIsrc"], true);
+        assert_eq!(details["preferredSource"], "youtube");
+        assert!(details.get("jwt").is_none());
     }
 
     #[test]

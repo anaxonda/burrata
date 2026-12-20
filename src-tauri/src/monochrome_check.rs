@@ -23,41 +23,52 @@ const CAPTURE_SCRIPT: &str = r#"
   if (window.top !== window || window.__burrataCheck) return;
   window.__burrataCheck = true;
   var sent = "";
-  function report(jwt, origin, auth) {
-    if (!jwt || jwt === sent) return;
-    sent = jwt;
-    try {
-      window.__TAURI_INTERNALS__.invoke("submit_monochrome_verification",
-        { jwt: String(jwt), origin: origin ? String(origin) : null, authorization: auth ? String(auth) : null });
-    } catch (e) {}
+  function submit(args) {
+    try { window.__TAURI_INTERNALS__.invoke("submit_monochrome_verification", args); } catch (e) {}
   }
-  function fromHeaders(url, headers) {
+  // The site creates its own playback session (POST /session after its quick
+  // check) and keeps it in localStorage; report that same value once.
+  function reportSession(session, expires, origin) {
+    if (!session || session === sent) return;
+    sent = session;
+    submit({ jwt: null, session: String(session), expires: expires ? Number(expires) : null,
+      origin: origin ? String(origin) : null, authorization: null });
+  }
+  function fromStorage() {
     try {
-      var h = new Headers(headers || {});
-      var jwt = h.get("x-turnstile-jwt");
-      if (jwt) report(jwt, new URL(url, location.href).origin, h.get("authorization"));
+      var v = JSON.parse(localStorage.getItem("playback-session") || "null");
+      if (v && typeof v.session === "string" && v.session) reportSession(v.session, v.expires, null);
     } catch (e) {}
   }
   var f = window.fetch;
   window.fetch = function (input, init) {
+    var url = "";
+    try { url = typeof input === "string" ? input : (input && input.url) || String(input); } catch (e) {}
+    var p = f.apply(this, arguments);
     try {
-      var url = typeof input === "string" ? input : (input && input.url) || String(input);
-      var headers = (init && init.headers) || (input && input.headers);
-      fromHeaders(url, headers);
+      if (/\/session(\?|$)/.test(url)) {
+        p.then(function (r) { return r.clone().json(); }).then(function (j) {
+          if (j && j.session) reportSession(j.session, j.expires, new URL(url, location.href).origin);
+        }).catch(function () {});
+      }
     } catch (e) {}
-    return f.apply(this, arguments);
+    return p;
   };
-  var open = XMLHttpRequest.prototype.open, set = XMLHttpRequest.prototype.setRequestHeader;
-  XMLHttpRequest.prototype.open = function (m, u) { this.__bUrl = u; this.__bH = {}; return open.apply(this, arguments); };
-  XMLHttpRequest.prototype.setRequestHeader = function (k, v) {
-    try { this.__bH[k] = v; fromHeaders(this.__bUrl, this.__bH); } catch (e) {}
-    return set.apply(this, arguments);
-  };
+  setInterval(fromStorage, 1000);
   document.addEventListener("DOMContentLoaded", function () {
     var bar = document.createElement("div");
-    bar.textContent = "Burrata: tick the check box, then press play on any track. This window closes when it is done.";
+    var idle = "Burrata: press play on any track. This window closes when Monochrome has verified your session.";
+    bar.textContent = idle;
     bar.style.cssText = "position:fixed;z-index:2147483647;left:0;right:0;top:0;padding:6px 10px;font:13px sans-serif;background:#222;color:#fff;text-align:center";
     document.body.appendChild(bar);
+    // Only ask for a tick when the site is actually showing its check box.
+    setInterval(function () {
+      var shown = false;
+      document.querySelectorAll("div").forEach(function (d) {
+        if (!shown && d.children.length === 0 && d.textContent === "Quick check before playback" && d.parentElement && !d.parentElement.hidden) shown = true;
+      });
+      bar.textContent = shown ? "Burrata: tick the check box. This window closes when it is done." : idle;
+    }, 500);
   });
 })();
 "#;
@@ -132,16 +143,25 @@ pub(crate) fn open_monochrome_verification(app: AppHandle) -> Result<(), String>
 pub(crate) fn submit_monochrome_verification(
     window: tauri::WebviewWindow,
     verification: State<'_, Arc<MonochromeVerification>>,
-    jwt: String,
+    jwt: Option<String>,
+    session: Option<String>,
+    expires: Option<u64>,
     origin: Option<String>,
     authorization: Option<String>,
 ) -> Result<(), String> {
     if window.label() != CHECK_LABEL {
         return Err("Not available".into());
     }
-    verification
-        .store_capture(&jwt, origin.as_deref(), authorization.as_deref())
-        .map_err(|error| error.message().to_owned())?;
+    match (jwt.as_deref(), session.as_deref()) {
+        (_, Some(session)) => verification
+            .store_session(session, expires, origin.as_deref())
+            .map(|_| ()),
+        (Some(jwt), None) => verification
+            .store_capture(jwt, origin.as_deref(), authorization.as_deref())
+            .map(|_| ()),
+        (None, None) => return Err("Not available".into()),
+    }
+    .map_err(|error| error.message().to_owned())?;
     let app = window.app_handle().clone();
     let _ = app.emit(CHANGED_EVENT, verification.status());
     let _ = window.close();

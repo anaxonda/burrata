@@ -477,6 +477,17 @@ h3 {
   pointer-events: none;
 }
 .notification-stack:not(.fullscreen):empty { display: none; }
+/* Narrow desktop windows: span the width just above the player bar so a notice
+   never sits over a side panel's header (Now playing / Track info). */
+@media (max-width: 900px) {
+  .app-shell:not(.phone) .notification-stack:not(.fullscreen) {
+    inset-inline: 8px;
+    inset-block-end: calc(var(--player-height, 80px) + 8px);
+    width: auto;
+    max-height: 40vh;
+    overflow-y: auto;
+  }
+}
 .notification-stack.fullscreen {
   position: fixed;
   z-index: 65;

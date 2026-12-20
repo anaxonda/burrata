@@ -21,6 +21,10 @@ pub const DEFAULT_LIFETIME: Duration = Duration::from_secs(60 * 60);
 pub const MAX_LIFETIME: Duration = Duration::from_secs(60 * 60);
 /// A token this close to expiry is treated as already expired.
 const EXPIRY_MARGIN: Duration = Duration::from_secs(30);
+/// Sessions are bounded to a day whatever the site reports.
+pub const MAX_SESSION_LIFETIME: Duration = Duration::from_secs(24 * 60 * 60);
+/// Where the site's own page creates playback sessions.
+pub const DEFAULT_SESSION_ORIGIN: &str = "https://conductor.monochrome.st";
 const MAX_JWT_LEN: usize = 8 * 1024;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -80,8 +84,17 @@ fn bearer_token(value: &str) -> Option<String> {
         .then(|| token.to_owned())
 }
 
+/// The playback session monochrome.st itself created for the person in the
+/// check window (`localStorage["playback-session"]`, from `POST /session`).
+/// Held in memory only; used as the `s` query value on the resolver origin.
+struct SessionStored {
+    session: String,
+    expires_at: SystemTime,
+    origin: String,
+}
+
 #[derive(Default)]
-pub struct MonochromeVerification(Mutex<Option<Stored>>);
+pub struct MonochromeVerification(Mutex<Option<Stored>>, Mutex<Option<SessionStored>>);
 
 impl std::fmt::Debug for MonochromeVerification {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -211,6 +224,73 @@ impl MonochromeVerification {
 
     pub fn clear(&self) {
         *self.0.lock().unwrap() = None;
+        *self.1.lock().unwrap() = None;
+    }
+
+    /// Keep the playback session the site's own page created. `expires` is
+    /// epoch seconds as reported by the site; the lifetime is bounded to
+    /// [`MAX_SESSION_LIFETIME`]. The origin must be a monochrome.st host.
+    pub fn store_session(
+        &self,
+        session: &str,
+        expires: Option<u64>,
+        origin: Option<&str>,
+    ) -> Result<VerificationStatus, VerificationError> {
+        self.store_session_at(session, expires, origin, SystemTime::now())
+    }
+
+    pub(crate) fn store_session_at(
+        &self,
+        session: &str,
+        expires: Option<u64>,
+        origin: Option<&str>,
+        now: SystemTime,
+    ) -> Result<VerificationStatus, VerificationError> {
+        let session = session.trim();
+        if session.is_empty()
+            || session.len() > 4096
+            || !session
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.' | b'~' | b'='))
+        {
+            return Err(VerificationError::Malformed);
+        }
+        let latest = now + MAX_SESSION_LIFETIME;
+        let expires_at = match expires.filter(|exp| *exp > 0) {
+            Some(exp) => (UNIX_EPOCH + Duration::from_secs(exp)).min(latest),
+            None => now + DEFAULT_LIFETIME,
+        };
+        if expires_at <= now + EXPIRY_MARGIN {
+            return Err(VerificationError::Expired);
+        }
+        let origin = origin
+            .and_then(validated_origin)
+            .unwrap_or_else(|| DEFAULT_SESSION_ORIGIN.to_owned());
+        *self.1.lock().unwrap() = Some(SessionStored {
+            session: session.to_owned(),
+            expires_at,
+            origin,
+        });
+        Ok(self.status_at(now))
+    }
+
+    /// Session value and resolver origin while the session is valid.
+    pub(crate) fn current_session_at(&self, now: SystemTime) -> Option<(String, String)> {
+        let mut guard = self.1.lock().unwrap();
+        match guard.as_ref() {
+            Some(stored) if stored.expires_at > now + EXPIRY_MARGIN => {
+                Some((stored.session.clone(), stored.origin.clone()))
+            }
+            Some(_) => {
+                *guard = None;
+                None
+            }
+            None => None,
+        }
+    }
+
+    pub fn clear_session(&self) {
+        *self.1.lock().unwrap() = None;
     }
 
     pub fn status(&self) -> VerificationStatus {
@@ -218,13 +298,21 @@ impl MonochromeVerification {
     }
 
     pub(crate) fn status_at(&self, now: SystemTime) -> VerificationStatus {
-        let remaining = self
+        let jwt_remaining = self
             .0
             .lock()
             .unwrap()
             .as_ref()
             .and_then(|stored| stored.expires_at.duration_since(now).ok())
             .filter(|remaining| *remaining > EXPIRY_MARGIN);
+        let session_remaining = self
+            .1
+            .lock()
+            .unwrap()
+            .as_ref()
+            .and_then(|stored| stored.expires_at.duration_since(now).ok())
+            .filter(|remaining| *remaining > EXPIRY_MARGIN);
+        let remaining = jwt_remaining.into_iter().chain(session_remaining).max();
         VerificationStatus {
             verified: remaining.is_some(),
             expires_in_seconds: remaining.map_or(0, |d| d.as_secs()),
@@ -316,6 +404,20 @@ impl MonochromeAuthSource for VerificationAuthSource {
             .current_parts_at(SystemTime::now())
             .and_then(|(origin, _, _)| origin)
     }
+
+    async fn current_session(&self) -> Option<crate::monochrome_playback::PlaybackSession> {
+        self.verification
+            .current_session_at(SystemTime::now())
+            .map(
+                |(session, origin)| crate::monochrome_playback::PlaybackSession { session, origin },
+            )
+    }
+
+    /// The site refused the session (401): forget it and ask the person again.
+    async fn session_rejected(&self) {
+        self.verification.clear_session();
+        self.notify("expired");
+    }
 }
 
 pub const NOTICE_TEXT: &str = "Monochrome needs a quick check";
@@ -338,6 +440,47 @@ mod tests {
 
     fn at(secs: u64) -> SystemTime {
         UNIX_EPOCH + Duration::from_secs(secs)
+    }
+
+    #[test]
+    fn session_is_kept_in_memory_with_bounded_lifetime_and_origin() {
+        let v = MonochromeVerification::new();
+        let now = at(1_000_000);
+        let exp = 1_000_000 + 3600;
+        let status = v
+            .store_session_at(
+                "abc.DEF-123",
+                Some(exp),
+                Some("https://conductor.monochrome.st"),
+                now,
+            )
+            .unwrap();
+        assert!(status.verified);
+        let (session, origin) = v.current_session_at(now).unwrap();
+        assert_eq!(session, "abc.DEF-123");
+        assert_eq!(origin, "https://conductor.monochrome.st");
+        // A foreign origin falls back to the site's own; bad values are refused.
+        v.store_session_at("abc", Some(exp), Some("https://evil.example"), now)
+            .unwrap();
+        assert_eq!(v.current_session_at(now).unwrap().1, DEFAULT_SESSION_ORIGIN);
+        assert_eq!(
+            v.store_session_at("a b", Some(exp), None, now).unwrap_err(),
+            VerificationError::Malformed
+        );
+        assert_eq!(
+            v.store_session_at("abc", Some(1_000_000 + 5), None, now)
+                .unwrap_err(),
+            VerificationError::Expired
+        );
+        // Lifetime is capped at a day.
+        v.store_session_at("abc", Some(1_000_000 + 10 * 86_400), None, now)
+            .unwrap();
+        assert!(v
+            .current_session_at(now + Duration::from_secs(25 * 3600))
+            .is_none());
+        v.store_session_at("abc", Some(exp), None, now).unwrap();
+        v.clear_session();
+        assert!(v.current_session_at(now).is_none());
     }
 
     #[test]

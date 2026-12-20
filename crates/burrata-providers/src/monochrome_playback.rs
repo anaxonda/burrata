@@ -40,7 +40,36 @@ pub trait MonochromeAuthSource: Send + Sync {
     fn endpoint(&self) -> Option<String> {
         None
     }
+
+    /// The playback session the site's own page created for the person
+    /// (current monochrome.st protocol: `GET /v2/play/{id}?q=lossless&s=...`).
+    async fn current_session(&self) -> Option<PlaybackSession> {
+        None
+    }
+
+    /// The site refused the session; forget it and ask the person to open the
+    /// site again.
+    async fn session_rejected(&self) {}
 }
+
+/// In-memory playback session value and its HTTPS monochrome.st origin.
+#[derive(Clone)]
+pub struct PlaybackSession {
+    pub session: String,
+    pub origin: String,
+}
+
+impl fmt::Debug for PlaybackSession {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("PlaybackSession")
+            .field("session", &"[REDACTED]")
+            .field("origin", &self.origin)
+            .finish()
+    }
+}
+
+/// Identifies a resolver result produced by the session play endpoint.
+pub const PLAY_RESOLVER_SOURCE: &str = "play";
 
 /// Adapts an accepted encrypted resource to the bounded native relay. The
 /// concrete production adapter is expected to retain its registered lease in
@@ -194,6 +223,13 @@ impl MonochromePlaybackService {
             LosslessTier::HiRes => TargetQuality::HiResLossless,
             _ => TargetQuality::Lossless,
         };
+        if let Some(session) =
+            bounded(deadline, cancel.clone(), self.auth.current_session()).await?
+        {
+            return self
+                .resolve_with_session(requested, &session, assess, ffmpeg, deadline, cancel)
+                .await;
+        }
         let auth = bounded(deadline, cancel.clone(), self.auth.current_auth())
             .await?
             .map_err(|_| MonochromePlaybackFailure::AuthFailed)?
@@ -307,6 +343,138 @@ impl MonochromePlaybackService {
                     && resource.sample_rate_hz.is_some_and(|rate| rate <= 48_000))
                 .then(|| "Hi-res unavailable from this source — playing lossless".to_owned())
             }),
+        });
+        Ok(Some(MonochromeResolvedPlayback {
+            duration: candidate.duration_seconds,
+            candidate,
+            source,
+            quality,
+        }))
+    }
+
+    /// Current monochrome.st protocol: find the catalog entry (shared match
+    /// policy), ask `/v2/play/{id}?q=lossless` with the person's own session,
+    /// and play the returned direct URL. Only a lossless result is used; the
+    /// normal source plays otherwise.
+    async fn resolve_with_session(
+        &self,
+        requested: &Track,
+        session: &PlaybackSession,
+        assess: &(dyn Fn(&Candidate) -> MatchAssessment + Sync),
+        ffmpeg: PathBuf,
+        deadline: PlaybackDeadline,
+        cancel: watch::Receiver<bool>,
+    ) -> Result<Option<MonochromeResolvedPlayback>, MonochromePlaybackFailure> {
+        let catalog =
+            crate::monochrome::Client::new().map_err(|_| MonochromePlaybackFailure::Relay)?;
+        let (candidates, _) = bounded(deadline, cancel.clone(), async {
+            catalog
+                .candidates_for_tracks_until(
+                    std::slice::from_ref(requested),
+                    cancel.clone(),
+                    deadline.instant(),
+                )
+                .await
+        })
+        .await?;
+        let chosen = candidates.into_iter().take(8).find_map(|mut candidate| {
+            let id = candidate.id.strip_prefix("monochrome:")?.to_owned();
+            let metadata = candidate.source_metadata.get_or_insert_with(|| json!({}));
+            metadata["resolverProtocol"] = json!("v2");
+            metadata["trackId"] = json!(id);
+            metadata["resolverSource"] = json!(PLAY_RESOLVER_SOURCE);
+            (assess(&candidate).action == crate::recording_match::MatchAction::Accept)
+                .then_some((id, candidate))
+        });
+        let Some((id, candidate)) = chosen else {
+            return Err(MonochromePlaybackFailure::Match(
+                ResolverMatchFailure::MatchRejected,
+            ));
+        };
+        let client = reqwest::Client::builder()
+            .redirect(reqwest::redirect::Policy::none())
+            .timeout(std::time::Duration::from_secs(10))
+            .build()
+            .map_err(|_| MonochromePlaybackFailure::Relay)?;
+        let mut play = url::Url::parse(&session.origin)
+            .and_then(|base| base.join(&format!("/v2/play/{id}")))
+            .map_err(|_| MonochromePlaybackFailure::AuthFailed)?;
+        play.query_pairs_mut()
+            .append_pair("q", "lossless")
+            .append_pair("s", &session.session);
+        let response = bounded(deadline, cancel.clone(), async {
+            client
+                .get(play)
+                .header(reqwest::header::ACCEPT, "application/json")
+                .send()
+                .await
+        })
+        .await?
+        .map_err(|_| MonochromePlaybackFailure::Resolver(ResolverFailure::Transport))?;
+        match response.status().as_u16() {
+            200..=299 => {}
+            401 => {
+                self.auth.session_rejected().await;
+                return Err(MonochromePlaybackFailure::Resolver(
+                    ResolverFailure::Unauthorized,
+                ));
+            }
+            404 => return Ok(None),
+            429 => {
+                return Err(MonochromePlaybackFailure::Resolver(
+                    ResolverFailure::RateLimited,
+                ))
+            }
+            code => {
+                return Err(MonochromePlaybackFailure::Resolver(ResolverFailure::Http(
+                    code,
+                )))
+            }
+        }
+        let body: Value = bounded(deadline, cancel.clone(), response.json::<Value>())
+            .await?
+            .map_err(|_| MonochromePlaybackFailure::Resolver(ResolverFailure::InvalidResponse))?;
+        let url = body["url"]
+            .as_str()
+            .filter(|url| !url.is_empty() && url.len() <= 4096)
+            .ok_or(MonochromePlaybackFailure::Resolver(
+                ResolverFailure::InvalidResponse,
+            ))?;
+        let parsed = url::Url::parse(url)
+            .ok()
+            .filter(|parsed| parsed.scheme() == "https" && parsed.username().is_empty())
+            .ok_or(MonochromePlaybackFailure::ResourceUnavailable)?;
+        crate::acquisition::validate_source_url(parsed.as_str(), "direct")
+            .map_err(|_| MonochromePlaybackFailure::ResourceUnavailable)?;
+        let lossless = body["lossless"].as_bool() == Some(true)
+            || body["quality"]
+                .as_str()
+                .is_some_and(|q| q.eq_ignore_ascii_case("lossless"));
+        if !lossless {
+            return Ok(None);
+        }
+        // The page appends its session to URLs on the site's own host.
+        let mut stream = parsed;
+        if stream
+            .host_str()
+            .is_some_and(|host| host == "monochrome.st" || host.ends_with(".monochrome.st"))
+        {
+            stream.query_pairs_mut().append_pair("s", &session.session);
+        }
+        let source = AudioSource {
+            input: stream.to_string(),
+            ffmpeg,
+            headers: Vec::new(),
+            decoder_hint: None,
+            cenc: None,
+        };
+        let quality = json!({
+            "provider": "monochrome",
+            "delivery": "direct",
+            "lossless": true,
+            "quality": "lossless",
+            "source": PLAY_RESOLVER_SOURCE,
+            "protocol": "play",
         });
         Ok(Some(MonochromeResolvedPlayback {
             duration: candidate.duration_seconds,

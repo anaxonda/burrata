@@ -6325,6 +6325,47 @@ async fn extract_preview_audio_with_prepared_alternate_untimed(
             .as_ref()
             .is_some_and(|trace| trace.exact_release_projection()),
     )?;
+    // The forced mweb client can leave only muxed itag 18 (adaptive formats are
+    // SABR-only). Never settle for a video format while the direct same-ID
+    // transport can supply audio-only Opus/AAC: combine this response's
+    // identity with that stream (the same combination the split path uses).
+    let audio = if candidate.provider == "youtube"
+        && audio.selected_format_has_video
+        && !alternate_format
+        && format_selector_override.is_none()
+        && deadline.remaining() > Duration::from_secs(3)
+    {
+        let replacement = match candidate.id.strip_prefix("youtube:") {
+            Some(video_id) => {
+                let budget = deadline
+                    .remaining()
+                    .min(Duration::from_secs(6))
+                    .as_millis()
+                    .max(1) as u64;
+                match crate::youtube_direct_experiment::resolve_explicit_aac(
+                    video_id,
+                    budget,
+                    cancel.clone(),
+                )
+                .await
+                {
+                    Ok(direct) => split_youtube_preview_audio(candidate, &info, direct.audio).ok(),
+                    Err(_) => None,
+                }
+            }
+            None => None,
+        };
+        if let Some(trace) = &trace {
+            trace.event(
+                "muxed_format_replaced",
+                &candidate.provider,
+                serde_json::json!({"replaced":replacement.is_some()}),
+            );
+        }
+        replacement.unwrap_or(audio)
+    } else {
+        audio
+    };
     if let Some(prepared) = prepared {
         if !alternate_format && candidate.provider == "youtube" {
             if let Ok(mut slot) = prepared.lock() {
