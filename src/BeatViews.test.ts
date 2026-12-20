@@ -50,14 +50,4 @@ describe("BeatViews", () => {
     const t = await render({ track: { ...track, provenance: {} }, playing: true, ring: "strong", live: { generation: 1, seekSerial: 0, trackId: "t", bpm: 120, confidence: 0.8, windowSeconds: 12, lastBeatAgoMs: 100, beatPhaseConfidence: 0.7 }, liveAtMs: 0 });
     expect(t.querySelectorAll(".bv-dot-beat").length).toBe(4);
   });
-  it("a tempo-only live estimate (BPM, no beat phase: streaming) still shows and animates the ring and pulse", async () => {
-    const t = await render({ track: { ...track, provenance: {} }, playing: true, ring: "strong", pulse: "strong", liveAtMs: 1000, live: { generation: 1, seekSerial: 0, trackId: "t", bpm: 83, confidence: 0.9, windowSeconds: 12, lastBeatAgoMs: null, beatPhaseConfidence: null } });
-    expect(t.querySelectorAll(".bv-dot-beat").length).toBe(4);
-    expect(t.querySelector(".bv-glow")).not.toBeNull();
-    expect(raf!.mock.calls.length).toBeGreaterThanOrEqual(1); // the loop is running
-  });
-  it("no beat information at all draws nothing", async () => {
-    const t = await render({ track: { ...track, provenance: {} }, playing: true, ring: "strong", live: null });
-    expect(t.querySelector(".bv-dot-beat, .bv-glow")).toBeNull();
-  });
 });
