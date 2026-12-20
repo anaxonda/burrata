@@ -1201,7 +1201,20 @@ impl Store {
 
     pub fn sync_retry_unmaterialized_with_organization(&self) -> Result<(usize, bool)> {
         let mut organization_changed = false;
-        for marker in self.sync_unmaterialized()? {
+        // Playlists first, then their entries, then what depends on the entries.
+        let mut markers = self.sync_unmaterialized()?;
+        let stage = |marker: &str| {
+            let kind = marker.trim_start_matches("unmat:");
+            if kind.starts_with("section-assignments") {
+                2
+            } else if kind.starts_with("entries|") || kind.starts_with(&format!("{KIND_ENTRY}|")) {
+                1
+            } else {
+                0
+            }
+        };
+        markers.sort_by_key(|marker| stage(marker));
+        for marker in markers {
             let Some((kind, key)) = marker.trim_start_matches("unmat:").split_once('|') else {
                 continue;
             };
@@ -1542,7 +1555,8 @@ impl Store {
         categories: &[String],
         collect: bool,
     ) -> Result<ApplyOutcome> {
-        let (mut outcome, touched, keep_both) = self.sync_apply_records(ops, categories, collect)?;
+        let (mut outcome, touched, keep_both) =
+            self.sync_apply_records(ops, categories, collect)?;
         if !touched.is_empty() {
             outcome.playlist_organization_changed = self.sync_materialize(&touched)?;
         }
@@ -1694,7 +1708,8 @@ impl Store {
                     // An edit made with this device's current version in view
                     // replaces it; only an edit made without it is concurrent.
                     let sequential = op.base.as_deref() == Some(hlc.as_str());
-                    let cross = *cur_origin == device && op.origin != device && differs && !sequential;
+                    let cross =
+                        *cur_origin == device && op.origin != device && differs && !sequential;
                     if *hlc >= op.hlc {
                         outcome.stale += 1;
                         if cross && *hlc != op.hlc {
@@ -1761,8 +1776,8 @@ impl Store {
                         // The local state this batch was merged against; the rebuild
                         // compares it to detect an edit that raced in afterwards.
                         if meta_get(&tx, &marker)?.is_none() {
-                            let base = serde_json::to_string(&local_entry_list(&tx, pid)?)
-                                .map_err(err)?;
+                            let base =
+                                serde_json::to_string(&local_entry_list(&tx, pid)?).map_err(err)?;
                             meta_set(&tx, &format!("entries-base|{pid}"), &base)?;
                         }
                     }
@@ -2010,8 +2025,15 @@ fn pending_marker(kind: &str, key: &str, domain_kinds: &[&str]) -> Option<String
             let (pid, _) = key.split_once('/')?;
             Some(format!("unmat:entries|{pid}"))
         }
-        KIND_SETTING | KIND_BOOKMARK | KIND_SAVED_TRACK | KIND_PLAYBACK_SOURCE | KIND_RADIO
-        | KIND_SIDEBAR | KIND_SAVED_ENTITY | KIND_PLAYLIST | KIND_PLAYLIST_ORGANIZATION
+        KIND_SETTING
+        | KIND_BOOKMARK
+        | KIND_SAVED_TRACK
+        | KIND_PLAYBACK_SOURCE
+        | KIND_RADIO
+        | KIND_SIDEBAR
+        | KIND_SAVED_ENTITY
+        | KIND_PLAYLIST
+        | KIND_PLAYLIST_ORGANIZATION
         | KIND_NOTE => Some(format!("unmat:{kind}|{key}")),
         other if domain_kinds.contains(&other) => Some(format!("unmat:{other}|{key}")),
         _ => None,
@@ -3330,7 +3352,9 @@ impl Store {
         for (key, (_, dead)) in &existing {
             let id = key.strip_prefix(&prefix).unwrap_or(key);
             if *dead
-                || snap.records.contains_key(&(KIND_ENTRY.to_owned(), key.clone()))
+                || snap
+                    .records
+                    .contains_key(&(KIND_ENTRY.to_owned(), key.clone()))
                 || base.is_some_and(|base| !base.contains(id))
                 || meta_get(tx, &format!("unmat:{KIND_ENTRY}|{key}"))?.is_some()
             {
@@ -4319,8 +4343,11 @@ impl Store {
                 return Err("the playlist has not arrived yet".into());
             }
             if !alive {
-                conn.execute("DELETE FROM sync_meta WHERE key=?1", [format!("entries-base|{pid}")])
-                    .map_err(err)?;
+                conn.execute(
+                    "DELETE FROM sync_meta WHERE key=?1",
+                    [format!("entries-base|{pid}")],
+                )
+                .map_err(err)?;
                 return Ok(false);
             }
             let mut stmt = conn
@@ -4364,8 +4391,11 @@ impl Store {
             )
             .map_err(err)?;
         if !alive {
-            tx.execute("DELETE FROM sync_meta WHERE key=?1", [format!("entries-base|{pid}")])
-                .map_err(err)?;
+            tx.execute(
+                "DELETE FROM sync_meta WHERE key=?1",
+                [format!("entries-base|{pid}")],
+            )
+            .map_err(err)?;
             tx.commit().map_err(err)?;
             return Ok(false);
         }
@@ -4374,7 +4404,11 @@ impl Store {
         if let Some(base) = meta_get(&tx, &base_key)? {
             let base: Vec<(String, String, String)> =
                 serde_json::from_str(&base).unwrap_or_default();
-            if base.iter().map(|b| (&b.0, &b.1)).ne(local.iter().map(|l| (&l.0, &l.1))) {
+            if base
+                .iter()
+                .map(|b| (&b.0, &b.1))
+                .ne(local.iter().map(|l| (&l.0, &l.1)))
+            {
                 // The playlist was edited after this batch was merged: record
                 // those edits, then rebuild again from the complete records.
                 let base_ids: HashSet<String> = base.into_iter().map(|b| b.0).collect();
@@ -4717,7 +4751,8 @@ mod tests {
             .unwrap();
         assert_eq!(dead, 0, "received records must not become tombstones");
         // Replaying the pending work completes the materialization.
-        assert_eq!(b.sync_retry_unmaterialized().unwrap(), 0);
+        let left = b.sync_retry_unmaterialized().unwrap();
+        assert_eq!(left, 0, "{:?}", b.sync_unmaterialized().unwrap());
         assert_eq!(entry_titles(&b, &pid).len(), 3);
         assert!(b.sync_unmaterialized().unwrap().is_empty());
     }
@@ -4802,13 +4837,18 @@ mod tests {
         settle(&a, &b);
         for store in [&a, &b] {
             assert_eq!(
-                store.get_note("artist", "name:artist").unwrap().unwrap().body,
+                store
+                    .get_note("artist", "name:artist")
+                    .unwrap()
+                    .unwrap()
+                    .body,
                 "Meet at three"
             );
         }
         assert_eq!(a.sync_conflict_log(10).unwrap().0, 0, "no conflict");
         // A bookmark note behaves the same way.
-        a.update_track_bookmark(&bm.id, "Intro", "first note").unwrap();
+        a.update_track_bookmark(&bm.id, "Intro", "first note")
+            .unwrap();
         settle(&a, &b);
         b.update_track_bookmark(&bm.id, "Intro", "replaced on b")
             .unwrap();
@@ -4825,7 +4865,10 @@ mod tests {
             .unwrap();
         settle(&a, &b);
         let merged = a.get_note("artist", "name:artist").unwrap().unwrap().body;
-        assert!(merged.contains("A says one") && merged.contains("B says two"), "{merged:?}");
+        assert!(
+            merged.contains("A says one") && merged.contains("B says two"),
+            "{merged:?}"
+        );
     }
 
     #[test]
@@ -6220,10 +6263,9 @@ mod tests {
             .unwrap()
             .unwrap()
             .body;
-        // The newer text returns to the original occurrence and the existing
-        // cross-device conflict policy keeps the previous text once.
-        assert!(body.starts_with("edited on b\n\nNote (from "), "{body:?}");
-        assert_eq!(body.matches("first!").count(), 1, "{body:?}");
+        // b edited the text with a's version in view: it simply replaces it
+        // (only edits made without seeing each other keep both texts).
+        assert_eq!(body, "edited on b");
     }
 
     #[test]

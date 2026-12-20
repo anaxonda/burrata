@@ -3252,7 +3252,10 @@ impl DeviceSyncService {
                 attempts += 1;
                 let delay_ms = (30_000i64 << attempts.min(10)).min(6 * 3600 * 1000);
                 self.store
-                    .sync_set_meta(&retry_key, &format!("{hlc}|{attempts}|{}", now_ms + delay_ms))
+                    .sync_set_meta(
+                        &retry_key,
+                        &format!("{hlc}|{attempts}|{}", now_ms + delay_ms),
+                    )
                     .map_err(fail)?;
                 if let Ok(mut inner) = self.inner.lock() {
                     inner.outcomes.insert(provider, outcome);

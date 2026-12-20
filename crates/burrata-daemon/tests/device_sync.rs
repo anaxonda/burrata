@@ -16,7 +16,10 @@ use std::{
 };
 
 #[derive(Default)]
-struct MemoryKeyring(Mutex<HashMap<String, String>>, std::sync::atomic::AtomicBool);
+struct MemoryKeyring(
+    Mutex<HashMap<String, String>>,
+    std::sync::atomic::AtomicBool,
+);
 impl CredentialStore for MemoryKeyring {
     fn get(&self, p: &str) -> Result<Option<String>, String> {
         Ok(self.0.lock().unwrap().get(p).cloned())

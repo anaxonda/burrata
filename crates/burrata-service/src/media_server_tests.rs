@@ -701,7 +701,13 @@ async fn slskd_and_lidarr_imports_finish_a_missing_endpoint_and_keep_the_existin
         .manager
         .set_credential("lidarr", "stored-lidarr", false)
         .unwrap();
-    assert!(builtin.manager.settings().unwrap().slskd.base_url.is_empty());
+    assert!(builtin
+        .manager
+        .settings()
+        .unwrap()
+        .slskd
+        .base_url
+        .is_empty());
     let slskd = ConnItem {
         provider: "slskd".into(),
         secret: "other-secret".into(),
