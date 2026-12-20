@@ -384,6 +384,10 @@ export interface Settings {
   downloadAudioVerificationEnabled?: boolean;
   embedLyricsOnDownload?: boolean;
   downloadLayout?: DownloadLayout;
+  streamingQuality?: "best" | "losslessMax" | "high" | "dataSaver";
+  streamingQualityMobile?: "best" | "losslessMax" | "high" | "dataSaver" | null;
+  streamingQualityFallback?: "allowLower" | "skip";
+  hiResCap?: "none" | "hires96" | "cd";
   playlistSnapshotHistory?: boolean;
   playlistSnapshotKeep?: number;
   pauseOnSourceOpen?: boolean;

@@ -2224,6 +2224,7 @@ impl Store {
             .map_err(err)?;
         }
         *self.playback_settings.write().map_err(err)? = Some(settings.clone());
+        burrata_core::audio_quality::apply_settings(&settings);
         Ok(settings)
     }
     pub fn save_settings(&self, settings: &Settings) -> Result<()> {
@@ -2242,6 +2243,7 @@ impl Store {
         let encoded = encode(&settings)?;
         let conn = self.lock_connection()?;
         conn.execute("INSERT INTO settings(key,value) VALUES('application',?1) ON CONFLICT(key) DO UPDATE SET value=excluded.value WHERE settings.value != excluded.value", [encoded]).map_err(err)?;
+        burrata_core::audio_quality::apply_settings(&settings);
         *self.playback_settings.write().map_err(err)? = Some(settings);
         Ok(())
     }

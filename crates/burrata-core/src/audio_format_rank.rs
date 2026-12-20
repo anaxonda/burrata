@@ -98,6 +98,20 @@ pub fn current_capabilities() -> DecodeCapabilities {
     }
 }
 
+static LOSSY_CAP_KBPS: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+
+/// Data-saver ceiling for lossy streams (0 = none); set from the owner's Audio quality choice.
+pub fn set_lossy_cap_kbps(cap: Option<f64>) {
+    LOSSY_CAP_KBPS.store(
+        cap.map_or(0, |kbps| kbps.max(0.0) as u32),
+        Ordering::Relaxed,
+    );
+}
+
+pub fn lossy_cap_kbps() -> Option<u32> {
+    Some(LOSSY_CAP_KBPS.load(Ordering::Relaxed)).filter(|kbps| *kbps > 0)
+}
+
 pub fn set_opus_decode_supported(supported: bool) {
     OPUS_DECODE.store(supported, Ordering::Relaxed);
 }
@@ -152,6 +166,10 @@ pub fn ytdlp_audio_selector(
     let aac = format!("bestaudio[ext=m4a]{HTTP}");
     let opus = format!("bestaudio[ext=webm]{HTTP}");
     let mut chain: Vec<String> = Vec::new();
+    // Data saver: the best stream at or under the cap first, then the normal chain.
+    if let Some(cap) = lossy_cap_kbps() {
+        chain.push(format!("bestaudio[abr<={cap}]{HTTP}"));
+    }
     let prefer_opus = caps.opus && !alternate;
     if prefer_opus {
         chain.extend([opus, any.clone(), aac]);

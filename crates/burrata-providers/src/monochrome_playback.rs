@@ -187,7 +187,13 @@ impl MonochromePlaybackService {
         generation: u64,
         deadline: PlaybackDeadline,
         cancel: watch::Receiver<bool>,
+        target: burrata_core::audio_quality::QualityTarget,
     ) -> Result<Option<MonochromeResolvedPlayback>, MonochromePlaybackFailure> {
+        use burrata_core::audio_quality::LosslessTier;
+        let mut tier = match target.lossless_tier() {
+            LosslessTier::HiRes => TargetQuality::HiResLossless,
+            _ => TargetQuality::Lossless,
+        };
         let auth = bounded(deadline, cancel.clone(), self.auth.current_auth())
             .await?
             .map_err(|_| MonochromePlaybackFailure::AuthFailed)?
@@ -205,9 +211,9 @@ impl MonochromePlaybackService {
             album: requested.album.clone(),
             isrc: requested.isrc.clone(),
             duration_seconds: requested.duration_seconds,
-            quality: TargetQuality::Lossless,
+            quality: tier,
         };
-        let response =
+        let mut response =
             match bounded(deadline, cancel.clone(), client.resolve(&request, &auth)).await? {
                 Ok(response) => response,
                 Err(error) if error.needs_turnstile_refresh() => {
@@ -223,6 +229,24 @@ impl MonochromePlaybackService {
                 }
                 Err(error) => return Err(MonochromePlaybackFailure::Resolver(error)),
             };
+        // Hi-res above the owner's cap: ask once more for plain lossless.
+        if matches!(tier, TargetQuality::HiResLossless)
+            && response
+                .resources
+                .iter()
+                .any(|r| target.exceeds_cap(r.sample_rate_hz, r.bit_depth))
+        {
+            tier = TargetQuality::Lossless;
+            let retry = RecordingRequest {
+                quality: tier,
+                ..request.clone()
+            };
+            if let Ok(Ok(smaller)) =
+                bounded(deadline, cancel.clone(), client.resolve(&retry, &auth)).await
+            {
+                response = smaller;
+            }
+        }
         // The caller's assessment applies the user's matching level, Flexible
         // options and alias context, as the main source pipeline does.
         let assessed = match assess_playback_resource_with(requested, &response, assess) {
@@ -273,6 +297,16 @@ impl MonochromePlaybackService {
             "bitrateKbps": resource.bitrate_kbps,
             "source": resource.source,
             "matchLevel": format!("{level:?}").to_ascii_lowercase(),
+            "qualityNote": target.downgrade_note(
+                resource.codec.as_deref().unwrap_or(""),
+                resource.lossless == Some(true),
+                resource.bitrate_kbps.map(f64::from),
+            ).or_else(|| {
+                (matches!(target.lossless_tier(), LosslessTier::HiRes)
+                    && !matches!(tier, TargetQuality::HiResLossless)
+                    && resource.sample_rate_hz.is_some_and(|rate| rate <= 48_000))
+                .then(|| "Hi-res unavailable from this source — playing lossless".to_owned())
+            }),
         });
         Ok(Some(MonochromeResolvedPlayback {
             duration: candidate.duration_seconds,
@@ -389,6 +423,7 @@ mod tests {
                 1,
                 deadline,
                 cancel,
+                burrata_core::audio_quality::current_target(),
             )
             .await;
         assert!(matches!(
@@ -415,6 +450,7 @@ mod tests {
                 1,
                 deadline,
                 cancel,
+                burrata_core::audio_quality::current_target(),
             )
             .await;
         assert!(matches!(result, Err(MonochromePlaybackFailure::Cancelled)));

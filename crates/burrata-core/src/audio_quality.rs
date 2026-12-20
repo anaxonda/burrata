@@ -3,6 +3,72 @@
 //! Format scoring itself stays in [`crate::audio_format_rank`].
 
 use serde::{Deserialize, Serialize};
+use std::sync::{
+    atomic::{AtomicBool, Ordering},
+    RwLock,
+};
+
+static ON_MOBILE_DATA: AtomicBool = AtomicBool::new(false);
+static CURRENT: RwLock<Option<QualityConfig>> = RwLock::new(None);
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct QualityConfig {
+    quality: StreamingQuality,
+    mobile: Option<StreamingQuality>,
+    fallback: QualityFallback,
+    cap: HiResCap,
+}
+
+/// The Android bridge reports whether the active network is metered mobile data.
+pub fn set_on_mobile_data(on: bool) {
+    ON_MOBILE_DATA.store(on, Ordering::Relaxed);
+}
+
+/// Remember the owner's choice for code that has no settings at hand (format selection, playback
+/// info). Called whenever settings are loaded or saved.
+pub fn apply_settings(settings: &crate::models::Settings) {
+    if let Ok(mut current) = CURRENT.write() {
+        *current = Some(QualityConfig {
+            quality: settings.streaming_quality,
+            mobile: settings.streaming_quality_mobile,
+            fallback: settings.streaming_quality_fallback,
+            cap: settings.hi_res_cap,
+        });
+    }
+    crate::audio_format_rank::set_lossy_cap_kbps(current_target().lossy_bitrate_cap_kbps());
+}
+
+pub fn current_target() -> QualityTarget {
+    let config = CURRENT.read().ok().and_then(|current| *current);
+    match config {
+        Some(c) => QualityTarget::resolve(
+            c.quality,
+            c.mobile,
+            ON_MOBILE_DATA.load(Ordering::Relaxed),
+            c.fallback,
+            c.cap,
+        ),
+        None => QualityTarget::resolve(
+            StreamingQuality::Best,
+            None,
+            false,
+            QualityFallback::AllowLower,
+            HiResCap::None,
+        ),
+    }
+}
+
+impl QualityTarget {
+    pub fn from_settings(settings: &crate::models::Settings) -> Self {
+        Self::resolve(
+            settings.streaming_quality,
+            settings.streaming_quality_mobile,
+            ON_MOBILE_DATA.load(Ordering::Relaxed),
+            settings.streaming_quality_fallback,
+            settings.hi_res_cap,
+        )
+    }
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[serde(rename_all = "camelCase")]
