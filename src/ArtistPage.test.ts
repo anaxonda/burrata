@@ -40,7 +40,7 @@ let destroy: (() => void) | undefined;
 let snapshotInstance: {captureNavigationSnapshot:(key:string)=>string;restoreNavigationSnapshot:(key:string)=>Promise<void>};
 afterEach(() => { destroy?.(); destroy = undefined; document.body.innerHTML = ""; vi.restoreAllMocks(); vi.useRealTimers(); });
 const topProviderOf = (t: ParentNode) => t.querySelector('[aria-label="Artist top tracks"]')?.getAttribute("data-provider");
-const dataSourceSelect = (t: ParentNode) => t.querySelector<HTMLSelectElement>('select[aria-label="Data source"]');
+const dataSourceSelect = (t: ParentNode) => t.querySelector<HTMLSelectElement>('select[aria-label="Top tracks source"]');
 const pressedChip = (t: ParentNode, group: string) => t.querySelector(`[aria-label="${group}"] .fp-chip[aria-pressed="true"]`)?.textContent;
 const pickChip = (t: ParentNode, group: string, label: string) => [...t.querySelectorAll<HTMLButtonElement>(`[aria-label="${group}"] .fp-chip`)].find(b => b.textContent === label)!.click();
 async function settle() { for (let i = 0; i < 20; i++) await Promise.resolve(); await tick(); }
@@ -569,11 +569,11 @@ describe("ArtistPage", () => {
     control.focus();
     expect(target.querySelector(".artist-heading h2")?.textContent).toBe(ref.name);
     expect(target.querySelectorAll(".release-card")).toHaveLength(1);
-    const rowsBefore = target.querySelectorAll(".artist-provider-menu .provider-menu-row").length;
+    const rowsBefore = target.querySelectorAll(".linked-provider-icons > *").length;
 
     await vi.advanceTimersByTimeAsync(8100);
     await settle();
-    expect(target.querySelectorAll(".artist-provider-menu .provider-menu-row").length).toBeGreaterThan(rowsBefore);
+    expect(target.querySelectorAll(".linked-provider-icons > *").length).toBeGreaterThan(rowsBefore);
     expect(target.querySelectorAll(".release-card")).toHaveLength(1);
     expect(target.querySelector(".release-card")?.textContent).toContain("2 versions");
     expect(document.activeElement).toBe(control);
@@ -584,7 +584,7 @@ describe("ArtistPage", () => {
     await vi.advanceTimersByTimeAsync(2000);
     await settle();
     expect(youtubeAttempts).toBe(2);
-    expect(target.querySelectorAll(".artist-provider-menu .provider-menu-row").length).toBeGreaterThan(rowsBefore);
+    expect(target.querySelectorAll(".linked-provider-icons > *").length).toBeGreaterThan(rowsBefore);
     expect(target.querySelectorAll(".release-card")).toHaveLength(2);
     expect(scroller.scrollTop).toBe(50);
     expect(target.textContent).not.toContain("HTTP 403");
@@ -601,25 +601,22 @@ describe("ArtistPage", () => {
       getArtistProfile: async () => profile(ref) });
     await settle();
     const menu = target.querySelector<HTMLDetailsElement>(".artist-provider-menu")!;
-    const rows = [...menu.querySelectorAll<HTMLElement>(".provider-menu-row")];
-    expect(menu.querySelector(".provider-menu-heading")?.textContent).toBe("Open in…");
-    // (a) rows carry provider names; in-app providers first, external-only (Bandcamp) last
-    expect(rows.map(row => row.querySelector(".provider-menu-main")?.textContent?.trim())).toEqual(["MusicBrainz", "Spotify", "Bandcamp"]);
-    expect(menu.textContent).not.toContain("Open source profile");
-    // (b) row click opens in app
-    rows[1]!.querySelector<HTMLButtonElement>("button.provider-menu-main")!.click();
+    const icons = target.querySelector<HTMLElement>(".linked-provider-icons")!;
+    // The header row sits under the name/meta line, not in the ⋯ menu; no duplicate "Open in…" list.
+    expect(menu.querySelector(".provider-menu-heading")).toBeNull();
+    expect(menu.querySelector(".provider-menu-row")).toBeNull();
+    expect(menu.querySelector('select[aria-label="Data source"]')).toBeNull();
+    // (a) icons carry provider names; in-app providers first, external-only (Bandcamp) last
+    expect([...icons.children].map(node => node.getAttribute("title"))).toEqual(["MusicBrainz", "Spotify", "Bandcamp"]);
+    // (b) click opens in app
+    (icons.children[1] as HTMLButtonElement).click();
     expect(onOpenArtistProvider).toHaveBeenCalledWith(spotify, "Menu Rows");
-    // (c) arrow opens the external page for that provider
-    const arrow = menu.querySelector<HTMLAnchorElement>('a[aria-label="Open MusicBrainz website"]')!;
-    expect(arrow.getAttribute("href")).toBe("https://musicbrainz.org/artist/menu-rows");
-    expect(arrow.getAttribute("title")).toBe("Open MusicBrainz website");
-    expect(arrow.target).toBe("_blank");
-    // (d) Bandcamp row is external-only: row body and arrow both link to the website
-    const bandcampMain = rows[2]!.querySelector<HTMLAnchorElement>("a.provider-menu-main")!;
-    expect(bandcampMain.getAttribute("href")).toBe("https://fixture.bandcamp.com");
-    expect(rows[2]!.querySelector("button")).toBeNull();
-    expect(rows[2]!.querySelector('a[aria-label="Open Bandcamp website"]')).not.toBeNull();
-    // (e) Manage linked sources… toggles the old Sources section
+    // (c) external-only provider is a link to the website; in-app ones are buttons
+    const bandcampLink = icons.children[2] as HTMLAnchorElement;
+    expect(bandcampLink.getAttribute("href")).toBe("https://fixture.bandcamp.com");
+    expect(bandcampLink.target).toBe("_blank");
+    expect(icons.children[0]!.tagName).toBe("BUTTON");
+    // (d) Manage linked sources… toggles the old Sources section
     const manage = menu.querySelector<HTMLElement>(".artist-source-options > summary")!;
     expect(manage.textContent).toBe("Manage linked sources…");
     expect(menu.querySelectorAll(".provider-menu-divider")).toHaveLength(1);
@@ -642,7 +639,7 @@ describe("ArtistPage", () => {
     await settle();
     expect(getArtistReleases).toHaveBeenCalledWith(storefront, null);
     expect(target.querySelectorAll(".release-card .album-title")).toHaveLength(0);
-    expect(target.querySelector('.artist-provider-menu a[href="https://fixture.bandcamp.com"]')).not.toBeNull();
+    expect(target.querySelector('.linked-provider-icons a[href="https://fixture.bandcamp.com"]')).not.toBeNull();
     expect([...target.querySelectorAll(".artist-provider-menu button")].some(button => button.textContent === "Open in Bandcamp")).toBe(false);
 
   });
@@ -977,7 +974,7 @@ describe("ArtistPage", () => {
 
     const source = dataSourceSelect(target)!;
     expect(topProviderOf(target)).toBe("youtube-music");
-    expect([...source.options].map(option => option.textContent)).toEqual(expect.arrayContaining(["Automatic", "Spotify", "YouTube Music"]));
+    expect([...source.options].map(option => option.textContent)).toEqual(expect.arrayContaining(["Automatic (YouTube Music)", "Spotify", "YouTube Music"]));
     expect(target.querySelector('[aria-label="Artist top tracks"]')?.textContent).toContain("YouTube Music track");
     expect(target.querySelector('[aria-label="Artist top tracks"]')?.textContent).not.toContain("Last.fm track");
     expect(getArtistTopTracks.mock.calls).toEqual([[youtube, null]]);
@@ -1137,14 +1134,9 @@ describe("ArtistPage", () => {
       expect(getArtistReleases).toHaveBeenCalledWith(ref, null);
       expect(target.querySelector(".release-list")?.textContent).toContain(`Title from ${ref.provider}`);
     }
-    dataSourceSelect(target)!.value = "spotify";
-    dataSourceSelect(target)!.dispatchEvent(new Event("change", { bubbles: true }));
-    await settle();
-    expect(target.querySelector(".release-list")?.textContent).toContain("Title from spotify");
-    expect(target.querySelector(".release-list")?.textContent).not.toContain("Title from youtube-music");
     openTab("Overview");
     await settle();
-    // One "Data from" choice per artist pins top tracks and the discography together.
+    // Top tracks keep the automatic provider after the choice was reset to Automatic.
     expect(topProviderOf(target)).toBe("spotify");
   });
 
@@ -1380,7 +1372,7 @@ describe("ArtistPage", () => {
     await settle();
     const menu = target.querySelector<HTMLDetailsElement>(".artist-page > .artist-heading .artist-provider-menu")!;
     const trigger = menu.querySelector("summary")!;
-    const link = menu.querySelector("a")!;
+    const link = menu.querySelector("button")!;
     menu.open = true;
     link.focus();
     expect(document.activeElement).toBe(link);
@@ -2849,7 +2841,7 @@ describe("ArtistPage compact layout (Overview · Discography · Tracks)", () => 
     expect(target.querySelector(".artist-summary")?.textContent).toContain("Group");
     expect(target.querySelector(".artist-summary")?.textContent).toContain("1990–present");
     expect(target.querySelector(".artist-aka")?.textContent).toBe("Also known as The Fixtures · Fix Art");
-    expect(target.querySelector(".linked-provider-icons")).toBeNull();
+    expect(target.querySelectorAll(".linked-provider-icons > *")).toHaveLength(1);
     const actions = target.querySelector(".artist-actions")!;
     expect(actions.querySelector('[aria-label^="Play"]')).not.toBeNull();
     expect(actions.querySelector("details.artist-provider-menu summary")).not.toBeNull();

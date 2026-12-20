@@ -692,30 +692,6 @@ import { compareTrackText } from "./lib/track-sort";
     const parts = [artist.artistType, artist.country ? territoryLabel(artist.country) : "", years, artist.artist.provider === "discogs" ? "" : artist.disambiguation].filter(Boolean);
     return (parts.length ? parts : (profile?.genres ?? []).slice(0, 3)).join(" · ");
   });
-  // "Data from" (one choice per artist, in the ⋯ menu): Automatic combines every source; a provider pins top tracks,
-  // discography, biography and photo to it wherever it has data.
-  let dataSource = $state("auto");
-  const dataSourceOptions = $derived.by(() => {
-    const present = new Set<string>([...topOptions, ...releaseProviders, ...biographyChoices.options.map(option => option.source), ...imageChoices.options.map(option => option.source)]);
-    return ["spotify", "youtube-music", "musicbrainz", "discogs"].filter(provider => present.has(provider));
-  });
-  function setDataSource(value: string) {
-    dataSource = value;
-    if (value === "auto") {
-      topChoice = null;
-      releaseProvider = artistProviderOnly && selectedArtist ? selectedArtist.artist.provider : "All sources";
-      if (sourceKey) { saveArtistSourceChoice(sourceKey, "biography", null); saveArtistSourceChoice(sourceKey, "image", null); sourceChoiceVersion++; }
-      return;
-    }
-    if (topOptions.includes(value as TopProvider)) topChoice = value as TopProvider;
-    if ((releaseProviders as string[]).includes(value)) releaseProvider = value;
-    if (sourceKey) {
-      if (biographyChoices.options.some(option => option.source === value)) saveArtistSourceChoice(sourceKey, "biography", value);
-      if (imageChoices.options.some(option => option.source === value)) saveArtistSourceChoice(sourceKey, "image", value);
-      sourceChoiceVersion++;
-    }
-  }
-  $effect(() => { void sourceKey; untrack(() => { dataSource = "auto"; }); });
   $effect(() => {
     if (section !== "releases") return;
     for (const artist of supplementalArtists) {
@@ -2362,6 +2338,18 @@ import { compareTrackText } from "./lib/track-sort";
       {#snippet details()}
         {#if artistSummary}<p class="artist-summary">{artistSummary}</p>{/if}
         {#if profile?.aliases.length}<p class="artist-aka">Also known as {profile.aliases.slice(0, 4).join(" · ")}</p>{/if}
+        {#if providerMenuRows.length}
+          <div class="linked-provider-icons" role="group" aria-label="Linked providers" data-testid="linked-provider-icons">
+            {#each providerMenuRows as { ref, inApp, url } (artistCatalogKey(ref))}
+              {@const name = providerLabel(ref.provider)}
+              {#if inApp}
+                <button type="button" title={name} aria-label={`Open ${name}`} onclick={() => void onOpenArtistProvider?.(ref, selectedArtist!.name)}><ProviderLogo provider={ref.provider === "youtube-music" ? "youtube" : ref.provider} size={16} /></button>
+              {:else}
+                <a href={url} title={name} aria-label={`Open ${name} website`} target="_blank" rel="noreferrer"><ProviderLogo provider={ref.provider === "youtube-music" ? "youtube" : ref.provider} size={16} /></a>
+              {/if}
+            {/each}
+          </div>
+        {/if}
       {/snippet}
       {#snippet actions()}
         {#if !bandcampLabel && onPlayTrack}
@@ -2379,34 +2367,10 @@ import { compareTrackText } from "./lib/track-sort";
             {/if}
             {#if mobileBack}<button type="button" data-testid="artist-page-options" onclick={requestPageOptions}>Page options…</button>{/if}
             {#if !bandcampLabel}<button type="button" data-testid="artist-note-action" onclick={editArtistNote}>{artistHasNote ? "Edit artist note" : "Add artist note"}</button>{/if}
-            {#if !bandcampLabel && dataSourceOptions.length > 1}
-              <label class="data-source-picker">Data from <select aria-label="Data source" value={dataSource} onchange={(event) => setDataSource(event.currentTarget.value)}>
-                <option value="auto">Automatic</option>{#each dataSourceOptions as option (option)}<option value={option}>{option === "auto" ? "Automatic" : providerLabel(option)}</option>{/each}
-              </select></label>
-            {/if}
-            {#if !bandcampLabel && biographyChoices.options.length > 1 && biographyChoices.selected}<label class="data-source-picker">Biography from <select aria-label="Biography source" value={biographyChoices.selected.source} onchange={(event) => chooseSource("biography", event.currentTarget.value)}>{#each biographyChoices.options as option (option.source)}<option value={option.source}>{artistSourceLabel(option.source)}</option>{/each}</select></label>{/if}
             {#if !bandcampLabel && imageChoices.options.length > 1 && imageChoices.selected}<label class="data-source-picker">Photo from <select aria-label="Photo source" value={imageChoices.selected.source} onchange={(event) => chooseSource("image", event.currentTarget.value)}>{#each imageChoices.options as option (option.source)}<option value={option.source}>{artistSourceLabel(option.source)}</option>{/each}</select></label>{/if}
             {#if !bandcampLabel}<button type="button" data-testid="artist-history-action" onclick={() => void loadSection("history")}>Listening history</button>{/if}
             {#if !bandcampLabel && onLoadLocalAssetsPage}<button type="button" data-testid="artist-library-action" onclick={() => void loadSection("local")}>In your library</button>{/if}
             {#if !bandcampLabel && artistProviderOnly && onShowMergedArtist}<button onclick={() => { releaseProvider = "All sources"; void onShowMergedArtist?.(); }}>Show merged artist</button>{/if}
-            {#if providerMenuRows.length}
-              <p class="provider-menu-heading">Open in…</p>
-              {#each providerMenuRows as { ref, inApp, url } (artistCatalogKey(ref))}
-                {@const name = providerLabel(ref.provider)}
-                <div class="provider-menu-row">
-                  {#if inApp}
-                    <button class="provider-menu-main" onclick={() => void onOpenArtistProvider?.(ref, selectedArtist!.name)}>
-                      <ProviderLogo provider={ref.provider === "youtube-music" ? "youtube" : ref.provider} size={16} /><span>{name}</span>
-                    </button>
-                  {:else}
-                    <a class="provider-menu-main" href={url} target="_blank" rel="noreferrer">
-                      <ProviderLogo provider={ref.provider === "youtube-music" ? "youtube" : ref.provider} size={16} /><span>{name}</span>
-                    </a>
-                  {/if}
-                  <a class="provider-menu-external" href={url} target="_blank" rel="noreferrer" aria-label={`Open ${name} website`} title={`Open ${name} website`}>↗</a>
-                </div>
-              {/each}
-            {/if}
             {#if !bandcampLabel && artistProviderOnly}
               {#if providerMenuRows.length}<hr class="provider-menu-divider" />{/if}
               {@render findOn()}
@@ -2461,7 +2425,7 @@ import { compareTrackText } from "./lib/track-sort";
         </button>
       {/snippet}
       {#snippet bioSection()}
-        {#if shownProfile?.biography}<section class="artist-biography" aria-label="Artist biography"><h3>Biography {#if shownProfile.biographySource}<small>· {shownProfile.biographySource}</small>{/if}{#if wikipediaPage}<a class="wikipedia-link" href={wikipediaPage} target="_blank" rel="noopener noreferrer">Wikipedia ↗</a>{/if}</h3>
+        {#if shownProfile?.biography}<section class="artist-biography" aria-label="Artist biography"><h3>Biography {#if shownProfile.biographySource}<small>· {shownProfile.biographySource}</small>{/if}{#if biographyChoices.options.length > 1 && biographyChoices.selected}<select class="quiet-source-select" aria-label="Biography source" value={biographyChoices.selected.source} onchange={(event) => chooseSource("biography", event.currentTarget.value)}>{#each biographyChoices.options as option (option.source)}<option value={option.source}>{artistSourceLabel(option.source)}</option>{/each}</select>{/if}{#if wikipediaPage}<a class="wikipedia-link" href={wikipediaPage} target="_blank" rel="noopener noreferrer">Wikipedia ↗</a>{/if}</h3>
           <p class="bio" bind:this={bioElement} class:preview={!bioExpanded}
             style:overflow={bioExpanded ? "visible" : "clip"}
             style:max-height="none">{#each biographySegments(shownProfile.biography, shownProfile.biographySource, mergeBiographyEntities(shownProfile.biographyEntities, resolvedBiography && resolvedBiography.id === biographyResolution ? resolvedBiography.names : null)) as segment}{#if segment.url}<a href={segment.url} class:unresolved={segment.unnamed}
@@ -2478,7 +2442,7 @@ import { compareTrackText } from "./lib/track-sort";
       {#if profile}{@render bioSection()}{/if}
       {#if profile || topProvider === "youtube-music"}
         <section class="top-tracks" aria-label="Artist top tracks" data-provider={topProvider}>
-        <h2 class="overview-heading">Top tracks</h2>
+        <h2 class="overview-heading">Top tracks{#if topOptions.length > 1}<span class="quiet-source"> · <select class="quiet-source-select" aria-label="Top tracks source" value={topChoice ?? "auto"} onchange={(event) => { const value = event.currentTarget.value; topChoice = value === "auto" ? null : value as TopProvider; }}><option value="auto">Automatic{topChoice ? "" : ` (${providerLabel(topProvider)})`}</option>{#each topOptions as provider (provider)}<option value={provider}>{providerLabel(provider)}</option>{/each}</select></span>{/if}</h2>
         <div class="top-tracks-meta">
         {#if failedDefaultTopRef && defaultTopProvider}
           <button type="button" onclick={() => {
@@ -2861,8 +2825,9 @@ import { compareTrackText } from "./lib/track-sort";
   .rel-chip { display: inline-flex; align-items: center; gap: .4rem; padding: 0; background: transparent; border: 0; color: inherit; min-height: 0; text-align: start; }
   button.rel-chip:hover .rel-name { text-decoration: underline; }
   .rel-avatar { display: grid; place-items: center; width: 24px; height: 24px; border-radius: 50%; background: var(--surface); font-size: .72rem; flex: none; }
-  .linked-provider-icons { display:flex; flex-wrap:nowrap; gap:.35rem; }
-  .linked-provider-icons a { display:grid; place-items:center; width:1.65rem; height:1.65rem; border-radius:50%; background:var(--surface); color:inherit; text-decoration:none; }
+  .quiet-source-select { font:inherit; font-weight:400; font-size:.8em; color:var(--muted,inherit); background:transparent; border:0; padding:0 .2em; min-height:0; cursor:pointer; }
+  .linked-provider-icons { display:flex; flex-wrap:wrap; gap:.35rem; margin-top:.35rem; }
+  .linked-provider-icons a, .linked-provider-icons button { display:grid; place-items:center; width:1.65rem; height:1.65rem; min-height:0; padding:0; border:0; border-radius:50%; background:var(--surface); color:inherit; text-decoration:none; cursor:pointer; }
   .linked-provider-icons a :global(.provider-logo) { pointer-events:none; }
   .artist-source-options { display:grid; }
 
