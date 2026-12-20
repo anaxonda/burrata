@@ -1911,6 +1911,9 @@ impl Store {
                 }
                 Self::observe_hlc(&tx, &op.hlc)?;
 
+                if op.kind == KIND_NOTE {
+                    Self::recollect_text(&tx, &device, op)?;
+                }
                 let entry_playlist = (op.kind == KIND_ENTRY)
                     .then(|| op.key.split_once('/').map(|(pid, _)| pid.to_owned()))
                     .flatten();
@@ -4720,6 +4723,79 @@ impl Store {
         Ok(Some((kind, local_key)))
     }
 
+    fn live_note(
+        conn: &Connection,
+        kind: &str,
+        local_key: &str,
+        key: &str,
+    ) -> Result<Option<Value>> {
+        conn.query_row(
+            "SELECT target_label,body,position_seconds,created_at,updated_at FROM notes
+                 WHERE target_kind=?1 AND target_key=?2",
+            params![kind, local_key],
+            |r| {
+                Ok(json!({
+                    "kind": kind, "key": key,
+                    "label": r.get::<_, String>(0)?,
+                    "body": r.get::<_, String>(1)?,
+                    "positionSeconds": r.get::<_, Option<f64>>(2)?,
+                    "createdAt": r.get::<_, String>(3)?,
+                    "updatedAt": r.get::<_, String>(4)?,
+                }))
+            },
+        )
+        .optional()
+        .map_err(err)
+    }
+
+    // A later page can arrive long after collection. Compare this one live
+    // target under the merge writer. Pending writes already have a baseline
+    // and must never be mistaken for local edits or deletions here.
+    fn recollect_text(conn: &Connection, device: &str, op: &SyncOp) -> Result<()> {
+        let kind = op.kind.as_str();
+        let key = &op.key;
+        if materialization_pending(conn, kind, key)? {
+            return Ok(());
+        }
+        let live = match kind {
+            KIND_NOTE => {
+                let Some((target, local_key)) = Self::note_target(conn, &op.payload, key)? else {
+                    return Ok(());
+                };
+                let Some((_, wire_key)) = key.split_once('|') else {
+                    return Ok(());
+                };
+                Self::live_note(conn, &target, &local_key, wire_key)?
+            }
+            _ => return Ok(()),
+        };
+        let old: Option<(String, bool, String, String)> = conn
+            .query_row(
+                "SELECT hlc,deleted,fp,payload FROM sync_records WHERE kind=?1 AND key=?2",
+                params![kind, key],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+            )
+            .optional()
+            .map_err(err)?;
+        let dead = live.is_none();
+        let fp = live
+            .as_ref()
+            .map(|p| fingerprint(kind, p))
+            .unwrap_or_default();
+        let payload = match (live, &old) {
+            (None, None) => return Ok(()),
+            (None, Some((_, true, _, _))) => return Ok(()),
+            (None, Some((_, false, _, raw))) => serde_json::from_str(raw).map_err(err)?,
+            (Some(_), Some((_, false, previous, _))) if previous == &fp => return Ok(()),
+            (Some(p), _) => p,
+        };
+        if let Some((previous, ..)) = old {
+            extend_lineage(conn, kind, key, &previous)?;
+        }
+        let hlc = Self::next_hlc(conn, device)?;
+        write_record(conn, kind, key, &hlc, device, dead, &fp, &payload)
+    }
+
     fn note_revision(conn: &Connection, kind: &str, local_key: &str) -> Result<Option<String>> {
         conn.query_row(
             "SELECT json_array(id,updated_at) FROM notes WHERE target_kind=?1 AND target_key=?2",
@@ -4785,23 +4861,8 @@ impl Store {
                 .split_once('|')
                 .map(|(_, k)| k)
                 .unwrap_or(&local_key);
-            let mut local = tx
-                .query_row(
-                    "SELECT target_label,body,position_seconds,created_at,updated_at FROM notes
-                 WHERE target_kind=?1 AND target_key=?2",
-                    params![kind, local_key],
-                    |r| {
-                        Ok(json!({
-                            "kind": kind, "key": key,
-                            "label": r.get::<_, String>(0)?,
-                            "body": r.get::<_, String>(1)?,
-                            "positionSeconds": r.get::<_, Option<f64>>(2)?,
-                            "createdAt": r.get::<_, String>(3)?,
-                            "updatedAt": r.get::<_, String>(4)?,
-                        }))
-                    },
-                )
-                .map_err(err)?;
+            let mut local =
+                Self::live_note(&tx, &kind, &local_key, key)?.ok_or("Missing live note")?;
             // A tombstone carries the old Trash payload, not a competing edit.
             if !dead {
                 if let Some(text) = loser_text(KIND_NOTE, &p) {
@@ -8660,6 +8721,46 @@ mod tests {
         assert_eq!(remaining(), 1);
         a.sync_compact().unwrap();
         assert_eq!(remaining(), 0);
+    }
+
+    #[test]
+    fn final_note_edit_after_first_page() {
+        let (_da, a) = open();
+        let (_db, b) = open();
+        for (receiver, sender, recover) in [(&a, &b, false), (&b, &a, true)] {
+            let key = if recover { "name:y" } else { "name:x" };
+            receiver
+                .set_note("artist", key, "X", "original", None)
+                .unwrap();
+            settle(receiver, sender);
+            sender.set_note("artist", key, "X", "remote", None).unwrap();
+            sender
+                .set_note("artist", "name:first", "First", key, None)
+                .unwrap();
+            sender.sync_collect().unwrap();
+            let (ops, _) = sender
+                .sync_ops_for(&receiver.sync_vv().unwrap(), &all(), 100)
+                .unwrap();
+            let (later, first): (Vec<_>, Vec<_>) = ops
+                .into_iter()
+                .partition(|op| op.key == format!("artist|{key}"));
+            assert!(!first.is_empty());
+            receiver.sync_apply(&first, &all()).unwrap();
+            receiver
+                .set_note("artist", key, "X", "local", None)
+                .unwrap();
+            let (_, touched) = receiver.sync_apply_records(&later, &all(), false).unwrap();
+            if recover {
+                assert_eq!(receiver.sync_retry_unmaterialized().unwrap(), 0);
+            } else {
+                receiver.sync_materialize(&touched).unwrap();
+            }
+            settle(receiver, sender);
+            for store in [receiver, sender] {
+                let body = store.get_note("artist", key).unwrap().unwrap().body;
+                assert!(body.contains("local") && body.contains("remote"), "{body}");
+            }
+        }
     }
 
     #[test]
