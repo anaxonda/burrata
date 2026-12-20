@@ -2112,6 +2112,10 @@ fn materialization_pending(conn: &Connection, kind: &str, key: &str) -> Result<b
 
 fn pending_marker(kind: &str, key: &str, domain_kinds: &[&str]) -> Option<String> {
     match kind {
+        KIND_PLAYLIST_SECTION_ASSIGNMENT => {
+            let (pid, _) = key.split_once('/')?;
+            Some(format!("unmat:section-assignments|{pid}"))
+        }
         KIND_ENTRY => {
             let (pid, _) = key.split_once('/')?;
             Some(format!("unmat:entries|{pid}"))
@@ -8098,5 +8102,33 @@ mod tests {
             && o.hlc > ops.iter().find(|op| op.kind == KIND_NOTE).unwrap().hlc));
         settle(&a, &b);
         assert!(b.get_note("artist", "name:x").unwrap().is_none());
+    }
+
+    #[test]
+    fn rr3_assignment_marker_commits_with_receipt() {
+        let (_d, a) = open();
+        let op = SyncOp {
+            delivery: Some(("peer".into(), 1)),
+            base: None,
+            kind: KIND_PLAYLIST_SECTION_ASSIGNMENT.into(),
+            key: "playlist/entry".into(),
+            origin: "peer".into(),
+            hlc: format_hlc(123, 1, "peer"),
+            deleted: false,
+            payload: json!({"sectionId":null}),
+        };
+        assert_eq!(
+            a.sync_apply_records(&[op], &all(), false)
+                .unwrap()
+                .0
+                .applied,
+            1
+        );
+        assert!(!a.sync_vv().unwrap().is_empty());
+        assert!(a
+            .sync_meta("unmat:section-assignments|playlist")
+            .unwrap()
+            .is_some());
+        assert_eq!(a.sync_retry_unmaterialized().unwrap(), 0);
     }
 }
