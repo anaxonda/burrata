@@ -671,6 +671,9 @@ impl ObservedAnalysis {
         else {
             return;
         };
+        if capture.budget_observer().is_none() {
+            return;
+        }
         let capture_deadline = tokio::time::Instant::now()
             + Duration::from_secs((duration.ceil() as u64).saturating_add(300));
         let Ok(mut subscription) = tap.subscribe_until_verified_end(generation, 512) else {

@@ -101,12 +101,59 @@ impl Slots {
     }
 }
 
+// Playable milliseconds, synthetic silence count and device underrun count.
+// Called on the optional worker only, never from the mixer.
+pub(crate) type Reserve = Arc<dyn Fn() -> (u64, u64, u64) + Send + Sync>;
+const POLL: Duration = Duration::from_millis(10);
+
+#[derive(Default)]
+struct Gate {
+    running: bool,
+    faults: (u64, u64),
+    recover_at: Option<std::time::Instant>,
+}
+impl Gate {
+    fn ready(
+        &mut self,
+        (ms, silence, underruns): (u64, u64, u64),
+        now: std::time::Instant,
+    ) -> bool {
+        if self.faults != (silence, underruns) {
+            self.faults = (silence, underruns);
+            self.recover_at = Some(now + Duration::from_millis(250));
+        }
+        self.running = !self.recover_at.is_some_and(|until| now < until)
+            && ms >= if self.running { 125 } else { 250 };
+        self.running
+    }
+}
+
 #[derive(Clone)]
 struct Owner {
     job: Weak<Job>,
     cancel: Arc<AtomicBool>,
+    reserve: Reserve,
+    gate: Arc<Mutex<Gate>>,
 }
 impl Owner {
+    fn ready(&self) -> bool {
+        self.gate
+            .lock()
+            .is_ok_and(|mut gate| gate.ready((self.reserve)(), std::time::Instant::now()))
+    }
+    fn wait(&self) -> bool {
+        // A drained queue at natural EOF may never refill. Do not pin
+        // the process-wide worker or its PCM indefinitely.
+        let start = std::time::Instant::now();
+        while self.active() && start.elapsed() < Duration::from_secs(30) {
+            if self.ready() {
+                return true;
+            }
+            thread::sleep(POLL);
+        }
+        false
+    }
+
     fn active(&self) -> bool {
         !self.cancel.load(Ordering::Acquire) && self.job.strong_count() != 0
     }
@@ -136,8 +183,8 @@ impl Read for Prefix {
         if pos >= self.length || buf.is_empty() {
             return Ok(0);
         }
-        for _ in 0..600 {
-            if !self.owner.active() {
+        for _ in 0..3000 {
+            if !self.owner.wait() {
                 break;
             }
             let end = self.available.load(Ordering::Acquire).min(self.length);
@@ -145,7 +192,7 @@ impl Read for Prefix {
                 let n = (end - pos).min(buf.len() as u64) as usize;
                 return self.file.read(&mut buf[..n]);
             }
-            thread::sleep(Duration::from_millis(50));
+            thread::sleep(POLL);
         }
         Err(io::ErrorKind::TimedOut.into())
     }
@@ -157,44 +204,62 @@ pub(crate) fn start(
     length: Option<u64>,
     available: Arc<AtomicU64>,
     cancel: Arc<AtomicBool>,
+    reserve: Reserve,
 ) -> Option<thread::JoinHandle<()>> {
     let file = file?;
     let length = length.filter(|n| *n > 0 && *n <= MAX_ASSET_BYTES)?;
-    let owner = Owner { job, cancel };
+    let owner = Owner {
+        job,
+        cancel,
+        reserve,
+        gate: Default::default(),
+    };
     thread::Builder::new()
         .name("burrata-stream-ahead".into())
         .spawn(move || {
             #[cfg(any(target_os = "linux", target_os = "android"))]
             // SAFETY: Linux applies priority to the calling thread only.
-            unsafe {
-                libc::setpriority(libc::PRIO_PROCESS, 0, 19);
-            }
+            let lowered = unsafe { libc::setpriority(libc::PRIO_PROCESS, 0, 19) == 0 };
             #[cfg(target_os = "macos")]
-            unsafe {
+            let lowered = unsafe {
                 unsafe extern "C" {
                     fn pthread_set_qos_class_self_np(class: u32, relative_priority: i32) -> i32;
                 }
                 const QOS_CLASS_BACKGROUND: u32 = 0x09;
-                pthread_set_qos_class_self_np(QOS_CLASS_BACKGROUND, 0);
-            }
+                pthread_set_qos_class_self_np(QOS_CLASS_BACKGROUND, 0) == 0
+            };
             #[cfg(windows)]
-            {
+            let lowered = {
                 #[link(name = "kernel32")]
                 unsafe extern "system" {
                     fn GetCurrentThread() -> *mut std::ffi::c_void;
                     fn SetThreadPriority(handle: *mut std::ffi::c_void, priority: i32) -> i32;
                 }
-                unsafe {
-                    SetThreadPriority(GetCurrentThread(), -15);
-                }
+                unsafe { SetThreadPriority(GetCurrentThread(), -15) != 0 }
+            };
+            #[cfg(not(any(
+                target_os = "linux",
+                target_os = "android",
+                target_os = "macos",
+                windows
+            )))]
+            let lowered = false;
+            if !lowered {
+                static WARN: std::sync::Once = std::sync::Once::new();
+                WARN.call_once(|| {
+                    eprintln!("Stream analysis priority unavailable, using slower pacing")
+                });
             }
             // Serialize the two PCM lanes even when tracks are rapidly skipped.
             static WORKER: Mutex<()> = Mutex::new(());
             let _worker = loop {
+                if !owner.wait() {
+                    return;
+                }
                 match WORKER.try_lock() {
                     Ok(worker) => break worker,
                     Err(std::sync::TryLockError::WouldBlock) if owner.active() => {
-                        thread::sleep(Duration::from_millis(50))
+                        thread::sleep(POLL)
                     }
                     _ => return,
                 }
@@ -208,7 +273,9 @@ pub(crate) fn start(
                 available,
                 owner: owner.clone(),
             };
-            let Some(record) = decode(reader) else { return };
+            let Some(record) = decode(reader, lowered) else {
+                return;
+            };
             if !owner.active() {
                 return;
             }
@@ -228,7 +295,7 @@ pub(crate) fn start(
         .ok()
 }
 
-fn decode(reader: Prefix) -> Option<WholeTrackAnalysis> {
+fn decode(reader: Prefix, lowered: bool) -> Option<WholeTrackAnalysis> {
     let owner = reader.owner.clone();
     let job = owner.job.upgrade()?;
     let (generation, duration, resource) = (job.generation, job.duration, job.resource.clone());
@@ -249,16 +316,23 @@ fn decode(reader: Prefix) -> Option<WholeTrackAnalysis> {
         WholeTrackCapture::new_with_waveform(generation, resource, duration, 0.0)
     }
     .ok()?;
-    let mut pcm = Vec::with_capacity(4096 * channels as usize);
+    capture.budget_pcm(ahead_pcm_limit())?;
+    let mut pcm = Vec::with_capacity(1024 * channels as usize);
     let mut frames = 0u64;
     let mut publish = 1.0;
     let mut estimate = 8.0;
     let mut grid = None;
-    while owner.active() {
+    loop {
+        if !owner.wait() {
+            return None;
+        }
         pcm.clear();
-        pcm.extend(decoder.by_ref().take(4096 * channels as usize));
+        pcm.extend(decoder.by_ref().take(1024 * channels as usize));
         if pcm.is_empty() {
             break;
+        }
+        if !owner.wait() {
+            return None;
         }
         frames += (pcm.len() / channels as usize) as u64;
         let end = frames as f64 / rate as f64;
@@ -271,10 +345,10 @@ fn decode(reader: Prefix) -> Option<WholeTrackAnalysis> {
                 interleaved: &pcm,
             })
             .ok()?;
-        if frames == (pcm.len() / channels as usize) as u64 {
-            capture.reserve_pcm()?;
-        }
         if end >= estimate && grid.is_none() && estimate <= 32.0 {
+            if !owner.wait() {
+                return None;
+            }
             grid = capture.preview_grid();
             estimate *= 2.0;
             publish = end;
@@ -288,8 +362,13 @@ fn decode(reader: Prefix) -> Option<WholeTrackAnalysis> {
             *owner.job.upgrade()?.preview.lock().ok()? = Some(preview);
             publish = end + 1.0;
         }
+        if lowered {
+            thread::yield_now();
+        } else {
+            thread::sleep(Duration::from_millis(2));
+        }
     }
-    if !owner.active()
+    if !owner.wait()
         || available.load(Ordering::Acquire) < length
         || failure.is_some_and(|f| f.lock().map_or(true, |v| v.is_some()))
     {
@@ -298,7 +377,7 @@ fn decode(reader: Prefix) -> Option<WholeTrackAnalysis> {
     drop(decoder);
     let end = frames as f64 / rate as f64;
     let now = chrono::Utc::now().to_rfc3339();
-    capture.finish_ahead(end, now, || owner.active()).ok()
+    capture.finish_ahead(end, now, || owner.wait()).ok()
 }
 
 #[cfg(test)]
@@ -327,11 +406,98 @@ mod tests {
                 file,
                 length,
                 Arc::default(),
-                Arc::default()
+                Arc::default(),
+                Arc::new(|| (500, 0, 0))
             )
             .is_none());
         }
         assert!(slots.preview(7, 32.).is_none());
+    }
+
+    #[test]
+    fn suspend_until_refilled_and_underruns_settle() {
+        let mut gate = Gate::default();
+        let now = std::time::Instant::now();
+        assert!(!gate.ready((200, 0, 0), now));
+        assert!(gate.ready((250, 0, 0), now));
+        assert!(gate.ready((150, 0, 0), now));
+        assert!(!gate.ready((124, 0, 0), now));
+        assert!(!gate.ready((200, 0, 0), now));
+        assert!(gate.ready((300, 0, 0), now));
+        assert!(!gate.ready((300, 1, 0), now));
+        let later = now + Duration::from_millis(250);
+        assert!(gate.ready((300, 1, 0), later));
+        assert!(!gate.ready((300, 1, 1), later));
+        assert!(gate.ready((300, 1, 1), later + Duration::from_millis(250)));
+    }
+
+    #[test]
+    fn cancel_during_wait() {
+        for ms in [0, 500] {
+            let slots = Slots::default();
+            slots.register(7, "fixture", resource(), 32., Weak::new(), None);
+            let cancel = Arc::new(AtomicBool::new(false));
+            let (tx, rx) = std::sync::mpsc::sync_channel(1);
+            let owner = Owner {
+                job: slots.pending(7).unwrap(),
+                cancel: cancel.clone(),
+                reserve: Arc::new(move || {
+                    let _ = tx.try_send(());
+                    (ms, 0, 0)
+                }),
+                gate: Default::default(),
+            };
+            let mut reader = Prefix {
+                file: tempfile::tempfile().unwrap(),
+                length: 100,
+                available: Arc::default(),
+                owner,
+            };
+            let worker = thread::spawn(move || reader.read(&mut [0; 8]));
+            rx.recv_timeout(Duration::from_secs(2)).unwrap();
+            let now = std::time::Instant::now();
+            cancel.store(true, Ordering::Release);
+            assert!(worker.join().unwrap().is_err());
+            eprintln!("reserve {}ms cancel to join {:?}", ms, now.elapsed());
+            assert!(now.elapsed() < Duration::from_millis(250));
+        }
+    }
+
+    #[test]
+    fn cancel_during_decode_after_first_preview() {
+        let slots = Slots::default();
+        slots.register(7, "fixture", resource(), 32., Weak::new(), None);
+        let mut file = tempfile::NamedTempFile::new().unwrap();
+        let wav = crate::native_output::tests::pcm_wav(44100, 1, 32);
+        let length = wav.len() as u64;
+        file.write_all(&wav).unwrap();
+        let cancel = Arc::new(AtomicBool::new(false));
+        let job = slots.pending(7).unwrap();
+        let (tx, rx) = std::sync::mpsc::sync_channel(1);
+        let worker = start(
+            job.clone(),
+            Some(file.reopen().unwrap()),
+            Some(length),
+            Arc::new(AtomicU64::new(length)),
+            cancel.clone(),
+            Arc::new(move || {
+                if job
+                    .upgrade()
+                    .is_some_and(|j| j.preview.lock().unwrap().is_some())
+                {
+                    let _ = tx.try_send(());
+                }
+                (500, 0, 0)
+            }),
+        )
+        .unwrap();
+        rx.recv_timeout(Duration::from_secs(45)).unwrap();
+        let now = std::time::Instant::now();
+        cancel.store(true, Ordering::Release);
+        worker.join().unwrap();
+        eprintln!("decode cancel to join {:?}", now.elapsed());
+        assert!(now.elapsed() < Duration::from_millis(500));
+        assert!(!slots.preview(7, 32.).unwrap().complete);
     }
 
     #[test]
@@ -342,6 +508,8 @@ mod tests {
         let owner = Owner {
             job: slots.pending(7).unwrap(),
             cancel: cancel.clone(),
+            reserve: Arc::new(|| (500, 0, 0)),
+            gate: Default::default(),
         };
         let worker = start(
             owner.job.clone(),
@@ -349,6 +517,7 @@ mod tests {
             Some(100),
             Arc::default(),
             cancel.clone(),
+            owner.reserve.clone(),
         )
         .unwrap();
         assert!(owner.active());
@@ -409,6 +578,7 @@ mod tests {
             Some(length),
             available.clone(),
             Arc::default(),
+            Arc::new(|| (500, 0, 0)),
         )
         .unwrap();
         let deadline = std::time::Instant::now() + Duration::from_secs(45);

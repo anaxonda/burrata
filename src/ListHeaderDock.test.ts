@@ -61,3 +61,27 @@ describe("ListHeader docking", () => {
     unmount(instance);
   });
 });
+
+it("defers both moves while editing or tabbing to a filter control", async () => {
+  vi.stubGlobal("requestAnimationFrame", (callback: FrameRequestCallback) => { callback(0); return 0; });
+  vi.spyOn(phoneLayout, "isPhone").mockReturnValue(false);
+  const instance = mount(Harness, { target: document.body, props: {} });
+  try {
+    await tick(); await tick();
+    for (const visible of [false, true]) {
+      const input = document.querySelector<HTMLInputElement>("input[type=search]")!;
+      input.focus();
+      input.value = "sample";
+      input.dispatchEvent(new Event("input", { bubbles: true }));
+      input.setSelectionRange(1, 4, "backward");
+      fire(visible); await tick(); await tick();
+      expect(document.activeElement).toBe(input);
+      expect([input.selectionStart, input.selectionEnd, input.selectionDirection]).toEqual([1, 4, "backward"]);
+      const clear = document.querySelector<HTMLButtonElement>(".filter-clear")!;
+      clear.focus(); await tick(); await tick();
+      expect(document.activeElement).toBe(clear);
+      clear.blur(); await tick(); await tick();
+      expect(document.querySelector(visible ? '[data-testid="page"] input' : '[data-testid="slot"] input')).toBeTruthy();
+    }
+  } finally { await unmount(instance); }
+});

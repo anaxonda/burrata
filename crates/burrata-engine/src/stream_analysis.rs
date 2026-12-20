@@ -11,7 +11,7 @@ use std::{
     io::Read,
     path::{Path, PathBuf},
     sync::{
-        atomic::{AtomicBool, Ordering},
+        atomic::{AtomicBool, AtomicUsize, Ordering},
         Arc,
     },
 };
@@ -356,6 +356,54 @@ pub struct PlaybackWindowProgress {
     pub cacheable: bool,
 }
 
+// Charge both mono lanes for their lifetime, including final analysis. A
+// single maximum-length observer fits even when optional work is declined.
+const MIB: usize = 1024 * 1024;
+const PCM_LIMIT: usize = 128 * MIB;
+static PCM_USED: AtomicUsize = AtomicUsize::new(0);
+
+#[derive(Debug)]
+struct PcmLease {
+    bytes: usize,
+    used: &'static AtomicUsize,
+}
+
+impl Drop for PcmLease {
+    fn drop(&mut self) {
+        self.used.fetch_sub(self.bytes, Ordering::Relaxed);
+    }
+}
+
+fn ahead_limit(available_mib: Option<usize>) -> usize {
+    // Keep at least 256 MiB free and spend at most 1/8 of remaining
+    // headroom. Unknown hosts use the conservative mobile ceiling.
+    let ceiling = if cfg!(target_os = "android") || available_mib.is_none() {
+        64
+    } else {
+        128
+    };
+    available_mib.map_or(ceiling, |mb| ceiling.min(mb.saturating_sub(256) / 8)) * MIB
+}
+
+pub(crate) fn ahead_pcm_limit() -> usize {
+    #[cfg(any(target_os = "android", target_os = "linux"))]
+    let available = std::fs::read_to_string("/proc/meminfo")
+        .ok()
+        .and_then(|info| {
+            info.lines().find_map(|line| {
+                line.strip_prefix("MemAvailable:")?
+                    .split_whitespace()
+                    .next()?
+                    .parse::<usize>()
+                    .ok()
+                    .map(|kb| kb / 1024)
+            })
+        });
+    #[cfg(not(any(target_os = "android", target_os = "linux")))]
+    let available = None;
+    ahead_limit(available)
+}
+
 /// Captures only audio already consumed by playback. The caller invokes finish
 /// only at natural end-of-track; seeks, queue changes, and dropped batches fail
 /// continuity checks and cannot produce a whole-track result.
@@ -372,6 +420,7 @@ pub struct WholeTrackCapture {
     bpm_pcm: Option<MonoDownsampler>,
     waveform_bins: Option<Vec<Option<StreamWaveformBin>>>,
     invalid: Option<AnalysisError>,
+    lease: Option<PcmLease>,
 }
 
 /// Duration provenance used only by resolver-backed whole-recording analysis.
@@ -497,6 +546,7 @@ impl WholeTrackCapture {
             bpm_pcm: None,
             waveform_bins: include_waveform.then(|| vec![None; STREAM_WAVEFORM_BINS]),
             invalid: None,
+            lease: None,
         })
     }
 
@@ -552,6 +602,33 @@ impl WholeTrackCapture {
                 BPM_PCM_RATE,
                 batch.channels,
             )?);
+            if self.lease.is_some() {
+                let counts = [
+                    self.lane_samples(KEY_PCM_RATE),
+                    self.lane_samples(BPM_PCM_RATE),
+                ];
+                for (lane, count) in [&mut self.key_pcm, &mut self.bpm_pcm]
+                    .into_iter()
+                    .flatten()
+                    .zip(counts)
+                {
+                    lane.output
+                        .try_reserve_exact(count)
+                        .map_err(|_| AnalysisError::Cancelled)?;
+                }
+            }
+        }
+        // Timestamp tolerances must not allow repeated overlaps to grow a
+        // budgeted lane past its reservation.
+        if self.lease.is_some() {
+            for lane in [&self.key_pcm, &self.bpm_pcm].into_iter().flatten() {
+                let added = (lane.output_time_units + frames as u64 * u64::from(lane.target_rate))
+                    / u64::from(lane.source_rate);
+                if added > (lane.output.capacity() - lane.output.len()) as u64 {
+                    self.invalid = Some(AnalysisError::IncompleteCapture);
+                    return Err(AnalysisError::IncompleteCapture);
+                }
+            }
         }
         self.key_pcm
             .as_mut()
@@ -595,22 +672,35 @@ impl WholeTrackCapture {
         Ok(())
     }
 
-    // Avoid geometric Vec growth (and temporary copies of long PCM lanes).
-    pub(crate) fn reserve_pcm(&mut self) -> Option<()> {
+    fn lane_samples(&self, rate: u32) -> usize {
         let seconds = self
             .duration_precision
             .maximum_duration(self.expected_duration);
-        if let Some(lane) = &mut self.key_pcm {
-            lane.output
-                .try_reserve_exact((seconds * f64::from(KEY_PCM_RATE)).ceil() as usize)
-                .ok()?;
+        // Observer timestamps allow 0.1% endpoint drift.
+        ((seconds + self.expected_duration * 0.001) * f64::from(rate)).ceil() as usize
+    }
+
+    pub(crate) fn budget_pcm(&mut self, limit: usize) -> Option<()> {
+        self.claim_pcm(&PCM_USED, limit)
+    }
+
+    fn claim_pcm(&mut self, used: &'static AtomicUsize, limit: usize) -> Option<()> {
+        if self.format.is_some() || self.lease.is_some() {
+            return None;
         }
-        if let Some(lane) = &mut self.bpm_pcm {
-            lane.output
-                .try_reserve_exact((seconds * f64::from(BPM_PCM_RATE)).ceil() as usize)
-                .ok()?;
-        }
+        let bytes =
+            (self.lane_samples(KEY_PCM_RATE) + self.lane_samples(BPM_PCM_RATE)) * size_of::<f32>();
+        used.fetch_update(Ordering::Relaxed, Ordering::Relaxed, |n| {
+            n.checked_add(bytes)
+                .filter(|sum| *sum <= limit.min(PCM_LIMIT))
+        })
+        .ok()?;
+        self.lease = Some(PcmLease { bytes, used });
         Some(())
+    }
+
+    pub(crate) fn budget_observer(&mut self) -> Option<()> {
+        self.budget_pcm(PCM_LIMIT)
     }
 
     pub(crate) fn preview_bins(&self) -> Option<Vec<Option<StreamWaveformBin>>> {
@@ -986,6 +1076,45 @@ impl StreamAnalysisCache {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn combined_capture_capacity() {
+        static USED: AtomicUsize = AtomicUsize::new(0);
+        for duration in [180., 300., 900.] {
+            let mut observer = WholeTrackCapture::new(1, resource(), duration, 0.).unwrap();
+            let mut ahead =
+                WholeTrackCapture::new_with_rounded_duration(1, resource(), duration, 0., true)
+                    .unwrap();
+            observer.claim_pcm(&USED, PCM_LIMIT).unwrap();
+            assert!(ahead.claim_pcm(&USED, ahead_limit(Some(300))).is_none());
+            let mobile = ahead.claim_pcm(&USED, ahead_limit(None)).is_some();
+            assert_eq!(mobile, duration == 180.);
+            let desktop = mobile || ahead.claim_pcm(&USED, PCM_LIMIT).is_some();
+            assert_eq!(desktop, duration != 900.);
+            let mut total = 0;
+            for capture in [&mut observer, &mut ahead] {
+                if capture.lease.is_none() {
+                    continue;
+                }
+                capture
+                    .push(PcmBatch {
+                        generation: 1,
+                        sample_rate: 44100,
+                        channels: 1,
+                        end_position_seconds: 4096. / 44100.,
+                        interleaved: &[0.; 4096],
+                    })
+                    .unwrap();
+                let bytes = (capture.key_pcm.as_ref().unwrap().output.capacity()
+                    + capture.bpm_pcm.as_ref().unwrap().output.capacity())
+                    * 4;
+                total += bytes;
+                eprintln!("{}s lane pair {} bytes", duration, bytes);
+            }
+            assert_eq!(total, USED.load(Ordering::Relaxed));
+        }
+        assert_eq!(USED.load(Ordering::Relaxed), 0);
+    }
 
     fn resource() -> AnalysisResource {
         AnalysisResource::Stream {

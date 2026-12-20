@@ -127,6 +127,9 @@
     let frame = 0;
     const evaluate = () => {
       frame = 0;
+      // Moving the snippet replaces its DOM. Keep the input (including IME
+      // and selection) and all its controls alive until focus leaves the bar.
+      if (barEl?.contains(document.activeElement)) return;
       // Undocked, the sticky element is measured; docked, the spacer (or its wrapper, now static) holds the same place.
       const el = !sticky || sticky.el === barEl || !sticky.el.isConnected ? anchor : sticky.el;
       if (!el) return;
@@ -152,12 +155,18 @@
     const scroller: HTMLElement | Window = root ?? window;
     scroller.addEventListener("scroll", schedule, { passive: true });
     if (!root) document.addEventListener("scroll", onAnyScroll, { capture: true, passive: true });
+    const bar = barEl;
+    const onFocusOut = (event: FocusEvent) => {
+      if (!(event.relatedTarget instanceof Node && bar?.contains(event.relatedTarget))) schedule();
+    };
+    bar?.addEventListener("focusout", onFocusOut);
     window.addEventListener("resize", schedule);
     schedule();
     return () => {
       if (frame) cancelAnimationFrame(frame);
       scroller.removeEventListener("scroll", schedule);
       document.removeEventListener("scroll", onAnyScroll, true);
+      bar?.removeEventListener("focusout", onFocusOut);
       window.removeEventListener("resize", schedule);
     };
   });

@@ -387,6 +387,32 @@ impl Default for StreamRuntimeStats {
     }
 }
 impl StreamRuntimeStats {
+    fn playback_reserve(
+        self: &Arc<Self>,
+        generation: u64,
+        active: Arc<AtomicU64>,
+        consumed: Arc<AtomicU64>,
+        stalled: Arc<AtomicBool>,
+        samples_per_second: u64,
+    ) -> crate::stream_ahead::Reserve {
+        let stats = self.clone();
+        Arc::new(move || {
+            let current = active.load(Ordering::Acquire) == generation;
+            let produced = stats.pcm_produced_samples.load(Ordering::Relaxed);
+            let played = consumed.load(Ordering::Relaxed);
+            let ms = if current && played > 0 && !stalled.load(Ordering::Relaxed) {
+                produced.saturating_sub(played).saturating_mul(1000) / samples_per_second.max(1)
+            } else {
+                0
+            };
+            (
+                ms,
+                stats.synthetic_silence_samples.load(Ordering::Relaxed),
+                crate::output_buffer::underrun_count(),
+            )
+        })
+    }
+
     fn ms(&self) -> u64 {
         self.origin.elapsed().as_millis().min(u64::MAX as u128 - 1) as u64
     }
@@ -697,7 +723,10 @@ impl Source for NativeDecoder {
 /// Only the decode worker takes `decoder`; the audio callback never locks it.
 #[derive(Default)]
 pub struct DecoderSession {
-    ahead: std::sync::OnceLock<std::sync::Weak<crate::stream_ahead::Job>>,
+    ahead: std::sync::OnceLock<(
+        std::sync::Weak<crate::stream_ahead::Job>,
+        crate::stream_ahead::Reserve,
+    )>,
     decode_thread_finished: AtomicBool,
     #[cfg(any(test, feature = "test-support"))]
     force_legacy_opus_probe: AtomicBool,
@@ -2242,9 +2271,6 @@ fn start_playback_with_reserve_policy_and_gain(
     let source_rate = Arc::new(std::sync::atomic::AtomicU32::new(output_rate));
     let source_channels = Arc::new(std::sync::atomic::AtomicU32::new(output_channels as u32));
     let cancel = Arc::new(AtomicBool::new(false));
-    if let Some(job) = tap.ahead.pending(generation) {
-        let _ = decoder_session.ahead.set(job);
-    }
     decoder_session.bind(&cancel);
     let worker_session = decoder_session.clone();
     let (activation_tx, activation_rx) = std_mpsc::channel();
@@ -2253,6 +2279,16 @@ fn start_playback_with_reserve_policy_and_gain(
     let incomplete_end = Arc::new(AtomicBool::new(false));
     let incomplete_end_for_decoder = incomplete_end.clone();
     let active_generation = Arc::new(AtomicU64::new(generation));
+    if let Some(job) = tap.ahead.pending(generation) {
+        let reserve = decoder_session.stream_stats.playback_reserve(
+            generation,
+            active_generation.clone(),
+            samples.clone(),
+            buffering.clone(),
+            u64::from(output_rate) * u64::from(output_channels),
+        );
+        let _ = decoder_session.ahead.set((job, reserve));
+    }
     let activation_gate = new_activation_gate();
     let base_position_bits = Arc::new(AtomicU64::new(base_position.to_bits()));
     let duration_bits = Arc::new(AtomicU64::new(f64::NAN.to_bits()));
@@ -2483,7 +2519,14 @@ fn append_source(
     });
     let decoder_session = Arc::new(DecoderSession::default());
     if let Some(job) = tap.ahead.pending(generation) {
-        let _ = decoder_session.ahead.set(job);
+        let reserve = decoder_session.stream_stats.playback_reserve(
+            generation,
+            active_generation.clone(),
+            samples_played.clone(),
+            buffering.clone(),
+            u64::from(output_rate) * u64::from(output_channels),
+        );
+        let _ = decoder_session.ahead.set((job, reserve));
     }
     decoder_session.bind(&cancel);
     let worker_session = decoder_session.clone();
@@ -3748,7 +3791,7 @@ pub fn decode_with_session_and_diagnostics(
             )?;
             let (reader, byte_len, content_type, range_total, received, local, prefix, ahead) =
                 reader;
-            if let Some(job) = ahead {
+            if let Some((job, reserve)) = ahead {
                 let stop = cancelled.clone();
                 ahead_start = Some(move || {
                     let _ = crate::stream_ahead::start(
@@ -3757,6 +3800,7 @@ pub fn decode_with_session_and_diagnostics(
                         byte_len,
                         prefix,
                         stop,
+                        reserve,
                     );
                 });
             }
@@ -4068,8 +4112,7 @@ pub fn decode_with_session_and_diagnostics(
                 .stream_stats
                 .pcm_produced_samples
                 .store(sent_samples, Ordering::Relaxed);
-            // Give playback the first quarter second of PCM before starting
-            // any competing decoder. Never run this on the mixer callback.
+            // Avoid spawning early. The worker checks remaining playable PCM.
             if sent_samples >= u64::from(output_rate) * u64::from(output_channels) / 4 {
                 if let Some(start) = ahead_start.take() {
                     start();
@@ -6113,6 +6156,25 @@ pub(crate) mod tests {
             phase(kind_name, "case_done");
         }
         phase("all", "child_done");
+    }
+
+    #[test]
+    fn stream_ahead_counts_only_unplayed_active_pcm() {
+        let stats = Arc::new(StreamRuntimeStats::default());
+        let active = Arc::new(AtomicU64::new(6));
+        let played = Arc::new(AtomicU64::new(96000));
+        let stalled = Arc::new(AtomicBool::new(false));
+        let reserve =
+            stats.playback_reserve(7, active.clone(), played.clone(), stalled.clone(), 96000);
+        stats.pcm_produced_samples.store(120000, Ordering::Relaxed);
+        assert_eq!(reserve().0, 0);
+        active.store(7, Ordering::Release);
+        assert_eq!(reserve().0, 250);
+        stalled.store(true, Ordering::Relaxed);
+        assert_eq!(reserve().0, 0);
+        stalled.store(false, Ordering::Relaxed);
+        played.store(119040, Ordering::Relaxed);
+        assert_eq!(reserve().0, 10);
     }
 
     #[test]
