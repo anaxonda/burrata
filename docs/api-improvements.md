@@ -12,6 +12,7 @@ Format: `- [area] problem → proposed fix (found by, date)`
 
 ## Open
 
+- [sync] The conflict log only describes retained second texts. A local note saved during a pending deletion can survive without a visible explanation → distinguish a recovered edit from a two-text merge in sync status and the device UI (Codex, 2026-12-20).
 - [library] `get_folder_index_status` counts replacements as additions, so callers cannot tell when a legacy file lacked audio identity evidence → report replacement and unknown-identity counts without exposing paths (Codex, 2026-12-20)
 
 - [downloads] download_jobs / list_download_operations carry no origin device or server, so a synced view cannot say where a download runs → add originDevice and server fields (assigned to the downloads agent; found by the junco agent, 2026-12-13)

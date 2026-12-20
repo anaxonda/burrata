@@ -1461,6 +1461,9 @@ impl Store {
                 &fingerprint(kind, &payload),
                 &payload,
             )?;
+            if kind == KIND_NOTE {
+                Self::schedule_note(&tx, key, &payload)?;
+            }
             tx.commit().map_err(err)?;
             payload
         };
@@ -1907,7 +1910,11 @@ impl Store {
                             meta_set(&tx, &format!("entries-base|{pid}"), &base)?;
                         }
                     }
-                    meta_set(&tx, &marker, "1")?;
+                    if op.kind == KIND_NOTE {
+                        Self::schedule_note(&tx, &op.key, &op.payload)?;
+                    } else {
+                        meta_set(&tx, &marker, "1")?;
+                    }
                 }
                 if let Some((text, name)) = losing_text {
                     Self::keep_both_texts(&tx, &op.kind, &op.key, &text, &name, &device)?;
@@ -1940,17 +1947,9 @@ impl Store {
             )
             .map_err(err)?;
         let mut payload: Value = serde_json::from_str(&winner).map_err(err)?;
-        let field = if kind == KIND_NOTE { "body" } else { "note" };
-        let current = payload[field].as_str().unwrap_or_default().to_owned();
-        let label = payload["label"]
-            .as_str()
-            .or_else(|| payload["name"].as_str())
-            .unwrap_or_default()
-            .to_owned();
-        if current.contains(loser.trim()) {
+        if !Self::append_conflict_text(conn, kind, key, &mut payload, loser, device)? {
             return Ok(false);
         }
-        payload[field] = json!(format!("{current}\n\nNote (from {device}):\n{loser}"));
         let hlc = Self::next_hlc(conn, me)?;
         write_record(
             conn,
@@ -1963,7 +1962,34 @@ impl Store {
             &payload,
         )?;
         meta_set(conn, &base_meta_key(kind, key), &previous)?;
-        meta_set(conn, &format!("unmat:{kind}|{key}"), "1")?;
+        if kind == KIND_NOTE {
+            Self::schedule_note(conn, key, &payload)?;
+        } else {
+            meta_set(conn, &format!("unmat:{kind}|{key}"), "1")?;
+        }
+        Ok(true)
+    }
+
+    // Called within the transaction that publishes the combined payload.
+    fn append_conflict_text(
+        conn: &Connection,
+        kind: &str,
+        key: &str,
+        payload: &mut Value,
+        loser: &str,
+        device: &str,
+    ) -> Result<bool> {
+        let field = if kind == KIND_NOTE { "body" } else { "note" };
+        let current = payload[field].as_str().unwrap_or_default().to_owned();
+        let label = payload["label"]
+            .as_str()
+            .or_else(|| payload["name"].as_str())
+            .unwrap_or_default()
+            .to_owned();
+        if current.contains(loser.trim()) {
+            return Ok(false);
+        }
+        payload[field] = json!(format!("{current}\n\nNote (from {device}):\n{loser}"));
         conn.execute(
             "INSERT INTO sync_conflicts(at,kind,key,label,other_device,kept_both) VALUES(?1,?2,?3,?4,?5,?6)",
             params![
@@ -3801,8 +3827,8 @@ impl Store {
                 self.sync_reconcile_favorites().is_ok(),
             );
         }
-        for (_, key, dead, payload) in of(KIND_NOTE) {
-            note(KIND_NOTE, key, self.apply_note(*dead, payload, key)?);
+        for (_, key, _, _) in of(KIND_NOTE) {
+            self.apply_note(key)?;
         }
         for pid in &playlists {
             self.replay_entry_notes(pid)?;
@@ -4639,7 +4665,7 @@ impl Store {
             if !old_entries.contains(entry) {
                 tx.execute(
                     "INSERT OR IGNORE INTO sync_meta(key,value)
-                    SELECT 'unmat:'||kind||'|'||key,'1' FROM sync_records
+                    SELECT 'unmat:'||kind||'|'||key,'absent' FROM sync_records
                     WHERE kind=?1 AND key=?2 AND deleted=0",
                     params![KIND_NOTE, format!("playlist_entry|{pid}/{entry}")],
                 )
@@ -4655,19 +4681,22 @@ impl Store {
         finish(tx)
     }
 
-    fn apply_note(&self, dead: bool, p: &Value, record_key: &str) -> Result<bool> {
+    fn note_target(
+        conn: &Connection,
+        p: &Value,
+        record_key: &str,
+    ) -> Result<Option<(String, String)>> {
         let (kind, key) = match (p["kind"].as_str(), p["key"].as_str()) {
             (Some(k), Some(v)) => (k.to_owned(), v.to_owned()),
             _ => match record_key.split_once('|') {
                 Some((k, v)) => (k.to_owned(), v.to_owned()),
-                None => return Ok(true),
+                None => return Ok(None),
             },
         };
         let mut local_key = key.clone();
-        let conn = self.lock_connection()?;
         if kind == "playlist_entry" {
             let Some((pid, entry)) = key.rsplit_once('/') else {
-                return Ok(true);
+                return Ok(None);
             };
             let occ: Option<String> = conn
                 .query_row(
@@ -4682,38 +4711,141 @@ impl Store {
             let Some(occ) = occ else {
                 // Only a missing live occurrence is deferred. SQL failures
                 // remain errors and the durable marker is left for retry.
-                return Ok(dead);
+                return Ok(None);
             };
             local_key = format!("{pid}/{occ}");
         }
-        if dead {
-            conn.execute(
+        Ok(Some((kind, local_key)))
+    }
+
+    fn note_revision(conn: &Connection, kind: &str, local_key: &str) -> Result<Option<String>> {
+        conn.query_row(
+            "SELECT json_array(id,updated_at) FROM notes WHERE target_kind=?1 AND target_key=?2",
+            params![kind, local_key],
+            |r| r.get(0),
+        )
+        .optional()
+        .map_err(err)
+    }
+
+    // The marker itself stores the revision. Keep the first baseline across
+    // subsequent incoming writes until the live write and retirement commit.
+    fn schedule_note(conn: &Connection, key: &str, payload: &Value) -> Result<()> {
+        let marker = format!("unmat:{KIND_NOTE}|{key}");
+        if meta_get(conn, &marker)?.is_none() {
+            let revision = match Self::note_target(conn, payload, key)? {
+                Some((kind, local_key)) => Self::note_revision(conn, &kind, &local_key)?,
+                None => None,
+            };
+            meta_set(conn, &marker, revision.as_deref().unwrap_or("absent"))?;
+        }
+        Ok(())
+    }
+
+    fn apply_note(&self, record_key: &str) -> Result<()> {
+        let mut conn = self.lock_connection()?;
+        let tx = conn.transaction().map_err(err)?;
+        let marker = format!("unmat:{KIND_NOTE}|{record_key}");
+        let Some(base) = meta_get(&tx, &marker)? else {
+            return Ok(());
+        };
+        // Re-read under the writer. A previous replay may already have
+        // consumed this marker or a later merge may have replaced the record.
+        let (dead, raw, previous, origin): (bool, String, String, String) = tx
+            .query_row(
+                "SELECT deleted,payload,hlc,origin FROM sync_records WHERE kind=?1 AND key=?2",
+                params![KIND_NOTE, record_key],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+            )
+            .map_err(err)?;
+        let p: Value = serde_json::from_str(&raw).map_err(err)?;
+        let Some((kind, local_key)) = Self::note_target(&tx, &p, record_key)? else {
+            if dead {
+                tx.execute("DELETE FROM sync_meta WHERE key=?1", [marker])
+                    .map_err(err)?;
+                tx.commit().map_err(err)?;
+            }
+            return Ok(());
+        };
+        // Legacy markers ("1") have no reliable baseline. Preserve any
+        // extant text in that case too, including a recreated row with a new ID.
+        if Self::note_revision(&tx, &kind, &local_key)?.is_some_and(|rev| rev != base) {
+            let device = sync_device_id_in(&tx)?;
+            let key = record_key
+                .split_once('|')
+                .map(|(_, k)| k)
+                .unwrap_or(&local_key);
+            let mut local = tx
+                .query_row(
+                    "SELECT target_label,body,position_seconds,created_at,updated_at FROM notes
+                 WHERE target_kind=?1 AND target_key=?2",
+                    params![kind, local_key],
+                    |r| {
+                        Ok(json!({
+                            "kind": kind, "key": key,
+                            "label": r.get::<_, String>(0)?,
+                            "body": r.get::<_, String>(1)?,
+                            "positionSeconds": r.get::<_, Option<f64>>(2)?,
+                            "createdAt": r.get::<_, String>(3)?,
+                            "updatedAt": r.get::<_, String>(4)?,
+                        }))
+                    },
+                )
+                .map_err(err)?;
+            // A tombstone carries the old Trash payload, not a competing edit.
+            if !dead {
+                if let Some(text) = loser_text(KIND_NOTE, &p) {
+                    let name = device_name_in(&tx, &origin)?;
+                    if Self::append_conflict_text(
+                        &tx, KIND_NOTE, record_key, &mut local, &text, &name,
+                    )? {
+                        tx.execute(
+                            "UPDATE notes SET body=?1 WHERE target_kind=?2 AND target_key=?3",
+                            params![local["body"].as_str(), kind, local_key],
+                        )
+                        .map_err(err)?;
+                    }
+                }
+            }
+            let hlc = Self::next_hlc(&tx, &device)?;
+            write_record(
+                &tx,
+                KIND_NOTE,
+                record_key,
+                &hlc,
+                &device,
+                false,
+                &fingerprint(KIND_NOTE, &local),
+                &local,
+            )?;
+            meta_set(&tx, &base_meta_key(KIND_NOTE, record_key), &previous)?;
+        } else if dead {
+            tx.execute(
                 "DELETE FROM notes WHERE target_kind=?1 AND target_key=?2",
                 params![kind, local_key],
             )
             .map_err(err)?;
-            return Ok(true);
+        } else if notes::is_note_kind(&kind) {
+            tx.execute(
+                "INSERT INTO notes(id,target_kind,target_key,target_label,body,position_seconds,created_at,updated_at)
+                 VALUES(?1,?2,?3,?4,?5,?6,?7,?8)
+                 ON CONFLICT(target_kind,target_key) DO UPDATE SET target_label=?4,body=?5,position_seconds=?6,created_at=?7,updated_at=?8",
+                params![
+                    uuid::Uuid::new_v4().to_string(),
+                    kind,
+                    local_key,
+                    p["label"].as_str().unwrap_or_default(),
+                    p["body"].as_str().unwrap_or_default(),
+                    p["positionSeconds"].as_f64(),
+                    p["createdAt"].as_str().unwrap_or_default(),
+                    p["updatedAt"].as_str().unwrap_or_default(),
+                ],
+            )
+            .map_err(err)?;
         }
-        if !notes::is_note_kind(&kind) {
-            return Ok(true);
-        }
-        conn.execute(
-            "INSERT INTO notes(id,target_kind,target_key,target_label,body,position_seconds,created_at,updated_at)
-             VALUES(?1,?2,?3,?4,?5,?6,?7,?8)
-             ON CONFLICT(target_kind,target_key) DO UPDATE SET target_label=?4,body=?5,position_seconds=?6,created_at=?7,updated_at=?8",
-            params![
-                uuid::Uuid::new_v4().to_string(),
-                kind,
-                local_key,
-                p["label"].as_str().unwrap_or_default(),
-                p["body"].as_str().unwrap_or_default(),
-                p["positionSeconds"].as_f64(),
-                p["createdAt"].as_str().unwrap_or_default(),
-                p["updatedAt"].as_str().unwrap_or_default(),
-            ],
-        )
-        .map_err(err)?;
-        Ok(true)
+        tx.execute("DELETE FROM sync_meta WHERE key=?1", [marker])
+            .map_err(err)?;
+        tx.commit().map_err(err)
     }
 }
 
@@ -4988,6 +5120,89 @@ mod tests {
                 ["fixture:3", "fixture:5", "fixture:1"]
             );
         }
+    }
+
+    #[test]
+    fn recovery_pending_note_conflict_rolls_back_with_marker() {
+        let (_da, a) = open();
+        let (_db, b) = open();
+        b.set_note("artist", "name:x", "X", "incoming", None)
+            .unwrap();
+        b.sync_collect().unwrap();
+        let (ops, _) = b.sync_ops_for(&a.sync_vv().unwrap(), &all(), 100).unwrap();
+        a.sync_apply_records(&ops, &all(), false).unwrap();
+        a.set_note("artist", "name:x", "X", "local", None).unwrap();
+        a.lock_connection()
+            .unwrap()
+            .execute_batch(
+                "CREATE TEMP TRIGGER interrupt BEFORE DELETE ON sync_meta
+             WHEN old.key LIKE 'unmat:note|%'
+             BEGIN SELECT RAISE(ABORT,'interrupted'); END;",
+            )
+            .unwrap();
+        a.sync_retry_unmaterialized().unwrap_err();
+        assert_eq!(a.sync_conflict_log(10).unwrap().0, 0);
+        assert_eq!(
+            a.get_note("artist", "name:x").unwrap().unwrap().body,
+            "local"
+        );
+        a.lock_connection()
+            .unwrap()
+            .execute_batch("DROP TRIGGER interrupt")
+            .unwrap();
+        assert_eq!(a.sync_retry_unmaterialized().unwrap(), 0);
+        let body = a.get_note("artist", "name:x").unwrap().unwrap().body;
+        assert!(body.contains("local") && body.contains("incoming"));
+        assert_eq!(a.sync_conflict_log(10).unwrap().0, 1);
+    }
+
+    #[test]
+    fn recovery_pending_entry_note_edit() {
+        pending_entry_note(false);
+    }
+
+    #[test]
+    fn recovery_pending_entry_note_recreated_after_tombstone() {
+        pending_entry_note(true);
+    }
+
+    fn pending_entry_note(delete: bool) {
+        let (_da, a, _db, b, pid) = synced_playlist_pair();
+        let key = |store: &Store| {
+            notes::entry_note_key(
+                &pid,
+                &store.list_playlist_occurrences(&pid).unwrap()[0].occurrence_id,
+            )
+        };
+        let kind = "playlist_entry";
+        a.set_note(kind, &key(&a), "X", "original", None).unwrap();
+        settle(&a, &b);
+        if delete {
+            b.delete_note(kind, &key(&b)).unwrap();
+        } else {
+            b.set_note(kind, &key(&b), "X", "incoming", None).unwrap();
+        }
+        merge_fourth(&a, &b, &pid);
+        assert!(a
+            .sync_unmaterialized()
+            .unwrap()
+            .iter()
+            .any(|m| m.starts_with("unmat:note|")));
+        if delete {
+            a.delete_note(kind, &key(&a)).unwrap();
+        }
+        a.set_note(kind, &key(&a), "X", "local", None).unwrap();
+        a.sync_collect().unwrap();
+        let body = a.get_note(kind, &key(&a)).unwrap().unwrap().body;
+        assert!(body.contains("local"), "{body}");
+        if delete {
+            assert_eq!(body, "local");
+        } else {
+            assert!(body.contains("incoming"), "{body}");
+            assert_eq!(a.sync_conflict_log(10).unwrap().0, 1);
+        }
+        settle(&a, &b);
+        assert_eq!(b.get_note(kind, &key(&b)).unwrap().unwrap().body, body);
     }
 
     #[test]
