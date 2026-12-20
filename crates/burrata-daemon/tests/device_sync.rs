@@ -159,7 +159,7 @@ async fn sync_all(nodes: &[&Node]) {
     }
 }
 
-/// A protocol 2 receipt is scoped to the sending hop, stream and original author.
+/// A delivery receipt is scoped to the sending hop, stream and original author.
 fn receipt(receiver: &Node, sender: &Node, stream: &str, origin: &Node) -> i64 {
     let sender_id = sender.sync().device_id().unwrap();
     let origin_id = origin.sync().device_id().unwrap();
@@ -1984,7 +1984,7 @@ async fn a_clock_warning_does_not_mark_an_active_link_offline() {
     let reply = client
         .call_tool(
             "device_sync_peer",
-            json!({"op":"exchange_v2","from": desktop_id,"vv":{"@library-enabled":"~1"},"ops":[far]}),
+            json!({"op":"exchange_v3","from": desktop_id,"vv":{"@library-enabled":"~1"},"ops":[far]}),
         )
         .await;
     assert!(reply.is_ok());
@@ -1996,7 +1996,7 @@ async fn a_clock_warning_does_not_mark_an_active_link_offline() {
     client
         .call_tool(
             "device_sync_peer",
-            json!({"op":"exchange_v2","from": desktop_id,"vv":{"@library-enabled":"~1"},"ops":[]}),
+            json!({"op":"exchange_v3","from": desktop_id,"vv":{"@library-enabled":"~1"},"ops":[]}),
         )
         .await
         .unwrap();

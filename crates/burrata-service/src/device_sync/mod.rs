@@ -67,7 +67,7 @@ fn blocked_reason(
     None
 }
 
-pub const PROTOCOL: u32 = 2;
+pub const PROTOCOL: u32 = 3;
 const BATCH: usize = 500;
 const CODE_TTL: Duration = Duration::from_secs(600);
 const MAX_ATTEMPTS: u32 = 5;
@@ -1396,12 +1396,14 @@ impl DeviceSyncService {
                     "proof": keys.sign(&hello_message(&challenge, &id, self.hub, seq)),
                 }))
             }
-            "request" | "confirm" | "exchange" => Err(fail(
-                "the other device runs an incompatible sync version; update it",
-            )),
-            "request_v2" => self.peer_request(&caller, &args),
-            "confirm_v2" => self.peer_confirm(&caller, &args),
-            "exchange_v2" => self.peer_exchange(&caller, &args).await,
+            "request" | "confirm" | "exchange" | "request_v2" | "confirm_v2" | "exchange_v2" => {
+                Err(fail(
+                    "the other device runs an incompatible sync version; update it",
+                ))
+            }
+            "request_v3" => self.peer_request(&caller, &args),
+            "confirm_v3" => self.peer_confirm(&caller, &args),
+            "exchange_v3" => self.peer_exchange(&caller, &args).await,
             "hubs" => self.peer_hubs(&caller, &args).await,
             "admit" => self.peer_admit(&caller, &args),
             "receive_hub" => self.peer_receive_hub(&caller, &args).await,
@@ -1674,7 +1676,7 @@ impl DeviceSyncService {
         let reply = client
             .call_tool(
                 "device_sync_peer",
-                json!({"op":"confirm_v2","deviceId": self.device_id()?,"proof":"admitted",
+                json!({"op":"confirm_v3","deviceId": self.device_id()?,"proof":"admitted",
                     "endorsement": self.keys()?.sign(&endorse_message(&hub_id, &hub_pubkey, &hub_sigkey))}),
             )
             .await
@@ -2018,7 +2020,7 @@ impl DeviceSyncService {
             progress.map_err(fail)?;
         }
         inline(|| self.note_skew(&id, outcome.skewed > 0));
-        // v2 begins with a permissions probe. Membership may arrive on any page.
+        // Exchange begins with a permissions probe. Membership may arrive on any page.
         if first || membership_in {
             inline(|| {
                 self.apply_removals();
@@ -2242,7 +2244,7 @@ impl DeviceSyncService {
         let id = self.device_id()?;
         let seq = self.my_seq();
         Ok(
-            json!({"op":"request_v2","deviceId": id,"name": self.own_name(),
+            json!({"op":"request_v3","deviceId": id,"name": self.own_name(),
             "categories": categories,"nonce": nonce,
             "pubkey": keys.public_hex(), "sigkey": keys.sign_public_hex(),
             "hub": self.hub, "seq": seq,
@@ -2387,7 +2389,7 @@ impl DeviceSyncService {
         let reply = client
             .call_tool(
                 "device_sync_peer",
-                json!({"op":"confirm_v2","deviceId": self.device_id()?,"proof": if admitted && code.trim().is_empty() { "admitted".to_owned() } else { proof(&nonce, code.trim()) },
+                json!({"op":"confirm_v3","deviceId": self.device_id()?,"proof": if admitted && code.trim().is_empty() { "admitted".to_owned() } else { proof(&nonce, code.trim()) },
                     "endorsement": self.keys()?.sign(&endorse_message(&peer_id, &proven.pubkey, &proven.sigkey))}),
             )
             .await
@@ -2759,7 +2761,7 @@ impl DeviceSyncService {
             finish_sync_fixture_phase(prepare_probe, round, "collect_select");
             let ops_sent = ops.len();
             let message =
-                json!({"op":"exchange_v2","from": me,"vv": our_vv,"ops": ops,"continue":!first});
+                json!({"op":"exchange_v3","from": me,"vv": our_vv,"ops": ops,"continue":!first});
             let called = Instant::now();
             let request_probe = sync_fixture_phase(sample, round, "request");
             let reply = client
