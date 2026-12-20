@@ -712,8 +712,8 @@ impl WholeTrackCapture {
         self.waveform_bins.clone()
     }
 
-    pub(crate) fn preview_grid(&self) -> Option<BeatGridMeasurement> {
-        burrata_providers::media::beat_grid_from_pcm(self.key_pcm.as_ref()?.output())
+    pub(crate) fn preview_grid(&self,active:&dyn Fn()->bool) -> Option<BeatGridMeasurement> {
+        burrata_providers::media::beat_grid_while(self.key_pcm.as_ref()?.output(),active)
             .filter(|grid| grid.validate(self.expected_duration).is_ok())
     }
 
@@ -760,7 +760,7 @@ impl WholeTrackCapture {
         self,
         end: f64,
         now: String,
-        active: impl Fn() -> bool,
+        active: impl Fn() -> bool + Sync,
     ) -> Result<WholeTrackAnalysis, AnalysisError> {
         let rounded = self.duration_precision == StreamDurationPrecision::RoundedToSecond;
         self.finish_inner(end, now, rounded, active)
@@ -771,7 +771,7 @@ impl WholeTrackCapture {
         natural_end_position: f64,
         measured_at: String,
         use_measured_duration: bool,
-        active: impl Fn() -> bool,
+        active: impl Fn() -> bool + Sync,
     ) -> Result<WholeTrackAnalysis, AnalysisError> {
         if let Some(error) = self.invalid {
             return Err(error);
@@ -800,15 +800,15 @@ impl WholeTrackCapture {
             self.expected_duration
         };
         // The 22.05 kHz mono key stream is burrata-tempo's native input: derive the beat grid of this audio content from it.
-        let beat_grid = burrata_providers::media::beat_grid_from_pcm(&key_pcm.output)
+        let beat_grid = burrata_providers::media::beat_grid_while(&key_pcm.output,&active)
             .filter(|grid| grid.validate(analysis_duration).is_ok());
         if !active() {
             return Err(AnalysisError::Cancelled);
         }
-        let (bpm, key) = burrata_providers::media::analyze_resampled_mono_pcm(
-            crate::key_analyzer::native().as_ref(),
+        let (bpm, key) = burrata_providers::media::analyze_pcm_while(
+            &crate::key_analyzer::CancellableKey(&active),
             &bpm_pcm,
-            &key_pcm.output,
+            &key_pcm.output,&active,
         );
         if !active() {
             return Err(AnalysisError::Cancelled);

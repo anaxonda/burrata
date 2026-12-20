@@ -485,7 +485,7 @@ fn decode(reader: Prefix, lowered: bool) -> Option<WholeTrackAnalysis> {
             if !owner.wait() {
                 return None;
             }
-            grid = capture.preview_grid();
+            grid = capture.preview_grid(&||owner.wait());
             estimate *= 2.0;
             publish = end;
         }
