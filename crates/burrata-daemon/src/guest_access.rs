@@ -881,8 +881,11 @@ mod tests {
         assert_eq!(p.spotify, SpotifyAccess::Off);
         assert_eq!(p.youtube, YoutubeAccess::Off);
         // Fields missing from an already stored policy still fall back to the minimal guest.
-        let stored: GuestPermissions = serde_json::from_value(serde_json::json!({"requireCode": true})).unwrap();
-        assert!(!stored.search_online && !stored.browser_playlists && stored.library_access.is_none());
+        let stored: GuestPermissions =
+            serde_json::from_value(serde_json::json!({"requireCode": true})).unwrap();
+        assert!(
+            !stored.search_online && !stored.browser_playlists && stored.library_access.is_none()
+        );
     }
 
     use super::*;

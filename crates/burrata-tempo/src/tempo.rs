@@ -45,11 +45,18 @@ impl TempoAnalysis {
     /// Per-beat storage: (first beat ms, millisecond deltas between consecutive cleaned beats). Deltas come from the rounded absolute
     /// times, so rounding never accumulates. None when fewer than two beats.
     pub fn beat_deltas_ms(&self) -> Option<(u32, Vec<u16>)> {
-        let ms: Vec<u32> = self.cleaned_beats().iter().map(|b| (b * 1000.0).round().max(0.0) as u32).collect();
+        let ms: Vec<u32> = self
+            .cleaned_beats()
+            .iter()
+            .map(|b| (b * 1000.0).round().max(0.0) as u32)
+            .collect();
         if ms.len() < 2 {
             return None;
         }
-        let deltas = ms.windows(2).map(|w| (w[1] - w[0]).min(u32::from(u16::MAX)) as u16).collect();
+        let deltas = ms
+            .windows(2)
+            .map(|w| (w[1] - w[0]).min(u32::from(u16::MAX)) as u16)
+            .collect();
         Some((ms[0], deltas))
     }
 
@@ -442,7 +449,11 @@ fn refine_tempo(beats: &[f64], fallback: f64) -> (f64, Vec<TempoSection>) {
 fn local_period(b: &[f64], i: usize) -> f64 {
     let lo = i.saturating_sub(6);
     let hi = (i + 6).min(b.len() - 1);
-    let mut d: Vec<f64> = b[lo..=hi].windows(2).map(|w| w[1] - w[0]).filter(|x| *x > 0.0).collect();
+    let mut d: Vec<f64> = b[lo..=hi]
+        .windows(2)
+        .map(|w| w[1] - w[0])
+        .filter(|x| *x > 0.0)
+        .collect();
     if d.is_empty() {
         return 0.5;
     }
@@ -460,7 +471,10 @@ pub fn clean_beats(beats: &[f64]) -> Vec<f64> {
         if i + 1 < beats.len() {
             let period = local_period(beats, i);
             let gap = beats[i + 1] - beats[i];
-            if period > 0.0 && gap > 1.6 * period && (gap / period - (gap / period).round()).abs() < 0.3 {
+            if period > 0.0
+                && gap > 1.6 * period
+                && (gap / period - (gap / period).round()).abs() < 0.3
+            {
                 let k = (gap / period).round() as usize;
                 for j in 1..k {
                     filled.push(beats[i] + gap * j as f64 / k as f64);
@@ -589,7 +603,9 @@ mod tests {
         b.remove(14); // one beat missed
         let c = clean_beats(&b);
         assert_eq!(c.len(), 20);
-        for (i, t) in c.iter().enumerate() { assert!((t - (1.0 + i as f64 * 0.5)).abs() < 0.01, "{i}: {t}"); }
+        for (i, t) in c.iter().enumerate() {
+            assert!((t - (1.0 + i as f64 * 0.5)).abs() < 0.01, "{i}: {t}");
+        }
     }
 
     #[test]
@@ -611,10 +627,15 @@ mod tests {
         while t < seconds - 0.4 {
             truth.push(t);
             let start = (t * rate) as usize;
-            let (amp, freq, len) = if i % 4 == 0 { (0.9, 55.0, 2500) } else { (0.5, 70.0, 2000) };
+            let (amp, freq, len) = if i % 4 == 0 {
+                (0.9, 55.0, 2500)
+            } else {
+                (0.5, 70.0, 2000)
+            };
             for k in 0..len.min(n - start) {
                 let tt = k as f64 / rate;
-                x[start + k] += (amp * (-tt * 28.0).exp() * (std::f64::consts::TAU * freq * tt).sin()) as f32;
+                x[start + k] +=
+                    (amp * (-tt * 28.0).exp() * (std::f64::consts::TAU * freq * tt).sin()) as f32;
             }
             let bpm = 120.0 + 6.0 * t / seconds;
             t += 60.0 / bpm;
@@ -623,22 +644,42 @@ mod tests {
         let a = analyze_tempo(&x).expect("analysis");
         // Constant/sectioned grid as the app reconstructs it: first beat, then each section's tempo.
         let first = a.first_beat_seconds().unwrap();
-        let k0 = truth.iter().position(|b| (b - first).abs() < 0.1).unwrap_or(0);
+        let k0 = truth
+            .iter()
+            .position(|b| (b - first).abs() < 0.1)
+            .unwrap_or(0);
         let mut worst_grid: f64 = 0.0;
         for (k, tr) in truth.iter().enumerate().skip(k0) {
             let idx = (k - k0) as f64;
             let mut pos = first;
             let mut left = idx;
             for w in 0..a.sections.len() {
-                let end_t = a.sections.get(w + 1).map(|s| s.start_seconds).unwrap_or(f64::INFINITY);
+                let end_t = a
+                    .sections
+                    .get(w + 1)
+                    .map(|s| s.start_seconds)
+                    .unwrap_or(f64::INFINITY);
                 let period = 60.0 / a.sections[w].bpm;
                 let beats_here = ((end_t - pos) / period).max(0.0).floor();
-                if left <= beats_here || w + 1 == a.sections.len() { pos += left * period; break; }
-                pos += beats_here * period; left -= beats_here;
+                if left <= beats_here || w + 1 == a.sections.len() {
+                    pos += left * period;
+                    break;
+                }
+                pos += beats_here * period;
+                left -= beats_here;
             }
             worst_grid = worst_grid.max((pos - tr).abs());
         }
-        let mut errs: Vec<f64> = a.beats.iter().map(|b| truth.iter().map(|tr| (tr - b).abs()).fold(f64::INFINITY, f64::min)).collect();
+        let mut errs: Vec<f64> = a
+            .beats
+            .iter()
+            .map(|b| {
+                truth
+                    .iter()
+                    .map(|tr| (tr - b).abs())
+                    .fold(f64::INFINITY, f64::min)
+            })
+            .collect();
         errs.sort_by(|x, y| x.partial_cmp(y).unwrap());
         let worst_beats = *errs.last().unwrap();
         let p95 = errs[(errs.len() as f64 * 0.95) as usize];
@@ -646,14 +687,49 @@ mod tests {
         let (first_ms, deltas) = a.beat_deltas_ms().unwrap();
         let mut abs = first_ms as f64 / 1000.0;
         let mut stored = vec![abs];
-        for d in &deltas { abs += f64::from(*d) / 1000.0; stored.push(abs); }
-        let mut stored_errs: Vec<f64> = stored.iter().filter(|b| **b <= truth.last().unwrap() + 0.1).map(|b| truth.iter().map(|tr| (tr - b).abs()).fold(f64::INFINITY, f64::min)).collect();
+        for d in &deltas {
+            abs += f64::from(*d) / 1000.0;
+            stored.push(abs);
+        }
+        let mut stored_errs: Vec<f64> = stored
+            .iter()
+            .filter(|b| **b <= truth.last().unwrap() + 0.1)
+            .map(|b| {
+                truth
+                    .iter()
+                    .map(|tr| (tr - b).abs())
+                    .fold(f64::INFINITY, f64::min)
+            })
+            .collect();
         stored_errs.sort_by(|x, y| x.partial_cmp(y).unwrap());
         let stored_max = *stored_errs.last().unwrap();
         eprintln!("STORED per-beat (cleaned, delta-ms) max error {:.0} ms, {} beats, {} bytes as u16 deltas", stored_max * 1000.0, stored.len(), deltas.len() * 2);
-        for (i, b) in stored.iter().enumerate().filter(|(_, b)| **b <= truth.last().unwrap() + 0.1) { let e = truth.iter().map(|tr| (tr - b).abs()).fold(f64::INFINITY, f64::min); if e > 0.03 { eprintln!("BAD beat {i} at {b:.3}s err {:.0} ms; neighbours {:?}", e * 1000.0, &stored[i.saturating_sub(2)..(i + 3).min(stored.len())]); } }
-        assert!(stored_max < 0.030, "stored per-beat positions stay within 30 ms of the real beats: {stored_max}");
-        eprintln!("per-beat tracker: median {:.0} ms, p95 {:.0} ms", errs[errs.len() / 2] * 1000.0, p95 * 1000.0);
+        for (i, b) in stored
+            .iter()
+            .enumerate()
+            .filter(|(_, b)| **b <= truth.last().unwrap() + 0.1)
+        {
+            let e = truth
+                .iter()
+                .map(|tr| (tr - b).abs())
+                .fold(f64::INFINITY, f64::min);
+            if e > 0.03 {
+                eprintln!(
+                    "BAD beat {i} at {b:.3}s err {:.0} ms; neighbours {:?}",
+                    e * 1000.0,
+                    &stored[i.saturating_sub(2)..(i + 3).min(stored.len())]
+                );
+            }
+        }
+        assert!(
+            stored_max < 0.030,
+            "stored per-beat positions stay within 30 ms of the real beats: {stored_max}"
+        );
+        eprintln!(
+            "per-beat tracker: median {:.0} ms, p95 {:.0} ms",
+            errs[errs.len() / 2] * 1000.0,
+            p95 * 1000.0
+        );
         eprintln!(
             "DRIFT 120->126/180s: bpm={:.2} sections={} grid max error = {:.0} ms; per-beat tracker max error = {:.0} ms ({} beats)",
             a.bpm, a.sections.len(), worst_grid * 1000.0, worst_beats * 1000.0, a.beats.len()

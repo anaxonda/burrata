@@ -304,9 +304,14 @@ impl BeatGridMeasurement {
             || self.beat_count == 0
             || (!self.beat_deltas_ms.is_empty()
                 && (self.beat_deltas_ms.len() + 1 != self.beat_count
-                    || self.beat_deltas_ms.iter().any(|d| !(150..=3000).contains(d))))
+                    || self
+                        .beat_deltas_ms
+                        .iter()
+                        .any(|d| !(150..=3000).contains(d))))
             || self.sections.is_empty()
-            || self.sections.iter().any(|s| !ms_ok(s.start_ms) || !s.bpm.is_finite() || !(30.0..=300.0).contains(&s.bpm))
+            || self.sections.iter().any(|s| {
+                !ms_ok(s.start_ms) || !s.bpm.is_finite() || !(30.0..=300.0).contains(&s.bpm)
+            })
         {
             return Err(AnalysisError::InvalidMeasurement);
         }

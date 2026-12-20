@@ -117,7 +117,9 @@ const PERSISTED_MARGIN: Duration = Duration::from_secs(60);
 /// Returns (session, expires) when present, well formed and not about to expire. Nothing is logged or written.
 pub fn read_persisted_session(profile: &Path, now: SystemTime) -> Option<(String, u64)> {
     let candidates = [
-        profile.join("localstorage").join("https_monochrome.st_0.localstorage"),
+        profile
+            .join("localstorage")
+            .join("https_monochrome.st_0.localstorage"),
         profile.join("https_monochrome.st_0.localstorage"),
     ];
     let file = candidates.iter().find(|path| path.is_file())?;
@@ -153,8 +155,14 @@ pub fn read_persisted_session(profile: &Path, now: SystemTime) -> Option<(String
 
 /// WebKit stores localStorage values as UTF-16LE; tolerate plain UTF-8 too.
 fn decode_storage_value(raw: &[u8]) -> Option<String> {
-    if raw.len() >= 2 && raw.len() % 2 == 0 && raw.iter().skip(1).step_by(2).filter(|b| **b == 0).count() * 2 >= raw.len() / 2 {
-        let units: Vec<u16> = raw.chunks_exact(2).map(|c| u16::from_le_bytes([c[0], c[1]])).collect();
+    if raw.len() >= 2
+        && raw.len() % 2 == 0
+        && raw.iter().skip(1).step_by(2).filter(|b| **b == 0).count() * 2 >= raw.len() / 2
+    {
+        let units: Vec<u16> = raw
+            .chunks_exact(2)
+            .map(|c| u16::from_le_bytes([c[0], c[1]]))
+            .collect();
         return String::from_utf16(&units).ok();
     }
     String::from_utf8(raw.to_vec()).ok()
@@ -377,11 +385,14 @@ impl MonochromeVerification {
             (source.dir.clone(), source.rejected.clone())
         };
         let Some(dir) = dir else { return false };
-        let Some((session, expires)) = read_persisted_session(&dir, now) else { return false };
+        let Some((session, expires)) = read_persisted_session(&dir, now) else {
+            return false;
+        };
         if rejected.as_deref() == Some(session.as_str()) {
             return false;
         }
-        self.store_session_at(&session, Some(expires), None, now).is_ok()
+        self.store_session_at(&session, Some(expires), None, now)
+            .is_ok()
     }
 
     /// The site answered 401 to the held session: drop it and remember it so the persisted copy is not loaded again.
@@ -771,7 +782,11 @@ mod tests {
         let db = rusqlite::Connection::open(&path).unwrap();
         db.execute_batch("CREATE TABLE IF NOT EXISTS ItemTable (key TEXT UNIQUE ON CONFLICT REPLACE, value BLOB NOT NULL ON CONFLICT FAIL);").unwrap();
         if let Some(value) = value {
-            db.execute("INSERT INTO ItemTable (key, value) VALUES ('playback-session', ?1)", [value]).unwrap();
+            db.execute(
+                "INSERT INTO ItemTable (key, value) VALUES ('playback-session', ?1)",
+                [value],
+            )
+            .unwrap();
         }
         dir.to_path_buf()
     }
@@ -787,14 +802,24 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let now = at(1_000_000);
         // 30 h of life left: used, but capped at 24 h from now.
-        fixture(dir.path(), Some(utf16(&json("abc.DEF-123", 1_000_000 + 30 * 3600))));
+        fixture(
+            dir.path(),
+            Some(utf16(&json("abc.DEF-123", 1_000_000 + 30 * 3600))),
+        );
         let v = MonochromeVerification::new();
         v.set_persisted_profile(dir.path().to_path_buf());
         assert!(v.load_persisted_session_at(now));
         let (session, _) = v.current_session_at(now).unwrap();
         assert_eq!(session, "abc.DEF-123");
-        assert!(v.current_session_at(at(1_000_000 + 24 * 3600 + 120)).is_none(), "never extended past the 24 h cap");
-        assert!(!format!("{v:?}").contains("abc.DEF-123"), "the value is never printed");
+        assert!(
+            v.current_session_at(at(1_000_000 + 24 * 3600 + 120))
+                .is_none(),
+            "never extended past the 24 h cap"
+        );
+        assert!(
+            !format!("{v:?}").contains("abc.DEF-123"),
+            "the value is never printed"
+        );
     }
 
     #[test]
@@ -819,7 +844,10 @@ mod tests {
         let v = MonochromeVerification::new();
         v.set_persisted_profile(empty.path().to_path_buf());
         assert!(!v.load_persisted_session_at(now), "no storage file at all");
-        assert!(!MonochromeVerification::new().load_persisted_session_at(now), "no profile configured");
+        assert!(
+            !MonochromeVerification::new().load_persisted_session_at(now),
+            "no profile configured"
+        );
     }
 
     #[test]
@@ -831,7 +859,10 @@ mod tests {
         v.set_persisted_profile(dir.path().to_path_buf());
         assert!(v.load_persisted_session_at(now));
         v.reject_session();
-        assert!(!v.load_persisted_session_at(now), "401: the same value is not reused");
+        assert!(
+            !v.load_persisted_session_at(now),
+            "401: the same value is not reused"
+        );
         fixture(dir.path(), Some(utf16(&json("second", 1_000_000 + 7200))));
         assert!(v.load_persisted_session_at(now));
         assert_eq!(v.current_session_at(now).unwrap().0, "second");
@@ -841,10 +872,14 @@ mod tests {
     fn in_memory_session_wins_over_the_persisted_one() {
         let dir = tempfile::tempdir().unwrap();
         let now = at(1_000_000);
-        fixture(dir.path(), Some(utf16(&json("persisted", 1_000_000 + 7200))));
+        fixture(
+            dir.path(),
+            Some(utf16(&json("persisted", 1_000_000 + 7200))),
+        );
         let v = MonochromeVerification::new();
         v.set_persisted_profile(dir.path().to_path_buf());
-        v.store_session_at("live", Some(1_000_000 + 3600), None, now).unwrap();
+        v.store_session_at("live", Some(1_000_000 + 3600), None, now)
+            .unwrap();
         assert!(v.load_persisted_session_at(now));
         assert_eq!(v.current_session_at(now).unwrap().0, "live");
     }
