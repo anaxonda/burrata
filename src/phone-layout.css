@@ -904,6 +904,8 @@ html:has(.app-shell.phone) { -webkit-text-size-adjust: 100%; text-size-adjust: 1
 .app-shell.phone .shared-track-list .track-subtitle > span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .app-shell.phone .shared-track-list .track-subtitle > span:first-of-type { flex: 0 0 auto; max-width: 55%; }
 .app-shell.phone .shared-track-list .track-subtitle > span:last-of-type { flex: 0 0 auto; }
+/* An album caption without a link is plain text: as a flex container it clipped mid-word, as a block it ends in an ellipsis. */
+.app-shell.phone .track-list-viewport li .track-subtitle > .album:not(:has(> .album-link)) { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .app-shell.phone .shared-track-list .track-subtitle > .album { display: block; }
 .app-shell.phone .library-browser .phone-list-tools .list-filter { flex: 1 1 auto; }
 .app-shell.phone .library-browser .phone-list-tools .list-filter input { min-height: 44px; }

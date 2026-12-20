@@ -28,7 +28,7 @@ const scenes = JSON.parse(fs.readFileSync(new URL("./ui-audit.scenes.json", impo
 for (const theme of THEMES) for (const [w, h] of VPS) for (const sc of scenes) {
   if (ONLY.length && !ONLY.includes(sc.name)) continue;
   const p = await session({ name: `${w}x${h}`, width: w, height: h, mobile: w < 700 || h < 500 }, theme);
-  await p.s("Page.addScriptToEvaluateOnNewDocument", { source: `(() => { const inv = window.__TAURI__.core.invoke; window.__TAURI__.core.invoke = async (c, a) => ["get_backup_frontend_preferences", "get_backup_playback_restore"].includes(c) ? null : inv(c, a); })()` });
+  await p.s("Page.addScriptToEvaluateOnNewDocument", { source: `(() => { const inv = window.__TAURI__.core.invoke; window.__TAURI__.core.invoke = async (c, a) => ["get_backup_frontend_preferences", "get_backup_playback_restore"].includes(c === "call_shared_tool" ? a.name : c) ? null : inv(c, a); })()` });
   if (sc.playing) await p.s("Page.addScriptToEvaluateOnNewDocument", { source: playing });
   if (sc.init) await p.s("Page.addScriptToEvaluateOnNewDocument", { source: sc.init });
   await p.goto(URL_BASE + (sc.url ?? "/") + (sc.url && theme === "light" ? "?light=1" : ""));

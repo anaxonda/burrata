@@ -216,60 +216,6 @@
   ]
  },
  {
-  "name": "playlist-select",
-  "steps": [
-   {
-    "clickText": [
-     "button,a,li,[role=button],[role=tab],span,div",
-     "Playlists"
-    ],
-    "wait": 800
-   },
-   {
-    "clickText": [
-     "button,a,li,[role=button],[role=tab],span,div",
-     "Late night"
-    ],
-    "wait": 1500
-   },
-   {
-    "eval": "document.querySelector('[aria-label=\"Page options\"], [aria-label=\"Select playlist tracks\"], .start-selection')?.click()",
-    "wait": 700
-   },
-   {
-    "clickText": [
-     "button,a,li,[role=button],[role=tab],span,div",
-     "Select tracks"
-    ],
-    "wait": 900
-   },
-   {
-    "eval": "(document.querySelector('.shared-track-list li button, .shared-track-list li [role=button], .shared-track-list li'))?.click()",
-    "wait": 700
-   }
-  ]
- },
- {
-  "name": "tracks-select",
-  "steps": [
-   {
-    "clickText": [
-     "button,a,li,[role=button],[role=tab],span,div",
-     "Tracks"
-    ],
-    "wait": 1500
-   },
-   {
-    "eval": "document.querySelector('.start-selection')?.click()",
-    "wait": 700
-   },
-   {
-    "eval": "(document.querySelector('.shared-track-list li button, .shared-track-list li [role=button], .shared-track-list li'))?.click()",
-    "wait": 700
-   }
-  ]
- },
- {
   "name": "search-results",
   "init": "(() => { const inv = window.__TAURI__.core.invoke; const row = (i, kind, title, sub, src) => ({ id: src + \":\" + kind + i, kind, sourceId: src, title, subtitle: sub, url: \"https://x/\" + i, track: kind === \"track\" ? { id: src + i, provider: src, providerId: String(i), sourceUrl: \"\", artist: sub, title, album: \"Glass Harbour\", durationSeconds: 200 + i, favorite: false, provenance: {} } : null });\n window.__TAURI__.core.invoke = async (c, a) => { const n = c === \"call_shared_tool\" ? a.name : c; const args = c === \"call_shared_tool\" ? a.arguments : a;\n  if (n === \"search_source\" || n === \"poll_search_source\") { const src = (args?.sourceIds ?? [\"spotify\"])[0]; const kinds = args?.kinds ?? [\"track\",\"album\",\"artist\"]; const out = []; for (const k of kinds) for (let i = 0; i < 4; i++) out.push(row(i, k, k === \"artist\" ? [\"Aurora Vale\",\"Aurora Lane\",\"Auroras\",\"Aurora Hill\"][i] : [\"Night Drive\",\"Glass Harbour\",\"Paper Moons\",\"Slow Bloom\"][i] + (k === \"album\" ? \" (Deluxe Edition)\" : \"\"), \"Aurora Vale\", src)); return { complete: true, nextCursor: null, results: out, warnings: [] }; }\n  return inv(c, a); }; })();",
   "steps": [
@@ -397,6 +343,45 @@
      "Playlists"
     ],
     "wait": 1500
+   }
+  ]
+ },
+ {
+  "name": "tracks-select",
+  "steps": [
+   {
+    "clickText": [
+     "button,span,div",
+     "Tracks"
+    ],
+    "wait": 1500
+   },
+   {
+    "eval": "(async()=>{const r=document.querySelector('.shared-track-list li'); const b=r.getBoundingClientRect(); const o={bubbles:true,cancelable:true,pointerId:1,pointerType:'touch',isPrimary:true,clientX:b.left+120,clientY:b.top+20,button:0}; r.dispatchEvent(new PointerEvent('pointerdown',o)); await new Promise(x=>setTimeout(x,700)); r.dispatchEvent(new PointerEvent('pointerup',o)); return [...document.querySelectorAll('[role=toolbar]')].map(e=>e.getAttribute('aria-label')).join(',')})()",
+    "wait": 900
+   }
+  ]
+ },
+ {
+  "name": "playlist-select",
+  "steps": [
+   {
+    "clickText": [
+     "button,span,div",
+     "Playlists"
+    ],
+    "wait": 800
+   },
+   {
+    "clickText": [
+     "button,span,div",
+     "Late night"
+    ],
+    "wait": 1500
+   },
+   {
+    "eval": "(async()=>{const r=document.querySelector('.shared-track-list li'); const b=r.getBoundingClientRect(); const o={bubbles:true,cancelable:true,pointerId:1,pointerType:'touch',isPrimary:true,clientX:b.left+120,clientY:b.top+20,button:0}; r.dispatchEvent(new PointerEvent('pointerdown',o)); await new Promise(x=>setTimeout(x,700)); r.dispatchEvent(new PointerEvent('pointerup',o)); return [...document.querySelectorAll('[role=toolbar]')].map(e=>e.getAttribute('aria-label')).join(',')})()",
+    "wait": 900
    }
   ]
  }
