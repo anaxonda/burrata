@@ -2323,8 +2323,13 @@ fn write_record(
     fp: &str,
     payload: &Value,
 ) -> Result<()> {
-    // A tombstone keeps the last live payload: it is what the Trash restores.
-    let body = payload.to_string();
+    // History has no Trash restore. Strip even legacy peers' playback
+    // details before the deletion enters the replica or relay outbox.
+    let body = if deleted && kind == KIND_HISTORY {
+        "null".to_owned()
+    } else {
+        payload.to_string()
+    };
     conn.execute(
         "INSERT INTO sync_records(kind,key,hlc,origin,deleted,fp,payload) VALUES(?1,?2,?3,?4,?5,?6,?7)
          ON CONFLICT(kind,key) DO UPDATE SET hlc=?3,origin=?4,deleted=?5,fp=?6,payload=?7",
@@ -8130,5 +8135,32 @@ mod tests {
             .unwrap()
             .is_some());
         assert_eq!(a.sync_retry_unmaterialized().unwrap(), 0);
+    }
+
+    #[test]
+    fn rr3_history_tombstone_is_private_before_compaction() {
+        let (_da, a) = open();
+        let (_db, b) = open();
+        let h = history(&a);
+        history(&b);
+        h.0.lock()
+            .unwrap()
+            .insert("session".into(), json!({"track":"private"}));
+        push(&a, &b);
+        h.0.lock().unwrap().clear();
+        a.sync_collect().unwrap();
+        let tomb = |s: &Store| {
+            s.sync_ops_for(&BTreeMap::new(), &all(), 100)
+                .unwrap()
+                .0
+                .into_iter()
+                .find(|o| o.key == "session" && o.deleted)
+                .unwrap()
+        };
+        let mut op = tomb(&a);
+        assert!(op.payload.is_null());
+        op.payload = json!({"track":"legacy"});
+        b.sync_apply(&[op], &all()).unwrap();
+        assert!(tomb(&b).payload.is_null());
     }
 }
