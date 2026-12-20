@@ -20,7 +20,7 @@ use std::{
 /// a vanished client (closed tab, dropped connection) cannot keep analysis on.
 pub const DEMAND_LEASE: Duration = Duration::from_secs(45);
 const MAX_LEASES: usize = 128;
-const DEMAND_IDLE_POLL: Duration = Duration::from_millis(100);
+const RECLAIM_AFTER: Duration = Duration::from_secs(20);
 const PERMIT_REFRESH: Duration = Duration::from_millis(250);
 
 /// Which clients currently show something that consumes look-ahead analysis.
@@ -30,6 +30,10 @@ pub struct Demand {
     leases: Mutex<HashMap<String, Instant>>,
     changed: Condvar,
     always: bool,
+    #[cfg(test)]
+    idle_limit: Option<Duration>,
+    #[cfg(test)]
+    wakes: AtomicU64,
 }
 impl Demand {
     #[cfg(test)]
@@ -39,6 +43,11 @@ impl Demand {
             ..Default::default()
         })
     }
+    fn wake(&self) {
+        let _guard=self.leases.lock().unwrap_or_else(|e|e.into_inner());
+        self.changed.notify_all();
+    }
+
     pub fn set(&self, client: &str, active: bool, now: Instant) {
         let mut leases = self.leases.lock().unwrap_or_else(|e| e.into_inner());
         leases.retain(|_, expiry| *expiry > now);
@@ -102,12 +111,19 @@ pub struct Preview {
 }
 
 pub(crate) struct Job {
+    wake: OnceLock<Weak<Demand>>,
     source_id: String,
     generation: u64,
     duration: f64,
     resource: AnalysisResource,
     manager: Weak<ObservedAnalysis>,
     preview: Mutex<Option<Preview>>,
+}
+
+impl Drop for Job {
+    fn drop(&mut self) {
+        if let Some(demand)=self.wake.get().and_then(Weak::upgrade){ demand.wake(); }
+    }
 }
 
 // At most the current and gapless successor. A replacement, even with the
@@ -147,6 +163,7 @@ impl Slots {
             })
         });
         slots.push(Arc::new(Job {
+            wake: Default::default(),
             source_id: source_id.to_owned(),
             generation,
             duration,
@@ -190,6 +207,7 @@ const POLL: Duration = Duration::from_millis(10);
 
 #[derive(Default)]
 struct Gate {
+    reclaimed: bool,
     running: bool,
     faults: (u64, u64),
     recover_at: Option<std::time::Instant>,
@@ -228,7 +246,7 @@ impl Owner {
             return false;
         };
         if let Some((at, value)) = gate.permit {
-            if now.duration_since(at) < PERMIT_REFRESH {
+            if value && now.duration_since(at) < PERMIT_REFRESH {
                 return value;
             }
         }
@@ -246,7 +264,27 @@ impl Owner {
             .lock()
             .is_ok_and(|mut gate| gate.ready((self.reserve)(), std::time::Instant::now()))
     }
+    // With no capture there is no deadline. Demand changes and owner
+    // retirement are the only reasons to wake up.
+    fn await_view(&self, timeout: Option<Duration>) -> bool {
+        let mut leases=self.demand.leases.lock().unwrap_or_else(|e|e.into_inner());
+        let start=Instant::now();
+        while self.active() {
+            if self.demand.always || leases.values().any(|expiry|*expiry>Instant::now()){return true;}
+            leases=if let Some(limit)=timeout {
+                let Some(left)=limit.checked_sub(start.elapsed()) else {return false;};
+                self.demand.changed.wait_timeout(leases,left).unwrap_or_else(|e|e.into_inner()).0
+            } else {
+                self.demand.changed.wait(leases).unwrap_or_else(|e|e.into_inner())
+            };
+            #[cfg(test)]
+            self.demand.wakes.fetch_add(1, Ordering::Relaxed);
+        }
+        false
+    }
+
     fn wait(&self) -> bool {
+        if self.gate.lock().unwrap().reclaimed {return false;}
         // A drained queue at natural EOF may never refill. Do not pin
         // the process-wide worker or its PCM indefinitely.
         // Parked (no visible consumer, or setting off) is not an underrun:
@@ -254,7 +292,15 @@ impl Owner {
         let mut start = Instant::now();
         while self.active() {
             if !self.permitted() {
-                thread::sleep(DEMAND_IDLE_POLL);
+                #[cfg(test)]
+                let limit=self.demand.idle_limit.unwrap_or(RECLAIM_AFTER);
+                #[cfg(not(test))]
+                let limit=RECLAIM_AFTER;
+                if !self.await_view(Some(limit)) {
+                    self.gate.lock().unwrap().reclaimed=true;
+                    return false;
+                }
+                if !self.permitted(){return false;} // setting disabled
                 start = Instant::now();
                 continue;
             }
@@ -313,9 +359,36 @@ impl Read for Prefix {
     }
 }
 
+// The downloader owns the named file. Only a weak reference survives
+// reclamation, so opening a fresh cursor never follows a stale path.
+use stream_download::storage::{temp::tempfile::NamedTempFile, StorageProvider};
+
+#[derive(Clone,Default)]
+pub(crate) struct PlaybackStorage(Arc<OnceLock<Weak<NamedTempFile>>>);
+pub(crate) struct PlaybackFile(Arc<NamedTempFile>);
+impl Read for PlaybackFile {
+    fn read(&mut self,buf:&mut [u8])->io::Result<usize>{self.0.as_file().read(buf)}
+}
+impl Seek for PlaybackFile {
+    fn seek(&mut self,pos:SeekFrom)->io::Result<u64>{self.0.as_file().seek(pos)}
+}
+impl StorageProvider for PlaybackStorage {
+    type Reader=BufReader<PlaybackFile>;
+    type Writer=File;
+    fn into_reader_writer(self,_:Option<u64>)->io::Result<(Self::Reader,Self::Writer)>{
+        let file=Arc::new(NamedTempFile::new()?);
+        let writer=file.reopen()?;
+        let _=self.0.set(Arc::downgrade(&file));
+        Ok((BufReader::new(PlaybackFile(file)),writer))
+    }
+}
+impl PlaybackStorage {
+    fn open(&self)->Option<File>{self.0.get()?.upgrade()?.reopen().ok()}
+}
+
 pub(crate) fn start(
     job: Weak<Job>,
-    file: Option<File>,
+    storage: PlaybackStorage,
     length: Option<u64>,
     available: Arc<AtomicU64>,
     cancel: Arc<AtomicBool>,
@@ -323,7 +396,7 @@ pub(crate) fn start(
 ) -> Option<thread::JoinHandle<()>> {
     start_with(
         job,
-        file,
+        move || storage.open(),
         length,
         available,
         cancel,
@@ -334,14 +407,14 @@ pub(crate) fn start(
 
 pub(crate) fn start_with(
     job: Weak<Job>,
-    file: Option<File>,
+    mut open: impl FnMut()->Option<File>+Send+'static,
     length: Option<u64>,
     available: Arc<AtomicU64>,
     cancel: Arc<AtomicBool>,
     reserve: Reserve,
     demand: Arc<Demand>,
 ) -> Option<thread::JoinHandle<()>> {
-    let file = file?;
+    let _=job.upgrade()?.wake.set(Arc::downgrade(&demand));
     let length = length.filter(|n| *n > 0 && *n <= MAX_ASSET_BYTES)?;
     let owner = Owner {
         job,
@@ -388,8 +461,12 @@ pub(crate) fn start_with(
             }
             // Serialize the two PCM lanes even when tracks are rapidly skipped.
             static WORKER: Mutex<()> = Mutex::new(());
-            let _worker = loop {
+            'resume: loop {
+            if !owner.await_view(None){return;}
+            owner.gate.lock().unwrap().reclaimed=false;
+            let worker = loop {
                 if !owner.wait() {
+                    if owner.gate.lock().unwrap().reclaimed {continue 'resume;}
                     return;
                 }
                 match WORKER.try_lock() {
@@ -403,13 +480,20 @@ pub(crate) fn start_with(
             if !owner.active() {
                 return;
             }
+            let Some(file)=open() else {return;};
             let reader = Prefix {
                 file,
                 length,
-                available,
+                available:available.clone(),
                 owner: owner.clone(),
             };
-            let Some(record) = decode(reader, lowered) else {
+            let result=decode(reader,lowered);
+            drop(worker);
+            let Some(record) = result else {
+                if owner.gate.lock().unwrap().reclaimed && owner.active(){
+                    if let Some(job)=owner.job.upgrade(){*job.preview.lock().unwrap()=None;}
+                    continue;
+                }
                 return;
             };
             if !owner.active() {
@@ -426,6 +510,8 @@ pub(crate) fn start_with(
                         complete: true,
                     });
                 }
+            }
+            return;
             }
         })
         .ok()
@@ -529,9 +615,10 @@ mod tests {
         cancel: Arc<AtomicBool>,
         reserve: Reserve,
     ) -> Option<thread::JoinHandle<()>> {
+        let mut file=Some(file?);
         start_with(
             job,
-            file,
+            move ||file.take(),
             length,
             available,
             cancel,
@@ -856,7 +943,42 @@ mod tests {
         let worker = thread::spawn(move || waiter.wait());
         thread::sleep(Duration::from_millis(300));
         cancel.store(true, Ordering::Release);
+        demand.wake();
         assert!(!worker.join().unwrap());
+    }
+
+    #[test]
+    fn idle_releases_capture_and_reopens_on_demand() {
+        let slots=Slots::default();
+        slots.register(7,"fixture",resource(),32.,Weak::new(),None);
+        let storage=PlaybackStorage::default();
+        let (_playback,mut writer)=storage.clone().into_reader_writer(None).unwrap();
+        let wav=crate::native_output::tests::pcm_wav(44100,1,32);
+        let end=wav.len()/2;
+        writer.write_all(&wav[..end]).unwrap();
+        let demand=Arc::new(Demand{idle_limit:Some(Duration::from_millis(600)),..Default::default()});
+        let cancel=Arc::new(AtomicBool::new(false));
+        let (tx,rx)=std::sync::mpsc::channel();
+        let worker=start_with(slots.pending(7).unwrap(),move||{tx.send(()).unwrap();storage.open()},Some(wav.len() as u64),Arc::new(AtomicU64::new(end as u64)),cancel.clone(),Arc::new(||(500,0,0)),demand.clone()).unwrap();
+        demand.set("view",true,Instant::now());
+        rx.recv_timeout(Duration::from_secs(45)).unwrap();
+        let deadline=Instant::now()+Duration::from_secs(15);
+        while slots.preview(7,32.).is_none(){assert!(Instant::now()<deadline);thread::sleep(POLL);}
+        let before=pcm_used_bytes();
+        assert!(before>0);
+        demand.set("view",false,Instant::now());
+        while slots.preview(7,32.).is_some(){assert!(Instant::now()<deadline);thread::sleep(POLL);}
+        let after=pcm_used_bytes();
+        let wakes=demand.wakes.load(Ordering::Relaxed);
+        thread::sleep(Duration::from_secs(1));
+        let delta=demand.wakes.load(Ordering::Relaxed)-wakes;
+        eprintln!("PCM reserved {before} -> {after} bytes, idle wakes/s {delta}");
+        assert_eq!(delta,0);
+        demand.set("view",true,Instant::now());
+        rx.recv_timeout(Duration::from_secs(45)).unwrap();
+        cancel.store(true,Ordering::Release);
+        demand.wake();
+        worker.join().unwrap();
     }
 
     #[test]

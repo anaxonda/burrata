@@ -3792,7 +3792,7 @@ pub fn decode_with_session_and_diagnostics(
                     use stream_download::http::reqwest as stream_reqwest;
                     use stream_download::{
                         http::HttpStream,
-                        storage::{adaptive::AdaptiveStorageProvider, temp::TempStorageProvider},
+                        storage::adaptive::AdaptiveStorageProvider,
                         Settings, StreamDownload,
                     };
                     let mut builder = stream_reqwest::Client::builder();
@@ -3854,34 +3854,13 @@ pub fn decode_with_session_and_diagnostics(
                     let range_total = content_range_total(stream.header("content-range"));
                     let received = Arc::new(AtomicU64::new(0));
                     let progress = received.clone();
-                    let local = Arc::new(std::sync::OnceLock::new());
+                    let local = crate::stream_ahead::PlaybackStorage::default();
                     let prefix = Arc::new(AtomicU64::new(0));
                     let contiguous = prefix.clone();
                     // Live radio must not grow a temporary file for the entire listening session.
                     let storage = AdaptiveStorageProvider::new(
                         storage_fault::Observed {
-                            inner: TempStorageProvider::with_tempfile_builder({
-                                let local = local.clone();
-                                let requested = ahead.is_some();
-                                let faults = storage_faults.clone();
-                                move || {
-                                    let result =
-                                        stream_download::storage::temp::tempfile::Builder::new()
-                                            .tempfile();
-                                    if requested {
-                                        if let Ok(file) = &result {
-                                            // reopen gives the analysis decoder an independent cursor.
-                                            if let Ok(reader) = file.reopen() {
-                                                let _ = local.set(reader);
-                                            }
-                                        }
-                                    }
-                                    if let Err(error) = &result {
-                                        faults.record(storage_fault::Operation::Create, error);
-                                    }
-                                    result
-                                }
-                            }),
+                            inner: local.clone(),
                             faults: storage_faults,
                         },
                         std::num::NonZeroUsize::new(2 * 1024 * 1024).unwrap(),
@@ -3931,7 +3910,7 @@ pub fn decode_with_session_and_diagnostics(
                 ahead_start = Some(move || {
                     let _ = crate::stream_ahead::start(
                         job,
-                        Arc::into_inner(local).and_then(|file| file.into_inner()),
+                        local,
                         byte_len,
                         prefix,
                         stop,
