@@ -20,6 +20,8 @@ use std::time::Duration;
 const MAX_DEPTH: usize = 16;
 /// Quiet time after the last file event before a watched root is diffed.
 const DEBOUNCE: Duration = Duration::from_millis(1500);
+/// Longest a burst of events may keep postponing the pass (continuous changes still get diffed).
+const MAX_DEBOUNCE: Duration = Duration::from_secs(30);
 const SAVE_EVERY: usize = 200;
 
 #[derive(Debug, Clone, Serialize, Default, PartialEq)]
@@ -184,28 +186,6 @@ fn walk(root: &Path, dir: &Path, depth: usize, out: &mut Vec<Found>) {
     }
 }
 
-/// Copy the tags a re-read file gives onto its existing track (identity, favourites and history stay).
-fn retag(old: &mut burrata_core::models::Track, read: &burrata_core::models::Track) {
-    old.title = read.title.clone();
-    old.artist = read.artist.clone();
-    old.album = read.album.clone();
-    old.album_artist = read.album_artist.clone();
-    old.version = read.version.clone();
-    old.recording_date = read.recording_date.clone();
-    old.release_date = read.release_date.clone();
-    old.track_number = read.track_number;
-    old.track_total = read.track_total;
-    old.disc_number = read.disc_number;
-    old.disc_total = read.disc_total;
-    old.genre = read.genre.clone();
-    old.label = read.label.clone();
-    old.bpm = read.bpm;
-    old.key = read.key.clone();
-    old.isrc = read.isrc.clone();
-    old.catalog_number = read.catalog_number.clone();
-    old.duration_seconds = read.duration_seconds;
-}
-
 /// One diff pass over a registered root: read new and changed files, note vanished ones.
 pub async fn index_root_path(
     store: Arc<Store>,
@@ -298,18 +278,51 @@ pub async fn index_root_path(
     on_change();
 }
 
+/// How much a duration may differ between a file and its recorded asset and still be the same audio
+/// (tag edits do not change the audio; estimating durations from headers can differ slightly).
+const SAME_AUDIO_DURATION_TOLERANCE_SECONDS: f64 = 1.0;
+
+/// Whether a re-read file still carries the audio its registered asset was made from (a tag edit),
+/// as far as codec and duration can tell. When it cannot be told, it is a replacement.
+fn same_audio(
+    asset: &burrata_core::models::LocalAsset,
+    read: &burrata_core::models::Track,
+) -> bool {
+    let codec = read.provenance["codec"].as_str().unwrap_or("unknown");
+    if asset.source_codec != codec {
+        return false;
+    }
+    match (asset.track.duration_seconds, read.duration_seconds) {
+        (None, None) => true,
+        (Some(old), Some(new)) => (old - new).abs() <= SAME_AUDIO_DURATION_TOLERANCE_SECONDS,
+        _ => false,
+    }
+}
+
 /// Read one file: a new track, or the new tags of a changed file's track. Returns the track id and whether it was an update.
+/// A changed file whose audio is different (replaced, not retagged) never inherits the old track.
 async fn read_one(
     store: &Store,
     file: &Found,
     previous: Option<&Entry>,
 ) -> Result<(String, bool), String> {
-    if let Some(prev) = previous.filter(|p| !p.track_id.is_empty()) {
-        if let Some(mut track) = store.get_track(&prev.track_id)? {
-            let read = crate::local_import::inspect(&file.path, store).await?;
-            retag(&mut track, &read);
-            store.update_track(&track)?;
-            return Ok((track.id, true));
+    if previous.is_some() {
+        let canonical = std::fs::canonicalize(&file.path).map_err(|e| e.to_string())?;
+        if let Some(asset) = store.get_asset_by_path(&canonical.to_string_lossy())? {
+            let before = crate::local_import::file_seal(&canonical)?;
+            let hash = burrata_core::file_identity::hash_file(&canonical)?;
+            if hash == asset.hash {
+                return Ok((asset.track.id, true));
+            }
+            let read = crate::local_import::inspect(&canonical, store).await?;
+            if crate::local_import::file_seal(&canonical)? != before {
+                return Err("The file changed while it was being read".into());
+            }
+            if same_audio(&asset, &read) {
+                let track = store.refresh_local_file_tags(&asset.id, &asset.hash, &hash, &read)?;
+                return Ok((track.id, true));
+            }
+            store.retire_replaced_file_record(&asset.id, &asset.hash)?;
         }
     }
     let path = file.path.to_string_lossy().into_owned();
@@ -341,10 +354,11 @@ pub fn start_root(ctx: &crate::ServiceCtx, root_id: &str, root: &Path) {
     let (store, mutations) = (ctx.store.clone(), ctx.mutations.clone());
     let notifier = ctx.clone();
     let (id, path) = (root_id.to_owned(), root.to_path_buf());
-    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<()>();
+    // One pending "something changed" is all a pass needs: further events while one is pending add nothing.
+    let (tx, mut rx) = tokio::sync::mpsc::channel::<()>(1);
     let watcher = notify::recommended_watcher(move |event: notify::Result<notify::Event>| {
         if event.is_ok_and(|e| !e.kind.is_access()) {
-            let _ = tx.send(());
+            let _ = tx.try_send(());
         }
     });
     if let Ok(mut watcher) = watcher {
@@ -372,9 +386,11 @@ pub fn start_root(ctx: &crate::ServiceCtx, root_id: &str, root: &Path) {
             if rx.recv().await.is_none() {
                 return;
             }
-            while tokio::time::timeout(DEBOUNCE, rx.recv())
-                .await
-                .is_ok_and(|m| m.is_some())
+            let burst_started = std::time::Instant::now();
+            while burst_started.elapsed() < MAX_DEBOUNCE
+                && tokio::time::timeout(DEBOUNCE, rx.recv())
+                    .await
+                    .is_ok_and(|m| m.is_some())
             {}
             let still_watched = watchers()
                 .lock()
@@ -407,10 +423,18 @@ pub async fn index_saf(
         };
     });
     let mut total_new = None;
+    let mut visited = crate::saf_library::ImportVisited::default();
     loop {
         let batch = {
             let _guard = mutations.lock().await;
-            crate::saf_library::import_folder(&store, host.clone(), &folder, 50).await
+            crate::saf_library::import_folder_resuming(
+                &store,
+                host.clone(),
+                &folder,
+                50,
+                &mut visited,
+            )
+            .await
         };
         match batch {
             Ok(batch) => {
@@ -428,7 +452,7 @@ pub async fn index_saf(
                 if batch.imported > 0 {
                     on_change();
                 }
-                if batch.imported == 0 || batch.remaining == 0 {
+                if batch.remaining == 0 {
                     break;
                 }
             }
@@ -559,7 +583,11 @@ mod tests {
 
     /// One second of 8 kHz mono silence as a WAV with an INFO title (and artist) tag.
     fn wav(title: &str) -> Vec<u8> {
-        let data = vec![0u8; 16000];
+        wav_of(title, 16000)
+    }
+
+    fn wav_of(title: &str, data_len: usize) -> Vec<u8> {
+        let data = vec![0u8; data_len];
         let info = |id: &[u8; 4], text: &str| {
             let mut bytes = text.as_bytes().to_vec();
             bytes.push(0);
@@ -707,6 +735,100 @@ mod tests {
         assert_eq!(pass().await.missing, 0);
     }
 
+    #[tokio::test]
+    async fn replaced_audio_is_a_new_track_and_a_retag_keeps_manual_edits() {
+        if !have_ffprobe() {
+            return;
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let music = dir.path().join("music");
+        std::fs::create_dir_all(&music).unwrap();
+        std::fs::write(music.join("song.wav"), wav("Original")).unwrap();
+        let store = open_store(dir.path());
+        let mutations = Arc::new(tokio::sync::Mutex::new(()));
+        let pass = || async {
+            index_root_path(store.clone(), mutations.clone(), "r2", &music, || {}).await;
+            status(Some("r2")).remove(0)
+        };
+        assert_eq!(pass().await.added, 1);
+        let original = store.list_assets().unwrap().remove(0);
+
+        // The user's own edit of the title.
+        let mut edited = store.get_track(&original.track.id).unwrap().unwrap();
+        edited.title = "My title".into();
+        store.update_track(&edited).unwrap();
+
+        // A tag-only change updates the file digest and the album, and never overwrites the user's title.
+        let mut retagged = wav("Tagged by someone else");
+        retagged.extend_from_slice(b"");
+        std::fs::write(music.join("song.wav"), &retagged).unwrap();
+        let second = pass().await;
+        assert_eq!(
+            (second.updated, second.added),
+            (1, 0),
+            "{:?}",
+            second.first_error
+        );
+        let assets = store.list_assets().unwrap();
+        assert_eq!(assets.len(), 1);
+        assert_ne!(assets[0].hash, original.hash);
+        assert_eq!(assets[0].id, original.id);
+        assert_eq!(
+            store.get_track(&original.track.id).unwrap().unwrap().title,
+            "My title"
+        );
+
+        // Different audio at the same path (three seconds, not one) is a different recording.
+        std::fs::write(music.join("song.wav"), wav_of("Other song", 48000)).unwrap();
+        let third = pass().await;
+        assert_eq!(
+            (third.added, third.updated),
+            (1, 0),
+            "{:?}",
+            third.first_error
+        );
+        let assets = store.list_assets().unwrap();
+        assert_eq!(assets.len(), 2);
+        let old = assets.iter().find(|a| a.id == original.id).unwrap();
+        let new = assets.iter().find(|a| a.id != original.id).unwrap();
+        assert_ne!(old.track.id, new.track.id);
+        assert!(
+            !Path::new(&old.path).exists(),
+            "old record must stop claiming the new file"
+        );
+        assert!(Path::new(&new.path).exists());
+        assert_eq!(
+            store.get_track(&original.track.id).unwrap().unwrap().title,
+            "My title"
+        );
+        assert_eq!(
+            store.get_track(&new.track.id).unwrap().unwrap().title,
+            "Other song"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_renamed_file_moves_its_registered_asset() {
+        if !have_ffprobe() {
+            return;
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let music = dir.path().join("music");
+        std::fs::create_dir_all(&music).unwrap();
+        std::fs::write(music.join("old.wav"), wav("Song")).unwrap();
+        let store = open_store(dir.path());
+        let mutations = Arc::new(tokio::sync::Mutex::new(()));
+        index_root_path(store.clone(), mutations.clone(), "r3", &music, || {}).await;
+        let before = store.list_assets().unwrap().remove(0);
+        std::fs::rename(music.join("old.wav"), music.join("new.wav")).unwrap();
+        index_root_path(store.clone(), mutations.clone(), "r3", &music, || {}).await;
+        let assets = store.list_assets().unwrap();
+        assert_eq!(assets.len(), 1);
+        assert_eq!(assets[0].id, before.id);
+        assert!(assets[0].path.ends_with("new.wav"), "{}", assets[0].path);
+        assert!(Path::new(&assets[0].path).exists());
+    }
+
     #[cfg(unix)]
     struct FakeDocuments {
         dir: PathBuf,
@@ -797,6 +919,41 @@ mod tests {
         let later = pass().await;
         assert_eq!((later.added, later.total), (1, 1));
         assert_eq!(titles(&store), ["One", "Three", "Two"]);
+    }
+
+    // Fifty duplicates of an already registered song in front of a new one must not hide the new one.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn duplicates_ahead_of_a_new_document_do_not_stall_a_granted_folder() {
+        if !have_ffprobe() {
+            return;
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let mut names = Vec::new();
+        for i in 0..55 {
+            let name = format!("a{i:02}.wav");
+            std::fs::write(dir.path().join(&name), wav("Same")).unwrap();
+            names.push(name);
+        }
+        std::fs::write(dir.path().join("z.wav"), wav_of("Fresh", 32000)).unwrap();
+        names.push("z.wav".into());
+        let store = open_store(dir.path());
+        let host = Arc::new(FakeDocuments {
+            dir: dir.path().to_path_buf(),
+            names: Mutex::new(names),
+        });
+        index_saf(
+            store.clone(),
+            Arc::new(tokio::sync::Mutex::new(())),
+            host,
+            SafFolder {
+                id: "f2".into(),
+                label: "Music".into(),
+            },
+            || {},
+        )
+        .await;
+        assert_eq!(titles(&store), ["Fresh", "Same"]);
     }
 
     #[tokio::test]
