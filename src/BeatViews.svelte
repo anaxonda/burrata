@@ -6,6 +6,7 @@
   import { onMount, untrack } from "svelte";
   import type { Track, LiveBpmEstimate } from "./lib/types";
   import { beatEnvelope, beatSource, effectiveStrength, liveBeatFrom, phraseSwell, PositionClock, pulseWeight, resolveBeatModel, shouldPulse } from "./lib/beat-source";
+  import { cometAlpha, COMET_TAIL_DEG, ringPoint } from "./lib/beat-ring-geometry";
   import { pulseLimits, type BeatStrength } from "./lib/np-appearance";
   import { FALLBACK_PALETTE, loadCoverPalette, type CoverPalette } from "./lib/cover-palette";
 
@@ -51,9 +52,37 @@
 
   // --- per-frame state (plain variables, no reactivity) ---
   let glowEl = $state.raw<HTMLElement>(), ringWrap = $state.raw<HTMLElement>();
-  let dotEls: (HTMLElement | undefined)[] = [], sweepEls: (HTMLElement | undefined)[] = [], arcEl = $state.raw<HTMLElement>();
+  let dotEls: (HTMLElement | undefined)[] = [], arcEl = $state.raw<HTMLElement>(), cometCanvas = $state.raw<HTMLCanvasElement>();
   let lastTick = 0, shown: number[] = [], heroArt: HTMLElement | null = null, lastBar = -2, lastScale = 1, lastGlow = -1;
   const freeze = () => (typeof globalThis !== "undefined" && typeof (globalThis as any).__burrataBeatFreeze === "number") ? (globalThis as any).__burrataBeatFreeze as number : null;
+
+  /** The comet is one small canvas (about the ring's size) redrawn per frame: a few dozen short strokes along the ring, instead of two
+   *  screen-sized masked, blurred, rotating layers that software compositors re-composite every frame. */
+  const mixHex = (hex: string, to: number, amount: number) => { const n = parseInt(hex.replace("#", "").padEnd(6, "0").slice(0, 6), 16); const c = [n >> 16, (n >> 8) & 255, n & 255].map(v => Math.round(v + (to - v) * amount)); return `rgb(${c[0]},${c[1]},${c[2]})`; };
+  function drawComet(angle: number) {
+    const cv = cometCanvas, ctx = cv?.getContext("2d");
+    if (!cv || !ctx) return;
+    const dpr = Math.min(2, globalThis.devicePixelRatio || 1), W = ringW, H = ringH;
+    if (cv.width !== Math.round(W * dpr) || cv.height !== Math.round(H * dpr)) { cv.width = Math.round(W * dpr); cv.height = Math.round(H * dpr); }
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0); ctx.clearRect(0, 0, W, H);
+    const inset = RING_OUT - RING_GAP, hw = W / 2 - inset, hh = H / 2 - inset, steps = 30, accent = light ? palette.accentLight : palette.accent;
+    const body = accent, head = light ? mixHex(accent, 0, 0.85) : mixHex(accent, 255, 0.7);
+    ctx.lineCap = "butt";
+    let prev = ringPoint(angle, hw, hh, ringRx, circular);
+    for (let i = 1; i <= steps; i++) {
+      const d = (i / steps) * COMET_TAIL_DEG, pt = ringPoint(angle - d, hw, hh, ringRx, circular), a = cometAlpha(d - COMET_TAIL_DEG / steps / 2);
+      if (a > 0.005) {
+        const near = d < 30;
+        ctx.beginPath(); ctx.moveTo(W / 2 + prev.x, H / 2 + prev.y); ctx.lineTo(W / 2 + pt.x, H / 2 + pt.y);
+        // soft halo (wide, faint) under a 1.6 px core
+        ctx.strokeStyle = body; ctx.globalAlpha = a * 0.22; ctx.lineWidth = 7; ctx.stroke();
+        ctx.globalAlpha = a * 0.3; ctx.lineWidth = 4; ctx.stroke();
+        ctx.strokeStyle = near ? head : body; ctx.globalAlpha = a; ctx.lineWidth = 1.6; ctx.stroke();
+      }
+      prev = pt;
+    }
+    ctx.globalAlpha = 1;
+  }
 
   function tick(now: number) {
     if (!model) return;
@@ -69,6 +98,7 @@
       const lim = pulseLimits(ps, reducedMotion);
       const scale = 1 + lim.scale * env, glow = Math.min(0.5, lim.opacity * 3 * env);
       if (!heroArt) heroArt = root?.closest(".artwork-stage")?.querySelector<HTMLElement>(".hero-art") ?? null;
+      if (heroArt && !heroArt.style.willChange) heroArt.style.willChange = "scale"; // own compositor layer: scaling does not re-raster the cover and its shadow
       if (heroArt && Math.abs(scale - lastScale) > 0.0001) { heroArt.style.setProperty("scale", String(scale)); lastScale = scale; }
       if (glowEl && Math.abs(glow - lastGlow) > 0.004) { glowEl.style.opacity = glow.toFixed(3); lastGlow = glow; }
     }
@@ -80,7 +110,7 @@
       const env = settled && fixed == null ? 0 : beatEnvelope(src.msSinceBeat, src.periodMs) * (src.downbeat ? 1 : 0.85);
       const sw = rs === "off" ? 0 : phraseSwell(src, rs);
       const angle = ((src.beatInBar + src.phase) / src.beatsPerBar) * 360;
-      for (const el of sweepEls) if (el) el.style.transform = `translate(-50%, -50%) rotate(${angle.toFixed(2)}deg)`;
+      drawComet(angle);
       if (arcEl) arcEl.style.opacity = Math.min(1, k * (0.78 + 0.22 * env + 0.25 * sw)).toFixed(3);
       for (let i = 0; i < segments; i++) {
         const target = k * (i < src.beatInBar ? 0.6 : i === src.beatInBar ? 0.55 + 0.45 * env : 0.3) + 0.2 * sw * k;
@@ -94,11 +124,13 @@
     }
   }
 
+  const FRAME_MS = 1000 / 30;
   let raf = 0;
   $effect(() => {
     const on = running && freeze() == null;
     if (!on) return;
-    const loop = (now: number) => { tick(now); raf = requestAnimationFrame(loop); };
+    // 30 fps is plenty for a soft envelope and halves the compositing/raster cost on weak or software-rendered systems; ticks keep their own dt.
+    const loop = (now: number) => { if (!lastTick || now - lastTick >= FRAME_MS - 2) tick(now); raf = requestAnimationFrame(loop); };
     lastTick = 0; raf = requestAnimationFrame(loop);
     return () => cancelAnimationFrame(raf);
   });
@@ -112,15 +144,14 @@
   // Reset the cover when pulse is switched off or the view is removed.
   $effect(() => {
     if (showPulse) return;
-    untrack(() => { if (heroArt && lastScale !== 1) { heroArt.style.removeProperty("scale"); lastScale = 1; } });
+    untrack(() => { if (heroArt) heroArt.style.removeProperty("will-change"); if (heroArt && lastScale !== 1) { heroArt.style.removeProperty("scale"); lastScale = 1; } });
   });
-  onMount(() => () => { cancelAnimationFrame(raf); if (heroArt) heroArt.style.removeProperty("scale"); });
+  onMount(() => () => { cancelAnimationFrame(raf); if (heroArt) { heroArt.style.removeProperty("scale"); heroArt.style.removeProperty("will-change"); } });
 
   // Ring geometry (px): the hairline floats RING_GAP outside the cover; the ring box has RING_OUT of room on every side.
   const RING_OUT = $derived(Math.min(fw, fh) > 0 && Math.min(fw, fh) < 520 ? 6 : 14), RING_GAP = $derived(RING_OUT - 3);
   const ringW = $derived(fw + RING_OUT * 2), ringH = $derived(fh + RING_OUT * 2);
   const ringRx = $derived(circular ? Math.min(ringW, ringH) / 2 - (RING_OUT - RING_GAP) : 16 + RING_GAP);
-  const maskUrl = (stroke: number) => `url("data:image/svg+xml;utf8,${encodeURIComponent(`<svg xmlns='http://www.w3.org/2000/svg' width='${ringW}' height='${ringH}' viewBox='0 0 ${ringW} ${ringH}'><rect x='${RING_OUT - RING_GAP}' y='${RING_OUT - RING_GAP}' width='${ringW - 2 * (RING_OUT - RING_GAP)}' height='${ringH - 2 * (RING_OUT - RING_GAP)}' rx='${ringRx}' fill='none' stroke='black' stroke-width='${stroke}'/></svg>`)}")`;
   /** Where beat k sits on the ring: the ray from the centre at k/segments of a turn (the sweep's angle), clipped to the rounded rectangle. */
   function dotPos(k: number): { x: number; y: number } {
     const a = (k / segments) * Math.PI * 2, sx = Math.sin(a), sy = -Math.cos(a);
@@ -135,11 +166,10 @@
   <div class="bv-frame" style:left={frame ? `${frame.l}px` : null} style:top={frame ? `${frame.t}px` : null} style:width={frame ? `${frame.w}px` : null} style:height={frame ? `${frame.h}px` : null} style:aspect-ratio={frame ? "auto" : null} style:transform={frame ? "none" : null}>
     {#if showPulse}<div class="bv-glow" bind:this={glowEl}></div>{/if}
     {#if showRing}
-      <div class="bv-ring" bind:this={ringWrap} style:inset={`-${RING_OUT}px`} style:--arc-core={maskUrl(1.6)} style:--arc-glow={maskUrl(7)}>
+      <div class="bv-ring" bind:this={ringWrap} style:inset={`-${RING_OUT}px`}>
         <svg class="bv-track" viewBox={`0 0 ${ringW} ${ringH}`}><rect x={RING_OUT - RING_GAP} y={RING_OUT - RING_GAP} width={ringW - 2 * (RING_OUT - RING_GAP)} height={ringH - 2 * (RING_OUT - RING_GAP)} rx={ringRx} /></svg>
         <div class="bv-arc" bind:this={arcEl}>
-          <div class="arc-layer glow"><i class="sweep" bind:this={sweepEls[0]} style:width={`${Math.max(ringW, ringH) * 1.5}px`} style:height={`${Math.max(ringW, ringH) * 1.5}px`}></i></div>
-          <div class="arc-layer core"><i class="sweep" bind:this={sweepEls[1]} style:width={`${Math.max(ringW, ringH) * 1.5}px`} style:height={`${Math.max(ringW, ringH) * 1.5}px`}></i></div>
+          <canvas class="bv-comet" bind:this={cometCanvas}></canvas>
         </div>
         {#each Array.from({ length: segments }, (_, i) => i) as i (i)}
           {@const d = dotPos(i)}
@@ -165,12 +195,7 @@
   .bv-track rect { fill: none; stroke: color-mix(in srgb, var(--bv-accent) 55%, white); stroke-width: 1; opacity: .26; }
   .light .bv-track rect { stroke: var(--bv-accent); opacity: .4; }
   .bv-arc { position: absolute; inset: 0; opacity: 0; will-change: opacity; }
-  .arc-layer { position: absolute; inset: 0; overflow: hidden; -webkit-mask-size: 100% 100%; mask-size: 100% 100%; -webkit-mask-repeat: no-repeat; mask-repeat: no-repeat; }
-  .arc-layer.core { -webkit-mask-image: var(--arc-core); mask-image: var(--arc-core); }
-  .arc-layer.glow { -webkit-mask-image: var(--arc-glow); mask-image: var(--arc-glow); filter: blur(5px); opacity: .7; }
-  .sweep { position: absolute; left: 50%; top: 50%; will-change: transform; transform: translate(-50%, -50%);
-    background: conic-gradient(from 0deg, transparent 0deg, transparent 282deg, color-mix(in srgb, var(--bv-accent) 16%, transparent) 306deg, color-mix(in srgb, var(--bv-accent) 70%, transparent) 342deg, color-mix(in srgb, var(--bv-accent) 70%, white) 357deg, transparent 360deg); }
-  .light .sweep { background: conic-gradient(from 0deg, transparent 0deg, transparent 282deg, color-mix(in srgb, var(--bv-accent) 22%, transparent) 306deg, color-mix(in srgb, var(--bv-accent) 80%, transparent) 342deg, color-mix(in srgb, var(--bv-accent) 85%, black) 357deg, transparent 360deg); }
+  .bv-comet { position: absolute; inset: 0; width: 100%; height: 100%; }
   :global(.app-shell.np-gridbar) .bv-counter { display: none; }
   .bv-dot-beat { position: absolute; width: 7px; height: 7px; margin: 0; border-radius: 50%; opacity: 0; will-change: opacity, transform; background: color-mix(in srgb, var(--bv-accent) 70%, white); box-shadow: 0 0 8px 1px var(--bv-accent); transform: translate(-50%, -50%); }
   .light .bv-dot-beat { background: color-mix(in srgb, var(--bv-accent) 85%, black); box-shadow: 0 0 6px var(--bv-accent); }

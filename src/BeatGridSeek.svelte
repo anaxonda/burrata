@@ -129,6 +129,7 @@
   $effect(() => { if (whole) { untrack(() => { clearTiles(); }); } else { lastWholeKey = ""; } });
 
   // --- per-frame ---
+  const STRIP_FRAME_MS = 1000 / 30;
   let raf = 0, dragT = 0, pending: { t: number; until: number } | null = null, lastBar = -2, lastSecond = -1, lastPlayedPx = -1, lastSlim = -1;
   const freeze = () => (typeof (globalThis as any).__burrataBeatFreeze === "number") ? (globalThis as any).__burrataBeatFreeze as number : null;
   function currentPosition(now: number): number {
@@ -168,7 +169,8 @@
   $effect(() => {
     const on = visible && (playing || dragging) && freeze() == null && Boolean(model || duration);
     if (!on) return;
-    const loop = (now: number) => { tick(now); raf = requestAnimationFrame(loop); };
+    const loop = (now: number) => { if (now - lastDraw >= STRIP_FRAME_MS - 2) { lastDraw = now; tick(now); } raf = requestAnimationFrame(loop); };
+    let lastDraw = 0;
     raf = requestAnimationFrame(loop);
     return () => cancelAnimationFrame(raf);
   });

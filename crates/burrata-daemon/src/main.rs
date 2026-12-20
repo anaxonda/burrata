@@ -256,6 +256,10 @@ async fn termination() {
 
 #[tokio::main]
 async fn main() -> ExitCode {
+    // glibc keeps one malloc arena (64-128 MB resident each) per busy thread; with dozens of tokio/blocking/decoder threads that fragments into
+    // 1-2 GB of resident-but-free memory. Capping the arenas keeps the heap compact (measured: arenas dominate a 1.5 GB resident set).
+    #[cfg(all(target_os = "linux", target_env = "gnu"))]
+    unsafe { libc::mallopt(libc::M_ARENA_MAX, 4); }
     let config = match parse(std::env::args().skip(1)) {
         Ok(Parsed::Run(config)) => config,
         Ok(Parsed::Exit(code)) => return code,
