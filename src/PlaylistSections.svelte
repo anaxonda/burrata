@@ -132,7 +132,7 @@
 
   {#each groups as group (group.sectionId ?? "__unassigned__")}
     {@const section = sections.find((item) => item.id === group.sectionId)}
-    <details class="playlist-section" class:drag-over={isDragTarget(group.sectionId)} open={!collapseByDefault} data-fold={`section:${group.sectionId ?? "unsorted"}`} use:foldState={`section:${group.sectionId ?? "unsorted"}`}
+    <details class="playlist-section" class:drag-over={isDragTarget(group.sectionId)} open={!collapseByDefault || filterActive} data-fold={`section:${group.sectionId ?? "unsorted"}`} use:foldState={`section:${group.sectionId ?? "unsorted"}`}
       ondragover={(event) => allowDrop(event, group.sectionId)}
       ondragleave={(event) => { if (!event.currentTarget.contains(event.relatedTarget as Node | null)) dragTarget = null; }}
       ondrop={(event) => drop(event, group.sectionId)}>

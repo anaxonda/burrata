@@ -207,7 +207,7 @@
     {#if onSavedSearches}<button type="button" onclick={onSavedSearches}>Saved Soulseek searches…</button>{/if}
     <button type="button" class="clean-unavailable" onclick={() => void cleanUnavailable()}>Remove deleted or unavailable</button>
   {/snippet}
-  <ListHeader dock bind:value={query} listName="Downloads" spec={filterSpec} bind:filter={filterState} resultCount={rows.length} noun="download" sourceControls={downloadTools} />
+  <ListHeader dock bind:value={query} listName="Downloads" spec={filterSpec} bind:filter={filterState} resultCount={rows.length} totalCount={Math.max(total, rows.length)} noun="download" sourceControls={downloadTools} />
   <ListStatusLine spec={filterSpec} bind:filter={filterState} shown={rows.length} total={total > rows.length ? total : undefined} noun="download" />
 
   {#if failure}<p class="download-list-error" role="alert">{failure}</p>{/if}

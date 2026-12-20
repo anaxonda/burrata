@@ -216,5 +216,22 @@
     "wait": 1500
    }
   ]
+ },
+ {
+  "name": "dbg-phone-playlists",
+  "setup": null,
+  "steps": [
+   {
+    "wait": 800
+   },
+   {
+    "eval": "(() => { const b=[...document.querySelectorAll('.phone-library-home button, .phone-library-home a, [role=button]')].find(e=>/^Playlists/.test((e.textContent||'').trim())); b&&b.click(); return !!b; })()",
+    "wait": 1500
+   },
+   {
+    "eval": "JSON.stringify([...document.querySelectorAll('.phone-playlists-page *')].filter(e=>e.children.length===0).map(e=>e.textContent.trim()).filter(Boolean).slice(0,60))",
+    "print": true
+   }
+  ]
  }
 ]

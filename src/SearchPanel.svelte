@@ -1235,6 +1235,7 @@
     const visible = [...matching.filter(row => !row.track), ...matching.filter(row => row.track)];
     return [source.id, phone || mergedMode ? visible : orderResults(visible, effectiveSort, effectiveDirection)];
   })));
+  const shownTrackCount = $derived(Object.values(displayedRowsBySource).reduce((total, rows) => total + rows.filter(row => Boolean(row.track)).length, 0));
   const mergedMode = $derived(!guest && searchMode === "online" && mergeCatalogs);
   const mergedSource = { id: "merged", name: "Merged catalogs" };
   const searchPages = roundRobinPages();
@@ -2353,7 +2354,7 @@
   {:else if selectedSourceUnsupportedKinds.length}<p id="unsupported-result-kinds" class="scope-hint" role="note">{selectedSource?.name} does not support {selectedSourceUnsupportedKinds.map(item => item.label.toLowerCase()).join(", ")} result types.{#if selectedSource?.id === "bandcamp" && onOpenBandcampPlaylist} Paste a public Bandcamp playlist link to preview it.{/if}</p>{/if}
   {#if trackControlsApplicable}
     {#if !phone && submitted}<div class="results-text-filter sticky-toolbar">
-      <ListHeader dock bind:value={resultFilter} ariaLabel="Filter results" listName="results" />
+      <ListHeader dock bind:value={resultFilter} ariaLabel="Filter results" listName="results" resultCount={shownTrackCount} totalCount={collectedTrackCount} noun="result" />
     </div>{/if}
     <div class="track-toolbar">
     <fieldset class="track-controls">
@@ -2389,7 +2390,7 @@
   {#if submitted && (phone || !trackControlsApplicable)}
     {#if phone}<h2 class="phone-results-heading">Results</h2>{/if}
     <div class="results-text-filter sticky-toolbar" class:phone-results-filter={phone}>
-      <ListHeader dock bind:value={resultFilter} ariaLabel="Filter results" listName="results" />
+      <ListHeader dock bind:value={resultFilter} ariaLabel="Filter results" listName="results" resultCount={shownTrackCount} totalCount={collectedTrackCount} noun="result" />
     </div>
   {/if}
   <div class="source-results" aria-live="polite">

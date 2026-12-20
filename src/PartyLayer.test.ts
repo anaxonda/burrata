@@ -322,6 +322,21 @@ describe("PartyLayer", () => {
     expect(q(guestView, "party-display")).toBeNull();
   });
 
+  it("offers Party settings to the host only", async () => {
+    const open = vi.fn();
+    const mountWith = async (guest: boolean) => {
+      h.caps = { tauri: true, guest }; h.state = full();
+      const target = document.createElement("div"); document.body.append(target);
+      const instance = mount(PartyLayer, { target, props: { onclose: vi.fn(), intervalMs: 60_000, onOpenSettings: open } });
+      destroy = () => unmount(instance); await settle(); return target;
+    };
+    const hostView = await mountWith(false);
+    (q(hostView, "party-settings") as HTMLButtonElement).click();
+    expect(open).toHaveBeenCalledTimes(1);
+    destroy!(); document.body.innerHTML = "";
+    expect(q(await mountWith(true), "party-settings")).toBeNull();
+  });
+
   it("says who paused and draws its own backdrop only when nothing is playing", async () => {
     const state = full() as { nowPlaying: Record<string, unknown> };
     state.nowPlaying = { ...state.nowPlaying, paused: true, pausedBy: "Ana" };

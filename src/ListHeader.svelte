@@ -138,7 +138,7 @@
 {#snippet bar()}
 <div class="list-header" class:docked role="search" data-testid="list-header" bind:this={barEl}>
 <div class="list-header-filter" class:active class:collapsed class:focused data-testid="list-filter">
-    <button type="button" class="filter-funnel" tabindex={collapsed ? 0 : -1} aria-label={collapsed ? label : undefined} aria-hidden={collapsed ? undefined : "true"}
+    <button type="button" class="filter-funnel" tabindex={collapsed ? 0 : -1} aria-label={collapsed ? `Show ${label.toLowerCase()} field` : undefined} aria-hidden={collapsed ? undefined : "true"}
       onclick={() => { reveal = true; void tick().then(() => inputEl?.focus()); }}>
       <svg aria-hidden="true" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round" stroke-linecap="round"><path d="M3 5h18l-7 8v6l-4-2v-4z" /></svg>
     </button>

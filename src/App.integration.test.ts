@@ -306,13 +306,8 @@ function withChapters(candidate: Candidate): Candidate {
 }
 
 async function openSpotifyProviderFromSharedArtist() {
-  await waitFor(() => expect(document.querySelector(".artist-provider-menu")).not.toBeNull(), { timeout: 5_000 });
-  const menu = document.querySelector<HTMLDetailsElement>(".artist-provider-menu")!;
-  expect(menu).not.toBeNull();
-  menu.open = true;
-  const action = [...menu.querySelectorAll<HTMLButtonElement>("button")].find(button => button.textContent?.trim() === "Spotify");
-  expect(action).toBeDefined();
-  action!.click();
+  await waitFor(() => expect(document.querySelector('[data-testid="linked-provider-icons"] [aria-label="Open Spotify"]')).not.toBeNull(), { timeout: 5_000 });
+  document.querySelector<HTMLButtonElement>('[data-testid="linked-provider-icons"] [aria-label="Open Spotify"]')!.click();
   await settle();
 }
 
@@ -8541,6 +8536,29 @@ describe("saved recording navigation", () => {
     }
   });
 
+  it("opens the party screen from the playback bar chip while a party runs", async () => {
+    mocks.http = new HttpTransport({ guest: false, fetch: async () => Response.json({ structuredContent: { result: { active: true, connected: 2, guests: [], recentAdds: [] } } }) });
+    const originalCall = mocks.call.getMockImplementation()!;
+    mocks.call.mockImplementation(async (command: string, args?: Record<string, unknown>) => {
+      if (command === "get_network_share") return { running: true, party: true, connected: 2, clients: [] };
+      return originalCall(command, args);
+    });
+    const opened = vi.fn();
+    window.addEventListener("burrata:open-kiosk", opened);
+    try {
+      const instance = mount(App, { target: document.body });
+      unmountApp = () => { void unmount(instance); };
+      await settle();
+      document.querySelector<HTMLButtonElement>(".share-indicator-button")!.click();
+      await settle();
+      expect(opened).toHaveBeenCalledTimes(1);
+      expect(document.querySelector(".settings-nav [aria-current=\"page\"]")?.textContent?.trim() ?? "").not.toBe("Connections");
+    } finally {
+      window.removeEventListener("burrata:open-kiosk", opened);
+      mocks.http = undefined;
+    }
+  });
+
   it("opens the AcoustID connection from download settings", async () => {
     const previousScrollIntoView = HTMLElement.prototype.scrollIntoView;
     Object.defineProperty(HTMLElement.prototype, "scrollIntoView", { configurable: true, value: vi.fn() });
@@ -14540,6 +14558,22 @@ describe("narrow phone navigation", () => {
     expect(folder?.textContent).toContain("In Folder");
     expect(folder?.textContent).not.toContain("Loose One");
   });
+  it("shows a section's playlists on the phone Playlists page without searching", async () => {
+    const original = mocks.call.getMockImplementation()!;
+    sidebarLayoutState = { sections: [{ id: "s1", name: "test" }], assignments: { "p-in": "s1" } };
+    mocks.call.mockImplementation(async (command, args) => {
+      if (command === "list_collections") return [{ id: "p-in", name: "In Section", trackCount: 2 }, { id: "p-out", name: "Loose One", trackCount: 1 }];
+      return original(command, args);
+    });
+    await mountPhone();
+    await openHome("Playlists");
+    await vi.waitFor(() => expect(document.querySelector(".phone-playlists-page .playlist-section")).not.toBeNull());
+    const section = document.querySelector<HTMLDetailsElement>(".phone-playlists-page .playlist-section")!;
+    expect(section.textContent).toContain("test");
+    expect(section.textContent).toContain("In Section");
+    expect(section.open).toBe(true);
+    expect(document.querySelector(".phone-playlists-page")!.textContent).toContain("Loose One");
+  });
   it("shows the same source playlist order on desktop and phone when only desktop has receipts", async () => {
     const original = mocks.call.getMockImplementation()!;
     const shared = [
@@ -14619,7 +14653,7 @@ describe("narrow phone navigation", () => {
     expect(document.querySelector(".library-sidebar.compact.drawer-open")).toBeNull();
     const header = document.querySelector('main .phone-list-filter-with-actions [data-testid="list-header"]')!;
     expect(header).not.toBeNull();
-    expect(header.querySelector<HTMLInputElement>('input[type="search"]')?.placeholder).toBe("Filter Tracks…");
+    expect(header.querySelector<HTMLInputElement>('input[type="search"]')?.placeholder).toBe("Filter 1 track…");
     header.querySelector<HTMLButtonElement>('button[aria-label="Sort and filter"]')!.click();
     await tick();
     const sheet = document.querySelector("dialog.phone-sheet")!;
