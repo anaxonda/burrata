@@ -80,7 +80,11 @@ pub fn to_mono_8k(samples: &[f32], rate: u32, channels: u16) -> Vec<f32> {
             sum += f64::from(mono(i)) * w;
             weight += w;
         }
-        out.push(if weight > 0.0 { (sum / weight) as f32 } else { 0.0 });
+        out.push(if weight > 0.0 {
+            (sum / weight) as f32
+        } else {
+            0.0
+        });
     }
     out
 }
@@ -264,7 +268,12 @@ impl DelayRecord {
             + self.manual_adjust_ms as f64
     }
     pub fn from_json(value: &Value) -> Self {
-        let num = |k: &str| value.get(k).and_then(Value::as_f64).filter(|v| v.is_finite());
+        let num = |k: &str| {
+            value
+                .get(k)
+                .and_then(Value::as_f64)
+                .filter(|v| v.is_finite())
+        };
         Self {
             system_delay_ms: None,
             measured_delay_ms: num("measuredDelayMs"),
@@ -356,8 +365,8 @@ pub fn parse_default_sink(
     .find(|v| !v.is_empty())
     .unwrap_or(name)
     .to_owned();
-    let network = crate::output_buffer::classify_sink(name, props)
-        == crate::output_buffer::SinkKind::Network;
+    let network =
+        crate::output_buffer::classify_sink(name, props) == crate::output_buffer::SinkKind::Network;
     let raop = text("media.name").starts_with("RAOP")
         || text("sess.media") == "raop"
         || name.starts_with("raop_sink")
@@ -506,7 +515,9 @@ mod tests {
         let n = (seconds * fs) as usize;
         let mut state = seed;
         let mut next = move || {
-            state = state.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+            state = state
+                .wrapping_mul(6364136223846793005)
+                .wrapping_add(1442695040888963407);
             ((state >> 33) as f64 / (1u64 << 31) as f64) * 2.0 - 1.0
         };
         let mut out = vec![0.0f32; n];
@@ -514,7 +525,8 @@ mod tests {
             let t = i as f64 / fs;
             let beat_phase = (t * 2.3).fract();
             let env = (-beat_phase * 9.0).exp();
-            let tone = (2.0 * std::f64::consts::PI * (220.0 + 55.0 * (t * 0.37).floor() % 5.0) * t).sin();
+            let tone =
+                (2.0 * std::f64::consts::PI * (220.0 + 55.0 * (t * 0.37).floor() % 5.0) * t).sin();
             *o = (0.5 * env * next() + 0.2 * tone) as f32;
         }
         out
@@ -535,7 +547,11 @@ mod tests {
                     .wrapping_add(1442695040888963407);
                 let n = ((noise_state >> 33) as f64 / (1u64 << 31) as f64) * 2.0 - 1.0;
                 let idx = (r - m + i) as i64 - lag as i64;
-                let heard = if idx >= 0 { reference[idx as usize] } else { 0.0 };
+                let heard = if idx >= 0 {
+                    reference[idx as usize]
+                } else {
+                    0.0
+                };
                 heard * gain + (n * noise) as f32
             })
             .collect();
@@ -579,7 +595,9 @@ mod tests {
 
     #[test]
     fn downsamples_to_eight_khz_mono() {
-        let stereo: Vec<f32> = (0..48_000 * 2).map(|i| if i % 2 == 0 { 0.5 } else { -0.5 }).collect();
+        let stereo: Vec<f32> = (0..48_000 * 2)
+            .map(|i| if i % 2 == 0 { 0.5 } else { -0.5 })
+            .collect();
         let out = to_mono_8k(&stereo, 48_000, 2);
         assert_eq!(out.len(), 8_000);
         assert!(out.iter().all(|v| v.abs() < 1e-6));
@@ -629,13 +647,19 @@ mod tests {
             {"name": "alsa_idle", "latency": {"actual": 0.0}, "properties": {}}
         ])
         .to_string();
-        let air = parse_default_sink(&sinks, "raop_sink.Living-Room.local.1.7000\n", 247.0).unwrap();
+        let air =
+            parse_default_sink(&sinks, "raop_sink.Living-Room.local.1.7000\n", 247.0).unwrap();
         assert_eq!(air.kind, "airplay");
         assert_eq!(air.label, "Living Room");
         assert_eq!(air.system_delay_ms, Some(1500.0));
         let local = parse_default_sink(&sinks, "alsa_output.pci", 0.0).unwrap();
         assert_eq!(local.system_delay_ms, Some(30.0));
-        assert_eq!(parse_default_sink(&sinks, "alsa_idle", 0.0).unwrap().system_delay_ms, Some(0.0));
+        assert_eq!(
+            parse_default_sink(&sinks, "alsa_idle", 0.0)
+                .unwrap()
+                .system_delay_ms,
+            Some(0.0)
+        );
         assert!(parse_default_sink(&sinks, "missing", 0.0).is_none());
     }
 }

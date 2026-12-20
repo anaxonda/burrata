@@ -4794,7 +4794,11 @@ impl PlaybackService {
         }
         let snapshot_state = |inner: &Self| {
             let state = inner.inner.state.lock().unwrap_or_else(|e| e.into_inner());
-            (state.status == "playing", state.generation, state.seek_serial)
+            (
+                state.status == "playing",
+                state.generation,
+                state.seek_serial,
+            )
         };
         let (playing, generation, seek_serial) = snapshot_state(self);
         if !playing {

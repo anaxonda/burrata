@@ -46,7 +46,12 @@ async fn current_view(ctx: &ServiceCtx, requested: Option<String>) -> Value {
     let found = device().await;
     let (key, label, kind, system) = match &found {
         Some(d) => (d.key.clone(), d.label.clone(), d.kind, d.system_delay_ms),
-        None => (DEFAULT_KEY.to_owned(), "This device".to_owned(), "unknown", None),
+        None => (
+            DEFAULT_KEY.to_owned(),
+            "This device".to_owned(),
+            "unknown",
+            None,
+        ),
     };
     let key = requested.unwrap_or(key);
     let mut rec = od::load_records(&ctx.store)
@@ -102,9 +107,12 @@ pub(super) fn call<'a>(
                         rec.measured_delay_ms = None;
                         rec.measured_at = None;
                     } else {
-                        let ms = v.as_f64().filter(|m| (0.0..=3000.0).contains(m)).ok_or_else(
-                            || CommandError::invalid_argument("measuredDelayMs must be 0–3000"),
-                        )?;
+                        let ms = v
+                            .as_f64()
+                            .filter(|m| (0.0..=3000.0).contains(m))
+                            .ok_or_else(|| {
+                                CommandError::invalid_argument("measuredDelayMs must be 0–3000")
+                            })?;
                         rec.measured_delay_ms = Some(ms.round());
                         rec.measured_at = Some(
                             std::time::SystemTime::now()
