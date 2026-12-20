@@ -902,6 +902,41 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn moved_file_scanned_before_replaced_original_keeps_its_locator() {
+        if !have_ffprobe() {
+            return;
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let store = open_store(dir.path());
+        let a = dir.path().join("a.wav");
+        let c = dir.path().join("c.wav");
+        std::fs::write(&a, wav("Original")).unwrap();
+        let (old, _) = crate::local_import::import_path(&store, &a, None)
+            .await
+            .unwrap();
+        std::fs::rename(&a, &c).unwrap();
+        std::fs::write(&a, wav_of("Replacement", 32000)).unwrap();
+        let (moved, _) = crate::local_import::import_path(&store, &c, None)
+            .await
+            .unwrap();
+        let (new, _) = crate::local_import::import_path(&store, &a, None)
+            .await
+            .unwrap();
+        assert_ne!(new.id, old.id);
+        assert_eq!(moved.id, old.id);
+        assert_eq!(
+            store
+                .get_asset_by_path(&c.to_string_lossy())
+                .unwrap()
+                .unwrap()
+                .track
+                .id,
+            old.id
+        );
+        assert_eq!(store.list_assets().unwrap().len(), 2);
+    }
+
+    #[tokio::test]
     async fn swapped_files_follow_both_recordings() {
         if !have_ffprobe() {
             return;

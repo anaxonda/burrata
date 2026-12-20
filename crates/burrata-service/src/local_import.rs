@@ -323,32 +323,7 @@ pub(super) async fn import_path(
         // Check the other locator outside the write transaction. A swap
         // leaves both paths present, but neither still holds its old bytes.
         let survives = if let Some(copy) = &existing {
-            let other = PathBuf::from(&copy.path);
-            let digest = tokio::task::spawn_blocking(move || {
-                if burrata_core::local_source::is_saf(&other) {
-                    let mut file =
-                        burrata_core::local_source::open(&other).map_err(|e| e.to_string())?;
-                    return burrata_core::file_identity::hash_reader(&mut file).map(Some);
-                }
-                match std::fs::metadata(&other) {
-                    Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
-                    Ok(meta) if meta.is_file() => {
-                        let seal = file_seal(&other)?;
-                        let hash = burrata_core::file_identity::hash_file(&other)?;
-                        if file_seal(&other)? != seal {
-                            return Err(changed.into());
-                        }
-                        Ok(Some(hash))
-                    }
-                    _ => Err("Could not verify the registered copy".into()),
-                }
-            })
-            .await
-            .map_err(|e| e.to_string())??;
-            if file_seal(&path)? != before {
-                return Err(changed.into());
-            }
-            digest.as_ref() == Some(&copy.hash)
+            registered_copy_survives(copy, &before).await?
         } else {
             false
         };
@@ -362,32 +337,48 @@ pub(super) async fn import_path(
         ));
     }
     let asset = imported_asset(&path, hash, t);
-    register(store, &asset).map(|track| (track, false))
+    register(store, &asset, &before)
+        .await
+        .map(|track| (track, false))
 }
 
-fn register(store: &Store, asset: &LocalAsset) -> Result<Track> {
-    if let Some(existing) = store.find_asset_by_hash(&asset.hash)? {
-        // The same contents at a new path: when the registered file is gone, this is a rename or move.
-        // Follow it so playback finds the file. When the old file still exists this is a second copy,
-        // and the registered one stays.
-        if existing.path != asset.path
-            && matches!(
-                std::fs::metadata(&existing.path),
-                Err(ref e) if e.kind() == std::io::ErrorKind::NotFound
-            )
-        {
-            // A failed move must leave this path eligible for a scan retry.
-            store.locate_missing_track_file(
-                &existing.track.id,
-                &existing.id,
-                &asset.path,
-                &asset.hash,
-            )?;
-            return store
-                .get_track(&existing.track.id)?
-                .ok_or_else(|| "Imported track disappeared".into());
+// An existing locator can hold unrelated bytes after a move or swap.
+// Keep the potentially slow second read outside the store transaction.
+async fn registered_copy_survives(copy: &LocalAsset, before: &LocalAudioFileSeal) -> Result<bool> {
+    let changed = "A file changed while verifying the registered copy. Retry the import.";
+    let other = PathBuf::from(&copy.path);
+    let digest = tokio::task::spawn_blocking(move || {
+        if burrata_core::local_source::is_saf(&other) {
+            let mut file = burrata_core::local_source::open(&other).map_err(|e| e.to_string())?;
+            return burrata_core::file_identity::hash_reader(&mut file).map(Some);
         }
-        return Ok(existing.track);
+        match std::fs::metadata(&other) {
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+            Ok(meta) if meta.is_file() => {
+                let seal = file_seal(&other)?;
+                let hash = burrata_core::file_identity::hash_file(&other)?;
+                if file_seal(&other)? != seal {
+                    return Err(changed.into());
+                }
+                Ok(Some(hash))
+            }
+            _ => Err("Could not verify the registered copy".into()),
+        }
+    })
+    .await
+    .map_err(|e| e.to_string())??;
+
+    if file_seal(Path::new(&before.path))? != *before {
+        return Err(changed.into());
+    }
+    Ok(digest.as_ref() == Some(&copy.hash))
+}
+
+async fn register(store: &Store, asset: &LocalAsset, before: &LocalAudioFileSeal) -> Result<Track> {
+    if let Some(existing) = store.find_asset_by_hash(&asset.hash)? {
+        let survives =
+            existing.path == asset.path || registered_copy_survives(&existing, before).await?;
+        return store.register_verified_copy(&existing, &asset.path, survives);
     }
     store.save_asset(asset)?;
     store

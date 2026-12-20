@@ -9722,6 +9722,38 @@ impl Store {
         Self::relink_verified_copy(&conn, asset, path, hash)
     }
 
+    /// Revalidate the locator checked by the importer before following a move.
+    pub fn register_verified_copy(
+        &self,
+        checked: &LocalAsset,
+        path: &str,
+        survives: bool,
+    ) -> Result<Track> {
+        let _permit = self.try_library_write()?;
+        let mut conn = self.lock_connection()?;
+        let tx = conn
+            .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+            .map_err(err)?;
+        let raw: String = tx
+            .query_row(
+                "SELECT payload FROM local_assets WHERE id=?1 AND path=?2 AND hash=?3",
+                params![checked.id, checked.path, checked.hash],
+                |r| r.get(0),
+            )
+            .optional()
+            .map_err(err)?
+            .ok_or("The registered copy changed during import")?;
+        let existing: LocalAsset = decode(raw)?;
+        let mut track = existing.track.clone();
+        if !survives {
+            Self::relink_verified_copy(&tx, existing, path, &checked.hash)?;
+            track.local_path = Some(path.to_owned());
+        }
+        let track = hydrate(self.hooks.as_ref(), &tx, track)?;
+        tx.commit().map_err(err)?;
+        Ok(track)
+    }
+
     fn relink_verified_copy(
         conn: &Connection,
         mut asset: LocalAsset,
