@@ -8,8 +8,14 @@
   import { cleanPresetName, MAX_PRESET_NAME, type NpDisplayConfig, type NpPreset } from "./lib/np-display";
   import type { BackgroundMovement, BeatStrength, GridPlacement, GridVertical } from "./lib/np-appearance";
 
-  let { config, presets, activeId = null, canSideBySide = true, anchorRect = null, partyScreen, onChange, onApplyPreset, onSavePreset, onRenamePreset, onDeletePreset, onMoreSettings, onClose }: {
+  let { config, presets, activeId = null, canSideBySide = true, anchorRect = null, hideControls = true, onHideControls, latencyMs = 0, onLatency, beatInfo = null, onEnableLiveBpm, partyScreen, onChange, onApplyPreset, onSavePreset, onRenamePreset, onDeletePreset, onMoreSettings, onClose }: {
     config: NpDisplayConfig; presets: NpPreset[]; activeId?: string | null; canSideBySide?: boolean; anchorRect?: MenuAnchorRect | null;
+    /** Auto-hide of the playback controls in the artwork view (a separate stored setting, not part of presets). */
+    hideControls?: boolean; onHideControls?: (value: boolean) => void;
+    /** Visual delay in ms (positive = beat effects later), the same stored offset as Settings → Beat latency offset. */
+    latencyMs?: number; onLatency?: (ms: number) => void;
+    /** What drives Pulse and Ring for the playing track; the menu says so instead of silently doing nothing. */
+    beatInfo?: { kind: "grid" | "live" | "tempo" | "analyzing" | "none"; bpm?: number | null } | null; onEnableLiveBpm?: () => void;
     /** "Party screen" entry (starts a party when none is running). */
     partyScreen?: { label: string; onOpen: () => void };
     onChange: (patch: Partial<NpDisplayConfig>) => void;
@@ -86,6 +92,22 @@
         {/if}
         {@render seg("Pulse", strengths, config.pulse, (value) => onChange({ pulse: value }))}
         {@render seg("Ring", strengths, config.ring, (value) => onChange({ ring: value }))}
+        {#if onLatency}
+          <div class="dm-row">
+            <label class="dm-label" for="dm-visual-delay">Visual delay <output>{latencyMs > 0 ? "+" : ""}{(latencyMs / 1000).toFixed(2)} s</output></label>
+            <input id="dm-visual-delay" type="range" min="-2000" max="2000" step="10" value={latencyMs} aria-label="Visual delay" oninput={(event) => onLatency?.(Number(event.currentTarget.value))} />
+            <small>Moves Pulse, Ring and the beat grid later (+) or earlier (−) to line up with slow outputs such as AirPlay or Bluetooth.{#if latencyMs !== 0} <button type="button" class="dm-link" onclick={() => onLatency?.(0)}>Reset</button>{/if}</small>
+          </div>
+        {/if}
+        {#if beatInfo && (config.pulse !== "off" || config.ring !== "off")}
+          <p class="dm-beatinfo" role="status" data-kind={beatInfo.kind}>
+            {#if beatInfo.kind === "grid"}Following this track's analysed beat grid.
+            {:else if beatInfo.kind === "live"}Following the live tempo{beatInfo.bpm ? ` (${Math.round(beatInfo.bpm)} BPM)` : ""}.
+            {:else if beatInfo.kind === "tempo"}Live tempo {beatInfo.bpm ? `${Math.round(beatInfo.bpm)} BPM` : ""}: the beat position is approximate, so effects stay subtle.
+            {:else if beatInfo.kind === "analyzing"}No beat info for this track yet. Analyzing…
+            {:else}No beat info for this track yet, so Pulse and Ring have nothing to follow.{#if onEnableLiveBpm} <button type="button" class="dm-link" onclick={onEnableLiveBpm}>Turn on live tempo</button>{/if}{/if}
+          </p>
+        {/if}
       </section>
 
       <section aria-label="Layout">
@@ -93,7 +115,8 @@
         {#if canSideBySide}
           <label class="dm-check"><input type="checkbox" checked={config.sideBySide} onchange={(event) => onChange({ sideBySide: event.currentTarget.checked })} /><span>Lyrics side by side</span></label>
         {/if}
-        <label class="dm-check"><input type="checkbox" checked={config.slimKeep} onchange={(event) => onChange({ slimKeep: event.currentTarget.checked })} /><span>Keep a slim seek line when controls hide</span></label>
+        {#if onHideControls}<label class="dm-check"><input type="checkbox" checked={hideControls} onchange={(event) => onHideControls?.(event.currentTarget.checked)} /><span>Hide controls when idle</span></label>{/if}
+        <label class="dm-check"><input type="checkbox" checked={config.slimKeep} onchange={(event) => onChange({ slimKeep: event.currentTarget.checked })} /><span>Keep a slim seek bar when controls hide</span></label>
       </section>
 
       <div class="dm-foot">
@@ -122,6 +145,11 @@
   .dm-actions .danger { color: var(--danger, #e5484d); }
   .dm-name { display: flex; gap: 6px; flex-wrap: wrap; }
   .dm-name input { flex: 1 1 140px; min-height: 36px; padding: 0 10px; border-radius: 8px; border: 1px solid var(--line); background: var(--surface); color: var(--text); font: inherit; }
+  .dm-beatinfo { margin: 0; font-size: 12px; color: var(--muted); line-height: 1.4; }
+  .dm-beatinfo .dm-link { padding: 0; min-height: 0; font-size: 12px; }
+  .dm-row input[type=range] { width: 100%; }
+  .dm-row output { color: var(--muted); font-variant-numeric: tabular-nums; margin-left: 6px; }
+  .dm-row small .dm-link { padding: 0; min-height: 0; font-size: 12px; }
   .dm-check { display: flex; align-items: center; gap: 10px; min-height: 40px; font-size: 14px; }
   .dm-check input { width: 18px; height: 18px; }
   .dm-foot { display: flex; flex-wrap: wrap; gap: 6px 18px; padding-top: 4px; border-top: 1px solid var(--line); }

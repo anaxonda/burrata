@@ -340,11 +340,11 @@
   .bgs.vtop .bgs-grid { top: calc(var(--npg-pt, 0px) + var(--npg-gtop, 40px)); }
   .bgs.vcentre .bgs-grid { top: calc(var(--npg-pt, 0px) + var(--npg-y0, 0px) + var(--npg-g, 16px) + var(--npg-cover, 300px) * .5); }
   /* Full width at the bottom: the grid sits in the chrome under the cover like the bar, edge to edge, without the box. */
-  .bgs.full:not(.over) { width: 100%; }
+  /* Full width is edge to edge (only a safe-area / rounded-corner inset), for the strip and for the slim line and times under it, at every placement. */
+  .bgs.full { width: 100%; }
   .bgs.full:not(.over) .bgs-grid { background: none !important; box-shadow: none !important; border-radius: 0; -webkit-mask-image: linear-gradient(90deg, transparent, #000 7%, #000 93%, transparent); mask-image: linear-gradient(90deg, transparent, #000 7%, #000 93%, transparent); }
   .bgs.full:not(.over) .bgs-grid::before, .bgs.full:not(.over) .bgs-grid::after { display: none; }
-  .bgs.full:not(.over) .g-slimwrap, .bgs.full:not(.over) .g-times { margin-left: 48px; margin-right: 48px; }
-  @media (max-width: PHONE_MAX_WIDTH) { .bgs.full:not(.over) .g-slimwrap, .bgs.full:not(.over) .g-times { margin-left: 16px; margin-right: 16px; } }
+  .bgs.full .g-slimwrap, .bgs.full .g-times { margin-left: max(16px, env(safe-area-inset-left, 0px)); margin-right: max(16px, env(safe-area-inset-right, 0px)); }
   .g-slimwrap { margin-top: 6px; }
   .g-times { display: grid; grid-template-columns: 1fr auto 1fr; align-items: center; margin-top: 2px; padding: 0 4px; font-size: 11.5px; color: var(--bg-soft); }
   .g-cur, .g-dur { background: transparent; border: 0; padding: 4px 6px; margin: -4px -6px; color: var(--bg-ink); font: inherit; cursor: pointer; border-radius: 6px; }

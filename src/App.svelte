@@ -454,6 +454,7 @@ import { ObservedWaveformCache, prepareObservedWaveformBinding, type PreparedObs
   import BeatGridSeek from "./BeatGridSeek.svelte";
   import SlimSeekLine from "./SlimSeekLine.svelte";
   import { createReveal, gridBarKey, gridZoomKey, migrateGridBar, nearBottomEdge, parseBoolSetting, parseGridZoom, slimSeekKey, snapBeatKey, type GridZoom, type Reveal } from "./lib/beat-grid-seek";
+  import { liveBeatFrom, parseBeatGrid } from "./lib/beat-source";
   import { createIdleHide, hideControlsKey, parseHideControls, type IdleHide } from "./lib/idle-hide";
   import { loadNpAppearance, artworkBackgroundKey, artworkStyleKey, spinSpeedKey, parseSpinSpeed, backgroundMovementKey, parseBackgroundMovement, sideBySideKey, parseSideBySide, sideBySideActive, type BackgroundMovement, spinRpm, spinSeconds, trackTempo, type SpinSpeed, beatEffectKey, parseBeatStrength, type BeatStrength, beatLatencyKey, parseBeatLatency, BEAT_LATENCY_LIMIT_MS, parseGridPlacement, parseGridVertical, gridVerticalKey, type GridPlacement, type GridVertical } from "./lib/np-appearance";
   import {providerNavigationSnapshots} from "./lib/provider-navigation-snapshots";
@@ -1355,6 +1356,13 @@ import { radioMarking } from "./lib/radio-marking.svelte";
   let npActivePreset = $state<string | null>(readNpSetting(activePresetKey));
   $effect(() => { try { if (npActivePreset) localStorage.setItem(activePresetKey, npActivePreset); else localStorage.removeItem(activePresetKey); } catch {} });
   const npActiveId = $derived(matchingPresetId(npConfig, npUserPresets, npActivePreset));
+  const npBeatInfo = $derived.by((): { kind: "grid" | "live" | "tempo" | "analyzing" | "none"; bpm?: number | null } | null => {
+    if (!playingTrack) return null;
+    if (parseBeatGrid(playingTrack.provenance)) return { kind: "grid" };
+    const est = liveBpmEstimate && liveBpmEstimate.trackId === playingTrack.id ? liveBpmEstimate : null;
+    if (est) return { kind: liveBeatFrom(est, 0) ? "live" : "tempo", bpm: est.bpm };
+    return { kind: settings.liveBpmEnabled === true ? "analyzing" : "none" };
+  });
   const sideBySideCapable = $derived.by(() => sideBySideActive(true, phone, screenWidth));
   let showDisplayMenu = $state(false);
   let displayMenuAnchor = $state<{ left: number; top: number; right: number; bottom: number; width: number; height: number } | null>(null);
@@ -12201,8 +12209,8 @@ import { radioMarking } from "./lib/radio-marking.svelte";
             </select>
           </SettingRow>
           {/if}
-          <SettingRow label="Keep a slim seek line when controls hide" hint="When the playback bar fades out in the artwork view, a thin seek line with your place and bookmarks stays at the bottom. Hover or tap brings the full bar back.">
-            <input type="checkbox" aria-label="Keep a slim seek line when controls hide" checked={npSlimKeep} onchange={(event) => { npSlimKeep = event.currentTarget.checked; }} />
+          <SettingRow label="Keep a slim seek bar when controls hide" hint="When the playback bar fades out in the artwork view, a thin seek line with your place and bookmarks stays at the bottom. Hover or tap brings the full bar back.">
+            <input type="checkbox" aria-label="Keep a slim seek bar when controls hide" checked={npSlimKeep} onchange={(event) => { npSlimKeep = event.currentTarget.checked; }} />
           </SettingRow>
           <SettingRow label="Hide controls in artwork view" hint="Playback controls fade out after a few seconds without input and return on any movement, tap or key. They stay while paused.">
             <input type="checkbox" aria-label="Hide controls in artwork view" checked={npHideControls} onchange={(event) => { npHideControls = event.currentTarget.checked; }} />
@@ -12258,7 +12266,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
           </SettingRow>
           {/if}
           {#if npBeatPulse !== "off" || npBeatRing !== "off" || npGridBar}
-          <SettingRow label="Beat latency offset" hint={`Shifts the beat views later (+) or earlier (-) by up to ${BEAT_LATENCY_LIMIT_MS} ms, e.g. for Bluetooth speakers. Now ${npBeatLatency > 0 ? "+" : ""}${npBeatLatency} ms.`}>
+          <SettingRow label="Beat latency offset" hint={`Shifts the beat views later (+) or earlier (-) by up to ${BEAT_LATENCY_LIMIT_MS} ms, e.g. for Bluetooth or AirPlay speakers (also in the Display menu as Visual delay). Now ${npBeatLatency > 0 ? "+" : ""}${npBeatLatency} ms.`}>
             <input type="range" aria-label="Beat latency offset" min={-BEAT_LATENCY_LIMIT_MS} max={BEAT_LATENCY_LIMIT_MS} step="10" value={npBeatLatency} oninput={(event) => { npBeatLatency = parseBeatLatency(event.currentTarget.value); }} />
           </SettingRow>
           {/if}
@@ -13303,7 +13311,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
   <NoteEditorHost />
   {#if bookmarksDialogTrack}<TrackBookmarksDialog track={bookmarksDialogTrack} {call} onPlay={bookmark => playTrackBookmark(bookmark)} onSave={savePlayingBookmark} onDelete={deletePlayingBookmark} onClose={() => bookmarksDialogTrack = null} />{/if}
   {#if bookmarkNoteEditor}<BookmarkEditDialog bookmark={bookmarkNoteEditor} focus="note" noteOnly onSave={savePlayingBookmark} onClose={() => bookmarkNoteEditor = null} />{/if}
-  {#if showDisplayMenu && showFullNowPlaying}<NpDisplayMenu config={npConfig} presets={allPresets(npUserPresets)} activeId={npActiveId} canSideBySide={sideBySideCapable} partyScreen={partyScreenAvailable ? { label: kioskOpen ? "Close party screen" : "Party screen", onOpen: () => { if (kioskOpen) closeKiosk(); else void openPartyScreen(); } } : undefined} anchorRect={displayMenuAnchor} onChange={applyNpConfig} onApplyPreset={applyNpPreset} onSavePreset={saveCurrentNpPreset} onRenamePreset={renameCurrentNpPreset} onDeletePreset={deleteCurrentNpPreset} onMoreSettings={openNowPlayingSettings} onClose={() => { showDisplayMenu = false; }} />{/if}
+  {#if showDisplayMenu && showFullNowPlaying}<NpDisplayMenu config={npConfig} presets={allPresets(npUserPresets)} activeId={npActiveId} canSideBySide={sideBySideCapable} latencyMs={npBeatLatency} onLatency={(ms) => { npBeatLatency = parseBeatLatency(ms); }} hideControls={npHideControls} onHideControls={(value) => { npHideControls = value; }} beatInfo={npBeatInfo} onEnableLiveBpm={() => { settings.liveBpmEnabled = true; void saveSettingsFields(["liveBpmEnabled"], "Live playback estimate preference saved."); }} partyScreen={partyScreenAvailable ? { label: kioskOpen ? "Close party screen" : "Party screen", onOpen: () => { if (kioskOpen) closeKiosk(); else void openPartyScreen(); } } : undefined} anchorRect={displayMenuAnchor} onChange={applyNpConfig} onApplyPreset={applyNpPreset} onSavePreset={saveCurrentNpPreset} onRenamePreset={renameCurrentNpPreset} onDeletePreset={deleteCurrentNpPreset} onMoreSettings={openNowPlayingSettings} onClose={() => { showDisplayMenu = false; }} />{/if}
   {#if seekBookmarkRequest}<SeekBookmarkMenu request={seekBookmarkRequest} playerHeight={phoneNowPlaying ? 0 : playerHeight} onAdd={addPlayingBookmark} onSeek={(value) => void seekPlayer(value)} onSave={savePlayingBookmark} onDelete={deletePlayingBookmark} onClose={() => seekBookmarkRequest = null} />{/if}
   {#if infoSearchTarget}<TrackInfoSearch track={infoSearchTarget.track} candidate={infoSearchTarget.candidate} chapterTitle={infoSearchTarget.chapterTitle} onClose={() => (infoSearchTarget=null)} onCatalogSearch={openCatalogInfoSearch} onWebSearch={openWebInfoSearch} onOpenSource={openInfoSource} />{/if}
   {#if npSlimKeep && showFullNowPlaying && !npGridMode && npControlsHidden && playingTrack && !liveRadioPlayback && playerDuration > 0}

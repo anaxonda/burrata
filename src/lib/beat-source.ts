@@ -107,9 +107,22 @@ export function gridDownbeatBeat(grid: BeatGrid, cum: number[] = cumulative(grid
   return grid.downbeatOffsetMs == null ? 0 : Math.round(gridBeatPosition(grid, grid.downbeatOffsetMs, cum));
 }
 
-export function liveBeatFrom(estimate: LiveBpmEstimate | null | undefined, receivedAtMs: number, beatsPerBar = 4): LiveBeat | null {
+/** Confidence ceiling for a tempo-only live estimate (BPM known, beat phase not): effects run at most Subtle. */
+export const TEMPO_ONLY_CONFIDENCE = 0.45;
+/** Phase concentration of real music's onset envelope is modest (a click track ~0.7+, typical songs 0.15-0.4, noise < 0.1), so it is rescaled
+ *  before it gates the effects; at or below the floor the phase is treated as absent. */
+export const PHASE_CONF_FLOOR = 0.1, PHASE_CONF_FULL = 0.4;
+export const scalePhaseConfidence = (raw: number) => Math.max(0, Math.min(1, (raw - PHASE_CONF_FLOOR) / (PHASE_CONF_FULL - PHASE_CONF_FLOOR)));
+
+/** `tempoOnly`: when the estimate has a BPM but no usable beat phase (absent, or concentration at noise level), free-run at that tempo from the
+ *  moment it arrived, at reduced confidence, instead of showing nothing. The beat grid view keeps requiring a real phase. */
+export function liveBeatFrom(estimate: LiveBpmEstimate | null | undefined, receivedAtMs: number, beatsPerBar = 4, tempoOnly = false): LiveBeat | null {
+  const noPhase = !!estimate && (!finite(estimate.lastBeatAgoMs) || estimate.lastBeatAgoMs < 0 || (finite(estimate.beatPhaseConfidence) && estimate.beatPhaseConfidence <= PHASE_CONF_FLOOR));
+  if (tempoOnly && estimate && validBpm(estimate.bpm) && noPhase) {
+    return { bpm: estimate.bpm, confidence: Math.min(finite(estimate.confidence) ? estimate.confidence : 0, TEMPO_ONLY_CONFIDENCE), lastBeatAtMs: receivedAtMs, beatsPerBar };
+  }
   if (!estimate || !validBpm(estimate.bpm) || !finite(estimate.lastBeatAgoMs) || estimate.lastBeatAgoMs < 0) return null;
-  const phaseConfidence = finite(estimate.beatPhaseConfidence) ? Math.max(0, Math.min(1, estimate.beatPhaseConfidence)) : 0.5;
+  const phaseConfidence = finite(estimate.beatPhaseConfidence) ? scalePhaseConfidence(estimate.beatPhaseConfidence) : 0.5;
   const confidence = Math.min(finite(estimate.confidence) ? estimate.confidence : 0, phaseConfidence);
   return { bpm: estimate.bpm, confidence, lastBeatAtMs: receivedAtMs - estimate.lastBeatAgoMs, beatsPerBar };
 }

@@ -61,4 +61,28 @@ mod tests {
         let (_, conf) = fold_beat_phase(&env, 0.01, 123.0).unwrap();
         assert!(conf < 0.2, "{conf}");
     }
+
+    /// Music-like envelope: a strong kick on every beat plus weaker off-beat hats and decaying tails. The fold must still return a beat
+    /// position (always Some for any audible envelope) and place it within 30 ms; its concentration is modest (well under a click track),
+    /// which is why the UI rescales it instead of treating it as a 0..1 confidence.
+    #[test]
+    fn music_like_envelope_keeps_a_beat_position_with_modest_concentration() {
+        let (frames, period) = (1200usize, 50usize); // 12 s of 10 ms frames at 120 BPM
+        let mut env = vec![0.02; frames];
+        for beat in (0..frames).step_by(period) {
+            for k in 0..8 {
+                if beat + k < frames {
+                    env[beat + k] += 1.0 * (-(k as f64) / 2.0).exp();
+                }
+            }
+            let hat = beat + period / 2;
+            if hat < frames {
+                env[hat] += 0.7;
+            }
+        }
+        // Last kick at frame 1150, window end at 1200: 500 ms ago.
+        let (ago, conf) = fold_beat_phase(&env, 0.01, 120.0).expect("phase present");
+        assert!((ago - 500.0).abs() < 30.0, "{ago}");
+        assert!(conf > 0.1 && conf < 0.7, "{conf}");
+    }
 }

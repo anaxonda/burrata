@@ -74,8 +74,8 @@ export const gridPlacementKey = "burrata.np-grid-placement.v1";
 export const gridVerticalKey = "burrata.np-grid-vertical.v1";
 export const parseGridPlacement = (value: string | null | undefined): GridPlacement => value === "across" || value === "full" ? value : "bar";
 export const parseGridVertical = (value: string | null | undefined): GridVertical => value === "top" || value === "centre" ? value : "bottom";
-/** Manual beat-view latency offset in ms (positive = visuals later), for output devices the engine cannot measure (Bluetooth). */
-export const BEAT_LATENCY_LIMIT_MS = 200;
+/** Manual beat-view latency offset in ms (positive = visuals later), for output devices the engine cannot measure (Bluetooth, AirPlay/RAOP sinks run 1.5-2 s late). */
+export const BEAT_LATENCY_LIMIT_MS = 2000;
 export const beatLatencyKey = "burrata.np-beat-latency-ms.v1";
 export function parseBeatLatency(value: string | number | null | undefined): number {
   const n = typeof value === "number" ? value : Number.parseFloat(value ?? "");
