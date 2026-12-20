@@ -1,0 +1,272 @@
+[
+ {
+  "name": "library",
+  "steps": [
+   {
+    "wait": 1200
+   }
+  ]
+ },
+ {
+  "name": "tracks",
+  "steps": [
+   {
+    "clickText": [
+     "button,a,li,[role=button],[role=tab]",
+     "Tracks"
+    ]
+   },
+   {
+    "wait": 1500
+   }
+  ]
+ },
+ {
+  "name": "tracks-filter",
+  "steps": [
+   {
+    "clickText": [
+     "button,a,li,[role=button],[role=tab]",
+     "Tracks"
+    ]
+   },
+   {
+    "wait": 1200
+   },
+   {
+    "eval": "(document.querySelector('[aria-label*=\"ilter\"]:not(input)')||document.querySelector('button[aria-label*=\"earch in\"]'))?.click()",
+    "wait": 700
+   },
+   {
+    "eval": "(()=>{const i=document.querySelector('input[type=search],input[placeholder*=\"ilter\"],input[placeholder*=\"earch\"]'); if(i){i.focus(); i.value='aurora'; i.dispatchEvent(new Event('input',{bubbles:true}));} return !!i})()",
+    "print": true,
+    "wait": 900
+   }
+  ]
+ },
+ {
+  "name": "playlists",
+  "steps": [
+   {
+    "clickText": [
+     "button,a,li,[role=button],[role=tab]",
+     "Playlists"
+    ]
+   },
+   {
+    "wait": 1200
+   }
+  ]
+ },
+ {
+  "name": "playlist",
+  "steps": [
+   {
+    "clickText": [
+     "button,a,li,[role=button],[role=tab]",
+     "Playlists"
+    ]
+   },
+   {
+    "wait": 800
+   },
+   {
+    "clickText": [
+     "button,a,li,[role=button],[role=tab]",
+     "Late night"
+    ]
+   },
+   {
+    "wait": 1500
+   }
+  ]
+ },
+ {
+  "name": "playlist-select",
+  "steps": [
+   {
+    "clickText": [
+     "button,a,li,[role=button],[role=tab]",
+     "Playlists"
+    ]
+   },
+   {
+    "wait": 800
+   },
+   {
+    "clickText": [
+     "button,a,li,[role=button],[role=tab]",
+     "Late night"
+    ]
+   },
+   {
+    "wait": 1500
+   },
+   {
+    "eval": "const r=document.querySelector('.shared-track-list li'); r?.dispatchEvent(new MouseEvent('contextmenu',{bubbles:true,clientX:100,clientY:100})); r",
+    "wait": 800
+   },
+   {
+    "eval": "[...document.querySelectorAll('button,[role=menuitem]')].find(e=>/^select/i.test(e.textContent.trim()))?.click()",
+    "wait": 900
+   }
+  ]
+ },
+ {
+  "name": "history",
+  "playing": true,
+  "steps": [
+   {
+    "clickText": [
+     "button,a,li,[role=button],[role=tab]",
+     "History"
+    ]
+   },
+   {
+    "wait": 1500
+   }
+  ]
+ },
+ {
+  "name": "artist",
+  "steps": [
+   {
+    "clickText": [
+     "button,a,li,[role=button],[role=tab]",
+     "Artists"
+    ]
+   },
+   {
+    "wait": 1200
+   },
+   {
+    "clickText": [
+     "button,a,li,[role=button],[role=tab]",
+     "Aurora Vale"
+    ]
+   },
+   {
+    "wait": 4000
+   }
+  ]
+ },
+ {
+  "name": "settings-cat",
+  "steps": [
+   {
+    "click": ".header-settings, .phone-tab[aria-label='Settings']",
+    "wait": 1200
+   },
+   {
+    "clickText": [
+     "button,a,li,[role=button],[role=tab]",
+     "Playback"
+    ]
+   },
+   {
+    "wait": 1200
+   }
+  ]
+ },
+ {
+  "name": "settings-sync",
+  "steps": [
+   {
+    "click": ".header-settings, .phone-tab[aria-label='Settings']",
+    "wait": 1200
+   },
+   {
+    "clickText": [
+     "button,a,li,[role=button],[role=tab]",
+     "Connections"
+    ]
+   },
+   {
+    "wait": 1500
+   }
+  ]
+ },
+ {
+  "name": "queue",
+  "playing": true,
+  "steps": [
+   {
+    "wait": 1500
+   },
+   {
+    "eval": "(document.querySelector('footer.player button[aria-label=\"Full-screen Now Playing\"]:not(:disabled)')||document.querySelector('footer.player .now-playing-open'))?.click()",
+    "wait": 1500
+   },
+   {
+    "clickText": [
+     "button,a,li,[role=button],[role=tab]",
+     "Queue"
+    ]
+   },
+   {
+    "wait": 1200
+   }
+  ]
+ },
+ {
+  "name": "nowplaying",
+  "playing": true,
+  "steps": [
+   {
+    "wait": 1500
+   },
+   {
+    "eval": "(document.querySelector('footer.player button[aria-label=\"Full-screen Now Playing\"]:not(:disabled)')||document.querySelector('footer.player .now-playing-open'))?.click()",
+    "wait": 2000
+   }
+  ]
+ },
+ {
+  "name": "nowplaying-lyrics",
+  "playing": true,
+  "steps": [
+   {
+    "wait": 1500
+   },
+   {
+    "eval": "(document.querySelector('footer.player button[aria-label=\"Full-screen Now Playing\"]:not(:disabled)')||document.querySelector('footer.player .now-playing-open'))?.click()",
+    "wait": 1500
+   },
+   {
+    "clickText": [
+     "button,a,li,[role=button],[role=tab]",
+     "Lyrics"
+    ]
+   },
+   {
+    "wait": 1200
+   }
+  ]
+ },
+ {
+  "name": "party",
+  "playing": true,
+  "init": "(() => { const inv = window.__TAURI__.core.invoke; const t = (i, title, artist) => ({ id: \"p\" + i, title, artist, album: \"Glass Harbour\", durationSeconds: 200 });\n const qr = '<svg viewBox=\"0 0 10 10\" xmlns=\"http://www.w3.org/2000/svg\"><rect width=\"10\" height=\"10\" fill=\"#fff\"/><rect x=\"1\" y=\"1\" width=\"3\" height=\"3\"/><rect x=\"6\" y=\"1\" width=\"3\" height=\"3\"/><rect x=\"1\" y=\"6\" width=\"3\" height=\"3\"/><rect x=\"5\" y=\"5\" width=\"2\" height=\"2\"/></svg>';\n const party = { active: true, partyId: \"x\", partyName: \"Friday Night\", settings: { allowPlayNext: true, skipMode: \"vote\", voteThreshold: 2, queueLimit: 5, rateLimitSeconds: 30, explicitFilter: false }, link: { code: \"ABCD\", display: \"ABCD\", url: \"http://192.168.1.20:7878/party\", link: \"http://192.168.1.20:7878/party\", qrSvg: qr, expiresAt: 0 }, guests: [], connected: 3, blockedCount: 0, nowPlaying: { entryId: \"e0\", track: t(0, \"Instant Crush (feat. Julian Casablancas) - Extended Anniversary Mix\", \"Daft Punk\"), addedBy: \"Sam\", position: 80, duration: 337 }, queue: [1,2,3,4].map(i => ({ entryId: \"e\" + i, track: t(i, [\"Night Drive\",\"Glass Harbour\",\"Paper Moons\",\"Slow Bloom\"][i-1], \"Aurora Vale\"), addedBy: i % 2 ? \"Alex\" : null })), queueTotal: 4, skip: { mode: \"vote\", votes: 1, needed: 2 }, recentAdds: [], history: [] };\n window.__TAURI__.core.invoke = async (c, a) => { const n = c === \"call_shared_tool\" ? a.name : c; if (n === \"get_party\" || n === \"get_party_state\") return party; return inv(c, a); }; })();",
+  "steps": [
+   {
+    "eval": "location.hash='#kiosk'",
+    "wait": 2500
+   }
+  ]
+ },
+ {
+  "name": "party-noqr",
+  "playing": true,
+  "init": "(() => { const inv = window.__TAURI__.core.invoke; const t = (i, title, artist) => ({ id: \"p\" + i, title, artist, album: \"Glass Harbour\", durationSeconds: 200 });\n const qr = '<svg viewBox=\"0 0 10 10\" xmlns=\"http://www.w3.org/2000/svg\"><rect width=\"10\" height=\"10\" fill=\"#fff\"/><rect x=\"1\" y=\"1\" width=\"3\" height=\"3\"/><rect x=\"6\" y=\"1\" width=\"3\" height=\"3\"/><rect x=\"1\" y=\"6\" width=\"3\" height=\"3\"/><rect x=\"5\" y=\"5\" width=\"2\" height=\"2\"/></svg>';\n const party = { active: true, partyId: \"x\", partyName: \"Friday Night\", settings: { allowPlayNext: true, skipMode: \"vote\", voteThreshold: 2, queueLimit: 5, rateLimitSeconds: 30, explicitFilter: false }, link: { code: \"ABCD\", display: \"ABCD\", url: \"http://192.168.1.20:7878/party\", link: \"http://192.168.1.20:7878/party\", qrSvg: qr, expiresAt: 0 }, guests: [], connected: 3, blockedCount: 0, nowPlaying: { entryId: \"e0\", track: t(0, \"Instant Crush (feat. Julian Casablancas) - Extended Anniversary Mix\", \"Daft Punk\"), addedBy: \"Sam\", position: 80, duration: 337 }, queue: [1,2,3,4].map(i => ({ entryId: \"e\" + i, track: t(i, [\"Night Drive\",\"Glass Harbour\",\"Paper Moons\",\"Slow Bloom\"][i-1], \"Aurora Vale\"), addedBy: i % 2 ? \"Alex\" : null })), queueTotal: 4, skip: { mode: \"vote\", votes: 1, needed: 2 }, recentAdds: [], history: [] };\n window.__TAURI__.core.invoke = async (c, a) => { const n = c === \"call_shared_tool\" ? a.name : c; if (n === \"get_party\" || n === \"get_party_state\") return party; return inv(c, a); }; })();",
+  "steps": [
+   {
+    "eval": "location.hash='#kiosk'",
+    "wait": 2500
+   },
+   {
+    "click": "[data-testid=kiosk-qr-toggle], [data-testid=kiosk-qr-toggle-menu]",
+    "wait": 600
+   }
+  ]
+ }
+]

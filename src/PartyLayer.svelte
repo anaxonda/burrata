@@ -354,6 +354,8 @@
   .pl[data-phone-landscape="true"] .pl-next li { white-space: normal; }
   .pl[data-phone-landscape="true"] .pl-next small { display: block; margin-left: 0; }
   .pl .pl-join.qr-hidden { grid-template-columns: minmax(0, 1fr); }
+  /* The beat-grid title spans the whole width; keep it clear of the Up next column (and balanced on the right). */
+  :global(.app-shell:has(.pl[data-phone-landscape="true"]) .g-title) { padding-inline: calc(max(2.4vw, env(safe-area-inset-left, 0px)) + min(30vw, 16rem) + 12px); }
   @media (prefers-reduced-motion: no-preference) { .pl-join, .pl-next { transition: opacity .3s; } }
   /* --- header: reserved row; controls hidden until activity --- */
   .pl-top { pointer-events: none; right: 64px; flex-wrap: nowrap; justify-content: space-between; min-height: 44px; }
