@@ -1112,6 +1112,8 @@ html:has(.app-shell.phone) { -webkit-text-size-adjust: 100%; text-size-adjust: 1
   .app-shell.phone.phone-np.seek-top:not(.np-expanded) > footer.player { height: calc(100dvh - var(--np-seek-top)); }
   /* The share marker is a small glyph beside the heart, not a ringed 44px circle. */
   .app-shell.phone.phone-np > footer.player > .now-playing > .share-indicator-button {
+    /* Inline in the title row beside the heart, never absolutely placed (the indicator script positions it only for the mini bar). */
+    position: static !important; left: auto !important; top: auto !important; right: auto !important; transform: none !important; order: 2;
     grid-column: auto; flex: none; min-width: 32px; width: 32px; min-height: 32px; height: 32px; padding: 0; border: 0; border-radius: 0; background: transparent;
   }
   .app-shell.phone.phone-np > footer.player > .now-playing > .share-indicator-button > svg { width: 16px; height: 16px; }

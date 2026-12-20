@@ -3914,12 +3914,12 @@ describe("saved recording navigation", () => {
     const instance=mount(App,{target:document.body});unmountApp=()=>{void unmount(instance);};await settle();
     collectionCard().click();await settle();
     expect(document.querySelector("header.playlist-header .playlist-hero-name")?.textContent).toContain("Saved Collection");
-    // One top row: the search field is docked in the page header beside Back / Forward / New tab.
-    const search = document.querySelector<HTMLInputElement>('main > header .header-search-slot input[aria-label="Filter tracks"]');
+    // The search field sits in the page below the banner; it docks into the top bar only once scrolled out of view.
+    const search = document.querySelector<HTMLInputElement>('input[aria-label="Filter tracks"]');
     expect(search?.placeholder).toBe("Search in Saved Collection");
+    expect(document.querySelector('main > header .header-search-slot input[aria-label="Filter tracks"]')).toBeNull();
     expect(document.querySelectorAll('input[aria-label="Filter tracks"]')).toHaveLength(1);
     expect(document.querySelector(".track-scroll .playlist-scroll-intro")).not.toBeNull();
-    expect(document.querySelector(".track-scroll .playlist-scroll-search input")).toBeNull();
     expect(document.querySelector(".track-area .table-tools.selection-only")).not.toBeNull();
     expect(document.querySelector("header.playlist-header .playlist-hero-cover img")).not.toBeNull();
     expect(document.querySelector("header.playlist-header .playlist-ambient")).not.toBeNull();

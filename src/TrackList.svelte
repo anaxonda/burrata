@@ -23,7 +23,7 @@
   import TrackMenu from "./TrackMenu.svelte";
   import BufferingSpinner from "./BufferingSpinner.svelte";
   import ArtworkImage from "./ArtworkImage.svelte";
-  import { trackArtworkSources } from "./lib/catalog-artwork";
+  import { trackArtworkSources, trackArtworkLookup } from "./lib/catalog-artwork";
   import { trackSource } from "./lib/source-link";
   import { performerNameTrack, trackCreditArtistRef } from "./lib/artist-navigation";
   import { sameTrackIdentity } from "./lib/track-identity";
@@ -48,22 +48,6 @@
   import { subsonicArtworkDataUrl, subsonicTrackArtworkKey } from "./lib/subsonic";
   import type { ArtworkLookup } from "./lib/visible-artwork";
 
-  function trackArtworkLookup(track: Track): ArtworkLookup | undefined {
-    if (track.provider === "subsonic" || track.provider === "jellyfin") {
-      return {
-        key: subsonicTrackArtworkKey(track),
-        load: () => call<string | null>(`get_${track.provider}_track_artwork`, { trackId: track.id }),
-        validate: subsonicArtworkDataUrl,
-      };
-    }
-
-    const provenance = track.provenance as { source?: string } | undefined;
-    if (track.provider !== "lastfm" || provenance?.source !== "Last.fm top tracks") return undefined;
-    return {
-      key: `lastfm-track:${track.id}:${track.artist}:${track.title}`,
-      load: () => call<string | null>("get_lastfm_top_track_artwork", { track }),
-    };
-  }
 
   type ClassicalCredit = NonNullable<ReturnType<typeof classicalTrackDisplay>>["credits"][number];
   let {

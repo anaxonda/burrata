@@ -23,7 +23,7 @@
   import { albumOwnershipCounts } from "./lib/album-ownership.svelte";
   import AlbumHeader from "./AlbumHeader.svelte";
   import { parseDurationBound } from "./lib/track-sort";
-  import { musicBrainzCover } from "./lib/catalog-artwork";
+  import { musicBrainzCover, trackArtworkSources, trackArtworkLookup } from "./lib/catalog-artwork";
   import type { ComponentProps, Snippet } from "svelte";
   import { onDestroy } from "svelte";
   import { call } from "./lib/api";
@@ -337,12 +337,15 @@
     source: metadata.sourceUrl ? { run: () => { window.open(metadata.sourceUrl!, "_blank", "noopener,noreferrer"); }, label: metadata.sourceLabel ? `Open ${metadata.sourceLabel} source` : "Open album source" } : undefined,
     analyze: { run: () => void measureAlbumLoudness(), label: loudnessAnalysisState === "running" ? "Measuring album…" : "Measure the whole album now", disabled: !analysisScopeComplete || actionTrackCount < 2 || loading || loudnessAnalysisState === "running", reason: !analysisScopeComplete ? analysisUnavailableReason : undefined },
   }, { hideDisabled: true, contexts: [] }));
+  // The header resolves artwork exactly as the track rows below it do, so it never shows a placeholder over covered rows.
+  const headerArtwork = $derived(metadata.artworkUrl || albumTracks.flatMap(trackArtworkSources).find(Boolean) || null);
+  const headerLookup = $derived(artworkLookup ?? albumTracks.map(trackArtworkLookup).find(Boolean));
 </script>
 
 <section class="album-detail" class:tools-open={toolsOpen} class:owns-scroll={ownsScroll} aria-label={`${metadata.title} album`}>
   <AlbumHeader title={metadata.title} artists={metadata.artistNames?.length ? metadata.artistNames : metadata.artist ? [metadata.artist] : []} onArtist={onArtistClick}
     meta={[metadata.year, metadata.scopeLabel, ownership.label(analysisIdentity)]}
-    artworkUrl={metadata.artworkUrl} artworkFallback={musicBrainzCover(metadata.sourceUrl)} {artworkLookup} ariaLabel="Album overview" oncontextmenu={openAlbumContextMenu}
+    artworkUrl={headerArtwork} artworkFallback={musicBrainzCover(metadata.sourceUrl)} artworkLookup={headerLookup} ariaLabel="Album overview" oncontextmenu={openAlbumContextMenu}
     disabled={actionTrackCount < 1 || loading} playTitle={playAlbumLabel.replace(/^▶\s*/, "")} onPlay={() => void playAlbum()} onShuffle={() => void shuffleAlbum()}
     onSave={onSaveAlbum ? () => void runAlbumCallback("Could not save album", items => onSaveAlbum?.(items)) : undefined} saveLabel={saveAlbumLabel === "Save album" ? "Save album to library" : saveAlbumLabel} saving={saving}
     moreLabel={`More album actions for ${metadata.title}`} moreExpanded={albumMenuOpen} onMore={openAlbumMenu}>

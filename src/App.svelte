@@ -11467,7 +11467,9 @@ import { radioMarking } from "./lib/radio-marking.svelte";
       if (wasOpen && phoneTab === tab) return;
       // Tapping the active tab from a page opened inside it (an album, an artist) goes to the tab's first page in one tap.
       // The tab's stack bottoms out at that page, so this is a multi-step Back: the route history and the page address stay in step.
-      if (backRoutes.length) { await stepRoute("back", backRoutes.length); return; }
+      // Only when that stack really bottoms out at this tab's first page: a page opened from elsewhere (Now Playing, a link)
+      // keeps the previous tab's pages behind it, and the highlighted tab must open its own first page, not that tab's.
+      if (backRoutes.length && backRoutes[0]?.view === "search" && !backRoutes[0].searchReleaseSnapshotKey) { await stepRoute("back", backRoutes.length); return; }
       // A page opened inside the tab with nothing behind it (an old saved stack, a pasted link): the tab's first page is the target.
       if (view !== "search" || searchRelease) { await navigate("search", false); backRoutes = []; forwardRoutes = []; return; }
       // Already on the first page: scroll to the top; at the top, focus the search field.
@@ -13425,11 +13427,11 @@ import { radioMarking } from "./lib/radio-marking.svelte";
       {/snippet}
     {#snippet miniArt()}
       <div class="mini-art">
-        {#if segmentDisplayArtwork && playbackDisplay.artwork !== "set"}<img src={segmentDisplayArtwork} alt="Detected track artwork" />{:else if playingTrack?.artworkUrl && (artworkDisplayUrls[playingTrack.artworkUrl] || !failedArtwork[playingTrack.artworkUrl])}{@const artworkSource = playingTrack.artworkUrl}{#key artworkSource}<img
+        {#if segmentDisplayArtwork && playbackDisplay.artwork !== "set"}<img src={segmentDisplayArtwork} alt="Detected track artwork" />{:else if radioStationCover}<img class="station-art" src={radioStationCover} alt="" />{:else if playingTrack?.artworkUrl && (artworkDisplayUrls[playingTrack.artworkUrl] || !failedArtwork[playingTrack.artworkUrl])}{@const artworkSource = playingTrack.artworkUrl}{#key artworkSource}<img
           src={artworkDisplayUrls[artworkSource] ?? artworkSource}
           onerror={(event) => { if (event.currentTarget instanceof HTMLImageElement && event.currentTarget.isConnected && playingTrack && !event.currentTarget.src.startsWith("data:")) void recoverDisplayArtwork(playingTrack, artworkSource); }}
           alt=""
-        />{/key}{:else if playingFallbackCover}<img src={playingFallbackCover} alt="" />{:else}♫{/if}
+        />{/key}{:else if playingFallbackCover}<img src={playingFallbackCover} alt="" />{:else if playingRadioStation}<StationLogo stationId={playingRadioStation.id} favicon={playingRadioStation.faviconUrl ?? ""} name={playingRadioStation.name} />{:else}♫{/if}
       </div>
     {/snippet}
     {#snippet playButton()}

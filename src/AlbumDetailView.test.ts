@@ -37,6 +37,13 @@ function render(props: Record<string, unknown> = {}) {
 }
 
 describe("AlbumDetailView", () => {
+  it("header uses the same artwork as the track rows when the album has no cover of its own", async () => {
+    const covered = { ...trackA, artworkUrl: "https://example.test/cover.jpg" };
+    const target = render({ albumTracks: [covered], trackListProps: { tracks: [covered] } });
+    await settle();
+    expect(target.querySelector(".artist-banner .portrait img")?.getAttribute("src")).toBe("https://example.test/cover.jpg");
+    expect(target.querySelector(".artist-banner .portrait .placeholder")).toBeNull();
+  });
   it("shows one compact Play / Shuffle row with named, 44px-minimum controls and no sticky bar", async () => {
     const onPlayAlbum = vi.fn();
     const target = render({ actionTrackCount: 2, resolveAlbumTracks: async () => [trackA, trackB], onPlayAlbum });
@@ -56,19 +63,20 @@ describe("AlbumDetailView", () => {
 
   it("offers Play in the top bar only while the action row is scrolled out of view", async () => {
     const { collectionPlay } = await import("./lib/collection-play.svelte");
-    let notify: ((entries: Partial<IntersectionObserverEntry>[]) => void) | undefined;
-    globalThis.IntersectionObserver = class { constructor(cb: never) { notify = cb; } observe() {} unobserve() {} disconnect() {} } as unknown as typeof IntersectionObserver;
+    const callbacks: ((entries: Partial<IntersectionObserverEntry>[]) => void)[] = [];
+    const notify = (entries: Partial<IntersectionObserverEntry>[]) => callbacks.forEach(callback => callback(entries));
+    globalThis.IntersectionObserver = class { constructor(cb: never) { callbacks.push(cb); } observe() {} unobserve() {} disconnect() {} } as unknown as typeof IntersectionObserver;
     const onPlayAlbum = vi.fn();
     const target = render({ actionTrackCount: 1, onPlayAlbum });
     await settle();
     expect(collectionPlay.current).toBeNull();
-    notify!([{ isIntersecting: false }]); await settle();
+    notify([{ isIntersecting: false }]); await settle();
     expect(collectionPlay.current?.label).toBe("Example Album");
     collectionPlay.current!.play(); await settle();
     expect(onPlayAlbum).toHaveBeenCalled();
-    notify!([{ isIntersecting: true }]); await settle();
+    notify([{ isIntersecting: true }]); await settle();
     expect(collectionPlay.current).toBeNull();
-    notify!([{ isIntersecting: false }]); await settle();
+    notify([{ isIntersecting: false }]); await settle();
     cleanup?.(); cleanup = undefined; await settle();
     expect(collectionPlay.current).toBeNull();
     target.remove();
