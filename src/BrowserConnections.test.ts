@@ -47,8 +47,7 @@ describe("BrowserConnections", () => {
       .find(item => item.textContent?.trim() === label)!;
     await settle();
     const group = target.querySelector<HTMLDetailsElement>(".remote-account-panel")!;
-    expect(group.open).toBe(false);
-    group.querySelector("summary")!.click();
+    expect(group.open).toBe(true); // settings groups start unfolded
     expect(button(`Sign in to ${label}`).disabled).toBe(false);
     button(`Connect ${label}`).click();
     await settle();
