@@ -14,9 +14,8 @@ pub use burrata_store::android_sync_io::enable_android_sync_io;
 use crate::{CommandError, ErrorCode};
 use burrata_remote::{Connection, RemoteClient};
 use burrata_store::storage::device_sync::{
-    is_library_kind, library_replay_key, supports_playlist_sections, SyncPeer, ALL_CATEGORIES,
-    CATEGORY_CONNECTIONS, CATEGORY_LIBRARY, KIND_DEVICE, KIND_REMOVAL, KIND_SEALED, LIBRARY_CURSOR,
-    LIBRARY_ENABLED, LIKED_SONGS_CLOCK, LIKED_SONGS_CURSOR, PLAYLIST_SECTIONS_VV_PREFIX,
+    SyncOp, SyncPeer, ALL_CATEGORIES, CATEGORY_CONNECTIONS, KIND_DEVICE, KIND_REMOVAL, KIND_SEALED,
+    LIBRARY_ENABLED,
 };
 use burrata_store::storage::Store;
 use connections::{ConnItem, ConnectionsHost};
@@ -68,7 +67,7 @@ fn blocked_reason(
     None
 }
 
-pub const PROTOCOL: u32 = 1;
+pub const PROTOCOL: u32 = 2;
 const BATCH: usize = 500;
 const CODE_TTL: Duration = Duration::from_secs(600);
 const MAX_ATTEMPTS: u32 = 5;
@@ -570,71 +569,72 @@ fn intersect(a: &[String], b: &[String]) -> Vec<String> {
     a.iter().filter(|c| b.contains(c)).cloned().collect()
 }
 
-/// Old peers take the minimum of every vector value, including unknown keys.
-/// Advertise support with a high-sorting value, and send independent clocks only
-/// once the other endpoint advertises support. Never alter operation HLCs.
-fn connection_wire_vv(
-    mut vv: BTreeMap<String, String>,
-    peer_vv: &BTreeMap<String, String>,
-    allowed: bool,
-) -> BTreeMap<String, String> {
-    let modern = peer_vv
-        .get("@connections-v1")
-        .is_some_and(|v| matches!(v.as_str(), "1" | "~1"));
-    if !modern {
-        vv.retain(|key, _| !key.starts_with("@connections:"));
+fn require_protocol(message: &Value) -> Result<(), CommandError> {
+    if message["protocol"].as_u64() != Some(PROTOCOL as u64) {
+        return Err(fail(
+            "the other device runs an incompatible sync version; update it",
+        ));
     }
-    // Preserve interoperability with peers using the initial cursor encoding.
-    let draft = peer_vv.get("@connections-v1").is_some_and(|v| v == "1");
-    vv.insert(
-        "@connections-v1".into(),
-        if draft { "1" } else { "~1" }.into(),
-    );
-    let enabled = match (draft, allowed) {
-        (true, true) => "1",
-        (true, false) => "0",
-        (false, true) => "~1",
-        (false, false) => "~0",
-    };
-    vv.insert("@connections-enabled".into(), enabled.into());
+    Ok(())
+}
+
+fn wire_vv(
+    mut vv: BTreeMap<String, String>,
+    permissions: SyncPermissions,
+) -> BTreeMap<String, String> {
+    for (key, enabled) in [
+        (LIBRARY_ENABLED, permissions.library),
+        ("@connections-enabled", permissions.connections),
+    ] {
+        vv.insert(key.into(), if enabled { "~1" } else { "~0" }.into());
+    }
     vv
 }
 
-fn supports_library_cursor(vv: &BTreeMap<String, String>) -> bool {
-    vv.get(LIBRARY_CURSOR).is_some_and(|value| value == "~1")
+// Bind the delivery sequence to the authenticated hop, never to a relayed
+// origin or an arbitrary third party named in a message.
+fn exchange_page(
+    message: &Value,
+    peer: &str,
+) -> Result<(BTreeMap<String, String>, Vec<SyncOp>), CommandError> {
+    let vv = serde_json::from_value(message["vv"].clone()).map_err(|_| fail("bad sync vector"))?;
+    let ops: Vec<SyncOp> =
+        serde_json::from_value(message["ops"].clone()).map_err(|_| fail("bad sync operations"))?;
+    let mut last = 0;
+    if ops.len() > BATCH
+        || !ops.iter().all(|op| {
+            let Some((sender, seq)) = &op.delivery else {
+                return false;
+            };
+            if sender != peer || *seq <= last {
+                return false;
+            }
+            last = *seq;
+            true
+        })
+    {
+        return Err(fail("invalid sync delivery sequence"));
+    }
+    Ok((vv, ops))
 }
 
-fn supports_liked_songs_cursor(vv: &BTreeMap<String, String>) -> bool {
-    vv.get(LIKED_SONGS_CURSOR)
-        .is_some_and(|value| value == "~1")
-}
-
-fn library_wire_vv(
-    mut vv: BTreeMap<String, String>,
-    peer_vv: &BTreeMap<String, String>,
-    allowed: bool,
-) -> BTreeMap<String, String> {
-    if !supports_library_cursor(peer_vv) {
-        vv.retain(|key, _| !key.starts_with("@library:"));
-    }
-    if !supports_playlist_sections(peer_vv) {
-        vv.retain(|key, _| !key.starts_with(PLAYLIST_SECTIONS_VV_PREFIX));
-    }
-    if !allowed || !supports_liked_songs_cursor(peer_vv) {
-        vv.remove(LIKED_SONGS_CLOCK);
-    }
-    // Capability entries sort above operation clocks, so older peers' shared
-    // cursor floor is unchanged.
-    vv.insert(LIBRARY_CURSOR.into(), "~1".into());
-    vv.insert(
-        LIBRARY_ENABLED.into(),
-        if allowed { "~1" } else { "~0" }.into(),
-    );
-    vv
-}
-
-fn peer_allows_library(vv: &BTreeMap<String, String>) -> bool {
-    vv.get(LIBRARY_ENABLED).map_or(true, |value| value == "~1")
+fn peer_categories(
+    link: &SyncPeer,
+    vv: &BTreeMap<String, String>,
+    permissions: SyncPermissions,
+) -> Vec<String> {
+    link.categories
+        .iter()
+        .filter(|category| {
+            let (key, allowed) = if category.as_str() == CATEGORY_CONNECTIONS {
+                ("@connections-enabled", permissions.connections)
+            } else {
+                (LIBRARY_ENABLED, permissions.library)
+            };
+            allowed && vv.get(key).is_some_and(|v| v == "~1")
+        })
+        .cloned()
+        .collect()
 }
 
 impl DeviceSyncService {
@@ -1396,9 +1396,12 @@ impl DeviceSyncService {
                     "proof": keys.sign(&hello_message(&challenge, &id, self.hub, seq)),
                 }))
             }
-            "request" => self.peer_request(&caller, &args),
-            "confirm" => self.peer_confirm(&caller, &args),
-            "exchange" => self.peer_exchange(&caller, &args).await,
+            "request" | "confirm" | "exchange" => Err(fail(
+                "the other device runs an incompatible sync version; update it",
+            )),
+            "request_v2" => self.peer_request(&caller, &args),
+            "confirm_v2" => self.peer_confirm(&caller, &args),
+            "exchange_v2" => self.peer_exchange(&caller, &args).await,
             "hubs" => self.peer_hubs(&caller, &args).await,
             "admit" => self.peer_admit(&caller, &args),
             "receive_hub" => self.peer_receive_hub(&caller, &args).await,
@@ -1650,6 +1653,7 @@ impl DeviceSyncService {
             )
             .await
             .map_err(remote_error)?;
+        require_protocol(&hello)?;
         let proven = verified_hello(&hello, &challenge)?;
         let (hub_pubkey, hub_sigkey) = (proven.pubkey.clone(), proven.sigkey.clone());
         let hub_id = hello["deviceId"]
@@ -1670,7 +1674,7 @@ impl DeviceSyncService {
         let reply = client
             .call_tool(
                 "device_sync_peer",
-                json!({"op":"confirm","deviceId": self.device_id()?,"proof":"admitted",
+                json!({"op":"confirm_v2","deviceId": self.device_id()?,"proof":"admitted",
                     "endorsement": self.keys()?.sign(&endorse_message(&hub_id, &hub_pubkey, &hub_sigkey))}),
             )
             .await
@@ -1953,12 +1957,7 @@ impl DeviceSyncService {
     async fn peer_exchange(&self, caller: &Caller, a: &Value) -> Result<Value, CommandError> {
         let id = a["from"].as_str().unwrap_or_default().to_owned();
         inline(|| self.require_link_owner(caller, &id))?;
-        let ops: Vec<burrata_store::storage::device_sync::SyncOp> =
-            serde_json::from_value(a["ops"].clone())
-                .map_err(|_| CommandError::invalid_argument("bad ops"))?;
-        if ops.len() > BATCH * 2 {
-            return Err(CommandError::invalid_argument("too many ops"));
-        }
+        let (peer_vv, ops) = exchange_page(a, &id)?;
         let began = Instant::now();
         let mut gate = exchange_slot(&self.gate, Duration::from_secs(30)).await?;
         let gate_wait = began.elapsed();
@@ -1978,18 +1977,17 @@ impl DeviceSyncService {
             self.link(&id)
         })?;
         let sealed_in = ops.iter().any(|op| op.kind == KIND_SEALED && !op.deleted);
+        let membership_in = ops
+            .iter()
+            .any(|op| matches!(op.kind.as_str(), KIND_REMOVAL | KIND_DEVICE));
         let ops_in = ops.len();
-        let peer_vv: BTreeMap<String, String> =
-            serde_json::from_value(a["vv"].clone()).unwrap_or_default();
-        // A session pages through the library in batches: the first batch collects local edits, and the
-        // initiator marks the ones behind it `continue` so they reuse that collection (a peer that does not
-        // say is starting a session).
+        // Only the first page of a session needs a full local snapshot.
         let first = !a["continue"].as_bool().unwrap_or(false);
         // Membership and sealed sign-ins are written directly as sync records;
         // a Connections-only link never needs a local library snapshot.
         let collect = first && link.categories.iter().any(|c| c != CATEGORY_CONNECTIONS);
         let permissions = self.peer_permissions(&id)?;
-        let categories = self.peer_library_categories(&link, &peer_vv, permissions.library)?;
+        let categories = peer_categories(&link, &peer_vv, permissions);
         let peer = id.clone();
         let events = self.events.get().cloned();
         let (outcome, next) = on_store_gated(&self.store, gate, move |s| {
@@ -2020,7 +2018,8 @@ impl DeviceSyncService {
             progress.map_err(fail)?;
         }
         inline(|| self.note_skew(&id, outcome.skewed > 0));
-        if first {
+        // v2 begins with a permissions probe. Membership may arrive on any page.
+        if first || membership_in {
             inline(|| {
                 self.apply_removals();
                 let _ = self.publish_device();
@@ -2032,22 +2031,17 @@ impl DeviceSyncService {
         // Collecting a large local library can take time. Read the current
         // permission again before selecting data to disclose to the peer.
         let permissions = self.peer_permissions(&id)?;
-        let send_categories = self.peer_library_categories(&link, &peer_vv, permissions.library)?;
-        let send_categories =
-            self.peer_categories(&link, &peer_vv, permissions, send_categories)?;
-        let wire_peer_vv = peer_vv.clone();
+        let send_categories = peer_categories(&link, &peer_vv, permissions);
         let peer = id.clone();
         let (served, _gate) = on_store_gated(&self.store, gate, move |s| {
             #[cfg(all(target_os = "android", debug_assertions))]
             let _sync_io = android_sync_io::sample("responder_select");
-            let (out, more) =
-                s.sync_responder_ops(&peer, &peer_vv, &send_categories, BATCH, !first)?;
-            Ok::<_, String>((out, more, s.sync_vv()?))
+            let (out, more) = s.sync_ops_for(&peer_vv, &send_categories, BATCH)?;
+            Ok::<_, String>((out, more, s.sync_vv_for(&peer)?))
         })
         .await?;
         let (out, more, vv) = served.map_err(fail)?;
-        let vv = connection_wire_vv(vv, &wire_peer_vv, permissions.connections);
-        let vv = library_wire_vv(vv, &wire_peer_vv, permissions.library);
+        let vv = wire_vv(vv, permissions);
         self.note_progress(&id, ops_in, out.len());
         if began.elapsed() > Duration::from_secs(10) {
             eprintln!(
@@ -2055,7 +2049,7 @@ impl DeviceSyncService {
                 began.elapsed()
             );
         }
-        Ok(json!({"vv": vv, "ops": out, "more": more}))
+        Ok(json!({"protocol":PROTOCOL,"vv": vv, "ops": out, "more": more}))
     }
 
     // -------------------------------------------------------- initiator side
@@ -2248,7 +2242,7 @@ impl DeviceSyncService {
         let id = self.device_id()?;
         let seq = self.my_seq();
         Ok(
-            json!({"op":"request","deviceId": id,"name": self.own_name(),
+            json!({"op":"request_v2","deviceId": id,"name": self.own_name(),
             "categories": categories,"nonce": nonce,
             "pubkey": keys.public_hex(), "sigkey": keys.sign_public_hex(),
             "hub": self.hub, "seq": seq,
@@ -2285,12 +2279,8 @@ impl DeviceSyncService {
             )
             .await
             .map_err(remote_error)?;
+        require_protocol(&hello)?;
         let proven = verified_hello(&hello, &challenge)?;
-        if hello["protocol"].as_u64() != Some(PROTOCOL as u64) {
-            return Err(fail(
-                "the other device runs an incompatible sync version; update it",
-            ));
-        }
         let peer_id = hello["deviceId"]
             .as_str()
             .ok_or_else(|| fail("bad reply"))?
@@ -2397,7 +2387,7 @@ impl DeviceSyncService {
         let reply = client
             .call_tool(
                 "device_sync_peer",
-                json!({"op":"confirm","deviceId": self.device_id()?,"proof": if admitted && code.trim().is_empty() { "admitted".to_owned() } else { proof(&nonce, code.trim()) },
+                json!({"op":"confirm_v2","deviceId": self.device_id()?,"proof": if admitted && code.trim().is_empty() { "admitted".to_owned() } else { proof(&nonce, code.trim()) },
                     "endorsement": self.keys()?.sign(&endorse_message(&peer_id, &proven.pubkey, &proven.sigkey))}),
             )
             .await
@@ -2715,9 +2705,7 @@ impl DeviceSyncService {
             .ok_or_else(|| fail("no connection for this peer"))?;
         let (client, primary) = self.dial_sync(&link.peer_id, &dir_id).await?;
         let me = self.device_id()?;
-        let peer_vv = link.vv.clone();
-        self.exchange_rounds(link, &client, me, peer_vv, probe)
-            .await?;
+        self.exchange_rounds(link, &client, me, probe).await?;
         if let Some(primary) = primary {
             self.learn_after_exchange(&dir_id, primary, &client).await;
         }
@@ -2729,10 +2717,9 @@ impl DeviceSyncService {
         link: &SyncPeer,
         client: &RemoteClient,
         me: String,
-        mut peer_vv: BTreeMap<String, String>,
         probe: Option<&'static str>,
     ) -> Result<(), CommandError> {
-        let mut older_peer = false;
+        let mut peer_vv = BTreeMap::new();
         let library_negotiated = link.categories.iter().any(|c| c != CATEGORY_CONNECTIONS);
         for round in 0..200 {
             let first = round == 0;
@@ -2740,13 +2727,12 @@ impl DeviceSyncService {
             let prepare_probe = sync_fixture_phase(sample, round, "collect_select");
             // The gate is held only around local store work, never across the
             // network, so two devices linked both ways cannot deadlock.
-            let (ops, more_out, our_vv, receipt) = {
+            let (ops, more_out, our_vv) = {
                 let gate = Arc::clone(&self.gate).lock_owned().await;
                 let peer = link.peer_id.clone();
                 let permissions = self.peer_permissions(&peer)?;
                 let pv = peer_vv.clone();
-                let receive = self.peer_library_categories(link, &pv, permissions.library)?;
-                let send = self.peer_categories(link, &pv, permissions, receive.clone())?;
+                let send = peer_categories(link, &pv, permissions);
                 let (result, _gate) = on_store_gated(&self.store, gate, move |s| {
                     #[cfg(all(target_os = "android", debug_assertions))]
                     let _sync_io = android_sync_io::sample_initiator(first);
@@ -2754,62 +2740,39 @@ impl DeviceSyncService {
                         &peer,
                         permissions.connections,
                         &[],
-                        &receive,
+                        &send,
                         first && library_negotiated,
                     )?;
-                    let (mut ops, more, receipt) = s.sync_peer_ops(&peer, &pv, &send, BATCH)?;
-                    // Refresh the responder's switch before uploading library. If a
-                    // first batch contains library ops, defer the full batch so an
-                    // older responder's shared cursor cannot skip a deferred record.
-                    let probe = first && ops.iter().any(|op| is_library_kind(&op.kind));
-                    if probe {
-                        ops.clear();
-                    }
-                    Ok::<_, String>((
-                        ops,
-                        more || probe,
-                        s.sync_vv()?,
-                        if probe { None } else { receipt },
-                    ))
+                    // Always refresh remote permissions and receipts before uploading,
+                    // including on a migrated, reset or reactivated link.
+                    let (ops, more) = if first {
+                        (Vec::new(), true)
+                    } else {
+                        s.sync_ops_for(&pv, &send, BATCH)?
+                    };
+                    Ok::<_, String>((ops, more, s.sync_vv_for(&peer)?))
                 })
                 .await?;
-                let (ops, more, vv, receipt) = result.map_err(fail)?;
-                let vv = connection_wire_vv(vv, &peer_vv, permissions.connections);
-                (
-                    ops,
-                    more,
-                    library_wire_vv(vv, &peer_vv, permissions.library),
-                    receipt,
-                )
+                let (ops, more, vv) = result.map_err(fail)?;
+                (ops, more, wire_vv(vv, permissions))
             };
             finish_sync_fixture_phase(prepare_probe, round, "collect_select");
             let ops_sent = ops.len();
-            let mut message = json!({"op":"exchange","from": me,"vv": our_vv,"ops": ops});
-            if round > 0 && !older_peer {
-                message["continue"] = json!(true);
-            }
+            let message =
+                json!({"op":"exchange_v2","from": me,"vv": our_vv,"ops": ops,"continue":!first});
             let called = Instant::now();
             let request_probe = sync_fixture_phase(sample, round, "request");
-            let reply = match client.call_tool("device_sync_peer", message.clone()).await {
-                // A peer from before `continue` refuses the unknown field: repeat without it.
-                Err(error)
-                    if round > 0 && !older_peer && error.to_string().contains("continue") =>
-                {
-                    older_peer = true;
-                    message.as_object_mut().map(|m| m.remove("continue"));
-                    client
-                        .call_tool("device_sync_peer", message)
-                        .await
-                        .map_err(remote_error)?
-                }
-                other => other.map_err(|error| {
-                    eprintln!(
-                        "device sync: exchange call (round {round}, {ops_sent} ops sent) failed after {:?}: {error}",
-                        called.elapsed()
-                    );
-                    remote_error(error)
-                })?,
-            };
+            let reply = client
+                .call_tool("device_sync_peer", message)
+                .await
+                .map_err(|error| {
+                    if first && error.to_string().contains("unknown device sync operation") {
+                        fail("the other device runs an incompatible sync version; update it")
+                    } else {
+                        remote_error(error)
+                    }
+                })?;
+            require_protocol(&reply)?;
             finish_sync_fixture_phase(request_probe, round, "request");
             if called.elapsed() > Duration::from_secs(10) {
                 eprintln!(
@@ -2819,8 +2782,8 @@ impl DeviceSyncService {
                 );
             }
             let apply_probe = sync_fixture_phase(sample, round, "apply");
-            let incoming: Vec<burrata_store::storage::device_sync::SyncOp> =
-                serde_json::from_value(reply["ops"].clone()).map_err(|_| fail("bad reply"))?;
+            let (vv, incoming) = exchange_page(&reply, &link.peer_id)?;
+            peer_vv = vv;
             let ops_received = incoming.len();
             if let Some(origin) = sample {
                 use burrata_store::storage::device_sync::{KIND_ENTRY, KIND_SAVED_TRACK};
@@ -2834,25 +2797,10 @@ impl DeviceSyncService {
                 );
             }
             self.note_progress(&link.peer_id, incoming.len(), ops_sent);
-            let was_library_allowed = peer_allows_library(&peer_vv);
-            let supported_library_cursor = supports_library_cursor(&peer_vv);
-            let supported_playlist_sections = supports_playlist_sections(&peer_vv);
-            let supported_liked_songs = supports_liked_songs_cursor(&peer_vv);
-            peer_vv = serde_json::from_value(reply["vv"].clone()).unwrap_or_default();
             let gate = Arc::clone(&self.gate).lock_owned().await;
             let (peer_id, vv) = (link.peer_id.clone(), peer_vv.clone());
             let permissions = self.peer_permissions(&peer_id)?;
-            let categories = self.peer_library_categories(link, &vv, permissions.library)?;
-            let library_resumed = library_negotiated
-                && categories.iter().any(|c| c != CATEGORY_CONNECTIONS)
-                && (!was_library_allowed
-                    || (!supported_library_cursor && supports_library_cursor(&vv))
-                    || (!supported_playlist_sections && supports_playlist_sections(&vv))
-                    || (!supported_liked_songs
-                        && supports_liked_songs_cursor(&vv)
-                        && categories
-                            .iter()
-                            .any(|category| category == CATEGORY_LIBRARY)));
+            let categories = peer_categories(link, &vv, permissions);
             let events = self.events.get().cloned();
             let (result, _gate) = on_store_gated(&self.store, gate, move |s| {
                 #[cfg(all(target_os = "android", debug_assertions))]
@@ -2868,9 +2816,6 @@ impl DeviceSyncService {
                     Self::notify_playlist_organization(events.as_deref());
                 }
                 s.sync_peer_progress(&peer_id, Some(&vv), outcome.conflicts as i64, None)?;
-                if let Some(page) = receipt.filter(|_| peer_allows_library(&vv)) {
-                    s.sync_ack_category_page(&peer_id, page)?;
-                }
                 Ok::<_, String>(outcome.skewed > 0)
             })
             .await?;
@@ -2882,7 +2827,7 @@ impl DeviceSyncService {
                     "[sync-fixture] origin={origin} round={round} sent={ops_sent} received={ops_received}"
                 );
             }
-            if !more_out && !library_resumed && reply["more"].as_bool() != Some(true) {
+            if !more_out && reply["more"].as_bool() != Some(true) {
                 break;
             }
         }
@@ -2901,7 +2846,7 @@ impl DeviceSyncService {
     }
 
     /// Publish this device, seal secrets for new devices, open ones sealed for
-    /// this device, and drop acknowledged tombstones.
+    /// this device, and compact acknowledged tombstones.
     async fn after_exchange(&self) {
         // Local materialization shares the exchange gate, but network and host
         // calls below (stop notices, resealing, sealed import) stay outside it.
@@ -3021,63 +2966,6 @@ impl DeviceSyncService {
 
     fn peer_connections_allowed(&self, peer: &str) -> Result<bool, CommandError> {
         Ok(self.peer_permissions(peer)?.connections)
-    }
-
-    fn peer_library_categories(
-        &self,
-        link: &SyncPeer,
-        peer_vv: &BTreeMap<String, String>,
-        local_allowed: bool,
-    ) -> Result<Vec<String>, CommandError> {
-        let mut categories = link.categories.clone();
-        if categories.iter().all(|c| c == CATEGORY_CONNECTIONS) {
-            return Ok(categories);
-        }
-        let remote_allowed = peer_allows_library(peer_vv);
-        let replay_key = library_replay_key(&link.peer_id);
-        // Keep the marker across downgrades. A legacy shared cursor can have
-        // passed withheld library records as connections and membership advanced.
-        let was_withheld = self.store.sync_meta(&replay_key).map_err(fail)?.is_some();
-        if (!local_allowed || !remote_allowed) && !was_withheld {
-            self.store.sync_set_meta(&replay_key, "1").map_err(fail)?;
-        }
-        if !local_allowed || !remote_allowed || (was_withheld && !supports_library_cursor(peer_vv))
-        {
-            categories.retain(|c| c == CATEGORY_CONNECTIONS);
-        }
-        Ok(categories)
-    }
-
-    fn peer_categories(
-        &self,
-        link: &SyncPeer,
-        peer_vv: &BTreeMap<String, String>,
-        permissions: SyncPermissions,
-        mut categories: Vec<String>,
-    ) -> Result<Vec<String>, CommandError> {
-        let local_allowed = permissions.connections;
-        let replay_key = format!("connections-needs-v1:{}", link.peer_id);
-        if !local_allowed {
-            self.store.sync_set_meta(&replay_key, "1").map_err(fail)?;
-        }
-        let supports_cursor = peer_vv
-            .get("@connections-v1")
-            .is_some_and(|v| matches!(v.as_str(), "1" | "~1"));
-        if local_allowed && supports_cursor {
-            self.store.sync_delete_meta(&replay_key).map_err(fail)?;
-        }
-        // Legacy peers keep working until a connection category has been withheld.
-        // Thereafter library sync continues, but connections require a peer upgrade:
-        // its shared cursor cannot prove receipt of those original-clock envelopes.
-        let awaiting_upgrade =
-            !supports_cursor && self.store.sync_meta(&replay_key).map_err(fail)?.is_some();
-        let remote_allowed = peer_vv
-            .get("@connections-enabled")
-            .map_or(true, |v| matches!(v.as_str(), "1" | "~1"));
-        if !local_allowed || !remote_allowed || awaiting_upgrade {
-            categories.retain(|c| c != CATEGORY_CONNECTIONS);
-        }
-        Ok(categories)
     }
 
     fn connection_links_exist(&self) -> bool {
@@ -3388,28 +3276,6 @@ impl DeviceSyncService {
             // Confirmed inbound links store the local paired device ID used by
             // get_network_share. Display names can change or coincide.
             let paired_id = self.paired_device_id(&p.peer_id)?;
-            let permissions = self.paired_permissions(paired_id.as_deref());
-            let library_warning = (permissions.library
-                && !supports_library_cursor(&p.vv)
-                && p.categories.iter().any(|c| c != CATEGORY_CONNECTIONS)
-                && self
-                    .store
-                    .sync_meta(&library_replay_key(&p.peer_id))
-                    .map_err(fail)?
-                    .is_some())
-            .then_some("Update this device to resume library sync.");
-            let connections_warning = (permissions.connections
-                && p.vv
-                    .get("@connections-v1")
-                    .map_or(true, |v| !matches!(v.as_str(), "1" | "~1"))
-                && self
-                    .store
-                    .sync_meta(&format!("connections-needs-v1:{}", p.peer_id))
-                    .map_err(fail)?
-                    .is_some())
-            .then_some(
-                "Update this device to resume sharing connections. Library sync can continue.",
-            );
             let blocked =
                 blocked_reason(&p.role, &p.state, p.last_error.as_deref(), not_listening());
             let pending = self.store.sync_pending_for(&p.peer_id).map_err(fail)?;
@@ -3453,10 +3319,10 @@ impl DeviceSyncService {
                 "conflictsResolved": p.conflicts_resolved, "lastError": p.last_error,
                 // When this link last moved changes, and why it is not moving right now.
                 "lastAttemptAt": p.last_sync_at,
-                "blockedReason": blocked_reason.or_else(|| blocked.map(|(reason, _)| reason.to_owned())).or_else(|| library_warning.or(connections_warning).map(str::to_owned)),
+                "blockedReason": blocked_reason.or_else(|| blocked.map(|(reason, _)| reason.to_owned())),
                 "blockedFix": blocked.and_then(|(_, fix)| fix),
                 "clockWarning": clock_warning,
-                "connectionsWarning": connections_warning,
+                "connectionsWarning": null,
                 "syncing": self.progress_of(&p.peer_id, Some(pending)),
                 // Why a stopped link stopped, and what can be done about it.
                 "stoppedBy": (p.state == "stopped").then(|| self.stopped_by(&p.peer_id)),
@@ -3810,28 +3676,73 @@ mod exchange_tests {
     }
 
     #[test]
-    fn connection_advertisement_does_not_lower_legacy_floor() {
-        let library_clock = "1700000000000-000005-device".to_owned();
-        let connection_clock = "1600000000000-000001-device".to_owned();
-        let vv = BTreeMap::from([
-            ("device".into(), library_clock.clone()),
-            ("@connections-v1".into(), "1".into()),
-            ("@connections:device".into(), connection_clock.clone()),
-        ]);
-        for allowed in [false, true] {
-            let wire = connection_wire_vv(vv.clone(), &BTreeMap::new(), allowed);
-            assert_eq!(wire.values().min(), Some(&library_clock));
-            assert!(!wire.contains_key("@connections:device"));
+    fn protocol_v2_requires_current_version_and_authenticated_ordered_pages() {
+        assert!(require_protocol(&json!({"protocol":1})).is_err());
+        assert!(require_protocol(&json!({})).is_err());
+        assert!(require_protocol(&json!({"protocol":PROTOCOL})).is_ok());
+        let op = json!({"kind":"note","key":"x","origin":"source","hlc":"h","deleted":false,"delivery":["relay",4]});
+        let page = json!({"vv":{},"ops":[op]});
+        assert!(exchange_page(&page, "relay").is_ok());
+        assert!(exchange_page(&page, "source").is_err());
+        assert!(exchange_page(&json!({"vv":{},"ops":[op,op]}), "relay").is_err());
+    }
+
+    #[test]
+    fn protocol_v2_permission_probe_and_wire_receipts_resume_library() {
+        let dir = tempfile::tempdir().unwrap();
+        let open = |name: &str| {
+            Store::open(
+                &dir.path().join(name),
+                Arc::new(burrata_store::hooks::NoopStoreHooks),
+            )
+            .unwrap()
+        };
+        let a = open("a.sqlite");
+        let b = open("b.sqlite");
+        let sender = a.sync_device_id().unwrap();
+        let receiver = b.sync_device_id().unwrap();
+        let categories = vec!["library".to_owned(), CATEGORY_CONNECTIONS.to_owned()];
+        a.sync_peer_activate(&receiver, "B", &categories, "initiator")
+            .unwrap();
+        let link = a.sync_peer(&receiver).unwrap().unwrap();
+        let enabled = SyncPermissions {
+            library: true,
+            connections: true,
+        };
+        assert!(peer_categories(&link, &BTreeMap::new(), enabled).is_empty());
+        a.set_note("artist", "name:x", "X", "withheld", None)
+            .unwrap();
+        a.sync_collect().unwrap();
+        a.sync_put_local(KIND_DEVICE, &sender, &json!({"name":"A"}))
+            .unwrap();
+        for library in [false, true] {
+            let permissions = SyncPermissions {
+                library,
+                connections: true,
+            };
+            let vv = wire_vv(b.sync_vv_for(&sender).unwrap(), permissions);
+            let send = peer_categories(&link, &vv, enabled);
+            let (ops, more) = a.sync_ops_for(&vv, &send, 1).unwrap();
+            assert!(!more);
+            assert_eq!(ops.len(), 1);
+            let message =
+                json!({"vv":wire_vv(a.sync_vv_for(&receiver).unwrap(),enabled),"ops":ops});
+            let (remote, received) = exchange_page(&message, &sender).unwrap();
+            let receive = peer_categories(&link, &remote, permissions);
             assert_eq!(
-                wire["@connections-enabled"],
-                if allowed { "~1" } else { "~0" }
+                b.sync_apply_peer_with(&sender, true, &received, &receive, true)
+                    .unwrap()
+                    .applied,
+                1
             );
-            for capability in ["1", "~1"] {
-                let peer = BTreeMap::from([("@connections-v1".into(), capability.into())]);
-                let modern = connection_wire_vv(vv.clone(), &peer, allowed);
-                assert_eq!(modern["device"], library_clock);
-                assert_eq!(modern["@connections:device"], connection_clock);
-            }
+            assert_eq!(b.get_note("artist", "name:x").unwrap().is_some(), library);
+            let ack = wire_vv(b.sync_vv_for(&sender).unwrap(), permissions);
+            a.sync_peer_progress(&receiver, Some(&ack), 0, None)
+                .unwrap();
+            assert_eq!(
+                a.sync_pending_for(&receiver).unwrap(),
+                if library { 0 } else { 1 }
+            );
         }
     }
 

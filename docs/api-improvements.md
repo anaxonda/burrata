@@ -14,6 +14,7 @@ Format: `- [area] problem → proposed fix (found by, date)`
 
 - [library] Folder scan status cannot show whether packet identity backfill has reached older files → expose aggregate progress and skipped file counts without paths (Codex, 2026-12-20)
 
+- [sync] The conflict log only describes retained second texts. A local note saved during a pending deletion can survive without a visible explanation → distinguish a recovered edit from a two-text merge in sync status and the device UI (Codex, 2026-12-20).
 - [library] `get_folder_index_status` counts replacements as additions, so callers cannot tell when a legacy file lacked audio identity evidence → report replacement and unknown-identity counts without exposing paths (Codex, 2026-12-20)
 
 - [downloads] download_jobs / list_download_operations carry no origin device or server, so a synced view cannot say where a download runs → add originDevice and server fields (assigned to the downloads agent; found by the junco agent, 2026-12-13)
@@ -465,3 +466,4 @@ Set the download daemon's music directory to the existing music library before e
 - [sync] No tool lists the records still waiting to be written into the live tables (`unmat:*` markers, now set for every received record until it is materialized); `get_device_sync_status` should report the pending count.
 - [sync] History, settings and sources still share the library clock (audit S2). Link creation and category changes now trigger one replay of selected records. Status cannot distinguish replay from new edits → expose per-link replay progress and negotiate independent category clocks for multi-hop delivery (Codex, 2026-12-20).
 - [search] Track search ranks by MusicBrainz release data already in the search response (status, release-group primary/secondary types, date, release artist credit, recording length). There is no way to ask for a recording's canonical release or "original studio release"; `search_tracks` results do not expose why a result ranked where it did (a `rankReasons` field would help debugging).
+- [sync] Protocol 2 tracks delivery per stream and origin (audit S2). `get_device_sync_status` still reports one pending count per link. Expose counts by category and separate withheld changes from eligible changes so a paused category is visible without exposing record keys or payloads.

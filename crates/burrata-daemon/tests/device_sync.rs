@@ -465,8 +465,6 @@ async fn pairing_needs_both_devices_the_right_code_and_an_owner_token() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn device_sync_replays_liked_songs_on_the_first_upgraded_exchange() {
-    use burrata_store::storage::device_sync::{LIKED_SONGS_CLOCK, LIKED_SONGS_CURSOR};
-
     let (desktop, phone) = (node("Desktop", false).await, node("Phone", false).await);
     let liked = desktop.track("liked");
     let playlist = desktop.store().create_collection("Favorites").unwrap().id;
@@ -493,8 +491,7 @@ async fn device_sync_replays_liked_songs_on_the_first_upgraded_exchange() {
         .unwrap();
     // A legacy receiver acknowledged newer library entries, not this choice.
     let mut stale = desktop.store().sync_vv().unwrap();
-    stale.remove(LIKED_SONGS_CURSOR);
-    stale.remove(LIKED_SONGS_CLOCK);
+    stale.retain(|key, _| !key.starts_with("@2:"));
     desktop
         .store()
         .sync_peer_progress(&peer_id, Some(&stale), 0, None)
@@ -1204,6 +1201,7 @@ fn signed_device_record(
 
 fn device_op(id: &str, payload: Value) -> burrata_store::storage::device_sync::SyncOp {
     burrata_store::storage::device_sync::SyncOp {
+        delivery: None,
         base: None,
         kind: burrata_store::storage::device_sync::KIND_DEVICE.into(),
         key: id.into(),
@@ -1496,6 +1494,7 @@ async fn a_sealed_secret_with_a_bad_signature_is_not_imported() {
     )
     .unwrap();
     let op = SyncOp {
+        delivery: None,
         base: None,
         kind: KIND_SEALED.into(),
         key: format!("slskd/{phone_id}"),
@@ -1647,6 +1646,7 @@ fn op_at(
     payload: Value,
 ) -> burrata_store::storage::device_sync::SyncOp {
     burrata_store::storage::device_sync::SyncOp {
+        delivery: None,
         base: None,
         kind: kind.into(),
         key: key.into(),
@@ -1953,7 +1953,7 @@ async fn a_clock_warning_does_not_mark_an_active_link_offline() {
     let (_, token) = desktop.pair_to_with_token(&phone, Tier::Manage);
     join(&desktop, &phone, all()).await;
     let desktop_id = desktop.sync().device_id().unwrap();
-    let far = op_at(
+    let mut far = op_at(
         "device_removal",
         "x",
         &desktop_id,
@@ -1961,11 +1961,12 @@ async fn a_clock_warning_does_not_mark_an_active_link_offline() {
         false,
         json!({"by": "y"}),
     );
+    far.delivery = Some((desktop_id.clone(), 1));
     let client = remote_client(&phone, &token);
     let reply = client
         .call_tool(
             "device_sync_peer",
-            json!({"op":"exchange","from": desktop_id,"vv":{},"ops":[far]}),
+            json!({"op":"exchange_v2","from": desktop_id,"vv":{"@library-enabled":"~1"},"ops":[far]}),
         )
         .await;
     assert!(reply.is_ok());
@@ -1977,7 +1978,7 @@ async fn a_clock_warning_does_not_mark_an_active_link_offline() {
     client
         .call_tool(
             "device_sync_peer",
-            json!({"op":"exchange","from": desktop_id,"vv":{},"ops":[]}),
+            json!({"op":"exchange_v2","from": desktop_id,"vv":{"@library-enabled":"~1"},"ops":[]}),
         )
         .await
         .unwrap();
@@ -3398,7 +3399,6 @@ async fn hub_connection_permission_withholds_envelopes_and_replays_after_library
     desktop.sync().approve_device("Phone").await.unwrap();
     phone.sync().approve_device("Desktop").await.unwrap();
     let phone_id = phone.sync().device_id().unwrap();
-    let desktop_id = desktop.sync().device_id().unwrap();
     let envelope = format!("slskd/{phone_id}");
     set_peer_connections(&hub, "Phone", false);
     desktop
@@ -3431,7 +3431,15 @@ async fn hub_connection_permission_withholds_envelopes_and_replays_after_library
         .unwrap()
         .is_some());
     assert!(!sealed_for(&phone, "slskd", &phone_id));
-    assert!(phone.store().sync_vv().unwrap()[&desktop_id] > envelope_clock);
+    assert!(
+        phone
+            .store()
+            .sync_record("note", "artist|name:hub-permission")
+            .unwrap()
+            .unwrap()
+            .0
+            > envelope_clock
+    );
     set_peer_connections(&hub, "Phone", true);
     // Only the recipient exchanges, so the fixture exercises relay replay.
     sync_all(&[&phone]).await;
@@ -3734,8 +3742,6 @@ async fn peer_library_switch_preserves_connections_and_resumes_both_directions()
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn legacy_peer_cannot_send_or_receive_withheld_library_and_can_upgrade_in_place() {
-    use burrata_store::storage::device_sync::{KIND_NOTE, LIBRARY_CURSOR, LIBRARY_ENABLED};
-
     let (desktop, phone) = (node("Desktop", false).await, node("Phone", false).await);
     let (_, token) = phone.pair_to_with_token(&desktop, Tier::Manage);
     join(&phone, &desktop, all()).await;
@@ -3756,46 +3762,19 @@ async fn legacy_peer_cannot_send_or_receive_withheld_library_and_can_upgrade_in_
         .sync_ops_for(&Default::default(), &cats(all()), 10)
         .unwrap();
     let exchange = json!({"op":"exchange","from":phone_id,"vv":{},"ops":ops});
-    let reply = client
-        .call_tool("device_sync_peer", exchange.clone())
-        .await
-        .unwrap();
-    assert_eq!(reply["vv"][LIBRARY_ENABLED], "~0");
-    assert_eq!(reply["vv"][LIBRARY_CURSOR], "~1");
-    assert!(reply["vv"]
-        .as_object()
-        .is_some_and(|vv| !vv.keys().any(|key| key.starts_with("@library:"))));
-    assert!(reply["ops"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .all(|op| op["kind"] != KIND_NOTE));
-    assert!(desktop
-        .store()
-        .get_note("artist", "name:phone")
-        .unwrap()
-        .is_none());
-
-    set_peer_sync_permissions(&desktop, "Phone", true, true);
-    let reply = client
-        .call_tool("device_sync_peer", exchange)
-        .await
-        .unwrap();
-    assert_eq!(reply["vv"][LIBRARY_ENABLED], "~1");
-    assert!(reply["ops"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .all(|op| op["kind"] != KIND_NOTE));
-    assert!(desktop
-        .store()
-        .get_note("artist", "name:phone")
-        .unwrap()
-        .is_none());
-    assert!(peer_field(&desktop, "Phone", "blockedReason")
-        .as_str()
-        .unwrap()
-        .contains("Update this device"));
+    for enabled in [false, true] {
+        set_peer_sync_permissions(&desktop, "Phone", enabled, true);
+        let error = client
+            .call_tool("device_sync_peer", exchange.clone())
+            .await
+            .unwrap_err();
+        assert!(error.to_string().contains("incompatible sync version"));
+        assert!(desktop
+            .store()
+            .get_note("artist", "name:phone")
+            .unwrap()
+            .is_none());
+    }
 
     sync_all(&[&phone]).await;
     assert!(phone

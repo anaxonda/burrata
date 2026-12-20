@@ -9,8 +9,8 @@ All of one owner's devices form **one sync group** ("Your devices"). A device jo
 member (confirmed on both devices) and thereby joins the whole group, hubs included. Any device can
 be a **hub** (in practice an always-on headless server): it holds a full replica, so devices that
 are never online together still converge through it. Replication is multi-peer and transitive
-(A <-> hub <-> B) using hybrid logical clocks and per-origin version vectors. Deletions sync and sit
-in a 30-day Trash on every device. Everything syncs by default, each category can be switched off
+(A <-> hub <-> B) using hybrid logical clocks and independent delivery cursors for each peer,
+category and origin. Recoverable library deletions sit in Trash for 30 days. Everything syncs by default, each category can be switched off
 per device. Connection secrets are sealed end to end for the receiving device; a hub only relays
 them unless its owner opts a specific connection in.
 
@@ -21,7 +21,7 @@ never used.
 ## 2. Group, ids and the account path
 
 - `group id`: random 128-bit id, created when the first link is confirmed, adopted by every device
-  that joins. Stored in `sync_meta.group_id`; carried in `hello`, `request` and device records.
+  that joins. Stored in `sync_meta.group_id`; carried in `hello`, `request_v2` and device records.
   A device that already belongs to a different group refuses (`remove it there first`).
 - `device id`: random per-device id (`sync_meta.device_id`); it is the **origin** in every clock.
 - Later (not now): accounts. The account id replaces the group id, device ids stay origins, nothing
@@ -45,8 +45,8 @@ never used.
 
 | Category | Records | Notes |
 |---|---|---|
-| `library` | playlists + entries (order, entry notes), Liked Songs, saved albums/artists, custom radio stations, bookmarks, notes | Liked Songs syncs without enabling Settings or connections. |
-| `history` | play history | category and kind slot exist; the adapter is *not yet* built (history lives in the engine crate) |
+| `library` | playlists + entries (order, section assignments, entry notes), Liked Songs, saved albums/artists, custom radio stations, bookmarks, notes | Liked Songs syncs without enabling Settings or connections. |
+| `history` | play history | one immutable session ID per play, registered by the engine |
 | `settings` | shared settings | only the allow-list `SYNCED_SETTING_KEYS`; never audio device, paths, window, tab bar, secrets |
 | `connections` | sealed connection secrets | section 7; YouTube included |
 | `sources` | confirmed source matches of saved provider tracks (the verified playback source cache: recording, fingerprint, provider, provider id, permanent URL, expiry, match evidence) | advisory: the receiving device re-checks the evidence before it plays from a source; the evidence keeps only its known fields (no secrets, no file paths); an expired match or one for a track the receiver does not have is not applied (kept and retried when the track arrives) |
@@ -63,10 +63,10 @@ and streams from it over the pairing link when reachable; downloadable one by on
 ## 4. Link establishment (both humans confirm)
 
 1. A: `start_device_sync {peer, categories}`. A calls B's `device_sync_peer hello` (protocol,
-   hub flag, group id), then `request {deviceId,name,categories,nonce,groupId}`.
+   hub flag, group id), then `request_v2 {deviceId,name,categories,nonce,groupId}`.
 2. B stores a pending request with a 6-digit code and shows "<A> wants to sync <categories>".
    B's owner presses Accept (optionally narrowing categories). Only then does B's status show the code.
-3. A's owner types the code. A sends `confirm {proof = HMAC-SHA256(key=nonce, msg=code)}`; B checks
+3. A's owner types the code. A sends `confirm_v2 {proof = HMAC-SHA256(key=nonce, msg=code)}`; B checks
    it in constant time (5 attempts, 10 minute expiry, request bound to the requesting token).
 4. Both store an `active` link; B adopts or founds the group and returns its id; A adopts it. A runs
    the first exchange immediately.
@@ -79,7 +79,7 @@ fingerprint, owner token) in the platform store; the responder is stateless apar
 
 ### 5.1 Clocks, records, conflicts
 - HLC string `"{wall_ms:013}-{counter:06}-{origin}"`; string order is the total order. Receiving
-  advances the local clock; wall clocks more than 24 h ahead are rejected.
+  advances the local clock; wall clocks more than 5 minutes ahead are rejected.
 - Per-record last-writer-wins. State per `(kind,key)`: `{hlc, origin, deleted, fp, payload}`.
 - A *conflict resolved* is counted when an op and the local state came from different origins and
   differ, and one overwrote the other.
@@ -95,20 +95,33 @@ fingerprint, owner token) in the platform store; the responder is stateless apar
   update. Sync projects received assignments when the entry and section are available.
   Reordering duplicate recordings preserves each local occurrence's annotations.
 
-### 5.2 Version vectors, relay, no echo
-- Each device keeps `vv[origin] = highest hlc seen`. `sync_records` *is* the replica and the log
-  (one latest record per key).
-- An exchange sends the records the peer has not seen (`hlc > peer_vv[origin]`), in hlc order,
-  <= 500 per batch, repeating until both sides are drained. The peer's vv is learned from each
-  reply. Records from a third origin are forwarded; records the peer already covers are not, so
-  nothing echoes. Re-delivery is idempotent (equal or older hlc is a no-op).
-- Per-origin delivery is in hlc order on every path, which makes "highest hlc seen" a sound
-  summary. Offline devices catch up from any peer's replica, including a hub alone.
-- The link's initiator dials; the loop runs every 30 s and on demand (`syncNow`). Offline is a status,
-  not an error.
-- Devices negotiate assignment support and track assignments in a separate vector.
-  Upgraded peers can receive assignment records through an upgraded hub even if an
-  older peer's library cursor already passed the assignments' original clocks.
+### 5.2 Independent delivery cursors and relay
+
+- Every record kind has its own stream. Library records, history, settings, playback sources,
+  sealed connections, playlist section assignments and membership advance independently.
+  The live Liked Songs choice has a separate stream because either Library or Settings permits it.
+- Each sender assigns a new, increasing local delivery sequence to every winning write, including
+  arrivals from another device. `sync_outbox` holds just the current sequence for each record.
+  Its original HLC and origin still decide conflicts. An older change that reaches a hub late
+  gets a new position on the hub even if the hub already forwarded a later HLC from that origin.
+- A receiver records the sequence it accepted from each direct sender for each stream and origin
+  in `sync_receipts`. It commits the receipt with the record and any pending live write. An already
+  superseded operation also counts as received. A rejected operation prevents advancement past
+  it in that stream and origin. A lost reply can only cause an idempotent retry. A device may
+  receive the same version back on a different hop. An equal HLC never creates a new delivery.
+- The wire vector reports only receipts for the other end of this link, keyed by
+  `@2:<sender>:<stream>:<origin>` with decimal sequence values. Each side saves the vector
+  reported by that peer in `sync_peers.vv`. Pending counts, delivery and compaction all use
+  the same cursors. Missing cursors start at zero. A disabled category makes no progress
+  from traffic in other categories. Enabling it sends all outstanding current records.
+- Each batch carries up to 500 operations in increasing sender sequence order. The initiator
+  requests current permissions and receipts before uploading. Subsequent pages use `continue`
+  to reuse local collection. Only the returned vector acknowledges delivery. The initiator dials
+  every 30 s and on demand (`syncNow`).
+- On first open after upgrading, seed the sending order from all surviving records including
+  tombstones. Clear old peer vectors and one-time replay markers. Infer no receipts from v1
+  maxima, including on unchanged links. A previous build's already-purged keys cannot be
+  reconstructed from a maximum clock alone.
 
 ### 5.3 Deletions and the 30-day Trash
 - Deleting a playlist, bookmark, note, radio station or saved item produces a tombstone that keeps
@@ -116,16 +129,24 @@ fingerprint, owner token) in the platform store; the responder is stateless apar
 - Every device lists deletions of the last 30 days (`get_device_sync_status.trash`) and can
   `restore` one (an ordinary newer write, so the restore syncs too). Entry and playlist restores
   bring back the same entry ids and order.
-- **Purge:** a tombstone is dropped only when it is older than 30 days *and* every active link
-  has acknowledged it (its reported vv covers it). A device that never reconnects therefore holds
-  tombstones; removing it from the group releases them. With no active link nothing is purged.
+- After 30 days compaction may discard the recoverable payload once every linked peer that
+  selected this category has acknowledged its delivery sequence. Stopped links count until
+  removed. Pending local writes retain their payload. With no links nothing is compacted.
+  Membership expiry and capacity limits apply only to live records.
+- The key, deletion flag, origin, HLC and delivery sequence remain in the replica indefinitely.
+  New links and newly enabled categories receive these deletions even after compaction. Older
+  copies cannot replace them. A newer deliberate library restore wins normally. History session
+  deletions are permanent even if a peer collects the same old session under a later HLC.
 
 ## 6. Wire protocol
 
-Tool `device_sync_peer` over the existing owner-authenticated `POST /v1/call` (scope `control` so the
-manage gate and `remoteManage` do not block the pair link; the handler requires the network
-caller's token to be owner tier and a `link:<peer>` binding to that token's device id):
-`hello`, `request`, `confirm`, `exchange {from, vv, ops[]} -> {vv, ops[], more}`, `unlink`.
+Tool `device_sync_peer` runs over the existing owner-authenticated `POST /v1/call` with scope
+`control`. The handler checks the owner's token and the device binding for the link.
+Protocol **2** uses `hello`, `request_v2`, `confirm_v2`,
+`exchange_v2 {from, vv, ops[], continue} -> {protocol, vv, ops[], more}` and `unlink`.
+Versioned operations prevent a v1 build from merging a v2 page on an existing link and vice versa.
+Both endpoints must upgrade. Each wire operation includes `delivery: [sender, sequence]`.
+The sender must match the authenticated peer and sequences must increase within a page.
 Validation of every op: known kind, key <= 512 B, payload <= 256 KiB, parseable clock matching
 origin, setting keys re-checked against the allow-list **on apply**, category agreed.
 The local user tools (manage scope, owner only) are `start_device_sync` (`dryRun`; actions
@@ -161,10 +182,8 @@ shared settings, and confirmed sources. Sync connections covers sealed provider 
 Membership records still travel on any link carrying an enabled category.
 
 Switching library sync off pauses those records while connection sync can continue. Turning it
-back on resumes with the same link and original record clocks. An independent library cursor keeps
-connection and membership progress from acknowledging withheld library records or tombstones.
-A peer without that cursor can continue syncing connections, and needs an update to resume
-withheld library sync on the existing link.
+back on resumes with the same link and original record clocks. Each stream continues from
+its last receipt on that link, including records that arrived through another device while paused.
 
 ## 7. Connections and secrets
 
@@ -216,8 +235,10 @@ Gaps are logged in `docs/api-improvements.md`.
 
 ## 10. Tests
 Store: HLC order, fractional keys, tombstones, delete-vs-edit, convergence, reorder/insert
-concurrency, entry notes, setting allow-list, hostile ops, version-vector no-echo, hub relay,
-compaction with the 30-day rule, Trash restore, groups. Daemon (in-process daemons over HTTPS):
+concurrency, entry notes, setting allow-list, hostile ops, per-stream receipts, late hub arrivals,
+v1 migration, interrupted paging, compaction, stale copies after linking, Trash restore, groups.
+Service tests cover protocol mismatch, delivery order and permission changes on serialized pages.
+Daemon (in-process daemons over HTTPS):
 confirmation flow and owner tier, two-way sync, hub catch-up with the desktop shut down,
 concurrent edits through the hub, Trash restore through the hub, sealed secret unreadable by the hub
 (secret absent from hub files and every tool result), YouTube offered and stored like the other sign-ins, Jellyfin key creation and
