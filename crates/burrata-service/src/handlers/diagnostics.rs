@@ -38,7 +38,9 @@ pub(super) fn call<'a>(
                 burrata_engine::failure_log::list(limit)
             }
             "get_playback_diagnostics_status" => {
-                json!(burrata_providers::playback_diagnostics::status())
+                let mut status = burrata_providers::playback_diagnostics::status();
+                status.analysis_cache = ctx.store.analysis_cache_usage().ok();
+                json!(status)
             }
             "get_playback_diagnostics_report" => {
                 playback_diagnostics_report(&a, burrata_providers::playback_diagnostics::export)?

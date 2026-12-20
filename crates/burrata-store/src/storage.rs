@@ -24959,7 +24959,7 @@ fn repair_legacy_youtube_caption(track: &mut serde_json::Value) {
     );
 }
 
-#[derive(Debug, serde::Serialize)]
+#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AnalysisCacheUsage {
     pub evictable_bytes: u64,
