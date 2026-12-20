@@ -438,10 +438,7 @@ async fn a_permissioned_guest_reaches_only_what_its_switches_allow() {
     let (status, body) = net
         .cookie_call(&cookie, "queue_tracks", json!({"trackIds": [shared_track]}))
         .await;
-    assert!(
-        refused(status, &body),
-        "stored grant cannot queue: {body}"
-    );
+    assert!(refused(status, &body), "stored grant cannot queue: {body}");
     let (status, body) = net
         .cookie_call(
             &cookie,
