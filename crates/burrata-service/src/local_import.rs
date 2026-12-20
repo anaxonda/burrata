@@ -129,6 +129,32 @@ pub async fn inspect(path: &Path, store: &Store) -> Result<Track> {
     burrata_providers::media::inspect_local_file(path, &settings).await
 }
 
+pub(super) fn imported_asset(path: &Path, hash: String, mut t: Track) -> LocalAsset {
+    t.provider = "local".into();
+    t.provider_id = hash.clone();
+    t.id = format!("local:{hash}");
+    t.local_path = Some(path.to_string_lossy().into_owned());
+    t.source_url = format!("local:{hash}");
+    LocalAsset {
+        sample_rate: None,
+        channels: None,
+        bit_depth: None,
+        duration_seconds: None,
+        size_bytes: None,
+        bitrate_origin: None,
+        id: uuid::Uuid::new_v4().to_string(),
+        recording_id: t.id.clone(),
+        path: path.to_string_lossy().into_owned(),
+        hash,
+        source_codec: t.provenance["codec"].as_str().unwrap_or("unknown").into(),
+        final_codec: t.provenance["codec"].as_str().unwrap_or("unknown").into(),
+        source_bitrate: t.provenance["bitrateKbps"].as_f64(),
+        final_bitrate: t.provenance["bitrateKbps"].as_f64(),
+        processing: "existing-local-file".into(),
+        track: t.clone(),
+    }
+}
+
 /// Save one audio file into the library and return its track. The file must still
 /// match `expected_seal` before and after hashing.
 pub async fn import_file(
@@ -149,36 +175,14 @@ pub async fn import_file(
             return Err(changed.into());
         }
     }
-    let mut t = inspect(&path, store).await?;
+    let t = inspect(&path, store).await?;
     let hash = hash_file(&path)?;
     if let Some(expected) = expected_seal {
         if file_seal(&path)? != *expected {
             return Err("A selected audio file changed while it was being imported. Review a fresh preview.".into());
         }
     }
-    t.provider = "local".into();
-    t.provider_id = hash.clone();
-    t.id = format!("local:{hash}");
-    t.local_path = Some(path.to_string_lossy().into_owned());
-    t.source_url = format!("local:{hash}");
-    let asset = LocalAsset {
-        sample_rate: None,
-        channels: None,
-        bit_depth: None,
-        duration_seconds: None,
-        size_bytes: None,
-        bitrate_origin: None,
-        id: uuid::Uuid::new_v4().to_string(),
-        recording_id: t.id.clone(),
-        path: path.to_string_lossy().into_owned(),
-        hash,
-        source_codec: t.provenance["codec"].as_str().unwrap_or("unknown").into(),
-        final_codec: t.provenance["codec"].as_str().unwrap_or("unknown").into(),
-        source_bitrate: t.provenance["bitrateKbps"].as_f64(),
-        final_bitrate: t.provenance["bitrateKbps"].as_f64(),
-        processing: "existing-local-file".into(),
-        track: t.clone(),
-    };
+    let asset = imported_asset(&path, hash, t);
     if let Some(existing) = store.find_asset_by_hash(&asset.hash)? {
         // The same contents at a new path: when the registered file is gone, this is a rename or move.
         // Follow it so playback finds the file. When the old file still exists this is a second copy,
@@ -204,7 +208,7 @@ pub async fn import_file(
     }
     store.save_asset(&asset)?;
     store
-        .get_track(&t.id)?
+        .get_track(&asset.track.id)?
         .ok_or_else(|| "Imported track disappeared".into())
 }
 

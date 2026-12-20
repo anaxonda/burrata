@@ -107,7 +107,7 @@ fn release(root_id: &str) -> bool {
 struct Entry {
     size: u64,
     mtime_ns: u64,
-    /// The library track made from the file; empty when the file could not be read (tried again only if it changes).
+    /// The library track made from the file; older indexes saved an empty ID after failure.
     track_id: String,
 }
 
@@ -221,7 +221,11 @@ pub async fn index_root_path(
         .filter(|f| {
             known
                 .get(&f.relative)
-                .map(|k| k.size != f.entry.size || k.mtime_ns != f.entry.mtime_ns)
+                .map(|k| {
+                    k.track_id.is_empty()
+                        || k.size != f.entry.size
+                        || k.mtime_ns != f.entry.mtime_ns
+                })
                 .unwrap_or(true)
         })
         .collect();
@@ -253,7 +257,7 @@ pub async fn index_root_path(
                 });
             }
             Err(error) => {
-                known.insert(file.relative.clone(), file.entry.clone());
+                // Keep the last successful fingerprint so the next scan retries.
                 update(root_id, |s| {
                     s.failed += 1;
                     s.first_error
@@ -322,7 +326,9 @@ async fn read_one(
                 let track = store.refresh_local_file_tags(&asset.id, &asset.hash, &hash, &read)?;
                 return Ok((track.id, true));
             }
-            store.retire_replaced_file_record(&asset.id, &asset.hash)?;
+            let replacement = crate::local_import::imported_asset(&canonical, hash, read);
+            let track = store.replace_local_file(&asset, &replacement)?;
+            return Ok((track.id, false));
         }
     }
     let path = file.path.to_string_lossy().into_owned();
@@ -805,6 +811,39 @@ mod tests {
             store.get_track(&new.track.id).unwrap().unwrap().title,
             "Other song"
         );
+    }
+
+    #[tokio::test]
+    async fn failed_replacement_is_atomic_and_retried() {
+        if !have_ffprobe() {
+            return;
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let music = dir.path().join("music");
+        std::fs::create_dir_all(&music).unwrap();
+        let path = music.join("song.wav");
+        std::fs::write(&path, wav("Original")).unwrap();
+        let store = open_store(dir.path());
+        let mutations = Arc::new(tokio::sync::Mutex::new(()));
+        let pass = || async {
+            index_root_path(store.clone(), mutations.clone(), "retry", &music, || {}).await;
+            status(Some("retry")).remove(0)
+        };
+        assert_eq!(pass().await.added, 1);
+        let original = store.list_assets().unwrap().remove(0);
+        let db = rusqlite::Connection::open(dir.path().join("library.db")).unwrap();
+        db.execute_batch(
+            "CREATE TRIGGER reject_import BEFORE INSERT ON local_assets
+            BEGIN SELECT RAISE(ABORT, 'test failure'); END;",
+        )
+        .unwrap();
+        std::fs::write(&path, wav_of("Other", 48000)).unwrap();
+        assert_eq!(pass().await.failed, 1);
+        let after = store.list_assets().unwrap().remove(0);
+        db.execute_batch("DROP TRIGGER reject_import").unwrap();
+        let retry = pass().await;
+        assert_eq!((after.path, retry.added), (original.path, 1));
+        assert_eq!(store.list_assets().unwrap().len(), 2);
     }
 
     #[tokio::test]

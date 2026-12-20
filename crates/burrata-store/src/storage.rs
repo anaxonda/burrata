@@ -7793,10 +7793,15 @@ impl Store {
     pub fn save_asset(&self, asset: &LocalAsset) -> Result<()> {
         let mut conn = self.lock_connection()?;
         let tx = conn.transaction().map_err(err)?;
-        ensure_track(&tx, &asset.track)?;
-        if tx.execute("INSERT INTO local_assets(id,recording_id,path,hash,payload) VALUES(?1,(SELECT recording_id FROM catalog_listings WHERE id=?2),?3,?4,?5) ON CONFLICT(id) DO UPDATE SET payload=excluded.payload,hash=excluded.hash WHERE local_assets.path=excluded.path AND json_extract(local_assets.payload,'$.track.provenance.fileRevision') IS json_extract(excluded.payload,'$.track.provenance.fileRevision') AND (local_assets.hash=excluded.hash OR json_extract(local_assets.payload,'$.track.provenance.publicationJobId') IS NULL)", params![asset.id,asset.track.id,asset.path,asset.hash,encode(asset)?]).map_err(err)?!=1{return Err("Asset changed during registration".into())}
-        promote_track(&tx, &asset.track.id)?;
+        Self::save_asset_in(&tx, asset)?;
         tx.commit().map_err(err)
+    }
+
+    fn save_asset_in(tx: &Connection, asset: &LocalAsset) -> Result<()> {
+        ensure_track(tx, &asset.track)?;
+        if tx.execute("INSERT INTO local_assets(id,recording_id,path,hash,payload) VALUES(?1,(SELECT recording_id FROM catalog_listings WHERE id=?2),?3,?4,?5) ON CONFLICT(id) DO UPDATE SET payload=excluded.payload,hash=excluded.hash WHERE local_assets.path=excluded.path AND json_extract(local_assets.payload,'$.track.provenance.fileRevision') IS json_extract(excluded.payload,'$.track.provenance.fileRevision') AND (local_assets.hash=excluded.hash OR json_extract(local_assets.payload,'$.track.provenance.publicationJobId') IS NULL)", params![asset.id,asset.track.id,asset.path,asset.hash,encode(asset)?]).map_err(err)?!=1{return Err("Asset changed during registration".into())}
+        promote_track(tx, &asset.track.id)?;
+        Ok(())
     }
 
     pub fn preflight_download_move(
@@ -9665,19 +9670,29 @@ impl Store {
     ) -> Result<()> {
         let _permit = self.try_library_write()?;
         let conn = self.lock_connection()?;
-        let mut asset = Self::missing_track_file(&conn, track_id, asset_id)?;
+        Self::locate_missing_in(&conn, track_id, asset_id, path, hash)
+    }
+
+    fn locate_missing_in(
+        conn: &Connection,
+        track_id: &str,
+        asset_id: &str,
+        path: &str,
+        hash: &str,
+    ) -> Result<()> {
+        let mut asset = Self::missing_track_file(conn, track_id, asset_id)?;
         if asset.hash != hash || !burrata_core::local_source::is_file_without_host(Path::new(path))
         {
             return Err("Choose a copy of the original downloaded file".into());
         }
         #[cfg(windows)]
-        Self::read_registered_asset_paths(&conn)?.assert_unclaimed(
+        Self::read_registered_asset_paths(conn)?.assert_unclaimed(
             path,
             asset_id,
             &asset.recording_id,
         )?;
         #[cfg(not(windows))]
-        Self::assert_exact_asset_path_unregistered(&conn, &asset.recording_id, asset_id, path)?;
+        Self::assert_exact_asset_path_unregistered(conn, &asset.recording_id, asset_id, path)?;
         Self::relink_file_record(&mut asset, path);
         conn.execute(
             "UPDATE local_assets SET path=?1,payload=?2 WHERE id=?3",
@@ -9750,12 +9765,18 @@ impl Store {
     /// The file at an asset's path was replaced by different audio. The recording keeps its history and
     /// playlists but stops claiming the new file: its record moves to a path that does not exist, so it
     /// shows as a missing file (relinkable with the original, or removable by the user). Nothing is deleted.
-    pub fn retire_replaced_file_record(&self, asset_id: &str, expected_hash: &str) -> Result<()> {
+    pub fn replace_local_file(
+        &self,
+        previous: &LocalAsset,
+        replacement: &LocalAsset,
+    ) -> Result<Track> {
         let _permit = self.try_library_write()?;
         let mut conn = self.lock_connection()?;
         let tx = conn
             .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
             .map_err(err)?;
+        let asset_id = &previous.id;
+        let expected_hash = &previous.hash;
         let raw: String = tx
             .query_row(
                 "SELECT payload FROM local_assets WHERE id=?1",
@@ -9766,7 +9787,7 @@ impl Store {
             .map_err(err)?
             .ok_or("This file record no longer exists")?;
         let mut asset: LocalAsset = decode(raw)?;
-        if asset.hash != expected_hash {
+        if asset.hash != *expected_hash || asset.path != replacement.path {
             return Err("The file record changed while it was being re-read".into());
         }
         let marker = format!(
@@ -9780,7 +9801,37 @@ impl Store {
             params![marker, encode(&asset)?, asset_id],
         )
         .map_err(err)?;
-        tx.commit().map_err(err)
+        // Deduplication, following a missing copy and new registration all share
+        // the retirement transaction. Any error restores the original claim.
+        let existing: Option<String> = tx
+            .query_row(
+                "SELECT payload FROM local_assets WHERE hash=?1 LIMIT 1",
+                [&replacement.hash],
+                |row| row.get(0),
+            )
+            .optional()
+            .map_err(err)?;
+        let track = if let Some(raw) = existing {
+            let mut existing: LocalAsset = decode(raw)?;
+            if matches!(std::fs::metadata(&existing.path), Err(e) if e.kind() == std::io::ErrorKind::NotFound)
+            {
+                Self::locate_missing_in(
+                    &tx,
+                    &existing.track.id,
+                    &existing.id,
+                    &replacement.path,
+                    &replacement.hash,
+                )?;
+                existing.track.local_path = Some(replacement.path.clone());
+            }
+            existing.track
+        } else {
+            Self::save_asset_in(&tx, replacement)?;
+            replacement.track.clone()
+        };
+        let track = hydrate(self.hooks.as_ref(), &tx, track)?;
+        tx.commit().map_err(err)?;
+        Ok(track)
     }
 
     pub fn apply_relocate_assets_tx(
