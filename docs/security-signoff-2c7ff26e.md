@@ -38,7 +38,7 @@ All new daemon tests are in `crates/burrata-daemon/tests/security_conformance.rs
 
 ## Resource policy
 
-Per remote state and guest device ID, allow four active tool calls and 60 admissions per ten-second fixed window, including at most ten commands marked Network. At most 1,024 IDs are tracked. Idle expired entries are reclaimed under pressure. Requests can consume budget before command permissions are evaluated. The limiter counts calls, not downstream provider operations. Each event router shares 32 scoped connections across SSE and WebSocket. Inbound WebSocket frames and messages are limited to 16 KiB for all subscribers. No sync wire fields changed.
+Per remote state and guest device ID, allow four active tool calls and 60 admissions per ten-second fixed window, including at most ten commands marked Network. At most 1,024 IDs are tracked. Idle expired entries are reclaimed under pressure. Requests can consume budget before command permissions are evaluated. The limiter counts calls, not downstream provider operations. Each event router shares 32 scoped connections across SSE and WebSocket. Inbound WebSocket frames and messages are limited to 16 KiB for all subscribers. Sync protocol 4 adds `protocol` to exchange requests and requires both endpoints to support the optional `archivedText` field on note and bookmark operations. Each archived version has its own delivery sequence. Earlier peers must upgrade before exchanging pages.
 
 ## Backup and Android scope
 

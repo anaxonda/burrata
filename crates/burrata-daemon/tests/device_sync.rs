@@ -1987,7 +1987,7 @@ async fn a_clock_warning_does_not_mark_an_active_link_offline() {
     let reply = client
         .call_tool(
             "device_sync_peer",
-            json!({"op":"exchange_v3","from": desktop_id,"vv":{"@library-enabled":"~1"},"ops":[far]}),
+            json!({"op":"exchange_v4","protocol":4,"from": desktop_id,"vv":{"@library-enabled":"~1"},"ops":[far]}),
         )
         .await;
     assert!(reply.is_ok());
@@ -1999,7 +1999,7 @@ async fn a_clock_warning_does_not_mark_an_active_link_offline() {
     client
         .call_tool(
             "device_sync_peer",
-            json!({"op":"exchange_v3","from": desktop_id,"vv":{"@library-enabled":"~1"},"ops":[]}),
+            json!({"op":"exchange_v4","protocol":4,"from": desktop_id,"vv":{"@library-enabled":"~1"},"ops":[]}),
         )
         .await
         .unwrap();
@@ -3792,10 +3792,16 @@ async fn legacy_peer_cannot_send_or_receive_withheld_library_and_can_upgrade_in_
         .unwrap();
     let exchange = json!({"op":"exchange","from":phone_id,"vv":{},"ops":ops});
     let before = receipt(&desktop, &phone, "note", &phone);
-    for enabled in [false, true] {
+    for (enabled, op) in [
+        (false, "exchange"),
+        (true, "exchange"),
+        (true, "exchange_v3"),
+    ] {
+        let mut exchange = exchange.clone();
+        exchange["op"] = json!(op);
         set_peer_sync_permissions(&desktop, "Phone", enabled, true);
         let error = client
-            .call_tool("device_sync_peer", exchange.clone())
+            .call_tool("device_sync_peer", exchange)
             .await
             .unwrap_err();
         assert!(error.to_string().contains("incompatible sync version"));

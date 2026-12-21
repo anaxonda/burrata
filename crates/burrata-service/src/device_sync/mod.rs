@@ -67,7 +67,8 @@ fn blocked_reason(
     None
 }
 
-pub const PROTOCOL: u32 = 3;
+// v4 peers must persist archivedText before acknowledging its delivery.
+pub const PROTOCOL: u32 = 4;
 const BATCH: usize = 500;
 const CODE_TTL: Duration = Duration::from_secs(600);
 const MAX_ATTEMPTS: u32 = 5;
@@ -597,6 +598,7 @@ fn exchange_page(
     message: &Value,
     peer: &str,
 ) -> Result<(BTreeMap<String, String>, Vec<SyncOp>), CommandError> {
+    require_protocol(message)?;
     let vv = serde_json::from_value(message["vv"].clone()).map_err(|_| fail("bad sync vector"))?;
     let ops: Vec<SyncOp> =
         serde_json::from_value(message["ops"].clone()).map_err(|_| fail("bad sync operations"))?;
@@ -1396,14 +1398,13 @@ impl DeviceSyncService {
                     "proof": keys.sign(&hello_message(&challenge, &id, self.hub, seq)),
                 }))
             }
-            "request" | "confirm" | "exchange" | "request_v2" | "confirm_v2" | "exchange_v2" => {
-                Err(fail(
-                    "the other device runs an incompatible sync version; update it",
-                ))
-            }
-            "request_v3" => self.peer_request(&caller, &args),
-            "confirm_v3" => self.peer_confirm(&caller, &args),
-            "exchange_v3" => self.peer_exchange(&caller, &args).await,
+            "request" | "confirm" | "exchange" | "request_v2" | "confirm_v2" | "exchange_v2"
+            | "request_v3" | "confirm_v3" | "exchange_v3" => Err(fail(
+                "the other device runs an incompatible sync version; update it",
+            )),
+            "request_v4" => self.peer_request(&caller, &args),
+            "confirm_v4" => self.peer_confirm(&caller, &args),
+            "exchange_v4" => self.peer_exchange(&caller, &args).await,
             "hubs" => self.peer_hubs(&caller, &args).await,
             "admit" => self.peer_admit(&caller, &args),
             "receive_hub" => self.peer_receive_hub(&caller, &args).await,
@@ -1676,7 +1677,7 @@ impl DeviceSyncService {
         let reply = client
             .call_tool(
                 "device_sync_peer",
-                json!({"op":"confirm_v3","deviceId": self.device_id()?,"proof":"admitted",
+                json!({"op":"confirm_v4","deviceId": self.device_id()?,"proof":"admitted",
                     "endorsement": self.keys()?.sign(&endorse_message(&hub_id, &hub_pubkey, &hub_sigkey))}),
             )
             .await
@@ -2244,7 +2245,7 @@ impl DeviceSyncService {
         let id = self.device_id()?;
         let seq = self.my_seq();
         Ok(
-            json!({"op":"request_v3","deviceId": id,"name": self.own_name(),
+            json!({"op":"request_v4","deviceId": id,"name": self.own_name(),
             "categories": categories,"nonce": nonce,
             "pubkey": keys.public_hex(), "sigkey": keys.sign_public_hex(),
             "hub": self.hub, "seq": seq,
@@ -2389,7 +2390,7 @@ impl DeviceSyncService {
         let reply = client
             .call_tool(
                 "device_sync_peer",
-                json!({"op":"confirm_v3","deviceId": self.device_id()?,"proof": if admitted && code.trim().is_empty() { "admitted".to_owned() } else { proof(&nonce, code.trim()) },
+                json!({"op":"confirm_v4","deviceId": self.device_id()?,"proof": if admitted && code.trim().is_empty() { "admitted".to_owned() } else { proof(&nonce, code.trim()) },
                     "endorsement": self.keys()?.sign(&endorse_message(&peer_id, &proven.pubkey, &proven.sigkey))}),
             )
             .await
@@ -2760,8 +2761,7 @@ impl DeviceSyncService {
             };
             finish_sync_fixture_phase(prepare_probe, round, "collect_select");
             let ops_sent = ops.len();
-            let message =
-                json!({"op":"exchange_v3","from": me,"vv": our_vv,"ops": ops,"continue":!first});
+            let message = json!({"op":"exchange_v4","protocol":PROTOCOL,"from": me,"vv": our_vv,"ops": ops,"continue":!first});
             let called = Instant::now();
             let request_probe = sync_fixture_phase(sample, round, "request");
             let reply = client
@@ -2774,7 +2774,6 @@ impl DeviceSyncService {
                         remote_error(error)
                     }
                 })?;
-            require_protocol(&reply)?;
             finish_sync_fixture_phase(request_probe, round, "request");
             if called.elapsed() > Duration::from_secs(10) {
                 eprintln!(
@@ -3680,6 +3679,14 @@ mod exchange_tests {
     }
 
     #[test]
+    fn rr7_refuse_legacy_relay_page_before_accepting_receipts() {
+        let mut page = json!({"protocol":3,"vv":{"note":"42"},"ops":[]});
+        assert!(exchange_page(&page, "relay").is_err());
+        page["protocol"] = json!(4);
+        assert!(exchange_page(&page, "relay").is_ok());
+    }
+
+    #[test]
     fn sync_requires_current_version_and_authenticated_ordered_pages() {
         for legacy in 1..PROTOCOL {
             assert!(require_protocol(&json!({"protocol":legacy})).is_err());
@@ -3687,10 +3694,12 @@ mod exchange_tests {
         assert!(require_protocol(&json!({})).is_err());
         assert!(require_protocol(&json!({"protocol":PROTOCOL})).is_ok());
         let op = json!({"kind":"note","key":"x","origin":"source","hlc":"h","deleted":false,"delivery":["relay",4]});
-        let page = json!({"vv":{},"ops":[op]});
+        let page = json!({"protocol":PROTOCOL,"vv":{},"ops":[op]});
         assert!(exchange_page(&page, "relay").is_ok());
         assert!(exchange_page(&page, "source").is_err());
-        assert!(exchange_page(&json!({"vv":{},"ops":[op,op]}), "relay").is_err());
+        assert!(
+            exchange_page(&json!({"protocol":PROTOCOL,"vv":{},"ops":[op,op]}), "relay").is_err()
+        );
     }
 
     #[test]
@@ -3731,8 +3740,7 @@ mod exchange_tests {
             let (ops, more) = a.sync_ops_for(&vv, &send, 1).unwrap();
             assert!(!more);
             assert_eq!(ops.len(), 1);
-            let message =
-                json!({"vv":wire_vv(a.sync_vv_for(&receiver).unwrap(),enabled),"ops":ops});
+            let message = json!({"protocol":PROTOCOL,"vv":wire_vv(a.sync_vv_for(&receiver).unwrap(),enabled),"ops":ops});
             let (remote, received) = exchange_page(&message, &sender).unwrap();
             let receive = peer_categories(&link, &remote, permissions);
             assert_eq!(
