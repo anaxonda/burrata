@@ -189,7 +189,7 @@ pub struct SyncOp {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub ancestors: Vec<String>,
     /// One independently acknowledged version, carried alongside the current
-    /// record so older peers can process the normal op and ignore this field.
+    /// record. Protocol 4 requires persisting this even on a stale carrier.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub archived_text: Option<String>,
 }
@@ -280,6 +280,17 @@ pub(super) fn initialize(conn: &Connection) -> Result<()> {
             SELECT 'archive',NEW.id,origin,kind FROM sync_records
             WHERE kind=NEW.domain AND key=NEW.wire_key;
          END;
+         -- Also covers legacy edit triggers already installed on upgraded profiles.
+         -- Match snapshot_notes: unmapped occurrences use their own ID.
+         CREATE TRIGGER IF NOT EXISTS sync_local_archive AFTER INSERT ON sync_text_versions BEGIN
+            INSERT INTO sync_wire_versions(domain,wire_key,content,local_key)
+            VALUES(NEW.domain,CASE WHEN NEW.domain='note' AND NEW.local_key GLOB 'playlist_entry|*'
+                THEN COALESCE((SELECT 'playlist_entry|'||playlist_id||'/'||entry_id
+                    FROM sync_entry_ids WHERE NEW.local_key='playlist_entry|'||playlist_id||'/'||occurrence_id),
+                    NEW.local_key)
+                ELSE NEW.local_key END,NEW.content,NEW.local_key)
+            ON CONFLICT(domain,wire_key,content) DO NOTHING;
+         END;
          CREATE TRIGGER IF NOT EXISTS archive_long_note BEFORE UPDATE OF body ON notes
          WHEN length(OLD.body)>8000 BEGIN
             INSERT OR IGNORE INTO sync_text_versions(domain,local_key,content)
@@ -310,18 +321,26 @@ pub(super) fn initialize(conn: &Connection) -> Result<()> {
         meta_set(&tx, "delivery-v2", "1")?;
         tx.commit().map_err(err)?;
     }
-    if meta_get(conn, "wire-versions-v1")?.is_none() {
+    // A pre-4 receipt proves only that the carrier arrived. Give existing
+    // archives fresh sequences before backfilling edits missed by v1. New
+    // rows get their own sequence from sync_offer_version or the first write.
+    if meta_get(conn, "archive-replay-v4")?.is_none() {
         let tx = conn.unchecked_transaction().map_err(err)?;
         tx.execute_batch(
-            "INSERT OR IGNORE INTO sync_wire_versions(domain,wire_key,content,local_key)
-            SELECT domain,local_key,content,local_key FROM sync_text_versions
-            WHERE domain='bookmark' OR local_key NOT LIKE 'playlist_entry|%'
-            UNION ALL SELECT domain,'playlist_entry|'||playlist_id||'/'||entry_id,content,local_key
-            FROM sync_entry_ids JOIN sync_text_versions ON domain='note'
-            AND local_key='playlist_entry|'||playlist_id||'/'||occurrence_id",
+            "INSERT OR REPLACE INTO sync_outbox(kind,key,origin,stream)
+             SELECT 'archive',v.id,r.origin,v.domain FROM sync_wire_versions v
+             JOIN sync_records r ON r.kind=v.domain AND r.key=v.wire_key;
+             INSERT OR IGNORE INTO sync_wire_versions(domain,wire_key,content,local_key)
+             SELECT domain,local_key,content,local_key FROM sync_text_versions
+             WHERE domain='bookmark' OR local_key NOT GLOB 'playlist_entry|*'
+             UNION ALL
+             SELECT domain,COALESCE('playlist_entry|'||playlist_id||'/'||entry_id,local_key),
+                    content,local_key FROM sync_text_versions
+             LEFT JOIN sync_entry_ids ON local_key='playlist_entry|'||playlist_id||'/'||occurrence_id
+             WHERE domain='note' AND local_key GLOB 'playlist_entry|*'",
         )
         .map_err(err)?;
-        meta_set(&tx, "wire-versions-v1", "1")?;
+        meta_set(&tx, "archive-replay-v4", "1")?;
         tx.commit().map_err(err)?;
     }
     scrub_history_tombstones(conn)
@@ -9097,12 +9116,87 @@ mod tests {
         let edited = s.set_note("artist", "name:x", "X", "edited", None).unwrap();
         let renamed = s.update_track_bookmark(&id, "new", "edited").unwrap();
         assert_eq!((edited.conflict_count, renamed.conflict_count), (1, 1));
+        let (_db, b) = open();
+        push(&s, &b);
+        let remote = b.get_note("artist", "name:x").unwrap().unwrap();
+        for (domain, key) in [(KIND_NOTE, &remote.id), (KIND_BOOKMARK, &id)] {
+            assert_eq!(
+                b.conflict_version(domain, key, 0).unwrap(),
+                Some(old.clone())
+            );
+        }
         for (domain, id) in [(KIND_NOTE, edited.id), (KIND_BOOKMARK, id)] {
             assert_eq!(
                 s.conflict_version(domain, &id, 0).unwrap(),
                 Some(old.clone())
             );
         }
+    }
+
+    #[test]
+    fn rr7_upgrade_replays_pre4_archive_receipts_once() {
+        let (_da, a) = open();
+        let (_db, b) = open();
+        a.set_note("artist", "name:x", "X", "current", None)
+            .unwrap();
+        a.sync_collect().unwrap();
+        Store::save_wire_version(
+            &a.lock_connection().unwrap(),
+            KIND_NOTE,
+            "artist|name:x",
+            "lost",
+        )
+        .unwrap();
+        let page = || {
+            a.sync_ops_for(&b.sync_vv().unwrap(), &all(), 100)
+                .unwrap()
+                .0
+        };
+        let mut legacy = page();
+        assert!(legacy.iter().any(|op| op.archived_text.is_some()));
+        for op in &mut legacy {
+            op.archived_text = None;
+        }
+        b.sync_apply(&legacy, &all()).unwrap();
+        assert!(page().is_empty());
+        {
+            let conn = a.lock_connection().unwrap();
+            // A pre-4 edit after the original backfill only populated local history.
+            conn.execute_batch(
+                "DROP TRIGGER IF EXISTS sync_local_archive;
+                INSERT INTO sync_entry_ids VALUES('p','occ','entry');
+                INSERT INTO sync_text_versions VALUES('note','playlist_entry|p/occ','local only');",
+            )
+            .unwrap();
+            conn.execute("DELETE FROM sync_meta WHERE key='archive-replay-v4'", [])
+                .unwrap();
+            initialize(&conn).unwrap();
+        }
+        let mapped: String = a
+            .lock_connection()
+            .unwrap()
+            .query_row(
+                "SELECT wire_key FROM sync_wire_versions WHERE content='local only'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(mapped, "playlist_entry|p/entry");
+        let replay = page();
+        assert_eq!(replay.len(), 1);
+        assert_eq!(replay[0].archived_text.as_deref(), Some("lost"));
+        b.sync_apply(&replay, &all()).unwrap();
+        initialize(&a.lock_connection().unwrap()).unwrap();
+        assert!(page().is_empty());
+        let (_dc, c) = open();
+        push(&b, &c);
+        let note = c.get_note("artist", "name:x").unwrap().unwrap();
+        assert_eq!(
+            c.conflict_version(KIND_NOTE, &note.id, 0)
+                .unwrap()
+                .as_deref(),
+            Some("lost")
+        );
     }
 
     #[test]
