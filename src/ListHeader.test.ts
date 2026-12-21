@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 // @ts-expect-error Exercise Svelte's browser runtime in jsdom.
 import { mount, tick, unmount, createRawSnippet } from "../node_modules/svelte/src/index-client.js";
 import ListHeader from "./ListHeader.svelte";
@@ -11,6 +11,7 @@ import SelectionBar from "./SelectionBar.svelte";
 const options = createRawSnippet(() => ({ render: () => `<label>Sort<select aria-label="Sort tracks"><option>Title</option></select></label>` }));
 
 describe("ListHeader", () => {
+  afterEach(() => { document.body.innerHTML = ""; });
   for (const [name, phone] of [["412 px phone", true], ["1280 px wide", false]] as const) {
     it(`renders the quiet filter line and one options button, sheet/popover without the query (${name})`, async () => {
       vi.spyOn(phoneLayout, "isPhone").mockReturnValue(phone);
@@ -32,6 +33,8 @@ describe("ListHeader", () => {
       expect(panel.querySelector('input[type="search"]')).toBeNull();
       const done = [...panel.querySelectorAll("button")].find(action => action.textContent === "Done")!;
       done.focus();
+      // The phone sheet returns focus only after keyboard use (restore-focus.ts): after a pointer tap nothing stays focused on the trigger.
+      document.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
       done.click();
       await tick();
       expect(button.getAttribute("aria-expanded")).toBe("false");
