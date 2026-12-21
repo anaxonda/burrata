@@ -484,7 +484,7 @@ import { ObservedWaveformCache, prepareObservedWaveformBinding, type PreparedObs
   let showSavedSoulseekSearches = $state(false);
   import LyricsPanel from "./LyricsPanel.svelte";
   import { migrateNativePlayback } from "./lib/playback-engine-migration";
-  import { createNativePositionBookmark, nativeBookmarkMatchesOccurrence, shouldPersistNativePositionBookmark, validNativePositionBookmark, type NativePositionBookmark, type NativePositionOwner } from "./lib/native-position-bookmark";
+  import { createNativePositionBookmark, nativeBookmarkMatchesOccurrence, shouldPersistNativePositionBookmark, validNativePositionBookmark, validDuration, type NativePositionBookmark, type NativePositionOwner } from "./lib/native-position-bookmark";
   import { isTrackDownloaded } from "./lib/track-sort";
   let historyDownloadAvailability = $state<"all"|"downloaded"|"not-downloaded">("all");
   import type { AutomationSearchRequest, AutomationSearchReport } from "./lib/search-ui-automation";
@@ -2826,6 +2826,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
   type FailedQueueRun = {entryIds: string[]; sourceKey: string; visited: Set<string>; sourceRefreshRetries: Set<string>};
 
   let resumeTrackId = "", resumePosition = 0, pendingResumePosition = 0;
+  let resumeDuration = $state<number | undefined>();
 
   let playingCandidate = $state<Candidate | null>(null), splitChapters = $state(false), selectedChapterIds = $state<string[]>([]);
   let focusedDownloadChapterId = $state<string | null>(null);
@@ -3558,6 +3559,8 @@ import { radioMarking } from "./lib/radio-marking.svelte";
       trackId: track.id, entryId: snapshot.entryId, generation: snapshot.generation,
       seekSerial: nativeSeekSerial, position: absolutePosition, now,
       paused: snapshot.paused, radio: false,
+      // Chapter snapshots report the chapter's length; the bookmark describes the whole recording.
+      duration: track.playbackRange ? undefined : snapshot.duration > 0 ? snapshot.duration : track.id === resumeTrackId ? resumeDuration : undefined,
     };
     const force = (snapshot.paused && previous?.paused !== true) ||
       (previous?.seekSerial !== undefined && nativeSeekSerial !== previous.seekSerial) ||
@@ -5042,6 +5045,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
           !nativeBookmarkMatchesOccurrence(value, playbackQueue.current?.id, playbackQueue.currentEntry?.entryId)) return;
       resumeTrackId = value.trackId;
       resumePosition = value.position;
+      resumeDuration = validDuration(value.duration) ? value.duration : undefined;
       position = resumePosition;
       previewStatus = `Ready to resume from ${time(resumePosition)}`;
     } catch { /* Ignore corrupt or inaccessible saved state. */ }
@@ -5153,7 +5157,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
       || playingTrack?.provider === "radio" && provenance?.sourceKind === "radio";
 
       if (duration > 0 || !paused) return duration;
-      return liveRadio || !playingTrack ? duration : playableDuration(playingTrack) ?? duration;
+      return liveRadio || !playingTrack ? duration : playableDuration(playingTrack) ?? (playingTrack.id === resumeTrackId ? resumeDuration : undefined) ?? duration;
 
   });
   async function cancelLocalWaveformAnalysis(message = "Waveform analysis cancelled.") {
@@ -11839,10 +11843,6 @@ import { radioMarking } from "./lib/radio-marking.svelte";
   $effect(() => { waveformDemand.set(waveformDemandWanted); });
   onDestroy(() => waveformDemand.dispose());
   const npGridMode = $derived(npGridBar && showFullNowPlaying && Boolean(playingTrack) && !phonePanel);
-  function selectPhonePanel(tab: "queue" | "info" | "lyrics" | null) {
-    openPlayerPanel(tab === "lyrics" ? null : tab);
-    inlineLyrics = tab === "lyrics";
-  }
   /** Phone: controls that are faded out take no input, and the tap that brings them back does nothing else. */
   const npControlsInert = $derived(phoneNowPlaying && (npControlsHidden || (npGridMode && !npRevealed)));
   $effect(() => {
@@ -11872,6 +11872,10 @@ import { radioMarking } from "./lib/radio-marking.svelte";
     window.addEventListener("resize", measure);
     return () => { observer?.disconnect(); window.removeEventListener("resize", measure); };
   });
+  function selectPhonePanel(tab: "queue" | "info" | "lyrics" | null) {
+    openPlayerPanel(tab === "lyrics" ? null : tab);
+    inlineLyrics = tab === "lyrics";
+  }
   function openPhonePlayer() {
     if (!playingTrack || showFullNowPlaying) return;
     selectPhonePanel(null);
@@ -11948,13 +11952,13 @@ import { radioMarking } from "./lib/radio-marking.svelte";
   $effect(() => { if (phoneViewTab === "library" || phoneViewTab === "search") lastBeforeSettings = phoneViewTab; });
   /** One history entry per open sheet, so the back gesture closes the top sheet first. */
   function backLayer(open: () => boolean, close: () => void) {
+    // Only opening and closing may (re)register: re-pushing while the old entry is still unwinding (switching
+    // between Queue, Lyrics and Track info) scrambled the history and Back then closed the whole player.
+    const isOpen = $derived(open());
     $effect(() => {
       if (!isOpen) return;
       return untrack(() => pushLayer(close));
     });
-    // Only opening and closing may (re)register: re-pushing while the old entry is still unwinding (switching
-    // between Queue, Lyrics and Track info) scrambled the history and Back then closed the whole player.
-    const isOpen = $derived(open());
   }
   /** Party "Up next" click (host): jump playback to that queue entry; party entry ids are the playback queue's entry ids. */
   function partyJump(entryId: string) {
