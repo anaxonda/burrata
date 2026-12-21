@@ -306,6 +306,27 @@ pub(super) fn initialize(conn: &Connection) -> Result<()> {
             label TEXT NOT NULL,other_device TEXT NOT NULL,kept_both INTEGER NOT NULL DEFAULT 0);",
     )
     .map_err(err)?;
+    // Match serde_json's quoted UTF-8 byte count, including escape sequences.
+    // Index only exceptions so status reads don't have to serialize history.
+    let oversized = format!("length(CAST(json_quote(content) AS BLOB)) > {MAX_PAYLOAD_BYTES}");
+    // All archive offers (edit, replay, first carrier and author changes) go
+    // through the outbox. Retire old offers too, without changing either copy
+    // of the text or manufacturing a receipt for the skipped sequence.
+    conn.execute_batch(&format!(
+        "CREATE INDEX IF NOT EXISTS sync_large_versions ON sync_wire_versions(id)
+            WHERE {oversized};
+         CREATE VIEW IF NOT EXISTS sync_local_only_versions AS
+            SELECT id FROM sync_wire_versions WHERE {oversized};
+         CREATE TRIGGER IF NOT EXISTS sync_limit_archive BEFORE INSERT ON sync_outbox
+         WHEN NEW.kind='archive' AND EXISTS(
+            SELECT 1 FROM sync_local_only_versions WHERE id=NEW.key)
+         BEGIN
+            SELECT RAISE(IGNORE);
+         END;
+         DELETE FROM sync_outbox WHERE kind='archive' AND key IN
+            (SELECT CAST(id AS TEXT) FROM sync_local_only_versions);"
+    ))
+    .map_err(err)?;
     // v1 maxima cannot prove receipt of any stream, even for unchanged links.
     // Seed only the local sending order. Never infer a remote acknowledgement.
     if meta_get(conn, "delivery-v2")?.is_none() {
@@ -1292,6 +1313,18 @@ impl Store {
         let conn = self.lock_read_connection()?;
         if let Some(message) = meta_get(&conn, "local-limit")? {
             return Ok(Some(message));
+        }
+        if conn
+            .query_row(
+                "SELECT EXISTS(SELECT 1 FROM sync_local_only_versions)",
+                [],
+                |r| r.get::<_, bool>(0),
+            )
+            .map_err(err)?
+        {
+            return Ok(Some(
+                "Some archived notes or bookmarks exceed the sync size limit and remain on this device.".into(),
+            ));
         }
         if meta_get(&conn, &format!("unsendable:{peer}"))?.is_some() {
             return Ok(Some(
@@ -9095,6 +9128,98 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn rr8_archive_replay_respects_serialized_byte_boundary() {
+        let (_da, a) = open();
+        let (_db, b) = open();
+        let id = a
+            .create_track_bookmark("src:1", None, &track("1"), 2., Some("intro"))
+            .unwrap()
+            .id;
+        push(&a, &b);
+        let exact = "x".repeat(MAX_PAYLOAD_BYTES - 2);
+        let over = "x".repeat(MAX_PAYLOAD_BYTES);
+        let escaped = "\"\\é".repeat(MAX_PAYLOAD_BYTES / 6 + 1);
+        assert_eq!(serde_json::to_vec(&exact).unwrap().len(), 262_144);
+        assert_eq!(serde_json::to_vec(&over).unwrap().len(), 262_146);
+        assert!(escaped.len() < MAX_PAYLOAD_BYTES);
+        assert!(serde_json::to_vec(&escaped).unwrap().len() > MAX_PAYLOAD_BYTES);
+        {
+            let conn = a.lock_connection().unwrap();
+            // An already queued archive and two local-only edits awaiting backfill.
+            conn.execute_batch("DROP TRIGGER IF EXISTS sync_limit_archive")
+                .unwrap();
+            conn.execute(
+                "INSERT INTO sync_text_versions VALUES('bookmark',?1,?2)",
+                params![id, over],
+            )
+            .unwrap();
+            conn.execute_batch(
+                "DROP TRIGGER sync_local_archive;
+                DELETE FROM sync_meta WHERE key='archive-replay-v4'",
+            )
+            .unwrap();
+            for text in [&escaped, &exact] {
+                conn.execute(
+                    "INSERT INTO sync_text_versions VALUES('bookmark',?1,?2)",
+                    params![id, text],
+                )
+                .unwrap();
+            }
+            initialize(&conn).unwrap();
+        }
+        let (ops, more) = a.sync_ops_for(&b.sync_vv().unwrap(), &all(), 100).unwrap();
+        assert!(!more);
+        assert_eq!(ops.len(), 1);
+        assert!(ops[0].archived_text.as_ref() == Some(&exact));
+        assert_eq!(b.sync_apply(&ops, &all()).unwrap().rejected, 0);
+        assert!(a.sync_delivery_warning("b").unwrap().is_some());
+        assert_eq!(
+            a.lock_connection()
+                .unwrap()
+                .query_row(
+                    "SELECT count(*) FROM sync_text_versions WHERE local_key=?1",
+                    [id],
+                    |r| r.get::<_, i64>(0)
+                )
+                .unwrap(),
+            3
+        );
+    }
+
+    #[test]
+    fn rr8_legacy_edit_keeps_original_and_acknowledges_later_notes() {
+        let (_da, a) = open();
+        let (_db, b) = open();
+        a.set_note("artist", "name:x", "X", "initial", None)
+            .unwrap();
+        push(&a, &b);
+        let old = "x".repeat(MAX_PAYLOAD_BYTES);
+        a.lock_connection()
+            .unwrap()
+            .execute("UPDATE notes SET body=?1", [&old])
+            .unwrap();
+        let edited = a.set_note("artist", "name:x", "X", "edited", None).unwrap();
+        a.sync_collect().unwrap();
+        a.set_note("artist", "name:y", "Y", "later", None).unwrap();
+        a.sync_collect().unwrap();
+        let page = || a.sync_ops_for(&b.sync_vv().unwrap(), &all(), 1).unwrap().0;
+        for key in ["artist|name:x", "artist|name:y"] {
+            let ops = page();
+            assert_eq!(ops.len(), 1);
+            assert_eq!(ops[0].key, key);
+            assert!(ops[0].archived_text.is_none());
+            assert_eq!(b.sync_apply(&ops, &all()).unwrap().rejected, 0);
+        }
+        assert!(page().is_empty());
+        assert_eq!(
+            b.get_note("artist", "name:y").unwrap().unwrap().body,
+            "later"
+        );
+        assert!(a.conflict_version(KIND_NOTE, &edited.id, 0).unwrap() == Some(old));
+        assert!(a.sync_delivery_warning("b").unwrap().is_some());
     }
 
     #[test]
