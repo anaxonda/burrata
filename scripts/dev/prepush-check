@@ -1070,6 +1070,16 @@ def main(argv=None):
                 if (root / directory / "Cargo.lock").exists():
                     cmd.append("--locked")
                 run_command(report, f"test {directory}", heavy + cmd, root, test_timeout=args.test_timeout, **timeouts)
+        # The playback core audit compiles production files by #[path]; the release build runs it, so run it
+        # here whenever one of those files (or the audit itself) changes.
+        audit_main = root / "scripts/playback-core-audit/src/main.rs"
+        if audit_main.is_file():
+            sources = {"scripts/playback-core-audit/" + p for p in ("src/main.rs", "Cargo.toml")}
+            for rel in re.findall(r'#\[path = "([^"]+)"\]', audit_main.read_text()):
+                sources.add(os.path.normpath(os.path.join("scripts/playback-core-audit/src", rel)))
+            if sources & set(touched):
+                run_command(report, "playback core audit", heavy + ["cargo", "run", "--locked", "--target-dir", "src-tauri/target",
+                            "--manifest-path", "scripts/playback-core-audit/Cargo.toml"], root, test_timeout=args.test_timeout, **timeouts)
     else:
         crates = [c for c in crates if c != "burrata"]
     for crate in crates:

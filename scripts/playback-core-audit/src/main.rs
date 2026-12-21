@@ -11,6 +11,14 @@ mod pcm_tap;
 mod live_bpm;
 #[path = "../../../crates/burrata-providers/src/playback_diagnostics_context.rs"]
 mod playback_diagnostics_context;
+// pcm_tap names the look-ahead analysis types; the real module needs the decoder and
+// analysis stack, which this gate does not import. Inert stand-ins keep pcm_tap unchanged.
+mod stream_ahead {
+    #[derive(Clone, Debug, PartialEq, serde::Serialize)]
+    pub struct Preview;
+    #[derive(Default)]
+    pub(crate) struct Slots;
+}
 use burrata_core::playback_failure;
 use burrata_core::playback_policy;
 
