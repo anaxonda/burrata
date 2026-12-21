@@ -11441,7 +11441,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
     savedStations: radioStations, stationNames: Object.fromEntries(radioStations.map(station => [station.id, station.name])),
     selectedStationId: selectedRadioStationId,
     onStationsChanged: (stations: RadioStation[]) => { const added = stations.find(station => !radioStations.some(existing => existing.id === station.id)); radioStations = stations; if (added) selectedRadioStationId = added.id; else if (!stations.some(station => station.id === selectedRadioStationId)) selectedRadioStationId = stations[0]?.id ?? ""; },
-    onPlayStation: playRadioStation, playOnStationClick: settings.playRadioOnClick === true,
+    onPlayStation: playRadioStation, onPausePlayback: () => void toggleCurrentPlayback(), playOnStationClick: settings.playRadioOnClick === true,
     onArtist: (track: Track) => void discoverArtist(track),
     onTrackContext: (track: Track, event: MouseEvent) => { actionTrack = track; actionAnchor = { x: event.clientX, y: event.clientY }; },
     playingStationId: !paused ? playingRadioStation?.id ?? "" : "",

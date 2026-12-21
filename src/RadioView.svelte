@@ -46,10 +46,10 @@
     history: RadioTrackMetadata[]; historyAvailable: boolean; note: string;
   };
 
-  let { onPlayStation, onArtist, playingStationId = "", playOnStationClick = false, onNowPlaying, selectedStationId: requestedStationId = "", onStationsChanged, stationNames={}, savedStations,
+  let { onPlayStation, onPausePlayback, onArtist, playingStationId = "", playOnStationClick = false, onNowPlaying, selectedStationId: requestedStationId = "", onStationsChanged, stationNames={}, savedStations,
     onPlayTrack, onDownloadTrack, onFavoriteTrack, onQueueTracks, onAddTrackToPlaylist, onAddSelectedToPlaylist, onTrackContext, onInfoTrack, onTrackAlbum, onOpenHistory, onIdentifyPlayingStation, identifyingPlayingStation = false, currentStationMetadata, playingTrack, bufferingTrack, playingTrackId = "", bufferingTrackId = "", paused = false, favoriteTrackIds = [],
   }:
-    { onPlayStation: (station: RadioStation) => void; onArtist: (track: Track) => void; playingStationId?: string; playOnStationClick?: boolean; onNowPlaying?: (station: RadioStation, track: RadioTrackMetadata | null) => void; selectedStationId?: string; onStationsChanged?: (stations: RadioStation[]) => void;stationNames?:Record<string,string>; savedStations?:RadioStation[];
+    { onPlayStation: (station: RadioStation) => void; onPausePlayback?: () => void; onArtist: (track: Track) => void; playingStationId?: string; playOnStationClick?: boolean; onNowPlaying?: (station: RadioStation, track: RadioTrackMetadata | null) => void; selectedStationId?: string; onStationsChanged?: (stations: RadioStation[]) => void;stationNames?:Record<string,string>; savedStations?:RadioStation[];
       onPlayTrack?: (track: Track, tracks: Track[], index: number) => void | Promise<void>; onDownloadTrack?: (track: Track) => void | Promise<void>; onFavoriteTrack?: (track: Track) => void | Promise<void>;
       onQueueTracks?: (tracks: Track[], mode: "next" | "append") => void | Promise<void>; onAddTrackToPlaylist?: (track: Track) => void | Promise<void>; onTrackContext?: (track: Track, event: MouseEvent) => void;
       onAddSelectedToPlaylist?: (tracks: Track[]) => void | Promise<void>;
@@ -662,7 +662,7 @@
       {#if selectedStation.country || selectedStation.tags?.length || selectedStation.codec || selectedStation.bitrateKbps || selectedStation.bitrate || selectedStation.language}
         <p class="station-details">{[selectedStation.country, selectedStation.language, stationTags(selectedStation).join(" · "), selectedStation.codec, (selectedStation.bitrateKbps ?? selectedStation.bitrate) ? `${selectedStation.bitrateKbps ?? selectedStation.bitrate} kbps` : ""].filter(Boolean).join(" · ")}</p>
       {/if}
-      <CollectionActions class="station-actions" name={selectedStation.name} playTitle="Play station" onPlay={() => onPlayStation(selectedStation)} moreLabel={`More actions for ${selectedStation.name}`} onMore={(button) => { const rect = button.getBoundingClientRect(); stationMoreMenu = stationMoreMenu ? null : { x: rect.left, y: rect.bottom + 4 }; }} />
+      <CollectionActions class="station-actions" name={selectedStation.name} playTitle="Play station" onPlay={() => onPlayStation(selectedStation)} onPause={playingStationId === selectedStation.id ? onPausePlayback : undefined} moreLabel={`More actions for ${selectedStation.name}`} onMore={(button) => { const rect = button.getBoundingClientRect(); stationMoreMenu = stationMoreMenu ? null : { x: rect.left, y: rect.bottom + 4 }; }} />
       {#if stationMoreMenu}{@const station = selectedStation}<ActionSheet class="station-more-menu" label={`Actions for ${station.name}`} title={station.name} anchor={stationMoreMenu} closeLabel="Close station actions" onClose={() => stationMoreMenu = null}
         groups={buildActionGroups("station", {
           play: () => onPlayStation(station),

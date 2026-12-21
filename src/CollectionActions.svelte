@@ -9,9 +9,9 @@
    * The one control row for a collection page: Play, Shuffle, Save (heart), then page extras (`children`), then More.
    * Download and other secondary actions belong inside More.
    */
-  let { name, disabled = false, busy = false, playTitle, onPlay, onShuffle, save, onMore, moreLabel, class: className = "", children }: {
+  let { name, disabled = false, busy = false, playTitle, onPlay, onPause, onShuffle, save, onMore, moreLabel, class: className = "", children }: {
     name: string; disabled?: boolean; busy?: boolean; playTitle?: string; class?: string;
-    onPlay: () => void; /** Omit for a single stream (radio), where there is nothing to shuffle. */ onShuffle?: () => void; children?: Snippet;
+    onPlay: () => void; /** Given only while this collection is what is playing: the button then pauses. */ onPause?: () => void; /** Omit for a single stream (radio), where there is nothing to shuffle. */ onShuffle?: () => void; children?: Snippet;
     /** Heart toggle: `saved` fills it; the label says what it does ("Save to library"). */
     save?: { saved: boolean; label: string; onToggle: () => void; disabled?: boolean };
     /** Opens the page's action menu; the button is the anchor. */
@@ -37,8 +37,8 @@
 </script>
 
 <div class={`collection-actions ${className}`} role="group" aria-label={`Actions for ${name}`} bind:this={row}>
-  <button type="button" class="collection-play primary" aria-label={`Play ${name}`} title={playTitle ?? `Play ${name}`} aria-busy={busy} {disabled} onclick={onPlay}>
-    <svg viewBox="0 0 24 24" width="22" height="22" aria-hidden="true"><path d="M8 5.5v13l11-6.5z" fill="currentColor" /></svg>
+  <button type="button" class="collection-play primary" aria-label={`${onPause ? "Pause" : "Play"} ${name}`} title={onPause ? `Pause ${name}` : playTitle ?? `Play ${name}`} aria-busy={busy} {disabled} onclick={() => (onPause ?? onPlay)()}>
+    <svg viewBox="0 0 24 24" width="22" height="22" aria-hidden="true"><path d={onPause ? "M7 5h4v14H7zM13 5h4v14h-4z" : "M8 5.5v13l11-6.5z"} fill="currentColor" /></svg>
   </button>
   {#if onShuffle}<button type="button" class="collection-shuffle" aria-label={`Shuffle ${name}`} title={`Shuffle ${name}`} {disabled} onclick={onShuffle}>
     <svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M16 3h5v5M4 20 21 3M21 16v5h-5M15 15l6 6M4 4l5 5" /></svg>
