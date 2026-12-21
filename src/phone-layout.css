@@ -961,6 +961,8 @@ html:has(.app-shell.phone) { -webkit-text-size-adjust: 100%; text-size-adjust: 1
 /* A phone shows the category list and a category as separate pages: never the desktop's two columns, even in landscape. */
 .app-shell.phone .settings-layout { grid-template-columns: minmax(0, 1fr); }
 .app-shell.phone .settings-side { position: static; }
+/* Help text a component left unstyled inherited the body size. :where keeps this a default any component rule overrides. */
+:where(.app-shell.phone .settings) :is(p, small) { font-size: var(--settings-hint-size, .75rem); line-height: 1.5; }
 .app-shell.phone .phone-tab-open { min-height: 44px; padding: 0 14px; white-space: nowrap; }
 
 /* The station name in Now Playing opens the station page: a plain-text link like the artist and album links. */
