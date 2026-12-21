@@ -130,19 +130,31 @@
   let lyricsSearchIndex = $state(0);
   let lyricsSearchNodes = $state<(HTMLElement | undefined)[]>([]);
   let lyricsSearchInput = $state<HTMLInputElement | null>(null);
+  /** The service returned the lyrics unchanged: they are already in the target language, so one column is enough. */
+  const sameLanguage = $derived.by(() => {
+    if (!translation || translating || !lyrics) return false;
+    const letters = (text: string) => text.normalize("NFKC").toLowerCase().replace(/[^\p{L}\p{N}]+/gu, "");
+    const translated = new Map(translation.lines.map(line => [line.id, line.text]));
+    const source = displaySourceLines(lyrics).filter(line => letters(line.text));
+    return source.length > 0 && source.every(line => letters(translated.get(line.id ?? "") ?? "") === letters(line.text));
+  });
+  const translationColumns = $derived(showTranslation && !sameLanguage);
+  function languageName(code: string): string {
+    try { return new Intl.DisplayNames(["en"], { type: "language" }).of(code) ?? code; } catch { return code; }
+  }
   const sourcePlainLines = $derived((lyrics?.plainLyrics || lyrics?.lines?.map(line => line.text).join("\n") || "").split("\n"));
   const pairedSourceLines = $derived(sourcePlainLines.filter(line => line.trim()));
   type SearchItem = { key:string; text:string };
   const lyricsSearchItems = $derived.by(():SearchItem[] => {
     if (lyrics?.status === "synced") return (lyrics.lines ?? []).flatMap((line,index) => [
       {key:`source-${index}`,text:line.text},
-      ...(showTranslation ? [{key:`translation-${index}`,text:translation?.lines.find(item=>item.id===line.id)?.text ?? ""}] : []),
+      ...(translationColumns ? [{key:`translation-${index}`,text:translation?.lines.find(item=>item.id===line.id)?.text ?? ""}] : []),
     ]);
     if (lyrics?.status !== "unsynced") return [];
-    const pairedGrid=showTranslation && (Boolean(translation) || !pairAlternatingLines || !sourceTranslationEnabled);
+    const pairedGrid=translationColumns && (Boolean(translation) || !pairAlternatingLines || !sourceTranslationEnabled);
     if (pairedGrid) return displaySourceLines(lyrics).flatMap((line,index) => [
       {key:`source-${index}`,text:line.text},
-      ...(showTranslation ? [{key:`translation-${index}`,text:translation?.lines.find(item=>item.id===line.id)?.text ?? ""}] : []),
+      ...(translationColumns ? [{key:`translation-${index}`,text:translation?.lines.find(item=>item.id===line.id)?.text ?? ""}] : []),
     ]);
     if (pairAlternatingLines) {
       const nonempty=pairedSourceLines;
@@ -226,7 +238,7 @@
   }
   function displayedLyricsText(): string {
     if (!lyrics) return "";
-    if (translation && showTranslation) return displaySourceLines(lyrics).map(line => [line.text,translation!.lines.find(item=>item.id===line.id)?.text ?? ""].join("\t")).join("\n");
+    if (translation && translationColumns) return displaySourceLines(lyrics).map(line => [line.text,translation!.lines.find(item=>item.id===line.id)?.text ?? ""].join("\t")).join("\n");
     if (pairAlternatingLines) return pairedSourceLines.filter((_,index)=>index%2===0).map((text,index)=>showTranslation ? `${text}\t${pairedSourceLines[index*2+1] ?? ""}` : text).join("\n");
     return lyrics.plainLyrics || lyrics.lines?.map(line=>line.text).join("\n") || "";
   }
@@ -565,6 +577,7 @@
     {#if showTranslation && (translating || translationFailed || !translation) && !(pairAlternatingLines && sourceTranslationEnabled)}
       <div class="translation-notice" role="status">{#if translating}<span>Translating…</span>{:else if translationMessage}<span>{translationMessage}</span><button type="button" onclick={() => void translateLoadedLyrics()}>Retry translation</button>{/if}</div>
     {/if}
+    {#if showTranslation && sameLanguage && translation}<p class="lyrics-status same-language" role="status">These lyrics are already in {languageName(translation.targetLanguage)}.</p>{/if}
     {#if candidatesOpen || (lyrics?.candidates?.length && !lyrics?.lines?.length)}
       <div class="lyric-candidates" class:results-only={!lyrics?.lines?.length} aria-label="Lyric results">
         {#if candidatesBusy}<p role="status">Looking up lyric results…</p>{/if}
@@ -588,7 +601,7 @@
     {:else if lyrics?.status === "providerUnavailable"}<p class="lyrics-status" role="status">Lyrics are temporarily unavailable from LRCLIB. <button type="button" onclick={retry}>Retry</button></p>
     {:else if lyrics?.status === "unavailable"}<p class="lyrics-status" role="status">Lyrics are currently unavailable.</p>
     {:else if lyrics?.status === "unsynced"}
-      {#if showTranslation && (translation || !pairAlternatingLines || !sourceTranslationEnabled)}
+      {#if translationColumns && (translation || !pairAlternatingLines || !sourceTranslationEnabled)}
         {@render translationHeadings(translation?.targetLanguage ?? translationLanguage)}
         <div class="lyrics-scroll lyrics-plain-rows" aria-label="Original and translated lyrics">
           {#each displaySourceLines(lyrics) as line, index (line.id)}
@@ -606,15 +619,15 @@
         {:else}<p class="lyrics-unsynced">{#each sourcePlainLines as line,index}{@render searchableText(`plain-${index}`,line)}{#if index<sourcePlainLines.length-1}<br />{/if}{/each}</p>{/if}
       {/if}
     {:else if lyrics?.status === "synced"}
-      {#if showTranslation}{@render translationHeadings(translation?.targetLanguage ?? "")}{/if}
+      {#if translationColumns}{@render translationHeadings(translation?.targetLanguage ?? "")}{/if}
       <div class="lyrics-scroll" bind:this={lyricScroll} aria-label="Synchronized lyrics">
         {#each lyrics.lines ?? [] as line, index (line.id ?? line.timeSeconds + ":" + index)}
           {@const translatedLine = translation?.lines.find(item => item.id === line.id)}
-          <div bind:this={lineNodes[index]} class:translated-row={showTranslation} class:setting-timing={timingFromLine} class="lyrics-line-row" data-lyric-index={index}>
+          <div bind:this={lineNodes[index]} class:translated-row={translationColumns} class:setting-timing={timingFromLine} class="lyrics-line-row" data-lyric-index={index}>
             {#if canSeekLyricLines && !timingFromLine && typeof line.timeSeconds==="number" && Number.isFinite(line.timeSeconds) && line.timeSeconds>=0 && line.text.trim()}<button type="button" class="lyrics-seek-line" aria-label={`Seek playback to lyric line ${index+1}: ${line.text}`} title={`Seek to ${line.timeSeconds.toFixed(1)} seconds`} onclick={()=>seekToLyricLine(line.timeSeconds)}></button>{/if}
             {#if timingFromLine}<button type="button" class="lyrics-set-line" aria-label={`Align lyric line ${index + 1} to current playback: ${line.text}`} onclick={()=>alignTimingToLine(index)}></button>{/if}
             <p class:active={index === activeLine} aria-current={index === activeLine ? "true" : undefined}>{@render searchableText(`source-${index}`,line.text)}</p>
-            {#if showTranslation}<p class="translated-line" class:active={index === activeLine} aria-current={index === activeLine && translatedLine ? "true" : undefined} aria-label={translatedLine ? `Translated line ${index + 1}` : undefined}>{@render searchableText(`translation-${index}`,translatedLine?.text || " ")}</p>{/if}
+            {#if translationColumns}<p class="translated-line" class:active={index === activeLine} aria-current={index === activeLine && translatedLine ? "true" : undefined} aria-label={translatedLine ? `Translated line ${index + 1}` : undefined}>{@render searchableText(`translation-${index}`,translatedLine?.text || " ")}</p>{/if}
           </div>
         {/each}
       </div>
