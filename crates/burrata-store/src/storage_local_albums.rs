@@ -1197,6 +1197,27 @@ mod tests {
         );
     }
     #[test]
+    fn concurrent_availability_pages_agree_and_a_later_call_rechecks_the_disk() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = std::sync::Arc::new(Store::open_for_test(&dir.path().join("db")).unwrap());
+        let catalog = save_catalog(&store, "edition-concurrent");
+        let (_, path) = save_local(&store, dir.path(), 1);
+        save_local(&store, dir.path(), 2);
+        let totals: Vec<usize> = (0..5)
+            .map(|_| {
+                let (store, id) = (store.clone(), catalog.id.clone());
+                std::thread::spawn(move || page(&store, &id, "local").total as usize)
+            })
+            .collect::<Vec<_>>()
+            .into_iter()
+            .map(|handle| handle.join().unwrap())
+            .collect();
+        assert_eq!(totals, vec![2; 5]);
+        // Sequential: a deleted file is noticed by the very next page.
+        std::fs::remove_file(path).unwrap();
+        assert_eq!(page(&store, &catalog.id, "local").total, 1);
+    }
+    #[test]
     fn partial_numbered_album_links_only_the_nine_matching_occurrences() {
         let dir = tempfile::tempdir().unwrap();
         let store = Store::open_for_test(&dir.path().join("db")).unwrap();
