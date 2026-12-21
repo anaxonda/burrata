@@ -1768,6 +1768,25 @@ impl Store {
              WHERE protected=0;",
         )
         .map_err(err)?;
+        let usage = conn.unchecked_transaction().map_err(err)?;
+        usage
+            .execute_batch(include_str!("analysis_cache_usage.sql"))
+            .map_err(err)?;
+        if !usage
+            .query_row(
+                "SELECT EXISTS(SELECT 1 FROM analysis_cache_usage)",
+                [],
+                |r| r.get::<_, bool>(0),
+            )
+            .map_err(err)?
+        {
+            usage.execute_batch("DELETE FROM analysis_cache_record_refs WHERE NOT EXISTS(
+                SELECT 1 FROM catalog_listings WHERE id=analysis_cache_record_refs.recording_id
+                AND recording_id=analysis_cache_record_refs.recording_id AND in_library=1);
+                INSERT INTO analysis_cache_usage SELECT 0, COALESCE(SUM(payload_bytes),0), COUNT(*) FROM analysis_cache_records WHERE protected=0;
+                INSERT INTO analysis_cache_usage SELECT 1, COALESCE(SUM(payload_bytes),0), COUNT(*) FROM analysis_cache_records WHERE protected=1;").map_err(err)?;
+        }
+        usage.commit().map_err(err)?;
         // Version 9 was not shipped; keep this guard so prototype v9 stores made
         // before the projection column was introduced can still be opened.
         for (name, sql) in [
@@ -1862,6 +1881,7 @@ impl Store {
         // Hydration and paged effective-value lookups are keyed by recording.
         conn.execute_batch(
             "CREATE INDEX IF NOT EXISTS local_assets_recording ON local_assets(recording_id);
+             CREATE TABLE IF NOT EXISTS local_audio_backfill_failures_v1(file_hash TEXT PRIMARY KEY);
              CREATE TABLE IF NOT EXISTS local_audio_hashes(
                 file_hash TEXT PRIMARY KEY, packet_hash TEXT NOT NULL
              );
@@ -2336,6 +2356,11 @@ impl Store {
         payload.map(decode).transpose()
     }
 
+    /// Payload bytes by eviction class, including durable library analyses.
+    pub fn analysis_cache_usage(&self) -> Result<AnalysisCacheUsage> {
+        self.lock_connection()?.query_row("SELECT a.bytes,b.bytes FROM analysis_cache_usage a,analysis_cache_usage b WHERE a.protected=0 AND b.protected=1", [], |r| Ok(AnalysisCacheUsage { evictable_bytes:r.get(0)?, protected_bytes:r.get(1)? })).map_err(err)
+    }
+
     /// Store a bounded regenerable result. Cleanup is LRU-only within this
     /// cache table; library metadata and imported/user-authored analyses are
     /// stored elsewhere and are never eligible for this eviction.
@@ -2380,46 +2405,10 @@ impl Store {
                 ).map_err(err)?;
             }
         }
-        // Find changed ownership through the small reference index; never
-        // rewrite every protected payload for each three-second live reading.
-        let mut affected = {
-            let mut statement = tx.prepare(
-                "SELECT DISTINCT namespace,cache_key FROM analysis_cache_record_refs WHERE NOT EXISTS(
-                   SELECT 1 FROM catalog_listings WHERE id=analysis_cache_record_refs.recording_id
-                     AND recording_id=analysis_cache_record_refs.recording_id AND in_library=1)"
-            ).map_err(err)?;
-            let rows = statement
-                .query_map([], |row| {
-                    Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
-                })
-                .map_err(err)?;
-            rows.collect::<std::result::Result<Vec<_>, _>>()
-                .map_err(err)?
-        };
-        tx.execute(
-            "DELETE FROM analysis_cache_record_refs WHERE NOT EXISTS(
-               SELECT 1 FROM catalog_listings WHERE id=analysis_cache_record_refs.recording_id
-                 AND recording_id=analysis_cache_record_refs.recording_id AND in_library=1)",
-            [],
-        )
-        .map_err(err)?;
-        affected.push((namespace.to_owned(), cache_key.to_owned()));
-        affected.sort();
-        affected.dedup();
-        for (namespace, key) in affected {
-            tx.execute(
-                "UPDATE analysis_cache_records SET protected=EXISTS(
-                   SELECT 1 FROM analysis_cache_record_refs r JOIN catalog_listings l
-                     ON l.id=r.recording_id AND l.recording_id=r.recording_id AND l.in_library=1
-                   WHERE r.namespace=analysis_cache_records.namespace AND r.cache_key=analysis_cache_records.cache_key)
-                 WHERE namespace=?1 AND cache_key=?2",
-                params![namespace, key],
-            ).map_err(err)?;
-        }
         loop {
             let (bytes, count): (i64, i64) = tx
                 .query_row(
-                    "SELECT COALESCE(SUM(payload_bytes),0),COUNT(*) FROM analysis_cache_records WHERE protected=0",
+                    "SELECT bytes,records FROM analysis_cache_usage WHERE protected=0",
                     [],
                     |row| Ok((row.get(0)?, row.get(1)?)),
                 )
@@ -8657,7 +8646,7 @@ impl Store {
     ) -> Result<Vec<(String, Option<String>, String)>> {
         let conn = self.lock_read_connection()?;
         let mut stmt = conn.prepare(
-            "SELECT a.id, CASE WHEN h.file_hash IS NULL AND json_extract(a.payload,'$.processing')='existing-local-file' THEN a.path END, a.hash
+            "SELECT a.id, CASE WHEN h.file_hash IS NULL AND NOT EXISTS(SELECT 1 FROM local_audio_backfill_failures_v1 f WHERE f.file_hash=a.hash) AND json_extract(a.payload,'$.processing')='existing-local-file' THEN a.path END, a.hash
              FROM local_assets a LEFT JOIN local_audio_hashes h ON h.file_hash=a.hash
              WHERE a.id>?1 ORDER BY a.id LIMIT 128"
         ).map_err(err)?;
@@ -8665,6 +8654,18 @@ impl Store {
             .query_map([after], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))
             .map_err(err)?;
         rows.collect::<rusqlite::Result<_>>().map_err(err)
+    }
+
+    /// Negative evidence applies only to automatic backfill. Explicit imports
+    /// can still establish a positive identity for this file.
+    pub fn remember_audio_backfill_failure(&self, digest: &str) -> Result<()> {
+        self.lock_connection()?
+            .execute(
+                "INSERT OR IGNORE INTO local_audio_backfill_failures_v1(file_hash) VALUES(?1)",
+                [digest],
+            )
+            .map_err(err)?;
+        Ok(())
     }
 
     /// Key by immutable file digest so a moved asset keeps its evidence and a
@@ -13151,6 +13152,40 @@ mod tests {
             store.settings().unwrap().playback_startup_timeout_seconds,
             45
         );
+    }
+
+    #[test]
+    fn durable_analysis_cache_usage_follows_ownership_and_replacement() {
+        let (_dir, store) = db();
+        let t = track("cache-size", "");
+        store.save_library_tracks(&[t.clone()]).unwrap();
+        let k = "a".repeat(64);
+        let write = |v: &str, id: Option<&str>| {
+            store
+                .write_analysis_cache_record("live-analysis-v1", &k, &serde_json::json!(v), id)
+                .unwrap()
+        };
+        write("a", None);
+        assert_eq!(store.analysis_cache_usage().unwrap().evictable_bytes, 3);
+        write("long", Some(&t.id));
+        let u = store.analysis_cache_usage().unwrap();
+        assert_eq!((u.evictable_bytes, u.protected_bytes), (0, 6));
+        store
+            .lock_connection()
+            .unwrap()
+            .execute(
+                "UPDATE catalog_listings SET in_library=0 WHERE id=?1",
+                [&t.id],
+            )
+            .unwrap();
+        let u = store.analysis_cache_usage().unwrap();
+        assert_eq!((u.evictable_bytes, u.protected_bytes), (6, 0));
+        store
+            .lock_connection()
+            .unwrap()
+            .execute("DELETE FROM analysis_cache_records WHERE cache_key=?1", [k])
+            .unwrap();
+        assert_eq!(store.analysis_cache_usage().unwrap().evictable_bytes, 0);
     }
 
     #[test]
@@ -24922,4 +24957,11 @@ fn repair_legacy_youtube_caption(track: &mut serde_json::Value) {
         track,
         burrata_core::source_url::youtube_video_id,
     );
+}
+
+#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AnalysisCacheUsage {
+    pub evictable_bytes: u64,
+    pub protected_bytes: u64,
 }

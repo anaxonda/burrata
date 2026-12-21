@@ -48,6 +48,8 @@ pub struct PlaybackDiagnosticEvent {
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct DiagnosticsStatus {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub analysis_cache: Option<burrata_store::storage::AnalysisCacheUsage>,
     pub enabled: bool,
     pub event_count: usize,
     pub max_events: usize,
@@ -355,6 +357,7 @@ pub fn status() -> DiagnosticsStatus {
         .unwrap_or_default();
     match ring().lock() {
         Ok(events) => DiagnosticsStatus {
+            analysis_cache: None,
             native_event_count,
             max_native_events: MAX_NATIVE_EVENTS,
             dropped_native_events,
@@ -364,6 +367,7 @@ pub fn status() -> DiagnosticsStatus {
             dropped_events: events.dropped_events,
         },
         Err(_) => DiagnosticsStatus {
+            analysis_cache: None,
             native_event_count,
             max_native_events: MAX_NATIVE_EVENTS,
             dropped_native_events,
@@ -395,6 +399,7 @@ pub fn export() -> PlaybackDiagnosticsExport {
     let (status, events) = match ring().lock() {
         Ok(events) => (
             DiagnosticsStatus {
+                analysis_cache: None,
                 native_event_count,
                 max_native_events: MAX_NATIVE_EVENTS,
                 dropped_native_events,
@@ -407,6 +412,7 @@ pub fn export() -> PlaybackDiagnosticsExport {
         ),
         Err(_) => (
             DiagnosticsStatus {
+                analysis_cache: None,
                 native_event_count,
                 max_native_events: MAX_NATIVE_EVENTS,
                 dropped_native_events,

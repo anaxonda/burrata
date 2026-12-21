@@ -13,6 +13,8 @@ Format: `- [area] problem → proposed fix (found by, date)`
 ## Open
 - [sync] Saved note and bookmark conflict versions are available through the live record only → add paginated retrieval by stable sync key and explicit version retirement, including after deletion (Codex, 2026-12-20).
 
+- [playback] A client renewing a waveform lease cannot tell whether its lease displaced another view at capacity → include a bounded client count and eviction count in playback diagnostics (Codex, 2026-12-20)
+
 - [sync] Candidate discovery reads the peer protocol from `hello` but exposes only its hub role → show protocol compatibility before the user starts pairing (Codex, 2026-12-20).
 
 - [enrichment] Retag acceptance checks the displayed updatedAt revision, but dismissal and undo still identify only a track → support a revision on those actions too (Codex, 2026-12-20)

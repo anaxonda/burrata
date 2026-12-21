@@ -127,21 +127,16 @@ pub(super) fn start_backfill(
             unsafe {
                 libc::nice(15);
             }
-            let mut first_batch = true;
+
             loop {
                 {
                     let (Some(store), Some(mutations)) = (store.upgrade(), mutations.upgrade())
                     else {
                         break;
                     };
-                    // Start immediately even when startup indexing already has
-                    // the mutation lock. Later batches yield to interactive work.
-                    if first_batch || mutations.try_lock().is_ok() {
-                        first_batch = false;
-                        let limit = if cfg!(target_os = "android") { 1 } else { 4 };
-                        if !matches!(backfill_batch(&store, limit), Ok(true)) {
-                            break;
-                        }
+                    let busy = || mutations.try_lock().is_err();
+                    if !busy() && !matches!(backfill_when_idle(&store, 1, busy), Ok(true)) {
+                        break;
                     }
                 }
                 std::thread::sleep(Duration::from_secs(2));
@@ -149,12 +144,18 @@ pub(super) fn start_backfill(
         });
 }
 
+#[cfg(test)]
 pub(super) fn backfill_batch(store: &Store, limit: usize) -> Result<bool> {
+    backfill_when_idle(store, limit, || false)
+}
+
+fn backfill_when_idle(store: &Store, limit: usize, busy: impl Fn() -> bool) -> Result<bool> {
+    let mut remaining = if cfg!(target_os = "android") { 8 } else { 32 } * 1024 * 1024 + 1;
     const KEY: &str = "localAudioBackfill.v1";
     let cursor = store.get_json_preference(KEY)?.unwrap_or_default();
     let rows = store.audio_backfill_page(cursor.as_str().unwrap_or_default())?;
     if rows.is_empty() {
-        // Next launch retries unreadable/unsupported files and earlier inserts.
+        // Revisit earlier inserts and changed locators on the next sweep.
         store.set_json_preference(KEY, &serde_json::Value::Null)?;
         return Ok(false);
     }
@@ -162,21 +163,23 @@ pub(super) fn backfill_batch(store: &Store, limit: usize) -> Result<bool> {
     let mut attempts = 0;
     let mut last = "";
     for (id, path, expected) in &rows {
+        if busy() {
+            return Ok(true);
+        }
         last = id;
         let Some(path) = path.as_deref().map(Path::new) else {
             continue;
         };
-        if is_supported_import_audio(path)
-            && !is_staging_path(path)
-            && (burrata_core::local_source::is_saf(path) || path.is_file())
-        {
+        if is_supported_import_audio(path) && !is_staging_path(path) {
             attempts += 1;
-            // Only the exact original bytes can establish packet evidence.
-            // A concurrent retag or a stale locator must never seed the old hash.
-            if let Ok((actual, Some(audio))) = identity::backfill_hashes(path) {
-                if actual == *expected {
-                    store.remember_local_audio_hash(expected, &audio)?;
-                }
+            match identity::backfill_hashes(path, &mut remaining, &busy) {
+                Ok(Some((actual, audio))) if actual == *expected => match audio {
+                    Some(audio) => store.remember_local_audio_hash(expected, &audio)?,
+                    None => store.remember_audio_backfill_failure(expected)?,
+                },
+                Err(_) => store.remember_audio_backfill_failure(expected)?,
+                Ok(None) if busy() => return Ok(true),
+                _ => {} // Stale locator or over budget, no evidence for this digest.
             }
         }
         if attempts >= limit || started.elapsed() >= std::time::Duration::from_millis(500) {

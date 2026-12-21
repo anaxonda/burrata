@@ -3,7 +3,7 @@
 //! Temperley profiles; implemented from the published descriptions (no code ported).
 
 use crate::fft::Fft;
-use crate::onset::decimate2;
+use crate::onset::decimate_while;
 
 const N: usize = 8192;
 const HOP: usize = 4096;
@@ -197,7 +197,15 @@ fn frame_peaks(re: &[f32], im: &[f32]) -> Vec<Peak> {
 }
 
 pub fn estimate_key_with(samples: &[f32], params: &KeyParams) -> Option<KeyEstimate> {
-    let x = decimate2(samples);
+    estimate_key_while(samples, params, &|| true)
+}
+
+pub fn estimate_key_while(
+    samples: &[f32],
+    params: &KeyParams,
+    active: &dyn Fn() -> bool,
+) -> Option<KeyEstimate> {
+    let x = decimate_while(samples, active)?;
     if x.len() < N * 2 {
         return None;
     }
@@ -211,6 +219,9 @@ pub fn estimate_key_with(samples: &[f32], params: &KeyParams) -> Option<KeyEstim
     let mut frames: Vec<Vec<Peak>> = Vec::new();
     let mut idx = 0.0;
     while (idx as usize) < total {
+        if !active() {
+            return None;
+        }
         let off = idx as usize * HOP;
         // Skip impulsive frames (isolated clicks, hits in silence): a pitch cannot be
         // heard in them and their leakage looks like structured peaks.
@@ -253,6 +264,9 @@ pub fn estimate_key_with(samples: &[f32], params: &KeyParams) -> Option<KeyEstim
     }
     let mut sharp_sum = 0.0;
     for peaks in &frames {
+        if !active() {
+            return None;
+        }
         let mut w: Vec<f64> = peaks.iter().map(|p| p.weight).collect();
         w.sort_by(|a, b| b.total_cmp(a));
         let total: f64 = w.iter().sum();
@@ -264,6 +278,9 @@ pub fn estimate_key_with(samples: &[f32], params: &KeyParams) -> Option<KeyEstim
     let mut chroma = [0.0f64; 12];
     let mut bass = [0.0f64; 12];
     for peaks in &frames {
+        if !active() {
+            return None;
+        }
         let (mut fc, mut fb) = ([0.0f64; 12], [0.0f64; 12]);
         for p in peaks {
             let semis = 12.0 * (p.freq / 440.0).log2() - tuning;

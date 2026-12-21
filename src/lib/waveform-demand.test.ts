@@ -69,3 +69,13 @@ describe("waveform demand reporter", () => {
     expect(send).toHaveBeenLastCalledWith(false, "c1");
   });
 });
+
+it("polls provisional grids for every demand consumer including pulse and ring alone", async () => {
+  const { default: app } = await import("../App.svelte?raw");
+  const visibility = app.slice(app.indexOf("const waveformDemandWanted"), app.indexOf("const waveformDemand ="));
+  expect(visibility).toContain('npBeatPulse !== "off" || npBeatRing !== "off"');
+  expect(app).toContain("waveformDemand.set(waveformDemandWanted)");
+  const polling = app.slice(app.indexOf("const observerBinding = observedWaveformBinding"), app.indexOf("const previewOwner = cachedStreamAnalysisCurrentOwnerKey"));
+  expect(polling).toContain("if (!waveformDemandWanted) return;");
+  expect(polling).not.toContain("!waveformEnabled && !npGridBar");
+});

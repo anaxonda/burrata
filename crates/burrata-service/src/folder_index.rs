@@ -883,7 +883,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn startup_backfills_while_the_first_scan_holds_the_mutation_lock() {
+    async fn startup_backfill_yields_to_foreground_mutations() {
         let dir = tempfile::tempdir().unwrap();
         let store = open_store(dir.path());
         let path = dir.path().join("startup.wav");
@@ -894,13 +894,48 @@ mod tests {
         let mutations = Arc::new(tokio::sync::Mutex::new(()));
         let _scan = mutations.lock().await;
         crate::local_import::start_backfill(&store, &mutations);
+        tokio::time::sleep(std::time::Duration::from_millis(400)).await;
+        assert!(store.local_audio_hash(&hash).unwrap().is_none());
+        drop(_scan);
         tokio::time::timeout(std::time::Duration::from_secs(5), async {
             while store.local_audio_hash(&hash).unwrap().is_none() {
                 tokio::time::sleep(std::time::Duration::from_millis(20)).await;
             }
         })
         .await
-        .expect("startup must not sleep or wait for the first scan");
+        .expect("resume after scan");
+    }
+
+    #[test]
+    fn backfill_remembers_unreadable_and_unsupported_digests() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = open_store(dir.path());
+        for name in ["invalid", "missing"] {
+            let path = dir.path().join(format!("{name}.wav"));
+            std::fs::write(&path, name).unwrap();
+            let digest = burrata_core::file_identity::hash_file(&path).unwrap();
+            let asset = crate::local_import::imported_asset(&path, digest, Default::default());
+            store.save_asset(&asset).unwrap();
+            if name == "missing" {
+                std::fs::rename(&path, path.with_extension("moved")).unwrap();
+            }
+        }
+        assert_eq!(
+            store
+                .audio_backfill_page("")
+                .unwrap()
+                .iter()
+                .filter(|r| r.1.is_some())
+                .count(),
+            2
+        );
+        crate::local_import::backfill_batch(&store, 2).unwrap();
+        drop(store);
+        assert!(open_store(dir.path())
+            .audio_backfill_page("")
+            .unwrap()
+            .iter()
+            .all(|r| r.1.is_none()));
     }
 
     #[tokio::test]

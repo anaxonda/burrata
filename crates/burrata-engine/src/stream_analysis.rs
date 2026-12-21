@@ -712,8 +712,8 @@ impl WholeTrackCapture {
         self.waveform_bins.clone()
     }
 
-    pub(crate) fn preview_grid(&self) -> Option<BeatGridMeasurement> {
-        burrata_providers::media::beat_grid_from_pcm(self.key_pcm.as_ref()?.output())
+    pub(crate) fn preview_grid(&self, active: &dyn Fn() -> bool) -> Option<BeatGridMeasurement> {
+        burrata_providers::media::beat_grid_while(self.key_pcm.as_ref()?.output(), active)
             .filter(|grid| grid.validate(self.expected_duration).is_ok())
     }
 
@@ -756,11 +756,11 @@ impl WholeTrackCapture {
         self.finish_inner(natural_end_position, measured_at, true, || true)
     }
 
-    pub(crate) fn finish_ahead(
+    pub(crate) fn finish_while(
         self,
         end: f64,
         now: String,
-        active: impl Fn() -> bool,
+        active: impl Fn() -> bool + Sync,
     ) -> Result<WholeTrackAnalysis, AnalysisError> {
         let rounded = self.duration_precision == StreamDurationPrecision::RoundedToSecond;
         self.finish_inner(end, now, rounded, active)
@@ -771,7 +771,7 @@ impl WholeTrackCapture {
         natural_end_position: f64,
         measured_at: String,
         use_measured_duration: bool,
-        active: impl Fn() -> bool,
+        active: impl Fn() -> bool + Sync,
     ) -> Result<WholeTrackAnalysis, AnalysisError> {
         if let Some(error) = self.invalid {
             return Err(error);
@@ -800,15 +800,16 @@ impl WholeTrackCapture {
             self.expected_duration
         };
         // The 22.05 kHz mono key stream is burrata-tempo's native input: derive the beat grid of this audio content from it.
-        let beat_grid = burrata_providers::media::beat_grid_from_pcm(&key_pcm.output)
+        let beat_grid = burrata_providers::media::beat_grid_while(&key_pcm.output, &active)
             .filter(|grid| grid.validate(analysis_duration).is_ok());
         if !active() {
             return Err(AnalysisError::Cancelled);
         }
-        let (bpm, key) = burrata_providers::media::analyze_resampled_mono_pcm(
-            crate::key_analyzer::native().as_ref(),
+        let (bpm, key) = burrata_providers::media::analyze_pcm_while(
+            &crate::key_analyzer::CancellableKey(&active),
             &bpm_pcm,
             &key_pcm.output,
+            &active,
         );
         if !active() {
             return Err(AnalysisError::Cancelled);
@@ -1173,6 +1174,43 @@ mod tests {
             .output()
             .iter()
             .all(|value| (*value - 0.25).abs() < 1e-6));
+    }
+
+    #[test]
+    fn stream_ahead_bpm_cancels_inside_envelope_blocks() {
+        let checks = std::cell::Cell::new(0);
+        let active = || {
+            checks.set(checks.get() + 1);
+            checks.get() < 4
+        };
+        let (bpm, key) = burrata_providers::media::analyze_pcm_while(
+            &crate::key_analyzer::NativeKeyAnalyzer,
+            &vec![0.5; BPM_PCM_RATE as usize * 32],
+            &[],
+            &active,
+        );
+        assert!(bpm.is_none() && key.is_none());
+        assert_eq!(checks.get(), 4);
+    }
+
+    #[test]
+    fn stream_ahead_cancelled_grid_cannot_publish_a_record() {
+        let samples = vec![0.25; BPM_PCM_RATE as usize * 32];
+        let mut capture = WholeTrackCapture::new_with_waveform(4, resource(), 32., 0.).unwrap();
+        capture
+            .push(PcmBatch {
+                generation: 4,
+                sample_rate: BPM_PCM_RATE,
+                channels: 1,
+                end_position_seconds: 32.,
+                interleaved: &samples,
+            })
+            .unwrap();
+        let checks = AtomicUsize::new(0);
+        let result = capture.finish_while(32., "2026-10-25T12:00:00Z".into(), || {
+            checks.fetch_add(1, Ordering::Relaxed) < 32
+        });
+        assert!(matches!(result, Err(AnalysisError::Cancelled)));
     }
 
     #[test]

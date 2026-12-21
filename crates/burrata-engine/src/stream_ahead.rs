@@ -10,7 +10,7 @@ use std::{
     io::{self, BufReader, Read, Seek, SeekFrom},
     sync::{
         atomic::{AtomicBool, AtomicU64, Ordering},
-        Arc, Mutex, OnceLock, Weak,
+        Arc, Condvar, Mutex, OnceLock, Weak,
     },
     thread,
     time::{Duration, Instant},
@@ -19,7 +19,8 @@ use std::{
 /// A visible waveform/beat view holds a lease that expires unless renewed, so
 /// a vanished client (closed tab, dropped connection) cannot keep analysis on.
 pub const DEMAND_LEASE: Duration = Duration::from_secs(45);
-const DEMAND_IDLE_POLL: Duration = Duration::from_millis(100);
+const MAX_LEASES: usize = 128;
+const RECLAIM_AFTER: Duration = Duration::from_secs(20);
 const PERMIT_REFRESH: Duration = Duration::from_millis(250);
 
 /// Which clients currently show something that consumes look-ahead analysis.
@@ -27,7 +28,12 @@ const PERMIT_REFRESH: Duration = Duration::from_millis(250);
 #[derive(Default)]
 pub struct Demand {
     leases: Mutex<HashMap<String, Instant>>,
+    changed: Condvar,
     always: bool,
+    #[cfg(test)]
+    idle_limit: Option<Duration>,
+    #[cfg(test)]
+    wakes: AtomicU64,
 }
 impl Demand {
     #[cfg(test)]
@@ -37,13 +43,46 @@ impl Demand {
             ..Default::default()
         })
     }
+    fn wake(&self) {
+        let _guard = self.leases.lock().unwrap_or_else(|e| e.into_inner());
+        self.changed.notify_all();
+    }
+
     pub fn set(&self, client: &str, active: bool, now: Instant) {
         let mut leases = self.leases.lock().unwrap_or_else(|e| e.into_inner());
         leases.retain(|_, expiry| *expiry > now);
         if active {
+            if leases.len() >= MAX_LEASES && !leases.contains_key(client) {
+                if let Some(oldest) = leases
+                    .iter()
+                    .min_by_key(|(_, expiry)| **expiry)
+                    .map(|(id, _)| id.clone())
+                {
+                    leases.remove(&oldest);
+                }
+            }
             leases.insert(client.to_owned(), now + DEMAND_LEASE);
         } else {
             leases.remove(client);
+        }
+        self.changed.notify_all();
+    }
+
+    // A single deadline waiter for the process, including when playback is stopped.
+    fn reap(&self) {
+        let mut leases = self.leases.lock().unwrap_or_else(|e| e.into_inner());
+        loop {
+            let now = Instant::now();
+            leases.retain(|_, expiry| *expiry > now);
+            leases = match leases.values().min().copied() {
+                Some(next) => {
+                    self.changed
+                        .wait_timeout(leases, next - now)
+                        .unwrap_or_else(|e| e.into_inner())
+                        .0
+                }
+                None => self.changed.wait(leases).unwrap_or_else(|e| e.into_inner()),
+            };
         }
     }
     pub fn active(&self, now: Instant) -> bool {
@@ -59,7 +98,14 @@ impl Demand {
 
 pub fn demand() -> &'static Arc<Demand> {
     static DEMAND: OnceLock<Arc<Demand>> = OnceLock::new();
-    DEMAND.get_or_init(Default::default)
+    DEMAND.get_or_init(|| {
+        let registry = Arc::new(Demand::default());
+        let timer = registry.clone();
+        let _ = thread::Builder::new()
+            .name("waveform-leases".into())
+            .spawn(move || timer.reap());
+        registry
+    })
 }
 
 /// Record that `client` does (or no longer does) show a waveform or beat view.
@@ -76,12 +122,21 @@ pub struct Preview {
 }
 
 pub(crate) struct Job {
+    wake: OnceLock<Weak<Demand>>,
     source_id: String,
     generation: u64,
     duration: f64,
     resource: AnalysisResource,
     manager: Weak<ObservedAnalysis>,
     preview: Mutex<Option<Preview>>,
+}
+
+impl Drop for Job {
+    fn drop(&mut self) {
+        if let Some(demand) = self.wake.get().and_then(Weak::upgrade) {
+            demand.wake();
+        }
+    }
 }
 
 // At most the current and gapless successor. A replacement, even with the
@@ -121,6 +176,7 @@ impl Slots {
             })
         });
         slots.push(Arc::new(Job {
+            wake: Default::default(),
             source_id: source_id.to_owned(),
             generation,
             duration,
@@ -164,6 +220,8 @@ const POLL: Duration = Duration::from_millis(10);
 
 #[derive(Default)]
 struct Gate {
+    reclaimed: bool,
+    timed_out: bool,
     running: bool,
     faults: (u64, u64),
     recover_at: Option<std::time::Instant>,
@@ -202,7 +260,7 @@ impl Owner {
             return false;
         };
         if let Some((at, value)) = gate.permit {
-            if now.duration_since(at) < PERMIT_REFRESH {
+            if value && now.duration_since(at) < PERMIT_REFRESH {
                 return value;
             }
         }
@@ -220,7 +278,43 @@ impl Owner {
             .lock()
             .is_ok_and(|mut gate| gate.ready((self.reserve)(), std::time::Instant::now()))
     }
+    // With no capture there is no deadline. Demand changes and owner
+    // retirement are the only reasons to wake up.
+    fn await_view(&self, timeout: Option<Duration>) -> bool {
+        let mut leases = self.demand.leases.lock().unwrap_or_else(|e| e.into_inner());
+        let start = Instant::now();
+        while self.active() {
+            if self.demand.always || leases.values().any(|expiry| *expiry > Instant::now()) {
+                return true;
+            }
+            leases = if let Some(limit) = timeout {
+                let Some(left) = limit.checked_sub(start.elapsed()) else {
+                    return false;
+                };
+                self.demand
+                    .changed
+                    .wait_timeout(leases, left)
+                    .unwrap_or_else(|e| e.into_inner())
+                    .0
+            } else {
+                self.demand
+                    .changed
+                    .wait(leases)
+                    .unwrap_or_else(|e| e.into_inner())
+            };
+            #[cfg(test)]
+            self.demand.wakes.fetch_add(1, Ordering::Relaxed);
+        }
+        false
+    }
+
     fn wait(&self) -> bool {
+        {
+            let gate = self.gate.lock().unwrap();
+            if gate.reclaimed || gate.timed_out {
+                return false;
+            }
+        }
         // A drained queue at natural EOF may never refill. Do not pin
         // the process-wide worker or its PCM indefinitely.
         // Parked (no visible consumer, or setting off) is not an underrun:
@@ -228,11 +322,22 @@ impl Owner {
         let mut start = Instant::now();
         while self.active() {
             if !self.permitted() {
-                thread::sleep(DEMAND_IDLE_POLL);
+                #[cfg(test)]
+                let limit = self.demand.idle_limit.unwrap_or(RECLAIM_AFTER);
+                #[cfg(not(test))]
+                let limit = RECLAIM_AFTER;
+                if !self.await_view(Some(limit)) {
+                    self.gate.lock().unwrap().reclaimed = true;
+                    return false;
+                }
+                if !self.permitted() {
+                    return false;
+                } // setting disabled
                 start = Instant::now();
                 continue;
             }
             if start.elapsed() >= Duration::from_secs(30) {
+                self.gate.lock().unwrap().timed_out = true;
                 break;
             }
             if self.ready() {
@@ -245,6 +350,20 @@ impl Owner {
 
     fn active(&self) -> bool {
         !self.cancel.load(Ordering::Acquire) && self.job.strong_count() != 0
+    }
+}
+
+pub(crate) fn advance_prefix(prefix: &AtomicU64, state: &stream_download::StreamState) {
+    // On range seeks prefetch reports 0..position even for a sparse file.
+    // Only trust the bytes just written until the downloader merges ranges.
+    let range = match state.phase {
+        stream_download::StreamPhase::Prefetching { chunk_size, .. } => {
+            state.current_position.saturating_sub(chunk_size as u64)..state.current_position
+        }
+        _ => state.current_chunk.clone(),
+    };
+    if range.start <= prefix.load(Ordering::Acquire) {
+        prefix.fetch_max(range.end, Ordering::Release);
     }
 }
 
@@ -279,7 +398,11 @@ impl Read for Prefix {
             let end = self.available.load(Ordering::Acquire).min(self.length);
             if pos < end {
                 let n = (end - pos).min(buf.len() as u64) as usize;
-                return self.file.read(&mut buf[..n]);
+                let read = self.file.read(&mut buf[..n])?;
+                if read == 0 {
+                    return Err(io::ErrorKind::UnexpectedEof.into());
+                }
+                return Ok(read);
             }
             thread::sleep(POLL);
         }
@@ -287,9 +410,42 @@ impl Read for Prefix {
     }
 }
 
+// The downloader owns the named file. Only a weak reference survives
+// reclamation, so opening a fresh cursor never follows a stale path.
+use stream_download::storage::{temp::tempfile::NamedTempFile, StorageProvider};
+
+#[derive(Clone, Default)]
+pub(crate) struct PlaybackStorage(Arc<OnceLock<Weak<NamedTempFile>>>);
+pub(crate) struct PlaybackFile(Arc<NamedTempFile>);
+impl Read for PlaybackFile {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        self.0.as_file().read(buf)
+    }
+}
+impl Seek for PlaybackFile {
+    fn seek(&mut self, pos: SeekFrom) -> io::Result<u64> {
+        self.0.as_file().seek(pos)
+    }
+}
+impl StorageProvider for PlaybackStorage {
+    type Reader = BufReader<PlaybackFile>;
+    type Writer = File;
+    fn into_reader_writer(self, _: Option<u64>) -> io::Result<(Self::Reader, Self::Writer)> {
+        let file = Arc::new(NamedTempFile::new()?);
+        let writer = file.reopen()?;
+        let _ = self.0.set(Arc::downgrade(&file));
+        Ok((BufReader::new(PlaybackFile(file)), writer))
+    }
+}
+impl PlaybackStorage {
+    fn open(&self) -> Option<File> {
+        self.0.get()?.upgrade()?.reopen().ok()
+    }
+}
+
 pub(crate) fn start(
     job: Weak<Job>,
-    file: Option<File>,
+    storage: PlaybackStorage,
     length: Option<u64>,
     available: Arc<AtomicU64>,
     cancel: Arc<AtomicBool>,
@@ -297,7 +453,7 @@ pub(crate) fn start(
 ) -> Option<thread::JoinHandle<()>> {
     start_with(
         job,
-        file,
+        move || storage.open(),
         length,
         available,
         cancel,
@@ -308,14 +464,14 @@ pub(crate) fn start(
 
 pub(crate) fn start_with(
     job: Weak<Job>,
-    file: Option<File>,
+    mut open: impl FnMut() -> Option<File> + Send + 'static,
     length: Option<u64>,
     available: Arc<AtomicU64>,
     cancel: Arc<AtomicBool>,
     reserve: Reserve,
     demand: Arc<Demand>,
 ) -> Option<thread::JoinHandle<()>> {
-    let file = file?;
+    let _ = job.upgrade()?.wake.set(Arc::downgrade(&demand));
     let length = length.filter(|n| *n > 0 && *n <= MAX_ASSET_BYTES)?;
     let owner = Owner {
         job,
@@ -362,44 +518,65 @@ pub(crate) fn start_with(
             }
             // Serialize the two PCM lanes even when tracks are rapidly skipped.
             static WORKER: Mutex<()> = Mutex::new(());
-            let _worker = loop {
-                if !owner.wait() {
+            'resume: loop {
+                if !owner.await_view(None) {
                     return;
                 }
-                match WORKER.try_lock() {
-                    Ok(worker) => break worker,
-                    Err(std::sync::TryLockError::WouldBlock) if owner.active() => {
-                        thread::sleep(POLL)
+                owner.gate.lock().unwrap().reclaimed = false;
+                let worker = loop {
+                    if !owner.wait() {
+                        if owner.gate.lock().unwrap().reclaimed {
+                            continue 'resume;
+                        }
+                        return;
                     }
-                    _ => return,
+                    match WORKER.try_lock() {
+                        Ok(worker) => break worker,
+                        Err(std::sync::TryLockError::WouldBlock) if owner.active() => {
+                            thread::sleep(POLL)
+                        }
+                        _ => return,
+                    }
+                };
+                if !owner.active() {
+                    return;
                 }
-            };
-            if !owner.active() {
-                return;
-            }
-            let reader = Prefix {
-                file,
-                length,
-                available,
-                owner: owner.clone(),
-            };
-            let Some(record) = decode(reader, lowered) else {
-                return;
-            };
-            if !owner.active() {
-                return;
-            }
-            if let Some(job) = owner.job.upgrade() {
-                if let Some(manager) = job.manager.upgrade() {
-                    manager.complete_ahead(job.generation, &job.source_id, &record);
+                let Some(file) = open() else {
+                    return;
+                };
+                let reader = Prefix {
+                    file,
+                    length,
+                    available: available.clone(),
+                    owner: owner.clone(),
+                };
+                let result = decode(reader, lowered);
+                drop(worker);
+                let Some(record) = result else {
+                    if owner.gate.lock().unwrap().reclaimed && owner.active() {
+                        if let Some(job) = owner.job.upgrade() {
+                            *job.preview.lock().unwrap() = None;
+                        }
+                        continue;
+                    }
+                    return;
+                };
+                if !owner.active() {
+                    return;
                 }
-                if let (Some(wave), Ok(mut slot)) = (record.waveform, job.preview.lock()) {
-                    *slot = Some(Preview {
-                        bins: wave.bins.into_iter().map(Some).collect(),
-                        beat_grid: record.beat_grid,
-                        complete: true,
-                    });
+                if let Some(job) = owner.job.upgrade() {
+                    if let Some(manager) = job.manager.upgrade() {
+                        manager.complete_ahead(job.generation, &job.source_id, &record);
+                    }
+                    if let (Some(wave), Ok(mut slot)) = (record.waveform, job.preview.lock()) {
+                        *slot = Some(Preview {
+                            bins: wave.bins.into_iter().map(Some).collect(),
+                            beat_grid: record.beat_grid,
+                            complete: true,
+                        });
+                    }
                 }
+                return;
             }
         })
         .ok()
@@ -459,7 +636,10 @@ fn decode(reader: Prefix, lowered: bool) -> Option<WholeTrackAnalysis> {
             if !owner.wait() {
                 return None;
             }
-            grid = capture.preview_grid();
+            grid = capture.preview_grid(&|| owner.wait());
+            if !owner.wait() {
+                return None;
+            }
             estimate *= 2.0;
             publish = end;
         }
@@ -487,7 +667,7 @@ fn decode(reader: Prefix, lowered: bool) -> Option<WholeTrackAnalysis> {
     drop(decoder);
     let end = frames as f64 / rate as f64;
     let now = chrono::Utc::now().to_rfc3339();
-    capture.finish_ahead(end, now, || owner.wait()).ok()
+    capture.finish_while(end, now, || owner.wait()).ok()
 }
 
 #[cfg(test)]
@@ -503,9 +683,10 @@ mod tests {
         cancel: Arc<AtomicBool>,
         reserve: Reserve,
     ) -> Option<thread::JoinHandle<()>> {
+        let mut file = Some(file?);
         start_with(
             job,
-            file,
+            move || file.take(),
             length,
             available,
             cancel,
@@ -660,6 +841,139 @@ mod tests {
         assert!(slots.preview(7, 32.).is_none());
     }
 
+    use axum::body::Bytes;
+    use tokio::sync::mpsc::{unbounded_channel, UnboundedReceiver, UnboundedSender};
+
+    #[derive(Debug)]
+    struct Fixture {
+        length: u64,
+        chunks: UnboundedReceiver<Bytes>,
+        seeks: UnboundedSender<u64>,
+    }
+    impl futures_util::Stream for Fixture {
+        type Item = io::Result<Bytes>;
+        fn poll_next(
+            mut self: std::pin::Pin<&mut Self>,
+            cx: &mut std::task::Context<'_>,
+        ) -> std::task::Poll<Option<Self::Item>> {
+            self.chunks.poll_recv(cx).map(|item| item.map(Ok))
+        }
+    }
+    impl stream_download::source::SourceStream for Fixture {
+        type Params = Self;
+        type StreamCreationError = std::convert::Infallible;
+        async fn create(params: Self) -> Result<Self, Self::StreamCreationError> {
+            Ok(params)
+        }
+        fn content_length(&self) -> Option<u64> {
+            Some(self.length)
+        }
+        fn supports_seek(&self) -> bool {
+            true
+        }
+        async fn seek_range(&mut self, start: u64, _: Option<u64>) -> io::Result<()> {
+            self.seeks.send(start).unwrap();
+            Ok(())
+        }
+        async fn reconnect(&mut self, _: u64) -> io::Result<()> {
+            Err(io::ErrorKind::TimedOut.into())
+        }
+    }
+
+    async fn downloader(
+        length: u64,
+        available: Arc<AtomicU64>,
+    ) -> (
+        stream_download::StreamDownload<PlaybackStorage>,
+        File,
+        UnboundedSender<Bytes>,
+        UnboundedReceiver<u64>,
+        UnboundedReceiver<u64>,
+    ) {
+        let storage = PlaybackStorage::default();
+        let (tx, chunks) = unbounded_channel();
+        let (seeks, rx) = unbounded_channel();
+        let (progress, events) = unbounded_channel();
+        let reader = stream_download::StreamDownload::from_stream(
+            Fixture {
+                length,
+                chunks,
+                seeks,
+            },
+            storage.clone(),
+            stream_download::Settings::default()
+                .prefetch_bytes(4)
+                .on_progress(move |_, state, _| {
+                    advance_prefix(&available, &state);
+                    let _ = progress.send(state.current_position);
+                }),
+        )
+        .await
+        .unwrap();
+        (reader, storage.open().unwrap(), tx, rx, events)
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn downloader_short_reads_sparse_prefetch_and_cancellation() {
+        let available = Arc::new(AtomicU64::new(0));
+        let (mut playback, file, tx, mut seeks, mut progress) =
+            downloader(100, available.clone()).await;
+        let slots = Slots::default();
+        slots.register(7, "fixture", resource(), 32., Weak::new(), None);
+        let owner = parked_owner(Demand::always(), &slots);
+        let mut prefix = Prefix {
+            file,
+            length: 100,
+            available: available.clone(),
+            owner: owner.clone(),
+        };
+        tx.send(Bytes::from_static(b"abcd")).unwrap();
+        assert_eq!(progress.recv().await, Some(4));
+        let mut buf = [0; 16];
+        assert_eq!(prefix.read(&mut buf).unwrap(), 4);
+        assert_eq!(&buf[..4], b"abcd");
+        let seek = tokio::task::spawn_blocking(move || {
+            playback.seek(SeekFrom::Start(64)).unwrap();
+            playback
+        });
+        assert_eq!(
+            tokio::time::timeout(Duration::from_secs(5), seeks.recv())
+                .await
+                .unwrap(),
+            Some(64)
+        );
+        tx.send(Bytes::from_static(b"tail")).unwrap();
+        assert_eq!(progress.recv().await, Some(68));
+        let sparse_end = available.load(Ordering::Acquire);
+        tx.send(Bytes::from_static(b"!")).unwrap();
+        let playback = seek.await.unwrap();
+        assert_eq!(sparse_end, 4);
+        let waiting = thread::spawn(move || prefix.read(&mut buf));
+        thread::sleep(Duration::from_millis(50));
+        assert!(!waiting.is_finished());
+        owner.cancel.store(true, Ordering::Release);
+        playback.cancellation_token().cancel();
+        assert!(waiting.join().unwrap().is_err());
+    }
+
+    #[test]
+    fn downloader_missing_bytes_are_not_clean_eof() {
+        let storage = PlaybackStorage::default();
+        let (_reader, _writer) = storage.clone().into_reader_writer(Some(100)).unwrap();
+        let slots = Slots::default();
+        slots.register(7, "fixture", resource(), 32., Weak::new(), None);
+        let mut prefix = Prefix {
+            file: storage.open().unwrap(),
+            length: 100,
+            available: Arc::new(AtomicU64::new(10)),
+            owner: parked_owner(Demand::always(), &slots),
+        };
+        assert_eq!(
+            prefix.read(&mut [0; 16]).unwrap_err().kind(),
+            io::ErrorKind::UnexpectedEof
+        );
+    }
+
     // Run this fixture alone for a process CPU and high-water RSS receipt.
     #[cfg(target_os = "linux")]
     fn usage() -> (f64, i64) {
@@ -675,8 +989,8 @@ mod tests {
         (ms, usage.ru_maxrss as i64)
     }
 
-    #[test]
-    fn growing_prefix_publishes_grid_before_eof_then_caches() {
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn growing_prefix_publishes_grid_before_eof_then_caches() {
         let dir = tempfile::tempdir().unwrap();
         let store = Arc::new(crate::open_test_store(&dir.path().join("library.sqlite")).unwrap());
         let manager = ObservedAnalysis::new(store.clone());
@@ -689,7 +1003,6 @@ mod tests {
             Arc::downgrade(&manager),
             None,
         );
-        let mut file = tempfile::NamedTempFile::new().unwrap();
         let rate = 44100;
         let mut wav = crate::native_output::tests::pcm_wav(rate, 1, 32);
         for (i, sample) in wav[44..].chunks_exact_mut(2).enumerate() {
@@ -698,20 +1011,23 @@ mod tests {
             sample.copy_from_slice(&v.to_le_bytes());
         }
         let length = wav.len() as u64;
-        file.write_all(&wav).unwrap();
-        drop(wav);
+        let available = Arc::new(AtomicU64::new(0));
+        let (_reader, file, tx, _seeks, _events) = downloader(length, available.clone()).await;
         #[cfg(target_os = "linux")]
         let before = usage();
-        let available = Arc::new(AtomicU64::new(length * 2 / 3));
         let worker = start(
             slots.pending(7).unwrap(),
-            Some(file.reopen().unwrap()),
+            Some(file),
             Some(length),
             available.clone(),
             Arc::default(),
             Arc::new(|| (500, 0, 0)),
         )
         .unwrap();
+        let split = wav.len() * 2 / 3;
+        for part in wav[..split].chunks(7919) {
+            tx.send(Bytes::copy_from_slice(part)).unwrap();
+        }
         let deadline = std::time::Instant::now() + Duration::from_secs(45);
         loop {
             if let Some(preview) = slots.preview(7, 32.).filter(|p| p.beat_grid.is_some()) {
@@ -723,7 +1039,10 @@ mod tests {
             assert!(std::time::Instant::now() < deadline, "missing partial grid");
             thread::sleep(Duration::from_millis(25));
         }
-        available.store(length, Ordering::Release);
+        for part in wav[split..].chunks(4001) {
+            tx.send(Bytes::copy_from_slice(part)).unwrap();
+        }
+        drop(tx);
         worker.join().unwrap();
         #[cfg(target_os = "linux")]
         {
@@ -764,6 +1083,26 @@ mod tests {
             reserve: Arc::new(|| (500, 0, 0)),
             gate: Default::default(),
             demand,
+        }
+    }
+
+    #[test]
+    fn bounded_leases_expire_without_client_updates() {
+        let registry = Demand::default();
+        for id in 0..MAX_LEASES + 10 {
+            registry.set(&id.to_string(), true, Instant::now());
+        }
+        assert_eq!(registry.leases.lock().unwrap().len(), MAX_LEASES);
+        let registry = demand();
+        registry.set(
+            "short-test",
+            true,
+            Instant::now() - DEMAND_LEASE + Duration::from_millis(50),
+        );
+        let deadline = Instant::now() + Duration::from_secs(2);
+        while registry.leases.lock().unwrap().contains_key("short-test") {
+            assert!(Instant::now() < deadline);
+            thread::sleep(POLL);
         }
     }
 
@@ -816,7 +1155,70 @@ mod tests {
         let worker = thread::spawn(move || waiter.wait());
         thread::sleep(Duration::from_millis(300));
         cancel.store(true, Ordering::Release);
+        demand.wake();
         assert!(!worker.join().unwrap());
+    }
+
+    #[test]
+    fn idle_releases_capture_and_reopens_on_demand() {
+        let slots = Slots::default();
+        slots.register(7, "fixture", resource(), 32., Weak::new(), None);
+        let storage = PlaybackStorage::default();
+        let (_playback, mut writer) = storage.clone().into_reader_writer(None).unwrap();
+        let wav = crate::native_output::tests::pcm_wav(44100, 1, 32);
+        let end = wav.len() / 2;
+        writer.write_all(&wav[..end]).unwrap();
+        let demand = Arc::new(Demand {
+            idle_limit: Some(Duration::from_millis(600)),
+            ..Default::default()
+        });
+        let cancel = Arc::new(AtomicBool::new(false));
+        let (tx, rx) = std::sync::mpsc::channel();
+        let worker = start_with(
+            slots.pending(7).unwrap(),
+            move || {
+                tx.send(()).unwrap();
+                storage.open()
+            },
+            Some(wav.len() as u64),
+            Arc::new(AtomicU64::new(end as u64)),
+            cancel.clone(),
+            Arc::new(|| (500, 0, 0)),
+            demand.clone(),
+        )
+        .unwrap();
+        demand.set("view", true, Instant::now());
+        rx.recv_timeout(Duration::from_secs(45)).unwrap();
+        let deadline = Instant::now() + Duration::from_secs(15);
+        while slots.preview(7, 32.).is_none() {
+            assert!(Instant::now() < deadline);
+            thread::sleep(POLL);
+        }
+        let before = pcm_used_bytes();
+        assert!(before > 0);
+        demand.set("view", false, Instant::now());
+        while slots.preview(7, 32.).is_some() {
+            assert!(Instant::now() < deadline);
+            thread::sleep(POLL);
+        }
+        let after = pcm_used_bytes();
+        let wakes = demand.wakes.load(Ordering::Relaxed);
+        // Run the former 100 ms parked cadence alongside the event waiter.
+        let start = Instant::now();
+        let mut polls = 0;
+        while start.elapsed() < Duration::from_secs(1) {
+            thread::sleep(Duration::from_millis(100));
+            polls += 1;
+        }
+        let baseline = polls as f64 / start.elapsed().as_secs_f64();
+        let delta = demand.wakes.load(Ordering::Relaxed) - wakes;
+        eprintln!("PCM reserved {before} -> {after} bytes, idle wakes/s {baseline:.2} -> {delta}");
+        assert_eq!(delta, 0);
+        demand.set("view", true, Instant::now());
+        rx.recv_timeout(Duration::from_secs(45)).unwrap();
+        cancel.store(true, Ordering::Release);
+        demand.wake();
+        worker.join().unwrap();
     }
 
     #[test]
