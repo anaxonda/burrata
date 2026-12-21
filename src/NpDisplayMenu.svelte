@@ -47,11 +47,10 @@
   const verticals: { value: GridVertical; label: string }[] = [{ value: "top", label: "Top" }, { value: "centre", label: "Centre" }, { value: "bottom", label: "Bottom" }];
 </script>
 
-{#snippet seg<T extends string>(label: string, options: { value: T; label: string }[], value: T, pick: (value: T) => void, hint?: string)}
-  <div class="dm-row" role="radiogroup" aria-label={label}>
+{#snippet seg<T extends string>(label: string, options: { value: T; label: string }[], value: T, pick: (value: T) => void, wide = false)}
+  <div class="dm-row" class:wide role="radiogroup" aria-label={label}>
     <span class="dm-label">{label}</span>
     <span class="dm-seg">{#each options as option (option.value)}<button type="button" role="radio" tabindex={value === option.value ? 0 : -1} onkeydown={navigateRadio} aria-checked={value === option.value} class:on={value === option.value} onclick={() => pick(option.value)}>{option.label}</button>{/each}</span>
-    {#if hint}<small>{hint}</small>{/if}
   </div>
 {/snippet}
 
@@ -60,10 +59,6 @@
     <div class="dm">
       <section aria-label="Presets">
         <h3>Presets</h3>
-        <div class="dm-presets">
-          {#each presets as preset (preset.id)}<button type="button" class="dm-chip" class:on={preset.id === activeId} aria-pressed={preset.id === activeId} onclick={() => onApplyPreset(preset.id)}>{preset.name}</button>{/each}
-          {#if !activeId}<span class="dm-chip custom" aria-live="polite">Custom</span>{/if}
-        </div>
         {#if naming}
           <form class="dm-name" onsubmit={(event) => { event.preventDefault(); commitName(); }}>
             <input type="text" aria-label={naming === "save" ? "Preset name" : "New preset name"} maxlength={MAX_PRESET_NAME} placeholder="Preset name" bind:value={nameText} />
@@ -71,25 +66,27 @@
             <button type="button" onclick={() => { naming = null; }}>Cancel</button>
           </form>
         {:else}
-          <div class="dm-actions">
-            <button type="button" onclick={() => startNaming("save")}>Save current as preset…</button>
-            {#if userActive}<button type="button" onclick={() => startNaming("rename")}>Rename</button><button type="button" class="danger" onclick={() => onDeletePreset(userActive.id)}>Delete</button>{/if}
+          <div class="dm-presets">
+            {#each presets as preset (preset.id)}<button type="button" class="dm-chip" class:on={preset.id === activeId} aria-pressed={preset.id === activeId} onclick={() => onApplyPreset(preset.id)}>{preset.name}</button>{/each}
+            {#if !activeId}<span class="dm-chip custom" aria-live="polite">Custom</span>{/if}
+            <span class="dm-actions">
+              <button type="button" onclick={() => startNaming("save")}>Save current as preset…</button>
+              {#if userActive}<button type="button" onclick={() => startNaming("rename")}>Rename</button><button type="button" class="danger" onclick={() => onDeletePreset(userActive.id)}>Delete</button>{/if}
+            </span>
           </div>
         {/if}
       </section>
 
       <section aria-label="Background">
-        <h3>Background</h3>
         {@render seg("Background", [{ value: "ambient", label: "Ambient" }, { value: "black", label: "Black" }], config.background, (value) => onChange({ background: value }))}
-        {@render seg("Tint player", [{ value: "fullscreen", label: "Full screen" }, { value: "everywhere", label: "Everywhere" }, { value: "off", label: "Off" }] as { value: CoverTintMode; label: string }[], coverTint, (value) => onCoverTint?.(value))}
-        {#if config.background === "ambient"}{@render seg("Movement", movements, config.movement, (value) => onChange({ movement: value }))}{/if}
+        {@render seg("Tint player", [{ value: "fullscreen", label: "Full screen" }, { value: "everywhere", label: "Everywhere" }, { value: "off", label: "Off" }] as { value: CoverTintMode; label: string }[], coverTint, (value) => onCoverTint?.(value), true)}
+        {#if config.background === "ambient"}{@render seg("Movement", movements, config.movement, (value) => onChange({ movement: value }), true)}{/if}
       </section>
 
       <section aria-label="Cover">
-        <h3>Cover</h3>
         {@render seg("Cover", [{ value: "square", label: "Square" }, { value: "record", label: "Record" }], config.style, (value) => onChange({ style: value }))}
         {#if config.style === "record"}
-          <div class="dm-row dm-spin" role="radiogroup" aria-label="Spin speed">
+          <div class="dm-row stack dm-spin" role="radiogroup" aria-label="Spin speed">
             <span class="dm-label">Spin speed{#if spinMultiplier !== 1} <button type="button" class="dm-link dm-mult" title="Back to ×1" aria-label={`Speed ${spinMultiplierLabel(spinMultiplier)}, reset to ×1`} onclick={() => onSpinMultiplier?.(1)}>{spinMultiplierLabel(spinMultiplier)}</button>{/if}</span>
             <span class="dm-seg">
               <button type="button" class="dm-step" aria-label="Slower" title="Slower" disabled={config.spinSpeed === "still" || spinMultiplier <= SPIN_MULTIPLIERS[0]} onclick={() => onSpinMultiplier?.(stepSpinMultiplier(spinMultiplier, -1))}>−</button>
@@ -102,18 +99,16 @@
       </section>
 
       <section aria-label="Beat">
-        <h3>Beat</h3>
         {@render seg("Beat grid", [{ value: "off", label: "Off" }, { value: "on", label: "On" }], config.grid ? "on" : "off", (value) => onChange({ grid: value === "on" }))}
         {#if config.grid}
-          {@render seg("Grid placement", placements, config.gridPlacement, (value) => onChange({ gridPlacement: value }))}
+          {@render seg("Grid placement", placements, config.gridPlacement, (value) => onChange({ gridPlacement: value }), true)}
           {#if config.gridPlacement === "full"}{@render seg("Grid position", verticals, config.gridVertical, (value) => onChange({ gridVertical: value }))}{/if}
         {/if}
         {@render seg("Pulse", strengths, config.pulse, (value) => onChange({ pulse: value }))}
         {@render seg("Ring", strengths, config.ring, (value) => onChange({ ring: value }))}
       </section>
 
-      <section aria-label="Layout">
-        <h3>Layout</h3>
+      <section aria-label="Layout" class="dm-checks">
         {#if canSideBySide}
           <label class="dm-check"><input type="checkbox" checked={config.sideBySide} onchange={(event) => onChange({ sideBySide: event.currentTarget.checked })} /><span>Lyrics side by side</span></label>
         {/if}
@@ -124,28 +119,36 @@
 </ActionSheet>
 
 <style>
-  .dm { display: grid; gap: 14px; padding: 6px 14px 12px; min-width: 0; max-width: 100%; box-sizing: border-box; }
-  section { display: grid; gap: 8px; }
+  .dm { container-type: inline-size; display: grid; gap: 0; padding: 2px 14px 10px; min-width: 0; max-width: 100%; box-sizing: border-box; }
+  section { display: grid; gap: 6px; padding: 9px 0; border-top: 1px solid var(--line); }
+  section:first-child { border-top: 0; padding-top: 4px; }
   h3 { margin: 0; font-size: 11px; letter-spacing: .12em; text-transform: uppercase; color: var(--muted); font-weight: 600; }
-  .dm-row { display: grid; gap: 5px; }
-  .dm-label { font-size: 13px; color: var(--text); }
+  /* One label per row, inline with its segmented control; wide controls (.stack) put the label above. */
+  .dm-row { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 10px; min-height: 30px; }
+  .dm-row.stack { display: grid; gap: 4px; align-items: start; }
+  /* Three-option controls with long labels stack under their label only in a narrow popover. */
+  @container (max-width: 320px) { .dm-row.wide { display: grid; gap: 4px; align-items: start; } .dm-row.wide .dm-label { flex: none; } }
+  .dm-label { font-size: 13px; color: var(--text); flex: 0 0 84px; }
+  .dm-row.stack .dm-label { flex: none; }
   .dm-mult { margin-left: 4px; font-variant-numeric: tabular-nums; }
-  .dm-step { min-width: 36px; padding: 0 !important; }
-  .dm-seg { display: flex; flex-wrap: wrap; gap: 4px; }
+  .dm-step { min-width: 32px; padding: 0 !important; }
+  .dm-seg { display: flex; flex-wrap: wrap; gap: 4px; flex: 1 1 0; min-width: 0; }
   /* The phone sheet and the popover style every button as a full-width row: these are chips. */
-  .dm :is(.dm-seg button, .dm-chip, .dm-actions button, .dm-name button, .dm-link) { width: auto !important; flex: 0 0 auto; justify-content: center; text-align: center; }
-  .dm-seg button, .dm-chip, .dm-actions button, .dm-name button { min-height: 36px; padding: 0 12px; border-radius: 999px; border: 1px solid var(--line); background: transparent; color: var(--text); font: inherit; font-size: 13px; cursor: pointer; }
+  .dm :is(.dm-seg button, .dm-chip, .dm-actions button, .dm-name button, .dm-link) { width: auto !important; flex: 0 0 auto; justify-content: center; text-align: center; margin: 0 !important; min-height: 32px !important; }
+  .dm-seg button, .dm-chip, .dm-actions button, .dm-name button { min-height: 32px; padding: 0 10px; border-radius: 999px; border: 1px solid var(--line); background: transparent; color: var(--text); font: inherit; font-size: 13px; cursor: pointer; }
   .dm-seg button.on, .dm-chip.on { background: var(--accent); border-color: var(--accent); color: var(--accent-ink); font-weight: 600; }
   .dm-chip.custom { border-style: dashed; color: var(--muted); cursor: default; display: inline-flex; align-items: center; }
-  .dm-presets, .dm-actions { display: flex; flex-wrap: wrap; gap: 6px; }
+  .dm-presets { display: flex; flex-wrap: wrap; gap: 6px; }
+  .dm-actions { display: contents; }
   .dm-actions button { border-style: dashed; }
   .dm-actions .danger { color: var(--danger, #e5484d); }
   .dm-name { display: flex; gap: 6px; flex-wrap: wrap; }
-  .dm-name input { flex: 1 1 140px; min-height: 36px; padding: 0 10px; border-radius: 8px; border: 1px solid var(--line); background: var(--surface); color: var(--text); font: inherit; }
+  .dm-name input { flex: 1 1 140px; min-height: 30px; padding: 0 10px; border-radius: 8px; border: 1px solid var(--line); background: var(--surface); color: var(--text); font: inherit; }
   /* The global label rule stacks its children and adds a margin; a toggle row is left-aligned and compact. */
-  .dm .dm-check { display: flex; flex-direction: row; align-items: center; justify-content: flex-start; text-align: left; gap: 10px; min-height: 32px; margin: 0; font-size: 14px; color: var(--text); cursor: pointer; }
+  .dm .dm-check { display: flex; flex-direction: row; align-items: center; justify-content: flex-start; text-align: left; gap: 10px; min-height: 30px; margin: 0; font-size: 14px; color: var(--text); cursor: pointer; }
   .dm-check input { width: 18px; height: 18px; flex: none; margin: 0; }
-  .dm-link { background: transparent; border: 0; padding: 10px 0; min-height: 40px; color: var(--accent); font: inherit; cursor: pointer; text-decoration: underline; text-underline-offset: .2em; }
+  .dm-checks { display: flex; flex-wrap: wrap; gap: 0 18px; }
+  .dm-link { background: transparent; border: 0; padding: 0; min-height: 24px; color: var(--accent); font: inherit; cursor: pointer; text-decoration: underline; text-underline-offset: .2em; }
   :global(.app-shell.light) .dm :is(.dm-seg button.on, .dm-chip.on) { color: #fff; }
   button:focus-visible, input:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 </style>

@@ -113,3 +113,13 @@ it("Show full artwork lives in the Display menu", async () => {
   expect(box.checked).toBe(false);
   box.click(); expect(onShow).toHaveBeenCalledWith(true);
 });
+
+it("labels each group once: no section heading repeats a row label, and sub-options follow their parent", async () => {
+  setup(); await tick();
+  const headings = [...document.querySelectorAll("h3")].map(h => h.textContent);
+  expect(headings).toEqual(["Presets"]);
+  const labels = [...document.querySelectorAll(".dm-label")].map(l => l.textContent?.trim());
+  expect(new Set(labels).size).toBe(labels.length);
+  for (const name of ["Spin speed", "Record label", "Grid placement", "Grid position"]) expect(document.querySelector(`[aria-label="${name}"]`)).toBeNull();
+  for (const name of ["Background", "Cover", "Beat", "Layout"]) expect(q(`section[aria-label="${name}"]`)).toBeTruthy();
+});

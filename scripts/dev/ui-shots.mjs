@@ -73,7 +73,7 @@ const stub = (themeName) => `(() => {
       case "count_assets": return 40;
       case "get_playlist_artwork": return {};
       case "list_favorite_track_ids": return [];
-      case "get_radio_stations": return [{ id: "st1", name: "Radio Paradise \u00B7 Mellow Mix", streamUrl: "http://example.invalid/s", country: "US", description: "Curated mixes", tags: ["mellow"], codec: "FLAC", custom: false }];
+      case "get_radio_stations": return [{ id: "st1", name: "Radio Paradise \u00B7 Mellow Mix", streamUrl: "http://example.invalid/s", country: "US", description: "Curated mixes", tags: "mellow", codec: "FLAC", custom: false }];
       case "check_library_files": return { missing: [], warnings: [], checked: 0 };
       case "list_collections": return collections;
       case "list_tracks_page": { const o = args?.offset ?? 0, l = args?.limit ?? 200; return { tracks: tracks.slice(o, o + l), total: tracks.length, offset: o, limit: l }; }
