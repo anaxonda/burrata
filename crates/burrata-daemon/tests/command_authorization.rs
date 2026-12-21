@@ -236,11 +236,22 @@ async fn guests_and_party_guests_are_refused_every_higher_scope_tool() {
         .as_str()
         .unwrap_or_else(|| panic!("{started}"))
         .to_owned();
-    let party = join(&host, &http, Role::Party, Some(code)).await;
+    let mut party = join(&host, &http, Role::Party, Some(code.clone())).await;
+    let mut guest = guest;
 
     let party_tools: Vec<&str> = burrata_daemon::party::PARTY_GUEST_TOOLS.to_vec();
     let mut leaks = Vec::new();
-    for tool in registry().iter().filter(|tool| tool.scope != "read") {
+    for (index, tool) in registry()
+        .iter()
+        .filter(|tool| tool.scope != "read")
+        .enumerate()
+    {
+        // Each guest session has its own request budget (60 per ten seconds, counted before the
+        // permission check): rejoin often enough that a RATE_LIMITED answer cannot stand in for a refusal.
+        if index % 8 == 0 {
+            guest = join(&host, &http, Role::Guest, None).await;
+            party = join(&host, &http, Role::Party, Some(code.clone())).await;
+        }
         for (who, cookie) in [("guest", &guest), ("party guest", &party)] {
             if who == "guest" && GUEST_MAY_CALL_ABOVE_READ.contains(&tool.name.as_str()) {
                 continue;
