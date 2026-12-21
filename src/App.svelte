@@ -464,6 +464,8 @@ import { ObservedWaveformCache, prepareObservedWaveformBinding, type PreparedObs
   import { liveBeatFrom, parseBeatGrid, PositionClock, gridBeatPosition, gridBeatTimeMs } from "./lib/beat-source";
   import { preferAhead, streamGridForPlayback, trackWithStreamGrid } from "./lib/stream-grid";
   import { TempoLock, lockedAsEstimate } from "./lib/tempo-lock";
+  import { installWakeTap } from "./lib/wake-tap";
+  import { measureIdleGroup, type IdleLayout } from "./lib/np-idle-center";
   import { createIdleHide, hideControlsKey, parseHideControls, type IdleHide } from "./lib/idle-hide";
   import { acceptBlockReason, nativeDelayOutput, recordFromHost, loadWebRecord, saveWebRecord, webDeviceKey, webSystemDelayMs, webAudioContext, measureInBrowser, canMeasureWithMic, deviceDelayMs as recordDeviceDelayMs, clampManual, INSECURE_MESSAGE, type OutputDelayRecord } from "./lib/output-delay";
   import { humanMessage } from "./lib/user-error";
@@ -484,7 +486,7 @@ import { ObservedWaveformCache, prepareObservedWaveformBinding, type PreparedObs
   let showSavedSoulseekSearches = $state(false);
   import LyricsPanel from "./LyricsPanel.svelte";
   import { migrateNativePlayback } from "./lib/playback-engine-migration";
-  import { createNativePositionBookmark, nativeBookmarkMatchesOccurrence, shouldPersistNativePositionBookmark, validNativePositionBookmark, type NativePositionBookmark, type NativePositionOwner } from "./lib/native-position-bookmark";
+  import { createNativePositionBookmark, nativeBookmarkMatchesOccurrence, shouldPersistNativePositionBookmark, validNativePositionBookmark, validDuration, type NativePositionBookmark, type NativePositionOwner } from "./lib/native-position-bookmark";
   import { isTrackDownloaded } from "./lib/track-sort";
   let historyDownloadAvailability = $state<"all"|"downloaded"|"not-downloaded">("all");
   import type { AutomationSearchRequest, AutomationSearchReport } from "./lib/search-ui-automation";
@@ -1529,6 +1531,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
   /** Controls fade out after ~3 s without input in the artwork view; any pointer, touch, key or focus brings them back. */
   let npControlsHidden = $state(false);
   let npPointerDown = false;
+  let npIdleHide: IdleHide | null = null;
   $effect(() => {
     if (!showFullNowPlaying || !npHideControls || npGridMode) { npControlsHidden = false; return; }
     const blocked = () => {
@@ -1538,6 +1541,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
         || Boolean(document.querySelector('dialog[open], [role="menu"], .player-overflow-menu, .phone-sheet, .phone-actions'));
     };
     const idle: IdleHide = createIdleHide({ blocked, onChange: hidden => { npControlsHidden = hidden; } });
+    npIdleHide = idle;
     const poke = () => idle.poke();
     const down = () => { npPointerDown = true; idle.poke(); };
     const up = () => { npPointerDown = false; idle.poke(); };
@@ -1547,7 +1551,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
     return () => {
       for (const name of events) window.removeEventListener(name, poke);
       window.removeEventListener("pointerdown", down); window.removeEventListener("pointerup", up); window.removeEventListener("pointercancel", up);
-      npPointerDown = false; idle.stop();
+      npPointerDown = false; idle.stop(); npIdleHide = null;
     };
   });
   let npSideLyrics = $state((() => { try { return parseSideBySide(localStorage.getItem(sideBySideKey)); } catch { return false; } })());
@@ -2827,6 +2831,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
   type FailedQueueRun = {entryIds: string[]; sourceKey: string; visited: Set<string>; sourceRefreshRetries: Set<string>};
 
   let resumeTrackId = "", resumePosition = 0, pendingResumePosition = 0;
+  let resumeDuration = $state<number | undefined>();
 
   let playingCandidate = $state<Candidate | null>(null), splitChapters = $state(false), selectedChapterIds = $state<string[]>([]);
   let focusedDownloadChapterId = $state<string | null>(null);
@@ -3560,6 +3565,8 @@ import { radioMarking } from "./lib/radio-marking.svelte";
       trackId: track.id, entryId: snapshot.entryId, generation: snapshot.generation,
       seekSerial: nativeSeekSerial, position: absolutePosition, now,
       paused: snapshot.paused, radio: false,
+      // Chapter snapshots report the chapter's length; the bookmark describes the whole recording.
+      duration: track.playbackRange ? undefined : snapshot.duration > 0 ? snapshot.duration : track.id === resumeTrackId ? resumeDuration : undefined,
     };
     const force = (snapshot.paused && previous?.paused !== true) ||
       (previous?.seekSerial !== undefined && nativeSeekSerial !== previous.seekSerial) ||
@@ -5052,6 +5059,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
           !nativeBookmarkMatchesOccurrence(value, playbackQueue.current?.id, playbackQueue.currentEntry?.entryId)) return;
       resumeTrackId = value.trackId;
       resumePosition = value.position;
+      resumeDuration = validDuration(value.duration) ? value.duration : undefined;
       position = resumePosition;
       previewStatus = `Ready to resume from ${time(resumePosition)}`;
     } catch { /* Ignore corrupt or inaccessible saved state. */ }
@@ -5163,7 +5171,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
       || playingTrack?.provider === "radio" && provenance?.sourceKind === "radio";
 
       if (duration > 0 || !paused) return duration;
-      return liveRadio || !playingTrack ? duration : playableDuration(playingTrack) ?? duration;
+      return liveRadio || !playingTrack ? duration : playableDuration(playingTrack) ?? (playingTrack.id === resumeTrackId ? resumeDuration : undefined) ?? duration;
 
   });
   async function cancelLocalWaveformAnalysis(message = "Waveform analysis cancelled.") {
@@ -11852,6 +11860,35 @@ import { radioMarking } from "./lib/radio-marking.svelte";
   $effect(() => { waveformDemand.set(waveformDemandWanted); });
   onDestroy(() => waveformDemand.dispose());
   const npGridMode = $derived(npGridBar && showFullNowPlaying && Boolean(playingTrack) && !phonePanel);
+  /** Phone: controls that are faded out take no input, and the tap that brings them back does nothing else. */
+  const npControlsInert = $derived(phoneNowPlaying && (npControlsHidden || (npGridMode && !npRevealed)));
+  $effect(() => {
+    if (!phoneNowPlaying || phonePanel) return;
+    return installWakeTap({
+      hidden: () => npGridMode ? !npRevealed : npControlsHidden,
+      wake: () => { if (npGridMode) npReveal?.poke(); else npIdleHide?.poke(); },
+      // With the beat grid on, the grid and the close chevron stay usable while the playback bar is hidden.
+      // Only the player's own surfaces swallow the waking tap: notices, sheets and menus above it keep working. With the
+      // beat grid on, the grid and the close chevron stay usable while the playback bar is hidden.
+      ignore: element => !element.matches("body, .app-shell")
+        && !element.closest(npGridMode ? ".now-playing-view, footer.player, .phone-player-tabs" : ".now-playing-view, footer.player, .phone-player-tabs, .phone-np-handle, .np-slim-keep"),
+    });
+  });
+  /** Phone portrait with the controls hidden: the cover and title block sit in the middle of the screen. */
+  let npIdleLayout = $state.raw<IdleLayout | null>(null);
+  let npSlimBlock = $state.raw<HTMLElement>();
+  $effect(() => {
+    const block = npSlimBlock;
+    if (!phoneNowPlaying || !npControlsHidden || npGridMode) { npIdleLayout = null; return; }
+    const shell = document.querySelector<HTMLElement>(".app-shell");
+    if (!shell) return;
+    const measure = () => { npIdleLayout = innerWidth > innerHeight ? null : measureIdleGroup(shell, innerHeight); };
+    measure();
+    const observer = typeof ResizeObserver === "function" ? new ResizeObserver(measure) : null;
+    for (const element of [block, shell.querySelector(".now-playing-view .hero-art")]) if (element) observer?.observe(element);
+    window.addEventListener("resize", measure);
+    return () => { observer?.disconnect(); window.removeEventListener("resize", measure); };
+  });
   function selectPhonePanel(tab: "queue" | "info" | "lyrics" | null) {
     openPlayerPanel(tab === "lyrics" ? null : tab);
     inlineLyrics = tab === "lyrics";
@@ -11932,9 +11969,12 @@ import { radioMarking } from "./lib/radio-marking.svelte";
   $effect(() => { if (phoneViewTab === "library" || phoneViewTab === "search") lastBeforeSettings = phoneViewTab; });
   /** One history entry per open sheet, so the back gesture closes the top sheet first. */
   function backLayer(open: () => boolean, close: () => void) {
+    // Only opening and closing may (re)register: re-pushing while the old entry is still unwinding (switching
+    // between Queue, Lyrics and Track info) scrambled the history and Back then closed the whole player.
+    const isOpen = $derived(open());
     $effect(() => {
-      if (!open()) return;
-      return pushLayer(close);
+      if (!isOpen) return;
+      return untrack(() => pushLayer(close));
     });
   }
   /** Party "Up next" click (host): jump playback to that queue entry; party entry ids are the playback queue's entry ids. */
@@ -12203,7 +12243,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
   {/if}
 {/snippet}
 <!-- Keep the compact rail and 280px pane minimums in sync with the 624px docking rule in desktop-layout.css. -->
-<div class:light={settings.theme === "light" || settings.theme === "system" && systemLight} class:has-player-panel={showPlayingInfo || showQueue} class:phone class:phone-np={phoneNowPlaying} class:np-idle={npControlsHidden} class:np-open={showFullNowPlaying} class:np-menu={(showDisplayMenu || showTimingMenu) && showFullNowPlaying && !phone} class:np-gridbar={npGridMode} class:np-across={npGridMode && npGridPlacement === "across"} class:np-side={npGridMode && sideBySideActive(npSideLyrics, phone, screenWidth)} class:np-gbar={npGridMode && npGridPlacement === "bar"} class:np-gvtop={npGridMode && npGridPlacement === "full" && npGridVertical === "top"} class:np-gflow={npGridMode && (npGridPlacement === "bar" || (npGridPlacement === "full" && npGridVertical === "bottom"))} class:np-reveal={npRevealed} class:phone-art-full={phone && immersedNowPlaying} class:phone-landscape={phone && isPhoneLandscape()} class:seek-top={phone && landscapeSeek === "top"} class:seek-full={phone && landscapeSeekFull} class:np-expanded={phoneNowPlaying && Boolean(phonePanel)} class:phone-more={phone && phoneMoreOpen} class="app-shell" inert={startupPending} aria-busy={startupPending} style={`--player-height: ${playerHeight}px; --library-sidebar-width:${sidebarLayoutWidth}px; --info-panel-width:clamp(280px, calc(${screenWidth - MAIN_PANE_KEEP_WIDTH}px - var(--library-sidebar-width)), ${infoPanelWidth}px)`}>
+<div class:light={settings.theme === "light" || settings.theme === "system" && systemLight} class:has-player-panel={showPlayingInfo || showQueue} class:phone class:phone-np={phoneNowPlaying} class:np-idle={npControlsHidden} style:--np-idle-shift={npIdleLayout ? `${npIdleLayout.shift}px` : null} class:np-open={showFullNowPlaying} class:np-menu={(showDisplayMenu || showTimingMenu) && showFullNowPlaying && !phone} class:np-gridbar={npGridMode} class:np-across={npGridMode && npGridPlacement === "across"} class:np-side={npGridMode && sideBySideActive(npSideLyrics, phone, screenWidth)} class:np-gbar={npGridMode && npGridPlacement === "bar"} class:np-gvtop={npGridMode && npGridPlacement === "full" && npGridVertical === "top"} class:np-gflow={npGridMode && (npGridPlacement === "bar" || (npGridPlacement === "full" && npGridVertical === "bottom"))} class:np-reveal={npRevealed} class:phone-art-full={phone && immersedNowPlaying} class:phone-landscape={phone && isPhoneLandscape()} class:seek-top={phone && landscapeSeek === "top"} class:seek-full={phone && landscapeSeekFull} class:np-expanded={phoneNowPlaying && Boolean(phonePanel)} class:phone-more={phone && phoneMoreOpen} class="app-shell" inert={startupPending} aria-busy={startupPending} style={`--player-height: ${playerHeight}px; --library-sidebar-width:${sidebarLayoutWidth}px; --info-panel-width:clamp(280px, calc(${screenWidth - MAIN_PANE_KEEP_WIDTH}px - var(--library-sidebar-width)), ${infoPanelWidth}px)`}>
   {#if !showFullNowPlaying}<a class="skip-navigation" href="#main-content" onclick={() => { mainElement?.setAttribute("data-skipped", ""); }}>Skip to main content</a>{/if}
   <LibrarySidebar bind:drawerRequested={phoneMoreOpen} sheetMode={phoneSheetMode} restrictedLibrary={guestLibraryPending || Boolean(guestLibraryAccess)} hideSearch={Boolean(webDevice.active?.guest) && !webDevice.allowed.search} onSettingsCategory={(category) => void phoneSettings(category)} inert={showFullNowPlaying} call={guestLibraryPending || guestLibraryAccess || (startupPending && !startupError) ? undefined : call} signedInSources={signedInSidebarSources} showAccountPlaylists={sidebarAccountPlaylists} onRemotePlaylist={(source,url) => void openRemotePlaylist(source,url)} compact={sidebarCompact} drawerMode={sidebarNarrow} onToggleCollapsed={toggleSidebarCollapsed} favoritesPlaylistId={playlistPreferences.favoritesPlaylistId} playlistNames={sidebarLayout.names??{}} onRadioContext={(station,event)=>radioActions={station,anchor:{x:event.clientX,y:event.clientY}}} {radioStations} activeRadioStationId={selectedRadioStationId} {playingRadioStationId} radioPaused={paused} onRadioStation={selectRadioStation} onAddRadio={()=>{showAddRadio=true;}} width={sidebarWidth} onWidthChange={(width)=>saveLayoutWidth("sidebar",width)} {view} collections={namedCollections} organization={playlistOrganization} browserImports={sidebarImports} {localPlaylistIds} activeSource="all" activeCollectionId={view === "collections" || view === "charts" ? collectionId : ""}
     onDirectoryBrowser={() => { directoryBrowserVisited = true; if (view !== "directory-browser") void navigate("directory-browser"); }}
@@ -13704,8 +13744,8 @@ import { radioMarking } from "./lib/radio-marking.svelte";
   {#if showTimingMenu && (showFullNowPlaying || kioskOpen)}<NpTimingMenu config={npConfig} latencyMs={npBeatLatency} onLatency={(ms) => { npBeatLatency = parseBeatLatency(ms); }} outputDelay={outputDelayControlProps} beatInfo={npBeatInfo} onEnableLiveBpm={() => { settings.liveBpmEnabled = true; void saveSettingsFields(["liveBpmEnabled"], "Live playback estimate preference saved."); }} partyScreen={partyScreenAvailable ? { label: kioskOpen ? "Close party screen" : "Party screen", onOpen: () => { if (kioskOpen) closeKiosk(); else void openPartyScreen(); } } : undefined} anchorRect={displayMenuAnchor} onChange={applyNpConfig} onMoreSettings={openNowPlayingSettings} onClose={() => { showTimingMenu = false; }} />{/if}
   {#if seekBookmarkRequest}<SeekBookmarkMenu request={seekBookmarkRequest} playerHeight={phoneNowPlaying ? 0 : playerHeight} onAdd={addPlayingBookmark} onSeek={(value) => void seekPlayer(value)} onSave={savePlayingBookmark} onDelete={deletePlayingBookmark} onClose={() => seekBookmarkRequest = null} />{/if}
   {#if infoSearchTarget}<TrackInfoSearch track={infoSearchTarget.track} candidate={infoSearchTarget.candidate} chapterTitle={infoSearchTarget.chapterTitle} onClose={() => (infoSearchTarget=null)} onCatalogSearch={openCatalogInfoSearch} onWebSearch={openWebInfoSearch} onOpenSource={openInfoSource} />{/if}
-  {#if npSlimKeep && showFullNowPlaying && !npGridMode && npControlsHidden && playingTrack && !liveRadioPlayback && playerDuration > 0}
-    <div class="np-slim-keep" style:--np-slim-inset={phone ? "16px" : "48px"}><div class="np-slim-title"><strong>{playingTrack.title}</strong>{#if playingTrack.artist}<span>{playingTrack.artist}</span>{/if}</div><SlimSeekLine positionSec={Math.max(0, playerPosition - visualDelayMs / 1000)} duration={playerDuration} bookmarks={playingBookmarkMarkers.map(b => b.positionSeconds)} canSeek={Boolean(nativeSnapshot?.canSeek)} coverUrl={radioStationCover ?? artworkDisplayUrls[playingTrack.artworkUrl ?? ""] ?? playingTrack.artworkUrl ?? null} onSeek={(value) => void seekPlayer(value)} /></div>
+  {#if npSlimKeep && showFullNowPlaying && !npGridMode && npControlsHidden && playingTrack && (phone || !liveRadioPlayback && playerDuration > 0)}
+    <div class="np-slim-keep" bind:this={npSlimBlock} style:--np-slim-inset={phone ? "16px" : "48px"} style:top={npIdleLayout ? `${npIdleLayout.slimTop}px` : null}><div class="np-slim-title"><strong>{liveRadioPlayback ? playerDisplayText.title : playingTrack.title}</strong>{#if liveRadioPlayback ? playerArtistLine.text : playingTrack.artist}<span>{liveRadioPlayback ? playerArtistLine.text : playingTrack.artist}</span>{/if}</div>{#if !liveRadioPlayback && playerDuration > 0}<SlimSeekLine positionSec={Math.max(0, playerPosition - visualDelayMs / 1000)} duration={playerDuration} bookmarks={playingBookmarkMarkers.map(b => b.positionSeconds)} canSeek={Boolean(nativeSnapshot?.canSeek)} coverUrl={radioStationCover ?? artworkDisplayUrls[playingTrack.artworkUrl ?? ""] ?? playingTrack.artworkUrl ?? null} onSeek={(value) => void seekPlayer(value)} />{/if}</div>
   {/if}
   {#if npGridMode && playingTrack}
     <BeatGridSeek reducedMotion={reducedMotionPref.value} track={npBeatGrid.track ?? expandedPlayingTrack ?? playingTrack} positionSec={playerPosition} duration={playerDuration} playing={!paused && !bufferingAudio} canSeek={Boolean(nativeSnapshot?.canSeek)} isLive={liveRadioPlayback}
@@ -13747,11 +13787,11 @@ import { radioMarking } from "./lib/radio-marking.svelte";
   {/snippet}
   {#if showFullscreenLyrics}{@render playerLyrics(false)}{/if}
   {#if phoneNowPlaying}
-    <PhonePlayerTabs active={phonePanel} select={selectPhonePanel}>
+    <PhonePlayerTabs active={phonePanel} select={selectPhonePanel} inert={npControlsInert}>
       {#if phonePanel === "lyrics"}{@render playerLyrics(true)}{:else}{@render playerPanel()}{/if}
     </PhonePlayerTabs>
   {/if}
-  {#if phoneNowPlaying && !phonePanel}<div class="phone-sheet-handle phone-np-handle" use:dragToDismiss={{ onDismiss: closePhonePlayer, sheetSelector: ".now-playing-view", onTap: closePhonePlayer }}><button type="button" aria-label="Close Now Playing" onclick={closePhonePlayer}><svg aria-hidden="true" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m6 9 6 6 6-6"/></svg></button></div>{/if}
+  {#if phoneNowPlaying && !phonePanel}<div class="phone-sheet-handle phone-np-handle" inert={npControlsHidden} use:dragToDismiss={{ onDismiss: closePhonePlayer, sheetSelector: ".now-playing-view", onTap: closePhonePlayer }}><button type="button" aria-label="Close Now Playing" onclick={closePhonePlayer}><svg aria-hidden="true" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m6 9 6 6 6-6"/></svg></button></div>{/if}
   {#if phone && pinPage}
     {@const page = pinPage}
     {@const libraryPage = view === "library" && phoneRoot === "tracks"}
@@ -13807,7 +13847,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
   {/if}
   <PhoneTabs tabs={webDevice.active?.guest && !webDevice.allowed.search ? phoneTabs.filter(tab => tab.id !== "search") : phoneTabs} active={phoneTab} badge={ytSupportBadge} onSelect={(tab) => void selectPhoneTab(tab)} />
   <footer use:touchGestures={{ accepts: () => phone && !showFullNowPlaying && Boolean(playingTrack),
-    onSwipeLeft: () => void advanceQueue(1), onSwipeRight: () => void advanceQueue(-1), threshold: 56 }} use:swipeUp={{ enabled: phone && !showFullNowPlaying && Boolean(playingTrack), onSwipeUp: openPhonePlayer }} id="burrata-playback-controls" class:immersive-hidden={immersedNowPlaying && !playerRevealed && !showQueue && !showPlayingInfo} aria-label="Playback controls" class="player" class:has-offer={!phone && Boolean(webDevice.other)} class:has-share-indicator={!phone && (capabilities().tauri || (capabilities().web && !capabilities().guest))} class:share-party={sharing === "party"} class:compact={settings.compactPlaybackBar !== false} class:radio-live={liveRadioPlayback} data-tier={playbarLayout} bind:offsetHeight={playerHeight} bind:clientWidth={playerWidth}>
+    onSwipeLeft: () => void advanceQueue(1), onSwipeRight: () => void advanceQueue(-1), threshold: 56 }} use:swipeUp={{ enabled: phone && !showFullNowPlaying && Boolean(playingTrack), onSwipeUp: openPhonePlayer }} id="burrata-playback-controls" inert={npControlsInert} class:immersive-hidden={immersedNowPlaying && !playerRevealed && !showQueue && !showPlayingInfo} aria-label="Playback controls" class="player" class:has-offer={!phone && Boolean(webDevice.other)} class:has-share-indicator={!phone && (capabilities().tauri || (capabilities().web && !capabilities().guest))} class:share-party={sharing === "party"} class:compact={settings.compactPlaybackBar !== false} class:radio-live={liveRadioPlayback} data-tier={playbarLayout} bind:offsetHeight={playerHeight} bind:clientWidth={playerWidth}>
     {#if !phone}<WebOfferBanner />{/if}
     {#snippet playbackShareIndicator()}
       {#if capabilities().tauri || inAndroidApp() || (capabilities().web && !capabilities().guest)}<ShareIndicator here={view === "settings" && settingsCategory === "connections" && sharingSettingsOpen && !showFullNowPlaying} onMode={mode => sharing = mode} onOpen={() => { if (sharing === "party") window.dispatchEvent(new CustomEvent("burrata:open-kiosk")); else openShareSettings(); }} />{/if}
@@ -14019,6 +14059,6 @@ import { radioMarking } from "./lib/radio-marking.svelte";
   .np-slim-title strong { font-weight: 650; overflow: hidden; text-overflow: ellipsis; } .np-slim-title span { opacity: .7; overflow: hidden; text-overflow: ellipsis; }
   :global(.app-shell.light) .np-slim-title { text-shadow: none; }
   @keyframes np-slim-in { from { opacity: 0; } to { opacity: 1; } }
-  :global(.app-shell.np-idle) footer.player:not(:focus-within), :global(.app-shell.np-idle .phone-np-handle), :global(.app-shell.np-idle .phone-player-tabs) { opacity: 0; transform: translateY(8px); pointer-events: none; }
+  :global(.app-shell.np-idle:not(.phone)) footer.player:not(:focus-within), :global(.app-shell.np-idle.phone) footer.player, :global(.app-shell.np-idle .phone-np-handle), :global(.app-shell.np-idle .phone-player-tabs) { opacity: 0; transform: translateY(8px); pointer-events: none; }
   footer.player, :global(.phone-np-handle), :global(.phone-player-tabs) { transition: opacity .3s ease, transform .3s ease; }
 </style>

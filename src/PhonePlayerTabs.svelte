@@ -1,9 +1,10 @@
 <script lang="ts">
   import type { Snippet } from "svelte";
   type Tab = "queue" | "lyrics" | "info";
-  let { active, select, children }: {
+  let { active, select, inert = false, children }: {
     active: Tab | null;
     select: (tab: Tab | null) => void;
+    /** The tabs are faded out (hidden controls): no input. */ inert?: boolean;
     children: Snippet;
   } = $props();
   import { touchGestures } from "./lib/touch-gestures";
@@ -28,7 +29,7 @@
   }
 </script>
 
-<div class="phone-player-tabs" style:--np-index={Math.max(0, tabs.indexOf(active as Tab))} class:has-panel={active !== null} use:touchGestures={swipe}>
+<div class="phone-player-tabs" {inert} style:--np-index={Math.max(0, tabs.indexOf(active as Tab))} class:has-panel={active !== null} use:touchGestures={swipe}>
   <div role="tablist" aria-label="Now Playing">
     <span class="np-indicator" aria-hidden="true"></span>
     {#each tabs as tab, index}

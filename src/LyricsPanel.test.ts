@@ -345,6 +345,19 @@ describe("LyricsPanel", () => {
     expect(target.querySelectorAll(".translated-line")).toHaveLength(4);
   });
 
+  it("shows one column and says so when the lyrics are already in the target language", async () => {
+    const lines = [{ id: "a", timeSeconds: 1, text: "I'm a creep" }, { id: "b", timeSeconds: 2, text: "" }, { id: "c", timeSeconds: 3, text: "I'm a weirdo" }];
+    const translateLyrics = vi.fn(async (sourceHash: string, requested: typeof lines) => ({ sourceHash, targetLanguage: "en",
+      lines: requested.map(line => ({ id: line.id, text: line.text.replace("'", "\u2019") })) }));
+    const { target } = render({ status: "synced", provider: "lrclib", sourceHash: "same-language", lines }, 0,
+      { translationEnabled: true, translationCredentialPresent: true, translateLyrics, translationLanguage: "en" });
+    await settle(); target.querySelector<HTMLButtonElement>(".lyrics-open")!.click(); await settle();
+    target.querySelector<HTMLButtonElement>('[aria-label="Show translation"]')!.click(); await settle();
+    expect(translateLyrics).toHaveBeenCalledTimes(1);
+    expect(target.querySelectorAll(".translated-line, .translated-row, .lyrics-column-headings")).toHaveLength(0);
+    expect(target.querySelector(".same-language")?.textContent).toBe("These lyrics are already in English.");
+  });
+
   it("translates only after click and preserves each original timestamp and line", async () => {
     const lines = [
       { id: "source-line-1", timeSeconds: 4.25, text: "Synthetic original one" },

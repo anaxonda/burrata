@@ -8,6 +8,8 @@ export interface NativePositionBookmark {
   entryId?: string;
   position: number;
   savedAt: number;
+  /** Length of the recording, so a restored player shows it before anything plays. */
+  duration?: number;
 }
 
 export interface NativePositionCheckpoint {
@@ -19,6 +21,7 @@ export interface NativePositionCheckpoint {
   now: number;
   paused: boolean;
   radio: boolean;
+  duration?: number;
 }
 
 export interface NativePositionOwner {
@@ -32,12 +35,15 @@ export interface NativePositionOwner {
 
 export const NATIVE_POSITION_BOOKMARK_INTERVAL_MS = 10_000;
 
+export const validDuration = (value: unknown): value is number => typeof value === "number" && Number.isFinite(value) && value > 0 && value <= 86400;
+
 export function createNativePositionBookmark(checkpoint: NativePositionCheckpoint): NativePositionBookmark {
   return {
     trackId: checkpoint.trackId,
     entryId: checkpoint.entryId,
     position: checkpoint.position,
     savedAt: checkpoint.now,
+    ...(validDuration(checkpoint.duration) ? { duration: checkpoint.duration } : {}),
   };
 }
 

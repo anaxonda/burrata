@@ -73,3 +73,11 @@ describe("native engine WebView position bookmark policy", () => {
     expect(shouldPersistNativePositionBookmark(checkpoint({ position: absoluteChapterPosition, paused: true }), previous)).toBe(true);
   });
 });
+
+describe("restored duration", () => {
+  const base = { trackId: "t", entryId: "e", generation: 1, seekSerial: 0, position: 114, now: 5, paused: true, radio: false };
+  it("keeps a known duration with the bookmark and drops unusable ones", () => {
+    expect(createNativePositionBookmark({ ...base, duration: 229 }).duration).toBe(229);
+    for (const duration of [undefined, 0, -1, Number.NaN, 90000]) expect(createNativePositionBookmark({ ...base, duration })).not.toHaveProperty("duration");
+  });
+});
