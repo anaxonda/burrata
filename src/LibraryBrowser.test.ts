@@ -369,6 +369,14 @@ describe('saved library views', () => {
     expect(artistView.target.querySelector<HTMLInputElement>('input[type="search"]')?.placeholder).toBe('Filter 1 artist…');
   });
 
+  it('counts the whole library in the filter box, not the grouped cards of the loaded page', async () => {
+    const items = [albumVersion('a', 'Night Drive', 'The Band', 'musicbrainz', '1999'), albumVersion('b', 'Night Drive', 'The Band', 'spotify', '1999')];
+    const { target } = render({ browserState: { ...initialLibraryBrowserState(), tab: 'albums' }, call: vi.fn(async () => ({ items, total: 3395 })) });
+    await settle();
+    expect(target.querySelector<HTMLInputElement>('input[type="search"]')?.placeholder).toBe('Filter 3,395 albums…');
+    expect(target.querySelector('[data-testid="list-count"]')?.textContent).toBe('2 of 3,395 albums');
+  });
+
   it('shows exact-title edition families once and opens only the selected version ID', async () => {
     gridCardPrefs.detailed = true;
     const catalog = albumVersion('album:ref:musicbrainz:catalog-one', 'Night Drive', 'The Band', 'musicbrainz', '1999-03-01');
