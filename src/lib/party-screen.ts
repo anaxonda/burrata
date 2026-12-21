@@ -1,3 +1,4 @@
+import { androidCall } from "./android-bridge";
 /** Pure helpers for the party screen (PartyLayer, over Now Playing): layout choice, synced lyric line, time text, wake lock. */
 
 export type ScreenLayout = "wide" | "stacked" | "phone";
@@ -50,8 +51,7 @@ export const plainLink = (link: string | null | undefined): string => (link ?? "
 /** Keep the screen awake with the Wake Lock API; re-acquired when the page becomes visible again. Returns a release function. */
 export function keepScreenAwake(nav: { wakeLock?: { request(type: "screen"): Promise<{ release(): Promise<void> }> } } | undefined = typeof navigator === "undefined" ? undefined : navigator, doc: Pick<Document, "addEventListener" | "removeEventListener" | "visibilityState"> | undefined = typeof document === "undefined" ? undefined : document): () => void {
   // The Android app's WebView has no reliable Wake Lock: its shell exposes a native keep-screen-on flag instead.
-  const native = (globalThis as unknown as { BurrataAndroid?: { keepScreenOn?: (on: boolean) => void } }).BurrataAndroid;
-  const setNative = (on: boolean) => { try { native?.keepScreenOn?.(on); } catch { /* the bridge is gone: nothing to hold */ } };
+  const setNative = (on: boolean) => { void androidCall("keepScreenOn", [on]); };
   setNative(true);
   if (!nav?.wakeLock || !doc) return () => setNative(false);
   let sentinel: { release(): Promise<void> } | null = null;

@@ -5,12 +5,8 @@
  * app storage and hands back that path (for `inspect_backup`); saving copies the newest backup out to a document the
  * person created (Storage Access Framework), so a backup survives an uninstall.
  */
-type Bridge = {
-  pickBackupFile?: () => void;
-  saveBackupFile?: (fileName: string) => void;
-};
-type Host = {
-  BurrataAndroid?: Bridge;
+import { androidCall, androidPort, type AndroidHost } from "./android-bridge";
+type Host = AndroidHost & {
   __burrataBackupPicked?: (result: string) => void;
   __burrataBackupSaved?: (result: string) => void;
 };
@@ -18,11 +14,11 @@ type Host = {
 const MINUTES = 60_000;
 
 export function androidBackupPickerAvailable(host: Host = globalThis as unknown as Host): boolean {
-  return typeof host.BurrataAndroid?.pickBackupFile === "function";
+  return androidPort(host) !== undefined;
 }
 
 export function androidBackupSaveAvailable(host: Host = globalThis as unknown as Host): boolean {
-  return typeof host.BurrataAndroid?.saveBackupFile === "function";
+  return androidPort(host) !== undefined;
 }
 
 /** Result the shell sends back: `{path}` on success, `{}` when cancelled, `{error}` when it failed. */
@@ -38,7 +34,7 @@ function parseResult(raw: string): { path?: string; label?: string; error?: stri
 function roundTrip(
   host: Host,
   callback: "__burrataBackupPicked" | "__burrataBackupSaved",
-  start: () => void,
+  start: () => Promise<unknown>,
   timeoutMs: number,
 ): Promise<{ path?: string; label?: string; error?: string }> {
   return new Promise((resolve, reject) => {
@@ -51,13 +47,12 @@ function roundTrip(
       host[callback] = undefined;
       resolve(parseResult(raw));
     };
-    try {
-      start();
-    } catch (error) {
+    void start().then((ok) => {
+      if (ok || !host[callback]) return;
       clearTimeout(timer);
       host[callback] = undefined;
-      reject(error);
-    }
+      reject(new Error("File picker unavailable"));
+    });
   });
 }
 
@@ -67,7 +62,7 @@ function roundTrip(
  */
 export async function pickAndroidBackupFile(host: Host = globalThis as unknown as Host, timeoutMs = 10 * MINUTES): Promise<string | null> {
   if (!androidBackupPickerAvailable(host)) throw new Error("The backup picker is not available here");
-  const result = await roundTrip(host, "__burrataBackupPicked", () => host.BurrataAndroid!.pickBackupFile!(), timeoutMs);
+  const result = await roundTrip(host, "__burrataBackupPicked", () => androidCall("pickBackupFile", [], androidPort(host)), timeoutMs);
   if (result.error) throw new Error(result.error);
   return result.path ? result.path : null;
 }
@@ -78,7 +73,7 @@ export async function pickAndroidBackupFile(host: Host = globalThis as unknown a
  */
 export async function saveAndroidBackupFile(fileName = "", host: Host = globalThis as unknown as Host, timeoutMs = 10 * MINUTES): Promise<string | null> {
   if (!androidBackupSaveAvailable(host)) throw new Error("Saving a backup file is not available here");
-  const result = await roundTrip(host, "__burrataBackupSaved", () => host.BurrataAndroid!.saveBackupFile!(fileName), timeoutMs);
+  const result = await roundTrip(host, "__burrataBackupSaved", () => androidCall("saveBackupFile", [fileName], androidPort(host)), timeoutMs);
   if (result.error) throw new Error(result.error);
   return result.label ? result.label : null;
 }

@@ -1,27 +1,19 @@
+import { androidCall, androidPort, type AndroidPort } from "./android-bridge";
 /** True inside the Android app (the shell sets this flag and injects the `BurrataAndroid` bridge). */
 export const inAndroidApp = (host: { __BURRATA_NATIVE_OUTPUT__?: boolean } = globalThis as never): boolean =>
   host.__BURRATA_NATIVE_OUTPUT__ === true;
 
-type RemoteBridge = {
-  connectRemote?: (link: string) => string;
-  /** Open the camera scanner; the text of the QR code arrives through `window.__burrataQrScanned`. */
-  scanQr?: () => void;
-  remoteInfo?: () => string;
-  forgetRemote?: () => void;
-};
-const bridge = (): RemoteBridge | undefined => (globalThis as { BurrataAndroid?: RemoteBridge }).BurrataAndroid;
-
-export const remoteConnectAvailable = (b: RemoteBridge | undefined = bridge()): boolean => typeof b?.connectRemote === "function";
+export const remoteConnectAvailable = (b: AndroidPort | undefined = androidPort()): boolean => typeof b?.postMessage === "function";
 
 type Callbacks = {
   __burrataQrScanned?: (result: { text?: string; error?: string }) => void;
 };
 const host = (): Callbacks => globalThis as unknown as Callbacks;
 
-export const scanAvailable = (b: RemoteBridge | undefined = bridge()): boolean => typeof b?.scanQr === "function";
+export const scanAvailable = (b: AndroidPort | undefined = androidPort()): boolean => typeof b?.postMessage === "function";
 
 /** Scan a pairing QR code with the camera. Resolves with its text, or null when cancelled. */
-export function scanPairingQr(b: RemoteBridge | undefined = bridge(), timeoutMs = 120_000): Promise<string | null> {
+export function scanPairingQr(b: AndroidPort | undefined = androidPort(), timeoutMs = 120_000): Promise<string | null> {
   return new Promise((resolve, reject) => {
     if (!scanAvailable(b)) return reject(new Error("Scanning is not available here"));
     const done = () => { clearTimeout(timer); host().__burrataQrScanned = undefined; };
@@ -31,7 +23,7 @@ export function scanPairingQr(b: RemoteBridge | undefined = bridge(), timeoutMs 
       if (result.error) reject(new Error(result.error));
       else resolve(result.text ? result.text : null);
     };
-    try { b!.scanQr!(); } catch (error) { done(); reject(error instanceof Error ? error : new Error(String(error))); }
+    void androidCall("scanQr", [], b).then((ok) => { if (!ok) { done(); reject(new Error("Scanner unavailable")); } });
   });
 }
 
@@ -56,8 +48,9 @@ export function parseRemoteLink(text: string): { address: string; code: string; 
 }
 
 /** Ask the shell to open another Burrata server (it pins the certificate, then pairs). Returns an error message or "". */
-export function connectRemote(link: string, b: RemoteBridge | undefined = bridge()): string {
+export async function connectRemote(link: string, b: AndroidPort | undefined = androidPort()): Promise<string> {
   if (!remoteConnectAvailable(b)) return "Connecting to another Burrata is not available here";
   if (!parseRemoteLink(link)) return "Paste the pairing link from the other Burrata (burrata://pair?... or https://...#pair=CODE)";
-  return b!.connectRemote!(link.trim()) || "";
+  const result = await androidCall("connectRemote", [link.trim()], b);
+  return typeof result === "string" ? result : "Connecting to another Burrata is not available here";
 }

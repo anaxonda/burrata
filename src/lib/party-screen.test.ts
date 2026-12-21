@@ -1,3 +1,4 @@
+import { mockAndroidPort } from "./mock-android-port";
 import { describe, expect, it, vi } from "vitest";
 import { activeSyncedLine, canControlParty, cleanSyncedLines, keepScreenAwake, partyIsEmpty, plainLink, progressFraction, remainingText, screenLayout } from "./party-screen";
 
@@ -45,7 +46,7 @@ describe("party screen helpers", () => {
   });
   it("also asks the Android shell to keep the screen on, and lets go on leave", () => {
     const keepScreenOn = vi.fn();
-    (globalThis as unknown as { BurrataAndroid?: unknown }).BurrataAndroid = { keepScreenOn };
+    (globalThis as unknown as { BurrataAndroid?: unknown }).BurrataAndroid = mockAndroidPort({ keepScreenOn });
     try {
       const stop = keepScreenAwake({}, undefined);
       expect(keepScreenOn).toHaveBeenLastCalledWith(true);
