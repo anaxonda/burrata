@@ -494,3 +494,9 @@ Set the download daemon's music directory to the existing music library before e
 
 - Guest tool admission uses the existing RATE_LIMITED error. A future optional retry delay would let clients back off until the current window ends. A concurrency refusal has no predictable retry time.
 - EventScope supplies filtering and revocation behavior. A stable opaque guest identifier would let the event router allocate per-guest slots within its shared stream cap without retaining credentials.
+
+## Native stream waveform diagnostics (2026-12-21)
+
+- When a successful `get_playback_waveform` snapshot has no `ahead`, its optional `aheadReason` reports `not-eligible` (no registered job or a nonzero range start), `duration-mismatch` (at least one second), `disabled`, `no-demand`, `pending` (eligible but no preview published yet), or `unavailable` (internal state inaccessible). The observed waveform's `reason` still describes consumed audio only. A published preview takes precedence, even after demand expires.
+- FFmpeg owns its network input. Its incomplete preview covers PCM decoded for the playback queue while demand is active. Gaps are possible and it cannot certify whole-track analysis. The API still lacks a decoder-specific progress or terminal status for a job that stays pending.
+- The handler uses the current generation and 1,200 observed bins regardless of requested `generation` and `binCount`. Compare the returned generation with playback and use the returned array lengths. Preview bins have their own scale.

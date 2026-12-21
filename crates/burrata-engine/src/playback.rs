@@ -4979,9 +4979,7 @@ impl PlaybackService {
         let tap = self.inner.output.tap();
         let mut result =
             tap.waveform_snapshot_range(generation, start_seconds, duration_seconds, 1200)?;
-        if start_seconds == 0.0 {
-            result.ahead = tap.ahead.preview(generation, duration_seconds);
-        }
+        tap.ahead.attach(&mut result, start_seconds);
         Ok(result)
     }
 

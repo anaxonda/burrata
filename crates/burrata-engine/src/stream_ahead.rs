@@ -211,13 +211,49 @@ impl Slots {
         }
         Some(Arc::downgrade(job))
     }
-    pub fn preview(&self, generation: u64, duration: f64) -> Option<Preview> {
-        let slots = self.0.lock().ok()?;
-        let job = slots
+    pub fn attach(&self, result: &mut crate::pcm_tap::ObservedWaveform, start: f64) {
+        match self.lookup(result.generation, start, result.duration_seconds, demand()) {
+            Ok(preview) => result.ahead = Some(preview),
+            Err(reason) => result.ahead_reason = Some(reason),
+        }
+    }
+
+    fn lookup(
+        &self,
+        generation: u64,
+        start: f64,
+        duration: f64,
+        views: &Demand,
+    ) -> Result<Preview, &'static str> {
+        if start != 0.0 {
+            return Err("not-eligible");
+        }
+        let job = self
+            .0
+            .lock()
+            .map_err(|_| "unavailable")?
             .iter()
-            .find(|s| s.generation == generation && (s.duration - duration).abs() < 1.0)?;
-        let result = job.preview.lock().ok()?.clone();
-        result
+            .find(|s| s.generation == generation)
+            .cloned()
+            .ok_or("not-eligible")?;
+        if (job.duration - duration).abs() >= 1.0 {
+            return Err("duration-mismatch");
+        }
+        if let Some(preview) = job.preview.lock().map_err(|_| "unavailable")?.clone() {
+            return Ok(preview);
+        }
+        if job.manager.upgrade().is_some_and(|m| !m.ahead_enabled()) {
+            return Err("disabled");
+        }
+        if !views.active(Instant::now()) {
+            return Err("no-demand");
+        }
+        Err("pending")
+    }
+
+    #[cfg(test)]
+    pub fn preview(&self, generation: u64, duration: f64) -> Option<Preview> {
+        self.lookup(generation, 0., duration, demand()).ok()
     }
 }
 
@@ -1284,6 +1320,52 @@ mod tests {
         cancel.store(true, Ordering::Release);
         demand.wake();
         worker.join().unwrap();
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn stream_ahead_waveform_explains_absence() {
+        let tap = crate::pcm_tap::PcmTap::new();
+        let mut writer = tap.writer(7, 48000, 2);
+        for i in 1..=9600 {
+            writer.push_with_position(0.25, Some(i as f64 / 96000.));
+        }
+        let snapshot = tap.waveform_snapshot(7, 32., 200).unwrap();
+        let response = |start| {
+            let mut result = snapshot.clone();
+            tap.ahead.attach(&mut result, start);
+            serde_json::to_value(result).unwrap()
+        };
+        assert_eq!(response(0.)["aheadReason"], "not-eligible");
+        let dir = tempfile::tempdir().unwrap();
+        let store = Arc::new(crate::open_test_store(&dir.path().join("library.sqlite")).unwrap());
+        let manager = ObservedAnalysis::new(store.clone());
+        tap.ahead.register(
+            7,
+            "fixture",
+            resource(),
+            34.,
+            Arc::downgrade(&manager),
+            None,
+        );
+        assert_eq!(response(0.)["aheadReason"], "duration-mismatch");
+        tap.ahead.register(
+            7,
+            "fixture",
+            resource(),
+            32.,
+            Arc::downgrade(&manager),
+            None,
+        );
+        assert_eq!(response(1.)["aheadReason"], "not-eligible");
+        let views = Demand::default();
+        assert_eq!(tap.ahead.lookup(7, 0., 32., &views), Err("no-demand"));
+        views.set("fixture", true, Instant::now());
+        assert_eq!(tap.ahead.lookup(7, 0., 32., &views), Err("pending"));
+        let mut settings = store.settings().unwrap();
+        settings.analyze_streams_ahead = false;
+        store.save_settings(&settings).unwrap();
+        assert_eq!(response(0.)["aheadReason"], "disabled");
+        assert!(response(0.).get("ahead").is_none());
     }
 
     #[test]

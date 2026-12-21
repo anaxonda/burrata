@@ -6369,9 +6369,16 @@ pub(crate) mod tests {
                 output.next();
             }
             let played = playback.samples.load(Ordering::Relaxed) as f64 / 96000.;
-            if let Some(preview) = tap.ahead.preview(71, 370.) {
-                let value = serde_json::to_value(preview).unwrap();
-                let bins = value["bins"].as_array().unwrap();
+            if let Ok(mut snapshot) = tap.waveform_snapshot(71, 370., 200) {
+                tap.ahead.attach(&mut snapshot, 0.);
+                if snapshot.ahead.is_none() {
+                    thread::sleep(Duration::from_millis(5));
+                    continue;
+                }
+                let value = serde_json::to_value(snapshot).unwrap();
+                assert!(value.get("aheadReason").is_none());
+                assert_eq!(value["ahead"]["complete"], false);
+                let bins = value["ahead"]["bins"].as_array().unwrap();
                 found = played > 0.
                     && bins
                         .iter()
