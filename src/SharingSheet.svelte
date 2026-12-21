@@ -30,9 +30,14 @@
   .sheet-content :global(.permission-group > label) { display: flex; align-items: center; justify-content: space-between; gap: 0.6rem; padding: 0.6rem 0.7rem; min-height: 44px; margin: 0; font-size: 0.85rem; background: var(--raised); border-radius: 8px; margin-bottom: 0.35rem; }
   .sheet-content :global(.permission-group > label select), .sheet-content :global(.permission-group > label input[type="text"]) { min-width: 0; max-width: 58%; }
   .sheet-content :global(.permission-group input[type="checkbox"]) { flex: none; accent-color: var(--accent); }
-  h3 { margin: 0; }
+  h3 { margin: 0; min-width: 0; font-size: 18px; line-height: 1.25; }
   .sheet-content { padding: 1rem; display: grid; gap: 0.8rem; overflow-wrap: anywhere; }
   @media (max-width: 600px) {
+    /* Same rhythm as the other phone sheets: 18px title, 48px rows, full-width 44px footer buttons. */
+    header .icon-button { width: 44px; min-height: 44px; }
+    .sheet-content :global(.permission-group > summary) { min-height: 48px; padding-block: 0.35rem; font-size: 15px; }
+    footer :global(button) { flex: 1 1 0; min-height: 44px; }
+    footer :global(small) { flex: 1 1 100%; }
     dialog { margin: auto 0 0; width: 100%; max-width: 100%; border-radius: 14px 14px 0 0; padding-bottom: var(--sai-bottom); }
   }
 </style>

@@ -2631,12 +2631,12 @@ select optgroup {
 }
 
 /* Settings: keep source policies together and secondary configuration quiet. */
-.settings { width:100%; min-width:0; max-width: 1100px; padding-top: 16px; container-type:inline-size;container-name:settings-pane; }
+.settings { width:100%; min-width:0; max-width: 1240px; padding-top: 16px; container-type:inline-size;container-name:settings-pane; }
 /* Settings: category rail on the left, content on the right (wide); a single column on narrow panes and on phone, where
    the category list is its own home page and each category opens as a page. */
 .settings-layout { display: grid; grid-template-columns: 210px minmax(0, 1fr); gap: 8px 28px; align-items: start; }
 .settings-side { position: sticky; top: 0; min-width: 0; }
-.settings-content { min-width: 0; max-width: 820px; }
+.settings-content { min-width: 0; max-width: 920px; }
 @container settings-pane (max-width: 640px) {
   .settings-layout { grid-template-columns: minmax(0, 1fr); }
   .settings-side { position: static; }
@@ -2665,11 +2665,11 @@ select optgroup {
 .settings-advanced > summary { padding:15px 16px; cursor:pointer; font-size:12px; }
 .settings-advanced > summary > span { color:var(--muted); font-size:12px; margin-left:12px; }
 .settings-advanced > .tool-setup,.settings-advanced > .automation-settings { margin:0; padding:0 16px 16px; border:0; }
-.settings .automation-settings code { overflow-wrap:anywhere; font-size:11px; }
+.settings .automation-settings code { overflow-wrap:anywhere; font-size:12px; }
 @media(max-width:760px) { .settings-source-grid { grid-template-columns:minmax(0,1fr); } .settings-advanced > summary > span { display:block; margin:5px 0 0 16px; } }
 @container settings-pane (max-width: 640px) { .settings-grid { grid-template-columns:minmax(0,1fr); gap:12px; } .settings-source-grid { grid-template-columns:minmax(0,1fr); } .settings-advanced > summary > span { display:block; margin:5px 0 0 16px; } }
 .settings > .settings-card h2 { font-size:15px; color:var(--text); }
-.settings > .settings-card > p { font-size:11px; line-height:1.6; color:var(--muted); }
+.settings > .settings-card > p { font-size:12px; line-height:1.6; color:var(--muted); }
 .settings-basic-card > label + button { margin-top:0; }
 
 .release-onboarding {
@@ -2800,7 +2800,7 @@ body .shared-track-list .more-menu a:focus-visible {
 .settings-connections { display:contents; }
 .settings-connections[hidden] { display:none; }
 .settings-connections > .settings-card h2 { font-size:15px; }
-.settings-connections > .settings-card > p { font-size:11px; line-height:1.6; }
+.settings-connections > .settings-card > p { font-size:12px; line-height:1.6; }
 
 /* Settings groups share disclosure, row, label and control sizes. */
 .settings { --settings-heading-size: 1rem; --settings-text-size: .875rem; --settings-hint-size: .75rem; }
