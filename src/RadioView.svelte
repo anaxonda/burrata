@@ -640,8 +640,10 @@
 </script>
 
 <section class="radio-page" aria-label="Radio">
-  <header class="page-heading"><div class="station-identity">
-    {@render mobileBack?.()}
+  <header class="page-heading" class:station-hero={Boolean(mobileBack && selectedStation)}>
+    {#if mobileBack && selectedStation}<div class="hero-back">{@render mobileBack()}</div>{/if}
+    <div class="station-identity">
+    {#if !selectedStation}{@render mobileBack?.()}{/if}
     {#if selectedStation}
       {#key `${selectedStation.id}:${selectedStationFavicon}`}
         <StationArtwork src={selectedStationFavicon} onImageError={() => void recoverStationArtwork()} alt="" fallbackLabel={`${selectedStation.name} station artwork`} imageClass="station-favicon" placeholderClass="station-art-placeholder" />
