@@ -2427,7 +2427,7 @@ import { compareTrackText } from "./lib/track-sort";
         </button>
       {/snippet}
       {#snippet bioSection()}
-        {#if shownProfile?.biography}<section class="artist-biography" aria-label="Artist biography"><h3>Biography {#if shownProfile.biographySource}<small>· {shownProfile.biographySource}</small>{/if}{#if profile?.aliases.length}<details class="alias-disclosure"><summary>Also known as · {profile.aliases.length} ▾</summary><ul>{#each profile.aliases as alias (alias)}<li>{alias}</li>{/each}</ul></details>{/if}{#if biographyChoices.options.length > 1 && biographyChoices.selected}<select class="quiet-source-select" aria-label="Biography source" value={biographyChoices.selected.source} onchange={(event) => chooseSource("biography", event.currentTarget.value)}>{#each biographyChoices.options as option (option.source)}<option value={option.source}>{artistSourceLabel(option.source)}</option>{/each}</select>{/if}{#if wikipediaPage}<a class="wikipedia-link" href={wikipediaPage} target="_blank" rel="noopener noreferrer">Wikipedia ↗</a>{/if}</h3>
+        {#if shownProfile?.biography}<section class="artist-biography" aria-label="Artist biography"><h3>Biography {#if shownProfile.biographySource}<small>· {shownProfile.biographySource}</small>{/if}{#if biographyChoices.options.length > 1 && biographyChoices.selected}<select class="quiet-source-select" aria-label="Biography source" value={biographyChoices.selected.source} onchange={(event) => chooseSource("biography", event.currentTarget.value)}>{#each biographyChoices.options as option (option.source)}<option value={option.source}>{artistSourceLabel(option.source)}</option>{/each}</select>{/if}{#if wikipediaPage}<a class="wikipedia-link" href={wikipediaPage} target="_blank" rel="noopener noreferrer">Wikipedia ↗</a>{/if}</h3>{#if profile?.aliases.length}<p class="alias-line">Also known as {profile.aliases.join(" · ")}</p>{/if}
           <p class="bio" bind:this={bioElement} class:preview={!bioExpanded}
             style:overflow={bioExpanded ? "visible" : "clip"}
             style:max-height="none">{#each biographySegments(shownProfile.biography, shownProfile.biographySource, mergeBiographyEntities(shownProfile.biographyEntities, resolvedBiography && resolvedBiography.id === biographyResolution ? resolvedBiography.names : null)) as segment}{#if segment.url}<a href={segment.url} class:unresolved={segment.unnamed}
@@ -2828,10 +2828,7 @@ import { compareTrackText } from "./lib/track-sort";
   .rel-chip { display: inline-flex; align-items: center; gap: .4rem; padding: 0; background: transparent; border: 0; color: inherit; min-height: 0; text-align: start; }
   button.rel-chip:hover .rel-name { text-decoration: underline; }
   .rel-avatar { display: grid; place-items: center; width: 24px; height: 24px; border-radius: 50%; background: var(--surface); font-size: .72rem; flex: none; }
-  .alias-disclosure { display:inline-block; position:relative; font-size:.8em; font-weight:400; color:var(--muted,inherit); margin-inline:.4em; }
-  .alias-disclosure > summary { cursor:pointer; list-style:none; }
-  .alias-disclosure > summary::-webkit-details-marker { display:none; }
-  .alias-disclosure ul { position:absolute; z-index:5; margin:.3em 0 0; padding:.4em .7em; list-style:none; min-width:12em; background:var(--panel,var(--surface)); border:1px solid var(--border,#383d43); border-radius:8px; box-shadow:0 6px 20px rgba(0,0,0,.35); color:var(--text); }
+  .alias-line { margin:0 0 .5rem; color:var(--muted); font-size:.82rem; }
   .photo-source { display:inline-flex; align-items:center; background:color-mix(in srgb,var(--base) 70%,transparent); border-radius:6px; padding:0 .3em; font-size:.8rem; }
   .quiet-source-select { font:inherit; font-weight:400; font-size:.8em; color:var(--muted,inherit); background:transparent; border:0; padding:0 .2em; min-height:0; cursor:pointer; }
   .linked-provider-icons { display:flex; flex-wrap:wrap; gap:.35rem; margin-top:.35rem; }

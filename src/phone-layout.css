@@ -132,6 +132,9 @@
 .app-shell.phone .library-view-tabs > *,
 .app-shell.phone nav.tabs > *,
 .app-shell.phone .section-switcher > * { flex: 0 0 auto; scroll-snap-align: start; white-space: nowrap; min-height: 44px; padding-inline: 16px; }
+/* The artist page's four tabs (Overview, Discography, Tracks, In library) fit a 390px phone without a clipped chip. */
+.app-shell.phone nav.tabs.section-switcher { gap: 4px; padding-inline: 8px; }
+.app-shell.phone nav.tabs.section-switcher > * { flex: 1 0 auto; padding-inline: 9px; }
 
 /* ---- Card grids (library albums/artists/playlists, discographies, album search) -----------------------------
    2 columns on a phone, 3 from 560px (landscape), 4 from 840px. Explicit counts, never a minmax(190px) track that
