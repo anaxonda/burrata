@@ -4543,7 +4543,7 @@ describe("saved recording navigation", () => {
     expect(document.querySelector('main > header .header-actions > [aria-label="Analyze selected streaming sources"]')).toBeNull();
     expect(document.querySelector('main > header .header-actions > [aria-label="Analyze selected loudness"]')).toBeNull();
     expect([...document.querySelectorAll<HTMLButtonElement>("main > header .header-actions > button")]
-      .some((button) => button.textContent?.includes("New playlist"))).toBe(true);
+      .some((button) => button.textContent?.includes("New playlist"))).toBe(false);
     libraryOptions.querySelector("summary")!.click();
     expect(libraryOptions.querySelector('[aria-label="Analyze selected loudness"]')?.getAttribute("title"))
       .toContain("analysis does not rewrite audio");
@@ -7356,7 +7356,7 @@ describe("saved recording navigation", () => {
 
   it("closes the playlist picker on native Escape cancel and restores focus without changing a playlist", async () => {
     const instance=mount(App,{target:document.body});unmountApp=()=>{void unmount(instance);};await settle();
-    const returnTarget=document.querySelector<HTMLButtonElement>("main > header .header-actions > button")!;
+    const returnTarget=document.querySelector<HTMLElement>("main > header .header-library-tools > summary")!;
     // Keyboard user: focus return only applies after keyboard input (pointer input leaves nothing focused, see restore-focus.ts).
     document.dispatchEvent(new KeyboardEvent("keydown",{key:"Tab"}));
     returnTarget.focus();await chooseTrackAction("Add to playlist…");

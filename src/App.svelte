@@ -12312,10 +12312,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
       <div class="header-actions">
                 {#if phoneHomeShown}<button aria-label="Library settings" onclick={() => void phoneSettings()}><SettingsIcon size={22} /></button>{/if}
         {@render collectionTopPlay()}
-        {#if busy}<span class="busy">Working…</span>{/if}{#if !phone && view !== "directory-browser" && view !== "artist" && view !== "settings" && !searchRelease && !phoneHomeShown}<button
-          class="header-new-playlist" aria-label="New playlist" title="New playlist"
-          onclick={() => void createNewPlaylist()}><span class="header-new-playlist-label">＋ New playlist</span><span class="header-new-playlist-compact" aria-hidden="true">♫＋</span></button
-        >{/if}
+        {#if busy}<span class="busy">Working…</span>{/if}
         {#if view === "library" && !phone}
           <details use:dismissDetails class="library-tools header-library-tools"><summary class="dropdown-trigger" aria-label="Page options" title="Page options">Page options</summary><div class="dropdown-menu">{#if webFullscreen.kind !== "none"}<button class="dropdown-option" onclick={runWebFullscreen}>{documentFullscreen ? "Exit full screen" : "Full screen"}</button>{/if}<button class="dropdown-option" onclick={openPlaylistImport}>Import charts or playlists</button>
             {#if settings.playlistMirroringEnabled === false}

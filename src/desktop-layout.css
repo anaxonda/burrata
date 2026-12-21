@@ -365,13 +365,7 @@
   .app-shell > main > header .header-actions:has(.header-library-tools) {
     justify-content: flex-end;
   }
-  .app-shell > main > header:not(.playlist-header) .header-actions:has(> .header-new-playlist):not(:has(> :not(.header-new-playlist, .header-library-tools))) {
-    flex: 0 0 auto;
-    justify-content: flex-end;
-  }
-  .header-new-playlist { white-space: nowrap; }
 }
-.header-new-playlist-compact { display: none; }
 @container main-pane (max-width: 390px) {
   .app-shell > main > header:not(.playlist-header) {
     padding-inline: 10px;
@@ -387,18 +381,6 @@
   .app-shell > main > header:not(.playlist-header) .header-actions {
     column-gap: 6px;
   }
-  .app-shell > main > header:not(.playlist-header):has(> .header-actions > .header-new-playlist) > div:nth-child(2) {
-    flex-basis: 0;
-  }
-  .header-new-playlist {
-    display: grid;
-    place-items: center;
-    width: 34px;
-    min-height: 34px;
-    font-size: 14px;
-  }
-  .header-new-playlist-label { display: none; }
-  .header-new-playlist-compact { display: inline; }
 }
 
 

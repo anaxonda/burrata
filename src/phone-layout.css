@@ -116,8 +116,6 @@
 .app-shell.phone .navigation-controls button[aria-label="Go forward"],
 .app-shell.phone .navigation-controls .open-workspace-tab { display: none; }
 .app-shell.phone .header-actions { flex: none; gap: 6px; flex-wrap: nowrap; }
-.app-shell.phone .header-new-playlist .header-new-playlist-label { display: none; }
-.app-shell.phone .header-new-playlist .header-new-playlist-compact { display: inline; }
 .app-shell.phone .header-actions .busy { display: none; }
 /* Library tabs and artist-page tabs: one horizontally scrollable row of chips. */
 .app-shell.phone .library-view-tabs,
@@ -577,7 +575,6 @@ html:has(.app-shell.phone) { -webkit-text-size-adjust: 100%; text-size-adjust: 1
 .app-shell.phone .phone-library-heading select { position: absolute; inset: 0; width: 100%; opacity: 0; font-size: 16px; }
 .app-shell.phone .phone-library-heading:focus-within { outline: 2px solid var(--accent); }
 .app-shell.phone > main > header, .app-shell.phone .queue-header { user-select: none; -webkit-touch-callout: none; }
-.app-shell.phone > main > header:has(.phone-library-heading) .header-new-playlist,
 .app-shell.phone .phone-page-list { flex: 1; min-height: 0; overflow-y: auto; overflow-x: hidden; padding: 0 12px; }
 /* Long playlist and station names wrap inside the row; the count stays visible at the right. */
 .app-shell.phone .phone-page-list > button > span { flex: 1 1 0; min-width: 0; white-space: normal; overflow-wrap: anywhere; }
@@ -656,7 +653,6 @@ html:has(.app-shell.phone) { -webkit-text-size-adjust: 100%; text-size-adjust: 1
 .app-shell.phone > main:has(> .search-panel) > header:not(:has(.header-actions > *)) { display: none; }
 .app-shell.phone > main:has(> .search-panel) > header > div:nth-child(2) { display: none; }
 .app-shell.phone > main > header .header-actions { margin-inline-start: auto; }
-.app-shell.phone > main > header .header-new-playlist svg { display: block; }
 .app-shell.phone .search-panel .source-results { gap: 4px; padding-block: 0; }
 .app-shell.phone .search-panel .source-group > header { padding-block: 3px; }
 
