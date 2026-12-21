@@ -4,6 +4,10 @@ use super::*;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
+type Present = std::sync::Arc<std::collections::HashSet<String>>;
+pub(super) type PresenceSlot =
+    std::sync::Arc<Mutex<Option<(std::time::Instant, (i64, i64), Present)>>>;
+
 const LIBRARY_PROJECTION_REVISION: i64 = 10;
 const ARTIST_COMBINATION_PREFIX: &str = "artist:combination:";
 const ALBUM_COVER_PREFIX: &str = "album:cover:";
@@ -2353,23 +2357,39 @@ impl Store {
         )
     }
 
-    /// Recordings of one entity whose local file exists. The file checks run
-    /// without the connection lock, and concurrent requests for the same
-    /// entity (the pages of one playback action) share a single disk check:
-    /// a caller that waited for another's check which began after it arrived
-    /// reuses that result. A later, sequential call always checks again.
-    fn entity_present_recordings(
-        &self,
-        id: &str,
-    ) -> Result<std::sync::Arc<std::collections::HashSet<String>>> {
-        type Present = std::sync::Arc<std::collections::HashSet<String>>;
-        type Slot = std::sync::Arc<Mutex<Option<(std::time::Instant, Present)>>>;
-        static SLOTS: std::sync::OnceLock<Mutex<HashMap<(String, String), Slot>>> =
-            std::sync::OnceLock::new();
-        let started = std::time::Instant::now();
-        let (key, paths) = {
+    /// Serialize checks per entity, never holding the writer during disk I/O.
+    /// Sequential pages may reuse a result for one second. SQLite total_changes
+    /// includes our temporary page rows, so count projection invalidations
+    /// separately on this writer and use data_version for other connections.
+    fn entity_present_recordings(&self, id: &str) -> Result<Present> {
+        let slot = {
+            let mut slots = self
+                .entity_presence
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            if slots.len() >= 16 && !slots.contains_key(id) {
+                slots.retain(|_, slot| std::sync::Arc::strong_count(slot) > 1);
+            }
+            slots.entry(id.to_owned()).or_default().clone()
+        };
+        let mut done = slot.lock().unwrap_or_else(|e| e.into_inner());
+        let (version, paths) = {
             let conn = self.lock_connection()?;
             refresh_or_serve_previous(self.hooks.as_ref(), &conn)?;
+            conn.execute_batch("CREATE TEMP TABLE IF NOT EXISTS presence_revision AS SELECT 0 AS n;
+                CREATE TEMP TRIGGER IF NOT EXISTS presence_dirty AFTER UPDATE ON main.library_entity_state
+                BEGIN UPDATE presence_revision SET n=n+1; END;").map_err(err)?;
+            let version = (
+                conn.query_row("SELECT n FROM presence_revision", [], |r| r.get(0))
+                    .map_err(err)?,
+                conn.query_row("PRAGMA main.data_version", [], |r| r.get(0))
+                    .map_err(err)?,
+            );
+            if let Some((at, previous, present)) = done.as_ref() {
+                if *previous == version && at.elapsed() < std::time::Duration::from_secs(1) {
+                    return Ok(present.clone());
+                }
+            }
             let kind = if id.starts_with("artist:") {
                 "artist"
             } else {
@@ -2382,38 +2402,18 @@ impl Store {
             // Only this entity's recordings are checked on disk, not every local file of the library.
             let candidates = "SELECT l2.recording_id FROM library_entity_tracks t2 JOIN catalog_listings l2 ON l2.id=t2.listing_id WHERE t2.entity_id=?1 UNION SELECT t3.listing_id FROM library_entity_tracks t3 WHERE t3.entity_id=?1";
             let paths=conn.prepare(&format!("SELECT recording_id,path FROM local_assets WHERE recording_id IN ({candidates}) UNION ALL SELECT b.catalog_listing_id,a.path FROM library_local_album_tracks b JOIN local_assets a ON a.id=b.asset_id AND a.hash=b.file_hash WHERE b.catalog_listing_id IN ({candidates})")).map_err(err)?.query_map([&id],|r|Ok((r.get::<_,String>(0)?,r.get::<_,String>(1)?))).map_err(err)?.collect::<rusqlite::Result<Vec<_>>>().map_err(err)?;
-            ((conn.path().unwrap_or_default().to_owned(), id), paths)
+            (version, paths)
         };
-        let slots = SLOTS.get_or_init(Default::default);
-        let slot: Slot = slots
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .entry(key.clone())
-            .or_default()
-            .clone();
-        let present = {
-            let mut done = slot.lock().unwrap_or_else(|e| e.into_inner());
-            match done.as_ref() {
-                Some((at, present)) if *at >= started => present.clone(),
-                _ => {
-                    let present: Present = std::sync::Arc::new(
-                        paths
-                            .into_iter()
-                            .filter(|(_, path)| {
-                                burrata_core::local_source::is_file_without_host(Path::new(path))
-                            })
-                            .map(|(recording, _)| recording)
-                            .collect(),
-                    );
-                    *done = Some((std::time::Instant::now(), present.clone()));
-                    present
-                }
-            }
-        };
-        let mut map = slots.lock().unwrap_or_else(|e| e.into_inner());
-        if std::sync::Arc::strong_count(&slot) <= 2 {
-            map.remove(&key);
-        }
+        let present: Present = std::sync::Arc::new(
+            paths
+                .into_iter()
+                .filter(|(_, path)| {
+                    burrata_core::local_source::is_file_without_host(Path::new(path))
+                })
+                .map(|(recording, _)| recording)
+                .collect(),
+        );
+        *done = Some((std::time::Instant::now(), version, present.clone()));
         Ok(present)
     }
 
@@ -2683,6 +2683,16 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let store = Store::open_for_test(&dir.path().join("library.sqlite")).unwrap();
         (dir, store)
+    }
+
+    #[test]
+    fn rr6_sequential_presence_reused_until_mutation() {
+        let (_dir, store) = db();
+        let check = || store.entity_present_recordings("artist:fixture").unwrap();
+        let first = check();
+        assert!(std::sync::Arc::ptr_eq(&first, &check()));
+        upsert_track(&store.lock_connection().unwrap(), &track("new"), true).unwrap();
+        assert!(!std::sync::Arc::ptr_eq(&first, &check()));
     }
 
     #[test]

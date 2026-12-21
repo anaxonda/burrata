@@ -268,6 +268,7 @@ fn reject_asset_path_owner(owner: Option<&str>, recording_id: &str) -> Result<()
 }
 
 pub struct Store {
+    entity_presence: Mutex<HashMap<String, library::PresenceSlot>>,
     playback_settings: std::sync::RwLock<Option<Settings>>,
     pub playlist_incremental: Mutex<crate::playlist_incremental::Cache>,
     change_feed: Mutex<crate::change_feed::Ring>,
@@ -1940,6 +1941,7 @@ impl Store {
             .map(|path| PathBuf::from(format!("{path}-wal")));
         let store = Self {
             wal_path,
+            entity_presence: Default::default(),
             playback_settings: std::sync::RwLock::new(None),
             playlist_incremental: Mutex::new(crate::playlist_incremental::Cache::default()),
             change_feed: Mutex::new(crate::change_feed::Ring::default()),
