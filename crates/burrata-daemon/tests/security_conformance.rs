@@ -9,7 +9,7 @@
 //! * `seeded_secrets_*`: no seeded secret in any response a control or guest credential can read,
 //!   or in a created backup.
 //! * `websocket_*`: message size and connection caps over a real socket.
-#![cfg(not(windows))]
+#![cfg(unix)]
 use burrata_daemon::{
     remote::{guest_allows, is_catastrophic},
     start,
@@ -395,6 +395,51 @@ async fn every_route_enforces_its_status_without_credentials_as_a_guest_and_as_a
             matches!(status, 400 | 401 | 403 | 404 | 422 | 429) && !cookie,
             "{path}: {status}"
         );
+    }
+    // The loopback listener's extra routes: token management needs the full discovery token, the
+    // media-server relays need an unguessable 32-hex lease and refuse browser (Origin) requests.
+    let loop_url = |path: &str| format!("http://{}{path}", net.daemon.addr);
+    let plain = Client::new();
+    let tokens = |bearer: Option<&str>| {
+        let mut request = plain.get(loop_url("/v1/tokens"));
+        if let Some(bearer) = bearer {
+            request = request.bearer_auth(bearer);
+        }
+        request.send()
+    };
+    assert_eq!(tokens(None).await.unwrap().status(), 401);
+    assert_eq!(
+        tokens(Some(&net.daemon.tokens.read_only))
+            .await
+            .unwrap()
+            .status(),
+        403
+    );
+    assert_eq!(tokens(Some(&net.guest)).await.unwrap().status(), 401);
+    assert_eq!(
+        tokens(Some(&net.daemon.tokens.full))
+            .await
+            .unwrap()
+            .status(),
+        200
+    );
+    for relay in ["subsonic-audio", "jellyfin-audio"] {
+        for (path, origin) in [
+            (format!("/{relay}/{}", "0".repeat(32)), false),
+            (format!("/{relay}/not-a-lease"), false),
+            (format!("/{relay}/{}", "0".repeat(32)), true),
+        ] {
+            let mut request = plain.get(loop_url(&path));
+            if origin {
+                request = request.header("origin", "http://evil.example");
+            }
+            let response = request.send().await.unwrap();
+            let status = response.status().as_u16();
+            assert!(
+                matches!(status, 404 | 401 | 403 | 410),
+                "{path} origin={origin}: {status}"
+            );
+        }
     }
     // Loopback-only management routes are not mounted on the network listener.
     for (method, path) in LOOPBACK_ONLY_ROUTES {
@@ -789,9 +834,13 @@ async fn file_routes_browse_and_index_never_leave_an_indexed_root() {
     // Positive control first: the real file is indexed (so the absence below is the symlink rule).
     let mut tracks = String::new();
     for _ in 0..40 {
-        tracks = full_call(&net, "list_tracks", json!({"limit": 200}))
-            .await
-            .to_string();
+        tracks = full_call(
+            &net,
+            "list_tracks_page",
+            json!({"limit": 200, "availability": "all"}),
+        )
+        .await
+        .to_string();
         if tracks.contains("inside") {
             break;
         }
