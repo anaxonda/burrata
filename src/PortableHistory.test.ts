@@ -128,6 +128,8 @@ describe("PortableHistory", () => {
     target.querySelector(".advanced summary")!.dispatchEvent(new MouseEvent("click", { bubbles: true }));
     dialog.dispatchEvent(new MouseEvent("click", { bubbles: true, clientX: 30, clientY: 30 }));
     expect(onClose).not.toHaveBeenCalled();
+    // Focus returns to the opener only after keyboard use (restore-focus.ts); model a keyboard user.
+    document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
     const cancel = new Event("cancel", { cancelable: true });
     dialog.dispatchEvent(cancel);
     expect(cancel.defaultPrevented).toBe(true);

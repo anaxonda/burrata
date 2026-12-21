@@ -1454,7 +1454,8 @@ function sortControl() {
     set value(id: string) { radio(id)!.click(); },
     get value() { return document.querySelector<HTMLElement>('[aria-label="Sort by"] [aria-checked="true"]')?.dataset.sort ?? ""; },
     dispatchEvent() { return true; },
-    querySelector(selector: string) { const node = radio(/value="(\w+)"/.exec(selector)![1]!); return node ? { get disabled() { return node.getAttribute("aria-disabled") === "true"; }, get textContent() { return node.textContent; } } : null; },
+    // Unavailable fields are not listed at all (hidden = disabled); the handle re-reads the live row so it follows re-renders.
+    querySelector(selector: string) { const id = /value="(\w+)"/.exec(selector)![1]!; return { get disabled() { const node = radio(id); return !node || node.getAttribute("aria-disabled") === "true"; }, get textContent() { return radio(id)?.textContent ?? "unavailable"; } }; },
   } as unknown as HTMLSelectElement;
 }
 
