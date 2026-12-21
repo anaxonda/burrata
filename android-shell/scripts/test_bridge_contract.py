@@ -38,18 +38,17 @@ class BridgeContract(unittest.TestCase):
         source = (MAIN / "java/org/burrata/discovery/MainActivity.kt").read_text()
         body = source.split("inner class FolderBridge", 1)[1].split("private data class PartyBars", 1)[0]
         methods = dict(re.findall(r"^    fun (\w+)(.*?)(?=^    fun |\Z)", body, re.M | re.S))
-        dispatch = re.findall(r'"(\w+)" -> bridge\.(\w+)\(', source)
+        dispatch = re.findall(r'"(\w+)" -> (?:\{ )?bridge\.(\w+)\(', source)
         self.assertCountEqual(dispatch, [(name, name) for name in methods])
-        guarded = {name for name, text in methods.items() if "remoteOrigin != null" in text}
-        self.assertEqual(guarded, {
-            "connectRemote", "scanQr", "forgetRemote", "outputRoute", "requestMic",
+        policy = (MAIN / "java/org/burrata/discovery/BridgeRequests.kt").read_text().split("fun remoteAllowed")[1]
+        allowed = set(re.findall(r'"(\w+)"', policy))
+        self.assertEqual(allowed, {"setBarsLight", "keepScreenOn", "remoteInfo", "forgetRemote"})
+        self.assertIn("else -> false", policy)
+        self.assertIn("remoteOrigin != null && !remoteAllowed(method)", source.split("val method = request")[1].split("val kind")[0])
+        self.assertEqual(set(methods) - allowed, {
+            "connectRemote", "scanQr", "outputRoute", "requestMic", "micAllowed", "batteryExempt",
             "requestBatteryExemption", "clearExportFolder", "pickLibraryFolder", "pickBackupFile", "saveBackupFile",
-            "pickFolder",
-        })
-        # Reachable from a paired remote page by design or with only cosmetic/read-only effect.
-        self.assertEqual(set(methods) - guarded, {
-            "setBarsLight", "keepScreenOn", "remoteInfo", "micAllowed", "batteryExempt",
-            "exportFolder",
+            "pickFolder", "exportFolder",
         })
         # Navigation: loopback daemon origin only (plus the pinned paired https host).
         self.assertIn('val origin = "http://$addr"', source)
@@ -66,6 +65,20 @@ class BridgeContract(unittest.TestCase):
         self.assertIn("fingerprint(view.certificate)", listener.split("when (")[0])
         self.assertIn("remoteVerified", listener)
         self.assertIn("remoteVerified = false", source.split("override fun onPageStarted")[1].split("inner.onPageStarted")[0])
+
+    def test_document_bound_results(self):
+        source = (MAIN / "java/org/burrata/discovery/MainActivity.kt").read_text()
+        self.assertNotRegex(source, r"__burrata(?:Backup|FolderPicked|QrScanned|MicResult)")
+        for start in ("override fun onPageStarted", "override fun onDestroy", "private fun installBridge"):
+            self.assertIn("requests.invalidate()", source.split(start)[1].split("    }")[0])
+        self.assertNotIn("result is Unit", source)
+        self.assertIn("activityResultRegistry.register", source)
+        self.assertIn("POST_NOTIFICATIONS), NOTIFICATION_REQUEST", source)
+        self.assertNotIn("override fun onRequestPermissionsResult", source)
+        self.assertIn("UUID.randomUUID()", source)
+        self.assertEqual(source.count("ui.post { request.finish(out) }"), 2)
+        self.assertIn('respond(failure("busy"))', source)
+        self.assertIn('respond(failure("refused"))', source)
 
     def test_declared_components(self):
         application = ET.parse(MAIN / "AndroidManifest.xml").find("application")
