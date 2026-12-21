@@ -78,13 +78,18 @@ export async function androidDownloadFolder(host: Host = window as unknown as Ho
   return typeof label === "string" ? label : "";
 }
 
+export type BatteryResult = "success" | "denied" | "busy" | "unavailable";
+
 /**
  * Long-running work (sharing on the network, long downloads) needs the OS not to doze the app.
  * Ask for the battery-optimisation exemption only at that moment, once the app is not exempt yet.
  */
-export async function requestBatteryExemptionIfNeeded(host: Host = window as unknown as Host): Promise<void> {
+export async function requestBatteryExemptionIfNeeded(host: Host = window as unknown as Host): Promise<BatteryResult> {
   const port = androidPort(host);
-  if (port && localAndroidControls() && await androidCall("batteryExempt", [], port) === false) {
-    await androidCall("requestBatteryExemption", [], port, 60_000);
-  }
+  if (!port || !localAndroidControls()) return "unavailable";
+  const exempt = await androidCall("batteryExempt", [], port);
+  const result = exempt === false ? await androidCall("requestBatteryExemption", [], port, 60_000) : exempt;
+  if (result === true) return "success";
+  if (result === false) return "denied";
+  return result && typeof result === "object" && "error" in result && result.error === "busy" ? "busy" : "unavailable";
 }
