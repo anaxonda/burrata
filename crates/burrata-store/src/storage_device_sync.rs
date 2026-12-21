@@ -9094,18 +9094,43 @@ mod tests {
             conn.execute("UPDATE track_bookmarks SET note=?1", [&old])
                 .unwrap();
         }
-        assert_eq!(
-            s.set_note("artist", "name:x", "X", "edited", None)
+        let edited = s.set_note("artist", "name:x", "X", "edited", None).unwrap();
+        let renamed = s.update_track_bookmark(&id, "new", "edited").unwrap();
+        assert_eq!((edited.conflict_count, renamed.conflict_count), (1, 1));
+        for (domain, id) in [(KIND_NOTE, edited.id), (KIND_BOOKMARK, id)] {
+            assert_eq!(
+                s.conflict_version(domain, &id, 0).unwrap(),
+                Some(old.clone())
+            );
+        }
+    }
+
+    #[test]
+    fn rr6_history_is_lazy() {
+        let (_dir, s) = open();
+        let id = s
+            .set_note("artist", "name:x", "X", "body", None)
+            .unwrap()
+            .id;
+        for i in 0..12 {
+            s.lock_connection()
                 .unwrap()
-                .conflict_texts,
-            vec![old.clone()]
-        );
-        assert_eq!(
-            s.update_track_bookmark(&id, "new", "edited")
-                .unwrap()
-                .conflict_texts,
-            vec![old]
-        );
+                .execute(
+                    "INSERT INTO sync_text_versions VALUES('note','artist|name:x',?1)",
+                    [format!("{i:02}")],
+                )
+                .unwrap();
+        }
+        let note = serde_json::to_value(s.get_note("artist", "name:x").unwrap().unwrap()).unwrap();
+        assert!(note.get("conflictTexts").is_none());
+        assert_eq!(note["conflictCount"], 12);
+        for i in 0..12 {
+            assert_eq!(
+                s.conflict_version(KIND_NOTE, &id, i).unwrap(),
+                Some(format!("{i:02}"))
+            );
+        }
+        assert_eq!(s.conflict_version(KIND_NOTE, &id, 12).unwrap(), None);
     }
 
     #[test]
@@ -9231,20 +9256,17 @@ mod tests {
         assert_eq!(bm.note.chars().count(), 4000);
         settle(&a, &b);
         for peer in [&a, &b] {
-            assert_eq!(
-                peer.get_note("artist", "name:x")
-                    .unwrap()
-                    .unwrap()
-                    .conflict_texts,
-                vec!["α".repeat(8000), "β".repeat(8000)]
-            );
-            assert_eq!(
-                peer.get_track_bookmark(&id)
-                    .unwrap()
-                    .unwrap()
-                    .conflict_texts,
-                vec!["α".repeat(4000), "β".repeat(4000)]
-            );
+            let note = peer.get_note("artist", "name:x").unwrap().unwrap();
+            let bm = peer.get_track_bookmark(&id).unwrap().unwrap();
+            assert_eq!((note.conflict_count, bm.conflict_count), (2, 2));
+            for (domain, id, n) in [(KIND_NOTE, note.id, 8000), (KIND_BOOKMARK, bm.id, 4000)] {
+                for (i, ch) in [(0, "α"), (1, "β")] {
+                    assert_eq!(
+                        peer.conflict_version(domain, &id, i).unwrap(),
+                        Some(ch.repeat(n))
+                    );
+                }
+            }
         }
         assert!(a
             .set_note("artist", "name:x", "X", &"z".repeat(8001), None)
@@ -9254,16 +9276,17 @@ mod tests {
             .is_err());
         let edited = a.set_note("artist", "name:x", "X", "edited", None).unwrap();
         let renamed = a.update_track_bookmark(&id, "renamed", "changed").unwrap();
-        for (live, record, n) in [
-            (note.body, serde_json::to_value(edited).unwrap(), 8000),
-            (bm.note, serde_json::to_value(renamed).unwrap(), 4000),
+        assert_eq!((edited.conflict_count, renamed.conflict_count), (2, 2));
+        for (domain, id, n) in [
+            (KIND_NOTE, edited.id, 8000),
+            (KIND_BOOKMARK, renamed.id, 4000),
         ] {
-            let other = if live.starts_with('α') { "β" } else { "α" };
-            assert!(record["conflictTexts"]
-                .as_array()
-                .unwrap()
-                .iter()
-                .any(|v| v.as_str().unwrap().contains(&other.repeat(n))));
+            for (i, ch) in [(0, "α"), (1, "β")] {
+                assert_eq!(
+                    a.conflict_version(domain, &id, i).unwrap(),
+                    Some(ch.repeat(n))
+                );
+            }
         }
     }
 

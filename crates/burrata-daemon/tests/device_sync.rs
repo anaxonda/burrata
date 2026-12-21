@@ -3858,8 +3858,11 @@ async fn rr6_recreated_note_and_edited_overflow_reach_late_peer() {
     sync_all(&[&phone]).await;
     let note = phone.store().get_note("artist", "name:x").unwrap().unwrap();
     assert_eq!(note.body, "edited");
-    assert_eq!(
-        note.conflict_texts,
-        vec!["a".repeat(8000), "b".repeat(8000)]
-    );
+    assert_eq!(note.conflict_count, 2);
+    for (i, ch) in [(0, "a"), (1, "b")] {
+        assert_eq!(
+            phone.store().conflict_version("note", &note.id, i).unwrap(),
+            Some(ch.repeat(8000))
+        );
+    }
 }

@@ -10,14 +10,14 @@ export type TrackBookmark = {
   positionSeconds: number;
   name: string;
   note: string;
-  conflictTexts?: string[];
+  conflictCount?: number;
   createdAt: string;
   updatedAt: string;
 };
 
 export type TrackBookmarkPage = { items: TrackBookmark[]; total: number };
 
-export type SeekBookmarkMarker = Pick<TrackBookmark, "id" | "positionSeconds" | "name" | "note" | "conflictTexts">;
+export type SeekBookmarkMarker = Pick<TrackBookmark, "id" | "positionSeconds" | "name" | "note" | "conflictCount">;
 
 export type SeekBookmarkRequest =
   | { kind: "add"; positionSeconds: number; anchor: { x: number; y: number } }

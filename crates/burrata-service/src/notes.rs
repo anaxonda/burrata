@@ -622,6 +622,22 @@ pub fn list_notes_value(store: &Store, a: &Value) -> Result<Value, CommandError>
 
 /// `get_notes`: one target's note, or the stack that applies to a track.
 pub fn get_notes_value(store: &Store, a: &Value) -> Result<Value, CommandError> {
+    if let Some(domain) = a.get("conflictDomain") {
+        let (Some(domain), Some(id), Some(index)) = (
+            domain.as_str(),
+            a["recordId"].as_str(),
+            a["versionIndex"]
+                .as_u64()
+                .and_then(|n| u32::try_from(n).ok()),
+        ) else {
+            return Err(CommandError::invalid_argument(
+                "Expected archive domain, record ID and version index",
+            ));
+        };
+        return Ok(
+            json!({"text":store.conflict_version(domain,id,index).map_err(CommandError::failed)?}),
+        );
+    }
     if a.get("kind").is_some() {
         let target = resolve_target(store, a)?;
         let note = store
@@ -827,6 +843,22 @@ mod tests {
         };
         store.save_track(&track).unwrap();
         (dir, store, track)
+    }
+
+    #[test]
+    fn rr6_get_one_archived_version() {
+        let (_dir, store, _track) = store_with_track();
+        let note = store
+            .set_note("artist", "name:x", "X", "live", None)
+            .unwrap();
+        let args = json!({"conflictDomain":"note","recordId":note.id,"versionIndex":0});
+        assert_eq!(
+            get_notes_value(&store, &args).unwrap(),
+            json!({"text":null})
+        );
+        let mut invalid = args;
+        invalid["versionIndex"] = json!(-1);
+        assert!(get_notes_value(&store, &invalid).is_err());
     }
 
     #[test]

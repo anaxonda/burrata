@@ -60,8 +60,8 @@ pub struct Note {
     pub position_seconds: Option<f64>,
     pub created_at: String,
     pub updated_at: String,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub conflict_texts: Vec<String>,
+    #[serde(default)]
+    pub conflict_count: usize,
 }
 
 #[derive(Debug, Clone, serde::Serialize, PartialEq)]
@@ -234,13 +234,11 @@ pub(super) fn initialize(conn: &Connection) -> Result<()> {
 
 const NOTE_COLUMNS: &str =
     "id,target_kind,target_key,target_label,body,position_seconds,created_at,updated_at,
-    (SELECT json_group_array(content) FROM sync_text_versions WHERE domain='note' AND local_key=target_kind||'|'||target_key)";
+    (SELECT COUNT(*) FROM sync_text_versions WHERE domain='note' AND local_key=target_kind||'|'||target_key)";
 
 fn note_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<Note> {
     Ok(Note {
-        conflict_texts: serde_json::from_str(&row.get::<_, String>(8)?).map_err(|e| {
-            rusqlite::Error::FromSqlConversionFailure(8, rusqlite::types::Type::Text, Box::new(e))
-        })?,
+        conflict_count: row.get(8)?,
         id: row.get(0)?,
         target_kind: row.get(1)?,
         target_key: row.get(2)?,
@@ -432,6 +430,20 @@ impl Store {
             .collect::<rusqlite::Result<Vec<_>>>()
             .map_err(err)?;
         Ok(rows)
+    }
+
+    /// One page is one full text. Resolve the live ID first so that callers
+    /// cannot use an arbitrary archive key to read a deleted record.
+    pub fn conflict_version(&self, domain: &str, id: &str, index: u32) -> Result<Option<String>> {
+        let lookup = match domain {
+            "note" => "SELECT target_kind||'|'||target_key FROM notes WHERE id=?2",
+            "bookmark" => "SELECT id FROM track_bookmarks WHERE id=?2",
+            _ => return Err("Unknown archive domain".into()),
+        };
+        self.lock_read_connection()?.query_row(
+            &format!("SELECT content FROM sync_text_versions WHERE domain=?1 AND local_key=({lookup})
+                      ORDER BY content LIMIT 1 OFFSET ?3"),params![domain,id,index],|r|r.get(0)
+        ).optional().map_err(err)
     }
 
     pub fn get_note(&self, kind: &str, key: &str) -> Result<Option<Note>> {
