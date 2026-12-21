@@ -4627,8 +4627,9 @@ impl PlaybackService {
                     queued, resolution,
                 );
             }
+            // Display-only overlay: the queue's structural revision (its
+            // identity and order) is deliberately not bumped.
             if changed {
-                state.queue_revision = state.queue_revision.wrapping_add(1);
                 state.revision += 1;
             }
             changed
