@@ -118,7 +118,7 @@
   .sm-popover.floating { position: fixed; inset: auto; margin: 0; }
   .sm-dir { display: grid; grid-template-columns: 1fr 1fr; gap: 2px; padding: 2px; border-radius: 8px; background: color-mix(in srgb, var(--muted) 14%, transparent); }
   .sm-dir button { min-height: 34px; border: 0; border-radius: 6px; background: transparent; color: var(--text); font: inherit; }
-  .sm-dir button[aria-pressed="true"] { background: var(--accent); color: var(--on-accent, #000); }
+  .sm-dir button[aria-pressed="true"] { background: var(--accent); color: var(--accent-ink); }
   .sm-dir-hidden { display: none; } /* "Original order" has no direction to pick */
   .sm-groups { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 6px 10px; }
   .sm-group { display: grid; align-content: start; }

@@ -2469,7 +2469,7 @@
                   if (event.key === "ContextMenu" || (event.shiftKey && event.key === "F10")) openAlbumSourceMenu(row, event);
                 }} onclick={() => openNonTrackResult(row)}><strong>{row.title}</strong><span>{nonTrackAction(row)} →</span></button>{:else}<strong class="result-row-title" title={row.title}>{row.title}</strong>{/if}{#if hasSourceMenu(row)}<button type="button" aria-label={`More actions for ${row.title}`} onclick={(event) => openAlbumSourceMenu(row, event)}><MenuIcon name="more" /></button>{/if}</div>{/if}
                 {#if !phoneRowKind && row.kind === "album"}{@const release = rowAlbum(row)}{#if release && albumOwnership.label(release.sourceUrl)}<small>{albumOwnership.label(release.sourceUrl)}</small>{/if}{/if}
-                {#if !track && !phoneRowKind && (row.subtitle || mergedMode || phone)}<p class="subtitle">{#if row.kind === "album" && rowAlbum(row)?.credits.length}{#each rowAlbum(row)!.credits as credit, index}{#if index}, {/if}{#if credit.artist}<button class="artist-credit" onclick={() => onArtist(credit.artist!, credit.name)}>{credit.name}</button>{:else}<button class="artist-credit" onclick={() => void openArtistByName(credit.name)}>{credit.name}</button>{/if}{/each}{(mergedMode || phone) ? ` · ${providerName}` : ""}{:else if row.kind === "album" && row.subtitle}<button class="artist-credit" onclick={() => void openArtistByName(row.subtitle!)}>{row.subtitle}</button>{(mergedMode || phone) ? ` · ${providerName}` : ""}{:else}{#if mergedMode && row.kind === "artist" && alternatives.length > 1}{@const providers = [...new Set(alternatives.map(item => item.sourceId))]}{row.subtitle ? `${row.subtitle} · ` : ""}<span class="artist-source-icons">{#each providers as provider (provider)}<span title={sourceName(provider)}><ProviderLogo provider={provider === "youtube-music" ? "youtube" : provider} size={14} /></span>{/each}</span> {alternatives.length} sources{:else}{[row.subtitle, (mergedMode || phone) ? providerName : null].filter(Boolean).join(" · ")}{/if}{/if}</p>{/if}
+                {#if !track && !phoneRowKind && (row.subtitle || mergedMode || phone)}<p class="subtitle">{#if row.kind === "album" && rowAlbum(row)?.credits.length}{#each rowAlbum(row)!.credits as credit, index}{#if index}, {/if}{#if credit.artist}<button class="artist-credit entity-link" onclick={() => onArtist(credit.artist!, credit.name)}>{credit.name}</button>{:else}<button class="artist-credit entity-link" onclick={() => void openArtistByName(credit.name)}>{credit.name}</button>{/if}{/each}{(mergedMode || phone) ? ` · ${providerName}` : ""}{:else if row.kind === "album" && row.subtitle}<button class="artist-credit entity-link" onclick={() => void openArtistByName(row.subtitle!)}>{row.subtitle}</button>{(mergedMode || phone) ? ` · ${providerName}` : ""}{:else}{#if mergedMode && row.kind === "artist" && alternatives.length > 1}{@const providers = [...new Set(alternatives.map(item => item.sourceId))]}{row.subtitle ? `${row.subtitle} · ` : ""}<span class="artist-source-icons">{#each providers as provider (provider)}<span title={sourceName(provider)}><ProviderLogo provider={provider === "youtube-music" ? "youtube" : provider} size={14} /></span>{/each}</span> {alternatives.length} sources{:else}{[row.subtitle, (mergedMode || phone) ? providerName : null].filter(Boolean).join(" · ")}{/if}{/if}</p>{/if}
                 {#if !track && !phoneRowKind && dateLabel}<p class="subtitle">{dateLabel}</p>{/if}
                 {#if bandcampAliasUrl(row)}<a href={bandcampAliasUrl(row)} target="_blank" rel="noreferrer">Open Bandcamp source ↗</a>{/if}
                 {#if track}
@@ -2523,7 +2523,7 @@
                     <button class="details-toggle" aria-expanded={Boolean(expanded[identity(row)])} onclick={() => expanded = { ...expanded, [identity(row)]: !expanded[identity(row)] }}>{expanded[identity(row)] ? "Hide details" : "Details"}</button>
                     {#if expanded[identity(row)]}<p class="result-details">{details.join(" · ")}</p>{/if}
                   {/if}
-                  {#if row.url && row.kind !== "artist"}<a href={row.url} target="_blank" rel="noreferrer">Open source ↗</a>{/if}
+                  {#if row.url && row.kind !== "artist"}<a class="entity-link" href={row.url} target="_blank" rel="noreferrer">Open source ↗</a>{/if}
                 {/if}
 
               </div>
@@ -2583,7 +2583,7 @@
 {/if}
 
 <style>
-  .artist-credit{border:0;padding:0;background:none;color:inherit;text-decoration:underline;cursor:pointer}
+  .artist-credit{cursor:pointer}
   .artist-search-suggestions{position:absolute;z-index:8;inset:calc(100% + 4px) 0 auto;max-height:min(260px,45vh);margin:0;overflow:auto;list-style:none}
   .artist-search-suggestions button{justify-content:space-between;gap:.75rem}
   .artist-search-suggestions small{color:var(--muted);overflow-wrap:anywhere}
@@ -2680,7 +2680,7 @@
   /* The app's checkbox (accent fill + tick) instead of the native box. */
   .continue-setting{display:inline-flex;align-items:center;gap:8px}
   .continue-setting input[type=checkbox]{appearance:none;-webkit-appearance:none;flex:none;display:grid;place-items:center;width:18px;height:18px;margin:0;padding:0;border:1px solid var(--line);border-radius:5px;background:var(--base)}
-  .continue-setting input[type=checkbox]:checked{background:var(--accent);border-color:var(--accent)}
+  .continue-setting input[type=checkbox]:checked{background:var(--accent);border-color:var(--accent);color:var(--accent-ink)}
   .continue-setting input[type=checkbox]:checked::after{content:"";width:9px;height:5px;margin-top:-2px;border-left:2px solid var(--accent-ink);border-bottom:2px solid var(--accent-ink);transform:rotate(-45deg)}
   .loaded-track-filters{min-width:0}
   .loaded-track-filters>summary{box-sizing:border-box;display:inline-flex;align-items:center;gap:6px;width:fit-content;min-height:var(--button-min-height,34px);cursor:pointer;border:1px solid var(--button-edge,var(--line));border-radius:var(--button-radius,8px);padding:0 12px;background:var(--button-fill,var(--raised));color:var(--text);font-size:12px;font-weight:600;list-style:none}
