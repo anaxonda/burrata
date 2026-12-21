@@ -409,3 +409,9 @@ describe("one path: every UI command reaches a shared tool or is desktop-only by
     expect(LOSSY_ADAPTERS.filter((name) => !lossy.includes(name))).toEqual([]);
   });
 });
+
+it("unwraps the daemon's relink undo summary", () => {
+  const mapping = toolFor("get_relocate_assets_undo")!;
+  expect(mapping.result!({ undo: null })).toBeNull();
+  expect(mapping.result!({ undo: { movedCount: 2 } })).toEqual({ movedCount: 2 });
+});

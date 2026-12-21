@@ -8635,8 +8635,9 @@ import { radioMarking } from "./lib/radio-marking.svelte";
     await run(async () => {
       const latestSettings = await deviceCall<Settings>("get_settings");
       const selectedDirectory = capabilities().tauri ? settings.musicDirectory.trim() : "";
-      const targetDirectory = selectedDirectory || latestSettings.musicDirectory.trim();
-      if (!targetDirectory) {
+      // A web client never receives host paths: the daemon keeps its own download folder.
+      const targetDirectory = selectedDirectory || (latestSettings.musicDirectory ?? "").trim();
+      if (!targetDirectory && capabilities().tauri) {
         settings = latestSettings;
         persistedMusicDirectory = latestSettings.musicDirectory;
         throw new Error("Choose a music folder and save it before queuing downloads.");
@@ -8809,7 +8810,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
     // automation requests cannot both pass the busy check and enqueue twice.
     batchRunning=true;
     batchCancelled=false;
-    const typedDirectory = settings.musicDirectory.trim();
+    const typedDirectory = (settings.musicDirectory ?? "").trim();
     let latestSettings: Settings;
     try {
       latestSettings = await call<Settings>("get_settings");
@@ -8817,8 +8818,8 @@ import { radioMarking } from "./lib/radio-marking.svelte";
       error = `Could not refresh the saved music folder: ${String(failure)}`;
       receipt.status="failed";receipt.failed.push({index:-1,trackId:"",reason:error});batchRunning=false;await onReceipt?.(receipt);return receipt;
     }
-    const targetDirectory = typedDirectory || latestSettings.musicDirectory.trim();
-    if (!targetDirectory) {
+    const targetDirectory = typedDirectory || (latestSettings.musicDirectory ?? "").trim();
+    if (!targetDirectory && capabilities().tauri) {
       settings = latestSettings;
       persistedMusicDirectory = latestSettings.musicDirectory;
       error = "Configure a music directory in Settings before batch acquisition.";
@@ -12728,8 +12729,8 @@ import { radioMarking } from "./lib/radio-marking.svelte";
           <SettingRow label="Playlists to sync" hint="Per-playlist options for saved files." indent wrap={false}><button onclick={() => playlistMirrorSettingsTarget = { collectionId: null }}>Choose playlists to sync…</button></SettingRow>
           {#if mirrorStatus.includes("DJ XML")}<p role="status">{mirrorStatus}</p>{/if}
           <PlaylistSettings part="exports" preferences={playlistPreferences} collections={visibleCollections} {call} includeYtdlpSearchDefault={includeYtdlpSearchDefault} onYtdlpSearchDefaultChange={(enabled)=>includeYtdlpSearchDefault=enabled} onchange={(value)=>{playlistPreferences=value;void refreshFavorites();}} />
-          <RestoredPlaylistSyncSettings {call} desktop={desktop()} />
-          <LazyView loader={loadRestoreWorkReview} label="restore review" componentProps={{ onReviewed: updateStreamMediaAnalysisRestorePolicy }} />
+          <RestoredPlaylistSyncSettings {call} desktop={supports("preview_restored_playlist_sync")} />
+          {#if supports("get_restore_work_policy")}<LazyView loader={loadRestoreWorkReview} label="restore review" componentProps={{ onReviewed: updateStreamMediaAnalysisRestorePolicy }} />{/if}
         </SettingsDisclosure>
         <SettingsAdvanced id="library-advanced" summary="Library view, shortcuts and playlist file details">
           <SettingRow label="Artist linking">
