@@ -1023,7 +1023,20 @@ pub async fn start(config: DaemonConfig) -> Result<RunningDaemon, String> {
     let mut plain_server = None;
     let mut chain_task = None;
     if networked {
-        let sans = tls::default_sans(config.listen, &config.tls_sans);
+        // Explicit addresses, including Tailscale-only configurations, must
+        // not acquire a LAN alias just because a LAN interface is available.
+        let mut sans = tls::default_sans(config.listen, &config.tls_sans);
+        if config.listen.ip().is_unspecified() {
+            if let Some(lan) = config
+                .visibility
+                .lan_ip
+                .or_else(visibility::local_network_ip)
+            {
+                sans.push(lan.to_string());
+                sans.sort();
+                sans.dedup();
+            }
+        }
         let identity = Arc::new(tls::load_or_create(&data_dir, sans.clone())?);
         advertised_sans = sans;
         let network = tokio::net::TcpListener::bind(config.listen)
@@ -1116,7 +1129,7 @@ pub async fn start(config: DaemonConfig) -> Result<RunningDaemon, String> {
             tailscale: Arc::new(tailscale::TailscaleCli),
             acme: Arc::new(acme::InstantAcme),
             dns,
-            sans: chain::lan_sans(config.listen, &config.tls_sans, chain::primary_lan_ip()),
+            sans: chain::lan_sans(config.listen, &advertised_sans, None),
             propagation: Duration::from_secs(15),
         });
         web.set_setup(chain::pending_status(&config.chain));
@@ -1207,8 +1220,7 @@ pub async fn start(config: DaemonConfig) -> Result<RunningDaemon, String> {
         }
     }
     if let Some(plain) = plain_http_addr {
-        let host = chain::primary_lan_ip().unwrap_or(plain.ip());
-        urls.push(format!("http://{host}:{}", plain.port()));
+        urls.push(format!("http://{plain}"));
     }
     web.set_urls(urls);
     {

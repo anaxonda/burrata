@@ -256,6 +256,20 @@ mod tests {
             ..nic("client", 1)
         };
         assert_eq!(select(&[]), None);
+        assert_eq!(
+            select(&[Interface {
+                point_to_point: true,
+                ..nic("peer", 3)
+            }]),
+            None
+        );
+        assert_eq!(
+            select(&[Interface {
+                prefix: 32,
+                ..nic("client", 3)
+            }]),
+            None
+        );
         assert_eq!(select(std::slice::from_ref(&vpn)), None);
         let mut candidates = vec![
             vpn,

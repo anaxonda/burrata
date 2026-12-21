@@ -49,7 +49,12 @@ fn tailscale_range(ip: IpAddr) -> bool {
 /// The local network address another device on the network would reach this machine by, never
 /// the Tailscale one (a default route over the tailnet is not "the local network").
 pub fn local_network_ip() -> Option<IpAddr> {
-    crate::chain::primary_lan_ip().filter(|ip| !tailscale_range(*ip) && !ip.is_loopback())
+    party_lan_ip(crate::chain::primary_lan_ip())
+}
+
+/// Desktop auto-binding must never migrate to a VPN when Wi-Fi drops.
+pub fn desktop_lan_ip() -> Option<IpAddr> {
+    crate::lan::physical()
 }
 
 pub(crate) fn party_lan_ip(ip: Option<IpAddr>) -> Option<IpAddr> {
@@ -76,13 +81,14 @@ pub fn resolve(
             https.push(SocketAddr::new(ip, port));
         }
     }
+    let lan_ip = party_lan_ip(lan_ip);
     let lan = visible.local_network.then_some(lan_ip).flatten();
     if let Some(ip) = lan {
         https.push(SocketAddr::new(ip, port));
     }
     // The guest-only listener is independent of owner HTTPS visibility.
     let guest = guest.filter(|g| g.enabled).and_then(|guest| {
-        party_lan_ip(lan_ip).map(|ip| SocketAddr::new(ip, guest.port.unwrap_or(DEFAULT_GUEST_PORT)))
+        lan_ip.map(|ip| SocketAddr::new(ip, guest.port.unwrap_or(DEFAULT_GUEST_PORT)))
     });
     Binds { https, guest }
 }

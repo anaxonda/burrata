@@ -203,6 +203,7 @@ async fn plain_http_exists_only_when_opted_in_and_warns() {
     })
     .await;
     let plain = daemon.plain_http_addr.expect("opt-in listener");
+    assert!(daemon.web.urls().contains(&format!("http://{plain}")));
     assert!(
         plain.ip().is_loopback(),
         "cleartext must not listen on the LAN: {plain}"
