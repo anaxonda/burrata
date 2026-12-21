@@ -166,19 +166,26 @@ class MainActivity : TauriActivity() {
     webView?.evaluateJavascript("(function(){if(typeof window.__burrataQrScanned==='function')window.__burrataQrScanned($result);})()", null)
   }
 
-  // Remote client mode: the WebView shows another Burrata server's own UI. The certificate is
-  // pinned (self-signed servers); a normally trusted certificate never reaches the pin check.
+  // SSL error handling permits paired self-signed servers. Bridge access independently
+  // requires the loaded main document's pin, even when Android trusts the chain.
+  private var remoteVerified = false
+
+  private fun fingerprint(cert: android.net.http.SslCertificate?): String? = try {
+    cert?.x509Certificate?.let {
+      java.security.MessageDigest.getInstance("SHA-256").digest(it.encoded).joinToString("") { b -> "%02X".format(b) }
+    }
+  } catch (_: Exception) { null }
+
   private var localUrl: String? = null
   private var remoteOrigin: String? = null
   private var remoteFingerprint: String? = null
-  private var pinningInstalled = false
 
   private fun normalizeFingerprint(text: String?): String? {
     val hex = text?.removePrefix("SHA256:")?.replace(":", "")?.uppercase() ?: return null
     return if (hex.length == 64 && hex.all { it in '0'..'9' || it in 'A'..'F' }) hex else null
   }
 
-  /** Delegates everything to wry's client and decides only the certificate errors of the paired server. */
+  /** Track main-document navigation while preserving the shell client. */
   private inner class PinningClient(private val inner: android.webkit.WebViewClient) : android.webkit.WebViewClient() {
     override fun shouldInterceptRequest(view: android.webkit.WebView, request: android.webkit.WebResourceRequest) = inner.shouldInterceptRequest(view, request)
     override fun shouldOverrideUrlLoading(view: android.webkit.WebView, request: android.webkit.WebResourceRequest): Boolean {
@@ -188,8 +195,18 @@ class MainActivity : TauriActivity() {
       if (origin != null && "${target.scheme}://${target.authority}" == origin) return false
       return inner.shouldOverrideUrlLoading(view, request)
     }
-    override fun onPageStarted(view: android.webkit.WebView, url: String, favicon: android.graphics.Bitmap?) = inner.onPageStarted(view, url, favicon)
-    override fun onPageFinished(view: android.webkit.WebView, url: String) = inner.onPageFinished(view, url)
+    override fun onPageStarted(view: android.webkit.WebView, url: String, favicon: android.graphics.Bitmap?) {
+      if (view === bridgeView) remoteVerified = false
+      inner.onPageStarted(view, url, favicon)
+    }
+    override fun onPageFinished(view: android.webkit.WebView, url: String) {
+      if (view === bridgeView && remoteOrigin != null && url == view.url) {
+        val uri = android.net.Uri.parse(url)
+        remoteVerified = "${uri.scheme}://${uri.authority}" == remoteOrigin &&
+          matchesPin(remoteFingerprint, fingerprint(view.certificate))
+      }
+      inner.onPageFinished(view, url)
+    }
     override fun doUpdateVisitedHistory(view: android.webkit.WebView, url: String, isReload: Boolean) = inner.doUpdateVisitedHistory(view, url, isReload)
     override fun onReceivedError(view: android.webkit.WebView, request: android.webkit.WebResourceRequest, error: android.webkit.WebResourceError) = inner.onReceivedError(view, request, error)
     override fun onReceivedSslError(view: android.webkit.WebView, handler: android.webkit.SslErrorHandler, error: android.net.http.SslError) {
@@ -197,18 +214,13 @@ class MainActivity : TauriActivity() {
       val origin = remoteOrigin
       val uri = android.net.Uri.parse(error.url)
       val sameOrigin = origin != null && "${uri.scheme}://${uri.authority}" == origin
-      val cert = error.certificate?.x509Certificate
-      val actual = cert?.let {
-        java.security.MessageDigest.getInstance("SHA-256").digest(it.encoded).joinToString("") { b -> "%02X".format(b) }
-      }
-      if (sameOrigin && pinned != null && actual == pinned) handler.proceed() else handler.cancel()
+      if (sameOrigin && matchesPin(pinned, fingerprint(error.certificate))) handler.proceed() else handler.cancel()
     }
   }
 
   private fun installPinning(view: android.webkit.WebView) {
-    if (pinningInstalled) return
+    if (view.webViewClient is PinningClient) return
     view.webViewClient = PinningClient(view.webViewClient)
-    pinningInstalled = true
   }
 
   /** Back from a remote server's first screen returns to this phone. */
@@ -246,6 +258,8 @@ class MainActivity : TauriActivity() {
   private var bridgeView: android.webkit.WebView? = null
 
   private fun installBridge(view: android.webkit.WebView) {
+    remoteVerified = false
+    installPinning(view)
     val generation = ++bridgeGeneration
     if (!WebViewFeature.isFeatureSupported(WebViewFeature.WEB_MESSAGE_LISTENER)) {
       if (generation == 1) android.util.Log.w("Burrata", "Web message listener unavailable; Android bridge disabled")
@@ -258,9 +272,11 @@ class MainActivity : TauriActivity() {
     if (rules.isEmpty()) return
     val bridge = FolderBridge()
     WebViewCompat.addWebMessageListener(view, "BurrataAndroid", rules) {
-      _, message, _, isMainFrame, reply ->
+      _, message, source, isMainFrame, reply ->
       // Discard messages from the old document even after leaving remote mode.
       if (!isMainFrame || generation != bridgeGeneration || message.type != WebMessageCompat.TYPE_STRING) return@addWebMessageListener
+      if (source.scheme == "https" && (!remoteVerified ||
+          !matchesPin(remoteFingerprint, fingerprint(view.certificate)))) return@addWebMessageListener
       val request = try { org.json.JSONObject(message.data ?: return@addWebMessageListener) }
         catch (_: Exception) { return@addWebMessageListener }
       val id = request.opt("id") as? Number ?: return@addWebMessageListener
@@ -336,7 +352,6 @@ class MainActivity : TauriActivity() {
       ui.post {
         val view = webView ?: return@post
         if (localUrl == null) localUrl = view.url?.substringBefore('#')
-        installPinning(view)
         restorePartyBars()
         remoteOrigin = origin
         remoteFingerprint = pin

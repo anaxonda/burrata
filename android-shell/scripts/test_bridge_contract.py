@@ -60,6 +60,13 @@ class BridgeContract(unittest.TestCase):
         self.assertIn('target.scheme() == "https"', lib)
         self.assertIn("allowed_nav.iter().any(|o| origin == *o)", lib)
 
+    def test_trusted_cert_also_requires_pin(self):
+        source = (MAIN / "java/org/burrata/discovery/MainActivity.kt").read_text()
+        listener = source.split("private fun installBridge")[1].split("private inner class FolderBridge")[0]
+        self.assertIn("fingerprint(view.certificate)", listener.split("when (")[0])
+        self.assertIn("remoteVerified", listener)
+        self.assertIn("remoteVerified = false", source.split("override fun onPageStarted")[1].split("inner.onPageStarted")[0])
+
     def test_declared_components(self):
         application = ET.parse(MAIN / "AndroidManifest.xml").find("application")
         components = [

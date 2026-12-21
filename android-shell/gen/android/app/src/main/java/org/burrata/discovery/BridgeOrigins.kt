@@ -19,3 +19,7 @@ internal fun bridgeOrigins(addr: String, remote: String?, pin: String?): Set<Str
     setOf(local, remote)
   } else setOf(local)
 }
+
+// Both inputs are normalized SHA-256 fingerprints. Unknown never matches.
+internal fun matchesPin(expected: String?, presented: String?): Boolean =
+  expected != null && expected == presented

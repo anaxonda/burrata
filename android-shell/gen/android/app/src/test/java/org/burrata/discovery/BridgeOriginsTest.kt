@@ -23,4 +23,11 @@ class BridgeOriginsTest {
       assertEquals(emptySet<String>(), bridgeOrigins(bad, remote, pin))
     }
   }
+
+  @Test fun trustedTlsStillRequiresCurrentPin() {
+    assertEquals(true, matchesPin(pin, pin))
+    assertEquals(false, matchesPin(pin, "CD".repeat(32)))
+    assertEquals(false, matchesPin(pin, null))
+    assertEquals(false, matchesPin(null, null))
+  }
 }
