@@ -1,21 +1,7 @@
-# Add project specific ProGuard rules here.
-# You can control the set of applied configuration files using the
-# proguardFiles setting in build.gradle.
-#
-# For more details, see
-#   http://developer.android.com/guide/developing/tools/proguard.html
-
-# If your project uses WebView with JS, uncomment the following
-# and specify the fully qualified class name to the JavaScript interface
-# class:
-#-keepclassmembers class fqcn.of.javascript.interface.for.webview {
-#   public *;
-#}
-
-# Uncomment this to preserve the line number information for
-# debugging stack traces.
-#-keepattributes SourceFile,LineNumberTable
-
-# If you keep the line number information, uncomment this to
-# hide the original source file name.
-#-renamesourcefileattribute SourceFile
+# The Rust side (android-shell/src) loads these Kotlin objects by name and calls their static methods over
+# JNI. R8 sees no caller, so without these rules the release build strips or renames the methods and every
+# such call fails with "Java exception was thrown". src/lib/android-jni-keep.test.ts keeps this list honest.
+-keep class org.burrata.discovery.AppRestart { public static <methods>; }
+-keep class org.burrata.discovery.ProviderLogin { public static <methods>; }
+-keep class org.burrata.discovery.SafLibrary { public static <methods>; }
+-keep class org.burrata.discovery.StorageExport { public static <methods>; }
