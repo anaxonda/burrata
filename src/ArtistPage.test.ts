@@ -73,14 +73,17 @@ describe("ArtistPage", () => {
 
   const marker = (id: string) => createRawSnippet(() => ({ render: () => `<div class="mobile-list-prelude" data-testid="${id}"><button class="mobile-list-back">←</button></div>` }));
 
-  it("phone: one ⋯ in the hero row, Back only in the top bar, no Back or ⋯ inside the discography toolbar", async () => {
+  it("phone: Back sits inside the hero (no bar above it), and the filter row holds its pinned copy", async () => {
     const ref = artist("hero-artist", "Hero Artist");
     const target = render({ initialArtistRef: ref.artist, initialSection: "releases", getArtistProfile: async () => profile(ref), mobilePrelude: marker("full"), mobileBack: marker("back-only") });
     await settle();
-    expect(target.querySelector('[data-testid="back-only"]')).not.toBeNull();
     expect(target.querySelector('[data-testid="full"]')).toBeNull();
-    expect(target.querySelectorAll(".mobile-list-back").length).toBe(1);
-    expect(target.querySelector(".artist-list-controls .mobile-list-back")).toBeNull();
+    expect(target.querySelector('.artist-heading > .hero-back [data-testid="back-only"]')).not.toBeNull();
+    expect(target.querySelectorAll(".mobile-list-back").length).toBe(2);
+    const row = target.querySelector(".artist-list-controls")!;
+    expect(row.querySelector(".mobile-list-back")).not.toBeNull();
+    expect(row.hasAttribute("data-hero-row")).toBe(true);
+    expect(row.hasAttribute("data-pinned")).toBe(false);
     expect(target.querySelectorAll(".artist-provider-menu").length).toBe(1);
     expect(target.querySelector(".artist-actions .artist-provider-menu")).not.toBeNull();
     expect(target.querySelector('[data-testid="artist-page-options"]')?.textContent).toBe("Page options…");

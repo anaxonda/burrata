@@ -58,7 +58,7 @@
     onPlayAlbum, onQueueAlbum, playAlbumLabel = "▶ Play album", queueAlbumLabel = "＋ Queue album", onDownloadAlbum, downloadAlbumLabel = "Download album", onSearchAlbumSoulseek, onSearchAlbumYouTube, soulseekSearchAvailable = false,
     onAddAlbumToPlaylist, onSaveAlbum, saveAlbumLabel = "Save album", saving = false,
     trackListProps,
-    filterValue = "", onFilterChange, sortValue = "sourceOrder", sortOptions = [], onSortChange, mobileListActions,
+    filterValue = "", onFilterChange, sortValue = "sourceOrder", sortOptions = [], onSortChange, mobileListActions, mobileBack,
     sortDirection = "asc", onDirectionChange, availabilityValue = "all", availabilityOptions = [], onAvailabilityChange,
     minDuration = "", maxDuration = "", onDurationChange,
     headerActions, moreActions, scopeHelp, notices, actionStatus = "", visibleTrackCount = 0, loadingMessage = "Loading tracks…", emptyMessage = "No tracks are available.",
@@ -74,7 +74,7 @@
     onSaveAlbum?: (tracks: Track[]) => void | Promise<void>; saveAlbumLabel?: string;
     saving?: boolean;
     trackListProps: SharedTrackListProps;
-    filterValue?: string; onFilterChange?: (value: string) => void; mobileListActions?: Snippet;
+    filterValue?: string; onFilterChange?: (value: string) => void; mobileListActions?: Snippet; mobileBack?: Snippet;
     sortValue?: string; sortOptions?: AlbumDetailSelectOption[]; onSortChange?: (value: string) => void;
     sortDirection?: "asc" | "desc"; onDirectionChange?: (value: "asc" | "desc") => void;
     availabilityValue?: string; availabilityOptions?: AlbumDetailSelectOption[]; onAvailabilityChange?: (value: string) => void;
@@ -343,7 +343,7 @@
 </script>
 
 <section class="album-detail" class:tools-open={toolsOpen} class:owns-scroll={ownsScroll} aria-label={`${metadata.title} album`}>
-  <AlbumHeader title={metadata.title} artists={metadata.artistNames?.length ? metadata.artistNames : metadata.artist ? [metadata.artist] : []} onArtist={onArtistClick}
+  <AlbumHeader back={mobileBack} title={metadata.title} artists={metadata.artistNames?.length ? metadata.artistNames : metadata.artist ? [metadata.artist] : []} onArtist={onArtistClick}
     meta={[metadata.year, metadata.scopeLabel, ownership.label(analysisIdentity)]}
     artworkUrl={headerArtwork} artworkFallback={musicBrainzCover(metadata.sourceUrl)} artworkLookup={headerLookup} ariaLabel="Album overview" oncontextmenu={openAlbumContextMenu}
     disabled={actionTrackCount < 1 || loading} playTitle={playAlbumLabel.replace(/^▶\s*/, "")} onPlay={() => void playAlbum()} onShuffle={() => void shuffleAlbum()}
@@ -369,8 +369,8 @@
       {/snippet}
     </ActionSheet>
   {/if}
-  <StickyBar class="album-filter-bar">
-    <ListHeader dock bind:value={() => filterValue, value => onFilterChange?.(value)} ariaLabel="Filter tracks" listName={metadata.title || "this album"} spec={albumSpec} bind:filter={() => albumFilter, setAlbumFilter} resultCount={visibleCount} totalCount={albumTracks.length} trailing={mobileListActions} />
+  <StickyBar class="album-filter-bar" heroRow={Boolean(mobileBack)}>
+    <ListHeader dock bind:value={() => filterValue, value => onFilterChange?.(value)} ariaLabel="Filter tracks" listName={metadata.title || "this album"} spec={albumSpec} bind:filter={() => albumFilter, setAlbumFilter} resultCount={visibleCount} totalCount={albumTracks.length} trailing={mobileListActions ?? mobileBack} />
   </StickyBar>
   <ListStatusLine spec={albumSpec} filter={albumFilter} shown={visibleCount} onReset={setAlbumFilter} />
   <ListCount shown={visibleCount} spec={albumSpec} filter={albumFilter} />

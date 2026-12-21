@@ -1,5 +1,6 @@
 <script lang="ts">
   import ListHeader from "./ListHeader.svelte";
+  import { heroRow } from "./lib/hero-row";
   import { autoPage } from "./lib/auto-page";
   import ActionMenu from "./ActionMenu.svelte";
   import CollectionActions from "./CollectionActions.svelte";
@@ -35,7 +36,7 @@
   type DetailSnapshot = { page: Page | null; tracks: Track[]; cursor: string | null; seenCursors: string[]; filter: string; sort: TrackSortField; sortDirection: SortDirection; minDuration: string; maxDuration: string; scroll: number; loadedCount: number; needsRefetch: boolean };
 
   let {
-    provider, playlistUrl, call, mobileListActions, showBack = true, onBack = () => {}, onImported = () => {}, onBrowseOwner,
+    provider, playlistUrl, call, mobileListActions, mobileBack, showBack = true, onBack = () => {}, onImported = () => {}, onBrowseOwner,
     onPlay, onQueue, onNext, onDownload, onFavorite, onPlaylist, onAddSelectedToPlaylist, onArtist, onAlbum, onInfo, onContext,
     onQueueTracks, playingTrack, bufferingTrack, playingTrackId = "", bufferingTrackId = "", paused = false,
   }: {
@@ -43,7 +44,7 @@
     call: <T = unknown>(command: string, args?: Record<string, unknown>) => Promise<T>;
     /** Hide when the enclosing shell already supplies Back navigation. */
     showBack?: boolean;
-    mobileListActions?: Snippet;
+    mobileListActions?: Snippet; mobileBack?: Snippet;
     onBack?: () => void; onImported?: () => void;
     onBrowseOwner?: (provider: Provider, ownerUrl: string) => void;
     onPlay?: (track: Track, tracks: Track[], index: number) => void | Promise<void>;
@@ -346,6 +347,7 @@
 
 <section class="remote-playlist-detail" aria-labelledby="remote-playlist-detail-title" bind:this={scrollElement} onscroll={(event) => { scrollTop = (event.currentTarget as HTMLElement).scrollTop; }}>
   <header class="remote-detail-header playlist-header">
+    {#if mobileBack}<div class="hero-back">{@render mobileBack()}</div>{/if}
     {#if showBack}<button class="remote-detail-back" onclick={() => { cancelRestore(); onBack(); }}>← Back to playlists</button>{/if}
     <div class="playlist-identity">
       <div class="playlist-hero-cover" aria-hidden="true"><PlaylistArtwork coverUrl={playlistCoverUrl} urls={playlistArtworkUrls} fallback="♫" /></div>
@@ -368,7 +370,7 @@
       {#if mobileListActions}<button onclick={() => { queueAnchor = null; requestPageOptions(); }}><MenuIcon name="more" /><span>Page options…</span></button>{/if}
     </ActionMenu>
   {/if}
-  <div class="remote-detail-tools sticky-toolbar compact-track-filter-bar">
+  <div class="remote-detail-tools sticky-toolbar compact-track-filter-bar" use:heroRow={Boolean(mobileBack)}>
     <ListHeader dock bind:value={filter} ariaLabel="Filter playlist tracks" listName={page?.title || "this playlist"} oninput={cancelRestore} spec={filterSpec} bind:filter={() => filterView, setFilterView} resultCount={visibleTracks.length} trailing={mobileListActions} />
   </div>
   <ListStatusLine spec={filterSpec} filter={filterView} shown={visibleTracks.length} onReset={setFilterView} />

@@ -1103,7 +1103,7 @@ html:has(.app-shell.phone) { -webkit-text-size-adjust: 100%; text-size-adjust: 1
 
 /* Compact playlist / album header: small cover, title and count, Play and Shuffle as small buttons in one row. */
 .app-shell.phone .phone-playlist-intro .playlist-scroll-header { padding: 8px 12px; gap: 10px; }
-.app-shell.phone .phone-playlist-intro .playlist-hero-cover { flex-basis: 72px; width: 72px; height: 72px; }
+.app-shell.phone .phone-playlist-intro .playlist-hero-cover { flex-basis: 88px; width: 88px; height: 88px; }
 .app-shell.phone .phone-playlist-intro .playlist-hero-name { font-size: 18px; line-height: 1.2; margin: 0; }
 .app-shell.phone .phone-playlist-intro .playlist-summary { margin: 0; font-size: 12px; }
 .app-shell.phone .phone-playlist-intro .playlist-kind { display: none; }
@@ -1214,3 +1214,22 @@ html:has(.app-shell.phone) { -webkit-text-size-adjust: 100%; text-size-adjust: 1
 .app-shell.phone main .playlist-sections .playlist-row.active { background: color-mix(in srgb, var(--accent) 10%, transparent); }
 .app-shell.phone main .playlist-sections .playlist-copy strong { font-size: 16px; font-weight: 650; }
 .app-shell.phone main .playlist-sections .playlist-copy small { font-size: 12px; }
+
+/* ---- Hero pages: Back sits in the hero's top-left corner, no bar above it (ArtistBanner `back`, playlist headers). ---- */
+.app-shell.phone :is(.artist-banner, .remote-detail-header):has(> .hero-back) { margin-top: var(--sai-top); }
+.app-shell.phone .phone-playlist-intro { padding-top: var(--sai-top); }
+.app-shell.phone .hero-back { position: absolute; z-index: 3; top: 0; left: 0; display: flex; }
+/* 44px target, 36px disc: readable on any artwork. */
+.app-shell.phone .hero-back > .mobile-list-navigation {
+  width: 44px; min-width: 0; height: 44px; min-height: 44px; padding: 0; border: 4px solid transparent; border-radius: 50%; box-shadow: none;
+  background: color-mix(in srgb, var(--base) 72%, transparent) padding-box; color: var(--text);
+}
+/* The pinned filter row takes Back over; until then it takes no room. Its height never changes. */
+.app-shell.phone.phone [data-hero-row][data-hero-row] { top: var(--sai-top); padding-block: 4px; }
+.app-shell.phone [data-hero-row][data-pinned]::before { content: ""; position: absolute; left: 0; right: 0; bottom: 100%; height: var(--sai-top); background: inherit; }
+.app-shell.phone.phone [data-hero-row][data-hero-row] .list-header { flex-wrap: nowrap; }
+.app-shell.phone [data-hero-row] .mobile-list-title { display: none; }
+.app-shell.phone [data-hero-row] :is(.mobile-list-back, .mobile-list-forward) { min-width: 0; overflow: hidden; transition: width .15s, margin .15s, opacity .15s; }
+.app-shell.phone [data-hero-row]:not([data-pinned]) :is(.mobile-list-back, .mobile-list-forward) {
+  width: 0; padding: 0; border-width: 0; margin-inline-end: -6px; opacity: 0; visibility: hidden;
+}

@@ -4,7 +4,7 @@
   import { observeArtwork, type ArtworkLookup } from "./lib/visible-artwork";
 
   let {
-    name, originalName, label, artworkUrl, artworkFallback, artworkLookup, heading = "h2", class: className = "", details, actions, portraitTools, onArtworkError, ariaLabel, oncontextmenu,
+    name, originalName, label, artworkUrl, artworkFallback, artworkLookup, heading = "h2", class: className = "", details, actions, back, portraitTools, onArtworkError, ariaLabel, oncontextmenu,
   }: {
     name: string;
     originalName?: string;
@@ -18,6 +18,8 @@
     class?: string;
     details?: Snippet;
     actions?: Snippet;
+    /** Phone: the page's Back control, drawn over the hero's top-left corner. */
+    back?: Snippet;
     /** Quiet controls over the portrait's corner (shown on hover, focus or touch). */
     portraitTools?: Snippet;
     onArtworkError?: (url: string) => void;
@@ -37,6 +39,7 @@
 </script>
 
 <header class={`artist-banner ${className}`} style:--artist-artwork={source ? `url(${JSON.stringify(source)})` : undefined} role={ariaLabel ? "group" : undefined} aria-label={ariaLabel} {oncontextmenu}>
+  {#if back}<div class="hero-back">{@render back()}</div>{/if}
   <div class="portrait" aria-hidden="true">
     {#if artworkLookup && !remoteSource}
       {@const lookup = artworkLookup}

@@ -16,7 +16,7 @@
   let {
     release, getReleaseEditions, onOpenEdition, tracks = [], loading = false, error = "", onPlay = () => {}, onQueue = () => {}, onQueueAlbum,
     onDownload = () => {}, onDownloadAlbum, onSearchAlbumSoulseek, onSearchAlbumYouTube, soulseekSearchAvailable = false, onPlayAlbum, onAddAlbumToPlaylist, onSaveToLibrary, onSaveCompleteAlbum, onArtist, onReleaseArtist, onContext, onPlaylist, onAddSelectedToPlaylist, onFavorite,
-    playingTrack, bufferingTrack, playingTrackId = "", bufferingTrackId = "", paused = false,
+    playingTrack, bufferingTrack, playingTrackId = "", bufferingTrackId = "", paused = false, mobileBack,
   }: {
     release: ArtistReleaseRef & { artworkUrl?: string | null };
     getReleaseEditions?: ComponentProps<typeof OtherEditions>["getReleaseEditions"]; onOpenEdition?: (edition: ArtistReleaseRef) => void;
@@ -27,7 +27,7 @@
     onReleaseArtist?: (name: string, artist: ArtistRef | null) => void | Promise<void>;
     onArtist?: (track: Track) => void; onContext?: (track: Track, event: MouseEvent) => void; onPlaylist?: (track: Track) => void; onAddSelectedToPlaylist?: (tracks: Track[]) => void | Promise<void>; onFavorite?: (track: Track) => void;
     playingTrack?: Track | null; bufferingTrack?: Track | null;
-    playingTrackId?: string; bufferingTrackId?: string; paused?: boolean;
+    playingTrackId?: string; bufferingTrackId?: string; paused?: boolean; mobileBack?: import("svelte").Snippet;
   } = $props();
 
   let releaseElement: HTMLElement | null = null;
@@ -200,6 +200,7 @@
     {#if loading && !tracks.length}<p class="muted" role="status">Loading release tracks…</p>{/if}
   {/snippet}
   <AlbumDetailView
+    {mobileBack}
     metadata={detailMetadata} albumTracks={albumTracks} {analysisIdentity} {loading} ownsScroll={false} onArtistClick={onReleaseArtist ? openReleaseArtist : undefined}
     onPlayAlbum={playAlbumWithResource} onQueueAlbum={queueAlbumWithResource}
     onDownloadAlbum={onDownloadAlbum ? (items => onDownloadAlbum?.(items)) : undefined}

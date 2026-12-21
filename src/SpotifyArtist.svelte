@@ -19,7 +19,7 @@
   type Album = { id: string; title: string; url: string; artworkUrl?: string | null; releaseDate?: string | null; albumType?: string | null; totalTracks?: number | null; artists: string[] };
   type AlbumPage = { album: Album; tracks: Track[]; nextCursor?: string | null; total?: number | null; complete?: boolean };
   type AlbumSnapshot = { albumPage: AlbumPage | null; albumId: string | null; tracks: Track[]; trackCursor: string | null; seenTrackCursors: string[]; sort: TrackSortField; sortDirection: SortDirection; minDuration: string; maxDuration: string; scroll: number; loadedTrackCount: number; needsRefetch: boolean };
-  let { artistId, mobileListActions, initialAlbumId = null, navigationSnapshotKey = null, call, onPlay = () => {}, onAlbumOpening = () => {}, onPlaylist = () => {}, onNext, onQueue, onFavorite, onDownload, onArtist, onTrackAlbum, onContext, onAddSelectedToPlaylist, onQueueSelected, onAddAlbumToPlaylist, onSaveToLibrary, onSaveCompleteAlbum, onBrowseArtistProvider, onSearchAlbumYouTube, onDownloadAlbum, onSearchAlbumSoulseek, playingTrack = null, bufferingTrack = null, playingTrackId = "", bufferingTrackId = "", paused = false, showProviderCounts = true, initialScroll = 0, onScroll = () => {} }: {
+  let { artistId, mobileListActions, mobileBack, initialAlbumId = null, navigationSnapshotKey = null, call, onPlay = () => {}, onAlbumOpening = () => {}, onPlaylist = () => {}, onNext, onQueue, onFavorite, onDownload, onArtist, onTrackAlbum, onContext, onAddSelectedToPlaylist, onQueueSelected, onAddAlbumToPlaylist, onSaveToLibrary, onSaveCompleteAlbum, onBrowseArtistProvider, onSearchAlbumYouTube, onDownloadAlbum, onSearchAlbumSoulseek, playingTrack = null, bufferingTrack = null, playingTrackId = "", bufferingTrackId = "", paused = false, showProviderCounts = true, initialScroll = 0, onScroll = () => {} }: {
     artistId: string;
     initialAlbumId?: string | null;
     navigationSnapshotKey?: string | null;
@@ -43,6 +43,7 @@
     playingTrack?: Track | null; bufferingTrack?: Track | null; playingTrackId?: string; bufferingTrackId?: string; paused?: boolean; showProviderCounts?: boolean;
     initialScroll?: number; onScroll?: (scrollTop: number) => void;
     mobileListActions?: Snippet;
+    mobileBack?: Snippet;
   } = $props();
   const providerReads = new ProviderReadCancellation((command, args) => call(command, args ?? {}));
   const read = (command: string, args?: Record<string, unknown>) => call(command, args ?? {});
@@ -360,6 +361,7 @@
 </script>
 
 <section class="spotify-artist" class:album-view={Boolean(albumPage)} aria-label="Spotify album" bind:this={scrollElement} onscroll={(event) => { scrollTop = (event.currentTarget as HTMLElement).scrollTop; onScroll(scrollTop); }}>
+  {#if mobileBack && !albumPage}<div class="mobile-list-prelude">{@render mobileBack()}</div>{/if}
   {#if error}<p class="error" role="alert">{error}</p>{/if}
   {#if albumPage}
     {@const album = albumPage.album}
@@ -379,7 +381,7 @@
       onAddAlbumToPlaylist={onAddAlbumToPlaylist}
       onSaveAlbum={onSaveCompleteAlbum ? (items => void saveCompleteAlbum(items)) : undefined}
       saveAlbumLabel="Save album"
-      saving={librarySaveStatus?.kind === "saving"} {mobileListActions}
+      saving={librarySaveStatus?.kind === "saving"} {mobileListActions} {mobileBack}
       trackListProps={albumTrackListProps}
       filterValue={trackQuery} onFilterChange={value => { trackQuery = value; cancelRestore(); }}
       sortValue={sort} sortOptions={albumSortOptions} onSortChange={value => { sort = value as TrackSortField; cancelRestore(); }}

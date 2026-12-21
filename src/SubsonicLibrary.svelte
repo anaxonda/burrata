@@ -9,7 +9,7 @@
   import { subsonicArtworkDataUrl, type SubsonicPage, type SubsonicScope, type SubsonicStatus } from "./lib/subsonic";
 
   let { call, provider = "subsonic", status, scope, onStatus, onClearScope, onArtist, onAlbum, onPlay, onFavorite, onPlaylist, onAddSelectedToPlaylist, onAddAlbumToPlaylist, onSearchAlbumYouTube, onSearchAlbumSoulseek, onQueue, favoriteIds,
-    playingTrack, bufferingTrack, paused, playbackFailed, mobileListActions }: {
+    playingTrack, bufferingTrack, paused, playbackFailed, mobileListActions, mobileBack }: {
     call: <T>(command: string, args?: Record<string, unknown>) => Promise<T>;
     provider?: "subsonic" | "jellyfin";
     status: SubsonicStatus;
@@ -32,6 +32,7 @@
     paused?: boolean;
     playbackFailed?: boolean;
     mobileListActions?: Snippet;
+    mobileBack?: Snippet;
   } = $props();
 
   let scrollElement = $state<HTMLElement>();
@@ -157,7 +158,7 @@
   {#if albumView && scope}
     <AlbumDetailView ownsScroll={false} metadata={{ title: scope.label, artist: albumArtist, artworkUrl: albumArtwork, sourceLabel, year: tracks[0]?.releaseDate, trackCountLabel: total ? `${total} tracks` : null }}
       albumTracks={visibleTracks} {resolveAlbumTracks} actionTrackCount={total} loading={busy && !tracks.length} analysisIdentity={scope.trackId}
-      headerActions={onClearScope ? clearScope : undefined} {mobileListActions}
+      headerActions={onClearScope ? clearScope : undefined} {mobileListActions} {mobileBack}
       filterValue={albumFilter} onFilterChange={value => albumFilter = value}
       emptyMessage={albumFilter.trim() ? (tracks.length < total ? "No loaded tracks match. Load more album tracks to continue searching." : "No album tracks match this filter.") : "No tracks are available."}
       onPlayAlbum={items => { if (items.length) return onPlay(items[0], items, 0); }} onQueueAlbum={items => onQueue(items, "append")}

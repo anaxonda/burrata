@@ -10,6 +10,7 @@
   import { call } from "./lib/api";
   import TrackList from "./TrackList.svelte";
   import ListHeader from "./ListHeader.svelte";
+  import { heroRow } from "./lib/hero-row";
   import { matchesListFilter } from "./lib/list-filter";
   import type { Track } from "./lib/types";
   import {
@@ -92,7 +93,7 @@
 </script>
 
 <section class="artist-history" aria-label="Artist listening history">
-  <div class="artist-history-controls sticky-toolbar">
+  <div class="artist-history-controls sticky-toolbar" use:heroRow={Boolean(mobileListActions)}>
     <ListHeader dock bind:value={() => query, value => { query = value; visible = VISIBLE_STEP; }}
       ariaLabel="Filter artist history" listName="listening history" trailing={mobileListActions} />
   </div>

@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { heroRow } from "./lib/hero-row";
   import PageError from "./PageError.svelte";
   import EmptyState from "./EmptyState.svelte";
   import MenuIcon from "./MenuIcon.svelte";
@@ -34,8 +35,9 @@ import { compareTrackText } from "./lib/track-sort";
   type TrackActions = Pick<ComponentProps<typeof TrackList>,
     "onPlay" | "onQueue" | "onNext" | "onDownload" | "onFavorite" | "onArtist" | "onAlbum" | "onPlaylist" | "onContext"
     | "onAddSelectedToPlaylist" | "playingTrack" | "bufferingTrack" | "bufferingTrackId" | "playbackFailed" | "paused" | "showProviderCounts">;
-  let { call, browserState, libraryServers = { jellyfin: false, subsonic: false }, showCatalogProviderFilter = false, onStateChange, onNavigate, trackActions, onOpenComposerArtist, onQueueRecordings, onDownloadTracks, mobileListActions }: {
+  let { call, browserState, libraryServers = { jellyfin: false, subsonic: false }, showCatalogProviderFilter = false, onStateChange, onNavigate, trackActions, onOpenComposerArtist, onQueueRecordings, onDownloadTracks, mobileListActions, mobileBack }: {
     mobileListActions?: Snippet;
+    mobileBack?: Snippet;
     call: <T = unknown>(command: string, args?: Record<string, unknown>) => Promise<T>;
     browserState: LibraryBrowserState;
     libraryServers?: { jellyfin: boolean; subsonic: boolean };
@@ -328,7 +330,7 @@ import { compareTrackText } from "./lib/track-sort";
   {:else if workKey}
     {#if work}
       <ArtistBanner class="entity-header" name={work.title} label={work.fromTitles ? "Work · recognised from track titles" : "Work"}
-        artworkLookup={composer ? composerArtwork(composer) : undefined}>
+        artworkLookup={composer ? composerArtwork(composer) : undefined} back={mobileBack}>
         {#snippet details()}
           <p class="work-details">
             {#if composer}<button type="button" class="composer-link" onclick={() => openComposer(composer.key)}>{composer.name || "Unknown composer"}</button>{/if}
@@ -341,7 +343,7 @@ import { compareTrackText } from "./lib/track-sort";
           {/if}
         {/snippet}
       </ArtistBanner>
-      <div class="controls">
+      <div class="controls" use:heroRow={Boolean(mobileBack)}>
         <ListHeader dock bind:value={recordingFilter} ariaLabel="Filter recordings" listName="recordings" spec={recordingSpec} bind:filter={() => workView, setPanelView} {sourceControls} resultCount={visibleRecordings.length} noun="recording" trailing={mobileListActions} />
         <small>{count(work.recordings.length, "recording")}{work.hasComplete ? "" : " · no complete recording saved"}</small>
         {@render moreActions(workActions(work, visibleRecordings))}
@@ -383,7 +385,7 @@ import { compareTrackText } from "./lib/track-sort";
   {:else if composerKey !== null}
     {#if composer}
       {@const entry = composer}
-      <ArtistBanner class="entity-header" name={entry.name || "Unknown composer"} label="Composer" artworkLookup={composerArtwork(entry)}>
+      <ArtistBanner class="entity-header" name={entry.name || "Unknown composer"} label="Composer" artworkLookup={composerArtwork(entry)} back={mobileBack}>
         {#snippet details()}
           <p class="composer-counts">{count(entry.works.length, "work")} · {count(entry.recordingCount, "recording")}{#if entry.aliases.length}<span title={entry.aliases.join("\n")}> · also credited as {entry.aliases.slice(0, 3).join(", ")}{entry.aliases.length > 3 ? "…" : ""}</span>{/if}</p>
         {/snippet}
@@ -395,7 +397,7 @@ import { compareTrackText } from "./lib/track-sort";
           <span class="composer-more">{@render moreActions(composerActions(entry, visibleWorks))}</span>
         {/snippet}
       </ArtistBanner>
-      <div class="controls">
+      <div class="controls" use:heroRow={Boolean(mobileBack)}>
         <ListHeader dock bind:value={() => browserState.query, value => change({ query: value })} ariaLabel="Filter works" listName="works" spec={workSpec} bind:filter={() => workView, setPanelView} {sourceControls} resultCount={visibleWorks.length} noun="work" trailing={mobileListActions} />
         <ListStatusLine spec={workSpec} filter={workView} shown={visibleWorks.length} onReset={setPanelView} hideCount />
       </div>

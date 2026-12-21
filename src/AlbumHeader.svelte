@@ -13,7 +13,7 @@
   let {
     title, artists = [], meta = [], artworkUrl, artworkFallback, artworkLookup, ariaLabel, oncontextmenu, class: className = "",
     disabled = false, busy = false, playTitle, onPlay, onShuffle, onArtist,
-    onSave, saveLabel = "Save album to library", saveTitle, saved = false, saving = false,
+    back, onSave, saveLabel = "Save album to library", saveTitle, saved = false, saving = false,
     moreLabel = "More album actions", moreExpanded, onMore, extra, children,
   }: {
     title: string; artists?: string[]; meta?: Array<string | number | null | undefined | false>;
@@ -22,13 +22,14 @@
     disabled?: boolean; busy?: boolean; playTitle?: string; onPlay: () => void; onShuffle: () => void; onArtist?: (artist: string) => void;
     onSave?: () => void; saveLabel?: string; saveTitle?: string; saved?: boolean; saving?: boolean;
     moreLabel?: string; moreExpanded?: boolean; onMore: (button: HTMLElement) => void;
+    back?: Snippet;
     /** Extra lines under the meta line (ownership, badges). */ extra?: Snippet;
     /** Content after the action row (status messages, scope). */ children?: Snippet;
   } = $props();
   const metaLine = $derived(meta.filter(Boolean).join(" · "));
 </script>
 
-<ArtistBanner class={`album-hero ${className}`} heading="h1" name={title} {artworkUrl} {artworkFallback} {artworkLookup} {ariaLabel} {oncontextmenu}>
+<ArtistBanner class={`album-hero ${className}`} heading="h1" name={title} {artworkUrl} {artworkFallback} {artworkLookup} {ariaLabel} {oncontextmenu} {back}>
   {#snippet details()}
     {#if artists.length}<p class="artists">{#each artists as artist, index}<span>{#if index > 0}<span aria-hidden="true">, </span>{/if}{#if onArtist}<button type="button" class="artist-credit album-artist-link" onclick={() => onArtist?.(artist)}>{artist}</button>{:else}{artist}{/if}</span>{/each}</p>{/if}
     {#if metaLine}<p class="album-meta release-meta">{metaLine}</p>{/if}
