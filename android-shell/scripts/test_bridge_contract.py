@@ -64,6 +64,10 @@ class BridgeContract(unittest.TestCase):
         listener = source.split("private fun installBridge")[1].split("private inner class FolderBridge")[0]
         self.assertIn("fingerprint(view.certificate)", listener.split("when (")[0])
         self.assertIn("remoteVerified", listener)
+        finished = source.split("override fun onPageFinished")[1].split("inner.onPageFinished")[0]
+        self.assertRegex(finished, r"(?s)matchesPin.*if \(remoteVerified\).*bridge-ready")
+        gate = listener.split("val method = request")[0]
+        self.assertRegex(gate, r'(?s)!remoteVerified.*!matchesPin.*respond\(failure\("not-ready"\)\).*return@addWebMessageListener')
         self.assertIn("remoteVerified = false", source.split("override fun onPageStarted")[1].split("inner.onPageStarted")[0])
 
     def test_document_bound_results(self):

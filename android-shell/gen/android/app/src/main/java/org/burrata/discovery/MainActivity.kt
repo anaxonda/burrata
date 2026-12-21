@@ -205,6 +205,7 @@ class MainActivity : TauriActivity() {
         val uri = android.net.Uri.parse(url)
         remoteVerified = "${uri.scheme}://${uri.authority}" == remoteOrigin &&
           matchesPin(remoteFingerprint, fingerprint(view.certificate))
+        if (remoteVerified) view.evaluateJavascript("window.dispatchEvent(new Event('bridge-ready'))", null)
       }
       inner.onPageFinished(view, url)
     }
@@ -283,8 +284,6 @@ class MainActivity : TauriActivity() {
       _, message, source, isMainFrame, reply ->
       // Discard messages from the old document even after leaving remote mode.
       if (!isMainFrame || generation != bridgeGeneration || message.type != WebMessageCompat.TYPE_STRING) return@addWebMessageListener
-      if (source.scheme != "http" && (source.scheme != "https" || !remoteVerified ||
-          !matchesPin(remoteFingerprint, fingerprint(view.certificate)))) return@addWebMessageListener
       val request = try { org.json.JSONObject(message.data ?: return@addWebMessageListener) }
         catch (_: Exception) { return@addWebMessageListener }
       val id = request.opt("id") as? Number ?: return@addWebMessageListener
@@ -292,6 +291,11 @@ class MainActivity : TauriActivity() {
         if (generation == bridgeGeneration) {
           reply.postMessage(org.json.JSONObject().put("id", id).put("result", value).toString())
         }
+      }
+      if (source.scheme != "http" && (source.scheme != "https" || !remoteVerified ||
+          !matchesPin(remoteFingerprint, fingerprint(view.certificate)))) {
+        respond(failure("not-ready"))
+        return@addWebMessageListener
       }
       val method = request.optString("method")
       val args = request.optJSONArray("args") ?: return@addWebMessageListener

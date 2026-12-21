@@ -466,7 +466,7 @@ import { ObservedWaveformCache, prepareObservedWaveformBinding, type PreparedObs
   import { acceptBlockReason, nativeDelayOutput, recordFromHost, loadWebRecord, saveWebRecord, webDeviceKey, webSystemDelayMs, webAudioContext, measureInBrowser, canMeasureWithMic, deviceDelayMs as recordDeviceDelayMs, clampManual, INSECURE_MESSAGE, type OutputDelayRecord } from "./lib/output-delay";
   import { humanMessage } from "./lib/user-error";
   import { activeWebAudio } from "./lib/web-playback";
-  import { androidCall } from "./lib/android-bridge";
+  import { setAndroidDisplay } from "./lib/android-bridge";
   import { androidOutputRoute, ensureAndroidMic } from "./lib/android-output";
   import { estimateTapDelay, periodicBeats, playClickTrack, CLICK_PERIOD_MS, TAPS_WANTED, type MeasureMethod } from "./lib/tap-delay";
   import TapDelayOverlay from "./TapDelayOverlay.svelte";
@@ -1099,7 +1099,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
     });
   }
   onMount(()=>{if(typeof window.matchMedia!=="function")return;const query=window.matchMedia("(prefers-color-scheme: light)");const update=()=>systemLight=query.matches;update();query.addEventListener("change",update);return()=>query.removeEventListener("change",update);});
-  $effect(() => { const light = settings.theme === "light" || settings.theme === "system" && systemLight; void androidCall("setBarsLight", [light]); });
+  $effect(() => { const light = settings.theme === "light" || settings.theme === "system" && systemLight; setAndroidDisplay("setBarsLight", light); });
   function handleDesktopExternalAnchor(event: MouseEvent) {
     if (!desktop() || event.defaultPrevented) return;
     if (event.type === "click" && event.button !== 0) return;
