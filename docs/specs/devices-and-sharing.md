@@ -71,6 +71,32 @@ After a device is added, "Add another device" shows a fresh code (codes stay sin
 - **No LAN announcing.** Burrata sends no mDNS or other announcement. It answers pairing probes on the local network only
   while a code is open.
 
+### Choosing the LAN address
+
+On Linux, macOS and Windows, desktop sharing uses an active private IPv4 address on Ethernet or Wi-Fi.
+Private addresses come before link-local ones. Within each group, a default gateway wins, then a
+lower gateway metric where available. Only on a tie does a direct hardware interface beat a layered
+one. Interface name and address break remaining ties.
+
+- Linux follows sysfs `lower_*` links through bridges, bonds, teams, VLANs and macvlans. At least
+  one path must reach a non-virtual device. A bridge with only veth or tap members cannot qualify.
+- macOS accepts `enN` and follows bridge members, bond interfaces and VLAN parents reported by
+  `ifconfig -a` back to `enN`. Unknown or missing membership information fails closed.
+- Windows requires an up Ethernet or Wi-Fi adapter with the IP Helper `HardwareInterface` bit.
+  A virtual Ethernet name, private address and gateway cannot prove an external Hyper-V uplink.
+  Even an external switch is skipped. If only virtual adapters have IPv4, use a physical adapter
+  with its own private IPv4 address or choose Tailscale HTTPS.
+
+VPN policy routes, point-to-point links and tailnets cannot supply a desktop LAN fallback.
+Tailscale HTTPS remains a separate choice.
+Headless servers with only a container or private tunnel route and Android can still use the route fallback.
+
+While desktop LAN sharing or guest HTTP is enabled, the app checks every 15 seconds. With no LAN it
+waits, keeping any selected and available Tailscale HTTPS listener. It never opens a wildcard listener.
+A changed address restarts the share with the saved ports, paired devices and pinned identity. Open
+connections close and temporary invitations and party sessions may need to be recreated. New links and
+QR codes use the new address. Browser cookies remain scoped to their original host.
+
 ### One "Visible on" on every host (2026-12-13)
 
 The desktop app and the Android app answer `get_server_visibility` / `set_server_visibility` with the headless

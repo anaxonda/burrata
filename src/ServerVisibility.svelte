@@ -10,6 +10,7 @@
     running: { localNetwork: boolean; tailscale: boolean; guestHttp: string | null; ordinaryLanGuests?: boolean };
     canRestart: boolean;
     note?: string;
+    localNetworkHint?: string;
     restarting?: boolean;
     warnings?: string[];
   };
@@ -115,6 +116,9 @@
       <label class="visibility-option"><input type="checkbox" checked={vis.visibleOn.tailscale} disabled={!editable || busy || !!pending || (!vis.available.tailscale && !vis.visibleOn.tailscale)} onchange={(event) => toggle(event.currentTarget, "tailscale")} /> <span>Tailscale</span></label>
       <label class="visibility-option"><input type="checkbox" checked={vis.visibleOn.localNetwork} disabled={!editable || busy || !!pending || (!vis.available.localNetwork && !vis.visibleOn.localNetwork)} onchange={(event) => toggle(event.currentTarget, "localNetwork")} aria-label="Local network" /> <span>Local network <span aria-hidden="true">· {vis.running.localNetwork ? "On" : "Off"}</span></span></label>
     </p>
+    {#if !vis.available.localNetwork && vis.localNetworkHint}
+      <p class="settings-group-hint">{vis.localNetworkHint}</p>
+    {/if}
     {#if !editable}<p class="settings-group-hint">This device can view network settings. Changes require management access on the server.</p>{/if}
     {#if confirming}
       <div class="settings-confirm" role="alertdialog" aria-label="Confirm visibility">
