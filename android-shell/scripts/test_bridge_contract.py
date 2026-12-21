@@ -64,6 +64,10 @@ class BridgeContract(unittest.TestCase):
         listener = source.split("private fun installBridge")[1].split("private inner class FolderBridge")[0]
         self.assertIn("fingerprint(view.certificate)", listener.split("when (")[0])
         self.assertIn("remoteVerified", listener)
+        finished = source.split("override fun onPageFinished")[1].split("inner.onPageFinished")[0]
+        self.assertRegex(finished, r"(?s)matchesPin.*if \(remoteVerified\).*bridge-ready")
+        gate = listener.split("val method = request")[0]
+        self.assertRegex(gate, r'(?s)!remoteVerified.*!matchesPin.*respond\(failure\("not-ready"\)\).*return@addWebMessageListener')
         self.assertIn("remoteVerified = false", source.split("override fun onPageStarted")[1].split("inner.onPageStarted")[0])
 
     def test_document_bound_results(self):
@@ -76,9 +80,17 @@ class BridgeContract(unittest.TestCase):
         self.assertIn("POST_NOTIFICATIONS), NOTIFICATION_REQUEST", source)
         self.assertNotIn("override fun onRequestPermissionsResult", source)
         self.assertIn("UUID.randomUUID()", source)
-        self.assertEqual(source.count("ui.post { request.finish(out) }"), 2)
+        self.assertIn("ui.post { request.finish(out) }", source)
+        self.assertIn("if (request.current) request.finish(out) else staged?.let(::discardImport)", source)
         self.assertIn('respond(failure("busy"))', source)
         self.assertIn('respond(failure("refused"))', source)
+
+    def test_backup_copy_ownership(self):
+        source = (MAIN / "java/org/burrata/discovery/MainActivity.kt").read_text()
+        backup = source.split("private fun importResult")[1].split("private fun failure")[0]
+        self.assertNotIn("dir.listFiles()", backup)
+        self.assertIn("request.stageImport(", backup)
+        self.assertEqual(backup.count("request.copyBackup("), 2)
 
     def test_declared_components(self):
         application = ET.parse(MAIN / "AndroidManifest.xml").find("application")

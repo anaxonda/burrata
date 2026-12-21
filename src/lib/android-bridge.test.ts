@@ -80,3 +80,27 @@ it("ignores stale replies from the old document's port", async () => {
   current.onmessage({ data: JSON.stringify({ id, result: "new" }) });
   expect(await pending).toBe("new");
 });
+
+it("replays only current display settings after verification, including a released wake lock", async () => {
+  const events = new EventTarget();
+  const bars = vi.fn(() => ({ error: "not-ready" }));
+  const wake = vi.fn(() => ({ error: "not-ready" }));
+  const info = vi.fn(() => ({ error: "not-ready" }));
+  vi.stubGlobal("window", events);
+  vi.stubGlobal("BurrataAndroid", mockAndroidPort({ setBarsLight: bars, keepScreenOn: wake, remoteInfo: info }));
+  try {
+    const { setAndroidDisplay } = await import("./android-bridge");
+    const { keepScreenAwake } = await import("./party-screen");
+    setAndroidDisplay("setBarsLight", false);
+    setAndroidDisplay("setBarsLight", true);
+    const release = keepScreenAwake({});
+    expect(await androidCall("remoteInfo")).toEqual({ error: "not-ready" });
+    events.dispatchEvent(new Event("bridge-ready"));
+    expect(wake.mock.calls).toEqual([[true], [true]]);
+    release();
+    events.dispatchEvent(new Event("bridge-ready"));
+    expect(wake.mock.calls).toEqual([[true], [true], [false], [false]]);
+    expect(bars.mock.calls).toEqual([[false], [true], [true], [true]]);
+    expect(info).toHaveBeenCalledTimes(1);
+  } finally { vi.unstubAllGlobals(); }
+});

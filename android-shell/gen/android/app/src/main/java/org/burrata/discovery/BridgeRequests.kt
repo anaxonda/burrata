@@ -1,6 +1,18 @@
 package org.burrata.discovery
 
-// Main-thread only. A ticket owns the reply proxy and id through its reply closure.
+import java.io.File
+import java.io.InputStream
+import java.io.InterruptedIOException
+import java.io.OutputStream
+import java.util.UUID
+
+// Only remove the private staging file and its empty operation directory.
+internal fun discardImport(file: File) {
+  file.delete()
+  file.parentFile?.delete()
+}
+
+// Main-thread only except for cooperative backup cancellation and copying. A ticket owns the reply proxy and id through its reply closure.
 // Identity (not just the id, which can repeat after reload) guards late completions.
 internal class BridgeRequests {
   var document = Any()
@@ -8,6 +20,30 @@ internal class BridgeRequests {
   private val pending = mutableMapOf<String, Ticket>()
 
   inner class Ticket(val kind: String, private var reply: ((Any) -> Unit)?) {
+    @Volatile private var cancelled = false
+
+    fun checkActive() {
+      if (cancelled) throw InterruptedIOException("Backup cancelled")
+    }
+
+    fun stageImport(cache: File): File {
+      checkActive()
+      val dir = File(cache, "backup-import-${UUID.randomUUID()}")
+      if (!dir.mkdir()) throw java.io.IOException("Could not stage backup")
+      return File(dir, "import.burrata-backup")
+    }
+
+    fun copyBackup(source: InputStream, sink: OutputStream) {
+      val buffer = ByteArray(DEFAULT_BUFFER_SIZE)
+      while (true) {
+        checkActive()
+        val count = source.read(buffer)
+        checkActive()
+        if (count < 0) return
+        sink.write(buffer, 0, count)
+      }
+    }
+
     var unregister: (() -> Unit)? = null
     val current get() = pending[kind] === this
 
@@ -20,6 +56,7 @@ internal class BridgeRequests {
 
     fun cancel() {
       if (!current) return
+      cancelled = true
       pending.remove(kind)
       reply = null
       unregister?.invoke()

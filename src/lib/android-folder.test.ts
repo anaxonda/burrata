@@ -83,3 +83,10 @@ describe("battery exemption request", () => {
     expect(ask).toHaveBeenCalledTimes(1);
   });
 });
+
+it.each([
+  [true, "success"], [false, "denied"], [{ error: "busy" }, "busy"], [{ error: "unavailable" }, "unavailable"],
+] as const)("reports the eventual battery request result %j", async (result, expected) => {
+  const port = mockAndroidPort({ batteryExempt: () => false, requestBatteryExemption: () => result });
+  expect(await requestBatteryExemptionIfNeeded({ BurrataAndroid: port })).toBe(expected);
+});

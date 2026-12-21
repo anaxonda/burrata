@@ -51,3 +51,17 @@ export async function androidCall(method: Method, args: (string | boolean)[] = [
     catch { finish(); }
   });
 }
+
+// Readiness is a hint only. Native checks the current certificate on every call.
+type DisplayMethod = "setBarsLight" | "keepScreenOn";
+const display = new Map<DisplayMethod, boolean>();
+export function setAndroidDisplay(method: DisplayMethod, enabled: boolean) {
+  if (!androidPort()) return;
+  if (!display.size && typeof window !== "undefined") {
+    window.addEventListener("bridge-ready", () => {
+      for (const [name, value] of display) void androidCall(name, [value]);
+    });
+  }
+  display.set(method, enabled);
+  void androidCall(method, [enabled]);
+}

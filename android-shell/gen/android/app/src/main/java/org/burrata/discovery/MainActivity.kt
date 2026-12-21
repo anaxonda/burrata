@@ -119,19 +119,23 @@ class MainActivity : TauriActivity() {
     if (result.resultCode != RESULT_OK || uri == null) { request.finish(org.json.JSONObject()); return }
     Thread {
       val out = org.json.JSONObject()
+      var staged: File? = null
       try {
-        val dir = File(filesDir, "backup-import")
-        dir.mkdirs()
-        // One imported file at a time: a restore never needs the older copies.
-        dir.listFiles()?.forEach { it.delete() }
-        val target = File(dir, "import-${System.currentTimeMillis()}.burrata-backup")
+        val target = request.stageImport(cacheDir)
+        staged = target
+        request.checkActive()
         val input = contentResolver.openInputStream(uri) ?: throw java.io.IOException("The file could not be opened")
-        input.use { source -> target.outputStream().use { sink -> source.copyTo(sink) } }
+        input.use { source -> target.outputStream().use { sink -> request.copyBackup(source, sink) } }
         out.put("path", target.absolutePath)
       } catch (e: Exception) {
+        staged?.let(::discardImport)
+        staged = null
         out.put("error", "Could not read that file: ${e.message ?: "unknown error"}")
       }
-      ui.post { request.finish(out) }
+      ui.post {
+        // Navigation may have won the race after the final write.
+        if (request.current) request.finish(out) else staged?.let(::discardImport)
+      }
     }.start()
   }
 
@@ -148,8 +152,10 @@ class MainActivity : TauriActivity() {
     Thread {
       val out = org.json.JSONObject()
       try {
+        request.checkActive()
         val sink = contentResolver.openOutputStream(uri, "w") ?: throw java.io.IOException("The destination could not be opened")
-        sink.use { destination -> source.inputStream().use { it.copyTo(destination) } }
+        sink.use { destination -> source.inputStream().use { request.copyBackup(it, destination) } }
+        request.checkActive()
         var label = "the chosen file"
         contentResolver.query(uri, arrayOf(android.provider.OpenableColumns.DISPLAY_NAME), null, null, null)?.use {
           if (it.moveToFirst()) label = it.getString(0) ?: label
@@ -205,6 +211,7 @@ class MainActivity : TauriActivity() {
         val uri = android.net.Uri.parse(url)
         remoteVerified = "${uri.scheme}://${uri.authority}" == remoteOrigin &&
           matchesPin(remoteFingerprint, fingerprint(view.certificate))
+        if (remoteVerified) view.evaluateJavascript("window.dispatchEvent(new Event('bridge-ready'))", null)
       }
       inner.onPageFinished(view, url)
     }
@@ -283,8 +290,6 @@ class MainActivity : TauriActivity() {
       _, message, source, isMainFrame, reply ->
       // Discard messages from the old document even after leaving remote mode.
       if (!isMainFrame || generation != bridgeGeneration || message.type != WebMessageCompat.TYPE_STRING) return@addWebMessageListener
-      if (source.scheme != "http" && (source.scheme != "https" || !remoteVerified ||
-          !matchesPin(remoteFingerprint, fingerprint(view.certificate)))) return@addWebMessageListener
       val request = try { org.json.JSONObject(message.data ?: return@addWebMessageListener) }
         catch (_: Exception) { return@addWebMessageListener }
       val id = request.opt("id") as? Number ?: return@addWebMessageListener
@@ -292,6 +297,11 @@ class MainActivity : TauriActivity() {
         if (generation == bridgeGeneration) {
           reply.postMessage(org.json.JSONObject().put("id", id).put("result", value).toString())
         }
+      }
+      if (source.scheme != "http" && (source.scheme != "https" || !remoteVerified ||
+          !matchesPin(remoteFingerprint, fingerprint(view.certificate)))) {
+        respond(failure("not-ready"))
+        return@addWebMessageListener
       }
       val method = request.optString("method")
       val args = request.optJSONArray("args") ?: return@addWebMessageListener
