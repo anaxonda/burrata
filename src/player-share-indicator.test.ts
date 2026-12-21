@@ -36,7 +36,7 @@ describe("sharing indicator in the desktop playback bar", () => {
 
   it("paints the top edge of the phone Playlists and drawer filters across their scrollers", () => {
     expect(phoneLayout).toMatch(/\.phone-playlists-header \{[^}]*margin-inline: -12px;[^}]*background: var\(--base\);/);
-    expect(phoneLayout).toMatch(/\.library-sidebar \.sidebar-tools \{[^}]*margin-inline: -14px;[^}]*padding: env\(safe-area-inset-top, 0px\)/);
+    expect(phoneLayout).toMatch(/\.library-sidebar \.sidebar-tools \{[^}]*margin-inline: -14px;[^}]*padding: var\(--sai-top\)/);
   });
 
   it("the footer carries the classes that reserve its space", () => {

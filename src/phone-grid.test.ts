@@ -50,8 +50,8 @@ describe("phone landscape layout", () => {
     expect(landscape).toMatch(/width: min\(560px/);
   });
   it("respects left and right safe areas", () => {
-    expect(landscape).toContain("safe-area-inset-left");
-    expect(landscape).toContain("safe-area-inset-right");
+    expect(landscape).toContain("--sai-left");
+    expect(landscape).toContain("--sai-right");
   });
 });
 

@@ -642,7 +642,7 @@
     z-index: 40;
     top: 12px;
     right: 12px;
-    bottom: calc(var(--player-height, 92px) + 12px + env(safe-area-inset-bottom));
+    bottom: calc(var(--player-height, 92px) + 12px + var(--sai-bottom));
     display: flex;
     flex-direction: column;
     width: min(440px, calc(100vw - 24px));
@@ -754,7 +754,7 @@
   .chapter-play-icon { visibility:hidden;font-size:9px; }
   .chapter-list .chapter-play:hover .chapter-play-icon,.chapter-list .chapter-play.active .chapter-play-icon { visibility:visible; }
   @media (max-width: 767px) {
-    .playback-queue-panel { top: 8px; right: 8px; bottom: calc(var(--player-height, 100px) + 8px + env(safe-area-inset-bottom)); width: calc(100vw - 16px); border-radius: 14px; }
+    .playback-queue-panel { top: 8px; right: 8px; bottom: calc(var(--player-height, 100px) + 8px + var(--sai-bottom)); width: calc(100vw - 16px); border-radius: 14px; }
     .queue-header { padding: 12px 14px 10px; flex-wrap: wrap; gap: 6px; }
     .queue-list { padding-right: 6px; padding-left: 6px; }
   }

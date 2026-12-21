@@ -47,6 +47,7 @@ class MainActivity : TauriActivity() {
       }
     }
     this.webView = view
+    applyInsets()
     view.addJavascriptInterface(FolderBridge(), "BurrataAndroid")
     installPartyFullscreen(view)
     setContentView(view)
@@ -238,6 +239,16 @@ class MainActivity : TauriActivity() {
 
   /** Exposed to the page as `BurrataAndroid`; the WebView only ever loads the daemon's own origin. */
   inner class FolderBridge {
+    /** The page's theme: dark icons on the (transparent) bars for the light theme, light icons otherwise. */
+    @android.webkit.JavascriptInterface
+    fun setBarsLight(light: Boolean) {
+      runOnUiThread {
+        val c = WindowCompat.getInsetsController(window, window.decorView)
+        c.isAppearanceLightStatusBars = light
+        c.isAppearanceLightNavigationBars = light
+        window.decorView.setBackgroundColor(if (light) 0xFFF4F4F1.toInt() else 0xFF101412.toInt())
+      }
+    }
     /** The party screen keeps the display on while it is shown (FLAG_KEEP_SCREEN_ON), and releases it on leave. */
     @android.webkit.JavascriptInterface
     fun keepScreenOn(on: Boolean) {
@@ -456,6 +467,7 @@ class MainActivity : TauriActivity() {
   override fun onWebViewCreate(webView: android.webkit.WebView) {
     super.onWebViewCreate(webView)
     this.webView = webView
+    applyInsets()
     webView.addJavascriptInterface(FolderBridge(), "BurrataAndroid")
     installPartyFullscreen(webView)
   }
@@ -505,7 +517,7 @@ class MainActivity : TauriActivity() {
   override fun onCreate(savedInstanceState: Bundle?) {
     alive = true
     val bg = 0xFF101412.toInt() // Burrata background, shown behind the system bars
-    enableEdgeToEdge(SystemBarStyle.dark(bg), SystemBarStyle.dark(bg))
+    enableEdgeToEdge(SystemBarStyle.dark(android.graphics.Color.TRANSPARENT), SystemBarStyle.dark(android.graphics.Color.TRANSPARENT))
     // The Rust side reads these (A1b diagnostics, later the engine data dirs).
     Os.setenv("BURRATA_FILES_DIR", filesDir.absolutePath, true)
     Os.setenv("BURRATA_SECRETS_DIR", noBackupFilesDir.absolutePath, true)
@@ -530,15 +542,39 @@ class MainActivity : TauriActivity() {
     ) requestPermissions(arrayOf(android.Manifest.permission.POST_NOTIFICATIONS), 1)
     handleShare(intent)
     window.decorView.setBackgroundColor(bg)
-    // targetSdk 36 forces edge-to-edge and the WebView does not reliably report
-    // env(safe-area-inset-*): inset the content view by the system bars, cutout and keyboard.
+    // Edge-to-edge: the content view is NOT padded for the bars or cutout, so page backgrounds reach every
+    // edge. The real insets go to the page as --android-inset-* CSS variables; only the keyboard still
+    // shrinks the content view so it never covers an input.
+    window.isNavigationBarContrastEnforced = false
     val root = findViewById<View>(android.R.id.content)
     ViewCompat.setOnApplyWindowInsetsListener(root) { v, insets ->
-      val b = insets.getInsets(
-        WindowInsetsCompat.Type.systemBars() or WindowInsetsCompat.Type.displayCutout() or WindowInsetsCompat.Type.ime()
-      )
-      v.setPadding(b.left, b.top, b.right, b.bottom)
+      val bars = insets.getInsets(WindowInsetsCompat.Type.systemBars() or WindowInsetsCompat.Type.displayCutout())
+      val ime = insets.getInsets(WindowInsetsCompat.Type.ime()).bottom
+      v.setPadding(0, 0, 0, ime)
+      // With the keyboard up it already covers the bottom bar area.
+      pushInsets(bars.top, bars.right, if (ime > 0) 0 else bars.bottom, bars.left)
       WindowInsetsCompat.CONSUMED
+    }
+  }
+
+  private var insetScriptHandler: androidx.webkit.ScriptHandler? = null
+  private var lastInsetJs: String? = null
+
+  /** Sets the CSS variables now and registers the same script to run at the start of every later page load. */
+  private fun pushInsets(top: Int, right: Int, bottom: Int, left: Int) {
+    val js = InsetScript.build(top, right, bottom, left, resources.displayMetrics.density)
+    if (js == lastInsetJs) return
+    lastInsetJs = js
+    applyInsets()
+  }
+
+  private fun applyInsets() {
+    val js = lastInsetJs ?: return
+    val view = webView ?: return
+    view.evaluateJavascript(js, null)
+    if (androidx.webkit.WebViewFeature.isFeatureSupported(androidx.webkit.WebViewFeature.DOCUMENT_START_SCRIPT)) {
+      insetScriptHandler?.remove()
+      insetScriptHandler = androidx.webkit.WebViewCompat.addDocumentStartJavaScript(view, js, setOf("*"))
     }
   }
 

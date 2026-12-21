@@ -135,7 +135,7 @@
           // time row. Use the empty top-right corner of the controls column, level with the collapse chevron.
           node.style.left = "auto";
           node.style.right = "12px";
-          node.style.top = "calc(env(safe-area-inset-top, 0px) + 22px)";
+          node.style.top = "calc(var(--sai-top) + 22px)";
           node.style.transform = "none";
           return;
         }

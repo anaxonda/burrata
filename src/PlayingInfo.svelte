@@ -606,7 +606,7 @@ import { playingSourceNote } from "./lib/playing-source";
 </div>
 
 <style>
-  .playing-info-backdrop { position: fixed; z-index: 41; inset: 0; display: flex; justify-content: flex-end; padding: 12px 12px calc(var(--player-height, 92px) + 12px + env(safe-area-inset-bottom)); pointer-events: none; }
+  .playing-info-backdrop { position: fixed; z-index: 41; inset: 0; display: flex; justify-content: flex-end; padding: 12px 12px calc(var(--player-height, 92px) + 12px + var(--sai-bottom)); pointer-events: none; }
   .playing-info-backdrop.docked { position:relative; z-index:auto; inset:auto; display:flex; justify-content:flex-end; min-width:0; min-height:0; height:100%; padding:0; pointer-events:auto; }
   .playing-info { display: flex; flex-direction: column; position: relative; width: min(510px, calc(100vw - 24px)); min-width:0; min-height: 0; max-height: 100%; margin: 0; padding: 18px; overflow: auto; overscroll-behavior: contain; border: 1px solid var(--line); border-radius: 16px; background: var(--surface); color: var(--text); box-shadow: 0 18px 58px #0008; pointer-events: auto; }
   .docked .playing-info { width:var(--info-panel-width,340px); max-width:none; border-radius:0; border-block:0; box-shadow:none; }
@@ -670,7 +670,7 @@ import { playingSourceNote } from "./lib/playing-source";
   .actions button { min-width: 0; max-width: 100%; min-height: 40px; padding: 8px 12px; overflow-wrap: anywhere; white-space: normal; touch-action:manipulation; }
   .playing-info button:focus-visible { outline:2px solid var(--accent);outline-offset:2px; }
   @media (max-width: 1199px) {
-    .playing-info-backdrop { padding: 8px 8px calc(var(--player-height, 100px) + 8px + env(safe-area-inset-bottom)); }
+    .playing-info-backdrop { padding: 8px 8px calc(var(--player-height, 100px) + 8px + var(--sai-bottom)); }
     .playing-info { width: 100%; padding: 14px; border-radius: 15px; }
     .docked .playing-info { width:100%; }
     .track-hero { grid-template-columns: 96px minmax(0, 1fr); gap: 12px; }

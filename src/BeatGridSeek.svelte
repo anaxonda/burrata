@@ -300,7 +300,7 @@
   :global(.app-shell.np-side) .bgs.over .bgs-grid { left: 16px; right: calc(50% + 16px); }
   .bgs.light { color: #1c1a22; --bg-ink: #1c1a22; --bg-soft: rgba(28,26,34,.62); }
   /* Docked (page scrolled): bottom of the screen, opaque, grid in the flow, like the normal playback bar. Placed last in the cascade on purpose. */
-  .bgs.docked { top: auto !important; bottom: 0; box-sizing: border-box; padding: 10px 12px calc(8px + env(safe-area-inset-bottom, 0px)); border-radius: 14px 14px 0 0;
+  .bgs.docked { top: auto !important; bottom: 0; box-sizing: border-box; padding: 10px 12px calc(8px + var(--sai-bottom)); border-radius: 14px 14px 0 0;
     background: color-mix(in srgb, var(--bg-deep) 94%, #000); -webkit-backdrop-filter: blur(14px); backdrop-filter: blur(14px); box-shadow: 0 -10px 28px -8px rgba(0,0,0,.45); }
   .bgs.docked.light { background: color-mix(in srgb, var(--bg-accent) 8%, rgb(250 248 246 / .97)); box-shadow: 0 -10px 28px -8px rgba(40,30,60,.25); }
   .bgs.docked .bgs-grid { position: relative !important; left: auto !important; right: auto !important; top: auto !important; translate: none !important; overflow: hidden; border-radius: 12px; }
@@ -308,7 +308,7 @@
   .bgs.revealed { opacity: 0; pointer-events: none; }
   @media (max-width: PHONE_MAX_WIDTH) { .bgs { width: calc(100% - 32px); } }
   /* Phone landscape with the grid in a bar: the cover fills the left column, so the chrome takes the right column, centred vertically. */
-  @media (orientation: landscape) and (max-height: PHONE_SHORT_MAX_HEIGHT) { .bgs.bar { left: calc(var(--np-left, 50%) + 12px); right: calc(14px + env(safe-area-inset-right, 0px)); width: auto; margin: 0; top: 50%; translate: 0 -50%; } }
+  @media (orientation: landscape) and (max-height: PHONE_SHORT_MAX_HEIGHT) { .bgs.bar { left: calc(var(--np-left, 50%) + 12px); right: calc(14px + var(--sai-right)); width: auto; margin: 0; top: 50%; translate: 0 -50%; } }
   .bgs-grid { position: relative; height: 64px; border-radius: 14px; overflow: hidden; cursor: grab; touch-action: pan-y; outline: none; isolation: isolate;
     background: linear-gradient(180deg, rgba(255,255,255,.09), rgba(255,255,255,.03)), color-mix(in srgb, var(--bg-deep) 58%, rgba(8,8,12,.4));
     box-shadow: inset 0 0 0 1px rgba(255,255,255,.13), inset 0 1px 0 rgba(255,255,255,.18), 0 14px 34px -12px rgba(0,0,0,.5); }
@@ -359,7 +359,7 @@
   .bgs.full { width: 100%; }
   .bgs.full:not(.over) .bgs-grid { background: none !important; box-shadow: none !important; border-radius: 0; -webkit-mask-image: linear-gradient(90deg, transparent, #000 7%, #000 93%, transparent); mask-image: linear-gradient(90deg, transparent, #000 7%, #000 93%, transparent); }
   .bgs.full:not(.over) .bgs-grid::before, .bgs.full:not(.over) .bgs-grid::after { display: none; }
-  .bgs.full .g-slimwrap, .bgs.full .g-times { margin-left: max(16px, env(safe-area-inset-left, 0px)); margin-right: max(16px, env(safe-area-inset-right, 0px)); }
+  .bgs.full .g-slimwrap, .bgs.full .g-times { margin-left: max(16px, var(--sai-left)); margin-right: max(16px, var(--sai-right)); }
   .g-slimwrap { margin-top: 6px; }
   .g-times { display: grid; grid-template-columns: 1fr auto 1fr; align-items: center; margin-top: 2px; padding: 0 4px; font-size: 11.5px; color: var(--bg-soft); }
   .g-cur, .g-dur { background: transparent; border: 0; padding: 4px 6px; margin: -4px -6px; color: var(--bg-ink); font: inherit; cursor: pointer; border-radius: 6px; }

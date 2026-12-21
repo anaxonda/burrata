@@ -64,7 +64,7 @@
   .np-close { display: none; }
   @media (orientation: landscape) and (max-height: PHONE_SHORT_MAX_HEIGHT) {
     .has-panel [role="tablist"] { padding-right: 56px; }
-    .np-close { display: flex; position: absolute; top: 0; right: calc(4px + env(safe-area-inset-right, 0px)); z-index: 2; flex: none; width: 52px; height: 48px; align-items: center; justify-content: center; color: var(--text); }
+    .np-close { display: flex; position: absolute; top: 0; right: calc(4px + var(--sai-right)); z-index: 2; flex: none; width: 52px; height: 48px; align-items: center; justify-content: center; color: var(--text); }
   }
   button { flex: 1; height: 48px; background: transparent; border: none; border-radius: 0; }
   button[aria-selected="true"] { color: var(--accent); }

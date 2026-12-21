@@ -226,7 +226,7 @@
 
 <style>
   .party-guest { position: fixed; inset: 0; display: flex; flex-direction: column; box-sizing: border-box; max-width: 32rem; margin: 0 auto; color: var(--text, #eee); background: var(--bg, #101412); }
-  header { display: flex; align-items: baseline; justify-content: space-between; padding: calc(0.75rem + env(safe-area-inset-top, 0px)) 1rem 0.25rem; }
+  header { display: flex; align-items: baseline; justify-content: space-between; padding: calc(0.75rem + var(--sai-top)) 1rem 0.25rem; }
   h1 { margin: 0; color: #e879f9; font-size: 1.3rem; }
   h2 { margin: 0 0 0.4rem; font-size: 1rem; }
   .muted { opacity: 0.65; font-size: 0.85rem; }
@@ -243,7 +243,7 @@
   .mini-open { flex: 1; min-width: 0; display: grid; text-align: left; border: 0; background: transparent; color: inherit; min-height: 56px; }
   .mini .line { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
   .mini-skip { min-width: 48px; min-height: 48px; }
-  .tabs { display: grid; grid-template-columns: repeat(3, 1fr); border-top: 1px solid rgba(255,255,255,.12); padding-bottom: env(safe-area-inset-bottom, 0px); background: color-mix(in srgb, var(--bg, #101412) 94%, #e879f9 6%); }
+  .tabs { display: grid; grid-template-columns: repeat(3, 1fr); border-top: 1px solid rgba(255,255,255,.12); padding-bottom: var(--sai-bottom); background: color-mix(in srgb, var(--bg, #101412) 94%, #e879f9 6%); }
   .tabs button { min-height: 56px; border: 0; border-radius: 0; background: transparent; color: inherit; opacity: 0.7; font-weight: 600; }
   .tabs button.active { color: #e879f9; opacity: 1; box-shadow: inset 0 2px 0 #e879f9; }
   button { min-height: 2.4rem; }

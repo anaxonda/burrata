@@ -33,6 +33,6 @@
   h3 { margin: 0; }
   .sheet-content { padding: 1rem; display: grid; gap: 0.8rem; overflow-wrap: anywhere; }
   @media (max-width: 600px) {
-    dialog { margin: auto 0 0; width: 100%; max-width: 100%; border-radius: 14px 14px 0 0; padding-bottom: env(safe-area-inset-bottom); }
+    dialog { margin: auto 0 0; width: 100%; max-width: 100%; border-radius: 14px 14px 0 0; padding-bottom: var(--sai-bottom); }
   }
 </style>

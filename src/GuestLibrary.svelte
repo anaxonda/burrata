@@ -372,7 +372,7 @@
 
 <style>
   .guest-library { min-height: 0; flex: 1; overflow: auto; }
-  .guest-library-filter { padding: env(safe-area-inset-top, 0px) 8px 0; }
+  .guest-library-filter { padding: var(--sai-top) 8px 0; }
   .guest-library :is(nav, .guest-library-pages) { display: flex; flex-wrap: wrap; gap: 6px; padding: 8px; }
   .guest-library p { margin-inline: 8px; }
   /* Flat list rows like the rest of the app (the bare buttons rendered as one fused grey block with rounded ends). */

@@ -304,10 +304,10 @@
 </div>
 
 <style>
-  .pl { position: fixed; inset: 0; z-index: 75; pointer-events: none; color: #fff; box-sizing: border-box; padding: max(2.2vmin, env(safe-area-inset-top, 0px)) max(2.4vw, env(safe-area-inset-right, 0px)) max(2.2vmin, env(safe-area-inset-bottom, 0px)) max(2.4vw, env(safe-area-inset-left, 0px)); --accent: #f0abfc; text-shadow: 0 1px 10px rgba(0,0,0,.55); }
+  .pl { position: fixed; inset: 0; z-index: 75; pointer-events: none; color: #fff; box-sizing: border-box; padding: max(2.2vmin, var(--sai-top)) max(2.4vw, var(--sai-right)) max(2.2vmin, var(--sai-bottom)) max(2.4vw, var(--sai-left)); --accent: #f0abfc; text-shadow: 0 1px 10px rgba(0,0,0,.55); }
   .pl.standalone { pointer-events: auto; background: #0b0b10; }
   .pl > * { pointer-events: auto; }
-  .pl-top { position: absolute; left: max(2.4vw, env(safe-area-inset-left, 0px)); top: max(1.6vmin, env(safe-area-inset-top, 0px)); right: 64px; width: auto; min-height: 0; padding: 0; display: flex; justify-content: flex-start; align-items: center; gap: .5rem; flex-wrap: wrap; pointer-events: none; }
+  .pl-top { position: absolute; left: max(2.4vw, var(--sai-left)); top: max(1.6vmin, var(--sai-top)); right: 64px; width: auto; min-height: 0; padding: 0; display: flex; justify-content: flex-start; align-items: center; gap: .5rem; flex-wrap: wrap; pointer-events: none; }
   .pl-top > * { pointer-events: auto; }
   .pl-name { margin: 0 .4rem 0 0; font-size: clamp(1rem, 1.8vw, 2rem); font-weight: 600; opacity: .92; }
   .pl-btn { min-height: 40px; min-width: 40px; padding: 0 14px; border-radius: 999px; border: 1px solid rgba(255,255,255,.28); background: rgba(10,10,16,.55); color: #fff; font: inherit; font-size: 13px; cursor: pointer; text-shadow: none; backdrop-filter: blur(6px); }
@@ -316,23 +316,23 @@
   .pl-btn:focus-visible { outline: 2px solid #fff; outline-offset: 2px; }
   .pl-name { min-width: 0; }
   /* Phones are always full screen and the strip below has the QR: a single compact header row. */
-  .pl[data-layout="phone"] .pl-top { right: max(2.4vw, env(safe-area-inset-right, 0px)); flex-wrap: nowrap; }
+  .pl[data-layout="phone"] .pl-top { right: max(2.4vw, var(--sai-right)); flex-wrap: nowrap; }
   .pl[data-layout="phone"] .pl-name { flex: 1 1 auto; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 1rem; }
   .pl[data-layout="phone"] [data-testid="kiosk-fullscreen"], .pl[data-layout="phone"] [data-testid="kiosk-qr-toggle"] { display: none; }
   /* Wide: Up next on the left, the join card on the right, both vertically centred beside the cover. */
-  .pl-next { position: absolute; left: max(2.4vw, env(safe-area-inset-left, 0px)); top: 50%; transform: translateY(-50%); width: clamp(10rem, 20vw, 24rem); max-height: 60vh; overflow: hidden; }
+  .pl-next { position: absolute; left: max(2.4vw, var(--sai-left)); top: 50%; transform: translateY(-50%); width: clamp(10rem, 20vw, 24rem); max-height: 60vh; overflow: hidden; }
   .pl-next h3 { margin: 0 0 .4em; font-size: clamp(.8rem, 1vw, 1.1rem); text-transform: uppercase; letter-spacing: .12em; opacity: .7; }
   .pl-next ol { margin: 0; padding: 0; list-style: none; font-size: clamp(.9rem, 1.3vw, 1.5rem); }
   .pl-next li { padding: .3em 0; opacity: .92; overflow-wrap: anywhere; }
   .pl-next small { display: block; color: var(--accent); font-size: .7em; }
   .pl-votes { margin: .6em 0 0; color: var(--accent); font-size: .9rem; }
-  .pl-join { position: absolute; right: max(2.4vw, env(safe-area-inset-right, 0px)); top: 50%; transform: translateY(-50%); display: grid; justify-items: center; gap: .6rem; width: clamp(8rem, 13vw, 16rem); text-align: center; }
+  .pl-join { position: absolute; right: max(2.4vw, var(--sai-right)); top: 50%; transform: translateY(-50%); display: grid; justify-items: center; gap: .6rem; width: clamp(8rem, 13vw, 16rem); text-align: center; }
   .pl-qr { background: #fff; border-radius: 1.2vmin; overflow: hidden; width: 100%; aspect-ratio: 1; padding: 1vmin; box-sizing: border-box; box-shadow: 0 .8vmin 3vmin rgba(0,0,0,.45); }
   .pl-qr :global(svg) { width: 100%; height: 100%; display: block; }
   .pl-scan { margin: 0; font-weight: 600; font-size: clamp(.85rem, 1.1vw, 1.4rem); }
   .pl-link { margin: 0; opacity: .85; font-size: clamp(.72rem, .9vw, 1.1rem); overflow-wrap: anywhere; }
   .pl-guests { margin: 0; color: var(--accent); font-size: clamp(.8rem, 1vw, 1.2rem); }
-  .pl-paused { position: absolute; top: max(1.6vmin, env(safe-area-inset-top, 0px)); left: 50%; transform: translateX(-50%); margin: 0; padding: .3rem .9rem; border-radius: 999px; background: rgba(10,10,16,.6); font-size: .95rem; pointer-events: none; }
+  .pl-paused { position: absolute; top: max(1.6vmin, var(--sai-top)); left: 50%; transform: translateX(-50%); margin: 0; padding: .3rem .9rem; border-radius: 999px; background: rgba(10,10,16,.6); font-size: .95rem; pointer-events: none; }
   .pl-first { position: absolute; inset: 0; display: grid; justify-items: center; align-content: center; gap: 1.5vmin; text-align: center; }
   .pl-first h1 { font-size: clamp(2rem, 5vw, 6rem); margin: 0; }
   .pl-qr-big { width: min(50vh, 60vw); }
@@ -340,17 +340,17 @@
   .pl-first .pl-link { font-size: clamp(1rem, 1.8vw, 2.4rem); }
   .pl-empty { position: absolute; inset: 0; display: grid; place-items: center; font-size: 2rem; margin: 0; }
   /* Narrow windows and phones: one compact strip under the name (QR left, link and guests right, Up next below it). */
-  .pl[data-layout="stacked"] .pl-next, .pl[data-layout="phone"] .pl-next { top: auto; bottom: max(1.4vmin, env(safe-area-inset-bottom, 0px)); left: 50%; transform: translateX(-50%); width: min(92vw, 34rem); text-align: center; }
+  .pl[data-layout="stacked"] .pl-next, .pl[data-layout="phone"] .pl-next { top: auto; bottom: max(1.4vmin, var(--sai-bottom)); left: 50%; transform: translateX(-50%); width: min(92vw, 34rem); text-align: center; }
   .pl[data-layout="stacked"] .pl-next h3, .pl[data-layout="phone"] .pl-next h3 { display: none; }
   .pl[data-layout="phone"] .pl-next ol { font-size: .85rem; }
   .pl[data-layout="phone"] .pl-next li { padding: .1em 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
   .pl[data-layout="phone"] .pl-next small, .pl[data-layout="stacked"] .pl-next small { display: inline; margin-left: .4em; }
-  .pl[data-layout="stacked"] .pl-join, .pl[data-layout="phone"] .pl-join { top: calc(max(1.6vmin, env(safe-area-inset-top, 0px)) + 52px); right: max(2.4vw, env(safe-area-inset-right, 0px)); transform: none; grid-template-columns: auto auto; width: auto; max-width: 70vw; text-align: left; align-items: center; gap: .6rem; padding: .4rem .6rem; border-radius: 1rem; background: rgba(10,10,16,.55); backdrop-filter: blur(8px); }
+  .pl[data-layout="stacked"] .pl-join, .pl[data-layout="phone"] .pl-join { top: calc(max(1.6vmin, var(--sai-top)) + 52px); right: max(2.4vw, var(--sai-right)); transform: none; grid-template-columns: auto auto; width: auto; max-width: 70vw; text-align: left; align-items: center; gap: .6rem; padding: .4rem .6rem; border-radius: 1rem; background: rgba(10,10,16,.55); backdrop-filter: blur(8px); }
   .pl[data-layout="stacked"] .pl-join .pl-qr, .pl[data-layout="phone"] .pl-join .pl-qr { width: clamp(4.2rem, 16vw, 7rem); padding: 5px; }
   .pl[data-layout="phone"] .pl-scan { font-size: .8rem; } .pl[data-layout="phone"] .pl-link { font-size: .72rem; }
   /* Phone landscape: the cover is centred, so Up next takes the free left side and the name leaves room for the collapse chevron. */
-  .pl[data-phone-landscape="true"] .pl-top { left: calc(52px + env(safe-area-inset-left, 0px)); }
-  .pl[data-phone-landscape="true"] .pl-next { top: 50%; bottom: auto; left: max(2.4vw, env(safe-area-inset-left, 0px)); transform: translateY(-50%); width: min(30vw, 16rem); text-align: left; }
+  .pl[data-phone-landscape="true"] .pl-top { left: calc(52px + var(--sai-left)); }
+  .pl[data-phone-landscape="true"] .pl-next { top: 50%; bottom: auto; left: max(2.4vw, var(--sai-left)); transform: translateY(-50%); width: min(30vw, 16rem); text-align: left; }
   .pl[data-phone-landscape="true"] .pl-next li { white-space: normal; }
   .pl[data-phone-landscape="true"] .pl-next small { display: block; margin-left: 0; }
   .pl .pl-join.qr-hidden { grid-template-columns: minmax(0, 1fr); }
@@ -358,7 +358,7 @@
   .pl[data-layout="wide"] .pl-join.qr-hidden { display: none; }
   .pl-guests-pin { color: var(--accent); font-weight: 500; }
   /* The beat-grid title spans the whole width; keep it clear of the Up next column (and balanced on the right). */
-  :global(.app-shell:has(.pl[data-phone-landscape="true"]) .g-title) { padding-inline: calc(max(2.4vw, env(safe-area-inset-left, 0px)) + min(30vw, 16rem) + 12px); }
+  :global(.app-shell:has(.pl[data-phone-landscape="true"]) .g-title) { padding-inline: calc(max(2.4vw, var(--sai-left)) + min(30vw, 16rem) + 12px); }
   @media (prefers-reduced-motion: no-preference) { .pl-join, .pl-next { transition: opacity .3s; } }
   /* --- header: reserved row; controls hidden until activity --- */
   .pl-top { pointer-events: none; right: 64px; flex-wrap: nowrap; justify-content: space-between; min-height: 44px; }
@@ -371,7 +371,7 @@
   .pl-menu { position: absolute; right: 0; top: calc(100% + 6px); min-width: 10rem; display: grid; padding: 4px; border-radius: 12px; background: rgba(14,14,20,.94); border: 1px solid rgba(255,255,255,.18); text-shadow: none; z-index: 2; }
   .pl-menu button { min-height: 44px; padding: 0 14px; text-align: left; background: transparent; border: 0; color: #fff; font: inherit; font-size: 14px; border-radius: 8px; cursor: pointer; }
   .pl-menu button:hover, .pl-menu button:focus-visible { background: rgba(255,255,255,.12); outline: none; }
-  .pl[data-layout="phone"] .pl-top { right: max(2.4vw, env(safe-area-inset-right, 0px)); }
+  .pl[data-layout="phone"] .pl-top { right: max(2.4vw, var(--sai-right)); }
   .pl[data-layout="phone"] [data-testid="kiosk-fullscreen"], .pl[data-layout="phone"] [data-testid="kiosk-qr-toggle"] { display: none; }
   /* --- Up next: scrollable, clickable, thin overlay scrollbar --- */
   .pl-next { overflow: visible; max-height: none; display: flex; flex-direction: column; min-height: 0; }
@@ -384,19 +384,19 @@
   .pl-next-head { display: flex; align-items: center; justify-content: center; gap: .5rem; width: 100%; min-height: 44px; padding: 0 16px; border-radius: 14px 14px 0 0; border: 0; background: rgba(10,10,16,.72); backdrop-filter: blur(8px); color: #fff; font: inherit; font-weight: 600; text-shadow: none; cursor: pointer; }
   .pl-next.sheet { left: 0; right: 0; bottom: 0; top: auto; transform: none; width: auto; max-width: none; margin: 0 auto; text-align: left; }
   .pl[data-layout="stacked"] .pl-next.sheet, .pl[data-layout="phone"] .pl-next.sheet { left: 50%; transform: translateX(-50%); width: min(100vw, 34rem); bottom: 0; }
-  .pl-next.sheet.open .pl-next-list { max-height: 42vh; background: rgba(10,10,16,.78); backdrop-filter: blur(8px); margin: 0; padding: 4px 8px calc(8px + env(safe-area-inset-bottom, 0px)); }
+  .pl-next.sheet.open .pl-next-list { max-height: 42vh; background: rgba(10,10,16,.78); backdrop-filter: blur(8px); margin: 0; padding: 4px 8px calc(8px + var(--sai-bottom)); }
   .pl[data-layout="stacked"] .pl-next h3, .pl[data-layout="phone"] .pl-next h3 { display: block; }
   .pl[data-layout="phone"] .pl-next li { white-space: normal; }
   .pl[data-layout="phone"] .pl-next small, .pl[data-layout="stacked"] .pl-next small { display: block; margin-left: 0; }
   /* --- Join: a corner chip on narrow screens, expanding on tap; always below the header row --- */
-  .pl-join.chip { top: calc(max(1.6vmin, env(safe-area-inset-top, 0px)) + 52px); right: max(2.4vw, env(safe-area-inset-right, 0px)); transform: none; display: grid; justify-items: end; gap: .5rem; width: auto; max-width: 80vw; padding: 0; }
+  .pl-join.chip { top: calc(max(1.6vmin, var(--sai-top)) + 52px); right: max(2.4vw, var(--sai-right)); transform: none; display: grid; justify-items: end; gap: .5rem; width: auto; max-width: 80vw; padding: 0; }
   .pl-chip { min-height: 36px; padding: 0 12px; border-radius: 999px; border: 1px solid rgba(255,255,255,.28); background: rgba(10,10,16,.6); color: #fff; font: inherit; font-size: 12.5px; text-shadow: none; backdrop-filter: blur(6px); cursor: pointer; }
   .pl-join.chip.open { grid-template-columns: auto; padding: 10px; border-radius: 14px; background: rgba(10,10,16,.78); backdrop-filter: blur(8px); text-align: left; justify-items: stretch; }
   .pl-join.chip.open .pl-qr { width: clamp(6rem, 30vw, 9rem); justify-self: center; }
   .pl[data-phone-landscape="true"] .pl-next { top: 50%; bottom: auto; transform: translateY(-50%); }
 
   /* While the party screen is up: no app notices over its header (errors move to a reserved spot at the bottom), and no stray scrollbar on the view behind. */
-  :global(.app-shell:has([data-testid="party-layer"]) .notification-stack) { position: fixed; z-index: 80; inset-block-start: auto; inset-block-end: calc(64px + env(safe-area-inset-bottom, 0px)); inset-inline: 12px; margin: 0 auto; max-width: 34rem; }
+  :global(.app-shell:has([data-testid="party-layer"]) .notification-stack) { position: fixed; z-index: 80; inset-block-start: auto; inset-block-end: calc(64px + var(--sai-bottom)); inset-inline: 12px; margin: 0 auto; max-width: 34rem; }
   :global(.app-shell:has([data-testid="party-layer"]) .notification-stack .banner.notice) { display: none; }
   :global(.app-shell:has([data-testid="party-layer"]) .now-playing-view) { scrollbar-width: none; }
   :global(.app-shell:has([data-testid="party-layer"]) .now-playing-view::-webkit-scrollbar) { display: none; }

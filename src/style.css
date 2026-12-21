@@ -1,4 +1,9 @@
 :root {
+  /* Safe-area insets: the WebView env() where it reports them, the native Android insets (--android-inset-*, set by MainActivity) otherwise. */
+  --sai-top: max(env(safe-area-inset-top, 0px), var(--android-inset-top, 0px));
+  --sai-right: max(env(safe-area-inset-right, 0px), var(--android-inset-right, 0px));
+  --sai-bottom: max(env(safe-area-inset-bottom, 0px), var(--android-inset-bottom, 0px));
+  --sai-left: max(env(safe-area-inset-left, 0px), var(--android-inset-left, 0px));
   font-family:
     Inter,
     ui-sans-serif,
@@ -495,8 +500,8 @@ h3 {
 .notification-stack.fullscreen {
   position: fixed;
   z-index: 65;
-  inset-block-start: max(12px, env(safe-area-inset-top));
-  inset-inline-end: max(12px, env(safe-area-inset-right));
+  inset-block-start: max(12px, var(--sai-top));
+  inset-inline-end: max(12px, var(--sai-right));
   margin: 0;
 }
 .notification-stack .banner {
@@ -2191,7 +2196,7 @@ tr.spacer td {
   .details.drawer-open {
     position: fixed;
     z-index: 20;
-    inset: 12px 10px calc(150px + env(safe-area-inset-bottom));
+    inset: 12px 10px calc(150px + var(--sai-bottom));
     display: block;
     overflow: auto;
     min-width: 0;
@@ -2309,7 +2314,7 @@ tr.spacer td {
     gap: 2px;
     min-width: 0;
     min-height: 60px;
-    padding: 4px 6px calc(4px + env(safe-area-inset-bottom));
+    padding: 4px 6px calc(4px + var(--sai-bottom));
     border-top: 1px solid var(--line);
     background: var(--surface);
   }
@@ -2405,7 +2410,7 @@ tr.spacer td {
     height: 100%;
     max-height: 100dvh;
     margin: 0;
-    padding: 14px 14px calc(18px + env(safe-area-inset-bottom));
+    padding: 14px 14px calc(18px + var(--sai-bottom));
     border: 0;
     border-radius: 0;
   }
@@ -2416,10 +2421,10 @@ tr.spacer td {
   }
   .download-sheet footer,
   .download-dialog footer {
-    bottom: calc(-18px - env(safe-area-inset-bottom));
+    bottom: calc(-18px - var(--sai-bottom));
     gap: 8px;
-    margin: 16px -14px calc(-18px - env(safe-area-inset-bottom));
-    padding: 11px 14px calc(11px + env(safe-area-inset-bottom));
+    margin: 16px -14px calc(-18px - var(--sai-bottom));
+    padding: 11px 14px calc(11px + var(--sai-bottom));
   }
   .download-sheet footer button,
   .download-dialog footer button,
@@ -2466,7 +2471,7 @@ tr.spacer td {
   .embed-player {
     position: fixed;
     right: 8px;
-    bottom: calc(134px + env(safe-area-inset-bottom));
+    bottom: calc(134px + var(--sai-bottom));
     left: 8px;
     z-index: 25;
   }

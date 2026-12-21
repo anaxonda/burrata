@@ -19,7 +19,7 @@
 .phone-swipe-hint { display: none; }
 
 .app-shell.phone {
-  --phone-tabs-height: calc(56px + env(safe-area-inset-bottom, 0px));
+  --phone-tabs-height: calc(56px + var(--sai-bottom));
   --phone-mini-height: 56px;
   --sheet-radius: 18px;
   grid-template-columns: minmax(0, 1fr);
@@ -27,8 +27,8 @@
   /* Pinned to the visible viewport: no 100vh/100dvh mismatch can leave a blank strip under the tab bar. */
   position: fixed; inset: 0; height: auto;
   min-width: 0;
-  padding-left: env(safe-area-inset-left, 0px);
-  padding-right: env(safe-area-inset-right, 0px);
+  padding-left: var(--sai-left);
+  padding-right: var(--sai-right);
   box-sizing: border-box;
   overscroll-behavior: none;
 }
@@ -43,7 +43,7 @@
   align-items: stretch;
   box-sizing: border-box;
   height: var(--phone-tabs-height);
-  padding: 0 0 env(safe-area-inset-bottom, 0px);
+  padding: 0 0 var(--sai-bottom);
   background: color-mix(in srgb, var(--surface) 94%, var(--accent) 6%);
   border-top: 1px solid var(--line);
   z-index: 57;
@@ -76,8 +76,8 @@
   overflow-y: auto; overscroll-behavior: contain; border: 0; box-shadow: none;
   background: var(--surface);
 }
-.app-shell.phone .library-sidebar .drawer-heading { margin-bottom: 8px; padding-block-start: env(safe-area-inset-top, 0px); font-size: 20px; font-weight: 700; }
-.app-shell.phone .library-sidebar .sidebar-tools { margin-inline: -14px; padding: env(safe-area-inset-top, 0px) 14px 0; }
+.app-shell.phone .library-sidebar .drawer-heading { margin-bottom: 8px; padding-block-start: var(--sai-top); font-size: 20px; font-weight: 700; }
+.app-shell.phone .library-sidebar .sidebar-tools { margin-inline: -14px; padding: var(--sai-top) 14px 0; }
 .app-shell.phone .library-sidebar .sidebar-tools input { min-height: 48px; }
 .app-shell.phone .library-sidebar .drawer-heading button { width: 48px; height: 48px; font-size: 26px; }
 .app-shell.phone .library-sidebar .phone-more-groups { display: block; }
@@ -103,7 +103,7 @@
 .app-shell.phone .library-sidebar .collapse-sidebar { min-width: 48px; min-height: 48px; }
 
 /* ---- Page header and chips ---------------------------------------------------------- */
-.app-shell.phone > main > header { padding: env(safe-area-inset-top, 0px) 8px 0; min-height: 44px; }
+.app-shell.phone > main > header { padding: var(--sai-top) 8px 0; min-height: 44px; }
 .app-shell.phone > main > header h1 { font-size: 22px; }
 .app-shell.phone > main button:not(.track-title):not(.artist-link):not(.album-link):not(.station-link):not(.note-mark),
 .app-shell.phone > main select,
@@ -220,7 +220,7 @@
 .app-shell.phone .search-toolbar.phone-sheet-open {
   position: fixed; z-index: 59; left: 0; right: 0; bottom: 0; top: auto; max-height: 78dvh; box-sizing: border-box;
   display: flex; flex-direction: column; flex-wrap: nowrap; align-items: stretch; gap: 12px; overflow-y: auto; overscroll-behavior: contain;
-  padding: 8px 16px calc(16px + env(safe-area-inset-bottom, 0px)); margin: 0;
+  padding: 8px 16px calc(16px + var(--sai-bottom)); margin: 0;
   background: var(--surface); border: 1px solid var(--line); border-bottom: 0; border-radius: var(--sheet-radius) var(--sheet-radius) 0 0;
   box-shadow: 0 -12px 40px #0008;
   animation: phone-sheet-up 240ms var(--sheet-ease);
@@ -280,13 +280,13 @@
 .app-shell.phone > footer.player .player-transport .play-button { width: 48px; height: 48px; }
 
 /* ---- Now Playing sheet: full screen, the footer becomes its controls ------------------ */
-.app-shell.phone .now-playing-view { z-index: 58; padding-top: env(safe-area-inset-top, 0px); transform: translateY(var(--sheet-y, 0px)); transition: transform 180ms ease-out; }
+.app-shell.phone .now-playing-view { z-index: 58; padding-top: var(--sai-top); transform: translateY(var(--sheet-y, 0px)); transition: transform 180ms ease-out; }
 .app-shell.phone .playback-queue-panel .phone-sheet-handle,
 .app-shell.phone .playing-info .phone-sheet-handle {
   display: flex; align-items: center; justify-content: center; position: sticky; top: 0; z-index: 3; height: 48px; touch-action: none;
 }
 .app-shell.phone .phone-np-handle {
-  display: flex; align-items: center; justify-content: center; position: fixed; z-index: 59; top: env(safe-area-inset-top, 0px); left: 0; right: 0; height: 48px; touch-action: none;
+  display: flex; align-items: center; justify-content: center; position: fixed; z-index: 59; top: var(--sai-top); left: 0; right: 0; height: 48px; touch-action: none;
 }
 .app-shell.phone .phone-np-handle button { width: 96px; min-height: 48px; border: 0; background: transparent; box-shadow: none; color: var(--text); filter: drop-shadow(0 1px 3px #000a); }
 .app-shell.phone .playback-queue-panel .phone-sheet-handle span { width: 40px; height: 5px; border-radius: 3px; background: var(--line); }
@@ -298,15 +298,15 @@
 .app-shell.phone {
   --np-tabs: 48px;
   --np-art: max(48px, min(calc(100vw - 40px), 46dvh, 100dvh - 382px));
-  --np-stage: calc(env(safe-area-inset-top, 0px) + 60px + var(--np-art));
+  --np-stage: calc(var(--sai-top) + 60px + var(--np-art));
 }
-.app-shell.phone .now-playing-view { --stage-height: calc(var(--np-stage) - env(safe-area-inset-top, 0px)); --cover-height: var(--np-art); }
+.app-shell.phone .now-playing-view { --stage-height: calc(var(--np-stage) - var(--sai-top)); --cover-height: var(--np-art); }
 .app-shell.phone .now-playing-view .artwork-stage { padding: 48px 12px 12px; }
 .app-shell.phone.phone-np > footer.player {
   position: fixed; left: 0; right: 0; bottom: 0; top: calc(var(--np-stage) + var(--np-tabs)); box-sizing: border-box; min-height: 0;
   display: grid; grid-template-columns: 44px minmax(0, 1fr) 44px; grid-template-rows: auto auto auto;
   align-content: space-evenly; align-items: center; gap: 0;
-  padding: 4px clamp(2px, calc(50vw - 164px), 20px) calc(8px + env(safe-area-inset-bottom, 0px)); z-index: 59; background: var(--surface); border-top: 0;
+  padding: 4px clamp(2px, calc(50vw - 164px), 20px) calc(8px + var(--sai-bottom)); z-index: 59; background: var(--surface); border-top: 0;
 }
 /* Title and artist: the artwork is already on the sheet. */
 .app-shell.phone.phone-np > footer.player > .now-playing { grid-column: 1 / -1; display: flex; align-items: center; flex: 0 0 auto; min-height: 0; padding: 0; width: 100%; }
@@ -345,7 +345,7 @@
 .app-shell.phone .player-panel-host.fullscreen-panel {
   position: fixed; z-index: 60; inset: 8dvh 0 0 0; width: auto; box-sizing: border-box; grid-column: auto; grid-row: auto;
   border: 1px solid var(--line); border-bottom: 0; border-radius: var(--sheet-radius) var(--sheet-radius) 0 0; box-shadow: 0 -12px 40px #0008;
-  padding-bottom: env(safe-area-inset-bottom, 0px); animation: phone-sheet-up 240ms var(--sheet-ease);
+  padding-bottom: var(--sai-bottom); animation: phone-sheet-up 240ms var(--sheet-ease);
 }
 .app-shell.phone .player-panel-host .player-panel-tabs { display: none; }
 .app-shell.phone .player-panel-host .playback-queue-panel,
@@ -375,7 +375,7 @@
 }
 
 /* Keep transient banners separate from the mini-player failure/update action. */
-.app-shell.phone .notification-stack:not(.fullscreen) { inset-block: calc(44px + env(safe-area-inset-top, 0px)) auto; inset-inline: 8px; width: auto; }
+.app-shell.phone .notification-stack:not(.fullscreen) { inset-block: calc(44px + var(--sai-top)) auto; inset-inline: 8px; width: auto; }
 .app-shell.phone .notification-stack .banner { padding: 0 4px 0 10px; gap: 4px; }
 .app-shell.phone .notification-stack .notification-close,
 .app-shell.phone .continue-chip button { min-height: 44px; min-width: 44px; }
@@ -481,16 +481,16 @@ html:has(.app-shell.phone) { -webkit-text-size-adjust: 100%; text-size-adjust: 1
 .app-shell.phone.phone-np > footer.player .player-scrubber input[type="range"]:not(.waveform-range)::-moz-range-thumb { width: 22px; height: 22px; }
 
 .app-shell.phone.phone-np.np-expanded {
-  --np-stage: calc(env(safe-area-inset-top, 0px) + 60px);
-  --np-tabs: calc(100dvh - var(--np-stage) - 96px - env(safe-area-inset-bottom, 0px));
+  --np-stage: calc(var(--sai-top) + 60px);
+  --np-tabs: calc(100dvh - var(--np-stage) - 96px - var(--sai-bottom));
 }
 .app-shell.phone.phone-np.np-expanded .now-playing-view { visibility: hidden; }
 .app-shell.phone.phone-np.np-expanded > footer.player {
-  padding-block: 0 env(safe-area-inset-bottom, 0px); grid-template-rows: 0 auto 48px;
+  padding-block: 0 var(--sai-bottom); grid-template-rows: 0 auto 48px;
 }
 .app-shell.phone.phone-np.np-expanded > footer.player > .now-playing {
   position: fixed; inset: 0 0 auto; height: var(--np-stage); box-sizing: border-box;
-  padding: env(safe-area-inset-top, 0px) 10px 0; background: var(--surface);
+  padding: var(--sai-top) 10px 0; background: var(--surface);
 }
 .app-shell.phone.phone-np > footer.player .np-return {
   display: flex; align-items: center; gap: 10px; flex: 1; min-width: 0; height: 100%;
@@ -536,7 +536,7 @@ html:has(.app-shell.phone) { -webkit-text-size-adjust: 100%; text-size-adjust: 1
 .app-shell.phone > main:has(> .history-page) { overflow-y: auto; overflow-x: hidden; overflow-anchor: none; }
 .app-shell.phone .history-page { flex: 0 0 auto; overflow: visible; }
 .app-shell.phone .history-page { padding-block-start: 0; }
-.app-shell.phone .history-page .history-filters { padding-block-start: env(safe-area-inset-top, 0px); }
+.app-shell.phone .history-page .history-filters { padding-block-start: var(--sai-top); }
 
 .app-shell.phone :is(.note-dialog, .note-popover, .info-search, .share-panel, .download-sheet,
   .release-menu-content, .player-overflow-menu, .source-picker-options, .search-history-menu, .artist-search-suggestions) {
@@ -567,21 +567,21 @@ html:has(.app-shell.phone) { -webkit-text-size-adjust: 100%; text-size-adjust: 1
 }
 .app-shell.phone .phone-page-list small { color: var(--muted); }
 /* Playlists page: one list, rows carry their own actions menu. */
-.app-shell.phone .phone-playlists-header { display: flex; align-items: center; gap: 8px; margin-inline: -12px; padding: env(safe-area-inset-top, 0px) 12px 0; background: var(--base); }
+.app-shell.phone .phone-playlists-header { display: flex; align-items: center; gap: 8px; margin-inline: -12px; padding: var(--sai-top) 12px 0; background: var(--base); }
 .app-shell.phone :is(.playlist-scroll-search, .remote-detail-tools, .phone-results-filter).sticky-toolbar { padding-block-start: 0; }
 .app-shell.phone .library-browser { padding-block-start: 0; }
 .app-shell.phone :is(.library-filter-bar, .album-filter-bar, .artist-list-controls):has(.mobile-list-navigation),
 .app-shell.phone :is(.library-composers, .library-notes, .library-bookmarks) > .controls:has(> .list-header .mobile-list-navigation) {
-  padding-block-start: env(safe-area-inset-top, 0px);
+  padding-block-start: var(--sai-top);
 }
 .app-shell.phone .phone-playlists-header > button { flex: none; width: 44px; min-height: 44px; font-size: 22px; }
 .app-shell.phone .phone-playlists-header .new-playlist-row { color: var(--accent); }
-.app-shell.phone .phone-list-filter-with-actions { display: flex; align-items: center; gap: 8px; padding: env(safe-area-inset-top, 0px) 8px 0; background: var(--base); }
+.app-shell.phone .phone-list-filter-with-actions { display: flex; align-items: center; gap: 8px; padding: var(--sai-top) 8px 0; background: var(--base); }
 .app-shell.phone .phone-page-list > .phone-list-filter-with-actions { margin-inline: -12px; padding-inline: 12px; }
-.app-shell.phone .mobile-list-prelude { display: flex; align-items: center; gap: 8px; padding-block-start: env(safe-area-inset-top, 0px); }
+.app-shell.phone .mobile-list-prelude { display: flex; align-items: center; gap: 8px; padding-block-start: var(--sai-top); }
 .app-shell.phone .mobile-list-forward { order: -1; }
 .app-shell.phone .mobile-list-navigation { flex: none; width: 44px; min-height: 44px; font-size: 22px; }
-.app-shell.phone :is(.playlist-scroll-search, .remote-detail-tools).sticky-toolbar { padding-block-start: env(safe-area-inset-top, 0px); }
+.app-shell.phone :is(.playlist-scroll-search, .remote-detail-tools).sticky-toolbar { padding-block-start: var(--sai-top); }
 .app-shell.phone .phone-source-group > summary { display: flex; align-items: center; justify-content: space-between; min-height: 44px; cursor: pointer; color: var(--muted); }
 /* Folds show a chevron (it points down when open, right when closed) so they read as expandable. */
 .app-shell.phone .phone-source-group > summary { list-style: none; gap: 8px; }
@@ -594,7 +594,7 @@ html:has(.app-shell.phone) { -webkit-text-size-adjust: 100%; text-size-adjust: 1
 .app-shell.phone .phone-page-list > button:first-child { color: var(--accent); }
 .app-shell.phone .phone-actions {
   position: fixed; inset: auto 0 0; margin: 0 auto; width: 100%; box-sizing: border-box;
-  padding: 16px 20px calc(12px + env(safe-area-inset-bottom, 0px)); max-height: 85dvh;
+  padding: 16px 20px calc(12px + var(--sai-bottom)); max-height: 85dvh;
   background: var(--surface); color: var(--text); border: 1px solid var(--line); border-radius: 18px 18px 0 0;
 }
 .app-shell.phone .phone-actions::backdrop { background: #0008; }
@@ -608,7 +608,7 @@ html:has(.app-shell.phone) { -webkit-text-size-adjust: 100%; text-size-adjust: 1
 .app-shell.phone > .phone-notice { min-height: 44px; background: var(--raised); }
 .app-shell.phone:has(.phone-notice) > .phone-offer { margin-bottom: 44px; }
 .app-shell.phone.phone-np.np-expanded > .phone-offer { display: none; }
-.app-shell.phone.phone-np > .phone-offer { z-index: 60; top: calc(4px + env(safe-area-inset-top, 0px)); bottom: auto; }
+.app-shell.phone.phone-np > .phone-offer { z-index: 60; top: calc(4px + var(--sai-top)); bottom: auto; }
 .app-shell.phone.phone-np:has(.continue-chip) .phone-np-handle { justify-content: flex-start; }
 .app-shell.phone.phone-more > .phone-offer { display: none; }
 .app-shell.phone > main > header:not(.playlist-header) .header-actions { flex: none; flex-wrap: nowrap; }
@@ -695,7 +695,7 @@ html:has(.app-shell.phone) { -webkit-text-size-adjust: 100%; text-size-adjust: 1
 
 /* ---- Library home: a compact list of sections, one row each (phone) --------------------------------- */
 .app-shell.phone > main { position: relative; }
-.app-shell.phone .phone-library-home { position: absolute; z-index: 6; left: 0; right: 0; bottom: 0; top: calc(44px + env(safe-area-inset-top, 0px)); overflow-y: auto; background: var(--base); display: flex; flex-direction: column; padding: 4px 0; }
+.app-shell.phone .phone-library-home { position: absolute; z-index: 6; left: 0; right: 0; bottom: 0; top: calc(44px + var(--sai-top)); overflow-y: auto; background: var(--base); display: flex; flex-direction: column; padding: 4px 0; }
 .app-shell.phone .phone-library-home button { display: flex; align-items: center; gap: 14px; width: 100%; min-height: 48px; padding: 0 16px; border: 0; border-bottom: 1px solid var(--line); border-radius: 0; background: transparent; box-shadow: none; color: inherit; text-align: left; font-size: 16px; flex: none; }
 .app-shell.phone .phone-library-home .phone-home-icon { flex: none; width: 24px; text-align: center; color: var(--accent); font-size: 18px; }
 .app-shell.phone .phone-library-home .phone-home-name { flex: 1 1 0; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
@@ -714,42 +714,42 @@ html:has(.app-shell.phone) { -webkit-text-size-adjust: 100%; text-size-adjust: 1
   /* Now Playing: artwork on the left as tall as fits, controls on the right (chevron, title, seek, transport, bottom row). */
   .app-shell.phone {
     --phone-mini-height: 48px;
-    --np-art: max(96px, min(calc(100dvh - 16px - env(safe-area-inset-top, 0px) - env(safe-area-inset-bottom, 0px)), 44vw));
-    --np-left: calc(var(--np-art) + 24px + env(safe-area-inset-left, 0px));
-    --np-stage: calc(env(safe-area-inset-top, 0px) + var(--np-art) + 16px);
+    --np-art: max(96px, min(calc(100dvh - 16px - var(--sai-top) - var(--sai-bottom)), 44vw));
+    --np-left: calc(var(--np-art) + 24px + var(--sai-left));
+    --np-stage: calc(var(--sai-top) + var(--np-art) + 16px);
   }
   .app-shell.phone .now-playing-view { position: fixed; top: 0; left: 0; width: var(--np-left); height: 100dvh; z-index: 58; }
-  .app-shell.phone .now-playing-view .artwork-stage { box-sizing: border-box; height: 100%; padding: 8px 12px 8px calc(12px + env(safe-area-inset-left, 0px)); display: grid; place-items: center; }
+  .app-shell.phone .now-playing-view .artwork-stage { box-sizing: border-box; height: 100%; padding: 8px 12px 8px calc(12px + var(--sai-left)); display: grid; place-items: center; }
   .app-shell.phone.phone-np > footer.player { top: var(--np-stage); right: auto; width: var(--np-left); padding-left: 8px; padding-right: 8px; }
   .app-shell.phone.phone-np .phone-player-tabs { inset: 0 0 0 var(--np-left); height: auto; }
   /* Cover state: the right column holds the controls, never an empty panel. */
   .app-shell.phone.phone-np:not(.np-expanded) > footer.player {
     top: 0; bottom: 0; left: var(--np-left); right: 0; width: auto; grid-template-rows: auto auto auto; align-content: space-evenly;
-    padding: calc(44px + env(safe-area-inset-top, 0px)) calc(12px + env(safe-area-inset-right, 0px)) calc(52px + env(safe-area-inset-bottom, 0px)) 12px;
+    padding: calc(44px + var(--sai-top)) calc(12px + var(--sai-right)) calc(52px + var(--sai-bottom)) 12px;
   }
   .app-shell.phone.phone-np:not(.np-expanded) .phone-np-handle { z-index: 61; display: flex; left: var(--np-left); right: auto; width: 64px; justify-content: flex-start; height: 44px; }
   .app-shell.phone.phone-np:not(.np-expanded) .phone-np-handle button { width: 48px; min-height: 44px; }
   .app-shell.phone.phone-np:not(.np-expanded) .phone-player-tabs {
-    z-index: 60; inset: auto calc(48px + env(safe-area-inset-right, 0px)) env(safe-area-inset-bottom, 0px) calc(var(--np-left) + 48px); height: 48px; background: transparent;
+    z-index: 60; inset: auto calc(48px + var(--sai-right)) var(--sai-bottom) calc(var(--np-left) + 48px); height: 48px; background: transparent;
   }
   .app-shell.phone.phone-np:not(.np-expanded) .phone-player-tabs button { font-size: 13px; color: var(--muted); }
-  .app-shell.phone.phone-np:not(.np-expanded) > footer.player .device-chip { position: absolute; left: 4px; bottom: env(safe-area-inset-bottom, 0px); width: 44px; height: 48px; background: transparent; color: var(--muted); }
+  .app-shell.phone.phone-np:not(.np-expanded) > footer.player .device-chip { position: absolute; left: 4px; bottom: var(--sai-bottom); width: 44px; height: 48px; background: transparent; color: var(--muted); }
   .app-shell.phone.phone-np:not(.np-expanded) > footer.player .device-chip.sharing { background: transparent; color: var(--accent); }
-  .app-shell.phone.phone-np:not(.np-expanded) > footer.player .player-overflow { position: absolute; right: calc(4px + env(safe-area-inset-right, 0px)); bottom: env(safe-area-inset-bottom, 0px); }
+  .app-shell.phone.phone-np:not(.np-expanded) > footer.player .player-overflow { position: absolute; right: calc(4px + var(--sai-right)); bottom: var(--sai-bottom); }
   .app-shell.phone.phone-np > footer.player .player-live-pill { display: flex; grid-column: 1 / -1; min-height: 48px; align-items: center; justify-content: center; gap: 8px; }
   /* With a panel open the left column keeps the artwork and a compact mini bar; the right column is the panel. */
   .app-shell.phone.phone-np.np-expanded {
     --np-art: max(72px, min(32vw, 100dvh - 200px));
     /* The compact controls column must fit device, previous, next and More side by side (4 x 44px + padding), whatever the art size. */
-    --np-left: calc(max(var(--np-art) + 24px, 196px) + env(safe-area-inset-left, 0px));
-    --np-stage: calc(env(safe-area-inset-top, 0px) + var(--np-art) + 16px);
+    --np-left: calc(max(var(--np-art) + 24px, 196px) + var(--sai-left));
+    --np-stage: calc(var(--sai-top) + var(--np-art) + 16px);
     --np-tabs: auto;
   }
   .app-shell.phone.phone-np.np-expanded > footer.player { grid-template-columns: 44px minmax(0, 1fr) 44px; }
   .app-shell.phone.phone-np.np-expanded > footer.player .player-transport { min-width: 0; }
   .app-shell.phone.phone-np.np-expanded .now-playing-view { visibility: visible; height: auto; }
-  .app-shell.phone.phone-np.np-expanded .now-playing-view .artwork-stage { height: auto; padding: 8px 12px 4px calc(12px + env(safe-area-inset-left, 0px)); }
-  .app-shell.phone.phone-np.np-expanded > footer.player { grid-template-rows: auto auto auto; padding: 0 8px env(safe-area-inset-bottom, 0px); }
+  .app-shell.phone.phone-np.np-expanded .now-playing-view .artwork-stage { height: auto; padding: 8px 12px 4px calc(12px + var(--sai-left)); }
+  .app-shell.phone.phone-np.np-expanded > footer.player { grid-template-rows: auto auto auto; padding: 0 8px var(--sai-bottom); }
   .app-shell.phone.phone-np.np-expanded > footer.player > .now-playing {
     position: static; inset: auto; height: auto; padding: 0; background: transparent; grid-column: 1 / -1;
   }
@@ -759,7 +759,7 @@ html:has(.app-shell.phone) { -webkit-text-size-adjust: 100%; text-size-adjust: 1
   /* App chrome: the bottom tab bar becomes a slim left rail; the mini player is a compact bar under the content. */
   .app-shell.phone:not(.phone-np) {
     grid-template-columns: 64px minmax(0, 1fr); grid-template-rows: minmax(0, 1fr) auto;
-    padding-left: env(safe-area-inset-left, 0px);
+    padding-left: var(--sai-left);
   }
   .app-shell.phone:not(.phone-np) > main { grid-column: 2; grid-row: 1; }
   .app-shell.phone:not(.phone-np) > .player { grid-column: 2; grid-row: 2; }
@@ -774,7 +774,7 @@ html:has(.app-shell.phone) { -webkit-text-size-adjust: 100%; text-size-adjust: 1
   .app-shell.phone > main > header { min-height: 44px; max-height: 48px; padding-top: 0; }
   .app-shell.phone > main > header h1 { font-size: 18px; }
   /* Sheets: centred, capped at 560px, never taller than the screen. */
-  .app-shell.phone .phone-actions { inset: 0; margin: auto; width: min(560px, calc(100% - 24px - env(safe-area-inset-left, 0px) - env(safe-area-inset-right, 0px))); max-height: calc(100dvh - 16px); height: fit-content; overflow-y: auto; border-radius: 18px; }
+  .app-shell.phone .phone-actions { inset: 0; margin: auto; width: min(560px, calc(100% - 24px - var(--sai-left) - var(--sai-right))); max-height: calc(100dvh - 16px); height: fit-content; overflow-y: auto; border-radius: 18px; }
   /* Grids use the 3-4 column rules; long headers do not eat the height. */
 }
 /* Landscape album page: hero (art, title, actions) in a left column, tracks on the right, from 700px wide. */
@@ -848,18 +848,18 @@ html:has(.app-shell.phone) { -webkit-text-size-adjust: 100%; text-size-adjust: 1
    The Queue / Lyrics / Info tabs sit in the bottom row between the output icon and the overflow menu. Opening one
    still goes full screen (the .np-expanded rules above); landscape keeps its two-column layout. */
 @media not ((orientation: landscape) and (max-height: PHONE_SHORT_MAX_HEIGHT)) {
-  .app-shell.phone { --np-art: max(120px, min(calc(100vw - 24px), 100dvh - 392px - env(safe-area-inset-top, 0px) - env(safe-area-inset-bottom, 0px))); }
+  .app-shell.phone { --np-art: max(120px, min(calc(100vw - 24px), 100dvh - 392px - var(--sai-top) - var(--sai-bottom))); }
   .app-shell.phone.phone-np:not(.np-expanded) > footer.player {
     top: var(--np-stage); grid-template-rows: auto auto auto; align-content: space-evenly;
-    padding-bottom: calc(56px + env(safe-area-inset-bottom, 0px));
+    padding-bottom: calc(56px + var(--sai-bottom));
   }
   .app-shell.phone.phone-np:not(.np-expanded) .phone-player-tabs {
-    z-index: 60; inset: auto 48px env(safe-area-inset-bottom, 0px) 48px; height: 48px; background: transparent;
+    z-index: 60; inset: auto 48px var(--sai-bottom) 48px; height: 48px; background: transparent;
   }
   .app-shell.phone.phone-np:not(.np-expanded) .phone-player-tabs button { font-size: 13px; color: var(--muted); }
-  .app-shell.phone.phone-np:not(.np-expanded) > footer.player .device-chip { position: absolute; left: 4px; bottom: env(safe-area-inset-bottom, 0px); width: 44px; height: 48px; background: transparent; color: var(--muted); }
+  .app-shell.phone.phone-np:not(.np-expanded) > footer.player .device-chip { position: absolute; left: 4px; bottom: var(--sai-bottom); width: 44px; height: 48px; background: transparent; color: var(--muted); }
   .app-shell.phone.phone-np:not(.np-expanded) > footer.player .device-chip.sharing { background: transparent; color: var(--accent); }
-  .app-shell.phone.phone-np:not(.np-expanded) > footer.player .player-overflow { position: absolute; right: 4px; bottom: env(safe-area-inset-bottom, 0px); }
+  .app-shell.phone.phone-np:not(.np-expanded) > footer.player .player-overflow { position: absolute; right: 4px; bottom: var(--sai-bottom); }
   .app-shell.phone.phone-np > footer.player .player-live-pill { display: flex; grid-column: 1 / -1; min-height: 48px; align-items: center; justify-content: center; gap: 8px; }
 }
 /* Artist and album links read as plain text on the phone. */
@@ -892,7 +892,7 @@ html:has(.app-shell.phone) { -webkit-text-size-adjust: 100%; text-size-adjust: 1
 .app-shell.phone:not(.phone-np) .player-panel-host .playback-queue-panel > header .close { display: none; }
 @media (orientation: landscape) and (max-height: PHONE_SHORT_MAX_HEIGHT) {
   .app-shell.phone:not(.phone-np) .player-panel-host {
-    inset: 0 0 var(--player-height, var(--phone-mini-height)) calc(64px + env(safe-area-inset-left, 0px));
+    inset: 0 0 var(--player-height, var(--phone-mini-height)) calc(64px + var(--sai-left));
   }
 }
 /* Party settings inside Settings → Share on network: rows, not centred columns. */
@@ -947,20 +947,20 @@ html:has(.app-shell.phone) { -webkit-text-size-adjust: 100%; text-size-adjust: 1
 /* Landscape: the More menu opens upward from the bottom-right corner and may use nearly the whole height
    (the portrait rule subtracts the tall artwork stage, which left a 40px sliver with nothing readable in it). */
 @media (orientation: landscape) and (max-height: PHONE_SHORT_MAX_HEIGHT) {
-  .app-shell.phone.phone-np > footer.player .player-overflow-menu { max-height: calc(100dvh - 72px - env(safe-area-inset-top, 0px)); }
+  .app-shell.phone.phone-np > footer.player .player-overflow-menu { max-height: calc(100dvh - 72px - var(--sai-top)); }
   /* With a pane open the More button sits in the narrow left column: the menu is anchored to the screen's left edge, not the button. */
-  .app-shell.phone.phone-np.np-expanded > footer.player .player-overflow-menu { position: fixed; right: auto; left: calc(8px + env(safe-area-inset-left, 0px)); bottom: calc(60px + env(safe-area-inset-bottom, 0px)); }
+  .app-shell.phone.phone-np.np-expanded > footer.player .player-overflow-menu { position: fixed; right: auto; left: calc(8px + var(--sai-left)); bottom: calc(60px + var(--sai-bottom)); }
 }
 
 /* Settings -> Now Playing -> "Seek bar in landscape: Full width": the seek bar (or waveform) is the lowest row across the whole
    screen, clear of the gesture area; the controls, tabs and panes sit above it. */
 @media (orientation: landscape) and (max-height: PHONE_SHORT_MAX_HEIGHT) {
-  .app-shell.phone.phone-np.seek-full { --np-seek-room: calc(56px + env(safe-area-inset-bottom, 0px)); }
+  .app-shell.phone.phone-np.seek-full { --np-seek-room: calc(56px + var(--sai-bottom)); }
   .app-shell.phone.phone-np.seek-full > footer.player .player-scrubber {
     position: fixed; z-index: 62; grid-column: auto; grid-row: auto; box-sizing: border-box; top: auto; height: 48px; margin: 0;
-    bottom: calc(8px + env(safe-area-inset-bottom, 0px)); right: auto;
-    width: calc(100vw - 28px - env(safe-area-inset-left, 0px) - env(safe-area-inset-right, 0px));
-    left: calc(14px + env(safe-area-inset-left, 0px));
+    bottom: calc(8px + var(--sai-bottom)); right: auto;
+    width: calc(100vw - 28px - var(--sai-left) - var(--sai-right));
+    left: calc(14px + var(--sai-left));
   }
   /* Under the full-width bar the page must not show through the left column. */
   .app-shell.phone.phone-np.seek-full::after { content: ""; position: fixed; z-index: 40; left: 0; right: 0; bottom: 0; height: var(--np-seek-room); background: var(--base); pointer-events: none; }
@@ -1000,16 +1000,16 @@ html:has(.app-shell.phone) { -webkit-text-size-adjust: 100%; text-size-adjust: 1
 
 /* Seek bar at the top: a slim row directly under the top edge (below the status bar); controls, tabs and panes sit below it. */
 @media (orientation: landscape) and (max-height: PHONE_SHORT_MAX_HEIGHT) {
-  .app-shell.phone.phone-np.seek-top { --np-seek-top: calc(52px + env(safe-area-inset-top, 0px)); --np-seek-room: 0px; }
-  .app-shell.phone.phone-np.seek-top > footer.player .player-scrubber { top: calc(4px + env(safe-area-inset-top, 0px)); bottom: auto; }
+  .app-shell.phone.phone-np.seek-top { --np-seek-top: calc(52px + var(--sai-top)); --np-seek-room: 0px; }
+  .app-shell.phone.phone-np.seek-top > footer.player .player-scrubber { top: calc(4px + var(--sai-top)); bottom: auto; }
   .app-shell.phone.phone-np.seek-top::after { top: 0; bottom: auto; height: var(--np-seek-top); }
   .app-shell.phone.phone-np.seek-top .now-playing-view { margin-top: var(--np-seek-top); height: calc(100dvh - var(--np-seek-top)); }
-  .app-shell.phone.phone-np.seek-top > footer.player { top: var(--np-seek-top); padding-bottom: calc(8px + env(safe-area-inset-bottom, 0px)); }
-  .app-shell.phone.phone-np.seek-top:not(.np-expanded) > footer.player { padding-bottom: calc(8px + env(safe-area-inset-bottom, 0px)); }
+  .app-shell.phone.phone-np.seek-top > footer.player { top: var(--np-seek-top); padding-bottom: calc(8px + var(--sai-bottom)); }
+  .app-shell.phone.phone-np.seek-top:not(.np-expanded) > footer.player { padding-bottom: calc(8px + var(--sai-bottom)); }
   .app-shell.phone.phone-np.seek-top .phone-player-tabs,
   .app-shell.phone.phone-np.seek-top > footer.player :is(.device-chip, .player-overflow) { bottom: 0; }
   /* Everything below the bar row: the artwork and the stage are sized from the room that is left. */
-  .app-shell.phone.phone-np.seek-top { --np-art: max(96px, min(calc(100dvh - var(--np-seek-top) - 16px - env(safe-area-inset-bottom, 0px)), 44vw)); --np-stage: calc(var(--np-seek-top) + var(--np-art) + 16px); }
+  .app-shell.phone.phone-np.seek-top { --np-art: max(96px, min(calc(100dvh - var(--np-seek-top) - 16px - var(--sai-bottom)), 44vw)); --np-stage: calc(var(--np-seek-top) + var(--np-art) + 16px); }
   .app-shell.phone.phone-np.seek-top.np-expanded { --np-art: max(72px, min(32vw, calc(100dvh - 200px - 48px))); }
   .app-shell.phone.phone-np.seek-top:not(.np-expanded) > footer.player { top: var(--np-seek-top); padding-top: 44px; }
   .app-shell.phone.phone-np.seek-top > footer.player { top: var(--np-seek-top); }
@@ -1024,7 +1024,7 @@ html:has(.app-shell.phone) { -webkit-text-size-adjust: 100%; text-size-adjust: 1
    the whole right column here), which pushed it off the bottom edge, and the full-width slim line was drawn over it. */
 @media (orientation: landscape) and (max-height: PHONE_SHORT_MAX_HEIGHT) {
   .app-shell.phone.phone-np.np-idle:not(.np-gridbar) .now-playing-view:not(.side-by-side) .artwork-stage { transform: none; }
-  .app-shell.phone.phone-np .np-slim-keep { left: calc(var(--np-left) + 8px); right: calc(16px + env(safe-area-inset-right, 0px)); top: 50%; bottom: auto; transform: translateY(-50%); }
+  .app-shell.phone.phone-np .np-slim-keep { left: calc(var(--np-left) + 8px); right: calc(16px + var(--sai-right)); top: 50%; bottom: auto; transform: translateY(-50%); }
   .app-shell.phone.phone-np .np-slim-keep .np-slim-title { flex-wrap: wrap; justify-content: flex-start; white-space: normal; row-gap: 0; }
   .app-shell.phone.phone-np .np-slim-keep .np-slim-title > strong { flex: 0 1 auto; max-width: 100%; white-space: normal; overflow-wrap: anywhere; }
 }
@@ -1116,8 +1116,8 @@ html:has(.app-shell.phone) { -webkit-text-size-adjust: 100%; text-size-adjust: 1
 @media (orientation: landscape) and (max-height: PHONE_SHORT_MAX_HEIGHT) {
   .app-shell.phone.phone-np:not(.np-expanded) > footer.player {
     align-content: start; row-gap: clamp(2px, 2.2dvh, 12px); box-sizing: border-box; height: 100dvh; overflow: hidden;
-    padding-top: calc(44px + env(safe-area-inset-top, 0px));
-    padding-bottom: calc(56px + env(safe-area-inset-bottom, 0px));
+    padding-top: calc(44px + var(--sai-top));
+    padding-bottom: calc(56px + var(--sai-bottom));
   }
   .app-shell.phone.phone-np:not(.np-expanded) > footer.player > .now-playing { align-items: flex-start; gap: 4px; }
   .app-shell.phone.phone-np:not(.np-expanded) > footer.player > .now-playing > .player-track-copy { flex: 1 1 0; min-width: 0; }
@@ -1141,11 +1141,11 @@ html:has(.app-shell.phone) { -webkit-text-size-adjust: 100%; text-size-adjust: 1
   .app-shell.phone.phone-np > footer.player > .now-playing > .share-indicator-button > svg { width: 16px; height: 16px; }
   .app-shell.phone.phone-np > footer.player > .now-playing > .share-indicator-button .share-indicator-text { display: none; }
   /* Bottom row (Queue / Lyrics / Track info / device / More) keeps a margin above the bottom edge and gesture bar. */
-  .app-shell.phone.phone-np:not(.np-expanded):not(.seek-full):not(.seek-top) .phone-player-tabs { bottom: calc(6px + env(safe-area-inset-bottom, 0px)); }
-  .app-shell.phone.phone-np:not(.np-expanded):not(.seek-full):not(.seek-top) > footer.player :is(.device-chip, .player-overflow) { bottom: calc(6px + env(safe-area-inset-bottom, 0px)); }
+  .app-shell.phone.phone-np:not(.np-expanded):not(.seek-full):not(.seek-top) .phone-player-tabs { bottom: calc(6px + var(--sai-bottom)); }
+  .app-shell.phone.phone-np:not(.np-expanded):not(.seek-full):not(.seek-top) > footer.player :is(.device-chip, .player-overflow) { bottom: calc(6px + var(--sai-bottom)); }
 }
 @media (orientation: landscape) and (max-height: 380px) {
-  .app-shell.phone.phone-np:not(.np-expanded) > footer.player { padding-top: calc(38px + env(safe-area-inset-top, 0px)); padding-bottom: calc(52px + env(safe-area-inset-bottom, 0px)); }
+  .app-shell.phone.phone-np:not(.np-expanded) > footer.player { padding-top: calc(38px + var(--sai-top)); padding-bottom: calc(52px + var(--sai-bottom)); }
   .app-shell.phone.phone-np:not(.np-expanded) .phone-np-handle, .app-shell.phone.phone-np:not(.np-expanded) .phone-np-handle button { height: 36px; min-height: 36px; }
   .app-shell.phone.phone-np:not(.np-expanded) .player-transport > button { width: 40px; min-width: 40px; min-height: 40px; height: 40px; }
   .app-shell.phone.phone-np:not(.np-expanded) .player-transport .play-button { width: 52px; height: 52px; }

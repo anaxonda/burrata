@@ -606,7 +606,7 @@ footer.player[data-tier="narrow"] {
   grid-template-rows: minmax(44px, auto) auto;
   gap: 2px 8px;
   min-height: 0;
-  padding: 4px 12px calc(4px + env(safe-area-inset-bottom));
+  padding: 4px 12px calc(4px + var(--sai-bottom));
 }
 footer.player[data-tier="medium"] > .now-playing,
 footer.player[data-tier="narrow"] > .now-playing { grid-column: 1; grid-row: 1; }
@@ -654,7 +654,7 @@ footer.player .player-live-pill .radio-status-copy { flex: 1 1 auto; min-width: 
 footer.player .player-live-pill .time { flex: 0 0 auto; margin-left: auto; font-variant-numeric: tabular-nums; }
 
 /* Narrow: one compact row; the scrubber collapses into a thin line on top. */
-footer.player[data-tier="narrow"] { grid-template-rows: minmax(44px, auto); padding: 6px 8px calc(4px + env(safe-area-inset-bottom)); column-gap: 4px; }
+footer.player[data-tier="narrow"] { grid-template-rows: minmax(44px, auto); padding: 6px 8px calc(4px + var(--sai-bottom)); column-gap: 4px; }
 footer.player[data-tier="narrow"].radio-live { grid-template-rows: minmax(44px, auto); }
 footer.player[data-tier="narrow"] .mini-art { flex-basis: 36px; width: 36px; height: 36px; }
 footer.player[data-tier="narrow"] .player-scrubber {
