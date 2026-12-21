@@ -11,6 +11,7 @@ After moving an item to Done, check for duplicate or outdated copies.
 Format: `- [area] problem → proposed fix (found by, date)`
 
 ## Open
+- [playback] A queued preview hides whether whole-track analysis stopped or is still running. Expose optional analysis state and compressed bytes read in `get_playback_waveform` for bandwidth and coverage checks (Codex, 2026-12-21).
 - [sync] Editors can page through saved versions via get_notes (conflictDomain, recordId, versionIndex) only while the record is live → support stable sync keys after deletion, with explicit version retirement (Codex, 2026-12-20).
 - [YouTube] Display resolution returns the same `resolved: false` for a confirmed miss, busy admission and interrupted catalog searches → expose an optional retryable flag so clients can distinguish temporary failures (Codex, 2026-12-20).
 - [sync] Saved note and bookmark conflict versions are available through the live record only → add paginated retrieval by stable sync key and explicit version retirement, including after deletion (Codex, 2026-12-20).
@@ -497,6 +498,6 @@ Set the download daemon's music directory to the existing music library before e
 
 ## Native stream waveform diagnostics (2026-12-21)
 
-- When a successful `get_playback_waveform` snapshot has no `ahead`, its optional `aheadReason` reports `not-eligible` (no registered job or a nonzero range start), `duration-mismatch` (at least one second), `disabled`, `no-demand`, `pending` (eligible but no preview published yet), or `unavailable` (internal state inaccessible). The observed waveform's `reason` still describes consumed audio only. A published preview takes precedence, even after demand expires.
-- FFmpeg owns its network input. Its incomplete preview covers PCM decoded for the playback queue while demand is active. Gaps are possible and it cannot certify whole-track analysis. The API still lacks a decoder-specific progress or terminal status for a job that stays pending.
+- When a successful `get_playback_waveform` snapshot has no `ahead`, its optional `aheadReason` reports `not-eligible` (no registered job or a nonzero range start), `duration-mismatch` (at least one second), `disabled`, `no-demand`, `pending` (eligible but no preview published yet), or `unavailable` (internal state inaccessible or the optional FFmpeg pass failed before a preview). The observed waveform's `reason` still describes consumed audio only. A published preview takes precedence, even after demand expires.
+- FFmpeg playback publishes queued peaks immediately when demand and reserve allow. For finite Opus/WebM starting at zero, one additional sequential read of the resolved input (up to 64 MiB) can fill later bins and a provisional beat grid. Only a successful whole-track decode and analysis can mark the preview complete and populate the recording cache. A failed pass leaves the queued and provisional peaks available.
 - The handler uses the current generation and 1,200 observed bins regardless of requested `generation` and `binCount`. Compare the returned generation with playback and use the returned array lengths. Preview bins have their own scale.

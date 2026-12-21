@@ -1,4 +1,4 @@
-//! A second decoder over the contiguous prefix of native playback's temporary file.
+//! Optional analysis over the playback file prefix or one finite FFmpeg stream.
 //! Never read or seek StreamDownload here: that could change playback's HTTP requests.
 use crate::{
     native_output::build_native_decoder, observed_analysis::ObservedAnalysis, stream_analysis::*,
@@ -130,6 +130,8 @@ pub struct Preview {
 }
 
 pub(crate) struct Job {
+    remote_started: AtomicBool,
+    unavailable: AtomicBool,
     wake: OnceLock<Weak<Demand>>,
     source_id: String,
     generation: u64,
@@ -184,6 +186,8 @@ impl Slots {
             })
         });
         slots.push(Arc::new(Job {
+            remote_started: AtomicBool::new(false),
+            unavailable: AtomicBool::new(false),
             wake: Default::default(),
             source_id: source_id.to_owned(),
             generation,
@@ -247,6 +251,9 @@ impl Slots {
         }
         if !views.active(Instant::now()) {
             return Err("no-demand");
+        }
+        if job.unavailable.load(Ordering::Acquire) {
+            return Err("unavailable");
         }
         Err("pending")
     }
@@ -568,8 +575,26 @@ pub(crate) fn start_with(
     reserve: Reserve,
     demand: Arc<Demand>,
 ) -> Option<thread::JoinHandle<()>> {
-    let _ = job.upgrade()?.wake.set(Arc::downgrade(&demand));
     let length = length.filter(|n| *n > 0 && *n <= MAX_ASSET_BYTES)?;
+    worker(job, cancel, reserve, demand, move |owner, lowered| {
+        let reader = Prefix {
+            file: open()?,
+            length,
+            available: available.clone(),
+            owner: owner.clone(),
+        };
+        decode(reader, lowered)
+    })
+}
+
+fn worker(
+    job: Weak<Job>,
+    cancel: Arc<AtomicBool>,
+    reserve: Reserve,
+    demand: Arc<Demand>,
+    mut run: impl FnMut(&Owner, bool) -> Option<WholeTrackAnalysis> + Send + 'static,
+) -> Option<thread::JoinHandle<()>> {
+    let _ = job.upgrade()?.wake.set(Arc::downgrade(&demand));
     let owner = Owner {
         job,
         cancel,
@@ -638,18 +663,17 @@ pub(crate) fn start_with(
                 if !owner.active() {
                     return;
                 }
-                let Some(file) = open() else {
-                    return;
-                };
-                let reader = Prefix {
-                    file,
-                    length,
-                    available: available.clone(),
-                    owner: owner.clone(),
-                };
-                let result = decode(reader, lowered);
+                let result = run(&owner, lowered);
                 drop(worker);
                 let Some(record) = result else {
+                    if let Some(job) = owner
+                        .job
+                        .upgrade()
+                        .filter(|job| job.remote_started.load(Ordering::Acquire))
+                    {
+                        job.unavailable.store(true, Ordering::Release);
+                        return;
+                    }
                     if owner.gate.lock().unwrap().reclaimed && owner.active() {
                         if let Some(job) = owner.job.upgrade() {
                             *job.preview.lock().unwrap() = None;
@@ -681,9 +705,6 @@ pub(crate) fn start_with(
 
 fn decode(reader: Prefix, lowered: bool) -> Option<WholeTrackAnalysis> {
     let owner = reader.owner.clone();
-    let job = owner.job.upgrade()?;
-    let (generation, duration, resource) = (job.generation, job.duration, job.resource.clone());
-    drop(job);
     let length = reader.length;
     let available = reader.available.clone();
     let mut decoder = build_native_decoder(BufReader::new(Box::new(reader)), Some(length)).ok()?;
@@ -693,19 +714,8 @@ fn decode(reader: Prefix, lowered: bool) -> Option<WholeTrackAnalysis> {
     if !(8000..=192000).contains(&rate) || channels > 8 {
         return None;
     }
-    let rounded = duration.fract() == 0.0;
-    let mut capture = if rounded {
-        WholeTrackCapture::new_with_rounded_duration(generation, resource, duration, 0.0, true)
-    } else {
-        WholeTrackCapture::new_with_waveform(generation, resource, duration, 0.0)
-    }
-    .ok()?;
-    capture.budget_pcm(ahead_pcm_limit())?;
+    let mut progress = Progress::new(&owner, lowered)?;
     let mut pcm = Vec::with_capacity(1024 * channels as usize);
-    let mut frames = 0u64;
-    let mut publish = 1.0;
-    let mut estimate = 8.0;
-    let mut grid = None;
     loop {
         if !owner.wait() {
             return None;
@@ -718,42 +728,7 @@ fn decode(reader: Prefix, lowered: bool) -> Option<WholeTrackAnalysis> {
         if !owner.wait() {
             return None;
         }
-        frames += (pcm.len() / channels as usize) as u64;
-        let end = frames as f64 / rate as f64;
-        capture
-            .push(PcmBatch {
-                generation,
-                sample_rate: rate,
-                channels,
-                end_position_seconds: end,
-                interleaved: &pcm,
-            })
-            .ok()?;
-        if end >= estimate && grid.is_none() && estimate <= 32.0 {
-            if !owner.wait() {
-                return None;
-            }
-            grid = capture.preview_grid(&|| owner.wait());
-            if !owner.wait() {
-                return None;
-            }
-            estimate *= 2.0;
-            publish = end;
-        }
-        if end >= publish {
-            let preview = Preview {
-                bins: capture.preview_bins()?,
-                beat_grid: grid.clone(),
-                complete: false,
-            };
-            *owner.job.upgrade()?.preview.lock().ok()? = Some(preview);
-            publish = end + 1.0;
-        }
-        if lowered {
-            thread::yield_now();
-        } else {
-            thread::sleep(Duration::from_millis(2));
-        }
+        progress.push(&pcm, rate, channels)?;
     }
     if !owner.wait()
         || available.load(Ordering::Acquire) < length
@@ -762,10 +737,106 @@ fn decode(reader: Prefix, lowered: bool) -> Option<WholeTrackAnalysis> {
         return None;
     }
     drop(decoder);
-    let end = frames as f64 / rate as f64;
-    let now = chrono::Utc::now().to_rfc3339();
-    capture.finish_while(end, now, || owner.wait()).ok()
+    progress.finish(rate)
 }
+
+struct Progress<'a> {
+    owner: &'a Owner,
+    lowered: bool,
+    generation: u64,
+    capture: WholeTrackCapture,
+    frames: u64,
+    publish: f64,
+    estimate: f64,
+    grid: Option<BeatGridMeasurement>,
+}
+
+impl<'a> Progress<'a> {
+    fn new(owner: &'a Owner, lowered: bool) -> Option<Self> {
+        let job = owner.job.upgrade()?;
+        let (generation, duration, resource) = (job.generation, job.duration, job.resource.clone());
+        drop(job);
+        let rounded = duration.fract() == 0.0;
+        let mut capture = if rounded {
+            WholeTrackCapture::new_with_rounded_duration(generation, resource, duration, 0.0, true)
+        } else {
+            WholeTrackCapture::new_with_waveform(generation, resource, duration, 0.0)
+        }
+        .ok()?;
+        capture.budget_pcm(ahead_pcm_limit())?;
+
+        Some(Self {
+            owner,
+            lowered,
+            generation,
+            capture,
+            frames: 0,
+            publish: 1.,
+            estimate: 8.,
+            grid: None,
+        })
+    }
+    fn push(&mut self, pcm: &[f32], rate: u32, channels: u16) -> Option<()> {
+        let owner = self.owner;
+        let generation = self.generation;
+        self.frames += (pcm.len() / channels as usize) as u64;
+        let end = self.frames as f64 / rate as f64;
+        self.capture
+            .push(PcmBatch {
+                generation,
+                sample_rate: rate,
+                channels,
+                end_position_seconds: end,
+                interleaved: pcm,
+            })
+            .ok()?;
+        if end >= self.estimate && self.grid.is_none() && self.estimate <= 32.0 {
+            if !owner.wait() {
+                return None;
+            }
+            self.grid = self.capture.preview_grid(&|| owner.wait());
+            if !owner.wait() {
+                return None;
+            }
+            self.estimate *= 2.0;
+            self.publish = end;
+        }
+        if end >= self.publish {
+            let mut preview = Preview {
+                bins: self.capture.preview_bins()?,
+                beat_grid: self.grid.clone(),
+                complete: false,
+            };
+            let job = owner.job.upgrade()?;
+            let mut slot = job.preview.lock().ok()?;
+            // Do not erase queued playback peaks while the worker catches up.
+            if let Some(old) = slot.take() {
+                for (bin, queued) in preview.bins.iter_mut().zip(old.bins) {
+                    if bin.is_none() {
+                        *bin = queued;
+                    }
+                }
+            }
+            *slot = Some(preview);
+            self.publish = end + 1.0;
+        }
+        if self.lowered {
+            thread::yield_now();
+        } else {
+            thread::sleep(Duration::from_millis(2));
+        }
+
+        Some(())
+    }
+    fn finish(self, rate: u32) -> Option<WholeTrackAnalysis> {
+        let end = self.frames as f64 / rate as f64;
+        self.capture
+            .finish_while(end, chrono::Utc::now().to_rfc3339(), || self.owner.wait())
+            .ok()
+    }
+}
+
+pub(crate) mod ffmpeg;
 
 #[cfg(test)]
 mod tests {
