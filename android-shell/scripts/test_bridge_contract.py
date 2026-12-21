@@ -10,33 +10,36 @@ ANDROID = "{http://schemas.android.com/apk/res/android}"
 
 class BridgeContract(unittest.TestCase):
     def test_bridge_methods(self):
-        methods = []
-        for path in MAIN.rglob("*.kt"):
-            source = path.read_text()
-            annotations = re.findall(r"@(?:android\.webkit\.)?JavascriptInterface\b", source)
-            names = re.findall(r"@(?:android\.webkit\.)?JavascriptInterface\s+fun\s+(\w+)", source)
-            self.assertEqual(len(annotations), len(names), str(path))
-            methods.extend(names)
-        self.assertCountEqual(methods, [
-            "setBarsLight", "keepScreenOn", "connectRemote", "scanQr", "remoteInfo", "forgetRemote",
-            "outputRoute", "micAllowed", "requestMic", "batteryExempt",
-            "requestBatteryExemption", "exportFolder", "clearExportFolder",
-            "pickLibraryFolder", "pickBackupFile", "saveBackupFile", "pickFolder",
-        ])
+        for path in MAIN.rglob("*"):
+            if path.suffix in {".kt", ".java"}:
+                self.assertNotIn("addJavascriptInterface", path.read_text(), str(path))
+        root = MAIN / "java/org/burrata/discovery"
+        source = (root / "MainActivity.kt").read_text()
+        rules = (root / "BridgeOrigins.kt").read_text()
+        self.assertIn('addr != "127.0.0.1:$port"', rules)
+        self.assertIn('val local = "http://$addr"', rules)
+        self.assertIn('pin != null && validRemoteOrigin(remote)', rules)
+        self.assertEqual(re.findall(r"setOf\((.*?)\)", rules), ["local, remote", "local"])
+        self.assertIn('return origin == "https://$host$suffix"', rules)
+        self.assertEqual(source.count('addWebMessageListener(view, "BurrataAndroid"'), 1)
+        self.assertIn("installBridge(webView)", source.split("override fun onWebViewCreate")[1].split("override fun")[0])
+        self.assertIn("installBridge(view)", source.split("private fun showReattachedUi")[1].split("override fun onDestroy")[0])
+        self.assertNotIn("*", rules)
+        self.assertIn("bridgeOrigins(addr, remoteOrigin, remoteFingerprint)", source)
+        self.assertIn('addWebMessageListener(view, "BurrataAndroid", rules)', source)
+        self.assertIn("if (!isMainFrame || generation != bridgeGeneration", source)
+        listener = source.split("private fun installBridge")[1].split("private inner class FolderBridge")[0]
+        self.assertRegex(listener, r"if \(!WebViewFeature.isFeatureSupported\(WebViewFeature.WEB_MESSAGE_LISTENER\)\) \{[^}]*return")
+        self.assertIn("return@addWebMessageListener", listener.split("if (!isMainFrame")[1].splitlines()[0])
+        self.assertIn("installBridge(view)", source.split("private fun leaveRemote()")[1].split("private inner class FolderBridge")[0])
+        self.assertIn("installBridge(view)", source.split("fun connectRemote")[1].split("fun scanQr")[0])
 
     def test_bridge_is_origin_limited_by_navigation_and_remote_guards(self):
-        """@JavascriptInterface cannot restrict origins: it is exposed to every frame of whatever the
-        WebView shows. The origin limit is therefore (a) navigation: the WebView only loads the
-        loopback daemon origin, or the one paired HTTPS host after a pinned connection, and (b) every
-        method with a side effect that matters refuses while a remote host's page is shown.
-        New bridge methods must be classified here."""
         source = (MAIN / "java/org/burrata/discovery/MainActivity.kt").read_text()
         body = source.split("inner class FolderBridge", 1)[1].split("private data class PartyBars", 1)[0]
-        methods = {}
-        for match in re.finditer(r"@android\.webkit\.JavascriptInterface\s+fun\s+(\w+)", body):
-            start = match.end()
-            nxt = body.find("@android.webkit.JavascriptInterface", start)
-            methods[match.group(1)] = body[start: nxt if nxt != -1 else len(body)]
+        methods = dict(re.findall(r"^    fun (\w+)(.*?)(?=^    fun |\Z)", body, re.M | re.S))
+        dispatch = re.findall(r'"(\w+)" -> bridge\.(\w+)\(', source)
+        self.assertCountEqual(dispatch, [(name, name) for name in methods])
         guarded = {name for name, text in methods.items() if "remoteOrigin != null" in text}
         self.assertEqual(guarded, {
             "connectRemote", "scanQr", "forgetRemote", "outputRoute", "requestMic",
@@ -44,16 +47,13 @@ class BridgeContract(unittest.TestCase):
             "pickFolder",
         })
         # Reachable from a paired remote page by design or with only cosmetic/read-only effect.
-        # KNOWN GAP (low): the bridge cannot be limited to one origin or frame (addJavascriptInterface
-        # reaches every frame the WebView shows); the methods left open only read state or change bar
-        # colours / keep-screen-on, which the other Burrata UI legitimately uses.
         self.assertEqual(set(methods) - guarded, {
             "setBarsLight", "keepScreenOn", "remoteInfo", "micAllowed", "batteryExempt",
             "exportFolder",
         })
         # Navigation: loopback daemon origin only (plus the pinned paired https host).
         self.assertIn('val origin = "http://$addr"', source)
-        self.assertIn('if (target.toString().startsWith(origin)) return false', source)
+        self.assertIn('if ("${target.scheme}://${target.authority}" == origin) return false', source)
         self.assertIn('"${target.scheme}://${target.authority}" == origin', source)
         self.assertIn("handler.cancel()", source)  # every other certificate error is refused
         lib = (Path(__file__).resolve().parents[1] / "src/lib.rs").read_text()

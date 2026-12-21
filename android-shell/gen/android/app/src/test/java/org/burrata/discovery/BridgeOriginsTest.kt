@@ -1,0 +1,26 @@
+package org.burrata.discovery
+
+import org.junit.Assert.assertEquals
+import org.junit.Test
+
+class BridgeOriginsTest {
+  private val addr = "127.0.0.1:8787"
+  private val local = "http://$addr"
+  private val remote = "https://host.local:9443"
+  private val pin = "AB".repeat(32)
+
+  @Test fun exactOriginsOnly() {
+    assertEquals(setOf(local), bridgeOrigins(addr, null, null))
+    assertEquals(setOf(local), bridgeOrigins(addr, remote, null))
+    assertEquals(setOf(local, remote), bridgeOrigins(addr, remote, pin))
+    for (bad in listOf("*", "https://*.example.org", "http://host", "https://a@host", "$remote/", "$remote?x", "$remote#fragment", "https://host:65536")) {
+      assertEquals(setOf(local), bridgeOrigins(addr, bad, pin))
+    }
+  }
+
+  @Test fun invalidDaemonFailsClosed() {
+    for (bad in listOf("", "localhost:1", "127.0.0.1:0", "127.0.0.1:65536", "$addr/path", "0.0.0.0:80")) {
+      assertEquals(emptySet<String>(), bridgeOrigins(bad, remote, pin))
+    }
+  }
+}
