@@ -356,7 +356,10 @@ class MainActivity : TauriActivity() {
     fun exportFolder(): String = StorageExport.exportFolderLabel(this@MainActivity)
 
     @android.webkit.JavascriptInterface
-    fun clearExportFolder() { StorageExport.clearExportFolder(this@MainActivity) }
+    fun clearExportFolder() {
+      if (remoteOrigin != null) return
+      StorageExport.clearExportFolder(this@MainActivity)
+    }
 
     /** Grant a music folder for the library (read-only persisted grant); the page gets its readable name. */
     @android.webkit.JavascriptInterface

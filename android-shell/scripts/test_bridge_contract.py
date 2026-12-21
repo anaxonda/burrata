@@ -40,15 +40,16 @@ class BridgeContract(unittest.TestCase):
         guarded = {name for name, text in methods.items() if "remoteOrigin != null" in text}
         self.assertEqual(guarded, {
             "connectRemote", "scanQr", "forgetRemote", "outputRoute", "requestMic",
-            "requestBatteryExemption", "pickLibraryFolder", "pickBackupFile", "saveBackupFile",
+            "requestBatteryExemption", "clearExportFolder", "pickLibraryFolder", "pickBackupFile", "saveBackupFile",
             "pickFolder",
         })
         # Reachable from a paired remote page by design or with only cosmetic/read-only effect.
-        # KNOWN GAP (low): clearExportFolder resets the download-folder choice; the rest only read
-        # state or change bar colours / keep-screen-on.
+        # KNOWN GAP (low): the bridge cannot be limited to one origin or frame (addJavascriptInterface
+        # reaches every frame the WebView shows); the methods left open only read state or change bar
+        # colours / keep-screen-on, which the other Burrata UI legitimately uses.
         self.assertEqual(set(methods) - guarded, {
             "setBarsLight", "keepScreenOn", "remoteInfo", "micAllowed", "batteryExempt",
-            "exportFolder", "clearExportFolder",
+            "exportFolder",
         })
         # Navigation: loopback daemon origin only (plus the pinned paired https host).
         self.assertIn('val origin = "http://$addr"', source)
