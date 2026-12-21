@@ -115,13 +115,16 @@
   .kind-artist { color: color-mix(in srgb, var(--text) 55%, #c77dd6); }
   .kind-work,.kind-work_recording { color: color-mix(in srgb, var(--text) 55%, #d6a05a); }
   .actions{display:flex;gap:.25rem;flex:none}
-  .actions button{padding:0 6px;border:0;background:transparent;color:var(--accent);font-size:12px;cursor:pointer}
+  /* The same ghost buttons as every other row action; only Delete tints its label. */
+  .actions button{min-height:32px;padding:0 10px;border:0;background:transparent;color:var(--text);font-size:12px;cursor:pointer}
+  .actions button:hover{background:var(--raised)}
   .actions .danger{color:var(--danger,#e79a93)}
   /* Phone: let the target label wrap instead of truncating, and make Edit/Delete real touch targets. */
   @media (max-width: PHONE_MAX_WIDTH){
-    header{flex-wrap:wrap;align-items:center}
-    header strong{white-space:normal;overflow-wrap:anywhere;flex:1 1 60%}
-    .actions{margin-inline-start:auto}
-    .actions button{min-width:44px;min-height:44px;padding:0 10px}
+    /* One line: type chip, wrapping title, Edit / Delete inline (about 60px per note instead of 130px). */
+    header{flex-wrap:nowrap;align-items:center}
+    header strong{white-space:normal;overflow-wrap:anywhere;flex:1 1 0}
+    .actions{margin-inline-start:auto;gap:0}
+    .actions button{min-width:44px;min-height:44px;padding:0 8px}
   }
 </style>

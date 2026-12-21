@@ -21,7 +21,8 @@
   const changed = $derived(Boolean(defaultField) && (field !== defaultField || dir !== defaultDir));
   const groups = $derived.by(() => {
     const out = new Map<string, SortMenuOption[]>();
-    for (const option of options) {
+    // Fields the data cannot be sorted by are not offered at all (only the active one stays, so the selection reads true).
+    for (const option of options.filter(option => !option.disabled || option.id === field)) {
       const group = option.group ?? (/^original|source order/i.test(option.label) ? "Basic" : sortGroupOf(option.id));
       out.set(group, [...(out.get(group) ?? []), option]);
     }
@@ -77,7 +78,7 @@
   onpointerdown={event => { if (!phone && open && event.target instanceof Node && !menu?.contains(event.target) && !trigger?.contains(event.target)) open = false; }} />
 
 {#snippet body()}
-  <div class="sm-dir" role="group" aria-label="Sort direction" tabindex="-1" onkeydown={event => arrows(event, "button", ["ArrowLeft", "ArrowRight"])}>
+  <div class="sm-dir" class:sm-dir-hidden={["original", "order", "sourceOrder", "position"].includes(field)} role="group" aria-label="Sort direction" tabindex="-1" onkeydown={event => arrows(event, "button", ["ArrowLeft", "ArrowRight"])}>
     <button type="button" aria-pressed={dir === "asc"} aria-disabled={currentDisabled ? "true" : undefined} onclick={() => setDir("asc")}>{labels.asc}</button>
     <button type="button" aria-pressed={dir === "desc"} aria-disabled={currentDisabled ? "true" : undefined} onclick={() => setDir("desc")}>{labels.desc}</button>
   </div>
@@ -117,7 +118,8 @@
   .sm-popover.floating { position: fixed; inset: auto; margin: 0; }
   .sm-dir { display: grid; grid-template-columns: 1fr 1fr; gap: 2px; padding: 2px; border-radius: 8px; background: color-mix(in srgb, var(--muted) 14%, transparent); }
   .sm-dir button { min-height: 34px; border: 0; border-radius: 6px; background: transparent; color: var(--text); font: inherit; }
-  .sm-dir button[aria-pressed="true"] { background: var(--accent); color: var(--on-accent, #000); }
+  .sm-dir button[aria-pressed="true"] { background: var(--accent); color: var(--accent-ink); }
+  .sm-dir-hidden { display: none; } /* "Original order" has no direction to pick */
   .sm-groups { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 6px 10px; }
   .sm-group { display: grid; align-content: start; }
   .sm-heading { padding: 4px 8px 2px; font-size: .7rem; text-transform: uppercase; letter-spacing: .05em; color: var(--muted); }
@@ -126,6 +128,6 @@
   .sm-row[aria-checked="true"] { color: var(--accent); background: color-mix(in srgb, var(--accent) 12%, transparent); }
   .sm-row[aria-disabled="true"], .sm-dir button[aria-disabled="true"] { opacity: .5; }
   :global(.phone-sheet) .sm-groups { grid-template-columns: 1fr; }
-  :global(.phone-sheet) .sm-row { min-height: 48px; }
+  :global(.phone-sheet) .sm-row { min-height: 44px; }
   :global(.phone-sheet) .sm-dir button { min-height: 44px; }
 </style>

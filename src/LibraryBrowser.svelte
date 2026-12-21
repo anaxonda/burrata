@@ -346,7 +346,7 @@
       };
       const take = (page: { items?: LibraryEntity[]; tracks?: Track[]; total: number }) => {
         if (page.items) nextItems.push(...page.items); else nextTracks.push(...(page.tracks ?? []));
-        nextTotal = page.total;
+        nextTotal = Number.isFinite(page.total) ? page.total : nextItems.length + nextTracks.length;
       };
       // The first page tells the total; when a longer list is being restored, the pages after it are
       // requested side by side (each sequential page is a full round trip on a slow link).
@@ -449,6 +449,7 @@
       if (request === trackActionGeneration) trackActionPending = '';
     }
   }
+  const albumFilterActive = $derived(Boolean(browserState.query.trim()) || browserState.availability !== 'all' || Boolean(browserState.minDuration) || Boolean(browserState.maxDuration));
   const headerListName = $derived(trackView ? 'saved tracks' : browserState.entity ? 'albums' : browserState.tab === 'artists' ? 'artists' : 'albums');
   // Sort & filter panel state. The page keeps its own variables (browserState); the panel reads and writes them here.
   const TRACK_SORTS = [{ id: 'sourceOrder', label: 'Disc / track order' }, { id: 'title' }, { id: 'artist' }, { id: 'album' }, { id: 'releaseDate', label: 'Release date' }, { id: 'duration' }];
@@ -457,7 +458,7 @@
   const entitySpec: ListFilterSpec = $derived({
     id: artistListView ? 'library-artists' : 'library-albums',
     sorts: (artistListView ? ['name', 'source', 'tracks'] : ['name', 'artist', 'year', 'source', 'tracks']).map(id => ({ id, label: ENTITY_SORT_LABELS[id] })),
-    defaultSort: 'name', defaultDir: 'asc', views: ['grid', 'list'], defaultView: 'grid', gridCards: true,
+    defaultSort: 'name', defaultDir: 'asc', views: phone ? ['grid', 'list'] as const : undefined, defaultView: 'grid', gridCards: true,
     extras: [
       ...(artistListView ? [{ id: 'grouping', label: 'Artists', section: 'type' as const, none: 'individual', choices: [{ id: 'individual', label: 'Individual artists' }, { id: 'credited', label: 'Credited combinations' }] }] : []),
       ...(showCatalogProviderFilter ? [{ id: 'addedFrom', label: 'Added from', section: 'source' as const, none: '', choices: [{ id: '', label: 'All origins' }, ...LIBRARY_ORIGIN_OPTIONS.map(origin => ({ id: origin.id, label: origin.label }))] }] : []),
@@ -604,13 +605,13 @@
     <AlbumDetailView
       {mobileListActions}
       moreActions={album.explicitlySaved ? removeAlbumAction : undefined}
-      metadata={{ title: album.name, artist: album.artist, year: album.releaseDate?.slice(0, 4), artworkUrl: album.artworkUrl, sourceLabel: providerLabel, sourceUrl: album.sourceUrl, scopeLabel: serverAlbum ? null : album.explicitlySaved ? 'Saved album' : inferredSpotifyFamily && !hasSpotifyAlbumId ? 'Saved tracks · Spotify album identity not linked' : 'Saved tracks from catalog album', trackCountLabel: `${countLabel(album.trackCount, serverAlbum ? 'track' : 'saved track')}${total !== album.trackCount ? ` · ${tracks.length} of ${total} matching tracks loaded` : ` · ${tracks.length} loaded`}${album.totalTracks != null && album.trackCount < album.totalTracks ? ` · ${album.trackCount} of ${countLabel(album.totalTracks, 'catalog track')} saved` : ''}` }}
+      metadata={{ title: album.name, artist: album.artist, year: album.releaseDate?.slice(0, 4), artworkUrl: album.artworkUrl, sourceLabel: providerLabel, sourceUrl: album.sourceUrl, scopeLabel: serverAlbum ? null : album.explicitlySaved ? 'Saved album' : inferredSpotifyFamily && !hasSpotifyAlbumId ? 'Saved tracks · Spotify album identity not linked' : 'Saved tracks from catalog album', trackCountLabel: `${countLabel(album.trackCount, serverAlbum ? 'track' : 'saved track')}${tracks.length < total ? ` · ${tracks.length} of ${total} ${total !== album.trackCount ? 'matching ' : ''}tracks loaded` : albumFilterActive && total !== album.trackCount ? ` · ${total} matching` : ''}${album.totalTracks != null && album.trackCount < album.totalTracks ? ` · ${album.trackCount} of ${countLabel(album.totalTracks, 'catalog track')} saved` : ''}` }}
       artworkLookup={serverAlbumArtwork}
       onArtistClick={serverAlbum
         ? albumArtistTrack ? () => onArtist(albumArtistTrack) : undefined
         : onOpenAlbumArtist ? () => void openAlbumArtist(album, () => resolveAlbumTracks()) : undefined}
       albumTracks={tracks} actionTrackCount={album.trackCount} resolveAlbumTracks={resolveAlbumTracks} analysisScopeComplete={fullySaved} analysisIdentity={`${album.id}:${album.trackCount}:${album.totalTracks ?? 'unknown'}:${scopeRevision}`}
-      ownsScroll={false} loading={loading} visibleTrackCount={total} loadingMessage="Loading saved tracks…" emptyMessage="No saved tracks match this filter. Album actions still use the full saved scope."
+      ownsScroll={false} loading={loading} visibleTrackCount={total} loadingMessage="Loading saved tracks…" emptyMessage={albumFilterActive ? "No saved tracks match this filter. Album actions still use the full saved scope." : "No saved tracks in this album yet."}
       playAlbumLabel={fullySaved || completeServerView ? '▶ Play album' : '▶ Play saved tracks'} queueAlbumLabel={fullySaved || completeServerView ? '＋ Queue album' : '＋ Queue saved tracks'} downloadAlbumLabel={fullySaved || completeServerView ? 'Download album' : 'Download saved tracks'}
       onPlayAlbum={(items, resource) => onPlay(items[0]!, items, 0, resource)} onQueueAlbum={(items, resource) => onQueue(items, 'append', resource)}
       onDownloadAlbum={onDownloadAlbum} onSearchAlbumYouTube={onSearchAlbumYouTube ? () => onSearchAlbumYouTube?.(album) : undefined} onSearchAlbumSoulseek={() => onSearchAlbumSoulseek?.(album)} soulseekSearchAvailable={soulseekSearchAvailable}
@@ -769,4 +770,6 @@
   .version-choice{display:flex;flex-direction:column;gap:.25rem;width:100%;min-width:0;max-width:100%;box-sizing:border-box;text-align:left;white-space:normal;overflow-wrap:anywhere}
   .artist-family-host :global(details){min-width:0;max-width:100%;box-sizing:border-box}
   .artist-family-host :global(summary){white-space:normal;overflow-wrap:anywhere}
+  .library-year-filter { display: flex; flex-direction: row; align-items: center; justify-content: space-between; gap: 12px; margin: 0; font-size: 14px; }
+  .library-year-filter input { width: 96px; }
 </style>

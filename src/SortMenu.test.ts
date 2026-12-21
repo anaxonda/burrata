@@ -96,8 +96,18 @@ describe("SortMenu keyboard and availability", () => {
     const first = document.querySelector('[role="radio"][tabindex="0"]')!;
     expect(first.getAttribute("aria-disabled")).toBeNull();
     document.querySelectorAll<HTMLButtonElement>(".sm-dir button")[1]!.click();
-    document.querySelector<HTMLButtonElement>('[data-sort="plays"]')!.click();
+    // Unavailable fields other than the active one are not listed.
+    expect(document.querySelector('[data-sort="plays"]')).toBeNull();
     expect(calls).toEqual([]);
+    void unmount(instance);
+  });
+  it("hides the direction control for original order and lists no unavailable rows on a phone", async () => {
+    vi.spyOn(phoneLayout, "isPhone").mockReturnValue(true);
+    const instance = mk({ field: "original", options: [{ id: "original", label: "Original order" }, ...options.map(o => ({ ...o, disabled: o.id === "release" || o.id === "bpm" }))] });
+    document.querySelector<HTMLButtonElement>(".sort-menu-button")!.click(); await tick();
+    expect(document.querySelector(".sm-dir.sm-dir-hidden")).not.toBeNull();
+    expect([...document.querySelectorAll("[data-sort]")].map(row => (row as HTMLElement).dataset.sort)).toEqual(["original", "title", "artist", "recent", "plays"]);
+    expect(document.body.textContent).not.toContain("unavailable");
     void unmount(instance);
   });
   it("uses the top-layer popover, a scrollable bound, and no stale phone rule hides the queue sort", () => {

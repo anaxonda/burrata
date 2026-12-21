@@ -60,7 +60,7 @@
     <section aria-labelledby={`${uid}-sort`}>
       <h3 id={`${uid}-sort`}>Sort</h3>
       <div class="fp-sort" role="radiogroup" aria-label="Sort by" tabindex="-1" onkeydown={arrow}>
-        {#each spec.sorts as option (option.id)}
+        {#each spec.sorts.filter(option => !option.disabled || filter.sort === option.id) as option (option.id)}
           <button type="button" role="radio" class="fp-sort-row" aria-checked={filter.sort === option.id} aria-disabled={option.disabled ? "true" : undefined} data-sort={option.id} tabindex={filter.sort === option.id ? 0 : -1}
             onclick={() => { if (!option.disabled) set(chooseSort(filter, option.id)); }}>
             <span>{option.label ?? SORT_LABELS[option.id] ?? option.id}</span>{#if filter.sort === option.id}<span aria-hidden="true">✓</span>{/if}
@@ -176,8 +176,9 @@
   .fp-sort-row[aria-checked="true"] { color: var(--accent); background: color-mix(in srgb, var(--accent) 12%, transparent); }
   .fp-dir { justify-self: start; min-height: 36px; margin: 0; }
   .fp-chips { display: flex; flex-wrap: wrap; gap: 6px; }
-  .fp-chip { min-height: 36px; margin: 0; padding: 0 12px; border-radius: 18px; }
-  .fp-chip[aria-pressed="true"], .fp-chip[aria-checked="true"] { color: var(--accent); border-color: var(--accent); background: color-mix(in srgb, var(--accent) 14%, transparent); }
+  /* The app's chip (same as the header toggles): outlined, accent fill when on. */
+  .fp-chip { min-height: 36px; margin: 0; padding: 0 12px; border-radius: var(--button-round, 18px); background: transparent; border-color: var(--line); }
+  .fp-chip[aria-pressed="true"], .fp-chip[aria-checked="true"] { background: var(--accent); border-color: transparent; color: var(--accent-ink); }
   .fp-extra { display: grid; gap: 6px; }
   .fp-detailed { justify-self: start; }
   .fp-extra select { max-width: 100%; }

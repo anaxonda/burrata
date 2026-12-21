@@ -511,7 +511,7 @@
   {/if}
 
   {#snippet identifyControl()}
-    {#if onIdentifyCurrent}<button class="identify" aria-label={identifyingCurrentAudio ? "Cancel current audio capture" : "Identify currently playing audio"} disabled={identifyingCurrentAudio && !onCancelIdentifyCurrent} onclick={identifyingCurrentAudio ? onCancelIdentifyCurrent ?? onIdentifyCurrent : onIdentifyCurrent}>{identifyingCurrentAudio ? onCancelIdentifyCurrent ? `Cancel capture · ${Math.floor(radioIdentifyProgress)} / 8 s` : "Identifying…" : "Identify audio"}</button>{/if}
+    {#if onIdentifyCurrent}<button class="identify secondary" aria-label={identifyingCurrentAudio ? "Cancel current audio capture" : "Identify currently playing audio"} disabled={identifyingCurrentAudio && !onCancelIdentifyCurrent} onclick={identifyingCurrentAudio ? onCancelIdentifyCurrent ?? onIdentifyCurrent : onIdentifyCurrent}>{identifyingCurrentAudio ? onCancelIdentifyCurrent ? `Cancel capture · ${Math.floor(radioIdentifyProgress)} / 8 s` : "Identifying…" : "Identify audio"}</button>{/if}
   {/snippet}
   {#snippet sortControls()}
     {#if onSortUpcoming && upcomingTracks.length > 1}
@@ -555,7 +555,7 @@
     {#if tracks.length}
       <section class="queue-list" aria-label="Queued tracks">
         {#if moveError}<p role="alert">{moveError}</p>{/if}
-        {#if compactTools ? selecting || selectedRows.length > 0 : !phone || selecting}
+        {#if selecting || selectedRows.length > 0}
           <div class="queue-selection" aria-label="Queue selection actions"><SelectionBar compact={phone} count={selectedRows.length} hint="Select tracks" actions={queueSelectionActions} removeLabel="Remove from queue" onCancel={clearSelection} /></div>
         {/if}
         {#if !phone && !compactTools}{@render sortControls()}{/if}
@@ -612,7 +612,7 @@
     {#if radioNowPlaying || onIdentifyRadio}
       <section class="radio-current" aria-label="Radio currently playing">
         <header><div><p class="eyebrow">LIVE RADIO</p><h3>{radioStationName || "Current station"}</h3></div>
-          {#if onIdentifyRadio}<button class="identify" disabled={radioRecognizing && !onCancelIdentifyRadio} onclick={radioRecognizing ? onCancelIdentifyRadio ?? onIdentifyRadio : onIdentifyRadio}>{radioRecognizing ? onCancelIdentifyRadio ? `Cancel capture · ${Math.floor(radioIdentifyProgress)} / 8 s` : "Identifying…" : "Identify song"}</button>{/if}
+          {#if onIdentifyRadio}<button class="identify secondary" disabled={radioRecognizing && !onCancelIdentifyRadio} onclick={radioRecognizing ? onCancelIdentifyRadio ?? onIdentifyRadio : onIdentifyRadio}>{radioRecognizing ? onCancelIdentifyRadio ? `Cancel capture · ${Math.floor(radioIdentifyProgress)} / 8 s` : "Identifying…" : "Identify song"}</button>{/if}
         </header>
         {#if radioNowPlaying}<div class="radio-now-row"><div class="radio-track"><strong>{radioNowPlaying.title}</strong><small>{radioNowPlaying.artist || "Unknown artist"}{radioNowPlaying.album ? " · " + radioNowPlaying.album : ""}</small></div>
         {#if onContextRadioTrack}<button class="radio-more" aria-label={"Actions for " + radioNowPlaying.title} onclick={()=>onContextRadioTrack?.(radioNowPlaying)}><MenuIcon name="more" /></button>{/if}</div>
@@ -698,7 +698,10 @@
   .eyebrow { margin: 0 0 4px; color: var(--muted); font-size: 9px; font-weight: 650; letter-spacing: .13em; }
   .queue-header h2,.chapter-list h3 { display: flex; align-items: center; gap: 8px; margin: 0; font-size: 16px; letter-spacing: -.02em; }
   .queue-header h2 span { display: grid; place-items: center; min-width: 20px; height: 20px; padding: 0 5px; border-radius: 10px; background: var(--raised); color: var(--muted); font-size: 10px; }
-  .clear-queue { min-height: 32px; padding: 5px 9px; border-radius: 7px; font-size: 10px; }
+  .clear-queue { min-height: 32px; padding: 0 10px; font-size: 12px; }
+  /* Same secondary button as Identify; the destructive one only tints its label (not a second outlined style). */
+  .clear-queue.danger { background: transparent; border-color: transparent; color: var(--danger); }
+  .clear-queue.danger:hover:not(:disabled) { background: color-mix(in srgb, var(--danger) 12%, transparent); border-color: transparent; }
   .close { display: grid; place-items: center; width: 32px; height: 32px; padding: 0; border-radius: 8px; background: transparent; color: var(--muted); }
   .queue-content { min-height: 0; flex: 1; overflow-y: auto; overscroll-behavior: contain; }
   .queue-list { padding: 5px 9px 8px; }
@@ -724,7 +727,7 @@
   .radio-current,.radio-history { padding: 12px 13px; border-top: 1px solid var(--line); }
   .radio-current > header { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
   .radio-current h3 { margin: 0; font-size: 12px; }
-  .identify { min-height: 34px; padding: 6px 10px; border-radius: 7px; background: var(--accent); color: var(--accent-ink); font-size: 10px; font-weight: 650; }
+  .identify { min-height: 32px; padding: 0 10px; font-size: 12px; }
   .identify:disabled { opacity: .6; }
   .radio-track { display: grid; min-width: 0; gap: 3px; margin-top: 8px; }
   .radio-track strong,.radio-track small { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }

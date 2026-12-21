@@ -123,6 +123,8 @@ describe("PortablePlaylist", () => {
     const onClose = vi.fn();
     const target = render(vi.fn(async () => emptyPreview), false, "export", onClose);
     await settle();
+    // Focus returns to the opener only after keyboard use (restore-focus.ts); model a keyboard user.
+    document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
     const cancel = new Event("cancel", { cancelable: true });
     target.querySelector("dialog")!.dispatchEvent(cancel);
     expect(cancel.defaultPrevented).toBe(true);

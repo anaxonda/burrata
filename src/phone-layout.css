@@ -132,6 +132,9 @@
 .app-shell.phone .library-view-tabs > *,
 .app-shell.phone nav.tabs > *,
 .app-shell.phone .section-switcher > * { flex: 0 0 auto; scroll-snap-align: start; white-space: nowrap; min-height: 44px; padding-inline: 16px; }
+/* The artist page's four tabs (Overview, Discography, Tracks, In library) fit a 390px phone without a clipped chip. */
+.app-shell.phone nav.tabs.section-switcher { gap: 4px; padding-inline: 8px; }
+.app-shell.phone nav.tabs.section-switcher > * { flex: 1 0 auto; padding-inline: 9px; }
 
 /* ---- Card grids (library albums/artists/playlists, discographies, album search) -----------------------------
    2 columns on a phone, 3 from 560px (landscape), 4 from 840px. Explicit counts, never a minmax(190px) track that
@@ -604,6 +607,9 @@ html:has(.app-shell.phone) { -webkit-text-size-adjust: 100%; text-size-adjust: 1
 }
 .app-shell.phone .phone-actions::backdrop { background: #0008; }
 .app-shell.phone .phone-actions button, .app-shell.phone .phone-actions select { min-height: 48px; width: 100%; margin-top: 6px; }
+.app-shell.phone .phone-actions .filter-panel :is(.fp-chip, .fp-dir, .fp-reset) { width: auto; margin-top: 0; min-height: 40px; }
+.app-shell.phone .phone-actions .filter-panel .fp-chips { gap: 8px; }
+.app-shell.phone .phone-actions .filter-panel { gap: 12px; }
 .app-shell.phone .phone-actions h2 { margin: 0 0 12px; font-size: 20px; }
 .app-shell.phone .share-panel { position: fixed; inset: 64px 5vw auto; max-height: 70dvh; overflow: auto; box-sizing: border-box; }
 .app-shell.phone.phone-np .now-playing .player-heart { width: 48px; height: 48px; flex: none; font-size: 22px; }
@@ -1176,3 +1182,16 @@ html:has(.app-shell.phone) { -webkit-text-size-adjust: 100%; text-size-adjust: 1
 .app-shell.phone :is(.phone-list-filter-with-actions, .list-header, .library-filter-bar, .album-filter-bar, .artist-list-controls, .controls, .mobile-list-prelude, .phone-playlists-header):has(> .mobile-list-title) > .mobile-list-back { order: -3; }
 .app-shell.phone .mobile-list-title { flex: 1 0 calc(100% - 60px); min-width: 0; order: -2; margin: 0; padding: 0; font-size: 20px; font-weight: 700; line-height: 44px; }
 .app-shell.phone .list-header:has(> .mobile-list-title) > .list-header-filter { flex: 1 1 0; min-width: 0; }
+
+/* Playlists page: every group heading (your sections, folders, sources) reads the same, "+ Section" is a real 44px control, rows are flat. */
+.app-shell.phone .phone-source-group > summary,
+.app-shell.phone main .playlist-sections .playlist-section > summary { min-height: 48px; padding-inline: 4px; font-size: 14px; font-weight: 650; color: var(--muted); }
+.app-shell.phone main .playlist-sections .section-name { font-size: 14px; font-weight: 650; }
+.app-shell.phone .phone-source-group > summary > small,
+.app-shell.phone main .playlist-sections .playlist-section > summary small { font-size: 12px; font-weight: 400; }
+.app-shell.phone main .playlist-sections .section-toolbar { padding: 0; justify-content: flex-end; }
+.app-shell.phone main .playlist-sections .add-section { min-height: 44px; padding-inline: 12px; font-size: 14px !important; font-weight: 650; color: var(--accent); }
+.app-shell.phone main .playlist-sections .playlist-row { min-height: 48px; border-radius: 0; background: transparent; }
+.app-shell.phone main .playlist-sections .playlist-row.active { background: color-mix(in srgb, var(--accent) 10%, transparent); }
+.app-shell.phone main .playlist-sections .playlist-copy strong { font-size: 16px; font-weight: 650; }
+.app-shell.phone main .playlist-sections .playlist-copy small { font-size: 12px; }

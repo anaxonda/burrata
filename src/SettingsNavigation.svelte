@@ -139,7 +139,8 @@
   .settings-home-name { font-size: 15px; font-weight: 600; }
   .settings-home-text small { color: var(--muted); font-size: 12px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .settings-home-chevron { flex: none; color: var(--muted); font-size: 22px; }
-  .settings-page-header { display: flex; align-items: center; gap: 6px; margin: 0 0 8px; }
+  /* The phone header already names the category; the heading stays for screen readers. */
+  .settings-page-header { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
   .settings-page-header h2 { margin: 0; font-size: 18px; }
   @media (max-height: PHONE_SHORT_MAX_HEIGHT) {
     .settings-search { margin-bottom: 6px; max-width: none; }

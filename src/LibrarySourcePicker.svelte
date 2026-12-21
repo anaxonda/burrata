@@ -76,7 +76,10 @@
 <style>
   .library-source-inline { display: flex; flex-wrap: wrap; gap: 6px 14px; min-width: 0; }
   .library-source-inline label { display: flex; flex-direction: row; align-items: center; gap: 6px; margin: 0; min-height: 36px; font-size: 14px; }
-  .library-source-inline input { flex: none; width: 16px; height: 16px; margin: 0; accent-color: var(--accent); }
+  /* The app's own checkbox look (accent fill + tick), not the native green box. */
+  .library-source-inline input { appearance: none; -webkit-appearance: none; flex: none; display: grid; place-items: center; width: 18px; height: 18px; margin: 0; padding: 0; border: 1px solid var(--line); border-radius: 5px; background: var(--base); }
+  .library-source-inline input:checked { background: var(--accent); border-color: var(--accent); color: var(--accent-ink); }
+  .library-source-inline input:checked::after { content: ""; width: 9px; height: 5px; margin-top: -2px; border-left: 2px solid var(--accent-ink); border-bottom: 2px solid var(--accent-ink); transform: rotate(-45deg); }
   .library-source-filter {
     display: grid;
     grid-template-columns: auto minmax(0, 1fr);

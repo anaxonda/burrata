@@ -2728,14 +2728,13 @@ describe("artist discography ordering", () => {
    expect(target.querySelector('.artist-provider-menu select')).toBeNull();
  });
 
- it("lists aliases in a quiet disclosure by the biography heading", async () => {
+ it("lists aliases as a quiet line under the biography heading, never a popover over the text", async () => {
    stubStorage();
    const ref=artist("mb-alias","Alias Artist");
    const target=render({initialArtistRef:ref.artist,getArtistProfile:async()=>({...profile(ref),aliases:["A. Artist","The Aliases"],biography:"Some bio",biographySource:"Discogs",biographies:[{source:"discogs",text:"Some bio"}]})});
    await settle();
-   const disclosure=target.querySelector<HTMLDetailsElement>('.artist-biography h3 details.alias-disclosure')!;
-   expect(disclosure.querySelector("summary")?.textContent).toContain("Also known as · 2");
-   expect([...disclosure.querySelectorAll("li")].map(item=>item.textContent)).toEqual(["A. Artist","The Aliases"]);
+   expect(target.querySelector('.artist-biography details.alias-disclosure')).toBeNull();
+   expect(target.querySelector('.artist-biography .alias-line')?.textContent).toBe("Also known as A. Artist · The Aliases");
    expect(target.querySelector(".artist-aka")).toBeNull();
  });
 
