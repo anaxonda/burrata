@@ -1163,3 +1163,16 @@ html:has(.app-shell.phone) { -webkit-text-size-adjust: 100%; text-size-adjust: 1
 /* One ⋯ per page: hero pages (album, playlist) keep Back in the toolbar; page options live in the hero's ⋯ menu ("Page options…"). */
 .app-shell.phone .album-filter-bar .mobile-list-options,
 .app-shell.phone .remote-detail-tools .mobile-list-options { display: none; }
+
+/* Playlists page: every group heading (your sections, folders, sources) reads the same, "+ Section" is a real 44px control, rows are flat. */
+.app-shell.phone .phone-source-group > summary,
+.app-shell.phone main .playlist-sections .playlist-section > summary { min-height: 48px; padding-inline: 4px; font-size: 14px; font-weight: 650; color: var(--muted); }
+.app-shell.phone main .playlist-sections .section-name { font-size: 14px; font-weight: 650; }
+.app-shell.phone .phone-source-group > summary > small,
+.app-shell.phone main .playlist-sections .playlist-section > summary small { font-size: 12px; font-weight: 400; }
+.app-shell.phone main .playlist-sections .section-toolbar { padding: 0; justify-content: flex-end; }
+.app-shell.phone main .playlist-sections .add-section { min-height: 44px; padding-inline: 12px; font-size: 14px !important; font-weight: 650; color: var(--accent); }
+.app-shell.phone main .playlist-sections .playlist-row { min-height: 48px; border-radius: 0; background: transparent; }
+.app-shell.phone main .playlist-sections .playlist-row.active { background: color-mix(in srgb, var(--accent) 10%, transparent); }
+.app-shell.phone main .playlist-sections .playlist-copy strong { font-size: 16px; font-weight: 650; }
+.app-shell.phone main .playlist-sections .playlist-copy small { font-size: 12px; }
