@@ -3283,7 +3283,8 @@ import { radioMarking } from "./lib/radio-marking.svelte";
       general: `Theme ${settings.theme ?? "system"}`,
       playback: [on(settings.crossfadeEnabled, "Crossfade"), `matching ${settings.matchingLevel === "flexible" ? "flexible" : "strict"}`].join(", "),
       library: settings.playlistMirroringEnabled ? "Playlist files kept in sync" : "Favorites, playlists, backup",
-      downloads: settings.musicDirectory ? `Saving to ${settings.musicDirectory.split("/").filter(Boolean).pop() ?? settings.musicDirectory}` : "No music folder set",
+      // A server leaves host paths out of a remote device's settings: absent is not the same as unset.
+      downloads: settings.musicDirectory === undefined ? "Music folder on the server" : settings.musicDirectory ? `Saving to ${settings.musicDirectory.split("/").filter(Boolean).pop() ?? settings.musicDirectory}` : "No music folder set",
       connections: [`Sharing ${sharing === "off" ? "off" : sharing === "party" ? "party" : "on"}`, settingsDeviceCount === null ? "" : `${settingsDeviceCount} ${settingsDeviceCount === 1 ? "device" : "devices"}`, soulseekConfigured ? "Soulseek connected" : ""].filter(Boolean).join(", "),
       advanced: ytSupportBadge ? "YouTube support update available" : "Tools, diagnostics, support",
     };
@@ -12822,11 +12823,11 @@ import { radioMarking } from "./lib/radio-marking.svelte";
         {#if desktop()}<SettingsDisclosure id="backup-settings" headingId="backup-restore-title" title="Backup & restore"><LazyView loader={loadBackupRestore} label="backup settings" componentProps={{ inspectBackup: inspectBackupForUi, createBackup: createBackupForUi, restoreBackup: restoreBackupForUi, chooseMediaRoot: chooseBackupMediaRoot, estimateBackup: estimateBackupForUi, cancelJob: cancelBackupJob, loadActiveBackupJob, subscribeBackupProgress, loadSchedule: loadBackupSchedule, saveSchedule: saveBackupSchedule, chooseScheduleDestination: chooseBackupScheduleDestination, exportSettings: exportBackupSettings, inspectSettings: inspectBackupSettings, applySettings: applyBackupSettings, previewRestore: previewBackupRestore, allowReplace: true, inSettings: true, resetSettings: resetApplicationSettings, onSettingsReset: applyApplicationSettingsReset, factoryReset: (confirmation: string) => call<void>("factory_reset", { confirmation }), saveBackupCopy: saveBackupCopyForUi }} /></SettingsDisclosure>{/if}
         {:else if settingsCategory === "downloads"}
         <SettingsDisclosure headingId="download-save-settings-title" title="Save to">
-          <SettingRow id="music-folder-setting" label="Music folder" hint="Finished downloads are saved here." wrap={false} wide>
-            <FolderField label="Music folder" value={settings.musicDirectory} disabled={busy>0}
+          <SettingRow id="music-folder-setting" label="Music folder" hint={settings.musicDirectory === undefined ? "Finished downloads are saved in the server's music folder. Its path is not shown on this device." : "Finished downloads are saved here."} wrap={false} wide>
+            {#if settings.musicDirectory !== undefined || supports("update_settings")}<FolderField label="Music folder" value={settings.musicDirectory} disabled={busy>0}
               nativeCommand={supports("choose_music_directory") ? () => call<string | null>("choose_music_directory") : undefined}
               onPick={(path) => { settings.musicDirectory = path; if (supports("choose_music_directory")) { persistedMusicDirectory = path; setNotice("Music folder saved."); } else saveMusicDirectory(); }}
-              onTyped={(path) => { settings.musicDirectory = path; saveMusicDirectory(); }} />
+              onTyped={(path) => { settings.musicDirectory = path; saveMusicDirectory(); }} />{/if}
           </SettingRow>
           <SettingRow label="Moved library folder" hint="Relink database paths when downloaded files already moved to another folder.">
             {#if supports("pick_directory")}<button type="button" disabled={busy>0} onclick={() => void startRelocateMovedFolder(settings.musicDirectory)}>Relink moved folder…</button>{/if}

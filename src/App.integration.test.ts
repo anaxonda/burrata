@@ -8677,6 +8677,22 @@ describe("saved recording navigation", () => {
     }
   });
 
+  it("does not call a music folder the server withholds unset", async () => {
+    mocks.http = new HttpTransport({ guest: false, fetch: async () => Response.json({ structuredContent: { result: {} } }) });
+    const original = mocks.call.getMockImplementation()!;
+    mocks.call.mockImplementation(async (command: string, args?: Record<string, unknown>) => command === "get_settings"
+      ? { ...(await original(command, args) as object), musicDirectory: undefined }
+      : original(command, args));
+    try {
+      const instance = mount(App, { target: document.body });
+      unmountApp = () => { void unmount(instance); };
+      await settle();
+      document.querySelector<HTMLButtonElement>('.library-sidebar [aria-label="Settings"]')!.click(); await settle();
+      [...document.querySelectorAll<HTMLButtonElement>(".settings-nav button")].find(button => button.textContent?.trim() === "Downloads")!.click(); await settle();
+      expect(document.querySelector("#music-folder-setting")?.textContent).toContain("in the server's music folder");
+    } finally { mocks.http = undefined; }
+  });
+
   it("opens the party screen from the playback bar chip while a party runs", async () => {
     mocks.http = new HttpTransport({ guest: false, fetch: async () => Response.json({ structuredContent: { result: { active: true, connected: 2, guests: [], recentAdds: [] } } }) });
     const originalCall = mocks.call.getMockImplementation()!;
