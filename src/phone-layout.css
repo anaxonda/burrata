@@ -500,6 +500,13 @@ html:has(.app-shell.phone) { -webkit-text-size-adjust: 100%; text-size-adjust: 1
   position: fixed; inset: 0 0 auto; height: var(--np-stage); box-sizing: border-box;
   padding: var(--sai-top) 10px 0; background: var(--surface);
 }
+/* The share marker is an item of the mini header row, before Play (besideCover's coordinates are for the bottom bar). */
+.app-shell.phone.phone-np.np-expanded > footer.player > .now-playing > .play-button { order: 1; }
+.app-shell.phone.phone-np.np-expanded > footer.player > .now-playing > .share-indicator-button {
+  position: relative !important; left: auto !important; top: auto !important; right: auto !important; transform: none !important;
+  align-self: center; margin-inline-end: 10px; width: 24px; height: 24px; justify-content: center;
+}
+.app-shell.phone.phone-np.np-expanded > footer.player > .now-playing > .share-indicator-button .share-indicator-text { display: none; }
 .app-shell.phone.phone-np > footer.player .np-return {
   display: flex; align-items: center; gap: 10px; flex: 1; min-width: 0; height: 100%;
   touch-action: none; text-align: left; background: transparent; border: none; padding: 0;
