@@ -1045,14 +1045,14 @@ fn hydrate_view_snapshot(state: &State, store: &Store, value: &mut Value) {
                 && page.offset == start
                 && page.count == count
         }) {
-            value["queue"] = json!(page.tracks);
+            value["queue"] = state.display_queue(&page.tracks);
             return;
         }
     }
     let positions: Vec<_> = (start..start.saturating_add(count).min(state.queue.len())).collect();
     match view_tracks_at(state, store, &positions) {
         Ok(tracks) => {
-            value["queue"] = json!(tracks);
+            value["queue"] = state.display_queue(&tracks);
             let after = store.playback_view_revision().ok();
             if let (Some(revision), Ok(mut cache)) = (
                 revision.filter(|_| revision == after),
@@ -1533,6 +1533,7 @@ struct State {
     generation_counter: u64,
     status: String,
     natural_queue_end: bool,
+    display_artists: HashMap<String, burrata_providers::youtube_display_resolver::Resolution>,
     queue: Vec<Track>,
     view_manifests: HashMap<String, String>,
     view_leases: HashMap<String, Arc<PlaybackViewLease>>,
@@ -1669,6 +1670,7 @@ impl Default for State {
             view_leases: HashMap::new(),
             hydrated_view_entries: HashSet::new(),
             view_page_cache: Mutex::new(None),
+            display_artists: Default::default(),
             queue: vec![],
             entries: vec![],
             unshuffled_entries: None,
@@ -1782,6 +1784,55 @@ impl Default for State {
     }
 }
 impl State {
+    fn overlay(
+        &mut self,
+        target: &burrata_providers::youtube_display_resolver::Target,
+        resolution: &burrata_providers::youtube_display_resolver::Resolution,
+    ) -> bool {
+        use burrata_providers::youtube_display_resolver as resolver;
+        let key = resolver::cache_key(target);
+        if self.display_artists.get(&key) == Some(resolution)
+            || !self.queue.iter().any(|row| {
+                row.id == target.id
+                    && resolver::wants_display_artist(row)
+                    && resolver::cache_key(&resolver::target_of(row)) == key
+            })
+        {
+            return false;
+        }
+        // Bound retained results across queue replacements.
+        if self.display_artists.len() >= 1000 {
+            self.display_artists.clear();
+        }
+        self.display_artists.insert(key, resolution.clone());
+        true
+    }
+
+    fn display_track<'a>(&self, row: &'a Track) -> std::borrow::Cow<'a, Track> {
+        use burrata_providers::youtube_display_resolver as resolver;
+        let mut view = std::borrow::Cow::Borrowed(row);
+        if !self.display_artists.is_empty() && resolver::wants_display_artist(row) {
+            if let Some(result) = self
+                .display_artists
+                .get(&resolver::cache_key(&resolver::target_of(row)))
+            {
+                resolver::apply_resolution(view.to_mut(), result);
+            }
+        }
+        view
+    }
+
+    fn display_queue(&self, rows: &[Track]) -> Value {
+        if self.display_artists.is_empty() {
+            return json!(rows);
+        }
+        Value::Array(
+            rows.iter()
+                .map(|row| json!(self.display_track(row)))
+                .collect(),
+        )
+    }
+
     fn resume_target(&self) -> (f64, bool, bool) {
         let finished = self.status == "ended";
         (
@@ -1830,7 +1881,7 @@ impl State {
         .into_iter()
         .flatten()
         .collect::<Vec<_>>();
-        let mut value = json!({"engine":if native{"native"}else{"webview"},"revision":self.revision,"queueRevision":self.queue_revision,"queuedOperationId":self.queued_operation_id,"generation":self.generation,"status":self.status,"trackId":self.track().map(|t|&t.id),"track":self.track(),"entryId":self.entries.get(self.index),"candidate":self.candidate,"currentIndex":if self.queue.is_empty(){-1}else{self.index as i64},"position":self.position,"duration":self.duration,"volume":self.volume,"repeat":self.repeat,"shuffle":self.shuffle,"paused":self.status!="playing","canSeek":self.station.is_none()&&self.duration>0.,"canVolume":true,"playerMessage":self.message,"quality":self.quality,"loudnessNormalization":self.loudness_status,"chapter":self.chapter(),"radioNowPlaying":self.radio_now,"radioHistory":self.radio_history,"radioQueueHistory":self.radio_queue_history,"radioSessionId":if self.station.is_some(){Some(self.session.as_str())}else{None},"radioOccurrenceId":self.radio_occurrence_id,"seekSerial":self.seek_serial,"previewKind":"native","diagnostics":{"firstAudioMs":self.first_audio_ms,"sourceReadyMs":self.source_ready_ms,"seekFirstAudioMs":self.seek_first_audio_ms,"operationId":self.operation_id,"operationKind":self.operation_kind,"operationTrace":operation_trace,"clientStartedAtMs":self.operation_client_started_at_ms,"clickToIpcMs":self.operation_click_to_ipc_ms,"commandSerializedBytes":self.operation_command_bytes,"seekOperationId":self.seek_operation_id,"seekTrace":seek_trace,"seekClientStartedAtMs":self.seek_client_started_at_ms,"seekClickToIpcMs":self.seek_click_to_ipc_ms,"seekCommandSerializedBytes":self.seek_command_bytes,"seekOperationFirstAudioMs":self.seek_operation_first_audio_ms,"recoveryCount":self.recovery,"bufferingCount":self.buffering_count,"decoder":self.decoder_diagnostics,"lastBuffering":self.last_buffering,"lastRecovery":self.last_recovery,"lastLocalStorageFailure":self.last_local_storage_failure,"lastSourceFailure":self.last_source_failure,"lastSkippedTrackFailure":self.last_skipped_track_failure,"output":crate::output_buffer::status()}});
+        let mut value = json!({"engine":if native{"native"}else{"webview"},"revision":self.revision,"queueRevision":self.queue_revision,"queuedOperationId":self.queued_operation_id,"generation":self.generation,"status":self.status,"trackId":self.track().map(|t|&t.id),"track":self.track().map(|row|self.display_track(row)),"entryId":self.entries.get(self.index),"candidate":self.candidate,"currentIndex":if self.queue.is_empty(){-1}else{self.index as i64},"position":self.position,"duration":self.duration,"volume":self.volume,"repeat":self.repeat,"shuffle":self.shuffle,"paused":self.status!="playing","canSeek":self.station.is_none()&&self.duration>0.,"canVolume":true,"playerMessage":self.message,"quality":self.quality,"loudnessNormalization":self.loudness_status,"chapter":self.chapter(),"radioNowPlaying":self.radio_now,"radioHistory":self.radio_history,"radioQueueHistory":self.radio_queue_history,"radioSessionId":if self.station.is_some(){Some(self.session.as_str())}else{None},"radioOccurrenceId":self.radio_occurrence_id,"seekSerial":self.seek_serial,"previewKind":"native","diagnostics":{"firstAudioMs":self.first_audio_ms,"sourceReadyMs":self.source_ready_ms,"seekFirstAudioMs":self.seek_first_audio_ms,"operationId":self.operation_id,"operationKind":self.operation_kind,"operationTrace":operation_trace,"clientStartedAtMs":self.operation_client_started_at_ms,"clickToIpcMs":self.operation_click_to_ipc_ms,"commandSerializedBytes":self.operation_command_bytes,"seekOperationId":self.seek_operation_id,"seekTrace":seek_trace,"seekClientStartedAtMs":self.seek_client_started_at_ms,"seekClickToIpcMs":self.seek_click_to_ipc_ms,"seekCommandSerializedBytes":self.seek_command_bytes,"seekOperationFirstAudioMs":self.seek_operation_first_audio_ms,"recoveryCount":self.recovery,"bufferingCount":self.buffering_count,"decoder":self.decoder_diagnostics,"lastBuffering":self.last_buffering,"lastRecovery":self.last_recovery,"lastLocalStorageFailure":self.last_local_storage_failure,"lastSourceFailure":self.last_source_failure,"lastSkippedTrackFailure":self.last_skipped_track_failure,"output":crate::output_buffer::status()}});
         if let Some(generation) = self.startup_rescue_generation {
             value["diagnostics"]["startupRescueGeneration"] = json!(generation);
         }
@@ -1931,7 +1982,7 @@ impl State {
             } else {
                 self.queue.len().min(50)
             };
-            value["queue"] = json!(self.queue[..count]);
+            value["queue"] = self.display_queue(&self.queue[..count]);
             value["queueEntryIds"] = json!(self.entries[..count]);
             if !self.view_manifests.is_empty() {
                 value["queueOffset"] = json!(0);
@@ -2037,7 +2088,7 @@ impl State {
         let start = offset.min(self.queue.len());
         let end = start.saturating_add(limit).min(self.queue.len());
         let mut value = self.snapshot_with_failure_history(native, false);
-        value["queue"] = json!(self.queue[start..end]);
+        value["queue"] = self.display_queue(&self.queue[start..end]);
         value["queueEntryIds"] = json!(self.entries[start..end]);
         let page_entries: HashSet<&str> = self.entries[start..end]
             .iter()
@@ -4586,7 +4637,9 @@ impl PlaybackService {
             self.inner.store.clone(),
             discovery,
             Arc::new(move || for_targets.youtube_display_targets(resolver::AHEAD)),
-            Arc::new(move |id, resolution| for_apply.apply_youtube_display_artist(id, resolution)),
+            Arc::new(move |target, resolution| {
+                for_apply.apply_youtube_display_artist(target, resolution)
+            }),
         );
     }
 
@@ -4606,27 +4659,23 @@ impl PlaybackService {
             .skip(state.index)
             .take(ahead + 1)
             .filter(|track| {
-                burrata_providers::youtube_display_resolver::wants_display_artist(track)
+                burrata_providers::youtube_display_resolver::wants_display_artist(
+                    &state.display_track(track),
+                )
             })
             .map(burrata_providers::youtube_display_resolver::target_of)
             .collect()
     }
 
-    /// Show a caption-derived artist for queued copies of this YouTube video.
-    /// The saved row is untouched; the copy is marked `artistSource: "title"`.
+    /// Revalidate the lookup against live metadata and decorate snapshots only.
     pub fn apply_youtube_display_artist(
         &self,
-        track_id: &str,
+        target: &burrata_providers::youtube_display_resolver::Target,
         resolution: &burrata_providers::youtube_display_resolver::Resolution,
     ) -> bool {
         let changed = {
             let mut state = self.inner.state.lock().unwrap_or_else(|e| e.into_inner());
-            let mut changed = false;
-            for queued in state.queue.iter_mut().filter(|t| t.id == track_id) {
-                changed |= burrata_providers::youtube_display_resolver::apply_resolution(
-                    queued, resolution,
-                );
-            }
+            let changed = state.overlay(target, resolution);
             // Display-only overlay: the queue's structural revision (its
             // identity and order) is deliberately not bumped.
             if changed {
@@ -16718,6 +16767,42 @@ mod tests {
         );
         assert!(!mutation_ran);
         assert_eq!(state.snapshot(true, true), before_removal_rejection);
+    }
+
+    #[test]
+    fn rr6_display_identity_and_snapshot_only() {
+        use burrata_providers::youtube_display_resolver as resolver;
+        let mut state = State::default();
+        let row = Track {
+            id: "youtube:abc".into(),
+            provider: "youtube".into(),
+            provider_id: "abc".into(),
+            title: "Band - Song".into(),
+            ..Default::default()
+        };
+        let other = Track {
+            duration_seconds: Some(44.),
+            ..row.clone()
+        };
+        state.queue = vec![row.clone(), other.clone()];
+        state.entries = vec!["a".into(), "b".into()];
+        let target = resolver::target_of(&row);
+        let resolution = resolver::Resolution {
+            artist: "Band".into(),
+            title: "Song".into(),
+            basis: "channel",
+            album: None,
+            artwork_url: None,
+        };
+        assert!(state.overlay(&target, &resolution));
+        let snapshot = state.snapshot_page(true, 0, 2);
+        assert_eq!(snapshot["track"]["artist"], "Band");
+        assert_eq!(snapshot["queue"][0]["artist"], "Band");
+        assert_eq!(snapshot["queue"][1]["artist"], "");
+        assert_eq!(state.queue, [row, other.clone()]);
+        state.queue[0] = other;
+        assert!(!state.overlay(&target, &resolution));
+        assert_eq!(state.snapshot(true, true)["track"]["artist"], "");
     }
 
     #[test]

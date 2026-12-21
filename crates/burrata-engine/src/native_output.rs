@@ -1469,9 +1469,9 @@ fn run_worker(
                 reconnect = None;
                 // A new generation starts with a clean buffering transition state.
                 if let Some(old) = player.take() {
-                    old.cancel.store(true, Ordering::Relaxed);
+                    crate::stream_ahead::cancel_analysis(&old.cancel);
                     if let Some(cancel) = old.preload_cancel {
-                        cancel.store(true, Ordering::Relaxed);
+                        crate::stream_ahead::cancel_analysis(&cancel);
                     }
                     old.player.stop();
                 }
@@ -1636,7 +1636,7 @@ fn run_worker(
                     interrupt = current.active_generation.load(Ordering::Relaxed) != generation;
                     if let Some(cancel) = current.preload_cancel.take() {
                         if !Arc::ptr_eq(&cancel, &current.cancel) {
-                            cancel.store(true, Ordering::Relaxed);
+                            crate::stream_ahead::cancel_analysis(&cancel);
                         }
                     }
                     current
@@ -1656,7 +1656,7 @@ fn run_worker(
                 }
                 if interrupt {
                     if let Some(current) = player.take() {
-                        current.cancel.store(true, Ordering::Relaxed);
+                        crate::stream_ahead::cancel_analysis(&current.cancel);
                         current.player.stop();
                     }
                     let _ = events.send(OutputEvent::Interrupted { generation });
@@ -1680,9 +1680,9 @@ fn run_worker(
             Ok(OutputCommand::Stop) => {
                 reconnect = None;
                 if let Some(current) = player.take() {
-                    current.cancel.store(true, Ordering::Relaxed);
+                    crate::stream_ahead::cancel_analysis(&current.cancel);
                     if let Some(cancel) = current.preload_cancel {
-                        cancel.store(true, Ordering::Relaxed);
+                        crate::stream_ahead::cancel_analysis(&cancel);
                     }
                     current.player.stop();
                 }
@@ -1788,10 +1788,10 @@ fn run_worker(
                 if let Some(current) = player.take() {
                     let was_paused = current.paused;
                     if let Some(cancel) = current.preload_cancel.as_ref() {
-                        cancel.store(true, Ordering::Relaxed);
+                        crate::stream_ahead::cancel_analysis(&cancel);
                     }
                     if sink.is_none() {
-                        current.cancel.store(true, Ordering::Relaxed);
+                        crate::stream_ahead::cancel_analysis(&current.cancel);
                         current.player.stop();
                         continue;
                     }
@@ -1800,7 +1800,7 @@ fn run_worker(
                     // A seek after first audio is steady playback, not startup.
                     current.decoder_session.set_startup_deadline(None);
                     current.decoder_session.bind(&handoff);
-                    current.cancel.store(true, Ordering::Relaxed);
+                    crate::stream_ahead::cancel_analysis(&current.cancel);
                     current.player.stop();
                     let _ = events.send(OutputEvent::Buffering {
                         generation,
@@ -1879,9 +1879,9 @@ fn run_worker(
                     reason: pending.last_error.clone(),
                 });
                 reconnect = Some(pending);
-                current.cancel.store(true, Ordering::Relaxed);
+                crate::stream_ahead::cancel_analysis(&current.cancel);
                 if let Some(cancel) = current.preload_cancel {
-                    cancel.store(true, Ordering::Relaxed);
+                    crate::stream_ahead::cancel_analysis(&cancel);
                 }
                 current.player.stop();
             }
@@ -2034,9 +2034,9 @@ fn run_worker(
         }
     }
     if let Some(current) = player {
-        current.cancel.store(true, Ordering::Relaxed);
+        crate::stream_ahead::cancel_analysis(&current.cancel);
         if let Some(cancel) = current.preload_cancel {
-            cancel.store(true, Ordering::Relaxed);
+            crate::stream_ahead::cancel_analysis(&cancel);
         }
         current.player.stop();
     }
@@ -3124,7 +3124,7 @@ impl QueuedSamples {
     }
     fn activate(&mut self) -> bool {
         let Some(_gate) = try_activation_gate(&self.activation_gate) else {
-            self.cancelled.store(true, Ordering::Release);
+            crate::stream_ahead::cancel_analysis(&self.cancelled);
             self.exhausted = true;
             return false;
         };
@@ -3184,7 +3184,7 @@ impl QueuedSamples {
         // consume the deadline event. The watchdog and mixer share one claim.
         self.exhausted = true;
         self.decode_failed.store(true, Ordering::Release);
-        self.cancelled.store(true, Ordering::Release);
+        crate::stream_ahead::cancel_analysis(&self.cancelled);
         if notify {
             let _ = self.events.send(OutputEvent::StartupDeadlineElapsed {
                 generation: self.generation,
@@ -3463,7 +3463,7 @@ impl Iterator for NativeCrossfadeSource {
                     .take()
                     .expect("transition exists")
                     .into_voices();
-                outgoing.cancelled.store(true, Ordering::Release);
+                crate::stream_ahead::cancel_analysis(&outgoing.cancelled);
                 self.primary = Some(incoming);
             }
             if available {
@@ -3507,19 +3507,19 @@ impl Drop for NativeCrossfadeSource {
     fn drop(&mut self) {
         if let Some(primary) = self.primary.take() {
             if !self.ended {
-                primary.cancelled.store(true, Ordering::Release);
+                crate::stream_ahead::cancel_analysis(&primary.cancelled);
             }
         }
         if let Some(transition) = self.transition.take() {
             let (outgoing, incoming) = transition.into_voices();
             if !self.ended {
-                outgoing.cancelled.store(true, Ordering::Release);
-                incoming.cancelled.store(true, Ordering::Release);
+                crate::stream_ahead::cancel_analysis(&outgoing.cancelled);
+                crate::stream_ahead::cancel_analysis(&incoming.cancelled);
             }
         }
         if let Ok(mut slot) = self.queued.try_lock() {
             if let Some(queued) = slot.take() {
-                queued.source.cancelled.store(true, Ordering::Release);
+                crate::stream_ahead::cancel_analysis(&queued.source.cancelled);
             }
         }
         self.available.store(false, Ordering::Release);

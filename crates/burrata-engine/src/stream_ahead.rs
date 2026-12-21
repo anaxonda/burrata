@@ -29,6 +29,7 @@ const PERMIT_REFRESH: Duration = Duration::from_millis(250);
 pub struct Demand {
     leases: Mutex<HashMap<String, Instant>>,
     changed: Condvar,
+    timer: OnceLock<thread::Thread>,
     always: bool,
     #[cfg(test)]
     idle_limit: Option<Duration>,
@@ -66,23 +67,27 @@ impl Demand {
             leases.remove(client);
         }
         self.changed.notify_all();
+        if let Some(timer) = self.timer.get() {
+            timer.unpark();
+        }
     }
 
-    // A single deadline waiter for the process, including when playback is stopped.
+    // Bridge cancellation from the mixer without taking the leases mutex on
+    // the audio thread. An unpark token survives a race with entering park.
     fn reap(&self) {
-        let mut leases = self.leases.lock().unwrap_or_else(|e| e.into_inner());
         loop {
-            let now = Instant::now();
-            leases.retain(|_, expiry| *expiry > now);
-            leases = match leases.values().min().copied() {
-                Some(next) => {
-                    self.changed
-                        .wait_timeout(leases, next - now)
-                        .unwrap_or_else(|e| e.into_inner())
-                        .0
-                }
-                None => self.changed.wait(leases).unwrap_or_else(|e| e.into_inner()),
+            let next = {
+                let mut leases = self.leases.lock().unwrap_or_else(|e| e.into_inner());
+                leases.retain(|_, expiry| *expiry > Instant::now());
+                self.changed.notify_all();
+                leases.values().min().copied()
             };
+            match next {
+                Some(deadline) => {
+                    thread::park_timeout(deadline.saturating_duration_since(Instant::now()))
+                }
+                None => thread::park(),
+            }
         }
     }
     pub fn active(&self, now: Instant) -> bool {
@@ -96,14 +101,17 @@ impl Demand {
     }
 }
 
+static DEMAND: OnceLock<Arc<Demand>> = OnceLock::new();
 pub fn demand() -> &'static Arc<Demand> {
-    static DEMAND: OnceLock<Arc<Demand>> = OnceLock::new();
     DEMAND.get_or_init(|| {
         let registry = Arc::new(Demand::default());
         let timer = registry.clone();
-        let _ = thread::Builder::new()
+        if let Ok(handle) = thread::Builder::new()
             .name("waveform-leases".into())
-            .spawn(move || timer.reap());
+            .spawn(move || timer.reap())
+        {
+            let _ = registry.timer.set(handle.thread().clone());
+        }
         registry
     })
 }
@@ -250,6 +258,12 @@ struct Owner {
     reserve: Reserve,
     gate: Arc<Mutex<Gate>>,
     demand: Arc<Demand>,
+}
+pub(crate) fn cancel_analysis(flag: &AtomicBool) {
+    flag.store(true, Ordering::Release);
+    if let Some(timer) = DEMAND.get().and_then(|d| d.timer.get()) {
+        timer.unpark();
+    }
 }
 impl Owner {
     /// Setting on and a visible consumer. Re-evaluated at most every 250 ms so
@@ -451,6 +465,7 @@ pub(crate) fn start(
     cancel: Arc<AtomicBool>,
     reserve: Reserve,
 ) -> Option<thread::JoinHandle<()>> {
+    demand().timer.get()?; // No parked worker without its cancellation relay.
     start_with(
         job,
         move || storage.open(),
@@ -1140,10 +1155,10 @@ mod tests {
     }
 
     #[test]
-    fn demand_dropping_pauses_and_cancel_still_ends_a_parked_worker() {
+    fn rr6_demand_dropping_pauses_and_cancel_still_ends_a_parked_worker() {
         let slots = Slots::default();
         slots.register(7, "fixture", resource(), 32., Weak::new(), None);
-        let demand = Arc::new(Demand::default());
+        let demand = demand().clone();
         demand.set("web", true, Instant::now());
         let owner = parked_owner(demand.clone(), &slots);
         assert!(owner.wait());
@@ -1154,8 +1169,12 @@ mod tests {
         let waiter = owner.clone();
         let worker = thread::spawn(move || waiter.wait());
         thread::sleep(Duration::from_millis(300));
-        cancel.store(true, Ordering::Release);
-        demand.wake();
+        cancel_analysis(&cancel);
+        let deadline = Instant::now() + Duration::from_secs(1);
+        while !worker.is_finished() && Instant::now() < deadline {
+            thread::sleep(Duration::from_millis(5));
+        }
+        assert!(worker.is_finished());
         assert!(!worker.join().unwrap());
     }
 

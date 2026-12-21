@@ -7,7 +7,8 @@ use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, BTreeSet};
 
 pub const SCHEMA_VERSION: u32 = 1;
-pub const ANALYZER_VERSION: &str = "burrata-whole-track-analysis-v1-bpm-v4-keyfinder-2.2.8";
+pub const ANALYZER_VERSION: &str =
+    "burrata-whole-track-analysis-v1-bpm-v4-keyfinder-2.2.8-percussion-v1";
 pub const BPM_PCM_RATE: u32 = 8_000;
 pub const KEY_PCM_RATE: u32 = 22_050;
 pub const MAX_TRACK_SECONDS: f64 = 900.0;
@@ -18,7 +19,7 @@ pub const MAX_CACHE_RECORDS: usize = 128;
 pub const STREAM_WAVEFORM_BINS: usize = 512;
 pub const STREAM_WAVEFORM_ANALYZER_VERSION: &str = "stream-waveform-peak-512-v1";
 pub const ASSET_ANALYSIS_VERSION: &str =
-    "burrata-selected-asset-whole-track-v1-bpm-v4-keyfinder-2.2.8";
+    "burrata-selected-asset-whole-track-v1-bpm-v4-keyfinder-2.2.8-percussion-v1";
 pub const MAX_ASSET_BYTES: u64 = 8 * 1024 * 1024 * 1024;
 
 /// Resolver metadata that identifies the selected encoded audio variant.

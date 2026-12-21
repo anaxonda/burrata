@@ -543,6 +543,19 @@ pub async fn discovery_search(
     source: &'static str,
     query: String,
 ) -> Option<(Vec<Track>, bool)> {
+    if let Some(page) = discovery_search_once(service, source, query.clone()).await {
+        return Some(page);
+    }
+    tokio::time::sleep(std::time::Duration::from_secs(1)).await;
+    discovery_search_once(service, source, query).await
+}
+
+/// One upstream attempt for callers that manage their own retry budget.
+pub(crate) async fn discovery_search_once(
+    service: &crate::discovery::DiscoveryService,
+    source: &'static str,
+    query: String,
+) -> Option<(Vec<Track>, bool)> {
     let request = crate::discovery::DiscoveryRequest {
         query,
         source_ids: vec![source.to_owned()],
@@ -553,13 +566,7 @@ pub async fn discovery_search(
         exact_video_url: false,
         uploaded: None,
     };
-    let page = match service.search_source(request.clone(), source).await {
-        Ok(page) => page,
-        Err(_) => {
-            tokio::time::sleep(std::time::Duration::from_secs(1)).await;
-            service.search_source(request, source).await.ok()?
-        }
-    };
+    let page = service.search_source(request, source).await.ok()?;
     let whole = page.complete && page.next_cursor.is_none() && page.warnings.is_empty();
     Some((
         page.results

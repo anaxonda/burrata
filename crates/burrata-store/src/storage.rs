@@ -268,6 +268,7 @@ fn reject_asset_path_owner(owner: Option<&str>, recording_id: &str) -> Result<()
 }
 
 pub struct Store {
+    entity_presence: Mutex<HashMap<String, library::PresenceSlot>>,
     playback_settings: std::sync::RwLock<Option<Settings>>,
     pub playlist_incremental: Mutex<crate::playlist_incremental::Cache>,
     change_feed: Mutex<crate::change_feed::Ring>,
@@ -1881,7 +1882,9 @@ impl Store {
         // Hydration and paged effective-value lookups are keyed by recording.
         conn.execute_batch(
             "CREATE INDEX IF NOT EXISTS local_assets_recording ON local_assets(recording_id);
-             CREATE TABLE IF NOT EXISTS local_audio_backfill_failures_v1(file_hash TEXT PRIMARY KEY);
+             -- v1 mixed transient I/O errors with verified unsupported bytes.
+             CREATE TABLE IF NOT EXISTS local_audio_retries(path TEXT,file_hash TEXT,retry_at INTEGER NOT NULL,delay INTEGER NOT NULL,PRIMARY KEY(path,file_hash));
+             CREATE TABLE IF NOT EXISTS local_audio_backfill_failures_v2(file_hash TEXT PRIMARY KEY);
              CREATE TABLE IF NOT EXISTS local_audio_hashes(
                 file_hash TEXT PRIMARY KEY, packet_hash TEXT NOT NULL
              );
@@ -1938,6 +1941,7 @@ impl Store {
             .map(|path| PathBuf::from(format!("{path}-wal")));
         let store = Self {
             wal_path,
+            entity_presence: Default::default(),
             playback_settings: std::sync::RwLock::new(None),
             playlist_incremental: Mutex::new(crate::playlist_incremental::Cache::default()),
             change_feed: Mutex::new(crate::change_feed::Ring::default()),
@@ -8646,7 +8650,8 @@ impl Store {
     ) -> Result<Vec<(String, Option<String>, String)>> {
         let conn = self.lock_read_connection()?;
         let mut stmt = conn.prepare(
-            "SELECT a.id, CASE WHEN h.file_hash IS NULL AND NOT EXISTS(SELECT 1 FROM local_audio_backfill_failures_v1 f WHERE f.file_hash=a.hash) AND json_extract(a.payload,'$.processing')='existing-local-file' THEN a.path END, a.hash
+            "SELECT a.id, CASE WHEN h.file_hash IS NULL AND NOT EXISTS(SELECT 1 FROM local_audio_backfill_failures_v2 f WHERE f.file_hash=a.hash) AND NOT EXISTS(SELECT 1 FROM local_audio_retries r WHERE r.path=a.path AND r.file_hash=a.hash AND r.retry_at>unixepoch())
+             AND json_extract(a.payload,'$.processing')='existing-local-file' THEN a.path END, a.hash
              FROM local_assets a LEFT JOIN local_audio_hashes h ON h.file_hash=a.hash
              WHERE a.id>?1 ORDER BY a.id LIMIT 128"
         ).map_err(err)?;
@@ -8656,12 +8661,41 @@ impl Store {
         rows.collect::<rusqlite::Result<_>>().map_err(err)
     }
 
+    /// An I/O failure tells us nothing about the bytes or another locator.
+    pub fn defer_audio_backfill(&self, path: &str, digest: &str) -> Result<()> {
+        self.lock_connection()?.execute(
+            "INSERT INTO local_audio_retries(path,file_hash,retry_at,delay) VALUES(?1,?2,unixepoch()+60,60)
+             ON CONFLICT(path,file_hash) DO UPDATE SET delay=min(3600,delay*2), retry_at=unixepoch()+min(3600,delay*2)",
+            params![path,digest]).map_err(err)?;
+        Ok(())
+    }
+
+    pub fn audio_backfill_retry_delay(&self) -> Result<Option<u64>> {
+        self.lock_read_connection()?.query_row(
+            "SELECT max(2,min(r.retry_at)-unixepoch()) FROM local_audio_retries r
+             JOIN local_assets a ON a.path=r.path AND a.hash=r.file_hash
+             WHERE NOT EXISTS(SELECT 1 FROM local_audio_hashes h WHERE h.file_hash=r.file_hash)
+             AND NOT EXISTS(SELECT 1 FROM local_audio_backfill_failures_v2 f WHERE f.file_hash=r.file_hash)
+             AND json_extract(a.payload,'$.processing')='existing-local-file'",
+            [],|r|r.get(0)).map_err(err)
+    }
+
+    pub fn clear_audio_backfill_retry(&self, path: &str, digest: &str) -> Result<()> {
+        self.lock_connection()?
+            .execute(
+                "DELETE FROM local_audio_retries WHERE path=?1 AND file_hash=?2",
+                params![path, digest],
+            )
+            .map_err(err)?;
+        Ok(())
+    }
+
     /// Negative evidence applies only to automatic backfill. Explicit imports
     /// can still establish a positive identity for this file.
     pub fn remember_audio_backfill_failure(&self, digest: &str) -> Result<()> {
         self.lock_connection()?
             .execute(
-                "INSERT OR IGNORE INTO local_audio_backfill_failures_v1(file_hash) VALUES(?1)",
+                "INSERT OR IGNORE INTO local_audio_backfill_failures_v2(file_hash) VALUES(?1)",
                 [digest],
             )
             .map_err(err)?;
