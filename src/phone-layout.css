@@ -1043,6 +1043,27 @@ html:has(.app-shell.phone) { -webkit-text-size-adjust: 100%; text-size-adjust: 1
   .app-shell.phone.phone-np .np-slim-keep .np-slim-title > strong { flex: 0 1 auto; max-width: 100%; white-space: normal; overflow-wrap: anywhere; }
 }
 
+/* Controls hidden on a portrait phone: first the labels fade, then the cover and the title block (placed by
+   np-idle-center) settle in the middle of the screen; on the way back the cover moves first and the controls follow, so
+   nothing is ever drawn over text. The view reaches the bottom edge so the moving cover is never clipped. */
+@media (orientation: portrait) {
+  .app-shell.phone.phone-np:not(.np-expanded):not(.np-gridbar):not(.seek-full) .now-playing-view { bottom: 0 !important; }
+  .app-shell.phone.phone-np:not(.np-expanded):not(.np-gridbar) .now-playing-view .artwork-stage { transition: transform .22s ease, padding .2s ease; }
+  .app-shell.phone.phone-np.np-idle:not(.np-expanded):not(.np-gridbar) .now-playing-view .artwork-stage { transform: translateY(var(--np-idle-shift, 0px)); transition: transform .4s ease .25s; }
+  .app-shell.phone.phone-np:not(.np-gridbar) > footer.player,
+  .app-shell.phone.phone-np:not(.np-gridbar) > :is(.phone-np-handle, .phone-player-tabs) { transition: opacity .25s ease .22s, transform .25s ease .22s; }
+  .app-shell.phone.phone-np.np-idle:not(.np-gridbar) > footer.player,
+  .app-shell.phone.phone-np.np-idle:not(.np-gridbar) > :is(.phone-np-handle, .phone-player-tabs) { transition: opacity .25s ease, transform .25s ease; }
+  .app-shell.phone.phone-np .np-slim-keep { animation-delay: .5s; }
+}
+.app-shell.phone .now-playing-view { scroll-padding-bottom: var(--sai-bottom); }
+@media (prefers-reduced-motion: reduce) {
+  .app-shell.phone.phone-np:not(.np-gridbar) .now-playing-view .artwork-stage,
+  .app-shell.phone.phone-np:not(.np-gridbar) > footer.player,
+  .app-shell.phone.phone-np:not(.np-gridbar) > :is(.phone-np-handle, .phone-player-tabs) { transition: none !important; }
+  .app-shell.phone.phone-np .np-slim-keep { animation: none; }
+}
+
 /* Portrait Now Playing: the bar spans nearly edge to edge, the times sit under its ends. */
 @media (orientation: portrait) {
   .app-shell.phone.phone-np > footer.player .player-scrubber {
