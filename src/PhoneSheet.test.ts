@@ -78,7 +78,9 @@ describe("phone album action sheet", () => {
     expect(document.querySelector('input[aria-label="Filter tracks"]')?.getAttribute("placeholder")).toBe("Filter 2 tracks…");
     document.querySelector<HTMLButtonElement>('[aria-label="Sort and filter"]')!.click(); await tick();
     expect(sheet()!.querySelector("h2")?.textContent).toBe("Sort & filter");
-    expect(sheet()!.querySelector('[aria-label="Sort by"]')).not.toBeNull();
+    // Sort has its own toolbar button (SortMenu); the Sort & filter sheet holds only the filters.
+    expect(document.querySelector(".sort-menu-button")).not.toBeNull();
+    expect(sheet()!.querySelector('[aria-label="Sort by"]')).toBeNull();
     expect([...sheet()!.querySelectorAll(".fp-chip")].some(chip => chip.textContent === "With notes")).toBe(true);
   });
 });
