@@ -614,10 +614,32 @@ pub fn list_notes_value(store: &Store, a: &Value) -> Result<Value, CommandError>
         .map_err(invalid_or_failed)?;
     let next = offset + page.items.len();
     Ok(json!({
-        "notes": page.items.into_iter().map(note_json).collect::<Vec<_>>(),
+        "notes": page.items.into_iter().map(|note| note_json(named_entry(store, note))).collect::<Vec<_>>(),
         "total": page.total,
         "nextCursor": if (next as u64) < page.total { Some(next.to_string()) } else { None },
     }))
+}
+
+/// An entry note saved without a name (a party history playlist's "Added by" notes) is named
+/// from its entry when listed. The stored note is not rewritten.
+fn named_entry(store: &Store, mut note: Note) -> Note {
+    if note.target_label.is_empty() && note.target_kind == "playlist_entry" {
+        if let Some((playlist_id, occurrence_id)) = note.target_key.split_once('/') {
+            let track = store
+                .list_playlist_occurrences(playlist_id)
+                .ok()
+                .and_then(|entries| {
+                    entries
+                        .into_iter()
+                        .find(|e| e.occurrence_id == occurrence_id)
+                })
+                .and_then(|entry| store.get_track(&entry.listing_id).ok().flatten());
+            if let (Some(track), Ok(playlist)) = (track, playlist_target(store, playlist_id)) {
+                note.target_label = format!("{} in {}", track_label(&track), playlist.label);
+            }
+        }
+    }
+    note
 }
 
 /// `get_notes`: one target's note, or the stack that applies to a track.
@@ -946,6 +968,28 @@ mod tests {
         .unwrap();
         assert_eq!(notes[0]["targetKind"], "playlist_entry");
         assert_eq!(notes[0]["body"], "opener");
+    }
+
+    #[test]
+    fn an_unnamed_entry_note_is_listed_under_its_track() {
+        let (_dir, store, track) = store_with_track();
+        let playlist = store.create_collection("Party history").unwrap();
+        store
+            .add_to_collection(&playlist.id, std::slice::from_ref(&track))
+            .unwrap();
+        store.ensure_playlist_occurrence_ids(&playlist.id).unwrap();
+        let occurrence = store.list_playlist_occurrences(&playlist.id).unwrap()[0]
+            .occurrence_id
+            .clone();
+        let key = format!("{}/{occurrence}", playlist.id);
+        store
+            .set_note("playlist_entry", &key, "", "Added by the host", None)
+            .unwrap();
+        let listed = list_notes_value(&store, &json!({})).unwrap();
+        assert_eq!(
+            listed["notes"][0]["targetLabel"],
+            json!(format!("{} in Party history", track_label(&track)))
+        );
     }
 
     #[test]
