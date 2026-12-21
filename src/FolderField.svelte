@@ -14,7 +14,8 @@
   let error = $state("");
   // Android: the chosen folder is where finished downloads are copied (the app keeps a grant for it);
   // the library itself stays in app storage, so the stored music folder never changes here.
-  let androidLabel = $state(androidDownloadFolder());
+  let androidLabel = $state("");
+  $effect(() => { void androidDownloadFolder().then((label) => { if (!androidLabel) androidLabel = label; }); });
   async function choose() {
     error = "";
     try {

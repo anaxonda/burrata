@@ -1,3 +1,4 @@
+import { mockAndroidPort } from "./mock-android-port";
 import { describe, expect, it, vi } from "vitest";
 import { connectRemote, inAndroidApp, parseRemoteLink, remoteConnectAvailable, scanPairingQr } from "./android-app";
 
@@ -17,23 +18,23 @@ describe("android app helpers", () => {
     expect(parseRemoteLink("burrata://pair?address=http%3A%2F%2Fx&code=A")).toBeNull();
     expect(parseRemoteLink("not a link")).toBeNull();
   });
-  it("only calls the native bridge with a valid link", () => {
+  it("only calls the native bridge with a valid link", async () => {
     const connect = vi.fn(() => "");
-    expect(remoteConnectAvailable({ connectRemote: connect })).toBe(true);
-    expect(connectRemote("junk", { connectRemote: connect })).not.toBe("");
+    expect(remoteConnectAvailable(mockAndroidPort({ connectRemote: connect }))).toBe(true);
+    expect(await connectRemote("junk", mockAndroidPort({ connectRemote: connect }))).not.toBe("");
     expect(connect).not.toHaveBeenCalled();
-    expect(connectRemote("https://h:8787/#pair=ABCD", { connectRemote: connect })).toBe("");
+    expect(await connectRemote("https://h:8787/#pair=ABCD", mockAndroidPort({ connectRemote: connect }))).toBe("");
     expect(connect).toHaveBeenCalledOnce();
-    expect(connectRemote("https://h:8787/#pair=ABCD", {})).toMatch(/not available/);
+    expect(await connectRemote("https://h:8787/#pair=ABCD", undefined)).toMatch(/not available/);
   });
 });
 
 describe("android pairing by QR", () => {
   const g = globalThis as unknown as Record<string, unknown>;
   it("hands back the scanned text, null when cancelled, and the scanner's error", async () => {
-    await expect(scanPairingQr({ scanQr: () => (g.__burrataQrScanned as (r: unknown) => void)({ text: "burrata://pair?x" }) })).resolves.toBe("burrata://pair?x");
-    await expect(scanPairingQr({ scanQr: () => (g.__burrataQrScanned as (r: unknown) => void)({ text: "" }) })).resolves.toBeNull();
-    await expect(scanPairingQr({ scanQr: () => (g.__burrataQrScanned as (r: unknown) => void)({ error: "no camera" }) })).rejects.toThrow("no camera");
-    await expect(scanPairingQr({})).rejects.toThrow(/not available/);
+    await expect(scanPairingQr(mockAndroidPort({ scanQr: () => (g.__burrataQrScanned as (r: unknown) => void)({ text: "burrata://pair?x" }) }))).resolves.toBe("burrata://pair?x");
+    await expect(scanPairingQr(mockAndroidPort({ scanQr: () => (g.__burrataQrScanned as (r: unknown) => void)({ text: "" }) }))).resolves.toBeNull();
+    await expect(scanPairingQr(mockAndroidPort({ scanQr: () => (g.__burrataQrScanned as (r: unknown) => void)({ error: "no camera" }) }))).rejects.toThrow("no camera");
+    await expect(scanPairingQr(undefined)).rejects.toThrow(/not available/);
   });
 });

@@ -9,6 +9,9 @@ import androidx.core.view.ViewCompat
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsControllerCompat
 import androidx.core.view.WindowInsetsCompat
+import androidx.webkit.WebMessageCompat
+import androidx.webkit.WebViewCompat
+import androidx.webkit.WebViewFeature
 import java.io.File
 import java.util.zip.ZipInputStream
 
@@ -41,14 +44,14 @@ class MainActivity : TauriActivity() {
     view.webViewClient = object : android.webkit.WebViewClient() {
       override fun shouldOverrideUrlLoading(v: android.webkit.WebView, request: android.webkit.WebResourceRequest): Boolean {
         val target = request.url
-        if (target.toString().startsWith(origin)) return false
+        if ("${target.scheme}://${target.authority}" == origin) return false
         try { startActivity(android.content.Intent(android.content.Intent.ACTION_VIEW, target)) } catch (_: Exception) {}
         return true
       }
     }
     this.webView = view
     applyInsets()
-    view.addJavascriptInterface(FolderBridge(), "BurrataAndroid")
+    installBridge(view)
     installPartyFullscreen(view)
     setContentView(view)
     view.loadUrl("$origin/")
@@ -234,13 +237,65 @@ class MainActivity : TauriActivity() {
     java.io.File(filesDir, "remote-origin").delete()
     remoteOrigin = null
     remoteFingerprint = null
-    webView?.loadUrl(localUrl ?: return)
+    val view = webView ?: return
+    installBridge(view)
+    view.loadUrl(localUrl ?: return)
   }
 
-  /** Exposed to the page as `BurrataAndroid`; the WebView only ever loads the daemon's own origin. */
-  inner class FolderBridge {
+  private var bridgeGeneration = 0
+  private var bridgeView: android.webkit.WebView? = null
+
+  private fun installBridge(view: android.webkit.WebView) {
+    val generation = ++bridgeGeneration
+    if (!WebViewFeature.isFeatureSupported(WebViewFeature.WEB_MESSAGE_LISTENER)) {
+      if (generation == 1) android.util.Log.w("Burrata", "Web message listener unavailable; Android bridge disabled")
+      return
+    }
+    bridgeView?.let { WebViewCompat.removeWebMessageListener(it, "BurrataAndroid") }
+    bridgeView = null
+    val addr = try { File(filesDir, "daemon-addr").readText().trim() } catch (_: Exception) { return }
+    val rules = bridgeOrigins(addr, remoteOrigin, remoteFingerprint)
+    if (rules.isEmpty()) return
+    val bridge = FolderBridge()
+    WebViewCompat.addWebMessageListener(view, "BurrataAndroid", rules) {
+      _, message, _, isMainFrame, reply ->
+      // Discard messages from the old document even after leaving remote mode.
+      if (!isMainFrame || generation != bridgeGeneration || message.type != WebMessageCompat.TYPE_STRING) return@addWebMessageListener
+      val request = try { org.json.JSONObject(message.data ?: return@addWebMessageListener) }
+        catch (_: Exception) { return@addWebMessageListener }
+      val id = request.opt("id") as? Number ?: return@addWebMessageListener
+      val result = try {
+        val args = request.getJSONArray("args")
+        when (request.getString("method")) {
+          "setBarsLight" -> bridge.setBarsLight(args.getBoolean(0))
+          "keepScreenOn" -> bridge.keepScreenOn(args.getBoolean(0))
+          "connectRemote" -> bridge.connectRemote(args.getString(0))
+          "scanQr" -> bridge.scanQr()
+          "remoteInfo" -> bridge.remoteInfo()
+          "forgetRemote" -> bridge.forgetRemote()
+          "outputRoute" -> bridge.outputRoute()
+          "micAllowed" -> bridge.micAllowed()
+          "requestMic" -> bridge.requestMic()
+          "batteryExempt" -> bridge.batteryExempt()
+          "requestBatteryExemption" -> bridge.requestBatteryExemption()
+          "exportFolder" -> bridge.exportFolder()
+          "clearExportFolder" -> bridge.clearExportFolder()
+          "pickLibraryFolder" -> bridge.pickLibraryFolder()
+          "pickBackupFile" -> bridge.pickBackupFile()
+          "saveBackupFile" -> bridge.saveBackupFile(args.getString(0))
+          "pickFolder" -> bridge.pickFolder()
+          else -> null
+        }
+      } catch (_: Exception) { null }
+      val response = org.json.JSONObject().put("id", id)
+      if (result != null) response.put("result", if (result is Unit) true else result)
+      reply.postMessage(response.toString())
+    }
+    bridgeView = view
+  }
+
+  private inner class FolderBridge {
     /** The page's theme: dark icons on the (transparent) bars for the light theme, light icons otherwise. */
-    @android.webkit.JavascriptInterface
     fun setBarsLight(light: Boolean) {
       runOnUiThread {
         val c = WindowCompat.getInsetsController(window, window.decorView)
@@ -250,7 +305,6 @@ class MainActivity : TauriActivity() {
       }
     }
     /** The party screen keeps the display on while it is shown (FLAG_KEEP_SCREEN_ON), and releases it on leave. */
-    @android.webkit.JavascriptInterface
     fun keepScreenOn(on: Boolean) {
       runOnUiThread {
         if (on) window.addFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
@@ -259,7 +313,6 @@ class MainActivity : TauriActivity() {
     }
 
     /** Link from the other Burrata's Pair action. Returns "" when the connection was started. */
-    @android.webkit.JavascriptInterface
     fun connectRemote(link: String): String {
       // The bridge stays attached while a remote server's page is shown: that page gets nothing.
       if (remoteOrigin != null) return "Leave the other server first"
@@ -278,6 +331,7 @@ class MainActivity : TauriActivity() {
       } else return "Use the pairing link of the other Burrata"
       if (address == null || code == null || code.length > 64) return "The link has no address or code"
       val origin = android.net.Uri.parse(address).let { "${it.scheme}://${it.authority}" }
+      if (!validRemoteOrigin(origin)) return "Invalid server address"
       val pin = normalizeFingerprint(fp)
       ui.post {
         val view = webView ?: return@post
@@ -286,6 +340,7 @@ class MainActivity : TauriActivity() {
         restorePartyBars()
         remoteOrigin = origin
         remoteFingerprint = pin
+        installBridge(view)
         // The Rust navigation guard reads this file: only this one https origin may be shown.
         java.io.File(filesDir, "remote-origin").writeText(origin)
         view.loadUrl("$origin/#pair=$code")
@@ -293,7 +348,6 @@ class MainActivity : TauriActivity() {
       return ""
     }
     /** The camera scanner; the text of the QR code goes to window.__burrataQrScanned (empty text: cancelled). */
-    @android.webkit.JavascriptInterface
     fun scanQr() {
       if (remoteOrigin != null) return
       ui.post {
@@ -309,36 +363,29 @@ class MainActivity : TauriActivity() {
       }
     }
 
-    @android.webkit.JavascriptInterface
     fun remoteInfo(): String = remoteOrigin ?: ""
-    @android.webkit.JavascriptInterface
     fun forgetRemote() { if (remoteOrigin != null) ui.post { leaveRemote() } }
 
     /** The current audio output and the delay the system reports for it ("" when unknown or on a remote page). */
-    @android.webkit.JavascriptInterface
     fun outputRoute(): String {
       if (remoteOrigin != null) return ""
       return try { OutputRoute.describe(this@MainActivity) } catch (_: Exception) { "" }
     }
 
     /** Microphone access, needed only while "Measure exactly" listens to the speaker. */
-    @android.webkit.JavascriptInterface
     fun micAllowed(): Boolean =
       checkSelfPermission(android.Manifest.permission.RECORD_AUDIO) == android.content.pm.PackageManager.PERMISSION_GRANTED
 
     /** Asks on the first "Measure exactly"; the answer arrives at `window.__burrataMicResult(granted)`. */
-    @android.webkit.JavascriptInterface
     fun requestMic() {
       if (remoteOrigin != null) return
       ui.post { requestPermissions(arrayOf(android.Manifest.permission.RECORD_AUDIO), MIC_REQUEST) }
     }
 
     /** Battery optimisation exemption: asked for only when the user turns on something long-running. */
-    @android.webkit.JavascriptInterface
     fun batteryExempt(): Boolean =
       (getSystemService(POWER_SERVICE) as android.os.PowerManager).isIgnoringBatteryOptimizations(packageName)
 
-    @android.webkit.JavascriptInterface
     fun requestBatteryExemption() {
       if (remoteOrigin != null || batteryExempt()) return
       ui.post {
@@ -352,17 +399,14 @@ class MainActivity : TauriActivity() {
     }
 
     /** Readable name of the chosen download folder ("Download/Burrata"), or "" when none is set. */
-    @android.webkit.JavascriptInterface
     fun exportFolder(): String = StorageExport.exportFolderLabel(this@MainActivity)
 
-    @android.webkit.JavascriptInterface
     fun clearExportFolder() {
       if (remoteOrigin != null) return
       StorageExport.clearExportFolder(this@MainActivity)
     }
 
     /** Grant a music folder for the library (read-only persisted grant); the page gets its readable name. */
-    @android.webkit.JavascriptInterface
     fun pickLibraryFolder() {
       if (remoteOrigin != null) return
       ui.post {
@@ -374,7 +418,6 @@ class MainActivity : TauriActivity() {
     }
 
     /** Choose a `.burrata-backup` file to restore: the page gets the app-storage path of a copy (window.__burrataBackupPicked). */
-    @android.webkit.JavascriptInterface
     fun pickBackupFile() {
       if (remoteOrigin != null) return
       ui.post {
@@ -388,7 +431,6 @@ class MainActivity : TauriActivity() {
     }
 
     /** Save a copy of a backup (the newest when `fileName` is empty) to a document the person creates (window.__burrataBackupSaved). */
-    @android.webkit.JavascriptInterface
     fun saveBackupFile(fileName: String) {
       if (remoteOrigin != null) return
       ui.post {
@@ -411,7 +453,6 @@ class MainActivity : TauriActivity() {
       }
     }
 
-    @android.webkit.JavascriptInterface
     fun pickFolder() {
       if (remoteOrigin != null) return
       ui.post {
@@ -471,7 +512,7 @@ class MainActivity : TauriActivity() {
     super.onWebViewCreate(webView)
     this.webView = webView
     applyInsets()
-    webView.addJavascriptInterface(FolderBridge(), "BurrataAndroid")
+    installBridge(webView)
     installPartyFullscreen(webView)
   }
 

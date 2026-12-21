@@ -389,7 +389,7 @@
     error = "";
     try {
       if (inAndroidApp() && role === "device") {
-        error = connectRemote(link);
+        error = await connectRemote(link);
         if (!error) link = "";
         return;
       }
@@ -429,7 +429,7 @@
   async function scan(): Promise<void> {
     try {
       const text = await scanPairingQr();
-      if (text) error = connectRemote(text);
+      if (text) error = await connectRemote(text);
     } catch (failure) {
       error = message(failure, "Could not scan.");
     }

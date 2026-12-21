@@ -544,9 +544,7 @@ impl BrowserBridge {
         }
     }
     fn authorize(&self, h: &HeaderMap) -> bool {
-        h.get("authorization")
-            .and_then(|v| v.to_str().ok())
-            .is_some_and(|v| v == format!("Bearer {}", self.token))
+        matches_bearer(h, &self.token)
     }
     fn seen(&self) {
         self.inner.lock().unwrap().seen = Some((Instant::now(), chrono::Utc::now().to_rfc3339()));
@@ -1889,9 +1887,44 @@ pub fn native_host_main() -> Result<(), String> {
     }
     Ok(())
 }
+fn matches_bearer(headers: &HeaderMap, token: &str) -> bool {
+    use subtle::ConstantTimeEq;
+    headers
+        .get("authorization")
+        .and_then(|v| v.as_bytes().strip_prefix(b"Bearer "))
+        .is_some_and(|candidate| bool::from(candidate.ct_eq(token.as_bytes())))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn bearer_requires_exact_token_and_constant_time_comparison() {
+        let mut headers = HeaderMap::new();
+        assert!(!matches_bearer(&headers, "abcd"));
+        for value in [
+            "Basic abcd",
+            "Bearer xbcd",
+            "Bearer abcx",
+            "Bearer abc",
+            "Bearer abcde",
+            "Bearer abcd",
+        ] {
+            headers.insert("authorization", value.parse().unwrap());
+            assert_eq!(matches_bearer(&headers, "abcd"), value == "Bearer abcd");
+        }
+        // Functional tests cannot distinguish early exit. Pin the audited primitive too.
+        let source = include_str!("browser_bridge.rs");
+        assert!(source
+            .split("fn matches_bearer(")
+            .nth(1)
+            .unwrap()
+            .split("\n}")
+            .next()
+            .unwrap()
+            .contains("candidate.ct_eq("));
+    }
+
     fn snapshot() -> BrowserSnapshot {
         serde_json::from_value(json!({"schemaVersion":1,"provider":"spotify","kind":"playlist","title":"Test","sourceUrl":"https://open.spotify.com/playlist/0123456789ABCDEFGHIJKL?si=test","capturedAt":"2026-10-11T23:00:00Z","complete":true,"expectedTotal":1,"warnings":[],"entries":[{"providerId":"0123456789ABCDEFGHIJKL","sourceUrl":"https://open.spotify.com/track/0123456789ABCDEFGHIJKL","artist":"Artist","title":"Title","position":1,"rank":1}]})).unwrap()
     }

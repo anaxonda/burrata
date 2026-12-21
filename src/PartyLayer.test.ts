@@ -1,3 +1,4 @@
+import { mockAndroidPort } from "./lib/mock-android-port";
 // @vitest-environment jsdom
 // @ts-expect-error Exercise Svelte's browser runtime in jsdom.
 import { mount, tick, unmount } from "../node_modules/svelte/src/index-client.js";
@@ -96,7 +97,7 @@ describe("PartyLayer", () => {
 
   it("does not offer fullscreen to a remote page inside the Android shell", async () => {
     h.caps = { web: true };
-    vi.stubGlobal("BurrataAndroid", { connectRemote: vi.fn() });
+    vi.stubGlobal("BurrataAndroid", mockAndroidPort({ connectRemote: vi.fn() }));
     vi.stubGlobal("BurrataPartyFullscreen", { postMessage: vi.fn() });
     const { target } = await open(partyState());
     expect(q(target, "kiosk-fullscreen")).toBeNull();

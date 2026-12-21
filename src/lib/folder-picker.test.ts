@@ -1,9 +1,10 @@
+import { mockAndroidPort } from "./mock-android-port";
 import { describe, expect, it, vi } from "vitest";
 import { folderDisplayName, folderPickMode, pickFolder } from "./folder-picker";
 
 describe("folder picker", () => {
   it("uses the Android system picker inside the app, the native dialog on desktop, typing only on the web", () => {
-    expect(folderPickMode(false, { BurrataAndroid: { pickFolder: () => {} } })).toBe("android");
+    expect(folderPickMode(false, { BurrataAndroid: mockAndroidPort({ pickFolder: () => {} }) })).toBe("android");
     expect(folderPickMode(true, {})).toBe("native");
     expect(folderPickMode(false, {})).toBe("text");
   });
