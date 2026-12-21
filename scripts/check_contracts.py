@@ -158,7 +158,8 @@ class Schema(unittest.TestCase):
         storage=(ROOT/'crates/burrata-store/src/storage.rs').read_text(encoding='utf-8')
         # Merge uses the current Store schema, including verified source mappings.
         # Execute the delivered migration SQL rather than inventing a test-only table.
-        opening=storage.split('pub fn open(',1)[1].split('let store = Self',1)[0]
+        # Migrations live in Store::migrate_schema, which Store::open calls; read both up to the Store construction.
+        opening=storage.split('fn migrate_schema(',1)[1].split('let store = Self',1)[0]
         migrations=re.findall(r'conn\.execute_batch\(\s*("(?:[^"\\]|\\.)*")\s*,?\s*\)',opening)
         rust_literals=[json.loads(literal.replace('\n',r'\n')) for literal in re.findall(r'"(?:[^"\\]|\\.)*"',opening)]
         occurrence_column=next(sql for sql in rust_literals if sql.startswith('ALTER TABLE playlist_ordered_entries ADD COLUMN occurrence_id'))
