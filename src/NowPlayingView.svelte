@@ -318,13 +318,13 @@
   .artwork-stage:has(.bv) { overflow: visible; }
   /* Controls hidden (auto-hide): the cover stays exactly where it is (no shift, no clip against the view edge); only the bar fades out and the slim line fades in. */
   /* Tablet portrait: the stage is as tall as the cover is wide, so the title and artist sit right under the cover instead of far below the fold. */
-  @media (min-width: 701px) and (max-aspect-ratio: 1/1) {
+  @media (min-width: DESKTOP_MIN_WIDTH) and (max-aspect-ratio: 1/1) {
     :global(.app-shell:not(.phone):not(.np-gridbar)) .now-playing-view:not(.side-by-side) { --stage-height: min(max(0px, calc(100dvh - var(--player-inset))), calc(100vw - 24px)); --cover-height: max(0px, calc(var(--stage-height) - 56px - var(--cover-gutter))); }
     :global(.app-shell:not(.phone):not(.np-gridbar)) .now-playing-view:not(.side-by-side) .artwork-stage { padding-block-start: 56px; }
   }
   /* Display / Timing popover open on a narrow desktop window: the cover makes room beside it instead of sitting underneath it (the cover is what is being tuned). */
   .artwork-stage { transition: transform .3s ease, padding .2s ease; }
-  @media (min-width: 701px) and (max-width: 1250px) {
+  @media (min-width: DESKTOP_MIN_WIDTH) and (max-width: 1250px) {
     :global(.app-shell.np-menu:not(.phone):not(.np-gridbar)) .now-playing-view:not(.side-by-side) .artwork-stage { padding-inline-end: 384px; }
   }
   @media (prefers-reduced-motion: reduce) { .artwork-stage { transition: none; } }
