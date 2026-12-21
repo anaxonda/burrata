@@ -609,7 +609,8 @@ describe("Devices and Sharing", () => {
     await settle();
     const box = target.querySelector("[data-testid=sync-conflicts]")!;
     expect(box.querySelector("summary")!.textContent).toBe("2 conflicts resolved");
-    expect(box.textContent).toContain("kept the text from Android phone as a second note");
+    expect(box.textContent).toContain("kept the text from Android phone");
+    expect(box.textContent).toContain("Saved sync versions");
   });
 
   it("turning sync on moves a device into the group and off moves it out", async () => {

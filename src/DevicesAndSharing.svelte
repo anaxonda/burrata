@@ -761,10 +761,10 @@
     {#if (sync?.conflictLog?.total ?? 0) > 0}
       <details class="sync-conflicts" data-testid="sync-conflicts">
         <summary>{sync!.conflictLog!.total} conflict{sync!.conflictLog!.total === 1 ? "" : "s"} resolved</summary>
-        <p class="settings-group-hint">When two devices changed the same note at once, both texts were kept.</p>
+        <p class="settings-group-hint">Both texts were kept. If they didn’t fit together, open the editor and look under Saved sync versions.</p>
         <ul>
-          {#each sync!.conflictLog!.items as item (item.at + item.label + item.otherDevice)}
-            <li>{item.kind === "bookmark" ? "Bookmark note" : "Note"} “{item.label || "untitled"}”: kept the text from {item.otherDevice} as a second note · {new Date(item.at).toLocaleString()}</li>
+          {#each sync!.conflictLog!.items as item}
+            <li>{item.kind === "bookmark" ? "Bookmark note" : "Note"} “{item.label || "untitled"}”: kept the text from {item.otherDevice} · {new Date(item.at).toLocaleString()}</li>
           {/each}
         </ul>
       </details>

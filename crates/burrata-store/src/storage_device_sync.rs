@@ -263,6 +263,19 @@ pub(super) fn initialize(conn: &Connection) -> Result<()> {
          CREATE TABLE IF NOT EXISTS sync_entry_ids(
             playlist_id TEXT NOT NULL,occurrence_id TEXT NOT NULL,entry_id TEXT NOT NULL,
             PRIMARY KEY(playlist_id,occurrence_id));
+         CREATE TABLE IF NOT EXISTS sync_text_versions(
+            domain TEXT NOT NULL,local_key TEXT NOT NULL,content TEXT NOT NULL,
+            PRIMARY KEY(domain,local_key,content)) WITHOUT ROWID;
+         CREATE TRIGGER IF NOT EXISTS archive_long_note BEFORE UPDATE OF body ON notes
+         WHEN length(OLD.body)>8000 BEGIN
+            INSERT OR IGNORE INTO sync_text_versions(domain,local_key,content)
+            VALUES('note',OLD.target_kind||'|'||OLD.target_key,OLD.body);
+         END;
+         CREATE TRIGGER IF NOT EXISTS archive_long_bookmark BEFORE UPDATE OF note ON track_bookmarks
+         WHEN length(OLD.note)>4000 BEGIN
+            INSERT OR IGNORE INTO sync_text_versions(domain,local_key,content)
+            VALUES('bookmark',OLD.id,OLD.note);
+         END;
          CREATE TABLE IF NOT EXISTS sync_conflicts(
             id INTEGER PRIMARY KEY AUTOINCREMENT,at TEXT NOT NULL,kind TEXT NOT NULL,key TEXT NOT NULL,
             label TEXT NOT NULL,other_device TEXT NOT NULL,kept_both INTEGER NOT NULL DEFAULT 0);",
@@ -424,6 +437,7 @@ fn fingerprint(kind: &str, payload: &Value) -> String {
         KIND_BOOKMARK | KIND_NOTE => {
             let mut p = payload.clone();
             if let Some(map) = p.as_object_mut() {
+                map.remove("conflictTexts");
                 map.remove("updatedAt");
                 map.remove("createdAt");
             }
@@ -2160,6 +2174,29 @@ impl Store {
         Ok(true)
     }
 
+    // Separate from the rotating receipt log. Keep both originals even
+    // after the user saves a resolution or the receipt ages out.
+    fn archive_versions(conn: &Connection, kind: &str, key: &str, p: &Value) -> Result<()> {
+        let Some(versions) = p["conflictTexts"].as_array() else {
+            return Ok(());
+        };
+        let local_key = if kind == KIND_NOTE {
+            let Some((target, k)) = Self::note_target(conn, p, key)? else {
+                return Ok(());
+            };
+            format!("{target}|{k}")
+        } else {
+            key.to_owned()
+        };
+        for text in versions.iter().filter_map(Value::as_str) {
+            conn.execute(
+                "INSERT OR IGNORE INTO sync_text_versions(domain,local_key,content) VALUES(?1,?2,?3)",
+                params![kind, local_key, text],
+            ).map_err(err)?;
+        }
+        Ok(())
+    }
+
     // Called within the transaction that publishes the combined payload.
     fn append_conflict_text(
         conn: &Connection,
@@ -2179,7 +2216,27 @@ impl Store {
         if current.contains(loser.trim()) {
             return Ok(false);
         }
-        payload[field] = json!(format!("{current}\n\nNote (from {device}):\n{loser}"));
+        let combined = format!("{current}\n\nNote (from {device}):\n{loser}");
+        let limit = if kind == KIND_NOTE {
+            notes::MAX_NOTE_BODY_CHARS
+        } else {
+            bookmarks::MAX_BOOKMARK_NOTE_CHARS
+        };
+        let fits = combined.chars().count() <= limit;
+        let mut candidate = payload.clone();
+        candidate[field] = Value::String(combined);
+        if fits && candidate.to_string().len() <= MAX_PAYLOAD_BYTES {
+            *payload = candidate;
+        } else {
+            candidate[field] = Value::String(current.clone());
+            candidate["conflictTexts"] = json!([loser, current]);
+            Self::archive_versions(conn, kind, key, &candidate)?;
+            // Optional payload metadata lets upgraded peers recover both
+            // originals. A large track snapshot may leave room only locally.
+            if candidate.to_string().len() <= MAX_PAYLOAD_BYTES {
+                *payload = candidate;
+            }
+        }
         conn.execute(
             "INSERT INTO sync_conflicts(at,kind,key,label,other_device,kept_both) VALUES(?1,?2,?3,?4,?5,?6)",
             params![
@@ -4171,6 +4228,7 @@ impl Store {
             )
             .map_err(err)?;
         let p: Value = serde_json::from_str(&raw).map_err(err)?;
+        Self::archive_versions(&tx, KIND_BOOKMARK, id, &p)?;
         let revision = Self::bookmark_revision(&tx, id)?;
         if revision.is_none() && base.starts_with('[') && !dead {
             let device = sync_device_id_in(&tx)?;
@@ -4912,6 +4970,7 @@ impl Store {
             )
             .map_err(err)?;
         let p: Value = serde_json::from_str(&raw).map_err(err)?;
+        Self::archive_versions(&tx, KIND_NOTE, record_key, &p)?;
         let Some((kind, local_key)) = Self::note_target(&tx, &p, record_key)? else {
             if dead {
                 tx.execute("DELETE FROM sync_meta WHERE key=?1", [marker])
@@ -8918,6 +8977,95 @@ mod tests {
                     );
                 }
             }
+        }
+    }
+
+    #[test]
+    fn final_legacy_overflow_is_archived_on_edit() {
+        let (_dir, s) = open();
+        s.set_note("artist", "name:x", "X", "initial", None)
+            .unwrap();
+        let id = s
+            .create_track_bookmark("src:1", None, &track("1"), 2., Some("intro"))
+            .unwrap()
+            .id;
+        let old = "text".repeat(2100);
+        {
+            let conn = s.lock_connection().unwrap();
+            conn.execute("UPDATE notes SET body=?1", [&old]).unwrap();
+            conn.execute("UPDATE track_bookmarks SET note=?1", [&old])
+                .unwrap();
+        }
+        assert_eq!(
+            s.set_note("artist", "name:x", "X", "edited", None)
+                .unwrap()
+                .conflict_texts,
+            vec![old.clone()]
+        );
+        assert_eq!(
+            s.update_track_bookmark(&id, "new", "edited")
+                .unwrap()
+                .conflict_texts,
+            vec![old]
+        );
+    }
+
+    #[test]
+    fn final_overflow_survives_edit() {
+        let (_da, a) = open();
+        let (_db, b) = open();
+        let id = a
+            .create_track_bookmark("src:1", None, &track("1"), 2., Some("intro"))
+            .unwrap()
+            .id;
+        settle(&a, &b);
+        for (s, c) in [(&a, "α"), (&b, "β")] {
+            s.set_note("artist", "name:x", "X", &c.repeat(8000), None)
+                .unwrap();
+            s.update_track_bookmark(&id, "intro", &c.repeat(4000))
+                .unwrap();
+            s.sync_collect().unwrap();
+        }
+        push(&b, &a);
+        let note = a.get_note("artist", "name:x").unwrap().unwrap();
+        let bm = a.get_track_bookmark(&id).unwrap().unwrap();
+        assert_eq!(note.body.chars().count(), 8000);
+        assert_eq!(bm.note.chars().count(), 4000);
+        settle(&a, &b);
+        for peer in [&a, &b] {
+            assert_eq!(
+                peer.get_note("artist", "name:x")
+                    .unwrap()
+                    .unwrap()
+                    .conflict_texts,
+                vec!["α".repeat(8000), "β".repeat(8000)]
+            );
+            assert_eq!(
+                peer.get_track_bookmark(&id)
+                    .unwrap()
+                    .unwrap()
+                    .conflict_texts,
+                vec!["α".repeat(4000), "β".repeat(4000)]
+            );
+        }
+        assert!(a
+            .set_note("artist", "name:x", "X", &"z".repeat(8001), None)
+            .is_err());
+        assert!(a
+            .update_track_bookmark(&id, "intro", &"z".repeat(4001))
+            .is_err());
+        let edited = a.set_note("artist", "name:x", "X", "edited", None).unwrap();
+        let renamed = a.update_track_bookmark(&id, "renamed", "changed").unwrap();
+        for (live, record, n) in [
+            (note.body, serde_json::to_value(edited).unwrap(), 8000),
+            (bm.note, serde_json::to_value(renamed).unwrap(), 4000),
+        ] {
+            let other = if live.starts_with('α') { "β" } else { "α" };
+            assert!(record["conflictTexts"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|v| v.as_str().unwrap().contains(&other.repeat(n))));
         }
     }
 

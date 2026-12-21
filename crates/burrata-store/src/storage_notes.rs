@@ -60,6 +60,8 @@ pub struct Note {
     pub position_seconds: Option<f64>,
     pub created_at: String,
     pub updated_at: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub conflict_texts: Vec<String>,
 }
 
 #[derive(Debug, Clone, serde::Serialize, PartialEq)]
@@ -231,10 +233,14 @@ pub(super) fn initialize(conn: &Connection) -> Result<()> {
 }
 
 const NOTE_COLUMNS: &str =
-    "id,target_kind,target_key,target_label,body,position_seconds,created_at,updated_at";
+    "id,target_kind,target_key,target_label,body,position_seconds,created_at,updated_at,
+    (SELECT json_group_array(content) FROM sync_text_versions WHERE domain='note' AND local_key=target_kind||'|'||target_key)";
 
 fn note_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<Note> {
     Ok(Note {
+        conflict_texts: serde_json::from_str(&row.get::<_, String>(8)?).map_err(|e| {
+            rusqlite::Error::FromSqlConversionFailure(8, rusqlite::types::Type::Text, Box::new(e))
+        })?,
         id: row.get(0)?,
         target_kind: row.get(1)?,
         target_key: row.get(2)?,
@@ -251,7 +257,6 @@ fn clean_body(value: &str) -> String {
         .replace("\r\n", "\n")
         .chars()
         .filter(|c| !c.is_control() || *c == '\n' || *c == '\t')
-        .take(MAX_NOTE_BODY_CHARS)
         .collect::<String>()
         .trim()
         .to_owned()
@@ -338,6 +343,9 @@ impl Store {
     ) -> Result<Note> {
         validate_target(kind, key)?;
         let body = clean_body(body);
+        if body.chars().count() > MAX_NOTE_BODY_CHARS {
+            return Err("Note exceeds 8,000 characters. Shorten it before saving.".into());
+        }
         let label: String = label
             .chars()
             .filter(|c| !c.is_control())
@@ -751,8 +759,7 @@ mod tests {
         assert_eq!(note.body, "ab");
         assert_eq!(note.position_seconds, Some(12.3));
         let long = "x".repeat(MAX_NOTE_BODY_CHARS + 50);
-        let clipped = store.set_note("track", "long", "", &long, None).unwrap();
-        assert_eq!(clipped.body.chars().count(), MAX_NOTE_BODY_CHARS);
+        assert!(store.set_note("track", "long", "", &long, None).is_err());
     }
 
     #[test]
