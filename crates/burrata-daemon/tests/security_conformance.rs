@@ -401,11 +401,11 @@ async fn every_route_enforces_its_status_without_credentials_as_a_guest_and_as_a
     let loop_url = |path: &str| format!("http://{}{path}", net.daemon.addr);
     let plain = Client::new();
     let tokens = |bearer: Option<&str>| {
-        let mut request = plain.get(loop_url("/v1/tokens"));
+        let mut token_get = plain.get(loop_url("/v1/tokens"));
         if let Some(bearer) = bearer {
-            request = request.bearer_auth(bearer);
+            token_get = token_get.bearer_auth(bearer);
         }
-        request.send()
+        token_get.send()
     };
     assert_eq!(tokens(None).await.unwrap().status(), 401);
     assert_eq!(
@@ -429,11 +429,11 @@ async fn every_route_enforces_its_status_without_credentials_as_a_guest_and_as_a
             (format!("/{relay}/not-a-lease"), false),
             (format!("/{relay}/{}", "0".repeat(32)), true),
         ] {
-            let mut request = plain.get(loop_url(&path));
+            let mut relay_get = plain.get(loop_url(&path));
             if origin {
-                request = request.header("origin", "http://evil.example");
+                relay_get = relay_get.header("origin", "http://evil.example");
             }
-            let response = request.send().await.unwrap();
+            let response = relay_get.send().await.unwrap();
             let status = response.status().as_u16();
             assert!(
                 matches!(status, 404 | 401 | 403 | 410),
