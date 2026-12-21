@@ -1,7 +1,7 @@
 <script lang="ts">
   import SettingsDisclosure from "./SettingsDisclosure.svelte";
   import type { Dependency, Settings } from "./lib/types";
-  import { call, desktop } from "./lib/api";
+  import { call, capabilities, desktop } from "./lib/api";
 
   type Platform = "windows" | "macos" | "linux";
   type ToolPath = "ytDlpPath" | "ffmpegPath" | "ffprobePath" | "jsRuntimePath";
@@ -29,6 +29,8 @@
     return "linux";
   }
 
+  // A web client (the phone included) never receives host paths and cannot save them.
+  const editablePaths = capabilities().tauri;
   let platform = $state<Platform>(detectedPlatform());
   let linkError = $state("");
   async function openGuide(event: MouseEvent) {
@@ -77,7 +79,7 @@
   };
 
   function toolName(key:ToolPath){return key==="ytDlpPath"?"yt-dlp":key==="ffmpegPath"?"ffmpeg":key==="ffprobePath"?"ffprobe":"node";}
-  function toolMode(key:ToolPath){const value=settings[key];return value.startsWith("system:")?"system":value.startsWith("bundled:")||value===toolName(key)?"bundled":"custom";}
+  function toolMode(key:ToolPath){const value=settings[key]??"";return value.startsWith("system:")?"system":value.startsWith("bundled:")||value===toolName(key)?"bundled":"custom";}
   function changeMode(key:ToolPath,mode:string){onChange({...settings,[key]:mode==="custom"?"":`${mode}:${toolName(key)}`});}
   function dependency(name: string): Dependency | undefined {
     return dependencies.find((item) => item.name.toLowerCase() === name.toLowerCase());
@@ -128,7 +130,7 @@
   </div>
 
   <details class="tool-details">
-    <summary>Tool details and custom locations</summary>
+    <summary>{editablePaths ? "Tool details and custom locations" : "Tool details"}</summary>
     <label class="platform-choice">
       Show download links for
       <select bind:value={platform} aria-label="Operating system for tool links">
@@ -191,7 +193,7 @@
     <a href="https://github.com/yt-dlp/yt-dlp/wiki/EJS" target="_blank" rel="noreferrer" onclick={openGuide}>yt-dlp EJS setup guide</a>
   </details>
 
-  <details class="custom-paths">
+  {#if editablePaths}<details class="custom-paths">
     <summary>Advanced tool locations</summary>
     <div class="custom-path-grid">
       {#each pathFields as field}
@@ -206,7 +208,7 @@
       {/each}
     </div>
     <div class="setup-actions"><button class="primary" onclick={onSave}>Save tool paths</button></div>
-  </details>
+  </details>{/if}
 
   </details>
 </SettingsDisclosure>
