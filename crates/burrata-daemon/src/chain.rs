@@ -669,9 +669,12 @@ pub fn lan_sans(
     sans
 }
 
-/// The address other machines on the LAN reach this one by, found without
-/// sending anything (a UDP "connect" only selects a route).
+/// Prefer a physical LAN. Legacy headless and Android installations may
+/// have only a container or tunnel route.
 pub fn primary_lan_ip() -> Option<IpAddr> {
+    if let Some(ip) = crate::lan::physical() {
+        return Some(ip);
+    }
     let socket = std::net::UdpSocket::bind("0.0.0.0:0").ok()?;
     socket.connect("192.0.2.1:9").ok()?;
     let ip = socket.local_addr().ok()?.ip();

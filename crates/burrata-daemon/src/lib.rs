@@ -22,6 +22,7 @@ pub mod guest_access;
 pub mod hooks;
 pub mod hosts;
 pub mod http;
+mod lan;
 pub mod net_policy;
 pub mod party;
 pub mod plain_http;
