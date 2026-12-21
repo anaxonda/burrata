@@ -166,8 +166,7 @@ describe("DirectoryBrowser", () => {
     expect(target.querySelector('[role="status"]')?.textContent).toContain("Checking sort fields");
     expect(target.querySelector('[data-sort="title"]')?.getAttribute('aria-disabled') === 'true').toBe(false);
     await new Promise(resolve=>setTimeout(resolve,10)); await settle();
-    expect(target.querySelector('[data-sort="title"]')?.getAttribute('aria-disabled') === 'true').toBe(true);
-    expect(target.querySelector('[data-sort="title"]')?.textContent).toContain("unavailable");
+    expect(target.querySelector('[data-sort="title"]')).toBeNull(); // unavailable fields are not listed
     expect(target.querySelector('[data-sort="duration"]')?.getAttribute('aria-disabled') === 'true').toBe(false);
     expect(target.querySelector('[data-sort="filename"]')?.getAttribute('aria-disabled') === 'true').toBe(false);
   });
@@ -198,7 +197,7 @@ describe("DirectoryBrowser", () => {
     });
     const {target}=render(call); await settle();
     expect(target.querySelector('[data-sort="duration"]')?.getAttribute('aria-disabled') === 'true').toBe(false);
-    expect(target.querySelector('[data-sort="title"]')?.getAttribute('aria-disabled') === 'true').toBe(true);
+    expect(target.querySelector('[data-sort="title"]')).toBeNull();
     expect(call).not.toHaveBeenCalledWith("start_directory_browser_sort_availability", expect.anything());
   });
 

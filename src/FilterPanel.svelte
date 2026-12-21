@@ -176,8 +176,9 @@
   .fp-sort-row[aria-checked="true"] { color: var(--accent); background: color-mix(in srgb, var(--accent) 12%, transparent); }
   .fp-dir { justify-self: start; min-height: 36px; margin: 0; }
   .fp-chips { display: flex; flex-wrap: wrap; gap: 6px; }
-  .fp-chip { min-height: 36px; margin: 0; padding: 0 12px; border-radius: 18px; }
-  .fp-chip[aria-pressed="true"], .fp-chip[aria-checked="true"] { color: var(--accent); border-color: var(--accent); background: color-mix(in srgb, var(--accent) 14%, transparent); }
+  /* The app's chip (same as the header toggles): outlined, accent fill when on. */
+  .fp-chip { min-height: 36px; margin: 0; padding: 0 12px; border-radius: var(--button-round, 18px); background: transparent; border-color: var(--line); }
+  .fp-chip[aria-pressed="true"], .fp-chip[aria-checked="true"] { background: var(--accent); border-color: transparent; color: var(--accent-ink); }
   .fp-extra { display: grid; gap: 6px; }
   .fp-detailed { justify-self: start; }
   .fp-extra select { max-width: 100%; }

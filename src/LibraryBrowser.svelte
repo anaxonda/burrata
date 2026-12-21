@@ -457,7 +457,7 @@
   const entitySpec: ListFilterSpec = $derived({
     id: artistListView ? 'library-artists' : 'library-albums',
     sorts: (artistListView ? ['name', 'source', 'tracks'] : ['name', 'artist', 'year', 'source', 'tracks']).map(id => ({ id, label: ENTITY_SORT_LABELS[id] })),
-    defaultSort: 'name', defaultDir: 'asc', views: ['grid', 'list'], defaultView: 'grid', gridCards: true,
+    defaultSort: 'name', defaultDir: 'asc', views: phone ? ['grid', 'list'] as const : undefined, defaultView: 'grid', gridCards: true,
     extras: [
       ...(artistListView ? [{ id: 'grouping', label: 'Artists', section: 'type' as const, none: 'individual', choices: [{ id: 'individual', label: 'Individual artists' }, { id: 'credited', label: 'Credited combinations' }] }] : []),
       ...(showCatalogProviderFilter ? [{ id: 'addedFrom', label: 'Added from', section: 'source' as const, none: '', choices: [{ id: '', label: 'All origins' }, ...LIBRARY_ORIGIN_OPTIONS.map(origin => ({ id: origin.id, label: origin.label }))] }] : []),
@@ -769,4 +769,6 @@
   .version-choice{display:flex;flex-direction:column;gap:.25rem;width:100%;min-width:0;max-width:100%;box-sizing:border-box;text-align:left;white-space:normal;overflow-wrap:anywhere}
   .artist-family-host :global(details){min-width:0;max-width:100%;box-sizing:border-box}
   .artist-family-host :global(summary){white-space:normal;overflow-wrap:anywhere}
+  .library-year-filter { display: flex; flex-direction: row; align-items: center; justify-content: space-between; gap: 12px; margin: 0; font-size: 14px; }
+  .library-year-filter input { width: 96px; }
 </style>

@@ -39,7 +39,6 @@
 </script>
 <div class="selection-host"><div class="selection-bar" class:compact role="toolbar" aria-label="Track selection">
   <span class="selection-count" role="status">{count ? `${count} selected` : hint || "None selected"}</span>
-  {#if onCancel}<button type="button" class="selection-action cancel-selection ghost" onclick={onCancel}><MenuIcon name="close" /><span class="selection-label">Cancel</span></button>{/if}
   {#if (count && primary.length) || overflow.length}
     <div class="selection-actions">
       {#if count}
@@ -54,6 +53,7 @@
       {/if}
     </div>
   {/if}
+  {#if onCancel}<button type="button" class="selection-action cancel-selection ghost" onclick={onCancel}><MenuIcon name="close" /><span class="selection-label">Cancel</span></button>{/if}
 </div></div>
 {#if menuOpen}
   <ActionSheet class="track-menu selection-menu" label="More selection actions" title={count ? `${count} selected` : "Selection"} closeLabel="Close selection actions" {anchorRect} anchorAlign="end" {groups} onClose={() => menuOpen = false} />
