@@ -1054,6 +1054,9 @@ def main(argv=None):
         run_scan(report, "generated: tauri permissions", lambda: generated_tree_scan(root))
 
     crates = changed_crates(touched, crate_dirs)
+    # burrata-cli's tests include_str! the tool registry; a registry change must run them too.
+    if "crates/burrata-service/data/commands.json" in touched and "burrata-cli" in crate_dirs.values() and "burrata-cli" not in crates:
+        crates = sorted(set(crates) | {"burrata-cli"})
     if args.integration:
         # Standalone tools and vendored crates are excluded from workspace metadata.
         manifests = run_text(["git", "ls-files", "*Cargo.toml"], cwd=root).splitlines()

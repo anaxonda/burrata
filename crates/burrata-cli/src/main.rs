@@ -3748,6 +3748,7 @@ const PURE_READ_TOOLS: &[&str] = &[
     "render_portable_playlist_export",
     "resolve_any",
     "resolve_portable_playback_candidate",
+    "resolve_youtube_display_artist",
     "scan_local_playlists",
     "search_albums",
     "search_artists",
