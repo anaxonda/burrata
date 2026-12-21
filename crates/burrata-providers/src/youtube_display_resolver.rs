@@ -318,7 +318,7 @@ pub async fn resolve_cached(
     target: &Target,
 ) -> Option<Resolution> {
     resolve_cached_with(store, target, |source, query| {
-        youtube_enrichment::discovery_search(discovery, source, query)
+        youtube_enrichment::discovery_search_once(discovery, source, query)
     })
     .await
 }
@@ -368,17 +368,29 @@ where
     drop(waiting);
     let _permit = permit.ok()?;
     let used = std::sync::atomic::AtomicUsize::new(0);
+    let incomplete = std::sync::atomic::AtomicBool::new(false);
     let outcome = resolve_with(target, |source, query| {
-        let allowed = used.fetch_add(1, SeqCst) < MAX_QUERIES;
-        let found = allowed.then(|| search(source, query));
+        let (used, incomplete, search) = (&used, &incomplete, &search);
         async move {
-            match found {
-                Some(f) => f.await,
-                None => None,
+            for attempt in 0..2 {
+                if used.fetch_add(1, SeqCst) >= MAX_QUERIES {
+                    break;
+                }
+                if attempt > 0 {
+                    tokio::time::sleep(Duration::from_secs(1)).await;
+                }
+                if let Some(page) = search(source, query.clone()).await {
+                    return Some(page);
+                }
             }
+            incomplete.store(true, SeqCst);
+            None
         }
     })
     .await;
+    if incomplete.load(SeqCst) {
+        return None;
+    }
     let (s, t, saved) = (store.clone(), target.clone(), outcome.clone());
     let _ = tokio::task::spawn_blocking(move || remember(&s, &t, saved)).await;
     outcome
@@ -752,5 +764,20 @@ mod regressions {
         assert_eq!(WAITING.load(SeqCst), 0);
         drop(permit);
         assert!(resolve_cached_with(&store, &t, search).await.is_some());
+    }
+    #[tokio::test]
+    async fn rr6_failed_attempts_are_retried_within_budget_and_uncached() {
+        let _serial = TEST_BUDGET.lock().await;
+        let (_dir, store) = temp_store();
+        let t = target("Retry Band - Lost Song", "Retry Band", Some(125.0));
+        let calls = std::sync::atomic::AtomicUsize::new(0);
+        let result = resolve_cached_with(&store, &t, |_, _| {
+            calls.fetch_add(1, SeqCst);
+            async { None }
+        })
+        .await;
+        assert!(result.is_none());
+        assert!(cached(&store, &t).is_none());
+        assert_eq!(calls.load(SeqCst), MAX_QUERIES);
     }
 }
