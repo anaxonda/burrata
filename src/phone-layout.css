@@ -132,9 +132,9 @@
 .app-shell.phone .library-view-tabs > *,
 .app-shell.phone nav.tabs > *,
 .app-shell.phone .section-switcher > * { flex: 0 0 auto; scroll-snap-align: start; white-space: nowrap; min-height: 44px; padding-inline: 16px; }
-/* The artist page's four tabs (Overview, Discography, Tracks, In library) fit a 390px phone without a clipped chip. */
-.app-shell.phone nav.tabs.section-switcher { gap: 4px; padding-inline: 8px; }
-.app-shell.phone nav.tabs.section-switcher > * { flex: 1 0 auto; padding-inline: 9px; }
+/* The artist page's four tabs (Overview, Discography, Tracks, In library) fit a 360px phone without a clipped chip. */
+.app-shell.phone nav.tabs.section-switcher { gap: 4px; padding-inline: 0; -webkit-mask-image: none; mask-image: none; }
+.app-shell.phone nav.tabs.section-switcher > * { flex: 1 0 auto; padding-inline: 6px; }
 
 /* ---- Card grids (library albums/artists/playlists, discographies, album search) -----------------------------
    2 columns on a phone, 3 from 560px (landscape), 4 from 840px. Explicit counts, never a minmax(190px) track that
@@ -1134,6 +1134,11 @@ html:has(.app-shell.phone) { -webkit-text-size-adjust: 100%; text-size-adjust: 1
 /* Artist header: small round image, compact action row (never taller than before). */
 .app-shell.phone .artist-banner.artist-heading .portrait { width: 72px; }
 .app-shell.phone .artist-banner.artist-heading .artist-name { font-size: 20px; line-height: 1.2; }
+/* One icon row: source icons are equal circles (links and buttons alike), and ⋯ is round like Play, Shuffle and Save. */
+.app-shell.phone .linked-provider-icons { gap: 6px; }
+.app-shell.phone .linked-provider-icons > :is(a, button) { position: relative; box-sizing: border-box; flex: none; width: 32px; height: 32px; min-width: 32px; min-inline-size: 32px; min-height: 32px !important; padding: 0; border: 0; border-radius: 50%; } /* !important: beats the 44px `main button` rule; the ::after keeps the target tall */
+.app-shell.phone .linked-provider-icons > :is(a, button)::after { content: ""; position: absolute; inset: -6px -3px; }
+.app-shell.phone .artist-heading .artist-provider-menu > summary { width: 44px; height: 44px; padding: 0; border-radius: 50%; background: var(--button-fill, var(--raised)); border-color: var(--button-edge, var(--line)); }
 
 /* ---- Short landscape Now Playing (cover state): browser toolbars leave ~400px, so nothing may rely on spare room. ----
    Rows start under the collapse button and stack downward with height-scaled gaps (never space-evenly, which centres an
