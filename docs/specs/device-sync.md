@@ -21,7 +21,7 @@ never used.
 ## 2. Group, ids and the account path
 
 - `group id`: random 128-bit id, created when the first link is confirmed, adopted by every device
-  that joins. Stored in `sync_meta.group_id`; carried in `hello`, `request_v3` and device records.
+  that joins. Stored in `sync_meta.group_id`; carried in `hello`, `request_v4` and device records.
   A device that already belongs to a different group refuses (`remove it there first`).
 - `device id`: random per-device id (`sync_meta.device_id`); it is the **origin** in every clock.
 - Later (not now): accounts. The account id replaces the group id, device ids stay origins, nothing
@@ -63,10 +63,10 @@ and streams from it over the pairing link when reachable; downloadable one by on
 ## 4. Link establishment (both humans confirm)
 
 1. A: `start_device_sync {peer, categories}`. A calls B's `device_sync_peer hello` (protocol,
-   hub flag, group id), then `request_v3 {deviceId,name,categories,nonce,groupId}`.
+   hub flag, group id), then `request_v4 {deviceId,name,categories,nonce,groupId}`.
 2. B stores a pending request with a 6-digit code and shows "<A> wants to sync <categories>".
    B's owner presses Accept (optionally narrowing categories). Only then does B's status show the code.
-3. A's owner types the code. A sends `confirm_v3 {proof = HMAC-SHA256(key=nonce, msg=code)}`; B checks
+3. A's owner types the code. A sends `confirm_v4 {proof = HMAC-SHA256(key=nonce, msg=code)}`; B checks
    it in constant time (5 attempts, 10 minute expiry, request bound to the requesting token).
 4. Both store an `active` link; B adopts or founds the group and returns its id; A adopts it. A runs
    the first exchange immediately.
@@ -176,10 +176,15 @@ discarding their deletion evidence. Age or size alone cannot safely authorize ev
 
 Tool `device_sync_peer` runs over the existing owner-authenticated `POST /v1/call` with scope
 `control`. The handler checks the owner's token and the device binding for the link.
-Protocol **3** uses `hello`, `request_v3`, `confirm_v3`,
-`exchange_v3 {from, vv, ops[], continue} -> {protocol, vv, ops[], more}` and `unlink`.
-Versioned operations prevent protocol 1 or 2 builds from merging pages on existing links in either direction.
-Both endpoints must upgrade. Each wire operation includes `delivery: [sender, sequence]`.
+Protocol **4** uses `hello`, `request_v4`, `confirm_v4`,
+`exchange_v4 {protocol, from, vv, ops[], continue} -> {protocol, vv, ops[], more}` and `unlink`.
+Versioned operations prevent pre-4 builds from merging pages on existing links in either direction.
+Both endpoints must upgrade. Protocol 4 requires support for `archivedText`.
+When present on a note or bookmark, this field carries a separately sequenced
+original text. Persist it before acknowledging delivery even if the carrier
+record is stale. On upgrade, re-offer stored versions once with fresh sequences
+because older receipts only prove delivery of the carrier.
+Each wire operation includes `delivery: [sender, sequence]`.
 The sender must match the authenticated peer and sequences must increase within a page.
 Validation of every op: known kind, key <= 512 B, payload <= 256 KiB, parseable clock matching
 origin, setting keys re-checked against the allow-list **on apply**, category agreed.
