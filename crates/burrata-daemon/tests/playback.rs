@@ -117,7 +117,19 @@ async fn start_daemon(dir: &Path, playback: bool) -> RunningDaemon {
     let mut config = DaemonConfig::new(dir.to_path_buf());
     config.use_memory_credentials();
     config.start_playback = playback;
-    start(config).await.unwrap()
+    let daemon = start(config).await.unwrap();
+    // The user's own manage switch is off by default (headless_setup pins that); these tests
+    // exercise the manage-scope output-delay tools, so turn it on for their private data dir.
+    daemon
+        .service
+        .ctx
+        .store
+        .set_json_preference(
+            burrata_daemon::service::PERMISSIONS_KEY,
+            &json!({"read": true, "control": true, "manage": true}),
+        )
+        .unwrap();
+    daemon
 }
 
 #[tokio::test(flavor = "multi_thread")]
