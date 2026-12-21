@@ -600,6 +600,7 @@ dependencies = [
  "souvlaki",
  "stream-download",
  "strsim",
+ "subtle",
  "tauri",
  "tauri-build",
  "tauri-plugin-dialog",

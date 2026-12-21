@@ -24,6 +24,7 @@ tauri-build = { version = "2", features = [] }
 cc = "1"
 
 [dependencies]
+subtle = "2.6"
 burrata-core.workspace = true
 burrata-store.workspace = true
 burrata-providers.workspace = true
