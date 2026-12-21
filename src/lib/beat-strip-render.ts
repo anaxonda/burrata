@@ -46,9 +46,16 @@ export function tileSignature(w: WaveformSnapshot | null, startSec: number): str
   if (!w || !w.bins.length) return "none";
   const per = w.durationSeconds / w.bins.length;
   const from = Math.max(0, Math.floor(startSec / per)), to = Math.min(w.bins.length, Math.ceil((startSec + TILE_SECONDS) / per));
-  let seen = 0;
-  for (let i = from; i < to; i++) if (usable(w.bins[i])) seen++;
-  return `${seen}/${Math.max(0, to - from)}`;
+  // Coverage plus a hash of the quantised amplitudes, so a better analysis with identical coverage still redraws.
+  let seen = 0, hash = 2166136261;
+  for (let i = from; i < to; i++) {
+    const bin = w.bins[i];
+    if (!bin || !usable(bin)) continue;
+    seen++;
+    hash = Math.imul(hash ^ Math.round(bin.min * 1000), 16777619);
+    hash = Math.imul(hash ^ Math.round(bin.max * 1000), 16777619);
+  }
+  return `${seen}/${Math.max(0, to - from)}/${(hash >>> 0).toString(36)}`;
 }
 
 export function drawTile(canvas: HTMLCanvasElement, r: TileRequest): void {

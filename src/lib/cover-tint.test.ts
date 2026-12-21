@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { paletteFromPixels, contrastRatio } from "./cover-palette";
-import { coverTint, coverTintActive, coverTintKey, loadCoverTintMode, parseCoverTintMode } from "./cover-tint";
+import { coverTint, coverTintActive, crossfadeMidpointContrast, coverTintKey, loadCoverTintMode, parseCoverTintMode } from "./cover-tint";
 
 const solid = (r: number, g: number, b: number) => Array.from({ length: 24 * 24 }, () => [r, g, b, 255]).flat();
 const hex = (h: string): [number, number, number] => [1, 3, 5].map(i => parseInt(h.slice(i, i + 2), 16)) as [number, number, number];
@@ -38,5 +38,17 @@ describe("cover tint setting", () => {
   it("applies by mode", () => {
     expect(coverTintActive("fullscreen", true)).toBe(true); expect(coverTintActive("fullscreen", false)).toBe(false);
     expect(coverTintActive("everywhere", false)).toBe(true); expect(coverTintActive("off", true)).toBe(false);
+  });
+  it("accounts for the translucent glass over the artwork and for the cross-fade midpoint", () => {
+    // Dark glass over a pale cover: the accent clears 4.5:1 on the composited surface, not just the opaque one.
+    const palette = { accent: "#e8e0a0", accentLight: "#c8a000", deep: "#f4f0c0" };
+    const t = coverTint(palette, "dark");
+    expect(t).not.toBeNull();
+    const [r, g, b] = (t!.glass.match(/\d+/g) ?? []).slice(0, 3).map(Number);
+    const over = [r!, g!, b!].map((v, i) => Math.round(v * 0.66 + hex(palette.deep)[i]! * 0.34)) as [number, number, number];
+    expect(contrastRatio(hex(t!.accent), over)).toBeGreaterThanOrEqual(4.5);
+    const red = coverTint(paletteFromPixels(solid(200, 30, 40)), "dark")!, neon = coverTint(paletteFromPixels(solid(0, 255, 60)), "dark")!;
+    expect(crossfadeMidpointContrast(red, red)).toBeGreaterThanOrEqual(4.5);
+    expect(crossfadeMidpointContrast(red, neon)).toBeGreaterThan(1);
   });
 });

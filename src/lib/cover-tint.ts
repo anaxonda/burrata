@@ -20,6 +20,16 @@ const MIN_SATURATION = 0.22;
 const INK_DARK: RGB = [16, 20, 15];
 const INK_LIGHT: RGB = [255, 255, 255];
 
+const GLASS_ALPHA_DARK = 0.66, GLASS_ALPHA_LIGHT = 0.78;
+const composite = (top: RGB, under: RGB, alpha: number): RGB => top.map((v, i) => Math.round(v * alpha + under[i]! * (1 - alpha))) as RGB;
+
+/** Lowest accent-on-glass contrast halfway through a cross-fade between two tints (colours blend linearly in CSS). */
+export function crossfadeMidpointContrast(from: CoverTint, to: CoverTint): number {
+  const glass = (t: CoverTint): RGB => (t.glass.match(/[\d.]+/g) ?? []).slice(0, 3).map(Number) as RGB;
+  const mix = (a: RGB, b: RGB): RGB => a.map((v, i) => Math.round((v + b[i]!) / 2)) as RGB;
+  return contrastRatio(mix(hexToRgb(from.accent), hexToRgb(to.accent)), mix(glass(from), glass(to)));
+}
+
 export interface CoverTint {
   accent: string;
   /** Text and icons on an accent fill. */
@@ -38,14 +48,19 @@ export function coverTint(palette: Pick<CoverPalette, "accent" | "accentLight" |
   const [, deepSat] = rgbToHsl(hexToRgb(palette.deep));
   // The glass the accent must read on: the darkest (or lightest) tinted surface, not the cover.
   const surface = dark ? hslToRgb([h, Math.min(0.45, Math.max(0.12, deepSat)), 0.11]) : hslToRgb([h, 0.3, 0.94]);
-  const accentRgb = ensureContrast(rgbToHsl(hexToRgb(dark ? palette.accent : palette.accentLight)), surface, 4.5, dark ? "lighter" : "darker");
-  if (contrastRatio(accentRgb, surface) < 4.5) return null;
+  // The glass is translucent: what the accent really sits on is the surface composited over the artwork behind it. Check the worst of the
+  // cover's own colours (lightest under dark glass, darkest under light glass), which is never easier than the opaque surface.
+  const alpha = dark ? GLASS_ALPHA_DARK : GLASS_ALPHA_LIGHT;
+  const behind = [palette.accent, palette.accentLight, palette.deep].map(hexToRgb).map(c => composite(surface, c, alpha));
+  const worst = behind.reduce((w, c) => (contrastRatio(c, [0, 0, 0]) > contrastRatio(w, [0, 0, 0])) === dark ? c : w, surface);
+  const accentRgb = ensureContrast(rgbToHsl(hexToRgb(dark ? palette.accent : palette.accentLight)), worst, 4.5, dark ? "lighter" : "darker");
+  if ([surface, ...behind].some(bg => contrastRatio(accentRgb, bg) < 4.5)) return null;
   const ink = [INK_DARK, INK_LIGHT].map(c => ({ c, r: contrastRatio(c, accentRgb) })).sort((a, b) => b.r - a.r)[0]!;
   if (ink.r < 4.5) return null;
   const [sr, sg, sb] = surface;
   return {
     accent: toHex(accentRgb), accentInk: toHex(ink.c),
-    glass: `rgb(${sr} ${sg} ${sb} / ${dark ? 0.66 : 0.78})`,
+    glass: `rgb(${sr} ${sg} ${sb} / ${alpha})`,
     raised: dark ? "rgb(255 255 255 / 0.08)" : "rgb(0 0 0 / 0.06)",
   };
 }

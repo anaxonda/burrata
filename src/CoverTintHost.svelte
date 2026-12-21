@@ -5,7 +5,7 @@
    */
   import { onMount } from "svelte";
   import { loadCoverPalette } from "./lib/cover-palette";
-  import { coverTint, coverTintActive, type CoverTint, type CoverTintMode } from "./lib/cover-tint";
+  import { coverTint, coverTintActive, crossfadeMidpointContrast, type CoverTint, type CoverTintMode } from "./lib/cover-tint";
   import { reducedMotionPref } from "./lib/reduced-motion.svelte";
 
   let { url, mode, fullscreen, light }: { url: string | null | undefined; mode: CoverTintMode; fullscreen: boolean; light: boolean } = $props();
@@ -21,14 +21,17 @@
     return () => { current = false; };
   });
 
-  let wasTinted = false;
+  let wasTinted = false, shown: CoverTint | null = null;
   $effect(() => {
     const shell = host?.closest<HTMLElement>(".app-shell");
     if (!shell) return;
     const t = tint;
-    if (!t) { for (const name of ["accent", "accent-ink", "glass", "raised", "fade"]) shell.style.removeProperty(`--cover-${name}`); shell.classList.remove("cover-tint"); wasTinted = false; return; }
+    if (!t) { for (const name of ["accent", "accent-ink", "glass", "raised", "fade"]) shell.style.removeProperty(`--cover-${name}`); shell.classList.remove("cover-tint"); wasTinted = false; shown = null; return; }
     // First colours appear at once; later changes (next track) fade, unless motion is reduced.
-    shell.style.setProperty("--cover-fade", wasTinted && !reducedMotionPref.value ? "1s" : "0s");
+    // A fade whose midpoint would drop under 4.5:1 is skipped (the colours switch at once).
+    const fadeOk = wasTinted && shown && crossfadeMidpointContrast(shown, t) >= 4.5;
+    shell.style.setProperty("--cover-fade", fadeOk && !reducedMotionPref.value ? "1s" : "0s");
+    shown = t;
     shell.style.setProperty("--cover-accent", t.accent);
     shell.style.setProperty("--cover-accent-ink", t.accentInk);
     shell.style.setProperty("--cover-glass", t.glass);

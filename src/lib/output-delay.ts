@@ -376,3 +376,11 @@ export async function measureInBrowser(audio: HTMLMediaElement, method: "signal"
     for (const t of stream.getTracks()) t.stop();
   }
 }
+
+/** Why a pending measurement must not be saved now, or null when it is safe: the current route lookup must have succeeded and name the same, non-empty device. */
+export function acceptBlockReason(pendingDeviceKey: string, refreshed: boolean, currentDeviceKey: string | null | undefined): string | null {
+  if (!refreshed) return "Could not confirm the current output — try again";
+  if (!pendingDeviceKey || !currentDeviceKey) return "The output could not be identified — measure again";
+  if (pendingDeviceKey !== currentDeviceKey) return "The output changed since this was measured — measure again";
+  return null;
+}

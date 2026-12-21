@@ -1278,11 +1278,6 @@ pub async fn start(config: DaemonConfig) -> Result<RunningDaemon, String> {
         std::path::Path::new(&settings.music_directory),
         &service.ctx.store.list_retryable_jobs()?,
     )?;
-    if let Err(error) =
-        burrata_providers::slskd::resume_purges(&service.ctx.store, &settings, None).await
-    {
-        eprintln!("Download cleanup needs review: {error}");
-    }
     autotagger.start_workers();
     service.ctx.downloads.restore(&service.ctx);
     // Accept no network commands while startup can still return an error.
@@ -1314,6 +1309,18 @@ pub async fn start(config: DaemonConfig) -> Result<RunningDaemon, String> {
             } => {}
         }
     });
+    // Independent cleanup runs once the server is accepting connections: the
+    // essential publication recovery and legacy-staging hold already ran above.
+    {
+        let (store, settings) = (service.ctx.store.clone(), settings.clone());
+        burrata_core::rt::spawn(async move {
+            if let Err(error) =
+                burrata_providers::slskd::resume_purges(&store, &settings, None).await
+            {
+                eprintln!("Download cleanup needs review: {error}");
+            }
+        });
+    }
     let announce = network_addr.and_then(|addr| web.announce_pairing(addr.port()));
     Ok(RunningDaemon {
         youtube_support,

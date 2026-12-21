@@ -131,7 +131,10 @@ pub fn apply_resolution(track: &mut Track, resolution: &Resolution) -> bool {
     }
     let original_title = track.title.clone();
     track.artist = resolution.artist.clone();
-    track.title = resolution.title.clone();
+    // A manually edited title is the user's; only the artist is overlaid.
+    if track.provenance["manualFields"]["title"] != true {
+        track.title = resolution.title.clone();
+    }
     track.provenance["artistSource"] = json!(display::ARTIST_SOURCE);
     track.provenance["displayDerived"] = json!({
         "basis": resolution.basis,
@@ -150,7 +153,9 @@ pub fn apply_resolution(track: &mut Track, resolution: &Resolution) -> bool {
 }
 
 /// Provider-cache namespace; the key is the video id.
-const NAMESPACE: &str = "youtubeDisplayArtist.v1";
+const NAMESPACE: &str = "youtubeDisplayArtist.v2";
+/// Bump when the parsing or matching rules change; part of the cache key.
+const RESOLVER_VERSION: u32 = 2;
 /// A found artist is kept for 180 days; a miss is retried after an hour.
 const FOUND_TTL_SECONDS: u64 = 180 * 24 * 3600;
 
@@ -165,8 +170,29 @@ fn cache() -> &'static Mutex<HashMap<String, Cached>> {
     CACHE.get_or_init(Default::default)
 }
 
-fn video_key(id: &str) -> &str {
-    id.strip_prefix("youtube:").unwrap_or(id)
+/// Cache identity: the video id plus a stable hash of everything the lookup
+/// depends on (normalized caption, channel, rounded runtime, resolver
+/// version). The same id with different metadata is a different entry.
+pub fn cache_key(target: &Target) -> String {
+    let id = target.id.strip_prefix("youtube:").unwrap_or(&target.id);
+    let norm = |s: &str| {
+        s.split_whitespace()
+            .collect::<Vec<_>>()
+            .join(" ")
+            .to_lowercase()
+    };
+    let input = format!(
+        "v{RESOLVER_VERSION}\u{1}{}\u{1}{}\u{1}{}",
+        norm(&target.title),
+        norm(&target.channel),
+        target.duration_seconds.map_or(-1, |d| d.round() as i64)
+    );
+    let mut hash: u64 = 0xcbf29ce484222325;
+    for byte in input.bytes() {
+        hash ^= u64::from(byte);
+        hash = hash.wrapping_mul(0x100000001b3);
+    }
+    format!("{id}.{hash:016x}")
 }
 
 impl Resolution {
@@ -198,7 +224,9 @@ impl Resolution {
 
 /// The remembered outcome: `Some(Some(_))` found, `Some(None)` recently
 /// looked up without result, `None` unknown. Memory first, then the store.
-fn cached(store: &Store, id: &str) -> Option<Option<Resolution>> {
+fn cached(store: &Store, target: &Target) -> Option<Option<Resolution>> {
+    let id = cache_key(target);
+    let id = id.as_str();
     {
         let map = cache().lock().unwrap_or_else(|e| e.into_inner());
         match map.get(id) {
@@ -207,7 +235,7 @@ fn cached(store: &Store, id: &str) -> Option<Option<Resolution>> {
             _ => {}
         }
     }
-    let stored = store.get_provider_cache(NAMESPACE, video_key(id)).ok()??;
+    let stored = store.get_provider_cache(NAMESPACE, id).ok()??;
     if stored["found"] == true {
         let resolution = Resolution::from_value(&stored)?;
         remember_memory(id, Some(resolution.clone()));
@@ -230,31 +258,107 @@ fn remember_memory(id: &str, outcome: Option<Resolution>) {
     );
 }
 
-fn remember(store: &Store, id: &str, outcome: Option<Resolution>) {
+fn remember(store: &Store, target: &Target, outcome: Option<Resolution>) {
+    let id = cache_key(target);
+    let id = id.as_str();
     let (payload, ttl) = match &outcome {
         Some(resolution) => (resolution.to_value(), FOUND_TTL_SECONDS),
         None => (json!({"found":false}), NEGATIVE_TTL.as_secs()),
     };
-    let _ = store.set_provider_cache(NAMESPACE, video_key(id), &payload, ttl);
+    let _ = store.set_provider_cache(NAMESPACE, id, &payload, ttl);
     remember_memory(id, outcome);
 }
 
+/// Upstream catalog searches one resolution may issue.
+const MAX_QUERIES: usize = 6;
+/// Lookups waiting for the shared budget; more are declined (retry later).
+const MAX_WAITING: usize = 8;
+
+static BUDGET: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(1);
+static WAITING: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+type InFlight = HashMap<String, Arc<tokio::sync::Mutex<()>>>;
+static IN_FLIGHT: OnceLock<Mutex<InFlight>> = OnceLock::new();
+
 /// Cached or freshly looked-up resolution for one row (persisted either way).
+/// Shared by the background driver and the tool: identical lookups coalesce,
+/// uncached lookups run one at a time, each limited to `MAX_QUERIES` searches,
+/// and callers beyond `MAX_WAITING` get no result without querying.
 pub async fn resolve_cached(
     store: &Arc<Store>,
     discovery: &crate::discovery::DiscoveryService,
     target: &Target,
 ) -> Option<Resolution> {
-    let (s, id) = (store.clone(), target.id.clone());
-    if let Ok(Some(hit)) = tokio::task::spawn_blocking(move || cached(&s, &id)).await {
-        return hit;
-    }
-    let outcome = resolve_with(target, |source, query| {
+    resolve_cached_with(store, target, |source, query| {
         youtube_enrichment::discovery_search(discovery, source, query)
     })
+    .await
+}
+
+async fn resolve_cached_with<F, Fut>(
+    store: &Arc<Store>,
+    target: &Target,
+    search: F,
+) -> Option<Resolution>
+where
+    F: Fn(&'static str, String) -> Fut,
+    Fut: Future<Output = Option<(Vec<Track>, bool)>>,
+{
+    let lookup = |store: Arc<Store>, target: Target| async move {
+        tokio::task::spawn_blocking(move || cached(&store, &target))
+            .await
+            .ok()
+            .flatten()
+    };
+    if let Some(hit) = lookup(store.clone(), target.clone()).await {
+        return hit;
+    }
+    let key = cache_key(target);
+    let gate = IN_FLIGHT
+        .get_or_init(Default::default)
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .entry(key.clone())
+        .or_default()
+        .clone();
+    let outcome = async {
+        let _same_lookup = gate.lock().await;
+        // A concurrent identical lookup may have just finished.
+        if let Some(hit) = lookup(store.clone(), target.clone()).await {
+            return hit;
+        }
+        use std::sync::atomic::Ordering::SeqCst;
+        if WAITING.fetch_add(1, SeqCst) >= MAX_WAITING {
+            WAITING.fetch_sub(1, SeqCst);
+            return None;
+        }
+        let permit = BUDGET.acquire().await;
+        WAITING.fetch_sub(1, SeqCst);
+        let _permit = permit.ok()?;
+        let used = std::sync::atomic::AtomicUsize::new(0);
+        let outcome = resolve_with(target, |source, query| {
+            let allowed = used.fetch_add(1, SeqCst) < MAX_QUERIES;
+            let found = allowed.then(|| search(source, query));
+            async move {
+                match found {
+                    Some(f) => f.await,
+                    None => None,
+                }
+            }
+        })
+        .await;
+        let (s, t, saved) = (store.clone(), target.clone(), outcome.clone());
+        let _ = tokio::task::spawn_blocking(move || remember(&s, &t, saved)).await;
+        outcome
+    }
     .await;
-    let (s, id, saved) = (store.clone(), target.id.clone(), outcome.clone());
-    let _ = tokio::task::spawn_blocking(move || remember(&s, &id, saved)).await;
+    drop(gate);
+    let mut map = IN_FLIGHT
+        .get_or_init(Default::default)
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    if map.get(&key).is_some_and(|g| Arc::strong_count(g) == 1) {
+        map.remove(&key);
+    }
     outcome
 }
 
@@ -275,8 +379,8 @@ pub fn start(
             tokio::time::sleep(POLL).await;
             let mut looked_up = false;
             for target in targets() {
-                let (s, id) = (store.clone(), target.id.clone());
-                let known = tokio::task::spawn_blocking(move || cached(&s, &id))
+                let (s, t) = (store.clone(), target.clone());
+                let known = tokio::task::spawn_blocking(move || cached(&s, &t))
                     .await
                     .ok()
                     .flatten();
@@ -481,5 +585,100 @@ mod tests {
         manual.artist.clear();
         manual.provenance["displayDerived"] = Value::Null;
         assert!(!apply_resolution(&mut manual, &r));
+    }
+
+    #[test]
+    fn manual_title_survives_the_overlay() {
+        let mut track = Track {
+            id: "youtube:abc".into(),
+            provider: "youtube".into(),
+            provider_id: "abc".into(),
+            title: "My own title".into(),
+            provenance: json!({"manualFields":{"title":true}}),
+            ..Track::default()
+        };
+        let r = Resolution {
+            artist: "A".into(),
+            title: "B".into(),
+            album: None,
+            artwork_url: None,
+            basis: "channel",
+        };
+        assert!(apply_resolution(&mut track, &r));
+        assert_eq!(track.title, "My own title");
+        assert_eq!(track.artist, "A");
+    }
+
+    #[test]
+    fn cache_key_depends_on_input_identity() {
+        let a = target("A - B", "Chan", Some(180.0));
+        let same = target("  a -  b ", "chan", Some(180.2));
+        assert_eq!(cache_key(&a), cache_key(&same));
+        assert_ne!(
+            cache_key(&a),
+            cache_key(&target("B - A", "Chan", Some(180.0)))
+        );
+        assert_ne!(
+            cache_key(&a),
+            cache_key(&target("A - B", "Other", Some(180.0)))
+        );
+        assert_ne!(
+            cache_key(&a),
+            cache_key(&target("A - B", "Chan", Some(240.0)))
+        );
+        assert!(cache_key(&a).starts_with("WvRfnd6_bzw."));
+    }
+
+    fn temp_store() -> (tempfile::TempDir, Arc<Store>) {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open(
+            &dir.path().join("library.db"),
+            Arc::new(burrata_store::hooks::NoopStoreHooks),
+        )
+        .unwrap();
+        (dir, Arc::new(store))
+    }
+
+    #[tokio::test]
+    async fn same_id_with_different_metadata_is_not_served_from_cache() {
+        let (_dir, store) = temp_store();
+        let first = target("Foo Bar - Song One", "Foo Bar", Some(181.0));
+        let other = target("Baz Qux - Song Two", "Baz Qux", Some(200.0));
+        let calls = std::sync::atomic::AtomicUsize::new(0);
+        let search = |_s: &'static str, _q: String| {
+            calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            async { Some((Vec::<Track>::new(), true)) }
+        };
+        let a = resolve_cached_with(&store, &first, search).await.unwrap();
+        let b = resolve_cached_with(&store, &other, search).await.unwrap();
+        assert_ne!(a.artist, b.artist);
+    }
+
+    #[tokio::test]
+    async fn concurrent_identical_lookups_coalesce_and_are_query_limited() {
+        let (_dir, store) = temp_store();
+        let t = target("Coalesce - Artist Q", "Chan Q", Some(150.0));
+        let calls = std::sync::atomic::AtomicUsize::new(0);
+        let search = |_s: &'static str, _q: String| {
+            calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            async {
+                tokio::time::sleep(Duration::from_millis(30)).await;
+                Some((Vec::<Track>::new(), true))
+            }
+        };
+        let (a, b, c) = tokio::join!(
+            resolve_cached_with(&store, &t, search),
+            resolve_cached_with(&store, &t, search),
+            resolve_cached_with(&store, &t, search)
+        );
+        assert_eq!(a, b);
+        assert_eq!(b, c);
+        let used = calls.load(std::sync::atomic::Ordering::SeqCst);
+        assert!(used > 0 && used <= MAX_QUERIES, "searches: {used}");
+        // One lookup's worth only: the others hit the cache.
+        let single = used;
+        let again = resolve_cached_with(&store, &t, search).await;
+        assert_eq!(again, a);
+        assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), single);
     }
 }

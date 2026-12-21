@@ -170,3 +170,15 @@ it("does not undo a user pause made while calibration holds playback", async () 
   await withMusicPaused(audio as unknown as HTMLMediaElement, async () => undefined, () => false);
   expect(audio.play).not.toHaveBeenCalled();
 });
+
+describe("acceptBlockReason", () => {
+  it("requires a successful lookup and a matching non-empty device key", async () => {
+    const { acceptBlockReason } = await import("./output-delay");
+    expect(acceptBlockReason("a", false, "a")).toMatch(/confirm/);
+    expect(acceptBlockReason("", true, "a")).toMatch(/identified/);
+    expect(acceptBlockReason("a", true, "")).toMatch(/identified/);
+    expect(acceptBlockReason("a", true, undefined)).toMatch(/identified/);
+    expect(acceptBlockReason("a", true, "b")).toMatch(/changed/);
+    expect(acceptBlockReason("a", true, "a")).toBeNull();
+  });
+});

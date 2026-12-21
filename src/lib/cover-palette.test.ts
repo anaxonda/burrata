@@ -44,6 +44,10 @@ describe("strip waveform maths", () => {
     expect(waveformGain(null)).toBe(1);
     const a = tileSignature(wf, 0), b = tileSignature({ ...wf, bins: [...wf.bins.slice(0, 2), { min: -0.3, max: 0.3 }, ...wf.bins.slice(3)] }, 0);
     expect(a).not.toBe(b);
+    // Same coverage, different amplitudes (a better analysis) still changes the signature.
+    const louder = tileSignature({ ...wf, bins: wf.bins.map(b => b ? { min: b.min * 0.5, max: b.max * 0.5 } : b) }, 0);
+    expect(louder).not.toBe(a);
+    expect(louder.split("/").slice(0, 2)).toEqual(a.split("/").slice(0, 2));
     expect(TILE_SECONDS).toBeGreaterThan(0);
   });
 });
