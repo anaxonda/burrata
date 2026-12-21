@@ -1,6 +1,6 @@
 <script lang="ts">
     /**
-   * Now Playing "Display" menu: display-related items only (presets, background, cover, beat grid and effects, lyrics layout, full artwork). Timing, controls and settings live in the ⋯ menu (NpTimingMenu). Changes apply live (the parent owns the
+   * Now Playing "Display" menu: display-related items only (presets, background, cover, beat grid and effects, layout toggles: lyrics side by side, full artwork, hide controls when idle, slim seek bar). Timing, controls and settings live in the ⋯ menu (NpTimingMenu). Changes apply live (the parent owns the
    * state). Popover on desktop, bottom sheet on phones (ActionSheet). Fine-tuning (spin speed, latency, grid zoom) stays in Settings.
    */
   import ActionSheet from "./ActionSheet.svelte";
@@ -10,10 +10,11 @@
   import { stepSpinMultiplier, spinMultiplierLabel, SPIN_MULTIPLIERS } from "./lib/np-appearance";
   import type { BackgroundMovement, BeatStrength, GridPlacement, GridVertical } from "./lib/np-appearance";
 
-  let { config, presets, activeId = null, canSideBySide = true, anchorRect = null, showFullArtwork = false, onShowFullArtworkChange, spinMultiplier = 1, onSpinMultiplier, coverTint = "fullscreen", onCoverTint, onChange, onApplyPreset, onSavePreset, onRenamePreset, onDeletePreset, onClose }: {
+  let { config, presets, activeId = null, canSideBySide = true, anchorRect = null, showFullArtwork = false, onShowFullArtworkChange, spinMultiplier = 1, onSpinMultiplier, coverTint = "fullscreen", onCoverTint, hideControls = true, onHideControls, onChange, onApplyPreset, onSavePreset, onRenamePreset, onDeletePreset, onClose }: {
     config: NpDisplayConfig; presets: NpPreset[]; activeId?: string | null; canSideBySide?: boolean; anchorRect?: MenuAnchorRect | null;
     /** Show the whole cover instead of filling the view. */ showFullArtwork?: boolean; onShowFullArtworkChange?: (show: boolean) => void;
     /** Tint the player chrome with the cover colours (a device setting, not part of presets). */ coverTint?: CoverTintMode; onCoverTint?: (value: CoverTintMode) => void;
+    /** Auto-hide of the playback controls in the artwork view (a separate stored setting). */ hideControls?: boolean; onHideControls?: (value: boolean) => void;
     /** Manual record speed: multiplier on the selected spin mode. */ spinMultiplier?: number; onSpinMultiplier?: (value: number) => void;
     onChange: (patch: Partial<NpDisplayConfig>) => void;
     onApplyPreset: (id: string) => void; onSavePreset: (name: string) => void; onRenamePreset: (id: string, name: string) => void; onDeletePreset: (id: string) => void;
@@ -110,9 +111,11 @@
 
       <section aria-label="Layout" class="dm-checks">
         {#if canSideBySide}
-          <label class="dm-check"><input type="checkbox" checked={config.sideBySide} onchange={(event) => onChange({ sideBySide: event.currentTarget.checked })} /><span>Lyrics side by side</span></label>
+          <label class="dm-check"><span>Lyrics side by side</span><input type="checkbox" class="setting-switch" role="switch" checked={config.sideBySide} onchange={(event) => onChange({ sideBySide: event.currentTarget.checked })} /></label>
         {/if}
-        {#if onShowFullArtworkChange}<label class="dm-check"><input type="checkbox" checked={showFullArtwork} onchange={(event) => onShowFullArtworkChange?.(event.currentTarget.checked)} /><span>Show full artwork</span></label>{/if}
+        {#if onShowFullArtworkChange}<label class="dm-check"><span>Show full artwork</span><input type="checkbox" class="setting-switch" role="switch" checked={showFullArtwork} onchange={(event) => onShowFullArtworkChange?.(event.currentTarget.checked)} /></label>{/if}
+        {#if onHideControls}<label class="dm-check"><span>Hide controls when idle</span><input type="checkbox" class="setting-switch" role="switch" checked={hideControls} onchange={(event) => onHideControls?.(event.currentTarget.checked)} /></label>{/if}
+        <label class="dm-check"><span>Slim seek bar</span><input type="checkbox" class="setting-switch" role="switch" title="Keep a slim seek bar when controls hide" checked={config.slimKeep} onchange={(event) => onChange({ slimKeep: event.currentTarget.checked })} /></label>
       </section>
     </div>
   {/snippet}
@@ -145,9 +148,11 @@
   .dm-name { display: flex; gap: 6px; flex-wrap: wrap; }
   .dm-name input { flex: 1 1 140px; min-height: 30px; padding: 0 10px; border-radius: 8px; border: 1px solid var(--line); background: var(--surface); color: var(--text); font: inherit; }
   /* The global label rule stacks its children and adds a margin; a toggle row is left-aligned and compact. */
-  .dm .dm-check { display: flex; flex-direction: row; align-items: center; justify-content: flex-start; text-align: left; gap: 10px; min-height: 30px; margin: 0; font-size: 14px; color: var(--text); cursor: pointer; }
-  .dm-check input { width: 18px; height: 18px; flex: none; margin: 0; }
-  .dm-checks { display: flex; flex-wrap: wrap; gap: 0 18px; }
+  .dm .dm-check { display: flex; flex-direction: row; align-items: center; justify-content: space-between; text-align: left; gap: 10px; min-height: 30px; margin: 0; font-size: 13px; color: var(--text); cursor: pointer; }
+  .dm-check input.setting-switch { flex: none; margin: 0; }
+  /* The app's own toggle (setting-switch), two per row when the menu is wide enough so the menu stays compact. */
+  .dm-checks { grid-template-columns: minmax(0, 1fr); gap: 0 22px; }
+  @container (min-width: 380px) { .dm-checks { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
   .dm-link { background: transparent; border: 0; padding: 0; min-height: 24px; color: var(--accent); font: inherit; cursor: pointer; text-decoration: underline; text-underline-offset: .2em; }
   :global(.app-shell.light) .dm :is(.dm-seg button.on, .dm-chip.on) { color: #fff; }
   button:focus-visible, input:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }

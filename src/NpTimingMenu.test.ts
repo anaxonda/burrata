@@ -24,15 +24,10 @@ it("More settings and the optional party entry close the menu after acting", asy
   byText("Party screen").click(); expect(h.onParty).toHaveBeenCalled();
 });
 
-it("puts auto-hide and the slim seek bar in the Controls group and applies them live", async () => {
-  const onHideControls = vi.fn();
-  const h = setup({ hideControls: true, onHideControls }); await tick();
-  const layout = q('section[aria-label="Controls"]');
-  const hide = [...layout.querySelectorAll<HTMLInputElement>("label")].find(l => /Hide controls when idle/.test(l.textContent ?? ""))!.querySelector("input")!;
-  expect(hide.checked).toBe(true);
-  hide.click(); expect(onHideControls).toHaveBeenCalledWith(false);
-  const slim = [...layout.querySelectorAll("label")].find(l => /slim seek bar/.test(l.textContent ?? ""))!.querySelector("input")!;
-  slim.click(); expect(h.onChange).toHaveBeenCalledWith({ slimKeep: false });
+it("no longer holds the layout toggles (they live in the Display menu)", async () => {
+  setup(); await tick();
+  expect(document.body.textContent).not.toMatch(/Hide controls when idle|slim seek bar/i);
+  expect(document.querySelector('input[type="checkbox"]')).toBeNull();
 });
 
 it("says what Pulse and Ring follow, or that there is no beat info, instead of doing nothing silently", async () => {
@@ -66,12 +61,4 @@ it("Visual delay slider spans -2 s to +2 s in 10 ms steps and applies live", asy
 it("says when the beat grid comes from this stream's own analysis", async () => {
   setup({ config: { ...DEFAULT_NP_DISPLAY, ring: "subtle" }, beatInfo: { kind: "grid", origin: "stream" } }); await tick();
   expect(q(".dm-beatinfo").textContent).toContain("Analysed beat grid (from this stream)");
-});
-
-
-it("timing sheet toggles are left-aligned rows", async () => {
-  setup({ onHideControls: vi.fn() }); await tick();
-  const rows = document.querySelectorAll<HTMLElement>(".dm-check");
-  expect(rows.length).toBe(2);
-  for (const row of rows) expect(row.querySelector("input")!.nextElementSibling!.tagName).toBe("SPAN");
 });

@@ -24,7 +24,7 @@ it("shows the sections: presets, background, cover, beat, layout and a More sett
   setup(); await tick();
   for (const name of ["Presets", "Background", "Cover", "Beat", "Layout"]) expect(q(`section[aria-label="${name}"]`)).toBeTruthy();
   // Display items only: nothing about timing, controls, party or settings.
-  for (const gone of ["More settings", "Party screen", "Output delay", "Fine adjustment", "Hide controls when idle", "slim seek bar", "Analyzing"]) expect(document.body.textContent).not.toContain(gone);
+  for (const gone of ["More settings", "Party screen", "Output delay", "Fine adjustment", "Analyzing"]) expect(document.body.textContent).not.toContain(gone);
   expect(byText("Clean").getAttribute("aria-pressed")).toBe("true");
   expect(byText("Night").getAttribute("aria-pressed")).toBe("false");
 });
@@ -39,6 +39,18 @@ it("applies changes live through onChange and reveals dependent rows", async () 
   byText("Strong", group("Ring")).click(); expect(h.onChange).toHaveBeenLastCalledWith({ ring: "strong" });
   byText("Across artwork", group("Grid placement")).click(); expect(h.onChange).toHaveBeenLastCalledWith({ gridPlacement: "across" });
   q('.dm-check input').click(); expect(h.onChange).toHaveBeenLastCalledWith({ sideBySide: true });
+});
+
+it("holds Hide controls when idle and Slim seek bar as the app's own switches in the Layout group", async () => {
+  const onHideControls = vi.fn();
+  const h = setup({ hideControls: true, onHideControls }); await tick();
+  const layout = q('section[aria-label="Layout"]');
+  const row = (text: RegExp) => [...layout.querySelectorAll("label")].find(l => text.test(l.textContent ?? ""))!.querySelector("input")!;
+  const hide = row(/Hide controls when idle/);
+  expect(hide.classList.contains("setting-switch")).toBe(true); expect(hide.getAttribute("role")).toBe("switch"); expect(hide.checked).toBe(true);
+  hide.click(); expect(onHideControls).toHaveBeenCalledWith(false);
+  row(/Slim seek bar/).click(); expect(h.onChange).toHaveBeenCalledWith({ slimKeep: false });
+  for (const input of layout.querySelectorAll("input")) expect(input.classList.contains("setting-switch")).toBe(true);
 });
 
 it("hides the grid and record rows when they do not apply, and side-by-side on narrow windows", async () => {
