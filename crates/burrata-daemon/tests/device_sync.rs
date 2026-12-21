@@ -1219,6 +1219,7 @@ fn device_op(id: &str, payload: Value) -> burrata_store::storage::device_sync::S
         delivery: None,
         base: None,
         ancestors: vec![],
+        archived_text: None,
         kind: burrata_store::storage::device_sync::KIND_DEVICE.into(),
         key: id.into(),
         hlc: burrata_store::storage::device_sync::format_hlc(
@@ -1513,6 +1514,7 @@ async fn a_sealed_secret_with_a_bad_signature_is_not_imported() {
         delivery: None,
         base: None,
         ancestors: vec![],
+        archived_text: None,
         kind: KIND_SEALED.into(),
         key: format!("slskd/{phone_id}"),
         hlc: format_hlc(chrono::Utc::now().timestamp_millis(), 0, &desktop_id),
@@ -1666,6 +1668,7 @@ fn op_at(
         delivery: None,
         base: None,
         ancestors: vec![],
+        archived_text: None,
         kind: kind.into(),
         key: key.into(),
         hlc: burrata_store::storage::device_sync::format_hlc(
@@ -3817,4 +3820,46 @@ async fn legacy_peer_cannot_send_or_receive_withheld_library_and_can_upgrade_in_
         .get_note("artist", "name:phone")
         .unwrap()
         .is_some());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn rr6_recreated_note_and_edited_overflow_reach_late_peer() {
+    let desktop = node("Desktop", false).await;
+    let hub = node("Hub", true).await;
+    let phone = node("Phone", false).await;
+    desktop.pair_to(&hub, Tier::Manage);
+    join(&desktop, &hub, all()).await;
+    let store = desktop.store();
+    let save = |text: &str| store.set_note("artist", "name:x", "X", text, None).unwrap();
+    save("old");
+    sync_all(&[&desktop]).await;
+    store.delete_note("artist", "name:x").unwrap();
+    sync_all(&[&desktop]).await;
+    save("recreated");
+    assert!(store.sync_restore("note", "artist|name:x").is_err());
+    sync_all(&[&desktop]).await;
+    assert_eq!(
+        hub.store()
+            .get_note("artist", "name:x")
+            .unwrap()
+            .unwrap()
+            .body,
+        "recreated"
+    );
+    save(&"a".repeat(8000));
+    hub.store()
+        .set_note("artist", "name:x", "X", &"b".repeat(8000), None)
+        .unwrap();
+    sync_all(&[&desktop]).await;
+    save("edited");
+    sync_all(&[&desktop]).await;
+    phone.pair_to(&hub, Tier::Manage);
+    join(&phone, &hub, all()).await;
+    sync_all(&[&phone]).await;
+    let note = phone.store().get_note("artist", "name:x").unwrap().unwrap();
+    assert_eq!(note.body, "edited");
+    assert_eq!(
+        note.conflict_texts,
+        vec!["a".repeat(8000), "b".repeat(8000)]
+    );
 }
