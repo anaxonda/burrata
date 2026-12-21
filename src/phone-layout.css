@@ -1108,6 +1108,17 @@ html:has(.app-shell.phone) { -webkit-text-size-adjust: 100%; text-size-adjust: 1
 .app-shell.phone .phone-playlist-intro .playlist-summary { margin: 0; font-size: 12px; }
 .app-shell.phone .phone-playlist-intro .playlist-kind { display: none; }
 .app-shell.phone .artist-banner.album-hero .portrait { width: 72px; }
+/* Album hero: header text lines are compact (44px hit areas come from ::after, not layout), and the
+   "N saved tracks" line with its info button shares the action row instead of wrapping onto its own. */
+.app-shell.phone .album-hero .identity { display: flex; flex-direction: column; align-items: flex-start; gap: 2px; }
+.app-shell.phone .album-hero .identity > * { margin-block: 0; max-width: 100%; }
+.app-shell.phone .album-hero .artists .album-artist-link { position: relative; min-height: 28px; }
+.app-shell.phone .album-hero .artists .album-artist-link::after { content: ""; position: absolute; inset: -8px 0; }
+.app-shell.phone .album-hero .identity > button { min-height: 36px; padding: 4px 12px; font-size: 13px; }
+.app-shell.phone .album-hero .artist-actions { gap: 4px; }
+.app-shell.phone .album-hero .album-track-scope { margin: 0; gap: 4px; font-size: 12px; }
+.app-shell.phone .album-hero .album-track-scope summary { width: 28px; height: 28px; min-height: 28px; min-width: 28px; }
+.app-shell.phone .album-hero .album-track-scope summary::after { inset: -8px; }
 .app-shell.phone .collection-actions { flex-wrap: nowrap; gap: 6px; }
 .app-shell.phone .collection-actions .collection-play,
 .app-shell.phone .collection-actions .collection-shuffle { width: 40px; height: 40px; min-width: 40px; min-height: 40px; }
@@ -1182,6 +1193,14 @@ html:has(.app-shell.phone) { -webkit-text-size-adjust: 100%; text-size-adjust: 1
 .app-shell.phone :is(.phone-list-filter-with-actions, .list-header, .library-filter-bar, .album-filter-bar, .artist-list-controls, .controls, .mobile-list-prelude, .phone-playlists-header):has(> .mobile-list-title) > .mobile-list-back { order: -3; }
 .app-shell.phone .mobile-list-title { flex: 1 0 calc(100% - 60px); min-width: 0; order: -2; margin: 0; padding: 0; font-size: 20px; font-weight: 700; line-height: 44px; }
 .app-shell.phone .list-header:has(> .mobile-list-title) > .list-header-filter { flex: 1 1 0; min-width: 0; }
+/* Landscape phone: back arrow, page title and the filter row share one line (the 44px title row cost a whole list row of 390px). */
+@media (orientation: landscape) and (max-height: PHONE_SHORT_MAX_HEIGHT) {
+  .app-shell.phone :is(.phone-list-filter-with-actions, .list-header, .library-filter-bar, .album-filter-bar, .artist-list-controls, .controls, .mobile-list-prelude, .phone-playlists-header):has(> .mobile-list-title):has(> .mobile-list-back) { flex-wrap: nowrap; }
+  /* The left rail already has Settings; do not repeat the gear in the Library home header. */
+  .app-shell.phone:not(.phone-np) .phone-home-settings { display: none; }
+  .app-shell.phone .mobile-list-title { flex: 0 1 auto; max-width: 30%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 18px; }
+  .app-shell.phone :is(.phone-list-filter-with-actions, .library-filter-bar, .album-filter-bar, .artist-list-controls, .controls, .mobile-list-prelude, .phone-playlists-header):has(> .mobile-list-title) > :is(.list-header, .list-header-filter, .list-header-wrap) { flex: 1 1 0; min-width: 0; }
+}
 
 /* Playlists page: every group heading (your sections, folders, sources) reads the same, "+ Section" is a real 44px control, rows are flat. */
 .app-shell.phone .phone-source-group > summary,

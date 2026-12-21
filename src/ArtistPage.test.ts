@@ -1206,6 +1206,24 @@ describe("ArtistPage", () => {
     expect(target.textContent).toContain("0 tracks");
   });
 
+  it("shows one error state, with Retry, when the In library tracks fail to load", async () => {
+    const ref = artist("local-failed", "Chavela Vargas");
+    const loadPage = vi.fn()
+      .mockRejectedValueOnce(new Error("boom"))
+      .mockResolvedValue({ items: [], total: 0, limit: 200, offset: 0, sortAvailability: { sourceOrder: true } });
+    const target = render({ initialArtistRef: ref.artist, initialSection: "local", getArtistProfile: async () => profile(ref), onLoadLocalAssetsPage: loadPage });
+    await settle();
+    expect(target.textContent).toContain("This artist's library tracks are unavailable.");
+    // No contradictory "0 tracks" or "none in your library" next to the error.
+    expect(target.textContent).not.toContain("None of this artist's tracks are in your library yet.");
+    expect(target.textContent).not.toContain("0 tracks");
+    [...target.querySelectorAll<HTMLButtonElement>(".notice button")].find(button => button.textContent === "Retry")!.click();
+    await settle();
+    expect(loadPage).toHaveBeenCalledTimes(2);
+    expect(target.textContent).not.toContain("This artist's library tracks are unavailable.");
+    expect(target.textContent).toContain("None of this artist's tracks are in your library yet.");
+  });
+
   it("restarts a pending Local page with profile aliases and ignores its earlier response", async () => {
     const ref = artist("local-profile-race", "Exact Local Artist");
     let finishProfile!: (value: ArtistProfile) => void;
