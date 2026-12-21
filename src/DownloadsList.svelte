@@ -40,7 +40,7 @@
   const filters = $derived({ query, source: filterState.extras.source ?? "", artist: filterState.extras.artist ?? "", album: filterState.extras.album ?? "", format: filterState.extras.format ?? "", date: (filterState.extras.date || "any") as "any" | "day" | "week" | "month" });
   let selected = $state.raw(new Set<string>());
   let selecting = $state(false);
-  let message = $state(""), failure = $state(""), loading = $state(false);
+  let message = $state(""), failure = $state(""), loading = $state(false), loadedOnce = $state(false);
   let timer: ReturnType<typeof setTimeout> | undefined;
 
   interface Operation { operationId: string; kind: string; name: string; state: string; counts: { requested?: number; completed?: number; jobFailed?: number; failed?: number } }
@@ -72,6 +72,7 @@
       total = page.total;
       if (page.facets) facets = page.facets;
       failure = "";
+      loadedOnce = true;
       void loadOperations();
     } catch (error) {
       failure = error instanceof Error ? error.message : String(error);
@@ -261,7 +262,7 @@
       {/if}
     {/each}
   </ul>
-  {#if !rows.length && !loading}<EmptyState title={status === "all" && !filters.query ? "Your queue is clear" : "No downloads match"} hint="Choose a recording, compare its sources, then start a download." />{/if}
+  {#if !rows.length && !loading && loadedOnce && !failure}<EmptyState title={status === "all" && !filters.query ? "Your queue is clear" : "No downloads match"} hint="Choose a recording, compare its sources, then start a download." />{/if}
   {#if total > items.length}<button type="button" class="download-list-more" onclick={() => void load(true)} disabled={loading}>Load more</button>{/if}
   {#if menu}<ActionSheet class="download-menu" label={`Actions for ${downloadTitle(menu.job)}`} title={downloadTitle(menu.job)} closeLabel="Close download actions" anchorRect={menu.rect} groups={rowGroups(menu.job)} onClose={() => menu = null} />{/if}
 </section>

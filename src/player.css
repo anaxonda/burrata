@@ -687,12 +687,12 @@ footer.player .player-output-volume .player-volume-control { flex: 1 1 0; }
 /* Short windows (1280x720, 900x700): the wide bar spent ~108px, 15% of the height, on a 3-line title block plus a full seek row.
    Keep the same controls but drop the state line to screen readers only (the play/pause button already shows it) and tighten the rows. */
 @media (max-height: 760px) and (min-width: 900px) {
-  footer.player[data-tier="wide"] { grid-template-rows: minmax(40px, auto) 20px auto; min-height: 0; padding-block: 3px; }
-  footer.player[data-tier="wide"] > .now-playing { min-height: 40px; padding-block: 1px; }
-  footer.player[data-tier="wide"] > .now-playing > .now-playing-open { min-height: 40px; }
-  footer.player[data-tier="wide"] .mini-art { flex-basis: 36px; width: 36px; height: 36px; }
-  footer.player[data-tier="wide"] .player-status { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
-  footer.player[data-tier="wide"] .player-scrubber { gap: 6px; }
+  footer.player[data-tier="wide"]:not(.radio-live) { grid-template-rows: minmax(40px, auto) 20px auto; min-height: 0; padding-block: 3px; }
+  footer.player[data-tier="wide"]:not(.radio-live) > .now-playing { min-height: 40px; padding-block: 1px; }
+  footer.player[data-tier="wide"]:not(.radio-live) > .now-playing > .now-playing-open { min-height: 40px; }
+  footer.player[data-tier="wide"]:not(.radio-live) .mini-art { flex-basis: 36px; width: 36px; height: 36px; }
+  footer.player[data-tier="wide"]:not(.radio-live) .player-status { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+  footer.player[data-tier="wide"]:not(.radio-live) .player-scrubber { gap: 6px; }
 }
 
 /* "Continue here" strip across the top of the bar; only while another device offers a session. It sits last so the

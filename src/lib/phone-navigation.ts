@@ -89,3 +89,9 @@ export function dropIndex(centres: number[], pointerY: number): number {
   for (const centre of centres) if (pointerY > centre) index++;
   return Math.min(index, centres.length - 1);
 }
+
+/** The section phone startup restores. An older install may have saved "downloaded"; that now opens Download activity, which has no Library home, so start on the default instead. */
+export function startupSection(): Section {
+  const saved = readSection();
+  return saved === "downloaded" ? "playlists" : saved;
+}

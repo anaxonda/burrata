@@ -11529,7 +11529,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
   let playlistSelectRequest = $state(0);
   import { edgeSwipeBack, motionKind, playPageMotion } from "./lib/phone-motion";
   import { WEB_CLIENT } from "./lib/server-version";
-  import { defaults, readSection, readTabs, savePreference, sectionIds, sectionKey, sections, tabKey, type PhoneTab, type Section } from "./lib/phone-navigation";
+  import { defaults, readSection, startupSection, readTabs, savePreference, sectionIds, sectionKey, sections, tabKey, type PhoneTab, type Section } from "./lib/phone-navigation";
   type PhoneTabId = "library" | "search" | "settings";
   let phonePlaylistFilter = $state("");
   let phoneSheetMode = $state<"more" | "playlists">("playlists");
@@ -11683,7 +11683,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
     phoneTabs = readTabs();
     untrack(() => {
       if (!capabilities().guest && !webDownloads) void refreshJobs(true);
-      phoneSection = readSection();
+      phoneSection = startupSection();
       if (launchedOnPhone && !backRoutes.length && view === "library" && !libraryBrowser.entity && libraryBrowser.tab === "tracks") {
         void openSection(phoneSection, false).then(() => { backRoutes = []; phoneHome = true; });
       }
