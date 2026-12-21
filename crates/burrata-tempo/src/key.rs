@@ -139,7 +139,7 @@ impl Default for KeyParams {
     fn default() -> Self {
         Self {
             profile: Profile::Blend,
-            harmonic_weight: 0.6,
+            harmonic_weight: 0.4,
             bass_weight: 0.5,
             estimate_tuning: true,
             min_peakiness: 1.15,
@@ -159,8 +159,8 @@ struct Peak {
 fn frame_peaks(re: &[f32], im: &[f32]) -> Vec<Peak> {
     let bin_hz = RATE / N as f64;
     let lo = (50.0 / bin_hz) as usize;
-    let hi = ((2000.0 / bin_hz) as usize).min(N / 2 - 2);
-    let mag: Vec<f32> = (0..=hi + 1).map(|k| re[k].hypot(im[k])).collect();
+    let hi = ((2000.0 / bin_hz) as usize).min(N / 2 - 3);
+    let mag: Vec<f32> = (0..=hi + 3).map(|k| re[k].hypot(im[k])).collect();
     let max = mag[lo..=hi].iter().cloned().fold(0.0f32, f32::max);
     if max <= 1e-6 {
         return Vec::new();
@@ -172,10 +172,24 @@ fn frame_peaks(re: &[f32], im: &[f32]) -> Vec<Peak> {
     if band < 0.1 * total {
         return Vec::new();
     }
-    let floor = max * 0.02;
+    let floor = max * 0.08;
     let mut peaks = Vec::new();
-    for k in lo.max(1)..=hi {
+    for k in lo.max(3)..=hi {
         if mag[k] > floor && mag[k] > mag[k - 1] && mag[k] >= mag[k + 1] {
+            // A sustained partial concentrates in the Hann main lobe. Estimate
+            // the local percussion floor from the median just outside it,
+            // ignoring an isolated neighbouring partial on either side.
+            let mut sides = [mag[k - 3], mag[k - 2], mag[k + 2], mag[k + 3]];
+            sides.sort_unstable_by(f32::total_cmp);
+            let background = 0.5 * (sides[1] + sides[2]);
+            // Broad kicks lose most of their weight even with gentler
+            // subtraction below A2, where bass partials are closely spaced.
+            let harmonic =
+                mag[k] - (if k as f64 * bin_hz < 110.0 { 1.25 } else { 1.5 }) * background;
+            if harmonic <= 0.0 {
+                continue;
+            }
+            // Interpolate the original lobe so subtraction doesn't shift pitch.
             let (a, b, c) = (
                 (mag[k - 1] + 1e-9).ln() as f64,
                 (mag[k] + 1e-9).ln() as f64,
@@ -189,7 +203,7 @@ fn frame_peaks(re: &[f32], im: &[f32]) -> Vec<Peak> {
             };
             peaks.push(Peak {
                 freq: (k as f64 + delta) * bin_hz,
-                weight: (mag[k] / max).sqrt() as f64,
+                weight: (harmonic / max).sqrt() as f64,
             });
         }
     }
@@ -401,6 +415,21 @@ mod tests {
                     * 0.1
             })
             .collect()
+    }
+
+    #[test]
+    fn tuned_chord_survives_repeated_bass_drum_hits() {
+        let offset = 2.0_f64.powf(24.0 / 1200.0);
+        let mut audio = triad_audio(&[220.0 * offset, 261.6256 * offset, 329.6276 * offset], 4.0);
+        for (i, sample) in audio.iter_mut().enumerate() {
+            let t = (i % 11025) as f64 / 22050.0;
+            // A low drum with a falling pitch and short exponential decay.
+            let phase = std::f64::consts::TAU * (73.0 * t + 0.8 * (1.0 - (-40.0 * t).exp()));
+            *sample = 0.1 * *sample + (0.8 * (-15.0 * t).exp() * phase.sin()) as f32;
+        }
+        let k = estimate_key(&audio).unwrap();
+        assert_eq!(k.name(), "Am", "{k:?}");
+        assert!((k.tuning_cents - 24.0).abs() < 4.0, "{k:?}");
     }
 
     #[test]
