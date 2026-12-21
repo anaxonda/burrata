@@ -397,6 +397,7 @@ import { compareTrackText } from "./lib/track-sort";
   let localArtistSource = $state("all");
   let localArtistLoading = $state(false);
   let localArtistError = $state("");
+  let localMatchNoticeDismissed = $state(false);
   let localArtistRequestGeneration = 0;
   let expandedEditionUrl = $state("");
   let editionByGroup = $state<Record<string, string>>({});
@@ -2304,7 +2305,7 @@ import { compareTrackText } from "./lib/track-sort";
     </div>
   {/if}
   {#if profile && profileTrackMatchFailed && section === "overview"}
-    <p class="muted" role="status">Local playback matches are unavailable.</p>
+    {#if !localMatchNoticeDismissed}<Notice>Local playback matches are unavailable.{#snippet action()}<button class="quiet" type="button" aria-label="Dismiss notice" onclick={() => { localMatchNoticeDismissed = true; }}>Dismiss</button>{/snippet}</Notice>{/if}
   {/if}
   {#if overrideError}<p role="status">Artist source changes are unavailable.</p>{/if}
   {#if bandcampTrackOrigin?.label}
@@ -2750,15 +2751,15 @@ import { compareTrackText } from "./lib/track-sort";
       activeCount={Number(localArtistAvailability !== "all") + Number(parseDurationBound(localArtistMinDuration) !== null || parseDurationBound(localArtistMaxDuration) !== null) + Number(localArtistSource !== "all")}
       onClear={() => { localArtistAvailability = "all"; localArtistMinDuration = ""; localArtistMaxDuration = ""; localArtistSource = "all"; resetLocalArtistQuery(); }} />
         </div>
-        <p class="muted">{localArtistTotal} {localArtistTotal === 1 ? "track" : "tracks"}</p>
-        {#if localArtistError}<Notice kind="error">This artist's library tracks are unavailable.</Notice>{/if}
+        {#if localArtistError}<Notice kind="error">This artist's library tracks are unavailable.{#snippet action()}<button class="quiet" type="button" onclick={() => void loadLocalArtistPage(false)}>Retry</button>{/snippet}</Notice>
+        {:else}<p class="muted">{localArtistTotal} {localArtistTotal === 1 ? "track" : "tracks"}</p>{/if}
         {#if localArtistLoading}<p class="muted" role="status">Loading this artist's tracks…</p>{/if}
       {/if}
       <TrackList {showProviderCounts} showLibraryStatus presentation="playlist" scrollContainer={pageElement} tracks={visibleLocalArtistTracks} isCurrentRow={playingTrack ? (_, index) => visibleLocalArtistOccurrences[index]?.sourceIndex === currentLocalArtistIndex : undefined} selectionContext={`artist-local:${selectedArtist?.artist.provider}:${selectedArtist?.artist.id}:${onLoadLocalAssetsPage ? "paged" : "fallback"}`} selectionKeys={visibleLocalArtistOccurrences.map(row => String(row.sourceIndex))} selectionTracks={onLoadLocalAssetsPage ? localArtistTracks : localTracks} selectionTrackKeys={(onLoadLocalAssetsPage ? localArtistTracks : localTracks).map((_, index) => String(index))} listLabel="Local artist recordings" meta={track => libraryOriginLabel(track.provider)} onPlay={(track, displayed, index) => {
         if (!onPlayLocalView?.(track, localArtistPageRequest(0), false)) return onPlayTrack?.(track, displayed, index);
       }} onDownload={onDownloadTrack} onFavorite={onFavoriteTrack} onNext={track => onQueueTracks?.([track], "next")} onQueue={track => onQueueTracks?.([track], "append")} onPlaylist={onAddTrackToPlaylist} {onAddSelectedToPlaylist} onQueueSelected={onQueueTracks ? items => onQueueTracks(items, "append") : undefined} onArtist={navigateTrackArtist} onAlbum={onTrackAlbum} onContext={onTrackContext} {playingTrack} {bufferingTrack} {playingTrackId} {bufferingTrackId} {paused} />
       {#if onLoadLocalAssetsPage && localArtistTracks.length < localArtistTotal}<button class="secondary" use:autoPage={{key:`${selectedArtist?.artist.id}:${localArtistTracks.length}`,enabled:!localArtistLoading,onMore:()=>loadLocalArtistPage(true)}} disabled={localArtistLoading} onclick={() => void loadLocalArtistPage(true)}>Load more tracks</button>{/if}
-      {#if !visibleLocalArtistTracks.length && !localArtistLoading}<p class="muted">None of this artist's tracks are in your library yet.</p>{/if}
+      {#if !visibleLocalArtistTracks.length && !localArtistLoading && !localArtistError}<p class="muted">None of this artist's tracks are in your library yet.</p>{/if}
     {/if}
   {/if}
 
