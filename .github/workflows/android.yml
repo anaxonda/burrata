@@ -81,6 +81,8 @@ jobs:
           echo "ANDROID_NDK_HOME=$ANDROID_HOME/ndk/$NDK_VERSION" >> "$GITHUB_ENV"
       - name: Test APK inventory checks
         run: python3 -m unittest discover -s scripts/android -p test_check_apk_inventory.py
+      - name: Test APK JNI check
+        run: python3 -m unittest discover -s scripts/release -p test_check_apk_jni.py
       - run: npm ci
       - run: npm run build
       # Native helpers are not in git: build once, cache by recipe and source.
@@ -188,6 +190,8 @@ jobs:
               exit 1
             fi
             python3 scripts/android/check-apk-inventory.py "$apk"
+            # R8 must not strip the Kotlin methods Rust calls by name.
+            python3 scripts/release/check-apk-jni.py "$apk" --dexdump "$ANDROID_HOME/build-tools/36.0.0/dexdump"
             "${APKSIGNER%/*}/zipalign" -c -P 16 4 "$apk"
             cp -- "$apk" "$target"
           done
