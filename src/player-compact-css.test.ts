@@ -1,3 +1,4 @@
+// @ts-expect-error node types are not in the frontend tsconfig; the test reads source files as text.
 import { readFileSync } from "node:fs";
 import { expect, it } from "vitest";
 
