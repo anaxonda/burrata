@@ -309,3 +309,16 @@ describe("ReleaseSetup", () => {
     expect(callMock.mock.calls.some(([command]) => command === "youtube_support_update")).toBe(false);
   });
 });
+
+// Regression: the daemon's setup has no `browser`; reading it threw and left "Loading setup…" on screen.
+describe("ReleaseSetup in a web client", () => {
+  it("shows neither the browser companion nor an endless loading line", async () => {
+    callMock.mockImplementation(async (command: string) => {
+      if (command === "get_release_setup") return { setupComplete: true, radioRecognition: false };
+      throw new Error(`Unexpected command ${command}`);
+    });
+    const target = render({ category: "connections" }); await settle();
+    expect(target.textContent).not.toContain("Browser companion");
+    expect(target.textContent).not.toContain("Loading setup");
+  });
+});

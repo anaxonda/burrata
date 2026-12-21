@@ -152,7 +152,6 @@ export const PARITY_EXACT_TOOLS = [
   "get_playlist_preferences",
   "get_radio_playlist_option",
   "get_radio_song_track",
-  "get_relocate_assets_undo",
   "get_remote_playlist_import_job",
   "get_slskd_search",
   "get_slskd_shares",
@@ -236,6 +235,8 @@ export const PARITY_COMMAND_TOOLS: Readonly<Record<string, ToolMapping>> = Objec
   save_library_tracks: exact("save_library_tracks"),
 
   // A radio song resolves to its catalog recording; the server uses a stored id or the visible names.
+  // The daemon wraps the optional summary ({undo}); the app expects the summary or null.
+  get_relocate_assets_undo: adapted("get_relocate_assets_undo", undefined, field("undo")),
   complete_release_setup: adapted("complete_release_setup", (a) => ({ radioRecognition: a.radioRecognition })),
   identify_radio_station: adapted("identify_radio_station", (a) => ({ stationId: a.stationId })),
   get_current_youtube_transcript: adapted("load_youtube_transcript", (a) => ({ videoId: a.videoId })),

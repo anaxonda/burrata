@@ -262,7 +262,7 @@
   }
   const canPickFolder = $derived(supports("choose_directory_browser_root") || androidFolderPickerAvailable());
   let androidImportNote = $state("");
-  const canAddByPath = $derived(!supports("choose_directory_browser_root") && supports("add_directory_browser_root"));
+  const canAddByPath = $derived(!canPickFolder && supports("add_directory_browser_root"));
 
   // Folders index themselves into the library: a pass starts when a folder is added and when it is opened
   // (a cheap diff), and this line only reports it. There is no import step and no button.

@@ -238,6 +238,8 @@
 .app-shell.phone .search-toolbar.phone-sheet-open select { width: 100%; max-width: none; min-height: 48px; box-sizing: border-box; }
 .app-shell.phone .table-tools.phone-sheet-open label,
 .app-shell.phone .search-toolbar.phone-sheet-open label { display: flex; flex-direction: row; text-align: left; align-items: center; justify-content: space-between; gap: 12px; min-height: 48px; }
+/* A checkbox stays beside its own words. */
+.app-shell.phone .search-toolbar.phone-sheet-open label.continue-setting { justify-content: flex-start; }
 .app-shell.phone .table-tools.phone-sheet-open label > select,
 .app-shell.phone .search-toolbar.phone-sheet-open label > select { flex: 1 1 auto; width: auto; }
 .app-shell.phone .table-tools.phone-sheet-open input[type="checkbox"],
@@ -941,6 +943,11 @@ html:has(.app-shell.phone) { -webkit-text-size-adjust: 100%; text-size-adjust: 1
 /* An album caption without a link is plain text: as a flex container it clipped mid-word, as a block it ends in an ellipsis. */
 .app-shell.phone .track-list-viewport li .track-subtitle > .album:not(:has(> .album-link)) { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .app-shell.phone .shared-track-list .track-subtitle > .album { display: block; }
+/* With nothing after it, the album is the last span: it must still give way, or the row edge cuts it mid-letter. */
+.app-shell.phone .shared-track-list .track-subtitle > span.album:last-of-type { flex: 0 1 auto; max-width: none; }
+/* A classical row has many short parts; shrinking each one left only initials. One line, cut once at the end. */
+.app-shell.phone .track-list-viewport li .track-subtitle:has(> .classical-movement) { display: block; }
+.app-shell.phone .track-list-viewport li .track-subtitle:has(> .classical-movement) > :is(span, .artist-link) { display: inline; max-width: none; overflow: visible; }
 .app-shell.phone .library-browser .phone-list-tools .list-filter { flex: 1 1 auto; }
 .app-shell.phone .library-browser .phone-list-tools .list-filter input { min-height: 44px; }
 .app-shell.phone .library-browser .phone-list-tools .list-filter-close,
@@ -949,6 +956,9 @@ html:has(.app-shell.phone) { -webkit-text-size-adjust: 100%; text-size-adjust: 1
 
 /* Settings → Tab bar opens as its own page: nothing else of Settings shows while it is open. */
 .app-shell.phone .settings.tab-page > :not(.phone-tab-page) { display: none; }
+/* A phone shows the category list and a category as separate pages: never the desktop's two columns, even in landscape. */
+.app-shell.phone .settings-layout { grid-template-columns: minmax(0, 1fr); }
+.app-shell.phone .settings-side { position: static; }
 .app-shell.phone .phone-tab-open { min-height: 44px; padding: 0 14px; white-space: nowrap; }
 
 /* The station name in Now Playing opens the station page: a plain-text link like the artist and album links. */
@@ -1211,17 +1221,20 @@ html:has(.app-shell.phone) { -webkit-text-size-adjust: 100%; text-size-adjust: 1
 .app-shell.phone .phone-downloads-saved { min-height: 40px; padding: 0 12px; }
 
 /* One page-header rule on phone: "← Title" on the first line (the title was screen-reader-only on list pages), the filter / sort / options row below it. */
-.app-shell.phone :is(.phone-list-filter-with-actions, .list-header, .library-filter-bar, .album-filter-bar, .artist-list-controls, .controls, .mobile-list-prelude, .phone-playlists-header):has(> .mobile-list-title):has(> .mobile-list-back) { flex-wrap: wrap; row-gap: 0; }
-.app-shell.phone :is(.phone-list-filter-with-actions, .list-header, .library-filter-bar, .album-filter-bar, .artist-list-controls, .controls, .mobile-list-prelude, .phone-playlists-header):has(> .mobile-list-title) > .mobile-list-back { order: -3; }
+.app-shell.phone :is(.phone-list-filter-with-actions, .list-header, .library-filter-bar, .album-filter-bar, .artist-list-controls, .controls, .mobile-list-prelude, .phone-playlists-header, .history-filters):has(> .mobile-list-title):has(> .mobile-list-back) { flex-wrap: wrap; row-gap: 0; }
+.app-shell.phone :is(.phone-list-filter-with-actions, .list-header, .library-filter-bar, .album-filter-bar, .artist-list-controls, .controls, .mobile-list-prelude, .phone-playlists-header, .history-filters):has(> .mobile-list-title) > .mobile-list-back { order: -3; }
 .app-shell.phone .mobile-list-title { flex: 1 0 calc(100% - 60px); min-width: 0; order: -2; margin: 0; padding: 0; font-size: 20px; font-weight: 700; line-height: 44px; }
 .app-shell.phone .list-header:has(> .mobile-list-title) > .list-header-filter { flex: 1 1 0; min-width: 0; }
+/* History's filter is one whole list header inside the bar: it takes the second line. */
+.app-shell.phone .history-filters > .list-header { flex-basis: 100%; }
 /* Landscape phone: back arrow, page title and the filter row share one line (the 44px title row cost a whole list row of 390px). */
 @media (orientation: landscape) and (max-height: PHONE_SHORT_MAX_HEIGHT) {
-  .app-shell.phone :is(.phone-list-filter-with-actions, .list-header, .library-filter-bar, .album-filter-bar, .artist-list-controls, .controls, .mobile-list-prelude, .phone-playlists-header):has(> .mobile-list-title):has(> .mobile-list-back) { flex-wrap: nowrap; }
+  .app-shell.phone :is(.phone-list-filter-with-actions, .list-header, .library-filter-bar, .album-filter-bar, .artist-list-controls, .controls, .mobile-list-prelude, .phone-playlists-header, .history-filters):has(> .mobile-list-title):has(> .mobile-list-back) { flex-wrap: nowrap; }
   /* The left rail already has Settings; do not repeat the gear in the Library home header. */
   .app-shell.phone:not(.phone-np) .phone-home-settings { display: none; }
   .app-shell.phone .mobile-list-title { flex: 0 1 auto; max-width: 30%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 18px; }
-  .app-shell.phone :is(.phone-list-filter-with-actions, .library-filter-bar, .album-filter-bar, .artist-list-controls, .controls, .mobile-list-prelude, .phone-playlists-header):has(> .mobile-list-title) > :is(.list-header, .list-header-filter, .list-header-wrap) { flex: 1 1 0; min-width: 0; }
+  .app-shell.phone :is(.phone-list-filter-with-actions, .library-filter-bar, .album-filter-bar, .artist-list-controls, .controls, .mobile-list-prelude, .phone-playlists-header, .history-filters):has(> .mobile-list-title) > :is(.list-header, .list-header-filter, .list-header-wrap) { flex: 1 1 0; min-width: 0; }
+  .app-shell.phone .history-filters > .list-header { flex-basis: 0; }
 }
 
 /* Playlists page: every group heading (your sections, folders, sources) reads the same, "+ Section" is a real 44px control, rows are flat. */

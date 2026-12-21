@@ -785,3 +785,14 @@ describe("PlayingInfo library copy", () => {
     expect(target.querySelector('[data-testid="library-copy-note"]')).toBeNull();
   });
 });
+
+it("says NOW PLAYING only for the track in the player", async () => {
+  const track: Track = { id: "t", provider: "local", title: "Song", artist: "Artist", sourceUrl: "" } as Track;
+  const other = render(track, { current: false });
+  await tick();
+  expect(other.querySelector("header .eyebrow")).toBeNull();
+  destroy?.(); destroy = undefined;
+  const playing = render(track);
+  await tick();
+  expect(playing.querySelector("header .eyebrow")?.textContent).toBe("NOW PLAYING");
+});

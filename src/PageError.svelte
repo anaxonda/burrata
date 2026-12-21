@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { cleanErrorText } from "./lib/not-shared";
   /** The one page-level error: an inline message box with an optional Retry. Transient errors use the toast above the player bar instead. */
   let { message, detail = "", onRetry, retryLabel = "Retry", class: className = "" }: {
     message: string; detail?: string; onRetry?: () => void; retryLabel?: string; class?: string;
@@ -7,7 +8,7 @@
 
 <div class={`page-error ${className}`.trim()} role="alert">
   <svg class="page-error-icon" viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><circle cx="12" cy="12" r="9" /><path d="M12 7.5v5.5M12 16.5h.01" /></svg>
-  <div class="page-error-text"><span class="page-error-message">{message}</span>{#if detail}<span class="page-error-detail">{detail}</span>{/if}</div>
+  <div class="page-error-text"><span class="page-error-message">{cleanErrorText(message)}</span>{#if detail}<span class="page-error-detail">{cleanErrorText(detail)}</span>{/if}</div>
   {#if onRetry}<button type="button" class="page-error-retry" onclick={onRetry}>{retryLabel}</button>{/if}
 </div>
 

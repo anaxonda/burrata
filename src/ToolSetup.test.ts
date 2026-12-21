@@ -3,7 +3,8 @@
 import { mount, tick, unmount } from "../node_modules/svelte/src/index-client.js";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
-vi.mock("./lib/api", () => ({ call: vi.fn(), desktop: () => true }));
+const caps = vi.hoisted(() => ({ tauri: true }));
+vi.mock("./lib/api", () => ({ call: vi.fn(), desktop: () => true, capabilities: () => caps }));
 // @ts-expect-error Match the browser runtime used by the direct import above.
 vi.mock("svelte", async () => await import("../node_modules/svelte/src/index-client.js"));
 import ToolSetup from "./ToolSetup.svelte";
@@ -15,7 +16,7 @@ const settings: Settings = {
 };
 const dependencies: Dependency[] = [];
 let destroy: (() => void) | undefined;
-afterEach(() => { destroy?.(); destroy = undefined; document.body.innerHTML = ""; });
+afterEach(() => { caps.tauri = true; destroy?.(); destroy = undefined; document.body.innerHTML = ""; });
 async function settle() { await tick(); }
 function render(onChange: (value: Settings) => void) {
   const target = document.createElement("div"); document.body.append(target);
@@ -24,6 +25,17 @@ function render(onChange: (value: Settings) => void) {
 }
 
 describe("Included tools summary", () => {
+  // Regression: a web client's get_settings carries no host paths, and reading them blanked Troubleshooting.
+  it("renders without tool paths and hides the path editor outside the desktop app", async () => {
+    caps.tauri = false;
+    const stripped = { theme: "dark" } as unknown as Settings;
+    const target = document.createElement("div"); document.body.append(target);
+    const instance = mount(ToolSetup, { target, props: { settings: stripped, dependencies, onChange: vi.fn(), onCheck: vi.fn(), onSave: vi.fn() } });
+    destroy = () => unmount(instance); await settle();
+    expect(target.querySelector(".tool-summary")).not.toBeNull();
+    expect(target.querySelector(".custom-paths")).toBeNull();
+  });
+
   it("shows unchecked tools and keeps advanced controls collapsed", async () => {
     const onCheck = vi.fn();
     const target = document.createElement("div"); document.body.append(target);

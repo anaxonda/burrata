@@ -2255,7 +2255,7 @@
         onfocus={() => { searchInputFocused = true; if (!text.trim() && searchHistory.length) searchHistoryOpen = true; }}
         onblur={closeSearchPopupsOnBlur} onkeydown={handleSearchInputKeys} bind:value={text} oninput={updateSearchInput}
         oncompositionend={(event) => scheduleArtistSuggestions(event.currentTarget.value)}
-        placeholder="Track, artist, album, video or set" />
+        placeholder={phone ? "Songs, artists, albums" : "Track, artist, album, video or set"} />
       {#if artistSuggestions.length}
         <ul id="artist-search-suggestions" class="artist-search-suggestions dropdown-menu" role="listbox" aria-label="Artist suggestions">
           {#each artistSuggestions as result, index}
@@ -2455,12 +2455,12 @@
               ...(Array.isArray(albumArtwork) ? albumArtwork.slice(0, 6) : []),
               row.kind === "album" ? musicBrainzCover(row.url) : null])}
             {@const ownershipRelease = row.kind === "album" ? rowAlbum(row) : null}
-            {@const phoneRowKind = phone && !track && (row.kind === "album" || row.kind === "artist")}
+            {@const phoneRowKind = phone && !track && ["album", "artist", "playlist", "profile", "channel"].includes(row.kind)}
             <article class="result-row" use:observeOwnershipCard={ownershipRelease ? { key: ownershipRelease.sourceUrl, observe: ownershipVisibility.observe } : undefined} data-merged-row-key={mergedMode ? resultKey(row) : undefined} onfocusin={() => noteMergedFocus(row)} use:observeMusicBrainzArtwork={row} class:expanded={expanded[identity(row)]} oncontextmenu={track && onContext ? (event) => { event.preventDefault(); openResultActions(track, row, event); } : (event) => openAlbumSourceMenu(row, event)}>
               <div class="result-main">
                 {#if mergedMode && artistGrouping.leads.has(identity(row))}<p class="possible-artist-label">Possibly the same artist</p>{/if}
                 {#if phoneRowKind}{@const release = row.kind === "album" ? rowAlbum(row) : null}
-                  <ListRow title={row.title} round={row.kind === "artist"} offline={release ? albumOwnership.label(release.sourceUrl) ?? "" : ""} device={(row as { device?: string | null }).device ?? ""}
+                  <ListRow title={row.title} round={["artist", "profile", "channel"].includes(row.kind)} offline={release ? albumOwnership.label(release.sourceUrl) ?? "" : ""} device={(row as { device?: string | null }).device ?? ""}
                     subtitle={[release?.credits.length ? release.credits.map(credit => credit.name).join(", ") : row.subtitle, providerName, dateLabel].filter(Boolean).join(" · ")}
                     label={nonTrackAction(row) ? `${nonTrackAction(row)}: ${row.title}` : row.title} onclick={() => openNonTrackResult(row)} oncontextmenu={event => { if (hasSourceMenu(row)) openAlbumSourceMenu(row, event as MouseEvent & { currentTarget: HTMLElement }); }}>
                     {#snippet art()}{#if artwork.length}<ArtworkImage urls={artwork} />{:else}{row.kind === "artist" ? "♪" : "▤"}{/if}{/snippet}
@@ -2597,6 +2597,8 @@
   .search-tail { flex:0 0 1px }
   .search-content { display:flex; flex:1; flex-direction:column; gap:inherit; min-height:0; overflow-y:auto; overflow-x:hidden; padding-inline:var(--search-inline-inset); }
   .search-content .results-text-filter.sticky-toolbar { top:var(--search-form-height); }
+  /* The recent-searches and suggestion lists hang over the sticky results filter, which shares the form's sticky level. */
+  .search-content > .search-form:focus-within { z-index:8; }
   .search-content > .desktop-search-form, .search-content .results-text-filter:not(.phone-results-filter) {
     margin-inline:calc(-1 * var(--search-inline-inset)); padding-inline:var(--search-inline-inset);
   }

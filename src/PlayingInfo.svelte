@@ -75,6 +75,7 @@ import { playingSourceNote } from "./lib/playing-source";
     onRadio,
     radioBusy = false,
     docked = false,
+    current = true,
     activeChapter = "",
     onPlay,
     onMoreInfo,
@@ -138,6 +139,8 @@ import { playingSourceNote } from "./lib/playing-source";
     onRadio?: () => void;
     radioBusy?: boolean;
     docked?: boolean;
+    /** False when the shown track is not the one in the player. */
+    current?: boolean;
     activeChapter?: string;
     onPlay?: () => void;
     onMoreInfo?: () => void;
@@ -417,7 +420,7 @@ import { playingSourceNote } from "./lib/playing-source";
     <!-- svelte-ignore a11y_no_noninteractive_tabindex, a11y_no_noninteractive_element_interactions (Focusable window splitter provides keyboard resizing.) -->
     <div tabindex="0" class="panel-resize" role="separator" aria-label="Resize information panel" aria-orientation="vertical" aria-valuemin="280" aria-valuemax="420" aria-valuenow={Math.max(280, Math.min(420, panelWidth))} onpointerdown={resizePanel} onkeydown={(event) => { if (event.key === "ArrowLeft") { event.preventDefault(); onPanelWidthChange?.(Math.min(420, panelWidth + 10)); } else if (event.key === "ArrowRight") { event.preventDefault(); onPanelWidthChange?.(Math.max(280, panelWidth - 10)); } }}></div>{/if}
     <header>
-      <div><span class="eyebrow">NOW PLAYING</span><strong>Track info</strong></div>
+      <div>{#if current}<span class="eyebrow">NOW PLAYING</span>{/if}<strong>Track info</strong></div>
       <button class="close icon-button" aria-label="Close playing track information" onclick={onClose}>✕</button>
     </header>
     <div class="track-hero">

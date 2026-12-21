@@ -6057,29 +6057,38 @@ fn discogs_credit_values(
                     .unwrap_or(default_role)
                     .to_owned(),
                 credited_as: Some(name),
-                join_phrase: item["join"].as_str().map(str::to_owned),
+                join_phrase: item["join"].as_str().map(spaced_discogs_join),
                 source_url: source_url.to_owned(),
             })
         })
         .collect()
 }
 
+/// Discogs sends the bare joining word ("Feat", "&", ",") without the spaces around it.
+fn spaced_discogs_join(join: &str) -> String {
+    match join.trim() {
+        "" => String::new(),
+        "," => ", ".into(),
+        word => format!(" {word} "),
+    }
+}
+
 fn format_discogs_credits(credits: &[ArtistCredit]) -> String {
-    credits
-        .iter()
-        .filter(|credit| {
-            credit.role.eq_ignore_ascii_case("artist")
-                || credit.role.eq_ignore_ascii_case("main artist")
-                || credit.role.eq_ignore_ascii_case("main")
-        })
-        .map(|credit| {
-            format!(
-                "{}{}",
-                credit.name,
-                credit.join_phrase.as_deref().unwrap_or("")
-            )
-        })
-        .collect::<String>()
+    let main = credits.iter().filter(|credit| {
+        credit.role.eq_ignore_ascii_case("artist")
+            || credit.role.eq_ignore_ascii_case("main artist")
+            || credit.role.eq_ignore_ascii_case("main")
+    });
+    let mut name = String::new();
+    let mut join = None;
+    for credit in main {
+        if !name.is_empty() {
+            name.push_str(join.filter(|join| !str::is_empty(join)).unwrap_or(", "));
+        }
+        name.push_str(&credit.name);
+        join = credit.join_phrase.as_deref();
+    }
+    name
 }
 
 fn discogs_duration(value: Option<&str>) -> Option<f64> {
@@ -8829,6 +8838,23 @@ impl crate::artist_artwork_chain::ArtworkSteps for ServiceArtworkSteps<'_> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn discogs_joining_words_keep_their_spaces() {
+        let credits = discogs_credit_values(
+            &json!([
+                {"name":"Thom Yorke","join":"Feat"},
+                {"name":"Radiohead","join":","},
+                {"name":"Nils Frahm","join":""},
+                {"name":"Burial","join":""},
+            ]),
+            "https://www.discogs.com/release/1",
+            "Artist",
+        );
+        assert_eq!(
+            format_discogs_credits(&credits),
+            "Thom Yorke Feat Radiohead, Nils Frahm, Burial"
+        );
+    }
 
     #[test]
     fn plain_musicbrainz_artist_queries_also_search_exact_aliases() {

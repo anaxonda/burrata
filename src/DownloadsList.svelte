@@ -274,6 +274,10 @@
   .download-list-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
   :global(.download-list-count) { flex: 1; }
   .download-list-note { color: var(--muted); font-size: 12px; margin: 0; }
+  /* Phone: the count on its own line, then the actions as equal halves instead of a ragged stack. */
+  :global(.app-shell.phone) .download-list-bar { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  :global(.app-shell.phone .download-list-count) { grid-column: 1 / -1; }
+  :global(.app-shell.phone) .download-list-bar button { min-width: 0; white-space: normal; }
   .download-rows { display: grid; gap: 2px; margin: 0; padding: 0; list-style: none; }
   .download-row-status { font-size: 12px; font-weight: 600; }
   .download-row-status[data-status="failed"], .download-row-status[data-status="missing"] { color: #d14; }

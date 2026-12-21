@@ -20,6 +20,8 @@ export function notSharedMessage(tool: string): string {
 
 /** A failure to show to people: no "WebCallError:" / "Error:" class prefix, ever. */
 export function cleanErrorText(text: string): string {
+  // The Android shell's Java side failed: the exception text means nothing to the person.
+  if (/Java exception was thrown/i.test(text)) return "Android could not do that. Restart Burrata and try again.";
   return text.replace(/(?:^|(?<=\s))(?:Web[A-Za-z]*Error|TypeError|Error)\s*:\s*/g, "").trim();
 }
 

@@ -36,3 +36,9 @@ it("renders the one empty state with an icon, one line and a hint; icon can be t
   await tick();
   expect(document.querySelector(".empty-icon")).toBeNull();
 });
+
+it("never shows a raw exception", async () => {
+  component = mount(PageError, { target: document.body, props: { message: "WebCallError: Java exception was thrown" } });
+  await tick();
+  expect(document.querySelector(".page-error-message")?.textContent).toBe("Android could not do that. Restart Burrata and try again.");
+});

@@ -236,15 +236,15 @@
 {#snippet browserCompanion()}
       <div class="intro-row"><p>Import charts and playlists from your browser.</p><InfoPopover label="About the browser companion">Burrata reads pages only when you use the extension; it does not read cookies or logins.</InfoPopover></div>
       <p role="status">{browserCompanionStatus(browserStatus)}</p>
-      {#if setup?.browser.browsers.length}
+      {#if setup?.browser?.browsers.length}
         <div class="browser-list">{#each setup.browser.browsers as item (item.browser)}
           <div class="browser-row"><div><strong>{browserLabel(item.browser)}</strong><small>{item.installed ? "Browser host registered" : "Browser host not registered"}</small></div></div>
         {/each}</div>
       {:else}<p class="muted">No supported browsers were detected.</p>{/if}
-      <div class="browser-actions"><button disabled={!!browserBusy.all} onclick={() => void updateBrowserHost(false)}>{browserBusy.all ? "Working…" : "Connect browser companion"}</button><button class="quiet" disabled={!!browserBusy.all || !setup?.browser.browsers.some((item) => item.installed)} onclick={() => void updateBrowserHost(true)}>Disconnect browser companion</button></div>
+      <div class="browser-actions"><button disabled={!!browserBusy.all} onclick={() => void updateBrowserHost(false)}>{browserBusy.all ? "Working…" : "Connect browser companion"}</button><button class="quiet" disabled={!!browserBusy.all || !setup?.browser?.browsers.some((item) => item.installed)} onclick={() => void updateBrowserHost(true)}>Disconnect browser companion</button></div>
       <details><summary>Install the browser extension</summary>
         <p>For Chromium browsers, open Extensions, enable developer mode, then choose “Load unpacked” and select the Burrata extension folder. For Firefox, install the signed XPI from Burrata releases.</p>
-        {#if setup?.toolPaths.length}<ul class="paths">{#each setup.toolPaths as tool (tool.name)}<li><strong>{tool.name}</strong><code>{tool.path}</code><small>{tool.origin}</small></li>{/each}</ul>{/if}
+        {#if setup?.toolPaths?.length}<ul class="paths">{#each setup.toolPaths as tool (tool.name)}<li><strong>{tool.name}</strong><code>{tool.path}</code><small>{tool.origin}</small></li>{/each}</ul>{/if}
         <button onclick={() => void openUrl("https://github.com/anaxonda/burrata/releases")}>Open Burrata releases ↗</button>
       </details>
 {/snippet}
@@ -322,6 +322,8 @@
   {#if radioRecognition && setup?.recognizerAvailable === false}<p class="release-setup-note" id="radio-recognizer-missing">Song recognition is turned on, but the SongRec recognizer is not installed on the device that listens to the stream, so radio songs cannot be identified yet.</p>{/if}
   {#if error && !loading}<p class="release-setup-error" role="alert">{error}</p>{/if}
 {:else if !onboarding && (category === "integrations" || category === "connections")}
+  <!-- The daemon's setup carries no browser host or assistant command: a web client (the phone included) can set up neither. -->
+  {#if !setup || setup.browser}
   <SettingsDisclosure class="release-setup" headingId="browser-companion-title" title="Browser companion">
     {#if loading}<p role="status">Loading setup…</p>
     {:else if error && !setup}<p role="alert">{error}</p>
@@ -334,6 +336,7 @@
     {#if error && setup}<p role="alert">{error}</p>{/if}
     {#if message}<p role="status">{message}</p>{/if}
   </SettingsDisclosure>
+  {/if}
 {:else if !onboarding && category === "advanced"}
   <SettingsDisclosure class="release-setup" headingId="release-setup-title" title="YouTube playback (yt-dlp)">
     {#if loading}<p role="status">Loading setup…</p>
@@ -373,7 +376,7 @@
       </section>
     {/if}
 
-    {#if category === "all"}<section class="tool-section" aria-label="Browser companion">
+    {#if category === "all" && (!setup || setup.browser)}<section class="tool-section" aria-label="Browser companion">
       <h3 id="browser-title">Browser companion</h3>
       {@render browserCompanion()}
       {#if setup?.mcpCommand?.length}<details><summary>MCP command</summary><p>Use this command to connect Burrata tools to an MCP-compatible client.</p><code class="command">{setup.mcpCommand.join(" ")}</code></details>{/if}
