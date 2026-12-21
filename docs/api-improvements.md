@@ -487,3 +487,8 @@ Set the download daemon's music directory to the existing music library before e
 ## Stream look-ahead demand (claude-ahead-gate, 2026-12-20)
 - [playback] `set_waveform_demand {active, clientId?}` is a lease (45 s, clients renew about every 20 s), so the host cannot tell which view (playbar waveform, beat grid, beat effects) asked. A `get_playback_analysis_status` read with look-ahead state (parked/running/complete, PCM bytes held) would make the gate observable without log reading.
 - [settings] The "Analyze streams ahead" preference is `analyzeStreamsAhead` in `get_settings`/`update_settings`; it applies from the next track, not to a look-ahead already running.
+
+## Guest resource limits (2026-12-20)
+
+- Guest tool admission uses the existing RATE_LIMITED error. A future optional retry delay would let clients back off until the current window ends. A concurrency refusal has no predictable retry time.
+- EventScope supplies filtering and revocation behavior. A stable opaque guest identifier would let the event router allocate per-guest slots within its shared stream cap without retaining credentials.
