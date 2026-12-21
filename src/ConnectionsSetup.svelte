@@ -245,7 +245,7 @@
     <label class="check"><input type="checkbox" bind:checked={clear.lastfm} /> Remove saved Last.fm key</label>
     <button onclick={() => void guide("https://www.last.fm/api/account/create")}>Get a Last.fm API key ↗</button>
   </details>
-  <details id="acoustid-connection"><summary>AcoustID{#if status} · {status.acoustidBuiltinKeyAvailable && !status.acoustidCredential?.present ? "Built-in application key" : credentialLabel(status.acoustidCredential)}{/if}</summary>
+  <details id="acoustid-connection"><summary>AcoustID{status ? ` · ${status.acoustidBuiltinKeyAvailable && !status.acoustidCredential?.present ? "Built-in application key" : credentialLabel(status.acoustidCredential)}` : ""}</summary>
     <div class="connection-intro"><p>Identify new downloads by audio fingerprint.</p><InfoPopover label="About AcoustID">Burrata generates fingerprints locally and looks them up online. {#if status} {status.acoustidBuiltinKeyAvailable ? "This build includes an application key. You can use your own instead." : "Enter an AcoustID application key to enable lookups."}{/if}</InfoPopover></div>
     <SettingRow label="Use AcoustID recognition"><input type="checkbox" class="setting-switch" role="switch" bind:checked={config.acoustidEnabled} /></SettingRow>
     <label>Application key<input aria-label="AcoustID application key" type="password" autocomplete="off" bind:value={acoustidKey} placeholder={status?.acoustidCredential?.present ? "Leave blank to keep saved key" : status?.acoustidBuiltinKeyAvailable ? "Leave blank to use the built-in key" : "AcoustID application key"} /></label>
