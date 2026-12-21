@@ -44,6 +44,7 @@ pub mod recording_filename;
 pub mod recording_identity;
 pub mod recording_match;
 pub mod recording_match_aliases;
+pub mod release_date;
 pub mod relocate_log;
 pub mod rt;
 pub mod safe_copy;

@@ -2265,7 +2265,7 @@ impl Store {
         } else {
             format!("(?4='__saved__' AND (json_extract(e.payload,'$.explicitlySaved')=1 OR EXISTS(SELECT 1 {saved_members})))")
         };
-        let filter = format!("e.kind=?1 {grouping_filter} AND ({text_match} {search_sources}) AND (?3 IS NULL OR EXISTS(SELECT 1 FROM library_artist_albums membership WHERE membership.artist_id=?3 AND membership.album_id=e.id)) AND (?4 IS NULL OR {source_condition}) AND (?5 IS NULL OR substr(COALESCE(json_extract(e.payload,'$.releaseDate'),''),1,4)=?5) AND (?6 IS NULL OR {source_filter})");
+        let filter = format!("e.kind=?1 {grouping_filter} AND ({text_match} {search_sources}) AND (?3 IS NULL OR EXISTS(SELECT 1 FROM library_artist_albums membership WHERE membership.artist_id=?3 AND membership.album_id=e.id)) AND (?4 IS NULL OR {source_condition}) AND (?5 IS NULL OR substr(release_date_iso(json_extract(e.payload,'$.releaseDate')),1,4)=?5) AND (?6 IS NULL OR {source_filter})");
         let year = year
             .filter(|value| value.len() == 4 && value.bytes().all(|byte| byte.is_ascii_digit()));
         let track_count = if source == Some("__saved__") {
@@ -2282,7 +2282,7 @@ impl Store {
         };
         let order = match sort {
             "artist" => "COALESCE(json_extract(e.payload,'$.artist'),'') COLLATE TRACK_TEXT",
-            "year" => "COALESCE(json_extract(e.payload,'$.releaseDate'),'')",
+            "year" => "release_date_iso(json_extract(e.payload,'$.releaseDate'))",
             "source" => &sort_source,
             "tracks" => &track_count,
             _ => "COALESCE(json_extract(e.payload,'$.name'),'') COLLATE TRACK_TEXT",
@@ -4370,6 +4370,48 @@ mod tests {
                 .total,
             1
         );
+    }
+
+    #[test]
+    fn year_filter_and_sort_read_written_provider_dates_saved_earlier() {
+        let (_dir, store) = db();
+        for (id, date) in [
+            ("older", "27 May 2016 00:00:00 GMT"),
+            ("newer", "21 Oct 2022 00:00:00 GMT"),
+        ] {
+            let mut row = track(id);
+            row.album = Some(id.into());
+            row.release_date = Some(date.into());
+            store
+                .save_library_album(
+                    entity("album", id, &row, Some("bandcamp"), Some(id)),
+                    vec![row.clone()],
+                    1,
+                )
+                .unwrap();
+        }
+        let page = |year: Option<&str>| {
+            store
+                .list_library_entities_filtered(
+                    "album",
+                    None,
+                    "",
+                    None,
+                    year,
+                    "year",
+                    false,
+                    10,
+                    0,
+                    ArtistGrouping::default(),
+                )
+                .unwrap()
+                .items
+                .into_iter()
+                .map(|entry| entry.name)
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(page(None), ["older", "newer"]);
+        assert_eq!(page(Some("2022")), ["newer"]);
     }
 
     #[test]

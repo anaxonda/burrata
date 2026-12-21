@@ -1,3 +1,4 @@
+import { releaseYear } from "./release-year";
 import type { ArtistRef, ArtistReleaseRef } from "./artist-types";
 
 const editionSuffix = /\s*(?:\(([^()]*)\)|\[([^\[\]]*)\])\s*$/u;
@@ -116,7 +117,7 @@ export function linkedAlbumEditionProofs(
     const linkedCredit = linkedId || release.credits.some(credit => (!credit.artist || bandcamp)
       && (linkedNames.has(foldedTitle(credit.name)) || (!credit.artist && creditNameParts(credit.name).some(part => linkedNames.has(part)))));
     if (referencedCredits.length && !linkedCredit) continue;
-    const dateYear = Number(release.releaseDate?.slice(0, 4)) || 0;
+    const dateYear = Number(releaseYear(release.releaseDate)) || 0;
     const year = release.year || dateYear;
     if (!year) continue;
     const { title: editionTitle, label } = splitAlbumEdition(release.title);

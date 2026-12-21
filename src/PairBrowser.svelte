@@ -251,8 +251,10 @@
   @media (prefers-color-scheme: light) {
     .pair-browser { --raised: #eaf0e6; --text: #233229; --line: #d9e0d5; --accent: #42792e; --accent-ink: #ffffff; }
   }
-  .pair-browser { max-width: 28rem; margin: 10vh auto; padding: 1.5rem; display: grid; gap: 1rem; }
-  input { font-size: 1.5rem; letter-spacing: 0.15em; }
+  /* The one column and the fields may shrink below an input's natural width, so narrow phones never overflow. */
+  .pair-browser { max-width: 28rem; margin: 10vh auto; padding: 1.5rem; display: grid; grid-template-columns: minmax(0, 1fr); gap: 1rem; }
+  label { min-width: 0; }
+  input { font-size: 1.5rem; letter-spacing: 0.15em; min-width: 0; max-width: 100%; }
   .pair-name input { font-size: 1rem; letter-spacing: normal; }
   [data-testid="party-join"] input { text-transform: none; letter-spacing: normal; }
 </style>

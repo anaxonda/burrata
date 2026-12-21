@@ -4154,27 +4154,16 @@ impl ArtistService {
     ) -> Result<ArtistTrackPage, String> {
         validate_artist_ref(artist)?;
         if artist.provider == youtube_music_catalog::PROVIDER {
-            let offset = parse_cursor(cursor)? as usize;
-            let profile = youtube_music_catalog::artist_profile(&self.store, artist).await?;
-            let title = title.map(str::to_lowercase);
-            let items = profile
-                .top_tracks
-                .into_iter()
-                .filter(|track| {
-                    title
-                        .as_ref()
-                        .is_none_or(|title| track.title.to_lowercase().contains(title))
-                })
-                .skip(offset)
-                .collect();
-            return Ok(ArtistTrackPage {
-                artist: artist.clone(),
-                items,
-                next_cursor: None,
-                source: youtube_music_catalog::PROVIDER.into(),
-                warnings: Vec::new(),
-                catalog_search_available: false,
-            });
+            // The artist page itself lists only a handful of songs; the shelf's
+            // own cursor reaches the rest.
+            let mut page =
+                youtube_music_catalog::artist_top_tracks(&self.store, artist, cursor).await?;
+            if let Some(title) = title.map(str::to_lowercase) {
+                page.items
+                    .retain(|track| track.title.to_lowercase().contains(&title));
+            }
+            page.source = youtube_music_catalog::PROVIDER.into();
+            return Ok(page);
         }
         let offset = parse_cursor(cursor)?;
         let mbid = musicbrainz_id_for(artist, &self.store)?.filter(|id| uuid_like(id));

@@ -9,7 +9,7 @@
   import FilterPanel from "./FilterPanel.svelte";
   import SortMenu from "./SortMenu.svelte";
   import { sortLabel } from "./lib/list-filters";
-  import { activeCount as specActiveCount, saveState, type ListFilterSpec, type ListFilterState } from "./lib/list-filters";
+  import { activeCount as specActiveCount, countLabel as formatCount, saveState, type ListFilterSpec, type ListFilterState } from "./lib/list-filters";
   let { spec, filter = $bindable(), resultCount, noun = "track", onFilterChange, value = $bindable(""), listName, options, sourceControls, trailing, activeCount = 0, ariaLabel, oninput, onOptionsOpen, onClear, dock = false, totalCount }: {
     /** Rows before filtering; with `resultCount` it reads "12 of 312" while a filter is active. */
     totalCount?: number;
@@ -80,7 +80,7 @@
   $effect.pre(() => { try { shownCount = resultCount; } catch { /* The page is being torn down: keep the last count. */ } shownName = listName; shownAria = ariaLabel; shownActive = badge; });
   const label = $derived(`Filter ${shownName}`);
   // The placeholder names the list and its size ("Filter 312 tracks…") so it never reads as the main search.
-  const placeholder = $derived(typeof shownCount === "number" && shownCount > 0 ? `Filter ${shownCount} ${shownCount === 1 ? noun : noun + "s"}…` : `Filter ${shownName}…`);
+  const placeholder = $derived(typeof shownCount === "number" && shownCount > 0 ? `Filter ${formatCount(shownCount, noun)}…` : `Filter ${shownName}…`);
   let focused = $state(false);
   let inputEl = $state<HTMLInputElement>();
   // On a phone the field is always a visible compact field in the toolbar row; focusing it takes the full row.

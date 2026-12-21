@@ -243,6 +243,8 @@ import { compareTrackText } from "./lib/track-sort";
   /** Up to two initials of the surname-first-friendly display name ("J S Bach" → "JB"). */
   function initials(name: string) {
     const words = name.trim().split(/\s+/).filter(word => /\p{L}/u.test(word));
+    // "Johann Strauss II" and "Sammy Davis Jr." take their surname's initial, not the suffix's.
+    while (words.length > 1 && /^(?:[JS]n?r\.?|[IVX]+|\d+(?:st|nd|rd|th))$/iu.test(words[words.length - 1]!)) words.pop();
     if (!words.length) return "?";
     const first = words[0]!, last = words[words.length - 1]!;
     return (words.length > 1 ? `${[...first][0]}${[...last][0]}` : [...first][0]!).toLocaleUpperCase();

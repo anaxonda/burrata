@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { releaseYear } from "./lib/release-year";
   import type { Snippet } from "svelte";
   import ArtistBanner from "./ArtistBanner.svelte";
   import ListHeader from "./ListHeader.svelte";
@@ -156,7 +157,7 @@
 
 <section class="subsonic-library" aria-label={`${sourceLabel} library`} bind:this={scrollElement}>
   {#if albumView && scope}
-    <AlbumDetailView ownsScroll={false} metadata={{ title: scope.label, artist: albumArtist, artworkUrl: albumArtwork, sourceLabel, year: tracks[0]?.releaseDate, trackCountLabel: total ? `${total} tracks` : null }}
+    <AlbumDetailView ownsScroll={false} metadata={{ title: scope.label, artist: albumArtist, artworkUrl: albumArtwork, sourceLabel, year: releaseYear(tracks[0]?.releaseDate), trackCountLabel: total ? `${total} tracks` : null }}
       albumTracks={visibleTracks} {resolveAlbumTracks} actionTrackCount={total} loading={busy && !tracks.length} analysisIdentity={scope.trackId}
       headerActions={onClearScope ? clearScope : undefined} {mobileListActions} {mobileBack}
       filterValue={albumFilter} onFilterChange={value => albumFilter = value}

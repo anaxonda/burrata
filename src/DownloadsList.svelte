@@ -10,7 +10,7 @@
   import ListCount from "./ListCount.svelte";
   import { confirmDialog } from "./lib/confirm.svelte";
   import ListStatusLine from "./ListStatusLine.svelte";
-  import { loadState, type ListFilterSpec } from "./lib/list-filters";
+  import { countLabel, loadState, type ListFilterSpec } from "./lib/list-filters";
   import ListHeader from "./ListHeader.svelte";
   import ListRow, { type RowMenuPoint } from "./ListRow.svelte";
   import SelectionBar from "./SelectionBar.svelte";
@@ -21,7 +21,7 @@
   import { DATE_MS, STATUS_FILTERS, canCancel, canRetry, importFailed, jobAlbum, removable, rowStatus, serverNote, type StatusFilter } from "./lib/download-list";
   import type { DownloadJob } from "./lib/types";
 
-  let { refreshKey = 0, canShowFile = false, onShowFile, onFindSource, onSavedSearches }: {
+  let { refreshKey = 0, canShowFile = false, onShowFile, onFindSource, onSavedSearches, playlistTracks }: {
     /** Changes whenever the host reports download progress; the list reloads (debounced). */
     refreshKey?: unknown;
     canShowFile?: boolean;
@@ -29,6 +29,8 @@
     onFindSource?: (job: DownloadJob) => void;
     /** Opens the saved Soulseek searches; offered only when Soulseek is set up. */
     onSavedSearches?: () => void;
+    /** Tracks in the Downloads playlist. The sidebar shows it, while this page lists download records, so say both. */
+    playlistTracks?: number;
   } = $props();
 
   const PAGE = 100;
@@ -212,7 +214,8 @@
   {#if message}<p class="download-list-note" role="status">{message}</p>{/if}
 
   <div class="download-list-bar">
-    <ListCount shown={rows.length} total={total > items.length ? total : undefined} noun="download" spec={filterSpec} filter={filterState} class="download-list-count" />
+    <ListCount shown={rows.length} total={total > items.length ? total : undefined} noun="download" spec={filterSpec} filter={filterState} class="download-list-count"
+      suffix={playlistTracks !== undefined && playlistTracks !== total ? ` · ${countLabel(playlistTracks, "track")} in the Downloads playlist` : ""} />
     <button type="button" onclick={() => { selecting = !selecting; if (!selecting) selected = new Set(); }}>{selecting ? "Done selecting" : "Select"}</button>
     <button type="button" onclick={() => void load()} disabled={loading}>Refresh</button>
     {#if onSavedSearches}<button type="button" onclick={onSavedSearches}>Saved Soulseek searches…</button>{/if}

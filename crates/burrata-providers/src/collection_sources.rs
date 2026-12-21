@@ -1096,13 +1096,6 @@ fn typed_bandcamp_release_tracks(
 ) -> Result<Vec<crate::models::Track>, String> {
     let mut tracks = bandcamp_album_tracks(snapshot)?;
     for track in &mut tracks {
-        if let Some(date) = track
-            .release_date
-            .as_deref()
-            .and_then(|value| chrono::DateTime::parse_from_rfc2822(value).ok())
-        {
-            track.release_date = Some(date.date_naive().format("%Y-%m-%d").to_string());
-        }
         let Some(captures) = track.provenance["rawCaptures"].as_array() else {
             continue;
         };
@@ -1207,15 +1200,15 @@ fn parse_bandcamp_release(
     }
     let mut entries = Vec::new();
     let details = crate::import_metadata::bandcamp_page(&data, html, url);
+    let current_release_date = data["current"]["release_date"]
+        .as_str()
+        .and_then(burrata_core::release_date::normalize_release_date);
+    let page_release_date = details["releaseDate"].as_str().map(str::to_owned);
     let release_date = if expected.is_some_and(|(kind, _)| kind == "track") {
         // A standalone track can be published separately from a linked album.
-        data["current"]["release_date"]
-            .as_str()
-            .or_else(|| details["releaseDate"].as_str())
+        current_release_date.or(page_release_date)
     } else {
-        details["releaseDate"]
-            .as_str()
-            .or_else(|| data["current"]["release_date"].as_str())
+        page_release_date.or(current_release_date)
     };
     for row in tracks.iter().take(MAX_ENTRIES) {
         let title = row
@@ -1272,7 +1265,7 @@ fn parse_bandcamp_release(
             album: Some(album.to_owned()),
             label: None,
             genre: None,
-            release_date: release_date.map(str::to_owned),
+            release_date: release_date.clone(),
             artwork_url: details["artworkUrl"].as_str().map(str::to_owned),
             isrc: None,
             catalog_number: None,

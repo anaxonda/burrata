@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { releaseYear } from "./lib/release-year";
   import EmptyState from "./EmptyState.svelte";
   import PageError from "./PageError.svelte";
   import Notice from "./Notice.svelte";
@@ -542,6 +543,9 @@ import { ObservedWaveformCache, prepareObservedWaveformBinding, type PreparedObs
   import { chromePrefs } from "./lib/chrome-prefs.svelte";
   import NarrowNavSettings from "./NarrowNavSettings.svelte";
   import { LIBRARY_VIEW_SECTIONS } from "./lib/nav-sections";
+  /** The player panel narrows (down to its own 280px) before the page beside it gets narrower than this: below it the
+   * header drops to icons, as on a tablet in portrait. */
+  const MAIN_PANE_KEEP_WIDTH = 420;
   import PhoneTabSettings from "./PhoneTabSettings.svelte";
   import RowGestureSettings from "./RowGestureSettings.svelte";
   import ActionSheet from "./ActionSheet.svelte";
@@ -3280,7 +3284,8 @@ import { radioMarking } from "./lib/radio-marking.svelte";
       general: `Theme ${settings.theme ?? "system"}`,
       playback: [on(settings.crossfadeEnabled, "Crossfade"), `matching ${settings.matchingLevel === "flexible" ? "flexible" : "strict"}`].join(", "),
       library: settings.playlistMirroringEnabled ? "Playlist files kept in sync" : "Favorites, playlists, backup",
-      downloads: settings.musicDirectory ? `Saving to ${settings.musicDirectory.split("/").filter(Boolean).pop() ?? settings.musicDirectory}` : "No music folder set",
+      // A server leaves host paths out of a remote device's settings: absent is not the same as unset.
+      downloads: settings.musicDirectory === undefined ? "Music folder on the server" : settings.musicDirectory ? `Saving to ${settings.musicDirectory.split("/").filter(Boolean).pop() ?? settings.musicDirectory}` : "No music folder set",
       connections: [`Sharing ${sharing === "off" ? "off" : sharing === "party" ? "party" : "on"}`, settingsDeviceCount === null ? "" : `${settingsDeviceCount} ${settingsDeviceCount === 1 ? "device" : "devices"}`, soulseekConfigured ? "Soulseek connected" : ""].filter(Boolean).join(", "),
       advanced: ytSupportBadge ? "YouTube support update available" : "Tools, diagnostics, support",
     };
@@ -4484,7 +4489,15 @@ import { radioMarking } from "./lib/radio-marking.svelte";
   const playlistHeroArtwork = $derived(playlistHeroVisible
     ? safeArtworkUrls([...new Set(tracks.slice(0, 16).map(track => track.artworkUrl))], 4)
     : []);
-  const playlistHeroCount = $derived(view === "collections" ? currentCollection?.trackCount ?? 0 : view === "favorites" ? favoriteTrackIds.length : activeBrowserImport?.capturedCount ?? tracks.length);
+  const playlistHeroCount = $derived(view === "collections" ? currentCollection?.trackCount ?? 0 : view === "favorites" ? favoriteTrackIds.length : activeBrowserImport ? (importDateFilter === "all" ? tracks.length : activeBrowserImport.capturedCount) : tracks.length);
+  // An imported page lists what one capture (or all of them) holds; the playlist the sidebar counts also keeps tracks
+  // that a later partial capture did not return, so say both when they differ.
+  const playlistHeroSummary = $derived.by(() => {
+    const shown = `${playlistHeroCount.toLocaleString()} ${playlistHeroCount === 1 ? "track" : "tracks"}`;
+    const saved = view === "charts" && activeBrowserImport ? collections.find(item => item.id === activeBrowserImport!.collectionId)?.trackCount : undefined;
+    if (saved === undefined || saved === playlistHeroCount) return shown;
+    return `${shown} ${importDateFilter === "all" ? "across all import dates" : "in this import"} · ${saved.toLocaleString()} in the playlist`;
+  });
   function savedPlaylistContext(id: string): PlaylistContext | undefined {
     // Imported and synced playlists count once they are present as saved local collections.
     // Remote source IDs that were never saved have no matching local collection.
@@ -7738,7 +7751,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
       items: page.albums.map(album => ({
         release: { provider: "spotify", id: album.id }, title: album.title, sourceUrl: album.url,
         artworkUrls: album.artworkUrl ? [album.artworkUrl] : [], releaseDate: album.releaseDate,
-        year: Number(album.releaseDate?.slice(0, 4)) || null,
+        year: Number(releaseYear(album.releaseDate)) || null,
         primaryType: album.albumType, trackCount: album.totalTracks, tracks: [],
         credits: spotifyArtistReleaseCredits(artist, page.artist.name, album.artists, album.url),
       })),
@@ -12190,7 +12203,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
   {/if}
 {/snippet}
 <!-- Keep the compact rail and 280px pane minimums in sync with the 624px docking rule in desktop-layout.css. -->
-<div class:light={settings.theme === "light" || settings.theme === "system" && systemLight} class:has-player-panel={showPlayingInfo || showQueue} class:phone class:phone-np={phoneNowPlaying} class:np-idle={npControlsHidden} class:np-open={showFullNowPlaying} class:np-menu={(showDisplayMenu || showTimingMenu) && showFullNowPlaying && !phone} class:np-gridbar={npGridMode} class:np-across={npGridMode && npGridPlacement === "across"} class:np-side={npGridMode && sideBySideActive(npSideLyrics, phone, screenWidth)} class:np-gbar={npGridMode && npGridPlacement === "bar"} class:np-gvtop={npGridMode && npGridPlacement === "full" && npGridVertical === "top"} class:np-gflow={npGridMode && (npGridPlacement === "bar" || (npGridPlacement === "full" && npGridVertical === "bottom"))} class:np-reveal={npRevealed} class:phone-art-full={phone && immersedNowPlaying} class:phone-landscape={phone && isPhoneLandscape()} class:seek-top={phone && landscapeSeek === "top"} class:seek-full={phone && landscapeSeekFull} class:np-expanded={phoneNowPlaying && Boolean(phonePanel)} class:phone-more={phone && phoneMoreOpen} class="app-shell" inert={startupPending} aria-busy={startupPending} style={`--player-height: ${playerHeight}px; --library-sidebar-width:${sidebarLayoutWidth}px; --info-panel-width:clamp(280px, calc(${screenWidth - 280}px - var(--library-sidebar-width)), ${infoPanelWidth}px)`}>
+<div class:light={settings.theme === "light" || settings.theme === "system" && systemLight} class:has-player-panel={showPlayingInfo || showQueue} class:phone class:phone-np={phoneNowPlaying} class:np-idle={npControlsHidden} class:np-open={showFullNowPlaying} class:np-menu={(showDisplayMenu || showTimingMenu) && showFullNowPlaying && !phone} class:np-gridbar={npGridMode} class:np-across={npGridMode && npGridPlacement === "across"} class:np-side={npGridMode && sideBySideActive(npSideLyrics, phone, screenWidth)} class:np-gbar={npGridMode && npGridPlacement === "bar"} class:np-gvtop={npGridMode && npGridPlacement === "full" && npGridVertical === "top"} class:np-gflow={npGridMode && (npGridPlacement === "bar" || (npGridPlacement === "full" && npGridVertical === "bottom"))} class:np-reveal={npRevealed} class:phone-art-full={phone && immersedNowPlaying} class:phone-landscape={phone && isPhoneLandscape()} class:seek-top={phone && landscapeSeek === "top"} class:seek-full={phone && landscapeSeekFull} class:np-expanded={phoneNowPlaying && Boolean(phonePanel)} class:phone-more={phone && phoneMoreOpen} class="app-shell" inert={startupPending} aria-busy={startupPending} style={`--player-height: ${playerHeight}px; --library-sidebar-width:${sidebarLayoutWidth}px; --info-panel-width:clamp(280px, calc(${screenWidth - MAIN_PANE_KEEP_WIDTH}px - var(--library-sidebar-width)), ${infoPanelWidth}px)`}>
   {#if !showFullNowPlaying}<a class="skip-navigation" href="#main-content" onclick={() => { mainElement?.setAttribute("data-skipped", ""); }}>Skip to main content</a>{/if}
   <LibrarySidebar bind:drawerRequested={phoneMoreOpen} sheetMode={phoneSheetMode} restrictedLibrary={guestLibraryPending || Boolean(guestLibraryAccess)} hideSearch={Boolean(webDevice.active?.guest) && !webDevice.allowed.search} onSettingsCategory={(category) => void phoneSettings(category)} inert={showFullNowPlaying} call={guestLibraryPending || guestLibraryAccess || (startupPending && !startupError) ? undefined : call} signedInSources={signedInSidebarSources} showAccountPlaylists={sidebarAccountPlaylists} onRemotePlaylist={(source,url) => void openRemotePlaylist(source,url)} compact={sidebarCompact} drawerMode={sidebarNarrow} onToggleCollapsed={toggleSidebarCollapsed} favoritesPlaylistId={playlistPreferences.favoritesPlaylistId} playlistNames={sidebarLayout.names??{}} onRadioContext={(station,event)=>radioActions={station,anchor:{x:event.clientX,y:event.clientY}}} {radioStations} activeRadioStationId={selectedRadioStationId} {playingRadioStationId} radioPaused={paused} onRadioStation={selectRadioStation} onAddRadio={()=>{showAddRadio=true;}} width={sidebarWidth} onWidthChange={(width)=>saveLayoutWidth("sidebar",width)} {view} collections={namedCollections} organization={playlistOrganization} browserImports={sidebarImports} {localPlaylistIds} activeSource="all" activeCollectionId={view === "collections" || view === "charts" ? collectionId : ""}
     onDirectoryBrowser={() => { directoryBrowserVisited = true; if (view !== "directory-browser") void navigate("directory-browser"); }}
@@ -12376,7 +12389,8 @@ import { radioMarking } from "./lib/radio-marking.svelte";
       {/if}
       </dialog>
     {/if}
-    {#if view === "library" && !phone}
+    <!-- A guest's shared library is GuestLibrary only: the host refuses the entity and works reads behind the other views. -->
+    {#if view === "library" && !phone && !(guestLibraryPending || guestLibraryAccess)}
       <Tabs class="library-view-tabs" label="Library views" value={libraryBrowser.tab} items={LIBRARY_VIEW_SECTIONS.map(({ id, label }) => ({ id, label }))} onchange={tab => switchLibraryTab(tab as LibraryBrowserState["tab"])} />
     {/if}
     {#if autotagReviewId && currentTagJob && currentTagAsset}<section class="autotag-page"><button onclick={()=>{autotagReviewId=null;autotagReviewAsset=null;}}>← Back</button><AutotagReview job={currentTagJob} asset={currentTagAsset} onReview={(assetId,providerId)=>call<AutotagJob>("review_autotag_candidate",{assetId,providerId})} onApply={async(assetId,fieldKeys)=>{await call("apply_autotag_review",{assetId,fieldKeys});autotagReviewAsset=await call<LocalAsset|null>("get_asset_by_id",{assetId});await loadAutotagState();}} onApplyRecognition={async(assetId,fieldKeys)=>{await call("apply_recognition_review",{assetId,fieldKeys});autotagReviewAsset=await call<LocalAsset|null>("get_asset_by_id",{assetId});await loadAutotagState();}} onRepairSource={desktop()?recoverDownloadSourceTags:undefined} onRetry={async(assetId)=>{await call("retry_autotag",{assetId});await loadAutotagState();}} /></section>
@@ -12402,9 +12416,9 @@ import { radioMarking } from "./lib/radio-marking.svelte";
       {@const ownCollections = organizedPhonePlaylists.ordered.filter(item => item.id !== DOWNLOADS_PLAYLIST_ID && item.id !== playlistPreferences.favoritesPlaylistId && shows(item.name))}
       {@const favoritesName = namedCollections.find(item => item.id === playlistPreferences.favoritesPlaylistId)?.name ?? sidebarLayout.names?.favorites ?? "Liked Songs"}
       {@const sourceGroups = partitionPlaylistSourceGroups(phonePlaylistGroups.groups, signedInSidebarSources, sidebarAccountPlaylists)}
-      {#snippet playlistRow(id: string, title: string, count: number | null, glyph = "")}
+      {#snippet playlistRow(id: string, title: string, count: number | null)}
         {@const collection = namedCollections.find(item => item.id === id)}
-        <ListRow class="phone-playlist-row" title={`${glyph}${title}`} meta={count !== null ? String(count) : ""} onclick={() => void openPlaylist(id)} menuLabel={`More actions for ${title}`}
+        <ListRow class="phone-playlist-row" {title} meta={count !== null ? String(count) : ""} onclick={() => void openPlaylist(id)} menuLabel={`More actions for ${title}`}
           onmenu={point => { playlistActions = { collection: collection ?? { id, name: title, trackCount: 0 }, anchor: { x: point.x, y: point.y } }; }}>
           {#snippet art()}<span class="phone-playlist-art"><PlaylistArtwork coverUrl={(collection as { artworkUrl?: string | null } | undefined)?.artworkUrl} urls={phonePlaylistArtwork[id] ?? []} fallback={id === "favorites" ? "♥" : id === "history" ? "◷" : "♫"} /></span>{/snippet}
         </ListRow>
@@ -12436,7 +12450,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
           </ActionMenu>
         {/if}
         {#if shows(sidebarLayout.names?.history ?? "History")}{@render playlistRow("history", sidebarLayout.names?.history ?? "History", null)}{/if}
-        {#if shows(favoritesName)}{@render playlistRow("favorites", favoritesName, null, "♥ ")}{/if}
+        {#if shows(favoritesName)}{@render playlistRow("favorites", favoritesName, null)}{/if}
         {#each phonePlaylistGroups.personal.filter(item => shows(item.name)) as item (item.id)}{@render playlistRow(item.id, item.name, item.trackCount)}{/each}
         <PlaylistSections showUnsorted={false} filterActive={Boolean(needle)} sections={sidebarLayout.sections} assignments={sidebarLayout.assignments} artworkById={phonePlaylistArtwork}
           collections={ownCollections.filter(item => item.id !== "history" && item.id !== "favorites")}
@@ -12812,11 +12826,11 @@ import { radioMarking } from "./lib/radio-marking.svelte";
         {#if desktop()}<SettingsDisclosure id="backup-settings" headingId="backup-restore-title" title="Backup & restore"><LazyView loader={loadBackupRestore} label="backup settings" componentProps={{ inspectBackup: inspectBackupForUi, createBackup: createBackupForUi, restoreBackup: restoreBackupForUi, chooseMediaRoot: chooseBackupMediaRoot, estimateBackup: estimateBackupForUi, cancelJob: cancelBackupJob, loadActiveBackupJob, subscribeBackupProgress, loadSchedule: loadBackupSchedule, saveSchedule: saveBackupSchedule, chooseScheduleDestination: chooseBackupScheduleDestination, exportSettings: exportBackupSettings, inspectSettings: inspectBackupSettings, applySettings: applyBackupSettings, previewRestore: previewBackupRestore, allowReplace: true, inSettings: true, resetSettings: resetApplicationSettings, onSettingsReset: applyApplicationSettingsReset, factoryReset: (confirmation: string) => call<void>("factory_reset", { confirmation }), saveBackupCopy: saveBackupCopyForUi }} /></SettingsDisclosure>{/if}
         {:else if settingsCategory === "downloads"}
         <SettingsDisclosure headingId="download-save-settings-title" title="Save to">
-          <SettingRow id="music-folder-setting" label="Music folder" hint="Finished downloads are saved here." wrap={false} wide>
-            <FolderField label="Music folder" value={settings.musicDirectory} disabled={busy>0}
+          <SettingRow id="music-folder-setting" label="Music folder" hint={settings.musicDirectory === undefined ? "Finished downloads are saved in the server's music folder. Its path is not shown on this device." : "Finished downloads are saved here."} wrap={false} wide>
+            {#if settings.musicDirectory !== undefined || supports("update_settings")}<FolderField label="Music folder" value={settings.musicDirectory} disabled={busy>0}
               nativeCommand={supports("choose_music_directory") ? () => call<string | null>("choose_music_directory") : undefined}
               onPick={(path) => { settings.musicDirectory = path; if (supports("choose_music_directory")) { persistedMusicDirectory = path; setNotice("Music folder saved."); } else saveMusicDirectory(); }}
-              onTyped={(path) => { settings.musicDirectory = path; saveMusicDirectory(); }} />
+              onTyped={(path) => { settings.musicDirectory = path; saveMusicDirectory(); }} />{/if}
           </SettingRow>
           <SettingRow label="Moved library folder" hint="Relink database paths when downloaded files already moved to another folder.">
             {#if supports("pick_directory")}<button type="button" disabled={busy>0} onclick={() => void startRelocateMovedFolder(settings.musicDirectory)}>Relink moved folder…</button>{/if}
@@ -12937,7 +12951,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
       <LinkedDownloads play={(track) => void playArtistTrack(track)} />
       <DownloadWatches onCount={(count)=>activeDownloadWatchCount=count} onReview={(track)=>openDownloadChooser(track,undefined,undefined,undefined,"slskd")} />
       {#if webDevice.active && !webDevice.active.guest}<ServerDownloads refreshKey={jobs} />{/if}
-      <DownloadsList refreshKey={jobs} onSavedSearches={soulseekConfigured ? () => showSavedSoulseekSearches = true : undefined} canShowFile={supports("open_in_file_manager")} onFindSource={(job) => void openDownloadChooser(job.track)} onShowFile={(id) => { const job = jobs.find(item => item.id === id); if (job?.outputPath) void run(() => call("open_in_file_manager", { path: job.outputPath })); }} />
+      <DownloadsList refreshKey={jobs} playlistTracks={webDownloads || phone ? collections.find(item => item.id === DOWNLOADS_PLAYLIST_ID)?.trackCount : undefined} onSavedSearches={soulseekConfigured ? () => showSavedSoulseekSearches = true : undefined} canShowFile={supports("open_in_file_manager")} onFindSource={(job) => void openDownloadChooser(job.track)} onShowFile={(id) => { const job = jobs.find(item => item.id === id); if (job?.outputPath) void run(() => call("open_in_file_manager", { path: job.outputPath })); }} />
     {:else if view === "library" && mediaServerScope}
       {@const server = mediaServerScope}
       {@const serverStatus = mediaServerStatus(server)}
@@ -13100,7 +13114,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
         {#if playlistHeroVisible}<span class="playlist-kind">Playlist</span>{/if}
         {#if phone}<h1 class="playlist-hero-name">{pageHeading}</h1>{:else}<p class="playlist-hero-name" aria-hidden="true">{pageHeading}</p>{/if}
         {@render playlistCreator()}
-        {#if playlistHeroVisible}<p class="playlist-summary">{playlistHeroCount.toLocaleString()} tracks</p>{/if}
+        {#if playlistHeroVisible}<p class="playlist-summary">{playlistHeroSummary}</p>{/if}
         {#if view === "collections" && collectionId}
           {@const savedCount = currentCollection?.trackCount ?? 0}
           <CollectionActions name={pageHeading} disabled={savedCount === 0 || playlistPlaybackAction !== null} busy={playlistPlaybackAction === "play"}
@@ -13645,7 +13659,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
       {#each albumNavigationChoices as choice (`${choice.release.release.provider}:${choice.release.release.id}`)}
         {@const details = [
           choice.release.credits.map(credit => credit.name).filter(Boolean).join(", "),
-          choice.release.year ?? choice.release.releaseDate?.slice(0, 4),
+          choice.release.year ?? releaseYear(choice.release.releaseDate),
           choice.release.format,
           choice.release.release.provider === "musicbrainz" ? "MusicBrainz" : choice.release.release.provider === "discogs" ? "Discogs" : choice.release.release.provider,
         ].filter(Boolean).join(" · ")}

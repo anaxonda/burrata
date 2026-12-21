@@ -56,6 +56,14 @@ describe("GuestAccessSection", () => {
     expect(byId("guest-permissions")).toBeNull();
   });
 
+  it("does not tell an owner-paired browser to pair as an owner", async () => {
+    denial = { code: "NOT_ALLOWED_FOR_THIS_DEVICE", message: "This device is not allowed to change that on the server." };
+    await render({ running: true });
+    expect(byId("guest-read-only")?.textContent?.trim()).toBe("Guest access can only be changed on the server itself, or from a device it lets manage it.");
+    expect(document.querySelector<HTMLElement>(".guest-summary")?.hidden).toBe(true);
+    expect(byId("guest-permissions")).toBeNull();
+  });
+
   it("names the failing step when the read fails for another reason", async () => {
     denial = { code: "FAILED", message: "The Burrata server answered HTTP 502." };
     await render({ running: true });

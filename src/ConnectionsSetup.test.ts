@@ -37,7 +37,7 @@ describe("ConnectionsSetup AcoustID status", () => {
     expect(summary?.textContent?.trim()).toBe("AcoustID");
     resolveStatus({ ...status, acoustidBuiltinKeyAvailable: true });
     await settle();
-    expect(summary?.textContent).toContain("Built-in application key");
+    expect(summary?.textContent).toContain("AcoustID · Built-in application key");
   });
 
   it("labels a project-supplied application key without claiming a user key was saved", async () => {
@@ -45,7 +45,7 @@ describe("ConnectionsSetup AcoustID status", () => {
       ? { ...status, acoustidBuiltinKeyAvailable: true, acoustidCredential: { present: false, sessionOnly: false } }
       : {});
     const target = render(); await settle();
-    expect(target.querySelector("#acoustid-connection summary")?.textContent).toContain("Built-in application key");
+    expect(target.querySelector("#acoustid-connection summary")?.textContent).toContain("AcoustID · Built-in application key");
   });
 });
 

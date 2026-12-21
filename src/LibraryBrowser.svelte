@@ -1,5 +1,6 @@
 <script lang="ts">
   import { heroRow } from './lib/hero-row';
+  import { releaseYear } from "./lib/release-year";
   import EmptyState from "./EmptyState.svelte";
   import Tabs from "./Tabs.svelte";
   import { gridCardPrefs } from "./lib/grid-card-prefs.svelte";
@@ -236,7 +237,7 @@
     const target = [...(scrollElement?.querySelectorAll<HTMLElement>('[data-letter]') ?? [])].find(el => el.dataset.letter === letter);
     if (target && scrollElement) scrollElement.scrollTop = target.offsetTop - scrollElement.offsetTop;
   }
-  const albumSecondary = (edition: LibraryEntity) => phone && entityLayout === 'list' ? [edition.artist, edition.releaseDate?.slice(0, 4)].filter(Boolean).join(' · ') : edition.artist;
+  const albumSecondary = (edition: LibraryEntity) => phone && entityLayout === 'list' ? [edition.artist, releaseYear(edition.releaseDate)].filter(Boolean).join(' · ') : edition.artist;
   function entityArtworkLookup(entry: LibraryEntity): ArtworkLookup | undefined {
     const provider = entry.provider;
     const id = entry.providerId;
@@ -575,7 +576,7 @@
     <div class="library-filter-bar sticky-bar" use:heroRow={Boolean(mobileBack) && browserState.entity?.kind === 'artist'}>
       <ListHeader dock bind:value={() => browserState.query, value => change({ query: value })} listName={headerListName} ariaLabel={trackView ? 'Filter saved tracks' : browserState.entity ? 'Filter saved albums' : browserState.tab === 'artists' ? 'Filter saved artists' : 'Filter saved albums'}
         spec={panelSpec} bind:filter={() => panelView, setPanelView} sourceControls={entitySourceControls} trailing={rowTrailing}
-        resultCount={trackView ? total : entityGroups.length} noun={trackView ? 'track' : artistListView ? 'artist' : 'album'}
+        resultCount={total} noun={trackView ? 'track' : artistListView ? 'artist' : 'album'}
         activeCount={Number(!trackView && Boolean(browserState.entitySource)) + Number(!trackView && !artistListView && Boolean(browserState.entityYear))} onClear={() => change({ entitySource: '', entityYear: '' })} />
     </div>
     <ListStatusLine spec={panelSpec} filter={panelView} shown={trackView ? tracks.length : entityGroups.length} onReset={setPanelView} hideCount />
@@ -608,7 +609,7 @@
     <AlbumDetailView
       {mobileListActions} {mobileBack}
       moreActions={album.explicitlySaved ? removeAlbumAction : undefined}
-      metadata={{ title: album.name, artist: album.artist, year: album.releaseDate?.slice(0, 4), artworkUrl: album.artworkUrl, sourceLabel: providerLabel, sourceUrl: album.sourceUrl, scopeLabel: serverAlbum ? null : album.explicitlySaved ? 'Saved album' : inferredSpotifyFamily && !hasSpotifyAlbumId ? 'Saved tracks · Spotify album identity not linked' : 'Saved tracks from catalog album', trackCountLabel: `${countLabel(album.trackCount, serverAlbum ? 'track' : 'saved track')}${tracks.length < total ? ` · ${tracks.length} of ${total} ${total !== album.trackCount ? 'matching ' : ''}tracks loaded` : albumFilterActive && total !== album.trackCount ? ` · ${total} matching` : ''}${album.totalTracks != null && album.trackCount < album.totalTracks ? ` · ${album.trackCount} of ${countLabel(album.totalTracks, 'catalog track')} saved` : ''}` }}
+      metadata={{ title: album.name, artist: album.artist, year: releaseYear(album.releaseDate), artworkUrl: album.artworkUrl, sourceLabel: providerLabel, sourceUrl: album.sourceUrl, scopeLabel: serverAlbum ? null : album.explicitlySaved ? 'Saved album' : inferredSpotifyFamily && !hasSpotifyAlbumId ? 'Saved tracks · Spotify album identity not linked' : 'Saved tracks from catalog album', trackCountLabel: `${countLabel(album.trackCount, serverAlbum ? 'track' : 'saved track')}${tracks.length < total ? ` · ${tracks.length} of ${total} ${total !== album.trackCount ? 'matching ' : ''}tracks loaded` : albumFilterActive && total !== album.trackCount ? ` · ${total} matching` : ''}${album.totalTracks != null && album.trackCount < album.totalTracks ? ` · ${album.trackCount} of ${countLabel(album.totalTracks, 'catalog track')} saved` : ''}` }}
       artworkLookup={serverAlbumArtwork}
       onArtistClick={serverAlbum
         ? albumArtistTrack ? () => onArtist(albumArtistTrack) : undefined
@@ -648,7 +649,7 @@
         {@const openAlbum = expandedAlbum?.groupKey === group.key && expandedAlbum.editionId === edition.id ? expandedAlbum : null}
         {@const action = listedAlbumAction?.groupKey === group.key ? listedAlbumAction : null}
         {@const cannotAct = (knownSavedCount(edition) ?? 0) === 0 || Boolean(listedAlbumAction?.busy)}
-        <CompactAlbumCard class={group.entries.length > 1 ? 'entity-card album-family' : 'entity-card'} layout={entityLayout} quietMeta={edition.releaseDate?.slice(0, 4) ?? ''} sourceBadge={edition.provider && edition.provider !== 'local' ? artistSourceLabel(edition.provider) : ''}
+        <CompactAlbumCard class={group.entries.length > 1 ? 'entity-card album-family' : 'entity-card'} layout={entityLayout} quietMeta={releaseYear(edition.releaseDate)} sourceBadge={edition.provider && edition.provider !== 'local' ? artistSourceLabel(edition.provider) : ''}
           actions={{
             play: { run: () => void runListedAlbumAction(group, edition, rows => onPlay(rows[0], rows, 0)), disabled: cannotAct },
             next: { run: () => void runListedAlbumAction(group, edition, rows => onQueue(rows, 'next')), disabled: cannotAct },
@@ -670,7 +671,7 @@
             ? () => void openAlbumArtist(edition, isCurrent => readListedEditionTracks(edition, isCurrent)) : undefined}>
           {#snippet metadata()}
             <small class="album-card-meta">{[
-              artistSourceLabel(edition.provider), edition.releaseDate?.slice(0, 4),
+              artistSourceLabel(edition.provider), releaseYear(edition.releaseDate),
               listedAlbumCount(edition), listedOwnership.label(edition.id), edition.explicitlySaved ? 'Saved album' : null,
               group.entries.length > 1 ? `${countLabel(group.entries.length, 'version')} · ${countLabel(sourceCount, 'source')}` : null,
             ].filter(Boolean).join(' · ')}</small>

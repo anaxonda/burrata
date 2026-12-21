@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { releaseYear } from "./lib/release-year";
   import { territoryLabel } from "./lib/territory-label";
   let downloadAvailability = $state<"all"|"downloaded"|"not-downloaded">("all");
   import {tick} from "svelte";
@@ -120,7 +121,7 @@
     title: release.title,
     artist: artists.join(" · "),
     artistNames: artists,
-    year: release.year ?? release.releaseDate?.slice(0, 4) ?? null,
+    year: release.year ?? (releaseYear(release.releaseDate) || null),
     artworkUrl: cover,
     sourceLabel: release.primaryType ?? release.format ?? "Release",
     sourceUrl: release.sourceUrl,

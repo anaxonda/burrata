@@ -1515,6 +1515,8 @@ describe("collapsible sidebar", () => {
       expect(shell.inert).toBe(true);
       expect(toggle().getAttribute("aria-expanded")).toBe(String(!cachedCollapsed));
       expect(shell.style.getPropertyValue("--library-sidebar-width")).toBe(cachedCollapsed ? "64px" : "240px");
+      // The page keeps 420px beside the panel on a tablet.
+      expect(shell.style.getPropertyValue("--info-panel-width")).toContain(`calc(${window.innerWidth - 420}px - var(--library-sidebar-width))`);
       expect(shell.style.getPropertyValue("--info-panel-width")).toMatch(/360px\)$/);
       expect(mocks.call).not.toHaveBeenCalledWith("migrate_native_playback", expect.anything());
 
@@ -2939,6 +2941,22 @@ describe("saved recording navigation", () => {
     [...document.querySelectorAll<HTMLButtonElement>(".playlist-menu button")].find(button => menuActionText(button).includes("Open source to refresh"))!.click();
     await settle();
     expect(mocks.call).toHaveBeenCalledWith("open_external_url", { url: latestImport.sourceUrl });
+  });
+
+  it("labels an import page whose capture holds fewer tracks than its playlist", async () => {
+    delayedBrowserImports = Promise.resolve([{ ...latestImport, capturedCount: 203, complete: false }]);
+    const original = mocks.call.getMockImplementation()!;
+    mocks.call.mockImplementation(async (command: string, args?: Record<string, unknown>) => command === "list_collections"
+      ? [{ id: latestImport.collectionId, name: latestImport.title, trackCount: 224 }]
+      : original(command, args));
+    holdStartupCalls = true;
+    const instance = mount(App, { target: document.body });
+    unmountApp = () => { void unmount(instance); };
+    await settle();
+    await refreshSidebarBrowserImports();
+    importedPlaylistCard("Latest Saved Import").click();
+    await settle();
+    expect(document.querySelector(".playlist-summary")?.textContent).toBe("203 tracks in this import · 224 in the playlist");
   });
 
   it("opens an imported collection source from its sidebar menu without triggering a reimport", async () => {
@@ -8639,6 +8657,40 @@ describe("saved recording navigation", () => {
       if (previousScrollIntoView) Object.defineProperty(HTMLElement.prototype, "scrollIntoView", previousScrollIntoView);
       else delete (HTMLElement.prototype as Partial<HTMLElement>).scrollIntoView;
     }
+  });
+
+  it("offers a shared-library guest no library views the host would refuse", async () => {
+    const { webDevice } = await import("./lib/web-device.svelte");
+    mocks.http = new HttpTransport({ guest: true, fetch: async () => Response.json({ structuredContent: { result: {} } }) });
+    webDevice.active = { player: {} as never, http: mocks.http, guest: true };
+    webDevice.me = { kind: "guest", permissions: { library: { mode: "none" }, libraryAccess: { savedLibrary: true }, searchOnline: false, playback: "none", browserPlaylists: false, savePlaylistsOnServer: false, exportPlaylists: false, editPlaylists: { mode: "none" }, saveToDevice: false, downloadOnServer: false } };
+    try {
+      const instance = mount(App, { target: document.body });
+      unmountApp = () => { void unmount(instance); };
+      await settle();
+      expect(document.querySelector('[aria-label="Guest library sources"], .guest-library')).not.toBeNull();
+      expect(document.querySelector(".library-view-tabs")).toBeNull();
+    } finally {
+      mocks.http = undefined;
+      webDevice.active = null;
+      webDevice.me = null;
+    }
+  });
+
+  it("does not call a music folder the server withholds unset", async () => {
+    mocks.http = new HttpTransport({ guest: false, fetch: async () => Response.json({ structuredContent: { result: {} } }) });
+    const original = mocks.call.getMockImplementation()!;
+    mocks.call.mockImplementation(async (command: string, args?: Record<string, unknown>) => command === "get_settings"
+      ? { ...(await original(command, args) as object), musicDirectory: undefined }
+      : original(command, args));
+    try {
+      const instance = mount(App, { target: document.body });
+      unmountApp = () => { void unmount(instance); };
+      await settle();
+      document.querySelector<HTMLButtonElement>('.library-sidebar [aria-label="Settings"]')!.click(); await settle();
+      [...document.querySelectorAll<HTMLButtonElement>(".settings-nav button")].find(button => button.textContent?.trim() === "Downloads")!.click(); await settle();
+      expect(document.querySelector("#music-folder-setting")?.textContent).toContain("in the server's music folder");
+    } finally { mocks.http = undefined; }
   });
 
   it("opens the party screen from the playback bar chip while a party runs", async () => {
@@ -14473,7 +14525,10 @@ describe("narrow phone navigation", () => {
   it("opens Library home instead of restoring its saved playlist and preserves Search", async () => {
     await mountPhone();
     await openHome("Playlists");
-    [...document.querySelectorAll<HTMLButtonElement>(".phone-playlist-row > .phone-row-main")].find(button => button.textContent?.includes("Liked Songs"))!.click();
+    const liked = [...document.querySelectorAll<HTMLButtonElement>(".phone-playlist-row > .phone-row-main")].find(button => button.textContent?.includes("Liked Songs"))!;
+    // The row art is the heart; the name does not repeat it.
+    expect(liked.querySelector(".phone-row-title")?.textContent ?? liked.textContent).not.toContain("♥ ");
+    liked.click();
     await settle();
     expect(document.querySelector(".phone-library-home")).toBeNull();
     const list = document.querySelector(".track-scroll")!;

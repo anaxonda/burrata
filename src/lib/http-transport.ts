@@ -380,7 +380,7 @@ export class HttpTransport implements Transport {
   private async invoke<T>(tool: string, args: Record<string, unknown>, keepalive = false): Promise<T> {
     if (!this.allows(tool)) {
       throw new WebCallError(
-        "This device is not allowed to change that on the server. Pair it as an owner device, or make the change on the server itself.",
+        "This device is not allowed to change that on the server. Make the change on the server itself.",
         "NOT_ALLOWED_FOR_THIS_DEVICE",
       );
     }

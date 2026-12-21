@@ -1,3 +1,4 @@
+import { releaseYear } from "./release-year";
 import type { ArtistRef, ArtistReleaseRef } from "./artist-types";
 
 /** The exact MusicBrainz release group an album belongs to, or null when the album carries no group identity. */
@@ -14,7 +15,7 @@ export function editionArtist(release: ArtistReleaseRef): ArtistRef | null {
   return release.credits.map(credit => credit.artist).find((artist): artist is ArtistRef => artist?.provider === "musicbrainz") ?? null;
 }
 
-const editionYear = (edition: ArtistReleaseRef) => Number(edition.releaseDate?.slice(0, 4)) || edition.year || 9999;
+const editionYear = (edition: ArtistReleaseRef) => Number(releaseYear(edition.releaseDate)) || edition.year || 9999;
 
 /** Editions of the group except the one being shown, oldest first. */
 export function otherEditions(current: ArtistReleaseRef, editions: readonly ArtistReleaseRef[]): ArtistReleaseRef[] {
@@ -29,6 +30,6 @@ export function otherEditions(current: ArtistReleaseRef, editions: readonly Arti
 
 /** "2009 · CD · Parlophone · GB": year, format, then source detail. */
 export function editionLabel(edition: ArtistReleaseRef): string {
-  return [edition.releaseDate?.slice(0, 4) ?? edition.year, edition.format, edition.label, edition.country, edition.trackCount ? `${edition.trackCount} tracks` : null]
+  return [releaseYear(edition.releaseDate) || edition.year, edition.format, edition.label, edition.country, edition.trackCount ? `${edition.trackCount} tracks` : null]
     .filter(part => part !== null && part !== undefined && part !== "").join(" · ") || edition.title;
 }

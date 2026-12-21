@@ -49,7 +49,7 @@ describe("DownloadsList", () => {
     globalThis.ResizeObserver = class { observe() {} unobserve() {} disconnect() {} } as unknown as typeof ResizeObserver;
   });
   afterEach(() => { cleanup?.(); cleanup = undefined; document.body.innerHTML = ""; vi.restoreAllMocks(); });
-  function render(jobs: DownloadJob[], handler: (tool: string, args: unknown) => unknown = () => ({})) {
+  function render(jobs: DownloadJob[], handler: (tool: string, args: unknown) => unknown = () => ({}), props: Record<string, unknown> = {}) {
     vi.spyOn(api, "call").mockImplementation((async (tool: string, args?: unknown) => {
       calls.push([tool, args]);
       if (tool === "download_jobs") {
@@ -60,10 +60,16 @@ describe("DownloadsList", () => {
       return handler(tool, args);
     }) as never);
     const target = document.createElement("div"); document.body.append(target);
-    const instance = mount(DownloadsList, { target, props: {} }); cleanup = () => unmount(instance);
+    const instance = mount(DownloadsList, { target, props }); cleanup = () => unmount(instance);
     return target;
   }
   const settle = async () => { for (let i = 0; i < 5; i++) { await Promise.resolve(); await tick(); } };
+
+  it("says what the Downloads playlist holds when it differs from the download records", async () => {
+    const target = render([job("a", "completed")], () => ({}), { playlistTracks: 125 });
+    await settle();
+    expect(target.querySelector('[data-testid="list-count"]')?.textContent).toBe("1 download · 125 tracks in the Downloads playlist");
+  });
 
   it("shows each download as a row with its status and where it went", async () => {
     const target = render([job("a", "downloading"), job("b", "failed", { error: "No source" }), job("c", "completed", { fileMissing: true, destination: "server", server: "junco" })]);

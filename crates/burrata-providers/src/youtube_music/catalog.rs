@@ -1476,4 +1476,40 @@ mod tests {
             ARTIST_ID
         );
     }
+
+    #[tokio::test]
+    async fn artist_tracks_keep_the_cursor_past_the_artist_page() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("library.sqlite");
+        let store = std::sync::Arc::new(crate::test_support::open_store(&path).unwrap());
+        let artist = ArtistRef {
+            provider: PROVIDER.into(),
+            id: ARTIST_ID.into(),
+        };
+        let seed = TopTrackSeed {
+            artist: artist_row(&artist.id, "Fixture".into(), None),
+            browse_id: Some("more".into()),
+            params: None,
+            continuation: None,
+            seen: BTreeSet::new(),
+            pages: 1,
+        };
+        let next = top_track_cursor(&store, "", &seed).unwrap();
+        let page = ArtistTrackPage {
+            artist: artist.clone(),
+            items: Vec::new(),
+            next_cursor: Some(next.clone()),
+            source: "YouTube Music".into(),
+            warnings: Vec::new(),
+            catalog_search_available: false,
+        };
+        let key = format!("{}:first", artist.id);
+        save(&store, TOP_TRACK_PAGE_CACHE, &key, &page, BROWSE_TTL);
+        let tracks = crate::artists::ArtistService::new(store)
+            .unwrap()
+            .get_artist_tracks(&artist, None, &Default::default())
+            .await
+            .unwrap();
+        assert_eq!(tracks.next_cursor, Some(next));
+    }
 }

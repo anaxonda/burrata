@@ -373,3 +373,14 @@ it("sorts, filters availability and sets card options through the unified panel"
   expect(onStateChange).toHaveBeenCalledWith(expect.objectContaining({ availability: "local" }));
   expect([...target.querySelectorAll(".fp-chip")].some(button => button.textContent === "Detailed cards")).toBe(true);
 });
+
+it("takes initials from the surname, not a generational suffix", async () => {
+  const rows = ["Johann Strauss I", "Johann Strauss II", "Carl Michael Ziehrer Jr."].map((composer, n): Track => ({
+    ...tagged[0]!, id: `local:suffix${n}`, providerId: `suffix${n}`, sourceUrl: `local:suffix${n}`,
+    provenance: { source: "local file tags", embeddedClassical: { version: 1, work: `Waltz ${n}`, composers: [composer] } },
+  }));
+  const { target } = await render({}, rows);
+  expect(cardNames(target)).toHaveLength(3);
+  const icons = [...target.querySelectorAll(".composer-card")].map(card => card.textContent!.match(/JS|JI|CZ|CJ/)?.[0]);
+  expect(icons.sort()).toEqual(["CZ", "JS", "JS"]);
+});
