@@ -5647,6 +5647,27 @@ impl Store {
         Ok((rows, total, sort_availability, false))
     }
     /// Return tracks in requested ID order, including repeated IDs.
+    /// Fill lengths a provider listing omitted from what is already known about
+    /// the same listings. Reads only: the listings themselves are not saved.
+    pub fn fill_missing_durations(&self, tracks: &mut [Track]) -> Result<()> {
+        let ids: Vec<String> = tracks
+            .iter()
+            .filter(|track| track.duration_seconds.is_none())
+            .map(|track| track.id.clone())
+            .collect();
+        let known: std::collections::HashMap<String, Option<f64>> = self
+            .get_tracks(&ids)?
+            .into_iter()
+            .map(|track| (track.id, track.duration_seconds))
+            .collect();
+        for track in tracks {
+            if track.duration_seconds.is_none() {
+                track.duration_seconds = known.get(&track.id).copied().flatten();
+            }
+        }
+        Ok(())
+    }
+
     pub fn get_tracks(&self, ids: &[String]) -> Result<Vec<Track>> {
         let conn = self.lock_connection()?;
         let mut by_id = std::collections::HashMap::new();
@@ -13506,6 +13527,22 @@ mod tests {
             ..Default::default()
         }
     }
+    #[test]
+    fn missing_durations_are_filled_from_known_listings_without_saving() {
+        let (_directory, store) = db();
+        store
+            .cache_track(&Track {
+                duration_seconds: Some(476.0),
+                ..track("known", "")
+            })
+            .unwrap();
+        let mut listed = [track("known", ""), track("new", "")];
+        store.fill_missing_durations(&mut listed).unwrap();
+        assert_eq!(listed[0].duration_seconds, Some(476.0));
+        assert_eq!(listed[1].duration_seconds, None);
+        assert!(store.get_track("fixture:new").unwrap().is_none());
+    }
+
     fn db() -> (tempfile::TempDir, Store) {
         let d = tempfile::tempdir().unwrap();
         let s = Store::open_for_test(&d.path().join("library.sqlite")).unwrap();

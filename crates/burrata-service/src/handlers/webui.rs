@@ -912,7 +912,12 @@ pub(super) fn call<'a>(
                 )
                 .await
                 .map_err(failed)?;
-                let items = std::mem::take(&mut page.items);
+                let mut items = std::mem::take(&mut page.items);
+                // The artist page omits lengths; show the ones the library knows.
+                if let Err(error) = ctx.store.fill_missing_durations(&mut items) {
+                    page.warnings
+                        .push(format!("Track lengths unavailable: {error}"));
+                }
                 let mut value = to_json(&page)?;
                 value["items"] = tracks_json(ctx, items);
                 Ok(value)
