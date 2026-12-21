@@ -81,3 +81,7 @@ describe("persistent live measurement cache", () => {
     expect((await readLiveMeasurementCache({ ...resource, durationSeconds: 181.5 }, api))?.bpm?.value.bpm).toBe(123.5);
   });
 });
+
+it("isolates keys estimated before percussion suppression", () => {
+  expect(LIVE_MEASUREMENT_CACHE_NAMESPACE).not.toBe("live-analysis-v2");
+});

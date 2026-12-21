@@ -5714,7 +5714,7 @@ pub async fn verify_asset(asset: &LocalAsset) -> Result<(), String> {
     .map_err(|e| e.to_string())?
 }
 
-pub const ANALYSIS_VERSION: &str = "burrata-media-analysis-v2-chroma-key-tempo-grid";
+pub const ANALYSIS_VERSION: &str = "burrata-media-analysis-v3-percussion-suppressed-key-tempo-grid";
 
 #[derive(serde::Serialize, serde::Deserialize)]
 struct RetagJournal {

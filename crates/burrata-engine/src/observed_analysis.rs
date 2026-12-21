@@ -16,7 +16,7 @@ use std::{
 };
 
 const CACHE_KEY: &str = "streamAnalysisCache.v1";
-const DURABLE_CACHE_NAMESPACE: &str = "stream-analysis-v1";
+pub(crate) const DURABLE_CACHE_NAMESPACE: &str = "stream-analysis-v2";
 const MAX_ACTIVE_CAPTURES: usize = 2;
 const SUPERSEDED_END_GRACE: Duration = Duration::from_secs(10);
 
@@ -878,6 +878,25 @@ mod tests {
         assert!(events[0]["sourceIdentitySha256"].as_str().is_some());
         assert!(events[0]["analysis"].is_null());
         assert!(!events[0].to_string().contains("https://"));
+    }
+
+    #[test]
+    fn rr6_pre_percussion_cache_is_obsolete() {
+        use burrata_core::analysis_model::{ANALYZER_VERSION, ASSET_ANALYSIS_VERSION};
+        let mut record = session_only_fixture_record();
+        assert_eq!(record.analyzer_version, ANALYZER_VERSION);
+        record.validate().unwrap();
+        record.analyzer_version = "burrata-whole-track-analysis-v1-bpm-v4-keyfinder-2.2.8".into();
+        assert!(record.validate().is_err());
+        assert_ne!(
+            ASSET_ANALYSIS_VERSION,
+            "burrata-selected-asset-whole-track-v1-bpm-v4-keyfinder-2.2.8"
+        );
+        assert_ne!(DURABLE_CACHE_NAMESPACE, "stream-analysis-v1");
+        assert_ne!(
+            burrata_providers::media::ANALYSIS_VERSION,
+            "burrata-media-analysis-v2-chroma-key-tempo-grid"
+        );
     }
 
     fn session_only_fixture_record() -> WholeTrackAnalysis {

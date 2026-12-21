@@ -3298,7 +3298,9 @@ fn merge_analysis_cache_records(
         }
         let mut payload = sanitize_json(&parse_bounded_json(raw)?);
         let mut key = source_key.to_owned();
-        if namespace == "stream-analysis-v1" {
+        if namespace == "stream-analysis-v1"
+            || namespace == crate::observed_analysis::DURABLE_CACHE_NAMESPACE
+        {
             let Ok(mut analysis) = serde_json::from_value::<
                 crate::stream_analysis::WholeTrackAnalysis,
             >(payload.clone()) else {

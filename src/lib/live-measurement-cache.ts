@@ -1,7 +1,7 @@
 import type { LiveBpmEstimate, LiveKeyEstimate } from "./types";
 
-// v2: v1 entries may hold half-tempo (e.g. 60 BPM) readings from the pre-octave-policy estimator.
-export const LIVE_MEASUREMENT_CACHE_NAMESPACE = "live-analysis-v2";
+// v3 excludes key estimates made before percussion suppression.
+export const LIVE_MEASUREMENT_CACHE_NAMESPACE = "live-analysis-v3";
 export const LIVE_MEASUREMENT_CACHE_SCHEMA = 1;
 
 export type LiveMeasurementResource =
