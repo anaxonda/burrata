@@ -4349,6 +4349,14 @@ pub fn decode_with_session_and_diagnostics(
     Ok(())
 }
 
+fn can_read_ffmpeg_ahead(source: &AudioSource, session: &DecoderSession) -> bool {
+    // A Symphonia fallback has already opened the playback download.
+    !session.stream_stats.network_reader.load(Ordering::Relaxed)
+        && source.cenc.is_none()
+        && !is_remote_transcode(source)
+        && (is_finite_remote_opus_webm(source) || is_finite_remote_aac_mp4(source))
+}
+
 fn is_finite_remote_aac_mp4(source: &AudioSource) -> bool {
     (source.input.starts_with("https://") || source.input.starts_with("http://"))
         && source.decoder_hint.as_ref().is_some_and(|hint| {
@@ -4940,10 +4948,7 @@ fn decode_ffmpeg_with_diagnostics(
         .lock()
         .unwrap_or_else(|e| e.into_inner())
         .clone();
-    let mut schedule = position == 0.
-        && end.is_none()
-        && source.cenc.is_none()
-        && is_finite_remote_opus_webm(&source);
+    let mut schedule = position == 0. && end.is_none() && can_read_ffmpeg_ahead(&source, session);
     let mut queued = crate::stream_ahead::QueuedPreview::default();
     let mut decoded_sample_count = 0u64;
     let mut first_block_recorded = false;
@@ -6422,6 +6427,17 @@ pub(crate) mod tests {
     #[cfg(all(target_os = "linux", not(feature = "experimental-opus")))]
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn stream_ahead_youtube_ffmpeg_publishes_unplayed_bins() {
+        check_youtube_ffmpeg(false).await;
+    }
+
+    #[cfg(target_os = "linux")]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn stream_ahead_youtube_ffmpeg_aac_mp4() {
+        check_youtube_ffmpeg(true).await;
+    }
+
+    #[cfg(target_os = "linux")]
+    async fn check_youtube_ffmpeg(aac: bool) {
         use burrata_core::models::{Candidate, Track};
         use std::os::unix::fs::PermissionsExt;
         let dir = tempfile::tempdir().unwrap();
@@ -6442,7 +6458,7 @@ pub(crate) mod tests {
         manager.begin(tap.clone(), 71, &track, Some(&candidate), 32., 0.);
         // Stand in for the external process only. No HTTP or audio device.
         let executable = dir.path().join("ffmpeg");
-        let media = dir.path().join("beat.webm");
+        let media = dir.path().join(if aac { "beat.m4a" } else { "beat.webm" });
         let mut wav = pcm_wav(44100, 1, 32);
         for (i, sample) in wav[44..].chunks_exact_mut(2).enumerate() {
             let t = (i % 22050) as f64 / 44100.;
@@ -6454,7 +6470,11 @@ pub(crate) mod tests {
         assert!(std::process::Command::new("ffmpeg")
             .args(["-v", "error", "-i"])
             .arg(input)
-            .args(["-c:a", "libopus"])
+            .args(if aac {
+                &["-c:a", "aac", "-movflags", "+faststart"][..]
+            } else {
+                &["-c:a", "libopus"][..]
+            })
             .arg(&media)
             .status()
             .unwrap()
@@ -6476,8 +6496,8 @@ esac
             headers: vec![],
             cenc: None,
             decoder_hint: Some(AudioSourceDecoderHint {
-                mime_type: Some("audio/webm".into()),
-                codec: Some("opus".into()),
+                mime_type: Some(if aac { "audio/mp4" } else { "audio/webm" }.into()),
+                codec: Some(if aac { "mp4a.40.2" } else { "opus" }.into()),
                 duration_seconds: Some(32.),
                 content_length: Some(media.metadata().unwrap().len()),
                 has_video: false,
@@ -6485,6 +6505,21 @@ esac
                 decoder_fingerprint: None,
             }),
         };
+        let fallback = DecoderSession::default();
+        fallback
+            .stream_stats
+            .network_reader
+            .store(true, Ordering::Relaxed);
+        assert!(!can_read_ffmpeg_ahead(&source, &fallback));
+        let mut direct = source.clone();
+        direct.input = "https://media.invalid/track".into();
+        assert!(can_read_ffmpeg_ahead(&direct, &DecoderSession::default()));
+        let mut transcode = source.clone();
+        transcode.input = "http://127.0.0.1/remote-audio/fixture".into();
+        assert!(!can_read_ffmpeg_ahead(
+            &transcode,
+            &DecoderSession::default()
+        ));
         assert!(should_use_ffmpeg_for_source(&source));
         let (mixer, mut output) = rodio::mixer::mixer(
             std::num::NonZeroU16::new(2).unwrap(),
@@ -6526,7 +6561,10 @@ esac
             false,
         );
         assert!(session.ahead.lock().unwrap().is_some());
-        crate::stream_ahead::set_waveform_demand("ffmpeg-test", true);
+        crate::stream_ahead::set_waveform_demand(
+            if aac { "aac-test" } else { "ffmpeg-test" },
+            true,
+        );
         let deadline = Instant::now() + Duration::from_secs(4);
         let mut found = false;
         while Instant::now() < deadline {
@@ -6607,7 +6645,10 @@ esac
         assert!(playback.samples.load(Ordering::Relaxed) < 96000 * 2);
         playback.cancel.store(true, Ordering::Relaxed);
         playback.player.stop();
-        crate::stream_ahead::set_waveform_demand("ffmpeg-test", false);
+        crate::stream_ahead::set_waveform_demand(
+            if aac { "aac-test" } else { "ffmpeg-test" },
+            false,
+        );
         assert!(found, "missing preview beyond played PCM");
     }
 

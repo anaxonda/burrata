@@ -498,6 +498,16 @@ Set the download daemon's music directory to the existing music library before e
 
 ## Native stream waveform diagnostics (2026-12-21)
 
-- When a successful `get_playback_waveform` snapshot has no `ahead`, its optional `aheadReason` reports `not-eligible` (no registered job or a nonzero range start), `duration-mismatch` (at least one second), `disabled`, `no-demand`, `pending` (eligible but no preview published yet), or `unavailable` (internal state inaccessible or the optional FFmpeg pass failed before a preview). The observed waveform's `reason` still describes consumed audio only. A published preview takes precedence, even after demand expires.
-- FFmpeg playback publishes queued peaks immediately when demand and reserve allow. For finite Opus/WebM starting at zero, one additional sequential read of the resolved input (up to 64 MiB) can fill later bins and a provisional beat grid. Only a successful whole-track decode and analysis can mark the preview complete and populate the recording cache. A failed pass leaves the queued and provisional peaks available.
+- When a successful `get_playback_waveform` snapshot has no `ahead`, its optional `aheadReason` reports `not-eligible` (no registered job, including radio, HLS and CENC, or a nonzero range start), `duration-mismatch` (at least one second), `disabled`, `no-demand`, `pending` (eligible but no preview published yet), or `unavailable` (internal state inaccessible or the optional FFmpeg pass failed before a preview). The observed waveform's `reason` still describes consumed audio only. A published preview takes precedence, even after demand expires.
+- FFmpeg playback publishes queued peaks immediately when demand and reserve allow. For finite Opus/WebM or AAC/MP4 starting at zero, one additional sequential read of the resolved input (up to 64 MiB) can fill later bins and a provisional beat grid. Only a successful whole-track decode and analysis can mark the preview complete and populate the recording cache. A failed pass leaves the queued and provisional peaks available.
+- The API cannot distinguish queued peaks alone from an active whole-track pass. A route and pass status would help diagnose missing beats without logging media URLs. A non-seekable FFmpeg pipe requires streamable MP4 metadata. A tail-indexed MP4 may leave only queued peaks, with no second fetch.
+
+| Native playback route | Whole-track look-ahead on a cache miss |
+|---|---|
+| Direct finite AAC/MP4 (including itag 140) or Opus/WebM via FFmpeg | Yes, with verified audio hints, known length up to 64 MiB and active demand. The pipe uses the MOV or Matroska demuxer respectively. |
+| Buffered WebView progressive relay | Yes for the same native routes. The loopback lease retains decoder hints. One sequential analysis GET can span several upstream ranges, without recovery or refresh. |
+| Daemon remote transcode | No independent pass on the client. The proxy carries an unseekable transcode without a reliable byte length. |
+| Symphonia over a playback temp file | Yes for supported known-length media. The worker reopens the existing file and follows the contiguous prefix. FFmpeg fallback after opening this download does not start a separate analysis fetch. |
+| Radio, HLS or encrypted MP4 | No job or queued preview. Successful snapshots report `not-eligible`. |
+
 - The handler uses the current generation and 1,200 observed bins regardless of requested `generation` and `binCount`. Compare the returned generation with playback and use the returned array lengths. Preview bins have their own scale.

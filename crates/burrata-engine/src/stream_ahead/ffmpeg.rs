@@ -102,6 +102,11 @@ async fn decode_stream(
     progress: &mut Progress<'_>,
     #[cfg(test)] fixture: Option<&std::path::Path>,
 ) -> Option<()> {
+    let demuxer = match source.decoder_hint.as_ref()?.mime_type.as_deref()? {
+        "audio/webm" => "matroska",
+        "audio/mp4" => "mov",
+        _ => return None,
+    };
     let mut command = tokio::process::Command::new(&source.ffmpeg);
     burrata_providers::tools::configure_no_console_tokio(&mut command);
     let mut child = command
@@ -127,7 +132,7 @@ async fn decode_stream(
             "-protocol_whitelist",
             "pipe",
             "-f",
-            "matroska",
+            demuxer,
             "-i",
             "pipe:0",
             "-map",
