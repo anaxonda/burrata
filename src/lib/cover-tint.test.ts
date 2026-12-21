@@ -51,4 +51,10 @@ describe("cover tint setting", () => {
     expect(crossfadeMidpointContrast(red, red)).toBeGreaterThanOrEqual(4.5);
     expect(crossfadeMidpointContrast(red, neon)).toBeGreaterThan(1);
   });
+  it("the cross-fade midpoint includes the glass alpha over the underlying artwork", () => {
+    const tint = { accent: "#808080", accentInk: "#000000", glass: "rgb(10 10 10 / 0.66)", raised: "rgb(255 255 255 / 0.08)" };
+    // Against the opaque glass alone this passes 4.5:1; over white artwork the translucent glass lets the cover through.
+    expect(crossfadeMidpointContrast(tint, tint)).toBeGreaterThanOrEqual(4.5);
+    expect(crossfadeMidpointContrast({ ...tint, under: ["#ffffff"] }, { ...tint, under: ["#ffffff"] })).toBeLessThan(4.5);
+  });
 });

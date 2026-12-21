@@ -61,3 +61,50 @@ describe("phone list pages all use the shared in-toolbar filter field", () => {
     it(`${page} renders a ListHeader`, () => { expect(readFileSync(`src/${page}.svelte`, "utf8")).toContain("<ListHeader"); });
   }
 });
+
+describe("SortMenu keyboard and availability", () => {
+  const mk = (props: Record<string, unknown>) => mount(SortMenu, { target: document.body, props: { options, field: "title", dir: "asc", onchange: () => {}, ...props } });
+  const key = (el: Element | null, k: string) => { el!.dispatchEvent(new KeyboardEvent("keydown", { key: k, bubbles: true, cancelable: true })); };
+  it("opens with ArrowDown, focuses the active field, roves with arrows without selecting, and Escape returns focus", async () => {
+    vi.spyOn(phoneLayout, "isPhone").mockReturnValue(false);
+    const calls: string[][] = [];
+    const instance = mk({ field: "artist", onchange: (f: string, d: string) => calls.push([f, d]) });
+    const trigger = document.querySelector<HTMLButtonElement>(".sort-menu-button")!;
+    trigger.focus(); key(trigger, "ArrowDown"); await tick(); await tick();
+    expect(trigger.getAttribute("aria-expanded")).toBe("true");
+    const radios = [...document.querySelectorAll<HTMLElement>('[role="radio"]')];
+    expect(radios.filter(r => r.tabIndex === 0).map(r => r.dataset.sort)).toEqual(["artist"]);
+    expect(document.activeElement).toBe(document.querySelector('[data-sort="artist"]'));
+    key(document.activeElement, "ArrowDown");
+    expect(document.activeElement).not.toBe(document.querySelector('[data-sort="artist"]'));
+    expect(calls).toEqual([]);
+    const dirs = document.querySelectorAll<HTMLButtonElement>(".sm-dir button");
+    dirs[0]!.focus(); key(dirs[0]!, "ArrowRight");
+    expect(document.activeElement).toBe(dirs[1]);
+    key(document.activeElement, "Escape"); await tick();
+    expect(trigger.getAttribute("aria-expanded")).toBe("false");
+    expect(document.activeElement).toBe(trigger);
+    void unmount(instance);
+  });
+  it("skips unavailable fields and never applies a direction for one", async () => {
+    vi.spyOn(phoneLayout, "isPhone").mockReturnValue(false);
+    const calls: string[][] = [];
+    const instance = mk({ field: "bpm", options: options.map(o => ({ ...o, disabled: o.id === "bpm" || o.id === "plays" })), onchange: (f: string, d: string) => calls.push([f, d]) });
+    document.querySelector<HTMLButtonElement>(".sort-menu-button")!.click(); await tick();
+    expect(document.querySelector('[data-sort="bpm"]')!.getAttribute("tabindex")).toBe("-1");
+    expect(document.querySelectorAll('[role="radio"][tabindex="0"]').length).toBe(1);
+    const first = document.querySelector('[role="radio"][tabindex="0"]')!;
+    expect(first.getAttribute("aria-disabled")).toBeNull();
+    document.querySelectorAll<HTMLButtonElement>(".sm-dir button")[1]!.click();
+    document.querySelector<HTMLButtonElement>('[data-sort="plays"]')!.click();
+    expect(calls).toEqual([]);
+    void unmount(instance);
+  });
+  it("uses the top-layer popover, a scrollable bound, and no stale phone rule hides the queue sort", () => {
+    const css = readFileSync("src/phone-layout.css", "utf8");
+    expect(css).not.toMatch(/tools-open\) \.queue-sort-upcoming/);
+    const src = readFileSync("src/SortMenu.svelte", "utf8");
+    expect(src).toContain('popover={canPopover ? "manual" : undefined}');
+    expect(src).toMatch(/max-height: calc\(100dvh - 16px\); overflow: auto/);
+  });
+});

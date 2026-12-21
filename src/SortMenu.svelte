@@ -33,22 +33,60 @@
     else onchange(option.id, option.defaultDir ?? sortDirectionLabels(option.id).defaultDir);
   }
   function close() { open = false; trigger?.focus(); }
+  const enabled = $derived(options.filter(option => !option.disabled));
+  // Only one field is in the tab order (the active one, else the first available): arrows move within the group.
+  const tabField = $derived(enabled.some(option => option.id === field) ? field : enabled[0]?.id);
+  const currentDisabled = $derived(Boolean(current?.disabled));
+  function setDir(next: "asc" | "desc") { if (!currentDisabled) onchange(field, next); }
+  function arrows(event: KeyboardEvent, selector: string, keys: [string, string]) {
+    if (event.key !== keys[0] && event.key !== keys[1]) return;
+    const items = [...(event.currentTarget as HTMLElement).querySelectorAll<HTMLElement>(selector)].filter(el => el.getAttribute("aria-disabled") !== "true");
+    if (!items.length) return;
+    const at = items.indexOf(document.activeElement as HTMLElement);
+    const step = event.key === keys[1] ? 1 : -1;
+    event.preventDefault();
+    items[(at + step + items.length) % items.length]!.focus();
+  }
+  function triggerKey(event: KeyboardEvent) {
+    if (event.key === "ArrowDown" && !open) { event.preventDefault(); open = true; }
+  }
+  // Floating placement (same mechanism as the list-options popover): top layer, clamped to the viewport, scrolls when tall.
+  const canPopover = typeof HTMLElement !== "undefined" && typeof HTMLElement.prototype.showPopover === "function";
+  let floating = $state(false), menuTop = $state(0), menuLeft = $state(0);
+  function position() {
+    if (!floating || !trigger || !menu || !open) return;
+    const anchor = trigger.getBoundingClientRect(), panel = menu.getBoundingClientRect(), gap = 8;
+    menuLeft = Math.max(gap, Math.min(anchor.right - panel.width, window.innerWidth - gap - panel.width));
+    menuTop = Math.max(gap, Math.min(anchor.bottom + 6, window.innerHeight - gap - panel.height));
+  }
+  $effect(() => {
+    if (phone || !menu || typeof menu.showPopover !== "function") return;
+    floating = true;
+    if (!open) { if (menu.matches(":popover-open")) menu.hidePopover(); return; }
+    menu.showPopover();
+    position();
+    const observer = new ResizeObserver(position);
+    observer.observe(menu);
+    return () => observer.disconnect();
+  });
+  // Opening moves focus to the active field so the keyboard can continue from there.
+  $effect(() => { if (open && !phone && menu) menu.querySelector<HTMLElement>('[role="radio"][tabindex="0"]')?.focus(); });
 </script>
 
-<svelte:window onkeydown={event => { if (!phone && open && event.key === "Escape") { event.preventDefault(); close(); } }}
+<svelte:window onresize={position} onscroll={position} onkeydown={event => { if (!phone && open && event.key === "Escape") { event.preventDefault(); close(); } }}
   onpointerdown={event => { if (!phone && open && event.target instanceof Node && !menu?.contains(event.target) && !trigger?.contains(event.target)) open = false; }} />
 
 {#snippet body()}
-  <div class="sm-dir" role="group" aria-label="Sort direction">
-    <button type="button" aria-pressed={dir === "asc"} onclick={() => onchange(field, "asc")}>{labels.asc}</button>
-    <button type="button" aria-pressed={dir === "desc"} onclick={() => onchange(field, "desc")}>{labels.desc}</button>
+  <div class="sm-dir" role="group" aria-label="Sort direction" tabindex="-1" onkeydown={event => arrows(event, "button", ["ArrowLeft", "ArrowRight"])}>
+    <button type="button" aria-pressed={dir === "asc"} aria-disabled={currentDisabled ? "true" : undefined} onclick={() => setDir("asc")}>{labels.asc}</button>
+    <button type="button" aria-pressed={dir === "desc"} aria-disabled={currentDisabled ? "true" : undefined} onclick={() => setDir("desc")}>{labels.desc}</button>
   </div>
-  <div class="sm-groups" role="radiogroup" aria-label="Sort by">
+  <div class="sm-groups" role="radiogroup" aria-label="Sort by" tabindex="-1" onkeydown={event => arrows(event, '[role="radio"]', ["ArrowUp", "ArrowDown"])}>
     {#each groups as [group, items] (group)}
       <div class="sm-group" role="presentation">
         <span class="sm-heading" id={`${uid}-${group}`}>{group}</span>
         {#each items as option (option.id)}
-          <button type="button" role="radio" class="sm-row" aria-checked={option.id === field} aria-disabled={option.disabled ? "true" : undefined} data-sort={option.id}
+          <button type="button" role="radio" class="sm-row" aria-checked={option.id === field} aria-disabled={option.disabled ? "true" : undefined} data-sort={option.id} tabindex={option.id === tabField ? 0 : -1}
             onclick={() => pick(option)}><span>{option.label}</span>{#if option.id === field}<span aria-hidden="true">✓</span>{/if}</button>
         {/each}
       </div>
@@ -57,12 +95,13 @@
 {/snippet}
 
 <span class="sort-menu">
-  <button type="button" class="icon-button sort-menu-button" class:active={changed} aria-label={summary} title={summary} aria-haspopup="dialog" aria-expanded={open} bind:this={trigger} onclick={() => open = !open}>
+  <button type="button" class="icon-button sort-menu-button" class:active={changed} aria-label={summary} title={summary} aria-haspopup="dialog" aria-expanded={open} bind:this={trigger} onkeydown={triggerKey} onclick={() => open = !open}>
     <svg aria-hidden="true" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M4 7h10M4 12h7M4 17h4" /><path d="M18 5v14M15 16l3 3 3-3" class:flip={dir === "asc"} /></svg>
     <span class="sm-arrow" aria-hidden="true">{dir === "asc" ? "↑" : "↓"}</span>
   </button>
   {#if !phone}
-    <div class="sm-popover" bind:this={menu} role="dialog" aria-label={label} hidden={!open}>{@render body()}</div>
+    <div class="sm-popover" class:floating bind:this={menu} popover={canPopover ? "manual" : undefined} role="dialog" aria-label={label} hidden={!open}
+      style:top={floating ? `${menuTop}px` : undefined} style:left={floating ? `${menuLeft}px` : undefined}>{@render body()}</div>
   {/if}
 </span>
 {#if open && phone}<PhoneSheet label={label} title={label} onClose={close} closeLabel="Done" closeX footer={false}>{@render body()}</PhoneSheet>{/if}
@@ -74,7 +113,8 @@
   .sm-arrow { position: absolute; right: 3px; bottom: 2px; font-size: .65rem; line-height: 1; color: var(--accent); }
   .flip { transform-origin: 18px 12px; transform: scaleY(-1); }
   .sm-popover[hidden] { display: none; }
-  .sm-popover { position: absolute; z-index: 30; top: 100%; right: 0; margin-top: 6px; display: flex; flex-direction: column; gap: 8px; width: min(26rem, calc(100vw - 16px)); box-sizing: border-box; padding: 10px; background: var(--panel, #1b1d20); color: var(--text); border: 1px solid var(--border, #383d43); border-radius: 8px; }
+  .sm-popover { position: absolute; z-index: 30; top: 100%; right: 0; margin-top: 6px; display: flex; flex-direction: column; gap: 8px; width: min(26rem, calc(100vw - 16px)); box-sizing: border-box; max-height: calc(100dvh - 16px); overflow: auto; padding: 10px; background: var(--panel, #1b1d20); color: var(--text); border: 1px solid var(--border, #383d43); border-radius: 8px; }
+  .sm-popover.floating { position: fixed; inset: auto; margin: 0; }
   .sm-dir { display: grid; grid-template-columns: 1fr 1fr; gap: 2px; padding: 2px; border-radius: 8px; background: color-mix(in srgb, var(--muted) 14%, transparent); }
   .sm-dir button { min-height: 34px; border: 0; border-radius: 6px; background: transparent; color: var(--text); font: inherit; }
   .sm-dir button[aria-pressed="true"] { background: var(--accent); color: var(--on-accent, #000); }
@@ -84,7 +124,7 @@
   .sm-row { min-width: 0; gap: 6px; display: flex; align-items: center; justify-content: space-between; min-height: 34px; padding: 0 8px; border: 0; border-radius: 6px; background: transparent; color: var(--text); font: inherit; text-align: left; }
   .sm-row > span:first-child { min-width: 0; overflow-wrap: anywhere; }
   .sm-row[aria-checked="true"] { color: var(--accent); background: color-mix(in srgb, var(--accent) 12%, transparent); }
-  .sm-row[aria-disabled="true"] { opacity: .5; }
+  .sm-row[aria-disabled="true"], .sm-dir button[aria-disabled="true"] { opacity: .5; }
   :global(.phone-sheet) .sm-groups { grid-template-columns: 1fr; }
   :global(.phone-sheet) .sm-row { min-height: 48px; }
   :global(.phone-sheet) .sm-dir button { min-height: 44px; }

@@ -652,7 +652,6 @@ html:has(.app-shell.phone) { -webkit-text-size-adjust: 100%; text-size-adjust: 1
 .app-shell.phone .playback-queue-panel .phone-actions .queue-sort-upcoming { flex-wrap: wrap; }
 .app-shell.phone .queue-header .eyebrow,
 .app-shell.phone .playback-queue-panel:not(.tools-open) > .download-filter,
-.app-shell.phone .playback-queue-panel:not(.tools-open) .queue-sort-upcoming,
 .app-shell.phone .playback-queue-panel:not(.tools-open):not(.has-selection) .queue-selection,
 .app-shell.phone .playback-queue-panel:not(.tools-open) .queue-header :is(.identify, .clear-queue) { display: none; }
 .app-shell.phone .queue-header :is(.identify, .clear-queue) { order: 1; }

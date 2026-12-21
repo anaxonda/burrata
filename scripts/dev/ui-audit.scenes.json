@@ -602,5 +602,6 @@
     "print": true
    }
   ]
- }
+ },
+ {"name": "queue-sort", "playing": true, "steps": [{"wait": 1500}, {"eval": "(document.querySelector('footer.player button[aria-label=\"Full-screen Now Playing\"]:not(:disabled)')||document.querySelector('footer.player .now-playing-open'))?.click(); document.querySelector('footer.player .queue-toggle')?.click()", "wait": 1500}, {"clickText": ["button,a,li,[role=button],[role=tab],span,div", "Queue"], "wait": 1200}, {"eval": "(() => { const q = document.querySelector('.playback-queue-panel'); if (!q) return; if (!q.querySelector('.sort-menu-button')) q.querySelector('.queue-tools-toggle')?.click(); })()", "wait": 800}, {"eval": "document.querySelector('.playback-queue-panel .sort-menu-button, dialog .sort-menu-button')?.click()", "wait": 800}]}
 ]

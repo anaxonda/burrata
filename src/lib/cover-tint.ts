@@ -23,11 +23,19 @@ const INK_LIGHT: RGB = [255, 255, 255];
 const GLASS_ALPHA_DARK = 0.66, GLASS_ALPHA_LIGHT = 0.78;
 const composite = (top: RGB, under: RGB, alpha: number): RGB => top.map((v, i) => Math.round(v * alpha + under[i]! * (1 - alpha))) as RGB;
 
-/** Lowest accent-on-glass contrast halfway through a cross-fade between two tints (colours blend linearly in CSS). */
+/** Lowest accent-on-glass contrast halfway through a cross-fade between two tints (colours blend linearly in CSS). The glass is translucent,
+ *  so the blended glass (with its blended alpha) is composited over every artwork colour either tint sits on. */
 export function crossfadeMidpointContrast(from: CoverTint, to: CoverTint): number {
-  const glass = (t: CoverTint): RGB => (t.glass.match(/[\d.]+/g) ?? []).slice(0, 3).map(Number) as RGB;
+  const parse = (t: CoverTint): { rgb: RGB; alpha: number } => {
+    const n = (t.glass.match(/[\d.]+/g) ?? []).map(Number);
+    return { rgb: [n[0] ?? 0, n[1] ?? 0, n[2] ?? 0], alpha: n[3] ?? 1 };
+  };
   const mix = (a: RGB, b: RGB): RGB => a.map((v, i) => Math.round((v + b[i]!) / 2)) as RGB;
-  return contrastRatio(mix(hexToRgb(from.accent), hexToRgb(to.accent)), mix(glass(from), glass(to)));
+  const fromGlass = parse(from), toGlass = parse(to);
+  const glass = mix(fromGlass.rgb, toGlass.rgb), alpha = (fromGlass.alpha + toGlass.alpha) / 2;
+  const accent = mix(hexToRgb(from.accent), hexToRgb(to.accent));
+  const unders = [...(from.under ?? []), ...(to.under ?? [])].map(hexToRgb);
+  return Math.min(contrastRatio(accent, glass), ...unders.map(under => contrastRatio(accent, composite(glass, under, alpha))));
 }
 
 export interface CoverTint {
@@ -38,6 +46,8 @@ export interface CoverTint {
   glass: string;
   /** Hover and raised rows inside the glass. */
   raised: string;
+  /** Artwork colours the glass sits over (hex), for the cross-fade midpoint check. */
+  under?: string[];
 }
 
 /** Colours for `palette` on the dark or light theme, or null when the contrast guard cannot be satisfied. */
@@ -61,6 +71,7 @@ export function coverTint(palette: Pick<CoverPalette, "accent" | "accentLight" |
   return {
     accent: toHex(accentRgb), accentInk: toHex(ink.c),
     glass: `rgb(${sr} ${sg} ${sb} / ${alpha})`,
+    under: [palette.accent, palette.accentLight, palette.deep],
     raised: dark ? "rgb(255 255 255 / 0.08)" : "rgb(0 0 0 / 0.06)",
   };
 }
