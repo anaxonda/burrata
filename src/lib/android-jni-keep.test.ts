@@ -8,7 +8,8 @@ describe("Android JNI keep rules", () => {
   const sources = "android-shell/src";
   const rust = readdirSync(sources).map((file: string) => readFileSync(`${sources}/${file}`, "utf8")).join("\n");
   const rules = readFileSync("android-shell/gen/android/app/proguard-rules.pro", "utf8");
-  const classes = [...new Set(rust.match(/org\.burrata\.discovery\.[A-Z]\w+/g))];
+  // find_class takes the slash form, loadClass the dotted one.
+  const classes = [...new Set(rust.match(/org[./]burrata[./]discovery[./][A-Z]\w+/g)?.map((name: string) => name.replaceAll("/", ".")))];
 
   it("keeps the static methods of every Kotlin class Rust calls by name", () => {
     expect(classes.length).toBeGreaterThan(0);
