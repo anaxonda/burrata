@@ -1128,6 +1128,14 @@ mod tests {
             .list_library_entity_tracks(id, "", "", false, availability, None, None, 200, 0)
             .unwrap()
     }
+    // External file changes do not bump the database revision. Advance
+    // past the one-second reuse window without sleeping or clearing the slot.
+    fn expire_presence(store: &Store, id: &str) {
+        let slots = store.entity_presence.lock().unwrap();
+        let mut slot = slots[id].lock().unwrap();
+        slot.as_mut().unwrap().0 -= std::time::Duration::from_secs(1);
+    }
+
     #[test]
     fn unique_full_tracklist_links_reversibly_and_uses_present_local_files() {
         let dir = tempfile::tempdir().unwrap();
@@ -1166,6 +1174,7 @@ mod tests {
 
         assert_eq!(page(&store, &catalog.id, "local").total, 2);
         std::fs::remove_file(path).unwrap();
+        expire_presence(&store, &catalog.id);
         assert_eq!(page(&store, &catalog.id, "local").total, 1);
         assert_eq!(page(&store, &catalog.id, "remote").total, 1);
         store
@@ -1213,8 +1222,8 @@ mod tests {
             .map(|handle| handle.join().unwrap())
             .collect();
         assert_eq!(totals, vec![2; 5]);
-        // Sequential: a deleted file is noticed by the very next page.
         std::fs::remove_file(path).unwrap();
+        expire_presence(&store, &catalog.id);
         assert_eq!(page(&store, &catalog.id, "local").total, 1);
     }
     #[test]
