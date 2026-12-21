@@ -907,12 +907,20 @@ mod tests {
     }
 
     #[test]
-    fn backfill_remembers_unreadable_and_unsupported_digests() {
+    fn rr6_backfill_retries_missing_but_remembers_unsupported_digests() {
         let dir = tempfile::tempdir().unwrap();
         let store = open_store(dir.path());
         for name in ["invalid", "missing"] {
             let path = dir.path().join(format!("{name}.wav"));
-            std::fs::write(&path, name).unwrap();
+            std::fs::write(
+                &path,
+                if name == "missing" {
+                    wav("Recovered")
+                } else {
+                    name.as_bytes().to_vec()
+                },
+            )
+            .unwrap();
             let digest = burrata_core::file_identity::hash_file(&path).unwrap();
             let asset = crate::local_import::imported_asset(&path, digest, Default::default());
             store.save_asset(&asset).unwrap();
@@ -936,6 +944,38 @@ mod tests {
             .unwrap()
             .iter()
             .all(|r| r.1.is_none()));
+        let store = open_store(dir.path());
+        let path = dir.path().join("missing.wav");
+        std::fs::rename(path.with_extension("moved"), &path).unwrap();
+        let digest = burrata_core::file_identity::hash_file(&path).unwrap();
+        // Advance the persistent deadline without waiting a minute in the test.
+        assert!(matches!(
+            store.audio_backfill_retry_delay().unwrap(),
+            Some(2..=60)
+        ));
+        let conn = store.lock_connection().unwrap();
+        assert_eq!(
+            conn.execute(
+                "UPDATE local_audio_retries SET retry_at=0 WHERE retry_at>unixepoch()",
+                []
+            )
+            .unwrap(),
+            1
+        );
+        drop(conn);
+        assert_eq!(
+            store
+                .audio_backfill_page("")
+                .unwrap()
+                .iter()
+                .filter(|r| r.1.is_some())
+                .count(),
+            1
+        );
+        crate::local_import::backfill_batch(&store, 2).unwrap();
+        crate::local_import::backfill_batch(&store, 2).unwrap();
+        assert!(store.local_audio_hash(&digest).unwrap().is_some());
+        assert_eq!(store.audio_backfill_retry_delay().unwrap(), None);
     }
 
     #[tokio::test]

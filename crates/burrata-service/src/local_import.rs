@@ -129,17 +129,25 @@ pub(super) fn start_backfill(
             }
 
             loop {
+                let mut delay = 2;
                 {
                     let (Some(store), Some(mutations)) = (store.upgrade(), mutations.upgrade())
                     else {
                         break;
                     };
                     let busy = || mutations.try_lock().is_err();
-                    if !busy() && !matches!(backfill_when_idle(&store, 1, busy), Ok(true)) {
-                        break;
+                    if !busy() {
+                        match backfill_when_idle(&store, 1, busy) {
+                            Ok(true) => {}
+                            Ok(false) => match store.audio_backfill_retry_delay() {
+                                Ok(Some(seconds)) => delay = seconds,
+                                _ => break,
+                            },
+                            Err(_) => break,
+                        }
                     }
                 }
-                std::thread::sleep(Duration::from_secs(2));
+                std::thread::sleep(Duration::from_secs(delay));
             }
         });
 }
@@ -177,9 +185,11 @@ fn backfill_when_idle(store: &Store, limit: usize, busy: impl Fn() -> bool) -> R
                     Some(audio) => store.remember_local_audio_hash(expected, &audio)?,
                     None => store.remember_audio_backfill_failure(expected)?,
                 },
-                Err(_) => store.remember_audio_backfill_failure(expected)?,
+                Err(_) => store.defer_audio_backfill(&path.to_string_lossy(), expected)?,
                 Ok(None) if busy() => return Ok(true),
-                _ => {} // Stale locator or over budget, no evidence for this digest.
+                // A stale or oversized file is no longer an I/O failure. Do not
+                // let an expired retry keep scheduling entire sweeps for it.
+                Ok(_) => store.clear_audio_backfill_retry(&path.to_string_lossy(), expected)?,
             }
         }
         if attempts >= limit || started.elapsed() >= std::time::Duration::from_millis(500) {
