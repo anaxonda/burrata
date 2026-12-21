@@ -600,6 +600,8 @@ html:has(.app-shell.phone) { -webkit-text-size-adjust: 100%; text-size-adjust: 1
 .app-shell.phone .phone-playlists-header .new-playlist-row { color: var(--accent); }
 .app-shell.phone .phone-list-filter-with-actions { display: flex; align-items: center; gap: 8px; padding: var(--sai-top) 8px 0; background: var(--base); }
 .app-shell.phone .phone-page-list > .phone-list-filter-with-actions { margin-inline: -12px; padding-inline: 12px; }
+/* A full-width list header pushed the page's action (Radio's "+") onto a line of its own. */
+.app-shell.phone .phone-list-filter-with-actions > .list-header { flex: 1 1 calc(100% - 52px); width: auto; min-width: 0; }
 .app-shell.phone .mobile-list-prelude { display: flex; align-items: center; gap: 8px; padding-block-start: var(--sai-top); }
 .app-shell.phone .mobile-list-forward { order: -1; }
 .app-shell.phone .mobile-list-navigation { flex: none; width: 44px; min-height: 44px; font-size: 22px; }
@@ -957,6 +959,8 @@ html:has(.app-shell.phone) { -webkit-text-size-adjust: 100%; text-size-adjust: 1
 /* A phone shows the category list and a category as separate pages: never the desktop's two columns, even in landscape. */
 .app-shell.phone .settings-layout { grid-template-columns: minmax(0, 1fr); }
 .app-shell.phone .settings-side { position: static; }
+/* Help text a component left unstyled inherited the body size. :where keeps this a default any component rule overrides. */
+:where(.app-shell.phone .settings) :is(p, small) { font-size: var(--settings-hint-size, .75rem); line-height: 1.5; }
 .app-shell.phone .phone-tab-open { min-height: 44px; padding: 0 14px; white-space: nowrap; }
 
 /* The station name in Now Playing opens the station page: a plain-text link like the artist and album links. */

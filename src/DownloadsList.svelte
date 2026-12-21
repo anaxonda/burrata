@@ -281,6 +281,8 @@
   :global(.app-shell.phone) .download-list-bar { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); }
   :global(.app-shell.phone .download-list-count) { grid-column: 1 / -1; }
   :global(.app-shell.phone) .download-list-bar button { min-width: 0; white-space: normal; }
+  /* An odd action out takes the whole row rather than sitting alone in one column. */
+  :global(.app-shell.phone) .download-list-bar button:last-of-type:nth-of-type(odd) { grid-column: 1 / -1; }
   .download-rows { display: grid; gap: 2px; margin: 0; padding: 0; list-style: none; }
   .download-row-status { font-size: 12px; font-weight: 600; }
   .download-row-status[data-status="failed"], .download-row-status[data-status="missing"] { color: #d14; }
