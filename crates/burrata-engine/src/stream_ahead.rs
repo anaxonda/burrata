@@ -134,7 +134,8 @@ pub(crate) struct Job {
     unavailable: AtomicBool,
     wake: OnceLock<Weak<Demand>>,
     source_id: String,
-    generation: u64,
+    generation: AtomicU64,
+    session: OnceLock<Weak<crate::native_output::DecoderSession>>,
     duration: f64,
     resource: AnalysisResource,
     manager: Weak<ObservedAnalysis>,
@@ -164,7 +165,7 @@ impl Slots {
         cached: Option<&WholeTrackAnalysis>,
     ) {
         let Ok(mut slots) = self.0.lock() else { return };
-        slots.retain(|s| s.generation != generation);
+        slots.retain(|s| s.generation.load(Ordering::Relaxed) != generation);
         if !(8.0..=MAX_TRACK_SECONDS).contains(&duration) {
             return;
         }
@@ -190,13 +191,35 @@ impl Slots {
             unavailable: AtomicBool::new(false),
             wake: Default::default(),
             source_id: source_id.to_owned(),
-            generation,
+            generation: AtomicU64::new(generation),
+            session: OnceLock::new(),
             duration,
             resource,
             manager,
             preview: Mutex::new(preview),
         }));
     }
+    // Queue generations change on seek. Keep the same job, including
+    // any complete preview and the one-shot independent read claim.
+    pub fn bind_session(
+        &self,
+        generation: u64,
+        session: &Arc<crate::native_output::DecoderSession>,
+    ) {
+        let Ok(slots) = self.0.lock() else { return };
+        let weak = Arc::downgrade(session);
+        for job in slots.iter() {
+            if job.session.get().is_some_and(|old| old.ptr_eq(&weak)) {
+                job.generation.store(generation, Ordering::Relaxed);
+                return;
+            }
+            if job.generation.load(Ordering::Relaxed) == generation {
+                let _ = job.session.set(weak);
+                return;
+            }
+        }
+    }
+
     pub fn pending_for_source(
         &self,
         generation: u64,
@@ -215,7 +238,7 @@ impl Slots {
             self.0
                 .lock()
                 .ok()?
-                .retain(|job| job.generation != generation);
+                .retain(|job| job.generation.load(Ordering::Relaxed) != generation);
             return None;
         }
         self.pending(generation)
@@ -223,7 +246,9 @@ impl Slots {
 
     pub fn pending(&self, generation: u64) -> Option<Weak<Job>> {
         let slots = self.0.lock().ok()?;
-        let job = slots.iter().find(|s| s.generation == generation)?;
+        let job = slots
+            .iter()
+            .find(|s| s.generation.load(Ordering::Relaxed) == generation)?;
         // Setting off: never start (no reopened handle, no worker thread).
         if job.manager.upgrade().is_some_and(|m| !m.ahead_enabled()) {
             return None;
@@ -261,7 +286,7 @@ impl Slots {
             .lock()
             .map_err(|_| "unavailable")?
             .iter()
-            .find(|s| s.generation == generation)
+            .find(|s| s.generation.load(Ordering::Relaxed) == generation)
             .cloned()
             .ok_or("not-eligible")?;
         if (job.duration - duration).abs() >= 1.0 {
@@ -401,9 +426,19 @@ impl Owner {
         value
     }
     fn ready(&self) -> bool {
+        let Some(job) = self.job.upgrade() else {
+            return false;
+        };
+        let reserve = match job.session.get() {
+            Some(session) => session
+                .upgrade()
+                .and_then(|s| s.ahead_reserve())
+                .unwrap_or_default(),
+            None => (self.reserve)(),
+        };
         self.gate
             .lock()
-            .is_ok_and(|mut gate| gate.ready((self.reserve)(), std::time::Instant::now()))
+            .is_ok_and(|mut gate| gate.ready(reserve, Instant::now()))
     }
     // With no capture there is no deadline. Demand changes and owner
     // retirement are the only reasons to wake up.
@@ -476,7 +511,13 @@ impl Owner {
     }
 
     fn active(&self) -> bool {
-        !self.cancel.load(Ordering::Acquire) && self.job.strong_count() != 0
+        let Some(job) = self.job.upgrade() else {
+            return false;
+        };
+        match job.session.get() {
+            Some(session) => session.upgrade().is_some_and(|s| !s.cancelled()),
+            None => !self.cancel.load(Ordering::Acquire),
+        }
     }
 }
 
@@ -618,7 +659,8 @@ fn worker(
     demand: Arc<Demand>,
     mut run: impl FnMut(&Owner, bool) -> Option<WholeTrackAnalysis> + Send + 'static,
 ) -> Option<thread::JoinHandle<()>> {
-    let _ = job.upgrade()?.wake.set(Arc::downgrade(&demand));
+    // A decoder reopen may offer another start while the worker is parked.
+    job.upgrade()?.wake.set(Arc::downgrade(&demand)).ok()?;
     let owner = Owner {
         job,
         cancel,
@@ -711,7 +753,11 @@ fn worker(
                 }
                 if let Some(job) = owner.job.upgrade() {
                     if let Some(manager) = job.manager.upgrade() {
-                        manager.complete_ahead(job.generation, &job.source_id, &record);
+                        manager.complete_ahead(
+                            job.generation.load(Ordering::Relaxed),
+                            &job.source_id,
+                            &record,
+                        );
                     }
                     if let (Some(wave), Ok(mut slot)) = (record.waveform, job.preview.lock()) {
                         *slot = Some(Preview {
@@ -778,7 +824,11 @@ struct Progress<'a> {
 impl<'a> Progress<'a> {
     fn new(owner: &'a Owner, lowered: bool) -> Option<Self> {
         let job = owner.job.upgrade()?;
-        let (generation, duration, resource) = (job.generation, job.duration, job.resource.clone());
+        let (generation, duration, resource) = (
+            job.generation.load(Ordering::Relaxed),
+            job.duration,
+            job.resource.clone(),
+        );
         drop(job);
         let rounded = duration.fract() == 0.0;
         let mut capture = if rounded {
@@ -1266,6 +1316,53 @@ mod tests {
         );
         assert!(slots.pending(8).is_none());
         assert!(slots.preview(8, 32.).unwrap().complete);
+    }
+
+    #[test]
+    fn stream_ahead_seek_keeps_worker_and_switches_reserve_and_cancellation() {
+        let slots = Slots::default();
+        slots.register(7, "fixture", resource(), 32., Weak::new(), None);
+        let session = Arc::new(crate::native_output::DecoderSession::default());
+        slots.bind_session(7, &session);
+        let old = Arc::new(AtomicBool::new(false));
+        session.bind(&old);
+        let job = slots.pending(7).unwrap();
+        let views = Arc::new(Demand::default());
+        let worker = worker(
+            job.clone(),
+            old.clone(),
+            Arc::new(|| (500, 0, 0)),
+            views.clone(),
+            |_, _| panic!("no demand"),
+        )
+        .unwrap();
+        let next = Arc::new(AtomicBool::new(false));
+        session.bind(&next);
+        cancel_analysis(&old);
+        slots.bind_session(9, &session);
+        assert!(slots.pending(7).is_none());
+        assert!(slots.pending(9).unwrap().ptr_eq(&job));
+        let owner = Owner {
+            job: job.clone(),
+            cancel: old,
+            demand: views.clone(),
+            reserve: Arc::new(|| (500, 0, 0)),
+            gate: Default::default(),
+        };
+        assert!(owner.active());
+        assert!(!owner.ready(), "old queue reserve must not carry across");
+        assert!(super::worker(
+            job,
+            next.clone(),
+            owner.reserve.clone(),
+            views.clone(),
+            |_, _| None
+        )
+        .is_none());
+        cancel_analysis(&next);
+        assert!(!owner.active());
+        views.set("test", true, Instant::now());
+        worker.join().unwrap();
     }
 
     fn parked_owner(demand: Arc<Demand>, slots: &Slots) -> Owner {

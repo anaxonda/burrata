@@ -762,6 +762,7 @@ impl AheadActivation {
 pub struct DecoderSession {
     #[cfg(test)]
     ahead_fixture: std::sync::OnceLock<PathBuf>,
+    prefix_start: std::sync::Mutex<Option<Box<dyn FnOnce() + Send>>>,
     ahead_activation: std::sync::Mutex<AheadActivation>,
     // A seek reuses the decoder session but replaces the output queue and
     // its consumption counter. Bind the reserve to each new queue.
@@ -855,7 +856,12 @@ impl DecoderSession {
             }
         }
     }
-    fn cancelled(&self) -> bool {
+    pub(crate) fn ahead_reserve(&self) -> Option<(u64, u64, u64)> {
+        let reserve = self.ahead.lock().ok()?.as_ref()?.1.clone();
+        Some(reserve())
+    }
+
+    pub(crate) fn cancelled(&self) -> bool {
         self.active_cancel
             .lock()
             .unwrap_or_else(|e| e.into_inner())
@@ -2440,6 +2446,7 @@ fn start_playback_with_reserve_policy_and_gain(
         .store(paused, Ordering::Release);
     decoder_session.schedule_ahead(None);
     let active_generation = Arc::new(AtomicU64::new(generation));
+    tap.ahead.bind_session(generation, &decoder_session);
     let ahead = tap
         .ahead
         .pending_for_source(generation, &source)
@@ -2686,6 +2693,7 @@ fn append_source(
         normalization_plan: shared_normalization_plan,
     });
     let decoder_session = Arc::new(DecoderSession::default());
+    tap.ahead.bind_session(generation, &decoder_session);
     let ahead = tap
         .ahead
         .pending_for_source(generation, &source)
@@ -3790,7 +3798,9 @@ pub fn decode_with_session_and_diagnostics(
         .stream_stats
         .synthetic_silence_samples
         .store(0, Ordering::Relaxed);
-    let mut ahead_start = None;
+    // The cached decoder and its file survive a seek before the first
+    // quarter-second of PCM. Keep the deferred start with them.
+    let mut prefix_ready = false;
     let reused = cached.is_some();
     let mut reader_setup_ms = None;
     let mut decoder_setup_ms = None;
@@ -3947,9 +3957,9 @@ pub fn decode_with_session_and_diagnostics(
                 reader;
             if let Some((job, reserve)) = ahead {
                 let stop = cancelled.clone();
-                ahead_start = Some(move || {
+                *session.prefix_start.lock().unwrap() = Some(Box::new(move || {
                     let _ = crate::stream_ahead::start(job, local, byte_len, prefix, stop, reserve);
-                });
+                }));
             }
             *session
                 .http_download
@@ -4260,9 +4270,12 @@ pub fn decode_with_session_and_diagnostics(
                 .pcm_produced_samples
                 .store(sent_samples, Ordering::Relaxed);
             // Avoid spawning early. The worker checks remaining playable PCM.
-            if sent_samples >= u64::from(output_rate) * u64::from(output_channels) / 4 {
-                if let Some(start) = ahead_start.take() {
-                    session.schedule_ahead(Some(Box::new(start)));
+            if !prefix_ready
+                && sent_samples >= u64::from(output_rate) * u64::from(output_channels) / 4
+            {
+                prefix_ready = true;
+                if let Some(start) = session.prefix_start.lock().unwrap().take() {
+                    session.schedule_ahead(Some(start));
                 }
             }
             block = Vec::with_capacity(4096);
@@ -4948,7 +4961,7 @@ fn decode_ffmpeg_with_diagnostics(
         .lock()
         .unwrap_or_else(|e| e.into_inner())
         .clone();
-    let mut schedule = position == 0. && end.is_none() && can_read_ffmpeg_ahead(&source, session);
+    let mut schedule = end.is_none() && can_read_ffmpeg_ahead(&source, session);
     let mut queued = crate::stream_ahead::QueuedPreview::default();
     let mut decoded_sample_count = 0u64;
     let mut first_block_recorded = false;
@@ -9185,6 +9198,38 @@ esac
         assert_eq!(playback.samples.load(Ordering::Relaxed), 0);
         playback.cancel.store(true, Ordering::Relaxed);
         playback.player.stop();
+    }
+
+    #[test]
+    fn stream_ahead_cached_symphonia_keeps_deferred_prefix_across_early_seek() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("seek.wav");
+        std::fs::write(&path, pcm_wav(48000, 1, 116)).unwrap();
+        let source = AudioSource {
+            input: path.to_string_lossy().into(),
+            ffmpeg: "ffmpeg-unavailable".into(),
+            headers: vec![],
+            decoder_hint: None,
+            cenc: None,
+        };
+        let session = Arc::new(DecoderSession::default());
+        session.schedule_ahead(None);
+        // Stand in for the deferred playback-file opener. No HTTP required.
+        let (started, starts) = std_mpsc::channel();
+        *session.prefix_start.lock().unwrap() = Some(Box::new(move || started.send(()).unwrap()));
+        let old = Arc::new(AtomicBool::new(false));
+        decode_excerpt(source.clone(), session.clone(), 0., old.clone());
+        assert!(starts.try_recv().is_err());
+        assert!(session.decoder.lock().unwrap().is_some());
+        let next = Arc::new(AtomicBool::new(false));
+        session.bind(&next);
+        crate::stream_ahead::cancel_analysis(&old);
+        decode_window(source.clone(), session.clone(), 114., 114.5, next.clone());
+        starts
+            .try_recv()
+            .expect("start after refill on the reused decoder");
+        decode_window(source, session, 115., 115.5, next);
+        assert!(starts.try_recv().is_err());
     }
 
     #[test]
