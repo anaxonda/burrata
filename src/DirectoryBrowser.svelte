@@ -537,11 +537,12 @@
   });
 </script>
 
+{#snippet folderArt()}<span class="folder-glyph"><MenuIcon name="folder" /></span>{/snippet}
 {#snippet rootList()}
   <div class="phone-folder-scroll" aria-label="Music folders">
     <ListHeader bind:value={rootNameQuery} ariaLabel="Filter music folders" listName="music folders" resultCount={visibleRoots.length} totalCount={roots.length} noun="folder" />
     {#each visibleRoots as { root, label } (root.id)}
-      <ListRow class="phone-folder-row" icon="📁" title={label} meta="›" onclick={() => { rootsLevel = false; void selectLocation({ rootId: root.id, relativePath: "" }, true); }} />
+      <ListRow class="phone-folder-row" art={folderArt} title={label} meta="›" onclick={() => { rootsLevel = false; void selectLocation({ rootId: root.id, relativePath: "" }, true); }} />
     {/each}
     {#if !visibleRoots.length}<p class="directory-empty">No music folders match this search.</p>{/if}
   </div>
@@ -552,7 +553,7 @@
     <div class="phone-folder-bar">
       <button type="button" class="phone-folder-up" aria-label="Up one folder" disabled={rootsLevel || (selectedRelativePath === "" && roots.length < 2)} onclick={() => void goUp()}>↑</button>
       <nav class="phone-folder-path" aria-label="Folder path" use:scrollEnd={crumbs.length}>
-        {#if roots.length > 1}{#if rootsLevel}<span aria-current="location">Folders</span>{:else}<button type="button" onclick={() => { rootsLevel = true; folderMenuOpen = false; }}>Folders</button><span aria-hidden="true">/</span>{/if}{/if}
+        {#if roots.length > 1}{#if rootsLevel}<span aria-current="location" class="sr-only">Folders</span>{:else}<button type="button" onclick={() => { rootsLevel = true; folderMenuOpen = false; }}>Folders</button><span aria-hidden="true">/</span>{/if}{/if}
         {#each crumbs as crumb, index (crumb.relativePath)}
           {#if index === crumbs.length - 1}<span aria-current="location">{crumb.name}</span>
           {:else}<button type="button" onclick={() => void selectLocation({ rootId: selectedRootId, relativePath: crumb.relativePath }, true)}>{crumb.name}</button><span aria-hidden="true">/</span>{/if}
@@ -581,7 +582,7 @@
   <div class="phone-folder-scroll">
     {#if page?.directories.length}{@render subfolderSearch()}{/if}
     {#each visibleSubfolders as dir (dir.relativePath)}
-      <ListRow class="phone-folder-row" icon="📁" title={dir.name} meta="›" onclick={() => void selectLocation({ rootId: selectedRootId, relativePath: dir.relativePath }, true)} />
+      <ListRow class="phone-folder-row" art={folderArt} title={dir.name} meta="›" onclick={() => void selectLocation({ rootId: selectedRootId, relativePath: dir.relativePath }, true)} />
     {/each}
     {#if orderedRows.length}<div class="directory-list-scroll"><TrackList presentation="playlist" virtualizationThreshold={100000} tracks={indexedOccurrences.map(row => row.track)} {orderedRows} selectionContext={`directory:${selectedRootId}:${selectedRelativePath}`} selectionKeys={indexedOccurrences.map(row => occurrenceKey(row.file))} selectionTracks={indexedOccurrences.map(row => row.track)} selectionTrackKeys={indexedOccurrences.map(row => occurrenceKey(row.file))} listLabel="Audio files" onPlay={playOccurrence} {onDownload} {onFavorite} {onQueue} {onNext} {onPlaylist} {onArtist} onAlbum={onTrackAlbum} {onInfo} {onContext} onAddSelectedToPlaylist={indexedOccurrences.length ? onAddSelectedToPlaylist : undefined} {playingTrack} {bufferingTrack} {playingTrackId} {bufferingTrackId} {paused} trackTitle={(track, index) => indexedOccurrences[index]?.file.name ?? track.title} meta={directoryFileDetail} /></div>{/if}
     {#if !(page?.directories.length) && !displayedFiles.length}<p class="directory-empty">{query.trim() ? "No audio files match these filters." : "This folder is empty."}</p>{/if}
@@ -643,7 +644,7 @@
       {#if page.directories.length}<nav class="directory-subfolders" aria-label="Folders">
         {@render subfolderSearch()}
         {#each visibleSubfolders as dir (dir.relativePath)}
-          <ListRow class="directory-subfolder-row" icon="📁" title={dir.name} meta="›" onclick={() => void selectLocation({ rootId: selectedRootId, relativePath: dir.relativePath }, true)} />
+          <ListRow class="directory-subfolder-row" art={folderArt} title={dir.name} meta="›" onclick={() => void selectLocation({ rootId: selectedRootId, relativePath: dir.relativePath }, true)} />
         {/each}
       </nav>{/if}
       {#if orderedRows.length}<div class="directory-list-scroll" class:virtualized={orderedRows.length > 40} style:flex="1 1 0" style:min-height="0" style:overflow-y={orderedRows.length > 40 ? "hidden" : "auto"}><TrackList presentation="playlist" virtualizationThreshold={40} tracks={indexedOccurrences.map(row => row.track)} {orderedRows} selectionContext={`directory:${selectedRootId}:${selectedRelativePath}`} selectionKeys={indexedOccurrences.map(row => occurrenceKey(row.file))} selectionTracks={indexedOccurrences.map(row => row.track)} selectionTrackKeys={indexedOccurrences.map(row => occurrenceKey(row.file))} listLabel="Audio files" onPlay={playOccurrence} {onDownload} {onFavorite} {onQueue} {onNext} {onPlaylist} {onArtist} onAlbum={onTrackAlbum} {onInfo} {onContext} onAddSelectedToPlaylist={indexedOccurrences.length ? onAddSelectedToPlaylist : undefined} {playingTrack} {bufferingTrack} {playingTrackId} {bufferingTrackId} {paused} trackTitle={(track, index) => indexedOccurrences[index]?.file.name ?? track.title} meta={directoryFileDetail} /></div>{/if}
@@ -717,4 +718,5 @@
   @container folder-pane (max-width:600px) {
   }
   @media(max-width:600px) { .directory-browser { padding:8px; }.directory-toolbar { align-items:center; }.directory-view-tools > input { flex:1 1 100%; min-width:0; max-width:none; } }
+  .folder-glyph { display: grid; place-items: center; color: var(--muted); }
 </style>
