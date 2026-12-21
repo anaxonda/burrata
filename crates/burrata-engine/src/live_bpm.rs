@@ -35,6 +35,17 @@ pub fn estimate_interleaved_pcm(
     sample_rate: u32,
     channels: u16,
 ) -> Option<LiveBpmEstimate> {
+    estimate_with_policy(samples, sample_rate, channels, true)
+}
+
+/// Evaluation hook: `octave_policy = false` reproduces the pre-prior selection.
+#[doc(hidden)]
+pub fn estimate_with_policy(
+    samples: &[f32],
+    sample_rate: u32,
+    channels: u16,
+    octave_policy: bool,
+) -> Option<LiveBpmEstimate> {
     if sample_rate < 100 || channels == 0 {
         return None;
     }
@@ -55,7 +66,7 @@ pub fn estimate_interleaved_pcm(
 
     let envelope = multiband_onsets(pcm, sample_rate, channel_count, frame_size);
     let frame_seconds = frame_size as f64 / f64::from(sample_rate);
-    let (bpm, confidence, related_tempo_alternative_bpm) = stable_tempo(&envelope, frame_seconds)?;
+    let (bpm, confidence, related_tempo_alternative_bpm) = stable_tempo(&envelope, frame_seconds, octave_policy)?;
     let phase = burrata_tempo::phase::fold_beat_phase(&envelope, frame_seconds, bpm);
     Some(LiveBpmEstimate {
         bpm,
@@ -174,7 +185,11 @@ fn correlations(envelope: &[f64], max_lag: usize) -> Vec<f64> {
 // Require the period to survive both earlier and later overlapping windows.
 // A weak isolated peak or transient tempo change should produce no reading,
 // rather than a precise-looking single-window guess.
-fn stable_tempo(envelope: &[f64], frame_seconds: f64) -> Option<(f64, f64, Option<f64>)> {
+fn stable_tempo(
+    envelope: &[f64],
+    frame_seconds: f64,
+    use_octave_policy: bool,
+) -> Option<(f64, f64, Option<f64>)> {
     let min_lag = 30usize; // 200 BPM
     let max_lag = 100usize; // 60 BPM
     if envelope.len() < 800 {
@@ -232,6 +247,17 @@ fn stable_tempo(envelope: &[f64], frame_seconds: f64) -> Option<(f64, f64, Optio
         };
         (60. / ((lag as f64 + shift) * frame_seconds) * 10.).round() / 10.
     };
+    // Octave policy (perceptual tempo prior). In house/techno the 2-beat
+    // (bar-accent) periodicity is often slightly stronger than the beat and,
+    // being the longest searched lag, sits on the range edge. Move to the
+    // faster octave when it has comparable evidence and is a plausible tempo.
+    let selected = if use_octave_policy {
+        octave_policy(&peaks, selected, max_lag, &evidence, &|lag| {
+            60. / (lag as f64 * frame_seconds)
+        })
+    } else {
+        selected
+    };
     let alternative = peaks
         .iter()
         .copied()
@@ -248,6 +274,47 @@ fn stable_tempo(envelope: &[f64], frame_seconds: f64) -> Option<(f64, f64, Optio
         evidence(selected).clamp(0., 1.),
         alternative,
     ))
+}
+
+/// Log-normal perceptual tempo prior centred on 120 BPM (sigma 0.6 octave).
+fn tempo_prior(bpm: f64) -> f64 {
+    let d = (bpm / 120.).log2() / 0.6;
+    (-0.5 * d * d).exp()
+}
+
+/// Choose between octave-related peaks. Only a genuine peak at about half the
+/// selected lag can win, so slow songs without a supporting double-time
+/// periodicity keep their tempo.
+fn octave_policy(
+    peaks: &[usize],
+    selected: usize,
+    max_lag: usize,
+    evidence: &dyn Fn(usize) -> f64,
+    bpm_of: &dyn Fn(usize) -> f64,
+) -> usize {
+    let mut chosen = selected;
+    // Repeat so a 4:1 chain (e.g. 30 -> 60 -> 120) can resolve in two steps.
+    for _ in 0..2 {
+        let Some(&faster) = peaks
+            .iter()
+            .filter(|&&lag| (chosen as f64 / lag as f64 - 2.).abs() < 0.07)
+            .max_by(|&&a, &&b| evidence(a).total_cmp(&evidence(b)))
+        else {
+            break;
+        };
+        let ratio = evidence(faster) / evidence(chosen).max(1e-9);
+        let (slow_bpm, fast_bpm) = (bpm_of(chosen), bpm_of(faster));
+        let at_edge = chosen + 2 >= max_lag;
+        let plausible = (90. ..=180.).contains(&fast_bpm);
+        let take = (ratio >= 0.6 && at_edge)
+            || (ratio >= 0.85 && slow_bpm < 75. && plausible)
+            || (ratio >= 0.9 && tempo_prior(fast_bpm) > tempo_prior(slow_bpm) * 1.5);
+        if !take {
+            break;
+        }
+        chosen = faster;
+    }
+    chosen
 }
 
 #[cfg(test)]
@@ -547,6 +614,72 @@ mod tests {
                     "fixture must expose the old subdivision error"
                 );
             }
+        }
+    }
+
+    /// Synthetic drum loop: kick every `kick_every` beats (1 = every beat), offbeat
+    /// hats, stronger accent every 2 beats (bar accent), optional pad swells.
+    fn house_loop(bpm: f64, kick_every: usize, hats: bool, accent: f32, pad: bool) -> Vec<f32> {
+        let rate = 12000usize;
+        let mut samples = vec![0f32; rate * LIVE_BPM_WINDOW_SECONDS];
+        let beat = rate as f64 * 60. / bpm;
+        let total_beats = (samples.len() as f64 / beat) as usize;
+        let mut add = |start: usize, amp: f32, freq: f64, len: usize, decay: f64| {
+            for n in 0..len {
+                if start + n >= samples.len() {
+                    break;
+                }
+                let t = n as f64 / rate as f64;
+                samples[start + n] +=
+                    amp * ((-t * decay).exp() * (std::f64::consts::TAU * freq * t).sin()) as f32;
+            }
+        };
+        for b in 0..total_beats {
+            let start = (b as f64 * beat) as usize;
+            if b % kick_every == 0 {
+                let amp = if (b / kick_every) % 2 == 0 { 0.6 * accent } else { 0.6 };
+                add(start, amp, 60., 1500, 30.);
+            }
+            if hats {
+                add(((b as f64 + 0.5) * beat) as usize, 0.25, 4800., 250, 250.);
+            }
+        }
+        if pad {
+            for (i, s) in samples.iter_mut().enumerate() {
+                let t = i as f64 / rate as f64;
+                let swell = 0.5 * (1. + (std::f64::consts::TAU * t / 8.).sin());
+                *s += 0.12 * swell as f32 * (std::f64::consts::TAU * 330. * t).sin() as f32;
+            }
+        }
+        samples
+    }
+
+    fn bpm_and_alt(samples: &[f32]) -> (f64, Option<f64>) {
+        let e = estimate_interleaved_pcm(samples, 12000, 1).expect("estimate");
+        (e.bpm, e.related_tempo_alternative_bpm)
+    }
+
+    #[test]
+    fn house_with_bar_accents_reports_the_beat_not_the_half_tempo() {
+        for bpm in [118., 122., 124., 128.] {
+            for accent in [1.0f32, 1.15, 1.3] {
+                let (got, _) = bpm_and_alt(&house_loop(bpm, 1, true, accent, true));
+                assert!((got - bpm).abs() < 1.5, "{bpm} accent {accent}: {got}");
+            }
+        }
+    }
+
+    #[test]
+    fn halftime_ballad_and_dnb_keep_their_tempo() {
+        // Half-time hip-hop / ballad: kicks on 70-90 with no double-time support.
+        for bpm in [62., 66., 72., 80., 90.] {
+            let (got, _) = bpm_and_alt(&house_loop(bpm, 1, false, 1.0, false));
+            assert!((got - bpm).abs() < 1.5, "{bpm}: {got}");
+        }
+        for bpm in [170., 174.] {
+            let (got, alt) = bpm_and_alt(&house_loop(bpm, 1, true, 1.0, false));
+            let ok = |v: f64| (v - bpm).abs() < 2.;
+            assert!(ok(got) || alt.is_some_and(ok), "{bpm}: {got} {alt:?}");
         }
     }
 
