@@ -11,7 +11,7 @@
   const context = $derived(trackEditorContext(request));
   const choices = $derived(request.target ? [] : noteLevelChoices(context));
   let kind = $state<NoteLevel>("track");
-  let conflictTexts = $state<string[]>([]);
+  let archive = $state<{ id: string; count: number }>();
   let body = $state("");
   let existing = $state(false);
   let anchored = $state(false);
@@ -29,10 +29,10 @@
     if (key === loadedFor) return;
     loadedFor = key;
     let current = true;
-    conflictTexts = []; existing = false; body = ""; anchored = false; error = "";
+    archive = undefined; existing = false; body = ""; anchored = false; error = "";
     void noteFor(args).then(result => {
       if (!current || !result.note) return;
-      conflictTexts = result.note.conflictTexts ?? [];
+      archive = { id: result.note.id, count: result.note.conflictCount ?? 0 };
       body = result.note.body; existing = true;
       anchored = result.note.positionSeconds !== undefined;
     }).catch(() => {});
@@ -72,7 +72,7 @@
         {/each}
       </fieldset>
     {/if}
-    <ConflictTexts texts={conflictTexts} useText={text => body = text} />
+    {#if archive}<ConflictTexts domain="note" recordId={archive.id} count={archive.count} useText={text => body = text} />{/if}
     <label>Note<textarea aria-label="Note text" maxlength="8000" rows="6" bind:value={body} use:focusField placeholder="Bold **text**, italic *text*, [links](https://…) and - lists work"></textarea></label>
     {#if canAnchor}<label class="anchor"><input type="checkbox" bind:checked={anchored} /> Anchor to {formatSeekTime(request.currentPosition ?? 0)} on the progress bar</label>{/if}
     {#if error}<p class="note-error" role="alert">{error}</p>{/if}

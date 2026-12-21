@@ -188,6 +188,10 @@ pub struct SyncOp {
     /// Maximum observed HLC for each remaining author, newest first.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub ancestors: Vec<String>,
+    /// One independently acknowledged version, carried alongside the current
+    /// record so older peers can process the normal op and ignore this field.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub archived_text: Option<String>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -266,6 +270,16 @@ pub(super) fn initialize(conn: &Connection) -> Result<()> {
          CREATE TABLE IF NOT EXISTS sync_text_versions(
             domain TEXT NOT NULL,local_key TEXT NOT NULL,content TEXT NOT NULL,
             PRIMARY KEY(domain,local_key,content)) WITHOUT ROWID;
+         CREATE TABLE IF NOT EXISTS sync_wire_versions(
+            id INTEGER PRIMARY KEY,domain TEXT NOT NULL,wire_key TEXT NOT NULL,content TEXT NOT NULL,
+            local_key TEXT, UNIQUE(domain,wire_key,content));
+         CREATE INDEX IF NOT EXISTS sync_unresolved_versions ON sync_wire_versions(domain,wire_key)
+            WHERE local_key IS NULL;
+         CREATE TRIGGER IF NOT EXISTS sync_offer_version AFTER INSERT ON sync_wire_versions BEGIN
+            INSERT INTO sync_outbox(kind,key,origin,stream)
+            SELECT 'archive',NEW.id,origin,kind FROM sync_records
+            WHERE kind=NEW.domain AND key=NEW.wire_key;
+         END;
          CREATE TRIGGER IF NOT EXISTS archive_long_note BEFORE UPDATE OF body ON notes
          WHEN length(OLD.body)>8000 BEGIN
             INSERT OR IGNORE INTO sync_text_versions(domain,local_key,content)
@@ -294,6 +308,20 @@ pub(super) fn initialize(conn: &Connection) -> Result<()> {
                 OR key GLOB 'library-needs-v1:*' OR key GLOB 'connections-needs-v1:*';"
         ).map_err(err)?;
         meta_set(&tx, "delivery-v2", "1")?;
+        tx.commit().map_err(err)?;
+    }
+    if meta_get(conn, "wire-versions-v1")?.is_none() {
+        let tx = conn.unchecked_transaction().map_err(err)?;
+        tx.execute_batch(
+            "INSERT OR IGNORE INTO sync_wire_versions(domain,wire_key,content,local_key)
+            SELECT domain,local_key,content,local_key FROM sync_text_versions
+            WHERE domain='bookmark' OR local_key NOT LIKE 'playlist_entry|%'
+            UNION ALL SELECT domain,'playlist_entry|'||playlist_id||'/'||entry_id,content,local_key
+            FROM sync_entry_ids JOIN sync_text_versions ON domain='note'
+            AND local_key='playlist_entry|'||playlist_id||'/'||occurrence_id",
+        )
+        .map_err(err)?;
+        meta_set(&tx, "wire-versions-v1", "1")?;
         tx.commit().map_err(err)?;
     }
     scrub_history_tombstones(conn)
@@ -610,6 +638,13 @@ pub fn validate_op(op: &SyncOp) -> std::result::Result<(), String> {
         });
         if op.deleted || !valid_key || !valid_assignment {
             return Err("invalid playlist section assignment".into());
+        }
+    }
+    if let Some(text) = &op.archived_text {
+        if !matches!(op.kind.as_str(), KIND_NOTE | KIND_BOOKMARK)
+            || serde_json::to_string(text).map_err(err)?.len() > MAX_PAYLOAD_BYTES
+        {
+            return Err("invalid archived text".into());
         }
     }
     if op.payload.to_string().len() > MAX_PAYLOAD_BYTES {
@@ -1166,7 +1201,11 @@ impl Store {
                 continue;
             }
             let mut clocks = lineage(&conn, &kind, &key)?.into_iter();
+            let archived_text: Option<String> = row.get(6).map_err(err)?;
             let size = payload.len()
+                + archived_text
+                    .as_ref()
+                    .map_or(0, |text| json!(text).to_string().len() + 16)
                 + key.len()
                 + 192
                 + clocks.as_slice().iter().map(|h| h.len() + 3).sum::<usize>();
@@ -1187,6 +1226,7 @@ impl Store {
                 deleted,
                 base,
                 ancestors,
+                archived_text,
                 payload: serde_json::from_str(&payload).unwrap_or(Value::Null),
             });
             if seq < latest {
@@ -1593,6 +1633,19 @@ impl Store {
             if payload.is_null() || !LIBRARY_KINDS.contains(&kind) {
                 return Err("That item cannot be restored".into());
             }
+            // A tombstone proves absence only at collection time. Never
+            // capture a subsequent recreation as the restore's baseline.
+            let recreated = match kind {
+                KIND_NOTE => match Self::note_target(&tx, &payload, key)? {
+                    Some((target, local)) => Self::note_revision(&tx, &target, &local)?.is_some(),
+                    None => false, // schedule_text records absence until resolution
+                },
+                KIND_BOOKMARK => Self::bookmark_revision(&tx, key)?.is_some(),
+                _ => false,
+            };
+            if recreated {
+                return Err("This item has been recreated. Sync before restoring it.".into());
+            }
             extend_lineage(&tx, kind, key, &previous)?;
             let hlc = Self::next_hlc(&tx, &device)?;
             write_record(
@@ -1926,6 +1979,11 @@ impl Store {
                 Self::observe_hlc(&tx, &op.hlc)?;
 
                 if matches!(op.kind.as_str(), KIND_NOTE | KIND_BOOKMARK) {
+                    // Even a stale carrier may be the first delivery of this version.
+                    if let Some(text) = &op.archived_text {
+                        Self::save_wire_version(&tx, &op.kind, &op.key, text)?;
+                    }
+                    Self::archive_versions(&tx, &op.kind, &op.key, &op.payload)?;
                     Self::recollect_text(&tx, &device, op)?;
                 }
                 let entry_playlist = (op.kind == KIND_ENTRY)
@@ -2176,24 +2234,34 @@ impl Store {
 
     // Separate from the rotating receipt log. Keep both originals even
     // after the user saves a resolution or the receipt ages out.
+    fn save_wire_version(conn: &Connection, kind: &str, key: &str, text: &str) -> Result<()> {
+        conn.execute(
+            "INSERT OR IGNORE INTO sync_wire_versions(domain,wire_key,content) VALUES(?1,?2,?3)",
+            params![kind, key, text],
+        )
+        .map_err(err)?;
+        Ok(())
+    }
+
     fn archive_versions(conn: &Connection, kind: &str, key: &str, p: &Value) -> Result<()> {
-        let Some(versions) = p["conflictTexts"].as_array() else {
-            return Ok(());
-        };
+        if let Some(versions) = p["conflictTexts"].as_array() {
+            for text in versions.iter().filter_map(Value::as_str) {
+                Self::save_wire_version(conn, kind, key, text)?;
+            }
+        }
         let local_key = if kind == KIND_NOTE {
             let Some((target, k)) = Self::note_target(conn, p, key)? else {
+                // Retain the wire copy until the playlist occurrence arrives.
                 return Ok(());
             };
             format!("{target}|{k}")
         } else {
             key.to_owned()
         };
-        for text in versions.iter().filter_map(Value::as_str) {
-            conn.execute(
-                "INSERT OR IGNORE INTO sync_text_versions(domain,local_key,content) VALUES(?1,?2,?3)",
-                params![kind, local_key, text],
-            ).map_err(err)?;
-        }
+        conn.execute("INSERT OR IGNORE INTO sync_text_versions(domain,local_key,content)
+          SELECT domain,?3,content FROM sync_wire_versions WHERE domain=?1 AND wire_key=?2 AND local_key IS NULL",
+          params![kind,key,local_key]).map_err(err)?;
+        conn.execute("UPDATE sync_wire_versions SET local_key=?3 WHERE domain=?1 AND wire_key=?2 AND local_key IS NULL",params![kind,key,local_key]).map_err(err)?;
         Ok(())
     }
 
@@ -2627,8 +2695,9 @@ fn acknowledged(
         .unwrap_or(0)
 }
 
-const PENDING_SQL: &str = "SELECT o.seq,o.kind,o.key,r.hlc,r.deleted,r.payload
-             FROM sync_outbox o CROSS JOIN sync_records r ON r.kind=o.kind AND r.key=o.key
+const PENDING_SQL: &str = "SELECT o.seq,r.kind,r.key,r.hlc,r.deleted,r.payload,v.content
+             FROM sync_outbox o LEFT JOIN sync_wire_versions v ON o.kind='archive' AND v.id=o.key
+             CROSS JOIN sync_records r ON r.kind=coalesce(v.domain,o.kind) AND r.key=coalesce(v.wire_key,o.key)
              WHERE o.stream=?1 AND o.origin=?2 AND o.seq>?3 ORDER BY o.seq LIMIT 1";
 
 fn saved_track_payload(payload: &Value) -> Option<Track> {
@@ -2747,6 +2816,18 @@ fn write_record(
         params![kind, key, hlc, origin, deleted as i64, fp, body],
     )
     .map_err(err)?;
+    if matches!(kind, KIND_NOTE | KIND_BOOKMARK) {
+        // An archive can precede the first write. Move its delivery into the
+        // new author's receipt stream when the winner changes authors.
+        conn.execute(
+            "INSERT OR REPLACE INTO sync_outbox(kind,key,origin,stream)
+            SELECT 'archive',v.id,?3,?1 FROM sync_wire_versions v
+            LEFT JOIN sync_outbox o ON o.kind='archive' AND o.key=CAST(v.id AS TEXT)
+            WHERE v.domain=?1 AND v.wire_key=?2 AND (o.origin IS NULL OR o.origin<>?3)",
+            params![kind, key, origin],
+        )
+        .map_err(err)?;
+    }
     // The sender's sequence, unlike the origin's HLC, is monotone even
     // when this write is an old operation arriving late through a relay.
     conn.execute(
@@ -7129,6 +7210,7 @@ mod tests {
             delivery: None,
             base: None,
             ancestors: vec![],
+            archived_text: None,
             kind: KIND_SETTING.into(),
             key: "musicDirectory".into(),
             hlc: format_hlc(chrono::Utc::now().timestamp_millis(), 0, "evil"),
@@ -7147,6 +7229,7 @@ mod tests {
             delivery: None,
             base: None,
             ancestors: vec![],
+            archived_text: None,
             kind: KIND_SIDEBAR.into(),
             key: SIDEBAR_KEY.into(),
             hlc: format_hlc(now, 0, "peer"),
@@ -7216,6 +7299,7 @@ mod tests {
             delivery: None,
             base: None,
             ancestors: vec![],
+            archived_text: None,
             kind: KIND_SIDEBAR.into(),
             key: SIDEBAR_KEY.into(),
             hlc: format_hlc(chrono::Utc::now().timestamp_millis(), 0, "peer"),
@@ -7237,6 +7321,7 @@ mod tests {
             delivery: None,
             base: None,
             ancestors: vec![],
+            archived_text: None,
             kind: KIND_NOTE.into(),
             key: "artist|x".into(),
             hlc: format_hlc(
@@ -7252,6 +7337,7 @@ mod tests {
             delivery: None,
             base: None,
             ancestors: vec![],
+            archived_text: None,
             kind: "secrets".into(),
             ..future.clone()
         };
@@ -7410,6 +7496,7 @@ mod tests {
             delivery: None,
             base: None,
             ancestors: vec![],
+            archived_text: None,
             kind: KIND_PLAYLIST_SECTION_ASSIGNMENT.into(),
             key: "playlist/stable-entry".into(),
             hlc: hlc.clone(),
@@ -7422,6 +7509,7 @@ mod tests {
             delivery: None,
             base: None,
             ancestors: vec![],
+            archived_text: None,
             payload: json!({}),
             ..assignment.clone()
         })
@@ -7969,6 +8057,7 @@ mod tests {
             delivery: None,
             base: None,
             ancestors: vec![],
+            archived_text: None,
             deleted: false,
             payload: json!({}),
         };
@@ -7992,6 +8081,7 @@ mod tests {
                     delivery: None,
                     base: None,
                     ancestors: vec![],
+                    archived_text: None,
                     deleted: false,
                     payload: json!({}),
                 }
@@ -8032,6 +8122,7 @@ mod tests {
             delivery: None,
             base: None,
             ancestors: vec![],
+            archived_text: None,
             kind: KIND_DEVICE.into(),
             key: key.clone(),
             hlc: format_hlc(now, 0, &key),
@@ -8082,6 +8173,7 @@ mod tests {
                     delivery: None,
                     base: None,
                     ancestors: vec![],
+                    archived_text: None,
                     kind: KIND_SAVED_TRACK.into(),
                     key: track.id.clone(),
                     hlc: format_hlc(now, index as u32, "fixture-peer"),
@@ -8486,6 +8578,7 @@ mod tests {
             delivery: None,
             base: None,
             ancestors: vec![],
+            archived_text: None,
             kind: KIND_BOOKMARK.into(),
             key: "b".into(),
             hlc,
@@ -8543,6 +8636,7 @@ mod tests {
                     delivery: None,
                     base: None,
                     ancestors: vec![],
+                    archived_text: None,
                     deleted: false,
                     payload: json!({}),
                 }
@@ -8557,6 +8651,7 @@ mod tests {
             delivery: None,
             base: None,
             ancestors: vec![],
+            archived_text: None,
             kind: KIND_REMOVAL.into(),
             key: "forgotten".into(),
             hlc: old,
@@ -8592,6 +8687,7 @@ mod tests {
             delivery: None,
             base: None,
             ancestors: vec![],
+            archived_text: None,
             kind: KIND_DEVICE.into(),
             key: "phone".into(),
             hlc: format_hlc(now, 0, origin),
@@ -8608,6 +8704,7 @@ mod tests {
             delivery: None,
             base: None,
             ancestors: vec![],
+            archived_text: None,
             hlc: format_hlc(now + 1000, 0, "phone"),
             ..op("phone")
         };
@@ -8710,6 +8807,7 @@ mod tests {
             delivery: None,
             base: None,
             ancestors: vec![],
+            archived_text: None,
             kind: KIND_ENTRY.into(),
             key: key.clone(),
             hlc: format_hlc(now, 0, "other"),
@@ -8996,18 +9094,143 @@ mod tests {
             conn.execute("UPDATE track_bookmarks SET note=?1", [&old])
                 .unwrap();
         }
-        assert_eq!(
-            s.set_note("artist", "name:x", "X", "edited", None)
+        let edited = s.set_note("artist", "name:x", "X", "edited", None).unwrap();
+        let renamed = s.update_track_bookmark(&id, "new", "edited").unwrap();
+        assert_eq!((edited.conflict_count, renamed.conflict_count), (1, 1));
+        for (domain, id) in [(KIND_NOTE, edited.id), (KIND_BOOKMARK, id)] {
+            assert_eq!(
+                s.conflict_version(domain, &id, 0).unwrap(),
+                Some(old.clone())
+            );
+        }
+    }
+
+    #[test]
+    fn rr6_history_is_lazy() {
+        let (_dir, s) = open();
+        let id = s
+            .set_note("artist", "name:x", "X", "body", None)
+            .unwrap()
+            .id;
+        for i in 0..12 {
+            s.lock_connection()
                 .unwrap()
-                .conflict_texts,
-            vec![old.clone()]
-        );
+                .execute(
+                    "INSERT INTO sync_text_versions VALUES('note','artist|name:x',?1)",
+                    [format!("{i:02}")],
+                )
+                .unwrap();
+        }
+        let note = serde_json::to_value(s.get_note("artist", "name:x").unwrap().unwrap()).unwrap();
+        assert!(note.get("conflictTexts").is_none());
+        assert_eq!(note["conflictCount"], 12);
+        for i in 0..12 {
+            assert_eq!(
+                s.conflict_version(KIND_NOTE, &id, i).unwrap(),
+                Some(format!("{i:02}"))
+            );
+        }
+        assert_eq!(s.conflict_version(KIND_NOTE, &id, 12).unwrap(), None);
+    }
+
+    #[test]
+    fn rr6_restore_recreation() {
+        for interrupted in [false, true] {
+            let (_da, a) = open();
+            let (_db, b) = open();
+            let save = |text| a.set_note("artist", "name:x", "X", text, None).unwrap();
+            save("old");
+            settle(&a, &b);
+            a.delete_note("artist", "name:x").unwrap();
+            settle(&a, &b);
+            if interrupted {
+                a.lock_connection().unwrap().execute_batch("CREATE TEMP TRIGGER interrupt BEFORE INSERT ON notes BEGIN SELECT RAISE(ABORT,'interrupted'); END;").unwrap();
+                let _ = a.sync_restore(KIND_NOTE, "artist|name:x");
+                a.lock_connection()
+                    .unwrap()
+                    .execute_batch("DROP TRIGGER interrupt")
+                    .unwrap();
+                assert!(a.sync_meta("unmat:note|artist|name:x").unwrap().is_some());
+                save("recreated");
+            } else {
+                save("recreated");
+                assert!(a.sync_restore(KIND_NOTE, "artist|name:x").is_err());
+            }
+            a.sync_retry_unmaterialized().unwrap();
+            settle(&a, &b);
+            for peer in [&a, &b] {
+                let body = peer.get_note("artist", "name:x").unwrap().unwrap().body;
+                assert!(body.contains("recreated"));
+                if interrupted {
+                    assert!(body.contains("old"));
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn rr6_unresolved_overflow() {
+        let (_dir, s) = open();
+        let conn = s.lock_connection().unwrap();
+        let key = "playlist_entry|p/e";
+        let mut p = json!({"kind":"playlist_entry","key":"p/e","body":"w".repeat(8000),"label":"x".repeat(MAX_PAYLOAD_BYTES-9000)});
+        Store::append_conflict_text(&conn, KIND_NOTE, key, &mut p, &"l".repeat(8000), "remote")
+            .unwrap();
+        assert!(p.get("conflictTexts").is_none());
+        conn.execute("INSERT INTO sync_entry_ids VALUES('p','o','e')", [])
+            .unwrap();
+        Store::archive_versions(&conn, KIND_NOTE, key, &p).unwrap();
         assert_eq!(
-            s.update_track_bookmark(&id, "new", "edited")
-                .unwrap()
-                .conflict_texts,
-            vec![old]
+            conn.query_row(
+                "SELECT COUNT(*) FROM sync_text_versions WHERE local_key='playlist_entry|p/o'",
+                [],
+                |r| r.get::<_, i64>(0)
+            )
+            .unwrap(),
+            2
         );
+    }
+
+    #[test]
+    fn rr6_edit_before_relay() {
+        let (_da, a) = open();
+        let (_db, b) = open();
+        let (_dh, hub) = open();
+        let (_dc, c) = open();
+        let id = a
+            .create_track_bookmark("src:1", None, &track("1"), 2., Some("intro"))
+            .unwrap()
+            .id;
+        settle(&a, &b);
+        for (s, ch) in [(&a, "a"), (&b, "b")] {
+            s.set_note("artist", "name:x", "X", &ch.repeat(8000), None)
+                .unwrap();
+            s.update_track_bookmark(&id, "intro", &ch.repeat(4000))
+                .unwrap();
+            s.sync_collect().unwrap();
+        }
+        push(&b, &a);
+        for (s, to, edit) in [(&a, &hub, "edited"), (&hub, &c, "again")] {
+            s.set_note("artist", "name:x", "X", edit, None).unwrap();
+            s.update_track_bookmark(&id, "intro", edit).unwrap();
+            for _ in 0..10 {
+                push(s, to);
+            }
+        }
+        let conn = c.lock_connection().unwrap();
+        for (domain, n) in [(KIND_NOTE, 8000), (KIND_BOOKMARK, 4000)] {
+            for ch in ["a", "b"] {
+                assert_eq!(
+                    conn.query_row(
+                        "SELECT COUNT(*) FROM sync_text_versions WHERE domain=?1 AND content=?2",
+                        params![domain, ch.repeat(n)],
+                        |r| r.get::<_, i64>(0)
+                    )
+                    .unwrap(),
+                    1
+                );
+            }
+        }
     }
 
     #[test]
@@ -9033,20 +9256,17 @@ mod tests {
         assert_eq!(bm.note.chars().count(), 4000);
         settle(&a, &b);
         for peer in [&a, &b] {
-            assert_eq!(
-                peer.get_note("artist", "name:x")
-                    .unwrap()
-                    .unwrap()
-                    .conflict_texts,
-                vec!["α".repeat(8000), "β".repeat(8000)]
-            );
-            assert_eq!(
-                peer.get_track_bookmark(&id)
-                    .unwrap()
-                    .unwrap()
-                    .conflict_texts,
-                vec!["α".repeat(4000), "β".repeat(4000)]
-            );
+            let note = peer.get_note("artist", "name:x").unwrap().unwrap();
+            let bm = peer.get_track_bookmark(&id).unwrap().unwrap();
+            assert_eq!((note.conflict_count, bm.conflict_count), (2, 2));
+            for (domain, id, n) in [(KIND_NOTE, note.id, 8000), (KIND_BOOKMARK, bm.id, 4000)] {
+                for (i, ch) in [(0, "α"), (1, "β")] {
+                    assert_eq!(
+                        peer.conflict_version(domain, &id, i).unwrap(),
+                        Some(ch.repeat(n))
+                    );
+                }
+            }
         }
         assert!(a
             .set_note("artist", "name:x", "X", &"z".repeat(8001), None)
@@ -9056,16 +9276,17 @@ mod tests {
             .is_err());
         let edited = a.set_note("artist", "name:x", "X", "edited", None).unwrap();
         let renamed = a.update_track_bookmark(&id, "renamed", "changed").unwrap();
-        for (live, record, n) in [
-            (note.body, serde_json::to_value(edited).unwrap(), 8000),
-            (bm.note, serde_json::to_value(renamed).unwrap(), 4000),
+        assert_eq!((edited.conflict_count, renamed.conflict_count), (2, 2));
+        for (domain, id, n) in [
+            (KIND_NOTE, edited.id, 8000),
+            (KIND_BOOKMARK, renamed.id, 4000),
         ] {
-            let other = if live.starts_with('α') { "β" } else { "α" };
-            assert!(record["conflictTexts"]
-                .as_array()
-                .unwrap()
-                .iter()
-                .any(|v| v.as_str().unwrap().contains(&other.repeat(n))));
+            for (i, ch) in [(0, "α"), (1, "β")] {
+                assert_eq!(
+                    a.conflict_version(domain, &id, i).unwrap(),
+                    Some(ch.repeat(n))
+                );
+            }
         }
     }
 
@@ -9098,6 +9319,7 @@ mod tests {
             delivery: Some(("peer".into(), 1)),
             base: None,
             ancestors: vec![],
+            archived_text: None,
             kind: KIND_PLAYLIST_SECTION_ASSIGNMENT.into(),
             key: "playlist/entry".into(),
             origin: "peer".into(),

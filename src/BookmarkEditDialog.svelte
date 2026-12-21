@@ -47,7 +47,7 @@
   <form onsubmit={save}>
     <h2 id={titleId}>{noteOnly ? "Edit note" : "Edit bookmark"} at {formatSeekTime(bookmark.positionSeconds)}</h2>
     {#if !noteOnly}<label>Name<input aria-label="Bookmark name" maxlength="200" bind:value={name} use:focusField={"name"} /></label>{/if}
-    <ConflictTexts texts={bookmark.conflictTexts} useText={text => note = text} />
+    <ConflictTexts domain="bookmark" recordId={bookmark.id} count={bookmark.conflictCount} useText={text => note = text} />
     <label>Note<textarea aria-label="Bookmark note" maxlength="4000" rows="4" bind:value={note} use:focusField={"note"}></textarea></label>
     {#if saveError}<p class="bookmark-dialog-error" role="alert">{saveError}</p>{/if}
     <footer>

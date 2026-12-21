@@ -11,7 +11,7 @@ After moving an item to Done, check for duplicate or outdated copies.
 Format: `- [area] problem → proposed fix (found by, date)`
 
 ## Open
-- [sync] Saved note and bookmark conflict versions are available through the live record only → add paginated retrieval by stable sync key and explicit version retirement, including after deletion (Codex, 2026-12-20).
+- [sync] Editors can page through saved versions via get_notes (conflictDomain, recordId, versionIndex) only while the record is live → support stable sync keys after deletion, with explicit version retirement (Codex, 2026-12-20).
 
 - [playback] A client renewing a waveform lease cannot tell whether its lease displaced another view at capacity → include a bounded client count and eviction count in playback diagnostics (Codex, 2026-12-20)
 

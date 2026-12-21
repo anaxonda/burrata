@@ -24,8 +24,8 @@ pub struct TrackBookmark {
     pub note: String,
     pub created_at: String,
     pub updated_at: String,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub conflict_texts: Vec<String>,
+    #[serde(default)]
+    pub conflict_count: usize,
 }
 
 #[derive(Debug, Clone, serde::Serialize, PartialEq)]
@@ -82,9 +82,7 @@ fn clean_text(value: &str, max_chars: usize) -> String {
 fn bookmark_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<TrackBookmark> {
     let snapshot: String = row.get(3)?;
     Ok(TrackBookmark {
-        conflict_texts: serde_json::from_str(&row.get::<_, String>(9)?).map_err(|e| {
-            rusqlite::Error::FromSqlConversionFailure(9, rusqlite::types::Type::Text, Box::new(e))
-        })?,
+        conflict_count: row.get(9)?,
         id: row.get(0)?,
         recording_id: row.get(1)?,
         source_key: row.get(2)?,
@@ -99,7 +97,7 @@ fn bookmark_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<TrackBookmark>
 
 const BOOKMARK_COLUMNS: &str =
     "id,recording_id,source_key,track_snapshot,position_seconds,name,note,created_at,updated_at,
-    (SELECT json_group_array(content) FROM sync_text_versions WHERE domain='bookmark' AND local_key=id)";
+    (SELECT COUNT(*) FROM sync_text_versions WHERE domain='bookmark' AND local_key=id)";
 
 fn like_pattern(query: &str) -> String {
     let mut pattern = String::from("%");
