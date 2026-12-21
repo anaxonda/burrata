@@ -6353,7 +6353,7 @@ pub(crate) mod tests {
         phase("all", "child_done");
     }
 
-    #[tokio::test]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn stream_ahead_excludes_radio_hls_and_encrypted_before_scheduling() {
         use burrata_core::models::{Candidate, Track};
         let dir = tempfile::tempdir().unwrap();
