@@ -1455,39 +1455,15 @@ impl Store {
         Ok(updated)
     }
 
-    /// Test-only: opens with `NoopStoreHooks`. Production code must pass real hooks.
-    #[cfg(test)]
-    pub(crate) fn open_for_test(path: &Path) -> Result<Self> {
-        Self::open(path, Arc::new(crate::hooks::NoopStoreHooks))
-    }
-
-    pub fn open(path: &Path, hooks: Arc<dyn crate::hooks::StoreHooks>) -> Result<Self> {
-        Self::open_observed(path, |_| {}, hooks)
-    }
-
-    pub fn open_observed(
-        path: &Path,
-        mut mark: impl FnMut(crate::startup_phases::Phase),
-        hooks: Arc<dyn crate::hooks::StoreHooks>,
-    ) -> Result<Self> {
-        let mut conn = Connection::open(path).map_err(err)?;
-        register_page_functions(&conn)?;
-        conn.execute_batch(
-            "PRAGMA foreign_keys=ON; PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL; PRAGMA busy_timeout=5000; PRAGMA journal_size_limit=8388608;",
-        )
-        .map_err(err)?;
-        mark(crate::startup_phases::Phase::StorageOpen);
-        let version: i64 = conn
-            .query_row("PRAGMA user_version", [], |r| r.get(0))
-            .map_err(err)?;
-        if version > hooks.latest_library_schema() {
-            return Err("Database was created by a newer Burrata version".into());
-        }
-        if version == 0 {
+    // Keep versioned DDL separate from additive objects (such as the listing
+    // triggers, which require both v8 membership and v14 cache references).
+    fn migrate_schema(conn: &mut Connection, version: i64, target: i64) -> Result<()> {
+        let needs = |step| version < step && step <= target;
+        if needs(1) {
             conn.execute_batch(include_str!("schema.sql"))
                 .map_err(err)?;
         }
-        if version < 2 {
+        if needs(2) {
             conn.execute_batch("BEGIN IMMEDIATE;
                 CREATE TABLE browser_sources(source_url TEXT PRIMARY KEY, provider TEXT NOT NULL,
                     kind TEXT NOT NULL, collection_id TEXT NOT NULL REFERENCES collections(id),
@@ -1496,32 +1472,32 @@ impl Store {
                     payload TEXT NOT NULL);
                 PRAGMA user_version=2; COMMIT;").map_err(err)?;
         }
-        if version < 3 {
+        if needs(3) {
             conn.execute_batch("BEGIN IMMEDIATE;
                 CREATE TABLE provider_cache(namespace TEXT NOT NULL,key TEXT NOT NULL,payload TEXT NOT NULL,expires_at TEXT NOT NULL,PRIMARY KEY(namespace,key));
                 CREATE TABLE artist_mappings(provider TEXT NOT NULL,provider_artist_id TEXT NOT NULL,artist_id TEXT NOT NULL,updated_at TEXT NOT NULL,PRIMARY KEY(provider,provider_artist_id));
                 CREATE TABLE asset_analyses(asset_id TEXT NOT NULL REFERENCES local_assets(id),file_hash TEXT NOT NULL,version TEXT NOT NULL,status TEXT NOT NULL,payload TEXT NOT NULL,updated_at TEXT NOT NULL,PRIMARY KEY(asset_id,file_hash,version));
                 PRAGMA user_version=3; COMMIT;").map_err(err)?;
         }
-        if version < 4 {
+        if needs(4) {
             conn.execute_batch("BEGIN IMMEDIATE;
                 CREATE TABLE playlist_ordered_collections(collection_id TEXT PRIMARY KEY REFERENCES collections(id) ON DELETE CASCADE);
                 CREATE TABLE playlist_ordered_entries(collection_id TEXT NOT NULL REFERENCES collections(id) ON DELETE CASCADE,position INTEGER NOT NULL,listing_id TEXT NOT NULL REFERENCES catalog_listings(id),PRIMARY KEY(collection_id,position));
                 CREATE INDEX playlist_ordered_listing ON playlist_ordered_entries(listing_id);
                 PRAGMA user_version=4; COMMIT;").map_err(err)?;
         }
-        if version < 5 {
+        if needs(5) {
             conn.execute_batch(
                 "BEGIN IMMEDIATE; ALTER TABLE collections ADD COLUMN deleted_at TEXT; PRAGMA user_version=5; COMMIT;",
             )
             .map_err(err)?;
         }
-        if version < 6 {
+        if needs(6) {
             conn.execute_batch("BEGIN IMMEDIATE;
                 CREATE TABLE asset_autotags(asset_id TEXT NOT NULL REFERENCES local_assets(id),file_hash TEXT NOT NULL,version TEXT NOT NULL,status TEXT NOT NULL,payload TEXT NOT NULL,updated_at TEXT NOT NULL,PRIMARY KEY(asset_id,file_hash,version));
                 PRAGMA user_version=6; COMMIT;").map_err(err)?;
         }
-        if version < 7 {
+        if needs(7) {
             conn.execute_batch("BEGIN IMMEDIATE;
                 CREATE TABLE verified_playback_sources(
                     recording_id TEXT NOT NULL REFERENCES recordings(id) ON DELETE CASCADE,
@@ -1535,7 +1511,7 @@ impl Store {
                 CREATE INDEX verified_playback_sources_expiry ON verified_playback_sources(expires_at);
                 PRAGMA user_version=7; COMMIT;").map_err(err)?;
         }
-        if version < 8 {
+        if needs(8) {
             let has_membership_column: bool = conn
                 .query_row(
                     "SELECT EXISTS(SELECT 1 FROM pragma_table_info('catalog_listings') WHERE name='in_library')",
@@ -1555,7 +1531,7 @@ impl Store {
                 conn.execute_batch("PRAGMA user_version=8;").map_err(err)?;
             }
         }
-        if version < 9 {
+        if needs(9) {
             let column_exists = |name: &str| -> Result<bool> {
                 conn.query_row(
                     "SELECT EXISTS(SELECT 1 FROM pragma_table_info('catalog_listings') WHERE name=?1)",
@@ -1592,7 +1568,7 @@ impl Store {
             migration.push_str("PRAGMA user_version=9; COMMIT;");
             conn.execute_batch(&migration).map_err(err)?;
         }
-        if version < 10 {
+        if needs(10) {
             let has_proof: bool = conn
                 .query_row(
                     "SELECT EXISTS(SELECT 1 FROM pragma_table_info('verified_playback_sources') WHERE name='verification_proof')",
@@ -1612,7 +1588,7 @@ impl Store {
                 conn.execute_batch("PRAGMA user_version=10;").map_err(err)?;
             }
         }
-        if version < 11 {
+        if needs(11) {
             conn.execute_batch("BEGIN IMMEDIATE;").map_err(err)?;
             let has_occurrence_id: bool = conn
                 .query_row(
@@ -1658,7 +1634,7 @@ impl Store {
                  PRAGMA user_version=11; COMMIT;",
             ).map_err(err)?;
         }
-        if version < 12 {
+        if needs(12) {
             conn.execute_batch(
                 "BEGIN IMMEDIATE;
                  CREATE TABLE analysis_cache_records(
@@ -1676,7 +1652,7 @@ impl Store {
             )
             .map_err(err)?;
         }
-        if version < 13 {
+        if needs(13) {
             conn.execute_batch(
                 "BEGIN IMMEDIATE;
                  ALTER TABLE analysis_cache_records ADD COLUMN protected INTEGER NOT NULL DEFAULT 0;
@@ -1685,7 +1661,7 @@ impl Store {
             )
             .map_err(err)?;
         }
-        if version < 14 {
+        if needs(14) {
             conn.execute_batch(
                 "BEGIN IMMEDIATE;
                  CREATE TABLE analysis_cache_record_refs(
@@ -1701,8 +1677,11 @@ impl Store {
             )
             .map_err(err)?;
         }
-        library::initialize(&conn)?;
-        if version < 16 {
+        if target < 15 {
+            return Ok(());
+        }
+        library::initialize(conn)?;
+        if needs(16) {
             conn.execute_batch(
                 "BEGIN IMMEDIATE;
                  CREATE TABLE IF NOT EXISTS artist_manual_links(
@@ -1726,7 +1705,7 @@ impl Store {
             )
             .map_err(err)?;
         }
-        if version < 17 {
+        if needs(17) {
             let tx = conn
                 .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
                 .map_err(err)?;
@@ -1751,6 +1730,42 @@ impl Store {
             }
             tx.commit().map_err(err)?;
         }
+        Ok(())
+    }
+
+    /// Test-only: opens with `NoopStoreHooks`. Production code must pass real hooks.
+    #[cfg(test)]
+    pub(crate) fn open_for_test(path: &Path) -> Result<Self> {
+        Self::open(path, Arc::new(crate::hooks::NoopStoreHooks))
+    }
+
+    pub fn open(path: &Path, hooks: Arc<dyn crate::hooks::StoreHooks>) -> Result<Self> {
+        Self::open_observed(path, |_| {}, hooks)
+    }
+
+    pub fn open_observed(
+        path: &Path,
+        mut mark: impl FnMut(crate::startup_phases::Phase),
+        hooks: Arc<dyn crate::hooks::StoreHooks>,
+    ) -> Result<Self> {
+        let mut conn = Connection::open(path).map_err(err)?;
+        register_page_functions(&conn)?;
+        conn.execute_batch(
+            "PRAGMA foreign_keys=ON; PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL; PRAGMA busy_timeout=5000; PRAGMA journal_size_limit=8388608;",
+        )
+        .map_err(err)?;
+        mark(crate::startup_phases::Phase::StorageOpen);
+        let version: i64 = conn
+            .query_row("PRAGMA user_version", [], |r| r.get(0))
+            .map_err(err)?;
+        if version > hooks.latest_library_schema() {
+            return Err("Database was created by a newer Burrata version".into());
+        }
+        Self::migrate_schema(
+            &mut conn,
+            version,
+            crate::reader_versions::latest_library_schema(),
+        )?;
         server_library::initialize(&conn)?;
         bookmarks::initialize(&conn)?;
         locators::initialize(&conn)?;
@@ -20953,6 +20968,19 @@ mod tests {
         );
     }
 
+    // Listing triggers belong to catalog_listings, so dropping the cache
+    // tables alone leaves a broken schema before the fixture can even ALTER.
+    fn remove_fixture_analysis_cache(conn: &Connection) {
+        conn.execute_batch(
+            "DROP TRIGGER IF EXISTS analysis_listing_removed;
+             DROP TRIGGER IF EXISTS analysis_listing_changed;
+             DROP TABLE analysis_cache_record_refs;
+             DROP TABLE analysis_cache_records;
+             DROP TABLE analysis_cache_usage;",
+        )
+        .unwrap();
+    }
+
     #[test]
     fn verified_playback_source_proof_migrates_legacy_rows_and_survives_reopen() {
         let (directory, store) = db();
@@ -20964,17 +20992,15 @@ mod tests {
         store
             .save_verified_playback_source(&source.id, &fingerprint, "youtube", provider_id, &url)
             .unwrap();
-        store
-            .connection
-            .lock()
-            .unwrap()
-            .execute_batch(
-                "DROP TABLE analysis_cache_record_refs;
-             DROP TABLE analysis_cache_records;
-             ALTER TABLE verified_playback_sources DROP COLUMN verification_proof;
-             PRAGMA user_version=9;",
+        {
+            let conn = store.connection.lock().unwrap();
+            remove_fixture_analysis_cache(&conn);
+            conn.execute_batch(
+                "ALTER TABLE verified_playback_sources DROP COLUMN verification_proof;
+                 PRAGMA user_version=9;",
             )
             .unwrap();
+        }
         drop(store);
         let path = directory.path().join("library.sqlite");
         let migrated = Store::open_for_test(&path).unwrap();
@@ -22584,6 +22610,34 @@ mod tests {
         assert_eq!(persisted.provenance["audioCandidate"]["id"], candidate.id);
     }
     #[test]
+    fn every_legacy_schema_upgrades_before_listing_triggers_are_installed() {
+        let latest = crate::reader_versions::latest_library_schema();
+        for version in 1..latest {
+            let dir = tempfile::tempdir().unwrap();
+            let path = dir.path().join("legacy.sqlite");
+            let mut conn = Connection::open(&path).unwrap();
+            register_page_functions(&conn).unwrap();
+            Store::migrate_schema(&mut conn, 0, version).unwrap();
+            // Release 0.1.66 stamped v15 during library initialization.
+            if version == 15 {
+                conn.pragma_update(None, "user_version", version).unwrap();
+            }
+            let read_version = |db: &Connection| {
+                db.query_row("PRAGMA user_version", [], |row| row.get::<_, i64>(0))
+                    .unwrap()
+            };
+            assert_eq!(read_version(&conn), version);
+            drop(conn);
+            let store = Store::open_for_test(&path).unwrap_or_else(|e| panic!("v{version}: {e}"));
+            let conn = store.lock_connection().unwrap();
+            assert_eq!(read_version(&conn), latest);
+            let triggers: i64 = conn.query_row("SELECT count(*) FROM sqlite_master WHERE type='trigger' AND name IN ('analysis_listing_changed','analysis_listing_removed')", [], |row| row.get(0)).unwrap();
+            assert_eq!(triggers, 2, "v{version}");
+            conn.execute_batch("UPDATE catalog_listings SET in_library=0 WHERE 0; DELETE FROM catalog_listings WHERE 0;").unwrap();
+        }
+    }
+
+    #[test]
     fn fresh_schema_has_saved_membership_default_and_v7_rows_migrate_as_saved() {
         let (directory, store) = db();
         {
@@ -22663,11 +22717,10 @@ mod tests {
                 .execute_batch(&format!("DROP TRIGGER \"{}\"", name.replace('"', "\"\"")))
                 .unwrap();
         }
+        remove_fixture_analysis_cache(&legacy);
         legacy
             .execute_batch(
-                "DROP TABLE analysis_cache_record_refs;
-                 DROP TABLE analysis_cache_records;
-                 DROP TRIGGER IF EXISTS playlist_occurrence_id_insert;
+                "DROP TRIGGER IF EXISTS playlist_occurrence_id_insert;
                  DROP INDEX IF EXISTS playlist_occurrence_id;
                  ALTER TABLE playlist_ordered_entries DROP COLUMN occurrence_id;
                  ALTER TABLE catalog_listings DROP COLUMN in_library;

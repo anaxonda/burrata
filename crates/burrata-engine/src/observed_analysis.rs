@@ -892,7 +892,7 @@ mod tests {
             ASSET_ANALYSIS_VERSION,
             "burrata-selected-asset-whole-track-v1-bpm-v4-keyfinder-2.2.8"
         );
-        assert_ne!(DURABLE_CACHE_NAMESPACE, "stream-analysis-v1");
+        assert_eq!(DURABLE_CACHE_NAMESPACE, "stream-analysis-v2");
         assert_ne!(
             burrata_providers::media::ANALYSIS_VERSION,
             "burrata-media-analysis-v2-chroma-key-tempo-grid"

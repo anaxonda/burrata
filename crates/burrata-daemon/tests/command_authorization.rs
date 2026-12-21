@@ -564,8 +564,12 @@ async fn the_static_file_route_cannot_leave_the_ui_root() {
         "TOP-SECRET-OUTSIDE",
     )
     .unwrap();
-    std::os::unix::fs::symlink(&outside, ui.join("link.txt")).unwrap();
-    std::os::unix::fs::symlink(dir.path().join("outside-dir"), ui.join("assets/dirlink")).unwrap();
+    #[cfg(unix)]
+    {
+        std::os::unix::fs::symlink(&outside, ui.join("link.txt")).unwrap();
+        std::os::unix::fs::symlink(dir.path().join("outside-dir"), ui.join("assets/dirlink"))
+            .unwrap();
+    }
 
     let mut config = DaemonConfig::new(dir.path().join("data"));
     config.use_memory_credentials();
@@ -591,8 +595,11 @@ async fn the_static_file_route_cannot_leave_the_ui_root() {
         "/..%5coutside-secret.txt",
         "//outside-secret.txt",
         "/outside-secret.txt%00.html",
+        #[cfg(unix)]
         "/link.txt",
+        #[cfg(unix)]
         "/assets/dirlink/inner.txt",
+        #[cfg(unix)]
         "/assets/dirlink/../inner.txt",
     ]
     .iter()

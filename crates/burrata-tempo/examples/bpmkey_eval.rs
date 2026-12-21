@@ -273,7 +273,11 @@ fn main() {
         if let (Some(k), Some(m)) = (t["key"].as_array(), Some(())) {
             let _ = m;
             let truth: Key = (k[0].as_u64().unwrap() as u8, k[1].as_u64().unwrap() == 1);
-            let (raw, shipped) = if args.iter().any(|a| a == "--nokf") { (None, None) } else { legacy_key(&x) };
+            let (raw, shipped) = if args.iter().any(|a| a == "--nokf") {
+                (None, None)
+            } else {
+                legacy_key(&x)
+            };
             let t2 = Instant::now();
             let est = estimate_key_with(&x, &kp);
             key_ms += t2.elapsed().as_secs_f64() * 1000.0;
