@@ -579,5 +579,28 @@
     "wait": 800
    }
   ]
+ },
+ {
+  "name": "np-display-menu",
+  "playing": true,
+  "art": true,
+  "init": "",
+  "steps": [
+   {
+    "wait": 1500
+   },
+   {
+    "eval": "(document.querySelector('footer.player button[aria-label=\"Full-screen Now Playing\"]:not(:disabled)')||document.querySelector('footer.player .now-playing-open'))?.click()",
+    "wait": 1500
+   },
+   {
+    "eval": "document.querySelector('button.display-button[aria-label=\"Display\"]')?.click()",
+    "wait": 900
+   },
+   {
+    "eval": "(()=>{const m=document.querySelector('.np-display-menu,.phone-sheet');if(!m)return 'nomenu';const r=[m,...m.querySelectorAll('*')].filter(e=>e.scrollHeight>e.clientHeight+1&&/auto|scroll/.test(getComputedStyle(e).overflowY));const L=m.querySelector('.phone-sheet-list');return 'scroll-over:'+(L?'sheet h'+Math.round(m.getBoundingClientRect().height)+' list '+L.clientHeight+'/'+L.scrollHeight+' ':'')+r.map(e=>e.className+':'+(e.scrollHeight-e.clientHeight)).join()})()",
+    "print": true
+   }
+  ]
  }
 ]
