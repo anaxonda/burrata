@@ -5,10 +5,96 @@ use std::net::{IpAddr, Ipv4Addr};
 struct Interface {
     name: String,
     ip: Ipv4Addr,
+    layered: bool,
     up: bool,
     point_to_point: bool,
     prefix: u32,
     gateway_metric: Option<u32>,
+}
+
+// Walk lower links breadth-first. Bound both depth and the number of devices
+// visited, including on a host with large container bridges or cyclic metadata.
+#[cfg(any(test, target_os = "linux", target_os = "macos"))]
+fn layered<T: Eq + std::hash::Hash + Clone>(
+    start: T,
+    hardware: impl Fn(&T) -> bool,
+    lowers: impl Fn(&T) -> Vec<T>,
+) -> Option<bool> {
+    let mut seen = std::collections::HashSet::from([start.clone()]);
+    let mut queue = std::collections::VecDeque::from([(start, 0)]);
+    while let Some((device, depth)) = queue.pop_front() {
+        if hardware(&device) {
+            return Some(depth != 0);
+        }
+        if depth == 16 {
+            continue;
+        }
+        for lower in lowers(&device) {
+            if seen.len() >= 1024 {
+                break;
+            }
+            if seen.insert(lower.clone()) {
+                queue.push_back((lower, depth + 1));
+            }
+        }
+    }
+    None
+}
+
+#[cfg(target_os = "linux")]
+fn linux_layered(root: &std::path::Path, name: &str) -> Option<bool> {
+    let devices = root.join("devices");
+    let virtual_net = devices.join("virtual/net");
+    let start = root.join("class/net").join(name).canonicalize().ok()?;
+    layered(
+        start,
+        |path| path.starts_with(&devices) && !path.starts_with(&virtual_net),
+        |path| {
+            std::fs::read_dir(path)
+                .into_iter()
+                .flatten()
+                .flatten()
+                .filter(|entry| entry.file_name().as_encoded_bytes().starts_with(b"lower_"))
+                .filter_map(|entry| entry.path().canonicalize().ok())
+                .collect()
+        },
+    )
+}
+
+#[cfg(any(test, target_os = "macos"))]
+fn mac_layered<'a>(config: &'a str, name: &'a str) -> Option<bool> {
+    fn numbered(name: &str, prefix: &str) -> bool {
+        name.strip_prefix(prefix)
+            .is_some_and(|s| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit()))
+    }
+    layered(
+        name,
+        |n| numbered(n, "en"),
+        |n| {
+            let mut members = Vec::new();
+            for line in config
+                .lines()
+                .skip_while(|line| line.split_once(':').is_none_or(|(dev, _)| dev != *n))
+                .skip(1)
+                .take_while(|line| line.starts_with(char::is_whitespace))
+            {
+                let line = line.trim();
+                if numbered(n, "bridge") {
+                    members.extend(
+                        line.strip_prefix("member: ")
+                            .and_then(|s| s.split_whitespace().next()),
+                    );
+                } else if numbered(n, "bond") {
+                    if let Some(list) = line.strip_prefix("bond interfaces:") {
+                        members.extend(list.split_whitespace());
+                    }
+                } else if numbered(n, "vlan") && line.starts_with("vlan:") {
+                    members.extend(line.split_once("parent interface:").map(|(_, s)| s.trim()));
+                }
+            }
+            members
+        },
+    )
 }
 
 fn select(interfaces: &[Interface]) -> Option<IpAddr> {
@@ -18,9 +104,9 @@ fn select(interfaces: &[Interface]) -> Option<IpAddr> {
             i.up && !i.point_to_point
                 && i.prefix < 32
                 && (i.ip.is_private() || i.ip.is_link_local())
+                && (i.layered || !(i.name.starts_with("br-") || i.name.starts_with("bridge")))
                 && ![
                     "docker",
-                    "br-",
                     "virbr",
                     "veth",
                     "vmnet",
@@ -33,7 +119,6 @@ fn select(interfaces: &[Interface]) -> Option<IpAddr> {
                     "ppp",
                     "awdl",
                     "llw",
-                    "bridge",
                     "zt",
                     "vpn",
                 ]
@@ -45,6 +130,7 @@ fn select(interfaces: &[Interface]) -> Option<IpAddr> {
                 i.ip.is_link_local(),
                 i.gateway_metric.is_none(),
                 i.gateway_metric,
+                i.layered,
                 &i.name,
                 i.ip,
             )
@@ -105,6 +191,14 @@ fn interfaces() -> Vec<Interface> {
             (flags.contains('G') && !flags.contains('I')).then_some((f.next()?, 0))
         })
         .collect();
+    #[cfg(target_os = "macos")]
+    let config = std::process::Command::new("/sbin/ifconfig")
+        .arg("-a")
+        .output()
+        .ok()
+        .filter(|o| o.status.success())
+        .map(|o| String::from_utf8_lossy(&o.stdout).into_owned())
+        .unwrap_or_default();
     let mut result = Vec::new();
     // SAFETY: getifaddrs owns this list until freeifaddrs. Only read IPv4
     // entries with a netmask, copying all data before freeing the list.
@@ -128,16 +222,10 @@ fn interfaces() -> Vec<Interface> {
                 .to_string_lossy()
                 .into_owned();
             #[cfg(target_os = "linux")]
-            if std::path::Path::new("/sys/devices/virtual/net")
-                .join(&name)
-                .exists()
-            {
-                continue;
-            }
+            let kind = linux_layered(std::path::Path::new("/sys"), &name);
             #[cfg(target_os = "macos")]
-            if !name.starts_with("en") {
-                continue;
-            }
+            let kind = mac_layered(&config, &name);
+            let Some(layered) = kind else { continue };
             let ip = (*entry.ifa_addr.cast::<libc::sockaddr_in>())
                 .sin_addr
                 .s_addr
@@ -153,6 +241,7 @@ fn interfaces() -> Vec<Interface> {
                     .filter(|(n, _)| *n == name)
                     .map(|(_, m)| *m)
                     .min(),
+                layered,
                 name,
                 ip,
                 prefix,
@@ -212,6 +301,7 @@ fn interfaces() -> Vec<Interface> {
                         continue;
                     }
                     result.push(Interface {
+                        layered: false,
                         name: row.InterfaceIndex.to_string(),
                         ip: (*socket.cast::<SOCKADDR_IN>())
                             .sin_addr
@@ -238,6 +328,7 @@ mod tests {
     use super::*;
     fn nic(name: &str, n: u8) -> Interface {
         Interface {
+            layered: false,
             name: name.into(),
             ip: Ipv4Addr::new(10, 42, n, 2),
             prefix: 24,
@@ -319,5 +410,150 @@ mod tests {
     #[test]
     fn lan_main_default() {
         assert_eq!(gateways("wifi 00000000 01002A0A 0003 0 0 500 00000000\ntun 00000000 01002A0A 0003 0 0 0 00000080"),vec![("wifi",500)]);
+    }
+
+    #[test]
+    fn lower_link_depth_is_bounded() {
+        let chain = |end| layered(0, |n| *n == end, |n| vec![n + 1]);
+        assert_eq!(chain(16), Some(true));
+        assert_eq!(chain(17), None);
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn linux_stack() {
+        use std::{fs, os::unix::fs::symlink};
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        let class = root.join("class/net");
+        fs::create_dir_all(&class).unwrap();
+        for name in [
+            "eth0",
+            "br0",
+            "bridge0",
+            "br-home",
+            "bond0",
+            "team0",
+            "vlan0",
+            "macvlan0",
+            "docker0",
+            "br-abc",
+            "virbr0",
+            "veth0",
+            "tap0",
+            "tun0",
+            "wg0",
+            "tailscale0",
+            "loop1",
+            "loop2",
+        ] {
+            let path = root
+                .join(if name == "eth0" {
+                    "devices/pci/net"
+                } else {
+                    "devices/virtual/net"
+                })
+                .join(name);
+            fs::create_dir_all(&path).unwrap();
+            symlink(path, class.join(name)).unwrap();
+        }
+        let link = |upper: &str, lower: &str| {
+            symlink(
+                class.join(lower),
+                class.join(upper).join(format!("lower_{lower}")),
+            )
+            .unwrap()
+        };
+        for (upper, lower) in [
+            ("br0", "veth0"),
+            ("br0", "bond0"),
+            ("bond0", "eth0"),
+            ("bridge0", "vlan0"),
+            ("br-home", "eth0"),
+            ("team0", "eth0"),
+            ("vlan0", "team0"),
+            ("macvlan0", "vlan0"),
+            ("docker0", "veth0"),
+            ("br-abc", "veth0"),
+            ("virbr0", "tap0"),
+            ("loop1", "loop2"),
+            ("loop2", "loop1"),
+        ] {
+            link(upper, lower);
+        }
+        let candidate = |name: &str| {
+            linux_layered(root, name).map(|layered| Interface {
+                layered,
+                ..nic(name, 1)
+            })
+        };
+        for name in [
+            "loop1",
+            "docker0",
+            "br-abc",
+            "virbr0",
+            "veth0",
+            "tap0",
+            "tun0",
+            "wg0",
+            "tailscale0",
+            "missing",
+        ] {
+            assert!(candidate(name).is_none(), "{name}");
+        }
+        assert!(!candidate("eth0").unwrap().layered);
+        for name in [
+            "br0", "bridge0", "br-home", "bond0", "team0", "vlan0", "macvlan0",
+        ] {
+            let i = candidate(name).expect(name);
+            assert!(i.layered);
+            assert_eq!(select(&[i]), Some(nic(name, 1).ip.into()), "{name}");
+        }
+    }
+
+    #[test]
+    fn gateway_before_hardware() {
+        let mut bridge = Interface {
+            layered: true,
+            ..nic("br0", 1)
+        };
+        let mut wifi = nic("wifi", 2);
+        for (a, b, expected) in [
+            (None, None, wifi.ip),
+            (Some(20), None, bridge.ip),
+            (Some(20), Some(30), bridge.ip),
+            (Some(20), Some(20), wifi.ip),
+        ] {
+            bridge.gateway_metric = a;
+            wifi.gateway_metric = b;
+            assert_eq!(
+                select(&[bridge.clone(), wifi.clone()]),
+                Some(expected.into())
+            );
+        }
+    }
+
+    #[test]
+    fn mac_stack() {
+        let config = "bridge0: flags
+  member: bond0 flags=3
+bond0: flags
+  bond interfaces: en0 en1
+vlan0: flags
+  vlan: 42 parent interface: en0
+bridge1: flags
+  member: tap0 flags=3
+";
+        for name in ["bridge0", "bond0", "vlan0"] {
+            let layered = mac_layered(config, name).expect(name);
+            assert!(layered);
+            assert!(select(&[Interface {
+                layered,
+                ..nic(name, 1)
+            }])
+            .is_some());
+        }
+        assert_eq!(mac_layered(config, "bridge1"), None);
+        assert_eq!(mac_layered(config, "en0"), Some(false));
     }
 }
