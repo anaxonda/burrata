@@ -1515,6 +1515,8 @@ describe("collapsible sidebar", () => {
       expect(shell.inert).toBe(true);
       expect(toggle().getAttribute("aria-expanded")).toBe(String(!cachedCollapsed));
       expect(shell.style.getPropertyValue("--library-sidebar-width")).toBe(cachedCollapsed ? "64px" : "240px");
+      // The page keeps 420px beside the panel on a tablet.
+      expect(shell.style.getPropertyValue("--info-panel-width")).toContain(`calc(${window.innerWidth - 420}px - var(--library-sidebar-width))`);
       expect(shell.style.getPropertyValue("--info-panel-width")).toMatch(/360px\)$/);
       expect(mocks.call).not.toHaveBeenCalledWith("migrate_native_playback", expect.anything());
 
