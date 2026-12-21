@@ -494,3 +494,8 @@ Set the download daemon's music directory to the existing music library before e
 
 - Guest tool admission uses the existing RATE_LIMITED error. A future optional retry delay would let clients back off until the current window ends. A concurrency refusal has no predictable retry time.
 - EventScope supplies filtering and revocation behavior. A stable opaque guest identifier would let the event router allocate per-guest slots within its shared stream cap without retaining credentials.
+
+## Phone and web setup state (claude-phone-nav, 2026-12-21)
+
+- [settings] `get_release_setup` for web and embedded-phone callers has no `browser` or `toolPaths`, and nothing says which setup sections the host can serve. The client has to infer it from missing keys.
+- [settings] `get_settings` drops path keys (`musicDirectory`, tool paths) for the embedded phone owner too, so the phone cannot tell "no music folder" from "folder hidden". A boolean such as `musicDirectorySet` would fix the "No music folder set" summary.
