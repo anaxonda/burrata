@@ -1,4 +1,4 @@
-/// <reference types="node" />
+// @ts-expect-error node types are not in the frontend tsconfig; the test reads source files as text.
 import { readFileSync } from "node:fs";
 import { afterEach, describe, expect, it } from "vitest";
 import { handleHostBack, installBackStack, pushLayer, resetBackStackForTests } from "./lib/back-stack";

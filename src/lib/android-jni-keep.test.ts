@@ -1,4 +1,4 @@
-/// <reference types="node" />
+// @ts-expect-error node types are not in the frontend tsconfig; the test reads source files as text.
 import { readdirSync, readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 
@@ -6,7 +6,7 @@ import { describe, expect, it } from "vitest";
 // import, download export and provider sign-in failed on the phone with a Java exception.
 describe("Android JNI keep rules", () => {
   const sources = "android-shell/src";
-  const rust = readdirSync(sources).map((file) => readFileSync(`${sources}/${file}`, "utf8")).join("\n");
+  const rust = readdirSync(sources).map((file: string) => readFileSync(`${sources}/${file}`, "utf8")).join("\n");
   const rules = readFileSync("android-shell/gen/android/app/proguard-rules.pro", "utf8");
   const classes = [...new Set(rust.match(/org\.burrata\.discovery\.[A-Z]\w+/g))];
 
