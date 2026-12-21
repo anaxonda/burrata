@@ -17,6 +17,7 @@ type RGB = [number, number, number];
 const hexToRgb = (hex: string): RGB => [1, 3, 5].map(i => parseInt(hex.slice(i, i + 2), 16)) as RGB;
 /** Below this saturation the accent would just look grey: keep the theme accent instead. */
 const MIN_SATURATION = 0.22;
+const AMBER_HUE = 30;
 const INK_DARK: RGB = [16, 20, 15];
 const INK_LIGHT: RGB = [255, 255, 255];
 
@@ -55,6 +56,8 @@ export function coverTint(palette: Pick<CoverPalette, "accent" | "accentLight" |
   const dark = theme === "dark";
   const [h, s] = rgbToHsl(hexToRgb(dark ? palette.accent : palette.accentLight));
   if (s < MIN_SATURATION) return null;
+  // Light theme, yellow/olive covers: darkening yellow to 4.5:1 gives a muddy olive-brown; an amber of the same family reads cleanly.
+  const amber = !dark && h >= 38 && h <= 80;
   const [, deepSat] = rgbToHsl(hexToRgb(palette.deep));
   // The glass the accent must read on: the darkest (or lightest) tinted surface, not the cover.
   const surface = dark ? hslToRgb([h, Math.min(0.45, Math.max(0.12, deepSat)), 0.11]) : hslToRgb([h, 0.3, 0.94]);
@@ -63,7 +66,8 @@ export function coverTint(palette: Pick<CoverPalette, "accent" | "accentLight" |
   const alpha = dark ? GLASS_ALPHA_DARK : GLASS_ALPHA_LIGHT;
   const behind = [palette.accent, palette.accentLight, palette.deep].map(hexToRgb).map(c => composite(surface, c, alpha));
   const worst = behind.reduce((w, c) => (contrastRatio(c, [0, 0, 0]) > contrastRatio(w, [0, 0, 0])) === dark ? c : w, surface);
-  const accentRgb = ensureContrast(rgbToHsl(hexToRgb(dark ? palette.accent : palette.accentLight)), worst, 4.5, dark ? "lighter" : "darker");
+  const base = rgbToHsl(hexToRgb(dark ? palette.accent : palette.accentLight));
+  const accentRgb = ensureContrast(amber ? [AMBER_HUE, Math.max(base[1], 0.85), base[2]] : base, worst, 4.5, dark ? "lighter" : "darker");
   if ([surface, ...behind].some(bg => contrastRatio(accentRgb, bg) < 4.5)) return null;
   const ink = [INK_DARK, INK_LIGHT].map(c => ({ c, r: contrastRatio(c, accentRgb) })).sort((a, b) => b.r - a.r)[0]!;
   if (ink.r < 4.5) return null;

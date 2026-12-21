@@ -13,7 +13,7 @@ export function playbarTier(width: number | null | undefined): PlaybarTier {
   return width >= PLAYBAR_MEDIUM_MIN ? "medium" : "narrow";
 }
 
-const mediumInline: ReadonlySet<PlaybarControl> = new Set(["previous", "playPause", "next", "heart", "queue"]);
+const mediumInline: ReadonlySet<PlaybarControl> = new Set(["previous", "playPause", "next", "fullscreen", "heart", "queue"]);
 /** The phone Now Playing sheet draws its own controls: transport, favorite, queue, lyrics, details. */
 export const phoneNowPlayingInline: ReadonlySet<PlaybarControl> = new Set(["shuffle", "previous", "playPause", "next", "repeat", "heart", "queue", "lyrics", "info"]);
 const narrowInline: ReadonlySet<PlaybarControl> = new Set(["playPause", "next"]);

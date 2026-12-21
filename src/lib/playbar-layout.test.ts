@@ -9,8 +9,8 @@ it("maps widths to tiers and treats unmeasured widths as wide", () => {
 it("keeps every control inline at wide widths", () => {
   expect(all.every(c => playbarInline("wide", c))).toBe(true);
 });
-it("keeps transport, heart and queue inline at medium widths and moves the rest to overflow", () => {
-  expect(all.filter(c => playbarInline("medium", c))).toEqual(["previous","playPause","next","heart","queue"]);
+it("keeps transport, full-screen, heart and queue inline at medium widths (tablets) and moves the rest to overflow", () => {
+  expect(all.filter(c => playbarInline("medium", c))).toEqual(["previous","playPause","next","fullscreen","heart","queue"]);
   expect(playbarInOverflow("medium", "volume")).toBe(true);
   expect(playbarInOverflow("medium", "shuffle")).toBe(true);
 });

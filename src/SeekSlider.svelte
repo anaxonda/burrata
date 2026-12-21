@@ -56,6 +56,7 @@
 {/each}
 <SeekNoteAnchors anchors={noteAnchors} {duration} {disabled} {onSeek} />
 <input class="seek" type="range" min="0" max={duration || 1} step="0.1"
+  style:--seek-pct={`${Math.min(100, Math.max(0, 100 * (gesture.target ?? animated.value) / (duration || 1)))}%`}
   value={gesture.target ?? animated.value} {disabled} aria-label="Playback position"
   aria-valuetext={`${formatSeekTime(gesture.target ?? position)} of ${formatSeekTime(duration)}`}
   title="Click or drag to seek"

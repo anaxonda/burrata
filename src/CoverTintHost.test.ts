@@ -30,3 +30,13 @@ it("Everywhere tints outside full screen", async () => {
   const shell = await setup({ mode: "everywhere", fullscreen: false });
   expect(shell.classList.contains("cover-tint")).toBe(true);
 });
+it("puts the tint back when the app rewrites the shell's style attribute (otherwise the chrome falls back to the dark default glass)", async () => {
+  const shell = await setup({ mode: "fullscreen", fullscreen: true });
+  const glass = shell.style.getPropertyValue("--cover-glass");
+  expect(glass).toContain("rgb(");
+  shell.setAttribute("style", "--player-height: 96px;"); // what a reactive style={...} on the shell does
+  await Promise.resolve(); await new Promise(r => setTimeout(r, 0));
+  expect(shell.style.getPropertyValue("--cover-glass")).toBe(glass);
+  expect(shell.style.getPropertyValue("--player-height")).toBe("96px");
+  expect(shell.classList.contains("cover-tint")).toBe(true);
+});

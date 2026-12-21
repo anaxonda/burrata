@@ -113,20 +113,20 @@ footer.player .player-track-title {
 footer.player .player-track-artist {
   margin: 0;
   color: var(--muted);
-  font-size: 10px;
+  font-size: 11px;
   line-height: 1.25;
 }
 
 footer.player .player-source {
   color: var(--muted);
-  font-size: 9px;
+  font-size: 11px;
   line-height: 1.1;
 }
 
 footer.player .player-status {
-  min-height: 10px;
+  min-height: 11px;
   color: var(--muted);
-  font-size: 9px;
+  font-size: 11px;
   line-height: 1.1;
 }
 
@@ -175,7 +175,7 @@ footer.player .player-scrubber .time {
   flex: 0 0 34px;
   width: 34px;
   color: var(--muted);
-  font-size: 9px;
+  font-size: 10px;
   font-variant-numeric: tabular-nums;
   text-align: center;
 }
@@ -422,13 +422,13 @@ footer.player.compact .player-track-title {
 }
 
 footer.player.compact .player-track-artist {
-  font-size: 9px;
+  font-size: 10px;
   line-height: 1.1;
 }
 
 footer.player.compact .player-status {
-  min-height: 9px;
-  font-size: 8px;
+  min-height: 10px;
+  font-size: 10px;
   line-height: 1.1;
 }
 
@@ -569,7 +569,7 @@ footer.player.radio-live .radio-live-meta {
   align-items: center;
   gap: 5px;
   color: var(--muted);
-  font-size: 9px;
+  font-size: 10px;
   font-weight: 500;
   line-height: 1.1;
   white-space: nowrap;
@@ -619,7 +619,7 @@ footer.player[data-tier="narrow"] .playback-quality { display: none; }
 footer.player[data-tier="medium"] .player-track-title,
 footer.player[data-tier="narrow"] .player-track-title { font-size: 12px; }
 footer.player[data-tier="medium"] .player-track-artist,
-footer.player[data-tier="narrow"] .player-track-artist { font-size: 10px; }
+footer.player[data-tier="narrow"] .player-track-artist { font-size: 11px; }
 footer.player:not([data-tier="wide"]) .player-status { display: block; }
 footer.player:not([data-tier="wide"]):not(.radio-live) .player-status { display: none; }
 footer.player:not([data-tier="wide"]) .player-status .sr-only { position: absolute; }

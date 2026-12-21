@@ -17,6 +17,13 @@ describe("cover tint contrast guard", () => {
       expect(contrastRatio(hex(t!.accentInk), hex(t!.accent))).toBeGreaterThanOrEqual(4.5);
     });
   }
+  it("a yellow cover on the light theme gets an amber accent, not a muddy olive", () => {
+    const t = coverTint(paletteFromPixels(solid(250, 235, 40)), "light")!;
+    const [r, g, b] = hex(t.accent);
+    expect(r).toBeGreaterThan(g); // amber/orange, not olive (where green ~ red)
+    expect(g).toBeGreaterThan(b);
+    expect(r - g).toBeGreaterThan(40);
+  });
   it("grey covers fall back to the theme (null)", () => {
     expect(coverTint(paletteFromPixels(solid(120, 120, 120)), "dark")).toBeNull();
     expect(coverTint(paletteFromPixels(solid(120, 120, 120)), "light")).toBeNull();
