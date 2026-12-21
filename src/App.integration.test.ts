@@ -2941,6 +2941,22 @@ describe("saved recording navigation", () => {
     expect(mocks.call).toHaveBeenCalledWith("open_external_url", { url: latestImport.sourceUrl });
   });
 
+  it("labels an import page whose capture holds fewer tracks than its playlist", async () => {
+    delayedBrowserImports = Promise.resolve([{ ...latestImport, capturedCount: 203, complete: false }]);
+    const original = mocks.call.getMockImplementation()!;
+    mocks.call.mockImplementation(async (command: string, args?: Record<string, unknown>) => command === "list_collections"
+      ? [{ id: latestImport.collectionId, name: latestImport.title, trackCount: 224 }]
+      : original(command, args));
+    holdStartupCalls = true;
+    const instance = mount(App, { target: document.body });
+    unmountApp = () => { void unmount(instance); };
+    await settle();
+    await refreshSidebarBrowserImports();
+    importedPlaylistCard("Latest Saved Import").click();
+    await settle();
+    expect(document.querySelector(".playlist-summary")?.textContent).toBe("203 tracks in this import · 224 in the playlist");
+  });
+
   it("opens an imported collection source from its sidebar menu without triggering a reimport", async () => {
     delayedBrowserImports = Promise.resolve([latestImport, oldImport]);
     const instance = mount(App, { target: document.body });

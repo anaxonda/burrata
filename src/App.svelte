@@ -4484,7 +4484,15 @@ import { radioMarking } from "./lib/radio-marking.svelte";
   const playlistHeroArtwork = $derived(playlistHeroVisible
     ? safeArtworkUrls([...new Set(tracks.slice(0, 16).map(track => track.artworkUrl))], 4)
     : []);
-  const playlistHeroCount = $derived(view === "collections" ? currentCollection?.trackCount ?? 0 : view === "favorites" ? favoriteTrackIds.length : activeBrowserImport?.capturedCount ?? tracks.length);
+  const playlistHeroCount = $derived(view === "collections" ? currentCollection?.trackCount ?? 0 : view === "favorites" ? favoriteTrackIds.length : activeBrowserImport ? (importDateFilter === "all" ? tracks.length : activeBrowserImport.capturedCount) : tracks.length);
+  // An imported page lists what one capture (or all of them) holds; the playlist the sidebar counts also keeps tracks
+  // that a later partial capture did not return, so say both when they differ.
+  const playlistHeroSummary = $derived.by(() => {
+    const shown = `${playlistHeroCount.toLocaleString()} ${playlistHeroCount === 1 ? "track" : "tracks"}`;
+    const saved = view === "charts" && activeBrowserImport ? collections.find(item => item.id === activeBrowserImport!.collectionId)?.trackCount : undefined;
+    if (saved === undefined || saved === playlistHeroCount) return shown;
+    return `${shown} ${importDateFilter === "all" ? "across all import dates" : "in this import"} · ${saved.toLocaleString()} in the playlist`;
+  });
   function savedPlaylistContext(id: string): PlaylistContext | undefined {
     // Imported and synced playlists count once they are present as saved local collections.
     // Remote source IDs that were never saved have no matching local collection.
@@ -13097,7 +13105,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
         {#if playlistHeroVisible}<span class="playlist-kind">Playlist</span>{/if}
         {#if phone}<h1 class="playlist-hero-name">{pageHeading}</h1>{:else}<p class="playlist-hero-name" aria-hidden="true">{pageHeading}</p>{/if}
         {@render playlistCreator()}
-        {#if playlistHeroVisible}<p class="playlist-summary">{playlistHeroCount.toLocaleString()} tracks</p>{/if}
+        {#if playlistHeroVisible}<p class="playlist-summary">{playlistHeroSummary}</p>{/if}
         {#if view === "collections" && collectionId}
           {@const savedCount = currentCollection?.trackCount ?? 0}
           <CollectionActions name={pageHeading} disabled={savedCount === 0 || playlistPlaybackAction !== null} busy={playlistPlaybackAction === "play"}
