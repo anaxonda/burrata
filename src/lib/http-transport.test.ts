@@ -446,8 +446,8 @@ describe("local-only commands: the embedded owner session versus a network brows
 
   it("the embedded session picks a file with the document picker and inspects the copy by path", async () => {
     const fetchMock = vi.fn().mockResolvedValue(reply(envelope({ previewId: "p1", components: [] })));
-    const host = globalThis as unknown as { BurrataAndroid?: unknown; __burrataBackupPicked?: (r: string) => void };
-    host.BurrataAndroid = mockAndroidPort({ pickBackupFile: () => host.__burrataBackupPicked?.(JSON.stringify({ path: "/files/backup-import/a.burrata-backup" })) });
+    const host = globalThis as unknown as { BurrataAndroid?: unknown };
+    host.BurrataAndroid = mockAndroidPort({ pickBackupFile: () => ({ path: "/files/backup-import/a.burrata-backup" }) });
     try {
       const http = new HttpTransport({ fetch: fetchMock, embedded: true });
       expect(http.supports("inspect_backup")).toBe(true);
@@ -461,8 +461,8 @@ describe("local-only commands: the embedded owner session versus a network brows
 
   it("a cancelled picker inspects nothing", async () => {
     const fetchMock = vi.fn();
-    const host = globalThis as unknown as { BurrataAndroid?: unknown; __burrataBackupPicked?: (r: string) => void };
-    host.BurrataAndroid = mockAndroidPort({ pickBackupFile: () => host.__burrataBackupPicked?.("{}") });
+    const host = globalThis as unknown as { BurrataAndroid?: unknown };
+    host.BurrataAndroid = mockAndroidPort({ pickBackupFile: () => ({}) });
     try {
       const http = new HttpTransport({ fetch: fetchMock, embedded: true });
       expect(await http.call("inspect_backup")).toBeNull();

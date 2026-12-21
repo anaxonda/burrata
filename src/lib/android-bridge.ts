@@ -14,8 +14,17 @@ export const androidPort = (host: AndroidHost = globalThis as AndroidHost) =>
 let nextId = 0;
 const pending = new WeakMap<AndroidPort, Map<number, (result: unknown) => void>>();
 
-// A reply acknowledges the request. Picker and permission results still arrive via callbacks.
-export async function androidCall(method: Method, args: (string | boolean)[] = [], port = androidPort()): Promise<unknown> {
+// Remote Android pages use HTTPS. Native dispatch remains authoritative.
+export const localAndroidControls = () => globalThis.location?.protocol !== "https:";
+
+export function checkAndroidResult(value: unknown) {
+  if (value && typeof value === "object" && "error" in value && value.error) {
+    throw new Error(String(value.error));
+  }
+}
+
+// A single reply carries the final result, including cancellation or refusal.
+export async function androidCall(method: Method, args: (string | boolean)[] = [], port = androidPort(), timeoutMs = 5000): Promise<unknown> {
   if (!port) return undefined;
   let calls = pending.get(port);
   if (!calls) {
@@ -36,7 +45,7 @@ export async function androidCall(method: Method, args: (string | boolean)[] = [
       calls.delete(id);
       resolve(result);
     };
-    const timer = setTimeout(finish, 5000);
+    const timer = setTimeout(finish, timeoutMs);
     calls.set(id, finish);
     try { port.postMessage(JSON.stringify({ id, method, args })); }
     catch { finish(); }

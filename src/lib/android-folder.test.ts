@@ -10,12 +10,12 @@ describe("android folder picker bridge", () => {
   });
   it("resolves with the readable folder name the native side reports", async () => {
     const host: Parameters<typeof pickAndroidFolder>[0] = {};
-    host.BurrataAndroid = mockAndroidPort({ pickFolder: vi.fn(() => queueMicrotask(() => host.__burrataFolderPicked?.("Download/Burrata"))) });
+    host.BurrataAndroid = mockAndroidPort({ pickFolder: vi.fn(() => "Download/Burrata") });
     await expect(pickAndroidFolder(host)).resolves.toBe("Download/Burrata");
   });
   it("treats a cancelled answer as null", async () => {
     const host: Parameters<typeof pickAndroidFolder>[0] = {};
-    host.BurrataAndroid = mockAndroidPort({ pickFolder: vi.fn(() => queueMicrotask(() => host.__burrataFolderPicked?.(""))) });
+    host.BurrataAndroid = mockAndroidPort({ pickFolder: vi.fn(() => "") });
     await expect(pickAndroidFolder(host)).resolves.toBeNull();
   });
   it("reads the saved download folder, empty when none or the bridge is missing", async () => {
@@ -28,7 +28,7 @@ describe("android folder picker bridge", () => {
 describe("library folder grant", () => {
   it("asks for a library folder and resolves with its readable name", async () => {
     const host: Parameters<typeof pickAndroidLibraryFolder>[0] = {};
-    host.BurrataAndroid = mockAndroidPort({ pickLibraryFolder: vi.fn(() => queueMicrotask(() => host.__burrataFolderPicked?.("Music/Albums"))) });
+    host.BurrataAndroid = mockAndroidPort({ pickLibraryFolder: vi.fn(() => "Music/Albums") });
     await expect(pickAndroidLibraryFolder(host)).resolves.toBe("Music/Albums");
     await expect(pickAndroidLibraryFolder({})).rejects.toThrow();
   });
@@ -37,7 +37,7 @@ describe("library folder grant", () => {
 describe("add a library folder", () => {
   it("grants the folder, then imports in batches until nothing is left", async () => {
     const host: Parameters<typeof pickAndroidLibraryFolder>[0] = {};
-    host.BurrataAndroid = mockAndroidPort({ pickLibraryFolder: vi.fn(() => queueMicrotask(() => host.__burrataFolderPicked?.("Music"))) });
+    host.BurrataAndroid = mockAndroidPort({ pickLibraryFolder: vi.fn(() => "Music") });
     const batches = [{ imported: 100, failed: 1, remaining: 40 }, { imported: 40, failed: 0, remaining: 0 }];
     const call = vi.fn(async (tool: string) => (tool === "list_saf_library_folders" ? { items: [{ id: "f1", label: "Music" }] } : batches.shift()));
     const seen: number[] = [];
@@ -47,9 +47,9 @@ describe("add a library folder", () => {
   });
   it("stops when a batch imports nothing, and does nothing when cancelled", async () => {
     const host: Parameters<typeof pickAndroidLibraryFolder>[0] = {};
-    host.BurrataAndroid = mockAndroidPort({ pickLibraryFolder: vi.fn(() => queueMicrotask(() => host.__burrataFolderPicked?.(""))) });
+    host.BurrataAndroid = mockAndroidPort({ pickLibraryFolder: vi.fn(() => "") });
     expect(await addAndroidLibraryFolder(vi.fn() as never, undefined, host)).toBeNull();
-    host.BurrataAndroid = mockAndroidPort({ pickLibraryFolder: vi.fn(() => queueMicrotask(() => host.__burrataFolderPicked?.("Music"))) });
+    host.BurrataAndroid = mockAndroidPort({ pickLibraryFolder: vi.fn(() => "Music") });
     const call = vi.fn(async (tool: string) => (tool === "list_saf_library_folders" ? { items: [{ id: "f1", label: "Music" }] } : { imported: 0, failed: 3, remaining: 3 }));
     const done = await addAndroidLibraryFolder(call as never, undefined, host);
     expect(done?.imported).toBe(0);
@@ -60,16 +60,16 @@ describe("add a library folder", () => {
 describe("grant a music folder as a root", () => {
   it("returns the saf: root id without importing anything", async () => {
     const host: Parameters<typeof pickAndroidLibraryFolder>[0] = {};
-    host.BurrataAndroid = mockAndroidPort({ pickLibraryFolder: vi.fn(() => queueMicrotask(() => host.__burrataFolderPicked?.("Music"))) });
+    host.BurrataAndroid = mockAndroidPort({ pickLibraryFolder: vi.fn(() => "Music") });
     const call = vi.fn(async () => ({ items: [{ id: "f1", label: "Music" }] }));
     expect(await grantAndroidMusicFolder(call as never, host)).toEqual({ rootId: "saf:f1", label: "Music" });
     expect(call).toHaveBeenCalledTimes(1);
   });
   it("does nothing when the picker is cancelled and fails when the grant is missing", async () => {
     const host: Parameters<typeof pickAndroidLibraryFolder>[0] = {};
-    host.BurrataAndroid = mockAndroidPort({ pickLibraryFolder: vi.fn(() => queueMicrotask(() => host.__burrataFolderPicked?.(""))) });
+    host.BurrataAndroid = mockAndroidPort({ pickLibraryFolder: vi.fn(() => "") });
     expect(await grantAndroidMusicFolder(vi.fn() as never, host)).toBeNull();
-    host.BurrataAndroid = mockAndroidPort({ pickLibraryFolder: vi.fn(() => queueMicrotask(() => host.__burrataFolderPicked?.("Music"))) });
+    host.BurrataAndroid = mockAndroidPort({ pickLibraryFolder: vi.fn(() => "Music") });
     await expect(grantAndroidMusicFolder((async () => ({ items: [] })) as never, host)).rejects.toThrow("not granted");
   });
 });

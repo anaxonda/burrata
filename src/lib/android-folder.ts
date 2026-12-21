@@ -1,9 +1,9 @@
 /** Folder picker bridge of the Android app (`BurrataAndroid` is injected by the native shell only). */
-import { androidCall, androidPort, type AndroidHost } from "./android-bridge";
-type Host = AndroidHost & { __burrataFolderPicked?: (label: string) => void };
+import { androidCall, localAndroidControls, checkAndroidResult, androidPort, type AndroidHost } from "./android-bridge";
+type Host = AndroidHost;
 
 export function androidFolderPickerAvailable(host: Host = window as unknown as Host): boolean {
-  return androidPort(host) !== undefined;
+  return localAndroidControls() && androidPort(host) !== undefined;
 }
 
 /**
@@ -20,24 +20,12 @@ export function pickAndroidLibraryFolder(host: Host = window as unknown as Host,
   return pickTree(host, "pickLibraryFolder", timeoutMs);
 }
 
-function pickTree(host: Host, method: "pickFolder" | "pickLibraryFolder", timeoutMs: number): Promise<string | null> {
+async function pickTree(host: Host, method: "pickFolder" | "pickLibraryFolder", timeoutMs: number): Promise<string | null> {
   const port = androidPort(host);
-  if (!port) return Promise.reject(new Error("The folder picker is not available here"));
-  return new Promise((resolve, reject) => {
-    const done = (label: string) => {
-      clearTimeout(timer);
-      if (host.__burrataFolderPicked === done) host.__burrataFolderPicked = undefined;
-      resolve(typeof label === "string" && label ? label : null);
-    };
-    const timer = setTimeout(() => done(""), timeoutMs);
-    host.__burrataFolderPicked = done;
-    void androidCall(method, [], port).then((ok) => {
-      if (ok || host.__burrataFolderPicked !== done) return;
-      clearTimeout(timer);
-      host.__burrataFolderPicked = undefined;
-      reject(new Error("Folder picker unavailable"));
-    });
-  });
+  if (!port || !localAndroidControls()) throw new Error("The folder picker is not available here");
+  const label = await androidCall(method, [], port, timeoutMs);
+  checkAndroidResult(label);
+  return typeof label === "string" && label ? label : null;
 }
 
 /**
@@ -96,5 +84,7 @@ export async function androidDownloadFolder(host: Host = window as unknown as Ho
  */
 export async function requestBatteryExemptionIfNeeded(host: Host = window as unknown as Host): Promise<void> {
   const port = androidPort(host);
-  if (port && await androidCall("batteryExempt", [], port) === false) await androidCall("requestBatteryExemption", [], port);
+  if (port && localAndroidControls() && await androidCall("batteryExempt", [], port) === false) {
+    await androidCall("requestBatteryExemption", [], port, 60_000);
+  }
 }
