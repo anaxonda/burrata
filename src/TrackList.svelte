@@ -918,6 +918,8 @@
   .shared-track-list li.picked .track-title strong{font-weight:700}
   /* The one selection bar stays directly above the rows while scrolling. */
   .playlist-selection-actions{position:sticky;bottom:0;z-index:6;background:var(--surface);box-shadow:0 -6px 16px #0004;border-top:1px solid var(--line)}
+  /* Outside selection mode the bar only holds the screen-reader "Select tracks" button: it takes no space (it showed as a thin sticky strip above the phone player). */
+  .playlist-selection-actions:not(:has(> :not(.sr-only))){position:static;padding:0;margin:0;border:0;background:none;box-shadow:none;min-height:0;height:0;overflow:visible}
   /* Fixed right-hand column slots: plays, duration, then the row actions; an empty slot keeps its width. */
   .play-count{flex:0 0 7em;min-width:0;text-align:right;white-space:nowrap;font-variant-numeric:tabular-nums}
   .duration,.duration-slot{flex:0 0 3.4em;text-align:right;white-space:nowrap;font-variant-numeric:tabular-nums}
