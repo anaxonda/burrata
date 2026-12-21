@@ -11625,7 +11625,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
   const phoneListOwnsNavigation = $derived(phone && !phoneHomeShown && !autotagReviewId && (
     phoneRoot === "playlists" || phoneRoot === "radio" ||
     (view === "library" && (!mediaServerScope || mediaServerStatus(mediaServerScope)?.visible)) || playlistHeroVisible ||
-    view === "artist" || view === "history" || (view === "search" && Boolean(searchRelease)) || (view === "source-browser" && Boolean(remotePlaylistUrl))
+    view === "artist" || view === "radio" || view === "history" || (view === "search" && Boolean(searchRelease)) || (view === "source-browser" && Boolean(remotePlaylistUrl))
   ));
   const hideDesktopListTitle = $derived(!phone && (
     view === "library" || view === "artist" || view === "radio" || view === "history" ||
@@ -12893,7 +12893,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
       {#if searchRelease}<ReleaseView mobileBack={phone ? mobileListBack : undefined} {getReleaseEditions} onOpenEdition={edition => void openSearchAlbum(edition)} onSaveCompleteAlbum={saveReleaseToLibrary} onSaveToLibrary={saveTracksToLibrary} bind:this={searchReleaseComponent} playingTrack={playingTrack} bufferingTrack={loadingPlaybackTrack} {paused} release={searchRelease} tracks={searchReleaseTracks} loading={searchReleaseBusy} error={searchReleaseError} onAddAlbumToPlaylist={addAlbumToPlaylist} onPlayAlbum={playReleaseAlbum} onQueueAlbum={(items,resource)=>queueArtistTracks(items,"append",resource)} onPlay={playArtistTrack} onQueue={queueArtistTracks} onDownload={(track)=>void openDownloadChooser(track)} onDownloadAlbum={(items,onReceipt)=>queueReleaseDownload(items,searchRelease!,onReceipt as ((receipt:AlbumBatchReceipt)=>void|Promise<void>)|undefined)} onSearchAlbumYouTube={() => { const release = searchRelease; if (release) void openRegularYouTubeSearch(youtubeSearchText(release.title, release.credits.map(credit => credit.name).join(" "))); }} onSearchAlbumSoulseek={() => openSoulseekAlbumSearch(searchRelease!)} soulseekSearchAvailable={soulseekAlbumSearchAvailable} onFavorite={(track)=>void favorite(track)} onArtist={(track)=>void discoverArtist(track)} onReleaseArtist={(name, artist) => artist ? discoverRelatedArtist(artist, name) : browseArtistProvider(name, "musicbrainz")} onPlaylist={(track)=>void addArtistTrack(track)} onAddSelectedToPlaylist={addTracksToPlaylist} onContext={(track,event)=>{actionTrack=track;actionAnchor={x:event.clientX,y:event.clientY};}} />{:else}
 <LazyView loader={loadSearchPanel} label="search" componentProps={searchPanelProps} onInstance={captureSearchPanelInstance} />{/if}
     {:else if view === "radio"}
-      <LazyView loader={loadRadioView} label="radio" componentProps={radioViewProps} />
+      <LazyView pendingActions={phone ? mobileListPrelude : undefined} loader={loadRadioView} label="radio" componentProps={{ ...radioViewProps, mobileBack: phone ? mobileListBack : undefined, mobileOptions: phone ? mobileListOptions : undefined }} />
     {:else if view === "source-browser"}
       {#if provider==="spotify" || provider==="youtube"}{#key `${provider}:${remoteOwner}:${remotePlaylistUrl}`}
         {#if remotePlaylistUrl}<LazyView pendingActions={phone ? mobileListPrelude : undefined} loader={loadRemotePlaylistDetail} label="remote playlist" componentProps={{ ...remotePlaylistDetailProps, mobileListActions: phone ? mobileListActions : undefined, mobileBack: phone ? mobileListBack : undefined }} />

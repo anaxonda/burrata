@@ -46,7 +46,8 @@
     history: RadioTrackMetadata[]; historyAvailable: boolean; note: string;
   };
 
-  let { onPlayStation, onArtist, playingStationId = "", playOnStationClick = false, onNowPlaying, selectedStationId: requestedStationId = "", onStationsChanged, stationNames={}, savedStations,
+  let {
+      mobileBack, mobileOptions, onPlayStation, onArtist, playingStationId = "", playOnStationClick = false, onNowPlaying, selectedStationId: requestedStationId = "", onStationsChanged, stationNames={}, savedStations,
     onPlayTrack, onDownloadTrack, onFavoriteTrack, onQueueTracks, onAddTrackToPlaylist, onAddSelectedToPlaylist, onTrackContext, onInfoTrack, onTrackAlbum, onOpenHistory, onIdentifyPlayingStation, identifyingPlayingStation = false, currentStationMetadata, playingTrack, bufferingTrack, playingTrackId = "", bufferingTrackId = "", paused = false, favoriteTrackIds = [],
   }:
     { onPlayStation: (station: RadioStation) => void; onArtist: (track: Track) => void; playingStationId?: string; playOnStationClick?: boolean; onNowPlaying?: (station: RadioStation, track: RadioTrackMetadata | null) => void; selectedStationId?: string; onStationsChanged?: (stations: RadioStation[]) => void;stationNames?:Record<string,string>; savedStations?:RadioStation[];
@@ -60,6 +61,8 @@
       playingTrack?: Track | null; bufferingTrack?: Track | null;
       playingTrackId?: string; bufferingTrackId?: string; paused?: boolean;
       favoriteTrackIds?: string[];
+      /** Phone: Back and page options share the station heading; there is no bar above it. */
+      mobileBack?: import("svelte").Snippet; mobileOptions?: import("svelte").Snippet;
     } = $props();
   const favoriteMembership = getContext<FavoriteMembership | undefined>(FAVORITE_MEMBERSHIP);
   let pendingHistoryFavorites = $state(new Map<string, boolean>());
@@ -638,12 +641,13 @@
 
 <section class="radio-page" aria-label="Radio">
   <header class="page-heading"><div class="station-identity">
+    {@render mobileBack?.()}
     {#if selectedStation}
       {#key `${selectedStation.id}:${selectedStationFavicon}`}
         <StationArtwork src={selectedStationFavicon} onImageError={() => void recoverStationArtwork()} alt="" fallbackLabel={`${selectedStation.name} station artwork`} imageClass="station-favicon" placeholderClass="station-art-placeholder" />
       {/key}
     {/if}
-    <div><p class="eyebrow">LIVE RADIO</p><h1>{selectedStation?.name ?? "Radio"}</h1><p>{selectedStation?.description || (selectedStation?.country ? `Live internet radio from ${selectedStation.country}.` : "Live internet radio stream.")}</p></div></div><div class="heading-actions">{#if selectedStationWebsite}<a href={selectedStationWebsite} target="_blank" rel="noreferrer">Station website ↗</a>{/if}</div></header>
+    <div class="station-copy"><p class="eyebrow">LIVE RADIO</p><h1>{selectedStation?.name ?? "Radio"}</h1><p>{selectedStation?.description || (selectedStation?.country ? `Live internet radio from ${selectedStation.country}.` : "Live internet radio stream.")}</p></div>{#if mobileOptions}<span class="station-page-options">{@render mobileOptions()}</span>{/if}</div><div class="heading-actions">{#if selectedStationWebsite}<a href={selectedStationWebsite} target="_blank" rel="noreferrer">Station website ↗</a>{/if}</div></header>
   {#if loadingStations && !stations.length}<p role="status">Loading stations…</p>{/if}
   {#if stations.length && !requestedStationId}<ListHeader dock bind:value={stationFilter} ariaLabel="Filter stations" listName="stations" /><nav class="stations" aria-label="Radio stations" style:--grid-card-min={`${gridCardPrefs.minWidth}px`}>
     {#each stations.filter(station => matchesListFilter(stationFilter, station.name, station.country, station.description)) as station (station.id)}
