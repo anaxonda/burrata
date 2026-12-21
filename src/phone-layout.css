@@ -526,6 +526,13 @@ html:has(.app-shell.phone) { -webkit-text-size-adjust: 100%; text-size-adjust: 1
 .app-shell.phone.phone-np .phone-player-tabs .lyrics-panel { padding: 4px 12px; }
 .app-shell.phone.phone-np .phone-player-tabs .playing-info > header { display: none; }
 .app-shell.phone.phone-np .phone-player-tabs .lyrics-heading { justify-content: flex-end; }
+/* The search / translate / options row is solid and full width, with a short fade below: lyric lines never run under the buttons. */
+.app-shell.phone.phone-np .phone-player-tabs .lyrics-panel:not(.fullscreen) .lyrics-heading {
+  margin: -4px -12px 0; padding: 4px 12px; border-radius: 0; background: var(--surface); backdrop-filter: none; -webkit-backdrop-filter: none;
+}
+.app-shell.phone.phone-np .phone-player-tabs .lyrics-panel:not(.fullscreen) .lyrics-heading::after {
+  content: ""; position: absolute; left: 0; right: 0; top: 100%; height: 20px; pointer-events: none; background: linear-gradient(var(--surface), transparent);
+}
 
 /* The page or tab owns the swipe, including over long text and lists. */
 .app-shell.phone .release-tracklist,
