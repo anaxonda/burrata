@@ -12,9 +12,10 @@ const VPS = arg("vp", "390x844,844x390,820x1180,1440x900").split(",").map(s => s
 const THEMES = arg("theme", "dark,light").split(",");
 const sleep = ms => new Promise(r => setTimeout(r, ms));
 fs.mkdirSync(OUT, { recursive: true });
-const playing = `(() => {
+const playing = (art) => `(() => {
+  const ART = ${art ? JSON.stringify("data:image/svg+xml," + encodeURIComponent('<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 400 400"><defs><linearGradient id="g" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#c0472f"/><stop offset="1" stop-color="#1d2f5c"/></linearGradient></defs><rect width="400" height="400" fill="url(#g)"/><circle cx="200" cy="200" r="120" fill="none" stroke="#fff" stroke-width="12"/><text x="200" y="215" font-size="44" text-anchor="middle" fill="#fff" font-family="sans-serif">ART</text></svg>')) : "null"};
   const inv = window.__TAURI__.core.invoke;
-  const mk = (i, t, a, al) => ({ id: "q" + i, provider: "local", providerId: "q" + i, sourceUrl: "", artist: a, title: t, album: al, trackNumber: i + 1, durationSeconds: 200 + i * 11, favorite: i === 0, provenance: {}, localAvailability: "available", localPath: "/music/q" + i + ".flac", artworkUrl: null });
+  const mk = (i, t, a, al) => ({ id: "q" + i, provider: "local", providerId: "q" + i, sourceUrl: "", artist: a, title: t, album: al, trackNumber: i + 1, durationSeconds: 200 + i * 11, favorite: i === 0, provenance: {}, localAvailability: "available", localPath: "/music/q" + i + ".flac", artworkUrl: ART });
   const queue = [mk(0, "Instant Crush (feat. Julian Casablancas) - Extended Anniversary Mix", "Daft Punk", "Random Access Memories (Deluxe Edition)"), mk(1, "Night Drive", "Aurora Vale", "Glass Harbour"), mk(2, "Glass Harbour", "Aurora Vale", "Glass Harbour"), mk(3, "Paper Moons", "Hollow Pines", "Static Garden"), mk(4, "Slow Bloom", "Copper Lane", "Low Tide")];
   const snap = { engine: "native", revision: 5, generation: 1, status: "playing", trackId: "q0", entryId: "e0", track: queue[0], candidate: null, queue, queueRevision: 1, queueOffset: 0, queueTotal: 5, queueEntryIds: queue.map((_, i) => "e" + i), currentIndex: 0, paused: false, position: 85, duration: 337, volume: 0.8, canSeek: true, canVolume: true, shuffle: false, repeat: "off", playerMessage: "", quality: {} };
   const hist = queue.map((t, i) => ({ sessionId: "s" + i, id: "h" + i, track: t, playedAt: "2026-12-1" + i + "T10:00:00Z", position: 100, durationSeconds: t.durationSeconds, source: "local" }));
@@ -30,7 +31,7 @@ for (const theme of THEMES) for (const [w, h] of VPS) for (const sc of scenes) {
   const p = await session({ name: `${w}x${h}`, width: w, height: h, mobile: w < 700 || h < 500 }, theme);
   try {
     await p.s("Page.addScriptToEvaluateOnNewDocument", { source: `(() => { const inv = window.__TAURI__.core.invoke; window.__TAURI__.core.invoke = async (c, a) => ["get_backup_frontend_preferences", "get_backup_playback_restore"].includes(c === "call_shared_tool" ? a.name : c) ? null : inv(c, a); })()` });
-    if (sc.playing) await p.s("Page.addScriptToEvaluateOnNewDocument", { source: playing });
+    if (sc.playing) await p.s("Page.addScriptToEvaluateOnNewDocument", { source: playing(sc.art) });
     if (sc.init) await p.s("Page.addScriptToEvaluateOnNewDocument", { source: sc.init });
     await p.goto(URL_BASE + (sc.url ?? "/") + (sc.url && theme === "light" ? "?light=1" : ""));
     for (const st of sc.steps) {
