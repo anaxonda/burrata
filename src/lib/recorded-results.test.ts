@@ -75,6 +75,7 @@ const expected: Record<string, unknown> = {
   start_loudness_analysis: "2ca3cbaa-353f-4880-b7a9-041aeb26b6a6",
   start_local_waveform_analysis: "244920d4-663f-4f4a-bb1c-f116ddcdd47e",
   get_local_waveform_analysis: null,
+  get_relocate_assets_undo: null,
   get_subsonic_track_artwork: null,
   enqueue_download: expect.objectContaining({ destination: "server", state: "queued" }),
   update_track: expect.objectContaining({ artist: "Fixture Artist", title: "Renamed Fixture", trackNumber: 1 }),

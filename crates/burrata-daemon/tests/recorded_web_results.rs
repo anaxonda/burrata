@@ -22,6 +22,7 @@ async fn empty_profile_results_match_the_web_recordings() {
         ("public_spotify_duration_repair_running", json!({})),
         ("get_backup_job", json!({})),
         ("list_deleted_collections", json!({})),
+        ("get_relocate_assets_undo", json!({})),
         (
             "list_remote_playlist_bindings",
             json!({"provider":"spotify"}),

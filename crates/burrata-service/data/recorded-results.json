@@ -76,6 +76,7 @@
         "version": "autotag-v1"
       }
     },
+    "get_relocate_assets_undo": {"undo": null},
     "request_browser_import": {"browserStatus":{"connected":true,"hostName":"org.burrata.browser","lastSeen":"2026-12-15T06:42:53.099618861+00:00","pendingCount":1,"providerCapabilities":[],"providerProtocolVersion":2},"requestId":"cd1a031f-0f0e-4950-9737-c67796c6ca80","status":"queued"}
   }
 }

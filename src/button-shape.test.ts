@@ -31,7 +31,8 @@ describe("button shape", () => {
     const literal = [...phoneCss.matchAll(/([^{}]*\b(?:button|summary|chip|see-all)\b[^{}]*)\{([^}]*)\}/g)]
       .filter(([, , body]) => /border-radius:\s*(?!var\(--button-radius\)|0\b|inherit)[^;]*(?:999|50%|\d{2,}px)/.test(body))
       .map(([, selector]) => selector.trim().split("\n").pop() ?? "")
-      .filter((selector) => !/play-button|card-art/.test(selector));
+      // Round on purpose, like the hero's Play / Shuffle / ⋯ circles beside them (CollectionActions.svelte).
+      .filter((selector) => !/play-button|card-art|linked-provider-icons|artist-provider-menu/.test(selector));
     expect(literal).toEqual([]);
   });
 });
