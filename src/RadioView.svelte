@@ -1,4 +1,6 @@
 <script lang="ts">
+  import PageError from "./PageError.svelte";
+  import Notice from "./Notice.svelte";
   import CollectionActions from "./CollectionActions.svelte";
   import ListHeader from "./ListHeader.svelte";
   import { defaultState, downloadAvailabilityOf, lengthBounds, presetFor, type ListFilterSpec, type ListFilterState } from "./lib/list-filters";
@@ -653,7 +655,7 @@
       {#if removable(station)}<button class="danger" aria-label={`Remove ${station.name}`} onclick={() => void removeStation(station)}>Remove</button>{/if}
     {/each}
   </nav>{/if}
-  {#if error}<p class="error" role="alert">{error}</p>{/if}
+  {#if error}<PageError message={error} />{/if}
   {#if selectedStation}
     <section class="radio-now-playing" aria-label={`Now playing on ${selectedStation.name}`} aria-live="polite">
       <p class="eyebrow">{showingLastIdentified ? "LAST IDENTIFIED" : "NOW PLAYING"} · {selectedStation.name.toLocaleUpperCase()}{#if lastIdentifiedAge}<span class="identified-age"> · {lastIdentifiedAge}</span>{/if}</p>
@@ -670,7 +672,7 @@
         })} />{/if}
       {#if editStreamOpen}<form class="edit-station-url" onsubmit={(event) => { event.preventDefault(); void saveStationStreamUrl(); }}><label for="radio-stream-url">Stream URL</label><input id="radio-stream-url" aria-label="Edit stream URL" type="url" disabled={editStreamSaving} bind:value={editedStationUrl} maxlength="2048" required /><button type="button" disabled={alternateStreamSearching || editStreamSaving} onclick={() => void searchAlternateStreams()}>{alternateStreamSearching ? "Searching…" : "Find alternate streams"}</button>{#if alternateStreamResults.length}<ul aria-label="Alternate streams" class="search-results">{#each alternateStreamResults as candidate (candidate.id)}<li><div><strong>{candidate.name}</strong><small>{[candidate.country, candidate.codec, (candidate.bitrateKbps ?? candidate.bitrate) ? `${candidate.bitrateKbps ?? candidate.bitrate} kbps` : "Reported stream details"].filter(Boolean).join(" · ")}</small></div><button type="button" onclick={() => { editedStationUrl = candidate.streamUrl; }}>{"Use URL"}</button></li>{/each}</ul>{:else if !alternateStreamSearching}<small>Search directory matches by station name. Check the stream before saving; reported codec and bitrate may vary.</small>{/if}<button class="primary" disabled={editStreamSaving || !editedStationUrl.trim()}>{editStreamSaving ? "Saving…" : "Save stream URL"}</button><button type="button" class="remove-station" disabled={editStreamSaving} onclick={cancelStationUrlEdit}>Cancel URL edit</button><small>The new stream will be used the next time you play this station.</small></form>{/if}
       {#if stationActionStatus}<p role="status">{stationActionStatus}</p>{/if}
-      {#if stationActionError}<p role="alert" class="error">{stationActionError}</p>{/if}
+      {#if stationActionError}<PageError message={stationActionError} />{/if}
       {#if playingStationId === selectedStation.id}<button class="identify-button" disabled={recognizing || identifyingPlayingStation} onclick={() => void identifyCurrentSong(selectedStation.id)}>{recognizing || identifyingPlayingStation ? "Identifying…" : "Identify current song"}</button>{/if}
       {#if displayedNowPlaying}
         {@const item = displayedNowPlaying}
@@ -690,7 +692,7 @@
         <label><input type="checkbox" checked={playlistOption.enabled} disabled={playlistLoading || playlistSaving} onchange={(event) => void savePlaylistOption(event.currentTarget.checked)} /> <span>Add identified songs to a playlist</span></label>
         <label class="capture-target"><span>Playlist</span><select aria-label="Radio capture playlist" bind:value={playlistTarget} disabled={playlistLoading || playlistSaving} onchange={() => {if (playlistOption.enabled) void savePlaylistOption(true);}}><option value="">New playlist: {selectedStation.name}</option>{#each playlistTargets as target (target.id)}<option value={target.id}>{target.name}</option>{/each}</select></label>
         <p class="capture-hint">Only newly identified songs you hear are added; repeats appear once.</p>
-        {#if playlistError}<p role="status">{playlistError}</p>{/if}
+        {#if playlistError}<Notice kind="error" role="status">{playlistError}</Notice>{/if}
       </section>
       <div class="station-history-toolbar sticky-toolbar">
         <ListHeader bind:value={historyQuery} ariaLabel="Search station history" listName="station history" spec={historySpec} bind:filter={() => historyView, setHistoryView} resultCount={historyTotal} noun="track" />

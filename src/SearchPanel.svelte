@@ -1,4 +1,5 @@
 <script lang="ts">
+  import EmptyState from "./EmptyState.svelte";
   import { pushLayer } from "./lib/back-stack";
   import Notice from "./Notice.svelte";
   import Tabs from "./Tabs.svelte";
@@ -2413,7 +2414,7 @@
   {#if phone}
     {#if coverageNeedsAttention}{@render sourceCoverage()}{/if}
     {#if submitted && !phoneGroups.length && displayedSources.every(provider => statuses[provider.id] === "Complete")}
-      <p class="search-empty">No results from the selected sources.</p>
+      <EmptyState class="search-empty" icon="search" title="No results from the selected sources." />
     {/if}
   {/if}
   {#each resultSections as source (source.id)}
@@ -2533,8 +2534,8 @@
           {#if preview}
             <button type="button" class="phone-see-all" aria-expanded={Boolean(expandedGroups[source.id])} onclick={() => expandedGroups = { ...expandedGroups, [source.id]: !expandedGroups[source.id] }}>{expandedGroups[source.id] ? "Show fewer" : `See all ${rows.length}`}</button>
           {/if}
-        {:else if mergedMode && submitted && displayedSources.length && displayedSources.every(provider => statuses[provider.id] === "Complete")}<p class="search-empty">No results from the selected sources.</p>
-        {:else if statuses[source.id] === "Complete"}<p class="search-empty">No results from {source.name}.</p>
+        {:else if mergedMode && submitted && displayedSources.length && displayedSources.every(provider => statuses[provider.id] === "Complete")}<EmptyState class="search-empty" icon="search" title="No results from the selected sources." />
+        {:else if statuses[source.id] === "Complete"}<EmptyState class="search-empty" compact icon="none" title={`No results from ${source.name}.`} />
         {:else if statuses[source.id] === "Not available for this result type"}<p class="search-empty">{source.name} does not support this result type. Choose another source or result type.</p>{/if}
         </div>
         {#if !phone && !searchingSoulseek && (cursors[source.id] || overflowRows[source.id]?.length)}<button class="load-more" disabled={statuses[source.id] === "Loading more…"} onclick={() => void runSearch(source.id)}>Load more</button>{/if}

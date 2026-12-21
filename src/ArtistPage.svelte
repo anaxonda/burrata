@@ -2819,12 +2819,13 @@ import { compareTrackText } from "./lib/track-sort";
   .overview-album.wide .overview-cover { width: 72px; }
   .overview-cover img { width: 100%; height: 100%; object-fit: cover; }
   .overview-album-title { max-width: 100%; min-width: 0; overflow-wrap: anywhere; word-break: break-word; font-size: .85rem; line-height: 1.2; overflow: hidden; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; }
-  .overview-album small, .rel-hint { color: var(--muted); font-size: .72rem; }
+  .overview-album small, .rel-hint { color: var(--muted); font-size: .75rem; }
   .overview-album:not(.wide) small { max-width: 100%; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .rel-overview-group h3 { margin: .5rem 0 .25rem; font-size: .8rem; color: var(--muted); font-weight: 600; }
   .rel-chips { list-style: none; margin: 0; padding: 0; display: flex; flex-wrap: wrap; gap: .4rem .8rem; }
   .rel-chips li { display: flex; flex-direction: column; min-width: 0; max-width: 100%; }
-  .rel-chips li.former { opacity: .62; }
+  .rel-chips li.former .rel-avatar { opacity: .6; }
+  .rel-chips li.former .rel-name { font-style: italic; }
   .rel-chip { display: inline-flex; align-items: center; gap: .4rem; padding: 0; background: transparent; border: 0; color: inherit; min-height: 0; text-align: start; }
   button.rel-chip:hover .rel-name { text-decoration: underline; }
   .rel-avatar { display: grid; place-items: center; width: 24px; height: 24px; border-radius: 50%; background: var(--surface); font-size: .72rem; flex: none; }

@@ -375,8 +375,8 @@
   .app-shell.phone .now-playing-view { transition: none; }
 }
 
-/* Keep transient banners separate from the mini-player failure/update action. */
-.app-shell.phone .notification-stack:not(.fullscreen) { inset-block: calc(44px + var(--sai-top)) auto; inset-inline: 8px; width: auto; }
+/* Transient errors/notices float just above the mini player and tab bar (same as desktop above the player bar), never over the page header or the player controls. */
+.app-shell.phone .notification-stack:not(.fullscreen) { inset-block: auto calc(var(--phone-tabs-height) + var(--player-height, var(--phone-mini-height)) + 8px); inset-inline: 8px; width: auto; }
 .app-shell.phone .notification-stack .banner { padding: 0 4px 0 10px; gap: 4px; }
 .app-shell.phone .notification-stack .notification-close,
 .app-shell.phone .continue-chip button { min-height: 44px; min-width: 44px; }
@@ -1166,3 +1166,13 @@ html:has(.app-shell.phone) { -webkit-text-size-adjust: 100%; text-size-adjust: 1
 /* One ⋯ per page: hero pages (album, playlist) keep Back in the toolbar; page options live in the hero's ⋯ menu ("Page options…"). */
 .app-shell.phone .album-filter-bar .mobile-list-options,
 .app-shell.phone .remote-detail-tools .mobile-list-options { display: none; }
+
+/* Phone Downloads opens the same download list (statuses, filters) as desktop "Download activity"; the saved-tracks playlist stays one tap away. */
+.app-shell.phone .phone-downloads-intro { display: flex; justify-content: flex-end; padding: 4px 14px 0; }
+.app-shell.phone .phone-downloads-saved { min-height: 40px; padding: 0 12px; }
+
+/* One page-header rule on phone: "← Title" on the first line (the title was screen-reader-only on list pages), the filter / sort / options row below it. */
+.app-shell.phone :is(.phone-list-filter-with-actions, .list-header, .library-filter-bar, .album-filter-bar, .artist-list-controls, .controls, .mobile-list-prelude, .phone-playlists-header):has(> .mobile-list-title):has(> .mobile-list-back) { flex-wrap: wrap; row-gap: 0; }
+.app-shell.phone :is(.phone-list-filter-with-actions, .list-header, .library-filter-bar, .album-filter-bar, .artist-list-controls, .controls, .mobile-list-prelude, .phone-playlists-header):has(> .mobile-list-title) > .mobile-list-back { order: -3; }
+.app-shell.phone .mobile-list-title { flex: 1 0 calc(100% - 60px); min-width: 0; order: -2; margin: 0; padding: 0; font-size: 20px; font-weight: 700; line-height: 44px; }
+.app-shell.phone .list-header:has(> .mobile-list-title) > .list-header-filter { flex: 1 1 0; min-width: 0; }

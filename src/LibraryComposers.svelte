@@ -1,4 +1,5 @@
 <script lang="ts">
+  import PageError from "./PageError.svelte";
   import EmptyState from "./EmptyState.svelte";
   import MenuIcon from "./MenuIcon.svelte";
   import { isPhone } from "./lib/phone.svelte";
@@ -304,8 +305,7 @@ import { compareTrackText } from "./lib/track-sort";
 
 {#snippet membershipStatus()}
   {#if membershipFailed || loadFailed}
-    <p role="alert">{loadFailed ? "Could not load composers." : "Could not check saved library membership."}</p>
-    <button type="button" onclick={() => { if (loadFailed) void load(); else membershipRetry++; }}>Retry</button>
+    <PageError message={loadFailed ? "Could not load composers." : "Could not check saved library membership."} onRetry={() => { if (loadFailed) void load(); else membershipRetry++; }} />
   {:else}
     <p role="status">Checking saved library membership…</p>
   {/if}
@@ -320,7 +320,7 @@ import { compareTrackText } from "./lib/track-sort";
   {#if loading && !snapshot}
     <p role="status">Loading composers…</p>
   {:else if loadFailed && !snapshot}
-    <p role="alert">Could not load composers.</p>
+    <PageError message="Could not load composers." />
     <button type="button" onclick={() => void load()}>Retry</button>
   {:else if membershipUnavailable && (workKey || composerKey !== null)}
     <div class="controls">{@render sourceControls()}</div>
@@ -346,7 +346,7 @@ import { compareTrackText } from "./lib/track-sort";
         <small>{count(work.recordings.length, "recording")}{work.hasComplete ? "" : " · no complete recording saved"}</small>
         {@render moreActions(workActions(work, visibleRecordings))}
       </div>
-      {#if playbackError}<p role="alert">{playbackError}</p>{/if}
+      {#if playbackError}<PageError message={playbackError} />{/if}
       <NoteCard kind="work" label={work.title} args={{ workKey: work.key, label: work.title }} heading="Work note" addLabel="Add work note" showWhenEmpty={false} showEdit={false} />
       <section class="work-recordings" aria-label="Recordings">
         <h3>Recordings</h3>
@@ -405,7 +405,7 @@ import { compareTrackText } from "./lib/track-sort";
           {#each forms as value (value)}<button type="button" aria-pressed={form === value} onclick={() => change({ classicalForm: value })}>{value}</button>{/each}
         </div>
       {/if}
-      {#if playbackError}<p role="alert">{playbackError}</p>{/if}
+      {#if playbackError}<PageError message={playbackError} />{/if}
       <small>{visibleWorks.length} of {count(entry.works.length, "work")}</small>
       <ul class="work-list">
         {#each visibleWorks as item (item.key)}
@@ -429,8 +429,8 @@ import { compareTrackText } from "./lib/track-sort";
       <ListHeader dock bind:value={() => browserState.query, value => change({ query: value })} ariaLabel="Filter composers" listName="composers" spec={composerSpec} bind:filter={() => composerView, setPanelView} {sourceControls} resultCount={visibleComposers.length} noun="composer" trailing={composerTrailing} />
       <ListStatusLine spec={composerSpec} filter={composerView} shown={visibleComposers.length} onReset={setPanelView} hideCount />
     </div>
-    {#if loadFailed && !membershipUnavailable}<p role="alert">Could not load composers.</p>{/if}
-    {#if playbackError}<p role="alert">{playbackError}</p>{/if}
+    {#if loadFailed && !membershipUnavailable}<PageError message="Could not load composers." />{/if}
+    {#if playbackError}<PageError message={playbackError} />{/if}
     {#if snapshot?.truncated}<p role="status">Showing composers from the first {CLASSICAL_MAX_TRACKS.toLocaleString()} candidate recordings.</p>{/if}
     {#if membershipUnavailable}
       {@render membershipStatus()}
@@ -451,7 +451,7 @@ import { compareTrackText } from "./lib/track-sort";
         {/each}
       </div>
     {:else if browserState.query.trim() || availability !== "all" || origin || locations !== null}
-      <p>No composers match these filters.</p>
+      <EmptyState icon="search" title="No composers match these filters" />
     {:else}
       <p>No classical works are saved yet. Composers and works are recognised from MusicBrainz work data, from work and movement tags in imported files, or from track titles that carry a catalogue number (for example “Cello Suite No. 1 in G Major, BWV 1007: I. Prélude”).</p>
     {/if}

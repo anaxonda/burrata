@@ -520,7 +520,7 @@ describe("RadioView", () => {
     expect(document.querySelector(".radio-track-copy h2")?.textContent).toBe("Zoblazo");
     await vi.advanceTimersByTimeAsync(30_000); await tick();
     expect(document.querySelector(".radio-track-copy h2")?.textContent).toBe("Zoblazo");
-    expect(document.querySelector(".error")).toBeNull();
+    expect(document.querySelector(".page-error")).toBeNull();
     expect(onNowPlaying.mock.calls.some(([, item]) => item === null)).toBe(false);
     await vi.advanceTimersByTimeAsync(30_000); await tick();
     expect(polls).toBe(3);

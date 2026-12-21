@@ -2498,6 +2498,37 @@ describe("directory browser navigation and playback", () => {
     expect(document.querySelector('[aria-label="Filter tracks"]')).toBeNull();
   });
 
+  it("shows loading until the first Library page answers, then the empty state, and a retryable error when it fails",async()=>{
+    const original=mocks.call.getMockImplementation()!;
+    let answer!:(page:unknown)=>void;
+    mocks.call.mockImplementation(async(command,args)=>{
+      if(command==="list_tracks_page"&&args?.view==="library")return new Promise(resolve=>{answer=resolve;});
+      return original(command,args);
+    });
+    const instance=mount(App,{target:document.body});unmountApp=()=>{void unmount(instance);};await settle();
+    expect(document.body.textContent).not.toContain("No saved recordings yet");
+    expect(document.querySelector('.track-scroll [role="status"]')?.textContent).toContain("Loading");
+    answer({tracks:[],total:0,offset:0,limit:200});await settle();await settle();
+    expect(document.body.textContent).toContain("No saved recordings yet");
+    expect(document.querySelector(".empty-state .empty-icon")).not.toBeNull();
+  });
+
+  it("shows a page error box with Retry (not the empty state) when the first Library page fails",async()=>{
+    const original=mocks.call.getMockImplementation()!;
+    let fail=true;
+    mocks.call.mockImplementation(async(command,args)=>{
+      if(command==="list_tracks_page"&&args?.view==="library"){if(fail)throw new Error("database is locked");}
+      return original(command,args);
+    });
+    const instance=mount(App,{target:document.body});unmountApp=()=>{void unmount(instance);};await settle();await settle();
+    const box=document.querySelector(".track-scroll .page-error");
+    expect(box?.textContent).toContain("Could not load this list.");
+    expect(document.body.textContent).not.toContain("No saved recordings yet");
+    fail=false;
+    box!.querySelector<HTMLButtonElement>("button")!.click();await settle();await settle();
+    expect(document.querySelector(".track-scroll .page-error")).toBeNull();
+  });
+
   it("keeps the browsed folder and plays the exact indexed path asset", async () => {
     const pathTrack: Track = {
       id: `local:${"a".repeat(64)}`, provider: "local", providerId: "a".repeat(64), sourceUrl: `local:${"a".repeat(64)}`,

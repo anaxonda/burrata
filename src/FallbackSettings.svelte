@@ -81,10 +81,10 @@
 <style>
   .source-order { display:grid; gap:4px; margin:8px 0 0; padding:0; list-style:none; }
   .source-order-item { display:flex; align-items:center; gap:10px; min-height:40px; padding:4px 8px; border:1px solid var(--line); border-radius:8px; background:var(--base, transparent); }
-  .source-order-item.off { opacity:.7; border-style:dashed; }
+  .source-order-item.off { border-style:dashed; }
   .source-order-position { width:18px; flex:none; color:var(--muted); font-size:12px; text-align:center; }
   .source-order-name { flex:1; min-width:0; display:flex; flex-wrap:wrap; align-items:baseline; gap:2px 8px; color:var(--text); font-size:13px; }
-  .source-order-name small { color:var(--muted); font-size:11px; }
+  .source-order-name small { color:var(--muted); font-size:12px; }
   .source-order-actions { display:flex; align-items:center; gap:4px; flex:none; }
   .source-order-move { min-width:28px; min-height:28px; padding:0 6px; font-size:12px; }
   .source-order-actions .setting-switch { margin-left:8px; }

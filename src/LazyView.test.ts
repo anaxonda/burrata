@@ -57,7 +57,7 @@ describe("LazyView", () => {
       .mockRejectedValueOnce(new Error("chunk unavailable"))
       .mockImplementationOnce(() => import("./LazyView.fixture.svelte").then(module => module.default));
     component = mount(LazyView, { target: document.body, props: { loader, componentProps: { title: "Retry loaded" }, label: "backup" } });
-    await until(() => Boolean(document.body.querySelector(".lazy-view-error button")));
+    await until(() => Boolean(document.body.querySelector(".page-error button")));
 
     const retry = document.body.querySelector<HTMLButtonElement>("button");
     expect(retry?.textContent).toBe("Retry");
@@ -79,7 +79,7 @@ describe("LazyView", () => {
       } });
       await until(() => Boolean(document.body.querySelector('[role="alert"] button')));
       const alert = document.body.querySelector('[role="alert"]')!;
-      expect(alert.textContent).toContain("Couldn't display this artist ·");
+      expect(alert.textContent).toContain("Couldn't display this artist.");
       expect(alert.textContent).not.toContain(error.message);
       expect(diagnostics).toHaveBeenCalledWith("[view-render:artist]", error);
       alert.querySelector("button")!.click();
