@@ -1349,3 +1349,13 @@ pub async fn start(config: DaemonConfig) -> Result<RunningDaemon, String> {
         _lock: lock,
     })
 }
+
+#[test]
+fn daemon_defaults_to_loopback_without_guest_sharing() {
+    let config = DaemonConfig::new(PathBuf::new());
+    assert!(config.listen.ip().is_loopback());
+    assert!(config.extra_listen.is_empty());
+    assert!(config.guest_http.is_none());
+    assert!(!config.allow_ordinary_lan_guests);
+    assert!(!config.allow_network);
+}

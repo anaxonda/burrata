@@ -111,11 +111,27 @@ pub fn synthetic(name: &str, payload: serde_json::Value) -> serde_json::Value {
 
 #[derive(Clone)]
 struct State_ {
+    guest_streams: Arc<tokio::sync::Semaphore>,
     bus: Arc<EventBus>,
     heartbeat: Duration,
     privacy: Privacy,
     revocation: Option<Revocation>,
     scoper: Option<Scoper>,
+}
+
+fn guest_streams() -> Arc<tokio::sync::Semaphore> {
+    Arc::new(tokio::sync::Semaphore::new(32))
+}
+
+impl State_ {
+    fn stream_permit(
+        &self,
+        scoped: bool,
+    ) -> Result<Option<tokio::sync::OwnedSemaphorePermit>, tokio::sync::TryAcquireError> {
+        scoped
+            .then(|| self.guest_streams.clone().try_acquire_owned())
+            .transpose()
+    }
 }
 
 #[derive(Deserialize)]
@@ -181,6 +197,7 @@ pub fn router_scoped(
             },
         ))
         .with_state(State_ {
+            guest_streams: guest_streams(),
             bus,
             heartbeat,
             privacy,
@@ -228,6 +245,9 @@ async fn sse(
     Query(query): Query<EventsQuery>,
 ) -> Response {
     let scope = scope_of(&state, &headers);
+    let Ok(permit) = state.stream_permit(scope.is_some()) else {
+        return StatusCode::TOO_MANY_REQUESTS.into_response();
+    };
     let subscription = subscribe(&state, &headers, &query, scope.is_some());
     let privacy = state.privacy;
     let revoked = revoked_future(&state, &headers);
@@ -272,6 +292,11 @@ async fn sse(
             }
         },
     );
+    // Hold the slot in the response body until disconnect, including idle streams.
+    let stream = futures_util::StreamExt::map(stream, move |item| {
+        let _keep_alive = &permit;
+        item
+    });
     let mut response = Sse::new(stream)
         .keep_alive(KeepAlive::new().interval(state.heartbeat).text("heartbeat"))
         .into_response();
@@ -311,12 +336,21 @@ async fn ws(
     upgrade: WebSocketUpgrade,
 ) -> Response {
     let scope = scope_of(&state, &headers);
+    let Ok(permit) = state.stream_permit(scope.is_some()) else {
+        return StatusCode::TOO_MANY_REQUESTS.into_response();
+    };
     let subscription = subscribe(&state, &headers, &query, scope.is_some());
     let heartbeat = state.heartbeat;
     let privacy = state.privacy;
     let revoked = revoked_future(&state, &headers);
+    // The subscription is one-way. Clients only need small control messages.
     upgrade
-        .on_upgrade(move |socket| ws_loop(socket, subscription, heartbeat, privacy, revoked, scope))
+        .max_frame_size(16 * 1024)
+        .max_message_size(16 * 1024)
+        .on_upgrade(move |socket| async move {
+            let _permit = permit;
+            ws_loop(socket, subscription, heartbeat, privacy, revoked, scope).await
+        })
 }
 
 async fn ws_loop(
@@ -383,6 +417,43 @@ mod tests {
     use serde_json::Value;
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
     use tokio::net::TcpStream;
+
+    #[tokio::test]
+    async fn guest_stream_capacity_returns_when_body_drops() {
+        let state = State_ {
+            guest_streams: guest_streams(),
+            bus: EventBus::new(None),
+            heartbeat: HEARTBEAT,
+            privacy: Privacy::Remote,
+            revocation: None,
+            scoper: Some(Arc::new(|_| {
+                Some(EventScope {
+                    allow: Arc::new(|_| true),
+                    poll: None,
+                    ended: json!({}),
+                })
+            })),
+        };
+        let open = || {
+            sse(
+                State(state.clone()),
+                HeaderMap::new(),
+                Query(EventsQuery {
+                    names: None,
+                    since: None,
+                }),
+            )
+        };
+        let mut live = Vec::new();
+        for _ in 0..32 {
+            let response = open().await;
+            assert_eq!(response.status(), StatusCode::OK);
+            live.push(response);
+        }
+        assert_eq!(open().await.status(), StatusCode::TOO_MANY_REQUESTS);
+        live.pop();
+        assert_eq!(open().await.status(), StatusCode::OK);
+    }
 
     const FULL: &str = "full-token";
     const READ: &str = "read-token";

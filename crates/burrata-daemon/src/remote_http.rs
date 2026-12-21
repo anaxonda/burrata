@@ -26,6 +26,8 @@ use burrata_service::{
 use serde_json::{json, Value};
 use std::sync::Arc;
 
+mod budget;
+
 const REQUEST_BODY_LIMIT: usize =
     burrata_providers::discovery::MAX_DISCOVERY_CURSOR_LENGTH + 64 * 1024;
 
@@ -39,6 +41,7 @@ pub struct RemoteState {
     policy: RemotePolicy,
     confirmations: Arc<Confirmations>,
     signer: Arc<crate::stream::StreamSigner>,
+    budgets: Arc<budget::Budgets>,
     lan_guests: bool,
 }
 
@@ -55,6 +58,7 @@ impl RemoteState {
             signer,
             policy,
             confirmations: Arc::new(Confirmations::default()),
+            budgets: Arc::default(),
             lan_guests: false,
         }
     }
@@ -513,6 +517,22 @@ async fn gated_call(
         ));
     }
     let spec = catalog::registry().lookup(&call.name);
+    let _slot = if device.is_guest() || device.is_party_guest() {
+        let network = spec.is_some_and(|s| s.effects.contains(burrata_service::Effect::Network));
+        Some(
+            state
+                .budgets
+                .admit(&device.id, network, std::time::Instant::now())
+                .ok_or_else(|| {
+                    CommandError::new(
+                        ErrorCode::RateLimited,
+                        "Guest request limit reached. Try again shortly.",
+                    )
+                })?,
+        )
+    } else {
+        None
+    };
     let mut preview_needed = false;
     // A guest with permission switches is held to exactly those (deny by default); an older
     // guest keeps the read-only guest rule.
