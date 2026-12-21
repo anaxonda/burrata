@@ -11814,6 +11814,8 @@ import { radioMarking } from "./lib/radio-marking.svelte";
       if (saved) {
         backRoutes = saved.back; forwardRoutes = saved.forward;
         try { await restoreRoute(saved.route, false); } catch (failure) { setNotice(safePreviewError(failure)); }
+        // An artist page names no tab of its own, so the highlight must follow the tab that was tapped.
+        if (!phoneViewTab) lastPhoneTab = tab;
         return;
       }
       backRoutes = []; forwardRoutes = [];
@@ -11939,6 +11941,8 @@ import { radioMarking } from "./lib/radio-marking.svelte";
   backLayer(() => phoneMoreOpen, () => { phoneMoreOpen = false; });
   backLayer(() => navHistory !== null, () => { navHistory = null; });
   backLayer(() => phoneToolsOpen, () => { phoneToolsOpen = false; });
+  // Track information / Queue opened over a page (not inside Now Playing): Back closes the panel, not the page behind it.
+  backLayer(() => phone && !showFullNowPlaying && (showQueue || showPlayingInfo), () => openPlayerPanel(null));
   // The download activity panel (phone): Back closes it instead of leaving the app.
   backLayer(() => showDownloads, () => openPlayerPanel(null));
   // One layer for Now Playing: Back closes the panel and the player together (closePhonePlayer resets the panel).
