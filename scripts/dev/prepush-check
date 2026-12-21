@@ -497,7 +497,7 @@ def find_stale_candidates(changes, files, changed=None):
     for change in changes:
         old = change.old
         broad = old.startswith("[") or (old.startswith('"') and len(old) >= 10)
-        token = None if broad else re.compile(r"(?<![\w.])" + re.escape(old.strip('"')) + r"(?![\w.])")
+        token = None if broad else re.compile(r"(?<![\w.~])" + re.escape(old.strip('"')) + r"(?![\w.])")  # "~1" is version-vector notation, not a value
         ident_key = squash(change.ident)
         old_key = squash(old)
         for path, (lines, flat, raw, squashed) in prepared.items():
