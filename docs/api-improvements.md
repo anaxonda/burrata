@@ -11,6 +11,7 @@ After moving an item to Done, check for duplicate or outdated copies.
 Format: `- [area] problem → proposed fix (found by, date)`
 
 ## Open
+- [sync] Saved note and bookmark conflict versions are available through the live record only → add paginated retrieval by stable sync key and explicit version retirement, including after deletion (Codex, 2026-12-20).
 
 - [sync] Candidate discovery reads the peer protocol from `hello` but exposes only its hub role → show protocol compatibility before the user starts pairing (Codex, 2026-12-20).
 

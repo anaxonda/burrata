@@ -263,6 +263,19 @@ pub(super) fn initialize(conn: &Connection) -> Result<()> {
          CREATE TABLE IF NOT EXISTS sync_entry_ids(
             playlist_id TEXT NOT NULL,occurrence_id TEXT NOT NULL,entry_id TEXT NOT NULL,
             PRIMARY KEY(playlist_id,occurrence_id));
+         CREATE TABLE IF NOT EXISTS sync_text_versions(
+            domain TEXT NOT NULL,local_key TEXT NOT NULL,content TEXT NOT NULL,
+            PRIMARY KEY(domain,local_key,content)) WITHOUT ROWID;
+         CREATE TRIGGER IF NOT EXISTS archive_long_note BEFORE UPDATE OF body ON notes
+         WHEN length(OLD.body)>8000 BEGIN
+            INSERT OR IGNORE INTO sync_text_versions(domain,local_key,content)
+            VALUES('note',OLD.target_kind||'|'||OLD.target_key,OLD.body);
+         END;
+         CREATE TRIGGER IF NOT EXISTS archive_long_bookmark BEFORE UPDATE OF note ON track_bookmarks
+         WHEN length(OLD.note)>4000 BEGIN
+            INSERT OR IGNORE INTO sync_text_versions(domain,local_key,content)
+            VALUES('bookmark',OLD.id,OLD.note);
+         END;
          CREATE TABLE IF NOT EXISTS sync_conflicts(
             id INTEGER PRIMARY KEY AUTOINCREMENT,at TEXT NOT NULL,kind TEXT NOT NULL,key TEXT NOT NULL,
             label TEXT NOT NULL,other_device TEXT NOT NULL,kept_both INTEGER NOT NULL DEFAULT 0);",
@@ -424,6 +437,7 @@ fn fingerprint(kind: &str, payload: &Value) -> String {
         KIND_BOOKMARK | KIND_NOTE => {
             let mut p = payload.clone();
             if let Some(map) = p.as_object_mut() {
+                map.remove("conflictTexts");
                 map.remove("updatedAt");
                 map.remove("createdAt");
             }
@@ -1591,8 +1605,8 @@ impl Store {
                 &fingerprint(kind, &payload),
                 &payload,
             )?;
-            if kind == KIND_NOTE {
-                Self::schedule_note(&tx, key, &payload)?;
+            if matches!(kind, KIND_NOTE | KIND_BOOKMARK) {
+                Self::schedule_text(&tx, kind, key, &payload)?;
             }
             tx.commit().map_err(err)?;
             payload
@@ -1911,6 +1925,9 @@ impl Store {
                 }
                 Self::observe_hlc(&tx, &op.hlc)?;
 
+                if matches!(op.kind.as_str(), KIND_NOTE | KIND_BOOKMARK) {
+                    Self::recollect_text(&tx, &device, op)?;
+                }
                 let entry_playlist = (op.kind == KIND_ENTRY)
                     .then(|| op.key.split_once('/').map(|(pid, _)| pid.to_owned()))
                     .flatten();
@@ -2032,7 +2049,8 @@ impl Store {
                             outcome.conflicts += 1;
                             // The stored edit won. Preserve the incoming text.
                             if !*cur_dead && !op.deleted {
-                                if let Some(text) = loser_text(&op.kind, &op.payload) {
+                                let winner = serde_json::from_str(cur_fp).unwrap_or(Value::Null);
+                                if let Some(text) = loser_text(&op.kind, &op.payload, &winner) {
                                     let name = device_name_in(&tx, &op.origin)?;
                                     if Self::keep_both_texts(
                                         &tx, &op.kind, &op.key, &text, &name, &device,
@@ -2063,7 +2081,7 @@ impl Store {
                             let old: Value = old
                                 .and_then(|text| serde_json::from_str(&text).ok())
                                 .unwrap_or(Value::Null);
-                            if let Some(text) = loser_text(&op.kind, &old) {
+                            if let Some(text) = loser_text(&op.kind, &old, &op.payload) {
                                 let name = device_name_in(&tx, cur_origin)?;
                                 losing_text = Some((text, name));
                             }
@@ -2100,8 +2118,8 @@ impl Store {
                             meta_set(&tx, &format!("entries-base|{pid}"), &base)?;
                         }
                     }
-                    if op.kind == KIND_NOTE {
-                        Self::schedule_note(&tx, &op.key, &op.payload)?;
+                    if matches!(op.kind.as_str(), KIND_NOTE | KIND_BOOKMARK) {
+                        Self::schedule_text(&tx, &op.kind, &op.key, &op.payload)?;
                     } else {
                         meta_set(&tx, &marker, "1")?;
                     }
@@ -2152,12 +2170,31 @@ impl Store {
             &payload,
         )?;
         extend_lineage(conn, kind, key, &previous)?;
-        if kind == KIND_NOTE {
-            Self::schedule_note(conn, key, &payload)?;
-        } else {
-            meta_set(conn, &format!("unmat:{kind}|{key}"), "1")?;
-        }
+        Self::schedule_text(conn, kind, key, &payload)?;
         Ok(true)
+    }
+
+    // Separate from the rotating receipt log. Keep both originals even
+    // after the user saves a resolution or the receipt ages out.
+    fn archive_versions(conn: &Connection, kind: &str, key: &str, p: &Value) -> Result<()> {
+        let Some(versions) = p["conflictTexts"].as_array() else {
+            return Ok(());
+        };
+        let local_key = if kind == KIND_NOTE {
+            let Some((target, k)) = Self::note_target(conn, p, key)? else {
+                return Ok(());
+            };
+            format!("{target}|{k}")
+        } else {
+            key.to_owned()
+        };
+        for text in versions.iter().filter_map(Value::as_str) {
+            conn.execute(
+                "INSERT OR IGNORE INTO sync_text_versions(domain,local_key,content) VALUES(?1,?2,?3)",
+                params![kind, local_key, text],
+            ).map_err(err)?;
+        }
+        Ok(())
     }
 
     // Called within the transaction that publishes the combined payload.
@@ -2179,7 +2216,27 @@ impl Store {
         if current.contains(loser.trim()) {
             return Ok(false);
         }
-        payload[field] = json!(format!("{current}\n\nNote (from {device}):\n{loser}"));
+        let combined = format!("{current}\n\nNote (from {device}):\n{loser}");
+        let limit = if kind == KIND_NOTE {
+            notes::MAX_NOTE_BODY_CHARS
+        } else {
+            bookmarks::MAX_BOOKMARK_NOTE_CHARS
+        };
+        let fits = combined.chars().count() <= limit;
+        let mut candidate = payload.clone();
+        candidate[field] = Value::String(combined);
+        if fits && candidate.to_string().len() <= MAX_PAYLOAD_BYTES {
+            *payload = candidate;
+        } else {
+            candidate[field] = Value::String(current.clone());
+            candidate["conflictTexts"] = json!([loser, current]);
+            Self::archive_versions(conn, kind, key, &candidate)?;
+            // Optional payload metadata lets upgraded peers recover both
+            // originals. A large track snapshot may leave room only locally.
+            if candidate.to_string().len() <= MAX_PAYLOAD_BYTES {
+                *payload = candidate;
+            }
+        }
         conn.execute(
             "INSERT INTO sync_conflicts(at,kind,key,label,other_device,kept_both) VALUES(?1,?2,?3,?4,?5,?6)",
             params![
@@ -2609,7 +2666,15 @@ pub(crate) fn meta_set(conn: &Connection, key: &str, value: &str) -> Result<()> 
 }
 
 /// The text a concurrent edit would lose: a note's body, or a bookmark's note.
-fn loser_text(kind: &str, payload: &Value) -> Option<String> {
+fn loser_text(kind: &str, payload: &Value, winner: &Value) -> Option<String> {
+    if kind == KIND_BOOKMARK && payload["name"] != winner["name"] {
+        if let Some(name) = payload["name"].as_str() {
+            return Some(format!(
+                "Bookmark: {name}\n{}",
+                payload["note"].as_str().unwrap_or_default()
+            ));
+        }
+    }
     let field = match kind {
         KIND_NOTE => "body",
         KIND_BOOKMARK => "note",
@@ -2735,23 +2800,7 @@ impl Store {
             let mut stmt = conn
                 .prepare("SELECT id,recording_id,source_key,track_snapshot,position_seconds,name,note,created_at,updated_at FROM track_bookmarks")
                 .map_err(err)?;
-            let rows = stmt
-                .query_map([], |r| {
-                    Ok((
-                        r.get::<_, String>(0)?,
-                        json!({
-                            "recordingId": r.get::<_, Option<String>>(1)?,
-                            "sourceKey": r.get::<_, String>(2)?,
-                            "track": serde_json::from_str::<Value>(&r.get::<_, String>(3)?).unwrap_or(Value::Null),
-                            "positionSeconds": r.get::<_, f64>(4)?,
-                            "name": r.get::<_, String>(5)?,
-                            "note": r.get::<_, String>(6)?,
-                            "createdAt": r.get::<_, Option<String>>(7)?,
-                            "updatedAt": r.get::<_, Option<String>>(8)?,
-                        }),
-                    ))
-                })
-                .map_err(err)?;
+            let rows = stmt.query_map([], Self::bookmark_payload).map_err(err)?;
             for row in rows {
                 let (id, payload) = row.map_err(err)?;
                 snap.put(KIND_BOOKMARK, id, payload);
@@ -3708,12 +3757,8 @@ impl Store {
                 self.apply_setting(key, *dead, payload).is_ok(),
             );
         }
-        for (_, key, dead, payload) in of(KIND_BOOKMARK) {
-            note(
-                KIND_BOOKMARK,
-                key,
-                self.apply_bookmark(key, *dead, payload).is_ok(),
-            );
+        for (_, key, _, _) in of(KIND_BOOKMARK) {
+            self.apply_bookmark(key)?;
         }
         for chunk in of(KIND_SAVED_TRACK).chunks(APPLY_CHUNK) {
             let tracks = chunk
@@ -4138,8 +4183,91 @@ impl Store {
         self.save_settings(&settings)
     }
 
-    fn apply_bookmark(&self, id: &str, dead: bool, p: &Value) -> Result<()> {
-        let conn = self.lock_connection()?;
+    fn bookmark_payload(r: &rusqlite::Row<'_>) -> rusqlite::Result<(String, Value)> {
+        Ok((
+            r.get::<_, String>(0)?,
+            json!({
+                "recordingId": r.get::<_, Option<String>>(1)?,
+                "sourceKey": r.get::<_, String>(2)?,
+                "track": serde_json::from_str::<Value>(&r.get::<_, String>(3)?).unwrap_or(Value::Null),
+                "positionSeconds": r.get::<_, f64>(4)?,
+                "name": r.get::<_, String>(5)?,
+                "note": r.get::<_, String>(6)?,
+                "createdAt": r.get::<_, Option<String>>(7)?,
+                "updatedAt": r.get::<_, Option<String>>(8)?,
+            }),
+        ))
+    }
+
+    fn live_bookmark(conn: &Connection, id: &str) -> Result<Option<Value>> {
+        conn.query_row("SELECT id,recording_id,source_key,track_snapshot,position_seconds,name,note,created_at,updated_at FROM track_bookmarks WHERE id=?1",[id],Self::bookmark_payload).optional().map(|row|row.map(|(_,p)|p)).map_err(err)
+    }
+
+    fn bookmark_revision(conn: &Connection, id: &str) -> Result<Option<String>> {
+        conn.query_row(
+            "SELECT json_array(updated_at,name,note) FROM track_bookmarks WHERE id=?1",
+            [id],
+            |r| r.get(0),
+        )
+        .optional()
+        .map_err(err)
+    }
+
+    fn apply_bookmark(&self, id: &str) -> Result<()> {
+        let mut conn = self.lock_connection()?;
+        let tx = conn.transaction().map_err(err)?;
+        let marker = format!("unmat:{KIND_BOOKMARK}|{id}");
+        let Some(base) = meta_get(&tx, &marker)? else {
+            return Ok(());
+        };
+        let (dead, raw, previous, origin): (bool, String, String, String) = tx
+            .query_row(
+                "SELECT deleted,payload,hlc,origin FROM sync_records WHERE kind=?1 AND key=?2",
+                params![KIND_BOOKMARK, id],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+            )
+            .map_err(err)?;
+        let p: Value = serde_json::from_str(&raw).map_err(err)?;
+        Self::archive_versions(&tx, KIND_BOOKMARK, id, &p)?;
+        let revision = Self::bookmark_revision(&tx, id)?;
+        if revision.is_none() && base.starts_with('[') && !dead {
+            let device = sync_device_id_in(&tx)?;
+            let hlc = Self::next_hlc(&tx, &device)?;
+            extend_lineage(&tx, KIND_BOOKMARK, id, &previous)?;
+            write_record(&tx, KIND_BOOKMARK, id, &hlc, &device, true, "", &p)?;
+        } else if revision.is_some_and(|rev| rev != base) {
+            let mut local = Self::live_bookmark(&tx, id)?.ok_or("Missing live bookmark")?;
+            if !dead {
+                if let Some(text) = loser_text(KIND_BOOKMARK, &p, &local) {
+                    let name = device_name_in(&tx, &origin)?;
+                    if Self::append_conflict_text(&tx, KIND_BOOKMARK, id, &mut local, &text, &name)?
+                    {
+                        Self::write_bookmark(&tx, id, false, &local)?;
+                    }
+                }
+            }
+            let device = sync_device_id_in(&tx)?;
+            let hlc = Self::next_hlc(&tx, &device)?;
+            extend_lineage(&tx, KIND_BOOKMARK, id, &previous)?;
+            write_record(
+                &tx,
+                KIND_BOOKMARK,
+                id,
+                &hlc,
+                &device,
+                false,
+                &fingerprint(KIND_BOOKMARK, &local),
+                &local,
+            )?;
+        } else {
+            Self::write_bookmark(&tx, id, dead, &p)?;
+        }
+        tx.execute("DELETE FROM sync_meta WHERE key=?1", [marker])
+            .map_err(err)?;
+        tx.commit().map_err(err)
+    }
+
+    fn write_bookmark(conn: &Connection, id: &str, dead: bool, p: &Value) -> Result<()> {
         if dead {
             conn.execute("DELETE FROM track_bookmarks WHERE id=?1", [id])
                 .map_err(err)?;
@@ -4720,6 +4848,80 @@ impl Store {
         Ok(Some((kind, local_key)))
     }
 
+    fn live_note(
+        conn: &Connection,
+        kind: &str,
+        local_key: &str,
+        key: &str,
+    ) -> Result<Option<Value>> {
+        conn.query_row(
+            "SELECT target_label,body,position_seconds,created_at,updated_at FROM notes
+                 WHERE target_kind=?1 AND target_key=?2",
+            params![kind, local_key],
+            |r| {
+                Ok(json!({
+                    "kind": kind, "key": key,
+                    "label": r.get::<_, String>(0)?,
+                    "body": r.get::<_, String>(1)?,
+                    "positionSeconds": r.get::<_, Option<f64>>(2)?,
+                    "createdAt": r.get::<_, String>(3)?,
+                    "updatedAt": r.get::<_, String>(4)?,
+                }))
+            },
+        )
+        .optional()
+        .map_err(err)
+    }
+
+    // A later page can arrive long after collection. Compare this one live
+    // target under the merge writer. Pending writes already have a baseline
+    // and must never be mistaken for local edits or deletions here.
+    fn recollect_text(conn: &Connection, device: &str, op: &SyncOp) -> Result<()> {
+        let kind = op.kind.as_str();
+        let key = &op.key;
+        if materialization_pending(conn, kind, key)? {
+            return Ok(());
+        }
+        let live = match kind {
+            KIND_BOOKMARK => Self::live_bookmark(conn, key)?,
+            KIND_NOTE => {
+                let Some((target, local_key)) = Self::note_target(conn, &op.payload, key)? else {
+                    return Ok(());
+                };
+                let Some((_, wire_key)) = key.split_once('|') else {
+                    return Ok(());
+                };
+                Self::live_note(conn, &target, &local_key, wire_key)?
+            }
+            _ => return Ok(()),
+        };
+        let old: Option<(String, bool, String, String)> = conn
+            .query_row(
+                "SELECT hlc,deleted,fp,payload FROM sync_records WHERE kind=?1 AND key=?2",
+                params![kind, key],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+            )
+            .optional()
+            .map_err(err)?;
+        let dead = live.is_none();
+        let fp = live
+            .as_ref()
+            .map(|p| fingerprint(kind, p))
+            .unwrap_or_default();
+        let payload = match (live, &old) {
+            (None, None) => return Ok(()),
+            (None, Some((_, true, _, _))) => return Ok(()),
+            (None, Some((_, false, _, raw))) => serde_json::from_str(raw).map_err(err)?,
+            (Some(_), Some((_, false, previous, _))) if previous == &fp => return Ok(()),
+            (Some(p), _) => p,
+        };
+        if let Some((previous, ..)) = old {
+            extend_lineage(conn, kind, key, &previous)?;
+        }
+        let hlc = Self::next_hlc(conn, device)?;
+        write_record(conn, kind, key, &hlc, device, dead, &fp, &payload)
+    }
+
     fn note_revision(conn: &Connection, kind: &str, local_key: &str) -> Result<Option<String>> {
         conn.query_row(
             "SELECT json_array(id,updated_at) FROM notes WHERE target_kind=?1 AND target_key=?2",
@@ -4732,8 +4934,15 @@ impl Store {
 
     // The marker itself stores the revision. Keep the first baseline across
     // subsequent incoming writes until the live write and retirement commit.
-    fn schedule_note(conn: &Connection, key: &str, payload: &Value) -> Result<()> {
-        let marker = format!("unmat:{KIND_NOTE}|{key}");
+    fn schedule_text(conn: &Connection, domain: &str, key: &str, payload: &Value) -> Result<()> {
+        let marker = format!("unmat:{domain}|{key}");
+        if domain == KIND_BOOKMARK {
+            if meta_get(conn, &marker)?.is_none() {
+                let rev = Self::bookmark_revision(conn, key)?;
+                meta_set(conn, &marker, rev.as_deref().unwrap_or("absent"))?;
+            }
+            return Ok(());
+        }
         if meta_get(conn, &marker)?.is_none() {
             let revision = match Self::note_target(conn, payload, key)? {
                 Some((kind, local_key)) => Self::note_revision(conn, &kind, &local_key)?,
@@ -4761,6 +4970,7 @@ impl Store {
             )
             .map_err(err)?;
         let p: Value = serde_json::from_str(&raw).map_err(err)?;
+        Self::archive_versions(&tx, KIND_NOTE, record_key, &p)?;
         let Some((kind, local_key)) = Self::note_target(&tx, &p, record_key)? else {
             if dead {
                 tx.execute("DELETE FROM sync_meta WHERE key=?1", [marker])
@@ -4785,26 +4995,11 @@ impl Store {
                 .split_once('|')
                 .map(|(_, k)| k)
                 .unwrap_or(&local_key);
-            let mut local = tx
-                .query_row(
-                    "SELECT target_label,body,position_seconds,created_at,updated_at FROM notes
-                 WHERE target_kind=?1 AND target_key=?2",
-                    params![kind, local_key],
-                    |r| {
-                        Ok(json!({
-                            "kind": kind, "key": key,
-                            "label": r.get::<_, String>(0)?,
-                            "body": r.get::<_, String>(1)?,
-                            "positionSeconds": r.get::<_, Option<f64>>(2)?,
-                            "createdAt": r.get::<_, String>(3)?,
-                            "updatedAt": r.get::<_, String>(4)?,
-                        }))
-                    },
-                )
-                .map_err(err)?;
+            let mut local =
+                Self::live_note(&tx, &kind, &local_key, key)?.ok_or("Missing live note")?;
             // A tombstone carries the old Trash payload, not a competing edit.
             if !dead {
-                if let Some(text) = loser_text(KIND_NOTE, &p) {
+                if let Some(text) = loser_text(KIND_NOTE, &p, &local) {
                     let name = device_name_in(&tx, &origin)?;
                     if Self::append_conflict_text(
                         &tx, KIND_NOTE, record_key, &mut local, &text, &name,
@@ -8660,6 +8855,218 @@ mod tests {
         assert_eq!(remaining(), 1);
         a.sync_compact().unwrap();
         assert_eq!(remaining(), 0);
+    }
+
+    #[test]
+    fn final_note_edit_after_first_page() {
+        let (_da, a) = open();
+        let (_db, b) = open();
+        for (receiver, sender, recover) in [(&a, &b, false), (&b, &a, true)] {
+            let key = if recover { "name:y" } else { "name:x" };
+            receiver
+                .set_note("artist", key, "X", "original", None)
+                .unwrap();
+            settle(receiver, sender);
+            sender.set_note("artist", key, "X", "remote", None).unwrap();
+            sender
+                .set_note("artist", "name:first", "First", key, None)
+                .unwrap();
+            sender.sync_collect().unwrap();
+            let (ops, _) = sender
+                .sync_ops_for(&receiver.sync_vv().unwrap(), &all(), 100)
+                .unwrap();
+            let (later, first): (Vec<_>, Vec<_>) = ops
+                .into_iter()
+                .partition(|op| op.key == format!("artist|{key}"));
+            assert!(!first.is_empty());
+            receiver.sync_apply(&first, &all()).unwrap();
+            receiver
+                .set_note("artist", key, "X", "local", None)
+                .unwrap();
+            let (_, touched) = receiver.sync_apply_records(&later, &all(), false).unwrap();
+            if recover {
+                assert_eq!(receiver.sync_retry_unmaterialized().unwrap(), 0);
+            } else {
+                receiver.sync_materialize(&touched).unwrap();
+            }
+            settle(receiver, sender);
+            for store in [receiver, sender] {
+                let body = store.get_note("artist", key).unwrap().unwrap().body;
+                assert!(body.contains("local") && body.contains("remote"), "{body}");
+            }
+        }
+    }
+
+    #[test]
+    fn final_bookmark_late_changes() {
+        for case in [
+            "page",
+            "rename",
+            "delete",
+            "incoming-delete",
+            "page-delete",
+            "interrupt",
+        ] {
+            let (dir, a) = open();
+            let (_db, b) = open();
+            let id = a
+                .create_track_bookmark("src:1", None, &track("1"), 2., Some("original"))
+                .unwrap()
+                .id;
+            settle(&a, &b);
+            a.sync_collect().unwrap();
+            if case.contains("delete") && case != "delete" {
+                b.delete_track_bookmark(&id).unwrap();
+            } else {
+                b.update_track_bookmark(&id, "remote name", "remote text")
+                    .unwrap();
+            }
+            b.sync_collect().unwrap();
+            let (ops, _) = b.sync_ops_for(&a.sync_vv().unwrap(), &all(), 100).unwrap();
+            if case.starts_with("page") {
+                a.update_track_bookmark(&id, "local name", "local text")
+                    .unwrap();
+            }
+            a.sync_apply_records(&ops, &all(), false).unwrap();
+            match case {
+                "delete" => {
+                    a.delete_track_bookmark(&id).unwrap();
+                }
+                "rename" => {
+                    a.update_track_bookmark(&id, "local name", "").unwrap();
+                }
+                "page" | "page-delete" => {}
+                _ => {
+                    a.update_track_bookmark(&id, "local name", "local text")
+                        .unwrap();
+                }
+            }
+            if case == "interrupt" {
+                a.lock_connection().unwrap().execute_batch("CREATE TEMP TRIGGER interrupt BEFORE DELETE ON sync_meta WHEN old.key LIKE 'unmat:bookmark|%' BEGIN SELECT RAISE(ABORT,'interrupted'); END;").unwrap();
+                a.sync_retry_unmaterialized().unwrap_err();
+                assert_eq!(
+                    a.get_track_bookmark(&id).unwrap().unwrap().note,
+                    "local text"
+                );
+                assert_eq!(a.sync_conflict_log(10).unwrap().0, 0);
+            }
+            drop(a);
+            let a = Store::open(
+                &dir.path().join("l.sqlite"),
+                Arc::new(crate::hooks::NoopStoreHooks),
+            )
+            .unwrap();
+            assert_eq!(a.sync_retry_unmaterialized().unwrap(), 0);
+            settle(&a, &b);
+            for s in [&a, &b] {
+                let row = s.get_track_bookmark(&id).unwrap();
+                if case == "delete" {
+                    assert!(row.is_none());
+                    continue;
+                }
+                let row = row.unwrap();
+                assert_eq!(row.name, "local name", "{case}");
+                if case != "rename" {
+                    assert!(row.note.contains("local text"), "{case}");
+                }
+                if !case.contains("delete") {
+                    assert!(
+                        row.note.contains("remote text") && row.note.contains("remote name"),
+                        "{case}: {}",
+                        row.note
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn final_legacy_overflow_is_archived_on_edit() {
+        let (_dir, s) = open();
+        s.set_note("artist", "name:x", "X", "initial", None)
+            .unwrap();
+        let id = s
+            .create_track_bookmark("src:1", None, &track("1"), 2., Some("intro"))
+            .unwrap()
+            .id;
+        let old = "text".repeat(2100);
+        {
+            let conn = s.lock_connection().unwrap();
+            conn.execute("UPDATE notes SET body=?1", [&old]).unwrap();
+            conn.execute("UPDATE track_bookmarks SET note=?1", [&old])
+                .unwrap();
+        }
+        assert_eq!(
+            s.set_note("artist", "name:x", "X", "edited", None)
+                .unwrap()
+                .conflict_texts,
+            vec![old.clone()]
+        );
+        assert_eq!(
+            s.update_track_bookmark(&id, "new", "edited")
+                .unwrap()
+                .conflict_texts,
+            vec![old]
+        );
+    }
+
+    #[test]
+    fn final_overflow_survives_edit() {
+        let (_da, a) = open();
+        let (_db, b) = open();
+        let id = a
+            .create_track_bookmark("src:1", None, &track("1"), 2., Some("intro"))
+            .unwrap()
+            .id;
+        settle(&a, &b);
+        for (s, c) in [(&a, "α"), (&b, "β")] {
+            s.set_note("artist", "name:x", "X", &c.repeat(8000), None)
+                .unwrap();
+            s.update_track_bookmark(&id, "intro", &c.repeat(4000))
+                .unwrap();
+            s.sync_collect().unwrap();
+        }
+        push(&b, &a);
+        let note = a.get_note("artist", "name:x").unwrap().unwrap();
+        let bm = a.get_track_bookmark(&id).unwrap().unwrap();
+        assert_eq!(note.body.chars().count(), 8000);
+        assert_eq!(bm.note.chars().count(), 4000);
+        settle(&a, &b);
+        for peer in [&a, &b] {
+            assert_eq!(
+                peer.get_note("artist", "name:x")
+                    .unwrap()
+                    .unwrap()
+                    .conflict_texts,
+                vec!["α".repeat(8000), "β".repeat(8000)]
+            );
+            assert_eq!(
+                peer.get_track_bookmark(&id)
+                    .unwrap()
+                    .unwrap()
+                    .conflict_texts,
+                vec!["α".repeat(4000), "β".repeat(4000)]
+            );
+        }
+        assert!(a
+            .set_note("artist", "name:x", "X", &"z".repeat(8001), None)
+            .is_err());
+        assert!(a
+            .update_track_bookmark(&id, "intro", &"z".repeat(4001))
+            .is_err());
+        let edited = a.set_note("artist", "name:x", "X", "edited", None).unwrap();
+        let renamed = a.update_track_bookmark(&id, "renamed", "changed").unwrap();
+        for (live, record, n) in [
+            (note.body, serde_json::to_value(edited).unwrap(), 8000),
+            (bm.note, serde_json::to_value(renamed).unwrap(), 4000),
+        ] {
+            let other = if live.starts_with('α') { "β" } else { "α" };
+            assert!(record["conflictTexts"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|v| v.as_str().unwrap().contains(&other.repeat(n))));
+        }
     }
 
     #[test]

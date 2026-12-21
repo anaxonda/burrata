@@ -10,6 +10,7 @@ export type Note = {
   targetKey: string;
   targetLabel: string;
   body: string;
+  conflictTexts?: string[];
   positionSeconds?: number;
   createdAt: string;
   updatedAt: string;
