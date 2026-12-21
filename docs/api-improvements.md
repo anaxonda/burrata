@@ -11,6 +11,7 @@ After moving an item to Done, check for duplicate or outdated copies.
 Format: `- [area] problem → proposed fix (found by, date)`
 
 ## Open
+- [sharing] An open QR view has no notification when the desktop changes LAN address and its invitation expires → publish a share address change event so clients can discard stale links and offer a fresh code (Codex, 2026-12-21).
 - [sync] Editors can page through saved versions via get_notes (conflictDomain, recordId, versionIndex) only while the record is live → support stable sync keys after deletion, with explicit version retirement (Codex, 2026-12-20).
 - [YouTube] Display resolution returns the same `resolved: false` for a confirmed miss, busy admission and interrupted catalog searches → expose an optional retryable flag so clients can distinguish temporary failures (Codex, 2026-12-20).
 - [sync] Saved note and bookmark conflict versions are available through the live record only → add paginated retrieval by stable sync key and explicit version retirement, including after deletion (Codex, 2026-12-20).

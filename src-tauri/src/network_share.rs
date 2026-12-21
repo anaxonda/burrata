@@ -22,6 +22,7 @@ use burrata_daemon::{
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::{
+    net::IpAddr,
     path::PathBuf,
     sync::{Arc, OnceLock},
     time::Duration,
@@ -189,6 +190,7 @@ impl ShareRuntime for NetworkShare {
         let file = FileConfig::load(&self.dir)?;
         let mut options = EmbeddedConfig::new(self.dir.clone(), config.port);
         options.port_search = if config.port_chosen { 0 } else { PORT_SEARCH };
+        options.physical_lan_only = true;
         options.visible = Some(config.visible_on.unwrap_or(VisibleOn {
             tailscale: false,
             local_network: true,
@@ -242,11 +244,45 @@ impl NetworkShare {
     pub async fn resume(&self) {
         let mut transition = self.transition.lock().await;
         transition.resume(self, &self.config()).await;
+        drop(transition);
+
+        // One task for the app lifetime. A VPN route change alone leaves the
+        // LAN snapshot intact, preserving open connections and invitations.
+        loop {
+            tokio::time::sleep(Duration::from_secs(15)).await;
+            let mut transition = self.transition.lock().await;
+            if transition.exiting {
+                return;
+            }
+            if !transition.monitor {
+                continue;
+            }
+            let config = self.config();
+            if !config.enabled
+                || (!config.plain_http && config.visible_on.is_some_and(|v| !v.local_network))
+            {
+                continue;
+            }
+            let Ok(lan) = tokio::task::spawn_blocking(visibility::desktop_lan_ip).await else {
+                continue;
+            };
+            let bound = self
+                .host
+                .lock()
+                .await
+                .as_ref()
+                .and_then(EmbeddedHost::lan_ip);
+            transition.refresh(self, &config, bound, lan).await;
+        }
     }
 
     /// Stop for app exit (blocking).
     pub fn shutdown_for_exit(&self) {
-        tauri::async_runtime::block_on(self.stop());
+        tauri::async_runtime::block_on(async {
+            let mut transition = self.transition.lock().await;
+            transition.exiting = true;
+            self.stop().await;
+        });
     }
 
     pub async fn status(&self) -> Value {
@@ -304,7 +340,7 @@ impl NetworkShare {
             None => {
                 let running = visibility::Running {
                     tailscale_ip: burrata_daemon::tailscale::own_ipv4(),
-                    lan_ip: visibility::local_network_ip(),
+                    lan_ip: visibility::desktop_lan_ip(),
                     ..Default::default()
                 };
                 let guest = visibility::GuestHttp {
@@ -343,7 +379,7 @@ impl NetworkShare {
         }
         let running = visibility::Running {
             tailscale_ip: burrata_daemon::tailscale::own_ipv4(),
-            lan_ip: visibility::local_network_ip(),
+            lan_ip: visibility::desktop_lan_ip(),
             port: config.port,
             ..Default::default()
         };
@@ -433,6 +469,8 @@ struct Transition {
     error: Option<String>,
     off_save_pending: bool,
     explicit: bool,
+    monitor: bool,
+    exiting: bool,
 }
 
 /// The ports the server really got become the remembered ones (a busy
@@ -449,18 +487,48 @@ impl Transition {
     async fn resume(&mut self, runtime: &impl ShareRuntime, config: &ShareConfig) {
         // A delayed startup task must never undo an explicit Stop, even if
         // the old enabled file survived a failed rename.
-        if !self.explicit && config.enabled {
-            match runtime.start(config).await {
-                // A busy port moved the server: remember where it went.
-                Ok(ports) => {
-                    let moved = remember(config.clone(), ports);
-                    if moved != *config {
-                        let _ = runtime.save(&moved);
-                    }
-                }
-                Err(error) => self.error = Some(error),
-            }
+        if !self.explicit && !self.exiting && config.enabled {
+            self.monitor = true;
+            self.restore(runtime, config).await;
         }
+    }
+
+    async fn restore(&mut self, runtime: &impl ShareRuntime, config: &ShareConfig) {
+        match runtime.start(config).await {
+            Ok(ports) => {
+                self.error = None;
+                let moved = remember(config.clone(), ports);
+                if moved != *config {
+                    let _ = runtime.save(&moved);
+                }
+            }
+            Err(error) => self.error = Some(error),
+        }
+    }
+
+    async fn refresh(
+        &mut self,
+        runtime: &impl ShareRuntime,
+        config: &ShareConfig,
+        bound: Option<IpAddr>,
+        lan: Option<IpAddr>,
+    ) {
+        if !self.monitor || !config.enabled || self.exiting || self.off_save_pending {
+            return;
+        }
+        if runtime.running().await {
+            if bound == lan {
+                return;
+            }
+            runtime.stop().await;
+        }
+        // Leave saved consent and ports intact while offline. Never switch
+        // to the route fallback, even transiently between two Wi-Fi networks.
+        if lan.is_none() && !config.visible_on.is_some_and(|v| v.tailscale) {
+            self.error = Some("Waiting for a local network address".into());
+            return;
+        }
+        self.restore(runtime, config).await;
     }
 
     async fn apply(
@@ -498,6 +566,7 @@ impl Transition {
             config.acknowledged = true;
             self.error = None;
             let was_running = runtime.running().await;
+            self.monitor = was_running;
             // Start first: a failure (port in use, a burrata-daemon owns the
             // data directory) leaves the share off and the setting unchanged.
             let ports = match runtime.start(&config).await {
@@ -534,6 +603,7 @@ impl Transition {
             }
         } else {
             self.explicit = true;
+            self.monitor = false;
             runtime.stop().await;
             self.error = None;
             config.enabled = false;
@@ -545,6 +615,7 @@ impl Transition {
                 return Err(message);
             }
         }
+        self.monitor = enabled;
         self.off_save_pending = false;
         Ok(())
     }
@@ -900,6 +971,7 @@ mod persistence_tests {
     /// A runtime whose ports 8787 and 8788 are busy.
     #[derive(Default)]
     struct Busy {
+        stops: std::cell::Cell<u32>,
         disk: std::cell::RefCell<ShareConfig>,
         running: std::cell::Cell<bool>,
         plain_calls: std::cell::RefCell<Vec<bool>>,
@@ -942,8 +1014,40 @@ mod persistence_tests {
             Ok(config.plain_http.then_some(config.plain_port))
         }
         async fn stop(&self) {
+            self.stops.set(self.stops.get() + 1);
             self.running.set(false);
         }
+    }
+
+    #[tokio::test]
+    async fn lan_rebind_tracks_address_changes_and_respects_stop() {
+        let runtime = Busy::default();
+        let mut state = Transition::default();
+        let config = ShareConfig {
+            enabled: true,
+            acknowledged: true,
+            plain_http: true,
+            ..Default::default()
+        };
+        let a = Some(IpAddr::from([10, 42, 1, 5]));
+        let b = Some(IpAddr::from([10, 42, 2, 6]));
+        state.resume(&runtime, &config).await;
+        state.refresh(&runtime, &config, a, a).await;
+        assert_eq!(runtime.stops.get(), 0);
+        state.refresh(&runtime, &config, a, b).await;
+        assert_eq!(runtime.stops.get(), 1);
+        assert!(runtime.running().await);
+        state.refresh(&runtime, &config, b, None).await;
+        assert!(!runtime.running().await);
+        assert!(runtime.disk.borrow().enabled);
+        state.refresh(&runtime, &config, None, a).await;
+        assert!(runtime.running().await && state.error.is_none());
+        state
+            .apply(&runtime, config.clone(), false, None, false, None)
+            .await
+            .unwrap();
+        state.refresh(&runtime, &config, None, b).await;
+        assert!(!runtime.running().await);
     }
 
     #[tokio::test]

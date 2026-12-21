@@ -71,6 +71,20 @@ After a device is added, "Add another device" shows a fresh code (codes stay sin
 - **No LAN announcing.** Burrata sends no mDNS or other announcement. It answers pairing probes on the local network only
   while a code is open.
 
+### Choosing the LAN address
+
+On Linux, macOS and Windows, desktop sharing uses an active private IPv4 address on Ethernet or Wi-Fi.
+It prefers the interface with the default gateway, then the lower metric where available and a stable
+interface and address order. Link-local addresses come last. VPN policy routes, point-to-point links,
+tailnets and virtual bridges do not select the LAN listener. Tailscale HTTPS remains a separate choice.
+Headless servers with only a container or private tunnel route and Android can still use the route fallback.
+
+While desktop LAN sharing or guest HTTP is enabled, the app checks every 15 seconds. With no LAN it
+waits, keeping any selected and available Tailscale HTTPS listener. It never opens a wildcard listener.
+A changed address restarts the share with the saved ports, paired devices and pinned identity. Open
+connections close and temporary invitations and party sessions may need to be recreated. New links and
+QR codes use the new address. Browser cookies remain scoped to their original host.
+
 ### One "Visible on" on every host (2026-12-13)
 
 The desktop app and the Android app answer `get_server_visibility` / `set_server_visibility` with the headless
