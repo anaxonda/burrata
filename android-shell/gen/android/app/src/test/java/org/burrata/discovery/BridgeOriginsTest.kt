@@ -4,6 +4,7 @@ import org.junit.Assert.assertEquals
 import org.junit.Test
 
 class BridgeOriginsTest {
+  @Test fun backupCopyIsolation() = main()
   private val addr = "127.0.0.1:8787"
   private val local = "http://$addr"
   private val remote = "https://host.local:9443"

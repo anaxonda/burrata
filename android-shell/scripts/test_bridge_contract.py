@@ -80,9 +80,17 @@ class BridgeContract(unittest.TestCase):
         self.assertIn("POST_NOTIFICATIONS), NOTIFICATION_REQUEST", source)
         self.assertNotIn("override fun onRequestPermissionsResult", source)
         self.assertIn("UUID.randomUUID()", source)
-        self.assertEqual(source.count("ui.post { request.finish(out) }"), 2)
+        self.assertIn("ui.post { request.finish(out) }", source)
+        self.assertIn("if (request.current) request.finish(out) else staged?.let(::discardImport)", source)
         self.assertIn('respond(failure("busy"))', source)
         self.assertIn('respond(failure("refused"))', source)
+
+    def test_backup_copy_ownership(self):
+        source = (MAIN / "java/org/burrata/discovery/MainActivity.kt").read_text()
+        backup = source.split("private fun importResult")[1].split("private fun failure")[0]
+        self.assertNotIn("dir.listFiles()", backup)
+        self.assertIn("request.stageImport(", backup)
+        self.assertEqual(backup.count("request.copyBackup("), 2)
 
     def test_declared_components(self):
         application = ET.parse(MAIN / "AndroidManifest.xml").find("application")

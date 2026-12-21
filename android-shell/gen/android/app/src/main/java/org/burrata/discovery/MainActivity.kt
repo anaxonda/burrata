@@ -119,19 +119,23 @@ class MainActivity : TauriActivity() {
     if (result.resultCode != RESULT_OK || uri == null) { request.finish(org.json.JSONObject()); return }
     Thread {
       val out = org.json.JSONObject()
+      var staged: File? = null
       try {
-        val dir = File(filesDir, "backup-import")
-        dir.mkdirs()
-        // One imported file at a time: a restore never needs the older copies.
-        dir.listFiles()?.forEach { it.delete() }
-        val target = File(dir, "import-${System.currentTimeMillis()}.burrata-backup")
+        val target = request.stageImport(cacheDir)
+        staged = target
+        request.checkActive()
         val input = contentResolver.openInputStream(uri) ?: throw java.io.IOException("The file could not be opened")
-        input.use { source -> target.outputStream().use { sink -> source.copyTo(sink) } }
+        input.use { source -> target.outputStream().use { sink -> request.copyBackup(source, sink) } }
         out.put("path", target.absolutePath)
       } catch (e: Exception) {
+        staged?.let(::discardImport)
+        staged = null
         out.put("error", "Could not read that file: ${e.message ?: "unknown error"}")
       }
-      ui.post { request.finish(out) }
+      ui.post {
+        // Navigation may have won the race after the final write.
+        if (request.current) request.finish(out) else staged?.let(::discardImport)
+      }
     }.start()
   }
 
@@ -148,8 +152,10 @@ class MainActivity : TauriActivity() {
     Thread {
       val out = org.json.JSONObject()
       try {
+        request.checkActive()
         val sink = contentResolver.openOutputStream(uri, "w") ?: throw java.io.IOException("The destination could not be opened")
-        sink.use { destination -> source.inputStream().use { it.copyTo(destination) } }
+        sink.use { destination -> source.inputStream().use { request.copyBackup(it, destination) } }
+        request.checkActive()
         var label = "the chosen file"
         contentResolver.query(uri, arrayOf(android.provider.OpenableColumns.DISPLAY_NAME), null, null, null)?.use {
           if (it.moveToFirst()) label = it.getString(0) ?: label
