@@ -602,6 +602,8 @@ html:has(.app-shell.phone) { -webkit-text-size-adjust: 100%; text-size-adjust: 1
 .app-shell.phone .phone-playlists-header .new-playlist-row { color: var(--accent); }
 .app-shell.phone .phone-list-filter-with-actions { display: flex; align-items: center; gap: 8px; padding: var(--sai-top) 8px 0; background: var(--base); }
 .app-shell.phone .phone-page-list > .phone-list-filter-with-actions { margin-inline: -12px; padding-inline: 12px; }
+/* A full-width list header pushed the page's action (Radio's "+") onto a line of its own. */
+.app-shell.phone .phone-list-filter-with-actions > .list-header { flex: 1 1 calc(100% - 52px); width: auto; min-width: 0; }
 .app-shell.phone .mobile-list-prelude { display: flex; align-items: center; gap: 8px; padding-block-start: var(--sai-top); }
 .app-shell.phone .mobile-list-forward { order: -1; }
 .app-shell.phone .mobile-list-navigation { flex: none; width: 44px; min-height: 44px; font-size: 22px; }
