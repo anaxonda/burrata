@@ -139,7 +139,9 @@
         const code = (failure as { code?: string } | null)?.code ?? "";
         const text = failure instanceof Error ? failure.message : typeof failure === "string" ? failure : "";
         loadFailure = text || "the server did not answer";
-        notAllowed = DENIED.test(code) ? (text || "This device may not manage guest access.") : null;
+        // Only the server's own reason ("remote manage is off") adds anything; a paired device without manage
+        // rights gets the plain sentence.
+        notAllowed = DENIED.test(code) ? (code === "REMOTE_FORBIDDEN" ? text : "") : null;
       }
       return false;
     }
@@ -329,7 +331,7 @@
     Guests listen on their own devices.
   {/if}
 </p>
-<small class="guest-summary">
+<small class="guest-summary" hidden={notAllowed !== null}>
   {#if loaded}
     Library · {libraryLabel}<br />
     Playback here · Off / Search · {saved.searchOnline ? "On" : "Off"}<br />
@@ -338,15 +340,15 @@
     {running ? "Guest permissions unavailable" : "Guest access off"}
   {/if}
 </small>
-{#if notAllowed}
-  <p class="settings-group-hint" role="status" data-testid="guest-read-only">Guest access can only be changed from a device the server lets manage it, or on the server itself. {notAllowed}</p>
+{#if notAllowed !== null}
+  <p class="settings-group-hint" role="status" data-testid="guest-read-only">Guest access can only be changed on the server itself, or from a device it lets manage it. {notAllowed}</p>
 {:else}
 <div class="sharing-actions">
   <button type="button" class="primary" data-testid="guest-start" aria-describedby="guest-invite-hint" disabled={busy || opening || saving} onclick={() => void invite()}>Guest QR &amp; link</button>
   <button type="button" class="secondary" data-testid="guest-permissions" aria-label="Guest permissions" disabled={opening} onclick={() => { error = ""; permissionsOpen = true; }}>Permissions</button>
 </div>
 {/if}
-{#if permissionsOpen && !notAllowed}
+{#if permissionsOpen && notAllowed === null}
   <SharingSheet title="Guest permissions" onclose={closePermissions}>
   {#if loaded}
   <div class="guest-access" data-testid="guest-access">
