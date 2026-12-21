@@ -46,11 +46,13 @@ export function foldHold(node: HTMLElement, open: (rect: DOMRect) => void) {
   const cancel = () => { if (timer) clearTimeout(timer); timer = undefined; };
   const show = () => { fired = true; handler(node.getBoundingClientRect()); };
   const down = (event: PointerEvent) => {
+    // A press always starts clean: a right-click or long press that was never followed by a click must not swallow the next tap.
+    fired = false; cancel();
     if (event.pointerType === "mouse") return;
-    fired = false; cancel(); timer = setTimeout(show, 500);
+    timer = setTimeout(show, 500);
   };
   const click = (event: MouseEvent) => { if (fired) { event.preventDefault(); event.stopPropagation(); fired = false; } };
-  const context = (event: MouseEvent) => { event.preventDefault(); show(); };
+  const context = (event: MouseEvent) => { event.preventDefault(); handler(node.getBoundingClientRect()); };
   node.addEventListener("pointerdown", down);
   node.addEventListener("pointerup", cancel); node.addEventListener("pointercancel", cancel);
   node.addEventListener("click", click, true);

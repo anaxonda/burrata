@@ -717,7 +717,7 @@ describe("RemotePlaylistDetail", () => {
     const pickSort = (id: string) => target.querySelector<HTMLButtonElement>(`[data-sort="${id}"]`)!.click();
     pickSort("title"); await settle();
     expect([...target.querySelectorAll<HTMLButtonElement>(".track-title")].map(button => button.textContent?.trim())).toEqual(["Long song", "Short song"]);
-    target.querySelector<HTMLButtonElement>(".fp-dir")!.click(); await settle();
+    target.querySelector<HTMLButtonElement>('.sm-dir button[aria-pressed="false"]')!.click(); await settle();
     expect([...target.querySelectorAll<HTMLButtonElement>(".track-title")].map(button => button.textContent?.trim())).toEqual(["Short song", "Long song"]);
     expect(target.querySelectorAll(".current")).toHaveLength(1);
     expect(target.querySelectorAll(".buffering")).toHaveLength(1);

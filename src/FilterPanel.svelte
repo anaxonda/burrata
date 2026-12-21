@@ -7,7 +7,9 @@
     LENGTH_PRESETS, SHOW_LABELS, SORT_LABELS, TYPE_LABELS, VIEW_LABELS, GROUP_LABELS, chooseSort, countLabel, defaultState, isDefault, saveAsDefaultForAll, toggleIn, toggleShow,
     type ExtraFilter, type ListFilterSpec, type ListFilterState,
   } from "./lib/list-filters";
-  let { spec, filter = $bindable(), count, noun = "track", onchange, sourceControls, externalActive = false, onExternalReset }: {
+  let { spec, filter = $bindable(), count, noun = "track", onchange, sourceControls, externalActive = false, onExternalReset, hideSort = false }: {
+    /** The page draws sort in its toolbar (SortMenu), so the panel leaves the Sort section out. */
+    hideSort?: boolean;
     /** Filters the page keeps outside the spec (a server, a date range): they keep Reset enabled and Reset clears them through `onExternalReset`. */
     externalActive?: boolean; onExternalReset?: () => void;
     /** Page-specific controls drawn inside the Source section (e.g. the library server picker). */
@@ -54,7 +56,7 @@
 {/snippet}
 
 <div class="filter-panel" data-testid="filter-panel">
-  {#if spec.sorts?.length}
+  {#if spec.sorts?.length && !hideSort}
     <section aria-labelledby={`${uid}-sort`}>
       <h3 id={`${uid}-sort`}>Sort</h3>
       <div class="fp-sort" role="radiogroup" aria-label="Sort by" tabindex="-1" onkeydown={arrow}>

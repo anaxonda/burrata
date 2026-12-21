@@ -45,3 +45,23 @@ describe("playlist fold state", () => {
     vi.useRealTimers();
   });
 });
+
+describe("fold header press handling", () => {
+  it("a right-click menu that is never followed by a click does not swallow the next tap", () => {
+    const summary = document.createElement("summary"); document.body.append(summary);
+    const opened = vi.fn();
+    foldHold(summary, opened);
+    summary.dispatchEvent(new MouseEvent("contextmenu", { cancelable: true }));
+    expect(opened).toHaveBeenCalledTimes(1);
+    const click = new MouseEvent("click", { cancelable: true, bubbles: true });
+    summary.dispatchEvent(click);
+    expect(click.defaultPrevented).toBe(false);
+  });
+  it("a group toggles open and closed and records it", () => {
+    const d = group("source:x", true);
+    d.open = false; d.dispatchEvent(new Event("toggle"));
+    expect(foldOpen("source:x")).toBe(false);
+    d.open = true; d.dispatchEvent(new Event("toggle"));
+    expect(foldOpen("source:x")).toBe(true);
+  });
+});

@@ -583,6 +583,12 @@ html:has(.app-shell.phone) { -webkit-text-size-adjust: 100%; text-size-adjust: 1
 .app-shell.phone .mobile-list-navigation { flex: none; width: 44px; min-height: 44px; font-size: 22px; }
 .app-shell.phone :is(.playlist-scroll-search, .remote-detail-tools).sticky-toolbar { padding-block-start: env(safe-area-inset-top, 0px); }
 .app-shell.phone .phone-source-group > summary { display: flex; align-items: center; justify-content: space-between; min-height: 44px; cursor: pointer; color: var(--muted); }
+/* Folds show a chevron (it points down when open, right when closed) so they read as expandable. */
+.app-shell.phone .phone-source-group > summary { list-style: none; gap: 8px; }
+.app-shell.phone .phone-source-group > summary::-webkit-details-marker { display: none; }
+.app-shell.phone .phone-source-group > summary::after { content: "⌄"; flex: none; width: 24px; text-align: center; font-size: 18px; transition: transform .15s; }
+.app-shell.phone .phone-source-group > summary > small { margin-inline-start: auto; }
+.app-shell.phone .phone-source-group:not([open]) > summary::after { transform: rotate(-90deg); }
 /* Nested folders sit indented under their parent; names are shown exactly as stored. */
 .app-shell.phone .phone-source-group .phone-source-group { margin-inline-start: 14px; border-inline-start: 1px solid var(--line, rgba(255,255,255,.08)); padding-inline-start: 6px; }
 .app-shell.phone .phone-page-list > button:first-child { color: var(--accent); }

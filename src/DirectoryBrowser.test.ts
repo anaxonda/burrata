@@ -485,7 +485,7 @@ describe("DirectoryBrowser", () => {
     }));
     target.querySelector<HTMLButtonElement>('[data-sort="artist"]')!.click(); await settle();
     expect(call).toHaveBeenCalledWith("browse_directory_browser", expect.objectContaining({ sortField: "artist", offset: 0, query: "live set", durationMax: 180 }));
-    target.querySelector<HTMLButtonElement>(".fp-dir")!.click(); await settle();
+    target.querySelector<HTMLButtonElement>('.sm-dir button[aria-pressed="false"]')!.click(); await settle();
     expect(call).toHaveBeenCalledWith("browse_directory_browser", expect.objectContaining({ sortDirection: "desc", offset: 0 }));
     expect(target.querySelector(".directory-load-more button")?.textContent).toBe("Load more files (16 remaining)");
     // Free-text duration bounds are replaced by presets, so an invalid duration can no longer be entered.

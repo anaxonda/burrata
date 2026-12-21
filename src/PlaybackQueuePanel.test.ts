@@ -443,14 +443,11 @@ describe("PlaybackQueuePanel", () => {
       currentIndex: 0,
       onSortUpcoming,
     });
-    const field = target.querySelector<HTMLSelectElement>('[aria-label="Sort upcoming by"]')!;
-    const direction = target.querySelector<HTMLSelectElement>('[aria-label="Sort direction"]')!;
-    field.value = "artist";
-    field.dispatchEvent(new Event("change", { bubbles: true }));
-    direction.value = "desc";
-    direction.dispatchEvent(new Event("change", { bubbles: true }));
+    target.querySelector<HTMLButtonElement>('.queue-sort-upcoming [data-sort="artist"]')!.click();
     await tick();
-    target.querySelector<HTMLButtonElement>(".queue-sort-upcoming button")!.click();
+    expect(onSortUpcoming).toHaveBeenLastCalledWith("artist", "asc");
+    target.querySelector<HTMLButtonElement>('.queue-sort-upcoming .sm-dir button[aria-pressed="false"]')!.click();
+    await tick();
     expect(onSortUpcoming).toHaveBeenCalledWith("artist", "desc");
   });
 

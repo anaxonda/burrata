@@ -155,18 +155,17 @@ describe("playlist search scroll origin", () => {
     document.body.innerHTML = "";
   });
 
-  it("on a phone shows only the funnel until tapped and folds back when empty and blurred", async () => {
+  it("on a phone always shows the filter field in the toolbar row and filters as you type", async () => {
     vi.spyOn(phoneLayout, "isPhone").mockReturnValue(true);
-    const instance = mount(ListHeader, { target: document.body, props: { listName: "Tracks", value: "" } });
+    let typed = "";
+    const instance = mount(ListHeader, { target: document.body, props: { listName: "Tracks", value: "", oninput: () => { typed = "x"; } } });
     const line = document.querySelector<HTMLElement>('[data-testid="list-filter"]')!;
-    expect(line.classList.contains("collapsed")).toBe(true);
-    line.querySelector<HTMLButtonElement>(".filter-funnel")!.click();
-    await tick(); await tick();
     expect(line.classList.contains("collapsed")).toBe(false);
     const input = line.querySelector<HTMLInputElement>("input")!;
-    input.dispatchEvent(new FocusEvent("blur"));
+    expect(input.placeholder).toMatch(/^Filter/);
+    input.value = "abc"; input.dispatchEvent(new Event("input", { bubbles: true }));
     await tick();
-    expect(line.classList.contains("collapsed")).toBe(true);
+    expect(typed).toBe("x");
     void unmount(instance);
     document.body.innerHTML = "";
   });

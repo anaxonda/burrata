@@ -39,6 +39,8 @@
   import { detectedObservationTrack } from "./lib/detected-track";
   import { isTrackDownloaded, playableDuration, type SortDirection, type TrackSortField } from "./lib/track-sort";
   import QueueRow from "./QueueRow.svelte";
+  import SortMenu from "./SortMenu.svelte";
+  const SORT_FIELDS: [string, string][] = [["title", "Title"], ["artist", "Artist"], ["album", "Album"], ["duration", "Duration"], ["releaseDate", "Release date"], ["dateAdded", "Date added"], ["bpm", "BPM"], ["key", "Key"], ["plays", "Plays"], ["views", "Views"]];
 
   let {
     phone = false, inline = false,
@@ -515,23 +517,8 @@
     {#if onSortUpcoming && upcomingTracks.length > 1}
       <div class="queue-sort-upcoming" role="group" aria-label="Sort upcoming tracks">
         <span class="queue-sort-label" aria-hidden="true">Sort upcoming</span>
-          <select aria-label="Sort upcoming by" title="Sort upcoming by" bind:value={sortField}>
-            <option value="title" disabled={!sortAvailability.title}>{trackSortOptionLabel(sortAvailability, "title", "Title")}</option>
-            <option value="artist" disabled={!sortAvailability.artist}>{trackSortOptionLabel(sortAvailability, "artist", "Artist")}</option>
-            <option value="album" disabled={!sortAvailability.album}>{trackSortOptionLabel(sortAvailability, "album", "Album")}</option>
-            <option value="duration" disabled={!sortAvailability.duration}>{trackSortOptionLabel(sortAvailability, "duration", "Duration")}</option>
-            <option value="releaseDate" disabled={!sortAvailability.releaseDate}>{trackSortOptionLabel(sortAvailability, "releaseDate", "Release date")}</option>
-            <option value="dateAdded" disabled={!sortAvailability.dateAdded}>{trackSortOptionLabel(sortAvailability, "dateAdded", "Date added")}</option>
-            <option value="bpm" disabled={!sortAvailability.bpm}>{trackSortOptionLabel(sortAvailability, "bpm", "BPM")}</option>
-            <option value="key" disabled={!sortAvailability.key}>{trackSortOptionLabel(sortAvailability, "key", "Key")}</option>
-            <option value="plays" disabled={!sortAvailability.plays}>{trackSortOptionLabel(sortAvailability, "plays", "Plays")}</option>
-            <option value="views" disabled={!sortAvailability.views}>{trackSortOptionLabel(sortAvailability, "views", "Views")}</option>
-          </select>
-        <select class="queue-sort-direction" aria-label="Sort direction" title="Sort direction" bind:value={sortDirection}>
-          <option value="asc">↑ Asc</option>
-          <option value="desc">↓ Desc</option>
-        </select>
-        <button type="button" onclick={() => onSortUpcoming?.(sortField, sortDirection)}>Sort</button>
+        <SortMenu label="Sort upcoming" options={SORT_FIELDS.map(([id, text]) => ({ id, label: trackSortOptionLabel(sortAvailability, id as TrackSortField, text), disabled: !sortAvailability[id as TrackSortField] }))}
+          field={sortField} dir={sortDirection} onchange={(field, dir) => { sortField = field as TrackSortField; sortDirection = dir; onSortUpcoming?.(sortField, sortDirection); }} />
       </div>
     {/if}
   {/snippet}

@@ -184,7 +184,7 @@ describe("SpotifyArtist album page (shared AlbumDetailView)", () => {
     const target = render(call, undefined, "a1", { initialAlbumId: "a1" }); await settle();
     expect([...target.querySelectorAll(".album-filter-bar [data-sort]")].map(row => row.getAttribute("data-sort"))).toEqual(["sourceOrder", "title", "artist", "album", "duration", "releaseDate", "dateAdded", "bpm", "key", "plays", "views"]);
     pickSort(target, ".album-filter-bar", "bpm");
-    if (target.querySelector(".album-filter-bar .fp-dir")?.getAttribute("aria-pressed") !== "true") target.querySelector<HTMLButtonElement>(".album-filter-bar .fp-dir")!.click();
+    target.querySelector<HTMLButtonElement>(".album-filter-bar .sm-dir button:last-child")!.click();
     await settle();
     [...target.querySelectorAll<HTMLButtonElement>("button")].find(button => button.textContent?.includes("Load more tracks"))!.click(); await settle();
     const rows = () => [...target.querySelectorAll(".shared-track-list > li:not(.virtual-spacer)")].map(row => row.textContent);

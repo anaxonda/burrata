@@ -466,7 +466,7 @@
     </div>
     <FolderTree bind:this={folderTree} filter={playlistFilter} {call} {selectedFolder} {rootsRevision} {onSelectFolder} {onRootsChanged} onOpenFolders={() => { onDirectoryBrowser(); closeDrawer(); }}/>
     {#if !playlistFilter.trim() || radioStations.some(station => matchesPlaylist(station.name, station.country, "Radio"))}
-    <details class="source-group radio-section" open={!collapseDefaults}>
+    <details class="source-group radio-section" open={!collapseDefaults} data-fold="radio" use:foldState={"radio"}>
       <summary class="source-heading" data-sidebar-actions="radio"><span class="source-mark" aria-hidden="true">◉</span><span class="source-name">Radio</span><small>{radioStations.filter(station => matchesPlaylist(station.name, station.country, "Radio")).length}</small><span class="disclosure" aria-hidden="true">⌄</span></summary>
       <div class="source-playlists">
         {#each radioStations.filter(station => matchesPlaylist(station.name, station.country, "Radio")) as station (station.id)}
@@ -534,7 +534,7 @@
       <div class="source-groups" aria-label="Imported playlists by source">
         {#snippet sourceGroup(source: (typeof sourceGroups)[number])}
           {@const matchingRows = source.rows.filter(row => matchesSourcePlaylist(row, source.label))}
-          <details class="source-group" open={!collapseDefaults && source.count > 0}>
+          <details class="source-group" open={!collapseDefaults && source.count > 0} data-fold={`source:${source.id}`} use:foldState={`source:${source.id}`}>
             <summary class={`source-heading ${source.id}`}>
               <span class={`source-mark ${source.id}`} aria-hidden="true"><ProviderLogo provider={source.id}/></span>
               <span class="source-name">{source.label}</span>
@@ -558,7 +558,7 @@
         {/snippet}
         {#each visibleSourceGroups as source (source.id)}{@render sourceGroup(source)}{/each}
         {#if moreSourceGroups.length}
-          <details class="more-sources" open={Boolean(playlistFilter.trim())}>
+          <details class="more-sources" open={Boolean(playlistFilter.trim())} data-fold="more-sources" use:foldState={"more-sources"}>
             <summary class="source-heading more-sources-heading"><span class="source-name">More sources</span><small>{moreSourceGroups.length}</small><span class="disclosure" aria-hidden="true">⌄</span></summary>
             <p class="source-empty">Charts and playlists from these sources. Import a playlist or sign in under Settings → Connections to keep a source here.</p>
             {#each moreSourceGroups as source (source.id)}{@render sourceGroup(source)}{/each}

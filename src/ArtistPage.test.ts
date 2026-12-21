@@ -1728,7 +1728,7 @@ describe("ArtistPage", () => {
     const target = render({ initialArtistRef: ref.artist, initialSection: "releases", getArtistProfile: async () => profile(ref, emptyReleasePage(ref.artist.id, [albumB, albumAReissue, albumA])) });
     await settle();
     expect([...target.querySelectorAll(".release-info strong")].map((node) => node.textContent)).toEqual(["Later Record", "Early Record"]);
-    target.querySelector<HTMLButtonElement>('[aria-label="Discography filters"] .fp-dir')!.click(); await settle();
+    target.querySelector<HTMLButtonElement>('[aria-label="Discography filters"] .sm-dir button[aria-pressed="false"]')!.click(); await settle();
     expect([...target.querySelectorAll(".release-info strong")].map((node) => node.textContent)).toEqual(["Early Record", "Later Record"]);
     expect(target.querySelector(".catalog-count")?.textContent).toContain("2 albums · 3 editions loaded");
   });

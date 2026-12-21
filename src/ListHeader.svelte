@@ -2,11 +2,13 @@
   // The one top bar for every track list: a full-width "Search in <list>" field (filters as you type) and one icon
   // button that opens sort & filter options: a bottom sheet at phone width, a popover on wide screens. The sheet never
   // holds the text query. Layout follows width only.
-  import { tick, type Snippet } from "svelte";
+  import { type Snippet } from "svelte";
   import { isPhone } from "./lib/phone.svelte";
   import PhoneSheet from "./PhoneSheet.svelte";
   import { claimHeaderDock, headerDock } from "./lib/header-dock.svelte";
   import FilterPanel from "./FilterPanel.svelte";
+  import SortMenu from "./SortMenu.svelte";
+  import { sortLabel } from "./lib/list-filters";
   import { activeCount as specActiveCount, saveState, type ListFilterSpec, type ListFilterState } from "./lib/list-filters";
   let { spec, filter = $bindable(), resultCount, noun = "track", onFilterChange, value = $bindable(""), listName, options, sourceControls, trailing, activeCount = 0, ariaLabel, oninput, onOptionsOpen, onClear, dock = false, totalCount }: {
     /** Rows before filtering; with `resultCount` it reads "12 of 312" while a filter is active. */
@@ -38,7 +40,10 @@
     onClear?: () => void;
   } = $props();
   const phone = $derived(isPhone());
-  const hasOptions = $derived(Boolean(options || (spec && filter)));
+  const hasSort = $derived(Boolean(spec?.sorts?.length && filter));
+  // With sort in its own toolbar control, the options button only stays when the panel has something else to show.
+  const panelHasMore = $derived(Boolean(spec && (spec.show?.length || spec.sources?.length || spec.types?.length || spec.length || spec.views?.length || spec.groups?.length || spec.extras?.length || sourceControls || spec.gridCards)));
+  const hasOptions = $derived(Boolean(options || (spec && filter && (!hasSort || panelHasMore))));
   const badge = $derived(activeCount + (spec && filter ? specActiveCount(spec, filter) : 0));
   function filterChanged(next: ListFilterState) { if (spec) saveState(spec, next); onFilterChange?.(next); }
   let open = $state(false);
@@ -77,10 +82,8 @@
   // The placeholder names the list and its size ("Filter 312 tracks…") so it never reads as the main search.
   const placeholder = $derived(typeof shownCount === "number" && shownCount > 0 ? `Filter ${shownCount} ${shownCount === 1 ? noun : noun + "s"}…` : `Filter ${shownName}…`);
   let focused = $state(false);
-  let reveal = $state(false);
   let inputEl = $state<HTMLInputElement>();
-  // On a phone the field is only a funnel until tapped; it folds back when empty and blurred.
-  const collapsed = $derived(phone && !value && !focused && !reveal);
+  // On a phone the field is always a visible compact field in the toolbar row; focusing it takes the full row.
   const active = $derived(Boolean(value));
   const countLabel = $derived(typeof shownCount === "number" ? (typeof totalCount === "number" ? `${shownCount} of ${totalCount}` : `${shownCount} found`) : "");
   const dockId = Symbol("list-header");
@@ -184,7 +187,7 @@
 
 {#snippet filterControls()}
   {#if spec && filter}
-    <div class="list-option-controls"><FilterPanel {spec} {sourceControls} bind:filter={filter} count={shownCount} {noun} onchange={filterChanged} externalActive={activeCount > 0} onExternalReset={onClear} /></div>
+    <div class="list-option-controls"><FilterPanel {spec} {sourceControls} hideSort={hasSort} bind:filter={filter} count={shownCount} {noun} onchange={filterChanged} externalActive={activeCount > 0} onExternalReset={onClear} /></div>
   {:else}
     <div class="list-option-controls">{@render options?.()}</div>
   {/if}
@@ -192,16 +195,19 @@
 
 {#snippet bar()}
 <div class="list-header" class:docked role="search" data-testid="list-header" bind:this={barEl}>
-<div class="list-header-filter" class:active class:collapsed class:focused data-testid="list-filter">
-    <button type="button" class="filter-funnel" tabindex={collapsed ? 0 : -1} aria-label={collapsed ? `Show ${label.toLowerCase()} field` : undefined} aria-hidden={collapsed ? undefined : "true"}
-      onclick={() => { reveal = true; void tick().then(() => inputEl?.focus()); }}>
-      <svg aria-hidden="true" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round" stroke-linecap="round"><path d="M3 5h18l-7 8v6l-4-2v-4z" /></svg>
-    </button>
+<div class="list-header-filter" class:active class:focused data-testid="list-filter">
+    <span class="filter-funnel" aria-hidden="true">
+      <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round" stroke-linecap="round"><path d="M3 5h18l-7 8v6l-4-2v-4z" /></svg>
+    </span>
     <input class="list-header-search" type="search" bind:this={inputEl} bind:value placeholder={placeholder} aria-label={shownAria ?? label} autocomplete="off" oninput={() => oninput?.()}
-      onfocus={() => { focused = true; }} onblur={() => { focused = false; reveal = false; }}
+      onfocus={() => { focused = true; }} onblur={() => { focused = false; }}
       onkeydown={event => { if (event.key === "Escape" && value) { value = ""; event.stopPropagation(); oninput?.(); } }} />
     {#if active}<span class="filter-count" aria-live="polite">{countLabel}{#if countLabel}<span class="filter-count-sep" aria-hidden="true">·</span>{/if}<button type="button" class="filter-clear" aria-label="Clear filter" onmousedown={event => event.preventDefault()} onclick={() => { value = ""; oninput?.(); inputEl?.focus(); }}>✕</button></span>{/if}
   </div>
+  {#if hasSort && spec && filter}
+    <SortMenu options={spec.sorts!.map(sort => ({ id: sort.id, label: sort.label ?? sortLabel(spec, sort.id), disabled: sort.disabled }))} field={filter.sort} dir={filter.dir} defaultField={spec.defaultSort ?? spec.sorts![0]?.id} defaultDir={spec.defaultDir ?? "asc"}
+      onchange={(field, dir) => { filter = { ...filter!, sort: field, dir }; filterChanged(filter); }} />
+  {/if}
   {#if hasOptions}
     <span class="list-header-tools">
       <button type="button" class="icon-button list-header-options" class:active={shownActive > 0} aria-label="Sort and filter" aria-describedby={shownActive > 0 ? countDescriptionId : undefined} aria-haspopup="dialog" aria-expanded={open} bind:this={trigger} onclick={() => { open = !open; if (open) onOptionsOpen?.(); }}>
@@ -237,13 +243,9 @@
   .list-header-filter.focused { border-bottom-color: var(--accent); }
   .list-header-filter.active { border-bottom-color: var(--accent); background: color-mix(in srgb, var(--accent) 9%, transparent); color: var(--text); }
   .filter-funnel { flex: none; display: grid; place-items: center; width: 24px; height: 24px; min-height: 0; padding: 0; border: 0; background: transparent; color: inherit; pointer-events: none; }
-  .list-header-filter.collapsed .filter-funnel { pointer-events: auto; width: 44px; height: 40px; }
   .list-header-search { flex: 1 1 auto; min-width: 0; min-height: 36px; box-sizing: border-box; border: 0; border-radius: 0; background: transparent; box-shadow: none; outline: none; padding: 0; font-size: .85rem; color: var(--text); -webkit-appearance: none; appearance: none; }
   .list-header-search::placeholder { color: var(--muted); opacity: .85; }
   .list-header-search::-webkit-search-cancel-button { display: none; }
-  .list-header:has(.list-header-filter.collapsed) { background: transparent; width: auto; flex: none; }
-  .list-header-filter.collapsed { flex: 0 0 auto; border-bottom-color: transparent; padding-inline: 0; }
-  .list-header-filter.collapsed .list-header-search, .list-header-filter.collapsed .filter-count { display: none; }
   .filter-count { flex: none; display: inline-flex; align-items: center; gap: 6px; padding-inline-end: 4px; overflow: visible; font-size: .75rem; color: var(--accent); white-space: nowrap; }
   .filter-clear { min-width: 24px; min-height: 24px; padding: 0; border: 0; background: transparent; color: inherit; cursor: pointer; }
   .list-header-tools { position: relative; flex: none; }
@@ -259,6 +261,12 @@
   .list-option-controls :global(label:has(input[type="checkbox"])) { display: flex; align-items: center; gap: 8px; min-height: 36px; margin: 0; }
   .list-option-controls :global(input:not([type="checkbox"])), .list-option-controls :global(select) { min-width: 0; max-width: 100%; }
   .list-option-controls :global(.duration-inputs > label) { justify-content: flex-start; }
+  /* Phone: a compact boxed field sits in the toolbar row (back, field, sort, more); focusing it takes the whole row. */
+  @media (max-width: PHONE_MAX_WIDTH), (pointer: coarse) and (max-height: PHONE_SHORT_MAX_HEIGHT) {
+    .list-header-filter { min-width: 7rem; min-height: 40px; padding-inline: 10px; border: 1px solid color-mix(in srgb, var(--muted) 35%, transparent); border-radius: 20px; background: color-mix(in srgb, var(--muted) 10%, transparent); }
+    .list-header-filter.focused, .list-header-filter.active { border-color: var(--accent); }
+    .list-header:has(.list-header-filter.focused) > :not(.list-header-filter) { display: none; }
+  }
   .list-option-footer { display: flex; gap: 8px; justify-content: flex-end; border-top: 1px solid var(--line); padding-top: 8px; }
   @media (max-width: PHONE_MAX_WIDTH), (pointer: coarse) and (max-height: PHONE_SHORT_MAX_HEIGHT) {
     .list-option-controls :global(select), .list-option-controls :global(input:not([type="checkbox"])), .list-option-controls :global(button) { min-height: 44px; font-size: 1rem; }

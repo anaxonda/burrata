@@ -38,7 +38,7 @@ function render(props: Record<string, unknown> = {}) {
 const inBar = (root: ParentNode) => root.querySelector(".album-filter-bar")!;
 const pickSort = (root: ParentNode, id: string) => inBar(root).querySelector<HTMLElement>(`[data-sort="${id}"]`)!.click();
 const pickChip = (root: ParentNode, label: string) => [...inBar(root).querySelectorAll<HTMLButtonElement>(".fp-chip")].find(b => b.textContent === label)!.click();
-const toggleDir = (root: ParentNode) => inBar(root).querySelector<HTMLButtonElement>(".fp-dir")!.click();
+const toggleDir = (root: ParentNode) => inBar(root).querySelector<HTMLButtonElement>('.sm-dir button[aria-pressed="false"]')!.click();
 const heart = (root: ParentNode) => root.querySelector<HTMLButtonElement>(".collection-save")!;
 const moreButton = (target: HTMLElement) => target.querySelector<HTMLButtonElement>(".more-trigger")!;
 const albumMenu = () => document.querySelector<HTMLDialogElement>("dialog.album-menu");
@@ -287,7 +287,7 @@ describe("ReleaseView", () => {
     expect(target.querySelector(".track-title")?.textContent).toContain("Zulu");
     expect(target.querySelector(".current")).not.toBeNull();
     const sort = target.querySelector<HTMLSelectElement>('[aria-label="Sort tracks"]')!;
-    pickSort(target, "sourceOrder"); await settle();
+    // Original order is already the active sort here: choosing it again would flip the direction.
     expect(target.querySelector(".track-title")?.textContent).toContain("Zulu");
     pickChip(target, "3–10 min"); await settle();
     toggleDir(target); await settle();

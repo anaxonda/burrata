@@ -1438,7 +1438,7 @@ it("waits for the fullscreen panel import and keeps a pending close closed", asy
 });
 
 // The Sort & filter panel may be docked into the app header, so find it by its content rather than by page container.
-const panelWith = (text: string) => [...document.querySelectorAll<HTMLElement>(".filter-panel")].find(panel => panel.textContent?.includes(text));
+const panelWith = (text: string) => [...document.querySelectorAll<HTMLElement>(".filter-panel, .sm-popover")].find(panel => panel.textContent?.includes(text) && panel.querySelector("[data-sort]"));
 const pickSortIn = (text: string, id: string) => panelWith(text)!.querySelector<HTMLElement>(`[data-sort="${id}"]`)!.click();
 const sortOf = (text: string) => panelWith(text)?.querySelector('[data-sort][aria-checked="true"]')?.getAttribute("data-sort");
 
@@ -5031,7 +5031,7 @@ describe("saved recording navigation", () => {
     document.querySelector<HTMLButtonElement>(".open-result")!.click(); await settle();
     await openSpotifyProviderFromSharedArtist();
     await openDiscographyTab(); document.querySelector<HTMLButtonElement>(".artist-page .release-card .album-title")!.click(); await settle();
-    [...panelWith("Track number")!.querySelectorAll<HTMLButtonElement>(".fp-chip")].find(chip => chip.textContent === "3–10 min")!.click(); await settle();
+    [...document.querySelector(".filter-panel")!.querySelectorAll<HTMLButtonElement>(".fp-chip")].find(chip => chip.textContent === "3–10 min")!.click(); await settle();
     expect(document.querySelectorAll(".shared-track-list li")).toHaveLength(1);
     document.querySelector<HTMLButtonElement>(".more-trigger")!.click(); await settle(); document.querySelector<HTMLButtonElement>('dialog.album-menu [data-action="playlist"]')!.click(); await settle();
     expect(document.querySelector<HTMLInputElement>('[aria-label="Search playlist destinations"]')?.value).toBe("Save Album");
@@ -6919,7 +6919,7 @@ describe("saved recording navigation", () => {
     query.dispatchEvent(new Event("input", { bubbles: true }));
     panelExtra("Source", "YouTube").click(); await settle();
     panelSort("title").click(); await settle();
-    document.querySelector<HTMLButtonElement>('[aria-label="Descending"], [aria-label="Ascending"]')!.click(); await settle();
+    document.querySelector<HTMLButtonElement>('.sm-dir button[aria-pressed="false"]')!.click(); await settle();
     const from = document.querySelector<HTMLInputElement>('[aria-label="History from date"]')!;
     from.value = "2026-01-01";
     from.dispatchEvent(new Event("input", { bubbles: true }));
@@ -14775,12 +14775,25 @@ describe("narrow phone navigation", () => {
     await mountPhone();
     await openHome("Playlists");
     await settle();
-    expect(document.querySelector(".phone-page-list .phone-playlist-art .fallback")?.textContent).toBe("♥");
+    expect([...document.querySelectorAll(".phone-page-list .phone-playlist-art .fallback")].map(node => node.textContent)).toContain("♥");
     const rows = [...document.querySelectorAll(".phone-page-list .phone-playlist-row")];
     expect(rows.length).toBeGreaterThan(1);
     // Every saved playlist with tracks shows its collage, not a bare text row.
     expect(document.querySelector(".phone-page-list .phone-playlist-art img")).not.toBeNull();
     expect(mocks.call).toHaveBeenCalledWith("get_playlist_artwork", expect.objectContaining({ collectionIds: expect.any(Array) }));
+  });
+
+  it("expands and collapses phone Playlists folds and persists them", async () => {
+    await mountPhone();
+    await openHome("Playlists");
+    await settle();
+    const group = document.querySelector<HTMLDetailsElement>(".phone-playlists-page details.phone-source-group[data-fold]")!;
+    expect(group).not.toBeNull();
+    const before = group.open;
+    group.querySelector<HTMLElement>("summary")!.click(); await settle();
+    expect(group.open).toBe(!before);
+    group.querySelector<HTMLElement>("summary")!.click(); await settle();
+    expect(group.open).toBe(before);
   });
 
   it("shows the shared list header on the phone: search field plus one sort and filter button that opens a sheet without the query", async () => {
@@ -14791,12 +14804,13 @@ describe("narrow phone navigation", () => {
     const header = document.querySelector('main .phone-list-filter-with-actions [data-testid="list-header"]')!;
     expect(header).not.toBeNull();
     expect(header.querySelector<HTMLInputElement>('input[type="search"]')?.placeholder).toBe("Filter 1 track…");
+    expect(header.querySelector(".sort-menu-button")).not.toBeNull();
     header.querySelector<HTMLButtonElement>('button[aria-label="Sort and filter"]')!.click();
     await tick();
     const sheet = document.querySelector("dialog.phone-sheet")!;
     expect(sheet).not.toBeNull();
     expect(sheet.querySelector('input[type="search"]')).toBeNull();
-    expect(sheet.querySelector('[aria-label="Sort by"]')).not.toBeNull();
+    expect(sheet.querySelector('[aria-label="Sort by"]')).toBeNull();
   });
 
   it("preserves desktop Tracks and Back to Search when the window narrows", async () => {
