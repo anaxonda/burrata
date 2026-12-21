@@ -397,7 +397,7 @@ where
 }
 
 /// Start the lazy driver. `targets()` lists the rows that want a display
-/// artist (current first, then the next few); `apply(id, resolution)`
+/// artist (current first, then the next few); `apply(target, resolution)`
 /// overlays a result on the owner's queue and returns whether it changed.
 /// Results and misses persist in the provider cache, so a restart or a queue
 /// rebuilt from stored manifests regains the overlay without a lookup.
@@ -405,7 +405,7 @@ pub fn start(
     store: Arc<Store>,
     discovery: Arc<crate::discovery::DiscoveryService>,
     targets: Arc<dyn Fn() -> Vec<Target> + Send + Sync>,
-    apply: Arc<dyn Fn(&str, &Resolution) -> bool + Send + Sync>,
+    apply: Arc<dyn Fn(&Target, &Resolution) -> bool + Send + Sync>,
 ) {
     burrata_core::rt::spawn(async move {
         tokio::time::sleep(Duration::from_secs(5)).await;
@@ -420,7 +420,7 @@ pub fn start(
                     .flatten();
                 match known {
                     Some(Some(resolution)) => {
-                        apply(&target.id, &resolution);
+                        apply(&target, &resolution);
                     }
                     Some(None) => {}
                     None => {
@@ -429,7 +429,7 @@ pub fn start(
                         }
                         if let Some(resolution) = resolve_cached(&store, &discovery, &target).await
                         {
-                            apply(&target.id, &resolution);
+                            apply(&target, &resolution);
                         }
                         looked_up = true;
                         break;
