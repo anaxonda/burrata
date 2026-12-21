@@ -157,7 +157,7 @@ it("reports a fixed membership failure and retries the active Local selection", 
     return { tracks: [titled[0], tagged[0]], total: 2 };
   });
   const { target } = await render({ entitySource: "__saved__" }, rows, call);
-  expect(target.querySelector('[role="alert"]')?.textContent).toBe("Could not check saved library membership.");
+  expect(target.querySelector('[role="alert"] .page-error-message')?.textContent).toBe("Could not check saved library membership.");
   expect(target.textContent).not.toContain("fixture-private-sentinel");
   expect(target.textContent).not.toContain("/home/synthetic/private/library.db");
   expect(cardNames(target)).toEqual([]);
@@ -181,7 +181,7 @@ it("keeps an active Local filter's refresh failure private and retries the base 
   expect(savedReads).toBe(1);
   window.dispatchEvent(new Event("library-changed"));
   await settle();
-  expect(target.querySelector('[role="alert"]')?.textContent).toBe("Could not load composers.");
+  expect(target.querySelector('[role="alert"] .page-error-message')?.textContent).toBe("Could not load composers.");
   expect(target.textContent).not.toContain("fixture-private-sentinel");
   expect(target.textContent).not.toContain("/home/synthetic/private/library.db");
   expect(savedReads).toBe(1);

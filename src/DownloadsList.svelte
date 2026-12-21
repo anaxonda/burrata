@@ -1,4 +1,5 @@
 <script lang="ts">
+  import PageError from "./PageError.svelte";
   import EmptyState from "./EmptyState.svelte";
   import MenuIcon from "./MenuIcon.svelte";
   // The Downloads page: a normal track list. Every row is a track with its download status. Search, filters and
@@ -203,20 +204,18 @@
 </script>
 
 <section class="downloads-list" aria-label="Downloads">
-  {#snippet downloadTools()}
-    {#if onSavedSearches}<button type="button" onclick={onSavedSearches}>Saved Soulseek searches…</button>{/if}
-    <button type="button" class="clean-unavailable" onclick={() => void cleanUnavailable()}>Remove deleted or unavailable</button>
-  {/snippet}
-  <ListHeader dock bind:value={query} listName="Downloads" spec={filterSpec} bind:filter={filterState} resultCount={rows.length} totalCount={Math.max(total, rows.length)} noun="download" sourceControls={downloadTools} />
+  <ListHeader dock bind:value={query} listName="Downloads" spec={filterSpec} bind:filter={filterState} resultCount={rows.length} totalCount={Math.max(total, rows.length)} noun="download" />
   <ListStatusLine spec={filterSpec} bind:filter={filterState} shown={rows.length} total={total > rows.length ? total : undefined} noun="download" />
 
-  {#if failure}<p class="download-list-error" role="alert">{failure}</p>{/if}
+  {#if failure}<PageError message={failure} onRetry={() => void load()} />{/if}
   {#if message}<p class="download-list-note" role="status">{message}</p>{/if}
 
   <div class="download-list-bar">
     <ListCount shown={rows.length} total={total > items.length ? total : undefined} noun="download" spec={filterSpec} filter={filterState} class="download-list-count" />
     <button type="button" onclick={() => { selecting = !selecting; if (!selecting) selected = new Set(); }}>{selecting ? "Done selecting" : "Select"}</button>
     <button type="button" onclick={() => void load()} disabled={loading}>Refresh</button>
+    {#if onSavedSearches}<button type="button" onclick={onSavedSearches}>Saved Soulseek searches…</button>{/if}
+    <button type="button" class="clean-unavailable" onclick={() => void cleanUnavailable()}>Remove deleted or unavailable</button>
   </div>
   {#if selecting}
     <SelectionBar count={chosen.length} hint="Select downloads" onCancel={() => { selecting = false; selected = new Set(); }} actions={{
@@ -271,9 +270,8 @@
   .downloads-list { width: 100%; box-sizing: border-box; display: grid; gap: 8px; padding: 8px 12px; align-content: start; flex: none; }
   /* `main` is overflow:hidden, so the page must own its scroll (it did not on Android, where nothing else scrolls it). */
   :global(main:has(> .downloads-list)) { overflow-y: auto; overflow-x: hidden; -webkit-overflow-scrolling: touch; }
-  .download-list-bar { display: flex; align-items: center; gap: 8px; }
+  .download-list-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
   :global(.download-list-count) { flex: 1; }
-  .download-list-error { color: #d14; font-size: 12px; margin: 0; }
   .download-list-note { color: var(--muted); font-size: 12px; margin: 0; }
   .download-rows { display: grid; gap: 2px; margin: 0; padding: 0; list-style: none; }
   .download-row-status { font-size: 12px; font-weight: 600; }

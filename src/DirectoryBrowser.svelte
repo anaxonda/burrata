@@ -1,5 +1,6 @@
 <script module lang="ts">
   import MenuIcon from "./MenuIcon.svelte";
+  import PageError from "./PageError.svelte";
   import type { SortDirection, TrackSortField } from "./lib/track-sort";
   import { grantAndroidMusicFolder, androidFolderPickerAvailable } from "./lib/android-folder";
   import { parseDurationBound } from "./lib/track-sort";
@@ -626,7 +627,7 @@
   </div>{/if}
   {#if indexStatus?.state === "indexing" && indexStatus.total > 0}<p class="directory-scan-note directory-index-status" role="status">Indexing {indexStatus.done} of {indexStatus.total}…</p>{:else if indexStatus && indexStatus.state !== "indexing" && indexStatus.failed > 0}<p class="directory-scan-note directory-index-status" role="status">{indexStatus.failed} {indexStatus.failed === 1 ? "file" : "files"} in this folder could not be read.</p>{/if}
 
-  {#if error}<p class="directory-error" role="alert">{error}</p>{/if}
+  {#if error}<PageError message={error} onRetry={() => void loadRoots()} />{/if}
   {#if scan?.state === "running"}<div class="directory-scan-status" role="status"><span>{formatScanProgress(scan)}</span><button type="button" onclick={() => void cancelScan()}>Cancel scan</button></div>{/if}
   {#if scanError}<p class="directory-scan-note" role={scan?.state === "failed" ? "alert" : "status"}>{scanError}</p>{/if}
 
@@ -636,7 +637,7 @@
     <ListHeader dock bind:value={query} ariaLabel="Filter directory tracks" listName="this folder" resultCount={displayedFiles.length} totalCount={page ? Math.max(page.total, displayedFiles.length) : undefined} noun="track" oninput={filterChanged} spec={filterSpec} bind:filter={() => filterView, setFilterView} />
     <ListStatusLine spec={filterSpec} filter={filterView} shown={0} onReset={setFilterView} hideCount />
     {#if availabilityState === "pending"}<p class="directory-sort-availability" role="status">Checking sort fields across this folder…</p>{:else if availabilityError}<p class="directory-sort-availability" role="status">{availabilityError}</p>{/if}
-    {#if durationProblem}<p class="directory-error" role="alert">{durationProblem}</p>{/if}
+    {#if durationProblem}<PageError message={durationProblem} />{/if}
     {#if loadingPage}<p class="directory-loading" role="status">Loading folder…</p>
     {:else if page}
       {#if phone}{@render phoneBody()}{:else}

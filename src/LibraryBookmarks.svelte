@@ -1,4 +1,6 @@
 <script lang="ts">
+  import EmptyState from "./EmptyState.svelte";
+  import PageError from "./PageError.svelte";
   import MenuIcon from "./MenuIcon.svelte";
 import ListStatusLine from "./ListStatusLine.svelte";
   import { loadState, type ListFilterSpec, type ListFilterState } from "./lib/list-filters";
@@ -134,10 +136,10 @@ import ListStatusLine from "./ListStatusLine.svelte";
     <small>{visible.length === items.length ? `${items.length} of ${total}` : `${visible.length} shown · ${items.length} of ${total} loaded`} bookmarks</small>
   </div>
   <ListStatusLine spec={filterSpec} bind:filter={filterState} shown={visible.length} total={items.length} noun="bookmark" />
-  {#if error}<p role="alert">{error}</p><button onclick={() => void load(query)}>Retry</button>{/if}
+  {#if error}<PageError message={error} onRetry={() => void load(query)} />{/if}
   {#if loading && !items.length}<p role="status">Loading bookmarks…</p>{/if}
   {#if !loading && !error && !visible.length}
-    <p>{query.trim() || filterState.sources.length || entitySource ? "No bookmarks match this filter." : "No bookmarks yet. Right-click the seek bar while a track plays to add one."}</p>
+    {#if query.trim() || filterState.sources.length || entitySource}<EmptyState icon="search" title="No bookmarks match this filter" />{:else}<EmptyState icon="note" title="No bookmarks yet" hint="Right-click the seek bar while a track plays to add one." />{/if}
   {/if}
   {#if grouped}
     <ul class="bookmark-groups">

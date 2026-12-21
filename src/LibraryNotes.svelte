@@ -1,4 +1,6 @@
 <script lang="ts">
+  import EmptyState from "./EmptyState.svelte";
+  import PageError from "./PageError.svelte";
   import { autoPage } from "./lib/auto-page";
   import { onMount, type Snippet } from "svelte";
   import NoteBody from "./NoteBody.svelte";
@@ -73,10 +75,10 @@
     <small>{items.length} of {total} notes</small>
   </div>
   <ListStatusLine spec={SPEC} bind:filter={filterState} shown={total} noun="note" />
-  {#if error}<p role="alert">{error}</p><button onclick={() => void load()}>Retry</button>{/if}
+  {#if error}<PageError message={error} onRetry={() => void load()} />{/if}
   {#if loading && !items.length}<p role="status">Loading notes…</p>{/if}
   {#if !loading && !error && !items.length}
-    <p>{query.trim() || kind ? "No notes match this filter." : "No notes yet. Use a track's ⋯ menu and choose Add note…"}</p>
+    {#if query.trim() || kind}<EmptyState icon="search" title="No notes match this filter" />{:else}<EmptyState icon="note" title="No notes yet" hint="Use a track's ⋯ menu and choose Add note…" />{/if}
   {/if}
   <ul>
     {#each items as note (note.id)}

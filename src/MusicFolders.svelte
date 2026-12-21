@@ -2,6 +2,7 @@
   // The one list of music folders for every platform: desktop folder picker, Android system picker (a folder
   // grant), or a typed path on a headless host. Removing a folder keeps the tracks already in the library.
   import { onMount } from "svelte";
+  import PageError from "./PageError.svelte";
   import { supports } from "./lib/api";
   import { androidFolderPickerAvailable, grantAndroidMusicFolder } from "./lib/android-folder";
   type Root = { id: string; name: string; path?: string; kind?: string };
@@ -62,7 +63,7 @@
       <button type="submit" class="primary" disabled={busy || !typedPath.trim()}>Add</button>
     </form>
   {/if}
-  {#if error}<p role="alert" class="music-folders-error">{error}</p>{/if}
+  {#if error}<PageError message={error} />{/if}
 </div>
 
 <style>

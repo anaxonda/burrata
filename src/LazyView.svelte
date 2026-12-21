@@ -1,6 +1,7 @@
 <script lang="ts">
   import { untrack } from "svelte";
   import type { Component, Snippet } from "svelte";
+  import PageError from "./PageError.svelte";
 
   type Props = {
     loader: () => Promise<Component<any>>;
@@ -41,10 +42,7 @@
           <View bind:this={instance} {...volatileProps} {...componentProps} />
           {#snippet failed(_error, reset)}
             {@render pendingActions?.()}
-            <div class="lazy-view-error" role="alert">
-              <span>{renderErrorLabel} ·</span>
-              <button type="button" onclick={reset}>Retry</button>
-            </div>
+            <PageError message={`${renderErrorLabel}.`} onRetry={reset} />
           {/snippet}
         </svelte:boundary>
       {:else}
@@ -52,10 +50,7 @@
       {/if}
     {:catch}
       {@render pendingActions?.()}
-      <div class="lazy-view-error" role="alert">
-        <span>Could not load {label}.</span>
-        <button type="button" onclick={retry}>Retry</button>
-      </div>
+      <PageError message={`Could not load ${label}.`} onRetry={retry} />
     {/await}
   {:else}
     {@render pendingActions?.()}
@@ -64,6 +59,5 @@
 {/key}
 
 <style>
-  .lazy-view-status, .lazy-view-error { padding: 1rem; }
-  .lazy-view-error { display: flex; align-items: center; gap: .75rem; }
+  .lazy-view-status { padding: 1rem; }
 </style>

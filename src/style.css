@@ -546,7 +546,7 @@ h3 {
 }
 /* The one inline notice (Notice.svelte): muted, single line, red when it is an error. */
 .notice { margin: .35rem 0; color: var(--muted); font-size: .85rem; line-height: 1.45; overflow-wrap: anywhere; }
-.notice.error { color: var(--danger); }
+.notice.error { color: var(--text); margin: .5rem 0; padding: 8px 12px; border: 1px solid color-mix(in srgb, var(--danger) 40%, var(--line)); border-left-width: 3px; border-radius: 8px; background: color-mix(in srgb, var(--danger) 9%, var(--surface)); }
 .notice button { margin-left: .5rem; }
 .banner.notice {
   color: var(--accent);

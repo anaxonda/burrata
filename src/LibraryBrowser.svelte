@@ -1,4 +1,5 @@
 <script lang="ts">
+  import EmptyState from "./EmptyState.svelte";
   import Tabs from "./Tabs.svelte";
   import { gridCardPrefs } from "./lib/grid-card-prefs.svelte";
   /** The profile a tap on an artist family opens: explicitly saved first, then the one with the most saved tracks. */
@@ -585,7 +586,7 @@
     {#if trackActionError}<p role="alert">{trackActionError}</p>{/if}
     {#if trackActionPending}<p role="status">Loading all matching saved tracks before {trackActionPending === 'play' ? 'playback' : 'queueing'}…</p>{/if}
     {#if loading}<p role="status">Loading saved music…</p>{/if}
-    {#if !loading && !error && !total}<p>{combinationListView ? 'No credited combinations match this view.' : 'No saved music here yet.'}{#if browserState.entity && !browserState.entity.id.startsWith('artist:combination:')} Browse the catalog to find music to save.{/if}</p>{/if}
+    {#if !loading && !error && !total}<EmptyState icon="music" title={combinationListView ? 'No credited combinations match this view' : 'No saved music here yet'} hint={browserState.entity && !browserState.entity.id.startsWith('artist:combination:') ? 'Browse the catalog to find music to save.' : ''} />{/if}
   {/if}
   {#if albumDetailView}
     {@const album = browserState.entity!}
