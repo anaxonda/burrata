@@ -12374,7 +12374,8 @@ import { radioMarking } from "./lib/radio-marking.svelte";
       {/if}
       </dialog>
     {/if}
-    {#if view === "library" && !phone}
+    <!-- A guest's shared library is GuestLibrary only: the host refuses the entity and works reads behind the other views. -->
+    {#if view === "library" && !phone && !(guestLibraryPending || guestLibraryAccess)}
       <Tabs class="library-view-tabs" label="Library views" value={libraryBrowser.tab} items={LIBRARY_VIEW_SECTIONS.map(({ id, label }) => ({ id, label }))} onchange={tab => switchLibraryTab(tab as LibraryBrowserState["tab"])} />
     {/if}
     {#if autotagReviewId && currentTagJob && currentTagAsset}<section class="autotag-page"><button onclick={()=>{autotagReviewId=null;autotagReviewAsset=null;}}>← Back</button><AutotagReview job={currentTagJob} asset={currentTagAsset} onReview={(assetId,providerId)=>call<AutotagJob>("review_autotag_candidate",{assetId,providerId})} onApply={async(assetId,fieldKeys)=>{await call("apply_autotag_review",{assetId,fieldKeys});autotagReviewAsset=await call<LocalAsset|null>("get_asset_by_id",{assetId});await loadAutotagState();}} onApplyRecognition={async(assetId,fieldKeys)=>{await call("apply_recognition_review",{assetId,fieldKeys});autotagReviewAsset=await call<LocalAsset|null>("get_asset_by_id",{assetId});await loadAutotagState();}} onRepairSource={desktop()?recoverDownloadSourceTags:undefined} onRetry={async(assetId)=>{await call("retry_autotag",{assetId});await loadAutotagState();}} /></section>

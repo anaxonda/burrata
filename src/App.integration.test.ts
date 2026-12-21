@@ -8641,6 +8641,24 @@ describe("saved recording navigation", () => {
     }
   });
 
+  it("offers a shared-library guest no library views the host would refuse", async () => {
+    const { webDevice } = await import("./lib/web-device.svelte");
+    mocks.http = new HttpTransport({ guest: true, fetch: async () => Response.json({ structuredContent: { result: {} } }) });
+    webDevice.active = { player: {} as never, http: mocks.http, guest: true };
+    webDevice.me = { kind: "guest", permissions: { library: { mode: "none" }, libraryAccess: { savedLibrary: true }, searchOnline: false, playback: "none", browserPlaylists: false, savePlaylistsOnServer: false, exportPlaylists: false, editPlaylists: { mode: "none" }, saveToDevice: false, downloadOnServer: false } };
+    try {
+      const instance = mount(App, { target: document.body });
+      unmountApp = () => { void unmount(instance); };
+      await settle();
+      expect(document.querySelector('[aria-label="Guest library sources"], .guest-library')).not.toBeNull();
+      expect(document.querySelector(".library-view-tabs")).toBeNull();
+    } finally {
+      mocks.http = undefined;
+      webDevice.active = null;
+      webDevice.me = null;
+    }
+  });
+
   it("opens the party screen from the playback bar chip while a party runs", async () => {
     mocks.http = new HttpTransport({ guest: false, fetch: async () => Response.json({ structuredContent: { result: { active: true, connected: 2, guests: [], recentAdds: [] } } }) });
     const originalCall = mocks.call.getMockImplementation()!;
