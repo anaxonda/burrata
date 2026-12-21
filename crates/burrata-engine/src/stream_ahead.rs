@@ -251,6 +251,52 @@ impl Gate {
     }
 }
 
+/// FFmpeg owns its input, so there is no downloaded prefix to reopen.
+/// Summarize only PCM already decoded for the output queue. Never wait on
+/// a consumer, store raw audio, or promote this partial view to a cache hit.
+#[derive(Default)]
+pub(crate) struct QueuedPreview(Gate);
+
+impl QueuedPreview {
+    pub fn push(
+        &mut self,
+        job: &Weak<Job>,
+        reserve: &Reserve,
+        start: f64,
+        rate: u32,
+        channels: u16,
+        pcm: &[f32],
+    ) {
+        let now = Instant::now();
+        if !self.0.ready(reserve(), now) {
+            return;
+        }
+        let Some(demand) = DEMAND.get() else { return };
+        if !demand
+            .leases
+            .try_lock()
+            .is_ok_and(|leases| leases.values().any(|expiry| *expiry > now))
+        {
+            return;
+        }
+        let Some(job) = job.upgrade() else { return };
+        if start >= job.duration {
+            return;
+        }
+        let Ok(mut slot) = job.preview.try_lock() else {
+            return;
+        };
+        let preview = slot.get_or_insert_with(|| Preview {
+            bins: vec![None; STREAM_WAVEFORM_BINS],
+            beat_grid: None,
+            complete: false,
+        });
+        if !preview.complete {
+            accumulate_waveform(&mut preview.bins, job.duration, start, rate, channels, pcm);
+        }
+    }
+}
+
 #[derive(Clone)]
 struct Owner {
     job: Weak<Job>,
