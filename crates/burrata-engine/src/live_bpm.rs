@@ -66,7 +66,8 @@ pub fn estimate_with_policy(
 
     let envelope = multiband_onsets(pcm, sample_rate, channel_count, frame_size);
     let frame_seconds = frame_size as f64 / f64::from(sample_rate);
-    let (bpm, confidence, related_tempo_alternative_bpm) = stable_tempo(&envelope, frame_seconds, octave_policy)?;
+    let (bpm, confidence, related_tempo_alternative_bpm) =
+        stable_tempo(&envelope, frame_seconds, octave_policy)?;
     let phase = burrata_tempo::phase::fold_beat_phase(&envelope, frame_seconds, bpm);
     Some(LiveBpmEstimate {
         bpm,
@@ -637,7 +638,11 @@ mod tests {
         for b in 0..total_beats {
             let start = (b as f64 * beat) as usize;
             if b % kick_every == 0 {
-                let amp = if (b / kick_every) % 2 == 0 { 0.6 * accent } else { 0.6 };
+                let amp = if (b / kick_every) % 2 == 0 {
+                    0.6 * accent
+                } else {
+                    0.6
+                };
                 add(start, amp, 60., 1500, 30.);
             }
             if hats {
