@@ -499,7 +499,7 @@ Set the download daemon's music directory to the existing music library before e
 ## Native stream waveform diagnostics (2026-12-21)
 
 - When a successful `get_playback_waveform` snapshot has no `ahead`, its optional `aheadReason` reports `not-eligible` (no registered job, including radio, HLS and CENC, or a nonzero range start), `duration-mismatch` (at least one second), `disabled`, `no-demand`, `pending` (eligible but no preview published yet), or `unavailable` (internal state inaccessible or the optional FFmpeg pass failed before a preview). The observed waveform's `reason` still describes consumed audio only. A published preview takes precedence, even after demand expires.
-- FFmpeg playback publishes queued peaks immediately when demand and reserve allow. For finite Opus/WebM or AAC/MP4 starting at zero, one additional sequential read of the resolved input (up to 64 MiB) can fill later bins and a provisional beat grid. Only a successful whole-track decode and analysis can mark the preview complete and populate the recording cache. A failed pass leaves the queued and provisional peaks available.
+- FFmpeg playback publishes queued peaks immediately when demand and reserve allow. For finite Opus/WebM or AAC/MP4 at any playback position, one additional sequential read of the resolved input (up to 64 MiB) can fill later bins and a provisional beat grid. Only a successful whole-track decode and analysis can mark the preview complete and populate the recording cache. A failed pass leaves the queued and provisional peaks available.
 - The API cannot distinguish queued peaks alone from an active whole-track pass. A route and pass status would help diagnose missing beats without logging media URLs. A non-seekable FFmpeg pipe requires streamable MP4 metadata. A tail-indexed MP4 may leave only queued peaks, with no second fetch.
 
 | Native playback route | Whole-track look-ahead on a cache miss |
@@ -511,3 +511,20 @@ Set the download daemon's music directory to the existing music library before e
 | Radio, HLS or encrypted MP4 | No job or queued preview. Successful snapshots report `not-eligible`. |
 
 - The handler uses the current generation and 1,200 observed bins regardless of requested `generation` and `binCount`. Compare the returned generation with playback and use the returned array lengths. Preview bins have their own scale.
+
+### Seek and resume diagnostics
+
+Playback position and waveform range start are distinct. Request the whole song with `startSeconds: 0`, even when listening from 114 s. Seeking changes the output generation. The same analysis follows the new queue and keeps song-relative times.
+
+On a cache miss with analysis enabled and demand active, the following cases lack whole-track look-ahead. A queued or partial preview suppresses `aheadReason`.
+
+| Source or condition | Result without a preview |
+|---|---|
+| Candidate outside YouTube, SoundCloud, Bandcamp and Monochrome (including Subsonic, Jellyfin and local files), missing durable source identity, radio, HLS, encrypted playback or playback range | `not-eligible` |
+| Unknown duration, under 8 s or over 900 s | `not-eligible` |
+| Desktop remote mode using client speakers, including daemon transcodes | No local analysis registration. Waveform requests go to the server. A host without native playback returns null, with no reason. Server speakers use the server's own playback state. |
+| FFmpeg known size over 64 MiB | `pending` until attempted, then `unavailable` |
+| Unsupported FFmpeg hints or format, missing length, or fallback after opening a playback download | `pending` can persist |
+| Symphonia missing length, over 8 GiB, or a file prefix that never fills | `pending` can persist |
+
+The API lacks a reason for an unsupported route or a size limit. It also cannot distinguish an absent client waveform from an unrelated server playback snapshot in remote mode.
