@@ -418,7 +418,7 @@ export const DESKTOP_ONLY_BY_REASON: Readonly<Record<string, readonly string[]>>
     "consume_import_drop", "create_youtube_handoff_pairing_code", "get_mpv_status", "migrate_native_playback",
     "open_in_file_manager", "open_in_mpv", "register_browser_host", "seed_subsonic", "set_now_playing_fullscreen",
     "take_launch_spotify_link", "unregister_browser_host",
-    "open_monochrome_verification",
+    "get_monochrome_verification", "open_monochrome_verification",
   ],
   "test and automation hooks of the desktop app": [
     "automation_identify_complete", "automation_layout_complete", "automation_playback_complete",

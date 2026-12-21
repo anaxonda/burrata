@@ -310,6 +310,8 @@ import { ObservedWaveformCache, prepareObservedWaveformBinding, type PreparedObs
   const loadPlaylistSync = () => import("./PlaylistSync.svelte").then(module => module.default);
   import PortablePlaylist from "./PortablePlaylist.svelte";
   import PortableHistory from "./PortableHistory.svelte";
+  import MonochromeSession from "./MonochromeSession.svelte";
+  import { claimMonochromeNotice, resetMonochromeNotice } from "./lib/monochrome-notice";
   import SettingRow from "./SettingRow.svelte";
   import FolderField from "./FolderField.svelte";
   import DownloadDestination from "./DownloadDestination.svelte";
@@ -1133,6 +1135,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
     };
   });
   let settingsCategory = $state<SettingsCategory>("general");
+  let monochromeRevision = $state(0);
   /** Phone Settings: true shows the category list; opening a category (tap, search, deep link) sets it false and Back returns to the list. */
   let settingsHome = $state(true);
   $effect(() => { if (view !== "settings") settingsHome = true; });
@@ -10612,9 +10615,12 @@ import { radioMarking } from "./lib/radio-marking.svelte";
         }).catch(() => {});
       });
       register<{reason?: string}>("monochrome-check-needed", () => {
-        if (settings.monochromeLosslessEnabled) setNotice("Monochrome needs a quick check.", "persistent", "monochromeCheck");
+        monochromeRevision += 1;
+        if (settings.monochromeLosslessEnabled && claimMonochromeNotice()) setNotice("Monochrome needs a quick check.", "persistent", "monochromeCheck");
       });
       register<{verified?: boolean}>("monochrome-verification-changed", event => {
+        monochromeRevision += 1;
+        if (event?.verified) resetMonochromeNotice();
         if (noticeState.owner === "monochromeCheck") setNotice(event?.verified ? "Monochrome check done. Lossless playback is ready." : "");
       });
       register<{trackId:string;title:string;provider:string}>("playback-source-ready", result => {
@@ -12572,7 +12578,8 @@ import { radioMarking } from "./lib/radio-marking.svelte";
             fallback={settings.streamingFallbackSources ?? ["youtube", "soundcloud", "bandcamp"]}
             sources={[{id:"youtube",name:"YouTube"},{id:"soundcloud",name:"SoundCloud"},{id:"bandcamp",name:"Bandcamp",canLead:false,note:"Fallback only"},{id:"monochrome",name:"Monochrome",note:"Needs a strong recording match"}]}
             onchange={(primary, enabled, sources) => void saveSourceOrder("streaming", primary, enabled, sources)} />
-          <SettingRow label="Monochrome (lossless)" hint={supports("open_monochrome_verification") ? "Plays Monochrome in lossless quality when available. If Monochrome asks for a quick check, Burrata shows a notice; meanwhile the song plays from your next source." : "Plays Monochrome in lossless quality when available. If Monochrome asks for a quick check, it can only be done in the Burrata desktop app; meanwhile the song plays from your next source."}><input type="checkbox" class="setting-switch" id="monochrome-lossless-setting" aria-label="Monochrome lossless" checked={settings.monochromeLosslessEnabled === true} onchange={(event) => { settings.monochromeLosslessEnabled = event.currentTarget.checked; void saveSettingsFields(["monochromeLosslessEnabled"], "Monochrome lossless preference saved."); }} /></SettingRow>
+          <SettingRow label="Monochrome (lossless)" hint={supports("open_monochrome_verification") ? "Plays Monochrome in lossless quality when available. If Monochrome asks for a quick check, Burrata shows a notice; meanwhile the song plays from your next source." : "Plays Monochrome in lossless quality when available. If Monochrome asks for a quick check, it can only be done in the Burrata desktop app; meanwhile the song plays from your next source."}><input type="checkbox" class="setting-switch" id="monochrome-lossless-setting" aria-label="Monochrome lossless" checked={settings.monochromeLosslessEnabled === true} onchange={(event) => { settings.monochromeLosslessEnabled = event.currentTarget.checked; resetMonochromeNotice(); void saveSettingsFields(["monochromeLosslessEnabled"], "Monochrome lossless preference saved."); }} /></SettingRow>
+          {#if settings.monochromeLosslessEnabled && supports("open_monochrome_verification")}<MonochromeSession {call} revision={monochromeRevision} />{/if}
         </SettingsDisclosure>
         <SettingsDisclosure headingId="audio-quality-settings-title" title="Audio quality">
           <p class="settings-group-hint">What to play when a source offers several qualities. The playing track’s info says when it had to be lower.</p>
