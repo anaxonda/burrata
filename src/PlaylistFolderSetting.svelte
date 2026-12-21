@@ -45,5 +45,5 @@
 
 <style>
   .playlist-folder-setting { display: grid; gap: 6px; justify-items: start; }
-  .playlist-folder-setting p { margin: 0; color: var(--muted); }
+  .playlist-folder-setting p { margin: 0; color: var(--muted); font-size: 12px; line-height: 1.5; }
 </style>
