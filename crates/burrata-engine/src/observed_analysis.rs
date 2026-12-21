@@ -73,7 +73,8 @@ pub fn resource_for(track: &Track, candidate: Option<&Candidate>) -> Option<Anal
     // Only a resolver-provided durable audio identity qualifies. A catalog
     // recording ID alone cannot distinguish different acquired performances.
     let candidate = candidate?;
-    if track.playback_range.is_some()
+    if track.provider == "radio"
+        || track.playback_range.is_some()
         || !matches!(
             candidate.provider.as_str(),
             "youtube" | "soundcloud" | "bandcamp" | "monochrome"

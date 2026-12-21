@@ -2440,16 +2440,19 @@ fn start_playback_with_reserve_policy_and_gain(
         .store(paused, Ordering::Release);
     decoder_session.schedule_ahead(None);
     let active_generation = Arc::new(AtomicU64::new(generation));
-    let ahead = tap.ahead.pending(generation).map(|job| {
-        let reserve = decoder_session.stream_stats.playback_reserve(
-            generation,
-            active_generation.clone(),
-            samples.clone(),
-            buffering.clone(),
-            u64::from(output_rate) * u64::from(output_channels),
-        );
-        (job, reserve)
-    });
+    let ahead = tap
+        .ahead
+        .pending_for_source(generation, &source)
+        .map(|job| {
+            let reserve = decoder_session.stream_stats.playback_reserve(
+                generation,
+                active_generation.clone(),
+                samples.clone(),
+                buffering.clone(),
+                u64::from(output_rate) * u64::from(output_channels),
+            );
+            (job, reserve)
+        });
     *decoder_session
         .ahead
         .lock()
@@ -2683,16 +2686,19 @@ fn append_source(
         normalization_plan: shared_normalization_plan,
     });
     let decoder_session = Arc::new(DecoderSession::default());
-    let ahead = tap.ahead.pending(generation).map(|job| {
-        let reserve = decoder_session.stream_stats.playback_reserve(
-            generation,
-            active_generation.clone(),
-            samples_played.clone(),
-            buffering.clone(),
-            u64::from(output_rate) * u64::from(output_channels),
-        );
-        (job, reserve)
-    });
+    let ahead = tap
+        .ahead
+        .pending_for_source(generation, &source)
+        .map(|job| {
+            let reserve = decoder_session.stream_stats.playback_reserve(
+                generation,
+                active_generation.clone(),
+                samples_played.clone(),
+                buffering.clone(),
+                u64::from(output_rate) * u64::from(output_channels),
+            );
+            (job, reserve)
+        });
     *decoder_session
         .ahead
         .lock()
@@ -6340,6 +6346,77 @@ pub(crate) mod tests {
             phase(kind_name, "case_done");
         }
         phase("all", "child_done");
+    }
+
+    #[tokio::test]
+    async fn stream_ahead_excludes_radio_hls_and_encrypted_before_scheduling() {
+        use burrata_core::models::{Candidate, Track};
+        let dir = tempfile::tempdir().unwrap();
+        let manager = crate::observed_analysis::ObservedAnalysis::new(Arc::new(
+            crate::open_test_store(&dir.path().join("library.sqlite")).unwrap(),
+        ));
+        for (generation, case) in ["playlist", "mime", "encrypted", "radio"]
+            .into_iter()
+            .enumerate()
+        {
+            let generation = generation as u64 + 1;
+            let tap = crate::pcm_tap::PcmTap::new();
+            let track = Track {
+                id: "fixture".into(),
+                provider: if case == "radio" { "radio" } else { "youtube" }.into(),
+                ..Default::default()
+            };
+            let candidate = Candidate {
+                id: track.id.clone(),
+                provider: "youtube".into(),
+                ..Default::default()
+            };
+            manager.begin(tap.clone(), generation, &track, Some(&candidate), 32., 0.);
+            let mut source = AudioSource {
+                input: "https://media.invalid/track".into(),
+                ffmpeg: "ffmpeg".into(),
+                headers: vec![],
+                cenc: None,
+                decoder_hint: Some(AudioSourceDecoderHint {
+                    mime_type: Some("audio/mp4".into()),
+                    codec: Some("aac".into()),
+                    duration_seconds: Some(32.),
+                    content_length: Some(1024),
+                    has_video: false,
+                    decode_policy: AudioSourceDecodePolicy::Automatic,
+                    decoder_fingerprint: None,
+                }),
+            };
+            match case {
+                "playlist" => source.input.push_str(".M3U8?variant=1"),
+                "mime" => {
+                    source.decoder_hint.as_mut().unwrap().mime_type =
+                        Some("application/x-mpegURL".into())
+                }
+                "encrypted" => {
+                    source.cenc = Some(EncryptedMp4Audio::new(
+                        CencDecryptionKey::from_hex("0123456789abcdef0123456789abcdef").unwrap(),
+                    ))
+                }
+                _ => {}
+            }
+            assert!(
+                tap.ahead.pending_for_source(generation, &source).is_none(),
+                "{case}"
+            );
+            assert!(tap.ahead.pending(generation).is_none(), "{case}");
+            let mut writer = tap.writer(generation, 48000, 2);
+            for i in 1..=9600 {
+                writer.push_with_position(0.25, Some(i as f64 / 96000.));
+            }
+            let mut result = tap.waveform_snapshot(generation, 32., 200).unwrap();
+            tap.ahead.attach(&mut result, 0.);
+            assert_eq!(
+                serde_json::to_value(result).unwrap()["aheadReason"],
+                "not-eligible",
+                "{case}"
+            );
+        }
     }
 
     #[cfg(all(target_os = "linux", not(feature = "experimental-opus")))]

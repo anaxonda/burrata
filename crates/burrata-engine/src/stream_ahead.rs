@@ -197,6 +197,30 @@ impl Slots {
             preview: Mutex::new(preview),
         }));
     }
+    pub fn pending_for_source(
+        &self,
+        generation: u64,
+        source: &crate::native_output::AudioSource,
+    ) -> Option<Weak<Job>> {
+        // Both queued PCM and the independent reader need this handle.
+        // Revoke registration too so snapshots cannot report pending forever.
+        if source.cenc.is_some()
+            || source.input.to_ascii_lowercase().contains(".m3u8")
+            || source
+                .decoder_hint
+                .as_ref()
+                .and_then(|hint| hint.mime_type.as_deref())
+                .is_some_and(|mime| mime.to_ascii_lowercase().contains("mpegurl"))
+        {
+            self.0
+                .lock()
+                .ok()?
+                .retain(|job| job.generation != generation);
+            return None;
+        }
+        self.pending(generation)
+    }
+
     pub fn pending(&self, generation: u64) -> Option<Weak<Job>> {
         let slots = self.0.lock().ok()?;
         let job = slots.iter().find(|s| s.generation == generation)?;
