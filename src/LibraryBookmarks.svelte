@@ -110,7 +110,7 @@ import ListStatusLine from "./ListStatusLine.svelte";
       subtitle={[showTrack ? trackLabel(bookmark) : "", note && !open ? note : ""].filter(Boolean).join(" · ")}
       label={`Play ${bookmark.track?.title ?? "recording"} from ${bookmark.name} at ${formatSeekTime(bookmark.positionSeconds)}`} onclick={() => void onPlayBookmark(bookmark)}
       onmenu={onSaveBookmark ? point => { menu = { bookmark, x: point.x, y: point.y }; } : undefined} menuLabel={`Actions for ${bookmark.name}`}>
-      {#snippet trailing()}{#if note}<button type="button" class="note-toggle" aria-expanded={open} aria-label={`${open ? "Hide" : "Show"} the note for ${bookmark.name}`} title={open ? "Hide note" : "Show full note"} onclick={() => toggleNote(bookmark.id)}>{open ? "▴" : "▾"}</button>{/if}{/snippet}
+      {#snippet trailing()}{#if note}<button type="button" class="note-toggle" aria-expanded={open} aria-label={`${open ? "Hide" : "Show"} the note for ${bookmark.name}`} title={open ? "Hide note" : "Show full note"} onclick={() => toggleNote(bookmark.id)}><svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true" class:open><path d="M3.5 6l4.5 4.5L12.5 6" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" /></svg></button>{:else}<span class="note-toggle-slot" aria-hidden="true"></span>{/if}{/snippet}
     </ListRow>
     {#if note && open}<p class="bookmark-note-full">{bookmark.note}</p>{/if}
   </li>
@@ -175,6 +175,11 @@ import ListStatusLine from "./ListStatusLine.svelte";
   .bookmark-item{display:block;min-width:0;list-style:none}
   .note-toggle{flex:none;width:44px;height:44px;padding:0;border:0;border-radius:50%;background:transparent;color:var(--muted);cursor:pointer}
   .note-toggle:hover{color:var(--accent)}
+  .note-toggle svg{transition:transform .15s}
+  .note-toggle svg.open{transform:rotate(180deg)}
+  /* Rows without a note keep the toggle's width so the times line up down the list. */
+  .note-toggle-slot{flex:none;width:44px;height:44px}
+  .bookmark-item :global(.phone-row-title){white-space:normal;display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:2;line-clamp:2}
   /* Phone: wrap names, notes and track labels instead of truncating them; keep the note toggle a real touch target. */
   @media (max-width: PHONE_MAX_WIDTH){
     .bookmark-group header{flex-wrap:wrap}

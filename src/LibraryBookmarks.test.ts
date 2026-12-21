@@ -70,6 +70,10 @@ it("shows compact one-line rows, filters by source, sorts, switches to a flat li
   chorus.querySelector<HTMLButtonElement>(".note-toggle")!.click();
   await settle();
   expect(chorus.querySelector(".bookmark-note-full")?.textContent).toBe("Line one\nLine two");
+  // Every row keeps the toggle's width (a spacer when there is no note), so times line up; the toggle is an icon, not a ▾ glyph.
+  expect(chorus.querySelector(".note-toggle")?.textContent?.trim()).toBe("");
+  expect(chorus.querySelector(".note-toggle svg")).not.toBeNull();
+  expect(document.querySelectorAll(".bookmark-item").length).toBe(document.querySelectorAll(".note-toggle, .note-toggle-slot").length);
   await click(".fp-chip", "YouTube");
   expect(names()).toEqual(["Chorus"]);
   document.querySelector<HTMLButtonElement>(".bookmark-row .phone-row-main")!.click();
