@@ -6427,17 +6427,31 @@ pub(crate) mod tests {
     #[cfg(all(target_os = "linux", not(feature = "experimental-opus")))]
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn stream_ahead_youtube_ffmpeg_publishes_unplayed_bins() {
-        check_youtube_ffmpeg(false).await;
+        check_youtube_ffmpeg(false, 0., false).await;
     }
 
     #[cfg(target_os = "linux")]
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn stream_ahead_youtube_ffmpeg_aac_mp4() {
-        check_youtube_ffmpeg(true).await;
+        check_youtube_ffmpeg(true, 0., false).await;
     }
 
     #[cfg(target_os = "linux")]
-    async fn check_youtube_ffmpeg(aac: bool) {
+    #[cfg(not(feature = "experimental-opus"))]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn stream_ahead_youtube_offset_resume() {
+        check_youtube_ffmpeg(false, 114., false).await;
+    }
+
+    #[cfg(all(target_os = "linux", not(feature = "experimental-opus")))]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn stream_ahead_youtube_offset_early_seek() {
+        check_youtube_ffmpeg(false, 114., true).await;
+    }
+
+    #[cfg(target_os = "linux")]
+    async fn check_youtube_ffmpeg(aac: bool, position: f64, seek: bool) {
+        let duration = position + 32.;
         use burrata_core::models::{Candidate, Track};
         use std::os::unix::fs::PermissionsExt;
         let dir = tempfile::tempdir().unwrap();
@@ -6455,11 +6469,18 @@ pub(crate) mod tests {
             provider: track.provider.clone(),
             ..Default::default()
         };
-        manager.begin(tap.clone(), 71, &track, Some(&candidate), 32., 0.);
+        manager.begin(
+            tap.clone(),
+            if seek { 70 } else { 71 },
+            &track,
+            Some(&candidate),
+            duration,
+            if seek { 0. } else { position },
+        );
         // Stand in for the external process only. No HTTP or audio device.
         let executable = dir.path().join("ffmpeg");
         let media = dir.path().join(if aac { "beat.m4a" } else { "beat.webm" });
-        let mut wav = pcm_wav(44100, 1, 32);
+        let mut wav = pcm_wav(44100, 1, duration as u32);
         for (i, sample) in wav[44..].chunks_exact_mut(2).enumerate() {
             let t = (i % 22050) as f64 / 44100.;
             let v = (30000. * (std::f64::consts::TAU * 80. * t).sin() * (-t / 0.04).exp()) as i16;
@@ -6498,7 +6519,7 @@ esac
             decoder_hint: Some(AudioSourceDecoderHint {
                 mime_type: Some(if aac { "audio/mp4" } else { "audio/webm" }.into()),
                 codec: Some(if aac { "mp4a.40.2" } else { "opus" }.into()),
-                duration_seconds: Some(32.),
+                duration_seconds: Some(duration),
                 content_length: Some(media.metadata().unwrap().len()),
                 has_video: false,
                 decode_policy: AudioSourceDecodePolicy::Automatic,
@@ -6545,14 +6566,36 @@ esac
         let started = Instant::now();
         eprintln!("fixture bytes {}", media.metadata().unwrap().len());
         session.ahead_fixture.set(media).unwrap();
+        if seek {
+            let first = start_playback(
+                &mixer,
+                1.,
+                70,
+                source.clone(),
+                0.,
+                None,
+                0.,
+                48000,
+                2,
+                events.clone(),
+                tap.clone(),
+                session.clone(),
+                false,
+            );
+            let handoff = Arc::new(AtomicBool::new(false));
+            session.bind(&handoff);
+            crate::stream_ahead::cancel_analysis(&first.cancel);
+            first.player.stop();
+            assert_eq!(first.samples.load(Ordering::Relaxed), 0);
+        }
         let playback = start_playback(
             &mixer,
             1.,
             71,
             source,
-            0.,
+            position,
             None,
-            0.,
+            position,
             48000,
             2,
             events,
@@ -6572,7 +6615,7 @@ esac
                 output.next();
             }
             let played = playback.samples.load(Ordering::Relaxed) as f64 / 96000.;
-            if let Ok(mut snapshot) = tap.waveform_snapshot(71, 32., 200) {
+            if let Ok(mut snapshot) = tap.waveform_snapshot(71, duration, 200) {
                 tap.ahead.attach(&mut snapshot, 0.);
                 if snapshot.ahead.is_none() {
                     thread::sleep(Duration::from_millis(5));
@@ -6583,20 +6626,19 @@ esac
                 assert_eq!(value["ahead"]["complete"], false);
                 let bins = value["ahead"]["bins"].as_array().unwrap();
                 found = played > 0.
-                    && bins
-                        .iter()
-                        .enumerate()
-                        .any(|(i, b)| !b.is_null() && i as f64 * 32. / bins.len() as f64 > played);
+                    && bins.iter().enumerate().any(|(i, b)| {
+                        !b.is_null() && i as f64 * duration / bins.len() as f64 > position + played
+                    });
                 if found {
                     break;
                 }
             }
             thread::sleep(Duration::from_millis(5));
         }
-        let deadline = Instant::now() + Duration::from_secs(8);
+        let deadline = Instant::now() + Duration::from_secs(24);
         let mut progressive = false;
         while Instant::now() < deadline {
-            if let Some(preview) = tap.ahead.preview(71, 32.) {
+            if let Some(preview) = tap.ahead.preview(71, duration) {
                 let v = serde_json::to_value(preview).unwrap();
                 let bins = v["bins"].as_array().unwrap();
                 if !v["beatGrid"].is_null() && !bins[bins.len() / 2].is_null() {
@@ -6604,7 +6646,7 @@ esac
                         break;
                     }
                     if !progressive {
-                        eprintln!("grid and 16s coverage {:?}", started.elapsed());
+                        eprintln!("grid and midpoint coverage {:?}", started.elapsed());
                     }
                     progressive = true;
                 }
@@ -6613,7 +6655,7 @@ esac
         }
         assert!(
             progressive,
-            "missing grid and peaks beyond 16s with only 5.46s playback PCM"
+            "missing grid and peaks at midpoint with only 5.46s playback PCM"
         );
         assert!(
             tap.ahead.pending(71).is_none(),
@@ -6632,9 +6674,9 @@ esac
         );
         // Replaying this recording must have full peaks and beats immediately,
         // without another request or waiting for observed playback EOF.
-        manager.begin(tap.clone(), 72, &track, Some(&candidate), 32., 0.);
+        manager.begin(tap.clone(), 72, &track, Some(&candidate), duration, 0.);
         assert!(tap.ahead.pending(72).is_none());
-        let replay = serde_json::to_value(tap.ahead.preview(72, 32.).unwrap()).unwrap();
+        let replay = serde_json::to_value(tap.ahead.preview(72, duration).unwrap()).unwrap();
         assert_eq!(replay["complete"], true);
         assert!(replay["beatGrid"]["beatCount"].as_u64().unwrap() > 8);
         assert!(replay["bins"]
