@@ -15,5 +15,5 @@
   <SettingRow label="Split long-press" hint="Left part of a row selects it; the right third opens its menu.">
     <input type="checkbox" class="setting-switch" role="switch" checked={rowGesturePrefs.splitLongPress} onchange={event => rowGesturePrefs.set({ splitLongPress: event.currentTarget.checked, splitHintSeen: false })} />
   </SettingRow>
-  <p class="settings-help">Off by default. Swipe actions in queue and playlist lists that remove rows keep their own left swipe.</p>
+  <p class="settings-group-hint">Off by default. Swipe actions in queue and playlist lists that remove rows keep their own left swipe.</p>
 </SettingsDisclosure>

@@ -492,7 +492,7 @@ import { ObservedWaveformCache, prepareObservedWaveformBinding, type PreparedObs
   import ReleaseSetup from "./ReleaseSetup.svelte";
   import SettingsNavigation from "./SettingsNavigation.svelte";
   import SettingChoice from "./SettingChoice.svelte";
-  import { settingForTarget, type SettingsCategory } from "./lib/settings-search";
+  import { settingForTarget, settingsCategories, type SettingsCategory } from "./lib/settings-search";
   import { AUTOMATION_LIBRARY_TABS, classicalLibraryState, classicalPageReceipt, resolveClassicalTarget, type ResolvedClassicalTarget } from "./lib/library-ui-automation";
   import PlaylistSettings from "./PlaylistSettings.svelte";
   import HistoryMirrorSettings from "./HistoryMirrorSettings.svelte";
@@ -9255,6 +9255,8 @@ import { radioMarking } from "./lib/radio-marking.svelte";
       : view === "collections" ? (namedCollections.find(item => item.id === collectionId)?.name ?? "Playlists")
       : view === "favorites" ? (sidebarLayout.names?.favorites ?? "Liked Songs")
       : view === "history" ? (sidebarLayout.names?.history ?? "Listening history")
+      // A phone category page names itself in the header ("← Playback"); there is no second big heading under "Settings".
+      : view === "settings" && phone && !settingsHome ? (settingsCategories.find(category => category.id === settingsCategory)?.label ?? "Settings")
       : view[0].toUpperCase() + view.slice(1)
   );
   import PageHeading from "./PageHeading.svelte";

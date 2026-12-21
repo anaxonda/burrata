@@ -72,5 +72,5 @@
   .music-folder-name small { color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .music-folders form { display: flex; gap: 6px; margin-top: 6px; }
   .music-folders form input { flex: 1; min-width: 0; }
-  .music-folders-empty { color: var(--muted); margin: 0 0 8px; }
+  .music-folders-empty { color: var(--muted); margin: 0 0 8px; font-size: var(--settings-hint-size, .75rem); line-height: 1.5; }
 </style>

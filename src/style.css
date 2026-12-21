@@ -2818,6 +2818,10 @@ label.setting-row-main { margin:0; font-size:inherit; color:inherit; cursor:poin
 @container settings-pane (max-width: 520px) {
   .setting-row { flex-wrap:wrap; }
   .setting-row .setting-row-control { max-width:100%; }
+  /* A row whose only control is a switch keeps it inline at the end (never on a line of its own); the text wraps instead. */
+  .setting-row:has(.setting-row-control > .setting-switch:only-child) { flex-wrap:nowrap; }
+  .setting-row:has(.setting-row-control > .setting-switch:only-child) .setting-row-text { flex:1 1 0; }
+  .setting-row:has(.setting-row-control > .setting-switch:only-child) .setting-row-control { flex:none; max-width:none; }
 }
 /* Checkbox settings render as switches in the control column. */
 .settings input[type="checkbox"].setting-switch, input[type="checkbox"].setting-switch {
