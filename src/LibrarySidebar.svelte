@@ -606,11 +606,12 @@
   .sidebar-resize { position:absolute; z-index:3; top:0; right:-4px; width:8px; height:100%; padding:0; border:0; background:transparent; cursor:col-resize; touch-action:none; }
   .sidebar-resize:hover,.sidebar-resize:focus-visible { background:color-mix(in srgb,var(--accent) 35%,transparent); outline:0; }
   .resizing { user-select:none; }
-  .library-topbar { display:flex; align-items:center; justify-content:space-between; gap:4px; margin:0 0 26px; }
+  /* The name, Settings and the collapse button share the default 200px sidebar: the negative margin keeps "burrata" whole. */
+  .library-topbar { display:flex; align-items:center; justify-content:space-between; gap:2px; margin:0 -4px 26px; }
   .library-brand {
     display: flex;
     align-items: center;
-    gap: 10px;
+    gap: 7px;
     min-width:0;
     color: var(--text);
     text-decoration: none;
@@ -618,7 +619,7 @@
     font-weight: 760;
     letter-spacing: -0.8px;
   }
-  .header-settings { position:relative;display:grid;place-items:center;flex:none;width:34px;height:34px;padding:0;border:1px solid transparent;border-radius:8px;background:transparent;color:var(--muted);font-size:18px; }
+  .header-settings { position:relative;display:grid;place-items:center;flex:none;width:30px;height:34px;padding:0;border:1px solid transparent;border-radius:8px;background:transparent;color:var(--muted);font-size:18px; }
   .settings-badge { position:absolute;top:4px;right:4px;width:8px;height:8px;border-radius:50%;background:var(--accent);box-shadow:0 0 0 2px var(--surface,transparent); }
   .header-settings:hover { background:var(--raised);color:var(--text); }
   .header-settings.active { background:var(--raised);color:var(--accent); }
