@@ -66,7 +66,7 @@
     if (cv.width !== Math.round(W * dpr) || cv.height !== Math.round(H * dpr)) { cv.width = Math.round(W * dpr); cv.height = Math.round(H * dpr); }
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0); ctx.clearRect(0, 0, W, H);
     const inset = RING_OUT - RING_GAP, hw = W / 2 - inset, hh = H / 2 - inset, steps = 30, accent = light ? palette.accentLight : palette.accent;
-    const body = accent, head = light ? mixHex(accent, 0, 0.85) : mixHex(accent, 255, 0.7);
+    const body = light ? mixHex(accent, 0, 0.5) : accent, head = light ? mixHex(accent, 0, 0.85) : mixHex(accent, 255, 0.7);
     ctx.lineCap = "butt";
     let prev = ringPoint(angle, hw, hh, ringRx, circular);
     for (let i = 1; i <= steps; i++) {
@@ -193,7 +193,7 @@
   .bv-ring { position: absolute; will-change: transform; transform-origin: 50% 50%; }
   .bv-track { position: absolute; inset: 0; width: 100%; height: 100%; overflow: visible; }
   .bv-track rect { fill: none; stroke: color-mix(in srgb, var(--bv-accent) 55%, white); stroke-width: 1; opacity: .26; }
-  .light .bv-track rect { stroke: var(--bv-accent); opacity: .4; }
+  .light .bv-track rect { stroke: color-mix(in srgb, var(--bv-accent) 50%, #1c1a22); stroke-width: 1.5; opacity: .7; }
   .bv-arc { position: absolute; inset: 0; opacity: 0; will-change: opacity; }
   .bv-comet { position: absolute; inset: 0; width: 100%; height: 100%; }
   :global(.app-shell.np-gridbar) .bv-counter { display: none; }

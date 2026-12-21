@@ -115,11 +115,15 @@
   /** Pre-blurred ambient: the cover sampled once into a tiny smooth bitmap that the browser scales up, so no live blur filter runs on a screen-sized
    *  (and drifting) layer. Cross-origin covers the canvas cannot read fall back to the blurred image. */
   let backdropBlur = $state<string | null>(null);
+  /** Mean luminance of the cover (0..1): a dark cover must not turn the light-theme backdrop mid-grey, so the backdrop opacity follows it. */
+  let backdropLuma = $state(0.35);
   $effect(() => {
     const url = backdropUrl; let current = true; backdropBlur = null;
-    if (url) void loadCoverPalette(url).then(p => { if (current) backdropBlur = p.blurUrl; });
+    if (url) void loadCoverPalette(url).then(p => { if (current) { backdropBlur = p.blurUrl; backdropLuma = p.luma; } });
     return () => { current = false; };
   });
+  /** Light theme: pastel strength of the backdrop; near-black covers fade to a faint tint instead of a grey slab. */
+  const lightBackdropOpacity = (luma: number) => (0.16 + Math.min(Math.max(luma, 0), 0.5) * 0.84).toFixed(2);
   /** The backdrop lives beside the app shell content, not inside the (sometimes half-width) view, so it spans the whole screen. */
   function portal(node: HTMLElement) { (node.closest(".app-shell") ?? document.body).appendChild(node); return { destroy() { node.remove(); } }; }
   const reducedMotion = $derived(reducedMotionPref.value);
@@ -150,6 +154,12 @@
   const playerInset = $derived(Math.max(0, Number.isFinite(bottom) ? bottom : 0));
   const showSetArtwork = $derived(artworkMode !== "detected" || !detectedArtworkUrl);
   const artistText = $derived(displayArtist ?? track.artist);
+  /** The album line is dropped when it only repeats the artist or the title (internet radio: station name as artist and album). */
+  const showAlbum = $derived.by(() => {
+    const norm = (value: string | null | undefined) => (value ?? "").trim().toLowerCase();
+    const album = norm(track.album);
+    return Boolean(album) && album !== norm(artistText) && album !== norm(title);
+  });
   function closeDisplayMenu() {
     if (!artworkMenu) return;
     artworkMenu.open = false;
@@ -177,14 +187,14 @@
       {/if}
     </div>
   {/if}
-  {#if ambientBackground}<div class="np-backdrop" aria-hidden="true" use:portal style:--np-drift={`${driftCycle}s`} style:--np-drift-steps={Math.max(1, Math.round(driftCycle * 8))} class:drifting={driftCycle > 0} class:drift-paused={pageHidden}>{#if backdropUrl}<span class="np-backdrop-crop">{#if backdropBlur}<i class="np-backdrop-tiny" style:background-image={`url(${backdropBlur})`}></i>{:else}<img src={backdropUrl} alt="" decoding="async" />{/if}</span>{/if}</div>{/if}
+  {#if ambientBackground}<div class="np-backdrop" aria-hidden="true" use:portal style:--np-drift={`${driftCycle}s`} style:--np-light-op={lightBackdropOpacity(backdropLuma)} style:--np-drift-steps={Math.max(1, Math.round(driftCycle * 8))} class:drifting={driftCycle > 0} class:drift-paused={pageHidden}>{#if backdropUrl}<span class="np-backdrop-crop">{#if backdropBlur}<i class="np-backdrop-tiny" style:background-image={`url(${backdropBlur})`}></i>{:else}<img src={backdropUrl} alt="" decoding="async" />{/if}</span>{/if}</div>{/if}
   <div class="artwork-stage" role="presentation" onclick={() => onArtworkTap?.()} use:touchGestures={artworkGestures ?? { accepts: () => false }}>
     {#if artworkMode !== "set" && detectedArtworkUrl}
       <img class="artwork-ambient detected-ambient" src={detectedArtworkUrl} alt="" aria-hidden="true" loading="lazy" decoding="async" />
     {/if}
     <div class="hero-art" bind:this={discEl} class:record={artworkStyle === "record"} class:both-art={artworkMode === "both" && Boolean(detectedArtworkUrl)} class:full-artwork={showFullArtwork} class:label-cover={artworkStyle === "record" && recordLabel === "cover"}>
       {#if showSetArtwork}
-        <ArtworkImage urls={highResArtworkSources([verifiedReleaseCover, artworkUrl, artworkTrack.artworkUrl, fallbackArtworkUrl])} upgradeCandidates={verifiedReleaseCover ? [] : fullscreenArtworkUpgradeCandidates(sourceArtworkUrl ? {...artworkTrack, artworkUrl:sourceArtworkUrl} : artworkTrack)} ambient rejectPlaceholder fillFrame fit={showFullArtwork ? "contain" : "cover"} generated={artworkTrack.provider === "radio" ? { title: artworkTrack.title, album: artworkTrack.title } : artworkTrack} logo={stationLogo} label={artworkStyle === "record"} />
+        <ArtworkImage urls={highResArtworkSources([verifiedReleaseCover, artworkUrl, artworkTrack.artworkUrl, fallbackArtworkUrl])} upgradeCandidates={verifiedReleaseCover ? [] : fullscreenArtworkUpgradeCandidates(sourceArtworkUrl ? {...artworkTrack, artworkUrl:sourceArtworkUrl} : artworkTrack)} ambient rejectPlaceholder fillFrame fit={showFullArtwork ? "contain" : "cover"} generated={artworkTrack.provider === "radio" ? { title: artworkTrack.title, album: artworkTrack.title } : artworkTrack} logo={stationLogo} generatedText={false} label={artworkStyle === "record"} />
       {/if}
       {#if (artworkMode === "detected" || artworkMode === "both") && detectedArtworkUrl}
         <img class="detected-artwork" src={detectedArtworkUrl} alt="Detected track artwork" />
@@ -216,7 +226,7 @@
       {#if artistText.trim()}{@const shownArtist = shortArtistCredit(artistText)}<button class="artist-link entity-link" title={shownArtist.truncated ? shownArtist.full : undefined} onclick={onArtist}>{shownArtist.text}</button>
       {:else if featuredArtist}<button class="artist-link entity-link" title="Featured artist from the video title" onclick={onArtist}>{featuredArtist}</button>
       {:else}<p class="artist-caption">Artist unknown</p>{/if}
-      {#if track.album}
+      {#if showAlbum}
         {#if onAlbum}<button class="album-link entity-link" onclick={onAlbum}>{track.album}</button>
         {:else}<p class="album-caption">{track.album}</p>{/if}
       {/if}
@@ -283,13 +293,13 @@
   .np-backdrop.drift-paused .np-backdrop-crop { animation-play-state: paused; }
   @keyframes np-drift { from { transform: translate(-50%, -50%) scale(1.12) translate(-3%, -2%) rotate(-2deg); } to { transform: translate(-50%, -50%) scale(1.22) translate(3%, 2%) rotate(2deg); } }
   /* Blur is static on the image (rasterised once); drift animates only the wrapper's transform, which the compositor handles. */
-  .np-backdrop-tiny { display: block; width: 100%; height: 100%; background-size: 100% 100%; filter: saturate(1.2); }
-  :global(.app-shell.light) .np-backdrop-tiny { filter: saturate(1.45) brightness(1.22); }
+  .np-backdrop-tiny { display: block; position: absolute; inset: -6%; background-size: 100% 100%; filter: blur(36px) saturate(1.2); } /* the blur smooths the 24 px bitmap's stair-steps; the oversize box keeps its faded edge off-screen */
+  :global(.app-shell.light) .np-backdrop-tiny { filter: blur(36px) saturate(1.05) brightness(1.12); }
   .np-backdrop-crop img { width: 100%; height: 100%; object-fit: cover; filter: blur(60px) saturate(1.2); }
   .np-backdrop::after { content: ""; position: absolute; inset: 0; background: linear-gradient(color-mix(in srgb, var(--base, #101512) 45%, transparent), color-mix(in srgb, var(--base, #101512) 85%, transparent)); }
   /* Light theme: a clearly visible pastel of the cover (not a white wash); the base shows through only softly. */
-  :global(.app-shell.light) .np-backdrop-crop { opacity: .6; }
-  :global(.app-shell.light) .np-backdrop-crop img { filter: blur(60px) saturate(1.45) brightness(1.22); }
+  :global(.app-shell.light) .np-backdrop-crop { opacity: var(--np-light-op, .5); }
+  :global(.app-shell.light) .np-backdrop-crop img { filter: blur(60px) saturate(1.1) brightness(1.12); }
   :global(.app-shell.light) .np-backdrop::after { background: linear-gradient(rgba(255,255,255,.05), rgba(255,255,255,.42)); }
   /* In Now Playing the playback bar is translucent so the ambient backdrop runs edge to edge beneath it (no seam); a soft local scrim keeps text legible. */
   :global(.app-shell.np-open > footer.player) { background: linear-gradient(transparent, color-mix(in srgb, var(--base, #101512) 40%, transparent)) !important; border-top-color: transparent !important; box-shadow: none !important; backdrop-filter: none; }
@@ -306,11 +316,17 @@
      Overlay slot for the beat views: above the cover, below the controls; empty (and inert) until they exist. */
   /* The halo and ring of the beat views may reach beyond the stage; the ambient cover mask stays clipped. */
   .artwork-stage:has(.bv) { overflow: visible; }
-  /* Controls hidden (auto-hide): the cover moves to the middle of the free space between the top and the slim seek line (or the bottom when
-     there is none) instead of staying centred above the now-invisible player bar. Transform only: no layout jump, and it glides back. */
-  .artwork-stage { transition: transform .3s ease; }
-  :global(.app-shell.np-idle:not(.np-gridbar)) .now-playing-view:not(.side-by-side) .artwork-stage { transform: translateY(calc((var(--player-inset, 0px) - var(--np-slim-h, 0px)) / 2)); }
-  :global(.app-shell:has(.np-slim-keep)) { --np-slim-h: 64px; }
+  /* Controls hidden (auto-hide): the cover stays exactly where it is (no shift, no clip against the view edge); only the bar fades out and the slim line fades in. */
+  /* Tablet portrait: the stage is as tall as the cover is wide, so the title and artist sit right under the cover instead of far below the fold. */
+  @media (min-width: 701px) and (max-aspect-ratio: 1/1) {
+    :global(.app-shell:not(.phone):not(.np-gridbar)) .now-playing-view:not(.side-by-side) { --stage-height: min(max(0px, calc(100dvh - var(--player-inset))), calc(100vw - 24px)); --cover-height: max(0px, calc(var(--stage-height) - 56px - var(--cover-gutter))); }
+    :global(.app-shell:not(.phone):not(.np-gridbar)) .now-playing-view:not(.side-by-side) .artwork-stage { padding-block-start: 56px; }
+  }
+  /* Display / Timing popover open on a narrow desktop window: the cover makes room beside it instead of sitting underneath it (the cover is what is being tuned). */
+  .artwork-stage { transition: transform .3s ease, padding .2s ease; }
+  @media (min-width: 701px) and (max-width: 1250px) {
+    :global(.app-shell.np-menu:not(.phone):not(.np-gridbar)) .now-playing-view:not(.side-by-side) .artwork-stage { padding-inline-end: 384px; }
+  }
   @media (prefers-reduced-motion: reduce) { .artwork-stage { transition: none; } }
   /* Pulse glow and Beat ring extend ~50 px beyond the cover: keep room on the sides and below so the view never clips them and the ring never touches the title. */
   .artwork-stage:has(:global(.bv-glow)), .artwork-stage:has(:global(.bv-ring)) { padding-inline: max(var(--cover-gutter), 52px); padding-block-end: max(var(--cover-gutter), 44px); }

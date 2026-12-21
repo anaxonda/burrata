@@ -30,6 +30,8 @@
 /* Full width at the top: the grid takes the strip above the cover. */
 .app-shell.np-gridbar.np-gvtop { --npg-top: 88px; --npg-gtop: 36px; }
 .app-shell.np-gridbar.np-gvtop.phone { --npg-top: 116px; --npg-gtop: 82px; }
+/* Desktop: the Display and full-screen buttons sit in the top-right corner, so the strip starts below them. */
+.app-shell.np-gridbar.np-gvtop:not(.phone) { --npg-top: 120px; --npg-gtop: 66px; }
 
 /* Artwork and lyrics side by side: the whole group (cover, chrome, over-grids) lives in the left half; the title is the right column's. */
 .app-shell.np-gridbar.np-side { --npg-cover: max(64px, min(1000px, calc(50vw - 2 * var(--npg-g)), calc(var(--npg-avail) - var(--npg-top) - var(--npg-chrome) - 2 * var(--npg-g)))); --npg-chrome: 150px; }

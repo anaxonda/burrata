@@ -155,5 +155,7 @@
   @container (min-width: 380px) { .dm-checks { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
   .dm-link { background: transparent; border: 0; padding: 0; min-height: 24px; color: var(--accent); font: inherit; cursor: pointer; text-decoration: underline; text-underline-offset: .2em; }
   :global(.app-shell.light) .dm :is(.dm-seg button.on, .dm-chip.on) { color: #fff; }
+  /* Short landscape screens: tighter rows so more fits before the sheet has to scroll. */
+  @media (max-height: 480px) { section { padding: 5px 0; gap: 3px; } .dm-row { min-height: 28px; } .dm-seg button, .dm-chip, .dm-actions button, .dm-name button { min-height: 28px; } .dm :is(.dm-seg button, .dm-chip, .dm-actions button, .dm-name button, .dm-link) { min-height: 28px !important; } }
   button:focus-visible, input:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 </style>

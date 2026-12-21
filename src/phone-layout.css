@@ -301,12 +301,13 @@
   --np-stage: calc(var(--sai-top) + 60px + var(--np-art));
 }
 .app-shell.phone .now-playing-view { --stage-height: calc(var(--np-stage) - var(--sai-top)); --cover-height: var(--np-art); }
-.app-shell.phone .now-playing-view .artwork-stage { padding: 48px 12px 12px; }
+.app-shell.phone { --np-side: clamp(2px, calc(50vw - 164px), 20px); }
+.app-shell.phone .now-playing-view .artwork-stage { padding: 48px var(--np-side) 12px; }
 .app-shell.phone.phone-np > footer.player {
   position: fixed; left: 0; right: 0; bottom: 0; top: calc(var(--np-stage) + var(--np-tabs)); box-sizing: border-box; min-height: 0;
   display: grid; grid-template-columns: 44px minmax(0, 1fr) 44px; grid-template-rows: auto auto auto;
   align-content: space-evenly; align-items: center; gap: 0;
-  padding: 4px clamp(2px, calc(50vw - 164px), 20px) calc(8px + var(--sai-bottom)); z-index: 59; background: var(--surface); border-top: 0;
+  padding: 4px var(--np-side) calc(8px + var(--sai-bottom)); z-index: 59; background: var(--surface); border-top: 0;
 }
 /* Title and artist: the artwork is already on the sheet. */
 .app-shell.phone.phone-np > footer.player > .now-playing { grid-column: 1 / -1; display: flex; align-items: center; flex: 0 0 auto; min-height: 0; padding: 0; width: 100%; }
@@ -437,6 +438,10 @@
 
 /* ---- Mini-player: thin progress line on the top edge, play/pause and directional swipes ---------- */
 .mini-progress { display: none; }
+/* Controls hidden on the phone: the slim title + seek line sits right under the cover instead of being pinned to the bottom of a big empty area. */
+@media (orientation: portrait) { .app-shell.phone.phone-np .np-slim-keep { top: calc(var(--np-stage) + 8px); bottom: auto; } }
+/* Full-screen Now Playing: the narrow-tier live-radio hairline belongs to the mini bar; here it showed as a pink line under the cover (the LIVE pill already says it). */
+.app-shell.phone.phone-np > footer.player.radio-live::before { display: none; }
 .app-shell.phone > footer.player { position: relative; touch-action: none; }
 .app-shell.phone.phone-np > footer.player { touch-action: auto; }
 .app-shell.phone:not(.phone-np) > footer.player > .mini-progress { display: block; position: absolute; top: 0; left: 0; right: 0; height: 2px; background: color-mix(in srgb, var(--line) 80%, transparent); pointer-events: none; }
@@ -602,6 +607,8 @@ html:has(.app-shell.phone) { -webkit-text-size-adjust: 100%; text-size-adjust: 1
 .app-shell.phone .phone-actions h2 { margin: 0 0 12px; font-size: 20px; }
 .app-shell.phone .share-panel { position: fixed; inset: 64px 5vw auto; max-height: 70dvh; overflow: auto; box-sizing: border-box; }
 .app-shell.phone.phone-np .now-playing .player-heart { width: 48px; height: 48px; flex: none; font-size: 22px; }
+/* Portrait: the heart sits on the title's first line instead of floating between the title and the artist. */
+@media (orientation: portrait) { .app-shell.phone.phone-np:not(.np-expanded) > footer.player > .now-playing { align-items: flex-start; } .app-shell.phone.phone-np:not(.np-expanded) > footer.player > .now-playing .player-heart { margin-top: -11px; } }
 .app-shell.phone > .phone-offer, .app-shell.phone > .phone-notice {
   position: fixed; right: 10px; bottom: calc(var(--phone-tabs-height) + var(--player-height) + 6px); z-index: 58;
 }
@@ -719,6 +726,8 @@ html:has(.app-shell.phone) { -webkit-text-size-adjust: 100%; text-size-adjust: 1
   }
   .app-shell.phone .now-playing-view { position: fixed; top: 0; left: 0; width: var(--np-left); height: 100dvh; z-index: 58; }
   .app-shell.phone .now-playing-view .artwork-stage { box-sizing: border-box; height: 100%; padding: 8px 12px 8px calc(12px + var(--sai-left)); display: grid; place-items: center; }
+  /* The record's dark rim shadow reaches ~20 px beyond the disc: leave room so the view edge never slices it. */
+  .app-shell.phone .now-playing-view .hero-art.record, .app-shell.phone .now-playing-view .record-sheen { width: min(100%, calc(var(--cover-height) - 24px)); }
   .app-shell.phone.phone-np > footer.player { top: var(--np-stage); right: auto; width: var(--np-left); padding-left: 8px; padding-right: 8px; }
   .app-shell.phone.phone-np .phone-player-tabs { inset: 0 0 0 var(--np-left); height: auto; }
   /* Cover state: the right column holds the controls, never an empty panel. */
@@ -847,7 +856,7 @@ html:has(.app-shell.phone) { -webkit-text-size-adjust: 100%; text-size-adjust: 1
    The Queue / Lyrics / Info tabs sit in the bottom row between the output icon and the overflow menu. Opening one
    still goes full screen (the .np-expanded rules above); landscape keeps its two-column layout. */
 @media not ((orientation: landscape) and (max-height: PHONE_SHORT_MAX_HEIGHT)) {
-  .app-shell.phone { --np-art: max(120px, min(calc(100vw - 24px), 100dvh - 392px - var(--sai-top) - var(--sai-bottom))); }
+  .app-shell.phone { --np-art: max(120px, min(calc(100vw - 2 * var(--np-side)), 100dvh - 392px - var(--sai-top) - var(--sai-bottom))); }
   .app-shell.phone.phone-np:not(.np-expanded) > footer.player {
     top: var(--np-stage); grid-template-rows: auto auto auto; align-content: space-evenly;
     padding-bottom: calc(56px + var(--sai-bottom));

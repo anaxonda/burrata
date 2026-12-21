@@ -50,6 +50,15 @@
   .phone-sheet-footer { display: flex; gap: 8px; margin-top: 6px; }
   .phone-sheet-footer button { flex: 1 1 0; width: auto; min-height: 44px; margin: 0; }
   .phone-sheet-list { display: grid; min-height: 0; overflow: auto; overscroll-behavior: contain; }
+  /* Short (landscape) screens: the list scrolls inside the sheet, so edge shadows show that there is more above or below. */
+  @media (max-height: 480px) {
+    .phone-sheet-list { background:
+      linear-gradient(var(--surface, #151a17) 30%, transparent) 0 0 / 100% 22px no-repeat local,
+      linear-gradient(transparent, var(--surface, #151a17) 70%) 0 100% / 100% 22px no-repeat local,
+      radial-gradient(farthest-side at 50% 0, rgba(0,0,0,.45), transparent) 0 0 / 100% 9px no-repeat scroll,
+      radial-gradient(farthest-side at 50% 100%, rgba(0,0,0,.45), transparent) 0 100% / 100% 9px no-repeat scroll; }
+    .phone-sheet[open] { padding-top: 8px; }
+  }
   .phone-sheet-list :global(.sheet-group) { display: grid; padding: 4px 0; border-top: 1px solid var(--line); }
   .phone-sheet-list :global(.sheet-group:first-child) { border-top: 0; }
   .phone-sheet-list :global(.sheet-row) {
