@@ -279,6 +279,35 @@ static WAITING: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize:
 type InFlight = HashMap<String, Arc<tokio::sync::Mutex<()>>>;
 static IN_FLIGHT: OnceLock<Mutex<InFlight>> = OnceLock::new();
 
+struct Waiting;
+impl Drop for Waiting {
+    fn drop(&mut self) {
+        WAITING.fetch_sub(1, std::sync::atomic::Ordering::SeqCst);
+    }
+}
+
+struct LookupGate {
+    key: String,
+    gate: Option<Arc<tokio::sync::Mutex<()>>>,
+}
+impl Drop for LookupGate {
+    fn drop(&mut self) {
+        let mut map = IN_FLIGHT
+            .get()
+            .unwrap()
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        // The registry and this guard are the only remaining owners.
+        drop(self.gate.take());
+        if map
+            .get(&self.key)
+            .is_some_and(|gate| Arc::strong_count(gate) == 1)
+        {
+            map.remove(&self.key);
+        }
+    }
+}
+
 /// Cached or freshly looked-up resolution for one row (persisted either way).
 /// Shared by the background driver and the tool: identical lookups coalesce,
 /// uncached lookups run one at a time, each limited to `MAX_QUERIES` searches,
@@ -320,45 +349,38 @@ where
         .entry(key.clone())
         .or_default()
         .clone();
-    let outcome = async {
-        let _same_lookup = gate.lock().await;
-        // A concurrent identical lookup may have just finished.
-        if let Some(hit) = lookup(store.clone(), target.clone()).await {
-            return hit;
-        }
-        use std::sync::atomic::Ordering::SeqCst;
-        if WAITING.fetch_add(1, SeqCst) >= MAX_WAITING {
-            WAITING.fetch_sub(1, SeqCst);
-            return None;
-        }
-        let permit = BUDGET.acquire().await;
-        WAITING.fetch_sub(1, SeqCst);
-        let _permit = permit.ok()?;
-        let used = std::sync::atomic::AtomicUsize::new(0);
-        let outcome = resolve_with(target, |source, query| {
-            let allowed = used.fetch_add(1, SeqCst) < MAX_QUERIES;
-            let found = allowed.then(|| search(source, query));
-            async move {
-                match found {
-                    Some(f) => f.await,
-                    None => None,
-                }
+    let guard = LookupGate {
+        key,
+        gate: Some(gate),
+    };
+    let _same_lookup = guard.gate.as_ref().unwrap().lock().await;
+    // A concurrent identical lookup may have just finished.
+    if let Some(hit) = lookup(store.clone(), target.clone()).await {
+        return hit;
+    }
+    use std::sync::atomic::Ordering::SeqCst;
+    let previous = WAITING.fetch_add(1, SeqCst);
+    let waiting = Waiting;
+    if previous >= MAX_WAITING {
+        return None;
+    }
+    let permit = BUDGET.acquire().await;
+    drop(waiting);
+    let _permit = permit.ok()?;
+    let used = std::sync::atomic::AtomicUsize::new(0);
+    let outcome = resolve_with(target, |source, query| {
+        let allowed = used.fetch_add(1, SeqCst) < MAX_QUERIES;
+        let found = allowed.then(|| search(source, query));
+        async move {
+            match found {
+                Some(f) => f.await,
+                None => None,
             }
-        })
-        .await;
-        let (s, t, saved) = (store.clone(), target.clone(), outcome.clone());
-        let _ = tokio::task::spawn_blocking(move || remember(&s, &t, saved)).await;
-        outcome
-    }
+        }
+    })
     .await;
-    drop(gate);
-    let mut map = IN_FLIGHT
-        .get_or_init(Default::default)
-        .lock()
-        .unwrap_or_else(|e| e.into_inner());
-    if map.get(&key).is_some_and(|g| Arc::strong_count(g) == 1) {
-        map.remove(&key);
-    }
+    let (s, t, saved) = (store.clone(), target.clone(), outcome.clone());
+    let _ = tokio::task::spawn_blocking(move || remember(&s, &t, saved)).await;
     outcome
 }
 
@@ -433,7 +455,7 @@ mod tests {
         }
     }
 
-    fn target(title: &str, channel: &str, secs: Option<f64>) -> Target {
+    pub(super) fn target(title: &str, channel: &str, secs: Option<f64>) -> Target {
         Target {
             id: "youtube:WvRfnd6_bzw".into(),
             title: title.into(),
@@ -629,7 +651,7 @@ mod tests {
         assert!(cache_key(&a).starts_with("WvRfnd6_bzw."));
     }
 
-    fn temp_store() -> (tempfile::TempDir, Arc<Store>) {
+    pub(super) fn temp_store() -> (tempfile::TempDir, Arc<Store>) {
         let dir = tempfile::tempdir().unwrap();
         let store = Store::open(
             &dir.path().join("library.db"),
@@ -641,6 +663,7 @@ mod tests {
 
     #[tokio::test]
     async fn same_id_with_different_metadata_is_not_served_from_cache() {
+        let _serial = TEST_BUDGET.lock().await;
         let (_dir, store) = temp_store();
         let first = target("Foo Bar - Song One", "Foo Bar", Some(181.0));
         let other = target("Baz Qux - Song Two", "Baz Qux", Some(200.0));
@@ -656,6 +679,7 @@ mod tests {
 
     #[tokio::test]
     async fn concurrent_identical_lookups_coalesce_and_are_query_limited() {
+        let _serial = TEST_BUDGET.lock().await;
         let (_dir, store) = temp_store();
         let t = target("Coalesce - Artist Q", "Chan Q", Some(150.0));
         let calls = std::sync::atomic::AtomicUsize::new(0);
@@ -680,5 +704,53 @@ mod tests {
         let again = resolve_cached_with(&store, &t, search).await;
         assert_eq!(again, a);
         assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), single);
+    }
+}
+
+#[cfg(test)]
+static TEST_BUDGET: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+#[cfg(test)]
+mod regressions {
+    use super::tests::{target, temp_store};
+    use super::*;
+    use std::sync::atomic::Ordering::SeqCst;
+
+    #[tokio::test]
+    async fn rr6_cancel_waiter() {
+        let _serial = TEST_BUDGET.lock().await;
+        let (_dir, store) = temp_store();
+        let t = target("Waiter - Cancel", "Waiter", Some(127.0));
+        let permit = BUDGET.acquire().await.unwrap();
+        let search = |_, _| async { Some((vec![], true)) };
+        let future = resolve_cached_with(&store, &t, search);
+        {
+            let mut lookup = Box::pin(future);
+            tokio::time::timeout(Duration::from_secs(3), async {
+                loop {
+                    tokio::select! {
+                        _=&mut lookup=>panic!("unexpected completion"),
+                        _=tokio::task::yield_now()=>{}
+                    }
+                    if WAITING.load(SeqCst) > 0
+                        && IN_FLIGHT
+                            .get()
+                            .is_some_and(|m| m.lock().unwrap().contains_key(&cache_key(&t)))
+                    {
+                        break;
+                    }
+                }
+            })
+            .await
+            .unwrap();
+        }
+        assert!(!IN_FLIGHT
+            .get()
+            .unwrap()
+            .lock()
+            .unwrap()
+            .contains_key(&cache_key(&t)));
+        assert_eq!(WAITING.load(SeqCst), 0);
+        drop(permit);
+        assert!(resolve_cached_with(&store, &t, search).await.is_some());
     }
 }
