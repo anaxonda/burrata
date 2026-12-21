@@ -21,7 +21,7 @@ class MainActivity : TauriActivity() {
     @Volatile var alive = false
     /** True once an activity of this process has started the native event loop. */
     @Volatile var started = false
-    private const val MIC_REQUEST = 2
+    private const val NOTIFICATION_REQUEST = 1
   }
 
   /**
@@ -59,6 +59,9 @@ class MainActivity : TauriActivity() {
 
   override fun onDestroy() {
     restorePartyBars()
+    requests.invalidate()
+    bridgeGeneration++
+    bridgeView = null
     alive = false
     super.onDestroy()
   }
@@ -67,13 +70,30 @@ class MainActivity : TauriActivity() {
   private var pendingShare: String? = null
   private val ui = android.os.Handler(android.os.Looper.getMainLooper())
 
+  private val requests = BridgeRequests()
+
+  // Never let the registry replay a pre-recreation result to a new document.
+  private fun <I, O> launch(
+    request: BridgeRequests.Ticket,
+    contract: androidx.activity.result.contract.ActivityResultContract<I, O>,
+    input: I,
+    consume: (O) -> Unit
+  ) {
+    val launcher = activityResultRegistry.register(java.util.UUID.randomUUID().toString(), contract) { result ->
+      if (request.current) {
+        try { consume(result) } catch (_: Exception) { request.finish(failure("unavailable")) }
+      }
+    }
+    // Let the registry finish dispatch before it drops this one-shot key.
+    request.unregister = { ui.post { launcher.unregister() } }
+    launcher.launch(input)
+  }
+
   // Folder picker: the system tree chooser (Storage Access Framework). No broad storage permission is needed:
   // the app keeps the persisted grant for exactly the folder the user picked.
-  private val treeLauncher = registerForActivityResult(
-    androidx.activity.result.contract.ActivityResultContracts.StartActivityForResult()
-  ) { result ->
+  private fun folderResult(request: BridgeRequests.Ticket, pickingLibrary: Boolean, result: androidx.activity.result.ActivityResult) {
     val uri = result.data?.data
-    if (result.resultCode != RESULT_OK || uri == null) { pickingLibrary = false; deliverFolder(""); return@registerForActivityResult }
+    if (result.resultCode != RESULT_OK || uri == null) { request.finish(""); return }
     val read = android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION
     val write = android.content.Intent.FLAG_GRANT_WRITE_URI_PERMISSION
     try {
@@ -83,24 +103,20 @@ class MainActivity : TauriActivity() {
         try { contentResolver.takePersistableUriPermission(uri, read or write) }
         catch (e: Exception) { contentResolver.takePersistableUriPermission(uri, read) }
       } else contentResolver.takePersistableUriPermission(uri, read or write)
-    } catch (e: Exception) { pickingLibrary = false; deliverFolder(""); return@registerForActivityResult }
+    } catch (e: Exception) { request.finish(""); return }
     val label = StorageExport.folderLabel(uri)
     if (pickingLibrary) {
-      pickingLibrary = false
       SafLibrary.addRoot(this, uri.toString(), label)
     } else StorageExport.saveExportFolder(this, uri.toString(), label)
-    deliverFolder(label)
+    request.finish(label)
   }
-  private var pickingLibrary = false
 
   // Backup files. Restore: the system document picker, then the chosen file is copied into app storage (the daemon
   // reads plain paths, never content URIs) and its path goes to the page. Save: the newest backup in the app's private
   // backup folder is copied to a document the person creates, so it survives an uninstall.
-  private val backupPickLauncher = registerForActivityResult(
-    androidx.activity.result.contract.ActivityResultContracts.StartActivityForResult()
-  ) { result ->
+  private fun importResult(request: BridgeRequests.Ticket, result: androidx.activity.result.ActivityResult) {
     val uri = result.data?.data
-    if (result.resultCode != RESULT_OK || uri == null) { deliverBackup("__burrataBackupPicked", org.json.JSONObject()); return@registerForActivityResult }
+    if (result.resultCode != RESULT_OK || uri == null) { request.finish(org.json.JSONObject()); return }
     Thread {
       val out = org.json.JSONObject()
       try {
@@ -115,7 +131,7 @@ class MainActivity : TauriActivity() {
       } catch (e: Exception) {
         out.put("error", "Could not read that file: ${e.message ?: "unknown error"}")
       }
-      ui.post { deliverBackup("__burrataBackupPicked", out) }
+      ui.post { request.finish(out) }
     }.start()
   }
 
@@ -126,14 +142,9 @@ class MainActivity : TauriActivity() {
       .sortedByDescending { it.lastModified() }
       .toList()
 
-  private var backupToSave: File? = null
-  private val backupSaveLauncher = registerForActivityResult(
-    androidx.activity.result.contract.ActivityResultContracts.StartActivityForResult()
-  ) { result ->
+  private fun saveResult(request: BridgeRequests.Ticket, source: File, result: androidx.activity.result.ActivityResult) {
     val uri = result.data?.data
-    val source = backupToSave
-    backupToSave = null
-    if (result.resultCode != RESULT_OK || uri == null || source == null) { deliverBackup("__burrataBackupSaved", org.json.JSONObject()); return@registerForActivityResult }
+    if (result.resultCode != RESULT_OK || uri == null) { request.finish(org.json.JSONObject()); return }
     Thread {
       val out = org.json.JSONObject()
       try {
@@ -147,38 +158,32 @@ class MainActivity : TauriActivity() {
       } catch (e: Exception) {
         out.put("error", e.message ?: "The backup could not be saved")
       }
-      ui.post { deliverBackup("__burrataBackupSaved", out) }
+      ui.post { request.finish(out) }
     }.start()
   }
 
-  private fun deliverBackup(callback: String, result: org.json.JSONObject) {
-    val quoted = org.json.JSONObject.quote(result.toString())
-    webView?.evaluateJavascript("(function(){if(typeof window.$callback==='function')window.$callback($quoted);})()", null)
-  }
+  private fun failure(reason: String) = org.json.JSONObject().put("error", reason)
 
-  private fun deliverFolder(id: String) {
-    val quoted = org.json.JSONObject.quote(id)
-    webView?.evaluateJavascript("(function(){if(typeof window.__burrataFolderPicked==='function')window.__burrataFolderPicked($quoted);})()", null)
-  }
+  // SSL error handling permits paired self-signed servers. Bridge access independently
+  // requires the loaded main document's pin, even when Android trusts the chain.
+  private var remoteVerified = false
 
-  private fun deliverQr(text: String, error: String) {
-    val result = org.json.JSONObject().put("text", text).put("error", error)
-    webView?.evaluateJavascript("(function(){if(typeof window.__burrataQrScanned==='function')window.__burrataQrScanned($result);})()", null)
-  }
+  private fun fingerprint(cert: android.net.http.SslCertificate?): String? = try {
+    cert?.x509Certificate?.let {
+      java.security.MessageDigest.getInstance("SHA-256").digest(it.encoded).joinToString("") { b -> "%02X".format(b) }
+    }
+  } catch (_: Exception) { null }
 
-  // Remote client mode: the WebView shows another Burrata server's own UI. The certificate is
-  // pinned (self-signed servers); a normally trusted certificate never reaches the pin check.
   private var localUrl: String? = null
   private var remoteOrigin: String? = null
   private var remoteFingerprint: String? = null
-  private var pinningInstalled = false
 
   private fun normalizeFingerprint(text: String?): String? {
     val hex = text?.removePrefix("SHA256:")?.replace(":", "")?.uppercase() ?: return null
     return if (hex.length == 64 && hex.all { it in '0'..'9' || it in 'A'..'F' }) hex else null
   }
 
-  /** Delegates everything to wry's client and decides only the certificate errors of the paired server. */
+  /** Track main-document navigation while preserving the shell client. */
   private inner class PinningClient(private val inner: android.webkit.WebViewClient) : android.webkit.WebViewClient() {
     override fun shouldInterceptRequest(view: android.webkit.WebView, request: android.webkit.WebResourceRequest) = inner.shouldInterceptRequest(view, request)
     override fun shouldOverrideUrlLoading(view: android.webkit.WebView, request: android.webkit.WebResourceRequest): Boolean {
@@ -188,8 +193,21 @@ class MainActivity : TauriActivity() {
       if (origin != null && "${target.scheme}://${target.authority}" == origin) return false
       return inner.shouldOverrideUrlLoading(view, request)
     }
-    override fun onPageStarted(view: android.webkit.WebView, url: String, favicon: android.graphics.Bitmap?) = inner.onPageStarted(view, url, favicon)
-    override fun onPageFinished(view: android.webkit.WebView, url: String) = inner.onPageFinished(view, url)
+    override fun onPageStarted(view: android.webkit.WebView, url: String, favicon: android.graphics.Bitmap?) {
+      if (view === bridgeView) {
+        requests.invalidate()
+        remoteVerified = false
+      }
+      inner.onPageStarted(view, url, favicon)
+    }
+    override fun onPageFinished(view: android.webkit.WebView, url: String) {
+      if (view === bridgeView && remoteOrigin != null && url == view.url) {
+        val uri = android.net.Uri.parse(url)
+        remoteVerified = "${uri.scheme}://${uri.authority}" == remoteOrigin &&
+          matchesPin(remoteFingerprint, fingerprint(view.certificate))
+      }
+      inner.onPageFinished(view, url)
+    }
     override fun doUpdateVisitedHistory(view: android.webkit.WebView, url: String, isReload: Boolean) = inner.doUpdateVisitedHistory(view, url, isReload)
     override fun onReceivedError(view: android.webkit.WebView, request: android.webkit.WebResourceRequest, error: android.webkit.WebResourceError) = inner.onReceivedError(view, request, error)
     override fun onReceivedSslError(view: android.webkit.WebView, handler: android.webkit.SslErrorHandler, error: android.net.http.SslError) {
@@ -197,18 +215,13 @@ class MainActivity : TauriActivity() {
       val origin = remoteOrigin
       val uri = android.net.Uri.parse(error.url)
       val sameOrigin = origin != null && "${uri.scheme}://${uri.authority}" == origin
-      val cert = error.certificate?.x509Certificate
-      val actual = cert?.let {
-        java.security.MessageDigest.getInstance("SHA-256").digest(it.encoded).joinToString("") { b -> "%02X".format(b) }
-      }
-      if (sameOrigin && pinned != null && actual == pinned) handler.proceed() else handler.cancel()
+      if (sameOrigin && matchesPin(pinned, fingerprint(error.certificate))) handler.proceed() else handler.cancel()
     }
   }
 
   private fun installPinning(view: android.webkit.WebView) {
-    if (pinningInstalled) return
+    if (view.webViewClient is PinningClient) return
     view.webViewClient = PinningClient(view.webViewClient)
-    pinningInstalled = true
   }
 
   /** Back from a remote server's first screen returns to this phone. */
@@ -242,10 +255,19 @@ class MainActivity : TauriActivity() {
     view.loadUrl(localUrl ?: return)
   }
 
+  // Posted navigation actions must also belong to the current document.
+  private fun postNavigation(action: () -> Unit) {
+    val document = requests.document
+    ui.post { if (document === requests.document) action() }
+  }
+
   private var bridgeGeneration = 0
   private var bridgeView: android.webkit.WebView? = null
 
   private fun installBridge(view: android.webkit.WebView) {
+    remoteVerified = false
+    requests.invalidate()
+    installPinning(view)
     val generation = ++bridgeGeneration
     if (!WebViewFeature.isFeatureSupported(WebViewFeature.WEB_MESSAGE_LISTENER)) {
       if (generation == 1) android.util.Log.w("Burrata", "Web message listener unavailable; Android bridge disabled")
@@ -258,38 +280,66 @@ class MainActivity : TauriActivity() {
     if (rules.isEmpty()) return
     val bridge = FolderBridge()
     WebViewCompat.addWebMessageListener(view, "BurrataAndroid", rules) {
-      _, message, _, isMainFrame, reply ->
+      _, message, source, isMainFrame, reply ->
       // Discard messages from the old document even after leaving remote mode.
       if (!isMainFrame || generation != bridgeGeneration || message.type != WebMessageCompat.TYPE_STRING) return@addWebMessageListener
+      if (source.scheme != "http" && (source.scheme != "https" || !remoteVerified ||
+          !matchesPin(remoteFingerprint, fingerprint(view.certificate)))) return@addWebMessageListener
       val request = try { org.json.JSONObject(message.data ?: return@addWebMessageListener) }
         catch (_: Exception) { return@addWebMessageListener }
       val id = request.opt("id") as? Number ?: return@addWebMessageListener
+      fun respond(value: Any) {
+        if (generation == bridgeGeneration) {
+          reply.postMessage(org.json.JSONObject().put("id", id).put("result", value).toString())
+        }
+      }
+      val method = request.optString("method")
+      val args = request.optJSONArray("args") ?: return@addWebMessageListener
+      if (remoteOrigin != null && !remoteAllowed(method)) {
+        respond(failure("refused"))
+        return@addWebMessageListener
+      }
+
+      val kind = when (method) {
+        "pickFolder", "pickLibraryFolder" -> "tree"
+        "scanQr", "requestMic", "requestBatteryExemption", "pickBackupFile", "saveBackupFile" -> method
+        else -> null
+      }
+      if (kind != null) {
+        val ticket = requests.begin(kind, ::respond)
+        if (ticket == null) {
+          respond(failure("busy"))
+          return@addWebMessageListener
+        }
+        try {
+          when (method) {
+            "scanQr" -> bridge.scanQr(ticket)
+            "requestBatteryExemption" -> bridge.requestBatteryExemption(ticket)
+            "requestMic" -> bridge.requestMic(ticket)
+            "pickLibraryFolder" -> bridge.pickLibraryFolder(ticket)
+            "pickBackupFile" -> bridge.pickBackupFile(ticket)
+            "saveBackupFile" -> bridge.saveBackupFile(ticket, args.getString(0))
+            "pickFolder" -> bridge.pickFolder(ticket)
+          }
+        } catch (_: Exception) { ticket.finish(failure("unavailable")) }
+        return@addWebMessageListener
+      }
       val result = try {
-        val args = request.getJSONArray("args")
-        when (request.getString("method")) {
-          "setBarsLight" -> bridge.setBarsLight(args.getBoolean(0))
-          "keepScreenOn" -> bridge.keepScreenOn(args.getBoolean(0))
+        when (method) {
+          "setBarsLight" -> { bridge.setBarsLight(args.getBoolean(0)); true }
+          "keepScreenOn" -> { bridge.keepScreenOn(args.getBoolean(0)); true }
           "connectRemote" -> bridge.connectRemote(args.getString(0))
-          "scanQr" -> bridge.scanQr()
           "remoteInfo" -> bridge.remoteInfo()
-          "forgetRemote" -> bridge.forgetRemote()
+          "forgetRemote" -> { bridge.forgetRemote(); true }
           "outputRoute" -> bridge.outputRoute()
           "micAllowed" -> bridge.micAllowed()
-          "requestMic" -> bridge.requestMic()
           "batteryExempt" -> bridge.batteryExempt()
-          "requestBatteryExemption" -> bridge.requestBatteryExemption()
           "exportFolder" -> bridge.exportFolder()
-          "clearExportFolder" -> bridge.clearExportFolder()
-          "pickLibraryFolder" -> bridge.pickLibraryFolder()
-          "pickBackupFile" -> bridge.pickBackupFile()
-          "saveBackupFile" -> bridge.saveBackupFile(args.getString(0))
-          "pickFolder" -> bridge.pickFolder()
-          else -> null
+          "clearExportFolder" -> { bridge.clearExportFolder(); true }
+          else -> failure("unavailable")
         }
-      } catch (_: Exception) { null }
-      val response = org.json.JSONObject().put("id", id)
-      if (result != null) response.put("result", if (result is Unit) true else result)
-      reply.postMessage(response.toString())
+      } catch (_: Exception) { failure("unavailable") }
+      respond(result)
     }
     bridgeView = view
   }
@@ -314,8 +364,6 @@ class MainActivity : TauriActivity() {
 
     /** Link from the other Burrata's Pair action. Returns "" when the connection was started. */
     fun connectRemote(link: String): String {
-      // The bridge stays attached while a remote server's page is shown: that page gets nothing.
-      if (remoteOrigin != null) return "Leave the other server first"
       val uri = try { android.net.Uri.parse(link.trim()) } catch (e: Exception) { return "Not a link" }
       val address: String?
       val code: String?
@@ -333,10 +381,9 @@ class MainActivity : TauriActivity() {
       val origin = android.net.Uri.parse(address).let { "${it.scheme}://${it.authority}" }
       if (!validRemoteOrigin(origin)) return "Invalid server address"
       val pin = normalizeFingerprint(fp)
-      ui.post {
-        val view = webView ?: return@post
+      postNavigation {
+        val view = webView ?: return@postNavigation
         if (localUrl == null) localUrl = view.url?.substringBefore('#')
-        installPinning(view)
         restorePartyBars()
         remoteOrigin = origin
         remoteFingerprint = pin
@@ -347,28 +394,21 @@ class MainActivity : TauriActivity() {
       }
       return ""
     }
-    /** The camera scanner; the text of the QR code goes to window.__burrataQrScanned (empty text: cancelled). */
-    fun scanQr() {
-      if (remoteOrigin != null) return
-      ui.post {
-        try {
-          val options = com.google.mlkit.vision.codescanner.GmsBarcodeScannerOptions.Builder()
-            .setBarcodeFormats(com.google.mlkit.vision.barcode.common.Barcode.FORMAT_QR_CODE)
-            .build()
-          com.google.mlkit.vision.codescanner.GmsBarcodeScanning.getClient(this@MainActivity, options).startScan()
-            .addOnSuccessListener { barcode -> deliverQr(barcode.rawValue ?: "", "") }
-            .addOnCanceledListener { deliverQr("", "") }
-            .addOnFailureListener { deliverQr("", "The camera scanner is not available here. Type the number instead.") }
-        } catch (e: Exception) { deliverQr("", "The camera scanner is not available here. Type the number instead.") }
-      }
+    fun scanQr(request: BridgeRequests.Ticket) {
+      val options = com.google.mlkit.vision.codescanner.GmsBarcodeScannerOptions.Builder()
+        .setBarcodeFormats(com.google.mlkit.vision.barcode.common.Barcode.FORMAT_QR_CODE)
+        .build()
+      com.google.mlkit.vision.codescanner.GmsBarcodeScanning.getClient(this@MainActivity, options).startScan()
+        .addOnSuccessListener { request.finish(org.json.JSONObject().put("text", it.rawValue ?: "")) }
+        .addOnCanceledListener { request.finish(org.json.JSONObject()) }
+        .addOnFailureListener { request.finish(failure("The camera scanner is not available here. Type the number instead.")) }
     }
 
     fun remoteInfo(): String = remoteOrigin ?: ""
-    fun forgetRemote() { if (remoteOrigin != null) ui.post { leaveRemote() } }
+    fun forgetRemote() { if (remoteOrigin != null) postNavigation { leaveRemote() } }
 
-    /** The current audio output and the delay the system reports for it ("" when unknown or on a remote page). */
+    /** The current audio output and the delay the system reports for it ("" when unknown). */
     fun outputRoute(): String {
-      if (remoteOrigin != null) return ""
       return try { OutputRoute.describe(this@MainActivity) } catch (_: Exception) { "" }
     }
 
@@ -376,25 +416,21 @@ class MainActivity : TauriActivity() {
     fun micAllowed(): Boolean =
       checkSelfPermission(android.Manifest.permission.RECORD_AUDIO) == android.content.pm.PackageManager.PERMISSION_GRANTED
 
-    /** Asks on the first "Measure exactly"; the answer arrives at `window.__burrataMicResult(granted)`. */
-    fun requestMic() {
-      if (remoteOrigin != null) return
-      ui.post { requestPermissions(arrayOf(android.Manifest.permission.RECORD_AUDIO), MIC_REQUEST) }
+    fun requestMic(request: BridgeRequests.Ticket) {
+      launch(request, androidx.activity.result.contract.ActivityResultContracts.RequestPermission(),
+        android.Manifest.permission.RECORD_AUDIO) { request.finish(it) }
     }
 
     /** Battery optimisation exemption: asked for only when the user turns on something long-running. */
     fun batteryExempt(): Boolean =
       (getSystemService(POWER_SERVICE) as android.os.PowerManager).isIgnoringBatteryOptimizations(packageName)
 
-    fun requestBatteryExemption() {
-      if (remoteOrigin != null || batteryExempt()) return
-      ui.post {
-        try {
-          startActivity(
-            android.content.Intent(android.provider.Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS)
-              .setData(android.net.Uri.parse("package:$packageName"))
-          )
-        } catch (_: Exception) {}
+    fun requestBatteryExemption(request: BridgeRequests.Ticket) {
+      if (batteryExempt()) return request.finish(true)
+      val intent = android.content.Intent(android.provider.Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS)
+        .setData(android.net.Uri.parse("package:$packageName"))
+      launch(request, androidx.activity.result.contract.ActivityResultContracts.StartActivityForResult(), intent) {
+        request.finish(batteryExempt())
       }
     }
 
@@ -402,63 +438,35 @@ class MainActivity : TauriActivity() {
     fun exportFolder(): String = StorageExport.exportFolderLabel(this@MainActivity)
 
     fun clearExportFolder() {
-      if (remoteOrigin != null) return
       StorageExport.clearExportFolder(this@MainActivity)
     }
 
-    /** Grant a music folder for the library (read-only persisted grant); the page gets its readable name. */
-    fun pickLibraryFolder() {
-      if (remoteOrigin != null) return
-      ui.post {
-        pickingLibrary = true
-        try {
-          treeLauncher.launch(android.content.Intent(android.content.Intent.ACTION_OPEN_DOCUMENT_TREE))
-        } catch (e: Exception) { pickingLibrary = false; deliverFolder("") }
+    private fun pickTree(request: BridgeRequests.Ticket, library: Boolean) {
+      launch(request, androidx.activity.result.contract.ActivityResultContracts.StartActivityForResult(),
+        android.content.Intent(android.content.Intent.ACTION_OPEN_DOCUMENT_TREE)) { folderResult(request, library, it) }
+    }
+
+    fun pickLibraryFolder(request: BridgeRequests.Ticket) = pickTree(request, true)
+    fun pickFolder(request: BridgeRequests.Ticket) = pickTree(request, false)
+
+    fun pickBackupFile(request: BridgeRequests.Ticket) {
+      val intent = android.content.Intent(android.content.Intent.ACTION_OPEN_DOCUMENT)
+        .addCategory(android.content.Intent.CATEGORY_OPENABLE)
+        .setType("*/*")
+      launch(request, androidx.activity.result.contract.ActivityResultContracts.StartActivityForResult(), intent) {
+        importResult(request, it)
       }
     }
 
-    /** Choose a `.burrata-backup` file to restore: the page gets the app-storage path of a copy (window.__burrataBackupPicked). */
-    fun pickBackupFile() {
-      if (remoteOrigin != null) return
-      ui.post {
-        try {
-          val intent = android.content.Intent(android.content.Intent.ACTION_OPEN_DOCUMENT)
-            .addCategory(android.content.Intent.CATEGORY_OPENABLE)
-            .setType("*/*")
-          backupPickLauncher.launch(intent)
-        } catch (e: Exception) { deliverBackup("__burrataBackupPicked", org.json.JSONObject().put("error", "No file picker is available")) }
-      }
-    }
-
-    /** Save a copy of a backup (the newest when `fileName` is empty) to a document the person creates (window.__burrataBackupSaved). */
-    fun saveBackupFile(fileName: String) {
-      if (remoteOrigin != null) return
-      ui.post {
-        val source = privateBackups().firstOrNull { fileName.isEmpty() || it.name == fileName }
-        if (source == null) {
-          deliverBackup("__burrataBackupSaved", org.json.JSONObject().put("error", "There is no backup to save yet. Create one first."))
-          return@post
-        }
-        backupToSave = source
-        try {
-          val intent = android.content.Intent(android.content.Intent.ACTION_CREATE_DOCUMENT)
-            .addCategory(android.content.Intent.CATEGORY_OPENABLE)
-            .setType("application/octet-stream")
-            .putExtra(android.content.Intent.EXTRA_TITLE, source.name)
-          backupSaveLauncher.launch(intent)
-        } catch (e: Exception) {
-          backupToSave = null
-          deliverBackup("__burrataBackupSaved", org.json.JSONObject().put("error", "No file picker is available"))
-        }
-      }
-    }
-
-    fun pickFolder() {
-      if (remoteOrigin != null) return
-      ui.post {
-        try {
-          treeLauncher.launch(android.content.Intent(android.content.Intent.ACTION_OPEN_DOCUMENT_TREE))
-        } catch (e: Exception) { deliverFolder("") }
+    fun saveBackupFile(request: BridgeRequests.Ticket, fileName: String) {
+      val source = privateBackups().firstOrNull { fileName.isEmpty() || it.name == fileName }
+        ?: return request.finish(failure("There is no backup to save yet. Create one first."))
+      val intent = android.content.Intent(android.content.Intent.ACTION_CREATE_DOCUMENT)
+        .addCategory(android.content.Intent.CATEGORY_OPENABLE)
+        .setType("application/octet-stream")
+        .putExtra(android.content.Intent.EXTRA_TITLE, source.name)
+      launch(request, androidx.activity.result.contract.ActivityResultContracts.StartActivityForResult(), intent) {
+        saveResult(request, source, it)
       }
     }
   }
@@ -516,13 +524,6 @@ class MainActivity : TauriActivity() {
     installPartyFullscreen(webView)
   }
 
-  override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<out String>, grantResults: IntArray) {
-    super.onRequestPermissionsResult(requestCode, permissions, grantResults)
-    if (requestCode != MIC_REQUEST) return
-    val granted = grantResults.isNotEmpty() && grantResults[0] == android.content.pm.PackageManager.PERMISSION_GRANTED
-    webView?.evaluateJavascript("(function(){if(typeof window.__burrataMicResult==='function')window.__burrataMicResult($granted);})()", null)
-  }
-
   override fun onNewIntent(intent: android.content.Intent) {
     super.onNewIntent(intent)
     handleShare(intent)
@@ -538,6 +539,7 @@ class MainActivity : TauriActivity() {
 
   /** The page may not be ready yet (cold start): retry until it accepts, for up to ~30 s. */
   private fun deliverShare(attempt: Int) {
+    if (remoteOrigin != null || isDestroyed) { pendingShare = null; return }
     val text = pendingShare ?: return
     if (attempt > 60) { pendingShare = null; return }
     val view = webView
@@ -581,9 +583,10 @@ class MainActivity : TauriActivity() {
     onBackPressedDispatcher.addCallback(this, object : androidx.activity.OnBackPressedCallback(true) {
       override fun handleOnBackPressed() = handleBack()
     })
+    // Native startup prompt only. No bridge request owns or receives this result.
     if (android.os.Build.VERSION.SDK_INT >= 33 &&
       checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS) != android.content.pm.PackageManager.PERMISSION_GRANTED
-    ) requestPermissions(arrayOf(android.Manifest.permission.POST_NOTIFICATIONS), 1)
+    ) requestPermissions(arrayOf(android.Manifest.permission.POST_NOTIFICATIONS), NOTIFICATION_REQUEST)
     handleShare(intent)
     window.decorView.setBackgroundColor(bg)
     // Edge-to-edge: the content view is NOT padded for the bars or cutout, so page backgrounds reach every

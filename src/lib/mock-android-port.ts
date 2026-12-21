@@ -1,6 +1,6 @@
 import type { AndroidPort } from "./android-bridge";
 
-/** Test double for the WebView listener, including its immediate acknowledgement. */
+/** Test double for the WebView listener, including its request-specific reply. */
 export function mockAndroidPort(methods: Record<string, (...args: any[]) => unknown>): AndroidPort {
   return {
     postMessage(raw) {

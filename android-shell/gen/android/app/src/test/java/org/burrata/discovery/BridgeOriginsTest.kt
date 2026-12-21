@@ -23,4 +23,31 @@ class BridgeOriginsTest {
       assertEquals(emptySet<String>(), bridgeOrigins(bad, remote, pin))
     }
   }
+
+  @Test fun trustedTlsStillRequiresCurrentPin() {
+    assertEquals(true, matchesPin(pin, pin))
+    assertEquals(false, matchesPin(pin, "CD".repeat(32)))
+    assertEquals(false, matchesPin(pin, null))
+    assertEquals(false, matchesPin(null, null))
+  }
+
+  @Test fun navigationDropsOldResultsEvenWhenIdsRepeat() {
+    val requests = BridgeRequests()
+    val replies = mutableListOf<Any>()
+    val old = requests.begin("tree") { replies.add(it) }!!
+    assertEquals(null, requests.begin("tree") { replies.add(it) })
+    requests.invalidate()
+    val next = requests.begin("tree") { replies.add(it) }!!
+    old.finish("old")
+    next.finish("new")
+    next.finish("duplicate")
+    assertEquals(listOf("new"), replies)
+  }
+
+  @Test fun remoteRequestsDefaultToRefused() {
+    for (method in listOf("pickFolder", "pickBackupFile", "scanQr", "requestMic", "newMethod")) {
+      assertEquals(false, remoteAllowed(method))
+    }
+    assertEquals(true, remoteAllowed("forgetRemote"))
+  }
 }

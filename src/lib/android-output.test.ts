@@ -12,9 +12,9 @@ describe("android output bridge", () => {
   });
   it("asks for the microphone only when it is not allowed yet", async () => {
     expect(await ensureAndroidMic({ BurrataAndroid: mockAndroidPort({ micAllowed: () => true, requestMic: () => { throw new Error("asked"); } }) })).toBe(true);
-    const host: any = { BurrataAndroid: mockAndroidPort({ micAllowed: () => false, requestMic: () => queueMicrotask(() => host.__burrataMicResult(false)) }) };
+    const host: any = { BurrataAndroid: mockAndroidPort({ micAllowed: () => false, requestMic: () => false }) };
     expect(await ensureAndroidMic(host)).toBe(false);
-    const grant: any = { BurrataAndroid: mockAndroidPort({ micAllowed: () => false, requestMic: () => queueMicrotask(() => grant.__burrataMicResult(true)) }) };
+    const grant: any = { BurrataAndroid: mockAndroidPort({ micAllowed: () => false, requestMic: () => true }) };
     expect(await ensureAndroidMic(grant)).toBe(true);
   });
   it("does not gate outside the Android app", async () => { expect(await ensureAndroidMic({})).toBe(true); });
