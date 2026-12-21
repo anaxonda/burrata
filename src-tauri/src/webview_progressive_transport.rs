@@ -146,7 +146,8 @@ fn serve_with_refresh(
         return response.body(Body::empty()).unwrap();
     }
 
-    let (tx, rx) = mpsc::channel(progressive.buffer_frames);
+    let (capacity, refresh) = reader_policy(&headers, progressive, refresh);
+    let (tx, rx) = mpsc::channel(capacity);
     let mut stop = session.stop.subscribe();
     let body_stop = stop.clone();
     tokio::spawn(async move {
@@ -432,12 +433,26 @@ async fn refresh_endpoint(
     })
 }
 
+// The analysis reader must not trigger provider resolution or fill the
+// playback reserve while its downstream pipe is stalled.
+fn reader_policy(
+    headers: &HeaderMap,
+    progressive: &Progressive,
+    refresh: OpenRefreshedEndpoint,
+) -> (usize, Option<OpenRefreshedEndpoint>) {
+    if headers.contains_key("x-burrata-stream-analysis") {
+        (1, None)
+    } else {
+        (progressive.buffer_frames, Some(refresh))
+    }
+}
+
 async fn transfer(
     session: &Session,
     start: u64,
     end: u64,
     output: &mpsc::Sender<Frame>,
-    refresh: OpenRefreshedEndpoint,
+    refresh: Option<OpenRefreshedEndpoint>,
 ) -> io::Result<()> {
     let progressive = session
         .progressive
@@ -489,6 +504,9 @@ async fn transfer(
         }
         let Err(error) = result else {
             continue;
+        };
+        let Some(refresh) = refresh else {
+            return Err(io::Error::other(error.message()));
         };
         trace_buffered_io(
             session,
@@ -715,6 +733,21 @@ mod tests {
             },
             server,
         )
+    }
+
+    #[test]
+    fn stream_analysis_reader_cannot_refresh_or_build_a_playback_reserve() {
+        let media = Progressive::new(5_000_000, 240., None, None);
+        let mut headers = HeaderMap::new();
+        let policy = |headers: &HeaderMap| {
+            reader_policy(headers, &media, |session, progressive, deadline| {
+                Box::pin(refresh_endpoint(session, progressive, deadline))
+            })
+        };
+        assert!(policy(&headers).0 > 1 && policy(&headers).1.is_some());
+        headers.insert("x-burrata-stream-analysis", HeaderValue::from_static("1"));
+        assert_eq!(policy(&headers).0, 1);
+        assert!(policy(&headers).1.is_none());
     }
 
     #[test]

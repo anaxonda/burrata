@@ -361,6 +361,7 @@ pub struct BufferingDiagnostics {
     pub synthetic_silence_samples: u64,
 }
 struct StreamRuntimeStats {
+    paused: AtomicBool,
     origin: Instant,
     reader_observed: AtomicBool,
     network_reader: AtomicBool,
@@ -377,6 +378,7 @@ struct StreamRuntimeStats {
 impl Default for StreamRuntimeStats {
     fn default() -> Self {
         Self {
+            paused: AtomicBool::new(false),
             origin: Instant::now(),
             reader_observed: AtomicBool::new(false),
             network_reader: AtomicBool::new(false),
@@ -406,7 +408,11 @@ impl StreamRuntimeStats {
             let current = active.load(Ordering::Acquire) == generation;
             let produced = stats.pcm_produced_samples.load(Ordering::Relaxed);
             let played = consumed.load(Ordering::Relaxed);
-            let ms = if current && played > 0 && !stalled.load(Ordering::Relaxed) {
+            let ms = if current
+                && played > 0
+                && !stats.paused.load(Ordering::Relaxed)
+                && !stalled.load(Ordering::Relaxed)
+            {
                 produced.saturating_sub(played).saturating_mul(1000) / samples_per_second.max(1)
             } else {
                 0
@@ -754,11 +760,18 @@ impl AheadActivation {
 /// Only the decode worker takes `decoder`; the audio callback never locks it.
 #[derive(Default)]
 pub struct DecoderSession {
+    #[cfg(test)]
+    ahead_fixture: std::sync::OnceLock<PathBuf>,
+    prefix_start: std::sync::Mutex<Option<Box<dyn FnOnce() + Send>>>,
     ahead_activation: std::sync::Mutex<AheadActivation>,
-    ahead: std::sync::OnceLock<(
-        std::sync::Weak<crate::stream_ahead::Job>,
-        crate::stream_ahead::Reserve,
-    )>,
+    // A seek reuses the decoder session but replaces the output queue and
+    // its consumption counter. Bind the reserve to each new queue.
+    ahead: std::sync::Mutex<
+        Option<(
+            std::sync::Weak<crate::stream_ahead::Job>,
+            crate::stream_ahead::Reserve,
+        )>,
+    >,
     decode_thread_finished: AtomicBool,
     #[cfg(any(test, feature = "test-support"))]
     force_legacy_opus_probe: AtomicBool,
@@ -843,7 +856,12 @@ impl DecoderSession {
             }
         }
     }
-    fn cancelled(&self) -> bool {
+    pub(crate) fn ahead_reserve(&self) -> Option<(u64, u64, u64)> {
+        let reserve = self.ahead.lock().ok()?.as_ref()?.1.clone();
+        Some(reserve())
+    }
+
+    pub(crate) fn cancelled(&self) -> bool {
         self.active_cancel
             .lock()
             .unwrap_or_else(|e| e.into_inner())
@@ -1664,6 +1682,11 @@ fn run_worker(
             }
             Ok(OutputCommand::Pause) => {
                 if let Some(current) = player.as_mut() {
+                    current
+                        .decoder_session
+                        .stream_stats
+                        .paused
+                        .store(true, Ordering::Release);
                     current.player.pause();
                     current.paused = true;
                 } else if let Some(reconnect) = reconnect.as_mut() {
@@ -2065,6 +2088,11 @@ fn resume_playback(current: &mut Playback, events: &UnboundedSender<OutputEvent>
         let _ = events.send(buffering_event(current));
         current.buffering_reported = true;
     }
+    current
+        .decoder_session
+        .stream_stats
+        .paused
+        .store(false, Ordering::Release);
     current.player.play();
     current.paused = false;
 }
@@ -2412,18 +2440,30 @@ fn start_playback_with_reserve_policy_and_gain(
     let decode_failed = Arc::new(AtomicBool::new(false));
     let incomplete_end = Arc::new(AtomicBool::new(false));
     let incomplete_end_for_decoder = incomplete_end.clone();
+    decoder_session
+        .stream_stats
+        .paused
+        .store(paused, Ordering::Release);
     decoder_session.schedule_ahead(None);
     let active_generation = Arc::new(AtomicU64::new(generation));
-    if let Some(job) = tap.ahead.pending(generation) {
-        let reserve = decoder_session.stream_stats.playback_reserve(
-            generation,
-            active_generation.clone(),
-            samples.clone(),
-            buffering.clone(),
-            u64::from(output_rate) * u64::from(output_channels),
-        );
-        let _ = decoder_session.ahead.set((job, reserve));
-    }
+    tap.ahead.bind_session(generation, &decoder_session);
+    let ahead = tap
+        .ahead
+        .pending_for_source(generation, &source)
+        .map(|job| {
+            let reserve = decoder_session.stream_stats.playback_reserve(
+                generation,
+                active_generation.clone(),
+                samples.clone(),
+                buffering.clone(),
+                u64::from(output_rate) * u64::from(output_channels),
+            );
+            (job, reserve)
+        });
+    *decoder_session
+        .ahead
+        .lock()
+        .unwrap_or_else(|e| e.into_inner()) = ahead;
     let activation_gate = new_activation_gate();
     let base_position_bits = Arc::new(AtomicU64::new(base_position.to_bits()));
     let duration_bits = Arc::new(AtomicU64::new(f64::NAN.to_bits()));
@@ -2653,16 +2693,24 @@ fn append_source(
         normalization_plan: shared_normalization_plan,
     });
     let decoder_session = Arc::new(DecoderSession::default());
-    if let Some(job) = tap.ahead.pending(generation) {
-        let reserve = decoder_session.stream_stats.playback_reserve(
-            generation,
-            active_generation.clone(),
-            samples_played.clone(),
-            buffering.clone(),
-            u64::from(output_rate) * u64::from(output_channels),
-        );
-        let _ = decoder_session.ahead.set((job, reserve));
-    }
+    tap.ahead.bind_session(generation, &decoder_session);
+    let ahead = tap
+        .ahead
+        .pending_for_source(generation, &source)
+        .map(|job| {
+            let reserve = decoder_session.stream_stats.playback_reserve(
+                generation,
+                active_generation.clone(),
+                samples_played.clone(),
+                buffering.clone(),
+                u64::from(output_rate) * u64::from(output_channels),
+            );
+            (job, reserve)
+        });
+    *decoder_session
+        .ahead
+        .lock()
+        .unwrap_or_else(|e| e.into_inner()) = ahead;
     decoder_session.bind(&cancel);
     let worker_session = decoder_session.clone();
     let queue_source = source.clone();
@@ -3697,7 +3745,7 @@ pub fn decode_with_session_and_diagnostics(
             output_rate,
             output_channels,
             tx,
-            samples,
+            &session,
             sample_rate_out,
             channels_out,
             duration_out,
@@ -3722,7 +3770,7 @@ pub fn decode_with_session_and_diagnostics(
             output_rate,
             output_channels,
             tx,
-            samples,
+            &session,
             sample_rate_out,
             channels_out,
             duration_out,
@@ -3750,7 +3798,9 @@ pub fn decode_with_session_and_diagnostics(
         .stream_stats
         .synthetic_silence_samples
         .store(0, Ordering::Relaxed);
-    let mut ahead_start = None;
+    // The cached decoder and its file survive a seek before the first
+    // quarter-second of PCM. Keep the deferred start with them.
+    let mut prefix_ready = false;
     let reused = cached.is_some();
     let mut reader_setup_ms = None;
     let mut decoder_setup_ms = None;
@@ -3780,7 +3830,11 @@ pub fn decode_with_session_and_diagnostics(
                 .decoder_hint
                 .as_ref()
                 .and_then(|hint| hint.content_length);
-            let ahead = session.ahead.get().cloned();
+            let ahead = session
+                .ahead
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .clone();
             let storage_faults = session.storage_faults.clone();
             let stream_stats = session.stream_stats.clone();
             stream_stats.network_reader.store(true, Ordering::Relaxed);
@@ -3903,9 +3957,9 @@ pub fn decode_with_session_and_diagnostics(
                 reader;
             if let Some((job, reserve)) = ahead {
                 let stop = cancelled.clone();
-                ahead_start = Some(move || {
+                *session.prefix_start.lock().unwrap() = Some(Box::new(move || {
                     let _ = crate::stream_ahead::start(job, local, byte_len, prefix, stop, reserve);
-                });
+                }));
             }
             *session
                 .http_download
@@ -3974,7 +4028,7 @@ pub fn decode_with_session_and_diagnostics(
                         output_rate,
                         output_channels,
                         tx,
-                        samples,
+                        &session,
                         sample_rate_out,
                         channels_out,
                         duration_out,
@@ -4155,7 +4209,7 @@ pub fn decode_with_session_and_diagnostics(
             output_rate,
             output_channels,
             tx,
-            samples,
+            &session,
             sample_rate_out,
             channels_out,
             duration_out,
@@ -4216,9 +4270,12 @@ pub fn decode_with_session_and_diagnostics(
                 .pcm_produced_samples
                 .store(sent_samples, Ordering::Relaxed);
             // Avoid spawning early. The worker checks remaining playable PCM.
-            if sent_samples >= u64::from(output_rate) * u64::from(output_channels) / 4 {
-                if let Some(start) = ahead_start.take() {
-                    session.schedule_ahead(Some(Box::new(start)));
+            if !prefix_ready
+                && sent_samples >= u64::from(output_rate) * u64::from(output_channels) / 4
+            {
+                prefix_ready = true;
+                if let Some(start) = session.prefix_start.lock().unwrap().take() {
+                    session.schedule_ahead(Some(start));
                 }
             }
             block = Vec::with_capacity(4096);
@@ -4260,7 +4317,7 @@ pub fn decode_with_session_and_diagnostics(
             output_rate,
             output_channels,
             tx,
-            samples,
+            &session,
             sample_rate_out,
             channels_out,
             duration_out,
@@ -4303,6 +4360,14 @@ pub fn decode_with_session_and_diagnostics(
     duration_out.store(decoded_end.to_bits(), Ordering::Release);
     let _ = (samples, source.ffmpeg);
     Ok(())
+}
+
+fn can_read_ffmpeg_ahead(source: &AudioSource, session: &DecoderSession) -> bool {
+    // A Symphonia fallback has already opened the playback download.
+    !session.stream_stats.network_reader.load(Ordering::Relaxed)
+        && source.cenc.is_none()
+        && !is_remote_transcode(source)
+        && (is_finite_remote_opus_webm(source) || is_finite_remote_aac_mp4(source))
 }
 
 fn is_finite_remote_aac_mp4(source: &AudioSource) -> bool {
@@ -4357,7 +4422,7 @@ fn pem_roots(pem: &[u8]) -> Vec<stream_download::http::reqwest::Certificate> {
 }
 
 #[cfg(target_os = "android")]
-fn android_tls_roots(
+pub(crate) fn android_tls_roots(
     builder: stream_download::http::reqwest::ClientBuilder,
 ) -> stream_download::http::reqwest::ClientBuilder {
     let certs = std::env::var_os("SSL_CERT_FILE")
@@ -4696,7 +4761,7 @@ fn decode_ffmpeg_with_diagnostics(
     output_rate: u32,
     output_channels: u16,
     tx: std_mpsc::SyncSender<Vec<f32>>,
-    _samples: Arc<AtomicU64>,
+    session: &DecoderSession,
     sample_rate_out: Arc<std::sync::atomic::AtomicU32>,
     channels_out: Arc<std::sync::atomic::AtomicU32>,
     duration_out: Arc<AtomicU64>,
@@ -4891,6 +4956,13 @@ fn decode_ffmpeg_with_diagnostics(
             diagnostics.decoder_setup_ms = Some(ffmpeg_setup_started.elapsed().as_millis() as u64);
         }
     }
+    let ahead = session
+        .ahead
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .clone();
+    let mut schedule = end.is_none() && can_read_ffmpeg_ahead(&source, session);
+    let mut queued = crate::stream_ahead::QueuedPreview::default();
     let mut decoded_sample_count = 0u64;
     let mut first_block_recorded = false;
     // stdout.read may block while ffmpeg waits on a stalled network response.
@@ -4968,6 +5040,12 @@ fn decode_ffmpeg_with_diagnostics(
                     }
                     first_block_recorded = true;
                 }
+                if let Some((job, reserve)) = &ahead {
+                    let start = position
+                        + (decoded_sample_count - block.len() as u64) as f64
+                            / (f64::from(output_rate) * f64::from(output_channels));
+                    queued.push(job, reserve, start, output_rate, output_channels, &block);
+                }
                 if tx.send(std::mem::take(&mut block)).is_err() {
                     if let Ok(mut child) = child.lock() {
                         let _ = child.kill();
@@ -4977,6 +5055,28 @@ fn decode_ffmpeg_with_diagnostics(
                         let _ = watcher.join();
                     }
                     return Ok(());
+                }
+                session
+                    .stream_stats
+                    .pcm_produced_samples
+                    .store(decoded_sample_count, Ordering::Relaxed);
+                if std::mem::take(&mut schedule) {
+                    if let Some((job, reserve)) = ahead.clone() {
+                        let stop = cancelled.clone();
+                        let media = source.clone();
+                        #[cfg(test)]
+                        let fixture = session.ahead_fixture.get().cloned();
+                        session.schedule_ahead(Some(Box::new(move || {
+                            let _ = crate::stream_ahead::ffmpeg::start(
+                                job,
+                                stop,
+                                reserve,
+                                media,
+                                #[cfg(test)]
+                                fixture,
+                            );
+                        })));
+                    }
                 }
             }
         }
@@ -4995,7 +5095,12 @@ fn decode_ffmpeg_with_diagnostics(
                 }
             }
         }
-        let _ = tx.send(block);
+        if tx.send(block).is_ok() {
+            session
+                .stream_stats
+                .pcm_produced_samples
+                .store(decoded_sample_count, Ordering::Relaxed);
+        }
     }
     watcher_done.store(true, Ordering::Relaxed);
     if let Some(watcher) = watcher {
@@ -6261,6 +6366,347 @@ pub(crate) mod tests {
         phase("all", "child_done");
     }
 
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn stream_ahead_excludes_radio_hls_and_encrypted_before_scheduling() {
+        use burrata_core::models::{Candidate, Track};
+        let dir = tempfile::tempdir().unwrap();
+        let manager = crate::observed_analysis::ObservedAnalysis::new(Arc::new(
+            crate::open_test_store(&dir.path().join("library.sqlite")).unwrap(),
+        ));
+        for (generation, case) in ["playlist", "mime", "encrypted", "radio"]
+            .into_iter()
+            .enumerate()
+        {
+            let generation = generation as u64 + 1;
+            let tap = crate::pcm_tap::PcmTap::new();
+            let track = Track {
+                id: "fixture".into(),
+                provider: if case == "radio" { "radio" } else { "youtube" }.into(),
+                ..Default::default()
+            };
+            let candidate = Candidate {
+                id: track.id.clone(),
+                provider: "youtube".into(),
+                ..Default::default()
+            };
+            manager.begin(tap.clone(), generation, &track, Some(&candidate), 32., 0.);
+            let mut source = AudioSource {
+                input: "https://media.invalid/track".into(),
+                ffmpeg: "ffmpeg".into(),
+                headers: vec![],
+                cenc: None,
+                decoder_hint: Some(AudioSourceDecoderHint {
+                    mime_type: Some("audio/mp4".into()),
+                    codec: Some("aac".into()),
+                    duration_seconds: Some(32.),
+                    content_length: Some(1024),
+                    has_video: false,
+                    decode_policy: AudioSourceDecodePolicy::Automatic,
+                    decoder_fingerprint: None,
+                }),
+            };
+            match case {
+                "playlist" => source.input.push_str(".M3U8?variant=1"),
+                "mime" => {
+                    source.decoder_hint.as_mut().unwrap().mime_type =
+                        Some("application/x-mpegURL".into())
+                }
+                "encrypted" => {
+                    source.cenc = Some(EncryptedMp4Audio::new(
+                        CencDecryptionKey::from_hex("0123456789abcdef0123456789abcdef").unwrap(),
+                    ))
+                }
+                _ => {}
+            }
+            assert!(
+                tap.ahead.pending_for_source(generation, &source).is_none(),
+                "{case}"
+            );
+            assert!(tap.ahead.pending(generation).is_none(), "{case}");
+            let mut writer = tap.writer(generation, 48000, 2);
+            for i in 1..=9600 {
+                writer.push_with_position(0.25, Some(i as f64 / 96000.));
+            }
+            let mut result = tap.waveform_snapshot(generation, 32., 200).unwrap();
+            tap.ahead.attach(&mut result, 0.);
+            assert_eq!(
+                serde_json::to_value(result).unwrap()["aheadReason"],
+                "not-eligible",
+                "{case}"
+            );
+        }
+    }
+
+    #[cfg(all(target_os = "linux", not(feature = "experimental-opus")))]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn stream_ahead_youtube_ffmpeg_publishes_unplayed_bins() {
+        check_youtube_ffmpeg(false, 0., false).await;
+    }
+
+    #[cfg(target_os = "linux")]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn stream_ahead_youtube_ffmpeg_aac_mp4() {
+        check_youtube_ffmpeg(true, 0., false).await;
+    }
+
+    #[cfg(target_os = "linux")]
+    #[cfg(not(feature = "experimental-opus"))]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn stream_ahead_youtube_offset_resume() {
+        check_youtube_ffmpeg(false, 114., false).await;
+    }
+
+    #[cfg(all(target_os = "linux", not(feature = "experimental-opus")))]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn stream_ahead_youtube_offset_early_seek() {
+        check_youtube_ffmpeg(false, 114., true).await;
+    }
+
+    #[cfg(target_os = "linux")]
+    async fn check_youtube_ffmpeg(aac: bool, position: f64, seek: bool) {
+        let duration = position + 32.;
+        use burrata_core::models::{Candidate, Track};
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let manager = crate::observed_analysis::ObservedAnalysis::new(Arc::new(
+            crate::open_test_store(&dir.path().join("library.sqlite")).unwrap(),
+        ));
+        let tap = crate::pcm_tap::PcmTap::new();
+        let track = Track {
+            id: "youtube:fixture".into(),
+            provider: "youtube".into(),
+            ..Default::default()
+        };
+        let candidate = Candidate {
+            id: track.id.clone(),
+            provider: track.provider.clone(),
+            ..Default::default()
+        };
+        manager.begin(
+            tap.clone(),
+            if seek { 70 } else { 71 },
+            &track,
+            Some(&candidate),
+            duration,
+            if seek { 0. } else { position },
+        );
+        // Stand in for the external process only. No HTTP or audio device.
+        let executable = dir.path().join("ffmpeg");
+        let media = dir.path().join(if aac { "beat.m4a" } else { "beat.webm" });
+        let mut wav = pcm_wav(44100, 1, duration as u32);
+        for (i, sample) in wav[44..].chunks_exact_mut(2).enumerate() {
+            let t = (i % 22050) as f64 / 44100.;
+            let v = (30000. * (std::f64::consts::TAU * 80. * t).sin() * (-t / 0.04).exp()) as i16;
+            sample.copy_from_slice(&v.to_le_bytes());
+        }
+        let input = dir.path().join("beat.wav");
+        std::fs::write(&input, wav).unwrap();
+        assert!(std::process::Command::new("ffmpeg")
+            .args(["-v", "error", "-i"])
+            .arg(input)
+            .args(if aac {
+                &["-c:a", "aac", "-movflags", "+faststart"][..]
+            } else {
+                &["-c:a", "libopus"][..]
+            })
+            .arg(&media)
+            .status()
+            .unwrap()
+            .success());
+        std::fs::write(
+            &executable,
+            r#"#!/bin/sh
+case " $* " in
+  *" pipe:0 "*) exec ffmpeg "$@" ;;
+  *) exec head -c 2097152 /dev/zero ;;
+esac
+"#,
+        )
+        .unwrap();
+        std::fs::set_permissions(&executable, std::fs::Permissions::from_mode(0o700)).unwrap();
+        let source = AudioSource {
+            input: "http://127.0.0.1/webview-audio/fixture".into(),
+            ffmpeg: executable,
+            headers: vec![],
+            cenc: None,
+            decoder_hint: Some(AudioSourceDecoderHint {
+                mime_type: Some(if aac { "audio/mp4" } else { "audio/webm" }.into()),
+                codec: Some(if aac { "mp4a.40.2" } else { "opus" }.into()),
+                duration_seconds: Some(duration),
+                content_length: Some(media.metadata().unwrap().len()),
+                has_video: false,
+                decode_policy: AudioSourceDecodePolicy::Automatic,
+                decoder_fingerprint: None,
+            }),
+        };
+        let fallback = DecoderSession::default();
+        fallback
+            .stream_stats
+            .network_reader
+            .store(true, Ordering::Relaxed);
+        assert!(!can_read_ffmpeg_ahead(&source, &fallback));
+        let mut direct = source.clone();
+        direct.input = "https://media.invalid/track".into();
+        assert!(can_read_ffmpeg_ahead(&direct, &DecoderSession::default()));
+        let mut transcode = source.clone();
+        transcode.input = "http://127.0.0.1/remote-audio/fixture".into();
+        assert!(!can_read_ffmpeg_ahead(
+            &transcode,
+            &DecoderSession::default()
+        ));
+        assert!(should_use_ffmpeg_for_source(&source));
+        let (mixer, mut output) = rodio::mixer::mixer(
+            std::num::NonZeroU16::new(2).unwrap(),
+            std::num::NonZeroU32::new(48000).unwrap(),
+        );
+        let (events, _rx) = tokio::sync::mpsc::unbounded_channel();
+        let session = Arc::new(DecoderSession::default());
+        fn usage(who: libc::c_int) -> (f64, i64) {
+            let mut usage = std::mem::MaybeUninit::<libc::rusage>::uninit();
+            // SAFETY: successful getrusage initializes the output.
+            let usage = unsafe {
+                assert_eq!(libc::getrusage(who, usage.as_mut_ptr()), 0);
+                usage.assume_init()
+            };
+            (
+                (usage.ru_utime.tv_sec + usage.ru_stime.tv_sec) as f64
+                    + (usage.ru_utime.tv_usec + usage.ru_stime.tv_usec) as f64 / 1e6,
+                usage.ru_maxrss as i64,
+            )
+        }
+        let before = usage(libc::RUSAGE_SELF);
+        let children = usage(libc::RUSAGE_CHILDREN);
+        let started = Instant::now();
+        eprintln!("fixture bytes {}", media.metadata().unwrap().len());
+        session.ahead_fixture.set(media).unwrap();
+        if seek {
+            let first = start_playback(
+                &mixer,
+                1.,
+                70,
+                source.clone(),
+                0.,
+                None,
+                0.,
+                48000,
+                2,
+                events.clone(),
+                tap.clone(),
+                session.clone(),
+                false,
+            );
+            let handoff = Arc::new(AtomicBool::new(false));
+            session.bind(&handoff);
+            crate::stream_ahead::cancel_analysis(&first.cancel);
+            first.player.stop();
+            assert_eq!(first.samples.load(Ordering::Relaxed), 0);
+        }
+        let playback = start_playback(
+            &mixer,
+            1.,
+            71,
+            source,
+            position,
+            None,
+            position,
+            48000,
+            2,
+            events,
+            tap.clone(),
+            session.clone(),
+            false,
+        );
+        assert!(session.ahead.lock().unwrap().is_some());
+        crate::stream_ahead::set_waveform_demand(
+            if aac { "aac-test" } else { "ffmpeg-test" },
+            true,
+        );
+        let deadline = Instant::now() + Duration::from_secs(4);
+        let mut found = false;
+        while Instant::now() < deadline {
+            for _ in 0..960 {
+                output.next();
+            }
+            let played = playback.samples.load(Ordering::Relaxed) as f64 / 96000.;
+            if let Ok(mut snapshot) = tap.waveform_snapshot(71, duration, 200) {
+                tap.ahead.attach(&mut snapshot, 0.);
+                if snapshot.ahead.is_none() {
+                    thread::sleep(Duration::from_millis(5));
+                    continue;
+                }
+                let value = serde_json::to_value(snapshot).unwrap();
+                assert!(value.get("aheadReason").is_none());
+                assert_eq!(value["ahead"]["complete"], false);
+                let bins = value["ahead"]["bins"].as_array().unwrap();
+                found = played > 0.
+                    && bins.iter().enumerate().any(|(i, b)| {
+                        !b.is_null() && i as f64 * duration / bins.len() as f64 > position + played
+                    });
+                if found {
+                    break;
+                }
+            }
+            thread::sleep(Duration::from_millis(5));
+        }
+        let deadline = Instant::now() + Duration::from_secs(24);
+        let mut progressive = false;
+        while Instant::now() < deadline {
+            if let Some(preview) = tap.ahead.preview(71, duration) {
+                let v = serde_json::to_value(preview).unwrap();
+                let bins = v["bins"].as_array().unwrap();
+                if !v["beatGrid"].is_null() && !bins[bins.len() / 2].is_null() {
+                    if v["complete"] == true {
+                        break;
+                    }
+                    if !progressive {
+                        eprintln!("grid and midpoint coverage {:?}", started.elapsed());
+                    }
+                    progressive = true;
+                }
+            }
+            thread::sleep(Duration::from_millis(10));
+        }
+        assert!(
+            progressive,
+            "missing grid and peaks at midpoint with only 5.46s playback PCM"
+        );
+        assert!(
+            tap.ahead.pending(71).is_none(),
+            "whole recording did not finish"
+        );
+        let after = usage(libc::RUSAGE_SELF);
+        let child = usage(libc::RUSAGE_CHILDREN);
+        eprintln!(
+            "complete {:?}, CPU {:.3}s + child {:.3}s, RSS KiB {} -> {}, child max {}",
+            started.elapsed(),
+            after.0 - before.0,
+            child.0 - children.0,
+            before.1,
+            after.1,
+            child.1
+        );
+        // Replaying this recording must have full peaks and beats immediately,
+        // without another request or waiting for observed playback EOF.
+        manager.begin(tap.clone(), 72, &track, Some(&candidate), duration, 0.);
+        assert!(tap.ahead.pending(72).is_none());
+        let replay = serde_json::to_value(tap.ahead.preview(72, duration).unwrap()).unwrap();
+        assert_eq!(replay["complete"], true);
+        assert!(replay["beatGrid"]["beatCount"].as_u64().unwrap() > 8);
+        assert!(replay["bins"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|bin| !bin.is_null()));
+        assert!(playback.samples.load(Ordering::Relaxed) < 96000 * 2);
+        playback.cancel.store(true, Ordering::Relaxed);
+        playback.player.stop();
+        crate::stream_ahead::set_waveform_demand(
+            if aac { "aac-test" } else { "ffmpeg-test" },
+            false,
+        );
+        assert!(found, "missing preview beyond played PCM");
+    }
+
     #[test]
     fn stream_ahead_requires_activation_and_buffer_in_either_order() {
         for active_first in [false, true] {
@@ -6289,6 +6735,9 @@ pub(crate) mod tests {
         assert_eq!(reserve().0, 0);
         active.store(7, Ordering::Release);
         assert_eq!(reserve().0, 250);
+        stats.paused.store(true, Ordering::Release);
+        assert_eq!(reserve().0, 0);
+        stats.paused.store(false, Ordering::Release);
         stalled.store(true, Ordering::Relaxed);
         assert_eq!(reserve().0, 0);
         stalled.store(false, Ordering::Relaxed);
@@ -7939,7 +8388,7 @@ pub(crate) mod tests {
                 48_000,
                 1,
                 tx,
-                Arc::new(AtomicU64::new(0)),
+                &DecoderSession::default(),
                 Arc::new(AtomicU32::new(0)),
                 Arc::new(AtomicU32::new(0)),
                 Arc::new(AtomicU64::new(f64::NAN.to_bits())),
@@ -8025,7 +8474,7 @@ pub(crate) mod tests {
             48_000,
             2,
             tx,
-            Arc::new(AtomicU64::new(0)),
+            &DecoderSession::default(),
             Arc::new(AtomicU32::new(0)),
             Arc::new(AtomicU32::new(0)),
             Arc::new(AtomicU64::new(f64::NAN.to_bits())),
@@ -8749,6 +9198,38 @@ pub(crate) mod tests {
         assert_eq!(playback.samples.load(Ordering::Relaxed), 0);
         playback.cancel.store(true, Ordering::Relaxed);
         playback.player.stop();
+    }
+
+    #[test]
+    fn stream_ahead_cached_symphonia_keeps_deferred_prefix_across_early_seek() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("seek.wav");
+        std::fs::write(&path, pcm_wav(48000, 1, 116)).unwrap();
+        let source = AudioSource {
+            input: path.to_string_lossy().into(),
+            ffmpeg: "ffmpeg-unavailable".into(),
+            headers: vec![],
+            decoder_hint: None,
+            cenc: None,
+        };
+        let session = Arc::new(DecoderSession::default());
+        session.schedule_ahead(None);
+        // Stand in for the deferred playback-file opener. No HTTP required.
+        let (started, starts) = std_mpsc::channel();
+        *session.prefix_start.lock().unwrap() = Some(Box::new(move || started.send(()).unwrap()));
+        let old = Arc::new(AtomicBool::new(false));
+        decode_excerpt(source.clone(), session.clone(), 0., old.clone());
+        assert!(starts.try_recv().is_err());
+        assert!(session.decoder.lock().unwrap().is_some());
+        let next = Arc::new(AtomicBool::new(false));
+        session.bind(&next);
+        crate::stream_ahead::cancel_analysis(&old);
+        decode_window(source.clone(), session.clone(), 114., 114.5, next.clone());
+        starts
+            .try_recv()
+            .expect("start after refill on the reused decoder");
+        decode_window(source, session, 115., 115.5, next);
+        assert!(starts.try_recv().is_err());
     }
 
     #[test]
