@@ -822,7 +822,7 @@
   <ActionSheet class="track-menu" label={`Actions for ${selectedForPlaylist.length} tracks`} title={`${selectedForPlaylist.length} tracks`} closeLabel="Close track actions" anchor={multiMenu.anchor}
     groups={selectionActionGroups([...PRIMARY_ACTIONS, ...OVERFLOW_ACTIONS].filter(id => id !== "selectAll"), selectionActions, { labels: shareLabels(selectedPlaylistTracks) })} onClose={() => multiMenu = null} />
 {/if}
-{#if splitHint}<p class="split-hint" role="status">{splitHint}</p>{/if}
+{#if splitHint && !showSelection}<p class="split-hint" role="status">{splitHint}</p>{/if}
 {#if menu}
   {@const selected = menu}
   <TrackMenu {queueOnly} track={selected.track} anchor={selected.anchor} onClose={() => menu = null}
@@ -912,7 +912,8 @@
   @media (prefers-reduced-motion: reduce){.playback-playing-icon .eq-bar{animation:none}}
   .library-saved-status{flex:none;color:var(--success);font-size:.75rem;white-space:nowrap}
   .play-count { flex: none; margin-inline: 6px; color: var(--muted, #a3a8ae); font-size: .75rem; white-space: nowrap; font-variant-numeric: tabular-nums; }
-  .split-hint{position:fixed;left:12px;right:12px;bottom:calc(var(--player-height,90px) + 12px);z-index:30;margin:0;padding:10px 12px;border-radius:8px;background:var(--raised);color:var(--text);font-size:13px;box-shadow:0 4px 16px #0006}
+  .split-hint{position:fixed;left:12px;right:12px;max-width:420px;margin-inline:auto!important;bottom:calc(var(--player-height,90px) + 12px);z-index:30;margin:0;padding:10px 12px;border-radius:8px;background:var(--raised);color:var(--text);font-size:13px;box-shadow:0 4px 16px #0006}
+  @media (max-height:500px){.split-hint{display:none}}
   /* Rows picked in selection mode: unmistakable accent tint plus a bar on the leading edge (readable in dark and light). */
   .shared-track-list li.picked{background:color-mix(in srgb,var(--accent) 18%,var(--surface));box-shadow:inset 4px 0 0 var(--accent);outline:none}
   .shared-track-list li.picked .track-title strong{font-weight:700}
