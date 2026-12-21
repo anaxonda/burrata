@@ -209,3 +209,17 @@ it("a tap on the artwork stage calls onArtworkTap (phone full-screen artwork exi
   document.querySelector<HTMLElement>(".artwork-stage")!.click();
   expect(onArtworkTap).toHaveBeenCalledTimes(1);
 });
+it("drops the album line when it only repeats the artist (internet radio station as artist and album)", async () => {
+  setup({ track: { ...track, artist: "Radio Paradise", album: "Radio Paradise", title: "Radio Paradise · Mellow Mix" }, title: "Radio Paradise · Mellow Mix" }); await tick();
+  expect(document.querySelector(".album-link, .album-caption")).toBeNull();
+  expect(document.querySelectorAll(".artist-link").length).toBe(1);
+});
+it("keeps a real album line", async () => {
+  setup(); await tick();
+  expect(document.querySelector(".album-caption, .album-link")?.textContent).toBe("The Great North Wind");
+});
+it("draws the no-artwork cover without text (title and artist are shown beside it)", async () => {
+  setup(); await tick();
+  const src = decodeURIComponent((document.querySelector(".hero-art img.generated-cover") as HTMLImageElement).src);
+  expect(src).not.toContain("<text");
+});

@@ -8,7 +8,7 @@
  * so the beat views can use it directly instead of sampling the image.
  */
 export interface GeneratedCoverInput { artist?: string | null; album?: string | null; title?: string | null }
-export interface GeneratedCoverOptions { light?: boolean; /** Centre the text for the circular record label. */ label?: boolean }
+export interface GeneratedCoverOptions { light?: boolean; /** Centre the text for the circular record label. */ label?: boolean; /** false: gradient only, no title/artist text (Now Playing prints them beside the cover). Default true. */ text?: boolean }
 export interface GeneratedCoverPalette { accent: string; accentLight: string; tint: string; tintLight: string; deep: string; blurUrl: string | null }
 export interface GeneratedCover {
   key: string;
@@ -93,8 +93,8 @@ export function wrapClamp(text: string, size: number, width: number, maxLines: n
 const cache = new Map<string, GeneratedCover>();
 
 export function generatedCover(input: GeneratedCoverInput, options: GeneratedCoverOptions = {}): GeneratedCover {
-  const light = options.light === true, label = options.label === true;
-  const title = (input.title ?? "").trim(), artist = (input.artist ?? "").trim() || (input.album ?? "").trim();
+  const light = options.light === true, label = options.label === true, withText = options.text !== false;
+  const title = withText ? (input.title ?? "").trim() : "", artist = withText ? (input.artist ?? "").trim() || (input.album ?? "").trim() : "";
   const cacheKey = JSON.stringify([coverKey(input), title, artist, light, label]);
   const hit = cache.get(cacheKey);
   if (hit) return hit;

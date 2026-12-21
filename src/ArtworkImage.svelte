@@ -3,7 +3,7 @@
   import type { ArtworkUpgradeCandidate } from "./lib/fullscreen-artwork";
   import { generatedCover, type GeneratedCoverInput } from "./lib/generated-cover";
   import { analyzeLogoImage, type LogoDisplay } from "./lib/logo-display";
-  let { urls = [], upgradeCandidates = [], ambient = false, fit = "cover", rejectPlaceholder = false, fillFrame = false, generated = null, logo = false, label = false, artworkLookup }: { /** Track identity for the generated cover drawn when there is no artwork (instead of the note glyph). */ generated?: GeneratedCoverInput | null; /** The image is a radio station logo: shown on a backdrop, sized by its shape. */ logo?: boolean; /** The frame is a circular record label: centre generated text, keep logos inside the circle. */ label?: boolean; artworkLookup?: ArtworkLookup; urls?: (string | null | undefined)[]; upgradeCandidates?: ArtworkUpgradeCandidate[]; ambient?: boolean; fit?: "cover" | "contain"; rejectPlaceholder?: boolean; fillFrame?: boolean } = $props();
+  let { urls = [], upgradeCandidates = [], ambient = false, fit = "cover", rejectPlaceholder = false, fillFrame = false, generated = null, generatedText = true, logo = false, label = false, artworkLookup }: { /** Track identity for the generated cover drawn when there is no artwork (instead of the note glyph). */ generated?: GeneratedCoverInput | null; /** Print title and artist on the generated cover (false where the surrounding view already shows them). */ generatedText?: boolean; /** The image is a radio station logo: shown on a backdrop, sized by its shape. */ logo?: boolean; /** The frame is a circular record label: centre generated text, keep logos inside the circle. */ label?: boolean; artworkLookup?: ArtworkLookup; urls?: (string | null | undefined)[]; upgradeCandidates?: ArtworkUpgradeCandidate[]; ambient?: boolean; fit?: "cover" | "contain"; rejectPlaceholder?: boolean; fillFrame?: boolean } = $props();
   let loadedArtwork = $state<{ key: string; url: string } | null>(null);
   const sources = $derived([...new Set([...urls, loadedArtwork?.key === artworkLookup?.key ? loadedArtwork?.url : null].filter((url): url is string => Boolean(url)))]);
   const signature = $derived(`${sources.join("\n")}\n--upgrade--\n${upgradeCandidates.map(candidate => candidate.url).join("\n")}`);
@@ -17,7 +17,7 @@
   let lightTheme = $state(false);
   // The app marks light themes with a `.light` ancestor; read it when the frame mounts or the identity changes.
   $effect(() => { generated; logo; lightTheme = Boolean(frameEl?.closest(".light")); });
-  const generatedUrl = $derived(generated ? generatedCover(generated, { light: lightTheme, label }).dataUrl : null);
+  const generatedUrl = $derived(generated ? generatedCover(generated, { light: lightTheme, label, text: generatedText }).dataUrl : null);
   let logoLayout = $state<LogoDisplay | null>(null);
   $effect(() => { source; logoLayout = null; });
 

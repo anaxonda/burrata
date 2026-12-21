@@ -40,6 +40,12 @@ describe("generated cover", () => {
     expect(cover.dataUrl.startsWith("data:image/svg+xml")).toBe(true);
     expect(cover.svg).not.toMatch(/https?:\/\/(?!www\.w3\.org)/);
   });
+  it("draws only the gradient when text is off (Now Playing shows title and artist itself)", () => {
+    const plain = generatedCover({ artist: "Aurora Vale", title: "Night Drive" }, { text: false });
+    expect(plain.svg).not.toContain("<text"); expect(plain.titleLines).toEqual([]);
+    expect(generatedCover({ artist: "Aurora Vale", title: "Night Drive" }).svg).toContain("<text");
+  });
+
   it("centres text for the record label variant", () => {
     expect(generatedCover({ artist: "A", title: "B" }, { label: true }).svg).toContain('text-anchor="middle"');
   });
