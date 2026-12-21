@@ -11949,9 +11949,12 @@ import { radioMarking } from "./lib/radio-marking.svelte";
   /** One history entry per open sheet, so the back gesture closes the top sheet first. */
   function backLayer(open: () => boolean, close: () => void) {
     $effect(() => {
-      if (!open()) return;
-      return pushLayer(close);
+      if (!isOpen) return;
+      return untrack(() => pushLayer(close));
     });
+    // Only opening and closing may (re)register: re-pushing while the old entry is still unwinding (switching
+    // between Queue, Lyrics and Track info) scrambled the history and Back then closed the whole player.
+    const isOpen = $derived(open());
   }
   /** Party "Up next" click (host): jump playback to that queue entry; party entry ids are the playback queue's entry ids. */
   function partyJump(entryId: string) {

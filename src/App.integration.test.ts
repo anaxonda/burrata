@@ -49,6 +49,10 @@ import * as downloads from "./lib/server-downloads";
 // @ts-expect-error Match Svelte's browser runtime for the reactive breakpoint.
 import { writable, fromStore } from "../node_modules/svelte/src/store/index-client.js";
 import * as phoneLayout from "./lib/phone.svelte";
+import { BUILTIN_PRESETS, type NpDisplayConfig } from "./lib/np-display";
+import { artworkStyleKey, gridPlacementKey, gridVerticalKey } from "./lib/np-appearance";
+import { gridBarKey } from "./lib/beat-grid-seek";
+import { resetBackStackForTests } from "./lib/back-stack";
 import { SIDEBAR_COLLAPSED_KEY } from "./lib/backup-frontend-preferences";
 
 const nativeRadioSongHash = "a".repeat(64);
@@ -9963,6 +9967,77 @@ describe("native playback frontend", () => {
   function emitNative(snapshot:NativePlaybackSnapshot) {
     eventHandlers.get("native-playback-state")?.({event:"native-playback-state",id:snapshot.revision,payload:snapshot});
   }
+
+  describe("phone Now Playing", () => {
+    const tap = (target: Element) => {
+      for (const type of ["pointerdown", "pointerup", "click"]) target.dispatchEvent(Object.assign(new MouseEvent(type, { bubbles: true, cancelable: true }), { pointerId: 7, pointerType: "touch" }));
+    };
+    async function openPhoneNowPlaying() {
+      mocks.webPhone = true;
+      vi.spyOn(phoneLayout, "isPhone").mockReturnValue(true);
+      vi.stubGlobal("innerWidth", 390);
+      mountNative(makeNativeSnapshot({ status: "playing", track: savedTrack, trackId: savedTrack.id, queue: [savedTrack], currentIndex: 0, paused: false, duration: 200, canSeek: true }));
+      await settle();
+      document.querySelector<HTMLButtonElement>("footer .now-playing-open")!.click();
+      await settle();
+      await vi.waitFor(() => expect(document.querySelector(".now-playing-view")).not.toBeNull());
+    }
+    const footer = () => document.querySelector<HTMLElement>("footer.player")!;
+    const idle = async () => { await vi.advanceTimersByTimeAsync(3600); await settle(); };
+    const grids = ["off", "bar", "across", "full-top", "full-centre", "full-bottom"] as const;
+    const combos: [string, Partial<NpDisplayConfig>][] = [
+      ...(["square", "record"] as const).flatMap(style => grids.flatMap(grid => [true, false].map(slimKeep => {
+        const [placement, vertical] = grid.split("-");
+        return [`${style} cover, grid ${grid}, slim ${slimKeep}`, { style, slimKeep, grid: grid !== "off", gridPlacement: grid === "off" ? "bar" : placement as "bar", gridVertical: (vertical ?? "bottom") as "bottom" }] as [string, Partial<NpDisplayConfig>];
+      }))),
+      ...BUILTIN_PRESETS.map(preset => [`preset ${preset.name}`, preset.config] as [string, Partial<NpDisplayConfig>]),
+    ];
+    it.each(combos)("wakes the controls by touch and only wakes: %s", async (_name, config) => {
+      localStorage.setItem(artworkStyleKey, config.style ?? "square");
+      localStorage.setItem(gridBarKey, config.grid ? "1" : "0");
+      localStorage.setItem(gridPlacementKey, config.gridPlacement ?? "bar");
+      localStorage.setItem(gridVerticalKey, config.gridVertical ?? "bottom");
+      localStorage.setItem("burrata.np-slim-keep.v1", config.slimKeep === false ? "0" : "1");
+      vi.useFakeTimers({ shouldAdvanceTime: true });
+      try {
+        await openPhoneNowPlaying();
+        await idle();
+        expect(footer().inert).toBe(true);
+        if (!config.grid) expect(Boolean(document.querySelector(".np-slim-keep"))).toBe(config.slimKeep !== false);
+        const pauses = () => mocks.call.mock.calls.filter(([command, args]) => command === "native_playback" && /pause|toggle/i.test(JSON.stringify(args))).length;
+        const before = pauses();
+        // The first tap lands where the faded play button is.
+        tap(footer().querySelector(".play-button")!);
+        await settle();
+        expect(footer().inert).toBe(false);
+        expect(pauses()).toBe(before);
+        await idle();
+        expect(footer().inert).toBe(true);
+        tap(document.querySelector(".artwork-stage")!);
+        await settle();
+        expect(footer().inert).toBe(false);
+      } finally { vi.useRealTimers(); }
+    }, 20000);
+
+    it("Back returns from Queue, Lyrics and Track info to the artwork first, then closes the player", async () => {
+      // Let traversals of earlier tests' closing sheets finish, then start from a clean stack.
+      await new Promise(resolve => setTimeout(resolve, 300));
+      resetBackStackForTests();
+      await openPhoneNowPlaying();
+      const tab = (name: string) => document.getElementById("np-" + name) as HTMLButtonElement;
+      const selected = () => document.querySelector('.phone-player-tabs [aria-selected="true"]');
+      const traversal = async () => { await new Promise(resolve => setTimeout(resolve, 60)); await settle(); };
+      for (const route of [["queue", "info"], ["lyrics", "info"], ["info", "lyrics", "queue"]]) {
+        for (const name of route) { tab(name).click(); await settle(); await traversal(); }
+        window.history.back();
+        await vi.waitFor(() => expect(selected()).toBeNull(), { timeout: 3000 });
+        await traversal();
+        expect(document.querySelector(".phone-np")).not.toBeNull();
+      }
+      window.history.back();
+      await vi.waitFor(() => expect(document.querySelector(".phone-np")).toBeNull(), { timeout: 3000 });
+    }, 20000);
+  });
   it("supports one-time Native stream analysis while automatic analysis stays off", async () => {
     const original=mocks.call.getMockImplementation()!;
     mocks.call.mockImplementation(async(command,args)=>{
