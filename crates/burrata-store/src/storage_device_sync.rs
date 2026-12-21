@@ -1593,6 +1593,19 @@ impl Store {
             if payload.is_null() || !LIBRARY_KINDS.contains(&kind) {
                 return Err("That item cannot be restored".into());
             }
+            // A tombstone proves absence only at collection time. Never
+            // capture a subsequent recreation as the restore's baseline.
+            let recreated = match kind {
+                KIND_NOTE => match Self::note_target(&tx, &payload, key)? {
+                    Some((target, local)) => Self::note_revision(&tx, &target, &local)?.is_some(),
+                    None => false, // schedule_text records absence until resolution
+                },
+                KIND_BOOKMARK => Self::bookmark_revision(&tx, key)?.is_some(),
+                _ => false,
+            };
+            if recreated {
+                return Err("This item has been recreated. Sync before restoring it.".into());
+            }
             extend_lineage(&tx, kind, key, &previous)?;
             let hlc = Self::next_hlc(&tx, &device)?;
             write_record(
@@ -9008,6 +9021,41 @@ mod tests {
                 .conflict_texts,
             vec![old]
         );
+    }
+
+    #[test]
+    fn rr6_restore_recreation() {
+        for interrupted in [false, true] {
+            let (_da, a) = open();
+            let (_db, b) = open();
+            let save = |text| a.set_note("artist", "name:x", "X", text, None).unwrap();
+            save("old");
+            settle(&a, &b);
+            a.delete_note("artist", "name:x").unwrap();
+            settle(&a, &b);
+            if interrupted {
+                a.lock_connection().unwrap().execute_batch("CREATE TEMP TRIGGER interrupt BEFORE INSERT ON notes BEGIN SELECT RAISE(ABORT,'interrupted'); END;").unwrap();
+                let _ = a.sync_restore(KIND_NOTE, "artist|name:x");
+                a.lock_connection()
+                    .unwrap()
+                    .execute_batch("DROP TRIGGER interrupt")
+                    .unwrap();
+                assert!(a.sync_meta("unmat:note|artist|name:x").unwrap().is_some());
+                save("recreated");
+            } else {
+                save("recreated");
+                assert!(a.sync_restore(KIND_NOTE, "artist|name:x").is_err());
+            }
+            a.sync_retry_unmaterialized().unwrap();
+            settle(&a, &b);
+            for peer in [&a, &b] {
+                let body = peer.get_note("artist", "name:x").unwrap().unwrap().body;
+                assert!(body.contains("recreated"));
+                if interrupted {
+                    assert!(body.contains("old"));
+                }
+            }
+        }
     }
 
     #[test]
