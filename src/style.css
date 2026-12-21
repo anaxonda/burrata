@@ -452,6 +452,12 @@ h3 {
 .toolbar input.wide {
   flex: 1;
 }
+/* Action rows use the one button system: secondary buttons (the default), one primary where a step is being confirmed, and
+   destructive actions as a ghost with a red label, never a second outlined style. Scope/status text sits at the end. */
+.toolbar > button { min-height: 32px; font-size: 12px; font-weight: 600; }
+.toolbar > button.danger { background: transparent; border-color: transparent; color: var(--danger); }
+.toolbar > button.danger:hover:not(:disabled) { background: color-mix(in srgb, var(--danger) 12%, transparent); border-color: transparent; }
+.toolbar > .playlist-action-scope { order: 90; margin-inline-start: auto; font-size: 12px; color: var(--muted); }
 .banner {
   margin: 0 28px 13px;
   padding: 11px 13px;

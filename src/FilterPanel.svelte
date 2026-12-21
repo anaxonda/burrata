@@ -60,7 +60,7 @@
     <section aria-labelledby={`${uid}-sort`}>
       <h3 id={`${uid}-sort`}>Sort</h3>
       <div class="fp-sort" role="radiogroup" aria-label="Sort by" tabindex="-1" onkeydown={arrow}>
-        {#each spec.sorts as option (option.id)}
+        {#each spec.sorts.filter(option => !option.disabled || filter.sort === option.id) as option (option.id)}
           <button type="button" role="radio" class="fp-sort-row" aria-checked={filter.sort === option.id} aria-disabled={option.disabled ? "true" : undefined} data-sort={option.id} tabindex={filter.sort === option.id ? 0 : -1}
             onclick={() => { if (!option.disabled) set(chooseSort(filter, option.id)); }}>
             <span>{option.label ?? SORT_LABELS[option.id] ?? option.id}</span>{#if filter.sort === option.id}<span aria-hidden="true">✓</span>{/if}

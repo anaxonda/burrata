@@ -96,7 +96,8 @@ describe("SortMenu keyboard and availability", () => {
     const first = document.querySelector('[role="radio"][tabindex="0"]')!;
     expect(first.getAttribute("aria-disabled")).toBeNull();
     document.querySelectorAll<HTMLButtonElement>(".sm-dir button")[1]!.click();
-    document.querySelector<HTMLButtonElement>('[data-sort="plays"]')!.click();
+    // Unavailable fields other than the active one are not listed.
+    expect(document.querySelector('[data-sort="plays"]')).toBeNull();
     expect(calls).toEqual([]);
     void unmount(instance);
   });

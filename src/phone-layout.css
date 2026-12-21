@@ -599,6 +599,9 @@ html:has(.app-shell.phone) { -webkit-text-size-adjust: 100%; text-size-adjust: 1
 }
 .app-shell.phone .phone-actions::backdrop { background: #0008; }
 .app-shell.phone .phone-actions button, .app-shell.phone .phone-actions select { min-height: 48px; width: 100%; margin-top: 6px; }
+.app-shell.phone .phone-actions .filter-panel :is(.fp-chip, .fp-dir, .fp-reset) { width: auto; margin-top: 0; min-height: 40px; }
+.app-shell.phone .phone-actions .filter-panel .fp-chips { gap: 8px; }
+.app-shell.phone .phone-actions .filter-panel { gap: 12px; }
 .app-shell.phone .phone-actions h2 { margin: 0 0 12px; font-size: 20px; }
 .app-shell.phone .share-panel { position: fixed; inset: 64px 5vw auto; max-height: 70dvh; overflow: auto; box-sizing: border-box; }
 .app-shell.phone.phone-np .now-playing .player-heart { width: 48px; height: 48px; flex: none; font-size: 22px; }
