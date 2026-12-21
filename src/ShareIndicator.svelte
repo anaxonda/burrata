@@ -111,6 +111,7 @@
     // The indicator is a direct child of the bar (desktop) or of its .now-playing row (phone); the footer is the positioned ancestor.
     if (!footer || (node.parentElement !== footer && !node.parentElement?.classList.contains("now-playing"))) return;
     const place = () => {
+      delete node.dataset.place;
       const art = footer.querySelector<HTMLElement>(".now-playing-open .mini-art");
       const bar = footer.getBoundingClientRect();
       if (art && art.offsetParent !== null) {
@@ -127,6 +128,8 @@
         const time = scrubber?.querySelector<HTMLElement>(".time");
         const row = scrubber?.getBoundingClientRect();
         if (!scrubber || !time || !row || row.width === 0) {
+          // Live radio has no time row: in Now Playing the marker takes a place of its own at the end of the title row.
+          if (node.parentElement?.classList.contains("now-playing") && !node.parentElement.querySelector(".np-return")) node.dataset.place = "inline";
           for (const key of ["left", "top", "right", "transform"]) node.style.removeProperty(key);
           return;
         }
@@ -180,6 +183,7 @@
   .share-indicator-button[data-state="party"] { --share-colour: #e879f9; }
   .share-indicator-text { font-size: 0.75rem; }
   .share-indicator-button:hover { opacity: 1; }
+  :global(footer.player > .now-playing > .share-indicator-button[data-place="inline"]) { position: static !important; order: 2; flex: none; margin-left: 6px; }
   .party-toasts { position: fixed; right: 1rem; bottom: 1rem; z-index: 300; display: grid; gap: 0.4rem; }
   .party-toast { padding: 0.5rem 0.8rem; border-radius: 8px; background: var(--panel, #1c1c1c); color: var(--text, #eee); border: 1px solid #e879f9; font-size: 0.85rem; box-shadow: 0 6px 20px rgba(0,0,0,.4); }
 </style>
