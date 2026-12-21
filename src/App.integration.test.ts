@@ -14525,7 +14525,10 @@ describe("narrow phone navigation", () => {
   it("opens Library home instead of restoring its saved playlist and preserves Search", async () => {
     await mountPhone();
     await openHome("Playlists");
-    [...document.querySelectorAll<HTMLButtonElement>(".phone-playlist-row > .phone-row-main")].find(button => button.textContent?.includes("Liked Songs"))!.click();
+    const liked = [...document.querySelectorAll<HTMLButtonElement>(".phone-playlist-row > .phone-row-main")].find(button => button.textContent?.includes("Liked Songs"))!;
+    // The row art is the heart; the name does not repeat it.
+    expect(liked.querySelector(".phone-row-title")?.textContent ?? liked.textContent).not.toContain("♥ ");
+    liked.click();
     await settle();
     expect(document.querySelector(".phone-library-home")).toBeNull();
     const list = document.querySelector(".track-scroll")!;
