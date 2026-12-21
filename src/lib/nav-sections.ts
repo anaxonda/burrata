@@ -18,7 +18,7 @@ export type NavSection = {
 
 /** Order is the display order everywhere. Ids are stored in saved preferences: never rename an id, only its label. */
 export const NAV_SECTIONS: readonly NavSection[] = [
-  { id: "playlists", label: "Playlists", glyph: "☰" },
+  { id: "playlists", label: "Playlists", glyph: "☰", libraryView: true },
   { id: "tracks", label: "Tracks", glyph: "♫", libraryView: true },
   { id: "artists", label: "Artists", glyph: "♪", libraryView: true },
   { id: "albums", label: "Albums", glyph: "◫", libraryView: true },
@@ -34,5 +34,9 @@ export const NAV_SECTIONS: readonly NavSection[] = [
 export const SECTION_IDS: SectionId[] = NAV_SECTIONS.map(section => section.id);
 export const sectionLabel = (id: SectionId): string => NAV_SECTIONS.find(section => section.id === id)!.label;
 export const sectionGlyph = (id: SectionId): string => NAV_SECTIONS.find(section => section.id === id)!.glyph;
-/** The sections the desktop Library tab strip lists, in model order. */
-export const LIBRARY_VIEW_SECTIONS: readonly NavSection[] = NAV_SECTIONS.filter(section => section.libraryView);
+/** The sections the desktop Library tab strip lists: model order, except Playlists follows the catalogue views. */
+export const LIBRARY_VIEW_SECTIONS: readonly NavSection[] = (() => {
+  const views = NAV_SECTIONS.filter(section => section.libraryView && section.id !== "playlists");
+  views.splice(views.findIndex(section => section.id === "works") + 1, 0, NAV_SECTIONS.find(section => section.id === "playlists")!);
+  return views;
+})();

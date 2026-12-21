@@ -13640,7 +13640,7 @@ it("filters combined Library sources immediately and carries the selection betwe
     expect(document.querySelector('.track-list-viewport')?.textContent).toContain(jellyfinTrack.title);
   });
   const tabs = [...document.querySelectorAll<HTMLButtonElement>('[aria-label="Library views"] button')];
-  expect(tabs.map(button => button.textContent)).toEqual(["Tracks", "Artists", "Albums", "Composers", "Bookmarks", "Notes"]);
+  expect(tabs.map(button => button.textContent)).toEqual(["Tracks", "Artists", "Albums", "Composers", "Playlists", "Bookmarks", "Notes"]);
   tabs.find(button => button.textContent === "Artists")!.click();
   await waitFor(() => expect(sources()).toContain("Local library + Jellyfin"));
   expect(mocks.call.mock.calls.some(([command]) => command === "set_jellyfin_preferences")).toBe(false);
@@ -15320,5 +15320,59 @@ describe("narrow phone navigation", () => {
     expect(goBack()!.disabled).toBe(false);
     goBack()!.click(); await settle();
     expect(document.querySelector(".release-view")).toBeNull();
+  });
+});
+
+describe("desktop Playlists tab", () => {
+  const lists = [
+    { id: "p-in", name: "In Folder", trackCount: 2 }, { id: "p-sec", name: "In Section", trackCount: 3 },
+    { id: "p-out", name: "Loose One", trackCount: 1 },
+  ];
+  async function mountDesktop(collections: typeof lists) {
+    vi.stubGlobal("innerWidth", 1280);
+    const original = mocks.call.getMockImplementation()!;
+    sidebarLayoutState = { sections: [{ id: "s1", name: "Sets" }], assignments: collections.length ? { "p-sec": "s1" } : {} };
+    mocks.call.mockImplementation(async (command, args) => {
+      if (command === "list_collections") return collections;
+      if (command === "get_playlist_hierarchy") return { folders: collections.length ? [{ id: "f1", name: "Road Trips", parentId: null, position: 0 }] : [], playlists: collections.length ? [{ collectionId: "p-in", folderId: "f1", position: 0 }] : [], orderedRootIds: [] };
+      if (command === "list_browser_imports") return [];
+      return original(command, args);
+    });
+    const instance = mount(App, { target: document.body });
+    unmountApp = () => { void unmount(instance); };
+    await settle();
+    document.querySelector<HTMLButtonElement>('aside [aria-label="Library"]')!.click(); await settle();
+    [...document.querySelectorAll<HTMLButtonElement>(".library-view-tabs button")].find(button => button.textContent === "Playlists")!.click(); await settle(); await settle();
+    return document.querySelector<HTMLElement>(".desktop-playlists-page")!;
+  }
+  const titles = (page: Element) => [...page.querySelectorAll(".phone-row-title, .playlist-copy strong")].map(node => node.textContent);
+
+  it("lists the sidebar's playlists under the tab, opens one and Back returns to the tab", async () => {
+    const page = await mountDesktop(lists);
+    expect(document.querySelector('.library-view-tabs [aria-selected="true"]')?.textContent).toBe("Playlists");
+    expect(titles(page)).toEqual(["History", "Liked Songs", "Downloads", "Loose One", "In Section", "In Folder"]);
+    expect(page.querySelector(".phone-playlists-header")).toBeNull();
+    expect(page.querySelector('button[aria-label="New playlist"]')).toBeNull();
+    for (const name of ["Loose One", "In Section", "In Folder"]) expect(page.querySelector(`button[aria-label="More actions for ${name}"]`)).not.toBeNull();
+    page.querySelector<HTMLButtonElement>('button[aria-label="More actions for In Section"]')!.click(); await settle();
+    expect(document.body.textContent).toContain("Delete");
+    document.body.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true })); await settle();
+    const filter = page.querySelector<HTMLInputElement>('[aria-label="Filter playlists"]')!;
+    filter.value = "nothing-like-this"; filter.dispatchEvent(new Event("input", { bubbles: true })); await settle();
+    expect(page.textContent).toContain("No playlists match this filter.");
+    filter.value = ""; filter.dispatchEvent(new Event("input", { bubbles: true })); await settle();
+    [...page.querySelectorAll<HTMLButtonElement>(".phone-row-main")].find(button => button.textContent?.includes("Loose One"))!.click();
+    await settle(); await settle();
+    expect(document.querySelector("main")?.dataset.view).toBe("collections");
+    document.querySelector<HTMLButtonElement>('main > header [aria-label="Go back"], main [aria-label="Go back"]')!.click();
+    await settle(); await settle();
+    expect(document.querySelector('.library-view-tabs [aria-selected="true"]')?.textContent).toBe("Playlists");
+    expect(document.querySelector(".desktop-playlists-page")).not.toBeNull();
+  });
+
+  it("says how to create a playlist when there are none", async () => {
+    const page = await mountDesktop([]);
+    expect(page.textContent).toContain("No playlists yet. Create one with ＋ next to Playlists in the sidebar.");
+    expect(document.querySelector('aside [aria-label="Create playlist"]')).not.toBeNull();
   });
 });

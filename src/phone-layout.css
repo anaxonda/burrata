@@ -586,6 +586,7 @@ html:has(.app-shell.phone) { -webkit-text-size-adjust: 100%; text-size-adjust: 1
 }
 .app-shell.phone .phone-page-list small { color: var(--muted); }
 /* Playlists page: one list, rows carry their own actions menu. */
+.app-shell.phone .playlist-page-rows { display: contents; }
 .app-shell.phone .phone-playlists-header { display: flex; align-items: center; gap: 8px; margin-inline: -12px; padding: var(--sai-top) 12px 0; background: var(--base); }
 .app-shell.phone :is(.playlist-scroll-search, .remote-detail-tools, .phone-results-filter).sticky-toolbar { padding-block-start: 0; }
 .app-shell.phone .library-browser { padding-block-start: 0; }

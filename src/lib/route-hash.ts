@@ -3,7 +3,7 @@
  * The hash makes reload and links restore a page. Only addresses that start with `#/` belong to the page model:
  * every other hash (`#guest`, `#kiosk`, party codes, `#pair=...`) is owned by someone else and is never touched.
  */
-export const LIBRARY_HASH_TABS = ["tracks", "artists", "albums", "works", "bookmarks", "notes"] as const;
+export const LIBRARY_HASH_TABS = ["playlists", "tracks", "artists", "albums", "works", "bookmarks", "notes"] as const;
 export type LibraryHashTab = (typeof LIBRARY_HASH_TABS)[number];
 export const SETTINGS_HASH_CATEGORIES = ["general", "playback", "library", "downloads", "connections", "advanced"] as const;
 

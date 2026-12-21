@@ -499,3 +499,7 @@ Set the download daemon's music directory to the existing music library before e
 
 - [settings] `get_release_setup` for web and embedded-phone callers has no `browser` or `toolPaths`, and nothing says which setup sections the host can serve. The client has to infer it from missing keys.
 - [settings] `get_settings` drops path keys (`musicDirectory`, tool paths) for the embedded phone owner too, so the phone cannot tell "no music folder" from "folder hidden". A boolean such as `musicDirectorySet` would fix the "No music folder set" summary.
+
+## Desktop Playlists tab (claude-playlists-tab, 2026-12-21)
+
+- [ui] `ui_navigate` cannot open the Library's Playlists tab: `libraryTab` accepts only tracks, artists, albums, works and bookmarks (`UI_LIBRARY_TABS`, `AUTOMATION_LIBRARY_TABS`).
