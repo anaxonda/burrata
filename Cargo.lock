@@ -869,6 +869,7 @@ name = "burrata-tempo"
 version = "0.1.0"
 dependencies = [
  "burrata-keyfinder-sys",
+ "serde",
  "serde_json",
 ]
 
