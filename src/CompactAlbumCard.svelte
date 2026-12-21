@@ -78,8 +78,8 @@
     <div class="album-copy release-info">
       <button class="album-title" type="button" aria-expanded={onTitle ? undefined : expanded} aria-controls={onTitle ? undefined : trackRegion} onclick={onTitle ?? onTracks} onkeydown={handleShortcut}><strong title={title}>{title}</strong></button>
       {#if artist}
-        {#if onArtist}<button type="button" class="album-artist" onclick={onArtist}>{artist}</button>
-        {:else}<span class="album-artist">{artist}</span>{/if}
+        {#if onArtist}<button type="button" class="album-artist" onclick={onArtist}><span class="clamp">{artist}</span></button>
+        {:else}<span class="album-artist"><span class="clamp">{artist}</span></span>{/if}
       {/if}
       {#if quiet && !detailed}{#if quietMeta}<small class="album-card-meta quiet-meta">{quietMeta}</small>{/if}{:else}{@render metadata?.()}{/if}
     </div>
@@ -131,5 +131,12 @@
   .release-more { display:grid; place-items:center; box-sizing:border-box; min-width:34px; min-height:34px; padding-inline:.35rem; border:1px solid var(--border,var(--line)); border-radius:6px; background:var(--surface); cursor:pointer; }
   .release-more:focus-visible,.album-title:focus-visible { outline:2px solid var(--accent); outline-offset:2px; }
   .expanded-tracks { min-width:0; }
-  @media (max-width: PHONE_MAX_WIDTH) { .release-more { min-width:44px; min-height:44px; } }
+  @media (max-width: PHONE_MAX_WIDTH) {
+    .release-more { min-width:44px; min-height:44px; }
+    /* Phone grid: titles and artists clamp to two lines and the title block keeps two lines of height, so the text under neighbouring covers lines up. */
+    .grid:not(.expanded) .album-title.album-title { min-height:0; display:block; }
+    .grid:not(.expanded) .album-title > strong { line-height:1.3; min-height:2.6em; }
+    .grid:not(.expanded) .album-artist.album-artist { min-height:0; padding:0; margin-top:2px; white-space:normal; }
+    .grid:not(.expanded) .album-artist .clamp { display:-webkit-box; -webkit-box-orient:vertical; -webkit-line-clamp:2; line-clamp:2; overflow:hidden; line-height:1.3; }
+  }
 </style>

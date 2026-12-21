@@ -388,11 +388,11 @@ import { compareTrackText } from "./lib/track-sort";
           <p class="composer-counts">{count(entry.works.length, "work")} · {count(entry.recordingCount, "recording")}{#if entry.aliases.length}<span title={entry.aliases.join("\n")}> · also credited as {entry.aliases.slice(0, 3).join(", ")}{entry.aliases.length > 3 ? "…" : ""}</span>{/if}</p>
         {/snippet}
         {#snippet actions()}
-          {@render moreActions(composerActions(entry, visibleWorks))}
           {#if onOpenComposerArtist && entry.name}
             <button type="button" aria-label={`Open ${entry.name} on MusicBrainz`} onclick={() => void onOpenComposerArtist?.(entry.name, "musicbrainz", { musicbrainz: entry.musicbrainzId })}>MusicBrainz artist</button>
             <button type="button" aria-label={`Open ${entry.name} on Spotify`} onclick={() => void onOpenComposerArtist?.(entry.name, "spotify", { spotify: entry.spotifyId })}>Spotify artist</button>
           {/if}
+          <span class="composer-more">{@render moreActions(composerActions(entry, visibleWorks))}</span>
         {/snippet}
       </ArtistBanner>
       <div class="controls">
@@ -497,6 +497,9 @@ import { compareTrackText } from "./lib/track-sort";
 {/if}
 
 <style>
+  /* Hero links first, ⋯ last and pushed to the trailing edge, so a wrapped row never leaves it floating at the start. */
+  .composer-more { margin-inline-start: auto; display: inline-flex; }
+  .library-composers :global(.entity-header .artist-actions) { gap: .3rem; }
   .classical-action-row { display: flex; align-items: start; gap: .35rem; min-width: 0; }
   .classical-action-row > :first-child { flex: 1; min-width: 0; }
   .note-marker{color:var(--warning);font-size:.8rem}

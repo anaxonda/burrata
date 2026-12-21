@@ -123,5 +123,7 @@
   img.logo-tile:not(.artwork-ambient){background:#fff;border-radius:6%;padding:4%;box-sizing:border-box}
   .label-frame img.logo-tile:not(.artwork-ambient){border-radius:50%;padding:9%}
   img.generated-cover:not(.artwork-ambient){object-fit:cover}
-  img.small-source{object-fit:contain;border-radius:12%}.placeholder{color:var(--muted)}
+  img.small-source{object-fit:contain;border-radius:12%}.placeholder{color:color-mix(in srgb,var(--accent) 55%,var(--text));font-size:clamp(14px,34cqw,64px);line-height:1}
+  /* An empty cover reads as a tile with a note icon in both themes, not as a hole (the raised fill alone is nearly the page colour in light). */
+  .image-frame:has(.placeholder){container-type:inline-size;background:color-mix(in srgb,var(--accent) 16%,var(--raised));box-shadow:inset 0 0 0 1px color-mix(in srgb,var(--text) 10%,transparent)}
 </style>
