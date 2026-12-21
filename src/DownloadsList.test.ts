@@ -73,6 +73,15 @@ describe("DownloadsList", () => {
     expect(target.querySelector('[role="search"] input')).not.toBeNull();
   });
 
+  it("shows the error without the empty state when the first load fails", async () => {
+    vi.spyOn(api, "call").mockImplementation((async () => { throw new Error("host unreachable"); }) as never);
+    const target = document.createElement("div"); document.body.append(target);
+    const instance = mount(DownloadsList, { target, props: {} }); cleanup = () => unmount(instance);
+    await settle();
+    expect(target.textContent).toContain("host unreachable");
+    expect(target.textContent).not.toContain("Your queue is clear");
+  });
+
   it("offers Retry import on a finished download whose import failed, and re-runs only that", async () => {
     const target = render(
       [job("a", "completed", { import: { status: "failed", message: "Confirmed 0 of 1 files" } }), job("b", "completed", { import: { status: "imported" } })],
