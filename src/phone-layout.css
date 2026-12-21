@@ -389,8 +389,6 @@
 .app-shell.phone .notification-stack.fullscreen { inset-inline: 8px; width: auto; }
 
 
-/* Radio station page: keep the hero readable on a narrow screen. */
-.app-shell.phone .radio-page h1 { font-size: 24px; line-height: 1.25; }
 
 /* ---- Search: one box at the top, a Filters sheet, recent searches as chips ----------------- */
 .app-shell.phone .search-panel { padding: 0; gap: 0; }
@@ -1268,8 +1266,20 @@ html:has(.app-shell.phone) { -webkit-text-size-adjust: 100%; text-size-adjust: 1
 .app-shell.phone [data-hero-row]:not([data-pinned]) :is(.mobile-list-back, .mobile-list-forward) {
   width: 0; padding: 0; border-width: 0; margin-inline-end: -6px; opacity: 0; visibility: hidden;
 }
-/* The radio station page has no artwork card: Back and page options sit in the heading row itself. */
-.app-shell.phone .radio-page .page-heading { padding-top: var(--sai-top); }
-.app-shell.phone .radio-page .station-identity > .mobile-list-navigation { align-self: flex-start; margin-inline-start: -8px; }
-.app-shell.phone .radio-page .station-page-options { align-self: flex-start; margin-inline-start: auto; }
+/* The radio station heading is a hero card like the others: logo, name beside it, Back top-left, page options top-right. */
+.app-shell.phone .radio-page .page-heading { margin-top: var(--sai-top); }
+.app-shell.phone .radio-page:has(> .station-hero) { padding-top: 0; }
+.app-shell.phone .radio-page .station-hero {
+  display: block; position: relative; margin-bottom: 0; padding: 8px; border-radius: 9px;
+  background: linear-gradient(145deg, color-mix(in srgb, var(--accent) 13%, var(--surface)), var(--base));
+}
+.app-shell.phone .radio-page .station-hero .station-identity { align-items: flex-start; gap: 10px; }
+.app-shell.phone .radio-page .station-hero :is(.station-favicon, .station-art-placeholder) { flex: none; width: 88px; height: 88px; border-radius: 8px; font-size: 34px; }
 .app-shell.phone .radio-page .station-copy { flex: 1; }
+/* The first line is as tall as the ⋯ beside it, so the name gets the full width underneath. */
+.app-shell.phone .radio-page .station-hero .eyebrow { line-height: 32px; }
+.app-shell.phone .radio-page .station-hero h1 { margin: 0; font-size: 18px; line-height: 1.25; }
+.app-shell.phone .radio-page .station-hero .station-copy > p:last-child { margin: 4px 0 0; font-size: 13px; }
+.app-shell.phone .radio-page .station-page-options { align-self: flex-start; margin-inline-start: auto; }
+.app-shell.phone .radio-page .station-hero .station-page-options { position: absolute; top: 0; right: 0; }
+.app-shell.phone .radio-page .station-hero ~ .radio-now-playing { margin-top: 12px; }
