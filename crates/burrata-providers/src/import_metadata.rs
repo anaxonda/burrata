@@ -214,7 +214,7 @@ pub fn bandcamp_page(data: &Value, html: &str, page: &url::Url) -> Value {
         })
         .map(str::to_owned)
         .or_else(|| text(".fromAlbum a[href*='/album/']"));
-    json!({"artworkUrl":image,"releaseDate":data["album_release_date"].as_str().or_else(||data["release_date"].as_str()),"album":album,"metadata":{
+    json!({"artworkUrl":image,"releaseDate":data["album_release_date"].as_str().or_else(||data["release_date"].as_str()).and_then(burrata_core::release_date::normalize_release_date),"album":album,"metadata":{
         "albumUrl":album_url,"artistUrl":format!("{}/",page.origin().ascii_serialization()),"albumArtist":data["artist"].as_str(),
         "description":bounded(&data["current"]["about"]).or_else(||text(".tralbum-about")),"credits":bounded(&data["current"]["credits"]).or_else(||text(".tralbum-credits")),"lyrics":bounded(&data["current"]["lyrics"]),"artistBio":text("#bio-text"),"location":text(".location").map(|s|s.chars().take(2000).collect::<String>()),"tags":tags}})
 }

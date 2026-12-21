@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { releaseYear } from "./lib/release-year";
   import Dialog from "./Dialog.svelte";
   import { untrack } from 'svelte';
   import type { LibraryEntity } from './lib/library';
@@ -37,7 +38,7 @@
   <label>Find a saved album<input type="search" bind:value={query} disabled={applying} placeholder="Album or artist" /></label>
   {#if error}<p role="alert">{error}</p>{/if}
   {#if loading}<p role="status">Checking saved albums…</p>{:else if page}
-    <div class="candidates">{#each page.candidates as candidate(candidate.album.id)}<article><div><strong>{candidate.album.name}</strong><p>{candidate.album.artist} · {candidate.album.releaseDate?.slice(0,4)??'Year unknown'} · {candidate.album.provider??'Catalog'} · {candidate.catalogTracks} tracks</p><p>{candidate.matchedTracks} of {candidate.localTracks} local tracks matched. {candidate.reason}</p>{#if candidate.album.sourceUrl}<a href={candidate.album.sourceUrl} target="_blank" rel="noreferrer">Inspect source edition ↗</a>{/if}</div><button disabled={!candidate.canLink||applying} onclick={()=>void choose(candidate)}>{candidate.completeMatch?'Use this album':'Confirm album match'}</button></article>{:else}<p>No saved album matches these files yet. Save the correct catalog album, then check again.</p>{/each}</div>
+    <div class="candidates">{#each page.candidates as candidate(candidate.album.id)}<article><div><strong>{candidate.album.name}</strong><p>{candidate.album.artist} · {releaseYear(candidate.album.releaseDate)||'Year unknown'} · {candidate.album.provider??'Catalog'} · {candidate.catalogTracks} tracks</p><p>{candidate.matchedTracks} of {candidate.localTracks} local tracks matched. {candidate.reason}</p>{#if candidate.album.sourceUrl}<a href={candidate.album.sourceUrl} target="_blank" rel="noreferrer">Inspect source edition ↗</a>{/if}</div><button disabled={!candidate.canLink||applying} onclick={()=>void choose(candidate)}>{candidate.completeMatch?'Use this album':'Confirm album match'}</button></article>{:else}<p>No saved album matches these files yet. Save the correct catalog album, then check again.</p>{/each}</div>
     <footer><button disabled={applying} onclick={()=>void choose(null)}>{['auto','embedded','confirmed'].includes(page.state)?'Unlink and keep separate':'Keep separate'}</button><button disabled={applying} onclick={onClose}>Done</button></footer>
   {/if}
 </Dialog>

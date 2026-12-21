@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { releaseYear } from "./lib/release-year";
   import { gridCardPrefs } from "./lib/grid-card-prefs.svelte";
   import Notice from "./Notice.svelte";
   import MenuIcon from "./MenuIcon.svelte";
@@ -2424,7 +2425,7 @@ import { compareTrackText } from "./lib/track-sort";
         <button type="button" class="overview-album" class:wide onclick={() => { if (!releaseGroups.some(item => item.key === group.key)) releaseFilter = "All"; void loadSection("releases").then(() => toggleRelease(group)); }}>
           <span class="overview-cover">{#if cover}<img src={cover} alt="" loading="lazy" onerror={event => event.currentTarget.remove()} />{:else}<span aria-hidden="true">♫</span>{/if}</span>
           <span class="overview-album-title">{splitAlbumEdition(edition.title).title}</span>
-          <small>{[edition.releaseDate?.slice(0, 4) ?? edition.year, edition.primaryType].filter(Boolean).join(" · ")}</small>
+          <small>{[releaseYear(edition.releaseDate) || edition.year, edition.primaryType].filter(Boolean).join(" · ")}</small>
         </button>
       {/snippet}
       {#snippet bioSection()}
@@ -2591,7 +2592,7 @@ import { compareTrackText } from "./lib/track-sort";
             download: onDownloadAlbum ? { ariaLabel: `Download album ${release.title}`, run: () => void downloadRelease(release, playbackEditions), disabled: !getReleaseTracks || albumLoading || Boolean(albumActionState[release.sourceUrl]?.busy) || !playbackEditions.length } : undefined,
             soulseek: onSearchAlbumSoulseek && soulseekSearchAvailable ? { ariaLabel: `Search album ${release.title} on Soulseek`, run: () => void searchReleaseSoulseek(release), disabled: Boolean(albumActionState[release.sourceUrl]?.busy) } : undefined,
             searchYouTube: onSearchAlbumYouTube ? () => onSearchAlbumYouTube?.(release) : undefined,
-          }} ownershipVisibility={{ key: release.sourceUrl, observe: ownershipVisibility.observe }} layout={discographyLayout} quietMeta={String(releaseDate ?? "").match(/\d{4}/)?.[0] ?? ""} title={displayTitle}
+          }} ownershipVisibility={{ key: release.sourceUrl, observe: ownershipVisibility.observe }} layout={discographyLayout} quietMeta={releaseYear(String(releaseDate ?? ""))} title={displayTitle}
           artist={release.credits.map((credit, index) => displayLinkedCredit(credit.name, credit.artist) + (index < release.credits.length - 1 ? credit.joinPhrase || ", " : "")).join("") || displayLinkedCredit(selectedArtist.name, selectedArtist.artist)}
           artwork={rowArtwork} expanded={expandedRelease === group.key} loading={Boolean(loadingRelease[release.sourceUrl] || albumLoading)}
           playDisabled={!getReleaseTracks || !onPlayTrack || !playbackEditions.length} onPlay={() => void playRelease(playbackEditions)}

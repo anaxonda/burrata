@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { releaseYear } from "./lib/release-year";
   import EmptyState from "./EmptyState.svelte";
   import PageError from "./PageError.svelte";
   import Notice from "./Notice.svelte";
@@ -7737,7 +7738,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
       items: page.albums.map(album => ({
         release: { provider: "spotify", id: album.id }, title: album.title, sourceUrl: album.url,
         artworkUrls: album.artworkUrl ? [album.artworkUrl] : [], releaseDate: album.releaseDate,
-        year: Number(album.releaseDate?.slice(0, 4)) || null,
+        year: Number(releaseYear(album.releaseDate)) || null,
         primaryType: album.albumType, trackCount: album.totalTracks, tracks: [],
         credits: spotifyArtistReleaseCredits(artist, page.artist.name, album.artists, album.url),
       })),
@@ -13640,7 +13641,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
       {#each albumNavigationChoices as choice (`${choice.release.release.provider}:${choice.release.release.id}`)}
         {@const details = [
           choice.release.credits.map(credit => credit.name).filter(Boolean).join(", "),
-          choice.release.year ?? choice.release.releaseDate?.slice(0, 4),
+          choice.release.year ?? releaseYear(choice.release.releaseDate),
           choice.release.format,
           choice.release.release.provider === "musicbrainz" ? "MusicBrainz" : choice.release.release.provider === "discogs" ? "Discogs" : choice.release.release.provider,
         ].filter(Boolean).join(" · ")}

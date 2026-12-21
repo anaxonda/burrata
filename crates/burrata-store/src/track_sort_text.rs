@@ -67,6 +67,21 @@ pub fn register_sqlite(connection: &Connection) -> std::result::Result<(), Strin
             },
         )
         .map_err(|error| error.to_string())?;
+    // Libraries saved before provider dates were normalized still hold written
+    // dates, so library year filtering and sorting read them through this.
+    connection
+        .create_scalar_function(
+            "release_date_iso",
+            1,
+            FunctionFlags::SQLITE_UTF8 | FunctionFlags::SQLITE_DETERMINISTIC,
+            |context| {
+                let value: Option<String> = context.get(0)?;
+                Ok(value
+                    .and_then(|value| burrata_core::release_date::normalize_release_date(&value))
+                    .unwrap_or_default())
+            },
+        )
+        .map_err(|error| error.to_string())?;
     Ok(())
 }
 
