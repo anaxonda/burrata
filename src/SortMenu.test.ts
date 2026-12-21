@@ -2,6 +2,7 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 // @ts-expect-error Exercise Svelte browser runtime in jsdom.
 import { mount, tick, unmount } from "../node_modules/svelte/src/index-client.js";
+// @ts-expect-error node types are not in the frontend tsconfig; the test reads source files as text.
 import { readFileSync } from "node:fs";
 import SortMenu from "./SortMenu.svelte";
 import ListHeader from "./ListHeader.svelte";
