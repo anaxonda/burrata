@@ -489,5 +489,95 @@
     "print": true
    }
   ]
+ },
+ {
+  "name": "np-art",
+  "playing": true,
+  "art": true,
+  "init": "",
+  "steps": [
+   {
+    "wait": 1500
+   },
+   {
+    "eval": "(document.querySelector('footer.player button[aria-label=\"Full-screen Now Playing\"]:not(:disabled)')||document.querySelector('footer.player .now-playing-open'))?.click()",
+    "wait": 1500
+   },
+   {
+    "wait": 800
+   }
+  ]
+ },
+ {
+  "name": "np-art-idle",
+  "playing": true,
+  "art": true,
+  "init": "",
+  "steps": [
+   {
+    "wait": 1500
+   },
+   {
+    "eval": "(document.querySelector('footer.player button[aria-label=\"Full-screen Now Playing\"]:not(:disabled)')||document.querySelector('footer.player .now-playing-open'))?.click()",
+    "wait": 1500
+   },
+   {
+    "wait": 4500
+   }
+  ]
+ },
+ {
+  "name": "np-art-grid",
+  "playing": true,
+  "art": true,
+  "init": "localStorage.setItem('burrata.np-beat-gridbar.v1','1');",
+  "steps": [
+   {
+    "wait": 1500
+   },
+   {
+    "eval": "(document.querySelector('footer.player button[aria-label=\"Full-screen Now Playing\"]:not(:disabled)')||document.querySelector('footer.player .now-playing-open'))?.click()",
+    "wait": 1500
+   },
+   {
+    "wait": 1500
+   }
+  ]
+ },
+ {
+  "name": "np-art-grid-off",
+  "playing": true,
+  "art": true,
+  "init": "localStorage.setItem('burrata.np-beat-gridbar.v1','0')",
+  "steps": [
+   {
+    "wait": 1500
+   },
+   {
+    "eval": "(document.querySelector('footer.player button[aria-label=\"Full-screen Now Playing\"]:not(:disabled)')||document.querySelector('footer.player .now-playing-open'))?.click()",
+    "wait": 1500
+   },
+   {
+    "wait": 800
+   }
+  ]
+ },
+ {
+  "name": "np-art-side-lyrics",
+  "playing": true,
+  "art": true,
+  "init": "localStorage.setItem('burrata.np-side-lyrics.v1','1')",
+  "steps": [
+   {
+    "wait": 1500
+   },
+   {
+    "eval": "(document.querySelector('footer.player button[aria-label=\"Full-screen Now Playing\"]:not(:disabled)')||document.querySelector('footer.player .now-playing-open'))?.click()",
+    "wait": 1500
+   },
+   {
+    "wait": 800
+   }
+  ]
  }
 ]

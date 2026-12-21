@@ -1019,6 +1019,16 @@ html:has(.app-shell.phone) { -webkit-text-size-adjust: 100%; text-size-adjust: 1
   .app-shell.phone.phone-np.seek-top:not(.np-expanded) .phone-player-tabs { top: auto; }
 }
 
+/* Short-and-wide Now Playing, controls hidden (idle): the artwork stays exactly where it is, centred in the left column, and the slim
+   title + seek line moves to the right column. The portrait idle rule shifts the cover down by half the footer height (the footer is
+   the whole right column here), which pushed it off the bottom edge, and the full-width slim line was drawn over it. */
+@media (orientation: landscape) and (max-height: PHONE_SHORT_MAX_HEIGHT) {
+  .app-shell.phone.phone-np.np-idle:not(.np-gridbar) .now-playing-view:not(.side-by-side) .artwork-stage { transform: none; }
+  .app-shell.phone.phone-np .np-slim-keep { left: calc(var(--np-left) + 8px); right: calc(16px + env(safe-area-inset-right, 0px)); top: 50%; bottom: auto; transform: translateY(-50%); }
+  .app-shell.phone.phone-np .np-slim-keep .np-slim-title { flex-wrap: wrap; justify-content: flex-start; white-space: normal; row-gap: 0; }
+  .app-shell.phone.phone-np .np-slim-keep .np-slim-title > strong { flex: 0 1 auto; max-width: 100%; white-space: normal; overflow-wrap: anywhere; }
+}
+
 /* Portrait Now Playing: the bar spans nearly edge to edge, the times sit under its ends. */
 @media (orientation: portrait) {
   .app-shell.phone.phone-np > footer.player .player-scrubber {
