@@ -1512,6 +1512,14 @@ pub async fn start_embedded(
             } else {
                 machine_addresses()
             };
+            if cfg!(windows)
+                && config.physical_lan_only
+                && visible.local_network
+                && lan_ip.is_none()
+                && tailscale_ip.is_none()
+            {
+                return Err(visibility::desktop_lan_unavailable().into());
+            }
             Some(listening(visible, tailscale_ip, lan_ip)?)
         }
         None => None,

@@ -52,6 +52,13 @@ const base = () => ({
 });
 
 describe("Visible on", () => {
+  it("explains why the host disabled LAN access before the user can enable it", async () => {
+    const localNetworkHint = "Hyper-V switch unavailable. Use physical Wi-Fi.";
+    visibility = { ...base(), available: { tailscale: null, localNetwork: null }, localNetworkHint };
+    const target = await render();
+    expect(target.querySelector(".server-visibility")?.textContent).toContain(localNetworkHint);
+  });
+
   it("asks before turning the local network on, then saves and says the server restarts", async () => {
     visibility = base();
     const target = await render();

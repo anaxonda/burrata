@@ -332,7 +332,7 @@ impl NetworkShare {
             local_network: true,
         });
         let slot = self.host.lock().await;
-        match slot.as_ref() {
+        let mut status = match slot.as_ref() {
             Some(host) => {
                 host.visibility_status(Some(visible), config.plain_http)
                     .await
@@ -354,7 +354,11 @@ impl NetworkShare {
                     json!("Not visible on any network: turn on Tailscale or Local network.");
                 shown
             }
+        };
+        if cfg!(windows) && status["available"]["localNetwork"].is_null() {
+            status["localNetworkHint"] = json!(visibility::desktop_lan_unavailable());
         }
+        status
     }
 
     /// `set_server_visibility` here: validate with the shared rules, keep the Share on network
@@ -525,7 +529,7 @@ impl Transition {
         // Leave saved consent and ports intact while offline. Never switch
         // to the route fallback, even transiently between two Wi-Fi networks.
         if lan.is_none() && !config.visible_on.is_some_and(|v| v.tailscale) {
-            self.error = Some("Waiting for a local network address".into());
+            self.error = Some(visibility::desktop_lan_unavailable().into());
             return;
         }
         self.restore(runtime, config).await;

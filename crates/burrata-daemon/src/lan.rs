@@ -97,6 +97,20 @@ fn mac_layered<'a>(config: &'a str, name: &'a str) -> Option<bool> {
     )
 }
 
+#[cfg(any(test, windows))]
+fn windows_hardware(flags: u8) -> bool {
+    // Adapter names and gateway presence cannot prove external switch membership.
+    flags & 1 != 0
+}
+
+pub(crate) fn unavailable(windows: bool) -> &'static str {
+    if windows {
+        "No LAN address available. Burrata skips virtual adapters because it can’t tell external Hyper-V switches from internal switches or VPNs. Use a physical Wi-Fi or Ethernet adapter with its own private IPv4 address, or select Tailscale."
+    } else {
+        "No local network address is available"
+    }
+}
+
 fn select(interfaces: &[Interface]) -> Option<IpAddr> {
     interfaces
         .iter()
@@ -289,7 +303,7 @@ fn interfaces() -> Vec<Interface> {
                 // HardwareInterface is the low bit. Also exclude PPP and tunnel types.
                 if !matches!(adapter.IfType, IF_TYPE_ETHERNET_CSMACD | IF_TYPE_IEEE80211)
                     || GetIfEntry2(&mut row) != 0
-                    || row.InterfaceAndOperStatusFlags._bitfield & 1 == 0
+                    || !windows_hardware(row.InterfaceAndOperStatusFlags._bitfield)
                 {
                     continue;
                 }
@@ -555,5 +569,27 @@ bridge1: flags
         }
         assert_eq!(mac_layered(config, "bridge1"), None);
         assert_eq!(mac_layered(config, "en0"), Some(false));
+    }
+
+    #[test]
+    fn windows_virtual_only() {
+        for name in [
+            "vEthernet (External Switch)",
+            "vEthernet (Default Switch)",
+            "vEthernet (WSL)",
+            "TAP",
+            "Wintun",
+        ] {
+            let mut i = nic(name, 1);
+            i.gateway_metric = Some(0);
+            let mut candidates: Vec<_> = windows_hardware(0x80).then_some(i).into_iter().collect();
+            assert_eq!(select(&candidates), None);
+            let wifi = nic("wifi", 2);
+            assert!(windows_hardware(1));
+            candidates.push(wifi.clone());
+            assert_eq!(select(&candidates), Some(wifi.ip.into()));
+        }
+        let msg = unavailable(true);
+        assert!(msg.contains("Hyper-V") && msg.contains("Wi-Fi") && msg.contains("VPN"));
     }
 }

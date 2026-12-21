@@ -52,6 +52,11 @@ pub fn local_network_ip() -> Option<IpAddr> {
     party_lan_ip(crate::chain::primary_lan_ip())
 }
 
+/// Explain the desktop selection policy even when the LAN control is disabled.
+pub fn desktop_lan_unavailable() -> &'static str {
+    crate::lan::unavailable(cfg!(windows))
+}
+
 /// Desktop auto-binding must never migrate to a VPN when Wi-Fi drops.
 pub fn desktop_lan_ip() -> Option<IpAddr> {
     crate::lan::physical()
