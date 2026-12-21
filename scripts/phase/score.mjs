@@ -4,6 +4,7 @@ import * as tracker from "../../src/lib/tempo-lock.ts";
 const rows = path => fs.readFileSync(path,"utf8").trim().split("\n").map(JSON.parse);
 const refs = new Map(rows(process.argv[2]).map(r=>[r.id,r]));
 const stats = {};
+const lead=Number(process.argv[5]??0); // physical device delay in ms
 const wrap = x => x-Math.round(x);
 const quant = (a,q) => a.slice().sort((x,y)=>x-y)[Math.floor(q*a.length)];
 let cost=0,seconds=0;
@@ -17,8 +18,9 @@ for (const {id,grid,duration,polls,cost:c} of rows(process.argv[3])) {
   const pulses=[];
   let first=duration, jumps=0, prev;
   for(let t=0;t<duration*1000;t+=5){
-    if(t && !(t%6000)){
-      live=lock.feed(polls[t/6000-1],t);
+    const end=t+lead;
+    if(end && !(end%6000)){
+      live=lock.feed(polls[end/6000-1],end);
       if(live) first=Math.min(first,t/1000);
     }
     if(!live) continue;

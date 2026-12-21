@@ -82,7 +82,12 @@ pub fn estimate_with_policy(
 // Independent band novelty makes a quieter kick audible to the detector even
 // under loud high-frequency subdivisions. Measure channels separately so an
 // inverted stereo channel cannot cancel the beat. No FFT or audio-thread work.
-fn multiband_onsets(pcm: &[f32], rate: u32, channels: usize, frame_size: usize) -> Vec<f64> {
+pub(crate) fn multiband_onsets(
+    pcm: &[f32],
+    rate: u32,
+    channels: usize,
+    frame_size: usize,
+) -> Vec<f64> {
     let alpha = |hz: f64| 1. - (-std::f64::consts::TAU * hz / f64::from(rate)).exp();
     let low_alpha = alpha(200.);
     let high_alpha = alpha(2000.);

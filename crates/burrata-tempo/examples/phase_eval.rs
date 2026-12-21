@@ -1,4 +1,6 @@
 //! Offline replay of the production poll cadence without linking audio backends.
+#[path = "phase_eval/kernels.rs"]
+mod kernels;
 #[path = "../../burrata-engine/src/live_bpm.rs"]
 mod live;
 use serde_json::json;
@@ -35,13 +37,29 @@ fn main() {
                 .collect()
         };
         let mut polls = vec![];
+        let variant = std::env::args().nth(2).unwrap_or_default();
         let start = std::time::Instant::now();
         for end in (RATE * 6..pcm.len()).step_by(RATE * 6) {
-            polls.push(live::estimate_interleaved_pcm(
-                &pcm[end.saturating_sub(12 * RATE)..end],
-                RATE as u32,
-                1,
-            ));
+            let chunk = &pcm[end.saturating_sub(12 * RATE)..end];
+            let mut estimate = live::estimate_interleaved_pcm(chunk, RATE as u32, 1);
+            if let Some(e) = &mut estimate {
+                if variant == "energy" || variant == "mel" {
+                    let (x, delay) = if variant == "mel" {
+                        (kernels::flux(chunk), -0.006)
+                    } else {
+                        (live::multiband_onsets(chunk, RATE as u32, 1, 220), 0.012)
+                    };
+                    if let Some((bpm, ago, conf)) =
+                        kernels::plp(&x, 220. / RATE as f64, e.bpm, delay)
+                    {
+                        e.bpm = bpm;
+                        e.last_beat_ago_ms =
+                            Some(ago + (chunk.len() % 220) as f64 * 1000. / RATE as f64);
+                        e.beat_phase_confidence = Some(conf);
+                    }
+                }
+            }
+            polls.push(estimate);
         }
         let cost = start.elapsed().as_secs_f64();
         let a = burrata_tempo::analyze_tempo(&pcm);
