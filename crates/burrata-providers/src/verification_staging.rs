@@ -120,6 +120,10 @@ pub fn inventory_interrupted(
         .iter()
         .filter(|job| crate::acquisition::can_retry(&job.state))
         .collect();
+    if retryable.is_empty() {
+        // Nothing can be resumed, so there is nothing to hold: skip the scan.
+        return Ok(());
+    }
     let ids: HashSet<&str> = retryable.iter().map(|job| job.id.as_str()).collect();
     let mut inventory = legacy_inventories(music, &ids)?;
     for job in retryable {
@@ -227,6 +231,19 @@ pub fn cleanup_interrupted(music: &Path, jobs: &[DownloadJob]) -> Result<usize, 
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn inventory_without_retryable_jobs_skips_the_scan() {
+        let tmp = tempfile::tempdir().unwrap();
+        let store = crate::Store::open(
+            &tmp.path().join("library.db"),
+            std::sync::Arc::new(burrata_store::hooks::NoopStoreHooks),
+        )
+        .unwrap();
+        // A music root that cannot be scanned is not even looked at.
+        let missing = tmp.path().join("does").join("not").join("exist");
+        assert!(inventory_interrupted(&store, &missing, &[]).is_ok());
+    }
+
     #[test]
     fn one_pass_inventory_matches_the_per_job_inventory() {
         let tmp = tempfile::tempdir().unwrap();
