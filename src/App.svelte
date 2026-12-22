@@ -572,6 +572,7 @@ import { ObservedWaveformCache, prepareObservedWaveformBinding, type PreparedObs
   import { isExplicitSoulseekFolderSource, isExplicitUnresolvedAudioSearchSource, resolveBatchSource, type BatchMatchAssessment } from "./lib/batch";
   import { invertSelection } from "./lib/selection";
   import { LatestRequest } from "./lib/latest-request";
+  import { coalesce } from "./lib/coalesce";
   import { choosePreviewCandidate, isLinkedAudioSearchCandidate } from "./lib/preview-source";
   import { playlistPosition, storedPlaylistOrdinals } from "./lib/source-position";
   import { openNoteEditor } from "./lib/note-editor";
@@ -11175,8 +11176,8 @@ import { radioMarking } from "./lib/radio-marking.svelte";
         void call<Collection[]>("list_collections").then((result) => { collections = result; }).catch(() => {});
         if (view === "collections" || view === "library" || view === "favorites") requestLocalPrefixRefresh(undefined, true);
       });
-      register<AutotagJob>("autotag-status", job => void (async()=>{
-        void refreshTrackInfoAfterAutotag(job);
+      // A job that keeps failing can report many times a second: one refresh at a time, never one per event.
+      const refreshAfterAutotag = coalesce(async()=>{
         await loadAutotagState();await refreshCurrentAssetFiles();
         if (autotagReviewId) autotagReviewAsset = await call<LocalAsset | null>("get_asset_by_id", { assetId: autotagReviewId });
         const ids=[...queueTracks.map(track=>track.id),...(playingTrack?[playingTrack.id]:[])];
@@ -11184,7 +11185,11 @@ import { radioMarking } from "./lib/radio-marking.svelte";
         if(playingTrack)playingTrack=byId.get(playingTrack.id) ?? playingTrack;
         queueTracks=queueTracks.map(track=>byId.get(track.id) ?? track);
         requestLocalPrefixRefresh(undefined,true);
-      })().catch(()=>{}));
+      }, 500);
+      register<AutotagJob>("autotag-status", job => {
+        void refreshTrackInfoAfterAutotag(job).catch(()=>{});
+        refreshAfterAutotag();
+      });
       register<CandidatePreviewStatus>("candidate-preview-status", (status) => {
         if (preview?.sessionId !== status.sessionId) return;
         paused = status.paused;  duration = status.duration;
