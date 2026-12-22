@@ -928,6 +928,8 @@
     const args = { query, sourceIds: [sourceId], kinds: requestedKinds(), cursor: cursor ?? null, limit, ...policy };
     // Soulseek creates a separately polled job; its dedicated cancellation command owns that lifecycle.
     if (sourceId === "soulseek") return withDeadline(call<SearchPage>("search_source", args), SOURCE_DEADLINE_MS, SOURCE_TIMED_OUT);
+    // Collecting more has its own two-minute limit, which cancels its reads.
+    if (reads === collectionReads) return reads.read<SearchPage>("search_source", args);
     const expired = new AbortController();
     return withDeadline(reads.read<SearchPage>("search_source", args, expired.signal), SOURCE_DEADLINE_MS, SOURCE_TIMED_OUT, () => expired.abort());
   }
