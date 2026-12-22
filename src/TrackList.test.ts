@@ -681,7 +681,7 @@ describe("TrackList", () => {
     const onPlay = vi.fn();
     const target = render({ playingTrackId: "track-1", onPlay });
     let status = target.querySelector<HTMLElement>(".playback-state")!;
-    const playingIcon = status.querySelector<SVGSVGElement>(".playback-playing-icon");
+    const playingIcon = status.querySelector<HTMLElement>(".playback-playing-icon");
     expect(playingIcon).not.toBeNull();
     expect(playingIcon?.querySelector(".playback-speaker-shape")).toBeNull();
     expect(playingIcon?.querySelectorAll(".eq-bar")).toHaveLength(3);

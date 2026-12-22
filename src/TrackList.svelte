@@ -744,7 +744,7 @@
     {@const favorite = favoriteMembership?.(track) ?? track.favorite}
     {#snippet playbackStatus()}
       {#if current || buffering && (presentation !== "playlist" || phoneLayout)}<span class="playback-state table-playback-state" class:status-buffering={buffering} class:status-buffering-has-play={buffering && presentation !== "playlist" && Boolean(onPlay)} role="status" aria-label={`${failed ? "Unavailable" : buffering ? "Buffering" : paused ? "Paused" : "Playing"} ${track.title}`} title={`${failed ? "Unavailable" : buffering ? "Buffering" : paused ? "Paused" : "Playing"} · ${track.title}`} aria-live="polite">
-        {#if failed}!{:else if buffering}{#if presentation !== "playlist" || !onPlay || phoneLayout}<BufferingSpinner />{/if}{:else}<svg class={["playback-eq", paused ? "playback-paused-icon" : "playback-playing-icon"]} viewBox="0 0 20 20" aria-hidden="true"><rect class="eq-bar" x="3" y="3" width="3.4" height="14" rx="1.2" /><rect class="eq-bar" x="8.3" y="3" width="3.4" height="14" rx="1.2" /><rect class="eq-bar" x="13.6" y="3" width="3.4" height="14" rx="1.2" /></svg>{/if}
+        {#if failed}!{:else if buffering}{#if presentation !== "playlist" || !onPlay || phoneLayout}<BufferingSpinner />{/if}{:else}<span class={["playback-eq", paused ? "playback-paused-icon" : "playback-playing-icon"]} aria-hidden="true"><i class="eq-bar"></i><i class="eq-bar"></i><i class="eq-bar"></i></span>{/if}
       </span>{/if}
     {/snippet}
     {#snippet artwork()}
@@ -943,8 +943,10 @@
   .playlist-selection-actions{display:flex;align-items:center;gap:.45rem;flex-wrap:wrap;padding:.35rem .4rem;margin-bottom:.35rem;border-bottom:1px solid var(--border,#383d43);font-size:.8rem;color:var(--muted,#a3a8ae)}.playlist-selection-actions span{margin-right:auto}
 
   .icon-action:focus-visible,.more-trigger:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
-  .playback-eq{display:block;width:16px;height:16px;fill:currentColor}
-  .playback-eq .eq-bar{transform-box:fill-box;transform-origin:50% 100%}
+  /* HTML bars, not SVG shapes: a transform on an SVG shape re-lays out the page every frame; on a box the compositor does it. */
+  .playback-eq{display:block;position:relative;width:16px;height:16px}
+  .playback-eq .eq-bar{position:absolute;top:15%;left:15%;width:17%;height:70%;border-radius:35% / 9%;background:currentColor;transform-origin:50% 100%}
+  .playback-eq .eq-bar:nth-child(2){left:41.5%}.playback-eq .eq-bar:nth-child(3){left:68%}
   .playback-playing-icon .eq-bar{animation:eq-bounce 900ms ease-in-out infinite alternate}
   .playback-playing-icon .eq-bar:nth-child(2){animation-delay:-300ms;animation-duration:760ms}
   .playback-playing-icon .eq-bar:nth-child(3){animation-delay:-600ms;animation-duration:1040ms}
