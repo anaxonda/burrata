@@ -1,6 +1,7 @@
 # Beat timing replay
 
-Use scripts/dev/heavy for each command with the shared target and offline Cargo.
+Use scripts/dev/heavy for each command with offline Cargo and the tempo-only target
+`$PWD/.cache/target-tempo`. Keep this target under 1 GB.
 Generate JSONL with `python3 scripts/phase/material.py CACHE`. Pipe it into
 `cargo run -p burrata-tempo --example phase_eval -- CACHE` (dev opt-level 2).
 Run `node scripts/phase/score.mjs MATERIAL OUTPUT 0` for development, 1 for
@@ -81,3 +82,266 @@ against the previous frame’s three-band neighbourhood maximum.
 The 2000 ms lead experiment (last score argument) advances poll availability
 relative to hearing by the device delay, keeping the same PCM and timestamps.
 This is simulated, with no read beyond consumption.
+
+## Decision
+
+**Hold merge under the requested acceptance criteria.** The clearer live
+pulse and the confidence fixes are measurable, but weak live bias remains
++31 ms, weak whole-grid F falls from 70.6 to 67.3, and the original
+swing F falls slightly. The verified real live median improves to 77 ms,
+but p90 increases from 203 to 216 ms. Exact primary tempo does not improve
+on the shared steady groups. Stronger octave selection remains unresolved.
+
+| Item | Status | Commit | Regression or measurement |
+|---|---|---|---|
+| 1 Baseline | FIXED | e0c30e2b, 789ba3dd | Two replays below, with original and aligned scores |
+| 2 Live tracker | FIXED | ee550550, 52be7872 | Pickup rejection, steady clicks, drift, CPU |
+| 3 Grid | FIXED | 6acecce7, abb0ba51 | FFT lead, dynamic positions, contrast and uncertain bars |
+| 4 Display | FIXED | 402bfc05, 52be7872, caba20e4 | Paused clock, delayed response, one residual correction, no repeated crossing |
+| 5 Acceptance | NOT FIXED | — | Per-group timing and F criteria above |
+| Weak/no drums | FIXED | b8b77645, caba20e4, abb0ba51 | One harmonic experiment, abstention sweep, common clips |
+
+The harmonic experiment is evaluator-only. It takes a five-frame temporal
+median in the lower log-mel bands, weights bass changes twice, and mixes
+the normalized result with the onset envelope using squared peak
+autocorrelation per window. Clear live F reached 84.8 but weak F declined
+from 62.4 to 61.7 before the new confidence gate. CPU was 1.27–1.80%
+on the synthetic groups. The shipped path does no extra FFT.
+
+On the other agent's existing tables, BeatNet with comb scores 92.6 and
+44.2 live F on clear and weak clips respectively, with zero false pulses
+per minute on the pulse-free clips. Beat This small scores 95.9 and 73.0
+whole F with 4.5 false pulses/min. No models were run here. The shared
+live modes simulate 0, 0.5, 1 and 2 s available through output delay.
+
+The final live gate requires a usable phase and at least 0.08 concentration
+to start a lock. The sweep below filtered incoming polls before the final
+phase check was changed, hence small differences from the final run.
+An existing lock continues through silence. Pure no-pulse clips test
+abstention from startup, not transitions from an existing lock.
+For the grid, 0.80 alone would hide 10 verified songs. Instead compare
+mean spectral flux in the four frames either side of beat boundaries
+to the interval mean. Scale confidence linearly from zero at no excess
+to full at 25% excess. Display at 0.60 or above. This preserves 44/44
+verified grids and suppresses all six pulse-free clips and all four
+rubato clips. One weak synthetic grid is absent. The old grid at the
+existing 0.55 publication floor also excludes one weak clip. The
+contrast adjustment requires reanalysis for previously cached grids.
+Below 0.5 downbeat confidence or without a bar anchor, omit bar numbering
+and accents. This does not repair the downbeat classifier. Live bar phase
+is arbitrary, so live beats receive no downbeat accent.
+
+On 40 repeated 12 s windows of sparse 48 kHz stereo, six-second cadence,
+Linux at 100 ticks/s, baseline used 866 ticks or 3.61% of a core.
+The final phase_cost run used 65 ticks or 0.27%. Clearing subnormal tails
+was important on this workload. This is a stress fixture, not a general
+speedup estimate. Timings vary with machine load.
+
+### Verification and handoff
+
+The new pickup and early-grid tests failed on baseline. The weak-ripple
+test initially returned confidence 1. The rewind, delayed-clock, bar and
+abstention tests failed before their corresponding changes. The new clock
+class was absent in the original run. The timestamp accessor was new,
+so its engine regression could only run after implementation. The strong
+trend case was added alongside its fix and was not individually reverted.
+CPU is checked by benchmark rather than a machine-dependent assertion.
+
+Final focused runs passed 11 tempo tests with one benchmark ignored and
+33 frontend tests. All three edited Svelte consumers parsed. The earlier
+engine run passed 16 tests before the final integration merge. The merge
+preserves both the song-position accessor and the callback-time accessor.
+The orchestrator should rerun the following on its engine build target
+after merging. The tempo-only worktree must not build the engine.
+
+```sh
+scripts/dev/heavy cargo test --locked -p burrata-engine --lib -- live_bpm::tests pcm_tap::tests::capture_pcm_returns_only_the_requested_latest_generation_window pcm_tap::tests::positioned_pcm_window_maps_capture_to_source_time_and_resets_on_discontinuity --test-threads=1
+```
+
+## Original held-out replay
+
+F, offbeat, unavailable and tempo columns are percentages. Phase figures
+are milliseconds. Jumps are per minute. Lock is seconds. This table uses
+the unfiltered grid returned by the analyzer. The shared comparison below
+includes the final display confidence gate.
+
+| Set | System | n | F | med | p90 | bias | off | jumps | lock | unavailable | exact | octave |
+|---|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| live Beatles | baseline | 33 | 19.6 | 122.3 | 217.0 | 1.1 | 19.3 | 0.3 | 26.5 | 44.4 | 41.3 | 45.9 |
+| live Beatles | energy | 33 | 21.8 | 108.4 | 226.9 | 10.0 | 17.1 | 0.4 | 26.5 | 44.4 | 40.0 | 44.2 |
+| live Beatles | mel | 33 | 20.5 | 122.5 | 238.8 | 13.3 | 22.4 | 0.5 | 26.5 | 44.4 | 39.7 | 43.2 |
+| live Beatles | lead | 33 | 20.4 | 118.7 | 216.0 | 2.9 | 19.2 | 0.2 | 25.0 | 41.8 | 43.4 | 48.2 |
+| live Beatles | final | 33 | 23.8 | 96.9 | 213.2 | -1.5 | 13.1 | 0.0 | 26.5 | 44.4 | 42.3 | 46.7 |
+| live Beatles | finallead | 33 | 24.7 | 96.0 | 214.3 | -1.5 | 14.1 | 0.0 | 25.0 | 41.8 | 44.3 | 49.1 |
+| live Beatles aligned | baseline | 33 | 25.2 | 99.2 | 204.7 | 11.4 | 11.8 | 0.3 | 26.5 | 44.4 | 41.5 | 46.0 |
+| live Beatles aligned | energy | 33 | 25.0 | 100.9 | 218.9 | -10.5 | 15.3 | 0.4 | 26.5 | 44.4 | 40.0 | 44.3 |
+| live Beatles aligned | mel | 33 | 18.5 | 118.4 | 213.7 | 2.9 | 16.7 | 0.5 | 26.5 | 44.4 | 39.9 | 43.2 |
+| live Beatles aligned | lead | 33 | 27.9 | 93.4 | 201.3 | 10.5 | 10.5 | 0.2 | 25.0 | 41.8 | 43.6 | 48.4 |
+| live Beatles aligned | final | 33 | 31.3 | 79.9 | 197.9 | -2.2 | 13.7 | 0.0 | 26.5 | 44.4 | 42.3 | 46.8 |
+| live Beatles aligned | finallead | 33 | 33.8 | 76.4 | 198.4 | -3.5 | 13.6 | 0.0 | 25.0 | 41.8 | 44.5 | 49.3 |
+| grid Beatles | baseline | 33 | 45.0 | 87.7 | 208.9 | 2.3 | 11.4 | 0.0 | 0.0 | 0.0 | 62.2 | 68.5 |
+| grid Beatles | final | 33 | 45.3 | 87.0 | 212.0 | 6.0 | 11.2 | 0.0 | 0.0 | 0.0 | 62.2 | 68.5 |
+| grid Beatles aligned | baseline | 33 | 70.3 | 34.7 | 235.0 | -1.7 | 12.8 | 0.0 | 0.0 | 0.0 | 62.0 | 68.1 |
+| grid Beatles aligned | final | 33 | 71.4 | 30.4 | 236.6 | -2.1 | 13.1 | 0.0 | 0.0 | 0.0 | 62.0 | 68.1 |
+| live swing | baseline | 5 | 84.6 | 4.0 | 40.1 | 4.5 | 2.5 | 0.2 | 12.0 | 20.0 | 70.3 | 80.3 |
+| live swing | energy | 5 | 42.8 | 79.8 | 149.5 | -67.2 | 2.5 | 0.4 | 12.0 | 20.0 | 67.4 | 77.4 |
+| live swing | mel | 5 | 40.9 | 75.5 | 147.4 | -73.2 | 6.4 | 1.0 | 12.0 | 20.0 | 67.7 | 77.6 |
+| live swing | lead | 5 | 86.5 | 4.9 | 38.1 | 4.9 | 2.4 | 0.2 | 10.0 | 16.7 | 73.4 | 83.6 |
+| live swing | final | 5 | 84.2 | 4.7 | 47.1 | 0.7 | 2.6 | 0.0 | 12.0 | 20.0 | 69.2 | 79.2 |
+| live swing | finallead | 5 | 86.4 | 3.8 | 36.9 | 1.0 | 2.5 | 0.0 | 10.0 | 16.7 | 73.2 | 83.2 |
+| grid swing | baseline | 5 | 100.0 | 7.9 | 9.7 | -7.1 | 0.0 | 0.0 | 0.0 | 0.0 | 99.4 | 99.4 |
+| grid swing | final | 5 | 100.0 | 1.1 | 3.7 | -0.1 | 0.0 | 0.0 | 0.0 | 0.0 | 99.4 | 99.4 |
+| live soft | baseline | 5 | 84.6 | 41.4 | 51.3 | 36.2 | 2.5 | 0.2 | 12.0 | 20.0 | 70.3 | 80.3 |
+| live soft | energy | 5 | 38.3 | 77.7 | 116.0 | 59.2 | 2.5 | 0.2 | 12.0 | 20.0 | 67.8 | 77.7 |
+| live soft | mel | 5 | 6.3 | 149.2 | 238.4 | 83.8 | 41.2 | 1.2 | 12.0 | 20.0 | 67.6 | 77.5 |
+| live soft | lead | 5 | 86.5 | 41.4 | 51.0 | 36.5 | 2.4 | 0.2 | 10.0 | 16.7 | 73.4 | 83.6 |
+| live soft | final | 5 | 84.2 | 18.2 | 47.6 | 15.6 | 2.6 | 0.0 | 12.0 | 20.0 | 69.5 | 79.5 |
+| live soft | finallead | 5 | 86.4 | 18.2 | 39.2 | 15.6 | 2.5 | 0.0 | 10.0 | 16.7 | 73.1 | 83.0 |
+| grid soft | baseline | 5 | 99.8 | 4.6 | 9.0 | -4.8 | 0.0 | 0.0 | 0.0 | 0.0 | 99.3 | 99.3 |
+| grid soft | final | 5 | 99.8 | 2.9 | 6.6 | 2.2 | 0.0 | 0.0 | 0.0 | 0.0 | 99.3 | 99.3 |
+| live sync | baseline | 5 | 67.7 | 39.6 | 167.0 | -11.5 | 12.1 | 0.0 | 12.0 | 20.0 | 32.0 | 80.3 |
+| live sync | energy | 5 | 16.1 | 137.7 | 274.9 | -31.3 | 25.0 | 1.0 | 12.0 | 20.0 | 26.2 | 71.2 |
+| live sync | mel | 5 | 20.1 | 117.7 | 252.4 | 10.7 | 21.0 | 0.8 | 12.0 | 20.0 | 29.3 | 76.5 |
+| live sync | lead | 5 | 69.5 | 39.4 | 166.8 | -11.2 | 12.1 | 0.0 | 10.0 | 16.7 | 33.3 | 83.6 |
+| live sync | final | 5 | 67.7 | 33.6 | 166.8 | -0.2 | 12.0 | 0.0 | 12.0 | 20.0 | 32.0 | 80.3 |
+| live sync | finallead | 5 | 69.5 | 34.0 | 166.8 | 0.6 | 12.0 | 0.0 | 10.0 | 16.7 | 33.3 | 83.6 |
+| grid sync | baseline | 5 | 67.0 | 9.5 | 139.5 | -2.6 | 8.0 | 0.0 | 0.0 | 0.0 | 54.9 | 93.5 |
+| grid sync | final | 5 | 67.0 | 8.1 | 139.5 | 1.6 | 8.0 | 0.0 | 0.0 | 0.0 | 54.9 | 93.4 |
+| live drift | baseline | 1 | 14.8 | 124.8 | 171.0 | 118.9 | 0.7 | 1.0 | 12.0 | 20.0 | 75.7 | 75.7 |
+| live drift | energy | 1 | 32.4 | 101.8 | 137.3 | 83.9 | 0.0 | 2.0 | 12.0 | 20.0 | 77.2 | 77.2 |
+| live drift | mel | 1 | 18.7 | 121.4 | 211.2 | 74.9 | 14.3 | 1.0 | 12.0 | 20.0 | 76.2 | 76.2 |
+| live drift | lead | 1 | 20.9 | 107.9 | 155.3 | 104.9 | 0.7 | 0.0 | 10.0 | 16.7 | 79.7 | 79.7 |
+| live drift | final | 1 | 88.9 | 10.2 | 20.9 | 10.1 | 0.0 | 0.0 | 12.0 | 20.0 | 78.7 | 78.7 |
+| live drift | finallead | 1 | 90.9 | 6.3 | 14.1 | 6.8 | 0.0 | 0.0 | 10.0 | 16.7 | 83.6 | 83.6 |
+| grid drift | baseline | 1 | 100.0 | 7.6 | 8.7 | -6.8 | 0.0 | 0.0 | 0.0 | 0.0 | 100.0 | 100.0 |
+| grid drift | final | 1 | 100.0 | 0.8 | 2.4 | 0.2 | 0.0 | 0.0 | 0.0 | 0.0 | 100.0 | 100.0 |
+
+Energy and mel are the two PLP experiments. Lead and finallead are the
+original fold and the final lock with a simulated two-second device delay.
+Neither PLP variant was retained in production. Both lost substantial
+swing, soft and syncopated F despite some drift gains. A fallback to the
+old fold on diffuse windows also lost aligned development F and was dropped.
+The final tracker searches ±1.6% around the stable tempo over eight
+seconds and finds the strongest narrow circular peak. It accounts for the
+energy rise and truncated frame, projects strong tempo changes forward
+and slews on song time. The existing dynamic grid already followed drift.
+The 7 ms grid correction improved the attack fixture and verified real
+median, but did not improve every group.
+
+
+## Comparison on the common clips
+
+The shared model evaluation uses different metrics from the song-clock
+replay above. Its replay.mjs and score.py were run locally with no models.
+All 128 files used the same references, 5 ms steps and 6 s polls.
+Tables use the 44 alignment-verified Beatles excerpts and all 58 unseen
+synthetic clips. The two verified weak examples are Love You To and Within
+You Without You. These labels describe the supplied excerpts and are too
+few for conclusions on real weak music. No Queen or Carole King PCM matched.
+The synthetic weak clips have soft chords, arpeggios and legato voices,
+at 64, 92, 120 and 152 BPM with two seeds each. The four rubato excerpts
+have irregular labelled notes. Separate pads, drones and free noise have
+no beats. No claim about solo vocals or guitar follows from these fixtures.
+Model scores on the Beatles may reflect training overlap.
+
+The scorer drops the first five seconds live. F and F15 are mean per-clip
+70 ms F in percent, F15 starting at 15 s. Errors in ms are pooled over
+emitted pulses, signed bias is median. Off is percent beyond 0.4 cycles.
+Tempo scores compare median intervals per clip, counting abstentions.
+Wrong is unmatched pulses per minute, PPM all pulses per minute, first
+is median seconds among clips with pulses. Empty is percent with none,
+quiet is mean percent of time until first pulse including empty clips.
+CPU is mean percent of a core from Linux thread CPU time over the excerpt,
+22.05 kHz mono, excluding IPC, rendering and key analysis. Grid CPU is
+amortized one-pass cost. A dash indicates unavailable. Baseline grid scores
+are raw as in the shared comparison before persistence filtering.
+
+| Group | System | Mode | n | F | F15 | med | p90 | bias | off | exact | octave | wrong | PPM | first | empty | quiet | CPU |
+|---|---|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| drums | old | whole | 24 | 97.2 | - | 3 | 6 | -2 | 4.0 | 91.7 | 100.0 | 5.0 | 123.3 | 0.3 | 0.0 | 0.6 | - |
+| drums | final | whole | 24 | 97.2 | - | 5 | 8 | 5 | 4.0 | 91.7 | 100.0 | 5.0 | 123.3 | 0.3 | 0.0 | 0.6 | 0.245 |
+| drums | old | live0 | 24 | 62.7 | 66.9 | 52 | 112 | 52 | 1.1 | 58.3 | 100.0 | 17.6 | 76.9 | 12.4 | 0.0 | 20.7 | - |
+| drums | final | live0 | 24 | 74.2 | 79.8 | 9 | 36 | 8 | 0.1 | 58.3 | 100.0 | 6.0 | 76.9 | 12.4 | 0.0 | 20.6 | 0.072 |
+| drums | harmonic | live0 | 24 | 84.8 | 90.8 | 5 | 17 | 1 | 0.0 | 91.7 | 100.0 | 5.4 | 95.0 | 12.4 | 0.0 | 20.6 | 1.801 |
+| drums | old | live0.5 | 24 | 63.5 | 67.0 | 52 | 111 | 52 | 0.8 | 58.3 | 100.0 | 17.5 | 77.9 | 11.8 | 0.0 | 19.6 | - |
+| drums | final | live0.5 | 24 | 74.7 | 79.9 | 8 | 35 | 8 | 0.0 | 58.3 | 100.0 | 5.9 | 77.6 | 11.9 | 0.0 | 19.9 | 0.072 |
+| drums | old | live1 | 24 | 64.1 | 67.3 | 52 | 111 | 52 | 0.5 | 58.3 | 100.0 | 17.4 | 78.5 | 11.4 | 0.0 | 19.0 | - |
+| drums | final | live1 | 24 | 75.4 | 80.1 | 8 | 35 | 8 | 0.0 | 58.3 | 100.0 | 5.8 | 78.5 | 11.4 | 0.0 | 19.0 | 0.072 |
+| drums | old | live2 | 24 | 65.4 | 67.7 | 52 | 111 | 52 | 0.4 | 58.3 | 100.0 | 17.0 | 80.0 | 10.5 | 0.0 | 17.5 | - |
+| drums | final | live2 | 24 | 76.6 | 80.3 | 8 | 33 | 8 | 0.0 | 58.3 | 100.0 | 5.5 | 80.0 | 10.5 | 0.0 | 17.4 | 0.072 |
+| weak | old | whole | 24 | 70.6 | - | 28 | 325 | 15 | 15.3 | 45.8 | 79.2 | 39.8 | 119.0 | 0.4 | 0.0 | 0.6 | - |
+| weak | final | whole | 24 | 67.3 | - | 34 | 320 | 8 | 16.0 | 41.7 | 75.0 | 38.7 | 114.0 | 0.4 | 4.2 | 4.8 | 0.198 |
+| weak | old | live0 | 24 | 37.6 | 41.0 | 83 | 280 | 59 | 15.1 | 54.2 | 66.7 | 47.1 | 83.7 | 12.4 | 16.7 | 34.1 | - |
+| weak | final | live0 | 24 | 61.3 | 65.8 | 42 | 264 | 31 | 6.6 | 54.2 | 66.7 | 16.6 | 77.5 | 12.3 | 20.8 | 37.5 | 0.059 |
+| weak | harmonic | live0 | 24 | 61.7 | 66.4 | 37 | 306 | 20 | 8.3 | 58.3 | 66.7 | 17.9 | 80.3 | 12.3 | 20.8 | 37.4 | 1.449 |
+| weak | old | live0.5 | 24 | 40.2 | 43.7 | 78 | 273 | 56 | 12.5 | 54.2 | 66.7 | 45.1 | 84.6 | 11.7 | 16.7 | 33.3 | - |
+| weak | final | live0.5 | 24 | 62.1 | 66.3 | 41 | 261 | 30 | 6.6 | 54.2 | 66.7 | 16.4 | 78.4 | 11.7 | 20.8 | 36.7 | 0.059 |
+| weak | old | live1 | 24 | 39.7 | 42.9 | 79 | 276 | 54 | 12.1 | 54.2 | 66.7 | 46.2 | 85.5 | 11.1 | 16.7 | 32.7 | - |
+| weak | final | live1 | 24 | 62.3 | 66.3 | 41 | 266 | 30 | 6.6 | 54.2 | 66.7 | 16.7 | 79.2 | 11.3 | 20.8 | 36.2 | 0.059 |
+| weak | old | live2 | 24 | 38.3 | 41.3 | 82 | 274 | 58 | 11.3 | 54.2 | 66.7 | 49.0 | 87.1 | 10.4 | 16.7 | 31.4 | - |
+| weak | final | live2 | 24 | 63.0 | 66.5 | 41 | 264 | 30 | 6.6 | 54.2 | 66.7 | 16.9 | 80.7 | 10.3 | 20.8 | 34.9 | 0.059 |
+| rubato | old | whole | 4 | 66.4 | - | 3 | 263 | -1 | 8.2 | 25.0 | 25.0 | 32.8 | 95.0 | 0.3 | 0.0 | 0.6 | - |
+| rubato | final | whole | 4 | 0.0 | - | - | - | - | - | 0.0 | 0.0 | 0.0 | 0.0 | - | 100.0 | 100.0 | 0.252 |
+| rubato | old | live0 | 4 | 0.0 | 0.0 | - | - | - | - | 0.0 | 0.0 | 0.0 | 0.0 | - | 100.0 | 100.0 | - |
+| rubato | final | live0 | 4 | 0.0 | 0.0 | - | - | - | - | 0.0 | 0.0 | 0.0 | 0.0 | - | 100.0 | 100.0 | 0.063 |
+| rubato | harmonic | live0 | 4 | 3.2 | 3.6 | 170 | 380 | 62 | 21.1 | 0.0 | 0.0 | 8.7 | 10.6 | 36.5 | 75.0 | 90.2 | 1.34 |
+| rubato | old | live0.5 | 4 | 0.0 | 0.0 | - | - | - | - | 0.0 | 0.0 | 0.0 | 0.0 | - | 100.0 | 100.0 | - |
+| rubato | final | live0.5 | 4 | 0.0 | 0.0 | - | - | - | - | 0.0 | 0.0 | 0.0 | 0.0 | - | 100.0 | 100.0 | 0.063 |
+| rubato | old | live1 | 4 | 0.0 | 0.0 | - | - | - | - | 0.0 | 0.0 | 0.0 | 0.0 | - | 100.0 | 100.0 | - |
+| rubato | final | live1 | 4 | 0.0 | 0.0 | - | - | - | - | 0.0 | 0.0 | 0.0 | 0.0 | - | 100.0 | 100.0 | 0.063 |
+| rubato | old | live2 | 4 | 0.0 | 0.0 | - | - | - | - | 0.0 | 0.0 | 0.0 | 0.0 | - | 100.0 | 100.0 | - |
+| rubato | final | live2 | 4 | 0.0 | 0.0 | - | - | - | - | 0.0 | 0.0 | 0.0 | 0.0 | - | 100.0 | 100.0 | 0.063 |
+| nopulse | old | whole | 6 | - | - | - | - | - | - | - | - | 111.8 | 111.8 | 0.3 | 0.0 | 0.4 | - |
+| nopulse | final | whole | 6 | - | - | - | - | - | - | - | - | 0.0 | 0.0 | - | 100.0 | 100.0 | 0.243 |
+| nopulse | old | live0 | 6 | - | - | - | - | - | - | - | - | 46.0 | 46.0 | 12.0 | 33.3 | 46.7 | - |
+| nopulse | final | live0 | 6 | - | - | - | - | - | - | - | - | 0.0 | 0.0 | - | 100.0 | 100.0 | 0.072 |
+| nopulse | harmonic | live0 | 6 | - | - | - | - | - | - | - | - | 45.8 | 45.8 | 12.0 | 33.3 | 46.7 | 1.266 |
+| nopulse | old | live0.5 | 6 | - | - | - | - | - | - | - | - | 46.5 | 46.5 | 11.5 | 33.3 | 46.1 | - |
+| nopulse | final | live0.5 | 6 | - | - | - | - | - | - | - | - | 0.0 | 0.0 | - | 100.0 | 100.0 | 0.072 |
+| nopulse | old | live1 | 6 | - | - | - | - | - | - | - | - | 46.7 | 46.7 | 11.0 | 33.3 | 45.6 | - |
+| nopulse | final | live1 | 6 | - | - | - | - | - | - | - | - | 0.0 | 0.0 | - | 100.0 | 100.0 | 0.072 |
+| nopulse | old | live2 | 6 | - | - | - | - | - | - | - | - | 47.6 | 47.6 | 10.0 | 33.3 | 44.4 | - |
+| nopulse | final | live2 | 6 | - | - | - | - | - | - | - | - | 0.0 | 0.0 | - | 100.0 | 100.0 | 0.072 |
+| real_verified | old | whole | 44 | 81.9 | - | 20 | 293 | -10 | 15.1 | 77.3 | 93.2 | 27.3 | 131.8 | 0.3 | 0.0 | 0.4 | - |
+| real_verified | final | whole | 44 | 82.4 | - | 17 | 295 | -4 | 15.1 | 77.3 | 93.2 | 26.8 | 131.8 | 0.3 | 0.0 | 0.5 | 0.198 |
+| real_verified | old | live0 | 44 | 21.3 | 22.4 | 100 | 203 | -19 | 12.0 | 56.8 | 68.2 | 40.2 | 62.3 | 12.5 | 25.0 | 47.7 | - |
+| real_verified | final | live0 | 44 | 27.4 | 28.8 | 77 | 216 | -4 | 14.3 | 56.8 | 68.2 | 33.5 | 62.2 | 12.5 | 27.3 | 47.7 | 0.065 |
+| real_verified | harmonic | live0 | 44 | 29.2 | 30.7 | 88 | 239 | 5 | 18.8 | 61.4 | 79.5 | 44.1 | 75.6 | 12.3 | 11.4 | 39.5 | 1.711 |
+| real_verified | old | live0.5 | 44 | 21.1 | 22.1 | 100 | 203 | -17 | 11.1 | 56.8 | 68.2 | 40.8 | 63.0 | 11.9 | 25.0 | 47.1 | - |
+| real_verified | final | live0.5 | 44 | 28.0 | 29.2 | 75 | 217 | -6 | 14.8 | 56.8 | 68.2 | 33.4 | 63.0 | 11.9 | 25.0 | 47.1 | 0.065 |
+| real_verified | old | live1 | 44 | 21.1 | 21.6 | 98 | 208 | -20 | 11.9 | 56.8 | 68.2 | 41.7 | 63.9 | 11.3 | 25.0 | 46.4 | - |
+| real_verified | final | live1 | 44 | 28.9 | 29.8 | 73 | 216 | -5 | 14.7 | 56.8 | 68.2 | 33.2 | 63.7 | 11.3 | 25.0 | 46.5 | 0.065 |
+| real_verified | old | live2 | 44 | 23.5 | 23.8 | 95 | 207 | -23 | 13.3 | 56.8 | 68.2 | 40.6 | 65.3 | 10.4 | 25.0 | 45.1 | - |
+| real_verified | final | live2 | 44 | 30.5 | 30.9 | 70 | 218 | -5 | 14.9 | 56.8 | 68.2 | 32.8 | 65.2 | 10.5 | 25.0 | 45.2 | 0.065 |
+| real_weak | old | whole | 2 | 99.6 | - | 12 | 33 | -9 | 0.0 | 100.0 | 100.0 | 0.5 | 125.5 | 0.1 | 0.0 | 0.2 | - |
+| real_weak | final | whole | 2 | 99.6 | - | 10 | 31 | -2 | 0.0 | 100.0 | 100.0 | 0.5 | 125.5 | 0.1 | 0.0 | 0.2 | 0.195 |
+| real_weak | old | live0 | 2 | 28.9 | 27.6 | 106 | 202 | 92 | 12.0 | 100.0 | 100.0 | 71.4 | 104.7 | 12.2 | 0.0 | 20.4 | - |
+| real_weak | final | live0 | 2 | 57.6 | 60.2 | 36 | 199 | 20 | 13.1 | 100.0 | 100.0 | 38.2 | 104.1 | 12.2 | 0.0 | 20.3 | 0.063 |
+| real_weak | harmonic | live0 | 2 | 53.8 | 55.8 | 50 | 201 | 37 | 13.6 | 100.0 | 100.0 | 42.5 | 104.1 | 12.2 | 0.0 | 20.3 | 1.486 |
+| real_weak | old | live0.5 | 2 | 7.1 | 1.6 | 119 | 196 | 112 | 10.9 | 100.0 | 100.0 | 97.1 | 105.2 | 11.7 | 0.0 | 19.6 | - |
+| real_weak | final | live0.5 | 2 | 58.8 | 60.7 | 33 | 199 | 20 | 13.5 | 100.0 | 100.0 | 37.6 | 105.2 | 11.7 | 0.0 | 19.5 | 0.063 |
+| real_weak | old | live1 | 2 | 10.9 | 4.9 | 117 | 193 | 112 | 9.2 | 100.0 | 100.0 | 93.8 | 106.3 | 11.3 | 0.0 | 18.8 | - |
+| real_weak | final | live1 | 2 | 59.5 | 60.7 | 30 | 199 | 18 | 13.3 | 100.0 | 100.0 | 37.6 | 106.3 | 11.2 | 0.0 | 18.7 | 0.063 |
+| real_weak | old | live2 | 2 | 16.0 | 8.8 | 116 | 194 | 112 | 10.6 | 100.0 | 100.0 | 89.4 | 108.0 | 10.3 | 0.0 | 17.1 | - |
+| real_weak | final | live2 | 2 | 61.4 | 61.4 | 28 | 199 | 18 | 13.6 | 100.0 | 100.0 | 36.5 | 108.0 | 10.3 | 0.0 | 17.1 | 0.063 |
+
+### Threshold sweep
+
+Columns are clear, weak and verified real F, then wrong pulses/min on
+the six pulse-free clips. Thresholds were selected on these clips, so
+this comparison is exploratory. Independent confirmation is needed.
+
+| gate | floor | clear | weak | verified | false/min |
+|---|---:|---:|---:|---:|---:|
+| live phase | none | 74.2 | 62.4 | 27.2 | 46.0 |
+| live phase | .05 | 74.2 | 61.8 | 27.2 | 4.2 |
+| live phase | .08 | 74.2 | 61.2 | 27.2 | 0.0 |
+| live phase | .1 | 74.2 | 59.3 | 26.8 | 0.0 |
+| live phase | .12 | 74.2 | 58.5 | 26.4 | 0.0 |
+| live phase | .15 | 74.2 | 58.5 | 24.0 | 0.0 |
+| live phase | .2 | 71.7 | 56.8 | 12.4 | 0.0 |
+| grid confidence | 0.55 | 97.2 | 67.3 | 82.4 | 111.8 |
+| grid confidence | 0.65 | 97.2 | 66.0 | 82.4 | 77.3 |
+| grid confidence | 0.7 | 97.2 | 60.5 | 80.9 | 18.7 |
+| grid confidence | 0.75 | 97.2 | 60.5 | 77.2 | 18.7 |
+| grid confidence | 0.8 | 97.2 | 58.3 | 64.4 | 0.0 |
