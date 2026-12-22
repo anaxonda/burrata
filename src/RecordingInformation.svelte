@@ -5,6 +5,7 @@
   import { territoryLabel } from "./lib/territory-label";
   import { untrack } from "svelte";
   import { call } from "./lib/api";
+  import { webDevice } from "./lib/web-device.svelte";
   import YoutubeEnrichment from "./YoutubeEnrichment.svelte";
   import { plainTextMarkdown } from "./lib/plain-text-markdown";
   import { chapterContextTrack, chapterContextDetails } from "./lib/chapters";
@@ -196,9 +197,9 @@
     {#if imported.plays != null || imported.listeners != null}<p>{imported.plays != null ? `${imported.plays} plays` : ""}{imported.listeners != null ? ` · ${imported.listeners} listeners` : ""}</p>{/if}
     {#if imported.videoTitle}<p>Video: {String(imported.videoTitle)}{imported.channelName ? ` · Channel: ${imported.channelName}` : ""}</p>{/if}
     {#if imported.availability==="unavailable"}<p>This recording was unavailable on the source page.</p>{/if}
-    {#if canEnrich}<button onclick={()=>void enrichImport()}>Fill missing Bandcamp information</button>{/if}
+    {#if canEnrich && !webDevice.active?.guest}<button onclick={()=>void enrichImport()}>Fill missing Bandcamp information</button>{/if}
   </details>{/if}
-  {#if !track.playbackRange && ["youtube","soundcloud","bandcamp"].includes(track.provider)}
+  {#if !webDevice.active?.guest && !track.playbackRange && ["youtube","soundcloud","bandcamp"].includes(track.provider)}
     <div class="playback-preference">
       <label>Audio source<select aria-label="Playback source preference" value={playbackOverride ?? (evidence.playbackMode as string ?? "source")} onchange={event=>void changePlaybackMode(event.currentTarget.value)}><option value="source">Keep this exact upload</option><option value="lookup">Allow matching sources</option></select></label>
       <p>Applies next time you play. Keep the exact upload for mixes, sets, and live performances.</p>

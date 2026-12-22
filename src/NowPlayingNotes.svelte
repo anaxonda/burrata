@@ -3,6 +3,7 @@
   import { onMount } from "svelte";
   import NoteBody from "./NoteBody.svelte";
   import { openNoteEditor } from "./lib/note-editor";
+  import { webDevice } from "./lib/web-device.svelte";
   import { formatSeekTime } from "./lib/seek-preview";
   import { NOTES_CHANGED_EVENT, noteStack, type Note } from "./lib/notes";
   import type { Track } from "./lib/types";
@@ -36,7 +37,7 @@
 </script>
 
 <article class="now-playing-notes" aria-label="Notes">
-  <div class="card-heading"><h2>Notes</h2><button class="subtle" type="button" onclick={() => openNoteEditor({ track, playlistId, position, occurrenceId, ...(currentPosition !== undefined ? { currentPosition } : {}) })}>Add note…</button></div>
+  <div class="card-heading"><h2>Notes</h2>{#if !webDevice.active?.guest}<button class="subtle" type="button" onclick={() => openNoteEditor({ track, playlistId, position, occurrenceId, ...(currentPosition !== undefined ? { currentPosition } : {}) })}>Add note…</button>{/if}</div>
   {#each notes as note (note.id)}
     <section>
       <small>{note.level}{#if note.positionSeconds !== undefined}{" · "}<button type="button" class="anchor" onclick={() => onSeek?.(note.positionSeconds ?? 0)}>{formatSeekTime(note.positionSeconds)}</button>{/if}</small>
