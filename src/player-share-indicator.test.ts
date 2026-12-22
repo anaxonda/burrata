@@ -45,6 +45,7 @@ describe("sharing indicator in the desktop playback bar", () => {
   });
 
   it("in phone Now Playing the marker is an inline flex item beside the heart, never absolutely placed on its own line", () => {
-    expect(phoneLayout).toMatch(/\.app-shell\.phone\.phone-np > footer\.player > \.now-playing > \.share-indicator-button \{[^}]*position: static !important;[^}]*top: auto !important/);
+    // relative, not static: a static marker lets its ::after hit area cover every control of the player.
+    expect(phoneLayout).toMatch(/\.app-shell\.phone\.phone-np > footer\.player > \.now-playing > \.share-indicator-button \{[^}]*position: relative !important;[^}]*top: auto !important/);
   });
 });
