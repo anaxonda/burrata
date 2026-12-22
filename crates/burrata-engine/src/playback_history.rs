@@ -1,6 +1,6 @@
 use burrata_core::models::Track;
 use burrata_providers::radio::{RadioStation, RadioTrackMetadata};
-use burrata_store::storage::Store;
+use burrata_store::storage::{PlayStat, PlayStatsSource, Store};
 use chrono::{DateTime, Days, NaiveDate, SecondsFormat, Utc};
 use rusqlite::{params, params_from_iter, types::Value as SqlValue, Connection, OptionalExtension};
 use serde::{Deserialize, Serialize};
@@ -113,6 +113,98 @@ pub struct PlaybackHistoryPage {
     pub has_more: bool,
 }
 
+/// One summary row per played track id, so sorting by "Last played" or "My plays" never reads
+/// the history itself. A play is one history row (one successful start), as everywhere else.
+/// Triggers keep it exact for every writer: recording, device sync, restore, delete and clear.
+const TRACK_STATS_TRIGGERS: i64 = 3;
+
+const TRACK_STATS_SQL: &str = "
+CREATE TABLE IF NOT EXISTS playback_track_stats (
+  track_id TEXT PRIMARY KEY NOT NULL,
+  plays INTEGER NOT NULL,
+  last_played REAL
+) WITHOUT ROWID;
+DROP TRIGGER IF EXISTS playback_track_stats_insert;
+DROP TRIGGER IF EXISTS playback_track_stats_delete;
+DROP TRIGGER IF EXISTS playback_track_stats_update;
+CREATE TRIGGER playback_track_stats_insert AFTER INSERT ON playback_history
+WHEN json_extract(NEW.track_json,'$.id') IS NOT NULL
+BEGIN
+  INSERT INTO playback_track_stats(track_id,plays,last_played)
+    SELECT json_extract(NEW.track_json,'$.id'),0,NULL
+    WHERE NOT EXISTS(SELECT 1 FROM playback_track_stats WHERE track_id=json_extract(NEW.track_json,'$.id'));
+  UPDATE playback_track_stats SET plays=plays+1,
+    last_played=max(coalesce(last_played,julianday(NEW.played_at)),coalesce(julianday(NEW.played_at),last_played))
+    WHERE track_id=json_extract(NEW.track_json,'$.id');
+END;
+CREATE TRIGGER playback_track_stats_delete AFTER DELETE ON playback_history
+WHEN json_extract(OLD.track_json,'$.id') IS NOT NULL
+BEGIN
+  UPDATE playback_track_stats SET plays=plays-1,
+    last_played=CASE WHEN julianday(OLD.played_at)>=last_played
+      THEN (SELECT max(julianday(played_at)) FROM playback_history
+            WHERE json_extract(track_json,'$.id')=json_extract(OLD.track_json,'$.id'))
+      ELSE last_played END
+    WHERE track_id=json_extract(OLD.track_json,'$.id');
+  DELETE FROM playback_track_stats WHERE track_id=json_extract(OLD.track_json,'$.id') AND plays<=0;
+END;
+CREATE TRIGGER playback_track_stats_update AFTER UPDATE OF track_json,played_at ON playback_history
+WHEN json_extract(OLD.track_json,'$.id') IS NOT json_extract(NEW.track_json,'$.id') OR OLD.played_at IS NOT NEW.played_at
+BEGIN
+  DELETE FROM playback_track_stats WHERE track_id IN (json_extract(OLD.track_json,'$.id'),json_extract(NEW.track_json,'$.id'));
+  INSERT INTO playback_track_stats(track_id,plays,last_played)
+    SELECT json_extract(track_json,'$.id'),count(*),max(julianday(played_at)) FROM playback_history
+    WHERE json_extract(track_json,'$.id') IN (json_extract(OLD.track_json,'$.id'),json_extract(NEW.track_json,'$.id'))
+    GROUP BY 1;
+END;
+DELETE FROM playback_track_stats;
+INSERT INTO playback_track_stats(track_id,plays,last_played)
+  SELECT json_extract(track_json,'$.id'),count(*),max(julianday(played_at)) FROM playback_history
+  WHERE json_extract(track_json,'$.id') IS NOT NULL GROUP BY 1;
+";
+
+/// Builds the summary once: for a new profile, a history from an older build or a restored copy
+/// without it. An up-to-date database is only checked.
+fn install_track_stats(connection: &Connection) -> Result<(), String> {
+    let installed: i64 = connection
+        .query_row(
+            "SELECT count(*) FROM sqlite_master WHERE type='trigger' AND name LIKE 'playback_track_stats_%'",
+            [],
+            |row| row.get(0),
+        )
+        .map_err(|e| e.to_string())?;
+    if installed == TRACK_STATS_TRIGGERS {
+        return Ok(());
+    }
+    let transaction = connection
+        .unchecked_transaction()
+        .map_err(|e| e.to_string())?;
+    transaction
+        .execute_batch(TRACK_STATS_SQL)
+        .map_err(|e| e.to_string())?;
+    transaction.commit().map_err(|e| e.to_string())
+}
+
+impl PlayStatsSource for PlaybackHistory {
+    fn play_stats(&self) -> Result<Vec<PlayStat>, String> {
+        let connection = self.lock_connection()?;
+        let mut statement = connection
+            .prepare_cached("SELECT track_id,plays,last_played FROM playback_track_stats")
+            .map_err(|e| e.to_string())?;
+        let rows = statement
+            .query_map([], |row| {
+                Ok(PlayStat {
+                    track_id: row.get(0)?,
+                    plays: row.get(1)?,
+                    last_played: row.get(2)?,
+                })
+            })
+            .map_err(|e| e.to_string())?;
+        rows.collect::<Result<Vec<_>, _>>()
+            .map_err(|e| e.to_string())
+    }
+}
+
 /// Persistent playback history, stored independently from the library database.
 pub struct PlaybackHistory {
     wal_path: Option<std::path::PathBuf>,
@@ -166,6 +258,7 @@ impl PlaybackHistory {
              CREATE INDEX IF NOT EXISTS playback_history_played_at ON playback_history(played_at DESC);
              CREATE INDEX IF NOT EXISTS playback_history_track_id ON playback_history(json_extract(track_json,'$.id'),played_at DESC);",
         ).map_err(|e| e.to_string())?;
+        install_track_stats(&connection)?;
         Ok(Self {
             wal_path: Some(std::path::PathBuf::from(format!("{}-wal", path.display()))),
             connection: Mutex::new(connection),
@@ -2366,3 +2459,7 @@ impl burrata_store::storage::device_sync::SyncDomain for HistorySync {
         self.0.sync_apply(key, deleted, payload)
     }
 }
+
+#[cfg(test)]
+#[path = "listening_sort_tests.rs"]
+mod listening_sort_tests;

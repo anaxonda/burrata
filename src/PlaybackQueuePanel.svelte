@@ -40,7 +40,7 @@
   import { isTrackDownloaded, playableDuration, type SortDirection, type TrackSortField } from "./lib/track-sort";
   import QueueRow from "./QueueRow.svelte";
   import SortMenu from "./SortMenu.svelte";
-  const SORT_FIELDS: [string, string][] = [["title", "Title"], ["artist", "Artist"], ["album", "Album"], ["duration", "Duration"], ["releaseDate", "Release date"], ["dateAdded", "Date added"], ["bpm", "BPM"], ["key", "Key"], ["plays", "Plays"], ["views", "Views"]];
+  const SORT_FIELDS: [string, string][] = [["title", "Title"], ["artist", "Artist"], ["album", "Album"], ["duration", "Duration"], ["releaseDate", "Release date"], ["dateAdded", "Date added"], ["bpm", "BPM"], ["key", "Key"], ["plays", "Plays on service"], ["views", "Views"]];
 
   let {
     phone = false, inline = false,

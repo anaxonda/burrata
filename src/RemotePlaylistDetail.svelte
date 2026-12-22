@@ -103,7 +103,7 @@
   const hasActiveTrackFilter = $derived(Boolean(filter.trim() || downloadAvailability !== "all" || parseDurationBound(minDuration) !== null || parseDurationBound(maxDuration) !== null));
   const hasMoreRemoteTracks = $derived(Boolean(cursor || page?.complete !== true || (page?.total != null && tracks.length < page.total)));
   const sortAvailability = $derived(trackSortAvailabilityForSources(tracks, [provider], hasMoreRemoteTracks));
-  const SORT_FIELDS: [TrackSortField, string][] = [["title", "Title"], ["artist", "Artist"], ["album", "Album"], ["duration", "Duration"], ["releaseDate", "Release date"], ["dateAdded", "Date added"], ["bpm", "BPM"], ["key", "Key"], ["plays", "Plays"], ["views", "Views"]];
+  const SORT_FIELDS: [TrackSortField, string][] = [["title", "Title"], ["artist", "Artist"], ["album", "Album"], ["duration", "Duration"], ["releaseDate", "Release date"], ["dateAdded", "Date added"], ["bpm", "BPM"], ["key", "Key"], ["plays", "Plays on service"], ["views", "Views"]];
   const filterSpec = $derived(trackListSpec({ id: "remote-playlist", defaultSort: "sourceOrder", downloads: true, length: true,
     sorts: [{ id: "sourceOrder", label: "Playlist order" }, ...SORT_FIELDS.map(([id, label]) => ({ id, label: trackSortOptionLabelForSources(sortAvailability, id, label, [provider]), disabled: !sortAvailability[id as keyof typeof sortAvailability] }))] }));
   const filterView = $derived(fromLegacy(filterSpec, { sort, dir: sortDirection, availability: downloadAvailability, minDuration, maxDuration }));

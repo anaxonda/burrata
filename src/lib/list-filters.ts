@@ -7,7 +7,7 @@ export type ShowFlag = "liked" | "downloaded" | "not-downloaded" | "offline" | "
 export type TypeId = "tracks" | "albums" | "sets" | "live" | "remixes";
 export type LengthPreset = "" | "short" | "medium" | "long" | "set";
 
-export const SORT_LABELS: Record<string, string> = { recent: "Recently added", title: "Title", artist: "Artist", album: "Album", duration: "Duration", plays: "Plays", release: "Release date" };
+export const SORT_LABELS: Record<string, string> = { recent: "Recently added", title: "Title", artist: "Artist", album: "Album", duration: "Duration", plays: "Plays on service", release: "Release date", lastPlayed: "Last played", myPlays: "My plays", dateAdded: "Date added" };
 export const SHOW_LABELS: Record<ShowFlag, string> = { liked: "Liked", downloaded: "Downloaded", "not-downloaded": "Not downloaded", offline: "Available offline", notes: "With notes", bookmarks: "With bookmarks" };
 export const TYPE_LABELS: Record<TypeId, string> = { tracks: "Tracks", albums: "Albums", sets: "Sets/mixes", live: "Live", remixes: "Remixes" };
 export const LENGTH_PRESETS: { id: Exclude<LengthPreset, "">; label: string; min: number; max: number }[] = [
@@ -118,7 +118,7 @@ export function toggleShow(state: ListFilterState, flag: ShowFlag): ListFilterSt
 /** Choosing the active sort flips direction; choosing another sort starts it ascending (text) or descending (recent, plays, release, duration). */
 export function chooseSort(state: ListFilterState, id: SortId): ListFilterState {
   if (state.sort === id) return state;
-  return { ...state, sort: id, dir: ["recent", "plays", "release"].includes(id) ? "desc" : "asc" };
+  return { ...state, sort: id, dir: ["recent", "plays", "release", "lastPlayed", "myPlays"].includes(id) ? "desc" : "asc" };
 }
 
 export function inLength(seconds: number | null | undefined, preset: LengthPreset): boolean {

@@ -41,6 +41,33 @@ fn visible_playlist(id: &str) -> bool {
         .unwrap_or(true)
 }
 
+/// `sortField: "lastPlayed"` for a playlist listing: by the newest play of any of its songs,
+/// never-played last in both directions; the incoming name order breaks ties.
+fn sort_playlists<T>(
+    store: &burrata_store::storage::Store,
+    arguments: &serde_json::Value,
+    playlists: &mut [T],
+    id: impl Fn(&T) -> &String,
+) -> Result<(), CommandError> {
+    match arguments["sortField"].as_str() {
+        None => return Ok(()),
+        Some("lastPlayed") => {}
+        Some(_) => return Err(CommandError::invalid_argument("Unsupported sortField")),
+    }
+    let ascending = arguments["direction"].as_str() == Some("asc");
+    let played = store
+        .collection_last_played()
+        .map_err(CommandError::failed)?;
+    playlists.sort_by(|a, b| match (played.get(id(a)), played.get(id(b))) {
+        (Some(a), Some(b)) if ascending => a.total_cmp(b),
+        (Some(a), Some(b)) => b.total_cmp(a),
+        (Some(_), None) => std::cmp::Ordering::Less,
+        (None, Some(_)) => std::cmp::Ordering::Greater,
+        (None, None) => std::cmp::Ordering::Equal,
+    });
+    Ok(())
+}
+
 fn require_shared_playlist(id: &str) -> Result<(), CommandError> {
     if matches!(
         VISIBLE_SHARED_PLAYLIST_IDS.try_with(|ids| ids.iter().any(|visible| visible == id)),

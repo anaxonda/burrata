@@ -16,6 +16,8 @@ export type PlaylistOrganization = {
 export function organizePlaylists<C extends GroupableCollection>(
   collections: C[], organization: PlaylistOrganization, sections: PlaylistSection[],
   assignments: Record<string, string>, downloadsId: string, favoritesId?: string,
+  /** A sort chosen on the page (playlist ids, first first); it replaces the manual order within each group. */
+  sortedIds?: readonly string[] | null,
 ) {
   const folders = new Map(organization.folders.map(folder => [folder.id, folder]));
   const placements = new Map(organization.playlists.map(placement => [placement.collectionId, placement]));
@@ -25,7 +27,10 @@ export function organizePlaylists<C extends GroupableCollection>(
     const placement = placements.get(id);
     return placement && (placement.folderId || roots.has(id)) ? placement.position : Infinity;
   };
-  const compareIds = (a: string, b: string) => position(a) - position(b);
+  const rank = sortedIds && new Map(sortedIds.map((id, index) => [id, index]));
+  const compareIds = rank
+    ? (a: string, b: string) => (rank.get(a) ?? rank.size) - (rank.get(b) ?? rank.size)
+    : (a: string, b: string) => position(a) - position(b);
   const ordered = [...collections].sort((a, b) => compareIds(a.id, b.id));
   const folderEntries = new Map<string, C[]>();
   const moved = new Set<string>();

@@ -550,6 +550,10 @@ async fn gated_call(
             ),
         ));
     }
+    // Guests of every kind, including party and older read-only ones.
+    if device.is_guest() || device.is_party_guest() {
+        crate::guest_access::refuse_listening_sort(&call.arguments)?;
+    }
     let mut preview_needed = false;
     // A guest with permission switches is held to exactly those (deny by default); an older
     // guest keeps the read-only guest rule.

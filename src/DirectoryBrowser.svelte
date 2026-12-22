@@ -347,7 +347,7 @@
     return index < 0 || sortAvailability[index];
   }
   function sortFieldLabel(field: string, label: string) { return isSortFieldAvailable(field) ? label : `${label} (unavailable)`; }
-  const DIRECTORY_SORTS: [string, string][] = [["filename", "Filename"], ["sourceOrder", "Original order"], ["title", "Title"], ["artist", "Artist"], ["album", "Album"], ["duration", "Duration"], ["releaseDate", "Release date"], ["dateAdded", "Date added"], ["bpm", "BPM"], ["key", "Key"], ["plays", "Plays"], ["views", "Views"]];
+  const DIRECTORY_SORTS: [string, string][] = [["filename", "Filename"], ["sourceOrder", "Original order"], ["title", "Title"], ["artist", "Artist"], ["album", "Album"], ["duration", "Duration"], ["releaseDate", "Release date"], ["dateAdded", "Date added"], ["bpm", "BPM"], ["key", "Key"], ["plays", "Plays on service"], ["views", "Views"]];
   const filterSpec = $derived(trackListSpec({ id: "directory-tracks", defaultSort: "filename", downloads: true, length: true,
     sorts: DIRECTORY_SORTS.map(([id, label]) => ({ id, label: id === "filename" || id === "sourceOrder" ? label : sortFieldLabel(id, label), disabled: id !== "filename" && id !== "sourceOrder" && !isSortFieldAvailable(id) })) }));
   const filterView = $derived(fromLegacy(filterSpec, { sort: sortField, dir: sortDirection, availability: downloadAvailability, minDuration: durationMinimum, maxDuration: durationMaximum }));

@@ -517,6 +517,7 @@ pub async fn start(config: DaemonConfig) -> Result<RunningDaemon, String> {
         &data_dir.join("playback-history.sqlite"),
         store.library_write_barrier(),
     )?);
+    store.set_play_stats_source(history.clone());
     if let Err(error) = burrata_engine::backup_manager::finalize_pending_restore(&data_dir) {
         eprintln!("burrata-daemon: restore cleanup needs review: {error}");
     }

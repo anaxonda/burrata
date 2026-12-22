@@ -29,7 +29,7 @@ export function toLegacy(state: ListFilterState): Required<LegacyFilterVars> {
   return { sort: state.sort, dir: state.dir, availability: downloadAvailabilityOf(state), minDuration: bounds.min, maxDuration: bounds.max, noted: state.show.includes("notes") };
 }
 
-export const TRACK_SORT_FIELDS: [string, string][] = [["title", "Title"], ["artist", "Artist"], ["album", "Album"], ["duration", "Duration"], ["releaseDate", "Release date"], ["dateAdded", "Date added"], ["bpm", "BPM"], ["key", "Key"], ["plays", "Plays"], ["views", "Views"]];
+export const TRACK_SORT_FIELDS: [string, string][] = [["title", "Title"], ["artist", "Artist"], ["album", "Album"], ["duration", "Duration"], ["releaseDate", "Release date"], ["dateAdded", "Date added"], ["bpm", "BPM"], ["key", "Key"], ["plays", "Plays on service"], ["views", "Views"]];
 /** The page's first (natural-order) sort followed by the standard track fields; fields the loaded tracks lack are disabled. */
 export function trackSortChoices(first: { id: string; label: string }, availability: Record<string, boolean | undefined>, labelFor: (field: string, label: string) => string): TrackSortChoice[] {
   return [first, ...TRACK_SORT_FIELDS.map(([id, label]) => ({ id, label: labelFor(id, label), disabled: !availability[id] }))];

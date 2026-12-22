@@ -375,8 +375,9 @@ import { ObservedWaveformCache, prepareObservedWaveformBinding, type PreparedObs
   import PlaylistMenu from "./PlaylistMenu.svelte";
   import AccountPlaylistSidebar from "./AccountPlaylistSidebar.svelte";
   import { matchesListFilter } from "./lib/list-filter";
-  import { defaultState, downloadAvailabilityOf, lengthBounds, presetFor, type ListFilterSpec, type ListFilterState } from "./lib/list-filters";
+  import { defaultState, downloadAvailabilityOf, lengthBounds, loadState, presetFor, type ListFilterSpec, type ListFilterState } from "./lib/list-filters";
   import { restoreSavedOnce, trackListSpec, trackSortChoices } from "./lib/list-filter-bridge";
+  import { LISTENING_SORTS } from "./lib/listening-sort";
   let phoneRadioFilter = $state("");
   import PlaylistMirrorSettings from "./PlaylistMirrorSettings.svelte";
   let radioActions=$state<{station:RadioStation;anchor:{x:number;y:number}}|null>(null);
@@ -9256,7 +9257,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
     : trackSortAvailability(tracks));
   // The main track lists (Tracks, Liked Songs, playlists, collections) use the unified Sort & filter panel.
   const mainSpec: ListFilterSpec = $derived({
-    ...trackListSpec({ id: `main-${view === "library" || view === "favorites" ? view : "playlist"}`, sorts: trackSortChoices({ id: "rank", label: "Original order" }, mainSortAvailability, (field, label) => trackSortOptionLabel(mainSortAvailability, field as never, label)),
+    ...trackListSpec({ id: `main-${view === "library" || view === "favorites" ? view : "playlist"}`, sorts: [...trackSortChoices({ id: "rank", label: "Original order" }, mainSortAvailability, (field, label) => trackSortOptionLabel(mainSortAvailability, field as never, label)), ...(hostTools ? LISTENING_SORTS.map(option => ({ id: option.id, label: option.label! })) : [])],
       downloads: true, length: true, notes: view === "library" || view === "collections", defaultSort: "rank" }),
     extras: [
       { id: "files", label: "Files", section: "show", none: "", choices: [{ id: "", label: "Any" }, { id: "missing", label: "Missing files" }] },
@@ -9371,9 +9372,23 @@ import { radioMarking } from "./lib/radio-marking.svelte";
     const binding=remotePlaylistBindings.find(binding=>binding.collectionId===item.id || binding.sourceCollectionId===item.id);
     return {...item,sortName:item.name,...(binding ? {ownerName:binding.ownerName,ownerId:binding.ownerId} : {}),name:sidebarLayout.names?.[item.id]??(binding?item.name.replace(/ \(remote copy\)$/," ").trim():item.name)};
   }));
+  // Playlists page sort. "Last played" comes from the host's history, so guests keep the playlist order.
+  const playlistSortSpec: ListFilterSpec = { id: "playlists", sorts: [{ id: "original", label: "Playlist order" }, { id: "lastPlayed", label: "Last played" }], defaultSort: "original", defaultDir: "asc" };
+  let playlistSort: ListFilterState = $state(loadState(playlistSortSpec));
+  let playlistLastPlayedIds = $state<string[] | null>(null);
+  $effect(() => {
+    if (!playlistsPageShown || !hostTools || playlistSort.sort !== "lastPlayed") { playlistLastPlayedIds = null; return; }
+    const direction = playlistSort.dir;
+    void visibleCollections;
+    let alive = true;
+    void call<Collection[]>("list_collections", { sortField: "lastPlayed", direction })
+      .then(rows => { if (alive) playlistLastPlayedIds = rows.map(row => row.id); })
+      .catch(reason => { if (alive) error = String(reason); });
+    return () => { alive = false; };
+  });
   const organizedPhonePlaylists = $derived(organizePlaylists(
     namedCollections, playlistOrganization, sidebarLayout.sections, sidebarLayout.assignments,
-    DOWNLOADS_PLAYLIST_ID, playlistPreferences.favoritesPlaylistId,
+    DOWNLOADS_PLAYLIST_ID, playlistPreferences.favoritesPlaylistId, playlistLastPlayedIds,
   ));
   const phonePlaylistGroups = $derived(groupPlaylistsBySource({
     collections: organizedPhonePlaylists.ordered.filter(item => !organizedPhonePlaylists.moved.has(item.id)),
@@ -12633,13 +12648,13 @@ import { radioMarking } from "./lib/radio-marking.svelte";
       {/snippet}
       <section class="phone-page-list phone-playlists-page" class:desktop-playlists-page={!phone} aria-label="Playlists" bind:this={playlistsPageEl} use:keepPlaylistsScroll>
         {#if !phone}
-          <div class="playlists-page-filter sticky-bar"><ListHeader dock bind:value={phonePlaylistFilter} ariaLabel="Filter playlists" listName="playlists" /></div>
+          <div class="playlists-page-filter sticky-bar"><ListHeader dock bind:value={phonePlaylistFilter} ariaLabel="Filter playlists" listName="playlists" spec={hostTools ? playlistSortSpec : undefined} bind:filter={playlistSort} /></div>
         {:else}
         <header class="phone-playlists-header sticky-bar">
           <h1 class="sr-only">Playlists</h1>
           <button type="button" class="icon-button" aria-label="Go back" use:navHistoryTrigger={openNavHistory("back")} disabled={restoringRoute || !canPageBack} onclick={() => void pageBack()}>←</button>
           {#if chromePrefs.forward}<button type="button" class="icon-button" aria-label="Go forward" use:navHistoryTrigger={openNavHistory("forward")} disabled={restoringRoute || !forwardRoutes.length} onclick={() => void stepRoute("forward")}>→</button>{/if}
-          <ListHeader bind:value={phonePlaylistFilter} ariaLabel="Filter playlists" listName="playlists" />
+          <ListHeader bind:value={phonePlaylistFilter} ariaLabel="Filter playlists" listName="playlists" spec={hostTools ? playlistSortSpec : undefined} bind:filter={playlistSort} />
           <button type="button" class="icon-button new-playlist-row" aria-label="New playlist" title="New playlist" onclick={() => void createNewPlaylist()}>＋</button>
           <button type="button" class="icon-button" aria-label="Playlists actions" title="Playlists actions" aria-haspopup="menu" onclick={event => openPlaylistFoldMenu(event.currentTarget.getBoundingClientRect())}>⋯</button>
         </header>
@@ -13189,7 +13204,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
         <p>Enable the server in Connections to browse its library.</p>
       {/if}
     {:else if view === "library" && (libraryBrowser.tab !== "tracks" || libraryBrowser.entity)}
-      <LazyView pendingActions={phone ? mobileListPrelude : undefined} loader={loadLibraryBrowser} label="library" componentProps={{ mobileListActions: phone ? mobileLibraryListActions : undefined, mobileBack: phone ? mobileListBack : undefined, onPlayBookmark: (bookmark: TrackBookmark) => void playTrackBookmark(bookmark), onSaveBookmark: savePlayingBookmark, onOpenAlbumArtist: (name: string, savedTracks: readonly Track[]) => void run(() => openSavedAlbumArtist(name, savedTracks)), onOpenComposerArtist: (name: string, target: ComposerArtistTarget, ids: { musicbrainz?: string | null; spotify?: string | null }) => void run(() => openComposerArtist(name, target, ids)), browserState: libraryBrowser, libraryServers, showCatalogProviderFilter: settings.showLibraryCatalogFilter === true, showProviderCounts, call, onNavigate: navigateLibraryBrowser, onStateChange: updateLibraryBrowser, onBrowse: (entry: LibraryEntity, familyProvider?: string | null) => void run(() => browseLibraryEntity(entry, familyProvider)), onPlay: playArtistTrack, onQueue: queueArtistTracks, onDownload: (track: Track) => void openDownloadChooser(track), onFavorite: (track: Track) => void favorite(track), onPlaylist: (track: Track) => void addArtistTrack(track), onArtist: (track: Track) => void discoverArtist(track), onAlbum: (track: Track) => void openTrackAlbum(track), onContext: (track: Track, event: MouseEvent) => { actionTrack = track; actionAnchor = { x: event.clientX, y: event.clientY }; }, onAddSelectedToPlaylist: (items: Track[]) => void addTracksToPlaylist(items), onDownloadAlbum: (items: Track[]) => queueAlbumWithOwnership(items), onSearchAlbumYouTube: (entry: LibraryEntity) => void openRegularYouTubeSearch(youtubeSearchText(entry.name, entry.artist)), onSearchAlbumSoulseek: (entry: LibraryEntity) => openSoulseekAlbumSearchByTitle(entry.name, entry.artist), soulseekSearchAvailable: soulseekAlbumSearchAvailable, onAddAlbumToPlaylist: addAlbumToPlaylist, playingTrack, bufferingTrack: loadingPlaybackTrack, bufferingTrackId: loadingPlaybackTrack?.id ?? "", playbackFailed, paused }} />
+      <LazyView pendingActions={phone ? mobileListPrelude : undefined} loader={loadLibraryBrowser} label="library" componentProps={{ mobileListActions: phone ? mobileLibraryListActions : undefined, mobileBack: phone ? mobileListBack : undefined, onPlayBookmark: (bookmark: TrackBookmark) => void playTrackBookmark(bookmark), onSaveBookmark: savePlayingBookmark, onOpenAlbumArtist: (name: string, savedTracks: readonly Track[]) => void run(() => openSavedAlbumArtist(name, savedTracks)), onOpenComposerArtist: (name: string, target: ComposerArtistTarget, ids: { musicbrainz?: string | null; spotify?: string | null }) => void run(() => openComposerArtist(name, target, ids)), browserState: libraryBrowser, libraryServers, showCatalogProviderFilter: settings.showLibraryCatalogFilter === true, showProviderCounts, call, onNavigate: navigateLibraryBrowser, onStateChange: updateLibraryBrowser, onBrowse: (entry: LibraryEntity, familyProvider?: string | null) => void run(() => browseLibraryEntity(entry, familyProvider)), onPlay: playArtistTrack, onQueue: queueArtistTracks, onDownload: (track: Track) => void openDownloadChooser(track), onFavorite: (track: Track) => void favorite(track), listeningSorts: hostTools, onPlaylist: (track: Track) => void addArtistTrack(track), onArtist: (track: Track) => void discoverArtist(track), onAlbum: (track: Track) => void openTrackAlbum(track), onContext: (track: Track, event: MouseEvent) => { actionTrack = track; actionAnchor = { x: event.clientX, y: event.clientY }; }, onAddSelectedToPlaylist: (items: Track[]) => void addTracksToPlaylist(items), onDownloadAlbum: (items: Track[]) => queueAlbumWithOwnership(items), onSearchAlbumYouTube: (entry: LibraryEntity) => void openRegularYouTubeSearch(youtubeSearchText(entry.name, entry.artist)), onSearchAlbumSoulseek: (entry: LibraryEntity) => openSoulseekAlbumSearchByTitle(entry.name, entry.artist), soulseekSearchAvailable: soulseekAlbumSearchAvailable, onAddAlbumToPlaylist: addAlbumToPlaylist, playingTrack, bufferingTrack: loadingPlaybackTrack, bufferingTrackId: loadingPlaybackTrack?.id ?? "", playbackFailed, paused }} />
     {:else}
       {#snippet mainTrackActions()}
       <div class="toolbar" class:playlist-toolbar={view === "collections"} class:chart-toolbar={view === "charts"} class:library-toolbar={view === "library"} class:empty-library-toolbar={view === "library" && !showCreatePlaylist}>

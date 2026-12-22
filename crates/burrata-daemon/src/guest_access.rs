@@ -544,6 +544,21 @@ pub(crate) fn catalog_artwork_provider(tool: &str) -> Option<&'static str> {
     }
 }
 
+/// A sort that orders by the host's listening history. No guest switch allows it: the order
+/// alone would tell a guest what the host plays.
+pub(crate) fn refuse_listening_sort(args: &Value) -> Result<(), CommandError> {
+    let listening = ["sortField", "sort"].iter().any(|key| {
+        args[*key]
+            .as_str()
+            .is_some_and(burrata_store::storage::is_listening_sort)
+    });
+    if listening {
+        Err(denied("Guests cannot see the host's listening history"))
+    } else {
+        Ok(())
+    }
+}
+
 /// Whether a guest with `perms` may call `spec` with `args`. Deny by default.
 pub fn gate(
     perms: &GuestPermissions,
@@ -551,6 +566,7 @@ pub fn gate(
     args: &Value,
 ) -> Result<(), CommandError> {
     let name = spec.name.as_str();
+    refuse_listening_sort(args)?;
     if BASELINE.contains(&name) {
         return Ok(());
     }
@@ -882,6 +898,45 @@ mod tests {
 
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn no_guest_switch_allows_a_sort_by_the_hosts_listening_history() {
+        let registry = burrata_service::catalog::registry();
+        let shared_everything = GuestPermissions {
+            library_access: Some(GuestLibraryAccess {
+                saved_library: true,
+                jellyfin: true,
+                subsonic: true,
+                playlists: PlaylistAccess::all(),
+            }),
+            ..GuestPermissions::party_preset(false)
+        };
+        for perms in [shared_everything, GuestPermissions::party_preset(true)] {
+            for (tool, args) in [
+                ("list_tracks_page", json!({"view":"library"})),
+                ("ui_list_tracks_page", json!({"view":"library"})),
+                ("query_tracks", json!({"view":"library"})),
+                ("ui_list_library_entities", json!({"kind":"album"})),
+                ("list_library_entities", json!({"kind":"artist"})),
+                ("list_library_entity_tracks", json!({"id":"album:1"})),
+                ("list_playlists", json!({})),
+                ("list_collections", json!({})),
+                ("list_track_prefix", json!({"view":"library"})),
+            ] {
+                let spec = registry.lookup(tool).expect(tool);
+                for key in ["sortField", "sort"] {
+                    for sort in ["lastPlayed", "myPlays"] {
+                        let mut args = args.clone();
+                        args[key] = sort.into();
+                        assert!(gate(&perms, spec, &args).is_err(), "{tool} {key} {sort}");
+                    }
+                }
+            }
+            // The same listing stays open under an ordinary sort.
+            let page = registry.lookup("list_tracks_page").unwrap();
+            assert!(gate(&perms, page, &json!({"view":"library","sortField":"title"})).is_ok());
+        }
+    }
 
     #[test]
     fn guest_ownership_probes_share_a_single_denial_code() {

@@ -110,6 +110,8 @@ pub(super) fn call<'a>(
                                 | "key"
                                 | "plays"
                                 | "views"
+                                | "lastPlayed"
+                                | "myPlays"
                         ) =>
                         {
                             Ok(field)
@@ -244,10 +246,11 @@ pub(super) fn call<'a>(
                         .list_browser_imports()
                         .map_err(CommandError::failed)?
                 };
-                let visible = collections
+                let mut visible = collections
                     .into_iter()
                     .filter(|collection| super::visible_playlist(&collection.id))
                     .collect::<Vec<_>>();
+                super::sort_playlists(&ctx.store, &a, &mut visible, |collection| &collection.id)?;
                 let total = visible.len();
                 let page = visible
                     .into_iter()

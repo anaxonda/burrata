@@ -45,10 +45,13 @@ pub mod locators;
 pub mod maintenance;
 #[path = "storage_notes.rs"]
 pub mod notes;
+#[path = "storage_play_stats.rs"]
+mod play_stats;
 #[path = "storage_playback_views.rs"]
 pub mod playback_views;
 #[path = "storage_playlist_artwork.rs"]
 mod playlist_artwork;
+pub use play_stats::{is_listening_sort, PlayStat, PlayStatsSource};
 #[path = "storage_server_library.rs"]
 mod server_library;
 
@@ -269,6 +272,7 @@ fn reject_asset_path_owner(owner: Option<&str>, recording_id: &str) -> Result<()
 
 pub struct Store {
     entity_presence: Mutex<HashMap<String, library::PresenceSlot>>,
+    play_stats: std::sync::OnceLock<Arc<dyn PlayStatsSource>>,
     playback_settings: std::sync::RwLock<Option<Settings>>,
     pub playlist_incremental: Mutex<crate::playlist_incremental::Cache>,
     change_feed: Mutex<crate::change_feed::Ring>,
@@ -1959,6 +1963,7 @@ impl Store {
         let store = Self {
             wal_path,
             entity_presence: Default::default(),
+            play_stats: Default::default(),
             playback_settings: std::sync::RwLock::new(None),
             playlist_incremental: Mutex::new(crate::playlist_incremental::Cache::default()),
             change_feed: Mutex::new(crate::change_feed::Ring::default()),
@@ -4230,7 +4235,7 @@ impl Store {
                 matches!(
                     field,
                     "title" | "artist" | "album" | "releaseDate" | "bpm" | "key"
-                )
+                ) || is_listening_sort(field)
             });
         if !checks_projection_readiness {
             return self.list_tracks_page(
@@ -4794,7 +4799,7 @@ impl Store {
             matches!(
                 field,
                 "title" | "artist" | "album" | "releaseDate" | "bpm" | "key"
-            )
+            ) || is_listening_sort(field)
         });
         let mut out = PagePrematerialized::default();
         #[cfg(test)]
@@ -5002,6 +5007,11 @@ impl Store {
                 })
         } else {
             provider
+        };
+        // The history has its own lock: read it before taking a store connection.
+        let play_stats = match sort_field {
+            Some(field) if is_listening_sort(field) => Some(self.play_stats_snapshot()?),
+            _ => None,
         };
         let pre_args = (
             provider,
@@ -5534,8 +5544,18 @@ impl Store {
         #[cfg(test)]
         let sort_availability_micros =
             sort_availability_started.map_or(0, |started| started.elapsed().as_micros());
-        let sort_expr =
-            sort_field.and_then(|field| crate::track_sort_sql::expression(field, &track_json));
+        if let Some(stats) = &play_stats {
+            play_stats::materialize(&conn, stats)?;
+        }
+        let listening_sort =
+            sort_field.and_then(|field| play_stats::recording_sort_sql(field, "l.recording_id"));
+        // "Last played" and "My plays" order equal values (and never-played songs) by title.
+        let name_tie = listening_sort
+            .as_ref()
+            .and_then(|_| crate::track_sort_sql::expression("title", &track_json));
+        let sort_expr = listening_sort.or_else(|| {
+            sort_field.and_then(|field| crate::track_sort_sql::expression(field, &track_json))
+        });
         let direction = if direction == Some("desc") {
             "DESC"
         } else {
@@ -5605,8 +5625,15 @@ impl Store {
                 .map(|(index, _)| format!("tie_{index} {legacy_direction}"))
                 .collect::<Vec<_>>()
                 .join(",");
+            let (name_projection, name_order) = name_tie.map_or_else(Default::default, |name| {
+                (
+                    format!("{name} AS sort_name,"),
+                    "(sort_name IS NULL) ASC,sort_name COLLATE TRACK_TEXT ASC,",
+                )
+            });
+            let name_order: &str = name_order;
             format!(
-                "WITH page_candidates AS MATERIALIZED (SELECT l.rowid AS page_rowid,{position_expr} AS playlist_position,{sort_expr} AS sort_value,{tie_projection} {from_sql} WHERE {where_sql}), page_ids AS (SELECT page_rowid,playlist_position,ROW_NUMBER() OVER (ORDER BY (sort_value IS NULL) ASC,sort_value {direction},{tie_order}) AS page_rank FROM page_candidates ORDER BY page_rank LIMIT ? OFFSET ?) SELECT l.id,{metadata_projection},page_ids.playlist_position FROM page_ids JOIN catalog_listings l ON l.rowid=page_ids.page_rowid ORDER BY page_ids.page_rank"
+                "WITH page_candidates AS MATERIALIZED (SELECT l.rowid AS page_rowid,{position_expr} AS playlist_position,{sort_expr} AS sort_value,{name_projection}{tie_projection} {from_sql} WHERE {where_sql}), page_ids AS (SELECT page_rowid,playlist_position,ROW_NUMBER() OVER (ORDER BY (sort_value IS NULL) ASC,sort_value {direction},{name_order}{tie_order}) AS page_rank FROM page_candidates ORDER BY page_rank LIMIT ? OFFSET ?) SELECT l.id,{metadata_projection},page_ids.playlist_position FROM page_ids JOIN catalog_listings l ON l.rowid=page_ids.page_rowid ORDER BY page_ids.page_rank"
             )
         } else {
             // Order and cut the page using only row IDs, then read metadata for
@@ -5642,6 +5669,9 @@ impl Store {
         #[cfg(not(test))]
         let batch_hydration = true;
         drop(page_stmt);
+        if play_stats.is_some() {
+            play_stats::clear(&conn)?;
+        }
         // Reuse matching records dependencies on the writer. Release the
         // reader before switching, and only switch for actual hydration.
         let reuse = hydrate_tracks
