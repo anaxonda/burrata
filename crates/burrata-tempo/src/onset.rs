@@ -51,6 +51,16 @@ pub(crate) fn onsets_while(samples: &[f32], active: &dyn Fn() -> bool) -> Option
 }
 
 pub(crate) fn spectral_levels(x: &[f32], active: &dyn Fn() -> bool) -> Option<Vec<Vec<f32>>> {
+    spectral_frames(x, active, |_, _| {})
+}
+
+/// Deliver each unpacked magnitude frame in chronological order. The
+/// rolling tracker can retain spectral changes without running another FFT.
+pub(crate) fn spectral_frames(
+    x: &[f32],
+    active: &dyn Fn() -> bool,
+    mut visit: impl FnMut(&[f32; FFT_SIZE / 2], &[(usize, usize)]),
+) -> Option<Vec<Vec<f32>>> {
     let fft = Fft::new(FFT_SIZE);
     let window: Vec<f32> = (0..FFT_SIZE)
         .map(|i| 0.5 - 0.5 * (2.0 * std::f32::consts::PI * i as f32 / FFT_SIZE as f32).cos())
@@ -84,18 +94,26 @@ pub(crate) fn spectral_levels(x: &[f32], active: &dyn Fn() -> bool) -> Option<Ve
             im[i] = x[o2 + i] * window[i];
         }
         fft.forward(&mut re, &mut im);
+        let mut first = [0.; FFT_SIZE / 2];
+        let mut second = [0.; FFT_SIZE / 2];
         for (b, &(lo, hi)) in ranges.iter().enumerate() {
             let (mut s1, mut s2) = (0.0f32, 0.0f32);
             for k in lo..hi {
                 let (zr, zi) = (re[k], im[k]);
                 let (cr, ci) = (re[FFT_SIZE - k], -im[FFT_SIZE - k]);
-                s1 += 0.5 * (zr + cr).hypot(zi + ci);
-                s2 += 0.5 * (zr - cr).hypot(zi - ci);
+                first[k] = 0.5 * (zr + cr).hypot(zi + ci);
+                s1 += first[k];
+                second[k] = 0.5 * (zr - cr).hypot(zi - ci);
+                s2 += second[k];
             }
             levels[b][f] = (1.0 + norm * s1).ln();
             if f + 1 < frames {
                 levels[b][f + 1] = (1.0 + norm * s2).ln();
             }
+        }
+        visit(&first, &ranges);
+        if g != f {
+            visit(&second, &ranges);
         }
         f += 2;
     }

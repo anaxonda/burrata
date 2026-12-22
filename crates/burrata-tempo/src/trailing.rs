@@ -5,6 +5,9 @@ use crate::tempo::{analyze_frames, TempoParams};
 #[derive(Default)]
 pub struct History {
     levels: [Vec<f32>; BANDS],
+    mean: Vec<f32>,
+    attacks: Vec<bool>,
+    spectra: std::collections::VecDeque<[f32; FFT_SIZE / 2]>,
     pending: Vec<f32>,
     previous: Option<f32>,
 }
@@ -20,53 +23,112 @@ impl History {
                 .push(0.25 * self.previous.unwrap_or(pair[0]) + 0.5 * pair[0] + 0.25 * pair[1]);
             self.previous = Some(pair[1]);
         }
-        let fresh = onset::spectral_levels(&self.pending, &|| true)?;
+        let fresh = onset::spectral_frames(&self.pending, &|| true, |bins, ranges| {
+            // A soft attack can take several hops to develop. Compare
+            // against a spectrum ending 82 ms ago, averaged over ~0.6 s.
+            // Sustained detuned partials beat even without any new notes.
+            let mut rise = 0.;
+            let mut total = 0.;
+            if self.spectra.len() == 9 {
+                let old = self.spectra.pop_front().unwrap();
+                if self.mean.is_empty() {
+                    self.mean.extend(old);
+                }
+                for (avg, v) in self.mean.iter_mut().zip(old) {
+                    *avg += (v - *avg) * 0.015;
+                }
+                for &(lo, hi) in ranges {
+                    for k in lo..hi {
+                        let floor = self.mean[k - 1].max(self.mean[k]).max(self.mean[k + 1]);
+                        rise += (bins[k] - 2.25 * floor).max(0.);
+                        total += bins[k];
+                    }
+                }
+            }
+            self.attacks.push(total > 1e-6 && rise > 0.015 * total);
+            self.spectra.push_back(*bins);
+        })?;
         self.pending.drain(..fresh[0].len() * HOP);
         let max = (seconds * 11025 - FFT_SIZE) / HOP + 1;
         for (band, new) in self.levels.iter_mut().zip(fresh) {
             band.extend(new);
             band.drain(..band.len().saturating_sub(max));
         }
+        self.attacks.drain(..self.attacks.len().saturating_sub(max));
         let elapsed =
             (self.levels[0].len() * HOP + self.pending.len()) as f64 / onset::ANALYSIS_RATE;
         if elapsed < 5.99 {
             return None;
         }
         let onsets = onset::from_levels(&self.levels, &|| true)?;
-        let grid = analyze_frames(&onsets, &TempoParams::default(), &|| true)?;
-        if grid.confidence < 0.60 {
+        let primary = fit(&onsets, elapsed)?;
+        if primary.2 < 0.60 {
             return None;
         }
-        let beats = grid.cleaned_beats();
-        let recent = &beats[beats.partition_point(|&t| t < elapsed - 7.)..];
-        if recent.len() < 4 {
-            return None;
-        }
-        // Theil-Sen slope and median intercept resist isolated missing
-        // attacks and the DP's less constrained right boundary.
-        let mut slopes = Vec::new();
-        for (j, &end) in recent.iter().enumerate() {
-            for (i, &start) in recent[..j].iter().enumerate() {
-                slopes.push((end - start) / (j - i) as f64);
+        // Only retain attacks near a spectral change that survived
+        // frequency dilation. The support window also admits soft attacks
+        // and neighbouring subdivisions. Both grids use only past PCM.
+        let mut other = onsets;
+        let mut changed = false;
+        for (i, v) in other.combined.iter_mut().enumerate() {
+            if *v > 0.
+                && !self.attacks[i.saturating_sub(132)..(i + 133).min(self.attacks.len())]
+                    .iter()
+                    .any(|x| *x)
+            {
+                *v = 0.;
+                for b in &mut other.bands {
+                    b[i] = 0.;
+                }
+                changed = true;
             }
         }
-        let period = median(&mut slopes);
-        let mut offsets: Vec<_> = recent
-            .iter()
-            .enumerate()
-            .map(|(i, &t)| t - i as f64 * period)
-            .collect();
-        let anchor = median(&mut offsets);
-        let bpm = 60. / period;
-        if !(40.0..=260.0).contains(&bpm) {
-            return None;
+        // Identical features imply identical grids.
+        if !changed {
+            return Some(primary);
         }
-        Some((
-            bpm,
-            (elapsed - anchor).rem_euclid(period) * 1000.,
-            grid.confidence,
-        ))
+
+        let witness = fit(&other, elapsed)?;
+        agree(primary, witness).then_some(primary)
     }
+}
+// Ages refer to the same window end. Compare circularly across zero.
+fn agree((bpm, age, _): (f64, f64, f64), (other, seen, _): (f64, f64, f64)) -> bool {
+    let cycles = (age - seen) * bpm / 60000.;
+    (bpm / other - 1.).abs() <= 0.04 && (cycles - cycles.round()).abs() <= 0.16
+}
+
+fn fit(onsets: &onset::Onsets, elapsed: f64) -> Option<(f64, f64, f64)> {
+    let grid = analyze_frames(onsets, &TempoParams::default(), &|| true)?;
+    let beats = grid.cleaned_beats();
+    let recent = &beats[beats.partition_point(|&t| t < elapsed - 7.)..];
+    if recent.len() < 4 {
+        return None;
+    }
+    // Theil-Sen slope and median intercept resist isolated missing
+    // attacks and the DP's less constrained right boundary.
+    let mut slopes = Vec::new();
+    for (j, &end) in recent.iter().enumerate() {
+        for (i, &start) in recent[..j].iter().enumerate() {
+            slopes.push((end - start) / (j - i) as f64);
+        }
+    }
+    let period = median(&mut slopes);
+    let mut offsets: Vec<_> = recent
+        .iter()
+        .enumerate()
+        .map(|(i, &t)| t - i as f64 * period)
+        .collect();
+    let anchor = median(&mut offsets);
+    let bpm = 60. / period;
+    if !(40.0..=260.0).contains(&bpm) {
+        return None;
+    }
+    Some((
+        bpm,
+        (elapsed - anchor).rem_euclid(period) * 1000.,
+        grid.confidence,
+    ))
 }
 fn median(x: &mut [f64]) -> f64 {
     x.sort_unstable_by(f64::total_cmp);
@@ -76,6 +138,34 @@ fn median(x: &mut [f64]) -> f64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn agreement_checks_octave_and_wrapped_phase() {
+        let a = (120., 490., 0.8);
+        assert!(agree(a, (121., 10., 0.8)));
+        assert!(!agree(a, (60., 490., 0.8)));
+        assert!(!agree(a, (120., 240., 0.8)));
+    }
+
+    #[test]
+    fn sustained_beating_tones_need_separate_attack_evidence() {
+        let rate = onset::SAMPLE_RATE as usize;
+        let pcm: Vec<_> = (0..rate * 12)
+            .map(|i| {
+                let t = std::f64::consts::TAU * i as f64 / rate as f64;
+                (0.25
+                    * ((220. * t).sin()
+                        + 0.75 * (222. * t).sin()
+                        + (330. * t).sin()
+                        + (440. * t).sin())) as f32
+            })
+            .collect();
+        let mut history = History::default();
+        let result = history.push(&pcm, 12);
+        let raw = onset::from_levels(&history.levels, &|| true).unwrap();
+        assert!(fit(&raw, 12.).is_some_and(|v| v.2 > 0.63));
+        assert!(result.is_none());
+    }
 
     #[test]
     fn overlapping_polls_keep_only_the_last_window_and_agree_with_batch() {
@@ -96,6 +186,8 @@ mod tests {
         for block in pcm.chunks_exact(3 * rate) {
             last = history.push(block, 12);
             assert!(history.pending.len() < FFT_SIZE);
+            assert_eq!(history.spectra.len(), 9);
+            assert_eq!(history.attacks.len(), history.levels[0].len());
             assert!(history
                 .levels
                 .iter()
