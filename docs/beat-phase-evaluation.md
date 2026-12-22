@@ -632,3 +632,319 @@ checks both paths on the same signal. The original fit exceeds 0.63
 confidence and the new estimator abstains. Separate assertions cover
 octave disagreement, phase wrap, offbeats, bounded state and batch parity.
 No engine, model or device runs were performed.
+
+## GlobalTap and weak attacks, December 22
+
+**Keep the native low-contrast mix for soft attacks.** Development
+F rose on both windows and the full weak set gained 16.11 points.
+The held-out paper result was **63.52 → 63.18** (paired 95% interval
+for the change −4.88 to +4.27). Full-excerpt F fell 0.67 points
+(−4.27 to +3.03). Held-out wrong pulses fell 15.19 → 14.47/min in
+the paper window and 16.08 → 14.97/min in the full window. Development
+paper errors actually rose 12.04 → 14.04/min. There is no demonstrated
+general pop gain or proof of non-inferiority. The decision was frozen
+on development. No gate or grid change ships.
+
+**Owner decision for whole songs.** If accepting a runtime, the strongest
+next candidate is direct small0 peaks. Float gained 7.67 points over the
+grid on held-out paper F (95% interval +2.02 to +13.76) and 8.10 on
+full F (+2.73 to +13.54). Int8 lost 0.14 paper points versus float
+(−0.30 to +0.002) and cut the graph size nearly in half. Prefer float
+for a tract prototype given the numerical and speed checks below.
+Int8 ORT merits consideration if memory is the constraint. Adding DP
+reduced held-out paper errors from 13.62 to 8.85/min but produced
+89.9 wrong pulses/min on pulse-free controls and hurt weak attacks.
+Even direct peaks exceed 5/min there. Check abstention before adoption.
+
+**Keep models out of live playback for this release.** Trailing small0
+gained 4.58 paper points versus the mix (−2.18 to +11.37) and 6.25
+full points (+0.70 to +11.88). It lost 23.26 points on matched weak
+clips and spent about a quarter core. The hybrid still ran inference
+on 88% of held-out polls. Beat This! Live gained 13.06 paper points
+over trailing small0 (+8.03 to +18.34) at model timestamps. Without
+compensation even one-frame delivery projects to 67.43 F. The
+four-frame version has little quantization loss at its timestamps,
+but waiting for the block moves many pulses outside tolerance.
+Both Live variants also produced about 24 false pulses/min on controls.
+
+### Matched comparison
+
+F at 70 ms in percent, except the last column. GlobalTap uses the
+paper window (96 development, 99 held out). The two ×4 rows use 20
+clips per split. On those same 20, float Live scored 84.88 and 88.24.
+Other columns use the same 11 verified Beatles, 12 drums, 12 weak,
+12 GuitarSet and 10 pulse-free files across methods. Delivered rows
+estimate timing without buffering. Causal means Beat This! Live.
+
+| Method | Dev | Held out | Beatles | Drums | Weak | Guitar | Free errors/min |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| Live baseline | 64.20 | 63.52 | 70.97 | 90.62 | 58.72 | 17.38 | 1.09 |
+| Live mix | 65.12 | 63.18 | 70.04 | 90.62 | 77.31 | 17.38 | 1.09 |
+| Live small0 | 74.63 | 67.75 | 79.73 | 88.28 | 54.05 | 23.54 | 0.00 |
+| Live hybrid | 73.52 | 67.11 | 79.73 | 90.62 | 65.94 | 17.38 | 1.09 |
+| Live causal | 84.34 | 80.81 | 98.27 | 99.74 | 80.31 | 68.27 | 24.33 |
+| Live causal delivered | 74.94 | 67.43 | 94.80 | 99.51 | 60.61 | 57.36 | 24.33 |
+| Live int8 ×4 | 84.80 | 88.41 | 98.46 | 99.96 | 79.68 | 68.40 | 24.22 |
+| Live int8 ×4 delivered | 22.58 | 27.38 | 50.34 | 34.90 | 15.97 | 20.85 | 24.11 |
+| Whole grid | 72.42 | 77.20 | 88.17 | 97.15 | 65.67 | 37.30 | 63.40 |
+| Whole small0 | 87.10 | 84.87 | 98.49 | 96.81 | 70.88 | 75.16 | 7.70 |
+| Whole int8 | 87.19 | 84.73 | 98.52 | 96.84 | 70.80 | 75.12 | 8.80 |
+| Whole small0 + DP | 86.29 | 84.75 | 96.59 | 97.14 | 57.77 | 71.28 | 89.90 |
+
+### Entire annotated excerpt, seconds 0–30
+
+| Method | Dev F | Held F | Held octave F | Held midpoint F | Held wrong/min | First s |
+|---|---:|---:|---:|---:|---:|---:|
+| Live baseline | 65.40 | 63.70 | 69.58 | 10.44 | 16.08 | 15.28 |
+| Live mix | 65.86 | 63.02 | 69.21 | 9.35 | 14.97 | 15.28 |
+| Live small0 | 73.80 | 69.27 | 76.54 | 4.72 | 10.59 | 15.42 |
+| Live hybrid | 72.19 | 68.72 | 76.04 | 5.14 | 10.69 | 15.30 |
+| Live causal | 84.03 | 80.00 | 89.68 | 8.75 | 15.74 | 1.04 |
+| Live causal delivered | 75.01 | 67.70 | 76.08 | 8.10 | 28.69 | 1.07 |
+| Live int8 ×4 | 83.09 | 88.91 | 96.15 | 5.61 | 15.10 | 0.81 |
+| Live int8 ×4 delivered | 24.66 | 32.07 | 36.78 | 6.17 | 76.90 | 0.85 |
+| Whole grid | 71.33 | 76.04 | 83.97 | 11.81 | 21.27 | 0.25 |
+| Whole small0 | 86.00 | 84.14 | 93.82 | 8.18 | 14.24 | 0.28 |
+| Whole int8 | 86.05 | 84.06 | 93.72 | 8.10 | 14.16 | 0.28 |
+| Whole small0 + DP | 85.38 | 84.17 | 93.47 | 4.99 | 9.27 | 0.18 |
+
+### Design and coverage
+
+GlobalTap development supplied 99 files and 96 passed alignment. The
+held-out split supplied 100 files and 99 passed. The rule was zero-offset
+agreement ≥0.60. No per-song shifts were fitted. The alignment check
+itself compares small0 peaks to published model output, so filtering
+could favour the model. The supplied published scores (madmom 89.7,
+Beat This! 84.1) are context only. This replay uses filtered songs,
+small0 and all available file context. It cannot establish a ranking
+against either published system.
+
+I opened GlobalTap held-out data once after freezing the native change
+and evaluator. Each accepted file was decoded once for all methods.
+Audio starts at file time zero and the annotations start at 30 s.
+Paper and full windows are 40–55 and 30–60 s on the file. Each clip
+contributes equally. Matching is one-to-one within ±70 ms.
+The [aggregate CSV](beat-globaltap.csv) gives exact F in percent,
+the best F against exact, half (either parity) or doubled references,
+midpoint-only F separately, unmatched pulses/min at the exact rate,
+median first pulse in file seconds among emitting clips, ms/run, CPU
+percent, and silent file count. First means first grid beat for whole
+methods. Silence scores zero against annotated beats. Pulse-free F is
+undefined and the aggregate CSV leaves it blank. A −1 first pulse means
+every file stayed silent. In the CSV, `base` is 13cc996e and `bc` is
+2498b81a. `smallN` discards N frames. `live` denotes Beat This! Live,
+`live-paired` restricts it to the streaming comparison and `q4` is
+four-frame Live int8. Whole `fp`, `q` and `fit` refer to small0 float,
+int8 and fitted float respectively. Paired intervals use 10,000 bootstrap resamples
+of songs and describe sampling uncertainty, excluding alignment and
+annotation uncertainty.
+
+GlobalTap is the independent model comparison. Beatles and GuitarSet
+overlap training data. The paired auxiliary sample uses every fourth
+verified Beatles clip, every other synthetic drum and weak clip, offsets
+10 and 35 of each player's 60 guitars and seeds 0 and 4 of each of five
+pulse-free timbres. Those positions were fixed independently of scores
+to fit the CPU budget. Auxiliary scores cover 5 s to end live and the
+entire file for whole methods, clipping annotations to actual audio length.
+The 4-frame streaming subset uses every fifth GlobalTap split index
+before alignment filtering and the same paired auxiliary sample.
+
+### What changed
+
+The production change reuses the packed real FFT. The live history
+stores six bands of both adjacent-bin phase slope and log flux relative
+to the ±1-bin maximum two hops earlier. Only windows with onset
+mean-square divided by squared mean below 4 switch from ordinary flux
+to 40% falling group delay and 60% vibrato-suppressed flux, normalized
+by band. History bounds, independent attack support, the gate, UI,
+timing compensation, API and whole grid are unchanged.
+
+On all auxiliary native files, verified Beatles F was 63.30 → 63.31
+(44), clear drums 90.64 → 90.64 (24), weak attacks 60.04 → 76.15 (24),
+GuitarSet 27.51 → 27.50 (360), pulse-free errors 2.65 → 2.54/min (40,
+35 silent both ways). Weak wrong pulses fell from 19.91 to 10.00/min.
+Guitar players 00–03 moved 28.62 → 28.60, players 04–05 stayed at
+25.30 (120 takes). The mix helps synthesized soft attacks. Evidence of
+general improvement on real drumless performances is missing.
+
+The trailing small0 experiment used 9 s on its first model call, then
+the last 12 s every 3 s. It fitted a median pairwise period and median
+intercept to the final 7 s of peaks. Confidence multiplies interval
+regularity by mean peak probability. The display ran the application's
+start/hold gate and phase clock. Dropping 0, 3, 6, 12 and 25 frames gave
+development paper F 74.63, 74.44, 73.74, 73.09 and 73.60 respectively.
+I froze **zero**. Full F at 25 and 0 differed by under 0.01 point.
+The hybrid substitutes the model on low-contrast polls, using a fresh
+window to classify contrast. This approximates cached FFT framing.
+Its cost includes native tracking plus selected inference and excludes
+the duplicate offline contrast calculation. Development used the model
+on 85% of polls. The fit variant sends interpolated small0 probabilities
+through our whole-track DP with activation timestamps and a 0.60 gate.
+
+The main table scores ideal song-clock timestamps. The offline simulation
+assumes estimates are ready at poll boundaries. No look-ahead, device
+delay or renderer compensation was changed. For Live, a second sensitivity
+calculation adds the 512-sample centred FFT delay and 6.89 ms of inference.
+For 4-frame int8 it additionally waits for the end of the block and uses
+its measured step cost instead. The estimate omits scheduler and device
+jitter. Even with perfectly recorded output timestamps, batching can miss
+the display deadline. Eight frames can wait 140 ms before computation.
+
+### Continuous radio and weak evidence
+
+I joined the 96 aligned development excerpts in split order with linear
+3–6 s crossfades and no resets. Ground truth changes at equal gain.
+Old persistence is the mean time of the last pulse exclusive to the
+extrapolated old beat before relock, counting none as zero. Coincidental
+matches can extend it. Relock is the median time to the first of four
+consecutive matches within 3.6 new periods, among transitions satisfying
+that rule within 20 s. All four missed 47 of 95 transitions. F and wrong
+pulses/min cover −3 to +9 s around the midpoint.
+
+| Native live | Old s | Relock s | F | Wrong/min |
+|---|---:|---:|---:|---:|
+| Baseline | 5.59 | 13.72 | 30.59 | 45.00 |
+| Baseline + memory | 5.77 | 13.72 | 31.61 | 45.95 |
+| Mix | 4.99 | 13.64 | 28.94 | 45.26 |
+| Mix + memory | 5.20 | 13.64 | 29.28 | 45.42 |
+
+Memory decayed by 0.88 per poll, blended 20% of nearby tempo history
+and abstained on strong octave conflicts. Phase came from the new window.
+It added under 0.004% of a core, failed to speed relock and slightly
+increased errors. I dropped it. The mix also loses 1.65 F points versus
+baseline around transitions. Radio changes remain a weak spot.
+
+Only 12 of 17 unannotated examples were available. After 12 s, mix vs
+Live pairwise F was 100 on drums (1), 81.2 on guitar (3), 41.2 on piano
+(2), 57.3 on strings (1), 27.7 on octave ambiguity (2), 48.2 on tempo
+changes (2) and 8.4 on voice (1). This is weak evidence of agreement.
+Neither method supplies ground truth for the other.
+
+### Cost and deployment
+
+One CPU thread per inference process. The replay used up to two such
+workers at low priority. All times are CPU time. Load varied substantially
+so small differences in timing are inconclusive. The detailed CSV gives
+per-group CPU divided by **all** audio seconds, including startup.
+The table below divides steady-state cost by the real interval.
+A whole-file run is amortized over 62 seconds. Native figures use the
+development replay, Rust dev opt-level 2. They exclude decoding, key analysis,
+IPC and rendering. The 6 s fallback poll counts toward native cost.
+Peak RSS is the Linux process high-water mark in MiB. Native RSS includes
+a full replay buffer. Model probes include the Python host, graph and
+runtime. RSS is neither model size nor an app allocation forecast.
+
+| Candidate | ms/run | % core | RSS MiB | Model MiB |
+|---|---:|---:|---:|---:|
+| Live baseline / mix, 3 s | 19.5 / 27.7 | 0.65 / 0.92 | 10.9 / 10.8 | 0 |
+| Native whole grid | 209 | 0.34 | 11.6 | 0 |
+| Whole small0 float / int8, ORT | 9882 / 9674 | 15.9 / 15.6 | 1410 / 518 | 10.01 / 5.21 |
+| Whole small0 float + fit | 9962 | 16.1 | ~1410 plus separate fitter | 10.01 |
+| Trailing small0 / hybrid, 3 s | 937 / 789 | 31.2 / 26.3 | ~298 plus native history | 10.01 |
+| Live, 1 frame, ORT float / int8 | 6.89 / 5.55 | 34.4 / 27.7 | 97 / 89 | 8.90 / 3.62 |
+| Live, 4 frames, ORT float / int8 | 14.13 / 14.40 | 17.7 / 18.0 | 98 / 90 | 8.90 / 3.62 |
+| Live, 8 frames, ORT float / int8 | 16.66 / 18.54 | 10.4 / 11.6 | 102 / 94 | 8.90 / 3.62 |
+| Live, 1 frame, tract float / int8 | 50.04 / 35.90 | 250.2 / 179.5 | 119 / 116 | 8.90 / 3.62 |
+| Live, 4 frames, tract float / int8 | 64.03 / 39.93 | 80.0 / 49.9 | 121 / 115 | 8.90 / 3.62 |
+| Live, 8 frames, tract float / int8 | 65.20 / 45.99 | 40.8 / 28.7 | 121 / 116 | 8.90 / 3.62 |
+
+ORT means ONNX Runtime CPU. The whole and trailing RSS estimates use
+isolated 1500 and 601 frame probes. The multi-model scoring worker peaked
+around 2.5 GiB. The 601-frame float/int8 inference probes took 663/523 ms
+with ORT and 1262/2280 ms with tract. The 1500-frame float/int8 probes took 2846/3154 ms
+with ORT and 5498/6338 ms with tract. Replay load medians were 16.35
+on development and 10.32 on held-out files, with a combined range
+of 5.01–48.77. Probe load averages ranged from about 8 to 17 on an eight-logical-CPU host. Live streaming probes include cache
+writes over 1200 frames, exclude mel and peak picking and skip two warmup
+calls. Their state takes about 15.8 MB. The CSV's causal float row times
+a masked full-pass replay for scoring. Use the streaming probes for
+deployment estimates.
+
+All three float graphs (small0, one-frame Live and batched Live) ran in
+tract on Linux x86-64. Float logit differences stayed under 0.00002.
+Quantization uses dynamic int8 MatMul/Gemm weights, leaving other operations
+in float. It saved bytes but gave inconsistent speedups. Removing symbolic
+intermediate shapes allowed tract to infer the int8 small0 graph at 1500
+frames. Its maximum logit difference versus int8 ORT was 0.22 there.
+The Live int8 probes differed by up to 0.89 from float reference logits.
+Their dynamic scale can depend on an entire batch. Only the float
+attention masks have been checked for frame-level causal equivalence.
+
+Native code adds no model or runtime. For scale, the installed Linux ORT
+shared library alone is 33.21 MiB, giving about 43.22 MiB with float
+small0 or 38.42 MiB with int8. The local tract Python extension is
+36.90 MiB, an imperfect proxy for a statically linked Rust build. Tract
+offers a Rust inference path. The experiments used external mel extraction,
+host state and peak picking. A complete end-to-end Rust port and packaged
+sizes for Linux, Windows, macOS and Android arm64 remain unverified.
+No inference dependency or weights were added to the product.
+
+### Reproduction and checks
+
+Use the supplied offline evaluation environment. The following commands
+assume the repository root, a **new** scratch directory D, the read-only
+GlobalTap and beat-model-eval roots G and M, and their existing models,
+loaders, reference arrays and venv. Do not reuse a held-out manifest to
+tune parameters. All Rust commands use the worktree tempo target,
+`CARGO_PROFILE_DEV_OPT_LEVEL=2`, offline mode and at most two jobs.
+Build the `phase_eval` example at 13cc996e as `$D/base`, then at
+6fcfddd3 as both `$D/fit` and `$D/bc`. Use the following command for
+each revision with the same target, checking for recompilation.
+
+```sh
+export CARGO_TARGET_DIR="$PWD/.cache/target-tempo" TMPDIR="$PWD/.cache/tmp"
+export CARGO_PROFILE_DEV_OPT_LEVEL=2 CARGO_BUILD_JOBS=2 CARGO_NET_OFFLINE=true
+export OMP_NUM_THREADS=1 MKL_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1
+mkdir -p "$TMPDIR" "$D"
+scripts/dev/heavy cargo build --offline --locked -p burrata-tempo --features phase-eval --example phase_eval
+```
+
+For auxiliary data use the earlier converters in isolated mode. Put
+GuitarSet items in `$D/../round/g.in` and generated PCM under
+`$D/../round/audio`. Use `agreement_holdout.py --second` with base
+seed 987003 substituted for 456187 in a scratch copy, passing the
+output directory before the flag. Its JSON lines and PCM go to
+`$D/../round/new.in` and `$D/../round/new`. The model evaluation root
+supplies the other verified and synthetic items. No checkpoints are
+loaded with unrestricted pickle. All new ONNX files stay in scratch.
+
+```sh
+P="$M/venv/bin/python3"
+phase_replay() {
+    scripts/dev/heavy "$P" -I -B scripts/phase/globaltap.py "$G" "$M" "$D" "$@"
+}
+phase_replay development prepare
+phase_replay development native
+phase_replay development quant
+phase_replay development order
+phase_replay development small
+phase_replay development causal
+phase_replay development freeze
+phase_replay development hybrid
+for n in 1 4 8; do
+    for mode in export ort ort-q tract tract-q; do
+        scripts/dev/heavy "$P" -I -B scripts/phase/live_batch.py "$M" "$D" "$n" "$mode"
+    done
+done
+for graph in "$M/models/beat_this-small0.onnx" "$D/small-int8.onnx"; do
+    for frames in 601 1500; do
+        for runtime in ort tract; do
+            scripts/dev/heavy "$P" -I -B scripts/phase/runtime_probe.py "$graph" "$runtime" "$frames" "$D"
+        done
+    done
+done
+for mode in batch table report radio verify; do phase_replay development "$mode"; done
+for mode in prepare native suite hybrid table; do phase_replay aux "$mode"; done
+for mode in prepare native causal agreement; do phase_replay list "$mode"; done
+for mode in prepare suite report; do phase_replay heldout "$mode"; done
+```
+
+The suite can also be partitioned by even and odd manifest position
+(final argument 0 or 1) within one heavy job. Run `table` once after
+both workers finish. The main inputs are decoded at 22.05 kHz mono.
+The replay uses `scripts/phase/trailing.mjs --gate` and 5 ms display
+sampling. The cleaned-up binary reproduced every experimental development
+poll across all 96 clips. The new synthesized vibrato test failed at
+92 BPM when refinement was disabled and passed with it enabled.
+The focused tempo, phase and trailing library run passed 15 tests with
+one ignored benchmark. Engine binaries and devices were outside this run.
