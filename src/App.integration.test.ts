@@ -9104,6 +9104,57 @@ describe("saved recording navigation", () => {
     expect(mocks.call.mock.calls.some(([command]) => command === "list_asset_artist_matches_page")).toBe(false);
   });
 
+  it.each(["a refused match", "a web guest"])("plays artist tracks without local matches for %s", async (who) => {
+    artistProfileTopTracks = [savedTrack];
+    const original = mocks.call.getMockImplementation()!;
+    mocks.call.mockImplementation(async (command: string, args?: Record<string, unknown>) => {
+      if (command === "match_artist_playback_sources") throw Object.assign(new Error("Not shared by the host"), { code: "TOKEN_SCOPE_DENIED" });
+      return original(command, args);
+    });
+    const { webDevice } = await import("./lib/web-device.svelte");
+    const instance = mount(App, { target: document.body });
+    unmountApp = () => { void unmount(instance); };
+    await settle();
+    const row = [...document.querySelectorAll(".shared-track-list > li")].find(item => item.textContent?.includes("Saved Recording"))!;
+    row.querySelector<HTMLButtonElement>('[aria-label="Find recordings by Visible Artist"]')!.click();
+    await settle();
+    document.querySelector<HTMLButtonElement>(".artist-result")!.click();
+    await settle();
+    try {
+      if (who === "a web guest") {
+        webDevice.active = { player: {} as never, http: {} as never, guest: true };
+        await settle();
+        expect(document.querySelector('[data-testid="artist-tab-local"]')).toBeNull();
+      }
+      mocks.call.mockClear();
+      document.querySelector<HTMLButtonElement>('.artist-page [aria-label="Play Saved Recording"]')!.click();
+      await settle();
+      expect(mocks.call.mock.calls.filter(([command]) => command === "match_artist_playback_sources").length > 0).toBe(who === "a refused match");
+      expect(mocks.call).toHaveBeenCalledWith("playback_command", { command: expect.objectContaining({ action: "play", tracks: expect.arrayContaining([expect.objectContaining({ id: savedTrack.id })]) }) });
+      expect(document.body.textContent).not.toContain("Could not load tracks");
+    } finally { webDevice.active = null; }
+  });
+
+  it("saves to the device from a row's download arrow for a guest allowed to", async () => {
+    artistProfileTopTracks = [savedTrack];
+    const { webDevice } = await import("./lib/web-device.svelte");
+    const download = vi.spyOn(webDevice, "downloadTrack").mockResolvedValue();
+    const instance = mount(App, { target: document.body });
+    unmountApp = () => { void unmount(instance); };
+    await settle();
+    try {
+      webDevice.active = { player: {} as never, http: {} as never, guest: true };
+      webDevice.me = { kind: "guest", permissions: { library: { mode: "all" }, searchOnline: true, playback: "none", browserPlaylists: true, savePlaylistsOnServer: false, exportPlaylists: false, editPlaylists: { mode: "none" }, saveToDevice: true, downloadOnServer: false } };
+      await settle();
+      const arrow = document.querySelector<HTMLButtonElement>('[aria-label="Download Saved Recording"]')!;
+      expect(arrow).not.toBeNull();
+      arrow.click();
+      await settle();
+      expect(download).toHaveBeenCalledWith(savedTrack.id);
+      expect(document.body.textContent).not.toContain("Guests cannot download");
+    } finally { webDevice.active = null; webDevice.me = null; download.mockRestore(); }
+  });
+
   it("does not join or publish a stale legacy artist inventory read after invalidation", async () => {
     unsupportedArtistCommands = true;
     artistProfileTopTracks = [savedTrack];

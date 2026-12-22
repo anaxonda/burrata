@@ -4083,7 +4083,8 @@ import { radioMarking } from "./lib/radio-marking.svelte";
     }
   }
   async function matchArtistPlaybackSources(sourceTracks: Track[], artistNames: string[] = []): Promise<Track[]> {
-    if (!sourceTracks.length) return sourceTracks;
+    // Local matching shows what the host owns: the server never answers it for a guest.
+    if (!sourceTracks.length || webDevice.active?.guest) return sourceTracks;
     const result: Track[] = [];
     for (let offset = 0; offset < sourceTracks.length; offset += 200) {
       const batch = sourceTracks.slice(offset, offset + 200);
@@ -4114,6 +4115,12 @@ import { radioMarking } from "./lib/radio-marking.svelte";
             }
           });
         } catch (failure) {
+          // A refusal means "no local matches"; the tracks themselves are still good.
+          if ((failure as { code?: string } | null)?.code === "TOKEN_SCOPE_DENIED") {
+            pending.forEach(item => resolved.set(item.index, item.track));
+            result.push(...batch.map((_track, index) => resolved.get(index)!));
+            continue;
+          }
           if (!isUnknownArtistCommand(failure, "match_artist_playback_sources")) throw failure;
           const fallback = artistPlaybackTracks(pendingTracks, await legacyArtistAssets());
           pending.forEach((item, index) => {
@@ -8493,6 +8500,8 @@ import { radioMarking } from "./lib/radio-marking.svelte";
       });
       return;
     }
+    // The same path as the track menu's "Download to this device".
+    if (!destination && webDevice.active && webDevice.allowed.saveToDevice && !inAndroidApp()) return webDevice.downloadTrack(track.id);
     if (!destination) { setNotice("Guests cannot download. Pair this device to download on the server."); return; }
     downloadDestination = destination;
     // With automatic picking on, a download to the server needs no source picker.
@@ -11424,7 +11433,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
     onScroll: (position: number) => artistScroll = position,
     onSectionChange: (section: string) => { if (artistSection !== section) { rememberRoute(); if (!restoringRoute) restoreArtistScroll(0); } artistSection = section as typeof artistSection; },
     onArtistSelected: (artist: ArtistRef | null, name?: string, recordRoute = true) => { if (activeArtistRef?.id === artist?.id && activeArtistRef?.provider === artist?.provider) { if (name && !activeArtistName) activeArtistName = name; return; } if (recordRoute) rememberRoute(); if (!restoringRoute) restoreArtistScroll(0); activeArtistRef = artist; linkedArtistRefs = []; activeArtistName = name ?? ""; },
-    localTracks: [], libraryServers, onLoadLocalAssetsPage: getArtistLocalAssetsPage, onPlayLocalView: playArtistLibraryView,
+    localTracks: [], libraryServers, onLoadLocalAssetsPage: webDevice.active?.guest ? undefined : getArtistLocalAssetsPage, onPlayLocalView: playArtistLibraryView,
     searchArtists, getArtistProfile: getArtistPageProfile, prepareArtistProfileTopTracks, getArtistReleases, getReleaseEditions, getReleaseTracks, getArtistTracks, getArtistTopTracks,
     onCancelBandcampReads: () => bandcampArtistReads.cancelAll(),
     albumPlaybackSourceOrder: [
