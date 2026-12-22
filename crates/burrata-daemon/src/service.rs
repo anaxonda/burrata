@@ -111,13 +111,22 @@ impl DaemonService {
     /// local credential (`own_credential`), never to a paired or guest device.
     pub(crate) fn lists(&self, spec: &CommandSpec, own_credential: bool) -> bool {
         !spec.drives_ui()
-            || (own_credential
-                && spec.name == LOGIN_WINDOW_TOOL
-                && self
-                    .ctx
-                    .provider_session
-                    .as_ref()
-                    .is_some_and(|host| host.opens_login_window()))
+            || (own_credential && spec.name == LOGIN_WINDOW_TOOL && self.opens_login_window())
+    }
+
+    fn opens_login_window(&self) -> bool {
+        self.ctx
+            .provider_session
+            .as_ref()
+            .is_some_and(|host| host.opens_login_window())
+    }
+
+    /// Whether calling `spec` would open this host's sign-in window for someone `lists` does not
+    /// offer it to. A host with no window opens nothing, so its sign-in hint stays callable.
+    pub(crate) fn refuses_login_window(&self, spec: &CommandSpec, own_credential: bool) -> bool {
+        spec.name == LOGIN_WINDOW_TOOL
+            && self.opens_login_window()
+            && !self.lists(spec, own_credential)
     }
 
     fn app_status(&self, arguments: &Value) -> Result<Value, CommandError> {

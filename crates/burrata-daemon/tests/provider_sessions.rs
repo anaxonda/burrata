@@ -430,3 +430,50 @@ async fn a_host_without_a_login_window_does_not_offer_it() {
     assert!(!offered(&daemon, Some(&embedded)).await);
     daemon.shutdown().await;
 }
+
+/// Calls the sign-in command with a cookie, or with the local token; returns the response body.
+async fn sign_in(daemon: &burrata_daemon::RunningDaemon, cookie: Option<&str>) -> Value {
+    let base = format!("http://{}", daemon.addr);
+    let request = reqwest::Client::new().post(format!("{base}/v1/call"));
+    let request = match cookie {
+        Some(cookie) => request
+            .header("cookie", cookie)
+            .header("x-burrata-request", "1")
+            .header("origin", base.clone()),
+        None => request.bearer_auth(&daemon.tokens.full),
+    };
+    request
+        .json(&json!({"name": LOGIN, "arguments": {"provider": "spotify"}}))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap()
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn only_the_host_itself_can_open_its_login_window() {
+    let (_dir, _ui, daemon) = host(true).await;
+    for role in [Role::Owner, Role::Guest] {
+        let other = session(&daemon, role).await;
+        let body = sign_in(&daemon, Some(&other)).await;
+        assert!(
+            body.to_string()
+                .contains("never available to remote clients"),
+            "{body}"
+        );
+    }
+    let embedded = session(&daemon, Role::Embedded).await;
+    for cookie in [None, Some(embedded.as_str())] {
+        let body = sign_in(&daemon, cookie).await;
+        assert!(
+            !body
+                .to_string()
+                .contains("never available to remote clients"),
+            "{body}"
+        );
+        assert!(body["structuredContent"]["result"].is_object(), "{body}");
+    }
+    daemon.shutdown().await;
+}

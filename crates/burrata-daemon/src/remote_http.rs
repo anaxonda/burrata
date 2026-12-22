@@ -525,6 +525,17 @@ async fn gated_call(
         ));
     }
     let spec = catalog::registry().lookup(&call.name);
+    // The sign-in window is on this device's screen: no paired or guest device may open it.
+    let own_credential = crate::remote::is_embedded_local(device, loopback);
+    if spec.is_some_and(|spec| state.service.refuses_login_window(spec, own_credential)) {
+        return Err(CommandError::new(
+            ErrorCode::RemoteForbidden,
+            format!(
+                "{} is never available to remote clients; run it on the device",
+                call.name
+            ),
+        ));
+    }
     let _slot = if device.is_guest() || device.is_party_guest() {
         let network = spec.is_some_and(|s| s.effects.contains(burrata_service::Effect::Network));
         Some(
