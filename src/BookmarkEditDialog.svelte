@@ -58,7 +58,7 @@
 </dialog>
 
 <style>
-  .bookmark-dialog{width:min(440px,calc(100% - 32px));max-height:calc(100dvh - 32px);overflow:auto;padding:20px;border:1px solid var(--line);border-radius:12px;background:var(--surface);color:var(--text)}
+  .bookmark-dialog{width:min(440px,calc(100% - 32px));max-height:calc(100dvh - 32px - var(--sai-top));overflow:auto;padding:20px;border:1px solid var(--line);border-radius:12px;background:var(--surface);color:var(--text)}
   .bookmark-dialog form{display:grid;gap:12px}
   .bookmark-dialog h2{margin:0;font-size:16px}
   .bookmark-dialog label{display:grid;gap:5px;font-size:13px}

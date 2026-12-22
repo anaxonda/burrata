@@ -800,7 +800,7 @@
   .acknowledge{padding:10px;border-left:3px solid var(--warning,#d39c45);background:color-mix(in srgb,var(--warning,#d39c45) 9%,transparent)}
   .warnings{margin:0;padding-left:20px;color:var(--warning,#d39c45);font-size:.83rem;line-height:1.5}
   .actions{display:flex;justify-content:flex-end;gap:8px;padding-top:6px;border-top:1px solid var(--line)}
-  .reset-dialog{width:min(480px,calc(100% - 32px));max-height:calc(100dvh - 32px);overflow:auto;padding:20px;border:1px solid var(--line);border-radius:12px;background:var(--surface);color:var(--text)}
+  .reset-dialog{width:min(480px,calc(100% - 32px));max-height:calc(100dvh - 32px - var(--sai-top));overflow:auto;padding:20px;border:1px solid var(--line);border-radius:12px;background:var(--surface);color:var(--text)}
   .reset-dialog[open]{display:grid;gap:12px}
   .reset-dialog::backdrop{background:#0009}
   .reset-dialog h3,.reset-dialog p{margin:0;line-height:1.45}

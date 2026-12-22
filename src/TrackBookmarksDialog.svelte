@@ -63,7 +63,7 @@
 </dialog>
 {/if}
 <style>
-  dialog { width: min(520px, calc(100vw - 24px)); max-height: calc(100dvh - 32px); overflow: auto; padding: 14px; border: 1px solid var(--line); border-radius: 12px; background: var(--surface); color: var(--text); }
+  dialog { width: min(520px, calc(100vw - 24px)); max-height: calc(100dvh - 32px - var(--sai-top)); overflow: auto; padding: 14px; border: 1px solid var(--line); border-radius: 12px; background: var(--surface); color: var(--text); }
   header { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
   h2 { font-size: 1rem; margin: 0; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   ul { list-style: none; margin: 10px 0 0; padding: 0; display: grid; gap: 4px; }

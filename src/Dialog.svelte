@@ -32,7 +32,7 @@
   .app-dialog[data-size="sm"] { width: min(400px, calc(100vw - 32px)); }
   .app-dialog[data-size="md"] { width: min(520px, calc(100vw - 32px)); }
   .app-dialog[data-size="lg"] { width: min(720px, calc(100vw - 32px)); }
-  .app-dialog { max-height: calc(100dvh - 32px); }
+  .app-dialog { max-height: calc(100dvh - 32px - var(--sai-top)); }
   .app-dialog::backdrop { background: color-mix(in srgb, #050806 76%, transparent); backdrop-filter: blur(5px); }
   .app-dialog header { display: flex; justify-content: space-between; }
   .app-dialog-footer { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 8px; margin-top: 16px; }

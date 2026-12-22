@@ -86,7 +86,7 @@
 </dialog>
 
 <style>
-  .note-dialog{width:min(480px,calc(100% - 32px));max-height:calc(100dvh - 32px);overflow:auto;padding:20px;border:1px solid var(--line);border-radius:12px;background:var(--surface);color:var(--text)}
+  .note-dialog{width:min(480px,calc(100% - 32px));max-height:calc(100dvh - 32px - var(--sai-top));overflow:auto;padding:20px;border:1px solid var(--line);border-radius:12px;background:var(--surface);color:var(--text)}
   .note-dialog form{display:grid;gap:12px}
   .note-dialog h2{margin:0;font-size:16px}
   .note-target{margin:0;color:var(--muted);font-size:12px;overflow-wrap:anywhere}

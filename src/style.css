@@ -1146,13 +1146,15 @@ audio {
   box-shadow: 0 22px 80px #0009;
   overscroll-behavior: contain;
 }
+/* Modal dialogs are centred (or fill the screen) below the Android status bar; no effect where the inset is 0. */
+dialog:modal { top: var(--sai-top); }
 .download-sheet::backdrop {
   background: color-mix(in srgb, #050806 76%, transparent);
   backdrop-filter: blur(5px);
 }
 .portable-playlist-dialog {
   width: min(520px, calc(100vw - 32px));
-  max-height: calc(100dvh - 32px);
+  max-height: calc(100dvh - 32px - var(--sai-top));
 }
 .import-dialog {
   width: min(820px, calc(100vw - 32px));
@@ -2420,8 +2422,8 @@ tr.spacer td {
     inset: 0;
     width: 100%;
     max-width: none;
-    height: 100%;
-    max-height: 100dvh;
+    height: calc(100% - var(--sai-top));
+    max-height: calc(100dvh - var(--sai-top));
     margin: 0;
     padding: 14px 14px calc(18px + var(--sai-bottom));
     border: 0;
@@ -2674,7 +2676,7 @@ select optgroup {
 
 .release-onboarding {
   width: min(560px, calc(100vw - 32px));
-  max-height: calc(100dvh - 32px);
+  max-height: calc(100dvh - 32px - var(--sai-top));
   padding: clamp(12px, 3vw, 22px);
   overflow: auto;
   overscroll-behavior: contain;

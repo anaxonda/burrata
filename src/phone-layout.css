@@ -35,6 +35,9 @@
 .app-shell.phone > main { grid-column: 1; grid-row: 1; min-width: 0; }
 .app-shell.phone > .player { grid-column: 1; grid-row: 2; }
 .app-shell.phone > .phone-tabs { grid-column: 1; grid-row: 3; }
+/* The status bar is kept clear once, here, for every phone page: pages add no top inset of their own. Now Playing draws
+   under the bar and insets its own parts; fixed panels (drawer, queue, dialogs) are placed outside this padding. */
+.app-shell.phone:not(.phone-np) { padding-top: var(--sai-top); }
 
 /* ---- Bottom tab bar ---------------------------------------------------------------- */
 .app-shell.phone > .phone-tabs {
@@ -103,7 +106,7 @@
 .app-shell.phone .library-sidebar .collapse-sidebar { min-width: 48px; min-height: 48px; }
 
 /* ---- Page header and chips ---------------------------------------------------------- */
-.app-shell.phone > main > header { padding: var(--sai-top) 8px 0; min-height: 44px; }
+.app-shell.phone > main > header { padding: 0 8px; min-height: 44px; }
 .app-shell.phone > main > header h1 { font-size: 22px; }
 .app-shell.phone > main button:not(.track-title):not(.artist-link):not(.album-link):not(.station-link):not(.note-mark),
 .app-shell.phone > main select,
@@ -392,7 +395,7 @@
 .app-shell.phone .search-panel { padding: 0; gap: 0; }
 .app-shell.phone .search-content > .search-form {
   display: flex; flex-wrap: wrap; align-items: center; box-sizing: border-box;
-  gap: 4px; padding: 0 12px 4px 12px;
+  gap: 4px; padding: 4px 12px;
 }
 /* One row: the field, a search icon and a Filters icon with its count badge. */
 .app-shell.phone .search-content > .search-form { flex-wrap: nowrap; }
@@ -556,7 +559,6 @@ html:has(.app-shell.phone) { -webkit-text-size-adjust: 100%; text-size-adjust: 1
 .app-shell.phone > main:has(> .history-page) { overflow-y: auto; overflow-x: hidden; overflow-anchor: none; }
 .app-shell.phone .history-page { flex: 0 0 auto; overflow: visible; }
 .app-shell.phone .history-page { padding-block-start: 0; }
-.app-shell.phone .history-page .history-filters { padding-block-start: var(--sai-top); }
 
 .app-shell.phone :is(.note-dialog, .note-popover, .info-search, .share-panel, .download-sheet,
   .release-menu-content, .player-overflow-menu, .source-picker-options, .search-history-menu, .artist-search-suggestions) {
@@ -587,23 +589,18 @@ html:has(.app-shell.phone) { -webkit-text-size-adjust: 100%; text-size-adjust: 1
 .app-shell.phone .phone-page-list small { color: var(--muted); }
 /* Playlists page: one list, rows carry their own actions menu. */
 .app-shell.phone .playlist-page-rows { display: contents; }
-.app-shell.phone .phone-playlists-header { display: flex; align-items: center; gap: 8px; margin-inline: -12px; padding: var(--sai-top) 12px 0; background: var(--base); }
+.app-shell.phone .phone-playlists-header { display: flex; align-items: center; gap: 8px; margin-inline: -12px; padding: 0 12px; background: var(--base); }
 .app-shell.phone :is(.playlist-scroll-search, .remote-detail-tools, .phone-results-filter).sticky-toolbar { padding-block-start: 0; }
 .app-shell.phone .library-browser { padding-block-start: 0; }
-.app-shell.phone :is(.library-filter-bar, .album-filter-bar, .artist-list-controls):has(.mobile-list-navigation),
-.app-shell.phone :is(.library-composers, .library-notes, .library-bookmarks) > .controls:has(> .list-header .mobile-list-navigation) {
-  padding-block-start: var(--sai-top);
-}
 .app-shell.phone .phone-playlists-header > button { flex: none; width: 44px; min-height: 44px; font-size: 22px; }
 .app-shell.phone .phone-playlists-header .new-playlist-row { color: var(--accent); }
-.app-shell.phone .phone-list-filter-with-actions { display: flex; align-items: center; gap: 8px; padding: var(--sai-top) 8px 0; background: var(--base); }
+.app-shell.phone .phone-list-filter-with-actions { display: flex; align-items: center; gap: 8px; padding: 0 8px; background: var(--base); }
 .app-shell.phone .phone-page-list > .phone-list-filter-with-actions { margin-inline: -12px; padding-inline: 12px; }
 /* A full-width list header pushed the page's action (Radio's "+") onto a line of its own. */
 .app-shell.phone .phone-list-filter-with-actions > .list-header { flex: 1 1 calc(100% - 52px); width: auto; min-width: 0; }
-.app-shell.phone .mobile-list-prelude { display: flex; align-items: center; gap: 8px; padding-block-start: var(--sai-top); }
+.app-shell.phone .mobile-list-prelude { display: flex; align-items: center; gap: 8px; }
 .app-shell.phone .mobile-list-forward { order: -1; }
 .app-shell.phone .mobile-list-navigation { flex: none; width: 44px; min-height: 44px; font-size: 22px; }
-.app-shell.phone :is(.playlist-scroll-search, .remote-detail-tools).sticky-toolbar { padding-block-start: var(--sai-top); }
 .app-shell.phone .phone-source-group > summary { display: flex; align-items: center; justify-content: space-between; min-height: 44px; cursor: pointer; color: var(--muted); }
 /* Folds show a chevron (it points down when open, right when closed) so they read as expandable. */
 .app-shell.phone .phone-source-group > summary { list-style: none; gap: 8px; }
@@ -720,7 +717,7 @@ html:has(.app-shell.phone) { -webkit-text-size-adjust: 100%; text-size-adjust: 1
 
 /* ---- Library home: a compact list of sections, one row each (phone) --------------------------------- */
 .app-shell.phone > main { position: relative; }
-.app-shell.phone .phone-library-home { position: absolute; z-index: 6; left: 0; right: 0; bottom: 0; top: calc(44px + var(--sai-top)); overflow-y: auto; background: var(--base); display: flex; flex-direction: column; padding: 4px 0; }
+.app-shell.phone .phone-library-home { position: absolute; z-index: 6; left: 0; right: 0; bottom: 0; top: 44px; overflow-y: auto; background: var(--base); display: flex; flex-direction: column; padding: 4px 0; }
 .app-shell.phone .phone-library-home button { display: flex; align-items: center; gap: 14px; width: 100%; min-height: 48px; padding: 0 16px; border: 0; border-bottom: 1px solid var(--line); border-radius: 0; background: transparent; box-shadow: none; color: inherit; text-align: left; font-size: 16px; flex: none; }
 .app-shell.phone .phone-library-home .phone-home-icon { flex: none; width: 24px; text-align: center; color: var(--accent); font-size: 18px; }
 .app-shell.phone .phone-library-home .phone-home-name { flex: 1 1 0; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
@@ -748,7 +745,7 @@ html:has(.app-shell.phone) { -webkit-text-size-adjust: 100%; text-size-adjust: 1
   /* The record's dark rim shadow reaches ~20 px beyond the disc: leave room so the view edge never slices it. */
   .app-shell.phone .now-playing-view .hero-art.record, .app-shell.phone .now-playing-view .record-sheen { width: min(100%, calc(var(--cover-height) - 24px)); }
   .app-shell.phone.phone-np > footer.player { top: var(--np-stage); right: auto; width: var(--np-left); padding-left: 8px; padding-right: 8px; }
-  .app-shell.phone.phone-np .phone-player-tabs { inset: 0 0 0 var(--np-left); height: auto; }
+  .app-shell.phone.phone-np .phone-player-tabs { inset: var(--sai-top) 0 0 var(--np-left); height: auto; }
   /* Cover state: the right column holds the controls, never an empty panel. */
   .app-shell.phone.phone-np:not(.np-expanded) > footer.player {
     top: 0; bottom: 0; left: var(--np-left); right: 0; width: auto; grid-template-rows: auto auto auto; align-content: space-evenly;
@@ -801,7 +798,7 @@ html:has(.app-shell.phone) { -webkit-text-size-adjust: 100%; text-size-adjust: 1
   .app-shell.phone > main > header { min-height: 44px; max-height: 48px; padding-top: 0; }
   .app-shell.phone > main > header h1 { font-size: 18px; }
   /* Sheets: centred, capped at 560px, never taller than the screen. */
-  .app-shell.phone .phone-actions { inset: 0; margin: auto; width: min(560px, calc(100% - 24px - var(--sai-left) - var(--sai-right))); max-height: calc(100dvh - 16px); height: fit-content; overflow-y: auto; border-radius: 18px; }
+  .app-shell.phone .phone-actions { inset: var(--sai-top) 0 0; margin: auto; width: min(560px, calc(100% - 24px - var(--sai-left) - var(--sai-right))); max-height: calc(100dvh - 16px - var(--sai-top)); height: fit-content; overflow-y: auto; border-radius: 18px; }
   /* Grids use the 3-4 column rules; long headers do not eat the height. */
 }
 /* Landscape album page: hero (art, title, actions) in a left column, tracks on the right, from 700px wide. */
@@ -912,14 +909,14 @@ html:has(.app-shell.phone) { -webkit-text-size-adjust: 100%; text-size-adjust: 1
 
 /* The Queue tab shows the queue as a page between the header area and the bottom chrome, not a sheet. */
 .app-shell.phone:not(.phone-np) .player-panel-host {
-  z-index: 50; inset: 0 0 calc(var(--phone-tabs-height) + var(--player-height, var(--phone-mini-height))) 0;
+  z-index: 50; inset: var(--sai-top) 0 calc(var(--phone-tabs-height) + var(--player-height, var(--phone-mini-height))) 0;
   border: 0; border-radius: 0; box-shadow: none; padding-bottom: 0; animation: none; background: var(--surface);
 }
 .app-shell.phone:not(.phone-np) .player-panel-host .playback-queue-panel > .phone-sheet-handle,
 .app-shell.phone:not(.phone-np) .player-panel-host .playback-queue-panel > header .close { display: none; }
 @media (orientation: landscape) and (max-height: PHONE_SHORT_MAX_HEIGHT) {
   .app-shell.phone:not(.phone-np) .player-panel-host {
-    inset: 0 0 var(--player-height, var(--phone-mini-height)) calc(64px + var(--sai-left));
+    inset: var(--sai-top) 0 var(--player-height, var(--phone-mini-height)) calc(64px + var(--sai-left));
   }
 }
 /* Party settings inside Settings → Share on network: rows, not centred columns. */
@@ -1271,8 +1268,6 @@ html:has(.app-shell.phone) { -webkit-text-size-adjust: 100%; text-size-adjust: 1
 .app-shell.phone main .playlist-sections .playlist-copy small { font-size: 12px; }
 
 /* ---- Hero pages: Back sits in the hero's top-left corner, no bar above it (ArtistBanner `back`, playlist headers). ---- */
-.app-shell.phone :is(.artist-banner, .remote-detail-header):has(> .hero-back) { margin-top: var(--sai-top); }
-.app-shell.phone .phone-playlist-intro { padding-top: var(--sai-top); }
 .app-shell.phone .hero-back { position: absolute; z-index: 3; top: 0; left: 0; display: flex; }
 /* 44px target, 36px disc: readable on any artwork. */
 .app-shell.phone .hero-back > .mobile-list-navigation {
@@ -1280,8 +1275,7 @@ html:has(.app-shell.phone) { -webkit-text-size-adjust: 100%; text-size-adjust: 1
   background: color-mix(in srgb, var(--base) 72%, transparent) padding-box; color: var(--text);
 }
 /* The pinned filter row takes Back over; until then it takes no room. Its height never changes. */
-.app-shell.phone.phone [data-hero-row][data-hero-row] { top: var(--sai-top); padding-block: 4px; }
-.app-shell.phone [data-hero-row][data-pinned]::before { content: ""; position: absolute; left: 0; right: 0; bottom: 100%; height: var(--sai-top); background: inherit; }
+.app-shell.phone.phone [data-hero-row][data-hero-row] { top: 0; padding-block: 4px; }
 .app-shell.phone.phone [data-hero-row][data-hero-row] .list-header { flex-wrap: nowrap; }
 .app-shell.phone [data-hero-row] .mobile-list-title { display: none; }
 .app-shell.phone [data-hero-row] :is(.mobile-list-back, .mobile-list-forward) { min-width: 0; overflow: hidden; transition: width .15s, margin .15s, opacity .15s; }
@@ -1289,7 +1283,6 @@ html:has(.app-shell.phone) { -webkit-text-size-adjust: 100%; text-size-adjust: 1
   width: 0; padding: 0; border-width: 0; margin-inline-end: -6px; opacity: 0; visibility: hidden;
 }
 /* The radio station heading is a hero card like the others: logo, name beside it, Back top-left, page options top-right. */
-.app-shell.phone .radio-page .page-heading { margin-top: var(--sai-top); }
 .app-shell.phone .radio-page:has(> .station-hero) { padding-top: 0; }
 .app-shell.phone .radio-page .station-hero {
   display: block; position: relative; margin-bottom: 0; padding: 8px; border-radius: 9px;
