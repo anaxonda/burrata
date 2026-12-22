@@ -1043,7 +1043,7 @@ pub(super) fn call<'a>(
                     .await?;
                     for result in &mut page.results {
                         if let Some(track) = &result.track {
-                            result.track = Some(ctx.store.cache_track(track)?);
+                            result.track = Some(crate::shared::catalog_result(&ctx.store, track)?);
                         }
                     }
                     Ok(page)

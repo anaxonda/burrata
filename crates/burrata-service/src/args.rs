@@ -123,7 +123,7 @@ pub fn artist_arg(a: &Value) -> Result<ArtistRef, CommandError> {
         serde_json::from_value(value).map_err(|e| CommandError::invalid_argument(e.to_string()))?;
     if !matches!(
         artist.provider.as_str(),
-        "musicbrainz" | "discogs" | "youtube-music" | "bandcamp"
+        "musicbrainz" | "discogs" | "youtube-music" | "bandcamp" | "monochrome"
     ) || artist.id.is_empty()
         || artist.id.len() > 128
         || (artist.provider == "bandcamp"
@@ -144,7 +144,7 @@ pub fn release_arg(a: &Value) -> Result<ArtistReleaseRef, CommandError> {
         serde_json::from_value(value).map_err(|e| CommandError::invalid_argument(e.to_string()))?;
     if !matches!(
         release.release.provider.as_str(),
-        "musicbrainz" | "discogs" | "youtube-music" | "bandcamp"
+        "musicbrainz" | "discogs" | "youtube-music" | "bandcamp" | "monochrome"
     ) || release.release.id.is_empty()
         || release.release.id.len() > 128
         || release.title.trim().is_empty()
@@ -170,6 +170,15 @@ pub fn cursor_arg(a: &Value) -> Result<Option<&str>, CommandError> {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn monochrome_artist_and_release_are_supported() {
+        let artist = json!({"provider":"monochrome","id":"123"});
+        let args = json!({"artist":artist,"release":{"release":artist,"title":"Example","sourceUrl":"","credits":[]}});
+        assert_eq!(artist_arg(&args).unwrap().provider, "monochrome");
+        assert_eq!(release_arg(&args).unwrap().release.provider, "monochrome");
+        assert!(artist_arg(&json!({"artist":{"provider":"unknown","id":"123"}})).is_err());
+    }
 
     #[test]
     fn a_null_cursor_means_the_first_page() {

@@ -27,6 +27,7 @@ use serde_json::{json, Value};
 use std::sync::Arc;
 
 mod budget;
+mod saves;
 
 const REQUEST_BODY_LIMIT: usize =
     burrata_providers::discovery::MAX_DISCOVERY_CURSOR_LENGTH + 64 * 1024;
@@ -42,6 +43,7 @@ pub struct RemoteState {
     confirmations: Arc<Confirmations>,
     signer: Arc<crate::stream::StreamSigner>,
     budgets: Arc<budget::Budgets>,
+    saves: Arc<saves::Saves>,
     lan_guests: bool,
 }
 
@@ -59,6 +61,7 @@ impl RemoteState {
             policy,
             confirmations: Arc::new(Confirmations::default()),
             budgets: Arc::default(),
+            saves: Arc::default(),
             lan_guests: false,
         }
     }
@@ -165,17 +168,13 @@ fn guest_event_scoper(state: RemoteState) -> events_http::Scoper {
                 burrata_service::events::BusMessage::Lagged { .. } => true,
             },
         );
-        let last = std::sync::Mutex::new(None::<u64>);
+        // Snapshot at subscription so even a grant before the first tick is noticed.
+        let last = std::sync::Mutex::new(current());
         let poll = Arc::new(move || {
-            use std::hash::{Hash, Hasher};
-            let mut hasher = std::collections::hash_map::DefaultHasher::new();
-            serde_json::to_string(&current())
-                .unwrap_or_default()
-                .hash(&mut hasher);
-            let now = hasher.finish();
+            let now = current();
             let mut last = last.lock().ok()?;
-            let changed = last.is_some_and(|before| before != now);
-            *last = Some(now);
+            let changed = *last != now;
+            *last = now;
             changed.then(|| events_http::synthetic("guest-permissions-changed", json!({})))
         });
         Some(events_http::EventScope {
@@ -390,6 +389,7 @@ async fn check_guest_playlist_edit(
         )
         .await
         .map_err(|_| playlist_write_denied())?
+        .shared()
         .filter(|track| track.id == id)
         .ok_or_else(playlist_write_denied)?;
         tracks.push(track);
@@ -432,7 +432,7 @@ async fn check_guest_playlist_edit(
             && !matches!(
                 crate::stream::authorize_guest_stream(
                     &state.service.ctx, &state.devices, Some(device), &id, false, true,
-                ).await, Ok(Some(track)) if track.id == id
+                ).await.ok().and_then(crate::stream::StreamGrant::shared), Some(track) if track.id == id
             )
         {
             return Err(playlist_write_denied());
@@ -474,7 +474,9 @@ async fn check_guest_playlist_edit(
 }
 
 /// The call after the gate: dispatch (or the first step of a deletion).
+#[allow(clippy::too_many_arguments)]
 async fn gated_call(
+    slot: &mut Option<budget::Slot>,
     state: &RemoteState,
     device: &Device,
     call: &ToolCall,
@@ -536,22 +538,6 @@ async fn gated_call(
             ),
         ));
     }
-    let _slot = if device.is_guest() || device.is_party_guest() {
-        let network = spec.is_some_and(|s| s.effects.contains(burrata_service::Effect::Network));
-        Some(
-            state
-                .budgets
-                .admit(&device.id, network, std::time::Instant::now())
-                .ok_or_else(|| {
-                    CommandError::new(
-                        ErrorCode::RateLimited,
-                        "Guest request limit reached. Try again shortly.",
-                    )
-                })?,
-        )
-    } else {
-        None
-    };
     let mut preview_needed = false;
     // A guest with permission switches is held to exactly those (deny by default); an older
     // guest keeps the read-only guest rule.
@@ -565,10 +551,23 @@ async fn gated_call(
     } else {
         None
     };
+    let reservation = guest_perms
+        .as_ref()
+        .filter(|_| call.name == "add_tracks_to_playlist")
+        .and_then(|p| state.saves.reservation(&device.id, p, &call.arguments));
     if let Some(spec) = spec {
         let verdict = match &guest_perms {
             Some(perms) => {
-                crate::guest_access::gate(perms, spec, &call.arguments)?;
+                if reservation.is_some() {
+                    // Limited to validating this request. Never persist a view or edit grant.
+                    let mut scoped = perms.with_own_playlist(
+                        call.arguments["playlistId"].as_str().unwrap_or_default(),
+                    );
+                    scoped.library_access.get_or_insert_with(Default::default);
+                    crate::guest_access::gate(&scoped, spec, &call.arguments)?;
+                } else {
+                    crate::guest_access::gate(perms, spec, &call.arguments)?;
+                }
                 // A guest never deletes: nothing that needs a confirmation is reachable.
                 match state.policy.check(Tier::Control, spec)? {
                     Verdict::Allow => Verdict::Allow,
@@ -637,9 +636,37 @@ async fn gated_call(
             }
         }
     }
+    *slot = if device.is_guest() || device.is_party_guest() {
+        let network = spec.is_some_and(|s| s.effects.contains(burrata_service::Effect::Network));
+        Some(
+            state
+                .budgets
+                .acquire(&device.id, network)
+                .await
+                .ok_or_else(|| {
+                    CommandError::new(
+                        ErrorCode::RateLimited,
+                        "Guest request limit reached. Try again shortly.",
+                    )
+                })?,
+        )
+    } else {
+        None
+    };
+    if guest_perms.is_some()
+        && state
+            .devices
+            .listening_guest_permissions(&device.id)
+            .flatten()
+            != guest_perms
+    {
+        return Err(CommandError::new(
+            ErrorCode::TokenScopeDenied,
+            "Guest permissions changed",
+        ));
+    }
     if let Some(perms) = guest_perms
         .as_ref()
-        .filter(|perms| perms.has_explicit_library_access())
         .filter(|_| matches!(call.name.as_str(), "get_track" | "get_tracks"))
     {
         // Each requested track must be one this guest could stream (shared or an online result).
@@ -650,25 +677,35 @@ async fn gated_call(
                 "The host has not shared this with guests",
             ));
         }
+        let mut rows = Vec::new();
         for id in ids {
-            let allowed = crate::stream::authorize_guest_stream(
+            let track = crate::stream::authorize_guest_stream(
                 &state.service.ctx,
                 &state.devices,
                 Some(device),
                 &id,
                 false,
-                true,
+                false,
             )
             .await
-            .is_ok();
-            if !allowed {
-                return Err(CommandError::new(
-                    ErrorCode::TokenScopeDenied,
-                    "The host has not shared this track with guests",
-                ));
-            }
+            .map_err(|_| CommandError::new(ErrorCode::TokenScopeDenied, "Track not shared"))?
+            .track
+            .ok_or_else(|| CommandError::new(ErrorCode::TokenScopeDenied, "Track not shared"))?;
+            rows.push(json!(track));
         }
-        let _ = perms;
+        let mut projected = json!({"items":rows});
+        project_scoped_guest_library_response("list_tracks_page", &mut projected);
+        if state.devices.guest_permissions(&device.id).as_ref() != Some(perms) {
+            return Err(CommandError::new(
+                ErrorCode::TokenScopeDenied,
+                "Guest permissions changed",
+            ));
+        }
+        return Ok(if call.name == "get_track" {
+            json!({"track":projected["items"][0]})
+        } else {
+            projected["items"].take()
+        });
     }
     let guest_artwork_provider = guest_perms
         .as_ref()
@@ -685,12 +722,38 @@ async fn gated_call(
             true,
         )
         .await;
-        if !matches!(authorized, Ok(Some(track)) if track.provider == provider) {
+        if !matches!(authorized.ok().and_then(crate::stream::StreamGrant::shared), Some(track) if track.provider == provider)
+        {
             return Err(CommandError::new(
                 ErrorCode::TokenScopeDenied,
                 "The host has not shared artwork for this track",
             ));
         }
+    }
+    if let Some(perms) = guest_perms
+        .as_ref()
+        .filter(|_| call.name == "create_playlist" || reservation.is_some())
+    {
+        if idempotency_key.is_some()
+            || call.arguments.get("idempotencyKey").is_some()
+            || call.arguments.get("tracks").is_some()
+            || call
+                .arguments
+                .get("dryRun")
+                .is_some_and(|v| !v.is_boolean())
+        {
+            return Err(playlist_write_denied());
+        }
+        let dry = dry_run || call.arguments["dryRun"] == true;
+        return match reservation {
+            Some(name) => {
+                state
+                    .saves
+                    .finish(state, &device.id, perms, &call.arguments, name, dry)
+                    .await
+            }
+            None => state.saves.reserve(&device.id, perms, &call.arguments, dry),
+        };
     }
     let scoped_write = guest_perms.as_ref().filter(|perms| {
         perms.has_explicit_library_access() && crate::guest_access::playlist_write(&call.name)
@@ -822,6 +885,15 @@ async fn gated_call(
             ),
         ),
     );
+    let dispatch = async {
+        if guest_perms.is_some() {
+            burrata_service::handlers::GUEST_CATALOG
+                .scope((), dispatch)
+                .await
+        } else {
+            dispatch.await
+        }
+    };
     let result = if guest_artwork_provider.is_some() {
         let result = tokio::time::timeout(std::time::Duration::from_secs(8), dispatch)
             .await
@@ -860,19 +932,11 @@ async fn gated_call(
             error
         }
     })?;
+    if call.name == "get_my_permissions" {
+        result["partyAvailable"] = json!(state.service.ctx.playback.is_some());
+    }
     if call.name == "get_capabilities" {
         narrow_capabilities(state, device, local, loopback, &mut result);
-    }
-    if guest_perms.is_some() && call.name == "create_playlist" && !dry_run {
-        if scoped_write.is_some()
-            && (result["reused"] != false
-                || state.devices.guest_permissions(&device.id).as_ref() != guest_perms.as_ref())
-        {
-            return Err(playlist_write_denied());
-        }
-        if let Some(id) = result.get("playlistId").and_then(Value::as_str) {
-            let _ = state.devices.grant_guest_own_playlist(&device.id, id);
-        }
     }
     if device.is_guest() && call.name == "catalog_artist_suggestions" {
         if let Some(rows) = result.as_array_mut() {
@@ -1001,6 +1065,7 @@ fn narrow_capabilities(
                 })
         });
     }
+    result["partyAvailable"] = json!(state.service.ctx.playback.is_some());
     result["credentialScope"] = json!(device.tier.as_str());
     result["guest"] = json!(device.is_guest());
     result["remote"] = json!(true);
@@ -1088,7 +1153,9 @@ pub async fn call_response(
     // The device's own browser session (cookie) or an admin token minted on the
     // device is a person at that device; a bearer manage token is a remote client.
     let local = bearer(headers).is_none() || device.tier >= Tier::Admin;
+    let mut slot = None;
     let outcome = gated_call(
+        &mut slot,
         &state,
         &device,
         &call,
@@ -1098,6 +1165,16 @@ pub async fn call_response(
         loopback && !state.lan_guests,
     )
     .await;
+    if outcome.as_ref().is_err_and(|e| {
+        matches!(
+            e.code,
+            ErrorCode::TokenScopeDenied | ErrorCode::RemoteForbidden
+        )
+    }) {
+        if let Some(slot) = slot.take() {
+            state.budgets.refund(&device.id, slot);
+        }
+    }
     let (code, durable) = match &outcome {
         Ok(value) if value["requiresConfirmation"] == json!(true) => ("CONFIRMATION_ISSUED", true),
         Ok(_) => (

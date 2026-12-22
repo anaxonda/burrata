@@ -1648,6 +1648,7 @@ pub async fn resolve_for_stream(
     cancel: watch::Receiver<bool>,
     trace_label: Option<String>,
     attempts: Arc<std::sync::Mutex<Vec<crate::playback_failure::ProviderAttemptSummary>>>,
+    bypass_local: bool,
 ) -> Result<ResolvedSource, String> {
     let deadline =
         PlaybackDeadline::after(store_settings_blocking(store)?.playback_startup_timeout());
@@ -1667,7 +1668,7 @@ pub async fn resolve_for_stream(
                 deadline,
                 2,
                 None,
-                false,
+                bypass_local,
                 Some(attempts),
             ),
         ),
@@ -2163,7 +2164,7 @@ async fn resolve_with_trace_context_excluding_until_attempt_limit_collecting(
     let result = tokio::select! {
         biased;
         _ = wait_for_cancellation(cancel.clone()) => Err("Cancelled".into()),
-        result = resolve_inner(store, acquisition, track, selected, cancel.clone(), &trace, failed, deadline, attempt_limit, bypass_local) => result,
+        result = Box::pin(resolve_inner(store, acquisition, track, selected, cancel.clone(), &trace, failed, deadline, attempt_limit, bypass_local)) => result,
     };
     if let Some(evidence) = trace
         .startup_evidence
@@ -3135,7 +3136,7 @@ pub async fn resolve_inner(
         |selected, failed| {
             let cancel = cancel.clone();
             async move {
-                resolve_inner_core(
+                Box::pin(resolve_inner_core(
                     store,
                     acquisition,
                     track,
@@ -3146,7 +3147,7 @@ pub async fn resolve_inner(
                     deadline,
                     attempt_limit,
                     bypass_local,
-                )
+                ))
                 .await
             }
         },
@@ -3184,7 +3185,7 @@ async fn resolve_inner_core(
             bypass_local,
             |prepared| async move {
                 if !bypass_local && prepared.local_path.is_some() {
-                    resolve_inner_prepared(
+                    Box::pin(resolve_inner_prepared(
                         store,
                         acquisition,
                         &prepared,
@@ -3195,7 +3196,7 @@ async fn resolve_inner_core(
                         failed,
                         deadline,
                         attempt_limit,
-                    )
+                    ))
                     .await
                 } else {
                     resolve_media_server(
@@ -3728,8 +3729,8 @@ async fn resolve_inner_core(
             } else {
                 exact_deadline
             };
-            let mut result = resolve_inner_prepared(store, acquisition, &effective_track, selected.clone(), cancel.clone(),
-                settings.clone(), &effective_trace, failed, primary_deadline, attempt_limit).await;
+            let mut result = Box::pin(resolve_inner_prepared(store, acquisition, &effective_track, selected.clone(), cancel.clone(),
+                settings.clone(), &effective_trace, failed, primary_deadline, attempt_limit)).await;
             if exact_youtube_music {
                 if let Some(mut evidence) = trace.startup_evidence.as_ref().and_then(|item| item.lock().ok()) {
                     evidence.exact_failed |= result.is_err();
@@ -3884,8 +3885,8 @@ async fn resolve_inner_core(
                                     }
                                 }
                             }
-                            result = resolve_inner_prepared(store, acquisition, &refreshed, selected.clone(), cancel.clone(),
-                                settings.clone(), &effective_trace, &refresh_failed, deadline, attempt_limit).await;
+                            result = Box::pin(resolve_inner_prepared(store, acquisition, &refreshed, selected.clone(), cancel.clone(),
+                                settings.clone(), &effective_trace, &refresh_failed, deadline, attempt_limit)).await;
                         }
                     }
                 }
@@ -5440,7 +5441,7 @@ async fn resolve_inner_prepared(
     if exact_youtube_music_selection(track)
         || selected.is_none() && exact_bandcamp_artist_release_selection(track)
     {
-        return resolve_serial(
+        return Box::pin(resolve_serial(
             store,
             acquisition,
             track,
@@ -5452,7 +5453,7 @@ async fn resolve_inner_prepared(
             deadline,
             attempt_limit,
             &pass,
-        )
+        ))
         .await;
     }
     let pinned = source_resolution_is_pinned(track, selected.is_some(), &settings, true);
@@ -5621,7 +5622,7 @@ async fn resolve_inner_prepared(
     if let Ok(rows) = pass.implicit_failed.lock() {
         retry_failed.extend(rows.iter().cloned());
     }
-    let retried = resolve_serial(
+    let retried = Box::pin(resolve_serial(
         store,
         acquisition,
         track,
@@ -5633,7 +5634,7 @@ async fn resolve_inner_prepared(
         deadline,
         attempt_limit,
         &pass,
-    )
+    ))
     .await;
     trace.event("alias_candidate_recheck",&track.provider,json!({"durationMs":started.elapsed().as_secs_f64()*1000.0,"accepted":retried.is_ok(),"count":pass.rejected.lock().map(|rows|rows.len()).unwrap_or(0)}));
     retried.map_err(|error| {
@@ -5682,7 +5683,7 @@ async fn resolve_inner_prepared_ordinary(
     })
     .flatten();
     let Some(own) = own else {
-        return resolve_inner_prepared_ordinary_primary(
+        return Box::pin(resolve_inner_prepared_ordinary_primary(
             store,
             acquisition,
             track,
@@ -5694,7 +5695,7 @@ async fn resolve_inner_prepared_ordinary(
             deadline,
             attempt_limit,
             alias_pass,
-        )
+        ))
         .await;
     };
     let primary_deadline = playlist_lookup_deadline(deadline);
@@ -9807,7 +9808,8 @@ async fn resolve_serial(
                 } else {
                     deadline
                 };
-            let resolved = async {
+            // Keep the extraction and recovery state machine out of the serial retry loop.
+            let resolved = Box::pin(async {
                 let deadline = discovery_deadline;
                 let split_audio = if split_eligible {
                     let split = match SpeculativeSplit::take_for(&mut speculative_split, &candidate, trace).await {
@@ -10128,7 +10130,7 @@ async fn resolve_serial(
                         pinned, selected_candidate_present, attempt_limit, cancel.clone(), trace, deadline,
                     ).await?;
                     Ok::<_, String>((audio, proof))
-            }.await;
+            }).await;
             if !extracted_audio
                 && exact_selected_attempt
                 && resolved.as_ref().is_err_and(|error| {

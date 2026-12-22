@@ -767,26 +767,20 @@ impl TokenStore {
         Ok(info)
     }
 
-    /// Merge this one playlist grant into the guest’s current permission set.
-    pub(crate) fn grant_guest_own_playlist(
+    pub(crate) fn guest_commit_guard(
         &self,
         id: &str,
-        playlist_id: &str,
-    ) -> Result<(), String> {
-        let mut state = self.lock()?;
-        let Some(record) = state.file.tokens.iter_mut().find(|record| {
+        expected: &GuestPermissions,
+    ) -> Option<impl Drop + '_> {
+        let state = self.state.lock().ok()?;
+        state.file.tokens.iter().find(|record| {
             record.id == id
                 && guest_name(&record.name)
                 && !record.name.starts_with(PARTY_GUEST_PREFIX)
                 && record.expires_at.is_none_or(|at| at > Utc::now())
-        }) else {
-            return Ok(());
-        };
-        if let Some(permissions) = &record.guest {
-            record.guest = Some(permissions.with_own_playlist(playlist_id));
-            self.persist(&mut state)?;
-        }
-        Ok(())
+                && record.guest.as_ref() == Some(expected)
+        })?;
+        Some(state)
     }
 
     /// "Give lasting access": a guest becomes a paired device that never expires.

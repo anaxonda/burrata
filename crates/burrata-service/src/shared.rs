@@ -13,6 +13,15 @@ use burrata_providers::{
 use burrata_store::storage::Store;
 use serde_json::{json, Value};
 
+pub(crate) fn catalog_result(store: &Store, track: &Track) -> Result<Track, String> {
+    if crate::handlers::GUEST_CATALOG.try_with(|_| ()).is_ok() {
+        store.cache_missing_tracks(std::slice::from_ref(track))?;
+        Ok(track.clone())
+    } else {
+        store.cache_track(track)
+    }
+}
+
 /// Marks an imported track as playing from its own source or by lookup.
 /// Callers validate `mode` and the track first (their messages differ).
 pub fn with_playback_mode(mut track: Track, mode: &str) -> Track {
@@ -189,7 +198,7 @@ pub async fn release_tracks(
     };
     tracks
         .iter()
-        .map(|track| store.cache_track(track))
+        .map(|track| catalog_result(store, track))
         .collect()
 }
 
