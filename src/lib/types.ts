@@ -379,6 +379,9 @@ export interface Settings {
   playRadioOnClick?: boolean;
   playbackDiagnosticsEnabled?: boolean;
   liveBpmEnabled?: boolean;
+  liveKeyEnabled?: boolean;
+  /** Kept per device; accurate on computers and light on phones by default. */
+  beatDetectionMode?: "off" | "light" | "accurate";
   analyzeStreamsAhead?: boolean;
   matchingLevel?: "exact" | "balanced" | "flexible";
   flexibleMatching?: FlexibleMatching;

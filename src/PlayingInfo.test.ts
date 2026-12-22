@@ -712,6 +712,15 @@ describe("PlayingInfo cached asset artwork recovery", () => {
     expect([...stale.querySelectorAll("dl > div")].some(item => item.textContent?.includes("Live key"))).toBe(false);
   });
 
+  it("gives live BPM and live key their own status", async () => {
+    const rows = (target: Element) => [...target.querySelectorAll("dl > div")].map(item => item.textContent ?? "");
+    const bpmOnly = render({ ...radioTrack, key: undefined }, { liveBpmStatus: "warming", liveKeyStatus: "disabled" }); await settle();
+    expect(rows(bpmOnly).some(row => row.startsWith("Live key"))).toBe(false);
+    destroy?.(); destroy = undefined; document.body.innerHTML = "";
+    const keyOnly = render({ ...radioTrack, key: undefined }, { liveBpmStatus: "disabled", liveKeyStatus: "warming" }); await settle();
+    expect(rows(keyOnly).some(row => row === "Live keyListening for audio…")).toBe(true);
+  });
+
   it("shows the bounded live BPM observer failure reason", async () => {
     const reason = "AudioWorklet is unavailable and ScriptProcessor could not start.";
     const target = render({ ...radioTrack, bpm: 96 }, { liveBpmStatus: "unsupported", liveBpmStatusReason: reason });

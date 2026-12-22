@@ -167,6 +167,7 @@ export const SHARED_ONLY_TOOLS: ReadonlySet<string> = new Set([
   "set_enrichment_backfill",
   "set_guest_access",
   "set_live_bpm_enabled",
+  "set_live_key_enabled",
   "set_output_delay",
   "set_player_panel",
   "set_search_continuation",

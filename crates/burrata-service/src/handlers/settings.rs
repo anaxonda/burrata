@@ -9,6 +9,7 @@ use serde_json::{json, Value};
 
 pub(super) const NAMES: &[&str] = &[
     "set_live_bpm_enabled",
+    "set_live_key_enabled",
     "set_download_layout",
     "set_playback_diagnostics_enabled",
     "update_settings",
@@ -273,8 +274,20 @@ pub(super) fn call<'a>(
                     .get("enabled")
                     .and_then(Value::as_bool)
                     .ok_or_else(|| CommandError::invalid_argument("enabled must be a boolean"))?;
-                let preferences = update_acquisition_preferences(&ctx.store, Some(enabled), None)
-                    .map_err(CommandError::failed)?;
+                let preferences =
+                    update_acquisition_preferences(&ctx.store, Some(enabled), None, None)
+                        .map_err(CommandError::failed)?;
+                let _ = ctx.emit_event("acquisition-preferences-changed", preferences.clone());
+                preferences
+            }
+            "set_live_key_enabled" => {
+                let enabled = a
+                    .get("enabled")
+                    .and_then(Value::as_bool)
+                    .ok_or_else(|| CommandError::invalid_argument("enabled must be a boolean"))?;
+                let preferences =
+                    update_acquisition_preferences(&ctx.store, None, Some(enabled), None)
+                        .map_err(CommandError::failed)?;
                 let _ = ctx.emit_event("acquisition-preferences-changed", preferences.clone());
                 preferences
             }
@@ -300,8 +313,9 @@ pub(super) fn call<'a>(
                         }),
                     ));
                 }
-                let preferences = update_acquisition_preferences(&ctx.store, None, Some(layout))
-                    .map_err(CommandError::failed)?;
+                let preferences =
+                    update_acquisition_preferences(&ctx.store, None, None, Some(layout))
+                        .map_err(CommandError::failed)?;
                 let _ = ctx.emit_event("acquisition-preferences-changed", preferences.clone());
                 preferences
             }

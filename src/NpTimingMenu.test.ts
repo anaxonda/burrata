@@ -32,9 +32,9 @@ it("no longer holds the layout toggles (they live in the Display menu)", async (
 
 it("says what Pulse and Ring follow, or that there is no beat info, instead of doing nothing silently", async () => {
   const on = vi.fn();
-  setup({ config: { ...DEFAULT_NP_DISPLAY, ring: "subtle" }, beatInfo: { kind: "none" }, onEnableLiveBpm: on }); await tick();
-  expect(q(".dm-beatinfo").textContent).toMatch(/No beat info for this track yet/);
-  byText("Turn on live tempo").click(); expect(on).toHaveBeenCalled();
+  setup({ config: { ...DEFAULT_NP_DISPLAY, ring: "subtle" }, beatInfo: { kind: "off" }, onEnableBeatDetection: on }); await tick();
+  expect(q(".dm-beatinfo").textContent).toMatch(/Beat detection is off/);
+  byText("Turn on").click(); expect(on).toHaveBeenCalled();
 });
 it("beat status variants and hidden when both effects are off", async () => {
   setup({ config: { ...DEFAULT_NP_DISPLAY, pulse: "strong" }, beatInfo: { kind: "analyzing" } }); await tick();

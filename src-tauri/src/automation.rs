@@ -10251,6 +10251,7 @@ mod tests {
         for (name, scope) in [
             ("get_acquisition_preferences", "read"),
             ("set_live_bpm_enabled", "manage"),
+            ("set_live_key_enabled", "manage"),
             ("set_download_layout", "manage"),
         ] {
             let tool = definitions
@@ -10297,15 +10298,19 @@ mod tests {
         let initial = acquisition_preferences(&store.settings().unwrap());
         assert_eq!(
             initial,
-            json!({"liveBpmEnabled":false,"downloadLayout":"lidarrJellyfin"})
+            json!({"liveBpmEnabled":false,"liveKeyEnabled":false,"downloadLayout":"lidarrJellyfin"})
         );
 
-        let result =
-            update_acquisition_preferences(&store, Some(true), Some(DownloadLayout::Playlist))
-                .unwrap();
+        let result = update_acquisition_preferences(
+            &store,
+            Some(true),
+            None,
+            Some(DownloadLayout::Playlist),
+        )
+        .unwrap();
         assert_eq!(
             result,
-            json!({"liveBpmEnabled":true,"downloadLayout":"playlist"})
+            json!({"liveBpmEnabled":true,"liveKeyEnabled":false,"downloadLayout":"playlist"})
         );
         let saved = store.settings().unwrap();
         assert!(saved.live_bpm_enabled);

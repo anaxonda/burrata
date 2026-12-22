@@ -912,7 +912,7 @@ pub(super) fn call<'a>(
             }
             "get_live_playback_estimates" => to_json(
                 native(ctx)?
-                    .live_playback_estimates()
+                    .live_playback_estimates(a["beats"].as_bool().unwrap_or(false))
                     .await
                     .map_err(failed)?,
             ),

@@ -10,8 +10,9 @@
   import { stepSpinMultiplier, spinMultiplierLabel, SPIN_MULTIPLIERS } from "./lib/np-appearance";
   import type { BackgroundMovement, BeatStrength, GridPlacement, GridVertical } from "./lib/np-appearance";
 
-  let { config, presets, activeId = null, canSideBySide = true, anchorRect = null, showFullArtwork = false, onShowFullArtworkChange, spinMultiplier = 1, onSpinMultiplier, coverTint = "fullscreen", onCoverTint, hideControls = true, onHideControls, onChange, onApplyPreset, onSavePreset, onRenamePreset, onDeletePreset, onClose }: {
+  let { config, presets, activeId = null, canSideBySide = true, beatOff = false, anchorRect = null, showFullArtwork = false, onShowFullArtworkChange, spinMultiplier = 1, onSpinMultiplier, coverTint = "fullscreen", onCoverTint, hideControls = true, onHideControls, onChange, onApplyPreset, onSavePreset, onRenamePreset, onDeletePreset, onClose }: {
     config: NpDisplayConfig; presets: NpPreset[]; activeId?: string | null; canSideBySide?: boolean; anchorRect?: MenuAnchorRect | null;
+    /** "Beat detection" is off in Settings: say why the effects may stay still. */ beatOff?: boolean;
     /** Show the whole cover instead of filling the view. */ showFullArtwork?: boolean; onShowFullArtworkChange?: (show: boolean) => void;
     /** Tint the player chrome with the cover colours (a device setting, not part of presets). */ coverTint?: CoverTintMode; onCoverTint?: (value: CoverTintMode) => void;
     /** Auto-hide of the playback controls in the artwork view (a separate stored setting). */ hideControls?: boolean; onHideControls?: (value: boolean) => void;
@@ -107,6 +108,7 @@
         {/if}
         {@render seg("Pulse", strengths, config.pulse, (value) => onChange({ pulse: value }))}
         {@render seg("Ring", strengths, config.ring, (value) => onChange({ ring: value }))}
+        {#if beatOff}<p class="dm-note">Beat detection is off in Settings. Only songs with a saved beat grid have a beat.</p>{/if}
       </section>
 
       <section aria-label="Layout" class="dm-checks">
@@ -123,6 +125,7 @@
 
 <style>
   .dm { container-type: inline-size; display: grid; gap: 0; padding: 2px 14px 10px; min-width: 0; max-width: 100%; box-sizing: border-box; }
+  .dm-note { margin: 0; color: var(--muted); font-size: 12px; line-height: 1.4; }
   section { display: grid; gap: 6px; padding: 9px 0; border-top: 1px solid var(--line); }
   section:first-child { border-top: 0; padding-top: 4px; }
   h3 { margin: 0; font-size: 11px; letter-spacing: .12em; text-transform: uppercase; color: var(--muted); font-weight: 600; }

@@ -8682,8 +8682,16 @@ async fn get_settings(state: State<'_, AppState>) -> Result<serde_json::Value> {
     service_tool(&state, "get_settings", serde_json::json!({})).await
 }
 #[tauri::command]
-async fn get_live_playback_estimates(state: State<'_, AppState>) -> Result<serde_json::Value> {
-    shared_tool(&state, "get_live_playback_estimates", serde_json::json!({})).await
+async fn get_live_playback_estimates(
+    state: State<'_, AppState>,
+    beats: Option<bool>,
+) -> Result<serde_json::Value> {
+    shared_tool(
+        &state,
+        "get_live_playback_estimates",
+        serde_json::json!({ "beats": beats.unwrap_or(false) }),
+    )
+    .await
 }
 
 #[tauri::command]

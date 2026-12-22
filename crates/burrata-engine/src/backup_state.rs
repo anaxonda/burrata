@@ -555,6 +555,7 @@ const PORTABLE_APPLICATION_FIELDS: &[&str] = &[
     "autoPreview",
     "playRadioOnClick",
     "liveBpmEnabled",
+    "liveKeyEnabled",
     "analyzeStreamsAhead",
     "matchingLevel",
     "crossfadeEnabled",
@@ -1170,6 +1171,13 @@ fn portable_application_fields(value: &Value) -> BTreeMap<String, Value> {
     let Some(source) = value.as_object() else {
         return BTreeMap::new();
     };
+    // Older backups hold one switch for both live BPM and key.
+    let mut source = source.clone();
+    if !source.contains_key("liveKeyEnabled") {
+        if let Some(enabled) = source.get("liveBpmEnabled").cloned() {
+            source.insert("liveKeyEnabled".into(), enabled);
+        }
+    }
     let mut fields: BTreeMap<String, Value> = PORTABLE_APPLICATION_FIELDS
         .iter()
         .filter_map(|key| {
@@ -5491,6 +5499,12 @@ fn sanitize_application(value: &Value) -> Value {
             }
         }
     }
+    // Older backups hold one switch for both live BPM and key.
+    if !source.contains_key("liveKeyEnabled") && source.contains_key("liveBpmEnabled") {
+        if let Some(enabled) = out.get("liveBpmEnabled").cloned() {
+            out.insert("liveKeyEnabled".into(), enabled);
+        }
+    }
     // Restore harmless defaults for every machine-bound or sensitive field.
     for key in [
         "musicDirectory",
@@ -5563,6 +5577,7 @@ fn safe_setting_value(key: &str, value: &Value) -> bool {
         "autoPreview"
         | "playRadioOnClick"
         | "liveBpmEnabled"
+        | "liveKeyEnabled"
         | "analyzeStreamsAhead"
         | "showProviderCounts"
         | "searchSuggestionsEnabled"

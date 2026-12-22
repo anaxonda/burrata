@@ -13,6 +13,7 @@ pub const IDEMPOTENCY_KEY: &str = "automation.idempotency.v1";
 pub fn acquisition_preferences(settings: &Settings) -> Value {
     json!({
         "liveBpmEnabled": settings.live_bpm_enabled,
+        "liveKeyEnabled": settings.live_key_enabled,
         "downloadLayout": settings.download_layout,
     })
 }
@@ -113,6 +114,7 @@ pub fn radio_station_track(station: &burrata_providers::radio::RadioStation) -> 
 pub fn update_acquisition_preferences(
     store: &Store,
     live_bpm_enabled: Option<bool>,
+    live_key_enabled: Option<bool>,
     download_layout: Option<DownloadLayout>,
 ) -> Result<Value, String> {
     // Always load a fresh complete settings value before changing these narrow
@@ -120,6 +122,9 @@ pub fn update_acquisition_preferences(
     let mut settings = store.settings().map_err(|error| error.to_string())?;
     if let Some(enabled) = live_bpm_enabled {
         settings.live_bpm_enabled = enabled;
+    }
+    if let Some(enabled) = live_key_enabled {
+        settings.live_key_enabled = enabled;
     }
     if let Some(layout) = download_layout {
         settings.download_layout = layout;
