@@ -89,6 +89,7 @@ import { playingSourceNote } from "./lib/playing-source";
     liveBpm = null,
     liveKey = null,
     liveBpmStatus,
+    liveKeyStatus = undefined,
     liveBpmStatusReason = null,
     lastLiveBpm = null, lastLiveKey = null,
     analysisEstimate = null,
@@ -155,6 +156,8 @@ import { playingSourceNote } from "./lib/playing-source";
     liveKey?: LiveKeyEstimate | null;
     liveBpmStatus?: "disabled" | "unsupported" | "paused" | "warming" | "estimating" | "insufficient" | "unavailable" | "waiting";
     liveBpmStatusReason?: string | null;
+    /** Key analysis has its own switch; falls back to the BPM status. */
+    liveKeyStatus?: "disabled" | "unsupported" | "paused" | "warming" | "estimating" | "insufficient" | "unavailable" | "waiting";
     lastLiveBpm?: { value: number; measuredAt: string; positionSeconds: number } | null;
     lastLiveKey?: { value: string; measuredAt: string; positionSeconds: number } | null;
     analysisEstimate?: { bpm?: { bpm: number } | null; key?: { key: string } | null } | null;
@@ -332,7 +335,8 @@ import { playingSourceNote } from "./lib/playing-source";
       : undefined,
   );
   function liveKeyStatusText(): string {
-    if (!currentLiveStatus || currentLiveStatus === "disabled") return "";
+    const status = liveKeyStatus ?? currentLiveStatus;
+    if (!status || status === "disabled" || (liveKey && liveKey.trackId !== track.id)) return "";
     if (currentLiveBpm && !currentLiveKey) return "No confident key estimate yet";
     return ({
       unsupported: "Live key is unavailable for this audio route",
@@ -342,7 +346,7 @@ import { playingSourceNote } from "./lib/playing-source";
       insufficient: "No confident key estimate yet",
       unavailable: "Live key estimate temporarily unavailable",
       waiting: "Waiting for enough audio…",
-    } as const)[currentLiveStatus] ?? "";
+    } as const)[status] ?? "";
   }
   function lastMeasurementText(measuredAt: string, positionSeconds: number): string {
     const date = new Date(measuredAt);

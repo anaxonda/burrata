@@ -485,6 +485,25 @@ pub enum OutputBufferMode {
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
+pub enum BeatDetectionMode {
+    Off,
+    Light,
+    Accurate,
+}
+
+impl Default for BeatDetectionMode {
+    /// Accurate on computers, light on phones.
+    fn default() -> Self {
+        if cfg!(any(target_os = "android", target_os = "ios")) {
+            Self::Light
+        } else {
+            Self::Accurate
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
 pub enum DownloadLayout {
     ArtistAlbum,
     Playlist,
@@ -671,6 +690,12 @@ pub struct Settings {
     pub playback_diagnostics_enabled: bool,
     #[serde(default)]
     pub live_bpm_enabled: bool,
+    #[serde(default)]
+    pub live_key_enabled: bool,
+    /// Beat analysis for pulse, beat grid and effects. Kept per device (it
+    /// depends on the processor), so it is neither synced nor backed up.
+    #[serde(default)]
+    pub beat_detection_mode: BeatDetectionMode,
     /// Decode downloaded stream audio ahead of playback to build the waveform and
     /// beat grid early. Only runs while a waveform or beat view is open.
     #[serde(default = "default_analyze_streams_ahead")]
@@ -892,7 +917,8 @@ impl Settings {
             Err("Clear finished downloads after 1, 7 or 30 days, or never".into())
         }
     }
-    pub fn from_persisted_value(value: serde_json::Value) -> Result<Self, String> {
+    pub fn from_persisted_value(mut value: serde_json::Value) -> Result<Self, String> {
+        inherit_live_key_setting(&mut value);
         let legacy_flexible = value.get("flexibleMatching").is_none()
             && value.get("matchingLevel").and_then(|v| v.as_str()) == Some("flexible");
         let mut settings: Self = serde_json::from_value(value).map_err(|e| e.to_string())?;
@@ -1123,6 +1149,8 @@ impl Default for Settings {
             play_radio_on_click: false,
             playback_diagnostics_enabled: false,
             live_bpm_enabled: false,
+            live_key_enabled: false,
+            beat_detection_mode: Default::default(),
             analyze_streams_ahead: true,
             radio_beat_delay_seconds: 0,
             matching_level: new_profile_matching_level(),
@@ -1499,9 +1527,40 @@ mod matching_level_settings_tests {
     }
 }
 
+/// One switch used to cover live BPM and key: a stored profile without the
+/// key setting keeps what it had.
+pub fn inherit_live_key_setting(value: &mut serde_json::Value) {
+    if let Some(map) = value.as_object_mut() {
+        if !map.contains_key("liveKeyEnabled") {
+            if let Some(enabled) = map.get("liveBpmEnabled").cloned() {
+                map.insert("liveKeyEnabled".into(), enabled);
+            }
+        }
+    }
+}
+
 #[cfg(test)]
 mod live_bpm_settings_tests {
-    use super::Settings;
+    use super::{BeatDetectionMode, Settings};
+
+    #[test]
+    fn the_old_combined_switch_turns_on_both_live_bpm_and_key() {
+        for enabled in [true, false] {
+            let mut legacy = serde_json::to_value(Settings::default()).unwrap();
+            let map = legacy.as_object_mut().unwrap();
+            map.remove("liveKeyEnabled");
+            map.remove("beatDetectionMode");
+            map.insert("liveBpmEnabled".into(), enabled.into());
+            let restored = Settings::from_persisted_value(legacy).unwrap();
+            assert_eq!(restored.live_bpm_enabled, enabled);
+            assert_eq!(restored.live_key_enabled, enabled);
+            assert_eq!(restored.beat_detection_mode, BeatDetectionMode::default());
+        }
+        let mut split = serde_json::to_value(Settings::default()).unwrap();
+        split["liveBpmEnabled"] = true.into();
+        let restored = Settings::from_persisted_value(split).unwrap();
+        assert!(restored.live_bpm_enabled && !restored.live_key_enabled);
+    }
 
     #[test]
     fn radio_delay_defaults_and_normalizes_persisted_values() {

@@ -410,6 +410,12 @@ pub(crate) fn cancel_analysis(flag: &AtomicBool) {
     }
 }
 impl Owner {
+    fn beat_grid_enabled(&self) -> bool {
+        self.job
+            .upgrade()
+            .and_then(|job| job.manager.upgrade())
+            .is_none_or(|m| m.beat_grid_enabled())
+    }
     /// Setting on and a visible consumer. Re-evaluated at most every 250 ms so
     /// the decode loop does not touch the settings snapshot per block.
     fn permitted(&self) -> bool {
@@ -893,6 +899,7 @@ impl<'a> Progress<'a> {
             if !owner.wait() {
                 return None;
             }
+            self.capture.set_beat_grid(owner.beat_grid_enabled());
             self.grid = self.capture.preview_grid(&|| owner.wait());
             if !owner.wait() {
                 return None;
@@ -927,8 +934,9 @@ impl<'a> Progress<'a> {
 
         Some(())
     }
-    fn finish(self, rate: u32) -> Option<WholeTrackAnalysis> {
+    fn finish(mut self, rate: u32) -> Option<WholeTrackAnalysis> {
         let end = self.frames as f64 / rate as f64;
+        self.capture.set_beat_grid(self.owner.beat_grid_enabled());
         self.capture
             .finish_while(end, chrono::Utc::now().to_rfc3339(), || self.owner.wait())
             .ok()

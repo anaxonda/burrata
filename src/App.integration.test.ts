@@ -10680,7 +10680,7 @@ describe("native playback frontend", () => {
     const originalCall = mocks.call.getMockImplementation()!;
     const track = { ...savedTrack, key: "C" };
     mocks.call.mockImplementation(async (command, args) => {
-      if (command === "get_settings") return { ...await originalCall(command, args), liveBpmEnabled: true };
+      if (command === "get_settings") return { ...await originalCall(command, args), liveBpmEnabled: true, liveKeyEnabled: true };
       if (command === "get_live_playback_estimates") return {
         bpm: null,
         key: { generation: 36, seekSerial: 0, trackId: track.id, key: "Am", profileFit: .34, profileMargin: .08, windowSeconds: 10 },
@@ -10701,11 +10701,35 @@ describe("native playback frontend", () => {
     expectNoPlaybackStart();
   });
 
+  it.each([
+    { name: "nothing shown and no beat view", saved: {}, pulse: false, beats: null },
+    { name: "live key only", saved: { liveKeyEnabled: true }, pulse: false, beats: false },
+    { name: "a beat view with beat detection on", saved: { beatDetectionMode: "accurate" }, pulse: true, beats: true },
+    { name: "a beat view with beat detection off", saved: { beatDetectionMode: "off" }, pulse: true, beats: null },
+  ])("asks for live analysis only when something needs it: $name", async ({ saved, pulse, beats }) => {
+    const originalCall = mocks.call.getMockImplementation()!;
+    if (pulse) localStorage.setItem("burrata.np-beat-pulse.v1", "subtle");
+    mocks.call.mockImplementation(async (command, args) => {
+      if (command === "get_settings") return { ...await originalCall(command, args), ...saved };
+      if (command === "get_live_playback_estimates") return { bpm: null, key: null };
+      return originalCall(command, args);
+    });
+    mountNative(makeNativeSnapshot({ generation: 36, seekSerial: 0, status: "playing", paused: false, track: savedTrack, trackId: savedTrack.id, queue: [savedTrack], currentIndex: 0 }));
+    await settle();
+    eventHandlers.get("automation-player-panel")!({ event: "automation-player-panel", id: 1, payload: { requestId: "open-np", panel: "now-playing" } });
+    await settle(); await settle();
+    const calls = mocks.call.mock.calls.filter(([command]) => command === "get_live_playback_estimates");
+    if (beats === null) expect(calls).toEqual([]);
+    else expect(calls[calls.length - 1]?.[1]).toEqual({ beats });
+    localStorage.removeItem("burrata.np-beat-pulse.v1");
+    expectNoPlaybackStart();
+  });
+
   it("persists last-valid live BPM and key by source and shows them after playback pauses", async () => {
     const originalCall = mocks.call.getMockImplementation()!;
     const cache = new Map<string, unknown>();
     mocks.call.mockImplementation(async (command, args) => {
-      if (command === "get_settings") return { ...await originalCall(command, args), liveBpmEnabled: true };
+      if (command === "get_settings") return { ...await originalCall(command, args), liveBpmEnabled: true, liveKeyEnabled: true };
       if (command === "get_live_playback_estimates") return {
         bpm: { generation: 56, seekSerial: 0, trackId: savedTrack.id, bpm: 97.4, confidence: .61, windowSeconds: 12 },
         key: { generation: 56, seekSerial: 0, trackId: savedTrack.id, key: "Am", profileFit: .42, profileMargin: .08, windowSeconds: 12 },
@@ -10753,7 +10777,7 @@ describe("native playback frontend", () => {
     cache.set(cacheKey!, saved);
     let cacheReads = 0;
     mocks.call.mockImplementation(async (command, args) => {
-      if (command === "get_settings") return { ...await originalCall(command, args), liveBpmEnabled: true };
+      if (command === "get_settings") return { ...await originalCall(command, args), liveBpmEnabled: true, liveKeyEnabled: true };
       if (command === "get_live_playback_estimates") return { bpm: null, key: null };
       // Other analysis caches (e.g. the observed-waveform namespace, read asynchronously
       // once its binding is prepared) share this command; only live-measurement reads count.

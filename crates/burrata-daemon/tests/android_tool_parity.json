@@ -1740,6 +1740,10 @@
       "reason": "",
       "status": "supported"
     },
+    "set_live_key_enabled": {
+      "reason": "",
+      "status": "supported"
+    },
     "set_local_album_match": {
       "reason": "",
       "status": "supported"

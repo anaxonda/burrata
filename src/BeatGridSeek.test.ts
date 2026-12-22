@@ -39,6 +39,17 @@ describe("BeatGridSeek", () => {
     expect(t.querySelector(".g-ticks")).not.toBeNull(); expect(t.querySelector(".slim")).toBeNull(); expect(t.querySelector(".g-trackline")).toBeNull();
     expect(t.querySelector(".bgs-grid")?.getAttribute("aria-disabled")).toBe("true"); expect(t.querySelector(".g-info")?.textContent).toContain("LIVE");
   });
+  it("says beat detection is off only without a saved grid, and prints a live BPM only when asked", async () => {
+    const live = { generation: 1, seekSerial: 0, trackId: "t", bpm: 128, confidence: 0.8, windowSeconds: 12, lastBeatAgoMs: 100, beatPhaseConfidence: 0.7 };
+    const bare = { ...track, provenance: {} };
+    const off = await render({ track: bare, beatOff: true });
+    expect(off.querySelector(".g-info")?.textContent).toContain("Beat detection off");
+    destroy?.(); const saved = await render({ beatOff: true, showLiveBpm: false });
+    expect(saved.querySelector(".g-info")?.textContent).toContain("120 BPM");
+    expect(saved.querySelector(".g-info")?.textContent).not.toContain("off");
+    destroy?.(); const hidden = await render({ track: bare, live, showLiveBpm: false });
+    expect(hidden.querySelector(".g-info")?.textContent).not.toContain("BPM");
+  });
   it("revealed: fades out and is inert; tapping the time asks to reveal the normal bar", async () => {
     const onReveal = vi.fn();
     const t = await render({ revealed: true, onReveal }); expect(t.querySelector(".bgs")?.classList.contains("revealed")).toBe(true);

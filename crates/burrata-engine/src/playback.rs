@@ -4792,8 +4792,15 @@ impl PlaybackService {
 
     /// Estimate BPM and provisional key only from the current native playback
     /// generation. These are ephemeral display values, never Track metadata.
-    pub async fn live_playback_estimates(&self) -> Result<Option<LivePlaybackEstimates>, String> {
-        if !self.native_enabled() || !self.inner.store.playback_settings()?.live_bpm_enabled {
+    /// `beats` says a beat view is open. Tempo runs for "Show live BPM" or for
+    /// beat detection with such a view; key only for "Show live key".
+    pub async fn live_playback_estimates(
+        &self,
+        beats: bool,
+    ) -> Result<Option<LivePlaybackEstimates>, String> {
+        let settings = self.inner.store.playback_settings()?;
+        let demand = crate::beat_detection::live_demand(&settings, beats);
+        if !self.native_enabled() || demand.is_empty() {
             return Ok(None);
         }
         let (generation, seek_serial, track_id) = {
@@ -4837,22 +4844,25 @@ impl PlaybackService {
                 if end - start < 8 * u64::from(w.rate) {
                     return None;
                 }
-                let owner = crate::live_bpm::WindowOwner {
-                    generation,
-                    seek_serial,
-                    track_id: analysis_track,
-                    segment: delay.id,
-                    rate: w.rate,
-                    channels: w.channels,
-                };
-                let fit = tap
-                    .rolling_bpm
-                    .lock()
-                    .unwrap_or_else(|e| e.into_inner())
-                    .estimate(owner, end * c, samples);
-                let mut bpm = fit.or_else(|| {
-                    crate::live_bpm::estimate_interleaved_pcm(samples, w.rate, w.channels)
+                let tempo = demand.tempo.map(|mode| {
+                    let owner = crate::live_bpm::WindowOwner {
+                        generation,
+                        seek_serial,
+                        track_id: analysis_track,
+                        segment: delay.id,
+                        rate: w.rate,
+                        channels: w.channels,
+                    };
+                    let mut history = tap.rolling_bpm.lock().unwrap_or_else(|e| e.into_inner());
+                    crate::beat_detection::detect_live_tempo(
+                        mode,
+                        &mut history,
+                        owner,
+                        end * c,
+                        samples,
+                    )
                 });
+                let (mut bpm, trailing_grid) = tempo.unwrap_or((None, false));
                 let epoch = bpm.as_mut().map(|b| {
                     b.last_beat_ago_ms = b
                         .last_beat_ago_ms
@@ -4860,12 +4870,15 @@ impl PlaybackService {
                     delay.change.lock().unwrap().observe(
                         now,
                         b.bpm,
-                        fit.is_some() && b.confidence >= 0.63,
+                        trailing_grid && b.confidence >= 0.63,
                     )
                 });
                 let heard = &w.samples[..((w.audible_frame - w.first_frame) * c) as usize];
-                let key = crate::live_key::estimate_interleaved_pcm(heard, w.rate, w.channels);
-                return Some((bpm, key, Some(now), fit.is_some(), epoch));
+                let key = demand
+                    .key
+                    .then(|| crate::live_key::estimate_interleaved_pcm(heard, w.rate, w.channels))
+                    .flatten();
+                return Some((bpm, key, Some(now), trailing_grid, epoch));
             }
             let seconds = tap
                 .available_seconds(generation)
@@ -4874,7 +4887,6 @@ impl PlaybackService {
             if seconds < 8.0 {
                 return None;
             }
-            let mut history = tap.rolling_bpm.lock().unwrap_or_else(|e| e.into_inner());
             let crate::pcm_tap::CaptureSnapshot {
                 sample_rate,
                 channels,
@@ -4884,21 +4896,30 @@ impl PlaybackService {
                 segment,
                 ..
             } = tap.request_snapshot(generation, seconds).ok()?;
-            let owner = crate::live_bpm::WindowOwner {
-                generation,
-                seek_serial,
-                track_id: analysis_track,
-                segment,
-                rate: sample_rate,
-                channels,
-            };
-            let fit = history.estimate(owner, received, &samples);
-            drop(history);
-            let bpm = fit.or_else(|| {
-                crate::live_bpm::estimate_interleaved_pcm(&samples, sample_rate, channels)
+            let tempo = demand.tempo.map(|mode| {
+                let owner = crate::live_bpm::WindowOwner {
+                    generation,
+                    seek_serial,
+                    track_id: analysis_track,
+                    segment,
+                    rate: sample_rate,
+                    channels,
+                };
+                let mut history = tap.rolling_bpm.lock().unwrap_or_else(|e| e.into_inner());
+                crate::beat_detection::detect_live_tempo(
+                    mode,
+                    &mut history,
+                    owner,
+                    received,
+                    &samples,
+                )
             });
-            let key = crate::live_key::estimate_interleaved_pcm(&samples, sample_rate, channels);
-            Some((bpm, key, window_end_seconds, fit.is_some(), None))
+            let (bpm, trailing_grid) = tempo.unwrap_or((None, false));
+            let key = demand
+                .key
+                .then(|| crate::live_key::estimate_interleaved_pcm(&samples, sample_rate, channels))
+                .flatten();
+            Some((bpm, key, window_end_seconds, trailing_grid, None))
         })
         .await
         .map_err(|error| format!("Live BPM analysis worker failed: {error}"))?;
@@ -4920,7 +4941,12 @@ impl PlaybackService {
             return Ok(None);
         }
 
-        if !self.native_enabled() || !self.inner.store.playback_settings()?.live_bpm_enabled {
+        // A setting turned off while the analysis ran drops that result.
+        let demand =
+            crate::beat_detection::live_demand(&self.inner.store.playback_settings()?, beats);
+        let bpm = bpm.filter(|_| demand.tempo.is_some());
+        let key = key.filter(|_| demand.key);
+        if !self.native_enabled() || (bpm.is_none() && key.is_none()) {
             return Ok(None);
         }
         let state = self.inner.state.lock().unwrap_or_else(|e| e.into_inner());
@@ -5053,8 +5079,11 @@ impl PlaybackService {
 
     /// Compatibility getter for clients that still request only live BPM.
     pub async fn live_bpm(&self) -> Result<Option<LiveBpmPlaybackEstimate>, String> {
+        if !self.inner.store.playback_settings()?.live_bpm_enabled {
+            return Ok(None);
+        }
         Ok(self
-            .live_playback_estimates()
+            .live_playback_estimates(false)
             .await?
             .and_then(|estimates| estimates.bpm))
     }

@@ -426,6 +426,8 @@ pub struct WholeTrackCapture {
     waveform_bins: Option<Vec<Option<StreamWaveformBin>>>,
     invalid: Option<AnalysisError>,
     lease: Option<PcmLease>,
+    /// False when "Beat detection" is off: key, BPM and waveform only.
+    beat_grid: bool,
 }
 
 /// Duration provenance used only by resolver-backed whole-recording analysis.
@@ -552,6 +554,7 @@ impl WholeTrackCapture {
             waveform_bins: include_waveform.then(|| vec![None; STREAM_WAVEFORM_BINS]),
             invalid: None,
             lease: None,
+            beat_grid: true,
         })
     }
 
@@ -693,7 +696,14 @@ impl WholeTrackCapture {
         self.waveform_bins.clone()
     }
 
+    pub(crate) fn set_beat_grid(&mut self, enabled: bool) {
+        self.beat_grid = enabled;
+    }
+
     pub(crate) fn preview_grid(&self, active: &dyn Fn() -> bool) -> Option<BeatGridMeasurement> {
+        if !self.beat_grid {
+            return None;
+        }
         burrata_providers::media::beat_grid_while(self.key_pcm.as_ref()?.output(), active)
             .filter(|grid| grid.validate(self.expected_duration).is_ok())
     }
@@ -781,7 +791,10 @@ impl WholeTrackCapture {
             self.expected_duration
         };
         // The 22.05 kHz mono key stream is burrata-tempo's native input: derive the beat grid of this audio content from it.
-        let beat_grid = burrata_providers::media::beat_grid_while(&key_pcm.output, &active)
+        let beat_grid = self
+            .beat_grid
+            .then(|| burrata_providers::media::beat_grid_while(&key_pcm.output, &active))
+            .flatten()
             .filter(|grid| grid.validate(analysis_duration).is_ok());
         if !active() {
             return Err(AnalysisError::Cancelled);

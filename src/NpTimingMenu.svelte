@@ -9,12 +9,12 @@
   import type { MenuAnchorRect } from "./lib/menu-geometry";
   import type { NpDisplayConfig } from "./lib/np-display";
 
-  let { config, anchorRect = null, latencyMs = 0, onLatency, outputDelay = null, beatInfo = null, onEnableLiveBpm, partyScreen, onChange, onMoreSettings, onClose }: {
+  let { config, anchorRect = null, latencyMs = 0, onLatency, outputDelay = null, beatInfo = null, onEnableBeatDetection, partyScreen, onChange, onMoreSettings, onClose }: {
     config: NpDisplayConfig; anchorRect?: MenuAnchorRect | null;
     /** Visual delay in ms (positive = beat effects later), the same stored offset as Settings → Beat latency offset. */
     latencyMs?: number; onLatency?: (ms: number) => void;
     outputDelay?: ComponentProps<typeof OutputDelayControl> | null;
-    beatInfo?: { kind: "grid" | "live" | "tempo" | "analyzing" | "none"; bpm?: number | null; origin?: "library" | "stream" } | null; onEnableLiveBpm?: () => void;
+    beatInfo?: { kind: "grid" | "live" | "tempo" | "analyzing" | "none" | "off"; bpm?: number | null; origin?: "library" | "stream" } | null; onEnableBeatDetection?: () => void;
     partyScreen?: { label: string; onOpen: () => void };
     onChange: (patch: Partial<NpDisplayConfig>) => void; onMoreSettings: () => void; onClose: () => void;
   } = $props();
@@ -35,9 +35,10 @@
             <p class="dm-beatinfo" role="status" data-kind={beatInfo.kind}>
               {#if beatInfo.kind === "grid"}{beatInfo.origin === "stream" ? "Analysed beat grid (from this stream)." : "Analysed beat grid."}
               {:else if beatInfo.kind === "live"}Following the live tempo{beatInfo.bpm ? ` (${Math.round(beatInfo.bpm)} BPM)` : ""}.
-              {:else if beatInfo.kind === "tempo"}Live tempo {beatInfo.bpm ? `${Math.round(beatInfo.bpm)} BPM` : ""}: the beat position is approximate, so effects stay subtle.
+              {:else if beatInfo.kind === "tempo"}Live tempo{beatInfo.bpm ? ` ${Math.round(beatInfo.bpm)} BPM` : ""}: the beat position is approximate, so effects stay subtle.
               {:else if beatInfo.kind === "analyzing"}No beat info for this track yet. Analyzing…
-              {:else}No beat info for this track yet, so Pulse and Ring have nothing to follow.{#if onEnableLiveBpm} <button type="button" class="dm-link" onclick={onEnableLiveBpm}>Turn on live tempo</button>{/if}{/if}
+              {:else if beatInfo.kind === "off"}Beat detection is off.{#if onEnableBeatDetection} <button type="button" class="dm-link" onclick={onEnableBeatDetection}>Turn on</button>{/if}
+              {:else}No beat info for this track, so Pulse and Ring have nothing to follow.{/if}
             </p>
           {/if}
       </section>

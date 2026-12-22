@@ -115,6 +115,14 @@ impl ObservedAnalysis {
             .map_or(true, |settings| settings.analyze_streams_ahead)
     }
 
+    /// "Beat detection" off skips whole-track beat grids. A failed read keeps
+    /// the default (on).
+    pub(crate) fn beat_grid_enabled(&self) -> bool {
+        self.store.playback_settings().map_or(true, |settings| {
+            settings.beat_detection_mode != burrata_core::models::BeatDetectionMode::Off
+        })
+    }
+
     pub fn new(store: Arc<Store>) -> Arc<Self> {
         let mut cache = StreamAnalysisCache::default();
         let legacy = store
@@ -351,8 +359,9 @@ impl ObservedAnalysis {
         if session.generation != generation {
             return Err("WebView playback generation changed before analysis completed".into());
         }
-        let record = session
-            .capture
+        let mut capture = session.capture;
+        capture.set_beat_grid(self.beat_grid_enabled());
+        let record = capture
             .finish(
                 natural_end_position_seconds,
                 chrono::Utc::now().to_rfc3339(),
@@ -799,6 +808,7 @@ impl ObservedAnalysis {
                         let source_id = event_source_id.clone();
                         let resource = event_resource.clone();
                         let _ = burrata_core::rt::spawn_blocking(move || {
+                            capture.set_beat_grid(commit_manager.beat_grid_enabled());
                             let Ok(record) = capture.finish_while(
                                 duration_seconds,
                                 chrono::Utc::now().to_rfc3339(),

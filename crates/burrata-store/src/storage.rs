@@ -2256,7 +2256,8 @@ impl Store {
         };
         let value: serde_json::Value = decode(raw)?;
         let migration = value.get("flexibleMatching").is_none()
-            || value.get("downloadLayout").and_then(|v| v.as_str()) == Some("artistAlbum");
+            || value.get("downloadLayout").and_then(|v| v.as_str()) == Some("artistAlbum")
+            || value.get("liveKeyEnabled").is_none();
         let mut settings = Settings::from_persisted_value(value)?;
         normalize_streaming_fallback_policy(&mut settings)?;
         let migration = settings.migrate_playback_startup_timeout() || migration;
