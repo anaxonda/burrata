@@ -1,6 +1,7 @@
 <script lang="ts">
   import HeartIcon from './HeartIcon.svelte';
   import { call as invoke } from './lib/api';
+  import { webDevice } from './lib/web-device.svelte';
   import type { LibraryEntity } from './lib/library';
   let { name, provider, providerId, sourceUrl, artworkUrl, call = invoke }: {
     name: string; provider: string; providerId: string; sourceUrl?: string | null; artworkUrl?: string | null;
@@ -35,11 +36,14 @@
     finally { if (current === id) busy = false; }
   }
 </script>
+<!-- Saved artists live in the host's library, which refuses guests. -->
+{#if !webDevice.active?.guest}
 <button type="button" class="save-artist" disabled={busy} onclick={() => void toggle()}>
   <span class="save-icon" aria-hidden="true"><HeartIcon filled={saved} /></span><span class="save-label">{busy ? 'Saving…' : saved ? 'Remove artist save' : 'Save artist'}</span>
 </button>
 {#if saved}<small class="save-note">Saved to Library</small>{/if}
 {#if error}<p role="alert">{error}</p>{/if}
+{/if}
 
 <style>
   .save-icon { display: none; }
