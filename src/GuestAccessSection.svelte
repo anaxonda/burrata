@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { copyText } from "./lib/copy-text";
   import SharingSheet from "./SharingSheet.svelte";
   import { call } from "./lib/api";
   import { confirmDialog } from "./lib/confirm.svelte";
@@ -208,7 +209,7 @@
     const address = local ? lanLink : link;
     if (!address) return;
     try {
-      await navigator.clipboard.writeText(address);
+      await copyText(address);
       if (local) copiedLan = true;
       else copied = true;
     } catch { error = "Copy the guest link from the address shown."; }

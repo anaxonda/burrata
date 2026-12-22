@@ -1,3 +1,4 @@
+import { randomUuid } from "./uuid";
 export const WISHLIST_KEY = "burrata.soulseek.wishlist.v1";
 export const WISHLIST_INTERVAL = 60 * 60 * 1000;
 export const WISHLIST_GAP = 60 * 1000;
@@ -48,7 +49,7 @@ export class SoulseekWishlist {
     if (!query || query.length > 500) throw new Error("Enter a search of 1 to 500 characters.");
     if (this.entries.some(entry => key(entry.query) === key(query))) return;
     if (this.entries.length >= 50) throw new Error("The wishlist can contain up to 50 searches.");
-    this.save([...this.entries, {id: crypto.randomUUID(), query, enabled: true, nextRun: this.now(), failures: 0, lastChecked: null, resultCount: null, outcome: "unchecked"}]);
+    this.save([...this.entries, {id: randomUuid(), query, enabled: true, nextRun: this.now(), failures: 0, lastChecked: null, resultCount: null, outcome: "unchecked"}]);
   }
   enable(id: string, enabled: boolean) {
     this.save(this.entries.map(e => e.id === id ? {...e, enabled} : e));

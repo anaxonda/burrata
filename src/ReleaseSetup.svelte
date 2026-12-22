@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { randomUuid } from "./lib/uuid";
   import SettingsDisclosure from "./SettingsDisclosure.svelte";
   import type { Snippet } from "svelte";
   import InfoPopover from "./InfoPopover.svelte";
@@ -155,7 +156,7 @@
     message = channel === "stable" ? "Checking for a stable yt-dlp update…" : "Installing the latest yt-dlp nightly…";
     let unlisten: (() => void) | undefined;
     try {
-      const operationId = crypto.randomUUID();
+      const operationId = randomUuid();
       unlisten = await listen<{ operationId: string; progress: UpdateProgress }>("youtube-support-update-progress", ({ payload }) => {
         if (payload.operationId !== operationId) return;
         updateProgress = payload.progress;

@@ -46,3 +46,14 @@ describe("randomUuid", () => {
     expect(() => randomUuid()).toThrow("Cryptographically secure random number generation is unavailable");
   });
 });
+
+// The guest page is served over plain HTTP on the local network, where crypto.randomUUID does not exist:
+// a direct call throws there. randomUuid() is the one place that may use it.
+it("has no direct crypto.randomUUID use outside lib/uuid.ts", () => {
+  const sources = import.meta.glob(["../**/*.{ts,svelte}", "!../**/*.test.ts", "!../__*__/**"], { query: "?raw", import: "default", eager: true }) as Record<string, string>;
+  expect(Object.keys(sources).length).toBeGreaterThan(100);
+  const offenders = Object.entries(sources)
+    .filter(([path, text]) => !path.endsWith("uuid.ts") && /crypto(\?)?\.randomUUID/.test(text))
+    .map(([path]) => path);
+  expect(offenders).toEqual([]);
+});

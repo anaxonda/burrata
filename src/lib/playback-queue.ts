@@ -1,3 +1,4 @@
+import { randomUuid } from "./uuid";
 import type { Track } from "./types";
 import type { LoudnessResourceIdentity } from "./loudness-normalization";
 import { sortTracks, type SortDirection, type TrackSortField } from "./track-sort";
@@ -61,7 +62,7 @@ function trackMatchesAlbumMember(track: Track, resource: LoudnessResourceIdentit
 function newEntryId(used: Set<string>): string {
   for (let attempt = 0; attempt < 8; attempt++) {
     let candidate = "";
-    try { candidate = globalThis.crypto?.randomUUID?.() ?? ""; } catch { /* Older WebViews may not expose crypto here. */ }
+    try { candidate = randomUuid(); } catch { /* Older WebViews may not expose crypto here. */ }
     if (!candidate) {
       fallbackEntrySequence++;
       candidate = `queue-entry-${Date.now().toString(36)}-${fallbackEntrySequence.toString(36)}-${Math.random().toString(36).slice(2)}`;

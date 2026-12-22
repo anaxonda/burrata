@@ -2723,7 +2723,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
     return {queue,entryIds,...page,revision:`${queueProjectionRevision(queue,entryIds)}:${page.offset}:${page.total}:${page.limit}`,sourceKey:JSON.stringify([page,queueTracks.map(queueRadioSeedKey)])};
   });
   const automationPlaybackPublisher = createAutomationPlaybackPublisher(
-    globalThis.crypto?.randomUUID?.() ?? "page-" + Date.now().toString(36) + "-" + Math.random().toString(36).slice(2),
+    randomUuid(),
   );
   let autoQueueRadio = $state(false), queueRadioPreferenceReady = $state(false);
   let nativePlaybackStatus = $state("idle"), nativePlaybackGeneration = $state(0), nativeNaturalQueueEnd = $state(false), nativeEngineEnabled = $state(false);
@@ -11926,7 +11926,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
     (waveformEnabled && (playbarLayout !== "narrow" || phoneNowPlaying)) ||
     (npGridBar && showFullNowPlaying && !phonePanel) ||
     (showFullNowPlaying && (npBeatPulse !== "off" || npBeatRing !== "off"))));
-  const waveformDemand = createWaveformDemand({ clientId: globalThis.crypto?.randomUUID?.() ?? "page-" + Date.now().toString(36) + Math.random().toString(36).slice(2), send: (active, clientId) => call("set_waveform_demand", { active, clientId }) });
+  const waveformDemand = createWaveformDemand({ clientId: randomUuid(), send: (active, clientId) => call("set_waveform_demand", { active, clientId }) });
   $effect(() => { waveformDemand.set(waveformDemandWanted); });
   onDestroy(() => waveformDemand.dispose());
   const npGridMode = $derived(npGridBar && showFullNowPlaying && Boolean(playingTrack) && !phonePanel);

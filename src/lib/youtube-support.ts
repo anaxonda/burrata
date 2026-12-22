@@ -1,3 +1,4 @@
+import { randomUuid } from "./uuid";
 /** Shape of the backend `youtube_support_status` / `youtube-support-state` payload (fields used by the UI). */
 export interface YoutubeSupportStatus {
   activeVersion: string | null;
@@ -72,7 +73,7 @@ const EXTERNAL_YTDLP = /externally managed/i;
  * The backend verifies checksums, probes the new build and rolls back on failure.
  */
 export async function updateYoutubeSupport(deps: YoutubeUpdateDeps): Promise<YoutubeUpdateOutcome> {
-  const operationId = (deps.newOperationId ?? (() => crypto.randomUUID()))();
+  const operationId = (deps.newOperationId ?? randomUuid)();
   let unlisten: (() => void) | undefined;
   try {
     unlisten = await deps.listen<{ operationId: string; progress: YoutubeUpdateProgress }>("youtube-support-update-progress", ({ payload }) => {

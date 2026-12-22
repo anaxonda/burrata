@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { copyText } from "./lib/copy-text";
   import type { Snippet } from "svelte";
   import { call } from "./lib/api";
 
@@ -24,7 +25,7 @@
   /** The address guests type: with `#guest` once ordinary LAN guests are allowed (Party links carry their own code). */
   const guestLink = $derived(vis?.running.guestHttp ? `http://${vis.running.guestHttp}${vis.guestHttp.allowOrdinaryGuests ? "/#guest" : ""}` : "");
   async function copyGuestLink() {
-    try { await navigator.clipboard.writeText(guestLink); notice = "Guest link copied."; } catch { error = "Could not copy the link."; }
+    try { await copyText(guestLink); notice = "Guest link copied."; } catch { error = "Could not copy the link."; }
   }
 
   async function load(): Promise<void> {

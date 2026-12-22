@@ -163,6 +163,8 @@ export function fullStreamAnalysisOutcome(
 }
 
 export async function streamSourceIdentitySha256(provider: string, sourceId: string): Promise<string> {
+  // A plain-HTTP page has no crypto.subtle: no identity, so no cached analysis is accepted.
+  if (!globalThis.crypto?.subtle) return "";
   const input = new TextEncoder().encode(`${provider}\n${sourceId.trim()}`);
   const hash = await crypto.subtle.digest("SHA-256", input);
   return [...new Uint8Array(hash)].map(value => value.toString(16).padStart(2, "0")).join("");

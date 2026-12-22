@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { copyText } from "./lib/copy-text";
   import { untrack } from "svelte";
   import { call } from "./lib/api";
   import PartyHat from "./PartyHat.svelte";
@@ -16,7 +17,7 @@
   async function copyLink() {
     if (!invite?.link || expired) return;
     try {
-      await navigator.clipboard.writeText(invite.link);
+      await copyText(invite.link);
       copyStatus = "Copied";
     } catch { copyStatus = "Copy the link above."; }
   }

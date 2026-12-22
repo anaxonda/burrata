@@ -1,3 +1,4 @@
+import { randomUuid } from "./uuid";
 import type { NativePlaybackSnapshot, Track, Candidate, PlaybackTransition } from "./types";
 import type { LoudnessResourceIdentity } from "./loudness-normalization";
 import { classifyPlaybackFailure, type PlaybackFailure } from "./playback-failure";
@@ -12,7 +13,7 @@ export function nativeSnapshotFailure(snapshot: Pick<NativePlaybackSnapshot, "st
 
 export interface PlaybackOperationTrace { operationId: string; clientStartedAtMs: number }
 export function playbackOperationTrace(): PlaybackOperationTrace {
-  return {operationId:crypto.randomUUID(),clientStartedAtMs:performance.timeOrigin+performance.now()};
+  return {operationId:randomUuid(),clientStartedAtMs:performance.timeOrigin+performance.now()};
 }
 export type NativeCommand = NativeCommandPayload & Partial<PlaybackOperationTrace>;
 /** Playlist the list being played came from, with each row's 0-based playlist position (null if unknown). */
