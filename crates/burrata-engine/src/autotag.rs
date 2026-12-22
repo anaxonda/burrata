@@ -745,6 +745,10 @@ impl AutoTagger {
             );
         }
         let _library_write = self.store.try_library_write()?;
+        if let Some(error) = fail_if_file_missing(job, &asset.path) {
+            self.persist(job)?;
+            return Err(error);
+        }
         verify_asset_bytes(asset)?;
         let _permit = self.workers.acquire().await.map_err(|e| e.to_string())?;
         job.status = "matching".into();
@@ -2519,6 +2523,20 @@ fn queued_job_allowed(store: &Store, explicit_revalidation: bool) -> bool {
     explicit_revalidation || !restore_work_policy::is_paused(store, AutomaticWorkKind::AssetAutotag)
 }
 
+/// A job whose file is gone cannot succeed: it fails for good. Left in "retry" with a past
+/// attempt time, the worker would schedule it again at once, over and over.
+fn fail_if_file_missing(job: &mut AutoTagJob, path: &str) -> Option<String> {
+    let error = std::fs::symlink_metadata(path)
+        .err()
+        .filter(|error| error.kind() == std::io::ErrorKind::NotFound)?
+        .to_string();
+    job.status = "failed".into();
+    job.next_attempt_at = None;
+    job.message = Some(error.clone());
+    job.updated_at = chrono::Utc::now().to_rfc3339();
+    Some(error)
+}
+
 fn verify_asset_bytes(asset: &LocalAsset) -> Result<(), String> {
     let path = std::path::Path::new(&asset.path);
     let metadata = std::fs::symlink_metadata(path).map_err(|error| error.to_string())?;
@@ -3189,6 +3207,21 @@ mod tests {
             excerpt_only: false,
             updated_at: "2026-01-01T00:00:00Z".into(),
         }
+    }
+
+    #[test]
+    fn a_missing_file_fails_the_job_without_another_attempt() {
+        let folder = tempfile::tempdir().unwrap();
+        let file = folder.path().join("track.opus");
+        std::fs::write(&file, b"audio").unwrap();
+        let mut job = persisted_job("hash-1", "retry");
+        job.next_attempt_at = Some("2026-01-01T00:00:00Z".into());
+        assert!(fail_if_file_missing(&mut job, file.to_str().unwrap()).is_none());
+        assert_eq!(job.status, "retry");
+        std::fs::remove_file(&file).unwrap();
+        assert!(fail_if_file_missing(&mut job, file.to_str().unwrap()).is_some());
+        assert_eq!(job.status, "failed");
+        assert_eq!(job.next_attempt_at, None);
     }
 
     #[test]
