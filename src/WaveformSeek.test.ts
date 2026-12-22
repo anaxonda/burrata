@@ -292,3 +292,11 @@ describe("WaveformSeek", () => {
     expect(target.querySelector('[aria-label="Playback position"]')).not.toBeNull();
   });
 });
+
+describe("WaveformSeek width", () => {
+  it("does not let the drawn canvas width hold the player bar wide", async () => {
+    // jsdom has no layout: the containment that lets the bar shrink below the canvas is checked at its source.
+    const source = (await import("./WaveformSeek.svelte?raw")).default as string;
+    expect(source).toMatch(/\.waveform-seek\{[^}]*contain:inline-size/);
+  });
+});
