@@ -195,6 +195,8 @@
     {#if artworkMode !== "set" && detectedArtworkUrl}
       <img class="artwork-ambient detected-ambient" src={detectedArtworkUrl} alt="" aria-hidden="true" loading="lazy" decoding="async" />
     {/if}
+    <!-- The record's drop shadow is its own still layer: on the disc it would turn with it. -->
+    {#if artworkStyle === "record" && !(artworkMode === "both" && detectedArtworkUrl)}<div class="record-shadow" aria-hidden="true"></div>{/if}
     <div class="hero-art" bind:this={discEl} class:record={artworkStyle === "record"} class:both-art={artworkMode === "both" && Boolean(detectedArtworkUrl)} class:full-artwork={showFullArtwork} class:label-cover={artworkStyle === "record" && recordLabel === "cover"}>
       {#if showSetArtwork}
         <ArtworkImage urls={highResArtworkSources([verifiedReleaseCover, artworkUrl, artworkTrack.artworkUrl, fallbackArtworkUrl])} upgradeCandidates={verifiedReleaseCover ? [] : fullscreenArtworkUpgradeCandidates(sourceArtworkUrl ? {...artworkTrack, artworkUrl:sourceArtworkUrl} : artworkTrack)} ambient rejectPlaceholder fillFrame fit={showFullArtwork ? "contain" : "cover"} generated={artworkTrack.provider === "radio" ? { title: artworkTrack.title, album: artworkTrack.title } : artworkTrack} logo={stationLogo} generatedText={false} label={artworkStyle === "record"} />
@@ -342,7 +344,9 @@
   :global(.app-shell.light) .np-backdrop { background: color-mix(in srgb, var(--base, #d8d4d8) 22%, #fff); }
   :global(.app-shell.light) .np-backdrop-crop { width: calc(max(100vw, 100dvh) * 1.3); height: calc(max(100vw, 100dvh) * 1.3); }
   /* Vinyl sheen: fixed light that stays put while the disc turns (it is a sibling of the rotating disc), groove texture and rim shadow. */
-  .hero-art, .record-sheen { grid-area: 1 / 1; }
+  .hero-art, .record-sheen, .record-shadow { grid-area: 1 / 1; }
+  .record-shadow { width: min(100%, 1000px, var(--cover-height)); aspect-ratio: 1; border-radius: 50%; pointer-events: none; place-self: center; box-shadow: 0 18px 60px #0006; }
+  :global(.app-shell.light) .record-shadow { box-shadow: 0 2px 20px rgba(60, 30, 70, .2); }
   .record-sheen { z-index: 1; width: min(100%, 1000px, var(--cover-height)); aspect-ratio: 1; border-radius: 50%; pointer-events: none; place-self: center;
     background:
       conic-gradient(from 28deg, transparent 0 5%, rgba(255,255,255,.16) 10%, transparent 17%, transparent 50%, rgba(255,255,255,.11) 60%, transparent 68%),
@@ -364,7 +368,7 @@
   .np-backdrop { contain: strict; }
   .artwork-stage { background: transparent; }
   /* Spinning record: the cover is the label of a vinyl disc that turns while playing (GPU rotate; paused keeps the angle). */
-  .hero-art.record { border-radius: 50%; overflow: hidden; box-shadow: 0 18px 60px #0006; position: relative; background:
+  .hero-art.record { border-radius: 50%; overflow: hidden; box-shadow: none; position: relative; background:
     radial-gradient(circle, #0000 0 33%, #000 33.5% 34%, transparent 34.5%),
     repeating-radial-gradient(circle, #1a1a1a 0 2px, #0c0c0c 2px 4px);
     will-change: transform; }

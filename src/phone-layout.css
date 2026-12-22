@@ -749,7 +749,7 @@ html:has(.app-shell.phone) { -webkit-text-size-adjust: 100%; text-size-adjust: 1
   .app-shell.phone .now-playing-view { position: fixed; top: 0; left: 0; width: var(--np-left); height: 100dvh; z-index: 58; }
   .app-shell.phone .now-playing-view .artwork-stage { box-sizing: border-box; height: 100%; padding: 8px 12px 8px calc(12px + var(--sai-left)); display: grid; place-items: center; }
   /* The record's dark rim shadow reaches ~20 px beyond the disc: leave room so the view edge never slices it. */
-  .app-shell.phone .now-playing-view .hero-art.record, .app-shell.phone .now-playing-view .record-sheen { width: min(100%, calc(var(--cover-height) - 24px)); }
+  .app-shell.phone .now-playing-view .hero-art.record, .app-shell.phone .now-playing-view .record-sheen, .app-shell.phone .now-playing-view .record-shadow { width: min(100%, calc(var(--cover-height) - 24px)); }
   .app-shell.phone.phone-np > footer.player { top: var(--np-stage); right: auto; width: var(--np-left); padding-left: 8px; padding-right: 8px; }
   .app-shell.phone.phone-np .phone-player-tabs { inset: var(--sai-top) 0 0 var(--np-left); height: auto; }
   /* Cover state: the right column holds the controls, never an empty panel. */

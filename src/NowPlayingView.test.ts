@@ -223,3 +223,9 @@ it("draws the no-artwork cover without text (title and artist are shown beside i
   const src = decodeURIComponent((document.querySelector(".hero-art img.generated-cover") as HTMLImageElement).src);
   expect(src).not.toContain("<text");
 });
+
+it("casts the record's shadow from a still layer beside the turning disc", async () => {
+  setup({ artworkStyle: "record" }); await tick();
+  const shadow = document.querySelector(".record-shadow")!;
+  expect(shadow.parentElement).toBe(document.querySelector(".hero-art.record")!.parentElement);
+});
