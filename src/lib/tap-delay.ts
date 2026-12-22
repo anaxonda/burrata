@@ -56,10 +56,35 @@ export function periodicBeats(startMs: number, periodMs: number): (t: number) =>
   return (t) => startMs + Math.round((t - startMs) / periodMs) * periodMs;
 }
 
-/** The click track: how many clicks, how far apart (1 s leaves +-0.5 s around the prior) and the lead-in. */
-export const CLICK_COUNT = 16;
-export const CLICK_PERIOD_MS = 1000;
+/**
+ * The click track: two steady runs at different speeds. One speed alone repeats, so a 2 s AirPlay delay would look like no
+ * delay at all; only the true delay fits both runs (within the 3 s a delay may have). Each run stays steady so that people can tap along.
+ */
+export const CLICK_RUNS = [{ count: 8, periodMs: 1000 }, { count: 10, periodMs: 780 }] as const;
+export const CLICK_OFFSETS_MS: readonly number[] = CLICK_RUNS.flatMap(({ count, periodMs }) => Array<number>(count).fill(periodMs))
+  .reduce<number[]>((at, gap) => [...at, at[at.length - 1]! + gap], [0]).slice(0, -1);
 export const CLICK_LEAD_MS = 1500;
+
+/** Output delay from taps along with the click track that started at `startMs`. Needs no earlier value for this output. */
+export function estimateClickDelay(taps: number[], startMs: number): TapResult {
+  const clicks = CLICK_OFFSETS_MS.map((offset) => startMs + offset);
+  const nearest = (t: number) => clicks.reduce((best, click) => (Math.abs(click - t) < Math.abs(best - t) ? click : best));
+  const total = taps.length, uneven: TapResult = { ok: false, message: TAP_UNEVEN_MESSAGE, kept: 0, total };
+  if (total < MIN_KEPT_TAPS) return uneven;
+  // Mean misfit per candidate, capped so that a few slips (or a late change of speed) cannot decide it.
+  const fits: { delay: number; misfit: number }[] = [];
+  for (let delay = 0; delay <= 3000; delay += 10) {
+    const misfit = taps.reduce((sum, t) => {
+      const heard = t + TAP_ANTICIPATION_MS - delay;
+      return sum + Math.min(150, Math.abs(heard - nearest(heard)));
+    }, 0) / total;
+    fits.push({ delay, misfit });
+  }
+  const best = fits.reduce((a, b) => (b.misfit < a.misfit ? b : a));
+  // Taps along with one run only fit several delays equally well: say so instead of guessing.
+  if (fits.some((f) => Math.abs(f.delay - best.delay) > 150 && f.misfit < best.misfit + 15)) return uneven;
+  return estimateTapDelay(taps, nearest, CLICK_RUNS[1].periodMs, best.delay);
+}
 
 /**
  * Play the click track through the browser/webview audio output. Resolves with the wall-clock time (performance.now) of
@@ -69,8 +94,8 @@ export function playClickTrack(ctx: AudioContext): { startMs: number; stop: () =
   const startAt = ctx.currentTime + CLICK_LEAD_MS / 1000;
   const startMs = performance.now() + CLICK_LEAD_MS;
   const nodes: OscillatorNode[] = [];
-  for (let i = 0; i < CLICK_COUNT; i++) {
-    const t = startAt + (i * CLICK_PERIOD_MS) / 1000;
+  for (const [i, offset] of CLICK_OFFSETS_MS.entries()) {
+    const t = startAt + offset / 1000;
     const osc = ctx.createOscillator(), gain = ctx.createGain();
     osc.frequency.value = i % 4 === 0 ? 1600 : 1100;
     gain.gain.setValueAtTime(0.0001, t);

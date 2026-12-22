@@ -482,7 +482,7 @@ import { ObservedWaveformCache, prepareObservedWaveformBinding, type PreparedObs
   import { activeWebAudio } from "./lib/web-playback";
   import { setAndroidDisplay } from "./lib/android-bridge";
   import { androidOutputRoute, ensureAndroidMic } from "./lib/android-output";
-  import { estimateTapDelay, periodicBeats, playClickTrack, CLICK_PERIOD_MS, TAPS_WANTED, type MeasureMethod } from "./lib/tap-delay";
+  import { estimateTapDelay, estimateClickDelay, playClickTrack, TAPS_WANTED, type MeasureMethod } from "./lib/tap-delay";
   import TapDelayOverlay from "./TapDelayOverlay.svelte";
   import OutputDelayControl from "./OutputDelayControl.svelte";
   import { loadNpAppearance, artworkBackgroundKey, artworkStyleKey, spinSpeedKey, parseSpinSpeed, backgroundMovementKey, parseBackgroundMovement, sideBySideKey, parseSideBySide, sideBySideActive, type BackgroundMovement, spinRpm, spinSecondsWith, spinMultiplierKey, parseSpinMultiplier, trackTempo, type SpinSpeed, beatEffectKey, parseBeatStrength, type BeatStrength, beatLatencyKey, parseBeatLatency, BEAT_LATENCY_LIMIT_MS, parseGridPlacement, parseGridVertical, gridVerticalKey, type GridPlacement, type GridVertical } from "./lib/np-appearance";
@@ -1500,8 +1500,8 @@ import { radioMarking } from "./lib/radio-marking.svelte";
   }
   function finishTap() {
     const session = tapSession; const nearest = tapNearest;
-    if (!session || !nearest) return;
-    const result = estimateTapDelay(tapTimes, nearest, tapPeriod, tapPrior);
+    if (!session || (session.mode === "beat" && !nearest)) return;
+    const result = session.mode === "clicks" ? estimateClickDelay(tapTimes, tapFirstAt) : estimateTapDelay(tapTimes, nearest!, tapPeriod, tapPrior);
     if (!result.ok) { tapTimes = []; tapSession = { ...session, count: 0, error: result.message, waiting: false }; if (session.mode === "clicks") endTap(); return; }
     const method: MeasureMethod = session.mode === "beat" ? "tap-beat" : "tap-clicks";
     endTap();
@@ -1532,12 +1532,12 @@ import { radioMarking } from "./lib/radio-marking.svelte";
     if (tapResume) await nativeCommand({ action: "pause" });
     try { await ctx.resume(); } catch {}
     const clicks = playClickTrack(ctx);
-    tapNearest = periodicBeats(clicks.startMs, CLICK_PERIOD_MS); tapPeriod = CLICK_PERIOD_MS;
-    tapPrior = outputDelay ? recordDeviceDelayMs(outputDelay) : 0; tapFirstAt = clicks.startMs + tapPrior;
+    // The saved delay may be wrong or missing, so nothing here depends on it.
+    tapFirstAt = clicks.startMs;
     tapStopClicks = clicks.stop;
     tapSession = { mode: "clicks", count: 0, waiting: true, error: "" };
-    setTimeout(() => { if (tapSession?.mode === "clicks") tapSession = { ...tapSession, waiting: false }; }, Math.max(0, clicks.startMs + tapPrior - 400 - performance.now()));
-    void clicks.done.then(() => setTimeout(() => { if (tapSession?.mode === "clicks") finishTap(); }, tapPrior + 800));
+    setTimeout(() => { if (tapSession?.mode === "clicks") tapSession = { ...tapSession, waiting: false }; }, Math.max(0, clicks.startMs - 400 - performance.now()));
+    void clicks.done.then(() => setTimeout(() => { if (tapSession?.mode === "clicks") finishTap(); }, 3300));
   }
   const outputDelayControlProps = $derived({
     record: outputDelay, busy: outputDelayBusy, pending: outputDelayPending, error: outputDelayError, measureNote: outputDelayMeasureNote, tapBeatNote, onTapBeat: startTapBeat, onTapClicks: () => void startTapClicks(),

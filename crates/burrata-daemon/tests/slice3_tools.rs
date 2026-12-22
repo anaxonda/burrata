@@ -292,7 +292,7 @@ async fn missing_files_locate_and_forget() {
         h.full("remove_missing_track_file_record", forget)
             .await
             .unwrap_err(),
-        "OPERATION_FAILED"
+        "NOT_FOUND" // its last file is forgotten, so the track is gone too
     );
 
     // delete_track_file: two steps with a confirmation token, removes the file and its record.
