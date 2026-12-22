@@ -183,7 +183,7 @@
   .share-indicator-button[data-state="party"] { --share-colour: #e879f9; }
   .share-indicator-text { font-size: 0.75rem; }
   .share-indicator-button:hover { opacity: 1; }
-  :global(footer.player > .now-playing > .share-indicator-button[data-place="inline"]) { position: static !important; order: 2; flex: none; margin-left: 6px; }
+  :global(footer.player > .now-playing > .share-indicator-button[data-place="inline"]) { position: relative !important; order: 2; flex: none; margin-left: 6px; }
   .party-toasts { position: fixed; right: 1rem; bottom: 1rem; z-index: 300; display: grid; gap: 0.4rem; }
   .party-toast { padding: 0.5rem 0.8rem; border-radius: 8px; background: var(--panel, #1c1c1c); color: var(--text, #eee); border: 1px solid #e879f9; font-size: 0.85rem; box-shadow: 0 6px 20px rgba(0,0,0,.4); }
 </style>
