@@ -96,7 +96,7 @@ export interface LibraryBrowserState {
   entitySource: string;
   entityAddedFrom?: string;
   entityYear: string;
-  entitySort: 'name' | 'artist' | 'year' | 'source' | 'tracks';
+  entitySort: 'name' | 'artist' | 'year' | 'source' | 'tracks' | 'dateAdded' | 'lastPlayed' | 'myPlays';
   entityDescending: boolean;
   artistGrouping: LibraryArtistGrouping;
   artistLayout: LibraryEntityLayout;

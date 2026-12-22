@@ -7244,8 +7244,17 @@ async fn redownload_legacy_chapters(
 #[tauri::command]
 async fn list_collections(
     state: State<'_, AppState>,
+    sort_field: Option<String>,
+    direction: Option<String>,
 ) -> Result<Vec<storage::device_sync::PlaylistCollectionView>> {
-    service_typed(&state, "list_collections", serde_json::json!({})).await
+    let mut arguments = serde_json::json!({});
+    if let Some(sort_field) = sort_field {
+        arguments["sortField"] = serde_json::Value::String(sort_field);
+    }
+    if let Some(direction) = direction {
+        arguments["direction"] = serde_json::Value::String(direction);
+    }
+    service_typed(&state, "list_collections", arguments).await
 }
 #[tauri::command]
 async fn list_deleted_collections(state: State<'_, AppState>) -> Result<serde_json::Value> {
@@ -10092,6 +10101,7 @@ pub fn run() {
                 &dir.join("playback-history.sqlite"),
                 store.library_write_barrier(),
             ).map_err(std::io::Error::other)?);
+            store.set_play_stats_source(history.clone());
             let mut diagnostics=Vec::new();
             if let Err(error) = backup_manager::finalize_pending_restore(&dir) {
                 diagnostics.push(format!("Restore cleanup needs review: {error}"));

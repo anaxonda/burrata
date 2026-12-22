@@ -1,5 +1,6 @@
 //! Durable library saves and a rebuildable projection of saved track membership.
 //! Triggers invalidate the projection for every writer, including restore/import.
+use super::play_stats::{self, is_listening_sort};
 use super::*;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -2019,6 +2020,11 @@ impl Store {
         limit: usize,
         offset: usize,
     ) -> Result<LibraryTrackPage> {
+        let play_stats = if is_listening_sort(sort) {
+            self.play_stats_snapshot()?
+        } else {
+            Vec::new()
+        };
         let conn = self.lock_connection()?;
         refresh(self.hooks.as_ref(), &conn)?;
         let family_ids = album_family_listing_ids(self.hooks.as_ref(), &conn, listing_id)?;
@@ -2086,7 +2092,22 @@ impl Store {
                 && min_duration.is_none_or(|minimum| duration.is_some_and(|value| value >= minimum))
                 && max_duration.is_none_or(|maximum| duration.is_some_and(|value| value <= maximum))
         });
+        let listening = listening_values(&conn, sort, &play_stats, &family_ids)?;
+        let text_order = crate::track_sort_text::collator()?;
         tracks.sort_by(|left, right| {
+            if let Some(values) = &listening {
+                // Never played last in both directions, then by title.
+                let ordering = match (values.get(&left.id), values.get(&right.id)) {
+                    (Some(a), Some(b)) if descending => b.total_cmp(a),
+                    (Some(a), Some(b)) => a.total_cmp(b),
+                    (Some(_), None) => std::cmp::Ordering::Less,
+                    (None, Some(_)) => std::cmp::Ordering::Greater,
+                    (None, None) => std::cmp::Ordering::Equal,
+                };
+                return ordering
+                    .then_with(|| text_order.compare(&left.title, &right.title))
+                    .then_with(|| left.id.cmp(&right.id));
+            }
             let ordering = match sort {
                 "title" => normalized(&left.title).cmp(&normalized(&right.title)),
                 "artist" => normalized(&left.artist).cmp(&normalized(&right.artist)),
@@ -2185,8 +2206,17 @@ impl Store {
         if !matches!(kind, "artist" | "album") {
             return Err("Unknown library entity kind".into());
         }
+        let listening_sort = is_listening_sort(sort);
+        let play_stats = if listening_sort {
+            self.play_stats_snapshot()?
+        } else {
+            Vec::new()
+        };
         let conn = self.lock_connection()?;
         refresh_or_serve_previous(self.hooks.as_ref(), &conn)?;
+        if listening_sort {
+            play_stats::materialize(&conn, &play_stats)?;
+        }
         let artist_id = artist_id
             .map(|id| -> Result<String> {
                 let artist_refs = canonical_refs(&conn, "artist")?;
@@ -2280,14 +2310,40 @@ impl Store {
         } else {
             "(SELECT COUNT(*) FROM library_artist_albums membership WHERE membership.artist_id=e.id)"
         };
+        // A song counts once per album or artist, however many listings of it they hold.
+        let entity_plays = |aggregate: &str| {
+            format!("(SELECT {aggregate} FROM temp.page_play_stats WHERE recording_id IN (SELECT l.recording_id FROM library_entity_tracks t JOIN catalog_listings l ON l.id=t.listing_id WHERE t.entity_id=e.id))")
+        };
+        let last_played = entity_plays("MAX(last_played)");
+        let my_plays = entity_plays("SUM(plays)");
+        // "Date added" of an album or artist is that of its newest added song.
+        let newest_added = {
+            let metadata = "CASE WHEN r.manual_metadata='{}' THEN l.metadata ELSE json_patch(l.metadata,r.manual_metadata) END";
+            let added = crate::track_sort_sql::expression("dateAdded", metadata)
+                .ok_or("Date added cannot be sorted")?;
+            let saved = if source == Some("__saved__") {
+                " AND l.in_library=1"
+            } else {
+                ""
+            };
+            format!("(SELECT MAX({added}) FROM library_entity_tracks t JOIN catalog_listings l ON l.id=t.listing_id JOIN recordings r ON r.id=l.recording_id WHERE t.entity_id=e.id{saved})")
+        };
         let order = match sort {
+            "lastPlayed" => last_played.as_str(),
+            "myPlays" => my_plays.as_str(),
+            "dateAdded" => newest_added.as_str(),
             "artist" => "COALESCE(json_extract(e.payload,'$.artist'),'') COLLATE TRACK_TEXT",
             "year" => "release_date_iso(json_extract(e.payload,'$.releaseDate'))",
             "source" => &sort_source,
             "tracks" => &track_count,
             _ => "COALESCE(json_extract(e.payload,'$.name'),'') COLLATE TRACK_TEXT",
         };
-        let direction = if descending { "DESC" } else { "ASC" };
+        let direction = match (descending, sort) {
+            (true, "lastPlayed" | "myPlays" | "dateAdded") => "DESC NULLS LAST",
+            (false, "lastPlayed" | "myPlays" | "dateAdded") => "ASC NULLS LAST",
+            (true, _) => "DESC",
+            (false, _) => "ASC",
+        };
         let total = conn
             .query_row(
                 &format!("SELECT COUNT(*) FROM library_entities e WHERE {filter}"),
@@ -2327,6 +2383,9 @@ impl Store {
             e.album_count = albums;
             e.saved_track_ids.clear();
             items.push(e);
+        }
+        if listening_sort {
+            play_stats::clear(&conn)?;
         }
         Ok(LibraryEntityPage { items, total })
     }
@@ -2437,8 +2496,17 @@ impl Store {
         } else {
             None
         };
+        let listening_sort = play_stats::recording_sort_sql(sort, "l.recording_id");
+        let play_stats = if listening_sort.is_some() {
+            self.play_stats_snapshot()?
+        } else {
+            Vec::new()
+        };
         let conn = self.lock_connection()?;
         refresh_or_serve_previous(self.hooks.as_ref(), &conn)?;
+        if listening_sort.is_some() {
+            play_stats::materialize(&conn, &play_stats)?;
+        }
         let kind = if id.starts_with("artist:") {
             "artist"
         } else {
@@ -2492,7 +2560,11 @@ impl Store {
             format!("unicode_lower(json_extract({metadata},'$.{column}'))")
         };
         let direction = if descending { "DESC" } else { "ASC" };
-        let mut stmt = conn.prepare(&format!("SELECT l.metadata,t.position,l.id {from} WHERE {filter} ORDER BY {expression} {direction},l.id LIMIT ?6 OFFSET ?7")).map_err(err)?;
+        let order = match &listening_sort {
+            Some(value) => format!("{value} {direction} NULLS LAST,json_extract({metadata},'$.title') COLLATE TRACK_TEXT"),
+            None => format!("{expression} {direction}"),
+        };
+        let mut stmt = conn.prepare(&format!("SELECT l.metadata,t.position,l.id {from} WHERE {filter} ORDER BY {order},l.id LIMIT ?6 OFFSET ?7")).map_err(err)?;
         let raws = stmt
             .query_map(
                 params![
@@ -2515,6 +2587,9 @@ impl Store {
             .map_err(err)?
             .collect::<rusqlite::Result<Vec<_>>>()
             .map_err(err)?;
+        if listening_sort.is_some() {
+            play_stats::clear(&conn)?;
+        }
         let identities = raws
             .iter()
             .map(|(_, position, id)| (*position, id.clone()))
@@ -4755,4 +4830,35 @@ mod tests {
         assert_eq!(tracks.total, 2);
         assert_eq!(tracks.tracks[0].title, "Zulu");
     }
+}
+
+/// Listening value per listing for a list sorted in Rust; `None` for other sorts.
+fn listening_values(
+    conn: &Connection,
+    sort: &str,
+    stats: &[play_stats::PlayStat],
+    listing_ids: &[String],
+) -> Result<Option<HashMap<String, f64>>> {
+    let Some(value) = play_stats::recording_sort_sql(sort, "l.recording_id") else {
+        return Ok(None);
+    };
+    play_stats::materialize(conn, stats)?;
+    let mut values = HashMap::new();
+    let mut statement = conn
+        .prepare(&format!(
+            "SELECT {value} FROM catalog_listings l WHERE l.id=?1"
+        ))
+        .map_err(err)?;
+    for id in listing_ids {
+        let played: Option<f64> = statement
+            .query_row([id], |row| row.get(0))
+            .optional()
+            .map_err(err)?
+            .flatten();
+        if let Some(played) = played {
+            values.insert(id.clone(), played);
+        }
+    }
+    play_stats::clear(conn)?;
+    Ok(Some(values))
 }

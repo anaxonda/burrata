@@ -391,9 +391,26 @@ pub(super) fn call<'a>(
                 let query = a.get("query").and_then(Value::as_str).unwrap_or("");
                 let limit = usize_arg(&a, "limit", 200)?.unwrap_or(50).max(1);
                 let offset = usize_arg(&a, "offset", 1_000_000)?.unwrap_or(0);
+                let sort = a.get("sortField").and_then(Value::as_str).unwrap_or("name");
+                // The listening sorts and "Date added" start newest first.
+                let descending = a
+                    .get("direction")
+                    .and_then(Value::as_str)
+                    .map_or(sort != "name", |direction| direction == "desc");
                 let page = ctx
                     .store
-                    .list_library_entities(kind, None, query, limit, offset)
+                    .list_library_entities_filtered(
+                        kind,
+                        None,
+                        query,
+                        None,
+                        None,
+                        sort,
+                        descending,
+                        limit,
+                        offset,
+                        Default::default(),
+                    )
                     .map_err(CommandError::failed)?;
                 serde_json::to_value(page)
                     .map_err(|error| CommandError::failed(error.to_string()))?

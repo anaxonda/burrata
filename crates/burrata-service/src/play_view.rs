@@ -108,7 +108,7 @@ pub fn expand_play_from_view(
                     "This playback view is too large to capture completely.",
                 ));
             }
-            let index = selected_occurrence(&entries, start_id, view.get("startIndex"))?;
+            let index = start_occurrence(&entries, start_id, view.get("startIndex"), sort_field)?;
             let lease = install_manifest(
                 store,
                 command,
@@ -132,7 +132,7 @@ pub fn expand_play_from_view(
             playlist_position: None,
         })
         .collect::<Vec<_>>();
-    let index = selected_occurrence(&entries, start_id, view.get("startIndex"))?;
+    let index = start_occurrence(&entries, start_id, view.get("startIndex"), sort_field)?;
     let tracks = tracks
         .into_iter()
         .map(|track| serde_json::to_value(track).unwrap_or_else(|_| json!({})))
@@ -140,6 +140,27 @@ pub fn expand_play_from_view(
     command["tracks"] = Value::Array(tracks);
     command["index"] = json!(index);
     Ok(None)
+}
+
+/// A play recorded since the list was loaded moves rows of a "Last played" or "My plays" view,
+/// so there the row the user chose is found again by id, nearest to where it was shown.
+fn start_occurrence(
+    entries: &[TrackPrefixEntry],
+    start_id: &str,
+    requested_index: Option<&Value>,
+    sort_field: Option<&str>,
+) -> Result<usize, CommandError> {
+    let exact = selected_occurrence(entries, start_id, requested_index);
+    if exact.is_ok() || !sort_field.is_some_and(burrata_store::storage::is_listening_sort) {
+        return exact;
+    }
+    let shown = requested_index.and_then(Value::as_u64).unwrap_or(0) as usize;
+    entries
+        .iter()
+        .enumerate()
+        .filter(|(_, entry)| entry.listing_id == start_id)
+        .min_by_key(|(index, _)| index.abs_diff(shown))
+        .map_or(exact, |(index, _)| Ok(index))
 }
 
 fn selected_occurrence(

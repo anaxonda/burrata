@@ -37,7 +37,7 @@ describe("list-filters", () => {
   it("describes active state and clears chips", () => {
     let s = chooseSort({ ...defaultState(spec), show: ["liked"], sources: ["spotify"] }, "plays");
     const chips = describeState(spec, s);
-    expect(chips.map(c => c.label)).toEqual(["Sorted: Plays ↓", "Liked", "Spotify"]);
+    expect(chips.map(c => c.label)).toEqual(["Sorted: Plays on service ↓", "Liked", "Spotify"]);
     expect(activeCount(spec, s)).toBe(3); expect(filterCount(spec, s)).toBe(2);
     s = chips[1].clear(s); expect(s.show).toEqual([]);
     expect(filterCount(spec, chooseSort(defaultState(spec), "title"))).toBe(0);

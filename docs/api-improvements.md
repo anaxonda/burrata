@@ -540,3 +540,10 @@ The API lacks a reason for an unsupported route or a size limit. It also cannot 
 ## Desktop Playlists tab (claude-playlists-tab, 2026-12-21)
 
 - [ui] `ui_navigate` cannot open the Library's Playlists tab: `libraryTab` accepts only tracks, artists, albums, works and bookmarks (`UI_LIBRARY_TABS`, `AUTOMATION_LIBRARY_TABS`).
+
+## Listening sorts (claude-sort-fields, 2026-12-22)
+
+- [api] History does not record which playlist a song was played from, so a playlist's "Last played" is the newest play of any of its songs (`list_playlists`/`list_collections` `sortField: "lastPlayed"`).
+- [api] Sorted listings do not return the values they sort by (newest play, own play count, date added of an album or artist).
+- [api] No time is recorded when a song is liked, so there is no "Date liked" sort.
+- [ui] `ui_navigate` and UI automation cannot choose a list's sort or direction.

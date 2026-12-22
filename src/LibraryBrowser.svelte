@@ -29,6 +29,7 @@
   import ListStatusLine from './ListStatusLine.svelte';
   import { defaultState, lengthBounds, presetFor, type ListFilterSpec, type ListFilterState } from './lib/list-filters';
   import { restoreSavedOnce, trackListSpec } from './lib/list-filter-bridge';
+  import { isListeningSort, LISTENING_SORTS } from './lib/listening-sort';
   import ListHeader from './ListHeader.svelte';
   import ListCount from './ListCount.svelte';
   import AlbumDetailView from './AlbumDetailView.svelte';
@@ -44,7 +45,9 @@
   import { groupLibraryEntities, initialLibraryBrowserState, LIBRARY_ORIGIN_OPTIONS, libraryOriginLabel, saveLibraryArtistGrouping, saveLibraryEntityLayouts, type LibraryArtistGrouping, type LibraryBrowserState, type LibraryEntity, type LibraryEntityGroup, type LibraryEntityPage } from './lib/library';
   import type { Track } from './lib/types';
   import type { LoudnessResourceIdentity } from './lib/loudness-normalization';
-  let { browserState, mobileListActions, mobileBack, libraryServers = { jellyfin: false, subsonic: false }, showCatalogProviderFilter = false, call, onNavigate, onStateChange, onBrowse, onPlay, onQueue, onDownload, onFavorite, onPlaylist, onArtist, onAlbum, onContext, onAddSelectedToPlaylist, onDownloadAlbum, onSearchAlbumSoulseek, onSearchAlbumYouTube, soulseekSearchAvailable = false, onAddAlbumToPlaylist, playingTrack, bufferingTrack, bufferingTrackId = '', playbackFailed = false, paused = false, showProviderCounts = true, onPlayBookmark, onSaveBookmark, onOpenComposerArtist, onOpenAlbumArtist }: {
+  let { browserState, mobileListActions, mobileBack, libraryServers = { jellyfin: false, subsonic: false }, showCatalogProviderFilter = false, call, onNavigate, onStateChange, onBrowse, onPlay, onQueue, onDownload, onFavorite, onPlaylist, onArtist, onAlbum, onContext, onAddSelectedToPlaylist, onDownloadAlbum, onSearchAlbumSoulseek, onSearchAlbumYouTube, soulseekSearchAvailable = false, onAddAlbumToPlaylist, playingTrack, bufferingTrack, bufferingTrackId = '', playbackFailed = false, paused = false, showProviderCounts = true, onPlayBookmark, onSaveBookmark, onOpenComposerArtist, onOpenAlbumArtist, listeningSorts = false }: {
+    /** Offer "Last played" and "My plays": the host's own views only, never a guest. */
+    listeningSorts?: boolean;
     mobileListActions?: Snippet;
     /** Phone: Back alone, for pages that open with a hero. */
     mobileBack?: Snippet;
@@ -457,11 +460,12 @@
   const headerListName = $derived(trackView ? 'saved tracks' : browserState.entity ? 'albums' : browserState.tab === 'artists' ? 'artists' : 'albums');
   // Sort & filter panel state. The page keeps its own variables (browserState); the panel reads and writes them here.
   const TRACK_SORTS = [{ id: 'sourceOrder', label: 'Disc / track order' }, { id: 'title' }, { id: 'artist' }, { id: 'album' }, { id: 'releaseDate', label: 'Release date' }, { id: 'duration' }];
-  const trackSpec: ListFilterSpec = { ...trackListSpec({ id: 'library-saved-tracks', sorts: TRACK_SORTS.map(sort => ({ id: sort.id, label: sort.label ?? sort.id[0]!.toUpperCase() + sort.id.slice(1) })), downloads: true, length: true, defaultSort: 'sourceOrder' }) };
-  const ENTITY_SORT_LABELS: Record<string, string> = { name: 'Name', artist: 'Artist', year: 'Year', source: 'Source', tracks: 'Saved tracks' };
+  const playSorts = $derived(listeningSorts ? LISTENING_SORTS : []);
+  const trackSpec: ListFilterSpec = $derived(trackListSpec({ id: 'library-saved-tracks', sorts: [...TRACK_SORTS.map(sort => ({ id: sort.id, label: sort.label ?? sort.id[0]!.toUpperCase() + sort.id.slice(1) })), ...playSorts.map(sort => ({ id: sort.id, label: sort.label! }))], downloads: true, length: true, defaultSort: 'sourceOrder' }));
+  const ENTITY_SORT_LABELS: Record<string, string> = { name: 'Name', artist: 'Artist', year: 'Year', source: 'Source', tracks: 'Saved tracks', dateAdded: 'Date added', lastPlayed: 'Last played', myPlays: 'My plays' };
   const entitySpec: ListFilterSpec = $derived({
     id: artistListView ? 'library-artists' : 'library-albums',
-    sorts: (artistListView ? ['name', 'source', 'tracks'] : ['name', 'artist', 'year', 'source', 'tracks']).map(id => ({ id, label: ENTITY_SORT_LABELS[id] })),
+    sorts: [...(artistListView ? ['name', 'source', 'tracks'] : ['name', 'artist', 'year', 'source', 'tracks']), 'dateAdded', ...playSorts.map(sort => sort.id)].map(id => ({ id, label: ENTITY_SORT_LABELS[id] })),
     defaultSort: 'name', defaultDir: 'asc', views: phone ? ['grid', 'list'] as const : undefined, defaultView: 'grid', gridCards: true,
     extras: [
       ...(artistListView ? [{ id: 'grouping', label: 'Artists', section: 'type' as const, none: 'individual', choices: [{ id: 'individual', label: 'Individual artists' }, { id: 'credited', label: 'Credited combinations' }] }] : []),
@@ -620,7 +624,7 @@
       onPlayAlbum={(items, resource) => onPlay(items[0]!, items, 0, resource)} onQueueAlbum={(items, resource) => onQueue(items, 'append', resource)}
       onDownloadAlbum={onDownloadAlbum} onSearchAlbumYouTube={onSearchAlbumYouTube ? () => onSearchAlbumYouTube?.(album) : undefined} onSearchAlbumSoulseek={() => onSearchAlbumSoulseek?.(album)} soulseekSearchAvailable={soulseekSearchAvailable}
       onAddAlbumToPlaylist={onAddAlbumToPlaylist}
-      filterValue={browserState.query} onFilterChange={query => change({ query })} sortValue={browserState.sort} sortOptions={[{ value: 'sourceOrder', label: 'Disc / track order' }, { value: 'title', label: 'Title' }, { value: 'artist', label: 'Artist' }, { value: 'album', label: 'Album' }, { value: 'releaseDate', label: 'Release date' }, { value: 'duration', label: 'Duration' }]} onSortChange={sort => change({ sort })}
+      filterValue={browserState.query} onFilterChange={query => change({ query })} sortValue={browserState.sort} sortOptions={[{ value: 'sourceOrder', label: 'Disc / track order' }, { value: 'title', label: 'Title' }, { value: 'artist', label: 'Artist' }, { value: 'album', label: 'Album' }, { value: 'releaseDate', label: 'Release date' }, { value: 'duration', label: 'Duration' }, ...playSorts.map(sort => ({ value: sort.id, label: sort.label! }))]} onSortChange={sort => change({ sort, ...(isListeningSort(sort) ? { descending: true } : {}) })}
       sortDirection={browserState.descending ? 'desc' : 'asc'} onDirectionChange={direction => change({ descending: direction === 'desc' })} availabilityValue={browserState.availability} availabilityOptions={[{ value: 'all', label: 'All recordings' }, { value: 'local', label: 'On this device' }, { value: 'not-local', label: 'Not on this device' }]} onAvailabilityChange={availability => change({ availability })}
       minDuration={browserState.minDuration} maxDuration={browserState.maxDuration} onDurationChange={(minDuration, maxDuration) => change({ minDuration, maxDuration })}
       trackListProps={{ tracks, position: (_, index) => index + 1, onPlay, onDownload, onFavorite, onPlaylist, onArtist, onAlbum, onContext, onAddSelectedToPlaylist, onQueue: track => onQueue([track], 'append'), onQueueSelected: items => onQueue(items, 'append'), onNext: track => onQueue([track], 'next'), playingTrack, bufferingTrack, bufferingTrackId, playbackFailed, paused, listLabel: 'Saved album tracks', selectionContext: `library:${album.id}` }}

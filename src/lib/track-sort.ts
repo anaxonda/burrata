@@ -128,6 +128,8 @@ function valueFor(track: Track, field: TrackSortField, index: number): string | 
     case "key": return keyValue(track.key);
     case "plays": return normalizeSortCount(first(provenance, ["plays", "playCount", "play_count"])) ?? normalizeSortCount(first(nested(provenance, "remoteCatalog"), ["plays", "playCount", "play_count"]));
     case "views": return normalizeSortCount(first(provenance, ["views", "viewCount", "view_count"])) ?? normalizeSortCount(first(nested(provenance, "remoteCatalog"), ["views", "viewCount", "view_count"]));
+    // Server-only sorts ("lastPlayed", "myPlays"): tracks here carry no value, so the order is kept.
+    default: return null;
   }
 }
 
