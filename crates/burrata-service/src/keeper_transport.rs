@@ -35,7 +35,6 @@ impl KeeperTransport {
             })?;
             return Ok(verified.identity_json());
         }
-        let args = host_args(which, operation, args);
         if !HttpVerifier::supports(which, operation, &args) {
             return Err(format!(
                 "UNSUPPORTED: {operation} is not available on this host yet"
@@ -46,18 +45,6 @@ impl KeeperTransport {
             .await
             .map_err(|e| format!("{}: {}", e.code, e.message))
     }
-}
-
-/// The shared callers send a page `limit` with `getPlaylist`. YouTube's
-/// continuation tokens fix the page size, so the Rust client takes none, and
-/// this host has no other worker to fall back to.
-fn host_args(provider: Provider, operation: &str, mut args: Value) -> Value {
-    if provider == Provider::Youtube && operation == "getPlaylist" {
-        if let Some(map) = args.as_object_mut() {
-            map.remove("limit");
-        }
-    }
-    args
 }
 
 #[async_trait::async_trait]
@@ -109,28 +96,5 @@ impl ProviderTransport for KeeperTransport {
             result = work => result,
             _ = watch => Err("Provider request was cancelled".into()),
         }
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn youtube_playlists_open_with_the_callers_page_limit() {
-        for limit in [30, 100] {
-            let args = serde_json::json!({"playlistId": "PL1234567890", "limit": limit});
-            let args = host_args(Provider::Youtube, "getPlaylist", args);
-            assert!(HttpVerifier::supports(
-                Provider::Youtube,
-                "getPlaylist",
-                &args
-            ));
-        }
-        let kept = serde_json::json!({"playlistId": "x", "limit": 30});
-        assert_eq!(
-            host_args(Provider::Spotify, "getPlaylist", kept.clone()),
-            kept
-        );
     }
 }

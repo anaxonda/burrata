@@ -70,7 +70,11 @@ impl ProviderOps {
             }
             (Provider::Spotify, "applySyncPreview" | "verifyVerificationPlaylist") => true,
             (Provider::Youtube, "listPlaylists") => only_keys(args, &["ownerId", "cursor"]),
-            (Provider::Youtube, "getPlaylist") => only_keys(args, &["playlistId", "cursor"]),
+            // The shared callers send a page `limit`; YouTube's continuation tokens fix the page
+            // size, so it is accepted and ignored.
+            (Provider::Youtube, "getPlaylist") => {
+                only_keys(args, &["playlistId", "limit", "cursor"])
+            }
             (Provider::Youtube, "applyPlaylistEdits") => true,
             (Provider::Youtube, "search") => only_keys(args, &["query", "kind", "limit", "cursor"]),
             _ => false,
@@ -264,6 +268,26 @@ impl ProviderOps {
                 }
                 .create_verification_playlist(account_id, intent)
                 .await
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Opening (30) and importing (100) a playlist send the same arguments for both providers.
+    #[test]
+    fn playlists_open_with_the_callers_page_limit() {
+        for provider in [Provider::Spotify, Provider::Youtube] {
+            for limit in [30, 100] {
+                let mut args = serde_json::json!({"playlistId": "PL1234567890", "limit": limit});
+                assert!(ProviderOps::supports(provider, "getPlaylist", &args));
+                args["cursor"] = "next".into();
+                assert!(ProviderOps::supports(provider, "getPlaylist", &args));
+                args["other"] = true.into();
+                assert!(!ProviderOps::supports(provider, "getPlaylist", &args));
             }
         }
     }
