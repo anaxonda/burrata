@@ -5205,14 +5205,16 @@ import { radioMarking } from "./lib/radio-marking.svelte";
     if (jobId) await call("cancel_local_waveform_analysis", { jobId }).catch(() => {});
     localWaveformAnalysisStatus = message;
   }
+  /** The seek bar and the beat grid both draw the whole local file, so either one asks for it. */
+  const localWaveformWanted = () => waveformEnabled || npGridBar && showFullNowPlaying;
   async function analyzeCurrentLocalWaveform() {
     const assetId = waveformLocalAssetId;
     const trackId = waveformTrackId;
     const generation = waveformGeneration;
-    if (!assetId || !trackId || generation === null || !waveformEnabled) return;
+    if (!assetId || !trackId || generation === null || !localWaveformWanted()) return;
     if (localWaveformAnalysisJobId) await cancelLocalWaveformAnalysis("Replacing previous waveform request…");
     const request = ++localWaveformAnalysisRequest;
-    const isCurrent = () => request === localWaveformAnalysisRequest && waveformEnabled && waveformLocalAssetId === assetId && waveformTrackId === trackId && waveformGeneration === generation;
+    const isCurrent = () => request === localWaveformAnalysisRequest && localWaveformWanted() && waveformLocalAssetId === assetId && waveformTrackId === trackId && waveformGeneration === generation;
     localWaveformAnalysisStatus = "Checking registered audio file…";
     try {
       const asset = await call<LocalAsset | null>("get_asset_by_id", { assetId });
@@ -5359,7 +5361,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
   });
   let automaticLocalWaveformOwner = "";
   $effect(() => {
-    const enabled = waveformEnabled, assetId = waveformLocalAssetId, trackId = waveformTrackId, generation = waveformGeneration;
+    const enabled = localWaveformWanted(), assetId = waveformLocalAssetId, trackId = waveformTrackId, generation = waveformGeneration;
     if (!enabled || !assetId || !trackId || generation === null) { automaticLocalWaveformOwner = ""; return; }
     if (!desktop() || paused) return;
     const owner = `${trackId}\u0000${assetId}\u0000${generation}`;
@@ -5371,7 +5373,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
     const owner = `${waveformTrackId ?? ""}\u0000${waveformLocalAssetId ?? ""}\u0000${waveformGeneration ?? ""}`;
     const jobId = localWaveformAnalysisJobId;
     const jobOwner = localWaveformAnalysisOwnerKey;
-    if (jobId && (!waveformEnabled || !waveformTrackId || !waveformLocalAssetId || waveformGeneration === null || owner !== jobOwner)) {
+    if (jobId && (!localWaveformWanted() || !waveformTrackId || !waveformLocalAssetId || waveformGeneration === null || owner !== jobOwner)) {
       void cancelLocalWaveformAnalysis();
     }
   });
@@ -5391,7 +5393,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
       localWaveformAnalysisStatus = "";
       return;
     }
-    if (!binding || !binding.fullTrack || !waveformEnabled || !trackId || !assetId || generation === null || localWaveformAnalysisJobId) return;
+    if (!binding || !binding.fullTrack || !localWaveformWanted() || !trackId || !assetId || generation === null || localWaveformAnalysisJobId) return;
     const alreadyBound = playbackWaveform?.source === "local-analysis" && playbackWaveform.trackId === trackId && playbackWaveform.generation === generation;
     if (alreadyBound || !previousOwner) return;
     const previousResource = previousOwner.split("\u0000").slice(0, 2).join("\u0000");
@@ -5404,7 +5406,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
 
     const request = ++localWaveformCacheRebindRequest;
     localWaveformCacheRebindOwnerKey = owner;
-    const isCurrent = () => request === localWaveformCacheRebindRequest && waveformEnabled && waveformTrackId === trackId &&
+    const isCurrent = () => request === localWaveformCacheRebindRequest && localWaveformWanted() && waveformTrackId === trackId &&
       waveformLocalAssetId === assetId && waveformGeneration === generation && true &&
       verifiedLocalWaveformBinding?.trackId === trackId && verifiedLocalWaveformBinding.assetId === assetId &&
       verifiedLocalWaveformBinding.fileHash === binding.fileHash && verifiedLocalWaveformBinding.fullTrack;
