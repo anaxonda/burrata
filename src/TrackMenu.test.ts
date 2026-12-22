@@ -350,7 +350,7 @@ describe("TrackMenu missing file", () => {
     await tick();
     entry()!.click(); await tick();
     expect(onRemoveFileRecord).not.toHaveBeenCalled();
-    const confirm = [...document.querySelectorAll<HTMLButtonElement>("button")].filter(b => /remove/i.test(b.textContent ?? "")).at(-1)!;
+    const confirm = [...document.querySelectorAll<HTMLButtonElement>("button")].filter(b => /remove/i.test(b.textContent ?? "")).slice(-1)[0]!;
     confirm.click(); await tick();
     expect(onRemoveFileRecord).toHaveBeenCalledTimes(1);
   });
