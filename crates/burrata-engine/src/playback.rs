@@ -2793,6 +2793,9 @@ pub struct PlaybackBackupCheckpoint {
 #[derive(Clone, Debug, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct LiveBpmPlaybackEstimate {
+    /// Song position of the last consumed sample before device compensation.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub window_end_seconds: Option<f64>,
     pub generation: u64,
     pub seek_serial: u64,
     pub track_id: String,
@@ -4788,16 +4791,16 @@ impl PlaybackService {
             if tap.available_seconds(generation) < crate::live_bpm::LIVE_BPM_WINDOW_SECONDS as f64 {
                 return None;
             }
-            let (sample_rate, channels, samples) = tap
-                .capture_pcm(generation, crate::live_bpm::LIVE_BPM_WINDOW_SECONDS as f64)
+            let (sample_rate, channels, samples, window_end_seconds) = tap
+                .capture_positioned_pcm(generation, crate::live_bpm::LIVE_BPM_WINDOW_SECONDS as f64)
                 .ok()?;
             let bpm = crate::live_bpm::estimate_interleaved_pcm(&samples, sample_rate, channels);
             let key = crate::live_key::estimate_interleaved_pcm(&samples, sample_rate, channels);
-            Some((bpm, key))
+            Some((bpm, key, window_end_seconds))
         })
         .await
         .map_err(|error| format!("Live BPM analysis worker failed: {error}"))?;
-        let Some((bpm, key)) = analyzed else {
+        let Some((bpm, key, window_end_seconds)) = analyzed else {
             return Ok(None);
         };
         if bpm.is_none() && key.is_none() {
@@ -4817,6 +4820,7 @@ impl PlaybackService {
         }
         Ok(Some(LivePlaybackEstimates {
             bpm: bpm.map(|estimate| LiveBpmPlaybackEstimate {
+                window_end_seconds,
                 generation,
                 seek_serial,
                 track_id: track_id.clone(),

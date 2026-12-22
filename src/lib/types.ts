@@ -172,6 +172,7 @@ export interface NativePlaybackSnapshot {
   radioOccurrenceId?: string | null;
 }
 export interface LiveBpmEstimate {
+  windowEndSeconds?: number | null;
   generation: number;
   seekSerial: number;
   trackId: string;

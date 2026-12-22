@@ -114,6 +114,7 @@ Format: `- [area] problem → proposed fix (found by, date)`
 - [notes] Note/bookmark text filters were accent-sensitive; no tool reports which fold revision a filter used → expose the search fold revision in `get_library_stats` (found by claude search-fixes, 2026-12-11)
 
 ## Done
+- [live tempo] `get_live_playback_estimates` lacked a timestamp for the sampled audio. Optional `bpm.windowEndSeconds` now identifies the consumed song position so IPC time does not shift beat phase.
 
 - [pairing] A headless server needed a shell `burrata-daemon pair` to pair, and answered UNSUPPORTED for get_network_share → `create_share_invite` and `get_network_share` work on every host (a headless server issues the owner or guest code, links, fingerprint, `qrText` and `qrSvg` through `Web::issue_invitation`, the one place the loopback route and the tool share) (done 2026-12-14, claude-pairing-tools)
 - [pairing] No device list on a headless server → `list_paired_devices` on every host (id, name, kind device|guest, tier, permissions, lastSeenAt, connected, expiresAt, sync flags) (done 2026-12-14)

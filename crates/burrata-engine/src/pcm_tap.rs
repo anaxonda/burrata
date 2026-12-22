@@ -577,6 +577,21 @@ impl PcmTap {
         Ok((snapshot.sample_rate, snapshot.channels, snapshot.samples))
     }
 
+    /// Keep the consumed-song timestamp paired with this exact worker snapshot.
+    pub(crate) fn capture_positioned_pcm(
+        &self,
+        generation: u64,
+        seconds: f64,
+    ) -> Result<(u32, u16, Vec<f32>, Option<f64>), String> {
+        let s = self.request_snapshot(generation, seconds)?;
+        Ok((
+            s.sample_rate,
+            s.channels,
+            s.samples,
+            s.playback_end_position_seconds,
+        ))
+    }
+
     /// Write the latest requested portion of audible PCM as a 16-bit WAV.
     /// This method waits for the tap worker and must only be called from a
     /// background worker, never from the audio callback.
@@ -1654,12 +1669,13 @@ mod tests {
         let tap = PcmTap::new();
         let mut writer = tap.writer(17, 100, 2);
         for sample in 0..2400 {
-            writer.push(sample as f32 / 2400.0);
+            writer.push_with_position(sample as f32 / 2400.0, Some((sample + 1) as f64 / 200.));
         }
         drop(writer);
         tokio::time::sleep(Duration::from_millis(20)).await;
 
-        let (sample_rate, channels, samples) = tap.capture_pcm(17, 10.0).unwrap();
+        let (sample_rate, channels, samples, end) = tap.capture_positioned_pcm(17, 10.0).unwrap();
+        assert_eq!(end, Some(12.));
         assert_eq!((sample_rate, channels), (100, 2));
         assert_eq!(samples.len(), 2000);
         assert!((samples[0] - 400.0 / 2400.0).abs() < f32::EPSILON * 4.0);
