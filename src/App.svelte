@@ -13268,7 +13268,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
           {/if}
           {#if phoneToolsOpen}<button type="button" class="phone-sheet-scrim" aria-label="Close sort and filter" onclick={() => phoneToolsOpen = false}></button>{/if}
           <div bind:this={trackTools} class="table-tools" class:phone-sheet-open={phoneToolsOpen} class:compact-tools={playlistHeroVisible || view === "library"}
-            class:selection-only={!phoneToolsOpen && !localPlaylistSelectionMode && !batchSelectionMode && !checked.length && !localSortPending && !batchRunning}>
+            class:selection-only={!phoneToolsOpen && (!phone || (!localPlaylistSelectionMode && !batchSelectionMode && !checked.length)) && !localSortPending && !batchRunning}>
             <div class="phone-sheet-head"><strong>Sort & filter</strong><button type="button" onclick={() => phoneToolsOpen = false}>Done</button></div>
             {#if phone && playlistHeroVisible}
               {@render mainTrackActions()}

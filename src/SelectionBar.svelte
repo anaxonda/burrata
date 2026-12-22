@@ -63,13 +63,13 @@
   .selection-host { container-type: inline-size; flex: 1 1 100%; width: 100%; min-width: 0; }
   .selection-bar { display: flex; align-items: center; gap: .3rem .4rem; padding: .3rem .4rem; border-bottom: 1px solid var(--border, #383d43); font-size: .8rem; color: var(--muted, #a3a8ae); }
   .selection-count { order: 0; flex: 0 0 auto; margin-right: auto; white-space: nowrap; }
-  .selection-actions { order: 1; display: flex; align-items: center; gap: .2rem; min-width: 0; }
+  .selection-actions { order: 1; display: flex; flex-wrap: wrap; justify-content: flex-end; align-items: center; gap: .2rem; min-width: 0; }
   .cancel-selection { order: 2; }
   .selection-action { display: inline-flex; align-items: center; justify-content: center; gap: .35rem; flex: 0 0 auto; padding-inline: 10px; }
   .selection-host:has(> .compact) { position: sticky; bottom: 0; /* the scroller ends above the mini-player, so the bar sits right above it */ background: var(--panel, #1b1d20); z-index: 5; }
   .selection-bar.compact .selection-action { min-height: 44px; }
   /* Narrow (phone portrait, the queue side panel): count + Cancel, then one row of equal tiles. */
-  @container (max-width: 640px) {
+  @container (max-width: 860px) {
     .selection-bar { flex-wrap: wrap; }
     .selection-count { flex: 1 1 auto; }
     .cancel-selection { order: 1; }
