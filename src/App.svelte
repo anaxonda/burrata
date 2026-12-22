@@ -14034,7 +14034,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
           {/if}
         </button>
     {/snippet}
-    <div class="mini-progress" aria-hidden="true"><span style:width={`${miniProgress(playerPosition, playerDuration)}%`}></span></div>
+    <div class="mini-progress" aria-hidden="true"><span style:transform={`scaleX(${miniProgress(playerPosition, playerDuration) / 100})`}></span></div>
     <div class="now-playing">
       {#if phoneNowPlaying && phonePanel}
         <button class="np-return" aria-label="Return to Now Playing" onclick={() => selectPhonePanel(null)}
