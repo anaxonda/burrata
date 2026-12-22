@@ -2,9 +2,10 @@
 
 use crate::onset::{onsets_while, Onsets, BANDS, FRAME_RATE};
 
-/// The analysis window is centred half an FFT after its first sample.
+/// Half an FFT to the centre, plus the measured lead of rising spectral
+/// flux relative to a sharp attack (about three quarters of a hop).
 const ONSET_LATENCY_SECONDS: f64 =
-    crate::onset::FFT_SIZE as f64 / 2.0 / crate::onset::ANALYSIS_RATE;
+    crate::onset::FFT_SIZE as f64 / 2.0 / crate::onset::ANALYSIS_RATE + 0.007;
 
 pub const MIN_BPM: f64 = 50.0;
 pub const MAX_BPM: f64 = 220.0;
@@ -573,7 +574,7 @@ mod tests {
     use super::*;
 
     /// Kick + off-beat hat pattern at `bpm`, mono 22.05 kHz.
-    fn drum_loop(bpm: f64, seconds: f64) -> Vec<f32> {
+    pub(super) fn drum_loop(bpm: f64, seconds: f64) -> Vec<f32> {
         let rate = 22050.0;
         let n = (rate * seconds) as usize;
         let mut x = vec![0.0f32; n];
@@ -808,4 +809,16 @@ fn cancellation_inside_fft_blocks() {
             }
         }
     }
+}
+
+#[test]
+fn attack_grid_has_no_systematic_fft_lead() {
+    let a = analyze_tempo(&tests::drum_loop(120., 16.)).unwrap();
+    let bias = a
+        .beats
+        .iter()
+        .map(|b| (b - 0.3 + 0.25).rem_euclid(0.5) - 0.25)
+        .sum::<f64>()
+        / a.beats.len() as f64;
+    assert!(bias.abs() < 0.004, "{bias}");
 }
