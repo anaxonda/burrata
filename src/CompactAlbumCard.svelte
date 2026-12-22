@@ -133,9 +133,9 @@
   .expanded-tracks { min-width:0; }
   @media (max-width: PHONE_MAX_WIDTH) {
     .release-more { min-width:44px; min-height:44px; }
-    /* Phone grid: titles and artists clamp to two lines and the title block keeps two lines of height, so the text under neighbouring covers lines up. */
+    /* Phone grid: titles and artists clamp to two lines; the artist follows the title directly (no reserved empty line). */
     .grid:not(.expanded) .album-title.album-title { min-height:0; display:block; }
-    .grid:not(.expanded) .album-title > strong { line-height:1.3; min-height:2.6em; }
+    .grid:not(.expanded) .album-title > strong { line-height:1.3; }
     .grid:not(.expanded) .album-artist.album-artist { min-height:0; padding:0; margin-top:2px; white-space:normal; }
     .grid:not(.expanded) .album-artist .clamp { display:-webkit-box; -webkit-box-orient:vertical; -webkit-line-clamp:2; line-clamp:2; overflow:hidden; line-height:1.3; }
   }
