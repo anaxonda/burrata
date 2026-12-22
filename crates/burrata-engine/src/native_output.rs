@@ -6568,6 +6568,8 @@ esac
         );
         let (events, _rx) = tokio::sync::mpsc::unbounded_channel();
         let session = Arc::new(DecoderSession::default());
+        // Tests run in parallel: one that finishes must not withdraw another's demand.
+        let demand = format!("ahead-test-{aac}-{seek}-{position}");
         fn usage(who: libc::c_int) -> (f64, i64) {
             let mut usage = std::mem::MaybeUninit::<libc::rusage>::uninit();
             // SAFETY: successful getrusage initializes the output.
@@ -6624,10 +6626,7 @@ esac
             false,
         );
         assert!(session.ahead.lock().unwrap().is_some());
-        crate::stream_ahead::set_waveform_demand(
-            if aac { "aac-test" } else { "ffmpeg-test" },
-            true,
-        );
+        crate::stream_ahead::set_waveform_demand(&demand, true);
         let deadline = Instant::now() + Duration::from_secs(4);
         let mut found = false;
         while Instant::now() < deadline {
@@ -6707,10 +6706,7 @@ esac
         assert!(playback.samples.load(Ordering::Relaxed) < 96000 * 2);
         playback.cancel.store(true, Ordering::Relaxed);
         playback.player.stop();
-        crate::stream_ahead::set_waveform_demand(
-            if aac { "aac-test" } else { "ffmpeg-test" },
-            false,
-        );
+        crate::stream_ahead::set_waveform_demand(&demand, false);
         assert!(found, "missing preview beyond played PCM");
     }
 
