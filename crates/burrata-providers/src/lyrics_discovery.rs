@@ -327,6 +327,27 @@ pub async fn search(
             requests.extend(aliases);
         }
     }
+    search_requests(key, request, requests, Some(artists)).await
+}
+
+/// Guest searches never consult or populate selectable host scopes.
+pub async fn public_search(input: LyricsRequestInput) -> Page {
+    let Some((key, request, _)) = context(&Value::Null, Some(input)) else {
+        return Page {
+            scope_id: String::new(),
+            status: "invalidRequest".into(),
+            candidates: vec![],
+        };
+    };
+    search_requests(key, request.clone(), vec![request], None).await
+}
+
+async fn search_requests(
+    key: String,
+    request: LyricsRequest,
+    mut requests: Vec<LyricsRequest>,
+    artists: Option<&crate::artists::ArtistService>,
+) -> Page {
     let mut records = HashMap::new();
     let mut reachable = false;
     let lookup = async {
@@ -394,7 +415,12 @@ pub async fn search(
     // should add its full network wait to the other.
     let (_, artist_names) = tokio::join!(
         tokio::time::timeout(Duration::from_secs(10), lookup),
-        discover_artist_names(artists, &request)
+        async {
+            match artists {
+                Some(service) => discover_artist_names(service, &request).await,
+                None => Vec::new(),
+            }
+        }
     );
     for artist in artist_names {
         let mut alias = request.clone();
@@ -472,7 +498,7 @@ pub async fn search(
         .into(),
         candidates,
     };
-    if !page.candidates.is_empty() {
+    if artists.is_some() && !page.candidates.is_empty() {
         if let Ok(mut entries) = cache().lock() {
             prune_entries(&mut entries, &key);
             entries.insert(

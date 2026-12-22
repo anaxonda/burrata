@@ -326,9 +326,6 @@ pub const GUEST_DOWNLOAD_QUEUE_READS: &[&str] = &[
 ];
 /// Render-only reads with no host data: open to every permissioned guest.
 const OPEN_TOOLS: &[&str] = &["get_capabilities", "get_sidebar_layout"];
-/// Reads of a cached analysis for a track the guest may play: allowed with any switch that lets
-/// the guest play something (the id is not host-private; the result is derived audio data).
-const PLAYABLE_READ_TOOLS: &[&str] = &["get_waveform_analysis"];
 /// Public catalog tools added to [`CATALOG_PAGE_TOOLS`]'s family: search results, radio, transcripts,
 /// identity links. They read public services and the shared catalog cache, never the host's library.
 const CATALOG_MORE_TOOLS: &[&str] = &[
@@ -755,15 +752,9 @@ pub fn gate(
     if OPEN_TOOLS.contains(&name) {
         return Ok(());
     }
-    if PLAYABLE_READ_TOOLS.contains(&name) {
-        return if perms.search_online
-            || perms.shares_saved_library()
-            || perms.playlists_access().mode != Reach::None
-        {
-            Ok(())
-        } else {
-            Err(not_shared(name))
-        };
+    // Waveform jobs and cached bins are indexed by host asset, never public listing.
+    if name == "get_waveform_analysis" {
+        return Err(not_shared(name));
     }
     if NAMED_TRACK_TOOLS.iter().any(|(tool, _)| *tool == name) {
         return if perms.search_online && named_track(name, args).is_some() {
@@ -1572,11 +1563,11 @@ mod tests {
             ("resolve_track_album", named.clone()),
             ("get_cached_track_album", named.clone()),
             ("browse_jellyfin", json!({})),
-            ("get_waveform_analysis", json!({})),
         ] {
             assert!(ok(&p, name, args), "{name} should be allowed");
         }
         for (name, args) in [
+            ("get_waveform_analysis", json!({"assetId":"private"})),
             ("get_lyrics", json!({})),
             (
                 "get_lyrics",

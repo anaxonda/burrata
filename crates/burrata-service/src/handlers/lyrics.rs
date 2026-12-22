@@ -133,6 +133,23 @@ pub(super) fn call<'a>(
 ) -> BoxFuture<'a, Result<Value, CommandError>> {
     Box::pin(async move {
         match name {
+            "get_lyrics" | "search_lyric_candidates"
+                if super::GUEST_CATALOG.try_with(|_| ()).is_ok() =>
+            {
+                let visible =
+                    serde_json::from_value::<lyrics::LyricsRequestInput>(a["visibleTrack"].clone())
+                        .map_err(|_| CommandError::invalid_argument("Invalid visible track"))?;
+                if name == "search_lyric_candidates" {
+                    return encode(&lyrics_discovery::public_search(visible).await);
+                }
+                let request = lyrics::LyricsRequest {
+                    track_name: visible.track_name,
+                    artist_name: visible.artist_name,
+                    album_name: visible.album_name,
+                    duration_seconds: visible.duration_seconds,
+                };
+                encode(&lyrics::public_lyrics(&request).await)
+            }
             "get_lyrics" => {
                 let (snapshot, visible) = lyric_scope(ctx, &a)?;
                 encode(

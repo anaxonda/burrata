@@ -224,7 +224,28 @@ fn scope_with(app: Router, remote: RemoteState, scope: GuestScope) -> Router {
                         "bearer tokens are not accepted over plain HTTP; use the HTTPS address",
                     );
                 }
-                match classify(request.method(), request.uri().path()) {
+                let access = classify(request.method(), request.uri().path());
+                if matches!(access, Access::PartyGuest | Access::GuestDownload)
+                    && remote.closed_session(headers)
+                {
+                    if request.uri().path() == "/v1/call" {
+                        return (
+                            StatusCode::FORBIDDEN,
+                            Json(burrata_service::envelope::error_response(
+                                "GUEST_SHARING_CLOSED",
+                                "Guest sharing is closed",
+                                None,
+                            )),
+                        )
+                            .into_response();
+                    }
+                    return refuse(
+                        StatusCode::FORBIDDEN,
+                        "GUEST_SHARING_CLOSED",
+                        "Guest sharing is closed",
+                    );
+                }
+                match access {
                     Access::Open => {}
                     Access::Never => {
                         return refuse(

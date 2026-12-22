@@ -281,6 +281,11 @@ async fn lookup(ctx: &ServiceCtx, name: &str, a: Value) -> Result<Value, Command
         )
         .await
         .map_err(unavailable)?),
+        "lookup_recording_artwork" if super::GUEST_CATALOG.try_with(|_| ()).is_ok() => json!(
+            song_artwork::public_recording_artwork(&text("artist")?, &text("title")?)
+                .await
+                .filter(|url| public_url(url))
+        ),
         "lookup_recording_artwork" => json!(song_artwork::lookup_recording_artwork(
             &ctx.store,
             &text("artist")?,

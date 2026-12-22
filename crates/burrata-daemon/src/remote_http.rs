@@ -84,6 +84,18 @@ impl RemoteState {
         &self.signer
     }
 
+    pub(crate) fn closed_session(&self, headers: &HeaderMap) -> bool {
+        if !browser_origin_ok(headers) {
+            return false;
+        }
+        let token = match bearer(headers) {
+            Some(token) if !self.lan_guests => Some(token.to_owned()),
+            Some(_) => None,
+            None => crate::web::session_cookie(headers),
+        };
+        token.is_some_and(|t| self.devices.closed_token(&t, self.lan_guests))
+    }
+
     pub fn device(&self, headers: &HeaderMap) -> Option<Device> {
         device(self, headers)
     }
@@ -1089,6 +1101,15 @@ pub async fn call_response(
     call: Result<Json<ToolCall>, axum::extract::rejection::JsonRejection>,
     loopback: bool,
 ) -> (StatusCode, Json<Value>) {
+    if state.closed_session(headers) {
+        return (
+            StatusCode::FORBIDDEN,
+            Json(envelope::command_error_response(
+                &CommandError::new(ErrorCode::GuestSharingClosed, "Guest sharing is closed"),
+                None,
+            )),
+        );
+    }
     let Some(device) = call_device(state, headers) else {
         return (
             StatusCode::UNAUTHORIZED,

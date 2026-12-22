@@ -1436,7 +1436,308 @@ async fn guest_public_download_after_restart_and_rejoin() {
                 .any(|window| window == tag.as_bytes()));
         }
     }
+    // Revoke while the upstream request is blocked, before headers or audio.
+    let ready = Arc::new(tokio::sync::Notify::new());
+    let entered = ready.clone();
+    let stalled = Router::new().route(
+        "/",
+        get(move || async move {
+            entered.notify_one();
+            std::future::pending::<String>().await
+        }),
+    );
+    let socket = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let mut slow = plan(station(format!("http://{}/", socket.local_addr().unwrap())));
+    slow.direct = Some(Container::WebmOpus);
+    let blocked = tokio::spawn(async move { axum::serve(socket, stalled).await.unwrap() });
+    daemon
+        .service
+        .stream
+        .remember_plan("true:youtube:abcdefghijk", &public, &slow);
+    let grant = GuestPermissions {
+        search_online: true,
+        save_to_device: true,
+        library_access: Some(Default::default()),
+        ..Default::default()
+    };
+    let (guest, token) = daemon
+        .devices
+        .create_guest("guest-stalled", Tier::Read, None, Some(grant.clone()))
+        .unwrap();
+    let request = tokio::spawn(
+        reqwest::Client::new()
+            .get(format!(
+                "http://{address}/v1/stream/{}/download",
+                listing.id
+            ))
+            .bearer_auth(token)
+            .send(),
+    );
+    tokio::time::timeout(Duration::from_secs(5), ready.notified())
+        .await
+        .unwrap();
+    daemon
+        .devices
+        .set_guest_permissions(
+            &guest.id,
+            GuestPermissions {
+                save_to_device: false,
+                ..grant
+            },
+        )
+        .unwrap();
+    let response = tokio::time::timeout(Duration::from_secs(3), request)
+        .await
+        .unwrap()
+        .unwrap()
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::FORBIDDEN);
+    blocked.abort();
     upstream.abort();
     server.abort();
     daemon.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn guest_public_plan_is_independent_of_host_assets_and_choices() {
+    use crate::{guest_access::GuestPermissions, tokens::Tier};
+    use burrata_core::models::LocalAsset;
+    let dir = tempfile::tempdir().unwrap();
+
+    let (_, url, upstream) = Object::new(b"PUBLIC PROVIDER AUDIO".to_vec()).serve().await;
+    let mut observations = Vec::new();
+    for owned in [false, true] {
+        let mut config = crate::DaemonConfig::new(dir.path().join(format!("owned-{owned}")));
+        config.start_playback = false;
+        config.use_memory_credentials();
+        let daemon = crate::start(config).await.unwrap();
+        let store = &daemon.service.ctx.store;
+        let (_, token) = daemon
+            .devices
+            .create_guest(
+                "guest-probe",
+                Tier::Read,
+                None,
+                Some(GuestPermissions {
+                    search_online: true,
+                    save_to_device: true,
+                    library_access: Some(Default::default()),
+                    ..Default::default()
+                }),
+            )
+            .unwrap();
+        let device = daemon.devices.authenticate(&token).unwrap();
+        let mut results = Vec::new();
+        for (id, drm) in [
+            ("soundcloud:2303543687", true),
+            ("soundcloud:200", false),
+            ("youtube:abcdefghijk", false),
+            ("itunes:1000", true),
+        ] {
+            let (provider, item) = id.split_once(':').unwrap();
+            let private = dir.path().join(format!("private-{item}.wav"));
+            std::fs::write(&private, b"PRIVATE HOST BYTES").unwrap();
+            let listing = Track {
+                id: id.into(),
+                provider: provider.into(),
+                provider_id: item.into(),
+                artist: "Artist".into(),
+                title: "Cipher".into(),
+                duration_seconds: Some(230.0),
+                ..Default::default()
+            };
+            store.cache_track(&listing).unwrap();
+            let expected = store.public_catalog_track(id).unwrap().unwrap();
+            if owned {
+                let alternate = Track {
+                    id: format!("soundcloud:125986334-{item}"),
+                    provider: "soundcloud".into(),
+                    provider_id: format!("125986334-{item}"),
+                    local_path: Some(private.to_string_lossy().into_owned()),
+                    ..listing.clone()
+                };
+                store.save_track(&alternate).unwrap();
+                store.save_track(&listing).unwrap();
+                store.merge_recordings(&alternate.id, &[id.into()]).unwrap();
+                store
+                    .save_asset(&LocalAsset {
+                        id: format!("asset-{item}"),
+                        recording_id: alternate.id.clone(),
+                        path: private.to_string_lossy().into_owned(),
+                        hash: format!("private-{item}"),
+                        source_codec: "wav".into(),
+                        final_codec: "wav".into(),
+                        source_bitrate: None,
+                        final_bitrate: None,
+                        sample_rate: None,
+                        channels: None,
+                        bit_depth: None,
+                        duration_seconds: Some(231.282),
+                        size_bytes: None,
+                        bitrate_origin: None,
+                        processing: "none".into(),
+                        track: alternate.clone(),
+                    })
+                    .unwrap();
+                store
+                    .update_track(&Track {
+                        title: "Host edit".into(),
+                        ..listing.clone()
+                    })
+                    .unwrap();
+                let choice = serde_json::json!({"id":alternate.id,"provider":"soundcloud"});
+                store.set_user_chosen_playback_source(id, &choice).unwrap();
+                store.set_verified_source_record(id, &choice).unwrap();
+                assert_ne!(store.recording_id(id).unwrap(), id);
+                assert!(store.get_track(id).unwrap().unwrap().local_path.is_some());
+            }
+            let mut fake = plan(station(url.clone()));
+            fake.direct = Some(Container::Mp3);
+            fake.duration = Some(if drm { -1.0 } else { 230.0 });
+            daemon
+                .service
+                .stream
+                .remember_plan(&format!("fixture:{id}"), &expected, &fake);
+            let mut host = fake.clone();
+            host.origin = Origin::File(private.clone());
+            daemon
+                .service
+                .stream
+                .remember_plan(&format!("false:{id}"), &listing, &host);
+            let signed = authorize_guest_stream(
+                &daemon.service.ctx,
+                &daemon.devices,
+                Some(&device),
+                id,
+                false,
+                true,
+            )
+            .await
+            .unwrap();
+            assert!(signed.public_only);
+            let info = probe(
+                &daemon.service,
+                id,
+                None,
+                false,
+                signed.track,
+                signed.public_only,
+                true,
+            )
+            .await;
+            if drm {
+                assert!(matches!(info,Err(r) if r.status()==StatusCode::NOT_FOUND));
+            } else {
+                let info = info.unwrap();
+                assert_eq!(info.duration, Some(230.0));
+                assert!(!info.transcoded);
+                assert_eq!(info.mime_type, "audio/mpeg");
+            }
+            for download in [false, true] {
+                let grant = authorize_guest_stream(
+                    &daemon.service.ctx,
+                    &daemon.devices,
+                    Some(&device),
+                    id,
+                    download,
+                    false,
+                )
+                .await
+                .unwrap();
+                assert!(grant.public_only);
+                assert_eq!(grant.track.as_ref(), Some(&expected));
+                assert!(grant.shared().is_none(), "no host artwork grant");
+                let response = serve_authorized(
+                    StreamState {
+                        service: daemon.service.clone(),
+                        auth: device_authorizer(daemon.devices.clone()),
+                        signer: Arc::new(StreamSigner::new(vec![1; 32], daemon.devices.clone())),
+                    },
+                    Caller {
+                        key: device.id.clone(),
+                        device: Some(device.clone()),
+                        owner_diagnostics: false,
+                    },
+                    id.into(),
+                    StreamQuery {
+                        tags: Some("0".into()),
+                        ..Default::default()
+                    },
+                    Method::GET,
+                    HeaderMap::new(),
+                    download,
+                )
+                .await;
+                let status = response.status();
+                let bytes = axum::body::to_bytes(response.into_body(), 4096)
+                    .await
+                    .unwrap();
+                if drm {
+                    assert_eq!(status, StatusCode::NOT_FOUND)
+                } else {
+                    assert_eq!(status, StatusCode::OK);
+                    assert_eq!(&bytes[..], b"PUBLIC PROVIDER AUDIO");
+                }
+                results.push((expected.clone(), status, bytes));
+            }
+        }
+        observations.push(results);
+        daemon.shutdown().await;
+    }
+    assert_eq!(observations[0], observations[1]);
+    upstream.abort();
+}
+
+#[tokio::test]
+async fn guest_transfer_stops_before_first_byte_or_during_body() {
+    use crate::{
+        guest_access::GuestPermissions,
+        tokens::{Tier, TokenStore},
+    };
+    let dir = tempfile::tempdir().unwrap();
+    let devices = Arc::new(TokenStore::open(dir.path()).unwrap());
+    for (i, first) in [false, true, true].into_iter().enumerate() {
+        let grant = GuestPermissions {
+            search_online: true,
+            save_to_device: true,
+            ..Default::default()
+        };
+        let (record, _) = devices
+            .create_guest(&format!("guest-{i}"), Tier::Read, None, Some(grant.clone()))
+            .unwrap();
+        let revision = devices.transfer_revision(&record.id).unwrap();
+        let chunks =
+            futures_util::stream::iter([Ok::<_, std::io::Error>(Bytes::from_static(b"first"))])
+                .chain(futures_util::stream::pending());
+        let mut body = end_on_revoke(
+            Response::new(Body::from_stream(chunks)),
+            devices.clone(),
+            record.id.clone(),
+            revision,
+        )
+        .into_body()
+        .into_data_stream();
+        if first {
+            assert_eq!(body.next().await.unwrap().unwrap(), "first");
+        }
+        if i == 2 {
+            devices.revoke(&record.id).unwrap();
+        } else {
+            devices
+                .set_guest_permissions(
+                    &record.id,
+                    GuestPermissions {
+                        search_online: i == 0,
+                        save_to_device: i != 0,
+                        ..grant
+                    },
+                )
+                .unwrap();
+        }
+        assert!(tokio::time::timeout(Duration::from_secs(2), body.next())
+            .await
+            .unwrap()
+            .unwrap()
+            .is_err());
+    }
 }

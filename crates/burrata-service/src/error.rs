@@ -6,6 +6,8 @@ use std::fmt;
 /// that need the webview.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum ErrorCode {
+    GuestSharingClosed,
+    GuestPlaylistLimit,
     Busy,
     Cancelled,
     FrontendNotReady,
@@ -31,7 +33,9 @@ pub enum ErrorCode {
 }
 
 impl ErrorCode {
-    pub const ALL: [ErrorCode; 22] = [
+    pub const ALL: [ErrorCode; 24] = [
+        ErrorCode::GuestSharingClosed,
+        ErrorCode::GuestPlaylistLimit,
         ErrorCode::Busy,
         ErrorCode::Cancelled,
         ErrorCode::FrontendNotReady,
@@ -58,6 +62,8 @@ impl ErrorCode {
 
     pub const fn as_str(self) -> &'static str {
         match self {
+            ErrorCode::GuestSharingClosed => "GUEST_SHARING_CLOSED",
+            ErrorCode::GuestPlaylistLimit => "GUEST_PLAYLIST_LIMIT",
             ErrorCode::Busy => "BUSY",
             ErrorCode::Cancelled => "CANCELLED",
             ErrorCode::FrontendNotReady => "FRONTEND_NOT_READY",

@@ -280,6 +280,7 @@ struct Pending {
 /// Any read tool not named here is allowed, so new read tools need a decision:
 /// the `guest_policy` test pins the resulting allowed set.
 pub const GUEST_DENIED_READ: &[&str] = &[
+    "get_waveform_analysis",
     "get_output_delay",
     "get_album_loudness",
     "rename_this_device",
@@ -1015,7 +1016,6 @@ mod tests {
         "get_track_details",
         "get_track_detections",
         "get_tracks",
-        "get_waveform_analysis",
         "get_youtube_transcript",
         "resolve_youtube_display_artist",
         "get_cached_track_album",

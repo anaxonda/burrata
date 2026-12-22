@@ -138,7 +138,7 @@ pub struct StreamLimits {
     output_total: u64,
     /// Recently resolved plans, so the probe, the stream request and a
     /// repeat play do not each re-resolve the source over a slow upstream.
-    plans: Mutex<HashMap<String, (Instant, Track, Plan)>>,
+    plans: [Mutex<HashMap<String, (Instant, Track, Plan)>>; 2],
 }
 
 impl StreamLimits {
@@ -160,7 +160,7 @@ impl StreamLimits {
             output: Arc::new(Semaphore::new((DOWNLOAD_BUDGET / 1024) as usize)),
             output_cap: DOWNLOAD_OUTPUT_CAP,
             output_total: DOWNLOAD_BUDGET,
-            plans: Mutex::new(HashMap::new()),
+            plans: Default::default(),
         }
     }
 
@@ -198,7 +198,9 @@ impl StreamLimits {
     }
 
     fn cached_plan(&self, id: &str) -> Option<(Track, Plan)> {
-        let mut plans = self.plans.lock().unwrap_or_else(|e| e.into_inner());
+        let mut plans = self.plans[usize::from(id.starts_with("true:"))]
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
         match plans.get(id) {
             Some((at, track, plan)) if at.elapsed() < PLAN_TTL => {
                 Some((track.clone(), plan.clone()))
@@ -212,7 +214,9 @@ impl StreamLimits {
     }
 
     fn remember_plan(&self, id: &str, track: &Track, plan: &Plan) {
-        let mut plans = self.plans.lock().unwrap_or_else(|e| e.into_inner());
+        let mut plans = self.plans[usize::from(id.starts_with("true:"))]
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
         if plans.len() >= PLAN_CACHE_MAX {
             plans.retain(|_, (at, _, _)| at.elapsed() < PLAN_TTL);
             if plans.len() >= PLAN_CACHE_MAX {
@@ -328,6 +332,9 @@ impl StreamSigner {
             });
         }
         // Revoking (or expiring) the device ends its links at once.
+        if self.devices.paused(device) {
+            return Err(SignedRefusal::Closed);
+        }
         let device = self.devices.lookup(device).ok_or(SignedRefusal::Invalid)?;
         Ok(Caller {
             owner_diagnostics: false,
@@ -338,6 +345,7 @@ impl StreamSigner {
 }
 
 enum SignedRefusal {
+    Closed,
     Expired,
     Invalid,
 }
@@ -892,6 +900,41 @@ pub async fn probe(
     })
 }
 
+/// A cold public plan has no reference to the owner's resolver inputs.
+/// A fresh database and manager also isolate in-memory candidate, failure,
+/// access and signed-URL caches. The bounded public plan cache is separate.
+struct PublicResolver {
+    acquisition: burrata_providers::acquisition::AcquisitionManager,
+    store: Arc<burrata_store::storage::Store>,
+    _dir: tempfile::TempDir,
+}
+
+impl PublicResolver {
+    fn new(track: &Track) -> Result<Self, String> {
+        use burrata_providers::connections::{ConnectionManager, MemoryCredentialStore};
+        let dir = tempfile::tempdir().map_err(|e| e.to_string())?;
+        let store = Arc::new(burrata_store::storage::Store::open(
+            &dir.path().join("catalog.sqlite"),
+            crate::hooks::store_hooks(),
+        )?);
+        store.cache_missing_tracks(std::slice::from_ref(track))?;
+        let connections = Arc::new(ConnectionManager::with_keyring(
+            store.clone(),
+            MemoryCredentialStore::new(),
+        ));
+        let acquisition = burrata_providers::acquisition::AcquisitionManager::new_for_diagnostics(
+            Arc::new(crate::hosts::PublicHost),
+            store.clone(),
+            connections,
+        );
+        Ok(Self {
+            acquisition,
+            store,
+            _dir: dir,
+        })
+    }
+}
+
 async fn plan_uncached(
     service: &Arc<DaemonService>,
     id: &str,
@@ -929,10 +972,53 @@ async fn plan_uncached(
         .map_err(|_| unavailable())?
         .ok_or_else(|| PlanError(error(StatusCode::NOT_FOUND, "NOT_FOUND", "No such track")))?
     };
+    static PUBLIC_SLOTS: Semaphore = Semaphore::const_new(4);
+    let _permit = if public_only {
+        Some(
+            tokio::time::timeout(Duration::from_secs(3), PUBLIC_SLOTS.acquire())
+                .await
+                .map_err(|_| unavailable())?
+                .map_err(|_| unavailable())?,
+        )
+    } else {
+        None
+    };
+    let isolated = if public_only {
+        let listing = track.clone();
+        Some(
+            tokio::task::spawn_blocking(move || PublicResolver::new(&listing))
+                .await
+                .map_err(|_| unavailable())?
+                .map_err(|_| unavailable())?,
+        )
+    } else {
+        None
+    };
+    let (resolver_store, acquisition) = match &isolated {
+        Some(public) => (public.store.as_ref(), &public.acquisition),
+        None => (ctx.store.as_ref(), ctx.acquisition.as_ref()),
+    };
     #[cfg(test)]
     if public_only {
         if let Some((expected, plan)) = service.stream.cached_plan(&format!("fixture:{id}")) {
             assert_eq!(track, expected);
+            // Check the actual store chosen at the extraction boundary.
+            assert_eq!(resolver_store.recording_id(id).unwrap(), id);
+            assert_eq!(resolver_store.library_counts().unwrap().0, 0);
+            assert!(resolver_store
+                .user_chosen_playback_source(id)
+                .unwrap()
+                .is_none());
+            assert!(resolver_store.verified_source_record(id).unwrap().is_none());
+            assert!(resolver_store
+                .get_track(id)
+                .unwrap()
+                .unwrap()
+                .local_path
+                .is_none());
+            if plan.duration == Some(-1.0) {
+                return Err(unavailable());
+            }
             return Ok((track, plan));
         }
     }
@@ -960,12 +1046,11 @@ async fn plan_uncached(
     let resolved = tokio::time::timeout(
         RESOLVE_TIMEOUT,
         burrata_providers::playback_sources::resolve_for_stream(
-            &ctx.store,
-            &ctx.acquisition,
+            resolver_store,
+            acquisition,
             &track,
             cancel,
-            DIRECT_YOUTUBE_STREAMS
-                .load(std::sync::atomic::Ordering::Relaxed)
+            (!public_only && DIRECT_YOUTUBE_STREAMS.load(std::sync::atomic::Ordering::Relaxed))
                 .then(|| format!("daemon-stream:{id}")),
             attempts.clone(),
             public_only,
@@ -1178,6 +1263,13 @@ async fn serve(
         let now = chrono::Utc::now().timestamp().max(0) as u64;
         match state.signer.verify(&id, &query, download, now) {
             Ok(caller) => caller,
+            Err(SignedRefusal::Closed) => {
+                return error(
+                    StatusCode::FORBIDDEN,
+                    "GUEST_SHARING_CLOSED",
+                    "Guest sharing is closed",
+                )
+            }
             Err(SignedRefusal::Expired) => {
                 return error(
                     StatusCode::FORBIDDEN,
@@ -1192,7 +1284,27 @@ async fn serve(
     } else {
         match (state.auth)(&headers) {
             Some(caller) => caller,
-            None => return error(StatusCode::UNAUTHORIZED, "UNAUTHORIZED", "Unauthorized"),
+            None => {
+                let token = match headers.get(header::AUTHORIZATION) {
+                    Some(value) => value
+                        .to_str()
+                        .ok()
+                        .and_then(|v| v.strip_prefix("Bearer "))
+                        .map(str::to_owned),
+                    None if crate::web::same_origin(&headers) => {
+                        crate::web::session_cookie(&headers)
+                    }
+                    None => None,
+                };
+                if token.is_some_and(|t| state.signer.devices.closed_token(&t, false)) {
+                    return error(
+                        StatusCode::FORBIDDEN,
+                        "GUEST_SHARING_CLOSED",
+                        "Guest sharing is closed",
+                    );
+                }
+                return error(StatusCode::UNAUTHORIZED, "UNAUTHORIZED", "Unauthorized");
+            }
         }
     };
     // Signed links and ordinary sessions must both belong to a live guest.
@@ -1221,14 +1333,34 @@ async fn serve(
     }
     let device = caller.device.clone();
     let devices = state.signer.devices.clone();
-    let response = Box::pin(serve_authorized(
+    let revision = device
+        .as_ref()
+        .and_then(|d| devices.transfer_revision(&d.id));
+    let prepare = Box::pin(serve_authorized(
         state, caller, id, query, method, headers, download,
-    ))
-    .await;
-    match device {
-        Some(device) => end_on_revoke(response, devices, device.id),
-        None => response,
+    ));
+    let Some(device) = device else {
+        return prepare.await;
+    };
+    let denied = || {
+        error(
+            StatusCode::FORBIDDEN,
+            "TOKEN_SCOPE_DENIED",
+            "Guest permissions changed",
+        )
+    };
+    let Some(revision) = revision else {
+        return denied();
+    };
+    let response = tokio::select! {
+        biased;
+        _=devices.wait_transfer_change(&device.id,revision)=>return denied(),
+        response=prepare=>response,
+    };
+    if devices.transfer_revision(&device.id) != Some(revision) {
+        return denied();
     }
+    end_on_revoke(response, devices, device.id, revision)
 }
 
 /// Ends the body of an in-flight response with an error the moment the
@@ -1238,13 +1370,14 @@ fn end_on_revoke(
     response: Response<Body>,
     devices: Arc<crate::tokens::TokenStore>,
     device_id: String,
+    revision: u64,
 ) -> Response<Body> {
     if !response.status().is_success() {
         return response;
     }
     let (parts, body) = response.into_parts();
     let watcher: Pin<Box<dyn std::future::Future<Output = ()> + Send>> =
-        Box::pin(async move { devices.wait_revoked(&device_id).await });
+        Box::pin(async move { devices.wait_transfer_change(&device_id, revision).await });
     let stream = futures_util::stream::unfold(
         (body.into_data_stream(), Some(watcher)),
         |(mut data, mut watcher)| async move {

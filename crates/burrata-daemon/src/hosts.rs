@@ -78,7 +78,56 @@ impl AcquisitionHost for HeadlessAcquisitionHost {
         Err("Staged recognition is unavailable in the headless daemon".into())
     }
     fn playback_sources(&self) -> Arc<dyn PlaybackSourcesHost> {
-        Arc::new(HeadlessSourcesHost)
+        Arc::new(HeadlessSourcesHost { public: false })
+    }
+    async fn resolve_explicit_aac(
+        &self,
+        _: &str,
+        _: u64,
+        _: watch::Receiver<bool>,
+    ) -> Result<ExplicitAac, ExplicitAacFailure> {
+        Err(ExplicitAacFailure {
+            code: "HOST_UNAVAILABLE",
+            stage: "host",
+        })
+    }
+}
+
+/// No owner callbacks, acquisition jobs, credentials, playback or failure journal.
+pub(crate) struct PublicHost;
+
+#[async_trait]
+impl AcquisitionHost for PublicHost {
+    fn key_analyzer(&self) -> Arc<dyn KeyAnalyzer> {
+        burrata_engine::key_analyzer::native()
+    }
+    fn new_source_trace(&self) -> TraceHandle {
+        Arc::new(HeadlessTrace)
+    }
+    fn stamp_registered_asset_fingerprint(
+        &self,
+        _: &Store,
+        _: &mut LocalAsset,
+    ) -> Result<bool, String> {
+        Ok(false)
+    }
+    fn queue_autotag(&self, _: &str) {}
+    fn queue_analysis(&self, _: Vec<String>) {}
+    async fn verify_staged_file(
+        &self,
+        _: &Store,
+        _: &Track,
+        _: &Track,
+        _: &tempfile::TempDir,
+        _: &Path,
+        _: bool,
+        _: MatchLevel,
+        _: &watch::Receiver<bool>,
+    ) -> Result<Box<dyn StagedVerification>, String> {
+        Err("Staged recognition is unavailable in the headless daemon".into())
+    }
+    fn playback_sources(&self) -> Arc<dyn PlaybackSourcesHost> {
+        Arc::new(HeadlessSourcesHost { public: true })
     }
     async fn resolve_explicit_aac(
         &self,
@@ -95,7 +144,9 @@ impl AcquisitionHost for HeadlessAcquisitionHost {
 
 /// Playback resolver environment: nothing paused, the connected media servers, no
 /// playlist-sync candidates, no Deezer enrichment, no managed YouTube helper.
-pub struct HeadlessSourcesHost;
+pub struct HeadlessSourcesHost {
+    public: bool,
+}
 
 #[async_trait]
 impl PlaybackSourcesHost for HeadlessSourcesHost {
@@ -110,6 +161,9 @@ impl PlaybackSourcesHost for HeadlessSourcesHost {
         category: FailureCategory,
         reason: &str,
     ) {
+        if self.public {
+            return;
+        }
         // The same bounded persistent log the desktop keeps, behind `list_recent_failures`.
         burrata_engine::failure_log::record(track_id, title, operation_id, category, reason);
     }
@@ -118,6 +172,9 @@ impl PlaybackSourcesHost for HeadlessSourcesHost {
         acquisition: &AcquisitionManager,
         provider: &str,
     ) -> Option<Arc<dyn MediaServerPlayback>> {
+        if self.public {
+            return None;
+        }
         burrata_service::media_server::media_server_service(acquisition, provider)
             .map(|service| service as Arc<dyn MediaServerPlayback>)
     }

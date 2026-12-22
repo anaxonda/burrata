@@ -507,6 +507,7 @@ impl Invitations {
             policy,
             resume,
             entry.as_ref().map(|entry| entry.saved.clone()),
+            admission == Some("stop"),
         )?;
         state.guest_entry = entry;
         Ok(())
@@ -551,7 +552,7 @@ impl Invitations {
             (None, None) => {}
             _ => return Err("The guest code changed".into()),
         }
-        // Keep admission open through minting so stop can revoke every admitted session.
+        // Keep admission open through minting so stop can pause every admitted session.
         mint(entry.expires.map(|expires| expires - now))
     }
 
@@ -1592,6 +1593,13 @@ async fn status(State(state): State<WebState>) -> Response {
 
 async fn session(State(state): State<WebState>, headers: HeaderMap) -> Response {
     // Same origin rule as every cookie-authenticated request.
+    if state.remote.closed_session(&headers) {
+        return error_response(
+            StatusCode::FORBIDDEN,
+            "GUEST_SHARING_CLOSED",
+            "Guest sharing is closed",
+        );
+    }
     let Some(device) = session_device(&state, &headers)
         .filter(|_| session_cookie(&headers).is_some() && same_origin(&headers))
     else {
@@ -2216,6 +2224,13 @@ fn now_unix() -> u64 {
 
 /// Reader credentials, with the CSRF rule for cookie sessions on POSTs.
 fn reader_for_post(state: &WebState, headers: &HeaderMap) -> Result<(), Response> {
+    if state.remote.closed_session(headers) {
+        return Err(error_response(
+            StatusCode::FORBIDDEN,
+            "GUEST_SHARING_CLOSED",
+            "Guest sharing is closed",
+        ));
+    }
     if !any_reader(state, headers) {
         return Err(error_response(
             StatusCode::UNAUTHORIZED,
@@ -2233,12 +2248,7 @@ fn reader_for_post(state: &WebState, headers: &HeaderMap) -> Result<(), Response
 // use track-scoped artwork so possession of an unrelated cache key cannot widen their grant.
 fn check_unscoped_artwork(state: &WebState, headers: &HeaderMap) -> Result<(), Response> {
     if session_device(state, headers).is_some_and(|device| {
-        device.is_guest()
-            && state
-                .web
-                .devices
-                .guest_permissions(&device.id)
-                .is_some_and(|policy| policy.has_explicit_library_access())
+        device.is_guest() && state.web.devices.guest_permissions(&device.id).is_some()
     }) {
         return Err(error_response(
             StatusCode::FORBIDDEN,
@@ -2347,6 +2357,9 @@ async fn sign_stream(
     // A loopback discovery token has no device: its links are bound to a
     // fixed marker; every other caller is its own device.
     let device = session_device(&state, &headers);
+    let revision = device
+        .as_ref()
+        .and_then(|d| state.web.devices.transfer_revision(&d.id));
     // A party guest gets links for queued tracks only (any track while the
     // host shares the library); the stream endpoint checks the same rule.
     if device
@@ -2426,6 +2439,14 @@ async fn sign_stream(
                 answer["probeError"] = json!({ "status": refusal.status().as_u16() });
             }
         }
+    }
+    if guest && (revision.is_none() || state.web.devices.transfer_revision(&device_id) != revision)
+    {
+        return error_response(
+            StatusCode::FORBIDDEN,
+            "TOKEN_SCOPE_DENIED",
+            "Guest permissions changed",
+        );
     }
     json_response(StatusCode::OK, answer)
 }
@@ -2508,6 +2529,15 @@ async fn track_artwork(
     }
     let ctx = &state.remote.service().ctx;
     let device = session_device(&state, &headers);
+    // A cookie removed between the two authentication checks must never
+    // fall through to the device-less loopback grant.
+    if device.is_none()
+        && !state.loopback.as_ref().is_some_and(|tokens| {
+            auth::credential_principal(&headers, &tokens.full, &tokens.read_only, false).is_some()
+        })
+    {
+        return error_response(StatusCode::UNAUTHORIZED, "UNAUTHORIZED", "Unauthorized");
+    }
     if device
         .as_ref()
         .is_some_and(|device| device.is_party_guest())
@@ -3110,7 +3140,7 @@ mod tests {
             ..Default::default()
         };
         devices
-            .set_guest_sharing(Some(policy.clone()), None, None)
+            .set_guest_sharing(Some(policy.clone()), None, None, false)
             .unwrap();
         let web = Web::new(None, dir.path().to_owned(), devices.clone(), false);
 
