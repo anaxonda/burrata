@@ -34,6 +34,67 @@ impl PlaylistEntrySnapshotState {
     }
 }
 
+#[cfg(all(target_os = "linux", target_env = "gnu"))]
+struct TrimAfterCollect;
+
+#[cfg(all(target_os = "linux", target_env = "gnu"))]
+impl Drop for TrimAfterCollect {
+    fn drop(&mut self) {
+        // SAFETY: glibc malloc_trim is thread-safe and takes only a padding size.
+        unsafe {
+            libc::malloc_trim(0);
+        }
+    }
+}
+
+// Observe actual remote wins over our own writes, never retries, relays of
+// unchanged records, or two unrelated edits to the same key. Bounded and
+// intentionally volatile. Only kind names and aggregate counts reach logs.
+#[derive(Default)]
+pub(super) struct FlipWatch {
+    recent: HashMap<u64, (u8, std::time::Instant)>,
+    paused: HashMap<String, std::time::Instant>,
+}
+
+impl FlipWatch {
+    fn observe(
+        &mut self,
+        flips: &[(String, String, u64)],
+        now: std::time::Instant,
+    ) -> BTreeMap<String, usize> {
+        const WINDOW: std::time::Duration = std::time::Duration::from_secs(15 * 60);
+        const BACKOFF: std::time::Duration = std::time::Duration::from_secs(5 * 60);
+        let mut report = BTreeMap::new();
+        let mut repeated = HashSet::new();
+        self.paused.retain(|_, until| now < *until + WINDOW);
+        for (peer, kind, id) in flips {
+            if self.recent.len() >= 2048 && !self.recent.contains_key(id) {
+                self.recent
+                    .retain(|_, (_, last)| now.duration_since(*last) < WINDOW);
+                if self.recent.len() >= 2048 {
+                    self.recent.clear();
+                }
+            }
+            let (count, last) = self.recent.entry(*id).or_insert((0, now));
+            if now.duration_since(*last) > WINDOW {
+                *count = 0;
+            }
+            *last = now;
+            *count = count.saturating_add(1);
+            if *count >= 4 {
+                if !self.paused.contains_key(peer) {
+                    *report.entry(kind.clone()).or_default() += 1;
+                }
+                repeated.insert(peer);
+            }
+        }
+        for peer in repeated {
+            self.paused.insert(peer.clone(), now + BACKOFF);
+        }
+        report
+    }
+}
+
 const APPLY_CHUNK: usize = 50;
 
 pub const KIND_SETTING: &str = "setting";
@@ -238,6 +299,21 @@ pub(super) fn initialize(conn: &Connection) -> Result<()> {
             kind TEXT NOT NULL,key TEXT NOT NULL,hlc TEXT NOT NULL,origin TEXT NOT NULL,
             deleted INTEGER NOT NULL DEFAULT 0,fp TEXT NOT NULL DEFAULT '',payload TEXT NOT NULL DEFAULT 'null',
             PRIMARY KEY(kind,key));
+         CREATE TABLE IF NOT EXISTS sync_projection(
+            kind TEXT NOT NULL,key TEXT NOT NULL,fp TEXT NOT NULL,PRIMARY KEY(kind,key)) WITHOUT ROWID;
+         CREATE TRIGGER IF NOT EXISTS sync_projection_replace AFTER UPDATE OF hlc ON sync_records BEGIN
+            DELETE FROM sync_projection WHERE kind=OLD.kind AND key=OLD.key;
+         END;
+         CREATE TRIGGER IF NOT EXISTS sync_projection_remove AFTER DELETE ON sync_records BEGIN
+            DELETE FROM sync_projection WHERE kind=OLD.kind AND key=OLD.key;
+         END;
+         CREATE TRIGGER IF NOT EXISTS sync_projection_membership AFTER UPDATE OF recording_id,in_library ON catalog_listings
+         WHEN OLD.recording_id<>NEW.recording_id OR OLD.in_library<>NEW.in_library BEGIN
+            DELETE FROM sync_projection WHERE kind='saved_track' AND key=OLD.id;
+         END;
+         CREATE TRIGGER IF NOT EXISTS sync_projection_listing AFTER DELETE ON catalog_listings BEGIN
+            DELETE FROM sync_projection WHERE kind='saved_track' AND key=OLD.id;
+         END;
          CREATE INDEX IF NOT EXISTS sync_records_hlc ON sync_records(hlc);
          CREATE INDEX IF NOT EXISTS sync_records_collect ON sync_records(kind,key)
             WHERE fp<>'compacted';
@@ -501,6 +577,11 @@ fn canonical(value: &Value) -> Value {
 fn fingerprint(kind: &str, payload: &Value) -> String {
     let basis = match kind {
         KIND_ENTRY => json!({"track": payload["trackId"], "pos": payload["pos"]}),
+        // The hydrated entity is a device cache (apply deliberately keeps an
+        // existing copy). Only the save itself is shared state.
+        KIND_SAVED_ENTITY => {
+            json!({"kind":payload["kind"],"save":payload["save"],"explicit":payload["explicit"]})
+        }
         KIND_SAVED_TRACK => json!({"track": payload["trackId"]}),
         KIND_BOOKMARK | KIND_NOTE => {
             let mut p = payload.clone();
@@ -930,6 +1011,14 @@ impl Store {
                 .lock()
                 .is_ok_and(|state| state.clean == Some(stamp))
         });
+        #[cfg(test)]
+        if !skip_saved_tracks || !skip_playlist_entries {
+            FULL_PASSES.set(FULL_PASSES.get() + 1);
+        }
+        // Declared before the snapshot so even error paths drop all large
+        // maps and SQLite guards before returning unused pages to glibc.
+        #[cfg(all(target_os = "linux", target_env = "gnu"))]
+        let _trim = (!skip_saved_tracks || !skip_playlist_entries).then(|| TrimAfterCollect);
         let snapshot = {
             #[cfg(all(target_os = "android", debug_assertions))]
             let _sync_io =
@@ -940,35 +1029,68 @@ impl Store {
                 });
             self.sync_snapshot(skip_saved_tracks, skip_playlist_entries)?
         };
+        let mut projections = BTreeMap::new();
         let mut existing: BTreeMap<(String, String), (String, bool)> = BTreeMap::new();
         {
             #[cfg(all(target_os = "android", debug_assertions))]
             let _sync_io =
                 crate::android_sync_io::sample_collect_detail("collect_existing_fingerprints");
             let conn = self.lock_read_connection()?;
+            // Sparse exceptions only. Keep the real winner (including its HLC
+            // and deletion bit) intact for forwarding, compaction and conflict checks.
+            let kinds = serde_json::to_string(&snapshot.kinds).map_err(err)?;
+            let mut exceptions = conn
+                .prepare("SELECT kind,key,fp FROM sync_projection WHERE kind IN (SELECT value FROM json_each(?1))")
+                .map_err(err)?;
+            let rows = exceptions
+                .query_map([&kinds], |r| {
+                    Ok((
+                        (r.get::<_, String>(0)?, r.get::<_, String>(1)?),
+                        r.get::<_, String>(2)?,
+                    ))
+                })
+                .map_err(err)?;
+            for row in rows {
+                let (k, fp) = row.map_err(err)?;
+                projections.insert(k, fp);
+            }
             let mut stmt = conn
                 .prepare("SELECT kind,key,fp,deleted FROM sync_records INDEXED BY sync_records_collect WHERE fp<>'compacted' AND kind IN (SELECT value FROM json_each(?1))")
                 .map_err(err)?;
             let rows = stmt
-                .query_map(
-                    [serde_json::to_string(&snapshot.kinds).map_err(err)?],
-                    |r| {
-                        Ok((
-                            (r.get::<_, String>(0)?, r.get::<_, String>(1)?),
-                            (r.get::<_, String>(2)?, r.get::<_, i64>(3)? != 0),
-                        ))
-                    },
-                )
+                .query_map([&kinds], |r| {
+                    Ok((
+                        (r.get::<_, String>(0)?, r.get::<_, String>(1)?),
+                        (r.get::<_, String>(2)?, r.get::<_, i64>(3)? != 0),
+                    ))
+                })
                 .map_err(err)?;
             for row in rows {
-                let (k, v) = row.map_err(err)?;
+                let (k, mut v) = row.map_err(err)?;
+                // Pre-upgrade fingerprints also included the local entity cache.
+                if k.0 == KIND_SAVED_ENTITY && !v.1 && v.0.contains("\"entity\":") {
+                    if let Ok(old) = serde_json::from_str::<Value>(&v.0) {
+                        v.0 = fingerprint(KIND_SAVED_ENTITY, &old);
+                    }
+                }
                 existing.insert(k, v);
             }
         }
         let mut upserts: Vec<(&(String, String), &Value, String)> = Vec::new();
-        let mut oversized = Vec::new();
+        let previous_limits = self.sync_meta("local-limit-keys")?;
+        let mut oversized: BTreeSet<(String, String)> = previous_limits
+            .as_deref()
+            .map(|s| serde_json::from_str(s).map_err(err))
+            .transpose()?
+            .unwrap_or_default();
+        // A partial snapshot says nothing about skipped domains. In particular
+        // their unpublished edits still need protection during incoming apply.
+        oversized.retain(|(kind, _)| !snapshot.kinds.contains(kind.as_str()));
         for (k, payload) in &snapshot.records {
             let fp = fingerprint(&k.0, payload);
+            if projections.get(k) == Some(&fp) {
+                continue;
+            }
             if k.0 == KIND_SETTING
                 && !existing.contains_key(k)
                 && snapshot.setting_defaults.get(&k.1) == Some(payload)
@@ -997,7 +1119,7 @@ impl Store {
                 || payload.to_string().len() > MAX_PAYLOAD_BYTES
             {
                 // Keep the live row in the snapshot so it cannot look deleted.
-                oversized.push(k);
+                oversized.insert(k.clone());
                 continue;
             }
             upserts.push((k, payload, fp));
@@ -1008,14 +1130,21 @@ impl Store {
                 !*dead
                     && !(k.0 == KIND_SETTING && k.1 == FAVORITES_KEY)
                     && snapshot.kinds.contains(k.0.as_str())
+                    && !projections.get(*k).is_some_and(String::is_empty)
                     && !snapshot.records.contains_key(*k)
             })
             .map(|(k, _)| k)
             .collect();
-        if !oversized.is_empty() || self.sync_meta("local-limit")?.is_some() {
+        let limit_keys = (!oversized.is_empty())
+            .then(|| serde_json::to_string(&oversized))
+            .transpose()
+            .map_err(err)?;
+        if limit_keys != previous_limits
+            || self.sync_meta("local-limit")?.is_some() != limit_keys.is_some()
+        {
             let mut conn = self.lock_connection()?;
             let tx = conn.transaction().map_err(err)?;
-            if let Some(first) = oversized.first() {
+            if let (Some(first), Some(keys)) = (oversized.first(), limit_keys) {
                 meta_set(
                     &tx,
                     "local-limit",
@@ -1024,11 +1153,7 @@ impl Store {
                         first.0
                     ),
                 )?;
-                meta_set(
-                    &tx,
-                    "local-limit-keys",
-                    &serde_json::to_string(&oversized).map_err(err)?,
-                )?;
+                meta_set(&tx, "local-limit-keys", &keys)?;
             } else {
                 tx.execute(
                     "DELETE FROM sync_meta WHERE key IN ('local-limit','local-limit-keys')",
@@ -1112,9 +1237,11 @@ impl Store {
                     .ok()
                     .and_then(|p| serde_json::from_str(&p).ok())
                     .unwrap_or(Value::Null);
-                if let Some(new_id) = meta_get(&tx, &format!("replaced|{}", k.1))? {
-                    if last.is_object() {
-                        last["replacedBy"] = Value::String(new_id);
+                if k.0 == KIND_SAVED_TRACK {
+                    if let Some(new_id) = meta_get(&tx, &format!("replaced|{}", k.1))? {
+                        if last.is_object() {
+                            last["replacedBy"] = Value::String(new_id);
+                        }
                     }
                 }
                 extend_lineage(&tx, &k.0, &k.1, &previous)?;
@@ -1130,15 +1257,10 @@ impl Store {
         let _ = self.sync_reconcile_favorites();
         // Publish only a revision that remained stable throughout the comparison.
         // Our own writes deliberately require one final full comparison next time.
-        if oversized.is_empty()
-            && !skip_saved_tracks
-            && self.sync_saved_track_stamp()? == saved_track_stamp
-        {
+        if !skip_saved_tracks && self.sync_saved_track_stamp()? == saved_track_stamp {
             *self.sync_saved_tracks_clean.lock().map_err(err)? = Some(saved_track_stamp);
         }
-        if let Some(stamp) =
-            playlist_entry_stamp.filter(|_| oversized.is_empty() && !skip_playlist_entries)
-        {
+        if let Some(stamp) = playlist_entry_stamp.filter(|_| !skip_playlist_entries) {
             if self.sync_playlist_entry_stamp().ok() == Some(stamp) {
                 if let Ok(mut state) = self.sync_playlist_entries_clean.lock() {
                     if state.restore_generation == stamp.restore_generation {
@@ -1864,6 +1986,16 @@ impl Store {
         self.sync_apply_with(ops, categories, true)
     }
 
+    /// Temporary per-link cooldown after repeated reversals of the same writes.
+    pub fn sync_backing_off(&self, peer: &str) -> bool {
+        self.sync_flips.lock().is_ok_and(|watch| {
+            watch
+                .paused
+                .get(peer)
+                .is_some_and(|until| *until > std::time::Instant::now())
+        })
+    }
+
     /// `collect` folds local edits into the change log first. A session that pages through a large
     /// library collects once, on its first batch: diffing the whole library for every 500 records
     /// made a first sync O(library x batches).
@@ -1877,6 +2009,11 @@ impl Store {
         categories: &[String],
         collect: bool,
     ) -> Result<ApplyOutcome> {
+        // Refuse a new session before collecting or accepting any records.
+        // Always let in-flight pages finish. No receipt advances on backoff.
+        if collect && self.sync_backing_off(peer) {
+            return Err("Repeated sync changes. Retrying after a short pause.".into());
+        }
         let includes_connections = categories.iter().any(|c| c == CATEGORY_CONNECTIONS);
         if !includes_connections {
             return self.sync_apply_with(ops, categories, collect);
@@ -1981,6 +2118,7 @@ impl Store {
         // Never acknowledge past a rejected operation in the same stream,
         // including across transaction boundaries.
         let mut blocked = HashSet::new();
+        let mut flips = Vec::new();
         for chunk in ops.chunks(APPLY_CHUNK) {
             let mut conn = self.lock_connection()?;
             let device = sync_device_id_in(&conn)?;
@@ -1993,6 +2131,7 @@ impl Store {
                 .transpose()?
                 .unwrap_or_default();
             let mut precollected = HashSet::new();
+            let mut bindings = None;
             for op in chunk {
                 let name = stream(&op.kind, &op.key, op.deleted);
                 if validate_op(op).is_err()
@@ -2176,6 +2315,16 @@ impl Store {
                         }
                         continue;
                     }
+                    if differs && *cur_origin == device && op.origin != device && flips.len() < 2048
+                    {
+                        if let Some((peer, _)) = &op.delivery {
+                            use std::hash::{Hash, Hasher};
+                            let mut hash = std::collections::hash_map::DefaultHasher::new();
+                            (peer, &op.kind, &op.key, cur_fp, cur_dead, &fp, op.deleted)
+                                .hash(&mut hash);
+                            flips.push((peer.clone(), op.kind.clone(), hash.finish()));
+                        }
+                    }
                     if cross {
                         outcome.conflicts += 1;
                         // The incoming edit won. Preserve the stored text.
@@ -2215,6 +2364,31 @@ impl Store {
                 if matches!(op.kind.as_str(), KIND_NOTE | KIND_BOOKMARK) {
                     save_lineage(&tx, &op.kind, &op.key, incoming)?;
                 }
+                // Remember local representations that cannot equal the wire
+                // record. Do this atomically with acceptance, before retries.
+                // A real membership change (including a successful un-save)
+                // clears the exception via sync_projection_membership.
+                if op.kind == KIND_SAVED_TRACK {
+                    let local = if op.deleted {
+                        fingerprint(KIND_SAVED_TRACK, &json!({"trackId":op.key}))
+                    } else {
+                        String::new()
+                    };
+                    tx.prepare_cached("INSERT OR REPLACE INTO sync_projection(kind,key,fp)
+                        SELECT 'saved_track',id,?2 FROM catalog_listings WHERE id=?1 AND
+                        ((?3 AND id=recording_id AND in_library=1) OR (NOT ?3 AND id<>recording_id))")
+                        .map_err(err)?.execute(params![op.key,local,op.deleted]).map_err(err)?;
+                } else if op.kind == KIND_PLAYLIST_SOURCE && !op.deleted {
+                    if bindings.is_none() {
+                        bindings = Some(local_playlist_sources(&tx)?);
+                    }
+                    if let Some(provider) = bindings.as_ref().and_then(|m| m.get(&op.key)) {
+                        let local = fingerprint(KIND_PLAYLIST_SOURCE, &json!(provider));
+                        if local != fp {
+                            tx.execute("INSERT OR REPLACE INTO sync_projection(kind,key,fp) VALUES(?1,?2,?3)",params![op.kind,op.key,local]).map_err(err)?;
+                        }
+                    }
+                }
                 // The record is durable now but not yet in the live tables. Mark
                 // it in the same transaction so an interruption before
                 // `sync_materialize` can never look like a local deletion.
@@ -2243,6 +2417,18 @@ impl Store {
             tx.commit().map_err(err)?;
             drop(conn);
             std::thread::sleep(std::time::Duration::from_millis(1));
+        }
+        if !flips.is_empty() {
+            let report = self
+                .sync_flips
+                .lock()
+                .map_err(err)?
+                .observe(&flips, std::time::Instant::now());
+            if !report.is_empty() {
+                eprintln!(
+                    "Device sync paused for five minutes after repeated reversals {report:?}"
+                );
+            }
         }
         Ok((outcome, touched))
     }
@@ -3782,7 +3968,7 @@ impl Store {
             {
                 continue;
             }
-            let mut last: Value = tx
+            let last: Value = tx
                 .query_row(
                     "SELECT payload FROM sync_records WHERE kind=?1 AND key=?2",
                     params![KIND_ENTRY, key],
@@ -3791,11 +3977,6 @@ impl Store {
                 .ok()
                 .and_then(|p| serde_json::from_str(&p).ok())
                 .unwrap_or(Value::Null);
-            if let Some(new_id) = meta_get(tx, &format!("replaced|{key}"))? {
-                if last.is_object() {
-                    last["replacedBy"] = Value::String(new_id);
-                }
-            }
             let hlc = Self::next_hlc(tx, device)?;
             write_record(tx, KIND_ENTRY, key, &hlc, device, true, "", &last)?;
             changed += 1;
@@ -4479,14 +4660,22 @@ impl Store {
             }
             return Ok(());
         }
+        // A replacement is an annotation, never a remote instruction to
+        // merge identities. Do not remove the only available copy when the
+        // target is missing, already replaced or resolves back here.
+        let target = p["replacedBy"].as_str();
         // Never un-save something still in a playlist, favourited or backed by a file here.
         self.lock_connection()?
             .execute(
                 "UPDATE catalog_listings SET in_library=0 WHERE id=?1
+                 AND (?2 IS NULL OR (EXISTS(SELECT 1 FROM catalog_listings t
+                     WHERE t.id=?2 AND t.id=t.recording_id AND t.id<>?1 AND t.in_library=1)
+                     AND NOT EXISTS(SELECT 1 FROM sync_records WHERE kind='saved_track' AND key=?2 AND deleted=1)
+                     AND NOT EXISTS(SELECT 1 FROM catalog_listings l WHERE l.recording_id=?1 AND l.id<>?1)))
                  AND NOT EXISTS(SELECT 1 FROM local_assets a WHERE a.recording_id=catalog_listings.recording_id)
                  AND NOT EXISTS(SELECT 1 FROM collection_members m WHERE m.recording_id=catalog_listings.recording_id)
                  AND NOT EXISTS(SELECT 1 FROM recordings r WHERE r.id=catalog_listings.recording_id AND r.favorite=1)",
-                [id],
+                params![id,target],
             )
             .map_err(err)?;
         Ok(())
@@ -4630,7 +4819,17 @@ impl Store {
             Some(true) => {}
             // This listing resolves to another recording on this device. A
             // verified source for the old identity must never follow that link.
-            Some(false) => return Ok(()),
+            Some(false) => {
+                // A relinked recording cannot use the source. Absence here
+                // must not delete a peer's valid match.
+                connection
+                    .execute(
+                        "INSERT OR REPLACE INTO sync_projection(kind,key,fp) VALUES(?1,?2,'')",
+                        params![KIND_PLAYBACK_SOURCE, key],
+                    )
+                    .map_err(err)?;
+                return Ok(());
+            }
             // The listing has not arrived yet; retain the source for a later exchange.
             None => return Err("the track of this source match is not here yet".into()),
         }
@@ -5188,6 +5387,9 @@ impl Store {
 }
 
 #[cfg(test)]
+thread_local! { static FULL_PASSES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) }; }
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use std::sync::Arc;
@@ -5233,6 +5435,364 @@ mod tests {
         }
     }
 
+    #[test]
+    fn idle_replacement_exchanges() {
+        let (_da, a) = open();
+        let (_db, b) = open();
+        let songs: Vec<_> = (0..7)
+            .map(|i| Track {
+                id: format!("radio_song:{i}"),
+                provider: "radio_song".into(),
+                provider_id: i.to_string(),
+                ..track(&i.to_string())
+            })
+            .collect();
+        let library: Vec<_> = (0..500).map(|i| track(&i.to_string())).collect();
+        a.save_library_tracks(&library).unwrap();
+        a.save_library_tracks(&songs).unwrap();
+        settle(&a, &b);
+        for (i, song) in songs.iter().enumerate() {
+            a.merge_recordings(&library[i].id, &[song.id.clone()])
+                .unwrap();
+            b.set_favorite(song, true).unwrap();
+        }
+        settle(&a, &b);
+        let usage = || {
+            let read = |file, field: &str| {
+                std::fs::read_to_string(file)
+                    .unwrap_or_default()
+                    .lines()
+                    .find(|s| s.starts_with(field))
+                    .and_then(|s| s.split_whitespace().nth(1)?.parse::<u64>().ok())
+                    .unwrap_or_default()
+            };
+            (
+                read("/proc/self/io", "rchar:"),
+                read("/proc/self/status", "VmRSS:"),
+            )
+        };
+        let start = usage();
+        FULL_PASSES.set(0);
+        let mut emitted = 0;
+        let mut delivered = 0;
+        for _ in 0..30 {
+            for (from, to) in [(&a, &b), (&b, &a)] {
+                emitted += from.sync_collect().unwrap();
+                let (ops, _) = from
+                    .sync_ops_for(&to.sync_vv().unwrap(), &all(), 100_000)
+                    .unwrap();
+                delivered += ops.len();
+                to.sync_apply(&ops, &all()).unwrap();
+            }
+        }
+        let end = usage();
+        eprintln!(
+            "read={} rss KiB {} -> {} ops={emitted} full={}",
+            end.0.saturating_sub(start.0),
+            start.1,
+            end.1,
+            FULL_PASSES.get()
+        );
+        assert_eq!((emitted, delivered, FULL_PASSES.get()), (0, 0, 0));
+        // A deliberate membership edit must still publish after a held deletion.
+        let first = &songs[0];
+        assert!(b.recording_is_in_library(&first.id).unwrap());
+        b.set_favorite(first, false).unwrap();
+        b.lock_connection()
+            .unwrap()
+            .execute(
+                "UPDATE catalog_listings SET in_library=0 WHERE id=?1",
+                [&first.id],
+            )
+            .unwrap();
+        b.save_library_tracks(std::slice::from_ref(first)).unwrap();
+        assert_eq!(b.sync_collect().unwrap(), 1);
+        settle(&b, &a);
+        assert_idle(&[&a, &b]);
+    }
+
+    fn assert_idle(stores: &[&Store]) {
+        FULL_PASSES.set(0);
+        for _ in 0..5 {
+            for from in stores {
+                assert_eq!(from.sync_collect().unwrap(), 0);
+                for to in stores {
+                    if std::ptr::eq(*from, *to) {
+                        continue;
+                    }
+                    let (ops, more) = from
+                        .sync_ops_for(&to.sync_vv().unwrap(), &all(), 100_000)
+                        .unwrap();
+                    assert!(
+                        !more && ops.is_empty(),
+                        "unexpected ops {:?}",
+                        ops.iter().map(|o| &o.kind).collect::<Vec<_>>()
+                    );
+                    to.sync_apply(&ops, &all()).unwrap();
+                }
+            }
+        }
+        assert_eq!(FULL_PASSES.get(), 0);
+    }
+
+    #[test]
+    fn idle_replacement_graphs() {
+        for reverse in [false, true] {
+            let (_da, a) = open();
+            let (_db, b) = open();
+            let (_dc, c) = open();
+            let songs: Vec<_> = (0..9)
+                .map(|i| Track {
+                    id: format!("radio_song:{i}"),
+                    provider: "radio_song".into(),
+                    provider_id: i.to_string(),
+                    ..track(&i.to_string())
+                })
+                .collect();
+            a.save_library_tracks(&songs).unwrap();
+            settle(&a, &b);
+            settle(&a, &c);
+            let pid = c.create_collection("Keep").unwrap().id;
+            c.replace_playlist_entries(&pid, &songs[..2]).unwrap();
+            c.set_favorite(&songs[0], true).unwrap();
+            // Competing replacements, chain, opposite directions and a three-way cycle.
+            for (s, old, new) in [
+                (&a, 0, 1),
+                (&b, 0, 2),
+                (&a, 1, 3),
+                (&a, 4, 5),
+                (&b, 5, 4),
+                (&a, 6, 7),
+                (&b, 7, 8),
+                (&c, 8, 6),
+            ] {
+                s.merge_recordings(&songs[new].id, std::slice::from_ref(&songs[old].id))
+                    .unwrap();
+            }
+            let stores = if reverse { [&c, &b, &a] } else { [&a, &b, &c] };
+            for s in stores {
+                s.sync_collect().unwrap();
+            }
+            for _ in 0..5 {
+                for i in 0..3 {
+                    push(stores[i], stores[(i + 1) % 3]);
+                }
+            }
+            for s in stores {
+                for t in stores {
+                    if !std::ptr::eq(s, t) {
+                        push(s, t);
+                    }
+                }
+            }
+            assert_idle(&stores);
+            for group in [&[4, 5][..], &[6, 7, 8][..]] {
+                for s in stores {
+                    assert!(group
+                        .iter()
+                        .any(|&i: &usize| s.recording_is_in_library(&songs[i].id).unwrap()));
+                }
+            }
+            assert!(c.list_favorite_track_ids().unwrap().contains(&songs[0].id));
+            assert_eq!(c.list_playlist_occurrences(&pid).unwrap().len(), 2);
+            for song in &songs {
+                let winner = |s: &Store| -> (bool, String, String) {
+                    s.lock_connection()
+                        .unwrap()
+                        .query_row(
+                            "SELECT deleted,hlc,payload FROM sync_records WHERE kind=?1 AND key=?2",
+                            params![KIND_SAVED_TRACK, song.id],
+                            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+                        )
+                        .unwrap()
+                };
+                assert_eq!(winner(&a), winner(&b));
+                assert_eq!(winner(&a), winner(&c));
+            }
+        }
+    }
+
+    #[test]
+    fn idle_replacement_varied_domains() {
+        for seed in 0..4 {
+            let (_da, a) = open();
+            let (_db, b) = open();
+            let (left, right) = if seed % 2 == 0 { (&a, &b) } else { (&b, &a) };
+            let pid = playlist_with(left, &["first", "next", "first"]);
+            let mut layout = left
+                .get_json_preference(HIERARCHY_PREFERENCE)
+                .unwrap()
+                .unwrap();
+            let folder = uuid::Uuid::new_v4().to_string();
+            layout["folders"] = json!([{"id":folder,"name":"Folder","position":0}]);
+            layout["playlists"][0]["folderId"] = json!(folder);
+            left.set_json_preference(HIERARCHY_PREFERENCE, &layout)
+                .unwrap();
+            left.set_json_preference(SIDEBAR_PREFERENCE,&json!({"sections":[{"id":"s1","name":"Dance"}],"assignments":{(pid.clone()):"s1"}})).unwrap();
+            let source = track("source");
+            left.save_track(&source).unwrap();
+            left.save_verified_playback_source(
+                &source.id,
+                &"a".repeat(64),
+                "youtube",
+                "4-XSYttqtls",
+                "https://www.youtube.com/watch?v=4-XSYttqtls",
+            )
+            .unwrap();
+            let device = left.sync_device_id().unwrap();
+            left.sync_put_local(KIND_DEVICE, &device, &json!({"name":"fixture"}))
+                .unwrap();
+            left.sync_put_local(
+                KIND_SEALED,
+                "fixture/b",
+                &json!({"ct":"fixture","from":device}),
+            )
+            .unwrap();
+            let h = history(left);
+            let other = history(right);
+            h.0.lock()
+                .unwrap()
+                .insert("one".into(), json!({"count":seed}));
+            left.set_note("artist", "name:x", "X", "body", None)
+                .unwrap();
+            left.create_track_bookmark("src:1", None, &track("first"), 12.0, Some("Intro"))
+                .unwrap();
+            left.set_json_preference(
+                "radioStations.v1",
+                &json!([{"id":"station","name":"radio"}]),
+            )
+            .unwrap();
+            let mut settings = left.settings().unwrap();
+            settings.play_radio_on_click = !settings.play_radio_on_click;
+            left.save_settings(&settings).unwrap();
+            settle(left, right);
+            for (s, provider) in [(left, "spotify"), (right, "youtube")] {
+                if seed & 1 == 0 {
+                    s.set_json_preference(
+                        "remotePlaylists.v1",
+                        &json!({"bindings":[{"collectionId":pid,"provider":provider}]}),
+                    )
+                    .unwrap();
+                }
+                if seed != 0 {
+                    let entity =
+                        json!({"kind":"artist","save":{},"explicit":1,"entity":{"local":provider}});
+                    s.apply_saved_entity("artist:x", false, &entity).unwrap();
+                }
+                s.sync_collect().unwrap();
+            }
+            settle(left, right);
+            settle(right, left);
+            assert_idle(&[left, right]);
+            assert_eq!(other.0.lock().unwrap()["one"], json!({"count":seed}));
+        }
+    }
+
+    #[test]
+    fn idle_replacement_oversized_warning() {
+        let (_d, s) = open();
+        let mut big = track("big");
+        big.title = "x".repeat(MAX_PAYLOAD_BYTES);
+        s.save_library_tracks(&[big]).unwrap();
+        for _ in 0..3 {
+            assert!(s.sync_collect().is_err());
+        }
+        FULL_PASSES.set(0);
+        for _ in 0..5 {
+            assert!(s.sync_collect().is_err());
+            assert!(s
+                .sync_delivery_warning("peer")
+                .unwrap()
+                .unwrap()
+                .contains("saved_track"));
+            assert!(s
+                .sync_meta("local-limit-keys")
+                .unwrap()
+                .unwrap()
+                .contains("fixture:big"));
+        }
+        assert_eq!(FULL_PASSES.get(), 0);
+        s.save_library_tracks(&[track("big")]).unwrap();
+        assert_eq!(s.sync_collect().unwrap(), 1);
+        assert!(s.sync_delivery_warning("peer").unwrap().is_none());
+    }
+
+    #[test]
+    fn idle_replacement_missing_target_and_legacy_echo() {
+        let (_da, a) = open();
+        let (_db, b) = open();
+        let song = track("old");
+        let target = track("new");
+        a.save_library_tracks(std::slice::from_ref(&song)).unwrap();
+        settle(&a, &b);
+        a.save_library_tracks(std::slice::from_ref(&target))
+            .unwrap();
+        a.merge_recordings(&target.id, std::slice::from_ref(&song.id))
+            .unwrap();
+        a.sync_collect().unwrap();
+        let (ops, _) = a.sync_ops_for(&b.sync_vv().unwrap(), &all(), 100).unwrap();
+        let deletion = ops.iter().find(|op| op.key == song.id).unwrap();
+        assert_eq!(deletion.payload["replacedBy"], target.id);
+        b.sync_apply(std::slice::from_ref(deletion), &all())
+            .unwrap();
+        assert!(b.recording_is_in_library(&song.id).unwrap());
+        assert_eq!(b.sync_collect().unwrap(), 0);
+        // An older collector publishes its retained copy as a new live save.
+        let payload = json!({"trackId":song.id,"track":song});
+        {
+            let conn = b.lock_connection().unwrap();
+            let device = sync_device_id_in(&conn).unwrap();
+            let hlc = Store::next_hlc(&conn, &device).unwrap();
+            write_record(
+                &conn,
+                KIND_SAVED_TRACK,
+                &song.id,
+                &hlc,
+                &device,
+                false,
+                &fingerprint(KIND_SAVED_TRACK, &payload),
+                &payload,
+            )
+            .unwrap();
+        }
+        push(&b, &a);
+        assert_eq!(a.sync_collect().unwrap(), 0);
+        settle(&a, &b);
+        assert_idle(&[&a, &b]);
+        assert!(a.recording_is_in_library(&target.id).unwrap());
+        assert!(b.recording_is_in_library(&song.id).unwrap());
+    }
+
+    #[test]
+    fn idle_replacement_backoff() {
+        let (_d, s) = open();
+        let now = std::time::Instant::now();
+        let flips: Vec<_> = (0..7)
+            .map(|i| ("peer".to_owned(), KIND_SAVED_TRACK.to_owned(), i))
+            .collect();
+        let mut watch = s.sync_flips.lock().unwrap();
+        for _ in 0..3 {
+            assert!(watch.observe(&flips, now).is_empty());
+        }
+        assert_eq!(
+            watch.observe(&flips, now),
+            BTreeMap::from([(KIND_SAVED_TRACK.to_owned(), 7)])
+        );
+        assert!(watch.observe(&flips, now).is_empty());
+        drop(watch);
+        assert!(s
+            .sync_apply_peer_with("peer", true, &[], &all(), true)
+            .is_err());
+        s.sync_apply_peer_with("other", true, &[], &all(), true)
+            .unwrap();
+        s.sync_apply_peer_with("peer", true, &[], &all(), false)
+            .unwrap();
+        let later = now + std::time::Duration::from_secs(1300);
+        let mut watch = s.sync_flips.lock().unwrap();
+        assert!(watch.observe(&flips, later).is_empty());
+        assert!(watch.paused.is_empty());
+    }
+
     fn entry_titles(store: &Store, pid: &str) -> Vec<String> {
         store
             .list_playlist_occurrences(pid)
@@ -5276,6 +5836,14 @@ mod tests {
             .merge_recordings(&survivor.id, std::slice::from_ref(&original.id))
             .unwrap();
         assert_eq!(receiver.sync_retry_unmaterialized().unwrap(), 0);
+        receiver.sync_collect().unwrap();
+        assert!(receiver
+            .sync_record(
+                KIND_PLAYBACK_SOURCE,
+                &format!("{}|{fingerprint}|youtube", original.id)
+            )
+            .unwrap()
+            .is_some());
         assert!(receiver
             .verified_playback_source(&survivor.id, &fingerprint, "youtube")
             .unwrap()

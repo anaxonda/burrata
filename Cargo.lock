@@ -854,6 +854,7 @@ dependencies = [
  "chrono",
  "flate2",
  "icu_normalizer",
+ "libc",
  "regex",
  "rusqlite",
  "serde",

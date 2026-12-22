@@ -2591,6 +2591,9 @@ impl DeviceSyncService {
                 }
                 continue;
             }
+            if origin == "background" && self.store.sync_backing_off(&p.peer_id) {
+                continue;
+            }
             if !named && p.state != "active" {
                 continue;
             }
