@@ -14130,7 +14130,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
   :global(.app-shell.light) .np-slim-keep { color: #1c1a22; }
   /* Title and artist stay visible when the controls hide (never a cover with no name). */
   .np-slim-title { display: flex; gap: 8px; justify-content: center; align-items: baseline; margin-bottom: 8px; font-size: 14px; white-space: nowrap; overflow: hidden; text-shadow: 0 1px 8px rgba(0,0,0,.35); }
-  .np-slim-title strong { font-weight: 650; overflow: hidden; text-overflow: ellipsis; } .np-slim-title span { opacity: .7; overflow: hidden; text-overflow: ellipsis; }
+  .np-slim-title strong { flex: 0 1 auto; min-width: 0; font-weight: 650; overflow: hidden; text-overflow: ellipsis; } .np-slim-title span { flex: 0 0 auto; max-width: 45%; opacity: .7; overflow: hidden; text-overflow: ellipsis; }
   :global(.app-shell.light) .np-slim-title { text-shadow: none; }
   @keyframes np-slim-in { from { opacity: 0; } to { opacity: 1; } }
   :global(.app-shell.np-idle:not(.phone)) footer.player:not(:focus-within), :global(.app-shell.np-idle.phone) footer.player, :global(.app-shell.np-idle .phone-np-handle), :global(.app-shell.np-idle .phone-player-tabs) { opacity: 0; transform: translateY(8px); pointer-events: none; }

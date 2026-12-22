@@ -335,6 +335,8 @@
   .g-title strong { display: block; max-width: 100%; font-size: 17px; font-weight: 650; line-height: 1.25; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .g-sub { display: flex; gap: 8px; justify-content: center; align-items: baseline; max-width: 100%; font-size: 13.5px; color: var(--bg-soft); white-space: nowrap; min-width: 0; }
   .g-sub > * { overflow: hidden; text-overflow: ellipsis; min-width: 0; }
+  /* A long album title gives way first; the artist keeps its name up to most of the line. */
+  .g-sub > button:has(+ .g-sep) { flex: 0 0 auto; max-width: 60%; }
   .g-sub button { border: 0; background: transparent; padding: 2px 0; margin: 0; color: inherit; font: inherit; cursor: pointer; text-decoration: none; }
   .g-sub button:hover, .g-sub button:focus-visible { color: var(--bg-ink); text-decoration: underline; text-underline-offset: .2em; }
   .g-sub .g-sep { flex: none; opacity: .6; overflow: visible; line-height: 1.5; }
