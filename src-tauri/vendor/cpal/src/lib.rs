@@ -651,7 +651,36 @@ impl InputCallbackInfo {
     }
 }
 
+thread_local! {
+    static OUTPUT_TIMING: std::cell::Cell<Option<(std::time::Instant, Option<Duration>)>> =
+        const { std::cell::Cell::new(None) };
+}
+
 impl OutputCallbackInfo {
+    /// Local extension for synchronous mixer sources. Callback entry and
+    /// time queued ahead of its first frame in the client buffer only.
+    /// The standard playback timestamp may also include downstream devices.
+    pub fn current_timing() -> Option<(std::time::Instant, Option<Duration>)> {
+        OUTPUT_TIMING.get()
+    }
+
+    /// Run a mixer callback with client queue occupancy from this host.
+    /// Keep the public stream timestamp unchanged for other CPAL consumers.
+    #[doc(hidden)]
+    pub fn with_client_queue(
+        &self,
+        capacity: usize,
+        available: usize,
+        rate: SampleRate,
+        render: impl FnOnce(),
+    ) {
+        let queued = capacity.saturating_sub(available);
+        let lead = Duration::from_secs_f64(queued as f64 / rate as f64);
+        let old = OUTPUT_TIMING.replace(Some((std::time::Instant::now(), Some(lead))));
+        render();
+        OUTPUT_TIMING.set(old);
+    }
+
     pub fn new(timestamp: OutputStreamTimestamp) -> Self {
         Self { timestamp }
     }

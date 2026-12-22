@@ -36,7 +36,7 @@ fn reserve_fixture_source(
             active_generation: Arc::new(AtomicU64::new(1)),
             activation_gate: new_activation_gate(),
             queued_successor_generation: Arc::new(AtomicU64::new(0)),
-            base_position: Arc::new(AtomicU64::new(0f64.to_bits())),
+            clock: Arc::new(audible_clock::Clock::new(0.)),
             initial_position: 0.,
             started: false,
             activated: false,

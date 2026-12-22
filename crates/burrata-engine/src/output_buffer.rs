@@ -76,9 +76,8 @@ pub fn record_open(frames: Option<u32>, sample_rate: u32, sink: SinkKind) {
     SINK_NETWORK.store(u8::from(sink == SinkKind::Network), Ordering::Relaxed);
 }
 
-/// Extra output latency (seconds) that the consumed-sample clock runs ahead of
-/// the audible position, beyond the default buffer. Zero for the default
-/// buffer so existing local behavior is unchanged.
+/// Nominal duration of the requested large period, for diagnostics only.
+/// The presentation clock uses the actual stream's callback timing.
 pub fn extra_latency_seconds() -> f64 {
     let frames = BUFFER_FRAMES.load(Ordering::Relaxed);
     let rate = BUFFER_RATE.load(Ordering::Relaxed);

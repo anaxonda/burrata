@@ -3,8 +3,8 @@
 
 pub use crate::native_storage_fault as storage_fault;
 use crate::{
-    decoder_worker, native_crossfade, native_http, native_resample as continuous_resample,
-    output_progress,
+    audible_clock, decoder_worker, native_crossfade, native_http,
+    native_resample as continuous_resample, output_progress,
 };
 
 use burrata_core::playback_policy::{
@@ -549,8 +549,95 @@ pub enum OutputEvent {
     },
 }
 
+// Keep only clock inputs, never the player or decoder. Progress notifications
+// can sit behind a command, so read again at delivery and for explicit polls.
+struct LivePosition {
+    generation: Arc<AtomicU64>,
+    clock: Arc<audible_clock::Clock>,
+    samples: Arc<AtomicU64>,
+    per_second: f64,
+}
+
+#[derive(Default)]
+struct Progress {
+    latest: output_progress::LatestProgress,
+    live: std::sync::Mutex<Option<LivePosition>>,
+}
+
+impl Progress {
+    fn take(&self) -> Option<(u64, f64)> {
+        let (generation, sent) = self.latest.take()?;
+        Some((generation, self.read(generation).unwrap_or(sent)))
+    }
+
+    fn read(&self, generation: u64) -> Option<f64> {
+        let guard = self.live.lock().unwrap_or_else(|e| e.into_inner());
+        let live = guard.as_ref()?;
+        if live.generation.load(Ordering::Acquire) != generation {
+            return None;
+        }
+        let position = live
+            .clock
+            .read(Instant::now(), &live.samples, live.per_second);
+        (live.generation.load(Ordering::Acquire) == generation).then_some(position)
+    }
+}
+
+#[derive(Default)]
+struct ProgressCadence {
+    state: Option<(u64, bool, bool, bool)>,
+    sent: Option<Instant>,
+    empty_since: Option<Instant>,
+}
+
+impl ProgressCadence {
+    fn wait(&self) -> Duration {
+        let tick = Duration::from_millis(40);
+        match (self.state, self.sent) {
+            (Some((_, _, _, true)), Some(last)) => {
+                tick.min(Duration::from_millis(250).saturating_sub(last.elapsed()))
+            }
+            _ => tick,
+        }
+    }
+
+    fn due(
+        &mut self,
+        now: Instant,
+        generation: u64,
+        paused: bool,
+        buffering: bool,
+        advancing: bool,
+    ) -> bool {
+        let state = (generation, paused, buffering, advancing);
+        if self.state.is_some_and(|previous| previous.0 != generation) {
+            self.empty_since = None;
+        }
+        let changed = self.state.replace(state) != Some(state);
+        if changed
+            || (advancing
+                && self
+                    .sent
+                    .is_none_or(|last| now.duration_since(last) >= Duration::from_millis(250)))
+        {
+            self.sent = Some(now);
+            true
+        } else {
+            false
+        }
+    }
+
+    fn waiting_for_tail(&mut self, now: Instant, empty: bool, drained: bool) -> bool {
+        if !empty || drained {
+            self.empty_since = None;
+            return false;
+        }
+        now.duration_since(*self.empty_since.get_or_insert(now)) < Duration::from_millis(1500)
+    }
+}
+
 pub struct NativeOutput {
-    progress: Arc<output_progress::LatestProgress>,
+    progress: Arc<Progress>,
     tx: std_mpsc::Sender<OutputCommand>,
     worker: Option<JoinHandle<()>>,
     tap: Arc<crate::pcm_tap::PcmTap>,
@@ -595,7 +682,7 @@ impl NativeOutput {
         crate::install_test_runtime();
         let tap = crate::pcm_tap::PcmTap::new();
         let worker_tap = tap.clone();
-        let progress = Arc::new(output_progress::LatestProgress::default());
+        let progress = Arc::new(Progress::default());
         let worker_progress = progress.clone();
         let worker = thread::Builder::new()
             .name("burrata-audio-output".into())
@@ -614,6 +701,10 @@ impl NativeOutput {
     }
     pub fn take_latest_progress(&self) -> Option<(u64, f64)> {
         self.progress.take()
+    }
+
+    pub(crate) fn current_position(&self, generation: u64) -> Option<f64> {
+        self.progress.read(generation)
     }
 
     pub fn send(&self, command: OutputCommand) -> Result<(), String> {
@@ -999,7 +1090,7 @@ struct Playback {
     decode_failed: Arc<AtomicBool>,
     active_generation: Arc<AtomicU64>,
     activation_gate: ActivationGate,
-    base_position: Arc<AtomicU64>,
+    clock: Arc<audible_clock::Clock>,
     preload_cancel: Option<Arc<AtomicBool>>,
     activation_rx: std_mpsc::Receiver<Activation>,
     activation_tx: std_mpsc::Sender<Activation>,
@@ -1283,7 +1374,7 @@ impl Calibration {
             crate::output_delay::calibration_signal(rate.get()),
         )
         .periodic_access(Duration::from_secs(5), move |_| {
-            let _ = onset.set(Instant::now());
+            let _ = onset.set(audible_clock::presentation());
         });
         music.pause();
         signal.append(source);
@@ -1305,7 +1396,7 @@ fn run_worker(
     rx: std_mpsc::Receiver<OutputCommand>,
     events: UnboundedSender<OutputEvent>,
     tap: Arc<crate::pcm_tap::PcmTap>,
-    progress: Arc<output_progress::LatestProgress>,
+    progress: Arc<Progress>,
 ) {
     let mut calibration: Option<Calibration> = None;
     let mut player: Option<Playback> = None;
@@ -1314,7 +1405,7 @@ fn run_worker(
     let device_error = Arc::new(std::sync::Mutex::new(None::<String>));
     let mut reconnect: Option<Reconnect> = None;
     let mut volume = 1.0f32;
-    let mut last_position = Instant::now();
+    let mut cadence = ProgressCadence::default();
     let mut progress_watch = OutputProgressWatch::default();
     let mut pending = None;
     let mut idle_sink_since = None;
@@ -1323,7 +1414,7 @@ fn run_worker(
         // the last voice is retired. A paused voice still owns its decoder and sink.
         let wait = if player.is_some() || reconnect.is_some() {
             idle_sink_since = None;
-            Some(Duration::from_millis(40))
+            Some(cadence.wait())
         } else if sink.is_some() {
             let since = idle_sink_since.get_or_insert_with(Instant::now);
             let remaining = Duration::from_secs(2).saturating_sub(since.elapsed());
@@ -1617,7 +1708,7 @@ fn run_worker(
                             current.activation_gate.clone(),
                             current.queued_successor_generation.clone(),
                             current.samples.clone(),
-                            current.base_position.clone(),
+                            current.clock.clone(),
                             current.sample_rate.load(Ordering::Relaxed),
                             current.channels.load(Ordering::Relaxed) as u16,
                             events.clone(),
@@ -1996,6 +2087,10 @@ fn run_worker(
                 apply_activation(current, activation);
             }
         }
+        if player.is_none() && cadence.state.is_some() {
+            cadence = ProgressCadence::default();
+            *progress.live.lock().unwrap_or_else(|e| e.into_inner()) = None;
+        }
         if let Some(current) = player.as_mut() {
             if !current.crossfade_in_progress.load(Ordering::Acquire) {
                 if let Some(event) = take_active_decode_failure(
@@ -2036,19 +2131,35 @@ fn run_worker(
                 });
                 current.buffering_reported = false;
             }
-            if !current.paused && last_position.elapsed() >= Duration::from_millis(250) {
-                let samples = current.samples.load(Ordering::Relaxed);
-                let seconds = f64::from_bits(current.base_position.load(Ordering::Relaxed))
-                    + samples as f64
-                        / (current.sample_rate.load(Ordering::Relaxed) as f64
-                            * current.channels.load(Ordering::Relaxed) as f64);
-                if progress.update(current.active_generation.load(Ordering::Relaxed), seconds) {
+            let generation = current.active_generation.load(Ordering::Acquire);
+            let per_second = current.sample_rate.load(Ordering::Relaxed) as f64
+                * current.channels.load(Ordering::Relaxed) as f64;
+            let empty = current.player.empty();
+            let now = Instant::now();
+            let reading = current.clock.snapshot(now, &current.samples, per_second);
+            if generation != current.active_generation.load(Ordering::Acquire) {
+                continue;
+            }
+            if cadence.due(
+                now,
+                generation,
+                current.paused,
+                is_buffering,
+                reading.advancing,
+            ) {
+                *progress.live.lock().unwrap_or_else(|e| e.into_inner()) = Some(LivePosition {
+                    generation: current.active_generation.clone(),
+                    clock: current.clock.clone(),
+                    samples: current.samples.clone(),
+                    per_second,
+                });
+                if progress.latest.update(generation, reading.seconds) {
                     let _ = events.send(OutputEvent::ProgressReady);
                 }
-                last_position = Instant::now();
             }
-            if current.player.empty() {
-                let generation = current.active_generation.load(Ordering::Relaxed);
+            // Device-loss handling above runs even while the tail drains.
+            let waiting = cadence.waiting_for_tail(now, empty, reading.drained);
+            if empty && (!waiting || current.decode_failed.load(Ordering::Relaxed)) {
                 if !current.cancel.load(Ordering::Relaxed) {
                     if let Some(event) = active_storage_failure_event(
                         current.generation,
@@ -2193,22 +2304,14 @@ fn reconnect_delay(attempt: u8) -> Duration {
 }
 
 fn playback_position(current: &Playback) -> f64 {
-    let base = f64::from_bits(current.base_position.load(Ordering::Relaxed));
-    let consumed = position_from_output_samples(
-        base,
-        current.samples.load(Ordering::Relaxed),
-        current.sample_rate.load(Ordering::Relaxed),
-        current.channels.load(Ordering::Relaxed),
-    );
-    // A large device buffer holds audio that was consumed but is not yet
-    // audible; report what is being heard (the default buffer adds no offset).
-    crate::output_buffer::audible_position(
-        consumed,
-        base,
-        crate::output_buffer::extra_latency_seconds(),
-    )
+    let per_second = current.sample_rate.load(Ordering::Relaxed).max(1) as f64
+        * current.channels.load(Ordering::Relaxed).max(1) as f64;
+    current
+        .clock
+        .read(Instant::now(), &current.samples, per_second)
 }
 
+#[cfg(test)]
 fn position_from_output_samples(base: f64, samples: u64, sample_rate: u32, channels: u32) -> f64 {
     base + samples as f64 / (sample_rate.max(1) as f64 * channels.max(1) as f64)
 }
@@ -2260,6 +2363,7 @@ fn open_device_sink(
         },
         None => (open(None)?, None),
     };
+    audible_clock::install(&device, used);
     output_buffer::record_open(used, device.config().sample_rate().get(), sink);
     Ok(device)
 }
@@ -2481,7 +2585,7 @@ fn start_playback_with_reserve_policy_and_gain(
         .lock()
         .unwrap_or_else(|e| e.into_inner()) = ahead;
     let activation_gate = new_activation_gate();
-    let base_position_bits = Arc::new(AtomicU64::new(base_position.to_bits()));
+    let clock = Arc::new(audible_clock::Clock::new(base_position));
     let duration_bits = Arc::new(AtomicU64::new(f64::NAN.to_bits()));
     let decoder_diagnostics = Arc::new(std::sync::Mutex::new(None));
     let failed = decode_failed.clone();
@@ -2587,7 +2691,7 @@ fn start_playback_with_reserve_policy_and_gain(
         active_generation: active_generation.clone(),
         activation_gate: activation_gate.clone(),
         queued_successor_generation: queued_successor_generation.clone(),
-        base_position: base_position_bits.clone(),
+        clock: clock.clone(),
         initial_position: base_position,
         started: false,
         activated: false,
@@ -2638,7 +2742,7 @@ fn start_playback_with_reserve_policy_and_gain(
         decode_failed,
         active_generation,
         activation_gate,
-        base_position: base_position_bits,
+        clock,
         preload_cancel: None,
         activation_rx,
         activation_tx,
@@ -2671,7 +2775,7 @@ fn append_source(
     activation_gate: ActivationGate,
     queued_successor_generation: Arc<AtomicU64>,
     samples_played: Arc<AtomicU64>,
-    base_position: Arc<AtomicU64>,
+    clock: Arc<audible_clock::Clock>,
     output_rate: u32,
     output_channels: u16,
     events: UnboundedSender<OutputEvent>,
@@ -2813,7 +2917,7 @@ fn append_source(
         active_generation,
         activation_gate,
         queued_successor_generation: queued_successor_generation.clone(),
-        base_position,
+        clock,
         initial_position: position,
         started: false,
         activated: false,
@@ -2888,7 +2992,7 @@ struct QueuedSamples {
     active_generation: Arc<AtomicU64>,
     activation_gate: ActivationGate,
     queued_successor_generation: Arc<AtomicU64>,
-    base_position: Arc<AtomicU64>,
+    clock: Arc<audible_clock::Clock>,
     initial_position: f64,
     started: bool,
     activated: bool,
@@ -3056,9 +3160,11 @@ impl QueuedSamples {
         if !self.exhausted {
             self.exhausted = true;
             let generation = self.generation;
-            let seconds = self.initial_position
-                + self.voice_samples as f64
-                    / (f64::from(self.sample_rate) * f64::from(self.channels));
+            let seconds = self.clock.read(
+                Instant::now(),
+                &self.samples_played,
+                f64::from(self.sample_rate) * f64::from(self.channels),
+            );
             let _ = self.events.send(OutputEvent::Position {
                 generation,
                 seconds,
@@ -3164,7 +3270,8 @@ impl QueuedSamples {
         self.silence_phase = (self.silence_phase + 1) % self.channels.max(1);
         self.voice_samples = self.voice_samples.saturating_add(1);
         if self.active_generation.load(Ordering::Relaxed) == self.generation {
-            self.samples_played.fetch_add(1, Ordering::Relaxed);
+            self.clock.note(self.voice_samples - 1);
+            self.samples_played.fetch_add(1, Ordering::Release);
         }
     }
 
@@ -3192,12 +3299,13 @@ impl QueuedSamples {
             self.exhausted = true;
             return false;
         };
-        self.base_position
-            .store(self.initial_position.to_bits(), Ordering::Relaxed);
-        self.samples_played.store(0, Ordering::Relaxed);
+        self.clock.reset(
+            self.initial_position,
+            &self.samples_played,
+            &self.active_generation,
+            self.generation,
+        );
         self.activated = true;
-        self.active_generation
-            .store(self.generation, Ordering::Release);
         let activation = Activation {
             decoder_session: self.decoder_session.clone(),
             generation: self.generation,
@@ -5222,6 +5330,77 @@ pub(crate) mod tests {
     use std::net::TcpListener;
 
     #[test]
+    fn audible_clock_delivery_resamples_and_polling_preserves_pending_notification() {
+        let progress = Progress::default();
+        let samples = Arc::new(AtomicU64::new(0));
+        let generation = Arc::new(AtomicU64::new(7));
+        *progress.live.lock().unwrap() = Some(LivePosition {
+            generation: generation.clone(),
+            clock: Arc::new(audible_clock::Clock::new(3.)),
+            samples: samples.clone(),
+            per_second: 48000.,
+        });
+        assert!(progress.latest.update(7, 3.));
+        samples.store(4800, Ordering::Release);
+        assert_eq!(progress.read(7), Some(3.1));
+        samples.store(9600, Ordering::Release);
+        assert_eq!(progress.take(), Some((7, 3.2)));
+        assert!(progress.take().is_none());
+        generation.store(8, Ordering::Release);
+        assert_eq!(progress.read(7), None);
+    }
+
+    #[test]
+    fn audible_clock_progress_is_periodic_except_at_transport_edges() {
+        let mut cadence = ProgressCadence::default();
+        let start = Instant::now();
+        let at = |ms| start + Duration::from_millis(ms);
+        assert!(cadence.due(at(0), 1, false, false, false));
+        assert!(cadence.due(at(40), 1, false, false, true));
+        assert!(!cadence.due(at(289), 1, false, false, true));
+        assert!(cadence.due(at(290), 1, false, false, true));
+        assert!(cadence.due(at(300), 1, true, false, true));
+        assert!(cadence.due(at(340), 1, true, false, false));
+        assert!(!cadence.due(at(900), 1, true, false, false));
+        assert!(cadence.due(at(910), 1, false, false, false));
+        assert!(cadence.due(at(950), 1, false, false, true));
+        assert!(cadence.due(at(960), 1, false, true, true));
+        assert!(cadence.due(at(970), 2, false, false, false));
+        assert!(cadence.waiting_for_tail(at(980), true, false));
+        assert!(!cadence.waiting_for_tail(at(2480), true, false));
+    }
+
+    #[test]
+    fn audible_clock_rodio_mid_block_start_counts_stereo_silence_once() {
+        let rate = NonZeroU32::new(48_000).unwrap();
+        let channels = NonZeroU16::new(2).unwrap();
+        let (mixer, mut output) = rodio::mixer::mixer(channels, rate);
+        let mut voice = queued_gain_fixture(rate.get(), channels.get(), 0.);
+        voice.pending.extend(std::iter::repeat_n(0.25, 9600));
+        let clock = voice.clock.clone();
+        let samples = voice.samples_played.clone();
+        let callback = Instant::now();
+        mixer.add(rodio::source::Zero::new(channels, rate).periodic_access(
+            Duration::ZERO,
+            move |_| {
+                audible_clock::advance(
+                    callback,
+                    Some(Duration::from_millis(100)),
+                    Duration::ZERO,
+                    96000.,
+                );
+            },
+        ));
+        assert!(output.by_ref().take(4800).all(|v| v == 0.));
+        mixer.add(voice);
+        assert!(output.by_ref().take(9600).all(|v| v == 0.25));
+        let read = |ms| clock.read(callback + Duration::from_millis(ms), &samples, 96000.);
+        assert_eq!(read(149), 0.);
+        assert!((read(200) - 0.05).abs() < 0.001);
+        assert_eq!(read(300), 0.1);
+    }
+
+    #[test]
     fn diagnostic_contention_does_not_block_actual_pcm_consumption() {
         let mut voice = queued_gain_fixture(48_000, 2, 0.0);
         voice.pending.push_back(0.25);
@@ -5270,7 +5449,7 @@ pub(crate) mod tests {
             active_generation: Arc::new(AtomicU64::new(1)),
             activation_gate: new_activation_gate(),
             queued_successor_generation: Arc::new(AtomicU64::new(0)),
-            base_position: Arc::new(AtomicU64::new(0.0f64.to_bits())),
+            clock: Arc::new(audible_clock::Clock::new(0.0)),
             initial_position: 0.0,
             started: false,
             activated: false,
@@ -5957,7 +6136,7 @@ pub(crate) mod tests {
             active_generation: active_generation.clone(),
             activation_gate: new_activation_gate(),
             queued_successor_generation: Arc::new(AtomicU64::new(0)),
-            base_position: Arc::new(AtomicU64::new(0f64.to_bits())),
+            clock: Arc::new(audible_clock::Clock::new(0.)),
             initial_position: 0.,
             started: false,
             activated: false,
@@ -7383,7 +7562,7 @@ esac
         let player = Player::connect_new(&mixer);
         let samples = Arc::new(AtomicU64::new(0));
         let active_generation = Arc::new(AtomicU64::new(1));
-        let base_position = Arc::new(AtomicU64::new(12.0f64.to_bits()));
+        let clock = Arc::new(audible_clock::Clock::new(12.0));
         Playback {
             decoder_session: Arc::new(DecoderSession::default()),
             generation: 1,
@@ -7398,7 +7577,7 @@ esac
             decode_failed: Arc::new(AtomicBool::new(false)),
             active_generation,
             activation_gate: new_activation_gate(),
-            base_position,
+            clock,
             preload_cancel: None,
             activation_rx,
             activation_tx,
@@ -7499,7 +7678,7 @@ esac
         successor.end = Some(42.0);
         successor.initial_position = 21.0;
         successor.activation_gate = current.activation_gate.clone();
-        successor.base_position = current.base_position.clone();
+        successor.clock = current.clock.clone();
         successor.active_generation = current.active_generation.clone();
         successor.samples_played = current.samples.clone();
         successor.activation_tx = activation_tx;
@@ -7596,7 +7775,7 @@ esac
             active_generation: Arc::new(AtomicU64::new(1)),
             activation_gate: new_activation_gate(),
             queued_successor_generation: Arc::new(AtomicU64::new(0)),
-            base_position: Arc::new(AtomicU64::new(12f64.to_bits())),
+            clock: Arc::new(audible_clock::Clock::new(12.)),
             initial_position: 12.,
             started: true,
             activated: true,

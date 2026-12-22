@@ -29,6 +29,7 @@ pub mod loudness_manager;
 pub mod metadata_normalization;
 pub mod native_crossfade;
 pub mod native_http;
+mod audible_clock;
 pub mod native_output;
 pub mod native_resample;
 pub mod native_session_migration;
