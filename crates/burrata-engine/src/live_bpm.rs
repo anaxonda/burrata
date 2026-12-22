@@ -68,7 +68,15 @@ pub fn estimate_with_policy(
     let frame_seconds = frame_size as f64 / f64::from(sample_rate);
     let (bpm, confidence, related_tempo_alternative_bpm) =
         stable_tempo(&envelope, frame_seconds, octave_policy)?;
-    let phase = burrata_tempo::phase::fold_beat_phase(&envelope, frame_seconds, bpm);
+    let pulse = burrata_tempo::phase::local_pulse(&envelope, frame_seconds, bpm);
+    let bpm = pulse.map_or(bpm, |p| p.0);
+    // Measured energy-rise delay plus the partial frame discarded above.
+    let phase = pulse.map(|(_, age, c)| {
+        (
+            (age + 12. + 1000. * (input_duration - duration)).rem_euclid(60000. / bpm),
+            c,
+        )
+    });
     Some(LiveBpmEstimate {
         bpm,
         confidence,
@@ -117,6 +125,17 @@ pub(crate) fn multiband_onsets(
                     *state += envelope_alpha * (value * value - *state);
                     energy[band] += *state;
                 }
+            }
+        }
+        // Long rests otherwise drive the recursive filters into subnormal
+        // arithmetic. Clear inaudible tails once per frame, off the audio thread.
+        for state in filters
+            .iter_mut()
+            .flatten()
+            .chain(energy_filters.iter_mut().flatten())
+        {
+            if state.abs() < 1e-100 {
+                *state = 0.;
             }
         }
         for (band, sum) in bands.iter_mut().zip(energy) {

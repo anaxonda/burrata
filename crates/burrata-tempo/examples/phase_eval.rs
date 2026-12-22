@@ -1,10 +1,12 @@
 //! Offline replay of the production poll cadence without linking audio backends.
 #[path = "phase_eval/kernels.rs"]
 mod kernels;
+#[cfg(not(test))]
 #[path = "../../burrata-engine/src/live_bpm.rs"]
 mod live;
 use serde_json::json;
 const RATE: usize = 22050;
+#[cfg(not(test))]
 fn main() {
     let root = std::env::args().nth(1).unwrap();
     for line in std::io::stdin().lines() {

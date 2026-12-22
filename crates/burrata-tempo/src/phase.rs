@@ -4,33 +4,62 @@
 /// (milliseconds since the last beat at window end, phase concentration 0..1).
 /// O(n), no FFT: cheap enough to run on every live estimate.
 pub fn fold_beat_phase(envelope: &[f64], frame_seconds: f64, bpm: f64) -> Option<(f64, f64)> {
-    if envelope.len() < 100 || !(30.0..=300.0).contains(&bpm) {
+    local_pulse(envelope, frame_seconds, bpm).map(|(_, ago, confidence)| (ago, confidence))
+}
+
+/// Refine the local period and phase together. A narrow, circular template
+/// lets a second attack contribute a separate peak instead of rotating the
+/// beat toward it. Linear splatting keeps the score continuous across bins.
+pub fn local_pulse(x: &[f64], dt: f64, bpm: f64) -> Option<(f64, f64, f64)> {
+    if x.len() < 100 || !(30.0..=300.0).contains(&bpm) || !dt.is_finite() || dt <= 0. {
         return None;
     }
-    let period = 60.0 / bpm / frame_seconds; // frames per beat
-    let (mut re, mut im, mut total) = (0.0, 0.0, 0.0);
-    for (i, v) in envelope.iter().enumerate() {
-        let angle = std::f64::consts::TAU * (i as f64 + 0.5) / period;
-        re += v * angle.cos();
-        im += v * angle.sin();
-        total += v;
-    }
-    if total <= 1e-9 {
+    let x = &x[x.len().saturating_sub((8. / dt) as usize)..];
+    let mass: f64 = x.iter().sum();
+    if mass <= 1e-9 {
         return None;
     }
-    let concentration = (re * re + im * im).sqrt() / total;
-    // Beats occur where the folded onset energy peaks: angle = atan2(im, re).
-    let peak_angle = im.atan2(re).rem_euclid(std::f64::consts::TAU);
-    let end_angle =
-        (std::f64::consts::TAU * envelope.len() as f64 / period).rem_euclid(std::f64::consts::TAU);
-    let ago_frames = ((end_angle - peak_angle).rem_euclid(std::f64::consts::TAU))
-        / std::f64::consts::TAU
-        * period;
-    // Onset frames lead the perceived beat slightly; report the onset time itself.
-    Some((
-        ago_frames * frame_seconds * 1000.0,
-        concentration.clamp(0.0, 1.0),
-    ))
+    const N: usize = 64;
+    let mut best = (0., bpm, 0.);
+    for step in -16i32..=16 {
+        // Ignore a single search increment either side. Quantization of a
+        // stationary peak between bins can otherwise invent a small drift.
+        if step.abs() == 1 {
+            continue;
+        }
+        let rate = bpm * (1. + step as f64 * 0.001);
+        let bins = dt * rate / 60. * N as f64;
+        let mut h = [0.; N];
+        for (i, &v) in x.iter().rev().enumerate() {
+            let bin = (i as f64 + 0.5) * bins;
+            let j = bin as usize % N;
+            h[j] += v * (1. - bin.fract());
+            h[(j + 1) % N] += v * bin.fract();
+        }
+        for j in 0..N {
+            let at = |k: usize| h[(j + k) % N];
+            let score = (4. * at(0)
+                + 3. * (at(1) + at(N - 1))
+                + 2. * (at(2) + at(N - 2))
+                + at(3)
+                + at(N - 3))
+                * (1. - 0.0002 * (step * step) as f64);
+            if score > best.0 {
+                let mut moment = 0.;
+                let mut weight = 0.;
+                for k in -4..=4 {
+                    let v = at((N as i32 + k) as usize);
+                    moment += v * k as f64;
+                    weight += v;
+                }
+                best = (score, rate, (j as f64 + moment / weight) / N as f64);
+            }
+        }
+    }
+    let (_, rate, cycles) = best;
+    let period = 60000. / rate;
+    let conf = ((best.0 / mass - 0.25) / 3.75).clamp(0., 1.);
+    Some((rate, cycles.rem_euclid(1.) * period, conf))
 }
 
 #[cfg(test)]
@@ -85,4 +114,15 @@ mod tests {
         assert!((ago - 500.0).abs() < 30.0, "{ago}");
         assert!(conf > 0.1 && conf < 0.7, "{conf}");
     }
+}
+
+#[test]
+fn syncopation_does_not_pull_the_beat_toward_the_pickup() {
+    let mut x = vec![0.; 1200];
+    for i in (10..1200).step_by(50) {
+        x[i] = 1.;
+        x[i + 37] = 0.65;
+    }
+    let (ago, _) = fold_beat_phase(&x, 0.01, 120.).unwrap();
+    assert!((ago - 400.).abs() < 15., "{ago}");
 }
