@@ -54,6 +54,14 @@ describe("GuestPlaylists", () => {
     expect(call).toHaveBeenNthCalledWith(1, "create_playlist", { name: "Mix" });
     expect(call).toHaveBeenNthCalledWith(2, "add_tracks_to_playlist", { playlistId: "srv1", trackIds: ["a", "b"] });
   });
+
+  it("sends nothing for an empty playlist", async () => {
+    const store = make();
+    const empty = await store.create("Empty");
+    const call = vi.fn();
+    expect(await store.saveToServer(empty.id, call)).toBeNull();
+    expect(call).not.toHaveBeenCalled();
+  });
 });
 
 describe("my permissions", () => {

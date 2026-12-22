@@ -362,7 +362,7 @@
     {#if menu.kind === "yours"}
       <button type="button" role="menuitem" onclick={() => fromMenu(() => importInput?.click())}><MenuIcon name="download" /><span>Import</span></button>
     {:else if mineSelected}
-      {#if canCreate && playlistTool}<button type="button" role="menuitem" data-testid="guest-playlist-save" onclick={() => fromMenu(saveMineToHost)}><MenuIcon name="plus" /><span>Save to host</span></button>{/if}
+      {#if canCreate && playlistTool}<button type="button" role="menuitem" data-testid="guest-playlist-save" disabled={!selectedPlaylist?.trackCount} onclick={() => fromMenu(saveMineToHost)}><MenuIcon name="plus" /><span>Save to host</span></button>{/if}
       <button type="button" role="menuitem" onclick={() => fromMenu(exportMine)}><MenuIcon name="export" /><span>Export</span></button>
       <button type="button" role="menuitem" onclick={() => fromMenu(() => renaming = selectedPlaylist?.name ?? "")}><MenuIcon name="edit" /><span>Rename</span></button>
       <button type="button" role="menuitem" class="destructive" onclick={() => fromMenu(deleteMine)}><MenuIcon name="trash" /><span>Delete</span></button>

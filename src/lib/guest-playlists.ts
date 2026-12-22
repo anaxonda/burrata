@@ -145,15 +145,14 @@ export class GuestPlaylists {
     call: (tool: string, args: object) => Promise<unknown>,
   ): Promise<string | null> {
     const playlist = await this.get(id);
-    if (!playlist) return null;
+    // An empty one would only reserve a name on the host, which then lapses: nothing to save.
+    if (!playlist?.trackIds.length) return null;
     const created = (await call("create_playlist", { name: playlist.name })) as { playlistId?: string };
     if (!created.playlistId) return null;
-    if (playlist.trackIds.length) {
-      try {
-        await call("add_tracks_to_playlist", { playlistId: created.playlistId, trackIds: playlist.trackIds });
-      } catch {
-        throw new HostRefusedTracks(playlist.name, playlist.trackIds.length);
-      }
+    try {
+      await call("add_tracks_to_playlist", { playlistId: created.playlistId, trackIds: playlist.trackIds });
+    } catch {
+      throw new HostRefusedTracks(playlist.name, playlist.trackIds.length);
     }
     return created.playlistId;
   }
