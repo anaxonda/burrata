@@ -17,7 +17,7 @@
   import { limitToGuest } from "./lib/guest-track-actions";
   import type { MenuIconName } from "./lib/menu-icon";
   import type { MenuAnchorRect } from "./lib/menu-geometry";
-  let { group = false, track, onClose, onShare, shareLabel = "Share on Soulseek", onPlay, onNext, onQueue, onPlaylist, onFavorite, onDownload, onLocate, onRemoveFileRecord, onUpgrade: _onUpgrade, onDetails, onCheckChapters, onShowRecordingCredits, onAddNote, catalogAlternatives = [], onSelect, onRemove, onRemoveFromPlaylist, onRemoveFromQueue, onRemoveFromHistory, contexts = [], onRadio, onMoreInfo, onOpenMpv, queueOnly = false, onGoToAlbum, onArtist, onSearchYouTube, onOpenSource, albumActionLabel = "Go to album", onGoToAlbumUnavailable = false, radioBusy = false, downloadedList = false, anchor = null, anchorRect = null, playerHeight = 90, videoDescription, moreActions = [], menuClass = "track-menu" }: {
+  let { group = false, track, onClose, onShare, shareLabel = "Share on Soulseek", onPlay, onNext, onQueue, onPlaylist, onFavorite: favoriteAction, onDownload, onLocate, onRemoveFileRecord, onUpgrade: _onUpgrade, onDetails, onCheckChapters, onShowRecordingCredits, onAddNote, catalogAlternatives = [], onSelect, onRemove, onRemoveFromPlaylist, onRemoveFromQueue, onRemoveFromHistory, contexts = [], onRadio, onMoreInfo, onOpenMpv, queueOnly = false, onGoToAlbum, onArtist, onSearchYouTube, onOpenSource, albumActionLabel = "Go to album", onGoToAlbumUnavailable = false, radioBusy = false, downloadedList = false, anchor = null, anchorRect = null, playerHeight = 90, videoDescription, moreActions = [], menuClass = "track-menu" }: {
     /** Description text a search result carries; otherwise the track's own saved YouTube description is used. */
     videoDescription?: string;
     /** Context-specific rows after the canonical groups (queue: move up/down, clear below, chapters...). Same sheet rows in both layouts. */
@@ -43,6 +43,8 @@
     contexts?: readonly string[];
     onRadio?: () => void; onMoreInfo?: () => void; onOpenMpv?: () => void; onGoToAlbum?: () => void; onGoToAlbumUnavailable?: boolean; radioBusy?: boolean; anchor?: { x: number; y: number } | null; playerHeight?: number;
   } = $props();
+  // Liked Songs live on the host, which refuses guests: no heart for them.
+  const onFavorite = $derived(webDevice.active?.guest ? undefined : favoriteAction);
   let showCatalogAlternatives = $state(false);
   let showDescription = $state(false);
   let sourceFailure = $state("");

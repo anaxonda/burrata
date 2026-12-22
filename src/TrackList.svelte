@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { webDevice } from "./lib/web-device.svelte";
   import { readableTitle } from "./lib/track-title-display";
   import MenuIcon from "./MenuIcon.svelte";
   import { downloadLink } from "./lib/download-link.svelte";
@@ -51,8 +52,8 @@
 
   type ClassicalCredit = NonNullable<ReturnType<typeof classicalTrackDisplay>>["credits"][number];
   let {
-    tracks, orderedRows, videoDescription, classicalHeading = "work", onPlay, onPlayWork, onDownload, onFavorite, onNext, onQueue, onSwipeRemove, removeContext, onRemoveRow, onPlaylist, onArtist, onAlbum, onInfo, queueOnly = false, showLibraryStatus = false, libraryMembership, showProviderCounts = false, showPlayCounts = false, showUpcomingAvailability = false,
-    hideSelectStart = false, hideNeedsSource = false, selectRequest = 0, onContext, onContextRow, onSelect, onRowSelect, onAddSelectedToPlaylist, onQueueSelected, onRemoveSelected, onSelectionAction, onCancelSelection, onSelectAllSelection, selectionPicked, selectionRemoveLabel, canMerge = false, onInvertSelection, selectionContext, selectionKeys, rowKeys, selectionTracks, selectionTrackKeys, selectedTrackIds = [], selectedTrackId, focusedRowKey, selectionLabel, trackTitle, selectionMode: controlledSelectionMode, position, meta, timestamp, playingTrack, bufferingTrack, isCurrentRow, playingTrackId = "", bufferingTrackId = "", playingFromStream, paused = false, playbackFailed = false, listLabel = "Tracks", logicalRowCount, initialScroll, onScroll, scrollContainer, virtualizationThreshold = 200, fixedRowHeight, presentation = "default", reorderable = false, reorderCount, onReorder, notesPlaylistId = null, showNotes = true,
+    tracks, orderedRows, videoDescription, classicalHeading = "work", onPlay, onPlayWork, onDownload, onFavorite: favoriteAction, onNext, onQueue, onSwipeRemove, removeContext, onRemoveRow, onPlaylist, onArtist, onAlbum, onInfo, queueOnly = false, showLibraryStatus = false, libraryMembership, showProviderCounts = false, showPlayCounts = false, showUpcomingAvailability = false,
+    hideSelectStart = false, hideNeedsSource = false, selectRequest = 0, onContext, onContextRow, onSelect, onRowSelect, onAddSelectedToPlaylist, onQueueSelected, onRemoveSelected, onSelectionAction, onCancelSelection, onSelectAllSelection, selectionPicked, selectionRemoveLabel, canMerge = false, onInvertSelection, selectionContext, selectionKeys, rowKeys, selectionTracks, selectionTrackKeys, selectedTrackIds = [], selectedTrackId, focusedRowKey, selectionLabel, trackTitle, selectionMode: controlledSelectionMode, position, meta, timestamp, playingTrack, bufferingTrack, isCurrentRow, playingTrackId = "", bufferingTrackId = "", playingFromStream, paused = false, playbackFailed = false, listLabel = "Tracks", logicalRowCount, initialScroll, onScroll, scrollContainer, virtualizationThreshold = 200, fixedRowHeight, presentation = "default", reorderable = false, reorderHandles = false, reorderCount, onReorder, notesPlaylistId = null, showNotes = true,
   }: {
     tracks: Track[];
     showLibraryStatus?: boolean;
@@ -140,6 +141,8 @@
     presentation?: "default" | "playlist";
     /** Enable local playlist drag reorder only when the parent is showing source order without filters. */
     reorderable?: boolean;
+    /** A list without selection mode: always show the reorder handle, and offer Move up / Move down in the row menu. */
+    reorderHandles?: boolean;
     /** Total persisted playlist occurrence count when tracks contains only a virtual window. */
     reorderCount?: number;
     /** Called with zero-based persisted occurrence indices (not track IDs). */
@@ -155,6 +158,8 @@
     /** Optional outer scroll owner. When set, the list stays in flow and virtualizes against that container instead of scrolling itself. */
     scrollContainer?: HTMLElement | null;
   } = $props();
+  // Liked Songs live on the host, which refuses guests: no heart for them.
+  const onFavorite = $derived(webDevice.active?.guest ? undefined : favoriteAction);
   const ownership = createOwnershipCache(call);
   let ownedIds = $state(new Set<string>());
   let libraryStatusRevision = $state(0);
@@ -627,8 +632,15 @@
       reorderingPlaylist = false;
     }
   }
+  // A function, so each action keeps its own row: the menu has closed by the time one runs.
+  function moveActions(track: Track, at: number) {
+    return [
+      { id: "move-up", label: "Move up", icon: "arrow-up" as const, disabled: at <= 1, run: () => void movePlaylistOccurrence(track, at, at - 2) },
+      { id: "move-down", label: "Move down", icon: "arrow-down" as const, disabled: at >= (reorderCount ?? tracks.length), run: () => void movePlaylistOccurrence(track, at, at) },
+    ];
+  }
   function reorderPlaylistFromHandle(event: KeyboardEvent, track: Track, fromPosition: number) {
-    if (!showSelection || (event.key !== "ArrowUp" && event.key !== "ArrowDown")) return;
+    if (!(showSelection || reorderHandles) || (event.key !== "ArrowUp" && event.key !== "ArrowDown")) return;
     event.preventDefault();
     event.stopPropagation();
     const destination = fromPosition - 1 + (event.key === "ArrowUp" ? -1 : 1);
@@ -717,7 +729,7 @@
     <!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_noninteractive_element_interactions -->
     <li data-track-index={index} data-row-key={displayRow.key} class:focused-history-occurrence={focusedRowKey === displayRow.key} class:current class:buffering class:failed class:paused={current && paused} class:selected={selectedOccurrence} class:picked={showSelection && selectedOccurrence} class:playlist-drop-target={draggedPlaylistPosition !== null && draggedPlaylistPosition !== occurrencePosition} use:touchGestures={rowGestures(track, index)} title={timestamp?.(track, index)?.full} aria-current={focusedRowKey === displayRow.key ? "location" : current ? "true" : undefined} oncontextmenu={(event) => { if ((event as unknown as PointerEvent).pointerType === "touch") { event.preventDefault(); return; } openActions(track, index, event); }} onmousedown={(event) => { if (showSelection && event.shiftKey) event.preventDefault(); }} onclick={(event) => { const t = event.target as HTMLElement; if ((showSelection || onAddSelectedToPlaylist) && (event.shiftKey || event.ctrlKey || event.metaKey) && !t.closest("input,button,a,select")) selectWithModifiers(rowSelectionKey, event); }} ondragover={(event) => { if (canReorderPlaylist && draggedPlaylistPosition !== null && occurrencePosition !== null && draggedPlaylistPosition !== occurrencePosition) { event.preventDefault(); if (event.dataTransfer) event.dataTransfer.dropEffect = "move"; } }} ondrop={(event) => { event.preventDefault(); if (!canReorderPlaylist || draggedPlaylistPosition === null || occurrencePosition === null) return; const fromPosition = draggedPlaylistPosition; const bounds = (event.currentTarget as HTMLElement).getBoundingClientRect(); const after = event.clientY >= bounds.top + bounds.height / 2; const destination = playlistDropIndex(fromPosition, occurrencePosition, after); draggedPlaylistPosition = null; if (destination !== null) void movePlaylistOccurrence(track, fromPosition, destination); }}>
       {#if showSelection && (onSelect || onAddSelectedToPlaylist)}<input class="select-track" type="checkbox" checked={selectedOccurrence} aria-label={selectionLabel?.(track,index) ?? (onAddSelectedToPlaylist ? `Select ${track.title} for playlist` : `Select ${track.title}`)} onclick={(event) => { event.stopPropagation(); if (onSelect) { onSelect(track, event, index); return; } if (event.shiftKey && selectWithModifiers(rowSelectionKey, event)) { event.preventDefault(); return; } selectionAnchorKey = rowSelectionKey; }} onchange={(event) => { event.stopPropagation(); if (onAddSelectedToPlaylist) togglePlaylistSelection(selectionKey(track,index)); }} />{/if}
-      {#if canReorderPlaylist && showSelection}<button type="button" class="playlist-reorder-handle" draggable={!reorderingPlaylist} disabled={reorderingPlaylist} aria-label={`Reorder ${track.title} at position ${occurrencePosition}; use Up and Down arrow keys`} aria-keyshortcuts="ArrowUp ArrowDown" title="Drag to reorder, or use the Up and Down arrow keys" onkeydown={(event) => occurrencePosition && reorderPlaylistFromHandle(event, track, occurrencePosition)} ondragstart={(event) => { if (occurrencePosition === null) { event.preventDefault(); return; } draggedPlaylistPosition = occurrencePosition; event.dataTransfer?.setData("text/plain", "burrata-playlist-row"); if (event.dataTransfer) event.dataTransfer.effectAllowed = "move"; }} ondragend={() => draggedPlaylistPosition = null}>⠿</button>{/if}
+      {#if canReorderPlaylist && (showSelection || reorderHandles)}<button type="button" class="playlist-reorder-handle" draggable={!reorderingPlaylist} disabled={reorderingPlaylist} aria-label={`Reorder ${track.title} at position ${occurrencePosition}; use Up and Down arrow keys`} aria-keyshortcuts="ArrowUp ArrowDown" title="Drag to reorder, or use the Up and Down arrow keys" onkeydown={(event) => occurrencePosition && reorderPlaylistFromHandle(event, track, occurrencePosition)} ondragstart={(event) => { if (occurrencePosition === null) { event.preventDefault(); return; } draggedPlaylistPosition = occurrencePosition; event.dataTransfer?.setData("text/plain", "burrata-playlist-row"); if (event.dataTransfer) event.dataTransfer.effectAllowed = "move"; }} ondragend={() => draggedPlaylistPosition = null}>⠿</button>{/if}
       {#if position || presentation === "playlist"}<div class="position-slot"><span class="track-position row-number">{position?.(track, index) ?? index + 1}</span>{#if noteSets.get(noteKey(track, notePosition(track)))?.entry}<NoteMark kind="entry" {track} playlistId={notesPlaylistId} position={notePosition(track)} />{/if}{#if presentation === "playlist" && onPlay && !upcomingYoutube && !phoneLayout}<button class="position-play row-play" class:buffering aria-busy={buffering} class:paused={current && paused} aria-label={buffering ? `Buffering ${track.title}` : `Play ${track.title}`} title={buffering ? "Buffering audio" : "Play audio"} onclick={() => onPlay?.(track, tracks, index)}>{#if buffering}<BufferingSpinner />{:else}▶{/if}</button>{/if}{#if presentation === "playlist" && !phoneLayout}{@render playbackStatus()}{/if}</div>{/if}
       {#if phoneLayout}
         <span class="phone-track-artwork">{@render artwork()}{@render playbackStatus()}</span>
@@ -825,7 +837,9 @@
 {#if splitHint && !showSelection}<p class="split-hint" role="status">{splitHint}</p>{/if}
 {#if menu}
   {@const selected = menu}
-  <TrackMenu {queueOnly} track={selected.track} anchor={selected.anchor} onClose={() => menu = null}
+  {@const movable = reorderHandles && canReorderPlaylist ? playlistPosition(selected.track) : null}
+  <TrackMenu {queueOnly} track={selected.track}
+    moreActions={movable === null ? [] : moveActions(selected.track, movable)} anchor={selected.anchor} onClose={() => menu = null}
     onPlay={onPlay ? () => void onPlay(selected.track, tracks, selected.index) : undefined}
     onNext={onNext ? () => onNext(selected.track) : undefined} onQueue={onQueue ? () => onQueue(selected.track) : undefined}
     onPlaylist={onPlaylist ? () => onPlaylist(selected.track) : undefined} onFavorite={onFavorite ? () => onFavorite(selected.track) : undefined}

@@ -164,3 +164,18 @@ describe("Back leaves selection mode before the page", () => {
     expect(onCancelSelection).toHaveBeenCalledTimes(1);
   });
 });
+
+describe("reorder without selection mode", () => {
+  it("moves the row the menu was opened on", async () => {
+    const onReorder = vi.fn();
+    const listed = tracks.map((track, index) => ({ ...track, provenance: { playlistPosition: index + 1 } }));
+    render({ tracks: listed, reorderable: true, reorderHandles: true, onReorder });
+    await tick();
+    expect(document.querySelectorAll(".playlist-reorder-handle")).toHaveLength(listed.length);
+    document.querySelector('li[data-row-key]')!.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true }));
+    await tick();
+    [...document.querySelectorAll<HTMLButtonElement>("button")].find(button => button.textContent?.trim() === "Move down")!.click();
+    await tick();
+    expect(onReorder).toHaveBeenCalledWith(0, 1);
+  });
+});
