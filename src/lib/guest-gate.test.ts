@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import { HttpTransport } from "./http-transport";
-import { refusedLocally } from "./guest-gate";
+import { GUEST_NEVER, refusedLocally } from "./guest-gate";
 import { cleanErrorText, isSilentRefusal, NOT_SHARED_ACTION, NOT_SHARED_BACKGROUND } from "./not-shared";
 import type { GuestSwitches } from "./my-permissions";
 
@@ -49,4 +49,18 @@ describe("guest library gate", () => {
     expect(cleanErrorText("Error: WebCallError: Nope")).toBe("Nope");
     expect(cleanErrorText("Could not play")).toBe("Could not play");
   });
+});
+
+it("only answers for the server with calls it refuses every guest", () => {
+  const rust = Object.values(import.meta.glob("../../crates/burrata-daemon/src/{remote,guest_access,party}.rs", { query: "?raw", import: "default", eager: true }) as Record<string, string>).join("\n");
+  const list = (name: string) => [...(new RegExp(`const ${name}: &\\[[^\\]]*\\] = &\\[([\\s\\S]*?)\\];`).exec(rust)?.[1] ?? "")
+    .replace(/\/\/.*$/gm, "").matchAll(/"([a-z0-9_]+)"/g)].map((match) => match[1]);
+  // Lists that can let a permissioned guest through; GUEST_DENIED_READ and INTENTIONALLY_DENIED cannot.
+  const granting = ["BASELINE", "SEARCH_TOOLS", "OPEN_TOOLS", "PLAYABLE_READ_TOOLS", "SELECTED_LIBRARY_TOOLS",
+    "CATALOG_PAGE_TOOLS", "CATALOG_MORE_TOOLS", "PLAYLIST_EDIT_TOOLS", "EXPORT_TOOLS", "SERVER_DOWNLOAD_TOOLS",
+    "PLAYBACK_READ_TOOLS", "ACCOUNT_PLAYLIST_TOOLS"].flatMap(list);
+  const refused = new Set([...list("GUEST_DENIED_READ"), ...list("INTENTIONALLY_DENIED")]);
+  expect(refused.size).toBeGreaterThan(50);
+  const offenders = [...GUEST_NEVER].filter((tool) => granting.includes(tool) || (!refused.has(tool) && list("GUEST_ALLOWED").includes(tool)));
+  expect(offenders).toEqual([]);
 });
