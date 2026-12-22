@@ -856,6 +856,15 @@ impl DecoderSession {
             }
         }
     }
+    pub(crate) fn paused(&self) -> bool {
+        self.stream_stats.paused.load(Ordering::Relaxed)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn set_paused(&self, paused: bool) {
+        self.stream_stats.paused.store(paused, Ordering::Release);
+    }
+
     pub(crate) fn ahead_reserve(&self) -> Option<(u64, u64, u64)> {
         let reserve = self.ahead.lock().ok()?.as_ref()?.1.clone();
         Some(reserve())

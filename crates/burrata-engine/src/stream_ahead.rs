@@ -34,6 +34,8 @@ pub struct Demand {
     #[cfg(test)]
     idle_limit: Option<Duration>,
     #[cfg(test)]
+    refill_limit: Option<Duration>,
+    #[cfg(test)]
     wakes: AtomicU64,
 }
 impl Demand {
@@ -317,6 +319,10 @@ impl Slots {
 // Called on the optional worker only, never from the mixer.
 pub(crate) type Reserve = Arc<dyn Fn() -> (u64, u64, u64) + Send + Sync>;
 const POLL: Duration = Duration::from_millis(10);
+/// How long a playing track's output queue may stay unfilled before its worker
+/// gives up. Paused time does not count: the queue cannot refill then.
+const REFILL_LIMIT: Duration = Duration::from_secs(30);
+const PAUSED_POLL: Duration = Duration::from_millis(250);
 
 #[derive(Default)]
 struct Gate {
@@ -425,6 +431,14 @@ impl Owner {
         gate.permit = Some((now, value));
         value
     }
+    fn paused(&self) -> bool {
+        self.job.upgrade().is_some_and(|job| {
+            job.session
+                .get()
+                .and_then(Weak::upgrade)
+                .is_some_and(|session| session.paused())
+        })
+    }
     fn ready(&self) -> bool {
         let Some(job) = self.job.upgrade() else {
             return false;
@@ -481,6 +495,12 @@ impl Owner {
         // the process-wide worker or its PCM indefinitely.
         // Parked (no visible consumer, or setting off) is not an underrun:
         // keep the thread asleep without spending the 30 s refill budget.
+        // A pause is not one either; giving up then would lose the track's
+        // look-ahead for good, because a job starts only one worker.
+        #[cfg(test)]
+        let refill = self.demand.refill_limit.unwrap_or(REFILL_LIMIT);
+        #[cfg(not(test))]
+        let refill = REFILL_LIMIT;
         let mut start = Instant::now();
         while self.active() {
             if !self.permitted() {
@@ -498,7 +518,12 @@ impl Owner {
                 start = Instant::now();
                 continue;
             }
-            if start.elapsed() >= Duration::from_secs(30) {
+            if self.paused() {
+                start = Instant::now();
+                thread::sleep(PAUSED_POLL);
+                continue;
+            }
+            if start.elapsed() >= refill {
                 self.gate.lock().unwrap().timed_out = true;
                 break;
             }
@@ -1393,6 +1418,29 @@ mod tests {
             assert!(Instant::now() < deadline);
             thread::sleep(POLL);
         }
+    }
+
+    #[test]
+    fn a_pause_does_not_use_up_the_refill_budget() {
+        let slots = Slots::default();
+        slots.register(7, "fixture", resource(), 32., Weak::new(), None);
+        let session = Arc::new(crate::native_output::DecoderSession::default());
+        let cancel = Arc::new(AtomicBool::new(false));
+        session.bind(&cancel);
+        session.set_paused(true);
+        slots.bind_session(7, &session);
+        let demand = Arc::new(Demand {
+            refill_limit: Some(Duration::from_millis(300)),
+            ..Default::default()
+        });
+        demand.set("web", true, Instant::now());
+        let owner = parked_owner(demand, &slots);
+        let worker = thread::spawn(move || owner.wait());
+        thread::sleep(Duration::from_millis(900));
+        assert!(!worker.is_finished(), "gave up while paused");
+        // Playing again with a queue that never refills still gives up.
+        session.set_paused(false);
+        assert!(!worker.join().unwrap());
     }
 
     #[test]
