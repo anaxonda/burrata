@@ -80,7 +80,9 @@
   $effect.pre(() => { try { shownCount = resultCount; } catch { /* The page is being torn down: keep the last count. */ } shownName = listName; shownAria = ariaLabel; shownActive = badge; });
   const label = $derived(`Filter ${shownName}`);
   // The placeholder names the list and its size ("Filter 312 tracks…") so it never reads as the main search.
-  const placeholder = $derived(typeof shownCount === "number" && shownCount > 0 ? `Filter ${formatCount(shownCount, noun)}…` : `Filter ${shownName}…`);
+  // A long list loads in pages: name its whole size, not the rows loaded so far.
+  const listSize = $derived(typeof shownCount === "number" ? Math.max(shownCount, totalCount ?? 0) : 0);
+  const placeholder = $derived(listSize > 0 ? `Filter ${formatCount(listSize, noun)}…` : `Filter ${shownName}…`);
   let focused = $state(false);
   let inputEl = $state<HTMLInputElement>();
   // On a phone the field is always a visible compact field in the toolbar row; focusing it takes the full row.

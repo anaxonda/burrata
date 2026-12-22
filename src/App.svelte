@@ -6720,6 +6720,15 @@ import { radioMarking } from "./lib/radio-marking.svelte";
     } catch(failure) { if(request===historyRequest)error=String(failure); }
     finally {if(request===historyRequest)historyBusy=false;}
   }
+  // Apply the History filter while typing, like the library filter: after a short pause, at once when cleared.
+  let historyTypingTimer: ReturnType<typeof setTimeout> | undefined;
+  function historyTyped() {
+    void tick().then(() => {
+      clearTimeout(historyTypingTimer);
+      if (!historyQuery.trim()) { void loadHistory(); return; }
+      historyTypingTimer = setTimeout(() => { if (view === "history") void loadHistory(); }, LIBRARY_FILTER_DEBOUNCE_MS);
+    });
+  }
   function historySource(track:Track, index:number) {
     const provenance=(track.provenance??{}) as Record<string,unknown>;
     return typeof provenance.radioStationName === "string" ? `Via ${provenance.radioStationName}` : displayedHistoryItems[index]?.provider;
@@ -12327,7 +12336,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
       {#snippet librarySourceControls()}
         {#if view === "library"}<LibrarySourcePicker inline value={librarySource} servers={libraryServers} onchange={value => librarySource = value} />{/if}
       {/snippet}
-      <ListHeader dock bind:value={filter} ariaLabel="Filter tracks" listName={view === "library" ? "Tracks" : view === "favorites" ? "Liked Songs" : (pageHeading || "this list")} spec={mainSpec} bind:filter={() => mainView, setMainView} sourceControls={librarySourceControls} resultCount={tracks.length} totalCount={view === "library" && assetTotal > 0 ? Math.max(assetTotal, tracks.length) : undefined} noun="track" activeCount={Number(view === "library" && librarySource !== "all")} onOptionsOpen={refreshLibrarySourceChoices} trailing={phoneTrackListNavigation ? mobileListOptions : phone && playlistHeroVisible ? mobileListActions : undefined} onClear={() => {
+      <ListHeader dock bind:value={filter} ariaLabel="Filter tracks" listName={view === "library" ? "Tracks" : view === "favorites" ? "Liked Songs" : (pageHeading || "this list")} spec={mainSpec} bind:filter={() => mainView, setMainView} sourceControls={librarySourceControls} resultCount={tracks.length} totalCount={view === "library" && assetTotal > 0 ? Math.max(assetTotal, tracks.length) : view === "collections" && !filter.trim() && (currentCollection?.trackCount ?? 0) > tracks.length ? currentCollection?.trackCount : undefined} noun="track" activeCount={Number(view === "library" && librarySource !== "all")} onOptionsOpen={refreshLibrarySourceChoices} trailing={phoneTrackListNavigation ? mobileListOptions : phone && playlistHeroVisible ? mobileListActions : undefined} onClear={() => {
         localFilter = "all"; durationMinimum = ""; durationMaximum = ""; classicalOnly = false; notedOnly = false;
         if (view === "library") { librarySource = "all"; libraryAddedFrom = ""; }
       }} />
@@ -13035,7 +13044,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
           {/snippet}
           <ListHeader bind:value={historyQuery} ariaLabel="Search playback history" listName="history" spec={historySpec} bind:filter={() => historyView, setHistoryView} sourceControls={historyOptions}
             resultCount={displayedHistoryItems.length} totalCount={historyItems.length} noun="play" trailing={phone ? mobileListOptions : undefined}
-            activeCount={Number(Boolean(historyFrom || historyTo))} oninput={() => void tick().then(() => { if (!historyQuery.trim()) void loadHistory(); })} onClear={() => { historyFrom = ""; historyTo = ""; void loadHistory(); }} />
+            activeCount={Number(Boolean(historyFrom || historyTo))} oninput={historyTyped} onClear={() => { historyFrom = ""; historyTo = ""; void loadHistory(); }} />
         </form>
         {#if !phone}<div class="detail-actions"><CollectionActions name="listening history" disabled={!displayedHistoryItems.length} playTitle="Play listening history"
             onPlay={() => playHistoryList(false)}

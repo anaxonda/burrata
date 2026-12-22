@@ -45,6 +45,7 @@
   import { isUndownloadedSoulseek } from "./lib/soulseek-result";
 
   import { ProviderReadCancellation } from "./lib/provider-read-cancellation";
+  import { withDeadline } from "./lib/deadline";
   import { providerNavigationSnapshots } from "./lib/provider-navigation-snapshots";
   import { searchNavigationScopes, publicSearchNavigationScope, searchScopeChanged } from "./lib/search-navigation-scope";
   import { takeCollectionRows } from "./lib/search-collection";
@@ -912,20 +913,26 @@
     autoQueueSearchResults = enabled;
     try { localStorage.setItem(AUTO_QUEUE_PREF_KEY, String(enabled)); } catch { /* preference remains active for this session */ }
   }
+  // A source that never answers must not leave the whole search "Searching…" with a Cancel button for good.
+  const SOURCE_DEADLINE_MS = 90_000;
+  // Above the longest search time the Soulseek server is given (120 s).
+  const SOULSEEK_DEADLINE_MS = 150_000;
+  const SOURCE_TIMED_OUT = "This source did not answer in time. Retry to ask it again.";
   async function requestSource(query: string, sourceId: string, cursor?: string | null, reads = providerReads, limit = 30): Promise<SearchPage> {
     const activeSources = activeSourceIds();
     const exactVideoUrl = !cursor && kind === "videos" && sourceId === "youtube"
       && activeSources.length === 1 && activeSources[0] === "youtube";
     const uploaded = uploadApplicable && sourceId === "youtube" ? uploadedRequestValue(uploadedFilter) : undefined;
     const policy = { ...(exactVideoUrl ? { exactVideoUrl } : {}), ...(uploaded ? { uploaded } : {}) };
-    if (searchSource) return searchSource({ query, sourceIds: [sourceId], kinds: requestedKinds(), cursor, limit, ...policy });
+    if (searchSource) return withDeadline(searchSource({ query, sourceIds: [sourceId], kinds: requestedKinds(), cursor, limit, ...policy }), SOURCE_DEADLINE_MS, SOURCE_TIMED_OUT);
     const args = { query, sourceIds: [sourceId], kinds: requestedKinds(), cursor: cursor ?? null, limit, ...policy };
     // Soulseek creates a separately polled job; its dedicated cancellation command owns that lifecycle.
-    if (sourceId === "soulseek") return call<SearchPage>("search_source", args);
-    return reads.read<SearchPage>("search_source", args);
+    if (sourceId === "soulseek") return withDeadline(call<SearchPage>("search_source", args), SOURCE_DEADLINE_MS, SOURCE_TIMED_OUT);
+    const expired = new AbortController();
+    return withDeadline(reads.read<SearchPage>("search_source", args, expired.signal), SOURCE_DEADLINE_MS, SOURCE_TIMED_OUT, () => expired.abort());
   }
   async function pollSource(sourceId: string, searchId: string): Promise<SearchPage> {
-    return call<SearchPage>("poll_search_source", { searchId, sourceId });
+    return withDeadline(call<SearchPage>("poll_search_source", { searchId, sourceId }), SOURCE_DEADLINE_MS, SOURCE_TIMED_OUT);
   }
   async function cancelSoulseek(sourceId = "soulseek") {
     const id = soulseekSessions[sourceId];
@@ -1034,6 +1041,7 @@
           }
         }
         let append = Boolean(appendSource);
+        const pollUntil = Date.now() + SOULSEEK_DEADLINE_MS;
         while (true) {
           incompleteSources = { ...incompleteSources, [sourceId]: page.complete === false };
           const pageResults = page.results ?? [];
@@ -1051,6 +1059,12 @@
           warnings = { ...warnings, [sourceId]: page.warnings ?? [] };
           if (collection && (collectionBudget?.used ?? 0) >= MAX_COLLECTION_RESULTS_PER_ACTION) break;
           if (sourceId !== "soulseek" || page.complete !== false || !page.nextCursor) break;
+          if (Date.now() >= pollUntil) {
+            void call("cancel_slskd_search", { searchId: page.nextCursor }).catch(() => {});
+            cursors = { ...cursors, [sourceId]: null };
+            page = { ...page, nextCursor: null, progress: "Soulseek did not finish in time; loaded results kept." };
+            break;
+          }
           soulseekSessions = { ...soulseekSessions, [sourceId]: page.nextCursor };
           statuses = { ...statuses, [sourceId]: "Searching Soulseek…" };
           await new Promise(resolve => setTimeout(resolve, 900));
