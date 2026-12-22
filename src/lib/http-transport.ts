@@ -45,6 +45,8 @@ export interface HttpTransportOptions {
   EventSource?: typeof EventSource;
   /** Called when the daemon answers 401 (the cookie session ended). */
   onUnauthorized?: () => void;
+  /** Called when the daemon says guest sharing is closed: the session may work again once it reopens. */
+  onSharingClosed?: () => void;
   /** Called when the server dropped events for this stream: refetch state. */
   onLagged?: (event: string) => void;
   /** Delay before re-opening a closed event stream. */
@@ -173,7 +175,13 @@ export class HttpTransport implements Transport {
       body: JSON.stringify(options.probe ? { trackId, probe: true, ...(options.format ? { format: options.format } : {}) } : { trackId }),
     });
     if (response.status === 401) this.options.onUnauthorized?.();
-    if (!response.ok) throw new WebCallError("Could not authorize audio for this track.", "FAILED", response.status);
+    if (!response.ok) {
+      if (await sharingClosed(response)) {
+        this.options.onSharingClosed?.();
+        throw new WebCallError(SHARING_CLOSED_TEXT, SHARING_CLOSED, response.status);
+      }
+      throw new WebCallError("Could not authorize audio for this track.", "FAILED", response.status);
+    }
     const body = (await response.json()) as { url: string; downloadUrl: string; expiresInSeconds: number; info?: { transcoded: boolean; duration: number | null; mimeType: string | null }; probeError?: { status: number } };
     return { ...body, url: `${this.base}${body.url}`, downloadUrl: `${this.base}${body.downloadUrl}` };
   }
@@ -447,6 +455,10 @@ export class HttpTransport implements Transport {
     }
     if (!response.ok || !body || body.isError) {
       const error = body?.structuredContent?.error ?? body?.error;
+      if (error?.code === SHARING_CLOSED) {
+        this.options.onSharingClosed?.();
+        throw new WebCallError(SHARING_CLOSED_TEXT, SHARING_CLOSED, response.status);
+      }
       if (this.guest && error?.code === "TOKEN_SCOPE_DENIED") {
         throw new WebCallError(notSharedMessage(tool), "TOKEN_SCOPE_DENIED", response.status);
       }
@@ -601,10 +613,22 @@ export interface WebStatus {
   party?: boolean;
 }
 
+
+export const SHARING_CLOSED = "GUEST_SHARING_CLOSED";
+export const SHARING_CLOSED_TEXT = "Sharing is closed right now";
+export const SHARING_RETRY_MS = 10_000;
+
+/** The daemon's answer to a guest whose host closed sharing: unlike 401, the access itself has not ended. */
+async function sharingClosed(response: Response): Promise<boolean> {
+  if (response.status !== 403) return false;
+  const body = (await response.clone().json().catch(() => null)) as { error?: { code?: string } } | null;
+  return body?.error?.code === SHARING_CLOSED;
+}
 export async function fetchSession(base = "", fetchImpl: typeof fetch = (...a) => fetch(...a)): Promise<WebSession | null> {
   const response = await fetchImpl(`${base}/v1/web/session`, { credentials: "same-origin" });
   // Only a definitive 401 allows a saved party name to trigger automatic pairing.
   if (response.status === 401) return null;
+  if (await sharingClosed(response)) throw new WebCallError(SHARING_CLOSED_TEXT, SHARING_CLOSED, response.status);
   if (!response.ok) throw new Error("Session check failed");
   const session = (await response.json()) as WebSession | null;
   if (session?.role !== "owner" && session?.role !== "guest") throw new Error("Invalid session");

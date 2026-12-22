@@ -40,3 +40,24 @@ it("shows the ended notice when permissions report an expired guest", async () =
   expect(webDevice.allowed.search).toBe(false);
   webDevice.detach();
 });
+
+it("keeps what the guest has while sharing is closed, and comes back when it opens", async () => {
+  const me = { kind: "guest", permissions: { library: { mode: "none" }, searchOnline: true, playback: "none", browserPlaylists: true, savePlaylistsOnServer: false, exportPlaylists: false, editPlaylists: { mode: "none" }, saveToDevice: false, downloadOnServer: false } };
+  const { http } = transport(me);
+  webDevice.ended = "";
+  webDevice.attach(player as never, http as never, true);
+  await settle();
+  http.setGuestCollections.mockClear();
+  http.callTool.mockRejectedValue(new Error("Sharing is closed right now"));
+  window.dispatchEvent(new Event("burrata:guest-sharing-closed"));
+  await webDevice.refreshGuestPermissions();
+  await webDevice.refreshGuestPermissions();
+  expect(webDevice.sharingClosed).toBe(true);
+  expect(webDevice.ended).toBe("");
+  expect(webDevice.allowed.search).toBe(true);
+  expect(http.setGuestCollections).not.toHaveBeenCalled();
+  http.callTool.mockResolvedValue(me);
+  await webDevice.refreshGuestPermissions();
+  expect(webDevice.sharingClosed).toBe(false);
+  webDevice.detach();
+});

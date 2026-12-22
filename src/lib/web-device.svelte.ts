@@ -3,7 +3,7 @@ import { allowedFrom, loadMyPermissions, type Allowed, type MyPermissions } from
 import { GuestCollections } from "./guest-collections";
 import { getGuestPlaylistStore } from "./guest-playlists";
 import { offerRemaining } from "./handoff";
-import type { HttpTransport } from "./http-transport";
+import { SHARING_RETRY_MS, type HttpTransport } from "./http-transport";
 import type { SavedClientSession } from "./playback-backend";
 import type { WebPlayer } from "./web-player";
 
@@ -37,6 +37,8 @@ class WebDevice {
   }
   /** Set once a guest's access has ended (expired or revoked); the shell shows it instead of reloading. */
   ended = $state("");
+  /** The host closed sharing: the access still stands, so keep what is shown and try again. */
+  sharingClosed = $state(false);
   /** The last failed action, for the shell to show once. */
   error = $state("");
   /** A one-line hint about the last download to this device (plain-http browsers warn about it). */
@@ -58,6 +60,19 @@ class WebDevice {
     };
     void this.refreshOther();
     this.me = null;
+    this.sharingClosed = false;
+    let retry: ReturnType<typeof setInterval> | undefined;
+    const closed = () => {
+      this.sharingClosed = true;
+      retry ??= setInterval(() => {
+        void this.refreshGuestPermissions().then(() => {
+          if (this.sharingClosed) return;
+          clearInterval(retry); retry = undefined;
+          window.dispatchEvent(new Event("burrata:guest-playlists-changed"));
+        });
+      }, SHARING_RETRY_MS);
+    };
+    if (guest) window.addEventListener("burrata:guest-sharing-closed", closed);
     if (guest) void this.refreshGuestPermissions();
     document.addEventListener("visibilitychange", refresh);
     const timer = setInterval(refresh, 15_000);
@@ -71,7 +86,7 @@ class WebDevice {
       void http.listenServer("guest-permissions-changed", changed).then(off => detached ? off() : unlisten.push(off)).catch(() => undefined);
       void http.listenServer("guest-access-ended", () => { this.ended = "Your guest access has ended."; }).then(off => detached ? off() : unlisten.push(off)).catch(() => undefined);
     }
-    this.stop = () => { document.removeEventListener("visibilitychange", refresh); clearInterval(timer); clearInterval(permissionTimer); detached = true; unlisten.forEach(off => off()); window.removeEventListener("burrata:guest-permissions-changed", changed); };
+    this.stop = () => { document.removeEventListener("visibilitychange", refresh); clearInterval(timer); clearInterval(permissionTimer); clearInterval(retry); window.removeEventListener("burrata:guest-sharing-closed", closed); detached = true; unlisten.forEach(off => off()); window.removeEventListener("burrata:guest-permissions-changed", changed); };
   }
 
   async refreshGuestPermissions() {
@@ -80,6 +95,9 @@ class WebDevice {
     const request = ++this.permissionsRequest;
     const me = await loadMyPermissions((tool, args) => active.http.callTool(tool, args as Record<string, unknown>));
     if (me?.expiresAt && me.expiresAt * 1000 <= Date.now()) { this.ended = "Your guest access has ended."; return; }
+    // Closed sharing is not a lost permission: the guest's own playlists stay.
+    if (!me && this.sharingClosed) return;
+    if (me) this.sharingClosed = false;
     if (request === this.permissionsRequest && this.active?.http === active.http && !me) {
       // Fail closed: two refreshes in a row without an answer drop what the guest was shown.
       if (++this.permissionFailures >= 2) { this.me = null; active.http.setGuestPermissions(null); active.http.setGuestCollections(null); }

@@ -278,6 +278,17 @@ describe("pairing helpers", () => {
     await expect(pairBrowser({ code: "x" }, "", bad)).rejects.toMatchObject({ code: "INVALID_CODE" });
     expect(await fetchSession("", vi.fn().mockResolvedValue(reply({}, 401)))).toBeNull();
   });
+
+  it("tells closed guest sharing apart from ended access", async () => {
+    const closed = { error: { code: "GUEST_SHARING_CLOSED", message: "Guest sharing is closed" } };
+    const onUnauthorized = vi.fn(), onSharingClosed = vi.fn();
+    await expect(fetchSession("", vi.fn().mockImplementation(async () => reply(closed, 403)))).rejects.toMatchObject({ code: "GUEST_SHARING_CLOSED" });
+    const http = new HttpTransport({ fetch: vi.fn().mockImplementation(async () => reply({ isError: true, structuredContent: closed }, 403)), onUnauthorized, onSharingClosed });
+    http.setGuest(true);
+    await expect(http.callTool("get_my_permissions")).rejects.toMatchObject({ message: "Sharing is closed right now" });
+    expect(onSharingClosed).toHaveBeenCalledTimes(1);
+    expect(onUnauthorized).not.toHaveBeenCalled();
+  });
 });
 
 describe("api.supports", () => {

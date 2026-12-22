@@ -2,7 +2,7 @@ import { mount } from "svelte";
 import { call, capabilities, desktop } from "./lib/api";
 
 const tauriApp = () => capabilities().tauri;
-import { fetchSession, HttpTransport } from "./lib/http-transport";
+import { fetchSession, HttpTransport, SHARING_CLOSED, SHARING_CLOSED_TEXT, SHARING_RETRY_MS } from "./lib/http-transport";
 import { partyCodeFromHash } from "./lib/party";
 import { installWebPlayer } from "./lib/web-player";
 import { webDevice } from "./lib/web-device.svelte";
@@ -42,6 +42,7 @@ async function startWeb(): Promise<boolean> {
       try { if (sessionStorage.getItem("burrata.guest.active") === "1") sessionStorage.setItem("burrata.guest.endedReason", "Your guest access has ended."); } catch { /* storage unavailable */ }
       location.reload();
     },
+    onSharingClosed: () => { window.dispatchEvent(new Event("burrata:guest-sharing-closed")); },
     confirmDeletion: request => import("./lib/confirm-deletion").then(module => module.confirmDeletion(request)),
     onVersion: (check) => {
       if (check.level === "error") {
@@ -59,7 +60,14 @@ async function startWeb(): Promise<boolean> {
   let session;
   try {
     session = await fetchSession();
-  } catch {
+  } catch (failure) {
+    if ((failure as { code?: string } | null)?.code === SHARING_CLOSED) {
+      // The guest's access still stands: wait here and open the page once the host shares again.
+      target.replaceChildren(Object.assign(document.createElement("p"), { textContent: SHARING_CLOSED_TEXT, role: "status", style: "padding: 16px" }));
+      const again = () => void fetchSession().then(() => location.reload(), (next) => { if ((next as { code?: string } | null)?.code === SHARING_CLOSED) setTimeout(again, SHARING_RETRY_MS); else location.reload(); });
+      setTimeout(again, SHARING_RETRY_MS);
+      return false;
+    }
     const message = document.createElement("p");
     message.setAttribute("role", "alert");
     message.textContent = "Could not check your browser session.";
