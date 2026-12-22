@@ -6,7 +6,7 @@
   import { waveformStatus, type WaveformSnapshot } from "./lib/waveform-data";
   import type { DetectedTrackObservation } from "./lib/playing-track-detection";
   import SeekMarkers from "./SeekMarkers.svelte";
-  import { untrack } from "svelte";
+  import { tick, untrack } from "svelte";
   import { drawWhole, isUsableBin, minmaxPlan, } from "./lib/beat-strip-render";
   import { createRedrawGate, readCssColors, watchThemeColors } from "./lib/seek-canvas";
   import { wholeTrackLines } from "./lib/beat-grid-seek";
@@ -51,6 +51,12 @@
     return waveform;
   });
   $effect(() => { if (!current) gesture.cancel(); });
+  // A seek makes the waveform stale until the new one arrives, which swaps the control: the keyboard focus follows it.
+  let root = $state.raw<HTMLDivElement>();
+  $effect.pre(() => {
+    void Boolean(current);
+    if (untrack(() => root?.contains(document.activeElement))) void tick().then(() => root?.querySelector<HTMLInputElement>('input[type="range"]')?.focus({ preventScroll: true }));
+  });
   const previewPosition = $derived(gesture.preview);
   let controlWidth = $state(0), controlHeight = $state(0), themeTick = $state(0);
   function measureWidth(node: HTMLElement) {
@@ -100,12 +106,12 @@
     <span class="waveform-status" id={waveformId} role="status">{status}</span>
   </div>
 {:else if !current}
-  <div class="waveform-seek-frame waveform-standard">
+  <div class="waveform-seek-frame waveform-standard" bind:this={root}>
     <SeekSlider onSeekActive={active => fallbackActive = active} position={safePosition} {duration} {disabled} {onSeek} {playbackIdentity} {seekIdentity} {bookmarks} {onBookmarkRequest} />
     <span class="waveform-status" id={waveformId} role="status">{status}</span>
   </div>
 {:else}
-<div class="waveform-seek-frame">
+ <div class="waveform-seek-frame" bind:this={root}>
   <div class="waveform-seek" class:empty={!current} class:disabled use:measureWidth>
     <div class="waveform-played-region" style={`transform:scaleX(${safePosition / duration})`} aria-hidden="true"></div>
     <canvas class="waveform" bind:this={canvas} aria-hidden="true" data-bars={plan.bars.length} data-unknown-runs={plan.unknown.length} data-first-bin={plan.bars[0]?.x}></canvas>
@@ -116,7 +122,7 @@
       title={`Click or drag anywhere in this lane to seek. ${status}`}
       onpointermove={gesture.pointerMove}
       onpointerleave={gesture.pointerLeave}
-      onpointerdown={(event) => { if (event.button !== 2) gesture.pointerDown(event); }}
+      onpointerdown={(event) => { if (event.button !== 2) { event.currentTarget.focus({ preventScroll: true }); gesture.pointerDown(event); } }}
       oncontextmenu={seekContextMenu}
       oninput={gesture.input}
       onkeydown={gesture.keyDown}

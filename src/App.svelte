@@ -469,7 +469,7 @@ import { ObservedWaveformCache, prepareObservedWaveformBinding, type PreparedObs
   import { installWakeTap } from "./lib/wake-tap";
   import { measureIdleGroup, type IdleLayout } from "./lib/np-idle-center";
   import { createIdleHide, hideControlsKey, parseHideControls, type IdleHide } from "./lib/idle-hide";
-  import { acceptBlockReason, nativeDelayOutput, recordFromHost, loadWebRecord, saveWebRecord, webDeviceKey, webSystemDelayMs, webAudioContext, measureInBrowser, canMeasureWithMic, deviceDelayMs as recordDeviceDelayMs, clampManual, INSECURE_MESSAGE, type OutputDelayRecord } from "./lib/output-delay";
+  import { acceptBlockReason, nativeDelayOutput, recordFromHost, loadWebRecord, saveWebRecord, webDeviceKey, webSystemDelayMs, webAudioContext, measureInBrowser, canMeasureWithMic, deviceDelayMs as recordDeviceDelayMs, clampManual, heardPosition, INSECURE_MESSAGE, type OutputDelayRecord } from "./lib/output-delay";
   import { humanMessage } from "./lib/user-error";
   import { activeWebAudio } from "./lib/web-playback";
   import { setAndroidDisplay } from "./lib/android-bridge";
@@ -1785,9 +1785,12 @@ import { radioMarking } from "./lib/radio-marking.svelte";
   }
 
   let latestSeekRequest = 0;
+  /** The last requested seek, until the delayed sound has caught up with it. */
+  let seekTarget = $state<{ seconds: number; identity: string | null; serial: number } | null>(null);
   function sendSeek(position: number) {
     cancelPendingArtistPlayback();
     const expectedEntryId = nativeSnapshot?.entryId ?? undefined;
+    seekTarget = { seconds: position, identity: seekIdentity, serial: seekSerial };
     return nativeBridge.command({ action: "seek", position, expectedEntryId, ...playbackOperationTrace() });
   }
   async function seekPlayer(relative: number) {
@@ -5176,6 +5179,10 @@ import { radioMarking } from "./lib/radio-marking.svelte";
     } catch { /* Keep the placeholder when the source has no artwork. */ }
   }
   const playerPosition = $derived((position));
+  const heldSeekSeconds = $derived(seekTarget && seekTarget.identity === seekIdentity ? seekTarget.seconds : null);
+  const heardSeconds = $derived(heardPosition(playerPosition, visualDelayMs, heldSeekSeconds));
+  const heardHeld = $derived(heardSeconds > playerPosition - visualDelayMs / 1000 + 0.001);
+  $effect(() => { if (seekTarget && seekSerial !== seekTarget.serial && playerPosition - visualDelayMs / 1000 >= seekTarget.seconds) seekTarget = null; });
   /** A new seek, track or output generation restarts the lyric clock. */
   const lyricsClockIdentity = $derived(JSON.stringify([playingTrack?.id ?? null, nativeSnapshot?.generation ?? null, seekSerial, nativeSnapshot?.entryId ?? null]));
   const liveRadioPlayback = $derived(isStationPlaybackTrack(playingTrack));
@@ -7269,9 +7276,10 @@ import { radioMarking } from "./lib/radio-marking.svelte";
     }
     if (downloadTrack || playlistTrack) return;
     if (
+      // A clicked waveform keeps focus for its arrow keys; Space still plays and pauses.
       target?.closest(
         "input,textarea,select,button,summary,[contenteditable]",
-      ) ||
+      ) && !(e.code === "Space" && target.matches("input.waveform-range")) ||
       e.ctrlKey ||
       e.metaKey ||
       e.altKey
@@ -13821,11 +13829,11 @@ import { radioMarking } from "./lib/radio-marking.svelte";
   {#if seekBookmarkRequest}<SeekBookmarkMenu request={seekBookmarkRequest} playerHeight={phoneNowPlaying ? 0 : playerHeight} onAdd={addPlayingBookmark} onSeek={(value) => void seekPlayer(value)} onSave={savePlayingBookmark} onDelete={deletePlayingBookmark} onClose={() => seekBookmarkRequest = null} />{/if}
   {#if infoSearchTarget}<TrackInfoSearch track={infoSearchTarget.track} candidate={infoSearchTarget.candidate} chapterTitle={infoSearchTarget.chapterTitle} onClose={() => (infoSearchTarget=null)} onCatalogSearch={openCatalogInfoSearch} onWebSearch={openWebInfoSearch} onOpenSource={openInfoSource} />{/if}
   {#if npSlimKeep && showFullNowPlaying && !npGridMode && npControlsHidden && playingTrack && (phone || !liveRadioPlayback && playerDuration > 0)}
-    <div class="np-slim-keep" bind:this={npSlimBlock} style:--np-slim-inset={phone ? "16px" : "48px"} style:top={npIdleLayout ? `${npIdleLayout.slimTop}px` : null}><div class="np-slim-title"><strong>{liveRadioPlayback ? playerDisplayText.title : playingTrack.title}</strong>{#if liveRadioPlayback ? playerArtistLine.text : playingTrack.artist}<span>{liveRadioPlayback ? playerArtistLine.text : playingTrack.artist}</span>{/if}</div>{#if !liveRadioPlayback && playerDuration > 0}<SlimSeekLine positionSec={Math.max(0, playerPosition - visualDelayMs / 1000)} duration={playerDuration} bookmarks={playingBookmarkMarkers.map(b => b.positionSeconds)} canSeek={Boolean(nativeSnapshot?.canSeek)} coverUrl={radioStationCover ?? artworkDisplayUrls[playingTrack.artworkUrl ?? ""] ?? playingTrack.artworkUrl ?? null} onSeek={(value) => void seekPlayer(value)} />{/if}</div>
+    <div class="np-slim-keep" bind:this={npSlimBlock} style:--np-slim-inset={phone ? "16px" : "48px"} style:top={npIdleLayout ? `${npIdleLayout.slimTop}px` : null}><div class="np-slim-title"><strong>{liveRadioPlayback ? playerDisplayText.title : playingTrack.title}</strong>{#if liveRadioPlayback ? playerArtistLine.text : playingTrack.artist}<span>{liveRadioPlayback ? playerArtistLine.text : playingTrack.artist}</span>{/if}</div>{#if !liveRadioPlayback && playerDuration > 0}<SlimSeekLine positionSec={heardSeconds} duration={playerDuration} bookmarks={playingBookmarkMarkers.map(b => b.positionSeconds)} canSeek={Boolean(nativeSnapshot?.canSeek)} coverUrl={radioStationCover ?? artworkDisplayUrls[playingTrack.artworkUrl ?? ""] ?? playingTrack.artworkUrl ?? null} onSeek={(value) => void seekPlayer(value)} />{/if}</div>
   {/if}
   {#if npGridMode && playingTrack}
     <BeatGridSeek reducedMotion={reducedMotionPref.value} track={npBeatGrid.track ?? expandedPlayingTrack ?? playingTrack} positionSec={playerPosition} duration={playerDuration} playing={!paused && !bufferingAudio} canSeek={Boolean(nativeSnapshot?.canSeek)} isLive={liveRadioPlayback}
-      live={npLocked && npLocked.estimate.trackId === playingTrack.id ? npLocked.estimate : null} liveAtMs={npLocked?.atMs ?? 0} latencyMs={visualDelayMs} waveform={playbackWaveformForDisplay}
+      live={npLocked && npLocked.estimate.trackId === playingTrack.id ? npLocked.estimate : null} liveAtMs={npLocked?.atMs ?? 0} latencyMs={visualDelayMs} seekTarget={heldSeekSeconds} waveform={playbackWaveformForDisplay}
       coverUrl={radioStationCover ?? artworkDisplayUrls[playingTrack.artworkUrl ?? ""] ?? playingTrack.artworkUrl ?? null} bookmarks={playingBookmarkMarkers} noteAnchors={playingNoteAnchors} detections={playbackDetectionMarkers} detectionSourceOffset={playbackDetectionMarkerSourceOffset} onBookmarkRequest={playingTrack && !liveRadioPlayback ? (request) => seekBookmarkRequest = request : undefined}
       showTitle placement={npGridPlacement} gridVertical={npGridVertical} album={playingTrack.album ?? ""} onArtist={() => void openPlayingArtist()} onAlbum={() => void openPlayingAlbum()} zoom={npGridZoom} onZoomChange={(zoom) => { npGridZoom = zoom; }} slim={npSlimSeek} snap={npSnapBeat} revealed={npRevealed}
       onSeek={(value) => void seekPlayer(value)} onReveal={() => npReveal?.poke()} />
@@ -14022,14 +14030,14 @@ import { radioMarking } from "./lib/radio-marking.svelte";
       {#if !liveRadioPlayback}<div class="player-scrubber">
         <span class="time">{time(playerPosition)}</span>
         {#if waveformEnabled && (playbarLayout !== "narrow" || phoneNowPlaying)}
-          <WaveformSeek position={Math.max(0, playerPosition - visualDelayMs / 1000)} duration={playerDuration} playing={!paused && !bufferingAudio} playbackIdentity={`${seekIdentity}:${nativeSnapshot?.generation}:${seekSerial}`} {seekIdentity}
+          <WaveformSeek position={heardSeconds} duration={playerDuration} playing={!paused && !bufferingAudio && !heardHeld} playbackIdentity={`${seekIdentity}:${nativeSnapshot?.generation}:${seekSerial}`} {seekIdentity}
             disabled={!nativeSnapshot?.canSeek}
             generation={waveformGeneration} trackId={waveformTrackId} waveform={playbackWaveformForDisplay}
             detections={playbackDetectionMarkers} detectionSourceOffset={playbackDetectionMarkerSourceOffset}
             bookmarks={playingBookmarkMarkers} noteAnchors={playingNoteAnchors} onBookmarkRequest={playingTrack && !liveRadioPlayback ? (request) => seekBookmarkRequest = request : undefined}
             onSeek={(value) => void seekPlayer(value)} />
         {:else}
-          <SeekSlider position={playerPosition} duration={playerDuration} playing={!paused && !bufferingAudio} playbackIdentity={`${seekIdentity}:${nativeSnapshot?.generation}:${seekSerial}`} {seekIdentity}
+          <SeekSlider position={heardSeconds} duration={playerDuration} playing={!paused && !bufferingAudio && !heardHeld} playbackIdentity={`${seekIdentity}:${nativeSnapshot?.generation}:${seekSerial}`} {seekIdentity}
             disabled={!nativeSnapshot?.canSeek}
             detections={playbackDetectionMarkers} detectionSourceOffset={playbackDetectionMarkerSourceOffset}
             bookmarks={playingBookmarkMarkers} noteAnchors={playingNoteAnchors} onBookmarkRequest={playingTrack && !liveRadioPlayback ? (request) => seekBookmarkRequest = request : undefined}

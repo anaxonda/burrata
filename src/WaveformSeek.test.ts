@@ -293,7 +293,24 @@ describe("WaveformSeek", () => {
   });
 });
 
-describe("WaveformSeek width", () => {
+describe("WaveformSeek focus and width", () => {
+  function props(generation: number) {
+    let waveform = emptyWaveform(12, "song", 120, 12);
+    waveform = observeWaveformSegment(waveform, { generation: 12, trackId: "song", startSeconds: 0, endSeconds: 10, min: -0.6, max: 0.5 });
+    return { position: 50, duration: 120, disabled: false, onSeek: vi.fn(), waveform, generation, trackId: "song" };
+  }
+  it("takes focus on click and keeps it while a seek makes the waveform stale", async () => {
+    stubCanvas();
+    const target = document.createElement("div"); document.body.append(target);
+    const component = createClassComponent({ component: WaveformSeek as never, target, props: props(12) as never });
+    destroy = () => component.$destroy(); await settle();
+    const range = () => target.querySelector<HTMLInputElement>('input[type="range"]')!;
+    range().dispatchEvent(new MouseEvent("pointerdown", { bubbles: true, cancelable: true }));
+    expect(document.activeElement).toBe(range());
+    component.$set({ generation: 13 } as never); await settle();
+    expect(range().getAttribute("aria-label")).toBe("Playback position");
+    expect(document.activeElement).toBe(range());
+  });
   it("does not let the drawn canvas width hold the player bar wide", async () => {
     // jsdom has no layout: the containment that lets the bar shrink below the canvas is checked at its source.
     const source = (await import("./WaveformSeek.svelte?raw")).default as string;

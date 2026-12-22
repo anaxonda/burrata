@@ -6,6 +6,7 @@
    * are drawn once to canvas (beat-strip-render.ts).
    */
   import { LivePhaseClock } from "./lib/tempo-lock";
+  import { heardPosition } from "./lib/output-delay";
   import { onMount, untrack } from "svelte";
   import type { Track, LiveBpmEstimate } from "./lib/types";
   import type { WaveformSnapshot } from "./lib/waveform-data";
@@ -24,9 +25,9 @@
   import { formatSeekTime } from "./lib/seek-preview";
   import { cycleZoom, scrubTime, snapToBeat, stepZoom, toggleWhole, wholeTrackLines, wholeTrackTime, windowSeconds, windowTrackTime, type GridZoom } from "./lib/beat-grid-seek";
 
-  let { track, positionSec = 0, duration = 0, playing = false, canSeek = true, isLive = false, live = null, liveAtMs = 0, latencyMs = 0, waveform = null, coverUrl = null, bookmarks = [], noteAnchors = [], detections = [], detectionSourceOffset = 0, onBookmarkRequest, zoom = 12, onZoomChange, showTitle = false, placement = "bar", gridVertical = "bottom", album = "", onArtist, onAlbum, slim = true, snap = false, revealed = false, pageHidden = false, reducedMotion = false, onSeek, onReveal }: {
+  let { track, positionSec = 0, duration = 0, playing = false, canSeek = true, isLive = false, live = null, liveAtMs = 0, latencyMs = 0, seekTarget = null, waveform = null, coverUrl = null, bookmarks = [], noteAnchors = [], detections = [], detectionSourceOffset = 0, onBookmarkRequest, zoom = 12, onZoomChange, showTitle = false, placement = "bar", gridVertical = "bottom", album = "", onArtist, onAlbum, slim = true, snap = false, revealed = false, pageHidden = false, reducedMotion = false, onSeek, onReveal }: {
     track: Track; positionSec?: number; duration?: number; playing?: boolean; canSeek?: boolean; isLive?: boolean;
-    live?: LiveBpmEstimate | null; liveAtMs?: number; latencyMs?: number; waveform?: WaveformSnapshot | null; coverUrl?: string | null;
+    live?: LiveBpmEstimate | null; liveAtMs?: number; latencyMs?: number; seekTarget?: number | null; waveform?: WaveformSnapshot | null; coverUrl?: string | null;
     bookmarks?: SeekBookmarkMarker[]; noteAnchors?: NoteAnchor[]; detections?: DetectedTrackObservation[]; detectionSourceOffset?: number; onBookmarkRequest?: (request: SeekBookmarkRequest) => void; showTitle?: boolean; placement?: "bar" | "across" | "full"; gridVertical?: "top" | "centre" | "bottom"; album?: string; onArtist?: () => void; onAlbum?: () => void; zoom?: GridZoom; onZoomChange?: (zoom: GridZoom) => void; slim?: boolean; snap?: boolean;
     /** The normal playback bar is showing: the grid fades out. */ revealed?: boolean;
     pageHidden?: boolean; reducedMotion?: boolean; onSeek?: (seconds: number) => void; onReveal?: () => void;
@@ -144,13 +145,15 @@
     if (pending) { if (now > pending.until || Math.abs(positionSec - pending.t) < 0.6) pending = null; else return pending.t; }
     return clock.at(now);
   }
+  /** What the listener hears: the time under the now-line. A drag already moves that time, so it is not delayed again. */
+  const heardNow = (now: number) => dragging ? dragT : heardPosition(currentPosition(now), latencyMs, seekTarget);
   function tick(now: number) {
     const pos = Math.max(0, Math.min(duration || Infinity, currentPosition(now)));
-    const eff = pos - latencyMs / 1000;
+    const eff = heardNow(now);
     const sec = Math.floor(pos);
     if (sec !== lastSecond) { lastSecond = sec; curText = formatSeekTime(pos); curSec = pos; }
     if (model) {
-      const src = beatSource(model, { positionSec: pos, nowMs: now }, latencyMs, phaseClock);
+      const src = beatSource(model, { positionSec: eff + latencyMs / 1000, nowMs: now }, latencyMs, phaseClock);
       if (src.bar !== lastBar) { lastBar = src.bar ?? -1; }
       const text = src.bar != null ? `Bar ${src.bar} · ${src.beatInBar + 1}` : isLive ? `Beat ${src.beatInBar + 1}` : "";
       if (text !== barText) barText = text;
@@ -163,7 +166,7 @@
     }
     if (whole) {
       ensureWhole();
-      const x = duration > 0 ? pos / duration * width : 0;
+      const x = duration > 0 ? eff / duration * width : 0;
       if (playhead) playhead.style.transform = `translate3d(${x.toFixed(2)}px,0,0)`;
       const px = Math.round(x);
       if (wholePlayed && px !== lastPlayedPx) { lastPlayedPx = px; wholePlayed.style.width = `${px}px`; }
@@ -182,7 +185,7 @@
   });
   // Settled frame whenever anything shown changes while not animating (paused, hidden, frozen).
   $effect(() => {
-    void [visible, playing, positionSec, duration, plainWaveform, tileKey, wholeKey, width, height, whole, effZoom, showSlim, isLive, model, bookmarkSecs.length];
+    void [visible, playing, positionSec, seekTarget, latencyMs, duration, plainWaveform, tileKey, wholeKey, width, height, whole, effZoom, showSlim, isLive, model, bookmarkSecs.length];
     if (!visible) return;
     untrack(() => requestAnimationFrame(now => tick(now)));
   });
@@ -203,7 +206,7 @@
     if (pointers.size === 2) { const [a, b] = [...pointers.values()]; pinchStart = Math.hypot(a!.x - b!.x, a!.y - b!.y); gesture.cancel(); if (tipEl) tipEl.style.opacity = "0"; return; }
     try { win?.setPointerCapture(e.pointerId); } catch { /* synthetic or already-released pointer */ }
     startX = e.clientX; startY = e.clientY; moved = false; vertical = false;
-    startT = currentPosition(performance.now());
+    startT = heardNow(performance.now());
     dragT = whole && seekable && win ? wholeTrackTime(e.clientX - rectOf().left, win.clientWidth, duration) : startT;
     if (seekable) gesture.begin(e.pointerId);
   }
@@ -246,7 +249,7 @@
     if (!onBookmarkRequest || isLive || !(duration > 0) || !win) return;
     e.preventDefault();
     gesture.cancel(); pointers.clear();
-    const rect = rectOf(), x = e.clientX - rect.left, here = currentPosition(performance.now());
+    const rect = rectOf(), x = e.clientX - rect.left, here = heardNow(performance.now());
     const keyboard = e.clientX === 0 && e.clientY === 0;
     const positionSeconds = keyboard ? here : whole ? wholeTrackTime(x, rect.width, duration) : windowTrackTime(x, rect.width, here, windowSec, duration);
     onBookmarkRequest({ kind: "add", positionSeconds, anchor: { x: e.clientX, y: e.clientY } });
@@ -260,13 +263,13 @@
   function key(e: KeyboardEvent) {
     if (!seekable) return;
     const step = e.shiftKey ? 15 : 5;
-    if (e.key === "ArrowLeft") { e.preventDefault(); gesture.step(currentPosition(performance.now()), -step); }
-    else if (e.key === "ArrowRight") { e.preventDefault(); gesture.step(currentPosition(performance.now()), step); }
+    if (e.key === "ArrowLeft") { e.preventDefault(); gesture.step(heardNow(performance.now()), -step); }
+    else if (e.key === "ArrowRight") { e.preventDefault(); gesture.step(heardNow(performance.now()), step); }
     else if (e.key === "+" || e.key === "=") { e.preventDefault(); setZoom(stepZoom(effZoom, -1)); }
     else if (e.key === "-") { e.preventDefault(); setZoom(stepZoom(effZoom, 1)); }
   }
   const infoText = $derived([isLive ? "LIVE" : "", bpmLabel, !isLive && keyLabel ? keyLabel : "", barText ? barText.replace(" · ", ".") : ""].filter(Boolean).join(" · "));
-  const pos0 = $derived(positionSec);
+  const pos0 = $derived(heardPosition(positionSec, latencyMs, seekTarget));
   const zoomLabel = $derived(whole ? "Whole track" : `${effZoom} s`);
   const style = $derived(`--bg-accent:${light ? palette.accentLight : palette.accent};--bg-tint:${light ? palette.tintLight : palette.tint};--bg-deep:${palette.deep};--bg-blur:${palette.blurUrl ? `url(${palette.blurUrl})` : "none"}`);
 </script>

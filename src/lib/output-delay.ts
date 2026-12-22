@@ -384,3 +384,10 @@ export function acceptBlockReason(pendingDeviceKey: string, refreshed: boolean, 
   if (pendingDeviceKey !== currentDeviceKey) return "The output changed since this was measured — measure again";
   return null;
 }
+
+/** Where the listener is: the engine position less the output delay. Just after a seek the sound still has to travel the delay, so the
+ *  display holds at the requested time (`seekTarget`) instead of jumping back behind it. */
+export function heardPosition(position: number, delayMs: number, seekTarget: number | null = null): number {
+  const held = seekTarget !== null && position >= seekTarget - 1 ? Math.min(seekTarget, position) : 0;
+  return Math.max(0, position - delayMs / 1000, held);
+}

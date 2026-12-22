@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
 import {
   measureInBrowser, nativeDelayOutput, calibrationSignal, estimateSignal, withMusicPaused, canMeasureWithMic, describeDelay, downsampleTo8k, effectiveMs, estimateDelay, loadWebRecord, recordFromHost, saveWebRecord, webSystemDelayMs,
-  WEAK_MESSAGE, type OutputDelayRecord,
+  WEAK_MESSAGE, heardPosition, type OutputDelayRecord,
 } from "./output-delay";
 
 const FS = 8000;
@@ -180,5 +180,20 @@ describe("acceptBlockReason", () => {
     expect(acceptBlockReason("a", true, undefined)).toMatch(/identified/);
     expect(acceptBlockReason("a", true, "b")).toMatch(/changed/);
     expect(acceptBlockReason("a", true, "a")).toBeNull();
+  });
+});
+
+describe("heard position", () => {
+  it("is the engine position less the delay", () => {
+    expect(heardPosition(62, 2000)).toBe(60);
+    expect(heardPosition(1, 2000)).toBe(0);
+  });
+  it("holds at a requested time until the delayed sound reaches it, so a small forward step never goes backward", () => {
+    expect(heardPosition(60.1, 2000, 60.1)).toBe(60.1);
+    expect(heardPosition(61, 2000, 60.1)).toBe(60.1);
+    expect(heardPosition(63, 2000, 60.1)).toBe(61);
+  });
+  it("ignores a request the engine has not applied, or has moved well before", () => {
+    expect(heardPosition(30, 2000, 90)).toBe(28);
   });
 });

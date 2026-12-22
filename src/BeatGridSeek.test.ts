@@ -148,3 +148,29 @@ describe("BeatGridSeek", () => {
     expect(root.classList.contains("docked")).toBe(false); expect(mountAt.querySelector(".g-title")).not.toBeNull();
   });
 });
+
+describe("BeatGridSeek with an output delay", () => {
+  const fill = (t: ParentNode) => t.querySelector<HTMLElement>(".slim .fill")!.style.transform;
+  it("draws the slim line at the heard time, holding at a fresh seek", async () => {
+    const t = await render({ zoom: 12, positionSec: 62, latencyMs: 2000 });
+    expect(fill(t)).toBe(`scaleX(${(60 / 240).toFixed(4)})`);
+    destroy?.();
+    const held = await render({ zoom: 12, positionSec: 62, latencyMs: 2000, seekTarget: 62 });
+    expect(fill(held)).toBe(`scaleX(${(62 / 240).toFixed(4)})`);
+  });
+  it("steps and drags from the heard time", async () => {
+    const onSeek = vi.fn();
+    const t = await render({ zoom: 12, positionSec: 65, latencyMs: 2000, onSeek, canSeek: true });
+    const grid = t.querySelector(".bgs-grid") as HTMLElement;
+    grid.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowRight", bubbles: true }));
+    expect(onSeek.mock.calls[0]![0]).toBeCloseTo(68, 5);
+    destroy?.(); onSeek.mockClear();
+    const dragged = await render({ zoom: 12, positionSec: 65, latencyMs: 2000, onSeek, canSeek: true });
+    const surface = dragged.querySelector(".bgs-grid") as HTMLElement;
+    surface.getBoundingClientRect = () => ({ left: 0, top: 0, width: 600, height: 64, right: 600, bottom: 64, x: 0, y: 0, toJSON() {} }) as DOMRect;
+    surface.setPointerCapture = () => {};
+    const ev = (type: string, x: number) => { const e = new MouseEvent(type, { clientX: x, clientY: 10, bubbles: true }) as any; e.pointerId = 1; e.pointerType = "mouse"; return e; };
+    surface.dispatchEvent(ev("pointerdown", 300)); surface.dispatchEvent(ev("pointermove", 250)); surface.dispatchEvent(ev("pointerup", 250));
+    expect(onSeek.mock.calls[0]![0]).toBeCloseTo(64, 5);
+  });
+});
