@@ -282,6 +282,7 @@ pub struct Store {
     /// Extra device-sync record kinds owned by crates above the store (play history).
     sync_domains: Mutex<Vec<Arc<dyn device_sync::SyncDomain>>>,
     sync_verifier: Mutex<Option<device_sync::RecordVerifier>>,
+    sync_flips: Mutex<device_sync::FlipWatch>,
     /// Last fully compared saved-track revision, external data version and schema version.
     sync_saved_tracks_clean: Mutex<Option<(i64, i64, i64)>>,
     sync_playlist_entries_clean: Mutex<device_sync::PlaylistEntrySnapshotState>,
@@ -1967,6 +1968,7 @@ impl Store {
             next_reader: AtomicU64::new(0),
             sync_domains: Mutex::new(Vec::new()),
             sync_verifier: Mutex::new(None),
+            sync_flips: Mutex::new(Default::default()),
             sync_saved_tracks_clean: Mutex::new(None),
             sync_playlist_entries_clean: Mutex::new(Default::default()),
             playback_view_leases: Mutex::new(HashMap::new()),

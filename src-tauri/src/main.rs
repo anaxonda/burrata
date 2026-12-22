@@ -4,7 +4,7 @@ fn main() {
     // 1-2 GB of resident-but-free memory. Capping the arenas keeps the heap compact (measured: arenas dominate a 1.5 GB resident set).
     #[cfg(all(target_os = "linux", target_env = "gnu"))]
     unsafe {
-        libc::mallopt(libc::M_ARENA_MAX, 4);
+        libc::mallopt(libc::M_ARENA_MAX, 2);
     }
     burrata_lib::mark_process_start();
     if std::env::args().any(|arg| arg == "--mcp") {
