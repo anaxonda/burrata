@@ -308,7 +308,7 @@ where
     F: Fn(String) -> Fut,
     Fut: Future<Output = Option<Value>>,
 {
-    lookup_with(store, artist, title, fetch, false).await
+    lookup_with(Some(store), artist, title, fetch, false).await
 }
 
 /// Last-resort recording search for library tracks whose album cover cannot be
@@ -328,11 +328,15 @@ where
     F: Fn(String) -> Fut,
     Fut: Future<Output = Option<Value>>,
 {
-    lookup_with(store, artist, title, fetch, true).await
+    lookup_with(Some(store), artist, title, fetch, true).await
+}
+
+pub async fn public_recording_artwork(artist: &str, title: &str) -> Option<String> {
+    lookup_with(None, artist, title, fetch_json, true).await
 }
 
 async fn lookup_with<F, Fut>(
-    store: &Store,
+    store: Option<&Store>,
     artist: &str,
     title: &str,
     fetch: F,
@@ -355,7 +359,9 @@ where
     if fold_artist(artist).is_empty() || fold_title(title).is_empty() {
         return None;
     }
-    if let Ok(Some(cached)) = store.get_provider_cache(cache, &key) {
+    if let Some(cached) =
+        store.and_then(|store| store.get_provider_cache(cache, &key).ok().flatten())
+    {
         return cached["url"].as_str().map(str::to_owned);
     }
     let mut complete = true;
@@ -382,7 +388,7 @@ where
             None => complete = false,
         }
     }
-    if found.is_some() || complete {
+    if let Some(store) = store.filter(|_| found.is_some() || complete) {
         let ttl = if found.is_some() {
             HIT_TTL_SECONDS
         } else {
@@ -516,6 +522,18 @@ mod tests {
         assert_eq!(
             found.as_deref(),
             Some("https://is1-ssl.mzstatic.com/x/600x600bb.jpg")
+        );
+        // A guest miss must remain a miss even with a matching host cache hit.
+        assert_eq!(
+            lookup_with(
+                None,
+                "The Smiths",
+                "Please, Please, Please, Let Me Get What I Want",
+                |_| async { Some(json!({"data":[],"results":[]})) },
+                true
+            )
+            .await,
+            None
         );
         // The radio lookup keeps rejecting Various Artists credits.
         let radio = lookup_song_artwork_with(

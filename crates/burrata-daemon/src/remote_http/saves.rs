@@ -122,7 +122,16 @@ impl Saves {
         })
         .await
         .map_err(|_| playlist_write_denied())?
-        .map_err(|_| playlist_write_denied())?;
+        .map_err(|reason| {
+            if reason == "Guest playlist limit" {
+                CommandError::new(
+                    ErrorCode::GuestPlaylistLimit,
+                    "This guest has reached the limit of 20 playlists saved to the host.",
+                )
+            } else {
+                playlist_write_denied()
+            }
+        })?;
         if dry {
             return Ok(json!({"dryRun":true,"wouldSet":{"playlistId":id}}));
         }

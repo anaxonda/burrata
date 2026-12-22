@@ -80,6 +80,11 @@ impl Tier {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct Record {
+    // Runtime-only. Restored listening sessions wait for an open admission.
+    #[serde(skip)]
+    paused: bool,
+    #[serde(skip)]
+    revision: u64,
     id: String,
     name: String,
     tier: Tier,
@@ -343,7 +348,7 @@ impl TokenStore {
     /// Load `data_dir/device-tokens.json` (absent means no tokens).
     pub fn open(data_dir: &Path) -> Result<Self, String> {
         let path = data_dir.join(TOKENS_FILE);
-        let file = match std::fs::read(&path) {
+        let mut file = match std::fs::read(&path) {
             Ok(bytes) => serde_json::from_slice::<File_>(&bytes)
                 .map_err(|error| format!("{} is malformed: {error}", path.display()))?,
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => File_ {
@@ -354,6 +359,17 @@ impl TokenStore {
             },
             Err(error) => return Err(format!("cannot read {}: {error}", path.display())),
         };
+        let resume = file
+            .guest_restart
+            .as_ref()
+            .and_then(|r| r.entry.as_ref())
+            .is_some_and(|e| {
+                e.expires_at
+                    .is_none_or(|at| at > Utc::now().timestamp() as u64)
+            });
+        for r in &mut file.tokens {
+            r.paused = !resume && guest_name(&r.name) && !r.name.starts_with(PARTY_GUEST_PREFIX);
+        }
         Ok(Self {
             path,
             state: Mutex::new(State {
@@ -503,6 +519,8 @@ impl TokenStore {
         };
         let secret = random_hex(2);
         let record = Record {
+            paused: false,
+            revision: 0,
             id: id.clone(),
             name: name.to_owned(),
             tier,
@@ -562,22 +580,13 @@ impl TokenStore {
         Ok(TokenInfo::from(&record))
     }
 
-    /// Stop guest listening in one write, preserving paired devices and the party.
-    pub(crate) fn revoke_listening_guests(&self) -> Result<(), String> {
-        let mut state = self.lock()?;
-        let before = state.file.tokens.len();
-        state.file.tokens.retain(|record| {
-            !guest_name(&record.name) || record.name.starts_with(PARTY_GUEST_PREFIX)
-        });
-        if state.file.tokens.len() == before {
-            return Ok(());
-        }
-        let persisted = self.persist(&mut state);
-        if persisted.is_err() {
-            state.revocation_pending = true;
-        }
-        self.revoked.send_modify(|generation| *generation += 1);
-        persisted
+    pub(crate) fn paused(&self, id: &str) -> bool {
+        self.state.lock().is_ok_and(|s| {
+            s.file
+                .tokens
+                .iter()
+                .any(|r| r.id == id && r.paused && r.expires_at.is_none_or(|at| at > Utc::now()))
+        })
     }
 
     /// Resolves once the device is no longer live: revoked at once, or expired
@@ -591,6 +600,42 @@ impl TokenStore {
             }
             let _ = tokio::time::timeout(Duration::from_secs(5), changes.changed()).await;
         }
+    }
+
+    pub(crate) fn transfer_revision(&self, id: &str) -> Option<u64> {
+        let state = self.state.lock().ok()?;
+        state
+            .file
+            .tokens
+            .iter()
+            .find(|r| r.id == id && !r.paused && r.expires_at.is_none_or(|at| at > Utc::now()))
+            .map(|r| r.revision)
+    }
+
+    pub(crate) async fn wait_transfer_change(&self, id: &str, revision: u64) {
+        let mut changes = self.revoked.subscribe();
+        while self.transfer_revision(id) == Some(revision) {
+            let _ = tokio::time::timeout(Duration::from_secs(2), changes.changed()).await;
+        }
+    }
+
+    /// Only reveal a paused session to its own authenticated transport.
+    pub(crate) fn closed_token(&self, token: &str, lan: bool) -> bool {
+        let Some((id, secret)) = token.strip_prefix(PREFIX).and_then(|s| s.split_once('_')) else {
+            return false;
+        };
+        self.state.lock().is_ok_and(|state| {
+            state.file.tokens.iter().any(|r| {
+                r.paused
+                    && r.id == id
+                    && r.name.starts_with(LAN_GUEST_PREFIX) == lan
+                    && r.expires_at.is_none_or(|at| at > Utc::now())
+                    && burrata_service::auth::constant_time_eq(
+                        r.hash.as_bytes(),
+                        hash_secret(secret).as_bytes(),
+                    )
+            })
+        })
     }
 
     /// Resolve a presented bearer token. Updates the last-used time (written
@@ -619,6 +664,9 @@ impl TokenStore {
             return None;
         }
         if record.expires_at.is_some_and(|at| at <= Utc::now()) {
+            return None;
+        }
+        if record.paused {
             return None;
         }
         let lan_guest = record.name.starts_with(LAN_GUEST_PREFIX);
@@ -667,6 +715,9 @@ impl TokenStore {
         if record.expires_at.is_some_and(|at| at <= Utc::now()) {
             return None;
         }
+        if record.paused {
+            return None;
+        }
         Some(Device {
             id: record.id.clone(),
             name: record.name.clone(),
@@ -704,10 +755,13 @@ impl TokenStore {
         policy: Option<GuestPermissions>,
         resume: Option<bool>,
         entry: Option<SavedGuestEntry>,
+        stop: bool,
     ) -> Result<(), String> {
         let mut state = self.lock()?;
         let enabled = resume.unwrap_or(state.file.guest_restart.is_some());
         let entry = entry.filter(|_| policy.is_some());
+        let reopen = entry.is_some();
+        let close = stop || policy.is_none();
         let old = std::mem::replace(
             &mut state.file.guest_restart,
             enabled.then_some(GuestRestart { entry }),
@@ -718,6 +772,20 @@ impl TokenStore {
             state.file.guest_policy = old_policy;
             return Err(error);
         }
+        // A policy-only update must leave independently invited guests alone.
+        if !close && !reopen {
+            return Ok(());
+        }
+        // Change the admission and session state under one lock. A party
+        // has its own lifetime, independent of the listening entry.
+        for r in &mut state.file.tokens {
+            if guest_name(&r.name) && !r.name.starts_with(PARTY_GUEST_PREFIX) && r.paused == reopen
+            {
+                r.paused = !reopen;
+                r.revision += 1;
+            }
+        }
+        self.revoked.send_modify(|g| *g += 1);
         Ok(())
     }
 
@@ -726,7 +794,8 @@ impl TokenStore {
     pub(crate) fn listening_guest_permissions(&self, id: &str) -> Option<Option<GuestPermissions>> {
         let state = self.state.lock().ok()?;
         let record = state.file.tokens.iter().find(|record| record.id == id)?;
-        if !guest_name(&record.name)
+        if record.paused
+            || !guest_name(&record.name)
             || record.name.starts_with(PARTY_GUEST_PREFIX)
             || record.expires_at.is_some_and(|at| at <= Utc::now())
         {
@@ -761,6 +830,10 @@ impl TokenStore {
         if !guest_name(&record.name) || record.name.starts_with(PARTY_GUEST_PREFIX) {
             return Err("only a guest session has permission switches".into());
         }
+        if record.guest.as_ref() != Some(&permissions) {
+            record.revision += 1;
+            self.revoked.send_modify(|g| *g += 1);
+        }
         record.guest = Some(permissions);
         let info = TokenInfo::from(&*record);
         self.persist(&mut state)?;
@@ -778,6 +851,7 @@ impl TokenStore {
                 && guest_name(&record.name)
                 && !record.name.starts_with(PARTY_GUEST_PREFIX)
                 && record.expires_at.is_none_or(|at| at > Utc::now())
+                && !record.paused
                 && record.guest.as_ref() == Some(expected)
         })?;
         Some(state)
@@ -825,6 +899,9 @@ impl TokenStore {
         record.name = name.to_owned();
         record.tier = if control { Tier::Control } else { Tier::Read };
         record.expires_at = None;
+        record.paused = false;
+        record.revision += 1;
+        self.revoked.send_modify(|g| *g += 1);
         record.guest = None;
         let info = TokenInfo::from(&*record);
         self.persist(&mut state)?;
@@ -997,6 +1074,35 @@ impl TokenStore {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn guest_pause_preserves_transport_and_party_lifetime_but_not_removed_tokens() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = TokenStore::open(dir.path()).unwrap();
+        let (guest, token) = store.create("guest-lan-x", Tier::Read).unwrap();
+        let (_, party) = store.create("guest-party-x", Tier::Read).unwrap();
+        drop(store);
+        let store = TokenStore::open(dir.path()).unwrap();
+        assert!(store.closed_token(&token, true));
+        assert!(!store.closed_token(&token, false));
+        assert!(!store.closed_token(&format!("{token}x"), true));
+        assert!(store.authenticate_lan_guest(&token).is_none());
+        assert!(store.authenticate(&party).is_some());
+        store.revoke(&guest.id).unwrap();
+        assert!(!store.closed_token(&token, true));
+        store
+            .set_guest_sharing(
+                Some(Default::default()),
+                None,
+                Some(SavedGuestEntry {
+                    expires_at: None,
+                    code: None,
+                }),
+                false,
+            )
+            .unwrap();
+        assert!(store.authenticate_lan_guest(&token).is_none());
+    }
 
     #[test]
     fn live_listening_guest_lookup_distinguishes_legacy_policy_and_revocation() {

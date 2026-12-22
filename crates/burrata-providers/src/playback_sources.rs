@@ -1638,6 +1638,21 @@ fn preview_audio_quality(audio: &acquisition::PreviewAudio) -> Value {
     })
 }
 
+tokio::task_local! {
+    pub(crate) static PUBLIC_STREAM: bool;
+}
+
+// Tokio task locals are not inherited by child tasks. Carry the cache
+// audience through parallel search, inspection and helper work.
+fn spawn_resolver<F>(work: F) -> tokio::task::JoinHandle<F::Output>
+where
+    F: std::future::Future + Send + 'static,
+    F::Output: Send + 'static,
+{
+    let public = PUBLIC_STREAM.try_with(|v| *v).unwrap_or(false);
+    tokio::spawn(PUBLIC_STREAM.scope(public, work))
+}
+
 /// Resolve audio without exposing any short-lived stream URL through the returned candidate.
 /// Same budget and selection policy as ordinary resolution. The caller keeps
 /// the bounded, classified attempts even if an outer timeout drops the future.
@@ -1652,28 +1667,32 @@ pub async fn resolve_for_stream(
 ) -> Result<ResolvedSource, String> {
     let deadline =
         PlaybackDeadline::after(store_settings_blocking(store)?.playback_startup_timeout());
-    within_shared_deadline(
-        deadline,
-        Box::pin(
-            resolve_with_trace_context_excluding_until_attempt_limit_with_handoff(
-                store,
-                acquisition,
-                track,
-                None,
-                cancel,
-                trace_label,
-                None,
-                None,
-                &[],
+    PUBLIC_STREAM
+        .scope(
+            bypass_local,
+            within_shared_deadline(
                 deadline,
-                2,
-                None,
-                bypass_local,
-                Some(attempts),
+                Box::pin(
+                    resolve_with_trace_context_excluding_until_attempt_limit_with_handoff(
+                        store,
+                        acquisition,
+                        track,
+                        None,
+                        cancel,
+                        trace_label,
+                        None,
+                        None,
+                        &[],
+                        deadline,
+                        2,
+                        None,
+                        bypass_local,
+                        Some(attempts),
+                    ),
+                ),
             ),
-        ),
-    )
-    .await
+        )
+        .await
 }
 
 pub async fn resolve(
@@ -2812,7 +2831,7 @@ fn spawn_spotify_role_lookup<F, Fut>(
     let loader_deadline = deadline.instant();
     let request = original.clone();
     let role_trace = trace.clone();
-    let task = tokio::spawn(async move {
+    let task = spawn_resolver(async move {
         let completion = SpotifyRoleTaskCompletion::new(role_trace.clone());
         let started = Instant::now();
         let result = read(loader_deadline).await;
@@ -3578,7 +3597,7 @@ async fn resolve_inner_core(
                     } else {
                         let store = acquisition.alias_store();
                         let code = isrc.clone();
-                        tokio::spawn(async move {
+                        spawn_resolver(async move {
                             let until = tokio::time::Instant::now() + Duration::from_secs(5);
                             let _ = crate::isrc_crosswalk::lookup(&store, &code, until).await;
                         });
@@ -4165,7 +4184,7 @@ fn start_deezer_release_nomination(
     trace: SourceTrace,
     deadline: PlaybackDeadline,
 ) -> DeezerReleaseNominationTask {
-    DeezerReleaseNominationTask(tokio::spawn(async move {
+    DeezerReleaseNominationTask(spawn_resolver(async move {
         // Give warm or healthy requests a head start. This child owns only
         // metadata requests and is never awaited while normal playback runs.
         let operation = async {
@@ -4937,7 +4956,7 @@ impl AliasResolutionPass {
         {
             return false;
         }
-        let task = AbortOnDropAliasTask(tokio::spawn(work));
+        let task = AbortOnDropAliasTask(spawn_resolver(work));
         match self.alias_lookahead_task.lock() {
             Ok(mut slot) => {
                 *slot = Some(task);
@@ -5240,7 +5259,7 @@ fn start_canonical_warmup(
         }
         _ => "youtube".to_owned(),
     };
-    AbortCanonicalWarmup(tokio::spawn(async move {
+    AbortCanonicalWarmup(spawn_resolver(async move {
         let started = Instant::now();
         let result = acquisition
             .warm_canonical_playback_query_cancelled(
@@ -7992,7 +8011,7 @@ impl SpeculativeSplit {
             "youtube",
             json!({"sourcePageUrl":candidate.url,"sourceFingerprint":source_diagnostic_fingerprint(&candidate)}),
         );
-        let task = tokio::spawn(async move {
+        let task = spawn_resolver(async move {
             acquisition
                 .extract_youtube_split_playback_audio(
                     &candidate,
@@ -8961,7 +8980,7 @@ async fn resolve_serial(
                     );
                     parallel_search = Some((
                         Instant::now(),
-                        OrdinarySearchTask(tokio::spawn(async move {
+                        OrdinarySearchTask(spawn_resolver(async move {
                             acquisition
                                 .prefetch_playback_candidates_cancelled_traced(
                                     &track,
@@ -9053,7 +9072,7 @@ async fn resolve_serial(
                     let search_cancel = cancel.clone();
                     // Start the local helper while search is in flight. Extraction
                     // still waits for the usual readiness check before using it.
-                    tokio::spawn(async move {
+                    spawn_resolver(async move {
                         tokio::select! {
                             biased;
                             _ = wait_for_cancellation(search_cancel) => {}
@@ -13721,7 +13740,15 @@ async fn confirm_youtube_music_album_position(
     static ALBUMS: std::sync::OnceLock<
         std::sync::Mutex<Vec<(String, Vec<crate::youtube_music::YouTubeMusicItem>)>>,
     > = std::sync::OnceLock::new();
-    let cache = ALBUMS.get_or_init(Default::default);
+    static PUBLIC_ALBUMS: std::sync::OnceLock<
+        std::sync::Mutex<Vec<(String, Vec<crate::youtube_music::YouTubeMusicItem>)>>,
+    > = std::sync::OnceLock::new();
+    let albums = if PUBLIC_STREAM.try_with(|v| *v).unwrap_or(false) {
+        &PUBLIC_ALBUMS
+    } else {
+        &ALBUMS
+    };
+    let cache = albums.get_or_init(Default::default);
     let cached = cache.lock().ok().and_then(|rows| {
         rows.iter()
             .find(|(id, _)| id == browse_id)
@@ -14733,6 +14760,18 @@ pub fn linked_candidate_from_url(
 #[cfg(test)]
 mod tests {
     include!("explicit_preview_transport_tests.rs");
+
+    #[tokio::test]
+    async fn public_cache_audience_follows_resolver_children() {
+        for public in [true, false] {
+            let child = super::PUBLIC_STREAM
+                .scope(public, async {
+                    super::spawn_resolver(async { super::PUBLIC_STREAM.with(|v| *v) }).await
+                })
+                .await;
+            assert_eq!(child.unwrap(), public);
+        }
+    }
 
     #[test]
     fn edition_fallbacks_honor_bandcamp_settings_and_validate_sibling_pages() {

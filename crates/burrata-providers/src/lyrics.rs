@@ -349,6 +349,38 @@ pub fn valid_request(request: &LyricsRequest) -> bool {
         && (1.0..=3600.0).contains(&request.duration_seconds)
 }
 
+/// LRCLIB alone, without the host's remembered choices, files or recognition cache.
+pub async fn public_lyrics(request: &LyricsRequest) -> LyricsResponse {
+    public_lyrics_at(
+        request,
+        Url::parse(ENDPOINT).expect("static LRCLIB endpoint"),
+        &Url::parse(SEARCH_ENDPOINT).expect("static LRCLIB search endpoint"),
+    )
+    .await
+}
+
+async fn public_lyrics_at(request: &LyricsRequest, mut url: Url, search: &Url) -> LyricsResponse {
+    if !valid_request(request) {
+        return response("invalidRequest");
+    }
+    url.query_pairs_mut()
+        .append_pair("track_name", request.track_name.trim())
+        .append_pair("artist_name", request.artist_name.trim());
+    if let Some(album) = request.album_name.as_deref() {
+        url.query_pairs_mut()
+            .append_pair("album_name", album.trim());
+    }
+    url.query_pairs_mut()
+        .append_pair("duration", &format!("{:.0}", request.duration_seconds));
+
+    tokio::time::timeout(
+        Duration::from_secs(14),
+        lookup_with_search(&url, search, request),
+    )
+    .await
+    .unwrap_or_else(|_| response("providerUnavailable"))
+}
+
 pub async fn get_current_track_lyrics(request: LyricsRequest) -> LyricsResponse {
     if !valid_request(&request) {
         return response("invalidRequest");
@@ -361,20 +393,7 @@ pub async fn get_current_track_lyrics(request: LyricsRequest) -> LyricsResponse 
         }
     }
 
-    let mut url = Url::parse(ENDPOINT).expect("static LRCLIB endpoint");
-    url.query_pairs_mut()
-        .append_pair("track_name", request.track_name.trim())
-        .append_pair("artist_name", request.artist_name.trim());
-    if let Some(album) = request.album_name.as_deref() {
-        url.query_pairs_mut()
-            .append_pair("album_name", album.trim());
-    }
-    url.query_pairs_mut()
-        .append_pair("duration", &format!("{:.0}", request.duration_seconds));
-
-    let primary = tokio::time::timeout(Duration::from_secs(14), lookup(&url, &request))
-        .await
-        .unwrap_or_else(|_| response("providerUnavailable"));
+    let primary = public_lyrics(&request).await;
     let result = shazam_fallback(&request, primary);
     if !matches!(
         result.status.as_str(),
@@ -1054,15 +1073,6 @@ pub fn request_for_current_track(
     }
 }
 
-async fn lookup(url: &Url, request: &LyricsRequest) -> LyricsResponse {
-    lookup_with_search(
-        url,
-        &Url::parse(SEARCH_ENDPOINT).expect("static LRCLIB search endpoint"),
-        request,
-    )
-    .await
-}
-
 async fn lookup_with_search(
     url: &Url,
     search_url: &Url,
@@ -1714,13 +1724,28 @@ mod tests {
             super::request_from_snapshot(&snapshot).expect("official upload identity parses");
         assert_eq!(request.track_name, "Cuando Ya Me Empiece a Quedar Solo");
         assert_eq!(request.artist_name, "Sui Generis");
-        let mut get = url::Url::parse(&format!("http://{address}/get")).unwrap();
-        get.query_pairs_mut()
-            .append_pair("track_name", &request.track_name)
-            .append_pair("artist_name", &request.artist_name)
-            .append_pair("duration", "231");
+        let get = url::Url::parse(&format!("http://{address}/get")).unwrap();
         let search = url::Url::parse(&format!("http://{address}/search")).unwrap();
-        let result = super::lookup_with_search(&get, &search, &request).await;
+        let key = super::request_key(&request);
+        super::cache().lock().unwrap().insert(
+            key.clone(),
+            super::Cached {
+                inserted: std::time::Instant::now(),
+                value: super::response("private"),
+            },
+        );
+        let result = super::public_lyrics_at(&request, get, &search).await;
+        assert_eq!(
+            super::cache()
+                .lock()
+                .unwrap()
+                .remove(&key)
+                .unwrap()
+                .value
+                .status,
+            "private"
+        );
+        assert_ne!(result.status, "private");
         server.await.unwrap();
         result
     }

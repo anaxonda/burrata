@@ -8651,7 +8651,16 @@ pub async fn inspect_with_cancel_until(
     deadline: Option<crate::playback_util::PlaybackDeadline>,
 ) -> Result<Candidate, String> {
     let key = inspection_cache_key(candidate, settings);
-    let cache = INSPECTION_CACHE.get_or_init(InspectionCache::default);
+    static PUBLIC_INSPECTION: std::sync::OnceLock<InspectionCache> = std::sync::OnceLock::new();
+    let inspections = if crate::playback_sources::PUBLIC_STREAM
+        .try_with(|v| *v)
+        .unwrap_or(false)
+    {
+        &PUBLIC_INSPECTION
+    } else {
+        &INSPECTION_CACHE
+    };
+    let cache = inspections.get_or_init(InspectionCache::default);
     let mut inspected = cache
         .get_or_inspect_until(
             key,

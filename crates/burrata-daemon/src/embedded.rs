@@ -225,7 +225,7 @@ pub fn offline_guest_defaults(
             entry.set_require_code(policy.require_code);
             entry
         });
-    devices.set_guest_sharing(permissions.clone(), resume, entry)?;
+    devices.set_guest_sharing(permissions.clone(), resume, entry, false)?;
     Ok(json!({"policy": permissions}))
 }
 
@@ -340,7 +340,6 @@ fn guest_access_tool(
                     if admission == Some("stop") {
                         web.invites.close_guest_access();
                         web.invites.revoke_role(web::Role::Guest);
-                        devices.revoke_listening_guests()?;
                     }
                     Ok(json!({"policy": permissions}))
                 }

@@ -628,10 +628,14 @@ async fn permanent_guest_entry_requires_its_own_code_and_closes_on_stop() {
     let access = net.owner(&owner, "get_guest_access", json!({})).await;
     assert_eq!(result(&access)["link"], link);
     assert!(result(&access)["admission"].is_null());
-    let (status, _) = net
+    let (status, closed) = net
         .cookie_call(&cookie, "get_my_permissions", json!({}))
         .await;
-    assert_eq!(status, 401);
+    assert_eq!(status, 403);
+    assert_eq!(
+        closed["structuredContent"]["error"]["code"],
+        "GUEST_SHARING_CLOSED"
+    );
     assert_eq!(pair(Some(code)).await.unwrap().status().as_u16(), 401);
 }
 
@@ -666,6 +670,26 @@ async fn guest_admission_restart_preference_is_persisted_and_stop_wins() {
     let access = result(&access);
     assert_eq!(access["resumeAfterRestart"], false);
     let default_code = access["admission"]["code"].as_str().unwrap().to_owned();
+    let joined = net
+        .http
+        .post(net.url("/v1/web/pair"))
+        .header("x-burrata-request", "1")
+        .header("origin", base(&host))
+        .json(&json!({"guest_entry":true,"code":default_code}))
+        .send()
+        .await
+        .unwrap();
+    let cookie = joined.headers()["set-cookie"]
+        .to_str()
+        .unwrap()
+        .split(';')
+        .next()
+        .unwrap()
+        .to_owned();
+    let (_, before) = net
+        .cookie_call(&cookie, "get_my_permissions", json!({}))
+        .await;
+    result(&before);
     drop(net);
     host.stop().await;
 
@@ -696,6 +720,14 @@ async fn guest_admission_restart_preference_is_persisted_and_stop_wins() {
         .unwrap();
     assert_eq!(closed.status().as_u16(), 401);
 
+    for name in ["get_my_permissions", "search_source"] {
+        let (status, closed) = net.cookie_call(&cookie, name, json!({})).await;
+        assert_eq!(status, 403, "{closed}");
+        assert_eq!(
+            closed["structuredContent"]["error"]["code"],
+            "GUEST_SHARING_CLOSED"
+        );
+    }
     // Opt in through the public tool API; reopening must retain both code and deadline.
     let started = net
         .owner(
@@ -712,6 +744,10 @@ async fn guest_admission_restart_preference_is_persisted_and_stop_wins() {
     let access = net.owner(&owner, "get_guest_access", json!({})).await;
     let access = result(&access);
     assert_eq!(access["resumeAfterRestart"], true);
+    let (_, after) = net
+        .cookie_call(&cookie, "get_my_permissions", json!({}))
+        .await;
+    assert_eq!(result(&before), result(&after));
     let resume_code = access["admission"]["code"].as_str().unwrap().to_owned();
     let deadline = access["admission"]["expiresAt"].as_u64().unwrap();
     drop(net);
@@ -927,6 +963,31 @@ async fn scoped_guest_playlist_authorizes_only_its_members_and_revokes_signed_li
         )
         .await;
     assert!(refused(status, &replay));
+    for number in 2..=21 {
+        let (_, created) = net
+            .cookie_call(
+                &cookie,
+                "create_playlist",
+                json!({"name":format!("Mix {number}")}),
+            )
+            .await;
+        let id = &result(&created)["playlistId"];
+        let (_, saved) = net
+            .cookie_call(
+                &cookie,
+                "add_tracks_to_playlist",
+                json!({"playlistId":id,"trackIds":[&shared]}),
+            )
+            .await;
+        if number <= 20 {
+            assert_eq!(result(&saved)["added"], 1)
+        } else {
+            assert_eq!(
+                saved["structuredContent"]["error"]["code"],
+                "GUEST_PLAYLIST_LIMIT"
+            );
+        }
+    }
     let (_, pending) = net
         .cookie_call(&cookie, "create_playlist", json!({"name":"Pending"}))
         .await;
@@ -1124,8 +1185,12 @@ async fn listening_guest_can_only_start_a_party_with_the_hosts_opt_in() {
         )
         .await;
     result(&stopped);
-    let (status, _) = net.cookie_call(cookie, "party_start", json!({})).await;
-    assert_eq!(status, 401);
+    let (status, closed) = net.cookie_call(cookie, "party_start", json!({})).await;
+    assert_eq!(status, 403);
+    assert_eq!(
+        closed["structuredContent"]["error"]["code"],
+        "GUEST_SHARING_CLOSED"
+    );
 }
 
 /// The plain-HTTP LAN guest listener: its status says so (the page then never shows the
