@@ -31,9 +31,14 @@ export function bpmOctaveAlternative(value: { bpm: number; relatedTempoAlternati
     Math.abs(Math.max(value.bpm, alternative) / Math.min(value.bpm, alternative) - 2) < .08 ? alternative : null;
 }
 
+/** The tempo number as shown: whole, or with one decimal where detail matters (never the raw float). */
+export function bpmNumber(bpm: number, precise = false): string {
+  return precise && !Number.isInteger(bpm) ? bpm.toFixed(1) : String(Math.round(bpm));
+}
+
 /** One tempo only, whole BPM in lists; "≈" prefix only when the octave choice is genuinely uncertain. */
 export function liveBpmLabel(value: { bpm: number; confidence?: number | null; relatedTempoAlternativeBpm?: number | null }, options: { precise?: boolean } = {}): string {
-  const shown = options.precise && !Number.isInteger(value.bpm) ? value.bpm.toFixed(1) : String(Math.round(value.bpm));
+  const shown = bpmNumber(value.bpm, options.precise);
   const uncertain = bpmOctaveAlternative(value) !== null && typeof value.confidence === "number" && value.confidence < LOW_TEMPO_CONFIDENCE;
   return `${uncertain ? "≈" : ""}${shown} BPM`;
 }

@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { isCurrentLiveBpmEstimate, isCurrentLiveKeyEstimate, liveBpmLabel, bpmAlternativeHint } from "./live-bpm";
+import { isCurrentLiveBpmEstimate, isCurrentLiveKeyEstimate, liveBpmLabel, bpmAlternativeHint, bpmNumber } from "./live-bpm";
 import type { LiveBpmEstimate, LiveKeyEstimate } from "./types";
 
 const owner = { generation: 8, seekSerial: 3, trackId: "song-a" };
@@ -39,5 +39,15 @@ describe("live BPM presentation", () => {
     expect(bpmAlternativeHint({bpm:86,relatedTempoAlternativeBpm:172})).toContain("172 BPM");
     expect(liveBpmLabel({bpm:86,relatedTempoAlternativeBpm:NaN})).toBe("86 BPM");
     expect(liveBpmLabel({bpm:86,relatedTempoAlternativeBpm:92})).toBe("86 BPM");
+  });
+});
+
+describe("shown tempo number", () => {
+  it("is never the raw float", () => {
+    expect(bpmNumber(119.99385593061558)).toBe("120");
+    expect(bpmNumber(100.00089280149002, true)).toBe("100.0");
+    expect(bpmNumber(121.46, true)).toBe("121.5");
+    expect(bpmNumber(120, true)).toBe("120");
+    expect(liveBpmLabel({ bpm: 119.99385593061558 })).toBe("120 BPM");
   });
 });
