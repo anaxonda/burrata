@@ -97,6 +97,7 @@ const TRACK: readonly ActionDef[] = [
   d("removeFromQueue", "Remove from queue", "trash", "remove", { destructive: true, contexts: ["queue"] }),
   d("removeFromHistory", "Remove from history", "trash", "remove", { destructive: true, contexts: ["history"] }),
   d("removeRecordings", "Remove all occurrences of this recording", "trash", "remove", { destructive: true, contexts: ["collection"] }),
+  d("removeRecord", "Remove missing file record", "trash", "remove", { destructive: true, confirm: "Remove the record of this missing file? No file is deleted. A track with no other source leaves the library." }),
 ];
 
 const ALBUM: readonly ActionDef[] = [

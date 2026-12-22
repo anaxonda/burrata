@@ -7106,7 +7106,7 @@ describe("saved recording navigation", () => {
     expect(mocks.call).toHaveBeenCalledWith("search_playback_history", { options: expect.objectContaining({ query: "lágrimas", offset: 0, limit: 200 }) });
   });
 
-  it("restarts history pagination when unsaved search edits are applied from the earlier button", async () => {
+  it("restarts history pagination when the search is typed", async () => {
     historyEntries = Array.from({ length: 350 }, (_, index) => {
       const track = { ...savedTrack, id: `history-scope-${index}`, title: index < 250 ? `Match recording ${index}` : `Other recording ${index}` };
       return { id: `history-scope-${index}`, track, provider: "youtube", sessionId: `history-scope-session-${index}`, playedAt: new Date(Date.UTC(2026, 0, 1, 0, index)).toISOString() };
@@ -7121,9 +7121,6 @@ describe("saved recording navigation", () => {
     const input = document.querySelector<HTMLInputElement>('[aria-label="Search playback history"]')!;
     input.value = "Match";
     input.dispatchEvent(new Event("input", { bubbles: true }));
-    await settle();
-    const apply = [...document.querySelectorAll<HTMLButtonElement>(".history-page button")].find(button => button.textContent?.trim() === "Apply filters and reload")!;
-    apply.click();
     await settle();
 
     const rows = document.querySelector('[aria-label="Playback history tracks"]')?.textContent ?? "";

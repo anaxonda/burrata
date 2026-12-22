@@ -48,7 +48,8 @@
    (rules in BeatGridSeek). Any other placement: no right column, so the cover is centred with the chrome under it. */
 @media (orientation: landscape) and (max-height: PHONE_SHORT_MAX_HEIGHT) {
   .app-shell.np-gridbar.phone {
-    --npg-g: 8px; --npg-top: 0px; --npg-pt: 0px; --npg-chrome: 140px;
+    /* The stage starts below the status bar: the chrome placed under it must count the same inset. */
+    --npg-g: 8px; --npg-top: 0px; --npg-pt: var(--sai-top); --npg-chrome: 140px;
     --npg-cover: max(64px, min(100vw - 2 * var(--npg-g), calc(var(--npg-avail) - var(--npg-chrome) - 2 * var(--npg-g))));
   }
   .app-shell.np-gridbar.phone.np-gflow { --npg-chrome: 200px; }

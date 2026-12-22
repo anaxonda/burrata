@@ -67,6 +67,14 @@ class ProviderLoginActivity : Activity() {
     view.webChromeClient = WebChromeClient()
     view.webViewClient = object : WebViewClient() {
       override fun shouldOverrideUrlLoading(v: WebView, r: WebResourceRequest): Boolean = !allowed(r.url.toString())
+      // Unhandled, a renderer exit kills the whole app. Close this window; the sign-in counts as cancelled.
+      override fun onRenderProcessGone(v: WebView, detail: android.webkit.RenderProcessGoneDetail): Boolean {
+        web = null
+        (v.parent as? ViewGroup)?.removeView(v)
+        v.destroy()
+        finishWith("""{"error":"cancelled"}""")
+        return true
+      }
     }
 
     val done = Button(this).apply { text = "Done signing in"; setOnClickListener { capture() } }

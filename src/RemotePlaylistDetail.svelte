@@ -371,7 +371,7 @@
     </ActionMenu>
   {/if}
   <div class="remote-detail-tools sticky-toolbar compact-track-filter-bar" use:heroRow={Boolean(mobileBack)}>
-    <ListHeader dock bind:value={filter} ariaLabel="Filter playlist tracks" listName={page?.title || "this playlist"} oninput={cancelRestore} spec={filterSpec} bind:filter={() => filterView, setFilterView} resultCount={visibleTracks.length} trailing={mobileListActions} />
+    <ListHeader dock bind:value={filter} ariaLabel="Filter playlist tracks" listName={page?.title || "this playlist"} oninput={cancelRestore} spec={filterSpec} bind:filter={() => filterView, setFilterView} resultCount={visibleTracks.length} totalCount={!filter.trim() && page?.total != null && page.total > visibleTracks.length ? page.total : undefined} trailing={mobileListActions} />
   </div>
   <ListStatusLine spec={filterSpec} filter={filterView} shown={visibleTracks.length} onReset={setFilterView} />
   {#if loading}<p class="remote-detail-status" role="status">Loading playlist…</p>{/if}

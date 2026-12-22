@@ -22,6 +22,8 @@ class MainActivity : TauriActivity() {
     /** True once an activity of this process has started the native event loop. */
     @Volatile var started = false
     private const val NOTIFICATION_REQUEST = 1
+    /** Outlives activity re-creation, so repeated renderer exits are counted. */
+    private val pageRestarts = RestartBudget(limit = 3, windowMs = 60_000)
   }
 
   /**
@@ -191,6 +193,8 @@ class MainActivity : TauriActivity() {
 
   /** Track main-document navigation while preserving the shell client. */
   private inner class PinningClient(private val inner: android.webkit.WebViewClient) : android.webkit.WebViewClient() {
+    override fun onRenderProcessGone(view: android.webkit.WebView, detail: android.webkit.RenderProcessGoneDetail): Boolean =
+      recoverFromPageExit(view, detail.didCrash())
     override fun shouldInterceptRequest(view: android.webkit.WebView, request: android.webkit.WebResourceRequest) = inner.shouldInterceptRequest(view, request)
     override fun shouldOverrideUrlLoading(view: android.webkit.WebView, request: android.webkit.WebResourceRequest): Boolean {
       val target = request.url
@@ -229,6 +233,24 @@ class MainActivity : TauriActivity() {
   private fun installPinning(view: android.webkit.WebView) {
     if (view.webViewClient is PinningClient) return
     view.webViewClient = PinningClient(view.webViewClient)
+  }
+
+  /**
+   * The page's renderer process ended (out of memory, or a WebView crash). Unhandled, Android kills the whole
+   * app and the music with it. Drop the dead view and rebuild the window: the recreated activity shows the UI
+   * of the still-running daemon, and playback goes on in the service. A renderer that keeps dying closes the
+   * window instead of looping.
+   */
+  private fun recoverFromPageExit(view: android.webkit.WebView, crashed: Boolean): Boolean {
+    android.util.Log.w("Burrata", "page process ended (crashed=$crashed)")
+    if (view === bridgeView) { bridgeView = null; bridgeGeneration++; requests.invalidate() }
+    val current = view === webView
+    if (current) { webView = null; insetScriptHandler = null }
+    (view.parent as? android.view.ViewGroup)?.removeView(view)
+    view.destroy()
+    if (!current || isFinishing || isDestroyed) return true
+    if (pageRestarts.allow(android.os.SystemClock.elapsedRealtime())) recreate() else finish()
+    return true
   }
 
   /** Back from a remote server's first screen returns to this phone. */
@@ -532,6 +554,8 @@ class MainActivity : TauriActivity() {
     applyInsets()
     installBridge(webView)
     installPartyFullscreen(webView)
+    // wry sets its own client after this callback, which would drop ours and with it onRenderProcessGone.
+    ui.post { if (this.webView === webView) installPinning(webView) }
   }
 
   override fun onNewIntent(intent: android.content.Intent) {

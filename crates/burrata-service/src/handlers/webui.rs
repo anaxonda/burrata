@@ -464,6 +464,14 @@ fn discovery(ctx: &ServiceCtx) -> std::sync::Arc<burrata_providers::discovery::D
     })
 }
 
+/// Ask the host about granted-folder files. Call with no database lock held.
+fn refresh_granted_presence(paths: &[String]) {
+    for path in paths {
+        let gone = !burrata_core::local_source::is_file(std::path::Path::new(path));
+        burrata_core::local_source::set_saf_missing(path, gone);
+    }
+}
+
 fn track_info_file(mut asset: Value) -> Value {
     let presence = asset
         .get("path")
@@ -704,6 +712,21 @@ pub(super) fn call<'a>(
             "list_track_info_files" => {
                 let id = crate::args::str_arg(&a, "trackId", 300)?;
                 let files = ctx.store.list_track_files(&id).map_err(failed)?;
+                // A granted-folder file is only known to be gone once the host
+                // has been asked; a stale "present" hides Locate and Remove.
+                let granted: Vec<String> = files
+                    .iter()
+                    .filter(|file| {
+                        burrata_core::local_source::is_saf(std::path::Path::new(&file.path))
+                    })
+                    .map(|file| file.path.clone())
+                    .collect();
+                if !granted.is_empty() {
+                    let _ = tokio::task::spawn_blocking(move || {
+                        refresh_granted_presence(&granted);
+                    })
+                    .await;
+                }
                 let mut files = to_json(files)?;
                 if let Some(items) = files.as_array_mut() {
                     for item in items.iter_mut() {
@@ -1284,8 +1307,20 @@ mod discovery_shape_tests {
 
 #[cfg(test)]
 mod track_info_presence_tests {
-    use super::track_info_file;
+    use super::{refresh_granted_presence, track_info_file};
     use serde_json::json;
+
+    #[test]
+    fn a_granted_folder_file_the_host_cannot_open_is_reported_missing() {
+        // No host opener is registered in this test, so the open fails.
+        let path = "saf://presence-test-folder/Audio/gone.m4a";
+        refresh_granted_presence(&[path.to_owned()]);
+        assert_eq!(
+            track_info_file(json!({ "path": path }))["presence"],
+            "missing"
+        );
+        burrata_core::local_source::set_saf_missing(path, false);
+    }
 
     #[test]
     fn a_granted_folder_file_is_not_reported_missing_because_it_has_no_filesystem_path() {

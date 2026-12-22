@@ -334,3 +334,24 @@ describe("TrackMenu Share on Soulseek", () => {
     expect(labels().join(" ")).not.toContain("Soulseek");
   });
 });
+
+describe("TrackMenu missing file", () => {
+  it("offers removing the record only when the caller says the file is missing, and asks first", async () => {
+    globalThis.ResizeObserver = class { observe() {} unobserve() {} disconnect() {} } as unknown as typeof ResizeObserver;
+    Object.defineProperty(HTMLDialogElement.prototype, "showModal", { configurable: true, value: function (this: HTMLDialogElement) { this.setAttribute("open", ""); } });
+    const entry = () => [...document.querySelectorAll<HTMLButtonElement>(".track-menu button")].find(b => b.textContent?.includes("Remove missing file record"));
+    const onRemoveFileRecord = vi.fn();
+    let instance = mount(TrackMenu, { target: document.body, props: { onClose: vi.fn(), track } as never });
+    await tick();
+    expect(entry()).toBeUndefined();
+    unmount(instance); document.body.innerHTML = "";
+    instance = mount(TrackMenu, { target: document.body, props: { onClose: vi.fn(), track: { ...track, localAvailability: "missing" }, onRemoveFileRecord } as never });
+    destroy = () => unmount(instance);
+    await tick();
+    entry()!.click(); await tick();
+    expect(onRemoveFileRecord).not.toHaveBeenCalled();
+    const confirm = [...document.querySelectorAll<HTMLButtonElement>("button")].filter(b => /remove/i.test(b.textContent ?? "")).slice(-1)[0]!;
+    confirm.click(); await tick();
+    expect(onRemoveFileRecord).toHaveBeenCalledTimes(1);
+  });
+});

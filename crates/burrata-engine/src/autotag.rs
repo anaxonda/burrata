@@ -21,6 +21,7 @@ const SETTINGS_KEY: &str = "autotag.settings";
 const MAX_DURATION_DELTA: f64 = 10.0;
 const MAX_DURATION_RATIO: f64 = 0.03;
 const MAX_PROVIDER_ATTEMPTS: u32 = 8;
+const MIN_RESCHEDULE_DELAY: std::time::Duration = std::time::Duration::from_secs(30);
 
 /// Notify the frontend that an auto-tag job changed.
 fn publish_status(events: &dyn EventSink, job: &AutoTagJob) {
@@ -390,9 +391,7 @@ impl AutoTagger {
                             if let Ok(at) = chrono::DateTime::parse_from_rfc3339(
                                 job.next_attempt_at.as_deref().unwrap_or(""),
                             ) {
-                                let delay = (at.with_timezone(&chrono::Utc) - chrono::Utc::now())
-                                    .to_std()
-                                    .unwrap_or_default();
+                                let delay = reschedule_delay(at.with_timezone(&chrono::Utc), chrono::Utc::now());
                                 let delayed = worker.clone();
                                 let mut stop=delayed.stop.subscribe();
                                 burrata_core::rt::spawn(async move {
@@ -2523,6 +2522,19 @@ fn queued_job_allowed(store: &Store, explicit_revalidation: bool) -> bool {
     explicit_revalidation || !restore_work_policy::is_paused(store, AutomaticWorkKind::AssetAutotag)
 }
 
+/// How long a failed job waits before the worker takes it again. A failure that did not move the
+/// attempt time on (file changed, library busy) leaves it in the past: without a floor the job
+/// would run again at once, publishing a status event to every open page each time.
+fn reschedule_delay(
+    next_attempt: chrono::DateTime<chrono::Utc>,
+    now: chrono::DateTime<chrono::Utc>,
+) -> std::time::Duration {
+    (next_attempt - now)
+        .to_std()
+        .unwrap_or_default()
+        .max(MIN_RESCHEDULE_DELAY)
+}
+
 /// A job whose file is gone cannot succeed: it fails for good. Left in "retry" with a past
 /// attempt time, the worker would schedule it again at once, over and over.
 fn fail_if_file_missing(job: &mut AutoTagJob, path: &str) -> Option<String> {
@@ -3207,6 +3219,19 @@ mod tests {
             excerpt_only: false,
             updated_at: "2026-01-01T00:00:00Z".into(),
         }
+    }
+
+    #[test]
+    fn a_job_with_a_past_attempt_time_is_not_rescheduled_at_once() {
+        let now = chrono::Utc::now();
+        assert_eq!(
+            reschedule_delay(now - chrono::Duration::hours(1), now),
+            MIN_RESCHEDULE_DELAY
+        );
+        assert_eq!(
+            reschedule_delay(now + chrono::Duration::seconds(120), now),
+            std::time::Duration::from_secs(120)
+        );
     }
 
     #[test]

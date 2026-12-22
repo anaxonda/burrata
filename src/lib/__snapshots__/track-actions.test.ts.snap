@@ -341,6 +341,7 @@ exports[`buildActionGroups > snapshot of the full track menu 1`] = `
       "Remove from queue [trash] (red)",
       "Remove from history [trash] (red)",
       "Remove all occurrences of this recording [trash] (red)",
+      "Remove missing file record [trash] (red) (confirm)",
     ],
     "group": "remove",
   },

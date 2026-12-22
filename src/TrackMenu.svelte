@@ -17,7 +17,7 @@
   import { limitToGuest } from "./lib/guest-track-actions";
   import type { MenuIconName } from "./lib/menu-icon";
   import type { MenuAnchorRect } from "./lib/menu-geometry";
-  let { group = false, track, onClose, onShare, shareLabel = "Share on Soulseek", onPlay, onNext, onQueue, onPlaylist, onFavorite, onDownload, onLocate, onUpgrade: _onUpgrade, onDetails, onCheckChapters, onShowRecordingCredits, onAddNote, catalogAlternatives = [], onSelect, onRemove, onRemoveFromPlaylist, onRemoveFromQueue, onRemoveFromHistory, contexts = [], onRadio, onMoreInfo, onOpenMpv, queueOnly = false, onGoToAlbum, onArtist, onSearchYouTube, onOpenSource, albumActionLabel = "Go to album", onGoToAlbumUnavailable = false, radioBusy = false, downloadedList = false, anchor = null, anchorRect = null, playerHeight = 90, videoDescription, moreActions = [], menuClass = "track-menu" }: {
+  let { group = false, track, onClose, onShare, shareLabel = "Share on Soulseek", onPlay, onNext, onQueue, onPlaylist, onFavorite, onDownload, onLocate, onRemoveFileRecord, onUpgrade: _onUpgrade, onDetails, onCheckChapters, onShowRecordingCredits, onAddNote, catalogAlternatives = [], onSelect, onRemove, onRemoveFromPlaylist, onRemoveFromQueue, onRemoveFromHistory, contexts = [], onRadio, onMoreInfo, onOpenMpv, queueOnly = false, onGoToAlbum, onArtist, onSearchYouTube, onOpenSource, albumActionLabel = "Go to album", onGoToAlbumUnavailable = false, radioBusy = false, downloadedList = false, anchor = null, anchorRect = null, playerHeight = 90, videoDescription, moreActions = [], menuClass = "track-menu" }: {
     /** Description text a search result carries; otherwise the track's own saved YouTube description is used. */
     videoDescription?: string;
     /** Context-specific rows after the canonical groups (queue: move up/down, clear below, chapters...). Same sheet rows in both layouts. */
@@ -32,7 +32,7 @@
     track: Track; onClose: () => void; onPlay?: () => void; onNext?: () => void; onQueue?: () => void;
     catalogAlternatives?: readonly { label: string; title: string; subtitle?: string | null; play: () => void }[];
     albumActionLabel?: "Go to album" | "Find album";
-    onPlaylist?: () => void; onFavorite?: () => void; onDownload?: () => void; onLocate?: () => void; onUpgrade?: () => void;
+    onPlaylist?: () => void; onFavorite?: () => void; onDownload?: () => void; onLocate?: () => void; onRemoveFileRecord?: () => void; onUpgrade?: () => void;
     onDetails?: () => void; onCheckChapters?: () => void; onShowRecordingCredits?: () => void; onAddNote?: () => void; onSelect?: () => void; onShare?: () => void; shareLabel?: string; onArtist?: () => void; onSearchYouTube?: () => void; onOpenSource?: () => void;
     /** "Remove all occurrences of this recording" (collections). */
     onRemove?: () => void;
@@ -95,6 +95,7 @@
       h.chapters = onCheckChapters;
       h.moreInfo = onMoreInfo;
       h.locate = onLocate;
+      h.removeRecord = onRemoveFileRecord;
       h.mpv = onOpenMpv;
       if (!group) {
         if (webDevice.active && webDevice.allowed.saveToDevice && !inAndroidApp()) h.deviceDownload = () => void webDevice.downloadTrack(track.id);

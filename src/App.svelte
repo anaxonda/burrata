@@ -572,6 +572,7 @@ import { ObservedWaveformCache, prepareObservedWaveformBinding, type PreparedObs
   import { isExplicitSoulseekFolderSource, isExplicitUnresolvedAudioSearchSource, resolveBatchSource, type BatchMatchAssessment } from "./lib/batch";
   import { invertSelection } from "./lib/selection";
   import { LatestRequest } from "./lib/latest-request";
+  import { coalesce } from "./lib/coalesce";
   import { choosePreviewCandidate, isLinkedAudioSearchCandidate } from "./lib/preview-source";
   import { playlistPosition, storedPlaylistOrdinals } from "./lib/source-position";
   import { openNoteEditor } from "./lib/note-editor";
@@ -6721,6 +6722,15 @@ import { radioMarking } from "./lib/radio-marking.svelte";
     } catch(failure) { if(request===historyRequest)error=String(failure); }
     finally {if(request===historyRequest)historyBusy=false;}
   }
+  // Apply the History filter while typing, like the library filter: after a short pause, at once when cleared.
+  let historyTypingTimer: ReturnType<typeof setTimeout> | undefined;
+  function historyTyped() {
+    void tick().then(() => {
+      clearTimeout(historyTypingTimer);
+      if (!historyQuery.trim()) { void loadHistory(); return; }
+      historyTypingTimer = setTimeout(() => { if (view === "history") void loadHistory(); }, LIBRARY_FILTER_DEBOUNCE_MS);
+    });
+  }
   function historySource(track:Track, index:number) {
     const provenance=(track.provenance??{}) as Record<string,unknown>;
     return typeof provenance.radioStationName === "string" ? `Via ${provenance.radioStationName}` : displayedHistoryItems[index]?.provider;
@@ -7019,6 +7029,17 @@ import { radioMarking } from "./lib/radio-marking.svelte";
     await run(async () => {
       await call("remove_missing_track_file_record", { trackId: track.id, assetId });
       await syncTrackFilesAfterChange(track);
+    });
+  }
+
+  /** Row menu: forget the records of this track's files that are gone. No file is touched. */
+  async function removeMissingFileRecords(track: Track) {
+    await run(async () => {
+      const missing = (await fetchTrackInfoFiles(track.id)).filter(file => filePresence(file) === "missing");
+      if (!missing.length) throw new Error("No missing file was found for this track. Open Track information to check.");
+      for (const file of missing) await call("remove_missing_track_file_record", { trackId: track.id, assetId: file.id });
+      // The listing itself is gone when it had nothing but this file.
+      await syncTrackFilesAfterChange(track).catch(() => {});
     });
   }
 
@@ -11177,8 +11198,8 @@ import { radioMarking } from "./lib/radio-marking.svelte";
         void call<Collection[]>("list_collections").then((result) => { collections = result; }).catch(() => {});
         if (view === "collections" || view === "library" || view === "favorites") requestLocalPrefixRefresh(undefined, true);
       });
-      register<AutotagJob>("autotag-status", job => void (async()=>{
-        void refreshTrackInfoAfterAutotag(job);
+      // A job that keeps failing can report many times a second: one refresh at a time, never one per event.
+      const refreshAfterAutotag = coalesce(async()=>{
         await loadAutotagState();await refreshCurrentAssetFiles();
         if (autotagReviewId) autotagReviewAsset = await call<LocalAsset | null>("get_asset_by_id", { assetId: autotagReviewId });
         const ids=[...queueTracks.map(track=>track.id),...(playingTrack?[playingTrack.id]:[])];
@@ -11186,7 +11207,11 @@ import { radioMarking } from "./lib/radio-marking.svelte";
         if(playingTrack)playingTrack=byId.get(playingTrack.id) ?? playingTrack;
         queueTracks=queueTracks.map(track=>byId.get(track.id) ?? track);
         requestLocalPrefixRefresh(undefined,true);
-      })().catch(()=>{}));
+      }, 500);
+      register<AutotagJob>("autotag-status", job => {
+        void refreshTrackInfoAfterAutotag(job).catch(()=>{});
+        refreshAfterAutotag();
+      });
       register<CandidatePreviewStatus>("candidate-preview-status", (status) => {
         if (preview?.sessionId !== status.sessionId) return;
         paused = status.paused;  duration = status.duration;
@@ -12313,7 +12338,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
       {#snippet librarySourceControls()}
         {#if view === "library"}<LibrarySourcePicker inline value={librarySource} servers={libraryServers} onchange={value => librarySource = value} />{/if}
       {/snippet}
-      <ListHeader dock bind:value={filter} ariaLabel="Filter tracks" listName={view === "library" ? "Tracks" : view === "favorites" ? "Liked Songs" : (pageHeading || "this list")} spec={mainSpec} bind:filter={() => mainView, setMainView} sourceControls={librarySourceControls} resultCount={tracks.length} totalCount={view === "library" && assetTotal > 0 ? Math.max(assetTotal, tracks.length) : undefined} noun="track" activeCount={Number(view === "library" && librarySource !== "all")} onOptionsOpen={refreshLibrarySourceChoices} trailing={phoneTrackListNavigation ? mobileListOptions : phone && playlistHeroVisible ? mobileListActions : undefined} onClear={() => {
+      <ListHeader dock bind:value={filter} ariaLabel="Filter tracks" listName={view === "library" ? "Tracks" : view === "favorites" ? "Liked Songs" : (pageHeading || "this list")} spec={mainSpec} bind:filter={() => mainView, setMainView} sourceControls={librarySourceControls} resultCount={tracks.length} totalCount={view === "library" && assetTotal > 0 ? Math.max(assetTotal, tracks.length) : view === "collections" && !filter.trim() && localPageTotal > tracks.length ? localPageTotal : undefined} noun="track" activeCount={Number(view === "library" && librarySource !== "all")} onOptionsOpen={refreshLibrarySourceChoices} trailing={phoneTrackListNavigation ? mobileListOptions : phone && playlistHeroVisible ? mobileListActions : undefined} onClear={() => {
         localFilter = "all"; durationMinimum = ""; durationMaximum = ""; classicalOnly = false; notedOnly = false;
         if (view === "library") { librarySource = "all"; libraryAddedFrom = ""; }
       }} />
@@ -13021,7 +13046,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
           {/snippet}
           <ListHeader bind:value={historyQuery} ariaLabel="Search playback history" listName="history" spec={historySpec} bind:filter={() => historyView, setHistoryView} sourceControls={historyOptions}
             resultCount={displayedHistoryItems.length} totalCount={historyItems.length} noun="play" trailing={phone ? mobileListOptions : undefined}
-            activeCount={Number(Boolean(historyFrom || historyTo))} oninput={() => void tick().then(() => { if (!historyQuery.trim()) void loadHistory(); })} onClear={() => { historyFrom = ""; historyTo = ""; void loadHistory(); }} />
+            activeCount={Number(Boolean(historyFrom || historyTo))} oninput={historyTyped} onClear={() => { historyFrom = ""; historyTo = ""; void loadHistory(); }} />
         </form>
         {#if !phone}<div class="detail-actions"><CollectionActions name="listening history" disabled={!displayedHistoryItems.length} playTitle="Play listening history"
             onPlay={() => playHistoryList(false)}
@@ -13787,7 +13812,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
       {/snippet}
     </ActionSheet>
   {/if}
-  {#if actionTrack}{@const menuTrack = actionTrack}{@const searchActions = view === "search" && searchTrackMenu?.trackId === menuTrack.id ? searchTrackMenu.actions : undefined}{@const albumTarget = trackAlbumTarget(menuTrack)}<TrackMenu track={menuTrack} onPlay={view === "collections" ? () => { const exact = actionRow?.track === menuTrack ? actionRow.index : -1; const at = exact >= 0 ? exact : sorted.findIndex(item => item.id === menuTrack.id); void startPreview(menuTrack, false, false, sorted, at < 0 ? undefined : at); } : undefined} onSearchYouTube={() => void openRegularYouTubeSearch(youtubeSearchText(menuTrack.title, menuTrack.artist, menuTrack.version))} onRadio={() => void startSongRadio(menuTrack)} radioBusy={radioBusy === menuTrack.id} anchor={actionAnchor} {playerHeight} onRemoveFromHistory={view === "history" && capabilities().tauri && actionRow?.track === menuTrack ? () => void removeHistoryEntry(actionRow!.index) : undefined} onRemoveFromPlaylist={view === "collections" && collectionId !== DOWNLOADS_PLAYLIST_ID && actionRow?.track === menuTrack ? () => void removePlaylistEntryAt(menuTrack, actionRow!.index) : undefined} downloadedList={view === "collections" && collectionId === DOWNLOADS_PLAYLIST_ID} onRemove={view === "collections" ? () => void removePlaylistRecordingOccurrences(menuTrack) : undefined} onClose={() => { actionTrack = null; actionRow = null; searchTrackMenu = null; }} onNext={() => queueArtistTracks([searchActions?.trackForQueue() ?? menuTrack], "next")} onQueue={() => queueArtistTracks([searchActions?.trackForQueue() ?? menuTrack], "append")} onCheckChapters={searchActions?.checkChapters} onShowRecordingCredits={searchActions?.showRecordingCredits} catalogAlternatives={searchActions?.catalogAlternatives} onPlaylist={() => void addArtistTrack(menuTrack)} albumActionLabel={albumTarget?.kind === "search" ? "Find album" : "Go to album"} onGoToAlbum={albumTarget ? () => void openTrackAlbum(menuTrack) : undefined} onGoToAlbumUnavailable={!albumTarget} onFavorite={() => void favorite(menuTrack)} onDownload={() => void openDownloadChooser(menuTrack, undefined, undefined, currentSavedPlaylistContext())} onLocate={menuTrack.localAvailability === "missing" ? () => openPlayerPanel("info", menuTrack) : undefined} onUpgrade={()=>void openDownloadChooser(menuTrack)} onMoreInfo={() => searchMoreInfo(menuTrack,importedAudioCandidate(menuTrack))} onArtist={() => void discoverArtist(menuTrack)} onOpenMpv={mpvAvailable?()=>void openTrackInMpv(menuTrack):undefined} onDetails={() => openPlayerPanel("info", menuTrack)} onAddNote={() => { const entry = view === "collections" && collectionId ? playlistPosition(menuTrack) : null; openNoteEditor({ track: menuTrack, playlistId: entry === null ? null : collectionId, position: entry === null ? null : entry - 1 }); }} onSelect={searchActions ? searchActions.startSelection : () => { if (view === "collections") { localPlaylistSelectionMode = true; const exact = actionRow?.track === menuTrack ? actionRow.index : -1; const at = exact >= 0 ? exact : localOccurrenceRows.findIndex(row => row.track.id === menuTrack.id); if (at >= 0) { toggleLocalOccurrence(at, true); localOccurrenceAnchor = at; } return; } batchSelectionMode = true; if (!checked.includes(menuTrack.id)) checked = [...checked, menuTrack.id]; }} />{/if}
+  {#if actionTrack}{@const menuTrack = actionTrack}{@const searchActions = view === "search" && searchTrackMenu?.trackId === menuTrack.id ? searchTrackMenu.actions : undefined}{@const albumTarget = trackAlbumTarget(menuTrack)}<TrackMenu track={menuTrack} onPlay={view === "collections" ? () => { const exact = actionRow?.track === menuTrack ? actionRow.index : -1; const at = exact >= 0 ? exact : sorted.findIndex(item => item.id === menuTrack.id); void startPreview(menuTrack, false, false, sorted, at < 0 ? undefined : at); } : undefined} onSearchYouTube={() => void openRegularYouTubeSearch(youtubeSearchText(menuTrack.title, menuTrack.artist, menuTrack.version))} onRadio={() => void startSongRadio(menuTrack)} radioBusy={radioBusy === menuTrack.id} anchor={actionAnchor} {playerHeight} onRemoveFromHistory={view === "history" && capabilities().tauri && actionRow?.track === menuTrack ? () => void removeHistoryEntry(actionRow!.index) : undefined} onRemoveFromPlaylist={view === "collections" && collectionId !== DOWNLOADS_PLAYLIST_ID && actionRow?.track === menuTrack ? () => void removePlaylistEntryAt(menuTrack, actionRow!.index) : undefined} downloadedList={view === "collections" && collectionId === DOWNLOADS_PLAYLIST_ID} onRemove={view === "collections" ? () => void removePlaylistRecordingOccurrences(menuTrack) : undefined} onClose={() => { actionTrack = null; actionRow = null; searchTrackMenu = null; }} onNext={() => queueArtistTracks([searchActions?.trackForQueue() ?? menuTrack], "next")} onQueue={() => queueArtistTracks([searchActions?.trackForQueue() ?? menuTrack], "append")} onCheckChapters={searchActions?.checkChapters} onShowRecordingCredits={searchActions?.showRecordingCredits} catalogAlternatives={searchActions?.catalogAlternatives} onPlaylist={() => void addArtistTrack(menuTrack)} albumActionLabel={albumTarget?.kind === "search" ? "Find album" : "Go to album"} onGoToAlbum={albumTarget ? () => void openTrackAlbum(menuTrack) : undefined} onGoToAlbumUnavailable={!albumTarget} onFavorite={() => void favorite(menuTrack)} onDownload={() => void openDownloadChooser(menuTrack, undefined, undefined, currentSavedPlaylistContext())} onLocate={menuTrack.localAvailability === "missing" ? () => openPlayerPanel("info", menuTrack) : undefined} onRemoveFileRecord={menuTrack.localAvailability === "missing" ? () => void removeMissingFileRecords(menuTrack) : undefined} onUpgrade={()=>void openDownloadChooser(menuTrack)} onMoreInfo={() => searchMoreInfo(menuTrack,importedAudioCandidate(menuTrack))} onArtist={() => void discoverArtist(menuTrack)} onOpenMpv={mpvAvailable?()=>void openTrackInMpv(menuTrack):undefined} onDetails={() => openPlayerPanel("info", menuTrack)} onAddNote={() => { const entry = view === "collections" && collectionId ? playlistPosition(menuTrack) : null; openNoteEditor({ track: menuTrack, playlistId: entry === null ? null : collectionId, position: entry === null ? null : entry - 1 }); }} onSelect={searchActions ? searchActions.startSelection : () => { if (view === "collections") { localPlaylistSelectionMode = true; const exact = actionRow?.track === menuTrack ? actionRow.index : -1; const at = exact >= 0 ? exact : localOccurrenceRows.findIndex(row => row.track.id === menuTrack.id); if (at >= 0) { toggleLocalOccurrence(at, true); localOccurrenceAnchor = at; } return; } batchSelectionMode = true; if (!checked.includes(menuTrack.id)) checked = [...checked, menuTrack.id]; }} />{/if}
   <NoteEditorHost />
   {#if bookmarksDialogTrack}<TrackBookmarksDialog track={bookmarksDialogTrack} {call} onPlay={bookmark => playTrackBookmark(bookmark)} onSave={savePlayingBookmark} onDelete={deletePlayingBookmark} onClose={() => bookmarksDialogTrack = null} />{/if}
   {#if bookmarkNoteEditor}<BookmarkEditDialog bookmark={bookmarkNoteEditor} focus="note" noteOnly onSave={savePlayingBookmark} onClose={() => bookmarkNoteEditor = null} />{/if}
@@ -14107,7 +14132,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
   :global(.app-shell.light) .np-slim-keep { color: #1c1a22; }
   /* Title and artist stay visible when the controls hide (never a cover with no name). */
   .np-slim-title { display: flex; gap: 8px; justify-content: center; align-items: baseline; margin-bottom: 8px; font-size: 14px; white-space: nowrap; overflow: hidden; text-shadow: 0 1px 8px rgba(0,0,0,.35); }
-  .np-slim-title strong { font-weight: 650; overflow: hidden; text-overflow: ellipsis; } .np-slim-title span { opacity: .7; overflow: hidden; text-overflow: ellipsis; }
+  .np-slim-title strong { flex: 0 1 auto; min-width: 0; font-weight: 650; overflow: hidden; text-overflow: ellipsis; } .np-slim-title span { flex: 0 0 auto; max-width: 45%; opacity: .7; overflow: hidden; text-overflow: ellipsis; }
   :global(.app-shell.light) .np-slim-title { text-shadow: none; }
   @keyframes np-slim-in { from { opacity: 0; } to { opacity: 1; } }
   :global(.app-shell.np-idle:not(.phone)) footer.player:not(:focus-within), :global(.app-shell.np-idle.phone) footer.player, :global(.app-shell.np-idle .phone-np-handle), :global(.app-shell.np-idle .phone-player-tabs) { opacity: 0; transform: translateY(8px); pointer-events: none; }

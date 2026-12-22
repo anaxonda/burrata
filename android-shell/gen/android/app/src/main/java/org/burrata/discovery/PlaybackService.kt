@@ -62,6 +62,9 @@ class PlaybackService : Service() {
   private var lastPositionMs = -1L
   private var lastSessionState: Pair<Int, Long>? = null
   private var busy = false
+  @Volatile private var foregroundTypes = 0
+  /** Android refused the dataSync type (daily allowance used up) until the app is opened again. */
+  @Volatile private var dataSyncRefused = false
   private var busyCheckedAt = 0L
 
   private val poll = object : Runnable {
@@ -101,6 +104,9 @@ class PlaybackService : Service() {
   }
 
   override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+    // Opening the app resets Android's data-sync allowance. Every start must also end in the foreground.
+    if (intent?.action == null) dataSyncRefused = false
+    startAsForeground(buildNotification())
     when (intent?.action) {
       ACTION_PLAY_PAUSE -> user(if (paused) "resume" else "pause")
       ACTION_NEXT -> user("next")
@@ -108,6 +114,19 @@ class PlaybackService : Service() {
     }
     // Not sticky: a restart without the Activity has no live daemon generation to talk to.
     return START_NOT_STICKY
+  }
+
+  /**
+   * Android 15+: a dataSync foreground service may run 6 hours a day in the background. It must stop within
+   * seconds of this call or the app is crashed. The type is only held while sharing or downloading with
+   * nothing playing (see [ForegroundTypes]), so music is not stopped by this.
+   */
+  override fun onTimeout(startId: Int, fgsType: Int) {
+    dataSyncRefused = true
+    // So the poll loop, until the service is destroyed, does not put it back in the foreground.
+    foregroundTypes = ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK
+    stopForeground(STOP_FOREGROUND_REMOVE)
+    stopSelf()
   }
 
   /** Swiped away from recents: keep playing (and sharing/downloading) like any music app; otherwise stop. */
@@ -263,6 +282,9 @@ class PlaybackService : Service() {
       if (wakeLock?.isHeld == true) wakeLock?.release()
       if (!pausedByFocusLoss) abandonFocus()
     }
+    if (Build.VERSION.SDK_INT >= 29 && foregroundTypes != ForegroundTypes.wanted(playing, busy && !dataSyncRefused)) {
+      startAsForeground(buildNotification())
+    }
     val key = "$status|$trackId|$paused|$title"
     if (key != lastStatus) {
       lastStatus = key
@@ -357,9 +379,23 @@ class PlaybackService : Service() {
   }
 
   private fun startAsForeground(n: Notification) {
-    if (Build.VERSION.SDK_INT >= 29) startForeground(NOTIFICATION_ID, n, ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK or ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC)
-    else startForeground(NOTIFICATION_ID, n)
-    started = true
+    try {
+      if (Build.VERSION.SDK_INT >= 29) {
+        val types = ForegroundTypes.wanted(playingNow, busy && !dataSyncRefused)
+        try {
+          startForeground(NOTIFICATION_ID, n, types)
+          foregroundTypes = types
+        } catch (e: Exception) {
+          if (types == ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK) throw e
+          dataSyncRefused = true
+          startForeground(NOTIFICATION_ID, n, ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK)
+          foregroundTypes = ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK
+        }
+      } else startForeground(NOTIFICATION_ID, n)
+      started = true
+    } catch (e: Exception) {
+      android.util.Log.w("burrata-svc", "not in the foreground: ${e.javaClass.simpleName}")
+    }
   }
 
   companion object {

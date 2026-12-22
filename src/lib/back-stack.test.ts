@@ -46,6 +46,20 @@ describe("back stack", () => {
     expect(close).toHaveBeenCalledTimes(1);
   });
 
+  it("keeps a sheet that replaces another above the page it was opened from", async () => {
+    pages = 1;
+    installBackStack(handlers);
+    const closed: string[] = [];
+    const releaseMenu = pushLayer(() => closed.push("menu"));
+    // The row menu closes and Track information opens in the same update.
+    await traverse(() => { releaseMenu(); pushLayer(() => closed.push("info")); });
+    await traverse();
+    expect(closed).toEqual(["info"]);
+    expect(handlers.goBack).not.toHaveBeenCalled();
+    await traverse();
+    expect(handlers.goBack).toHaveBeenCalledTimes(1);
+  });
+
   it("skips the entry of a sheet that was released out of order", async () => {
     installBackStack(handlers);
     const closed: string[] = [];
