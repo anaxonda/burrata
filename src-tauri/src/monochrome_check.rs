@@ -98,6 +98,8 @@ pub(crate) fn get_monochrome_verification(
     app: AppHandle,
     verification: State<'_, Arc<MonochromeVerification>>,
 ) -> CheckStatus {
+    // The saved session may not have been read yet in this run.
+    verification.load_persisted_session();
     CheckStatus {
         status: verification.status(),
         supported: true,

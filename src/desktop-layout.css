@@ -365,13 +365,7 @@
   .app-shell > main > header .header-actions:has(.header-library-tools) {
     justify-content: flex-end;
   }
-  .app-shell > main > header:not(.playlist-header) .header-actions:has(> .header-new-playlist):not(:has(> :not(.header-new-playlist, .header-library-tools))) {
-    flex: 0 0 auto;
-    justify-content: flex-end;
-  }
-  .header-new-playlist { white-space: nowrap; }
 }
-.header-new-playlist-compact { display: none; }
 @container main-pane (max-width: 390px) {
   .app-shell > main > header:not(.playlist-header) {
     padding-inline: 10px;
@@ -387,18 +381,6 @@
   .app-shell > main > header:not(.playlist-header) .header-actions {
     column-gap: 6px;
   }
-  .app-shell > main > header:not(.playlist-header):has(> .header-actions > .header-new-playlist) > div:nth-child(2) {
-    flex-basis: 0;
-  }
-  .header-new-playlist {
-    display: grid;
-    place-items: center;
-    width: 34px;
-    min-height: 34px;
-    font-size: 14px;
-  }
-  .header-new-playlist-label { display: none; }
-  .header-new-playlist-compact { display: inline; }
 }
 
 
@@ -466,3 +448,30 @@ section .sticky-toolbar.compact-track-filter-bar > select { flex: 0 1 128px; min
 .sticky-toolbar:not(:has(*)), .library-filter-bar:not(:has(*)) { display: none; }
 /* While a list's filter is docked in the app header its sticky wrapper keeps only a spacer: let it scroll away with the page instead of pinning an empty strip under the header. */
 .sticky-toolbar:has(> .list-header-spacer), .sticky-bar:has(> .list-header-spacer), .library-filter-bar:has(> .list-header-spacer) { position: static; }
+
+/* Library → Playlists: the phone's playlists page, laid out in columns for the width of the main pane. */
+.app-shell:not(.phone) .desktop-playlists-page { flex: 1; min-height: 0; overflow-y: auto; overflow-x: hidden; padding: 0 clamp(12px, 2vw, 26px) 16px; }
+.app-shell:not(.phone) .desktop-playlists-page > .playlists-page-filter:not(:has(> .list-header-spacer)) { position: sticky; top: 0; z-index: 4; background: var(--panel, var(--surface)); }
+.app-shell:not(.phone) .desktop-playlists-page :is(.playlist-page-rows, .playlist-sections .section-content) { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(280px, 100%), 1fr)); gap: 0 24px; align-content: start; }
+.app-shell:not(.phone) .desktop-playlists-page .phone-playlist-art { display: block; width: 100%; height: 100%; }
+.app-shell:not(.phone) .desktop-playlists-page .playlists-page-empty { margin: 12px 0; color: var(--muted); }
+/* Every group heading (sections, folders, sources) reads the same, with a chevron. */
+.app-shell:not(.phone) .desktop-playlists-page :is(.phone-source-group > summary, .playlist-sections .playlist-section > summary) { display: flex; align-items: center; gap: 8px; min-height: 40px; padding: 0 4px; font-size: 13px; font-weight: 650; color: var(--muted); cursor: pointer; list-style: none; }
+.app-shell:not(.phone) .desktop-playlists-page .phone-source-group > summary::-webkit-details-marker { display: none; }
+.app-shell:not(.phone) .desktop-playlists-page .phone-source-group > summary > small { font-size: 12px; font-weight: 400; }
+.app-shell:not(.phone) .desktop-playlists-page .phone-source-group > summary::after { content: "⌄"; margin-inline-start: auto; font-size: 16px; }
+.app-shell:not(.phone) .desktop-playlists-page .phone-source-group:not([open]) > summary::after { transform: rotate(-90deg); }
+.app-shell:not(.phone) .desktop-playlists-page .phone-source-group .phone-source-group { margin-inline-start: 14px; border-inline-start: 1px solid var(--line); padding-inline-start: 6px; }
+.app-shell:not(.phone) .desktop-playlists-page .playlist-sections .section-name { font-size: 13px; }
+.app-shell:not(.phone) .desktop-playlists-page .playlist-sections .playlist-section > summary small { font-size: 12px; }
+.app-shell:not(.phone) .desktop-playlists-page .playlist-sections .section-content { padding: 0; }
+.app-shell:not(.phone) .desktop-playlists-page .playlist-sections .section-content > :not(.playlist-row) { grid-column: 1 / -1; }
+.app-shell:not(.phone) .desktop-playlists-page .playlist-sections .playlist-row { min-height: 60px; }
+.app-shell:not(.phone) .desktop-playlists-page .playlist-sections .playlist-title { gap: 12px; padding-inline: 0; }
+.app-shell:not(.phone) .desktop-playlists-page .playlist-sections .playlist-cover { width: 48px; height: 48px; font-size: 20px; }
+.app-shell:not(.phone) .desktop-playlists-page .playlist-sections .playlist-copy strong { font-size: 15px; font-weight: 600; }
+.app-shell:not(.phone) .desktop-playlists-page .playlist-sections .playlist-copy small { font-size: 13px; }
+.app-shell:not(.phone) .desktop-playlists-page .playlist-sections .playlist-row-menu { flex: none; width: 44px; height: 44px; padding: 0; font-size: 20px; }
+.app-shell:not(.phone) .desktop-playlists-page .playlist-sections .add-section { font-size: 13px !important; }
+/* The row's "move to section" picker stays the quiet glyph it is in the sidebar. */
+#app .app-shell:not(.phone) .desktop-playlists-page .playlist-sections .move-control select:not(:focus) { width: 28px; min-width: 28px; padding: 3px; border-color: transparent; background: transparent; box-shadow: none; color: transparent; }

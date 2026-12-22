@@ -689,6 +689,7 @@ dependencies = [
  "tower-http",
  "url",
  "uuid",
+ "windows-sys 0.61.2",
  "x509-parser 0.16.0",
 ]
 

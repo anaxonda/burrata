@@ -58,13 +58,7 @@ pub fn listening(
     let mut ips = binds.https.iter().map(|a| a.ip());
     let Some(primary) = ips.next() else {
         return if visible.local_network && !visible.tailscale {
-            // No local address found: serve on every interface, as before the choice existed.
-            Ok(Listening {
-                primary: IpAddr::from([0, 0, 0, 0]),
-                extra: Vec::new(),
-                lan: None,
-                plain_scoped: false,
-            })
+            Err("No local network address is available".into())
         } else if visible.tailscale {
             Err("Tailscale has no address on this machine (is it running?)".into())
         } else {
@@ -102,6 +96,8 @@ pub struct EmbeddedConfig {
     /// Where to listen, as "Visible on" (see [`crate::visibility`]): one HTTPS listener per chosen
     /// address (the Tailscale one, the local network one). `None` keeps `bind_ip`.
     pub visible: Option<VisibleOn>,
+    /// Desktop sharing waits for a LAN instead of using the headless route fallback.
+    pub physical_lan_only: bool,
     /// Run the plain-HTTP party guest listener (see [`crate::plain_http`]).
     pub plain_http: bool,
     /// Port tried first for it (then the following ones; 0: any free port).
@@ -122,6 +118,7 @@ impl EmbeddedConfig {
             lan_only: true,
             port_search: 0,
             visible: None,
+            physical_lan_only: false,
             plain_http: false,
             plain_port: plain_http::DEFAULT_PLAIN_PORT,
         }
@@ -1305,6 +1302,11 @@ impl EmbeddedHost {
         self.inner.invite(request)
     }
 
+    /// The snapshot used for both Local network HTTPS and guest HTTP.
+    pub fn lan_ip(&self) -> Option<IpAddr> {
+        self.inner.listening.as_ref().and_then(|l| l.lan)
+    }
+
     pub fn addr(&self) -> SocketAddr {
         self.inner.bound
     }
@@ -1444,7 +1446,10 @@ fn visibility_running(
     port: u16,
     plain: Option<SocketAddr>,
 ) -> visibility::Running {
-    let (tailscale_ip, lan_ip) = machine_addresses();
+    let tailscale_ip = tailscale::own_ipv4();
+    let lan_ip = listening
+        .as_ref()
+        .map_or_else(visibility::local_network_ip, |l| l.lan);
     let mut https = Vec::new();
     if let Some(l) = listening {
         https.push(SocketAddr::new(l.primary, port));
@@ -1458,6 +1463,30 @@ fn visibility_running(
         lan_ip,
         port,
     }
+}
+
+/// Resolve names once from the actual binds. A guest-only LAN address
+/// must not appear as a reachable owner HTTPS URL or Host alias.
+fn share_names(
+    listen: SocketAddr,
+    extra: &[String],
+    chosen: Option<&Listening>,
+) -> (Vec<String>, Option<IpAddr>) {
+    let preferred = match chosen {
+        Some(l) => l
+            .lan
+            .filter(|ip| *ip == l.primary || l.extra.contains(ip))
+            .or(Some(l.primary)),
+        None if listen.ip().is_unspecified() => chain::primary_lan_ip(),
+        None => Some(listen.ip()),
+    };
+    let mut sans = chain::lan_sans(listen, extra, preferred);
+    if let Some(l) = chosen {
+        sans.extend(l.extra.iter().map(ToString::to_string));
+        sans.sort();
+        sans.dedup();
+    }
+    (sans, preferred)
 }
 
 /// Start serving `ctx` (the host's services) on `config.port`. Fails, with a
@@ -1475,7 +1504,22 @@ pub async fn start_embedded(
     let lock = crate::lock_data_dir(&data_dir)?;
     let chosen = match config.visible {
         Some(visible) => {
-            let (tailscale_ip, lan_ip) = machine_addresses();
+            let (tailscale_ip, lan_ip) = if config.physical_lan_only {
+                (
+                    visible.tailscale.then(tailscale::own_ipv4).flatten(),
+                    visibility::desktop_lan_ip(),
+                )
+            } else {
+                machine_addresses()
+            };
+            if cfg!(windows)
+                && config.physical_lan_only
+                && visible.local_network
+                && lan_ip.is_none()
+                && tailscale_ip.is_none()
+            {
+                return Err(visibility::desktop_lan_unavailable().into());
+            }
             Some(listening(visible, tailscale_ip, lan_ip)?)
         }
         None => None,
@@ -1539,15 +1583,7 @@ pub async fn start_embedded(
         },
         web.signer(),
     );
-    let mut sans = chain::lan_sans(listen, &config.tls_sans, chain::primary_lan_ip());
-    if let Some(l) = &chosen {
-        // The certificate must name each address the server is chosen to be reached on.
-        for ip in std::iter::once(&l.primary).chain(l.extra.iter()) {
-            if !ip.is_unspecified() && !sans.contains(&ip.to_string()) {
-                sans.push(ip.to_string());
-            }
-        }
-    }
+    let (sans, preferred) = share_names(listen, &config.tls_sans, chosen.as_ref());
     let identity = Arc::new(tls::load_or_create(&data_dir, sans.clone())?);
     web.set_fingerprint(identity.fingerprint.clone());
     web.set_identity(identity.clone());
@@ -1565,7 +1601,7 @@ pub async fn start_embedded(
         })
         .collect();
     // The detected LAN address first: it is the one other devices can reach.
-    if let Some(ip) = chain::primary_lan_ip() {
+    if let Some(ip) = preferred {
         let preferred = format!("https://{ip}:{}", bound.port());
         urls.retain(|url| *url != preferred);
         urls.insert(0, preferred);
@@ -1901,14 +1937,7 @@ impl ShareManager {
             bound.port(),
         )
         .await?;
-        let mut sans = chain::lan_sans(listen, &self.tls_sans, chain::primary_lan_ip());
-        if let Some(l) = &chosen {
-            for ip in std::iter::once(&l.primary).chain(l.extra.iter()) {
-                if !ip.is_unspecified() && !sans.contains(&ip.to_string()) {
-                    sans.push(ip.to_string());
-                }
-            }
-        }
+        let (sans, preferred) = share_names(listen, &self.tls_sans, chosen.as_ref());
         let identity = Arc::new(tls::load_or_create(&self.data_dir, sans.clone())?);
         self.web.set_fingerprint(identity.fingerprint.clone());
         self.web.set_identity(identity.clone());
@@ -1923,7 +1952,7 @@ impl ShareManager {
                 }
             })
             .collect();
-        if let Some(ip) = chain::primary_lan_ip() {
+        if let Some(ip) = preferred {
             let preferred = format!("https://{ip}:{}", bound.port());
             urls.retain(|url| *url != preferred);
             urls.insert(0, preferred);
@@ -2305,7 +2334,28 @@ mod listening_tests {
     }
 
     #[test]
-    fn without_the_chosen_address_it_says_so_or_falls_back_to_the_old_behaviour() {
+    fn lan_names_follow_only_bound_https_addresses() {
+        let lan = ip("10.42.3.8").unwrap();
+        let tail = ip("100.90.4.2").unwrap();
+        for local_network in [false, true] {
+            let chosen = listening(
+                VisibleOn {
+                    local_network,
+                    tailscale: true,
+                },
+                Some(tail),
+                Some(lan),
+            )
+            .unwrap();
+            let (names, preferred) = share_names(SocketAddr::new(tail, 443), &[], Some(&chosen));
+            assert_eq!(preferred, Some(if local_network { lan } else { tail }));
+            assert_eq!(names.contains(&lan.to_string()), local_network);
+            assert!(names.contains(&tail.to_string()));
+        }
+    }
+
+    #[test]
+    fn missing_addresses_never_enable_a_wildcard_listener() {
         let tailscale_only = VisibleOn {
             tailscale: true,
             local_network: false,
@@ -2320,7 +2370,14 @@ mod listening_tests {
             tailscale: false,
             local_network: true,
         };
-        let fallback = listening(local_only, None, None).unwrap();
-        assert!(fallback.primary.is_unspecified() && !fallback.plain_scoped);
+        for unavailable in [
+            None,
+            ip("0.0.0.0"),
+            ip("203.0.113.7"),
+            ip("100.90.0.7"),
+            ip("127.0.0.1"),
+        ] {
+            assert!(listening(local_only, None, unavailable).is_err());
+        }
     }
 }

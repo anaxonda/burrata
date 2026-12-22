@@ -644,33 +644,14 @@ impl WholeTrackCapture {
             .unwrap()
             .push_interleaved(batch.interleaved)?;
         if let Some(bins) = self.waveform_bins.as_mut() {
-            let channels = usize::from(batch.channels);
-            for (frame_index, frame) in batch.interleaved.chunks_exact(channels).enumerate() {
-                let position = (start.max(0.0) + frame_index as f64 / f64::from(batch.sample_rate))
-                    .min(self.expected_duration);
-                let bin_index = ((position / self.expected_duration) * STREAM_WAVEFORM_BINS as f64)
-                    .floor() as usize;
-                let bin = &mut bins[bin_index.min(STREAM_WAVEFORM_BINS - 1)];
-                for sample in frame {
-                    let sample = if sample.is_finite() {
-                        sample.clamp(-1.0, 1.0)
-                    } else {
-                        0.0
-                    };
-                    match bin {
-                        Some(existing) => {
-                            existing.min = existing.min.min(sample);
-                            existing.max = existing.max.max(sample);
-                        }
-                        None => {
-                            *bin = Some(StreamWaveformBin {
-                                min: sample,
-                                max: sample,
-                            });
-                        }
-                    }
-                }
-            }
+            accumulate_waveform(
+                bins,
+                self.expected_duration,
+                start,
+                batch.sample_rate,
+                batch.channels,
+                batch.interleaved,
+            );
         }
         self.first_position.get_or_insert(start.max(0.0));
         self.last_position = Some(batch.end_position_seconds);
@@ -860,6 +841,41 @@ impl WholeTrackCapture {
         };
         record.validate()?;
         Ok(record)
+    }
+}
+
+pub(crate) fn accumulate_waveform(
+    bins: &mut [Option<StreamWaveformBin>],
+    duration: f64,
+    start: f64,
+    sample_rate: u32,
+    channels: u16,
+    interleaved: &[f32],
+) {
+    let channels = usize::from(channels);
+    for (frame_index, frame) in interleaved.chunks_exact(channels).enumerate() {
+        let position = (start.max(0.0) + frame_index as f64 / f64::from(sample_rate)).min(duration);
+        let bin_index = ((position / duration) * STREAM_WAVEFORM_BINS as f64).floor() as usize;
+        let bin = &mut bins[bin_index.min(STREAM_WAVEFORM_BINS - 1)];
+        for sample in frame {
+            let sample = if sample.is_finite() {
+                sample.clamp(-1.0, 1.0)
+            } else {
+                0.0
+            };
+            match bin {
+                Some(existing) => {
+                    existing.min = existing.min.min(sample);
+                    existing.max = existing.max.max(sample);
+                }
+                None => {
+                    *bin = Some(StreamWaveformBin {
+                        min: sample,
+                        max: sample,
+                    });
+                }
+            }
+        }
     }
 }
 

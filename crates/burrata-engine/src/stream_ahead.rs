@@ -1,4 +1,4 @@
-//! A second decoder over the contiguous prefix of native playback's temporary file.
+//! Optional analysis over the playback file prefix or one finite FFmpeg stream.
 //! Never read or seek StreamDownload here: that could change playback's HTTP requests.
 use crate::{
     native_output::build_native_decoder, observed_analysis::ObservedAnalysis, stream_analysis::*,
@@ -130,9 +130,12 @@ pub struct Preview {
 }
 
 pub(crate) struct Job {
+    remote_started: AtomicBool,
+    unavailable: AtomicBool,
     wake: OnceLock<Weak<Demand>>,
     source_id: String,
-    generation: u64,
+    generation: AtomicU64,
+    session: OnceLock<Weak<crate::native_output::DecoderSession>>,
     duration: f64,
     resource: AnalysisResource,
     manager: Weak<ObservedAnalysis>,
@@ -162,7 +165,7 @@ impl Slots {
         cached: Option<&WholeTrackAnalysis>,
     ) {
         let Ok(mut slots) = self.0.lock() else { return };
-        slots.retain(|s| s.generation != generation);
+        slots.retain(|s| s.generation.load(Ordering::Relaxed) != generation);
         if !(8.0..=MAX_TRACK_SECONDS).contains(&duration) {
             return;
         }
@@ -184,18 +187,68 @@ impl Slots {
             })
         });
         slots.push(Arc::new(Job {
+            remote_started: AtomicBool::new(false),
+            unavailable: AtomicBool::new(false),
             wake: Default::default(),
             source_id: source_id.to_owned(),
-            generation,
+            generation: AtomicU64::new(generation),
+            session: OnceLock::new(),
             duration,
             resource,
             manager,
             preview: Mutex::new(preview),
         }));
     }
+    // Queue generations change on seek. Keep the same job, including
+    // any complete preview and the one-shot independent read claim.
+    pub fn bind_session(
+        &self,
+        generation: u64,
+        session: &Arc<crate::native_output::DecoderSession>,
+    ) {
+        let Ok(slots) = self.0.lock() else { return };
+        let weak = Arc::downgrade(session);
+        for job in slots.iter() {
+            if job.session.get().is_some_and(|old| old.ptr_eq(&weak)) {
+                job.generation.store(generation, Ordering::Relaxed);
+                return;
+            }
+            if job.generation.load(Ordering::Relaxed) == generation {
+                let _ = job.session.set(weak);
+                return;
+            }
+        }
+    }
+
+    pub fn pending_for_source(
+        &self,
+        generation: u64,
+        source: &crate::native_output::AudioSource,
+    ) -> Option<Weak<Job>> {
+        // Both queued PCM and the independent reader need this handle.
+        // Revoke registration too so snapshots cannot report pending forever.
+        if source.cenc.is_some()
+            || source.input.to_ascii_lowercase().contains(".m3u8")
+            || source
+                .decoder_hint
+                .as_ref()
+                .and_then(|hint| hint.mime_type.as_deref())
+                .is_some_and(|mime| mime.to_ascii_lowercase().contains("mpegurl"))
+        {
+            self.0
+                .lock()
+                .ok()?
+                .retain(|job| job.generation.load(Ordering::Relaxed) != generation);
+            return None;
+        }
+        self.pending(generation)
+    }
+
     pub fn pending(&self, generation: u64) -> Option<Weak<Job>> {
         let slots = self.0.lock().ok()?;
-        let job = slots.iter().find(|s| s.generation == generation)?;
+        let job = slots
+            .iter()
+            .find(|s| s.generation.load(Ordering::Relaxed) == generation)?;
         // Setting off: never start (no reopened handle, no worker thread).
         if job.manager.upgrade().is_some_and(|m| !m.ahead_enabled()) {
             return None;
@@ -211,13 +264,52 @@ impl Slots {
         }
         Some(Arc::downgrade(job))
     }
-    pub fn preview(&self, generation: u64, duration: f64) -> Option<Preview> {
-        let slots = self.0.lock().ok()?;
-        let job = slots
+    pub fn attach(&self, result: &mut crate::pcm_tap::ObservedWaveform, start: f64) {
+        match self.lookup(result.generation, start, result.duration_seconds, demand()) {
+            Ok(preview) => result.ahead = Some(preview),
+            Err(reason) => result.ahead_reason = Some(reason),
+        }
+    }
+
+    fn lookup(
+        &self,
+        generation: u64,
+        start: f64,
+        duration: f64,
+        views: &Demand,
+    ) -> Result<Preview, &'static str> {
+        if start != 0.0 {
+            return Err("not-eligible");
+        }
+        let job = self
+            .0
+            .lock()
+            .map_err(|_| "unavailable")?
             .iter()
-            .find(|s| s.generation == generation && (s.duration - duration).abs() < 1.0)?;
-        let result = job.preview.lock().ok()?.clone();
-        result
+            .find(|s| s.generation.load(Ordering::Relaxed) == generation)
+            .cloned()
+            .ok_or("not-eligible")?;
+        if (job.duration - duration).abs() >= 1.0 {
+            return Err("duration-mismatch");
+        }
+        if let Some(preview) = job.preview.lock().map_err(|_| "unavailable")?.clone() {
+            return Ok(preview);
+        }
+        if job.manager.upgrade().is_some_and(|m| !m.ahead_enabled()) {
+            return Err("disabled");
+        }
+        if !views.active(Instant::now()) {
+            return Err("no-demand");
+        }
+        if job.unavailable.load(Ordering::Acquire) {
+            return Err("unavailable");
+        }
+        Err("pending")
+    }
+
+    #[cfg(test)]
+    pub fn preview(&self, generation: u64, duration: f64) -> Option<Preview> {
+        self.lookup(generation, 0., duration, demand()).ok()
     }
 }
 
@@ -248,6 +340,52 @@ impl Gate {
         self.running = !self.recover_at.is_some_and(|until| now < until)
             && ms >= if self.running { 125 } else { 250 };
         self.running
+    }
+}
+
+/// FFmpeg owns its input, so there is no downloaded prefix to reopen.
+/// Summarize only PCM already decoded for the output queue. Never wait on
+/// a consumer, store raw audio, or promote this partial view to a cache hit.
+#[derive(Default)]
+pub(crate) struct QueuedPreview(Gate);
+
+impl QueuedPreview {
+    pub fn push(
+        &mut self,
+        job: &Weak<Job>,
+        reserve: &Reserve,
+        start: f64,
+        rate: u32,
+        channels: u16,
+        pcm: &[f32],
+    ) {
+        let now = Instant::now();
+        if !self.0.ready(reserve(), now) {
+            return;
+        }
+        let Some(demand) = DEMAND.get() else { return };
+        if !demand
+            .leases
+            .try_lock()
+            .is_ok_and(|leases| leases.values().any(|expiry| *expiry > now))
+        {
+            return;
+        }
+        let Some(job) = job.upgrade() else { return };
+        if start >= job.duration {
+            return;
+        }
+        let Ok(mut slot) = job.preview.try_lock() else {
+            return;
+        };
+        let preview = slot.get_or_insert_with(|| Preview {
+            bins: vec![None; STREAM_WAVEFORM_BINS],
+            beat_grid: None,
+            complete: false,
+        });
+        if !preview.complete {
+            accumulate_waveform(&mut preview.bins, job.duration, start, rate, channels, pcm);
+        }
     }
 }
 
@@ -288,9 +426,19 @@ impl Owner {
         value
     }
     fn ready(&self) -> bool {
+        let Some(job) = self.job.upgrade() else {
+            return false;
+        };
+        let reserve = match job.session.get() {
+            Some(session) => session
+                .upgrade()
+                .and_then(|s| s.ahead_reserve())
+                .unwrap_or_default(),
+            None => (self.reserve)(),
+        };
         self.gate
             .lock()
-            .is_ok_and(|mut gate| gate.ready((self.reserve)(), std::time::Instant::now()))
+            .is_ok_and(|mut gate| gate.ready(reserve, Instant::now()))
     }
     // With no capture there is no deadline. Demand changes and owner
     // retirement are the only reasons to wake up.
@@ -363,7 +511,13 @@ impl Owner {
     }
 
     fn active(&self) -> bool {
-        !self.cancel.load(Ordering::Acquire) && self.job.strong_count() != 0
+        let Some(job) = self.job.upgrade() else {
+            return false;
+        };
+        match job.session.get() {
+            Some(session) => session.upgrade().is_some_and(|s| !s.cancelled()),
+            None => !self.cancel.load(Ordering::Acquire),
+        }
     }
 }
 
@@ -486,8 +640,27 @@ pub(crate) fn start_with(
     reserve: Reserve,
     demand: Arc<Demand>,
 ) -> Option<thread::JoinHandle<()>> {
-    let _ = job.upgrade()?.wake.set(Arc::downgrade(&demand));
     let length = length.filter(|n| *n > 0 && *n <= MAX_ASSET_BYTES)?;
+    worker(job, cancel, reserve, demand, move |owner, lowered| {
+        let reader = Prefix {
+            file: open()?,
+            length,
+            available: available.clone(),
+            owner: owner.clone(),
+        };
+        decode(reader, lowered)
+    })
+}
+
+fn worker(
+    job: Weak<Job>,
+    cancel: Arc<AtomicBool>,
+    reserve: Reserve,
+    demand: Arc<Demand>,
+    mut run: impl FnMut(&Owner, bool) -> Option<WholeTrackAnalysis> + Send + 'static,
+) -> Option<thread::JoinHandle<()>> {
+    // A decoder reopen may offer another start while the worker is parked.
+    job.upgrade()?.wake.set(Arc::downgrade(&demand)).ok()?;
     let owner = Owner {
         job,
         cancel,
@@ -556,18 +729,17 @@ pub(crate) fn start_with(
                 if !owner.active() {
                     return;
                 }
-                let Some(file) = open() else {
-                    return;
-                };
-                let reader = Prefix {
-                    file,
-                    length,
-                    available: available.clone(),
-                    owner: owner.clone(),
-                };
-                let result = decode(reader, lowered);
+                let result = run(&owner, lowered);
                 drop(worker);
                 let Some(record) = result else {
+                    if let Some(job) = owner
+                        .job
+                        .upgrade()
+                        .filter(|job| job.remote_started.load(Ordering::Acquire))
+                    {
+                        job.unavailable.store(true, Ordering::Release);
+                        return;
+                    }
                     if owner.gate.lock().unwrap().reclaimed && owner.active() {
                         if let Some(job) = owner.job.upgrade() {
                             *job.preview.lock().unwrap() = None;
@@ -581,7 +753,11 @@ pub(crate) fn start_with(
                 }
                 if let Some(job) = owner.job.upgrade() {
                     if let Some(manager) = job.manager.upgrade() {
-                        manager.complete_ahead(job.generation, &job.source_id, &record);
+                        manager.complete_ahead(
+                            job.generation.load(Ordering::Relaxed),
+                            &job.source_id,
+                            &record,
+                        );
                     }
                     if let (Some(wave), Ok(mut slot)) = (record.waveform, job.preview.lock()) {
                         *slot = Some(Preview {
@@ -599,9 +775,6 @@ pub(crate) fn start_with(
 
 fn decode(reader: Prefix, lowered: bool) -> Option<WholeTrackAnalysis> {
     let owner = reader.owner.clone();
-    let job = owner.job.upgrade()?;
-    let (generation, duration, resource) = (job.generation, job.duration, job.resource.clone());
-    drop(job);
     let length = reader.length;
     let available = reader.available.clone();
     let mut decoder = build_native_decoder(BufReader::new(Box::new(reader)), Some(length)).ok()?;
@@ -611,19 +784,8 @@ fn decode(reader: Prefix, lowered: bool) -> Option<WholeTrackAnalysis> {
     if !(8000..=192000).contains(&rate) || channels > 8 {
         return None;
     }
-    let rounded = duration.fract() == 0.0;
-    let mut capture = if rounded {
-        WholeTrackCapture::new_with_rounded_duration(generation, resource, duration, 0.0, true)
-    } else {
-        WholeTrackCapture::new_with_waveform(generation, resource, duration, 0.0)
-    }
-    .ok()?;
-    capture.budget_pcm(ahead_pcm_limit())?;
+    let mut progress = Progress::new(&owner, lowered)?;
     let mut pcm = Vec::with_capacity(1024 * channels as usize);
-    let mut frames = 0u64;
-    let mut publish = 1.0;
-    let mut estimate = 8.0;
-    let mut grid = None;
     loop {
         if !owner.wait() {
             return None;
@@ -636,42 +798,7 @@ fn decode(reader: Prefix, lowered: bool) -> Option<WholeTrackAnalysis> {
         if !owner.wait() {
             return None;
         }
-        frames += (pcm.len() / channels as usize) as u64;
-        let end = frames as f64 / rate as f64;
-        capture
-            .push(PcmBatch {
-                generation,
-                sample_rate: rate,
-                channels,
-                end_position_seconds: end,
-                interleaved: &pcm,
-            })
-            .ok()?;
-        if end >= estimate && grid.is_none() && estimate <= 32.0 {
-            if !owner.wait() {
-                return None;
-            }
-            grid = capture.preview_grid(&|| owner.wait());
-            if !owner.wait() {
-                return None;
-            }
-            estimate *= 2.0;
-            publish = end;
-        }
-        if end >= publish {
-            let preview = Preview {
-                bins: capture.preview_bins()?,
-                beat_grid: grid.clone(),
-                complete: false,
-            };
-            *owner.job.upgrade()?.preview.lock().ok()? = Some(preview);
-            publish = end + 1.0;
-        }
-        if lowered {
-            thread::yield_now();
-        } else {
-            thread::sleep(Duration::from_millis(2));
-        }
+        progress.push(&pcm, rate, channels)?;
     }
     if !owner.wait()
         || available.load(Ordering::Acquire) < length
@@ -680,10 +807,110 @@ fn decode(reader: Prefix, lowered: bool) -> Option<WholeTrackAnalysis> {
         return None;
     }
     drop(decoder);
-    let end = frames as f64 / rate as f64;
-    let now = chrono::Utc::now().to_rfc3339();
-    capture.finish_while(end, now, || owner.wait()).ok()
+    progress.finish(rate)
 }
+
+struct Progress<'a> {
+    owner: &'a Owner,
+    lowered: bool,
+    generation: u64,
+    capture: WholeTrackCapture,
+    frames: u64,
+    publish: f64,
+    estimate: f64,
+    grid: Option<BeatGridMeasurement>,
+}
+
+impl<'a> Progress<'a> {
+    fn new(owner: &'a Owner, lowered: bool) -> Option<Self> {
+        let job = owner.job.upgrade()?;
+        let (generation, duration, resource) = (
+            job.generation.load(Ordering::Relaxed),
+            job.duration,
+            job.resource.clone(),
+        );
+        drop(job);
+        let rounded = duration.fract() == 0.0;
+        let mut capture = if rounded {
+            WholeTrackCapture::new_with_rounded_duration(generation, resource, duration, 0.0, true)
+        } else {
+            WholeTrackCapture::new_with_waveform(generation, resource, duration, 0.0)
+        }
+        .ok()?;
+        capture.budget_pcm(ahead_pcm_limit())?;
+
+        Some(Self {
+            owner,
+            lowered,
+            generation,
+            capture,
+            frames: 0,
+            publish: 1.,
+            estimate: 8.,
+            grid: None,
+        })
+    }
+    fn push(&mut self, pcm: &[f32], rate: u32, channels: u16) -> Option<()> {
+        let owner = self.owner;
+        let generation = self.generation;
+        self.frames += (pcm.len() / channels as usize) as u64;
+        let end = self.frames as f64 / rate as f64;
+        self.capture
+            .push(PcmBatch {
+                generation,
+                sample_rate: rate,
+                channels,
+                end_position_seconds: end,
+                interleaved: pcm,
+            })
+            .ok()?;
+        if end >= self.estimate && self.grid.is_none() && self.estimate <= 32.0 {
+            if !owner.wait() {
+                return None;
+            }
+            self.grid = self.capture.preview_grid(&|| owner.wait());
+            if !owner.wait() {
+                return None;
+            }
+            self.estimate *= 2.0;
+            self.publish = end;
+        }
+        if end >= self.publish {
+            let mut preview = Preview {
+                bins: self.capture.preview_bins()?,
+                beat_grid: self.grid.clone(),
+                complete: false,
+            };
+            let job = owner.job.upgrade()?;
+            let mut slot = job.preview.lock().ok()?;
+            // Do not erase queued playback peaks while the worker catches up.
+            if let Some(old) = slot.take() {
+                for (bin, queued) in preview.bins.iter_mut().zip(old.bins) {
+                    if bin.is_none() {
+                        *bin = queued;
+                    }
+                }
+            }
+            *slot = Some(preview);
+            self.publish = end + 1.0;
+        }
+        if self.lowered {
+            thread::yield_now();
+        } else {
+            thread::sleep(Duration::from_millis(2));
+        }
+
+        Some(())
+    }
+    fn finish(self, rate: u32) -> Option<WholeTrackAnalysis> {
+        let end = self.frames as f64 / rate as f64;
+        self.capture
+            .finish_while(end, chrono::Utc::now().to_rfc3339(), || self.owner.wait())
+            .ok()
+    }
+}
+
+pub(crate) mod ffmpeg;
 
 #[cfg(test)]
 mod tests {
@@ -1091,6 +1318,53 @@ mod tests {
         assert!(slots.preview(8, 32.).unwrap().complete);
     }
 
+    #[test]
+    fn stream_ahead_seek_keeps_worker_and_switches_reserve_and_cancellation() {
+        let slots = Slots::default();
+        slots.register(7, "fixture", resource(), 32., Weak::new(), None);
+        let session = Arc::new(crate::native_output::DecoderSession::default());
+        slots.bind_session(7, &session);
+        let old = Arc::new(AtomicBool::new(false));
+        session.bind(&old);
+        let job = slots.pending(7).unwrap();
+        let views = Arc::new(Demand::default());
+        let worker = worker(
+            job.clone(),
+            old.clone(),
+            Arc::new(|| (500, 0, 0)),
+            views.clone(),
+            |_, _| panic!("no demand"),
+        )
+        .unwrap();
+        let next = Arc::new(AtomicBool::new(false));
+        session.bind(&next);
+        cancel_analysis(&old);
+        slots.bind_session(9, &session);
+        assert!(slots.pending(7).is_none());
+        assert!(slots.pending(9).unwrap().ptr_eq(&job));
+        let owner = Owner {
+            job: job.clone(),
+            cancel: old,
+            demand: views.clone(),
+            reserve: Arc::new(|| (500, 0, 0)),
+            gate: Default::default(),
+        };
+        assert!(owner.active());
+        assert!(!owner.ready(), "old queue reserve must not carry across");
+        assert!(super::worker(
+            job,
+            next.clone(),
+            owner.reserve.clone(),
+            views.clone(),
+            |_, _| None
+        )
+        .is_none());
+        cancel_analysis(&next);
+        assert!(!owner.active());
+        views.set("test", true, Instant::now());
+        worker.join().unwrap();
+    }
+
     fn parked_owner(demand: Arc<Demand>, slots: &Slots) -> Owner {
         Owner {
             job: slots.pending(7).unwrap(),
@@ -1238,6 +1512,52 @@ mod tests {
         cancel.store(true, Ordering::Release);
         demand.wake();
         worker.join().unwrap();
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn stream_ahead_waveform_explains_absence() {
+        let tap = crate::pcm_tap::PcmTap::new();
+        let mut writer = tap.writer(7, 48000, 2);
+        for i in 1..=9600 {
+            writer.push_with_position(0.25, Some(i as f64 / 96000.));
+        }
+        let snapshot = tap.waveform_snapshot(7, 32., 200).unwrap();
+        let response = |start| {
+            let mut result = snapshot.clone();
+            tap.ahead.attach(&mut result, start);
+            serde_json::to_value(result).unwrap()
+        };
+        assert_eq!(response(0.)["aheadReason"], "not-eligible");
+        let dir = tempfile::tempdir().unwrap();
+        let store = Arc::new(crate::open_test_store(&dir.path().join("library.sqlite")).unwrap());
+        let manager = ObservedAnalysis::new(store.clone());
+        tap.ahead.register(
+            7,
+            "fixture",
+            resource(),
+            34.,
+            Arc::downgrade(&manager),
+            None,
+        );
+        assert_eq!(response(0.)["aheadReason"], "duration-mismatch");
+        tap.ahead.register(
+            7,
+            "fixture",
+            resource(),
+            32.,
+            Arc::downgrade(&manager),
+            None,
+        );
+        assert_eq!(response(1.)["aheadReason"], "not-eligible");
+        let views = Demand::default();
+        assert_eq!(tap.ahead.lookup(7, 0., 32., &views), Err("no-demand"));
+        views.set("fixture", true, Instant::now());
+        assert_eq!(tap.ahead.lookup(7, 0., 32., &views), Err("pending"));
+        let mut settings = store.settings().unwrap();
+        settings.analyze_streams_ahead = false;
+        store.save_settings(&settings).unwrap();
+        assert_eq!(response(0.)["aheadReason"], "disabled");
+        assert!(response(0.).get("ahead").is_none());
     }
 
     #[test]

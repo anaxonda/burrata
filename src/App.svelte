@@ -310,6 +310,8 @@ import { ObservedWaveformCache, prepareObservedWaveformBinding, type PreparedObs
   const loadPlaylistSync = () => import("./PlaylistSync.svelte").then(module => module.default);
   import PortablePlaylist from "./PortablePlaylist.svelte";
   import PortableHistory from "./PortableHistory.svelte";
+  import MonochromeSession from "./MonochromeSession.svelte";
+  import { claimMonochromeNotice, resetMonochromeNotice } from "./lib/monochrome-notice";
   import SettingRow from "./SettingRow.svelte";
   import FolderField from "./FolderField.svelte";
   import DownloadDestination from "./DownloadDestination.svelte";
@@ -1133,6 +1135,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
     };
   });
   let settingsCategory = $state<SettingsCategory>("general");
+  let monochromeRevision = $state(0);
   /** Phone Settings: true shows the category list; opening a category (tap, search, deep link) sets it false and Back returns to the list. */
   let settingsHome = $state(true);
   $effect(() => { if (view !== "settings") settingsHome = true; });
@@ -1147,7 +1150,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
   /** Phone Settings: the Tab bar editor is its own page, opened from a row. */
   let phoneTabPage = $state(false);
   /** Another device's sections and names arrive through sync: read them again whenever the playlists page opens. */
-  $effect(() => { if (phone && phoneRoot === "playlists") void refreshPlaylistOrganization(); });
+  $effect(() => { if (playlistsPageShown) void refreshPlaylistOrganization(); });
   // Wide layouts: list pages dock their search field in this header's slot (lib/header-dock.svelte.ts).
   $effect(() => { headerDock.host = !phone; return () => { headerDock.host = false; }; });
   $effect(() => { if (view !== "settings" || settingsCategory !== "general") phoneTabPage = false; });
@@ -4476,7 +4479,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
   // The phone's Playlists page shows the same art as the desktop sidebar: custom/account image, else a 2x2 collage of covers.
   let phonePlaylistArtwork = $state<Record<string, string[]>>({});
   $effect(() => {
-    if (!(phone && phoneRoot === "playlists")) return;
+    if (!playlistsPageShown) return;
     const ids = namedCollections.filter(item => item.trackCount > 0 && item.id !== DOWNLOADS_PLAYLIST_ID && !(item as { artworkUrl?: string | null }).artworkUrl).map(item => item.id);
     void namedCollections.length;
     let alive = true;
@@ -10612,9 +10615,12 @@ import { radioMarking } from "./lib/radio-marking.svelte";
         }).catch(() => {});
       });
       register<{reason?: string}>("monochrome-check-needed", () => {
-        if (settings.monochromeLosslessEnabled) setNotice("Monochrome needs a quick check.", "persistent", "monochromeCheck");
+        monochromeRevision += 1;
+        if (settings.monochromeLosslessEnabled && claimMonochromeNotice()) setNotice("Monochrome needs a quick check.", "persistent", "monochromeCheck");
       });
       register<{verified?: boolean}>("monochrome-verification-changed", event => {
+        monochromeRevision += 1;
+        if (event?.verified) resetMonochromeNotice();
         if (noticeState.owner === "monochromeCheck") setNotice(event?.verified ? "Monochrome check done. Lossless playback is ready." : "");
       });
       register<{trackId:string;title:string;provider:string}>("playback-source-ready", result => {
@@ -10784,6 +10790,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
             case "downloads": return "section.queue";
             case "history": return ".history-page";
             case "library": return mediaServerScope ? ".subsonic-library"
+              : libraryBrowser.tab === "playlists" ? ".phone-playlists-page"
               : libraryBrowser.tab !== "tracks" || libraryBrowser.entity ? ".library-browser"
               : ".workspace .track-area";
             case "radio": return ".radio-page";
@@ -11604,6 +11611,18 @@ import { radioMarking } from "./lib/radio-marking.svelte";
     }
     return null;
   });
+  /** The playlists page: the phone's Playlists section, or the desktop Library's Playlists tab (never a guest's). */
+  const playlistsPageShown = $derived(phone ? phoneRoot === "playlists"
+    : view === "library" && !libraryBrowser.entity && libraryBrowser.tab === "playlists" && !(guestLibraryPending || guestLibraryAccess));
+  /** The desktop tab keeps its scroll position for Back, like the other library tabs. */
+  function keepPlaylistsScroll(node: HTMLElement) {
+    if (phone) return;
+    const state = libraryBrowser;
+    const frame = requestAnimationFrame(() => { node.scrollTop = state.scroll; });
+    const save = () => { state.scroll = node.scrollTop; };
+    node.addEventListener("scroll", save, { passive: true });
+    return { destroy() { cancelAnimationFrame(frame); node.removeEventListener("scroll", save); } };
+  }
   const phoneHomeShown = $derived(phone && phoneHome && phoneRoot !== null && !(guestLibraryPending || guestLibraryAccess));
   // These views repeat the compact shell's identity in their detail banner.
   // Keep generic route labels and provider context when they differ.
@@ -11692,7 +11711,8 @@ import { radioMarking } from "./lib/radio-marking.svelte";
     } else if (id === "history") await navigate("history");
     else {
       if (view !== "library" || librarySource !== "all") await chooseLibrarySource("all");
-      const tab = id === "playlists" || id === "radio" ? "tracks" : id;
+      // The desktop Library has a Playlists tab; on a phone the page is a listing over the Tracks route.
+      const tab = (id === "playlists" && phone) || id === "radio" ? "tracks" : id;
       if (libraryBrowser.tab !== tab || libraryBrowser.entity) switchLibraryTab(tab);
       phoneListing = id;
     }
@@ -12306,10 +12326,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
       <div class="header-actions">
                 {#if phoneHomeShown}<button aria-label="Library settings" onclick={() => void phoneSettings()}><SettingsIcon size={22} /></button>{/if}
         {@render collectionTopPlay()}
-        {#if busy}<span class="busy">Working…</span>{/if}{#if !phone && view !== "directory-browser" && view !== "artist" && view !== "settings" && !searchRelease && !phoneHomeShown}<button
-          class="header-new-playlist" aria-label="New playlist" title="New playlist"
-          onclick={() => void createNewPlaylist()}><span class="header-new-playlist-label">＋ New playlist</span><span class="header-new-playlist-compact" aria-hidden="true">♫＋</span></button
-        >{/if}
+        {#if busy}<span class="busy">Working…</span>{/if}
         {#if view === "library" && !phone}
           <details use:dismissDetails class="library-tools header-library-tools"><summary class="dropdown-trigger" aria-label="Page options" title="Page options">Page options</summary><div class="dropdown-menu">{#if webFullscreen.kind !== "none"}<button class="dropdown-option" onclick={runWebFullscreen}>{documentFullscreen ? "Exit full screen" : "Full screen"}</button>{/if}<button class="dropdown-option" onclick={openPlaylistImport}>Import charts or playlists</button>
             {#if settings.playlistMirroringEnabled === false}
@@ -12450,31 +12467,41 @@ import { radioMarking } from "./lib/radio-marking.svelte";
       {:else}
         <p role="status">Checking shared library access…</p>
       {/if}
-    {:else if phone && phoneRoot === "playlists"}
+    {:else if playlistsPageShown}
       {@const needle = phonePlaylistFilter.trim().toLowerCase()}
       {@const shows = (name: string) => !needle || name.toLowerCase().includes(needle)}
+      {@const favoritesRowId = phone ? "favorites" : playlistPreferences.favoritesPlaylistId || "favorites"}
+      {@const downloads = namedCollections.find(item => item.id === DOWNLOADS_PLAYLIST_ID)}
+      {@const downloadsName = downloads?.name ?? sidebarLayout.names?.[DOWNLOADS_PLAYLIST_ID] ?? "Downloads"}
       {@const ownCollections = organizedPhonePlaylists.ordered.filter(item => item.id !== DOWNLOADS_PLAYLIST_ID && item.id !== playlistPreferences.favoritesPlaylistId && shows(item.name))}
       {@const favoritesName = namedCollections.find(item => item.id === playlistPreferences.favoritesPlaylistId)?.name ?? sidebarLayout.names?.favorites ?? "Liked Songs"}
       {@const sourceGroups = partitionPlaylistSourceGroups(phonePlaylistGroups.groups, signedInSidebarSources, sidebarAccountPlaylists)}
+      {@const listed = [...ownCollections.map(item => item.name), ...organizedPhonePlaylists.folders.map(folder => folder.name), ...phonePlaylistGroups.groups.flatMap(group => group.rows.map(row => row.imported?.title ?? row.collection?.name ?? ""))]}
       {#snippet playlistRow(id: string, title: string, count: number | null)}
         {@const collection = namedCollections.find(item => item.id === id)}
-        <ListRow class="phone-playlist-row" {title} meta={count !== null ? String(count) : ""} onclick={() => void openPlaylist(id)} menuLabel={`More actions for ${title}`}
+        <ListRow class="phone-playlist-row" {title} meta={count !== null ? String(count) : ""} active={!phone && collectionId === id && view === "collections"}
+          onclick={() => { if (id === DOWNLOADS_PLAYLIST_ID && webDownloads) { openPlayerPanel("downloads"); void refreshJobs(); } else void openPlaylist(id); }} menuLabel={`More actions for ${title}`}
           onmenu={point => { playlistActions = { collection: collection ?? { id, name: title, trackCount: 0 }, anchor: { x: point.x, y: point.y } }; }}>
-          {#snippet art()}<span class="phone-playlist-art"><PlaylistArtwork coverUrl={(collection as { artworkUrl?: string | null } | undefined)?.artworkUrl} urls={phonePlaylistArtwork[id] ?? []} fallback={id === "favorites" ? "♥" : id === "history" ? "◷" : "♫"} /></span>{/snippet}
+          {#snippet art()}<span class="phone-playlist-art"><PlaylistArtwork coverUrl={(collection as { artworkUrl?: string | null } | undefined)?.artworkUrl} urls={phonePlaylistArtwork[id] ?? []} fallback={id === favoritesRowId ? "♥" : id === "history" ? "◷" : id === DOWNLOADS_PLAYLIST_ID ? "↓" : "♫"} /></span>{/snippet}
         </ListRow>
       {/snippet}
       {#snippet playlistFolders(parentId: string | null)}
         {#each organizedPhonePlaylists.folders.filter(folder => (folder.parentId ?? null) === parentId) as folder (folder.id)}
           <details class="phone-source-group" open data-fold={`folder:${folder.id}`} use:foldState={`folder:${folder.id}`}>
             <summary use:foldHold={openPlaylistFoldMenu}>{folder.name}</summary>
-            {#each (organizedPhonePlaylists.folderEntries.get(folder.id) ?? []).filter(item => shows(item.name) || shows(folder.name)) as item (item.id)}
-              {@render playlistRow(item.id, item.name, item.trackCount)}
-            {/each}
+            <div class="playlist-page-rows">
+              {#each (organizedPhonePlaylists.folderEntries.get(folder.id) ?? []).filter(item => shows(item.name) || shows(folder.name)) as item (item.id)}
+                {@render playlistRow(item.id, item.name, item.trackCount)}
+              {/each}
+            </div>
             {@render playlistFolders(folder.id)}
           </details>
         {/each}
       {/snippet}
-      <section class="phone-page-list phone-playlists-page" aria-label="Playlists" bind:this={playlistsPageEl}>
+      <section class="phone-page-list phone-playlists-page" class:desktop-playlists-page={!phone} aria-label="Playlists" bind:this={playlistsPageEl} use:keepPlaylistsScroll>
+        {#if !phone}
+          <div class="playlists-page-filter sticky-bar"><ListHeader dock bind:value={phonePlaylistFilter} ariaLabel="Filter playlists" listName="playlists" /></div>
+        {:else}
         <header class="phone-playlists-header sticky-bar">
           <h1 class="sr-only">Playlists</h1>
           <button type="button" class="icon-button" aria-label="Go back" use:navHistoryTrigger={openNavHistory("back")} disabled={restoringRoute || !canPageBack} onclick={() => void pageBack()}>←</button>
@@ -12483,30 +12510,41 @@ import { radioMarking } from "./lib/radio-marking.svelte";
           <button type="button" class="icon-button new-playlist-row" aria-label="New playlist" title="New playlist" onclick={() => void createNewPlaylist()}>＋</button>
           <button type="button" class="icon-button" aria-label="Playlists actions" title="Playlists actions" aria-haspopup="menu" onclick={event => openPlaylistFoldMenu(event.currentTarget.getBoundingClientRect())}>⋯</button>
         </header>
+        {/if}
         {#if playlistFoldMenu}
           <ActionMenu label="Playlists actions" role="menu" anchorRect={playlistFoldMenu} onClose={() => playlistFoldMenu = null}>
             <button type="button" role="menuitem" onclick={() => { setAllFolds(playlistsPageEl, false); playlistFoldMenu = null; }}>Collapse all</button>
             <button type="button" role="menuitem" onclick={() => { setAllFolds(playlistsPageEl, true); playlistFoldMenu = null; }}>Expand all</button>
           </ActionMenu>
         {/if}
-        {#if shows(sidebarLayout.names?.history ?? "History")}{@render playlistRow("history", sidebarLayout.names?.history ?? "History", null)}{/if}
-        {#if shows(favoritesName)}{@render playlistRow("favorites", favoritesName, null)}{/if}
-        {#each phonePlaylistGroups.personal.filter(item => shows(item.name)) as item (item.id)}{@render playlistRow(item.id, item.name, item.trackCount)}{/each}
+        <div class="playlist-page-rows">
+          {#if shows(sidebarLayout.names?.history ?? "History")}{@render playlistRow("history", sidebarLayout.names?.history ?? "History", null)}{/if}
+          {#if shows(favoritesName)}{@render playlistRow(favoritesRowId, favoritesName, null)}{/if}
+          {#if !phone && shows(downloadsName)}{@render playlistRow(DOWNLOADS_PLAYLIST_ID, downloadsName, downloads?.trackCount ?? 0)}{/if}
+          {#each phonePlaylistGroups.personal.filter(item => shows(item.name)) as item (item.id)}{@render playlistRow(item.id, item.name, item.trackCount)}{/each}
+        </div>
+        {#if !phone && needle && !listed.some(shows) && ![sidebarLayout.names?.history ?? "History", favoritesName, downloadsName].some(shows)}
+          <p class="playlists-page-empty" role="status">No playlists match this filter.</p>
+        {:else if !phone && !needle && !listed.length && !phonePlaylistGroups.personal.length}
+          <p class="playlists-page-empty">No playlists yet. Create one with ＋ next to Playlists in the sidebar.</p>
+        {/if}
         <PlaylistSections showUnsorted={false} filterActive={Boolean(needle)} sections={sidebarLayout.sections} assignments={sidebarLayout.assignments} artworkById={phonePlaylistArtwork}
           collections={ownCollections.filter(item => item.id !== "history" && item.id !== "favorites")}
-          activeCollectionId={collectionId} onPlaylist={(id) => void openPlaylist(id)} onPlaylistContext={(id, event) => { const collection = namedCollections.find(c => c.id === id); if (collection) playlistActions = { collection, anchor: { x: event.clientX, y: event.clientY } }; }}
-          onCreateSection={createSection} onRenameSection={renameSection} onDeleteSection={deleteSection} onMovePlaylist={movePlaylistToSection} onCreatePlaylist={() => void createNewPlaylist()} />
+          activeCollectionId={phone || view === "collections" ? collectionId : ""} rowMenu={!phone} onPlaylist={(id) => void openPlaylist(id)} onPlaylistContext={(id, event) => { const collection = namedCollections.find(c => c.id === id); if (collection) playlistActions = { collection, anchor: { x: event.clientX, y: event.clientY } }; }}
+          onCreateSection={createSection} onRenameSection={renameSection} onDeleteSection={deleteSection} onMovePlaylist={movePlaylistToSection} onCreatePlaylist={(sectionId?: string) => void createNewPlaylist(sectionId)} />
         {@render playlistFolders(null)}
         {#snippet phoneSourceGroup(group: (typeof phonePlaylistGroups.groups)[number])}
           <details class="phone-source-group" data-source={group.id} open={group.count > 0} data-fold={`source:${group.id}`} use:foldState={`source:${group.id}`}>
             <summary use:foldHold={openPlaylistFoldMenu}>{group.label}{#if group.count}<small>{group.count}</small>{/if}</summary>
-            {#each group.rows as { id, imported, collection } (id)}
-              {@const title = imported?.title ?? collection?.name ?? ""}
-              {#if shows(title)}{@render playlistRow(id, title, collection?.trackCount ?? 0)}{/if}
-            {/each}
+            <div class="playlist-page-rows">
+              {#each group.rows as { id, imported, collection } (id)}
+                {@const title = !phone && imported ? playlistTitle(sidebarLayout.names?.[id] || imported.title || collection?.name || "Imported playlist", imported.provider) : imported?.title ?? collection?.name ?? ""}
+                {#if shows(title)}{@render playlistRow(id, title, collection?.trackCount ?? 0)}{/if}
+              {/each}
+            </div>
             {#if group.id === "spotify" || group.id === "youtube"}
               {@const source = group.id}
-              <AccountPlaylistSidebar provider={source} enabled={Boolean(sidebarAccountPlaylists?.[source])} {call} importedUrls={browserImports.map(item => item.sourceUrl)} onOpen={url => void openRemotePlaylist(source, url)} />
+              <AccountPlaylistSidebar provider={source} enabled={Boolean(sidebarAccountPlaylists?.[source])} {call} importedUrls={browserImports.map(item => item.sourceUrl)} filter={phone ? undefined : phonePlaylistFilter} onOpen={url => void openRemotePlaylist(source, url)} />
               <button type="button" onclick={() => void browseProviderCharts(source)}>Search {group.label} playlists ↗</button>
             {:else if ["beatport", "traxsource", "shazam", "lastfm", "bandcamp"].includes(group.id)}
               <button type="button" onclick={() => void browseProviderCharts(group.id)}>Browse {group.label} {group.id === "bandcamp" ? "music" : "charts"} ↗</button>
@@ -12572,7 +12610,8 @@ import { radioMarking } from "./lib/radio-marking.svelte";
             fallback={settings.streamingFallbackSources ?? ["youtube", "soundcloud", "bandcamp"]}
             sources={[{id:"youtube",name:"YouTube"},{id:"soundcloud",name:"SoundCloud"},{id:"bandcamp",name:"Bandcamp",canLead:false,note:"Fallback only"},{id:"monochrome",name:"Monochrome",note:"Needs a strong recording match"}]}
             onchange={(primary, enabled, sources) => void saveSourceOrder("streaming", primary, enabled, sources)} />
-          <SettingRow label="Monochrome (lossless)" hint={supports("open_monochrome_verification") ? "Plays Monochrome in lossless quality when available. If Monochrome asks for a quick check, Burrata shows a notice; meanwhile the song plays from your next source." : "Plays Monochrome in lossless quality when available. If Monochrome asks for a quick check, it can only be done in the Burrata desktop app; meanwhile the song plays from your next source."}><input type="checkbox" class="setting-switch" id="monochrome-lossless-setting" aria-label="Monochrome lossless" checked={settings.monochromeLosslessEnabled === true} onchange={(event) => { settings.monochromeLosslessEnabled = event.currentTarget.checked; void saveSettingsFields(["monochromeLosslessEnabled"], "Monochrome lossless preference saved."); }} /></SettingRow>
+          <SettingRow label="Monochrome (lossless)" hint={supports("open_monochrome_verification") ? "Plays Monochrome in lossless quality when available. If Monochrome asks for a quick check, Burrata shows a notice; meanwhile the song plays from your next source." : "Plays Monochrome in lossless quality when available. If Monochrome asks for a quick check, it can only be done in the Burrata desktop app; meanwhile the song plays from your next source."}><input type="checkbox" class="setting-switch" id="monochrome-lossless-setting" aria-label="Monochrome lossless" checked={settings.monochromeLosslessEnabled === true} onchange={(event) => { settings.monochromeLosslessEnabled = event.currentTarget.checked; resetMonochromeNotice(); void saveSettingsFields(["monochromeLosslessEnabled"], "Monochrome lossless preference saved."); }} /></SettingRow>
+          {#if settings.monochromeLosslessEnabled && supports("open_monochrome_verification")}<MonochromeSession {call} revision={monochromeRevision} />{/if}
         </SettingsDisclosure>
         <SettingsDisclosure headingId="audio-quality-settings-title" title="Audio quality">
           <p class="settings-group-hint">What to play when a source offers several qualities. The playing track’s info says when it had to be lower.</p>

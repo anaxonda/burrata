@@ -136,6 +136,8 @@ pub struct WaveformPeak {
 pub struct ObservedWaveform {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub ahead: Option<crate::stream_ahead::Preview>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub ahead_reason: Option<&'static str>,
     pub generation: u64,
     pub duration_seconds: f64,
     pub bins: Vec<Option<WaveformPeak>>,
@@ -1191,6 +1193,7 @@ fn snapshot_waveform(
     };
     Ok(ObservedWaveform {
         ahead: None,
+        ahead_reason: None,
         generation,
         duration_seconds,
         bins,

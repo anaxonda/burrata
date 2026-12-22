@@ -6069,10 +6069,10 @@ fn format_discogs_credits(credits: &[ArtistCredit]) -> String {
             || credit.role.eq_ignore_ascii_case("main")
     });
     let mut name = String::new();
-    let mut join = None;
+    let mut join: Option<&str> = None;
     for credit in main {
         if !name.is_empty() {
-            name.push_str(join.filter(|join| !str::is_empty(join)).unwrap_or(", "));
+            name.push_str(join.filter(|join| !join.is_empty()).unwrap_or(", "));
         }
         name.push_str(&credit.name);
         join = credit.join_phrase.as_deref();

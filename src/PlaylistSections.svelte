@@ -19,6 +19,7 @@
     showUnsorted = true,
     filterActive = false,
     collapseByDefault = false,
+    rowMenu = false,
     assignments,
     collections,
     activeCollectionId,
@@ -35,6 +36,8 @@
     showUnsorted?: boolean;
     filterActive?: boolean;
     collapseByDefault?: boolean;
+    /** A visible ⋯ on each playlist row, opening the same menu as right click. */
+    rowMenu?: boolean;
     assignments: PlaylistSectionAssignments;
     collections: PlaylistCollection[];
     activeCollectionId: string;
@@ -162,6 +165,10 @@
                 <option value="">Unsorted</option>{#each sections as target (target.id)}<option value={target.id}>{target.name}</option>{/each}
               </select>
             </label>
+            {#if rowMenu}
+              <button type="button" class="playlist-row-menu" aria-label={`More actions for ${playlist.name}`} aria-haspopup="dialog" title="More actions"
+                onclick={(event) => { const rect = event.currentTarget.getBoundingClientRect(); onPlaylistContext(playlist.id, new MouseEvent("contextmenu", { clientX: rect.right, clientY: rect.bottom })); }}>⋯</button>
+            {/if}
           </div>
         {:else}
           {#if filterActive}

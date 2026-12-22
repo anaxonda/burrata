@@ -525,7 +525,7 @@ fn ffmpeg_setup_phase_excludes_injected_failed_native_time() {
         48_000,
         2,
         tx,
-        Arc::new(AtomicU64::new(0)),
+        &crate::native_output::DecoderSession::default(),
         Arc::new(AtomicU32::new(0)),
         Arc::new(AtomicU32::new(0)),
         Arc::new(AtomicU64::new(0)),
