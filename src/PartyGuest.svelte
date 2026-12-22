@@ -1,4 +1,5 @@
 <script lang="ts">
+  import "./guest-tokens.css";
   import { playable } from "./lib/api";
   import QueueRow from "./QueueRow.svelte";
   import SearchPanel, { type SearchPage, type Source } from "./SearchPanel.svelte";
@@ -226,12 +227,6 @@
 
 <style>
   .party-guest { position: fixed; inset: 0; display: flex; flex-direction: column; box-sizing: border-box; max-width: 32rem; margin: 0 auto; color: var(--text); background: var(--base); }
-  /* This page is not inside .app-shell, which defines the theme tokens the shared search panel and controls use. */
-  .party-guest {
-    --base: #101412; --surface: #191e1b; --raised: #202723; --line: #2c352f; --text: #e5ebe7; --muted: #94a399; --accent: #b8ec8c; --accent-ink: #10140f; --danger: #f08a78; --party: #e879f9;
-    --button-radius: 8px; --button-fill: color-mix(in srgb, var(--raised) 88%, var(--text));
-    color-scheme: dark;
-  }
   header { display: flex; flex-wrap: wrap; gap: 0.25rem 0.75rem; align-items: baseline; justify-content: space-between; padding: calc(0.75rem + var(--sai-top)) 1rem 0.25rem; }
   h1 { min-width: 0; margin: 0; overflow-wrap: anywhere; color: var(--party); font-size: 1.3rem; }
   h2 { margin: 0 0 0.4rem; font-size: 1rem; }
@@ -253,11 +248,6 @@
   .tabs button { min-height: 56px; border: 0; border-radius: 0; background: transparent; color: inherit; opacity: 0.7; font-weight: 600; }
   .tabs button.active { color: var(--party); opacity: 1; box-shadow: inset 0 2px 0 var(--party); }
   button { min-height: 2.4rem; }
-  @media (prefers-color-scheme: light) {
-    .party-guest { --base: #f6f8f4; --surface: #fff; --raised: #eaf0e6; --line: #d9e0d5; --text: #233229; --muted: #617265; --accent: #42792e; --accent-ink: #ffffff; --danger: #a62c29; --party: #a21caf; color-scheme: light; }
-    /* The margins beside the column on a wide window. */
-    :global(body:has(.party-guest)) { background: #f6f8f4; }
-  }
   button.who { background: transparent; border: 0; padding: 4px 6px; font: inherit; color: inherit; cursor: pointer; text-decoration: underline dotted; text-underline-offset: 3px; }
   .who-edit { display: flex; flex: 1 0 100%; gap: 6px; align-items: center; }
   .who-edit input { flex: 1; min-width: 0; }

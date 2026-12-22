@@ -1,4 +1,5 @@
 <script lang="ts">
+  import "./guest-tokens.css";
   import { fetchStatus, logoutBrowser, pairBrowser, WebCallError, type WebSession } from "./lib/http-transport";
   import { deviceNameFromUserAgent } from "./lib/device-name";
   import { markPartyJoined, partyClientId, partyCodeFromHash, savePartyName, savedPartyName, wasInParty, forgetLastParty, lastParty, partyPlaylistText } from "./lib/party";
@@ -243,14 +244,7 @@
 {/if}
 
 <style>
-  /* The pairing page is not inside .app-shell, which defines the theme tokens the shared button styles use. */
-  .pair-browser {
-    --raised: #202723; --text: #e5ebe7; --line: #2c352f; --accent: #b8ec8c; --accent-ink: #10140f;
-    --button-radius: 8px; --button-min-height: 40px; --button-fill: color-mix(in srgb, var(--raised) 88%, var(--text));
-  }
-  @media (prefers-color-scheme: light) {
-    .pair-browser { --raised: #eaf0e6; --text: #233229; --line: #d9e0d5; --accent: #42792e; --accent-ink: #ffffff; }
-  }
+  .pair-browser { --button-min-height: 40px; }
   /* The one column and the fields may shrink below an input's natural width, so narrow phones never overflow. */
   .pair-browser { max-width: 28rem; margin: 10vh auto; padding: 1.5rem; display: grid; grid-template-columns: minmax(0, 1fr); gap: 1rem; }
   label { min-width: 0; }

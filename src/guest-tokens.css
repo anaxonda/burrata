@@ -1,0 +1,12 @@
+/* The pages a browser sees before and after joining (PairBrowser, PartyGuest) are not inside .app-shell, which defines
+   the theme tokens the shared controls use. They follow the system theme. */
+.pair-browser, .party-guest {
+  --base: #101412; --surface: #191e1b; --raised: #202723; --line: #2c352f; --text: #e5ebe7; --muted: #94a399; --accent: #b8ec8c; --accent-ink: #10140f; --danger: #f08a78; --party: #e879f9;
+  --button-radius: 8px; --button-fill: color-mix(in srgb, var(--raised) 88%, var(--text));
+  color: var(--text); color-scheme: dark;
+}
+@media (prefers-color-scheme: light) {
+  .pair-browser, .party-guest { --base: #f6f8f4; --surface: #ffffff; --raised: #eaf0e6; --line: #d9e0d5; --text: #233229; --muted: #617265; --accent: #42792e; --accent-ink: #ffffff; --danger: #a62c29; --party: #a21caf; color-scheme: light; }
+  /* The page behind the column. */
+  :root:has(.pair-browser, .party-guest), :root:has(.pair-browser, .party-guest) body { color: #233229; background: #f6f8f4; }
+}
