@@ -1454,10 +1454,17 @@ fn run_worker(
                 level,
             }) => {
                 if let (Some(current), Some(device)) = (player.as_ref(), sink.as_ref()) {
-                    if calibration.is_none()
+                    // Another round of the same measurement replaces the signal
+                    // while the music stays held.
+                    if calibration
+                        .as_ref()
+                        .is_none_or(|c| c.lifetime.ptr_eq(&lifetime))
                         && lifetime.strong_count() > 0
                         && current.active_generation.load(Ordering::Acquire) == generation
                     {
+                        if let Some(previous) = calibration.take() {
+                            previous.signal.stop();
+                        }
                         calibration = Some(Calibration::begin(
                             &current.player,
                             device.mixer(),

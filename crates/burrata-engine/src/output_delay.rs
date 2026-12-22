@@ -10,6 +10,7 @@
 //! while a measurement runs and nothing it hears is stored or sent.
 
 use serde_json::{json, Map, Value};
+use std::time::{Duration, Instant};
 
 /// Correlation sample rate. Speech/music energy that survives a speaker and
 /// a room is well below 4 kHz, and 8 kHz keeps the FFT small.
@@ -22,6 +23,17 @@ pub const MEASURE_SECONDS: f64 = 8.0;
 pub const REFERENCE_SECONDS: f64 = MEASURE_SECONDS + MAX_DELAY_SECONDS;
 /// Smallest (peak - mean) / stddev of the correlation that counts as a match.
 pub const MIN_CONFIDENCE: f64 = 7.0;
+/// Microphone tail left out of a music measurement, so the reference (which
+/// runs ahead of the clock by up to one device buffer) still reaches past it.
+const MUSIC_MIC_TRIM_SECONDS: f64 = 1.0;
+/// Recording length of one test-signal round: both sweeps plus the search window.
+const SIGNAL_SECONDS: f64 = 7.5;
+/// Test-signal rounds at most; two of them must agree.
+const SIGNAL_ROUNDS: usize = 3;
+const AGREEMENT_MS: f64 = 30.0;
+/// How far below the compensated buffer a raw delay may still be real.
+const FLOOR_TOLERANCE_MS: f64 = 100.0;
+const INCONSISTENT_MESSAGE: &str = "Inconsistent delays — keep the microphone still and try again";
 pub const MANUAL_LIMIT_MS: i64 = 2000;
 pub const WEAK_MESSAGE: &str = "Too quiet or too noisy — try again";
 
@@ -218,12 +230,80 @@ pub fn estimate_signal(mic: &[f32]) -> Result<DelayEstimate, String> {
     let a = measure(0)?;
     let b = measure(n)?;
     if (a.delay_ms - b.delay_ms).abs() > 20.0 {
-        return Err("Inconsistent delays — keep the microphone still and try again".into());
+        return Err(INCONSISTENT_MESSAGE.into());
     }
     Ok(DelayEstimate {
         delay_ms: (a.delay_ms + b.delay_ms) / 2.0,
         confidence: a.confidence.min(b.confidence),
     })
+}
+
+/// Delay of a microphone recording that began at `mic_origin` behind the
+/// mixer's PCM, whose final sample is due at `pcm_end`.
+fn estimate_music(
+    pcm: &[f32],
+    rate: u32,
+    channels: u16,
+    pcm_end: Instant,
+    mic: &[f32],
+    mic_rate: u32,
+    mic_origin: Instant,
+) -> Result<DelayEstimate, String> {
+    let fs = f64::from(CORRELATION_RATE);
+    let reference = to_mono_8k(pcm, rate, channels);
+    let mic = to_mono_8k(mic, mic_rate, 1);
+    let kept = mic
+        .len()
+        .saturating_sub((MUSIC_MIC_TRIM_SECONDS * fs) as usize);
+    let mic_end = mic_origin + Duration::from_secs_f64(kept as f64 / fs);
+    // Samples of the reference due after the microphone stopped.
+    let ahead = (pcm_end.saturating_duration_since(mic_end).as_secs_f64() * fs).round() as usize;
+    let behind = (mic_end.saturating_duration_since(pcm_end).as_secs_f64() * fs).round() as usize;
+    if ahead as f64 > 2.0 * fs || behind >= kept {
+        return Err("Playback changed during the measurement — try again".into());
+    }
+    estimate_delay(
+        &reference[..reference.len().saturating_sub(ahead)],
+        &mic[..kept - behind],
+    )
+    .map_err(|e| e.message())
+}
+
+/// Less than the engine already subtracts cannot be a real delay. A wired
+/// speaker's near-zero stays valid: its raw delay is about the buffer itself.
+fn plausible(estimate: &DelayEstimate, compensated_ms: f64) -> bool {
+    estimate.delay_ms >= compensated_ms - FLOOR_TOLERANCE_MS
+}
+
+/// What the test-signal rounds so far say. `None` asks for another round.
+fn settle(
+    rounds: &[Result<DelayEstimate, String>],
+    compensated_ms: f64,
+) -> Option<Result<DelayEstimate, String>> {
+    let good: Vec<&DelayEstimate> = rounds
+        .iter()
+        .filter_map(|r| r.as_ref().ok())
+        .filter(|e| plausible(e, compensated_ms))
+        .collect();
+    for (i, a) in good.iter().enumerate() {
+        if let Some(b) = good[i + 1..]
+            .iter()
+            .find(|b| (a.delay_ms - b.delay_ms).abs() <= AGREEMENT_MS)
+        {
+            return Some(Ok(DelayEstimate {
+                delay_ms: (a.delay_ms + b.delay_ms) / 2.0,
+                confidence: a.confidence.min(b.confidence),
+            }));
+        }
+    }
+    if rounds.len() < SIGNAL_ROUNDS && good.len() + SIGNAL_ROUNDS - rounds.len() >= 2 {
+        return None;
+    }
+    let error = match rounds.last() {
+        Some(Err(message)) if rounds.iter().all(|r| r.is_err()) => message.clone(),
+        _ => INCONSISTENT_MESSAGE.into(),
+    };
+    Some(Err(error))
 }
 
 fn correlate(reference: &[f32], mic: &[f32], signal: bool) -> Result<DelayEstimate, DelayError> {
@@ -485,7 +565,6 @@ pub fn current_device() -> Option<OutputDevice> {
         use std::{
             io::Read,
             process::{Command, Stdio},
-            time::{Duration, Instant},
         };
         // One probe at a time: a hung audio service must not collect a blocked process per refresh.
         static PROBE: std::sync::Mutex<()> = std::sync::Mutex::new(());
@@ -674,7 +753,6 @@ pub(crate) fn measure_native(
         .map_err(|_| "Already measuring output delay")?;
     let started = std::time::Instant::now();
     let lifetime = Arc::new(());
-    let onset = Arc::new(std::sync::OnceLock::new());
     let signal_level = if signal {
         tap.capture_pcm(generation, 2.0)
             .map(|(_, _, pcm)| (level(&pcm) as f32 / 0.08).min(1.0))
@@ -682,36 +760,56 @@ pub(crate) fn measure_native(
     } else {
         0.0
     };
-    let (mic_rate, mic, origin) = record_microphone(MEASURE_SECONDS, || {
-        if signal {
-            output.send(OutputCommand::Calibrate {
-                generation,
-                lifetime: Arc::downgrade(&lifetime),
-                onset: onset.clone(),
-                level: signal_level,
-            })?;
-        }
-        Ok(())
-    })?;
-    drop(lifetime);
-    let cpu_started = std::time::Instant::now();
-    let mic_level = level(&mic);
+    let mut mic_level = 0.0;
+    let mut cpu_ms = 0.0;
     let estimate = if signal {
-        let start = onset
-            .get()
-            .ok_or("No test signal played — load a track on this output first")?;
-        let offset = (start.saturating_duration_since(origin).as_secs_f64() * mic_rate as f64)
-            .round() as usize;
-        let samples = mic
-            .get(offset..)
-            .ok_or("The output started too late — try again")?;
-        estimate_signal(&to_mono_8k(samples, mic_rate, 1))
+        let mut rounds = Vec::new();
+        loop {
+            let onset = Arc::new(std::sync::OnceLock::new());
+            let (mic_rate, mic, origin) = record_microphone(SIGNAL_SECONDS, || {
+                output.send(OutputCommand::Calibrate {
+                    generation,
+                    lifetime: Arc::downgrade(&lifetime),
+                    onset: onset.clone(),
+                    level: signal_level,
+                })
+            })?;
+            let cpu_started = std::time::Instant::now();
+            mic_level = level(&mic);
+            rounds.push((|| {
+                let start: &Instant = onset
+                    .get()
+                    .ok_or("No test signal played — load a track on this output first")?;
+                let offset = (start.saturating_duration_since(origin).as_secs_f64()
+                    * mic_rate as f64)
+                    .round() as usize;
+                let samples = mic
+                    .get(offset..)
+                    .ok_or("The output started too late — try again")?;
+                estimate_signal(&to_mono_8k(samples, mic_rate, 1))
+            })());
+            cpu_ms += cpu_started.elapsed().as_secs_f64() * 1000.0;
+            if let Some(settled) = settle(&rounds, compensated_ms) {
+                break settled;
+            }
+        }
     } else {
-        let (rate, channels, pcm) = tap.capture_pcm(generation, REFERENCE_SECONDS)?;
-        let reference = to_mono_8k(&pcm, rate, channels);
-        estimate_delay(&reference, &to_mono_8k(&mic, mic_rate, 1)).map_err(|e| e.message())
+        let (mic_rate, mic, origin) = record_microphone(MEASURE_SECONDS, || Ok(()))?;
+        let cpu_started = std::time::Instant::now();
+        mic_level = level(&mic);
+        let (rate, channels, pcm, pcm_end) =
+            tap.capture_pcm_timed(generation, REFERENCE_SECONDS)?;
+        let estimate = estimate_music(&pcm, rate, channels, pcm_end, &mic, mic_rate, origin)
+            .and_then(|e| {
+                plausible(&e, compensated_ms)
+                    .then_some(e)
+                    .ok_or_else(|| INCONSISTENT_MESSAGE.to_owned())
+            });
+        cpu_ms = cpu_started.elapsed().as_secs_f64() * 1000.0;
+        estimate
     };
-    let cpu_ms = cpu_started.elapsed().as_secs_f64() * 1000.0;
+    // The music stays held until every round is done.
+    drop(lifetime);
     let wall_s = started.elapsed().as_secs_f64();
     let estimate = estimate?;
     let reported = (estimate.delay_ms - compensated_ms).max(0.0);
@@ -840,6 +938,117 @@ mod tests {
         mic[13600..25600].copy_from_slice(&signal[12000..]);
         assert!(estimate_signal(&mic).unwrap_err().contains("Inconsistent"));
         assert!(estimate_signal(&song(8.0, 44)).is_err());
+    }
+
+    /// The mixer as the tap sees it: a whole device buffer is taken at once,
+    /// each time the callback runs, and the music measurement asks for the
+    /// reference some way into one of those periods.
+    fn music_through_bursts(delay_s: f64, frames: usize, phase: f64, noise: f64) -> f64 {
+        let rate = 48_000u32;
+        let buffer_s = frames as f64 / f64::from(rate);
+        let music = to_mono_8k_up(&song(32.0, 7));
+        let tap = crate::pcm_tap::PcmTap::new();
+        let mut writer = tap.writer(1, rate, 1);
+        let origin = Instant::now();
+        let at = |seconds: f64| origin + Duration::from_secs_f64(seconds);
+        // Callback `k` runs at `k * buffer_s` and takes the next buffer.
+        let mic_start = 10.0 + phase * buffer_s;
+        let mic_stop = mic_start + MEASURE_SECONDS;
+        let snapshot = mic_stop + 0.04;
+        let mut k = 0usize;
+        while k as f64 * buffer_s <= snapshot {
+            for (i, sample) in music[k * frames..(k + 1) * frames].iter().enumerate() {
+                writer.push_at(*sample, at(k as f64 * buffer_s + 0.001 + i as f64 * 1e-8));
+            }
+            // Let the tap worker keep up, as it does in real time.
+            tap.capture_pcm(1, 3.0).ok();
+            k += 1;
+        }
+        let (r, c, pcm, end) = tap.capture_pcm_timed(1, REFERENCE_SECONDS).unwrap();
+        let mic_rate = 8_000u32;
+        let mut state = 99u64;
+        // What is audible at time t left the mixer `delay_s` earlier.
+        let mic: Vec<f32> = (0..(MEASURE_SECONDS * f64::from(mic_rate)) as usize)
+            .map(|i| {
+                state = state
+                    .wrapping_mul(6364136223846793005)
+                    .wrapping_add(1442695040888963407);
+                let n = ((state >> 33) as f64 / (1u64 << 31) as f64) * 2.0 - 1.0;
+                let heard = mic_start + i as f64 / f64::from(mic_rate) - delay_s;
+                0.3 * music[(heard * f64::from(rate)) as usize] + (n * noise) as f32
+            })
+            .collect();
+        estimate_music(&pcm, r, c, end, &mic, mic_rate, at(mic_start))
+            .unwrap_or_else(|e| panic!("{delay_s} {frames} {phase}: {e}"))
+            .delay_ms
+    }
+
+    fn to_mono_8k_up(samples: &[f32]) -> Vec<f32> {
+        samples.iter().flat_map(|v| [*v; 6]).collect()
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn music_measurement_is_unaffected_by_device_buffer_bursts() {
+        let mut worst = 0.0f64;
+        for delay in [0.15, 0.5, 1.0, 2.0, 2.5] {
+            for (frames, phase) in [(16_384, 0.05), (16_384, 0.5), (16_384, 0.95), (1024, 0.5)] {
+                let measured = music_through_bursts(delay, frames, phase, 0.05);
+                let error = measured - delay * 1000.0;
+                println!("music delay {delay} buffer {frames} phase {phase}: {error:+.1} ms");
+                worst = worst.max(error.abs());
+            }
+        }
+        assert!(worst < 50.0, "worst error {worst:.1} ms");
+    }
+
+    fn round(delay_ms: f64) -> Result<DelayEstimate, String> {
+        Ok(DelayEstimate {
+            delay_ms,
+            confidence: 20.0,
+        })
+    }
+
+    #[test]
+    fn test_signal_needs_two_rounds_that_agree() {
+        assert_eq!(settle(&[round(2010.0)], 0.0), None);
+        let agreed = settle(&[round(2010.0), round(2030.0)], 0.0).unwrap();
+        assert_eq!(agreed.unwrap().delay_ms, 2020.0);
+        // One bad round is outvoted by the third.
+        let split = [round(1800.0), round(2010.0)];
+        assert_eq!(settle(&split, 0.0), None);
+        let third = [round(1800.0), round(2010.0), round(2012.0)];
+        assert_eq!(settle(&third, 0.0).unwrap().unwrap().delay_ms, 2011.0);
+        let never = [round(1800.0), round(2010.0), round(900.0)];
+        assert!(settle(&never, 0.0)
+            .unwrap()
+            .unwrap_err()
+            .contains("Inconsistent"));
+    }
+
+    #[test]
+    fn test_signal_reports_missing_signal() {
+        let silent = || Err::<DelayEstimate, _>("No test signal heard".to_owned());
+        assert_eq!(settle(&[silent()], 0.0), None);
+        let error = settle(&[silent(), silent()], 0.0).unwrap().unwrap_err();
+        assert_eq!(error, "No test signal heard");
+        // A round lost among good ones does not fail the measurement.
+        let rounds = [round(500.0), silent(), round(505.0)];
+        assert!(settle(&rounds, 0.0).unwrap().is_ok());
+    }
+
+    #[test]
+    fn near_zero_is_valid_but_less_than_the_buffer_is_not() {
+        // Wired speaker: nothing to compensate, or a raw delay about the buffer.
+        for (raw, compensated) in [(2.0, 0.0), (371.0, 372.0), (330.0, 372.0)] {
+            assert!(settle(&[round(raw), round(raw)], compensated)
+                .unwrap()
+                .is_ok());
+        }
+        // The delay changed under the measurement: 77 ms raw, 372 ms buffer.
+        let error = settle(&[round(77.0), round(77.0)], 372.0)
+            .unwrap()
+            .unwrap_err();
+        assert!(error.contains("Inconsistent"));
     }
 
     #[test]
