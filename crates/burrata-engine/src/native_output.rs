@@ -6568,7 +6568,11 @@ esac
         );
         let (events, _rx) = tokio::sync::mpsc::unbounded_channel();
         let session = Arc::new(DecoderSession::default());
-        // Tests run in parallel: one that finishes must not withdraw another's demand.
+        // The app runs one look-ahead analysis at a time, so these take turns;
+        // otherwise the last in line would run out of its time limit.
+        static TURN: std::sync::Mutex<()> = std::sync::Mutex::new(());
+        let _turn = TURN.lock().unwrap_or_else(|e| e.into_inner());
+        // One that finishes must not withdraw another's demand.
         let demand = format!("ahead-test-{aac}-{seek}-{position}");
         fn usage(who: libc::c_int) -> (f64, i64) {
             let mut usage = std::mem::MaybeUninit::<libc::rusage>::uninit();
