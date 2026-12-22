@@ -163,6 +163,11 @@ export class HttpTransport implements Transport {
     this.playback = backend;
   }
 
+  /** Ask the daemon where this browser's session stands (null: it has ended). */
+  probeSession(): Promise<WebSession | null> {
+    return fetchSession(this.base, this.fetchImpl);
+  }
+
   /** Mint signed stream/download URLs for a track (`<audio src>` cannot send headers). */
   async signStream(
     trackId: string,

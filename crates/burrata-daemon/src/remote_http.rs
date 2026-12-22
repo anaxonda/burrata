@@ -799,6 +799,30 @@ async fn gated_call(
             call.name.as_str(),
             "preview_portable_playlist_export" | "render_portable_playlist_export"
         );
+    // A shared track keeps the lyrics stored with the host's file. Every other
+    // track gets public lyrics only (the dispatch below, which drops the id).
+    // Online ids are excluded: a guest can put any of them in its own host
+    // playlist, which would tell it whether the host has the file.
+    if let Some(perms) = guest_perms
+        .as_ref()
+        .filter(|_| call.name == "get_lyrics" && !dry_run)
+    {
+        if let Some(id) = call.arguments["visibleTrack"]["trackId"]
+            .as_str()
+            .filter(|id| id.len() <= 2000 && !crate::guest_access::is_online_stream_id(id))
+        {
+            let ctx = &state.service.ctx;
+            if crate::stream::guest_has_shared_listing(ctx, perms, id).await {
+                if let Some(lyrics) = burrata_providers::lyrics::stored_lyrics(&ctx.store, id).await
+                {
+                    if state.devices.guest_permissions(&device.id).as_ref() == Some(perms) {
+                        return serde_json::to_value(lyrics)
+                            .map_err(|_| CommandError::failed("Lyrics could not be read"));
+                    }
+                }
+            }
+        }
+    }
     let request = |dry_run: bool| Request {
         name: call.name.clone(),
         arguments: if guest_perms.is_some() {

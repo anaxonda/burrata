@@ -282,6 +282,7 @@ import { ObservedWaveformCache, prepareObservedWaveformBinding, type PreparedObs
   import { takeBootAddress } from "./lib/boot-address";
   import { createReachabilityMonitor, REACHABILITY_EVENT } from "./lib/server-reachability";
   import { fetchStatus, SHARING_CLOSED_TEXT } from "./lib/http-transport";
+  import { HOST_BUSY_TEXT } from "./lib/web-playback";
   import { fullscreenOffer, readFullscreenEnvironment, toggleDocumentFullscreen } from "./lib/web-fullscreen";
   import { isIosDevice, isStandalone } from "./lib/install-app";
   import SettingsIcon from "./SettingsIcon.svelte";
@@ -6570,6 +6571,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
     return failure && (!failure.trackId || failure.trackId === playingTrack?.id) ? failure : null;
   });
   const playbackTerminalMessage = $derived.by(() => {
+    if (nativeSnapshot?.playerMessage === HOST_BUSY_TEXT) return HOST_BUSY_TEXT;
     const failure = currentPlaybackSourceFailure;
     if (!failure && (!playingTrack || !exactYouTubeMusicTrack(playingTrack))) return "";
     return safeNativeFailurePart(failure?.terminalMessage ?? failure?.reason ?? nativeSnapshot?.playerMessage, "");
@@ -6612,7 +6614,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
   const playerStatusMessage = $derived.by(() => {
       if (pendingTrackResolution && !bufferingAudio) return "Finding audio…";
       switch (nativeSnapshot?.status) {
-        case "failed": return "Playback unavailable";
+        case "failed": return nativeSnapshot.playerMessage === HOST_BUSY_TEXT ? HOST_BUSY_TEXT : "Playback unavailable";
         case "buffering": return "Buffering…";
         case "resolving": return "Finding audio…";
         case "paused": return "Paused";

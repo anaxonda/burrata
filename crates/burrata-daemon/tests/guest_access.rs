@@ -1382,3 +1382,85 @@ async fn lan_guest_listener_follows_code_changes_and_audits_attempts() {
     }
     daemon.shutdown().await;
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_shared_track_keeps_its_stored_lyrics_and_no_other_track_does() {
+    let dir = tempfile::tempdir().unwrap();
+    let source = host_services(&dir.path().join("src")).await;
+    let share_dir = dir.path().join("share");
+    let mut managed = config(&share_dir);
+    managed.remote_manage = true;
+    let host = start_embedded(source.service.ctx.clone(), source.bus.clone(), managed)
+        .await
+        .unwrap();
+    let net = Net {
+        host: &host,
+        http: client(&share_dir),
+    };
+    let owner = owner_token(&host, &net.http).await;
+    let files = dir.path().canonicalize().unwrap();
+    let [shared, hidden] = ["shared", "hidden"].map(|name| {
+        let id = seed(&source, &files, name, false);
+        let path = files.join(format!("{name}.wav"));
+        std::fs::write(
+            files.join(format!("{name}.lrc")),
+            "[00:00.10]Words of the host\n",
+        )
+        .unwrap();
+        let store = &source.service.ctx.store;
+        let mut asset = store
+            .get_asset_by_path(&path.to_string_lossy())
+            .unwrap()
+            .unwrap();
+        asset.hash = burrata_providers::media::hash_file(&path).unwrap();
+        store.save_asset(&asset).unwrap();
+        id
+    });
+    let created = net
+        .owner(&owner, "create_playlist", json!({"name":"Shared"}))
+        .await;
+    let playlist = result(&created)["playlistId"].as_str().unwrap();
+    result(
+        &net.owner(
+            &owner,
+            "add_tracks_to_playlist",
+            json!({"playlistId":playlist,"trackIds":[&shared]}),
+        )
+        .await,
+    );
+    result(
+        &net.owner(
+            &owner,
+            "set_guest_access",
+            json!({"permissions":{
+                "searchOnline":true,
+                "libraryAccess":{"playlists":{"mode":"selected","playlists":[playlist]}}
+            }}),
+        )
+        .await,
+    );
+    let invite = host
+        .invite(InviteRequest {
+            role: Role::Guest,
+            ttl: None,
+            network_wide: None,
+        })
+        .unwrap();
+    let (status, _, cookie) = net
+        .join(invite["code"].as_str().unwrap(), "Lyrics Guest", "web")
+        .await;
+    assert_eq!(status, 200);
+    // A duration of zero stops the public lookup before any network request.
+    let ask = |id: &str| {
+        json!({"visibleTrack":{
+            "trackId":id,"trackName":"Fixture shared","artistName":"Fixture Artist",
+            "durationSeconds":0.0
+        }})
+    };
+    let (_, lyrics) = net.cookie_call(&cookie, "get_lyrics", ask(&shared)).await;
+    assert_eq!(result(&lyrics)["provider"], "localLrc", "{lyrics}");
+    assert!(result(&lyrics).to_string().contains("Words of the host"));
+    let (_, other) = net.cookie_call(&cookie, "get_lyrics", ask(&hidden)).await;
+    assert!(!other.to_string().contains("Words of the host"), "{other}");
+    assert_eq!(result(&other)["status"], "invalidRequest");
+}

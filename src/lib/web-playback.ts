@@ -56,6 +56,10 @@ const SIGN_REFRESH_MARGIN_MS = 5 * 60_000;
 const SIGNED_CACHE_LIMIT = 32;
 const PLAYED_AFTER_SECONDS = 5;
 const SESSION_POSITION_INTERVAL_MS = 5_000;
+/** The server runs few conversions at once: a play that finds none free waits this often, then says so. */
+export const BUSY_RETRY_MS = 2_000;
+const BUSY_RETRIES = 4;
+export const HOST_BUSY_TEXT = "The host is busy. Try again in a moment.";
 
 const clampVolume = (value: number) => (Number.isFinite(value) ? Math.min(1, Math.max(0, value)) : 1);
 
@@ -96,6 +100,8 @@ export class WebPlaybackBackend implements PlaybackBackend {
   private played = new Set<string>();
   private history: string[] = [];
   private plannedNext: string | null = null;
+  private busyRetries = 0;
+  private recovering = "";
   private consecutiveFailures = 0;
   private recordedGeneration = -1;
   private lastSessionEmit = 0;
@@ -596,9 +602,13 @@ export class WebPlaybackBackend implements PlaybackBackend {
       this.consecutiveFailures = 0;
       this.paused = false;
       this.setStatus("playing");
+      if (this.busyRetries) { this.busyRetries = 0; this.planNext(); }
     });
     audio.addEventListener("error", () => {
-      if (slot === this.current && slot.entryId) void this.onFailure("The audio could not be played.");
+      if (!slot.entryId) return;
+      // A failed preload is dropped, so the handover loads it afresh.
+      if (slot !== this.current) this.release(slot);
+      else void this.onAudioError(slot);
     });
     return slot;
   }
@@ -697,7 +707,8 @@ export class WebPlaybackBackend implements PlaybackBackend {
   }
 
   private async preloadNext(): Promise<void> {
-    if (this.disposed) return;
+    // A preload would compete for the conversion the current track is waiting for.
+    if (this.disposed || this.busyRetries) return;
     const planned = this.plannedNext;
     if (!planned || planned === this.entryIds[this.index] || this.standby.entryId === planned) return;
     const index = this.entryIds.indexOf(planned);
@@ -723,6 +734,7 @@ export class WebPlaybackBackend implements PlaybackBackend {
     this.seekSerial = 0;
     this.naturalQueueEnd = false;
     this.message = "";
+    this.busyRetries = 0;
     this.lastPosition = options.position;
     this.status = "resolving";
     this.paused = !options.autoplay;
@@ -772,8 +784,61 @@ export class WebPlaybackBackend implements PlaybackBackend {
         return;
       }
       if (!(failure instanceof DOMException && failure.name === "AbortError")) {
-        await this.onFailure("The audio could not be played.");
+        await this.onAudioError(slot);
       }
+    }
+  }
+
+  /**
+   * `<audio>` hides the HTTP status, so ask again before giving up on a converted stream that never
+   * started: a server with no free conversion (503) is worth a short wait, not a skipped track.
+   */
+  private async onAudioError(slot: Slot): Promise<void> {
+    const src = slot.audio.src, entryId = slot.entryId, generation = this.generation;
+    const attempt = `${generation} ${src}`;
+    // The element's error event and the rejected play() report the same failure.
+    if (this.recovering === attempt) return;
+    this.recovering = attempt;
+    const stale = () => this.disposed || generation !== this.generation || slot !== this.current || slot.entryId !== entryId || slot.audio.src !== src;
+    try {
+      const status = slot.info?.transcoded && !(slot.audio.currentTime > 0) ? await this.streamStatus(src) : 0;
+      if (stale()) return;
+      const busy = status === 503;
+      // A conversion may have come free between the failure and the question: one more try.
+      if (busy ? this.busyRetries < BUSY_RETRIES : status === 200 && !this.busyRetries) {
+        this.busyRetries++;
+        if (!this.paused) this.setStatus("buffering");
+        await new Promise((resolve) => setTimeout(resolve, BUSY_RETRY_MS));
+        if (stale()) return;
+        this.recovering = "";
+        slot.audio.src = src;
+        if (!this.paused) await this.play(slot, generation);
+        return;
+      }
+      if (!busy) {
+        await this.onFailure("The audio could not be played.");
+        return;
+      }
+      // Every other track would meet the same server: stay here, and ask afresh on the next play.
+      this.lastPosition = this.position();
+      this.release(slot);
+      this.message = HOST_BUSY_TEXT;
+      this.paused = true;
+      this.status = "failed";
+      this.publish();
+    } finally {
+      if (this.recovering === attempt) this.recovering = "";
+    }
+  }
+
+  private async streamStatus(url: string): Promise<number> {
+    const abort = new AbortController();
+    try {
+      return (await this.fetchImpl(url, { signal: abort.signal })).status;
+    } catch {
+      return 0;
+    } finally {
+      abort.abort(); // only the status matters
     }
   }
 

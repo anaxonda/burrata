@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import type { NativePlaybackSnapshot, Track } from "./types";
-import { WebPlaybackBackend, wantsAac, type WebPlaybackDeps } from "./web-playback";
+import { BUSY_RETRY_MS, HOST_BUSY_TEXT, WebPlaybackBackend, wantsAac, type WebPlaybackDeps } from "./web-playback";
 
 class FakeAudio {
   src = "";
@@ -372,5 +372,62 @@ describe("WebPlaybackBackend", () => {
     audios[0].fire("timeupdate");
     expect(positions[0]).toMatchObject({ position: 3, generation: backend.snapshot().generation });
     expect(states[states.length - 1].revision).toBeGreaterThan(states[0].revision);
+  });
+});
+
+describe("a server with no free conversion", () => {
+  function busySetup(answer: () => number) {
+    const audios: FakeAudio[] = [];
+    const backend = new WebPlaybackBackend({
+      signStream: async (id: string) => ({ url: `/v1/stream/${id}?sig=s`, downloadUrl: `/d/${id}`, expiresInSeconds: 3600, info: { transcoded: true, duration: 100, mimeType: "audio/webm" } }),
+      createAudio: () => { const audio = new FakeAudio(); audios.push(audio); return audio as unknown as HTMLAudioElement; },
+      fetch: (async () => new Response(null, { status: answer() })) as unknown as typeof fetch,
+      mediaSession: null,
+    });
+    return { backend, audios };
+  }
+  const tracks = [track("a"), track("b")];
+
+  it("waits for it and plays the same track", async () => {
+    vi.useFakeTimers();
+    const { backend, audios } = busySetup(() => 503);
+    await backend.command({ action: "play", tracks, index: 0 });
+    const current = audios[0];
+    current.fire("error");
+    await vi.advanceTimersByTimeAsync(0);
+    expect(backend.snapshot()).toMatchObject({ status: "buffering", trackId: "a" });
+    await vi.advanceTimersByTimeAsync(BUSY_RETRY_MS);
+    expect(current.src).toBe("/v1/stream/a?sig=s");
+    expect(backend.snapshot()).toMatchObject({ status: "playing", trackId: "a" });
+    backend.dispose();
+    vi.useRealTimers();
+  });
+
+  it("says the host is busy after a few tries, skips nothing, and plays on the next press", async () => {
+    vi.useFakeTimers();
+    let asked = 0;
+    const { backend, audios } = busySetup(() => { asked++; return 503; });
+    await backend.command({ action: "play", tracks, index: 0 });
+    let failing = true;
+    const current = audios[0];
+    current.play = async function (this: FakeAudio) { if (failing) { this.fire("error"); throw new DOMException("no", "NotSupportedError"); } this.paused = false; this.fire("playing"); };
+    current.fire("error");
+    await vi.advanceTimersByTimeAsync(BUSY_RETRY_MS * 10);
+    expect(asked).toBe(5);
+    expect(backend.snapshot()).toMatchObject({ status: "failed", paused: true, trackId: "a", playerMessage: HOST_BUSY_TEXT });
+    failing = false;
+    await backend.command({ action: "resume" });
+    expect(backend.snapshot()).toMatchObject({ status: "playing", trackId: "a" });
+    backend.dispose();
+    vi.useRealTimers();
+  });
+
+  it("still skips a track that fails for another reason", async () => {
+    const { backend, audios } = busySetup(() => 502);
+    await backend.command({ action: "play", tracks, index: 0 });
+    audios[0].fire("error");
+    await settle();
+    expect(backend.snapshot().trackId).toBe("b");
+    backend.dispose();
   });
 });

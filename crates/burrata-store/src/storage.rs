@@ -754,6 +754,23 @@ pub async fn with_read_only_catalog_request<T>(request: impl std::future::Future
 }
 
 type Result<T> = std::result::Result<T, String>;
+
+const GUEST_CATALOG_TRACKS: &str = "guest.public-catalog-track.v1";
+const GUEST_CATALOG_TTL: u64 = 365 * 24 * 60 * 60;
+
+/// The `catalog:` id forms public album pages hand out (MusicBrainz, Discogs,
+/// Monochrome). Bandcamp and YouTube Music album pages use their provider ids.
+pub fn guest_catalog_id(id: &str) -> bool {
+    id.len() <= 2000
+        && !id.chars().any(char::is_control)
+        && id
+            .strip_prefix("catalog:")
+            .and_then(|rest| rest.split_once(':'))
+            .is_some_and(|(source, item)| {
+                matches!(source, "musicbrainz" | "discogs" | "monochrome") && !item.is_empty()
+            })
+}
+
 /// Reserved collection identity for the automatically populated Downloads view.
 /// Collection names are user-editable and therefore are not used as identity.
 pub const DOWNLOADS_COLLECTION_ID: &str = "00000000-0000-4000-8000-000000000001";
@@ -3430,10 +3447,56 @@ impl Store {
         Self::public_listing(&conn, id)
     }
 
+    /// Keep what a public catalog page returned to a guest, so the guest can
+    /// play that row. `catalog:` listings are read only from here, never from
+    /// the host's catalog: whether the host has one must not be observable.
+    pub fn remember_guest_catalog_track(&self, track: &Track) -> Result<()> {
+        if !guest_catalog_id(&track.id) || track.id != format!("catalog:{}", track.provider_id) {
+            return Ok(());
+        }
+        // Playback inputs only: no artwork URL, provenance or local field.
+        let public = Track {
+            id: track.id.clone(),
+            provider: "catalog".into(),
+            provider_id: track.provider_id.clone(),
+            source_url: track.source_url.clone(),
+            title: track.title.clone(),
+            artist: track.artist.clone(),
+            album: track.album.clone(),
+            album_artist: track.album_artist.clone(),
+            duration_seconds: track.duration_seconds,
+            track_number: track.track_number,
+            disc_number: track.disc_number,
+            isrc: track.isrc.clone(),
+            ..Default::default()
+        };
+        let value = serde_json::to_value(public).map_err(err)?;
+        self.set_provider_cache(GUEST_CATALOG_TRACKS, &track.id, &value, GUEST_CATALOG_TTL)
+    }
+
     fn public_listing(conn: &Connection, id: &str) -> Result<Option<Track>> {
         let Some((provider, item)) = id.split_once(':') else {
             return Ok(None);
         };
+        if provider == "catalog" {
+            if !guest_catalog_id(id) {
+                return Ok(None);
+            }
+            let row: Option<(String, String)> = conn
+                .query_row(
+                    "SELECT payload,expires_at FROM provider_cache WHERE namespace=?1 AND key=?2",
+                    params![GUEST_CATALOG_TRACKS, id],
+                    |r| Ok((r.get(0)?, r.get(1)?)),
+                )
+                .optional()
+                .map_err(err)?;
+            return match row {
+                Some((raw, expires)) if expires > chrono::Utc::now().to_rfc3339() => {
+                    Ok(Some(decode(raw)?))
+                }
+                _ => Ok(None),
+            };
+        }
         if item.is_empty()
             || !matches!(
                 provider,

@@ -3,7 +3,7 @@ import { allowedFrom, loadMyPermissions, type Allowed, type MyPermissions } from
 import { GuestCollections } from "./guest-collections";
 import { getGuestPlaylistStore } from "./guest-playlists";
 import { offerRemaining } from "./handoff";
-import { SHARING_RETRY_MS, type HttpTransport } from "./http-transport";
+import { SHARING_CLOSED, SHARING_RETRY_MS, type HttpTransport } from "./http-transport";
 import type { SavedClientSession } from "./playback-backend";
 import type { WebPlayer } from "./web-player";
 
@@ -82,11 +82,27 @@ class WebDevice {
     if (guest) window.addEventListener("burrata:guest-permissions-changed", changed);
     const unlisten: Array<() => void> = [];
     let detached = false;
+    // The server ends the event stream for closed sharing and a restart as well as for a removed guest,
+    // so ask which it was. Only "no session" means the access has ended.
+    let ask: ReturnType<typeof setTimeout> | undefined;
+    const confirmEnded = async () => {
+      clearTimeout(ask);
+      try {
+        const session = await http.probeSession();
+        if (detached) return;
+        if (!session) this.ended = "Your guest access has ended.";
+        else changed();
+      } catch (failure) {
+        if (detached) return;
+        if ((failure as { code?: string } | null)?.code === SHARING_CLOSED) closed();
+        else ask = setTimeout(() => void confirmEnded(), SHARING_RETRY_MS);
+      }
+    };
     if (guest) {
       void http.listenServer("guest-permissions-changed", changed).then(off => detached ? off() : unlisten.push(off)).catch(() => undefined);
-      void http.listenServer("guest-access-ended", () => { this.ended = "Your guest access has ended."; }).then(off => detached ? off() : unlisten.push(off)).catch(() => undefined);
+      void http.listenServer("guest-access-ended", () => void confirmEnded()).then(off => detached ? off() : unlisten.push(off)).catch(() => undefined);
     }
-    this.stop = () => { document.removeEventListener("visibilitychange", refresh); clearInterval(timer); clearInterval(permissionTimer); clearInterval(retry); window.removeEventListener("burrata:guest-sharing-closed", closed); detached = true; unlisten.forEach(off => off()); window.removeEventListener("burrata:guest-permissions-changed", changed); };
+    this.stop = () => { document.removeEventListener("visibilitychange", refresh); clearInterval(timer); clearInterval(permissionTimer); clearInterval(retry); clearTimeout(ask); window.removeEventListener("burrata:guest-sharing-closed", closed); detached = true; unlisten.forEach(off => off()); window.removeEventListener("burrata:guest-permissions-changed", changed); };
   }
 
   async refreshGuestPermissions() {
