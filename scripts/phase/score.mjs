@@ -62,7 +62,7 @@ for (const {id,grid,duration,polls,cost:c} of rows(process.argv[3])) {
     }
   }
 }
-console.log('wall %',100*cost/seconds);
+console.log('live cost %',100*cost/seconds);
 console.log('mode group n F med p90 bias(mean) off% jumps/min delay silent% exact octave');
 for(const [key,s] of Object.entries(stats)){
  const a=s.err.map(Math.abs);

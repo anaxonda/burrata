@@ -40,9 +40,20 @@ fn main() {
         };
         let mut polls = vec![];
         let variant = std::env::args().nth(2).unwrap_or_default();
-        let start = std::time::Instant::now();
+        let cpu = || {
+            std::fs::read_to_string("/proc/thread-self/schedstat")
+                .ok()
+                .and_then(|s| s.split_whitespace().next()?.parse::<f64>().ok())
+                .unwrap_or_default()
+                * 1e-9
+        };
+        let start = cpu();
         for end in (RATE * 6..pcm.len()).step_by(RATE * 6) {
             let chunk = &pcm[end.saturating_sub(12 * RATE)..end];
+            if variant == "harmonic" {
+                polls.push(kernels::harmonic(chunk));
+                continue;
+            }
             let mut estimate = live::estimate_interleaved_pcm(chunk, RATE as u32, 1);
             if let Some(e) = &mut estimate {
                 if variant == "energy" || variant == "mel" {
@@ -63,11 +74,12 @@ fn main() {
             }
             polls.push(estimate);
         }
-        let cost = start.elapsed().as_secs_f64();
+        let cost = cpu() - start;
+        let grid_start = cpu();
         let a = burrata_tempo::analyze_tempo(&pcm);
         println!(
             "{}",
-            json!({"id":id,"duration":pcm.len() as f64/RATE as f64,"cost":cost,"polls":polls,"grid":a.map(|g|g.cleaned_beats())})
+            json!({"id":id,"duration":pcm.len() as f64/RATE as f64,"cost":cost,"gridCost":cpu()-grid_start,"confidence":a.as_ref().map(|g|g.confidence),"downbeat":a.as_ref().map(|g|g.downbeat_confidence),"polls":polls,"grid":a.map(|g|g.cleaned_beats())})
         );
     }
 }

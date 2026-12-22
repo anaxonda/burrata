@@ -185,7 +185,7 @@ pub(crate) fn multiband_onsets(
     result
 }
 
-fn correlations(envelope: &[f64], max_lag: usize) -> Vec<f64> {
+pub(crate) fn correlations(envelope: &[f64], max_lag: usize) -> Vec<f64> {
     let mean = envelope.iter().sum::<f64>() / envelope.len().max(1) as f64;
     let mut result = vec![0.; max_lag + 1];
     for (lag, score) in result.iter_mut().enumerate().skip(1) {
@@ -210,7 +210,7 @@ fn correlations(envelope: &[f64], max_lag: usize) -> Vec<f64> {
 // Require the period to survive both earlier and later overlapping windows.
 // A weak isolated peak or transient tempo change should produce no reading,
 // rather than a precise-looking single-window guess.
-fn stable_tempo(
+pub(crate) fn stable_tempo(
     envelope: &[f64],
     frame_seconds: f64,
     use_octave_policy: bool,

@@ -59,6 +59,10 @@ pub(super) fn plp(x: &[f64], dt: f64, bpm: f64, delay: f64) -> Option<(f64, f64,
 
 // Triangular mel filters, log magnitude, frequency max over prior frame.
 pub(super) fn flux(pcm: &[f32]) -> Vec<f64> {
+    flux_inner(pcm, false)
+}
+fn flux_inner(pcm: &[f32], harmonic: bool) -> Vec<f64> {
+    let mut history = [[0.; 42]; 5];
     const N: usize = 1024;
     let fft = burrata_tempo::fft::Fft::new(N);
     let mut re = [0.; N];
@@ -83,6 +87,17 @@ pub(super) fn flux(pcm: &[f32]) -> Vec<f64> {
         for v in &mut bands {
             *v = (*v).ln_1p()
         }
+        if harmonic {
+            history[frame % 5] = bands;
+            for k in 1..18 {
+                let mut column = history.map(|row| row[k]);
+                column.sort_by(f64::total_cmp);
+                bands[k] = column[2];
+                out[frame] += (bands[k] - prev[k]).max(0.) * if k < 5 { 2. } else { 1. };
+            }
+            prev = bands;
+            continue;
+        }
         for k in 1..41 {
             out[frame + 2] += (bands[k] - prev[k - 1].max(prev[k]).max(prev[k + 1])).max(0.)
                 * if k < 6 { 2. } else { 1. };
@@ -90,4 +105,40 @@ pub(super) fn flux(pcm: &[f32]) -> Vec<f64> {
         prev = bands;
     }
     out
+}
+
+// Compare periodicity on the same trailing PCM. Suppress percussive
+// transients with a five-frame temporal median before computing novelty.
+#[cfg(not(test))]
+pub(super) fn harmonic(pcm: &[f32]) -> Option<super::live::LiveBpmEstimate> {
+    use super::live;
+    if pcm.len() < 22050 * 12 {
+        return None;
+    }
+    let mut energy = live::multiband_onsets(pcm, 22050, 1, 220);
+    let mut changes = flux_inner(pcm, true);
+    let weight = |x: &[f64]| {
+        let periodic = live::correlations(x, 100)[30..]
+            .iter()
+            .copied()
+            .fold(0., f64::max);
+        periodic.powi(2) / (x.iter().map(|v| v * v).sum::<f64>().sqrt().max(1e-8))
+    };
+    let (a, b) = (weight(&energy), weight(&changes));
+    for (e, h) in energy.iter_mut().zip(changes.drain(..)) {
+        *e = *e * a + h * b;
+    }
+    let dt = 220. / 22050.;
+    let (tempo, confidence, related_tempo_alternative_bpm) = live::stable_tempo(&energy, dt, true)?;
+    let (bpm, age, conf) = burrata_tempo::phase::local_pulse(&energy, dt, tempo)?;
+    Some(live::LiveBpmEstimate {
+        bpm,
+        confidence,
+        related_tempo_alternative_bpm,
+        window_seconds: 12.,
+        last_beat_ago_ms: Some(
+            (age + 12. + (pcm.len() % 220) as f64 * 1000. / 22050.).rem_euclid(60000. / bpm),
+        ),
+        beat_phase_confidence: Some(conf),
+    })
 }
