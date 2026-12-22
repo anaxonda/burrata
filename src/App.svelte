@@ -1367,8 +1367,6 @@ import { radioMarking } from "./lib/radio-marking.svelte";
   let outputDelayPending = $state<{ deviceKey: string; delayMs: number; confidence?: number; spreadMs?: number; method: MeasureMethod } | null>(null);
   let outputDelayError = $state("");
   const visualDelayMs = $derived((outputDelay ? recordDeviceDelayMs(outputDelay) : 0) + npBeatLatency);
-  /** A new seek, track or output generation restarts the lyric clock. */
-  const lyricsClockIdentity = $derived(JSON.stringify([playingTrack?.id ?? null, nativeSnapshot?.generation ?? null, seekSerial, nativeSnapshot?.entryId ?? null]));
   const nativeOutputDelay = () => nativeDelayOutput(capabilities());
   const outputDelayMeasureNote = $derived.by(() => {
     const caps = capabilities();
@@ -5167,6 +5165,8 @@ import { radioMarking } from "./lib/radio-marking.svelte";
     } catch { /* Keep the placeholder when the source has no artwork. */ }
   }
   const playerPosition = $derived((position));
+  /** A new seek, track or output generation restarts the lyric clock. */
+  const lyricsClockIdentity = $derived(JSON.stringify([playingTrack?.id ?? null, nativeSnapshot?.generation ?? null, seekSerial, nativeSnapshot?.entryId ?? null]));
   const liveRadioPlayback = $derived(isStationPlaybackTrack(playingTrack));
   const playerDuration = $derived.by(() => {
     // Media element properties are not reactive; durationchange updates this signal.

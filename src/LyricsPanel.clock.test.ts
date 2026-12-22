@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 // @ts-expect-error Exercise Svelte's browser runtime in jsdom.
 import { mount, tick, unmount } from "../node_modules/svelte/src/index-client.js";
+// @ts-expect-error Node types are not part of the app build.
 import { readFileSync } from "node:fs";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 // @ts-expect-error Svelte internal client runtime has no public declarations
@@ -73,7 +74,7 @@ describe("lyrics clock", () => {
 
   it("gives every lyrics view the same delay and clock", () => {
     for (const file of ["src/App.svelte", "src/NowPlayingView.svelte"]) {
-      const tags = readFileSync(file, "utf8").split("<LyricsPanel ").slice(1).map(rest => rest.slice(0, rest.indexOf("loadLyrics")));
+      const tags = readFileSync(file, "utf8").split("<LyricsPanel ").slice(1).map((rest: string) => rest.slice(0, rest.indexOf("loadLyrics")));
       expect(tags.length).toBeGreaterThan(0);
       for (const tag of tags) for (const prop of ["outputDelayMs", "playing", "playbackIdentity"]) expect(tag).toContain(prop);
     }
