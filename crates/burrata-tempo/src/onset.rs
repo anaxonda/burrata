@@ -46,6 +46,11 @@ pub fn onset_strength(samples: &[f32]) -> Onsets {
 
 pub(crate) fn onsets_while(samples: &[f32], active: &dyn Fn() -> bool) -> Option<Onsets> {
     let x = decimate_while(samples, active)?;
+    let levels = spectral_levels(&x, active)?;
+    from_levels(&levels, active)
+}
+
+pub(crate) fn spectral_levels(x: &[f32], active: &dyn Fn() -> bool) -> Option<Vec<Vec<f32>>> {
     let fft = Fft::new(FFT_SIZE);
     let window: Vec<f32> = (0..FFT_SIZE)
         .map(|i| 0.5 - 0.5 * (2.0 * std::f32::consts::PI * i as f32 / FFT_SIZE as f32).cos())
@@ -94,8 +99,13 @@ pub(crate) fn onsets_while(samples: &[f32], active: &dyn Fn() -> bool) -> Option
         }
         f += 2;
     }
+    Some(levels)
+}
+
+pub(crate) fn from_levels(levels: &[Vec<f32>], active: &dyn Fn() -> bool) -> Option<Onsets> {
+    let frames = levels[0].len();
     let mut bands = Vec::with_capacity(BANDS);
-    for lv in &levels {
+    for lv in levels {
         if !active() {
             return None;
         }
