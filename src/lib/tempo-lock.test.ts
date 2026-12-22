@@ -122,3 +122,11 @@ it("follows strong attacks through an accelerando without taking a single offbea
   const flip = observation(24000, 119.3, (6145 + p/2) % p);
   expect(onBeat(flip.anchorMs, p, next.anchorMs)).toBeLessThan(10);
 });
+
+it("does not start a pulse from periodic energy without a beat phase", () => {
+  const lock = new TempoLock();
+  expect(lock.feed({...est(120, 12000), beatPhaseConfidence: 0.05}, 12000)).toBeNull();
+  expect(lock.feed({...est(120, 18000), lastBeatAgoMs: null}, 18000)).toBeNull();
+  expect(lock.feed(est(120, 24000), 24000)).not.toBeNull();
+  expect(lock.feed(null, 30000)).not.toBeNull();
+});

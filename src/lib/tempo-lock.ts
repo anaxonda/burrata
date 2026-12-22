@@ -35,10 +35,12 @@ export class TempoLock {
       this.owner = owner;
     }
     const sane = Boolean(est) && Number.isFinite(est!.bpm) && est!.bpm >= 40 && est!.bpm <= 260;
+    // High tempo autocorrelation alone is common in sustained pads.
+    // Hold the existing phase through ambiguous windows, never start on one.
     const phaseOk = (e: LiveBpmEstimate) => Number.isFinite(e.lastBeatAgoMs) && (e.lastBeatAgoMs as number) >= 0
-      && !(Number.isFinite(e.beatPhaseConfidence) && (e.beatPhaseConfidence as number) <= 0.1);
-    const good = sane && est!.confidence >= GOOD_CONFIDENCE;
-    const hasPhase = good && phaseOk(est!);
+      && !(Number.isFinite(e.beatPhaseConfidence) && (e.beatPhaseConfidence as number) < 0.08);
+    const good = sane && est!.confidence >= GOOD_CONFIDENCE && phaseOk(est!);
+    const hasPhase = good;
     const lockTo = () => {
       this.locked = true; this.observed = this.bpm = est!.bpm; this.conf = est!.confidence; this.phaseKnown = hasPhase;
       this.anchor = hasPhase ? nowMs - (est!.lastBeatAgoMs as number) : nowMs; this.lastGood = nowMs; this.cand = null;
