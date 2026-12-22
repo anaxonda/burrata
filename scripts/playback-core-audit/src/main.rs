@@ -5,6 +5,12 @@
 #![allow(dead_code)]
 #[path = "../../../crates/burrata-engine/src/output_progress.rs"]
 mod output_progress;
+// This gate has no output device or mixer.
+mod audible_clock {
+    pub fn presentation() -> std::time::Instant {
+        std::time::Instant::now()
+    }
+}
 #[path = "../../../crates/burrata-engine/src/pcm_tap.rs"]
 mod pcm_tap;
 #[path = "../../../crates/burrata-engine/src/live_bpm.rs"]

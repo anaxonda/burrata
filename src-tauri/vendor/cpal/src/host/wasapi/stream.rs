@@ -521,7 +521,13 @@ fn process_output(
             }
         };
         let info = OutputCallbackInfo { timestamp };
-        data_callback(&mut data, &info);
+        // WASAPI padding is the client queue, independent of endpoint latency.
+        info.with_client_queue(
+            stream.max_frames_in_buffer as usize,
+            frames_available as usize,
+            sample_rate,
+            || data_callback(&mut data, &info),
+        );
 
         if let Err(err) = render_client.ReleaseBuffer(frames_available, 0) {
             error_callback(windows_err_to_cpal_err(err));

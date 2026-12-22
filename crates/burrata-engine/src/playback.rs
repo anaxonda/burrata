@@ -2127,6 +2127,10 @@ impl State {
     }
 
     fn chapter(&self) -> Value {
+        self.chapter_at(self.position)
+    }
+
+    fn chapter_at(&self, position: f64) -> Value {
         if let Some(r) = self.track().and_then(|t| t.playback_range.as_ref()) {
             return json!({"title":self.track().map(|t|t.title.as_str()),"startSeconds":r.start_time,"endSeconds":r.end_time});
         }
@@ -2136,7 +2140,7 @@ impl State {
             .and_then(|cs| {
                 cs.iter()
                     .find(|c| !burrata_core::models::is_placeholder_chapter_title(&c.title)
-                        && c.start_seconds <= self.position && c.end_seconds > self.position)
+                        && c.start_seconds <= position && c.end_seconds > position)
             })
             .map(|c| json!({"title":c.title,"startSeconds":c.start_seconds,"endSeconds":c.end_seconds}))
             .unwrap_or(Value::Null)
@@ -4695,10 +4699,25 @@ impl PlaybackService {
         changed
     }
 
+    // Explicit reads should not be quantized to the broadcast cadence.
+    // Leave the shared state, revisions and subscribers untouched.
+    fn refresh_position(&self, state: &State, value: &mut Value) {
+        if self.native_enabled()
+            && matches!(state.status.as_str(), "playing" | "paused" | "buffering")
+        {
+            if let Some(seconds) = self.inner.output.current_position(state.generation) {
+                let position = (seconds - state.offset).max(0.);
+                value["position"] = json!(position);
+                value["chapter"] = state.chapter_at(position);
+            }
+        }
+    }
+
     pub fn snapshot(&self) -> Value {
         let state = self.inner.state.lock().unwrap_or_else(|e| e.into_inner());
         let mut value = state.snapshot_with_failure_history(self.native_enabled(), true);
         hydrate_view_snapshot(&state, &self.inner.store, &mut value);
+        self.refresh_position(&state, &mut value);
         value
     }
 
@@ -5016,11 +5035,10 @@ impl PlaybackService {
     }
 
     fn snapshot_without_queue(&self) -> Value {
-        self.inner
-            .state
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .snapshot(self.native_enabled(), false)
+        let state = self.inner.state.lock().unwrap_or_else(|e| e.into_inner());
+        let mut value = state.snapshot(self.native_enabled(), false);
+        self.refresh_position(&state, &mut value);
+        value
     }
     /// A bounded queued command has at most 500 tracks; capture all occurrence IDs
     /// atomically rather than accidentally truncating its receipt to a 200-row page.
@@ -5129,6 +5147,7 @@ impl PlaybackService {
         let state = self.inner.state.lock().unwrap_or_else(|e| e.into_inner());
         let mut value = state.snapshot_page(self.native_enabled(), offset, limit);
         hydrate_view_snapshot(&state, &self.inner.store, &mut value);
+        self.refresh_position(&state, &mut value);
         value
     }
     pub fn subscribe(&self) -> watch::Receiver<Value> {
@@ -7737,48 +7756,63 @@ impl PlaybackService {
                 if !self.current(generation) {
                     return;
                 }
-                let (position, duration, revision, save, lite) = {
+                let (position, duration, revision, save, lite, buffering) = {
                     let mut s = self.inner.state.lock().unwrap();
-                    if s.generation != generation || s.status != "playing" {
+                    if s.generation != generation
+                        || !matches!(s.status.as_str(), "playing" | "paused" | "buffering")
+                    {
                         return;
                     }
                     s.position = (seconds - s.offset).max(0.);
                     if s.end.is_none() && s.station.is_none() {
                         s.duration = s.duration.max(s.position);
                     }
-                    if s.recovery > 0 && s.recovered_audio_since.is_none() {
-                        s.recovered_audio_since = Some((Instant::now(), s.position));
-                    }
-                    if (has_native_stall_history(&s) || !s.failed_occurrence_ids.is_empty())
-                        && s.healthy_output_since.is_none()
-                    {
-                        s.healthy_output_since = Some((Instant::now(), s.position, s.seek_serial));
-                    }
-                    if s.recovered_audio_since.is_some_and(|(started, position)| {
-                        started.elapsed() >= Duration::from_secs(5) && s.position - position >= 5.
-                    }) {
-                        s.recovery = 0;
-                        s.recovery_deadline = None;
-                        s.recovered_audio_since = None;
-                    }
-                    if native_recovery_output_is_healthy(
-                        s.healthy_output_since,
-                        Instant::now(),
-                        s.position,
-                        s.seek_serial,
-                    ) {
-                        clear_native_stall_history(&mut s);
-                        s.failed_occurrence_ids.clear();
-                        s.healthy_output_since = None;
+                    // Submitted PCM can still be draining after Pause or an
+                    // underrun. Do not treat that tail as healthy recovery.
+                    if s.status == "playing" {
+                        if s.recovery > 0 && s.recovered_audio_since.is_none() {
+                            s.recovered_audio_since = Some((Instant::now(), s.position));
+                        }
+                        if (has_native_stall_history(&s) || !s.failed_occurrence_ids.is_empty())
+                            && s.healthy_output_since.is_none()
+                        {
+                            s.healthy_output_since =
+                                Some((Instant::now(), s.position, s.seek_serial));
+                        }
+                        if s.recovered_audio_since.is_some_and(|(started, position)| {
+                            started.elapsed() >= Duration::from_secs(5)
+                                && s.position - position >= 5.
+                        }) {
+                            s.recovery = 0;
+                            s.recovery_deadline = None;
+                            s.recovered_audio_since = None;
+                        }
+                        if native_recovery_output_is_healthy(
+                            s.healthy_output_since,
+                            Instant::now(),
+                            s.position,
+                            s.seek_serial,
+                        ) {
+                            clear_native_stall_history(&mut s);
+                            s.failed_occurrence_ids.clear();
+                            s.healthy_output_since = None;
+                        }
                     }
                     s.revision += 1;
                     let save = s.last_saved.elapsed() > Duration::from_secs(10);
                     if save {
                         s.last_saved = Instant::now();
                     }
-                    (s.position, s.duration, s.revision, save, s.chapter())
+                    (
+                        s.position,
+                        s.duration,
+                        s.revision,
+                        save,
+                        s.chapter(),
+                        s.status == "buffering",
+                    )
                 };
-                self.inner.events.emit_json("native-playback-position",json!({"generation":generation,"revision":revision,"position":position,"duration":duration,"buffering":false,"chapter":lite}));
+                self.inner.events.emit_json("native-playback-position",json!({"generation":generation,"revision":revision,"position":position,"duration":duration,"buffering":buffering,"chapter":lite}));
                 self.inner.updates.send_modify(|snapshot| {
                     if snapshot["generation"].as_u64() == Some(generation) {
                         snapshot["position"] = json!(position);
