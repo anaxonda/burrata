@@ -246,11 +246,12 @@ import { ObservedWaveformCache, prepareObservedWaveformBinding, type PreparedObs
   import GuestLibrary from "./GuestLibrary.svelte";
   import GuestSettings from "./GuestSettings.svelte";
   // A guest keeps its theme in this browser; the host never stores it.
-  $effect(() => { if (!webDevice.active?.guest) return; try { const saved = localStorage.getItem("burrata.guest.theme"); if (saved === "dark" || saved === "light" || saved === "system") settings.theme = saved; } catch { /* storage unavailable */ } });
+  // Until the guest picks one it follows this device's system theme, not the host's setting.
+  $effect(() => { if (!webDevice.active?.guest) return; let saved: string | null = null; try { saved = localStorage.getItem("burrata.guest.theme"); } catch { /* storage unavailable */ } settings.theme = saved === "dark" || saved === "light" ? saved : "system"; });
   import { cleanErrorText, isSilentRefusal } from "./lib/not-shared";
   // Browser-kept playlists appear beside shared ones in every picker.
   $effect(() => {
-    if (!webDevice.active?.guest || !webDevice.allowed.browserPlaylists) return;
+    if (!webDevice.active?.guest) return;
     const load = () => void call<Collection[]>("list_collections").then(rows => { collections = rows; }).catch(() => {});
     load();
     window.addEventListener("burrata:guest-playlists-changed", load);
@@ -261,6 +262,12 @@ import { ObservedWaveformCache, prepareObservedWaveformBinding, type PreparedObs
   const guestLibraryAccess = $derived(webDevice.active?.guest === true && webDevice.me?.kind === "guest"
     ? webDevice.me.permissions?.libraryAccess : undefined);
   const guestLibraryPending = $derived(webDevice.active?.guest === true && !webDevice.me);
+  // The one check for tools only the host's own app or a paired device can use: they are hidden from web guests.
+  const hostTools = $derived(!webDevice.active?.guest);
+  // "Start a party": the host must allow this guest and be able to run one.
+  const guestCanStartParty = $derived(webDevice.active?.guest === true && webDevice.me?.kind === "guest"
+    && webDevice.me.partyAvailable === true && webDevice.me.permissions?.canStartParty === true);
+  const guestSearchesLibrary = $derived(!webDevice.me?.permissions?.libraryAccess && webDevice.allowed.library === "all");
   import { miniProgress, playbarTier, playbarInline, phoneNowPlayingInline } from "./lib/playbar-layout";
   import LoudnessSettings from "./LoudnessSettings.svelte";
   import LinkedDownloads from "./LinkedDownloads.svelte";
@@ -1677,7 +1684,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
     add("autoplayRadio", { id: "autoplayRadio", icon: "∞", label: "Autoplay radio after queue", pressed: autoQueueRadio, keepOpen: true, onSelect: () => { autoQueueRadio = !autoQueueRadio; } });
     add("previous", { id: "previous", icon: "⏮", label: "Previous recording", onSelect: () => { void advanceQueue(-1); } });
     add("repeat", { id: "repeat", icon: "↻", label: `Repeat: ${repeatMode}`, pressed: repeatMode !== "off", keepOpen: true, onSelect: cycleRepeat });
-    if (!liveRadioPlayback) add("waveform", { id: "waveform", icon: "〰", label: "Waveform seek bar", pressed: waveformEnabled, disabled: !playingTrack, keepOpen: true, onSelect: toggleWaveformSeek });
+    if (!liveRadioPlayback && hostTools) add("waveform", { id: "waveform", icon: "〰", label: "Waveform seek bar", pressed: waveformEnabled, disabled: !playingTrack, keepOpen: true, onSelect: toggleWaveformSeek });
     add("fullscreen", phone && showFullNowPlaying
       // Now Playing is already full screen on a phone: this action enters the immersive artwork view instead of closing it.
       ? { id: "fullscreen", icon: "⤢", label: immersedNowPlaying ? "Exit full-screen artwork" : "Full-screen artwork", pressed: immersedNowPlaying, disabled: !playingTrack, onSelect: () => { openPlayerPanel(null); void toggleImmersiveNowPlaying(); } }
@@ -1934,7 +1941,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
   }
   const soulseekAlbumSearchAvailable = $derived.by(() => {
     const source = availableSources.find(item => item.id === "soulseek");
-    return soulseekConfigured && Boolean(source && source.enabled !== false && (!source.kinds?.length || source.kinds.includes("album")));
+    return hostTools && soulseekConfigured && Boolean(source && source.enabled !== false && (!source.kinds?.length || source.kinds.includes("album")));
   });
   async function openSoulseekAlbumSearch(release: ArtistReleaseRef) {
     const credits = release.credits.filter(credit => credit.name.trim());
@@ -7902,6 +7909,8 @@ import { radioMarking } from "./lib/radio-marking.svelte";
     return call<ArtistReleasePage>("get_release_editions", { release, artist, cursor });
   }
   async function getReleaseTracks(release: ArtistReleaseRef, artist?: ArtistRef, signal?: AbortSignal) {
+    // Monochrome needs the artist's identity along with the release; a search result carries it in its credits.
+    if (release.release.provider === "monochrome") artist ??= release.credits.find(credit => credit.artist)?.artist ?? undefined;
     const read = <T,>(command: string, args: Record<string, unknown>) =>
       signal ? artistReleaseReads.read<T>(command, args, signal) : call<T>(command, args);
     const typedRelease = typedBandcampRelease(release);
@@ -11450,7 +11459,8 @@ import { radioMarking } from "./lib/radio-marking.svelte";
     getArtistCollaborations, resolveRecordingMetadata, onApplyMetadata: applyArtistMetadata,
     onPlayTrack: playArtistTrack, onAddAlbumToPlaylist: addAlbumToPlaylist, onSaveAlbumToLibrary: saveReleaseToLibrary,
     onBrowseArtistProvider: browseArtistProvider,
-    artistSearchProviders: availableSources.filter(source => source.kinds?.includes("artist")),
+    artistSearchProviders: availableSources.filter(source => source.kinds?.includes("artist") && (hostTools || source.id !== "soulseek")),
+    hostFeatures: hostTools,
     onOpenArtistProvider: (artist: ArtistRef, name: string) => void discoverArtistRef(artist, artistSection === "releases" || artistSection === "tracks" ? artistSection : "overview", [], name, true),
     onShowMergedArtist: () => {
       if (!artistProviderOnly) return;
@@ -11471,6 +11481,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
 
   const searchPanelProps = $derived({
     showProviderCounts,
+    hideLibrary: !hostTools && !guestSearchesLibrary,
     searchSuggestionsEnabled: settings.searchSuggestionsEnabled !== false,
     startupReadStorage: backupStartupReadStorage,
     searchArtists: (value: string) => searchArtists(value, 1, 6).then(page => page.results),
@@ -12239,6 +12250,15 @@ import { radioMarking } from "./lib/radio-marking.svelte";
     {:else}<p>{backupHydrationReady ? "Restoring saved playback…" : "Starting Burrata…"}</p>{/if}
   </div>
 {/if}
+{#snippet startPartyEntry(buttonClass: string)}
+  {#if webDevice.active?.guest}
+    {@const guestTransport = webDevice.active.http}
+    {#key guestTransport}
+      <GuestStartParty allowed={guestCanStartParty} {buttonClass} start={() => guestTransport.callTool<{ active: boolean }>("party_start", {})} notify={(text, failed) => { if (failed) error = text; else setNotice(text); }} />
+    {/key}
+  {/if}
+{/snippet}
+
 {#snippet notifications(fullscreen: boolean)}
   {@const floatingNotice = notice && !queueUndoInPanel}
   {#if error || playbackQueueSaveError || floatingNotice || deletedPlaylist || showPlaybackError || missingLibraryRoot || relocateUndoBanner}
@@ -12386,8 +12406,9 @@ import { radioMarking } from "./lib/radio-marking.svelte";
                 {#if phoneHomeShown}<button aria-label="Library settings" onclick={() => void phoneSettings()}><SettingsIcon size={22} /></button>{/if}
         {@render collectionTopPlay()}
         {#if busy}<span class="busy">Working…</span>{/if}
-        {#if view === "library" && !phone}
-          <details use:dismissDetails class="library-tools header-library-tools"><summary class="dropdown-trigger" aria-label="Page options" title="Page options">Page options</summary><div class="dropdown-menu">{#if webFullscreen.kind !== "none"}<button class="dropdown-option" onclick={runWebFullscreen}>{documentFullscreen ? "Exit full screen" : "Full screen"}</button>{/if}<button class="dropdown-option" onclick={openPlaylistImport}>Import charts or playlists</button>
+        {#if view === "library" && !phone && (hostTools || guestCanStartParty || webFullscreen.kind !== "none")}
+          <details use:dismissDetails class="library-tools header-library-tools"><summary class="dropdown-trigger" aria-label="Page options" title="Page options">Page options</summary><div class="dropdown-menu">{#if webFullscreen.kind !== "none"}<button class="dropdown-option" onclick={runWebFullscreen}>{documentFullscreen ? "Exit full screen" : "Full screen"}</button>{/if}{#if hostTools}<button class="dropdown-option" onclick={openPlaylistImport}>Import charts or playlists</button>{/if}{@render startPartyEntry("dropdown-option")}
+            {#if hostTools}
             {#if settings.playlistMirroringEnabled === false}
               <button onclick={() => { settingsCategory = "library"; settingsHome = false; void navigate("settings"); }}>M3U mirroring is off · Settings</button>
             {:else}
@@ -12402,6 +12423,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
               <button aria-label="Analyze selected loudness" title="Analyze only selected downloaded tracks; analysis does not rewrite audio or recording metadata" disabled={loudnessAnalysisBusy} onclick={() => void analyzeLoudnessTracks(currentLoudnessSelection())}>
                 {loudnessAnalysisBusy ? "Analyzing loudness…" : "Analyze selected loudness"}
               </button>
+            {/if}
             {/if}
           </div></details>
         {/if}
@@ -12418,12 +12440,6 @@ import { radioMarking } from "./lib/radio-marking.svelte";
     {/if}
     {#if webDevice.downloadHint}<p class="banner" role="status" data-testid="download-hint">{webDevice.downloadHint} <button type="button" onclick={() => { webDevice.downloadHint = ""; }}>Dismiss</button></p>{/if}
     {#if webDevice.active?.guest && webDevice.ended}<p class="banner error" role="alert" data-testid="guest-ended">{webDevice.ended}</p>{/if}
-    {#if webDevice.active?.guest}
-      {@const guestTransport = webDevice.active.http}
-      {#key guestTransport}
-        <GuestStartParty me={webDevice.me} start={() => guestTransport.callTool<{ active: boolean }>("party_start", {})} />
-      {/key}
-    {/if}
     {#if phoneHomeShown}
       <PhoneLibraryHome lastOpened={phoneSection} onOpen={id => void openHomeSection(id)} {runningDownloads} failedDownloads={failedDownloads.length} />
     {/if}
@@ -12513,7 +12529,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
     {:else if view === "library" && (guestLibraryPending || guestLibraryAccess)}
       {#if guestLibraryAccess}
         {@const guestHttp = webDevice.active?.http}
-        <GuestLibrary access={guestLibraryAccess} {call} {playingTrack} bufferingTrack={loadingPlaybackTrack} {paused} {playbackFailed}
+        <GuestLibrary access={guestLibraryAccess} pageActions={phone && guestCanStartParty ? mobileListOptions : undefined} {call} {playingTrack} bufferingTrack={loadingPlaybackTrack} {paused} {playbackFailed}
           /* A guest queues on its own device: the host playback switch does not apply. */
           onNext={track => queueArtistTracks([track], "next")}
           onQueue={track => queueArtistTracks([track], "append")}
@@ -13904,6 +13920,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
           {#if chromePrefs.tabs}<button type="button" class="sheet-row" disabled={restoringRoute} onclick={() => { pinPage = null; void createWorkspaceTab(); }}><MenuIcon name="plus" /><span>New tab</span></button>{/if}
         </div>
       {/if}
+      {#if guestCanStartParty}<div class="sheet-group">{@render startPartyEntry("sheet-row")}</div>{/if}
       {#if view === "history"}
         <div class="sheet-group">
           <button type="button" class="sheet-row" disabled={!displayedHistoryItems.length} onclick={() => { pinPage = null; playHistoryList(false); }}><MenuIcon name="play" /><span>Play history · {historyTotal.toLocaleString("en-US")} {historyTotal === 1 ? "play" : "plays"}</span></button>
@@ -13918,9 +13935,11 @@ import { radioMarking } from "./lib/radio-marking.svelte";
           {#if view === "collections" || view === "favorites"}<button type="button" class="sheet-row" onclick={() => { pinPage = null; if (view === "collections") localPlaylistSelectionMode = true; else batchSelectionMode = true; }}><MenuIcon name="select" /><span>Select tracks</span></button>{/if}
           {#if view !== "directory-browser" && view !== "artist" && view !== "settings" && !searchRelease && view !== "radio" && phoneRoot !== "radio"}<button type="button" class="sheet-row" onclick={() => { pinPage = null; void createNewPlaylist(); }}><MenuIcon name="plus" /><span>New playlist</span></button>{/if}
           {#if libraryPage}
+            {#if hostTools}
             <button type="button" class="sheet-row" onclick={() => { pinPage = null; openPlaylistImport(); }}><MenuIcon name="download" /><span>Import charts or playlists</span></button>
             {#if settings.playlistMirroringEnabled !== false}<button type="button" class="sheet-row" onclick={() => { pinPage = null; void syncMirrors(); }}><MenuIcon name="refresh" /><span>Sync M3U files</span></button>{/if}
             <button type="button" class="sheet-row" onclick={() => { pinPage = null; void run(async () => { deletedCollections = await call<Collection[]>("list_deleted_collections"); }); }}><MenuIcon name="folder-open" /><span>Deleted playlists</span></button>
+            {/if}
           {/if}
         </div>
       {/if}
@@ -14075,7 +14094,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
           </div>
         </details>
       {/if}
-      {#if barShows("waveform")}{#if !liveRadioPlayback}<button class="icon-button" aria-label={completeStreamWaveformVisible ? "Waveform seek bar, full verified stream waveform" : "Waveform seek bar"} title={`${waveformEnabled ? "Disable" : "Enable"} waveform seek bar${waveformRouteUpgradeStatus ? ` · ${waveformRouteUpgradeStatus}` : playbackWaveformReason ? ` · ${playbackWaveformReason}` : ""}`} aria-pressed={waveformEnabled} disabled={!playingTrack} onclick={toggleWaveformSeek}>〰</button>{/if}{/if}
+      {#if barShows("waveform")}{#if !liveRadioPlayback && hostTools}<button class="icon-button" aria-label={completeStreamWaveformVisible ? "Waveform seek bar, full verified stream waveform" : "Waveform seek bar"} title={`${waveformEnabled ? "Disable" : "Enable"} waveform seek bar${waveformRouteUpgradeStatus ? ` · ${waveformRouteUpgradeStatus}` : playbackWaveformReason ? ` · ${playbackWaveformReason}` : ""}`} aria-pressed={waveformEnabled} disabled={!playingTrack} onclick={toggleWaveformSeek}>〰</button>{/if}{/if}
       {#if barShows("fullscreen")}<button class="icon-button" aria-label="Full-screen Now Playing" title={showFullNowPlaying ? "Exit full-screen Now Playing (Escape)" : "Full-screen Now Playing"} aria-pressed={showFullNowPlaying} disabled={!playingTrack} onclick={() => { const open = !showFullNowPlaying; openPlayerPanel(null); showFullNowPlaying = open; }}>⤢</button>{/if}
       {#if !phoneNowPlaying && barShows("heart")}{@render playingHeart()}{/if}
       {#if !phoneNowPlaying && barShows("queue")}<button class="icon-button queue-toggle" aria-label="Show playback queue and chapters" title="Queue and chapters" aria-pressed={showQueue} onclick={() => openPlayerPanel(showQueue ? null : "queue")}><svg aria-hidden="true" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M3 5h16M3 10h16M3 15h8"/><path d="m16 14 5 4-5 4z"/></svg><span>Queue</span></button>{/if}

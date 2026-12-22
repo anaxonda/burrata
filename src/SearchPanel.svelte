@@ -86,6 +86,7 @@
     onRemoteResult = () => {}, onAddRemotePlaylist, onOpenBandcampPlaylist, onOpenSpotifyLink, onPlaylistTracks, onQueueTracks, onDownloadTracks, onArtist = () => {}, loadArtistProfile, searchArtists, federatedArtistSuggestions, searchSuggestionsEnabled = true, onArtistTrack = () => {}, onAlbum = () => {}, onSearchAlbumYouTube, onDownloadAlbum, onSearchAlbumSoulseek, onTrackAlbum, onQueryChange = () => {}, onPlay = () => {}, onDownload = () => {}, onFavorite, onNext, onQueue, onContext,
     onPlayChapter = () => {}, onQueueChapter = () => {}, onDownloadChapter = () => {}, onInfoChapter = () => {}, onInspectedChapters,
     guest = false,
+    hideLibrary = false,
     playingTrack = null, bufferingTrack = null, playingTrackId = "", bufferingTrackId = "", paused = false, showProviderCounts = true,
     automationSearch = null, automationSearchCancelled = null, onAutomationSearchComplete = () => {},
   }: {
@@ -114,6 +115,8 @@
     playingTrack?: Track | null; bufferingTrack?: Track | null; playingTrackId?: string; bufferingTrackId?: string; paused?: boolean; showProviderCounts?: boolean;
     /** Party guest mode: tracks only, queue actions only, and no backend call except the injected `searchSource`. */
     guest?: boolean;
+    /** A web guest the host has not let search their library: no "My library". */
+    hideLibrary?: boolean;
     automationSearch?: AutomationSearchRequest | null;
     automationSearchCancelled?: string | null;
     onAutomationSearchComplete?: (report: AutomationSearchReport) => void | Promise<void>;
@@ -582,7 +585,7 @@
     } finally {if(epoch===navigationRestoreEpoch){navigationRestorePending=false;navigationReady=true;}}
   }
 
-  function sourceEnabled(id: string) { const source = sources.find(item => item.id === id); return Boolean(source) && (id !== "spotify" || source?.enabled === true) && source?.enabled !== false && sourceCapabilities[id] !== false && sourceCapabilities[id] !== "disconnected"; }
+  function sourceEnabled(id: string) { if (id === "library" && hideLibrary) return false; const source = sources.find(item => item.id === id); return Boolean(source) && (id !== "spotify" || source?.enabled === true) && source?.enabled !== false && sourceCapabilities[id] !== false && sourceCapabilities[id] !== "disconnected"; }
   function configuredSourceMode(value: unknown): value is "custom" | "merged" { return value === "custom" || value === "merged"; }
   function validConfiguredSources(ids: unknown) { return Array.isArray(ids) ? [...new Set(ids.filter((id): id is string => typeof id === "string" && ONLINE_SOURCE_IDS.includes(id) && sourceEnabled(id)))] : []; }
   function kindsForKind(value: SearchKind): string[] {
@@ -2320,7 +2323,7 @@
   <div class="primary-controls-toolbar">
   <div class="scope-controls">
     <Tabs class="search-mode" label="Search scope" value={searchMode}
-      items={[{ id: "online", label: "Online", disabled: !enabledOnlineSources.length }, ...(!guest || sourceEnabled("library") ? [{ id: "library", label: "My library", disabled: !sourceEnabled("library") }] : [])]}
+      items={[{ id: "online", label: "Online", disabled: !enabledOnlineSources.length }, ...(!guest && !hideLibrary || sourceEnabled("library") ? [{ id: "library", label: "My library", disabled: !sourceEnabled("library") }] : [])]}
       onchange={id => changeMode(id as "online" | "library")} />
     {#if searchMode === "library"}
       <p class="library-helper">Saved tracks, imports and downloads</p>

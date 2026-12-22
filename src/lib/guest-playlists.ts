@@ -136,8 +136,9 @@ export class GuestPlaylists {
   }
 
   /**
-   * "Save to server": create the playlist on the host and add its tracks. The
-   * host refuses unless the guest may save playlists there.
+   * "Save to server": create the playlist on the host and add all its tracks in one
+   * batch; the host keeps nothing until that batch is accepted. It refuses unless the
+   * guest may save playlists there, and only takes tracks it recently showed this guest.
    */
   async saveToServer(
     id: string,
@@ -150,19 +151,18 @@ export class GuestPlaylists {
     if (playlist.trackIds.length) {
       try {
         await call("add_tracks_to_playlist", { playlistId: created.playlistId, trackIds: playlist.trackIds });
-      } catch (failure) {
-        // A guest may not delete on the host, so the empty playlist stays there: say so.
-        throw new HalfSavedPlaylist(playlist.name, { cause: failure });
+      } catch {
+        throw new HostRefusedTracks(playlist.name);
       }
     }
     return created.playlistId;
   }
 }
 
-/** The host made the playlist but refused its tracks. */
-export class HalfSavedPlaylist extends Error {
-  constructor(name: string, options?: ErrorOptions) {
-    super(`The tracks of ${name} could not be saved. An empty playlist named ${name} was left on the host.`, options);
+/** The host would not take the playlist's tracks, so it saved nothing. */
+export class HostRefusedTracks extends Error {
+  constructor(name: string) {
+    super(`${name} was not saved. The host only takes tracks it showed you recently (500 at most): search for them again, then save.`);
   }
 }
 

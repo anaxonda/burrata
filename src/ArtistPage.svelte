@@ -91,7 +91,7 @@ import { compareTrackText } from "./lib/track-sort";
     onScroll,
     localTracks,
     libraryServers = { jellyfin: false, subsonic: false },
-    onLoadLocalAssetsPage, onPlayLocalView,
+    onLoadLocalAssetsPage, onPlayLocalView, hostFeatures = true,
     searchArtists,
     getArtistProfile, prepareArtistProfileTopTracks,
     onCancelBandcampReads,
@@ -132,7 +132,7 @@ import { compareTrackText } from "./lib/track-sort";
     playingTrackId = "",
     bufferingTrackId = "",
     paused = false, showProviderCounts = true, albumPlaybackSourceOrder = [],
-  }: ArtistPageProps & { mobilePrelude?: Snippet; mobileBack?: Snippet; findNameOnlyArtist?: (name: string, songTitle: string | null | undefined, signal: AbortSignal) => Promise<NameFallbackResult>; onUpgradeArtist?: (result: Extract<NameFallbackResult, { status: "resolved" }>) => void; artistBiographySourceOrder?: readonly string[]; artistImageSourceOrder?: readonly string[]; showSearchResultsButton?: boolean; albumPlaybackSourceOrder?: readonly string[]; onDownloadAlbum?: (tracks: Track[], release: ArtistReleaseRef) => unknown | Promise<unknown>; onSearchAlbumYouTube?: (release: ArtistReleaseRef) => void; onSearchAlbumSoulseek?: (release: ArtistReleaseRef) => unknown | Promise<unknown>; soulseekSearchAvailable?: boolean; onAddAlbumToPlaylist?: (tracks: Track[], title: string) => void | Promise<void>; onSaveAlbumToLibrary?: (tracks: Track[], release: ArtistReleaseRef) => Promise<void>; onBrowseArtistProvider?: (name: string, provider: string) => void | Promise<void>; artistSearchProviders?: readonly { id: string; name: string; enabled?: boolean }[]; onTrackAlbum?: (track: Track) => void | Promise<void> } = $props();
+  }: ArtistPageProps & { mobilePrelude?: Snippet; mobileBack?: Snippet; hostFeatures?: boolean; findNameOnlyArtist?: (name: string, songTitle: string | null | undefined, signal: AbortSignal) => Promise<NameFallbackResult>; onUpgradeArtist?: (result: Extract<NameFallbackResult, { status: "resolved" }>) => void; artistBiographySourceOrder?: readonly string[]; artistImageSourceOrder?: readonly string[]; showSearchResultsButton?: boolean; albumPlaybackSourceOrder?: readonly string[]; onDownloadAlbum?: (tracks: Track[], release: ArtistReleaseRef) => unknown | Promise<unknown>; onSearchAlbumYouTube?: (release: ArtistReleaseRef) => void; onSearchAlbumSoulseek?: (release: ArtistReleaseRef) => unknown | Promise<unknown>; soulseekSearchAvailable?: boolean; onAddAlbumToPlaylist?: (tracks: Track[], title: string) => void | Promise<void>; onSaveAlbumToLibrary?: (tracks: Track[], release: ArtistReleaseRef) => Promise<void>; onBrowseArtistProvider?: (name: string, provider: string) => void | Promise<void>; artistSearchProviders?: readonly { id: string; name: string; enabled?: boolean }[]; onTrackAlbum?: (track: Track) => void | Promise<void> } = $props();
 
   let query = $state("");
   let results = $state<ArtistSearchResult[]>([]);
@@ -2309,7 +2309,7 @@ import { compareTrackText } from "./lib/track-sort";
   {#if profile && profileTrackMatchFailed && section === "overview"}
     {#if !localMatchNoticeDismissed}<Notice>Local playback matches are unavailable.{#snippet action()}<button class="quiet" type="button" aria-label="Dismiss notice" onclick={() => { localMatchNoticeDismissed = true; }}>Dismiss</button>{/snippet}</Notice>{/if}
   {/if}
-  {#if overrideError}<p role="status">Artist source changes are unavailable.</p>{/if}
+  {#if overrideError && hostFeatures}<p role="status">Artist source changes are unavailable.</p>{/if}
   {#if bandcampTrackOrigin?.label}
     <a class="secondary" href={bandcampTrackOrigin.url} target="_blank" rel="noreferrer">
       Label · {bandcampTrackOrigin.name} ↗
@@ -2373,8 +2373,8 @@ import { compareTrackText } from "./lib/track-sort";
               <a class="provider-menu-main" href={bandcampTrackOrigin.url} target="_blank" rel="noreferrer">Bandcamp · {bandcampTrackOrigin.name} ↗</a>
             {/if}
             {#if mobileBack}<button type="button" data-testid="artist-page-options" onclick={requestPageOptions}>Page options…</button>{/if}
-            {#if !bandcampLabel}<button type="button" data-testid="artist-note-action" onclick={editArtistNote}>{artistHasNote ? "Edit artist note" : "Add artist note"}</button>{/if}
-            {#if !bandcampLabel}<button type="button" data-testid="artist-history-action" onclick={() => void loadSection("history")}>Listening history</button>{/if}
+            {#if !bandcampLabel && hostFeatures}<button type="button" data-testid="artist-note-action" onclick={editArtistNote}>{artistHasNote ? "Edit artist note" : "Add artist note"}</button>{/if}
+            {#if !bandcampLabel && hostFeatures}<button type="button" data-testid="artist-history-action" onclick={() => void loadSection("history")}>Listening history</button>{/if}
             {#if !bandcampLabel && artistProviderOnly && onShowMergedArtist}<button onclick={() => { releaseProvider = "All sources"; void onShowMergedArtist?.(); }}>Show merged artist</button>{/if}
             {#if !bandcampLabel && artistProviderOnly}
               {#if providerMenuRows.length}<hr class="provider-menu-divider" />{/if}
@@ -2382,7 +2382,7 @@ import { compareTrackText } from "./lib/track-sort";
             {/if}
             {#if !bandcampLabel && !artistProviderOnly}
               {#if providerMenuRows.length}<hr class="provider-menu-divider" />{/if}
-              <details class="artist-source-options"><summary>Manage linked sources…</summary>
+              {#if !hostFeatures}{@render findOn()}{:else}<details class="artist-source-options"><summary>Manage linked sources…</summary>
                 {#each linkedArtistSources as { artist, evidence } (artistCatalogKey(artist))}
                   <ArtistIdentityChip label={evidenceTooltip(providerLabel(artist.provider), evidence)}
                     disabled={overrideBusy} action={setArtistOverride ? "Unlink" : undefined}
@@ -2403,7 +2403,7 @@ import { compareTrackText } from "./lib/track-sort";
                   {/if}
                 {/each}
                 {@render findOn()}
-              </details>
+              </details>{/if}
             {/if}
           </div></details>
         {/if}
@@ -2463,7 +2463,7 @@ import { compareTrackText } from "./lib/track-sort";
         {:else if !activeTopPage?.loading && !activeTopPage?.error && !autoTopPagePending && (!activeTopRef || activeTopPage)}
           {#if nameOnly === "unresolved" && !combinedReleaseItems.length}
             <p class="muted">We could not match this artist to a catalog by name.</p>{@render findThisArtist()}
-          {:else if topProvider === "lastfm" && lastfmCoverage?.status === "not configured"}
+          {:else if topProvider === "lastfm" && lastfmCoverage?.status === "not configured" && hostFeatures}
             <p class="muted">Connect Last.fm in Settings to load top tracks.</p>
           {:else if topProvider === "lastfm" && lastfmCoverage?.status === "unavailable"}
             <p class="muted">Unavailable right now ·
@@ -2522,7 +2522,7 @@ import { compareTrackText } from "./lib/track-sort";
           <button type="button" class="show-all" onclick={() => void loadSection("local")}>{overviewLibraryTotal} {overviewLibraryTotal === 1 ? "track" : "tracks"} · Open</button>
         </section>
       {/if}
-      {#if selectedArtist?.name}<NoteCard kind="artist" label={selectedArtist.name} args={{ artist: selectedArtist.name, ...(selectedArtist.artist.provider === "musicbrainz" ? { musicbrainzId: selectedArtist.artist.id } : {}) }} heading="Artist note" addLabel="Add artist note" showWhenEmpty={false} showEdit={false} />{/if}
+      {#if selectedArtist?.name && hostFeatures}<NoteCard kind="artist" label={selectedArtist.name} args={{ artist: selectedArtist.name, ...(selectedArtist.artist.provider === "musicbrainz" ? { musicbrainzId: selectedArtist.artist.id } : {}) }} heading="Artist note" addLabel="Add artist note" showWhenEmpty={false} showEdit={false} />{/if}
       {#if profile}
 
         {@const externalLinks = profile.links.filter(link => !linkedCatalogArtist(link))}

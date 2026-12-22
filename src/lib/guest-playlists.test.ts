@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
-import { GuestPlaylists, HalfSavedPlaylist, MemoryBackend, indexedDbBackend } from "./guest-playlists";
+import { GuestPlaylists, HostRefusedTracks, MemoryBackend, indexedDbBackend } from "./guest-playlists";
 import { allowedFrom, loadMyPermissions, type MyPermissions } from "./my-permissions";
 
 const make = () => {
@@ -107,14 +107,16 @@ describe("indexedDbBackend", () => {
   });
 });
 
-it("says an empty playlist was left on the host when adding its tracks is refused", async () => {
+it("sends every track in one batch and says so when the host takes none", async () => {
   const store = make();
   const mine = await store.create("Road trip");
   await store.add(mine.id, ["a"]);
-  const call = async (tool: string) => {
+  const calls: [string, object][] = [];
+  const call = async (tool: string, args: object) => {
+    calls.push([tool, args]);
     if (tool === "create_playlist") return { playlistId: "h1" };
     throw new Error("refused");
   };
-  await expect(store.saveToServer(mine.id, call)).rejects.toThrow(HalfSavedPlaylist);
-  await expect(store.saveToServer(mine.id, call)).rejects.toThrow("An empty playlist named Road trip was left on the host");
+  await expect(store.saveToServer(mine.id, call)).rejects.toThrow(HostRefusedTracks);
+  expect(calls.slice(0, 2)).toEqual([["create_playlist", { name: "Road trip" }], ["add_tracks_to_playlist", { playlistId: "h1", trackIds: ["a"] }]]);
 });

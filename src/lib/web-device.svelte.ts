@@ -62,7 +62,8 @@ class WebDevice {
     document.addEventListener("visibilitychange", refresh);
     const timer = setInterval(refresh, 15_000);
     const permissionTimer = guest ? setInterval(() => { if (!document.hidden) void this.refreshGuestPermissions(); }, 60_000) : undefined;
-    const changed = () => void this.refreshGuestPermissions();
+    // A newly shared playlist must not wait for a reload: the lists read again once the new switches are in.
+    const changed = () => void this.refreshGuestPermissions().then(() => { window.dispatchEvent(new Event("burrata:guest-playlists-changed")); });
     if (guest) window.addEventListener("burrata:guest-permissions-changed", changed);
     const unlisten: Array<() => void> = [];
     let detached = false;

@@ -16,6 +16,8 @@ export interface MyPermissions {
   kind: "owner" | "device" | "party" | "guest";
   name?: string;
   expiresAt?: number | null;
+  /** The host can run a party (missing on an older server). */
+  partyAvailable?: boolean;
   permissions: GuestSwitches | null;
 }
 
