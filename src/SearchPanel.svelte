@@ -1957,8 +1957,18 @@
     }
   });
   const spotifyLink = $derived(onOpenSpotifyLink ? parseSpotifyLink(text) : null);
+  /** An address typed into the open tab names a search: run it, as a fresh page load of that address would. */
+  export function searchAddress(value: string) {
+    if (!value.trim() || value.trim() === submitted) return;
+    text = value;
+    submit();
+  }
+
   function submitSearch(event: SubmitEvent) {
     event.preventDefault();
+    submit();
+  }
+  function submit() {
     cancelArtistSuggestions();
     if (spotifyLink) onOpenSpotifyLink?.(spotifyLink);
     else if (bandcampPlaylistLink) onOpenBandcampPlaylist?.(bandcampPlaylistLink);

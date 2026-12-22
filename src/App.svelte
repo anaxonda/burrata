@@ -678,6 +678,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
   let searchComponent = $state<{
     captureNavigationSnapshot:(key:string)=>string;
     restoreNavigationSnapshot:(key:string)=>Promise<void>;
+    searchAddress:(value:string)=>void;
     inspectAutomationSearchUi:(offset?:number,limit?:number,expiresAtMs?:number)=>unknown;
     inspectAutomationSearchCards:(offset?:number,limit?:number,expiresAtMs?:number)=>unknown;
     openAutomationSearchCard:(revision:string,cardToken:string,expiresAtMs:number)=>unknown;
@@ -12203,7 +12204,14 @@ import { radioMarking } from "./lib/radio-marking.svelte";
         case "favorites": case "history": case "downloads": await navigate(target.kind, false); break;
         case "folders": await openSection("folders", false); break;
         case "radio": if (target.stationId) selectedRadioStationId = target.stationId; await navigate("radio", false); break;
-        case "search": query = target.query; await navigate("search", false); break;
+        case "search": {
+          // A panel that is already open only fills its box from the query; a new one searches by itself.
+          const open = searchComponent;
+          query = target.query; await navigate("search", false);
+          await tick();
+          if (open && open === searchComponent) open.searchAddress(target.query);
+          break;
+        }
         case "settings":
           await navigate("settings", false);
           if (target.category) await openSettingsCategory(target.category as SettingsCategory); else settingsHome = true;
