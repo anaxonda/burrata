@@ -125,3 +125,80 @@ export class LivePhaseClock {
     return this.position;
   }
 }
+
+type Observation = { at: number; bpm: number; anchor: number };
+function agrees(a: Observation, b: Observation, tolerance: number) {
+  const period = 60000 / a.bpm;
+  return Math.abs(b.bpm / a.bpm - 1) <= SAME_TEMPO &&
+    Math.abs(wrap(b.anchor - a.anchor, period)) <= tolerance * period;
+}
+
+/** Gate the rolling grid before it reaches the phase-locked loop. Legacy
+ * servers omit trailingGrid and retain the original estimator policy. */
+export class LiveGridLock {
+  private readonly loop = new TempoLock();
+  private accepted = false;
+
+  /** False during a hold. Never persist the extrapolation as a measurement. */
+  get measured() { return this.accepted; }
+
+  private recent: (Observation | null)[] = [];
+  private last: Observation | null = null;
+  private confirmations = 0;
+  private missed = 0;
+  private conflicts = 0;
+  private owner = "";
+
+  reset() {
+    this.accepted = false;
+    this.loop.reset();
+    this.recent = [];
+    this.last = null;
+    this.confirmations = this.missed = this.conflicts = 0;
+    this.owner = "";
+  }
+
+  feed(est: LiveBpmEstimate | null, now: number): LockedTempo | null {
+    this.accepted = false;
+    if (est) {
+      const legacy = est.trailingGrid === undefined;
+      const owner = [est.trackId, est.generation, est.seekSerial, legacy].join("|");
+      if (owner !== this.owner) this.reset();
+      this.owner = owner;
+      if (legacy) {
+        this.accepted = true;
+        return this.loop.feed(est, now);
+      }
+      if (est.windowEndSeconds != null && Number.isFinite(est.windowEndSeconds)) now = est.windowEndSeconds * 1000;
+    }
+    if (this.last && (now < this.last.at || now - this.last.at >= 15000)) {
+      const owner = this.owner;
+      this.reset();
+      this.owner = owner;
+    }
+    const obs = est?.trailingGrid && est.windowSeconds >= 8 && est.confidence >= (this.last ? 0.60 : 0.63) &&
+      est.bpm >= 40 && est.bpm <= 260 && est.lastBeatAgoMs != null && est.lastBeatAgoMs >= 0
+      ? { at: now, anchor: now - est.lastBeatAgoMs, bpm: est.bpm } : null;
+    const pair = obs && this.recent.some(a => a && now > a.at && now - a.at <= 7000 && agrees(a, obs, 0.12));
+    this.recent.push(obs);
+    if (this.recent.length > 2) this.recent.shift();
+    // Allow more phase drift once running. Compare to the last accepted
+    // observation so one outlier cannot validate the next offbeat.
+    if (obs && (this.last ? agrees(this.last, obs, 0.30) : pair)) {
+      this.accepted = true;
+      this.last = obs;
+      this.confirmations++;
+      this.missed = this.conflicts = 0;
+      return this.loop.feed(est, now);
+    }
+    if (this.last) {
+      this.missed++;
+      if (obs) this.conflicts++;
+      if (this.conflicts >= 2 || (this.confirmations < 3 && this.missed >= 2)) {
+        this.reset();
+        return null;
+      }
+    }
+    return this.loop.feed(null, now);
+  }
+}

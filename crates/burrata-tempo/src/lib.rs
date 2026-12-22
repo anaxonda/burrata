@@ -7,3 +7,5 @@ pub mod phase;
 pub mod tempo;
 
 pub use tempo::{analyze_tempo, TempoAnalysis, TempoSection};
+
+pub mod trailing;

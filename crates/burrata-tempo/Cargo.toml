@@ -10,6 +10,7 @@ publish = false
 [dependencies]
 
 [features]
+phase-eval = []
 # Evaluation harness only (examples/bpmkey_eval.rs); never shipped.
 eval = ["dep:burrata-keyfinder-sys"]
 

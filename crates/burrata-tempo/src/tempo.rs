@@ -181,6 +181,14 @@ fn analyze_onsets(
     if (n as f64) < FRAME_RATE * 8.0 {
         return None;
     }
+    analyze_frames(onsets, params, active)
+}
+
+pub(crate) fn analyze_frames(
+    onsets: &Onsets,
+    params: &TempoParams,
+    active: &dyn Fn() -> bool,
+) -> Option<TempoAnalysis> {
     let combined = detrend(&onsets.combined);
     if combined.iter().all(|v| *v == 0.0) {
         return None;

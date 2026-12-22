@@ -9,6 +9,12 @@ const RATE: usize = 22050;
 #[cfg(not(test))]
 fn main() {
     let root = std::env::args().nth(1).unwrap();
+    let variant = std::env::args().nth(2).unwrap_or_default();
+    #[cfg(not(feature = "phase-eval"))]
+    assert_ne!(
+        variant, "trailing",
+        "trailing mode requires --features phase-eval"
+    );
     for line in std::io::stdin().lines() {
         let row: serde_json::Value = serde_json::from_str(&line.unwrap()).unwrap();
         let id = row["id"].as_str().unwrap();
@@ -39,7 +45,6 @@ fn main() {
                 .collect()
         };
         let mut polls = vec![];
-        let variant = std::env::args().nth(2).unwrap_or_default();
         let cpu = || {
             std::fs::read_to_string("/proc/thread-self/schedstat")
                 .ok()
@@ -47,6 +52,73 @@ fn main() {
                 .unwrap_or_default()
                 * 1e-9
         };
+        if variant == "production" {
+            let start = cpu();
+            let mut tracker = live::RollingBpm::default();
+            let mut observations = Vec::new();
+            for end in (RATE * 6..pcm.len()).step_by(RATE * 3) {
+                let block = &pcm[end.saturating_sub(12 * RATE)..end];
+                let owner = live::WindowOwner {
+                    rate: RATE as u32,
+                    channels: 1,
+                    ..Default::default()
+                };
+                let fit = (end >= 8 * RATE)
+                    .then(|| tracker.estimate(owner, end as u64, block))
+                    .flatten();
+                let estimate =
+                    fit.or_else(|| live::estimate_interleaved_pcm(block, RATE as u32, 1));
+                observations.push(estimate.map(|e| {
+                    let mut value = json!(e);
+                    value["trailingGrid"] = json!(fit.is_some());
+                    value
+                }));
+            }
+            let cost = cpu() - start;
+            println!(
+                "{}",
+                json!({"id":id,"duration":pcm.len() as f64/RATE as f64,"window":12,"cadence":3,"cost":cost,"polls":observations})
+            );
+            continue;
+        }
+        #[cfg(feature = "phase-eval")]
+        if variant == "trailing" {
+            for seconds in [12, 20, 30] {
+                for cadence in [2, 3, 6] {
+                    let start = cpu();
+                    let mut history = burrata_tempo::trailing::History::default();
+                    let mut observations = Vec::new();
+                    let mut cursor = 0;
+                    for end in (RATE * 6..pcm.len()).step_by(RATE * cadence) {
+                        let fit = history.push(&pcm[cursor..end], seconds);
+                        cursor = end;
+                        let e = fit
+                            .map(|(bpm, age, confidence)| live::LiveBpmEstimate {
+                                bpm,
+                                confidence,
+                                beat_phase_confidence: Some(confidence),
+                                last_beat_ago_ms: Some(age),
+                                window_seconds: seconds.min(end / RATE) as f64,
+                                related_tempo_alternative_bpm: None,
+                            })
+                            .or_else(|| {
+                                live::estimate_interleaved_pcm(
+                                    &pcm[end.saturating_sub(12 * RATE)..end],
+                                    RATE as u32,
+                                    1,
+                                )
+                            });
+                        observations.push(e);
+                    }
+                    let cost = cpu() - start;
+                    println!(
+                        "{}",
+                        json!({"id":id,"duration":pcm.len() as f64/RATE as f64,"window":seconds,"cadence":cadence,"cost":cost,"polls":observations})
+                    );
+                }
+            }
+            continue;
+        }
         let start = cpu();
         for end in (RATE * 6..pcm.len()).step_by(RATE * 6) {
             let chunk = &pcm[end.saturating_sub(12 * RATE)..end];

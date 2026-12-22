@@ -345,3 +345,290 @@ this comparison is exploratory. Independent confirmation is needed.
 | grid confidence | 0.7 | 97.2 | 60.5 | 80.9 | 18.7 |
 | grid confidence | 0.75 | 97.2 | 60.5 | 77.2 | 18.7 |
 | grid confidence | 0.8 | 97.2 | 58.3 | 64.4 | 0.0 |
+
+## Initial trailing-grid experiment
+
+**Evaluator only (795639f5).** Every setting met the F and CPU targets on
+groups with beat labels. For the pulse-free group F is undefined, so the
+no-regression rule was applied to the percentage of clips correctly left
+silent. This fell from 100% to 33–50% across all nine settings. Production
+playback was unchanged at this stage. The gated follow-up below supersedes this decision.
+
+The lowest CPU setting within two verified F points of the best was 12 s
+of history and 3 s between polls. Each run starts at 6 s, decimates new
+22.05 kHz mono PCM once, caches spectral levels, and recomputes flux
+normalization, tempo and DP on the current window. With grid confidence
+at least 0.60, use the median pairwise slope and median intercept over
+the last seven seconds of cleaned beats. Otherwise try the existing live
+estimator on up to 12 s. The normal lock and display clock run at zero
+device delay. Only the replay bypasses the eight-second analysis minimum.
+
+Verified columns cover 44 excerpts. Lock and first pulse are median seconds
+among successful clips. CPU is aggregate thread time across all 128 clips
+as percent of one core, excluding playback, key detection and UI. Drums
+and weak are F on the two 24-clip groups. False is wrong pulses/min on six
+pulse-free clips. No jumps exceeded 0.12 cycles per 5 ms in any replay.
+
+| Window/poll (s) | F | F15 | med | p90 | bias | off | exact | octave | wrong/min | PPM | first | lock | drums | weak | false | CPU % |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| current | 27.4 | 28.8 | 77 | 216 | -4 | 14.3 | 56.8 | 68.2 | 33.5 | 62.2 | 12.5 | 12 | 74.2 | 61.3 | 0.0 | 0.065 |
+| 12/2 | 73.0 | 73.4 | 29 | 246 | -3 | 12.8 | 75.0 | 86.4 | 33.8 | 125.0 | 6.3 | 6.0 | 96.3 | 67.8 | 58.9 | 0.394 |
+| 12/3 | 71.9 | 72.6 | 32 | 265 | -2 | 13.3 | 75.0 | 86.4 | 36.0 | 126.1 | 6.3 | 6.0 | 96.3 | 67.3 | 70.2 | 0.307 |
+| 12/6 | 63.0 | 62.9 | 44 | 248 | -5 | 14.3 | 75.0 | 88.6 | 46.6 | 125.6 | 6.3 | 6.0 | 96.1 | 68.1 | 58.9 | 0.209 |
+| 20/2 | 72.9 | 73.2 | 29 | 273 | -2 | 14.2 | 75.0 | 90.9 | 35.4 | 126.5 | 6.3 | 6.0 | 96.3 | 67.5 | 42.0 | 0.58 |
+| 20/3 | 72.4 | 73.2 | 31 | 263 | -2 | 13.9 | 75.0 | 90.9 | 35.9 | 127.1 | 6.3 | 6.0 | 96.3 | 67.7 | 54.4 | 0.425 |
+| 20/6 | 65.0 | 65.3 | 42 | 250 | -3 | 13.3 | 75.0 | 90.9 | 44.6 | 126.4 | 6.3 | 6.0 | 96.1 | 66.6 | 39.8 | 0.271 |
+| 30/2 | 72.4 | 72.6 | 29 | 272 | -2 | 14.3 | 72.7 | 88.6 | 36.2 | 126.9 | 6.3 | 6.0 | 96.3 | 67.2 | 40.0 | 0.755 |
+| 30/3 | 71.9 | 72.6 | 31 | 261 | -2 | 13.3 | 75.0 | 90.9 | 36.3 | 127.0 | 6.3 | 6.0 | 96.3 | 66.9 | 56.2 | 0.537 |
+| 30/6 | 64.9 | 65.1 | 42 | 250 | -3 | 12.7 | 75.0 | 90.9 | 45.2 | 127.2 | 6.3 | 6.0 | 96.1 | 66.7 | 37.8 | 0.329 |
+
+At 12/3, verified F gained 44.5 points, but p90 rose 49 ms. A short
+window could start a lock that persisted through later abstentions.
+Four of six pulse-free clips started a pulse, versus none before. The four
+rubato clips also went from zero to 51.8 wrong pulses/min. No trained
+models ran. To reproduce, use phase_eval with --features phase-eval and
+arguments CACHE/tmp/root trailing on CACHE/tmp/ours.in. Pipe the JSONL
+through scripts/phase/trailing.mjs with Node 22, then through
+scripts/phase/score_trailing.py CACHE/scripts with the shared scoring
+environment to get all columns by group. CACHE here is beat-model-eval.
+
+## Production live grid and confirmation policy
+
+**The original release minimum passed. The fresh pulse-free holdout exceeded
+the false-pulse limit.** On 44 verified Beatles excerpts the production
+path gained 36.1 F points over the previous live method. Median absolute
+error fell 47 ms but the 90th percentile rose 61 ms. The gate trades recall
+and speed for fewer false starts. It missed the preferred F targets of
+65/92/61 and first pulse by 0.3 s. The original six pulse-free and four
+rubato clips all stayed silent. See the independent controls below before
+deciding whether to accept the remaining ambient risk.
+
+| Method | Verified F | Median / p90 ms | Drums F | Weak F | Pulse-free wrong/min | Rubato wrong/min | Verified first s | CPU % |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| Previous live | 27.4 | 77 / 216 | 74.2 | 61.3 | 0 | 0 | 12.5 | 0.065 |
+| 12/3 without gate, starts at 6 s | 71.9 | 32 / 265 | 96.3 | 67.3 | 70.2 | 51.8 | 6.3 | 0.307 |
+| 12/3 gated | 63.5 | 30 / 277 | 90.6 | 60.1 | 0 | 0 | 12.3 | 0.646 |
+
+The following rows use the shared scorer at 70 ms with the same five-second
+exclusion. F15 starts at 15 seconds. Off, exact, octave and silent are
+percentages. Wrong counts unmatched emitted beats per scored minute.
+First and lock are medians in seconds among successful clips. No phase
+steps exceeded 0.12 cycles per 5 ms during continuous display. After a
+release the next visible pulse starts a new sequence. CPU measures thread
+time in the optimized dev evaluator per audio second, including conversion
+from 22.05 kHz mono and fallback, excluding key, tap copy, IPC and rendering.
+The three CPU runs were separate, so their difference cannot isolate gate cost.
+
+| Group | n | F | F15 | med | p90 | bias | off | exact | octave | wrong | PPM | first | lock | silent | CPU % |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| Verified | 44 | 63.5 | 68.7 | 30 | 277 | -2 | 14.1 | 79.5 | 93.2 | 25.7 | 95.4 | 12.3 | 12 | 0 | 0.702 |
+| All real | 70 | 60.5 | 65.8 | 36 | 249 | -6 | 14.2 | 82.9 | 92.9 | 30.4 | 98.1 | 12.3 | 12 | 0 | 0.693 |
+| Real weak | 2 | 70.5 | 76.4 | 30 | 97 | 4 | 4.3 | 100 | 100 | 12.5 | 88.3 | 13.6 | 13.5 | 0 | 0.729 |
+| Drums | 24 | 90.6 | 97.1 | 8 | 14 | 7 | 4 | 91.7 | 100 | 4.4 | 107.8 | 12.3 | 12 | 0 | 0.528 |
+| Weak | 24 | 60.1 | 65.0 | 31 | 318 | 11 | 13.9 | 50 | 83.3 | 19.9 | 80.8 | 12.4 | 12 | 4.2 | 0.607 |
+| Pulse-free | 6 | — | — | — | — | — | — | — | — | 0 | 0 | — | — | 100 | 0.739 |
+| Rubato | 4 | 0 | 0 | — | — | — | — | 0 | 0 | 0 | 0 | — | — | 100 | 0.633 |
+
+### Gate selection
+
+Only the decision policy varied on the saved 12/3 observations. The first
+eligible window needs eight seconds, so the original cadence supplies
+candidates at 9 and 12 seconds. The earlier beat projects to the later
+window on the consumed song clock. Starts require two of three observations
+within 3% in tempo and 0.12 cycles in phase. Half and double tempo fail.
+The selected confidence floor of 0.63 at start, 0.60 thereafter, was the
+lowest tested start floor to silence all ten negatives with 0.30-cycle
+continuation. This wider tolerance accommodates drift. Two conflicts
+release even a confirmed lock. Two misses release a new lock. After three
+accepted updates a lock coasts through quiet for up to 15 seconds.
+Candidates and the clock reset on playback boundaries.
+
+| Start / continue confidence | Start / continue cycles | Verified F | Drums F | Weak F | Pulse-free wrong/min | Rubato wrong/min |
+|---|---|---:|---:|---:|---:|---:|
+| .60 / .60 | .12 / .20 | 62.2 | 90.6 | 61.8 | 2.0 | 4.9 |
+| .60 / .60 | .12 / .30 | 63.6 | 90.6 | 61.9 | 2.0 | 6.3 |
+| .62 / .60 | .12 / .30 | 63.6 | 90.6 | 60.1 | 2.0 | 0 |
+| **.63 / .60** | **.12 / .30** | **63.5** | **90.6** | **60.1** | **0** | **0** |
+| .65 / .65 | .12 / .30 | 63.2 | 90.6 | 59.7 | 0 | 0 |
+| .70 / .60 | .12 / .30 | 62.9 | 90.6 | 59.1 | 0 | 0 |
+| .80 / .60 | .12 / .30 | 58.0 | 90.6 | 56.8 | 0 | 0 |
+
+The sweep also included consecutive-only starts and phase thresholds from
+0.08 to 0.14. A 0.375 continuation ceiling gained about 0.3 verified
+points over 0.30 at the selected start threshold. I kept more margin
+against following an offbeat.
+
+### Independent negative controls
+
+Four new seeds per family, 60 seconds each. Both columns use the same
+production windows starting at 9 seconds. The ungated run feeds the old
+lock directly. No holdout scores were used to set thresholds. Additional
+stricter checks on the original cache after seeing this result did not
+change the selected policy.
+
+| Family | Ungated wrong/min | Gated wrong/min | Silent gated | CPU % |
+|---|---:|---:|---:|---:|
+| Soft pads | 103.4 | 43.1 | 1/4 | 0.544 |
+| Drones | 30.0 | 1.9 | 3/4 | 0.725 |
+| Noise swells | 38.2 | 0 | 4/4 | 0.890 |
+| Ambient without arpeggios | 92.7 | 24.0 | 0/4 | 0.714 |
+| Speech-like bursts | 67.6 | 1.4 | 3/4 | 0.504 |
+| **All pulse-free** | **66.4** | **14.1** | **11/20** | **0.675** |
+| Free-tempo piano | 0 | 0 | 4/4 | 0.668 |
+
+Overlapping detuned tones can produce genuine periodic amplitude changes
+without an intended musical beat. One pad alone yielded 101 false pulses
+with repeated fits near 184 BPM and confidence above 0.90. The gate cannot
+reliably reject those fits. These controls are synthetic and the two real
+weak excerpts are too few to generalize.
+
+### Implementation and checks
+
+The shared native tap tracks consumed samples and ring resets even without
+position metadata. The blocking worker converts only new frames to mono
+22.05 kHz, carries fractional coverage across polls, then caches spectral
+levels at the existing analysis rate. A seek, generation, track, format,
+segment change or missed history rebuilds the bounded cache. The optional
+`trailingGrid` flag separates accepted grid candidates from a legacy BPM
+fallback. Fallback alone cannot start or renew a pulse. Older servers omit
+the flag. The UI shows the locked number and skips persistence during holds.
+A live beat view without a grid polls every three seconds, other enabled
+BPM/key consumers every six. Teardown cancels the timer and ignores late
+results. An already running bounded request may finish. No background loop
+or audio callback work was added. Grid priority and delay handling are unchanged.
+
+Replay with `phase_eval CACHE/tmp/root production` on `CACHE/tmp/ours.in`,
+then `node scripts/phase/trailing.mjs --gate` and the shared scorer above.
+For controls, redirect `scripts/phase/gate_holdout.py SCRATCH` to JSONL and
+feed it to `phase_eval SCRATCH production`. Pass the same JSONL path as
+the scorer's second argument. Omit `--gate` for the ungated control.
+
+All 2,243 eligible polls matched cached abstentions. Maximum differences
+were under 0.000006 BPM and 0.001 ms. The focused Rust run passed 12 tests
+with one ignored benchmark. All 53 frontend tests passed. Substituting
+the old lock failed all five new gate tests. The rolling cache bounds test
+was retained from the earlier experiment. Engine tests were written for
+integration to run, so no engine red/green or device result is claimed.
+Use focused burrata-engine filters `live_bpm::` and `pcm_tap::`, including
+`rolling_stereo_matches_evaluator_across_partial_blocks_and_resets` and
+`capture_pcm_returns_only_the_requested_latest_generation_window`.
+
+## Agreement between onset features
+
+The baseline is the production path at 6bd573cc, including the display
+lock. The previous 20 pulse-free controls and four free-tempo piano clips
+now count as development. See [problem tracks](beat-problem-tracks.md)
+for the lowest production scores. All live scores use 70 ms matching,
+omit the first five seconds and average over clips, including clips
+without a lock. Wrong/min counts unmatched displayed pulses per scored
+minute. On pulse-free material every displayed pulse counts as wrong.
+
+### GuitarSet baseline before tuning on guitar
+
+GuitarSet (Xi et al., Zenodo 3371780, CC BY 4.0) supplied all 360 mono
+microphone recordings and the JAMS beat_position annotations. I used
+the full clips and resampled to 22.05 kHz. Players 00–03 are development,
+04–05 are held out. This separates players, though musical material is
+shared. The references follow the prescribed beat and can differ from
+the player's expressive timing. No timing offsets were fitted.
+
+| Split | Clips | Production F | F after 15 s | Median / p90 ms | Wrong/min | Silent % |
+|---|---:|---:|---:|---:|---:|---:|
+| Development | 240 | 28.63 | 35.6 | 40 / 275 | 18.3 | 22.1 |
+| Held out | 120 | 25.32 | 31.3 | 32 / 253 | 11.7 | 39.2 |
+| All | 360 | 27.5 | 34.2 | 38 / 273 | 16.1 | 27.8 |
+
+### Development decisions
+
+A second grid driven directly by frequency-max-filtered magnitude
+increases cut the spent controls to 1.4 wrong/min but lost most real
+beats (verified F 16.3, weak F 46.0). A second flux curve restricted to
+attacks near a spectral change brought verified F back to 63.5 and false
+pulses to 0.3/min. Its short 27 ms comparison missed slow legato attacks
+and reduced weak F to 58.0. Allowing 82 ms of attack growth and remembering
+recent spectral peaks recovered weak F to 60.13, but guitar development
+fell from 28.628 to 28.554.
+Relaxing the threshold and extending the support window alone restored
+guitar F but allowed 5.2 wrong pulses/min. The first frozen candidate used both
+fast and slow evidence. It scored 63.3 verified, 90.6 drums and 60.46
+weak. Guitar held-out F was unchanged at 25.315. On the first fresh
+30 pulse-free clips it cut errors from 21.7 to 12.4/min, missing the
+target. Detuned organ still produced 45.6 wrong/min. This failed trial
+is reported separately. Those negatives then became development checks.
+The second verdict uses new seeds, different chord voicing, partial
+weights, noise colour, voice harmonics and piano overtones. No guitar
+holdout recordings or errors were used to tune the gate.
+
+### Agreement rule
+
+The first feature remains log-band flux. The second is flux restricted
+to the vicinity of spectral attacks. For each FFT bin, measure the
+positive rise above 2.25 times the largest of three neighbouring bins in the
+reference. The reference is an exponential average of magnitudes
+ending nine hops (82 ms) earlier, updated with weight 0.015 per hop.
+The delay gives soft notes time to develop. The average addresses the
+interference problem because a partial may disappear at a cancellation
+and still have a substantial recent average. Comparing with just one
+earlier frame mistakes its return for an attack. Mark an attack when
+the sum of these rises exceeds 1.5% of total magnitude. A stricter
+3× threshold with 2.5% minimum reduced weak F to 59.97.
+
+Keep flux within 132 hops (about 1.2 s) of these events, including soft
+notes and subdivisions. All data ends at the poll. Apply the same DP
+and robust period/phase fit to both features, reusing the result if
+the inputs are identical. Require the BPM ratio within 4% of unity and
+circular beat ages within 0.16 cycles. An unsupported grid abstains.
+The existing client hold policy still bridges short gaps. Each FFT runs
+once. Extra state is nine spectra, a running mean and a bounded Boolean
+history. No changes to the whole-track grid or audio callback.
+
+### Reproduction
+
+Use the same production replay and scorer as above. With Python in
+isolated mode, run `scripts/phase/guitarset.py READY_DIRECTORY NEW_DIRECTORY`
+or `scripts/phase/agreement_holdout.py NEW_DIRECTORY` and save stdout
+as JSONL. Feed that JSONL to `phase_eval NEW_DIRECTORY production`, pipe
+through `node scripts/phase/trailing.mjs --gate` and pass the JSONL path
+as the scorer's second argument. Add `--second` to the control generator
+for the final independent set. For GuitarSet, split the JSONL by the
+development and heldout prefixes before candidate replay. Both converters
+write generated identifiers only. No audio is included in the repository.
+
+### Final verdict for 06cce2bd
+
+**Pass.** The final independent set had 40 pulse-free clips and eight
+free-tempo piano clips. All 24 sustained tones remained silent, as did
+all eight wind clips. Two synthetic voices still triggered pulses.
+The guitar holdout and weak synthetic F scores matched production before
+rounding (25.3151885 and 60.0834061 respectively). Guitar accuracy
+remains low. The release goal here was to avoid reducing it. The stop
+rule therefore applied before the chord-phase or main-flux experiments.
+
+| Group | n | F before → after | Wrong/min before → after | Candidate CPU % |
+|---|---:|---:|---:|---:|
+| Verified Beatles | 44 | 63.5 → 63.5 | 25.7 → 25.7 | 0.420 |
+| Clear drums | 24 | 90.6 → 90.6 | 4.4 → 4.4 | 0.446 |
+| Weak synthetic | 24 | 60.08 → 60.08 | 19.9 → 19.9 | 0.453 |
+| Guitar development | 240 | 28.63 → 28.63 | 18.3 → 18.3 | 0.410 |
+| Guitar held out | 120 | 25.32 → 25.32 | 11.7 → 11.7 | 0.436 |
+| Original pulse-free | 6 | — | 0 → 0 | 0.490 |
+| Original rubato | 4 | 0 → 0 | 0 → 0 | 0.518 |
+| Spent pulse-free | 20 | — | 14.1 → 0.3 | 0.505 |
+| First fresh pulse-free, now spent | 30 | — | 21.7 → 1.8 | 0.553 |
+| **Final pulse-free** | **40** | — | **12.1 → 0.6** | **0.539** |
+| Bowed | 8 | — | 8.6 → 0 | 0.562 |
+| Choir | 8 | — | 20.7 → 0 | 0.581 |
+| Organ | 8 | — | 28.0 → 0 | 0.551 |
+| Wind | 8 | — | 0 → 0 | 0.539 |
+| Voice | 8 | — | 3.0 → 3.0 | 0.462 |
+| Free-tempo piano | 8 | 0 → 0 | 0 → 0 | 0.511 |
+
+The final pulse-free set went from 50% to 95% silent. CPU went from
+0.525% to 0.539% of one core on that set, measured as estimator thread
+time in the dev replay with optimization level 2. This excludes key
+analysis, IPC, rendering and tap copies. Fourteen focused tempo tests
+passed and one benchmark was ignored. The sustained-tone regression
+checks both paths on the same signal. The original fit exceeds 0.63
+confidence and the new estimator abstains. Separate assertions cover
+octave disagreement, phase wrap, offbeats, bounded state and batch parity.
+No engine, model or device runs were performed.

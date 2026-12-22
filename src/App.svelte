@@ -465,7 +465,7 @@ import { ObservedWaveformCache, prepareObservedWaveformBinding, type PreparedObs
   import { createReveal, gridBarKey, gridZoomKey, migrateGridBar, nearBottomEdge, parseBoolSetting, parseGridZoom, slimSeekKey, snapBeatKey, type GridZoom, type Reveal } from "./lib/beat-grid-seek";
   import { liveBeatFrom, parseBeatGrid, PositionClock, gridBeatPosition, gridBeatTimeMs } from "./lib/beat-source";
   import { preferAhead, streamGridForPlayback, trackWithStreamGrid } from "./lib/stream-grid";
-  import { TempoLock, lockedAsEstimate } from "./lib/tempo-lock";
+  import { LiveGridLock, lockedAsEstimate } from "./lib/tempo-lock";
   import { installWakeTap } from "./lib/wake-tap";
   import { measureIdleGroup, type IdleLayout } from "./lib/np-idle-center";
   import { createIdleHide, hideControlsKey, parseHideControls, type IdleHide } from "./lib/idle-hide";
@@ -3114,13 +3114,15 @@ import { radioMarking } from "./lib/radio-marking.svelte";
   let liveBpmPollStatus = $state<"warming" | "estimating" | "insufficient" | "unavailable" | "unsupported" | "waiting">("warming");
   let liveBpmPollReason = $state<string | null>(null);
   /** Locked live tempo for the beat views: follows slow drift, survives dropouts (see lib/tempo-lock.ts). Reset with every poll session. */
-  const npTempoLock = new TempoLock();
+  const npTempoLock = new LiveGridLock();
   let npLocked = $state<{ estimate: LiveBpmEstimate; atMs: number } | null>(null);
   let npLockBase: LiveBpmEstimate | null = null;
   function feedTempoLock(estimate: LiveBpmEstimate | null) {
-    if (estimate) npLockBase = estimate;
     const locked = npTempoLock.feed(estimate, tapClock.at(performance.now()) * 1000);
+    if (npTempoLock.measured) npLockBase = estimate;
     npLocked = locked && npLockBase ? lockedAsEstimate(locked, npLockBase) : null;
+    // The BPM label and pulse follow one decision, including holds.
+    liveBpmEstimate = estimate && estimate.trailingGrid === undefined ? estimate : npLocked?.estimate ?? null;
   }
 
   $effect(() => {
@@ -3157,22 +3159,28 @@ import { radioMarking } from "./lib/radio-marking.svelte";
         const key = estimates?.key ?? null;
         const validBpm = isCurrentLiveBpmEstimate(bpm, latestOwner) ? bpm : null;
         const validKey = isCurrentLiveKeyEstimate(key, latestOwner) ? key : null;
-        liveBpmEstimate = validBpm;
         liveBpmReceivedAt = performance.now();
         feedTempoLock(validBpm);
         liveKeyEstimate = validKey;
-        if (validBpm || validKey) {
-          void persistLiveMeasurementUpdate(measurementResource, { bpm: validBpm, key: validKey }, nativeSnapshot?.position ?? null);
+        const accepted = npTempoLock.measured ? liveBpmEstimate : null;
+        if (accepted || validKey) {
+          void persistLiveMeasurementUpdate(measurementResource, { bpm: accepted, key: validKey }, nativeSnapshot?.position ?? null);
         }
-        liveBpmPollStatus = validBpm || validKey ? "estimating"
+        liveBpmPollStatus = liveBpmEstimate || validKey ? "estimating"
           : Date.now() - startedAt < 15000 ? "warming" : "insufficient";
       } catch {
-        if (active) { liveBpmEstimate = null; feedTempoLock(null); liveKeyEstimate = null; liveBpmPollStatus = "unavailable"; }
+        if (active) { feedTempoLock(null); liveKeyEstimate = null; liveBpmPollStatus = "unavailable"; }
       } finally { inFlight = false; }
     };
     void poll();
-    // Twelve-second analysis windows need only half-window refreshes.
-    const timer = window.setInterval(() => void poll(), 6000);
+    // Sample demand inside the timer so opening a view or receiving an
+    // ahead grid changes cadence without resetting an established lock.
+    let ticks = 0;
+    const timer = window.setInterval(() => {
+      const liveView = !npBeatGrid.origin && showFullNowPlaying &&
+        (npGridMode || npBeatPulse !== "off" || npBeatRing !== "off");
+      if (++ticks >= 2 || liveView) { ticks = 0; void poll(); }
+    }, 3000);
     return () => {
       active = false;
       window.clearInterval(timer);

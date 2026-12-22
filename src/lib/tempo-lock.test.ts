@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { TempoLock } from "./tempo-lock";
+import { LiveGridLock, TempoLock } from "./tempo-lock";
 import { effectiveStrength, liveBeatFrom, resolveBeatModel } from "./beat-source";
 import { lockedAsEstimate } from "./tempo-lock";
 import type { LiveBpmEstimate } from "./types";
@@ -129,4 +129,70 @@ it("does not start a pulse from periodic energy without a beat phase", () => {
   expect(lock.feed({...est(120, 18000), lastBeatAgoMs: null}, 18000)).toBeNull();
   expect(lock.feed(est(120, 24000), 24000)).not.toBeNull();
   expect(lock.feed(null, 30000)).not.toBeNull();
+});
+
+describe("LiveGridLock", () => {
+  const grid = (ms: number, bpm = 120, phase = 0) => ({
+    ...est(bpm, ms, 0.8, phase), windowEndSeconds: ms / 1000, trailingGrid: true,
+  });
+  function steady() {
+    const lock = new LiveGridLock();
+    for (const t of [9000,12000,15000,18000]) lock.feed(grid(t), t);
+    return lock;
+  }
+
+  it("requires two distinct eligible windows agreeing in both period and predicted phase", () => {
+    for (const first of [
+      { ...grid(9000), windowSeconds: 7.9 }, { ...grid(9000), confidence: 0.59 },
+      { ...grid(9000), trailingGrid: false }, grid(9000, 60), grid(9000, 124),
+      grid(9000, 120, 70), grid(12000),
+    ]) {
+      const lock = new LiveGridLock();
+      expect(lock.feed(first, 9000)).toBeNull();
+      expect(lock.feed(grid(12000), 12000)).toBeNull();
+    }
+    const lock = new LiveGridLock();
+    expect(lock.feed(grid(9000, 113), 9100)).toBeNull();
+    expect(lock.feed(null, 12000)).toBeNull();
+    expect(lock.feed(grid(15000, 113), 15300)?.bpm).toBe(113);
+  });
+
+  it("releases a new lock after two misses and ignores the fallback's phase", () => {
+    const lock = new LiveGridLock();
+    lock.feed(grid(9000), 9000);
+    expect(lock.feed(grid(12000), 12000)?.bpm).toBe(120);
+    expect(lock.measured).toBe(true);
+    expect(lock.feed({ ...grid(15000, 80), trailingGrid: false }, 15000)?.bpm).toBe(120);
+    expect(lock.measured).toBe(false);
+    expect(lock.feed(null, 18000)).toBeNull();
+  });
+
+  it("holds a confirmed beat through a ten second break but expires on prolonged silence", () => {
+    const lock = steady();
+    for (const t of [21000,24000,27000,30000]) {
+      expect(lock.feed(null, t)?.anchorMs).toBe(t);
+    }
+    expect(lock.feed(null, 33000)).toBeNull();
+    expect(steady().feed(grid(36000), 36000)).toBeNull();
+    const resumed = steady();
+    expect(resumed.feed(null, 28000)?.bpm).toBe(120);
+    expect(resumed.feed(grid(30000), 30000)?.bpm).toBe(120);
+  });
+
+  it("releases on repeated offbeats instead of changing phase", () => {
+    const lock = steady();
+    expect(lock.feed(grid(21000, 120, 250), 21000)?.anchorMs).toBe(21000);
+    expect(lock.feed(grid(24000, 120, 250), 24000)).toBeNull();
+    expect(lock.feed(grid(27000, 120, 250), 27000)).toBeNull();
+  });
+
+  it("clears both candidates and locks across playback boundaries", () => {
+    for (const change of [{ generation: 2 }, { trackId: "other" }, { seekSerial: 2 }]) {
+      const lock = steady();
+      expect(lock.feed({ ...grid(21000), ...change }, 21000)).toBeNull();
+      lock.reset();
+      expect(lock.feed({ ...grid(24000), ...change }, 24000)).toBeNull();
+    }
+    expect(new LiveGridLock().feed(est(120, 9000), 9000)?.bpm).toBe(120);
+  });
 });
