@@ -7,6 +7,7 @@
   import ArtworkImage from "./ArtworkImage.svelte";
   import { directStationLogo, radioCover, resolveStationLogo } from "./lib/radio-station-art";
   import { randomUuid } from "./lib/uuid";
+  import { isGuestCollection } from "./lib/guest-collections";
   import { librarySignature, readLibraryFirstPage, writeLibraryFirstPage } from "./lib/library-first-page-cache";
   import ListRow from "./ListRow.svelte";
   import StationLogo from "./StationLogo.svelte";
@@ -9394,7 +9395,8 @@ import { radioMarking } from "./lib/radio-marking.svelte";
   };
   const playlistDestinations = $derived(namedCollections.filter(item => searchFold(item.name).includes(playlistDestinationSearch) && (!webDevice.active?.guest || guestMayAddTo(item.id))));
   const exactPlaylistDestination = $derived(playlistDestinations.find(item => item.name.toLocaleLowerCase() === playlistDestinationName.toLocaleLowerCase()));
-  const canCreatePlaylistDestination = $derived(Boolean(playlistDestinationName && !exactPlaylistDestination));
+  // A guest's new playlist is always kept in their browser; the host gets one only through "Save to host".
+  const canCreatePlaylistDestination = $derived(Boolean(playlistDestinationName && !exactPlaylistDestination && (!webDevice.active?.guest || webDevice.allowed.browserPlaylists)));
   const newPlaylistDestinationName = $derived(
     canCreatePlaylistDestination && (!playlistDestinations.length || playlistDestinationId === CREATE_PLAYLIST_DESTINATION) ? playlistDestinationName : ""
   );
@@ -13672,9 +13674,15 @@ import { radioMarking } from "./lib/radio-marking.svelte";
             bind:value={() => newPlaylistDestinationName ? CREATE_PLAYLIST_DESTINATION : selectedPlaylistDestination?.id ?? "", (id) => playlistDestinationId = id}
             onkeydown={(event) => { if (event.key === "Enter") { event.preventDefault(); void addArtistTrackToPlaylist(); } }}>
             <option value="" disabled>Choose a matching playlist</option>
-            {#each playlistDestinations as collection (collection.id)}
-              <option value={collection.id}>{collection.name} ({collection.trackCount})</option>
-            {/each}
+            {#if webDevice.active?.guest && playlistDestinations.some(item => isGuestCollection(item.id)) && playlistDestinations.some(item => !isGuestCollection(item.id))}
+              {#each [["Yours", true], ["Shared by the host", false]] as [label, own] (label)}
+                <optgroup label={String(label)}>{#each playlistDestinations.filter(item => isGuestCollection(item.id) === own) as collection (collection.id)}<option value={collection.id}>{collection.name} ({collection.trackCount})</option>{/each}</optgroup>
+              {/each}
+            {:else}
+              {#each playlistDestinations as collection (collection.id)}
+                <option value={collection.id}>{collection.name} ({collection.trackCount})</option>
+              {/each}
+            {/if}
             {#if canCreatePlaylistDestination}
               <option value={CREATE_PLAYLIST_DESTINATION}>Create “{playlistDestinationName}”</option>
             {/if}

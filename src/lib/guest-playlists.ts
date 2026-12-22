@@ -138,7 +138,7 @@ export class GuestPlaylists {
   /**
    * "Save to server": create the playlist on the host and add all its tracks in one
    * batch; the host keeps nothing until that batch is accepted. It refuses unless the
-   * guest may save playlists there, and only takes tracks it recently showed this guest.
+   * guest may save playlists there. It takes at most 500 tracks.
    */
   async saveToServer(
     id: string,
@@ -152,7 +152,7 @@ export class GuestPlaylists {
       try {
         await call("add_tracks_to_playlist", { playlistId: created.playlistId, trackIds: playlist.trackIds });
       } catch {
-        throw new HostRefusedTracks(playlist.name);
+        throw new HostRefusedTracks(playlist.name, playlist.trackIds.length);
       }
     }
     return created.playlistId;
@@ -161,8 +161,8 @@ export class GuestPlaylists {
 
 /** The host would not take the playlist's tracks, so it saved nothing. */
 export class HostRefusedTracks extends Error {
-  constructor(name: string) {
-    super(`${name} was not saved. The host only takes tracks it showed you recently (500 at most): search for them again, then save.`);
+  constructor(name: string, tracks: number) {
+    super(`${name} was not saved, and nothing was left on the host.${tracks > 500 ? " A host playlist holds at most 500 tracks." : ""}`);
   }
 }
 

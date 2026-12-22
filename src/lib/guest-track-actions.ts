@@ -13,8 +13,8 @@ export function limitToGuest(handlers: ActionHandlers, allowed: Allowed): Action
     radio: allowed.fullControl,
     next: listens,
     queue: listens,
-    // Any destination the guest may write to: their browser, a host playlist they may edit, or a new host playlist.
-    playlist: allowed.browserPlaylists || allowed.editPlaylists !== "none" || allowed.savePlaylistsOnServer,
+    // Any destination the guest may write to: their browser, or a host playlist they may edit.
+    playlist: allowed.browserPlaylists || allowed.editPlaylists !== "none",
     searchYouTube: allowed.youtube !== "off",
     download: allowed.downloadOnServer,
     deviceDownload: allowed.saveToDevice,

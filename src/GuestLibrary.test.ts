@@ -65,21 +65,27 @@ it("loads a saved-only library and issues no requests for an empty grant", async
   expect(mounted.call).not.toHaveBeenCalled();
 });
 
-it("creates a host playlist using the guest protocol even without playlist visibility", async () => {
-  const playlistTool = vi.fn(async () => ({ playlistId: "new" }));
-  const onPlaylistCreated = vi.fn(async () => {});
-  await library({}, { canCreate: true, playlistTool, onPlaylistCreated });
-  document.querySelector<HTMLButtonElement>(".guest-library button")!.click();
+it("never creates a host playlist: the add sheet makes a browser one and groups both kinds", async () => {
+  const playlistTool = vi.fn(async () => ({}));
+  const { call } = await yours({ canCreate: true, playlistTool, editPlaylists: { mode: "selected", playlists: ["chosen"] } });
+  expect(document.body.textContent).not.toContain("New host playlist");
+  button("Shared mix")!.click();
   await settled();
-  const dialog = document.querySelector("dialog")!;
-  const input = dialog.querySelector("input")!;
-  input.value = "My host playlist";
+  await addFirstRow();
+  const select = document.querySelector<HTMLSelectElement>("dialog select")!;
+  expect([...select.querySelectorAll("optgroup")].map(group => [group.label, group.textContent?.trim()])).toEqual([["Yours", "My mix"], ["Shared by the host", "Shared mix"]]);
+  select.value = "";
+  select.dispatchEvent(new Event("change", { bubbles: true }));
+  await settled();
+  const input = document.querySelector<HTMLInputElement>("dialog input")!;
+  input.value = "Another";
   input.dispatchEvent(new Event("input", { bubbles: true }));
-  dialog.querySelector("form")!.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
+  call.mockImplementation(async (command: string) => command === "create_collection" ? { id: "guest:b", name: "Another", trackCount: 0 } as never : ([] as never));
+  document.querySelector("dialog form")!.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
   await settled();
-  expect(playlistTool).toHaveBeenCalledExactlyOnceWith("create_playlist", { name: "My host playlist" });
-  expect(onPlaylistCreated).toHaveBeenCalledOnce();
-  expect(document.body.textContent).not.toContain("Export");
+  expect(call).toHaveBeenCalledWith("create_collection", { name: "Another" });
+  expect(call).toHaveBeenCalledWith("append_playlist_entries", { collectionId: "guest:b", tracks: [track] });
+  expect(playlistTool).not.toHaveBeenCalled();
 });
 
 it("adds a recording only to a visible playlist covered by the edit grant", async () => {
@@ -107,6 +113,7 @@ it("exports just the open shared playlist through the browser’s file action", 
   expect(document.body.textContent).not.toContain("Export playlist");
   document.querySelector<HTMLButtonElement>(".guest-playlist-row")!.click();
   await settled();
+  await openActions();
   [...document.querySelectorAll<HTMLButtonElement>("button")]
     .find(button => button.textContent?.trim() === "Export playlist")!.click();
   await settled();
@@ -124,6 +131,13 @@ async function yours(extras: Record<string, unknown> = {}) {
   return { call };
 }
 const button = (text: string) => [...document.querySelectorAll<HTMLButtonElement>("button")].find(b => b.textContent?.trim() === text);
+const openActions = async (label = "Playlist actions") => { document.querySelector<HTMLButtonElement>(`button[aria-label="${label}"]`)!.click(); await settled(); };
+async function addFirstRow() {
+  document.querySelector<HTMLButtonElement>('[aria-label="Actions for Shared song"]')!.click();
+  await settled();
+  [...document.querySelectorAll<HTMLButtonElement>("button")].find(b => b.textContent?.trim().startsWith("Add to playlist"))!.click();
+  await settled();
+}
 
 it("lists shared and own playlists in two groups and opens one of the guest's own", async () => {
   const { call } = await yours();
@@ -133,18 +147,30 @@ it("lists shared and own playlists in two groups and opens one of the guest's ow
   button("My mix")!.click();
   await settled();
   expect(call).toHaveBeenLastCalledWith("list_tracks_page", expect.objectContaining({ collectionId: "guest:a" }));
-  expect(button("Export")).toBeTruthy();
-  expect(button("Rename")).toBeTruthy();
+  await openActions();
+  expect([...document.querySelectorAll('[role="menuitem"]')].map(item => item.textContent?.trim())).toEqual(["Export", "Rename", "Delete"]);
 });
 
 it("offers Save to host only when the host allows saving playlists", async () => {
   await yours();
   button("My mix")!.click();
   await settled();
+  await openActions();
   expect(button("Save to host")).toBeUndefined();
   cleanup(); document.body.innerHTML = "";
   await yours({ canCreate: true, playlistTool: vi.fn() });
   button("My mix")!.click();
   await settled();
+  await openActions();
   expect(button("Save to host")).toBeTruthy();
+});
+
+it("imports from the Yours section menu", async () => {
+  await yours();
+  const chooser = document.querySelector<HTMLInputElement>('input[type="file"]')!;
+  const opened = vi.spyOn(chooser, "click").mockImplementation(() => {});
+  expect(button("Import")).toBeUndefined();
+  await openActions("Your playlists actions");
+  button("Import")!.click();
+  expect(opened).toHaveBeenCalledOnce();
 });

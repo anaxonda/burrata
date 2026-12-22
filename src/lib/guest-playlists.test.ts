@@ -118,5 +118,9 @@ it("sends every track in one batch and says so when the host takes none", async 
     throw new Error("refused");
   };
   await expect(store.saveToServer(mine.id, call)).rejects.toThrow(HostRefusedTracks);
+  await expect(store.saveToServer(mine.id, call)).rejects.toThrow("Road trip was not saved, and nothing was left on the host.");
+  await expect(store.saveToServer(mine.id, call)).rejects.not.toThrow("500");
+  await store.add(mine.id, Array.from({ length: 500 }, () => "a"));
+  await expect(store.saveToServer(mine.id, call)).rejects.toThrow("at most 500 tracks");
   expect(calls.slice(0, 2)).toEqual([["create_playlist", { name: "Road trip" }], ["add_tracks_to_playlist", { playlistId: "h1", trackIds: ["a"] }]]);
 });

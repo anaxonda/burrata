@@ -13,7 +13,8 @@ it("hides host-only and disallowed actions from a guest", () => {
 it("offers Add to playlist for an editable host playlist without browser playlists", () => {
   const ids = (permissions: object) => Object.keys(limitToGuest(all, guest(permissions)));
   expect(ids({ editPlaylists: { mode: "all" } })).toContain("playlist");
-  expect(ids({ savePlaylistsOnServer: true })).toContain("playlist");
+  // Permission to save lets a guest deposit their own playlist, not add tracks to one: that needs a browser playlist first.
+  expect(ids({ savePlaylistsOnServer: true })).not.toContain("playlist");
   expect(ids({})).not.toContain("playlist");
 });
 it("offers play and queue without the host playback switch", () => {
