@@ -21,6 +21,10 @@ pub trait ProviderSessionHost: Send + Sync {
     ) -> BoxFuture<'a, Result<Value, String>> {
         Box::pin(async { Err("This host cannot take an imported sign-in".to_string()) })
     }
+    /// Whether `start_login` can open a sign-in window here.
+    fn opens_login_window(&self) -> bool {
+        false
+    }
     fn start_login(&self, provider: &str) -> Result<Value, String>;
     fn confirm_account<'a>(&'a self, provider: &'a str) -> BoxFuture<'a, Result<Value, String>>;
     fn start_background(&self) -> Result<Value, String>;

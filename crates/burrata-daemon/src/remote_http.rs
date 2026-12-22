@@ -278,14 +278,22 @@ fn unauthorized_list() -> (StatusCode, Json<Value>) {
     )
 }
 
-fn listing(state: &RemoteState, headers: &HeaderMap, detailed: bool) -> (StatusCode, Json<Value>) {
+fn listing(
+    state: &RemoteState,
+    headers: &HeaderMap,
+    detailed: bool,
+    loopback: bool,
+) -> (StatusCode, Json<Value>) {
     let Some(device) = device(state, headers) else {
         return unauthorized_list();
     };
+    let embedded = crate::remote::is_embedded_local(&device, loopback);
     let tools: Vec<Value> = catalog::registry()
         .list()
         .iter()
-        .filter(|spec| !spec.drives_ui() && state.policy.visible_to(&device, spec))
+        .filter(|spec| {
+            state.service.lists(spec, embedded) && state.policy.visible_to(&device, spec)
+        })
         .map(|spec| {
             if detailed {
                 spec.command_definition()
@@ -298,11 +306,11 @@ fn listing(state: &RemoteState, headers: &HeaderMap, detailed: bool) -> (StatusC
 }
 
 async fn list_tools(State(state): State<RemoteState>, headers: HeaderMap) -> impl IntoResponse {
-    listing(&state, &headers, false)
+    listing(&state, &headers, false, false)
 }
 
 async fn list_commands(State(state): State<RemoteState>, headers: HeaderMap) -> impl IntoResponse {
-    listing(&state, &headers, true)
+    listing(&state, &headers, true, false)
 }
 
 /// `/v1/tools` and `/v1/commands` for the loopback listener's cookie sessions.
@@ -311,7 +319,7 @@ pub fn listing_response(
     headers: &HeaderMap,
     detailed: bool,
 ) -> (StatusCode, Json<Value>) {
-    listing(state, headers, detailed)
+    listing(state, headers, detailed, true)
 }
 
 fn principal_for(device: &Device, tool: &str) -> Principal {
@@ -966,15 +974,19 @@ fn narrow_capabilities(
     result: &mut Value,
 ) {
     if let Some(tools) = result["tools"].as_array_mut() {
+        let embedded = crate::remote::is_embedded_local(device, loopback);
         tools.retain(|tool| {
             tool["name"]
                 .as_str()
                 .and_then(|name| catalog::registry().lookup(name))
                 .is_some_and(|spec| {
-                    state.policy.visible_to(device, spec)
-                        || (state.policy.remote_manage
-                            && crate::remote::embedded_local_allows(device, loopback, &spec.name))
-                        || (state.policy.remote_manage && owner_two_step(local, device, spec))
+                    state.service.lists(spec, embedded)
+                        && (state.policy.visible_to(device, spec)
+                            || (state.policy.remote_manage
+                                && crate::remote::embedded_local_allows(
+                                    device, loopback, &spec.name,
+                                ))
+                            || (state.policy.remote_manage && owner_two_step(local, device, spec)))
                 })
         });
     }

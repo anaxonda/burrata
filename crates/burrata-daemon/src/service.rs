@@ -20,6 +20,9 @@ use std::{sync::Arc, time::Instant};
 
 pub use burrata_service::policy::{Permissions, AUDIT_CAPACITY, PERMISSIONS_KEY};
 
+/// The one desktop-window command a daemon host can run itself: its provider sign-in window.
+const LOGIN_WINDOW_TOOL: &str = "start_managed_provider_login";
+
 const GUIDANCE: &str = "Headless Burrata daemon: data tools and playback control (audio plays on the daemon machine's default output device; unless started with --no-playback). Commands that need the desktop window (UI tools) answer UNSUPPORTED. From a shell, use burrata-cli with --data-dir pointing at the daemon's data directory.";
 
 pub struct DaemonService {
@@ -91,7 +94,8 @@ impl DaemonService {
         let tools: Vec<Value> = burrata_service::catalog::registry()
             .list()
             .iter()
-            .filter(|spec| !spec.drives_ui())
+            // A network client's copy is narrowed again (`narrow_capabilities`).
+            .filter(|spec| self.lists(spec, true))
             .map(|spec| json!({"name":spec.name,"scope":spec.scope.as_str()}))
             .collect();
         Ok(json!({
@@ -100,6 +104,20 @@ impl DaemonService {
             "tools":tools,"guidance":GUIDANCE,
             "features":{"headless":true,"uiControl":false,"playbackEngine":self.ctx.playback.is_some()}
         }))
+    }
+
+    /// Whether a tool listing offers `spec`. Desktop-window commands are left out, except the sign-in
+    /// window of this host's own login surface (Android's WebView), offered only to the host's own
+    /// local credential (`own_credential`), never to a paired or guest device.
+    pub(crate) fn lists(&self, spec: &CommandSpec, own_credential: bool) -> bool {
+        !spec.drives_ui()
+            || (own_credential
+                && spec.name == LOGIN_WINDOW_TOOL
+                && self
+                    .ctx
+                    .provider_session
+                    .as_ref()
+                    .is_some_and(|host| host.opens_login_window()))
     }
 
     fn app_status(&self, arguments: &Value) -> Result<Value, CommandError> {
@@ -206,11 +224,10 @@ impl Handler for DaemonService {
     }
 
     fn check_permission(&self, spec: &CommandSpec) -> Result<(), CommandError> {
-        // The provider sign-in window is the host's own login surface (Android's WebView). A host
-        // with none answers the call itself with a hint to sign in on a device and sync.
-        let own_login_window =
-            spec.name == "start_managed_provider_login" && self.ctx.provider_session.is_some();
-        if spec.drives_ui() && !own_login_window {
+        // Anything `lists` offers to the host itself may be called. A host with no login window also
+        // takes the sign-in call: its handler answers with a hint to sign in on a device and sync.
+        let login_hint = spec.name == LOGIN_WINDOW_TOOL && self.ctx.provider_session.is_some();
+        if !self.lists(spec, true) && !login_hint {
             return Err(unsupported(&format!(
                 "{} (it drives the desktop window)",
                 spec.name

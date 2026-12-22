@@ -2,10 +2,14 @@
 //! provider (recorded answers, no network), kept, reported without its secrets, and a refused
 //! session changes nothing.
 #![cfg(not(windows))]
-use burrata_daemon::{start, DaemonConfig};
+use burrata_daemon::{start, web::Role, DaemonConfig};
 use burrata_provider_session::http::{Http, HttpRequest, HttpResponse};
+use burrata_provider_session::traits::{
+    CancelToken, CapturedLogin, LoginError, LoginSurface, Provider,
+};
 use serde_json::{json, Value};
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 #[path = "fixtures/spotify_session_http.rs"]
 mod spotify_session_http;
@@ -297,4 +301,132 @@ async fn desktop_and_daemon_paths_agree_on_the_same_recorded_answers() {
         daemon.shutdown().await;
     }
     assert_eq!(desktop_youtube["clientName"], "WEB_REMIX");
+}
+
+struct Window;
+
+#[async_trait::async_trait]
+impl LoginSurface for Window {
+    fn available(&self, _provider: Provider) -> bool {
+        true
+    }
+    async fn sign_in(
+        &self,
+        _provider: Provider,
+        _cancel: CancelToken,
+    ) -> Result<CapturedLogin, LoginError> {
+        Err(LoginError::Cancelled)
+    }
+    async fn close(&self, _provider: Provider) {}
+}
+
+const LOGIN: &str = "start_managed_provider_login";
+
+async fn host(
+    window: bool,
+) -> (
+    tempfile::TempDir,
+    tempfile::TempDir,
+    burrata_daemon::RunningDaemon,
+) {
+    let dir = tempfile::tempdir().unwrap();
+    let ui = tempfile::tempdir().unwrap();
+    std::fs::write(ui.path().join("index.html"), "<!doctype html>").unwrap();
+    let mut config = DaemonConfig::new(dir.path().to_path_buf());
+    config.use_memory_credentials();
+    config.start_playback = false;
+    config.remote_manage = true;
+    config.web_ui = Some(ui.path().to_path_buf());
+    if window {
+        config.login_surface = Some(Arc::new(Window));
+    }
+    (dir, ui, start(config).await.unwrap())
+}
+
+/// A web cookie session of `role`, as `burrata_session=...`.
+async fn session(daemon: &burrata_daemon::RunningDaemon, role: Role) -> String {
+    let (code, _) = daemon
+        .web
+        .invites
+        .issue(role, Duration::from_secs(60), false);
+    let base = format!("http://{}", daemon.addr);
+    let response = reqwest::Client::new()
+        .post(format!("{base}/v1/web/pair"))
+        .header("x-burrata-request", "1")
+        .header("origin", base.clone())
+        .json(&json!({ "code": code }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(response.status(), 200);
+    let cookie = response.headers()["set-cookie"].to_str().unwrap();
+    cookie.split(';').next().unwrap().to_owned()
+}
+
+fn names_login(tools: &Value) -> bool {
+    let tools = tools.as_array().expect("a tool list");
+    assert!(!tools.is_empty());
+    tools.iter().any(|tool| tool["name"] == LOGIN)
+}
+
+/// Whether `/v1/tools`, `/v1/commands` and (with a cookie) `get_capabilities` offer the sign-in
+/// window; all of them must agree.
+async fn offered(daemon: &burrata_daemon::RunningDaemon, cookie: Option<&str>) -> bool {
+    let base = format!("http://{}", daemon.addr);
+    let client = reqwest::Client::new();
+    let mut answers = Vec::new();
+    for path in ["/v1/tools", "/v1/commands"] {
+        let request = client.get(format!("{base}{path}"));
+        let request = match cookie {
+            Some(cookie) => request.header("cookie", cookie),
+            None => request.bearer_auth(&daemon.tokens.full),
+        };
+        let body: Value = request.send().await.unwrap().json().await.unwrap();
+        answers.push(names_login(&body["tools"]));
+    }
+    let request = client.post(format!("{base}/v1/call"));
+    let request = match cookie {
+        Some(cookie) => request
+            .header("cookie", cookie)
+            .header("x-burrata-request", "1")
+            .header("origin", base.clone()),
+        None => request.bearer_auth(&daemon.tokens.full),
+    };
+    let body: Value = request
+        .json(&json!({"name": "get_capabilities", "arguments": {}}))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    // A guest may be refused the call altogether, which offers nothing.
+    let tools = &body["structuredContent"]["result"]["tools"];
+    if tools.is_array() {
+        answers.push(names_login(tools));
+    }
+    assert!(answers.iter().all(|a| *a == answers[0]), "{answers:?}");
+    answers[0]
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_host_with_a_login_window_offers_it_to_its_own_credential_only() {
+    let (_dir, _ui, daemon) = host(true).await;
+    assert!(offered(&daemon, None).await);
+    let embedded = session(&daemon, Role::Embedded).await;
+    assert!(offered(&daemon, Some(&embedded)).await);
+    for role in [Role::Owner, Role::Guest] {
+        let other = session(&daemon, role).await;
+        assert!(!offered(&daemon, Some(&other)).await);
+    }
+    daemon.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_host_without_a_login_window_does_not_offer_it() {
+    let (_dir, _ui, daemon) = host(false).await;
+    assert!(!offered(&daemon, None).await);
+    let embedded = session(&daemon, Role::Embedded).await;
+    assert!(!offered(&daemon, Some(&embedded)).await);
+    daemon.shutdown().await;
 }

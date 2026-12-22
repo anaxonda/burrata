@@ -126,6 +126,10 @@ impl ProviderSessionHost for KeeperProviderSession {
         })
     }
 
+    fn opens_login_window(&self) -> bool {
+        self.window
+    }
+
     fn start_login(&self, provider: &str) -> Result<Value, String> {
         let provider = parse(provider)?;
         if !self.window {

@@ -152,7 +152,7 @@ async fn list_tools(State(state): State<HttpState>, headers: HeaderMap) -> impl 
     let tools: Vec<Value> = catalog::registry()
         .list()
         .iter()
-        .filter(|spec| principal.allows(Some(spec.scope)) && !spec.drives_ui())
+        .filter(|spec| principal.allows(Some(spec.scope)) && state.service.lists(spec, true))
         .map(burrata_service::CommandSpec::tool_definition)
         .collect();
     (StatusCode::OK, Json(json!({"tools":tools})))
@@ -168,7 +168,7 @@ async fn list_commands(State(state): State<HttpState>, headers: HeaderMap) -> im
     let commands: Vec<Value> = catalog::registry()
         .list()
         .iter()
-        .filter(|spec| principal.allows(Some(spec.scope)) && !spec.drives_ui())
+        .filter(|spec| principal.allows(Some(spec.scope)) && state.service.lists(spec, true))
         .map(burrata_service::CommandSpec::command_definition)
         .collect();
     (StatusCode::OK, Json(json!({"tools":commands})))
