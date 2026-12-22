@@ -496,3 +496,40 @@ describe("local-only commands: the embedded owner session versus a network brows
     await expect(http.call("restore_backup", { previewId: "p", options: {} })).rejects.toMatchObject({ code: "NOT_ALLOWED_FOR_THIS_DEVICE" });
   });
 });
+
+describe("guest call limit", () => {
+  const ok = () => Response.json({ structuredContent: { result: 1 } });
+  const limited = () => Response.json({ isError: true, structuredContent: { error: { code: "RATE_LIMITED", message: "Guest request limit reached. Try again shortly." } } }, { status: 429 });
+
+  it("keeps at most four guest calls in flight", async () => {
+    let active = 0, peak = 0;
+    const transport = new HttpTransport({ guest: true, fetch: async () => {
+      peak = Math.max(peak, ++active);
+      await new Promise((resolve) => setTimeout(resolve, 5));
+      active--;
+      return ok();
+    } });
+    const results = await Promise.all(Array.from({ length: 9 }, () => transport.callTool("search_source", {})));
+    expect(results).toHaveLength(9);
+    expect(peak).toBe(4);
+  });
+
+  it("asks again after a wait when the server turns a guest call away, then gives up", async () => {
+    vi.useFakeTimers();
+    try {
+      let calls = 0;
+      const transport = new HttpTransport({ guest: true, fetch: async () => (++calls < 3 ? limited() : ok()) });
+      const result = transport.callTool("search_source", {});
+      await vi.advanceTimersByTimeAsync(4_000);
+      await expect(result).resolves.toBe(1);
+      expect(calls).toBe(3);
+
+      const never = new HttpTransport({ guest: true, fetch: async () => limited() });
+      const failed = expect(never.callTool("search_source", {})).rejects.toMatchObject({ code: "RATE_LIMITED" });
+      await vi.advanceTimersByTimeAsync(11_000);
+      await failed;
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+});

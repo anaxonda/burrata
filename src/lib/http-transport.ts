@@ -15,6 +15,10 @@ import { refusedLocally } from "./guest-gate";
 import type { GuestCollections } from "./guest-collections";
 import type { GuestSwitches } from "./my-permissions";
 
+const GUEST_CALL_SLOTS = 4;
+/** Together longer than the server's 10-second window. */
+const GUEST_RETRY_DELAYS_MS = [1_000, 3_000, 7_000];
+
 export class WebCallError extends Error {
   constructor(
     message: string,
@@ -145,6 +149,9 @@ export class HttpTransport implements Transport {
   allows(tool: string): boolean {
     return !this.visibleTools || this.visibleTools.has(tool);
   }
+
+  private guestActive = 0;
+  private guestWaiting: (() => void)[] = [];
 
   /**
    * Route the player commands and native-playback events to a browser player
@@ -388,7 +395,7 @@ export class HttpTransport implements Transport {
       throw new WebCallError(notSharedMessage(tool), "TOKEN_SCOPE_DENIED", 403);
     }
     try {
-      return await this.send<T>(tool, args, {}, keepalive);
+      return await (this.guest && !keepalive ? this.guestCall(() => this.send<T>(tool, args, {})) : this.send<T>(tool, args, {}, keepalive));
     } catch (failure) {
       const confirm = this.options.confirmDeletion;
       if (!confirm || !(failure instanceof WebCallError) || failure.code !== "CONFIRMATION_REQUIRED") throw failure;
@@ -398,6 +405,27 @@ export class HttpTransport implements Transport {
       if (!preview?.requiresConfirmation || !preview.confirmationToken) throw failure;
       if (!(await confirm({ tool, preview: preview.preview }))) throw new WebCallError("Nothing was deleted.", "CANCELLED");
       return this.send<T>(tool, args, { confirmationToken: preview.confirmationToken });
+    }
+  }
+
+  /**
+   * The server limits each guest's calls (a search alone asks eight sources at once): keep a few in
+   * flight, and ask again after a short wait when one is turned away, which the server did not run.
+   */
+  private async guestCall<T>(work: () => Promise<T>): Promise<T> {
+    for (let attempt = 0; ; attempt++) {
+      if (this.guestActive < GUEST_CALL_SLOTS) this.guestActive++;
+      else await new Promise<void>((resolve) => this.guestWaiting.push(resolve));
+      try {
+        return await work();
+      } catch (failure) {
+        if (!(failure instanceof WebCallError && failure.code === "RATE_LIMITED") || attempt >= GUEST_RETRY_DELAYS_MS.length) throw failure;
+      } finally {
+        const next = this.guestWaiting.shift();
+        if (next) next();
+        else this.guestActive--;
+      }
+      await new Promise((resolve) => setTimeout(resolve, GUEST_RETRY_DELAYS_MS[attempt]));
     }
   }
 
