@@ -10335,7 +10335,12 @@ mod seek_queue_tests {
         }
         let start = (*onset.get().unwrap() - origin).as_secs_f64();
         let first = (start * 44100.).round() as usize;
-        assert_eq!(first, queue + offset);
+        // An empty rodio queue first plays out a ~10 ms silent chunk; the stamp must
+        // follow the real first frame (the delay below proves it), not the append.
+        assert!(
+            (queue + offset..queue + offset + 882).contains(&first),
+            "{first}"
+        );
         let captured = to_mono_8k(&mic[first..], 44100, 1);
         assert!(estimate_signal(&captured[..48000])
             .unwrap_err()
