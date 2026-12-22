@@ -197,6 +197,8 @@
 .app-shell.phone .track-list-viewport li .track-title strong { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 15px; line-height: 1.35; }
 /* The title plays the row except where a link or action sits above it. */
 .app-shell.phone .track-list-viewport li .track-title::after { content: ""; position: absolute; inset: 0; }
+/* The title covers the whole row for taps: the reorder handle stays above it, or a drag starts playback. */
+.app-shell.phone .track-list-viewport li .playlist-reorder-handle { position: relative; z-index: 1; }
 .app-shell.phone .track-list-viewport li .track-subtitle { position: relative; z-index: 1; pointer-events: none; display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 13px; line-height: 1.35; margin: 0; }
 .app-shell.phone .track-list-viewport li .track-subtitle > * { white-space: nowrap; }
 /* Artist and album share the line; the album gives way first and ends in an ellipsis of its own. */

@@ -179,3 +179,19 @@ describe("reorder without selection mode", () => {
     expect(onReorder).toHaveBeenCalledWith(0, 1);
   });
 });
+
+it("reorders a playlist by dragging the handle with a finger", async () => {
+  const onReorder = vi.fn();
+  const placed = tracks.map((track, at) => ({ ...track, provenance: { playlistPosition: at + 1 } }));
+  const target = render({ tracks: placed, reorderHandles: true, reorderable: true, reorderCount: 2, onReorder });
+  await tick();
+  const [first, second] = [...target.querySelectorAll<HTMLElement>("li[data-playlist-position]")];
+  const handle = first.querySelector<HTMLButtonElement>(".playlist-reorder-handle")!;
+  document.elementsFromPoint = () => [second];
+  vi.spyOn(second, "getBoundingClientRect").mockReturnValue({ top: 0, height: 100 } as DOMRect);
+  const touch = (type: string, clientY: number) => handle.dispatchEvent(Object.assign(new MouseEvent(type, { bubbles: true, clientY }), { pointerType: "touch", pointerId: 7 }));
+  touch("pointerdown", 10);
+  touch("pointermove", 90);
+  touch("pointerup", 90);
+  expect(onReorder).toHaveBeenCalledWith(0, 1);
+});
