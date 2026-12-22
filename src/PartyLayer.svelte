@@ -308,10 +308,10 @@
   .pl.standalone { pointer-events: auto; background: #0b0b10; }
   /* Light theme: Now Playing behind the layer is light, so text on it takes the theme ink; the dark pills keep white. */
   :global(.app-shell.light) .pl:not(.standalone) { color: var(--text); text-shadow: none; --accent: #a21caf; }
-  :global(.app-shell.light) .pl:not(.standalone) :is(.pl-stale, .pl-paused, .pl-next.sheet.open .pl-next-list, .pl-join.chip, .pl-menu),
+  :global(.app-shell.light) .pl:not(.standalone) :is(.pl-stale, .pl-paused, .pl-join.chip, .pl-menu),
   :global(.app-shell.light) .pl:not(.standalone):is([data-layout="stacked"], [data-layout="phone"]) .pl-join { color: #fff; --accent: #f0abfc; }
   .pl > * { pointer-events: auto; }
-  .pl-top { position: absolute; left: max(2.4vw, var(--sai-left)); top: max(1.6vmin, var(--sai-top)); right: 64px; width: auto; min-height: 0; padding: 0; display: flex; justify-content: flex-start; align-items: center; gap: .5rem; flex-wrap: wrap; pointer-events: none; }
+  .pl-top { position: absolute; left: max(2.4vw, var(--sai-left)); top: max(1.6vmin, var(--sai-top)); right: max(2.4vw, var(--sai-right)); width: auto; min-height: 0; padding: 0; display: flex; justify-content: flex-start; align-items: center; gap: .5rem; flex-wrap: wrap; pointer-events: none; }
   .pl-top > * { pointer-events: auto; }
   .pl-name { margin: 0 .4rem 0 0; font-size: clamp(1rem, 1.8vw, 2rem); font-weight: 600; opacity: .92; }
   .pl-btn { min-height: 40px; min-width: 40px; padding: 0 14px; border-radius: 999px; border: 1px solid rgba(255,255,255,.28); background: rgba(10,10,16,.55); color: #fff; font: inherit; font-size: 13px; cursor: pointer; text-shadow: none; backdrop-filter: blur(6px); }
@@ -365,7 +365,7 @@
   :global(.app-shell:has(.pl[data-phone-landscape="true"]) .g-title) { padding-inline: calc(max(2.4vw, var(--sai-left)) + min(30vw, 16rem) + 12px); }
   @media (prefers-reduced-motion: no-preference) { .pl-join, .pl-next { transition: opacity .3s; } }
   /* --- header: reserved row; controls hidden until activity --- */
-  .pl-top { pointer-events: none; right: 64px; flex-wrap: nowrap; justify-content: space-between; min-height: 44px; }
+  .pl-top { pointer-events: none; flex-wrap: nowrap; justify-content: space-between; min-height: 44px; }
   .pl-top > * { pointer-events: none; }
   .pl-name { flex: 1 1 auto; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; user-select: none; }
   .pl-controls { display: flex; align-items: center; gap: .5rem; flex: 0 0 auto; opacity: 0; transition: opacity .25s ease; }
@@ -381,10 +381,12 @@
   .pl-next { overflow: visible; max-height: none; display: flex; flex-direction: column; min-height: 0; }
   .pl-next-list { overflow-y: auto; max-height: 56vh; overscroll-behavior: contain; scrollbar-width: thin; scrollbar-color: rgba(255,255,255,.35) transparent; padding-right: 4px; }
   .pl-next-list::-webkit-scrollbar { width: 6px; } .pl-next-list::-webkit-scrollbar-thumb { background: rgba(255,255,255,.3); border-radius: 3px; } .pl-next-list::-webkit-scrollbar-track { background: transparent; }
-  .pl-row { display: block; width: 100%; box-sizing: border-box; min-height: 44px; padding: .45em .6em; text-align: left; color: inherit; font: inherit; background: transparent; border: 0; border-radius: 10px; text-shadow: inherit; }
+  .pl-row { display: block; width: 100%; box-sizing: border-box; min-height: 44px; padding: .45em .6em; text-align: left; white-space: normal; color: inherit; font: inherit; background: transparent; border: 0; border-radius: 10px; text-shadow: inherit; }
   button.pl-row { cursor: pointer; }
   button.pl-row:hover, button.pl-row:focus-visible { background: color-mix(in srgb, currentColor 14%, transparent); outline: none; }
   .pl-next li { padding: 0; }
+  /* The side column is narrow on small wide windows: one line per track, cut with an ellipsis. */
+  .pl[data-layout="wide"] .pl-next-title { display: block; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
   .pl-next-head { display: flex; align-items: center; justify-content: center; gap: .5rem; width: 100%; min-height: 44px; padding: 0 16px; border-radius: 14px 14px 0 0; border: 0; background: rgba(10,10,16,.72); backdrop-filter: blur(8px); color: #fff; font: inherit; font-weight: 600; text-shadow: none; cursor: pointer; }
   .pl-next.sheet { left: 0; right: 0; bottom: 0; top: auto; transform: none; width: auto; max-width: none; margin: 0 auto; text-align: left; }
   .pl[data-layout="stacked"] .pl-next.sheet, .pl[data-layout="phone"] .pl-next.sheet { left: 50%; transform: translateX(-50%); width: min(100vw, 34rem); bottom: 0; }
@@ -398,6 +400,17 @@
   .pl-join.chip.open { grid-template-columns: auto; padding: 10px; border-radius: 14px; background: rgba(10,10,16,.78); backdrop-filter: blur(8px); text-align: left; justify-items: stretch; }
   .pl-join.chip.open .pl-qr { width: clamp(6rem, 30vw, 9rem); justify-self: center; }
   .pl[data-phone-landscape="true"] .pl-next { top: 50%; bottom: auto; transform: translateY(-50%); }
+
+  /* Phone: the title keeps left of Now Playing's collapse handle (96 px wide), in two lines rather than under it. */
+  .pl[data-layout="phone"]:not([data-phone-landscape="true"]) .pl-name { max-width: calc(50vw - 52px - max(2.4vw, var(--sai-left))); white-space: normal; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; line-clamp: 2; font-size: .9rem; line-height: 1.2; }
+  /* The closed Join chip is the only shape: the strip's card behind it belongs to the open state. */
+  .pl[data-layout] .pl-join.chip:not(.open) { padding: 0; border: 0; background: none; backdrop-filter: none; }
+  :global(.app-shell.light) .pl:not(.standalone) .pl-next.sheet :is(.pl-next-head, .pl-next-list) { background: var(--surface); color: var(--text); border: 0 solid var(--line); border-width: 1px 1px 0; backdrop-filter: none; scrollbar-color: var(--line) transparent; }
+  :global(.app-shell.light) .pl:not(.standalone) .pl-next.sheet .pl-next-list { border-top-width: 0; }
+  /* Over Now Playing: its corner buttons repeat Display and Full screen here, and its content starts below the header row. */
+  :global(.app-shell:has(.pl:not(.standalone)) .fullscreen-corner) { display: none; }
+  :global(.app-shell.np-gridbar:not(.phone):not(.np-gvtop):has(.pl:not(.standalone))) { --npg-top: calc(max(1.6vmin, var(--sai-top)) + 52px); }
+  :global(.app-shell.app-shell:not(.phone):not(.np-gridbar):has(.pl:not(.standalone)) .now-playing-view .artwork-stage) { padding-block-start: calc(max(1.6vmin, var(--sai-top)) + 52px); --cover-height: max(0px, calc(var(--stage-height) - max(1.6vmin, var(--sai-top)) - 52px - var(--cover-gutter))); }
 
   /* While the party screen is up: no app notices over its header (errors move to a reserved spot at the bottom), and no stray scrollbar on the view behind. */
   :global(.app-shell:has([data-testid="party-layer"]) .notification-stack) { position: fixed; z-index: 80; inset-block-start: auto; inset-block-end: calc(64px + var(--sai-bottom)); inset-inline: 12px; margin: 0 auto; max-width: 34rem; }
