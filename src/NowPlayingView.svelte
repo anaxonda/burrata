@@ -1,6 +1,8 @@
 <script module lang="ts">
   import MenuIcon from "./MenuIcon.svelte";
   const releaseCoverCache = new Map<string, { url: string; expires: number }>();
+  /** This track has nothing to read: the artwork takes the middle instead of an empty lyrics column. */
+  let noLyrics = $state(false);
 </script>
 
 <script lang="ts">
@@ -27,7 +29,7 @@
   import type { ArtistProfile, ArtistRef } from "./lib/artist-types";
   import { recordPlayState, driftSeconds, type BackgroundMovement } from "./lib/np-appearance";
   import { touchGestures, type TouchGestureOptions } from "./lib/touch-gestures";
-  let { onOpenDisplay, ambientBackground = true, artworkStyle = "square", playing = false, spinSeconds = 1.8, backgroundMovement = "drift", sideBySide = false, outputDelayMs = 0, playbackIdentity = "", beat = null, recordLabel = "none", onChooseSource, artworkGestures, notesPlaylistId = null, notesPosition = null, notesOccurrenceId = null, musicVideoVersion, fallbackArtworkUrl = null, showFullArtwork = false, stationLogo = false, onShowFullArtworkChange, track, setTrack = track, artworkTrack = setTrack, lyricsTrack = track, contextLookupConfigured = false, contextLookupRevision = 0, absolutePosition = 0, loadLyrics, findLyrics, chooseLyrics, saveLyrics, exportLyrics, translationLanguage, changeTranslationLanguage, syncLyrics, syncScope, translationEnabled = false, translationCredentialPresent = false, translateLyrics, onSeek, nextTrack = null, title, displayArtist, titleMode = "full", onTitleModeChange, artworkUrl, sourceArtworkUrl, detectedArtworkUrl = null, artworkMode = "set", onArtworkModeChange, bottom = 100, context = "Now playing", loadArtist, loadRecording, onRecordingRelease, onClose, onArtist, onArtistRef, onArtistName, onAlbum, onQueue, panelOpen = false, immersive = false, onToggleImmersive, onArtworkTap, onFavorite }: {
+  let { onOpenDisplay, ambientBackground = true, artworkStyle = "square", playing = false, spinSeconds = 1.8, backgroundMovement = "drift", sideBySide = false, onNoLyrics, outputDelayMs = 0, playbackIdentity = "", beat = null, recordLabel = "none", onChooseSource, artworkGestures, notesPlaylistId = null, notesPosition = null, notesOccurrenceId = null, musicVideoVersion, fallbackArtworkUrl = null, showFullArtwork = false, stationLogo = false, onShowFullArtworkChange, track, setTrack = track, artworkTrack = setTrack, lyricsTrack = track, contextLookupConfigured = false, contextLookupRevision = 0, absolutePosition = 0, loadLyrics, findLyrics, chooseLyrics, saveLyrics, exportLyrics, translationLanguage, changeTranslationLanguage, syncLyrics, syncScope, translationEnabled = false, translationCredentialPresent = false, translateLyrics, onSeek, nextTrack = null, title, displayArtist, titleMode = "full", onTitleModeChange, artworkUrl, sourceArtworkUrl, detectedArtworkUrl = null, artworkMode = "set", onArtworkModeChange, bottom = 100, context = "Now playing", loadArtist, loadRecording, onRecordingRelease, onClose, onArtist, onArtistRef, onArtistName, onAlbum, onQueue, panelOpen = false, immersive = false, onToggleImmersive, onArtworkTap, onFavorite }: {
     musicVideoVersion?: string;
     /** Blurred cover behind the whole view (false: plain colour). */ ambientBackground?: boolean;
     /** The artwork is a radio station logo (shown on a backdrop sized by its shape). */ stationLogo?: boolean;
@@ -36,7 +38,7 @@
     outputDelayMs?: number;
     playbackIdentity?: string;
     beat?: { track?: Track | null; pulse: BeatStrength; ring: BeatStrength; latencyMs: number; live: LiveBpmEstimate | null; liveAtMs: number } | null;
-    recordLabel?: "none" | "cover"; artworkStyle?: "square" | "record"; playing?: boolean; /** Seconds per turn of the record. */ spinSeconds?: number; backgroundMovement?: BackgroundMovement; /** Artwork left, lyrics right (desktop, wide windows only: the CSS media query gates it). */ sideBySide?: boolean;
+    onNoLyrics?: (none: boolean) => void; recordLabel?: "none" | "cover"; artworkStyle?: "square" | "record"; playing?: boolean; /** Seconds per turn of the record. */ spinSeconds?: number; backgroundMovement?: BackgroundMovement; /** Artwork left, lyrics right (desktop, wide windows only: the CSS media query gates it). */ sideBySide?: boolean;
     fallbackArtworkUrl?: string | null;
     /** Opens the Display menu (presets, background, cover, beat, layout); desktop corner button, phones use the ⋯ menu. */ onOpenDisplay?: (anchor: DOMRect) => void;
     track: Track; setTrack?: Track; artworkTrack?: Track; contextLookupConfigured?: boolean; contextLookupRevision?: number; nextTrack?: Track | null; title: string; artworkUrl?: string | null; sourceArtworkUrl?: string | null; bottom?: number; context?: string;
@@ -175,7 +177,7 @@
 </script>
 <svelte:document onvisibilitychange={() => pageHidden = document.visibilityState === "hidden"} />
 <svelte:window onkeydown={(event) => { if (event.key === "Escape" && !panelOpen && !event.defaultPrevented) { event.preventDefault(); onClose(); } }} />
-<section bind:this={view} class="now-playing-view" class:ambient={ambientBackground} class:side-by-side={sideBySide && Boolean(loadLyrics)} style:bottom={`${playerInset}px`} style:--player-inset={`${playerInset}px`} aria-label="Expanded Now Playing" tabindex="-1">
+<section bind:this={view} class="now-playing-view" class:ambient={ambientBackground} class:side-by-side={sideBySide && Boolean(loadLyrics) && !noLyrics} style:bottom={`${playerInset}px`} style:--player-inset={`${playerInset}px`} aria-label="Expanded Now Playing" tabindex="-1">
   {#if onToggleImmersive || onOpenDisplay}
     <div class="fullscreen-corner">
       {#if onOpenDisplay}<button type="button" class="true-fullscreen-button display-button" aria-label="Display" title="Display" aria-haspopup="dialog" onclick={(event) => onOpenDisplay?.(event.currentTarget.getBoundingClientRect())}>
@@ -237,7 +239,7 @@
       <article class="artist-card"><ArtistInformation {track} {loadArtist} {onArtist} {onArtistRef} {onArtistName} />{#if loadRecording}<RecordingInformation {onChooseSource} catalogEnrichment {track} {loadRecording} {contextLookupConfigured} {contextLookupRevision} {contextTargets} onRelease={onRecordingRelease} onArtist={onArtistRef} />{/if}</article>
       <div class="right-cards"><NowPlayingNotes {track} playlistId={notesPlaylistId} position={notesPosition} occurrenceId={notesOccurrenceId} currentPosition={absolutePosition} {onSeek} /><article><h2>Credits</h2>{#if credits.length}{#each credits as credit}<p class="credit-name">{credit.name}</p><small>{credit.role}</small>{/each}{:else if featuredArtist}<p class="credit-name">{featuredArtist}</p><small>Featured artist from the video title</small>{:else}<p class="credit-name">{track.artist || "Artist unknown"}</p><small>Credited performers</small>{/if}{#if track.remixers?.length}<p class="credit-name">{track.remixers.join(", ")}</p><small>Remix</small>{/if}{#if track.label}<p class="credit-name">{track.label}</p><small>Label</small>{/if}</article>
       <article><div class="card-heading"><h2>Next in queue</h2><button class="subtle" onclick={onQueue}>Open queue</button></div>{#if nextTrack}<div class="next-track"><div class="next-art"><ArtworkImage urls={[nextTrack.artworkUrl]} /></div><div><strong>{nextTrack.title}</strong><p>{nextTrack.artist}</p></div></div>{:else}<p>No more tracks queued.</p>{/if}</article></div>
-      {#if loadLyrics}<article class="lyrics-card"><LyricsPanel {outputDelayMs} {playing} {playbackIdentity} track={lyricsTrack} transcriptTrack={setTrack} {absolutePosition} bottomInset={bottom} {onSeek} {loadLyrics} {findLyrics} {chooseLyrics} {saveLyrics} {exportLyrics} {translationLanguage} {changeTranslationLanguage} {syncLyrics} {syncScope} {translationEnabled} {translationCredentialPresent} {translateLyrics} /></article>{/if}
+      {#if loadLyrics}<article class="lyrics-card"><LyricsPanel {outputDelayMs} {playing} {playbackIdentity} track={lyricsTrack} transcriptTrack={setTrack} {absolutePosition} bottomInset={bottom} {onSeek} {loadLyrics} {findLyrics} {chooseLyrics} {saveLyrics} {exportLyrics} {translationLanguage} {changeTranslationLanguage} {syncLyrics} {syncScope} {translationEnabled} {translationCredentialPresent} {translateLyrics} onNoLyrics={none => { noLyrics = none; onNoLyrics?.(none); }} /></article>{/if}
     </div>
   </div>
 </section>

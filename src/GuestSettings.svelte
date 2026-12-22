@@ -22,5 +22,7 @@
 <style>
   .guest-settings { display: grid; gap: 12px; padding: 16px; max-width: 32rem; align-content: start; }
   .guest-settings label { display: grid; gap: 4px; }
+  /* The phone header already says Settings. */
+  :global(.app-shell.phone) .guest-settings h2 { display: none; }
   .guest-settings-note { margin: 0; color: var(--muted); font-size: 12px; }
 </style>

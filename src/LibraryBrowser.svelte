@@ -625,7 +625,7 @@
       minDuration={browserState.minDuration} maxDuration={browserState.maxDuration} onDurationChange={(minDuration, maxDuration) => change({ minDuration, maxDuration })}
       trackListProps={{ tracks, position: (_, index) => index + 1, onPlay, onDownload, onFavorite, onPlaylist, onArtist, onAlbum, onContext, onAddSelectedToPlaylist, onQueue: track => onQueue([track], 'append'), onQueueSelected: items => onQueue(items, 'append'), onNext: track => onQueue([track], 'next'), playingTrack, bufferingTrack, bufferingTrackId, playbackFailed, paused, listLabel: 'Saved album tracks', selectionContext: `library:${album.id}` }}
     >
-      {#snippet headerActions()}{#if !serverAlbum}<button onclick={() => onBrowse(album, familyProvider)}>{inferredSpotifyFamily && !hasSpotifyAlbumId ? 'Find complete album' : 'Browse catalog'}</button>{/if}{#if localAlbumIds.length}<button onclick={() => showLocalMatch = true}>Match local files</button>{/if}{/snippet}
+      {#snippet headerActions()}<span class="album-header-links">{#if !serverAlbum}<button onclick={() => onBrowse(album, familyProvider)}>{inferredSpotifyFamily && !hasSpotifyAlbumId ? 'Find complete album' : 'Browse catalog'}</button>{/if}{#if localAlbumIds.length}<button onclick={() => showLocalMatch = true}>Match local files</button>{/if}</span>{/snippet}
       {#snippet scopeHelp()}
         <InfoPopover label="About saved album tracks">
           <p>Album actions include all saved tracks in disc and track order, even when the list is filtered.</p>
@@ -776,4 +776,5 @@
   .artist-family-host :global(summary){white-space:normal;overflow-wrap:anywhere}
   .library-year-filter { display: flex; flex-direction: row; align-items: center; justify-content: space-between; gap: 12px; margin: 0; font-size: 14px; }
   .library-year-filter input { width: 96px; }
+  .album-header-links { display: flex; flex-wrap: wrap; gap: 8px; }
 </style>

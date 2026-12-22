@@ -124,7 +124,7 @@
 
 <section class="playlist-sections" aria-label="Playlist sections">
   <header class="section-toolbar">
-    <button class="add-section" aria-label="Create playlist section" title="Create playlist section" onclick={() => { if (creatingSection) creatingSection = false; else void beginCreateSection(); }}>＋ Section</button>
+    <button class="add-section" aria-label="Create playlist section" onclick={() => { if (creatingSection) creatingSection = false; else void beginCreateSection(); }}>＋ Section</button>
   </header>
   {#if creatingSection}
     <form class="section-form" onsubmit={createSection}>
