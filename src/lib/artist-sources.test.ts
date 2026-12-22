@@ -2,7 +2,7 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { biographySegments } from "./artist-biography";
 import { biographyResolutionId, mergeBiographyEntities } from "./artist-biography-entities";
-import {
+import { releaseArtist,
   applyArtistSources, DEFAULT_BIOGRAPHY_ORDER, DEFAULT_IMAGE_ORDER, artistSourceLabel, effectiveOrder,
   readArtistSourceChoice, saveArtistSourceChoice, selectBiography, selectImage, wikipediaUrl,
 } from "./artist-sources";
@@ -103,5 +103,20 @@ describe("wikipediaUrl", () => {
   it("is hidden when no Wikipedia URL exists or the URL is unsafe", () => {
     expect(wikipediaUrl(base({ biographies: [], links: [{ label: "x", url: "https://example.com/wikipedia.org" }, { label: "y", url: "http://en.wikipedia.org/x" }] }))).toBeNull();
     expect(wikipediaUrl(null)).toBeNull();
+  });
+});
+
+describe("releaseArtist", () => {
+  const artist = { provider: "monochrome" as const, id: "42" };
+  const release = (provider: string) => ({ release: { provider, id: "7" }, title: "Album", sourceUrl: "", credits: [{ name: "Guest", role: "featured", sourceUrl: "" }, { name: "Band", role: "artist", sourceUrl: "", artist }] }) as never;
+
+  it("takes a Monochrome release's artist from its credits when the page has none", () => {
+    expect(releaseArtist(release("monochrome"))).toEqual(artist);
+  });
+
+  it("keeps the given artist, and adds none for other providers", () => {
+    const given = { provider: "monochrome" as const, id: "1" };
+    expect(releaseArtist(release("monochrome"), given)).toEqual(given);
+    expect(releaseArtist(release("musicbrainz"))).toBeUndefined();
   });
 });

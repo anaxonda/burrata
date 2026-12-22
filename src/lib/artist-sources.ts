@@ -1,4 +1,4 @@
-import type { ArtistBiographyOption, ArtistImageOption, ArtistProfile } from "./artist-types";
+import type { ArtistBiographyOption, ArtistImageOption, ArtistProfile, ArtistRef, ArtistReleaseRef } from "./artist-types";
 
 /** Matches the backend defaults: MusicBrainz-linked sources first, then the old built-in order. */
 export const DEFAULT_BIOGRAPHY_ORDER = ["wikipedia", "discogs", "lastfm", "youtube-music", "monochrome", "spotify"] as const;
@@ -142,4 +142,10 @@ export function saveArtistSourceChoice(artistKey: string, kind: "biography" | "i
   } catch {
     // Source choices are optional when browser storage is unavailable.
   }
+}
+
+/** Monochrome needs the artist's identity along with a release; a search result carries it only in its credits. */
+export function releaseArtist(release: ArtistReleaseRef, artist?: ArtistRef): ArtistRef | undefined {
+  if (artist || release.release.provider !== "monochrome") return artist;
+  return release.credits.find(credit => credit.artist)?.artist ?? undefined;
 }

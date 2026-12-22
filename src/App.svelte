@@ -205,7 +205,7 @@
   import { showSpotifyLinkNote, soleExactArtistMatch } from "./lib/artist-fallback";
   import { ALBUM_LOOKUP_PENDING, albumLookupTimeout, albumHint, albumLookupArtist, directCatalogAlbumTarget, freshSpotifyAlbumContext, normalizeArtistLookup, trackAlbumTarget, youtubeMusicArtist, exactYouTubeMusicTrack, type TrackAlbumTarget } from "./lib/album-navigation";
   import ArtistSourceOrder from "./ArtistSourceOrder.svelte";
-  import { applyArtistSources, DEFAULT_BIOGRAPHY_ORDER, DEFAULT_IMAGE_ORDER, readArtistSourceChoice } from "./lib/artist-sources";
+  import { applyArtistSources, DEFAULT_BIOGRAPHY_ORDER, DEFAULT_IMAGE_ORDER, readArtistSourceChoice, releaseArtist } from "./lib/artist-sources";
   import { canonicalArtist, dropDuplicateArtistRoute, sameArtistPage } from "./lib/canonical-artist";
   import { heroRow } from "./lib/hero-row";
   import { canBrowseArtistCredit as canBrowseArtistCreditForSources, performerNameTrack, completeSpotifyTrackCredits, composerArtistNameMatches, exactSpotifyArtistCandidates, isSpotifyTrackId, resolveSpotifyTrackCredits, savedAlbumArtistRef, singleCatalogCreditedArtist, type SpotifyTrackArtistRef } from "./lib/artist-navigation";
@@ -7909,8 +7909,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
     return call<ArtistReleasePage>("get_release_editions", { release, artist, cursor });
   }
   async function getReleaseTracks(release: ArtistReleaseRef, artist?: ArtistRef, signal?: AbortSignal) {
-    // Monochrome needs the artist's identity along with the release; a search result carries it in its credits.
-    if (release.release.provider === "monochrome") artist ??= release.credits.find(credit => credit.artist)?.artist ?? undefined;
+    artist = releaseArtist(release, artist);
     const read = <T,>(command: string, args: Record<string, unknown>) =>
       signal ? artistReleaseReads.read<T>(command, args, signal) : call<T>(command, args);
     const typedRelease = typedBandcampRelease(release);
