@@ -33,7 +33,7 @@ fn preload(generation: u64, active: Arc<AtomicU64>) -> PreloadFixture {
             active_generation: active,
             activation_gate: new_activation_gate(),
             queued_successor_generation: Arc::new(AtomicU64::new(0)),
-            base_position: Arc::new(AtomicU64::new(99f64.to_bits())),
+            clock: Arc::new(audible_clock::Clock::new(99.)),
             initial_position: 3.5,
             started: false,
             activated: false,
@@ -259,7 +259,9 @@ fn zero_pcm_nonstorage_failure_adopts_ownership_without_started_or_first_audio()
     assert_eq!(active.load(Ordering::Acquire), 21);
     assert_eq!(next.queue.samples_played.load(Ordering::Acquire), 0);
     assert_eq!(
-        f64::from_bits(next.queue.base_position.load(Ordering::Acquire)),
+        next.queue
+            .clock
+            .read(Instant::now(), &next.queue.samples_played, 48000.),
         3.5
     );
     assert!(!next.queue.started);
@@ -417,7 +419,7 @@ fn real_preload_producer_publishes_failure_before_disconnecting_its_pcm_channel(
         new_activation_gate(),
         Arc::new(AtomicU64::new(0)),
         Arc::new(AtomicU64::new(0)),
-        Arc::new(AtomicU64::new(0f64.to_bits())),
+        Arc::new(audible_clock::Clock::new(0.)),
         48_000,
         1,
         events,

@@ -866,3 +866,34 @@ fn tiny_periodic_ripple_on_a_constant_bed_is_not_a_confident_grid() {
     let result = analyze_onsets(&onsets, &TempoParams::default(), &|| true).unwrap();
     assert!(result.confidence < 0.55, "{}", result.confidence);
 }
+
+/// Offline decoder comparison on 50 Hz activation probabilities. Interpolate
+/// to the tracker hop rate. An activation already timestamps the event.
+#[cfg(feature = "phase-eval")]
+pub fn fit_activation(a: &[f32]) -> Vec<f64> {
+    if a.len() < 400 {
+        return Vec::new();
+    }
+    let n = ((a.len() - 1) as f64 * FRAME_RATE / 50.) as usize;
+    let combined: Vec<f32> = (0..n)
+        .map(|i| {
+            let x = i as f64 * 50. / FRAME_RATE;
+            let k = x as usize;
+            a[k] + (a[k + 1] - a[k]) * x.fract() as f32
+        })
+        .collect();
+    let onsets = Onsets {
+        bands: vec![combined.clone(); BANDS],
+        combined,
+    };
+    analyze_frames(&onsets, &TempoParams::default(), &|| true)
+        .filter(|g| g.confidence >= 0.60)
+        .map(|g| {
+            g.cleaned_beats()
+                .into_iter()
+                .map(|t| t - ONSET_LATENCY_SECONDS)
+                .filter(|t| *t >= 0.)
+                .collect()
+        })
+        .unwrap_or_default()
+}

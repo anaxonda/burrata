@@ -35,7 +35,7 @@ const WORKER_RESPONSE_TIMEOUT: std::time::Duration = std::time::Duration::from_s
 const VERIFIED_END_DELIVERY_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(2);
 
 struct SampleBatch {
-    /// When the output callback handed over the batch's final sample.
+    /// Presentation time of the batch's last sample (pull time without a device clock).
     pulled_at: Instant,
     recycle: Option<std_mpsc::SyncSender<Vec<f32>>>,
     generation: u64,
@@ -761,7 +761,7 @@ impl PcmTapWriter {
         if self
             .sender
             .try_send(SampleBatch {
-                pulled_at: pulled_at.unwrap_or_else(Instant::now),
+                pulled_at: pulled_at.unwrap_or_else(crate::audible_clock::presentation),
                 recycle: Some(self.pool.sender.clone()),
                 generation: self.generation,
                 sample_rate: self.sample_rate,
@@ -785,10 +785,10 @@ impl Drop for PcmTapWriter {
     }
 }
 
-/// Arrival time of every batch still (partly) in the ring.
+/// Presentation or fallback pull time of each retained batch.
 #[derive(Default)]
 struct PullTimes {
-    /// (samples received up to the end of the batch, arrival)
+    /// (samples received up to the end of the batch, timestamp)
     batches: VecDeque<(u64, Instant)>,
     received: u64,
     segment: u64,
@@ -810,7 +810,8 @@ impl PullTimes {
     }
 
     /// When the newest sample is due, on a clock that advances with the audio.
-    /// The first batch of each device-buffer burst arrives when the callback
+    /// With presentation timestamps the offsets are constant. For fallback
+    /// pull times the first batch of each device-buffer burst arrives when the callback
     /// runs; the rest follow at once, far ahead of their own time. `None` when
     /// the bursts disagree (a pause or stall inside the window).
     fn nominal_end(&self, sample_rate: u32, channels: u16) -> Option<Instant> {

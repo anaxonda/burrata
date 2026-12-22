@@ -505,6 +505,18 @@ macro_rules! impl_platform_host {
                 D: FnMut(&mut crate::Data, &crate::OutputCallbackInfo) + Send + 'static,
                 E: FnMut(crate::StreamError) + Send + 'static,
             {
+                // Rodio's mixer does not forward OutputCallbackInfo to Sources.
+                let mut render = data_callback;
+                let data_callback = move |data: &mut crate::Data, info: &crate::OutputCallbackInfo| {
+                    if crate::OUTPUT_TIMING.get().is_some() {
+                        render(data, info);
+                    } else {
+                        // No isolated client queue measurement on this host.
+                        crate::OUTPUT_TIMING.set(Some((std::time::Instant::now(), None)));
+                        render(data, info);
+                        crate::OUTPUT_TIMING.set(None);
+                    }
+                };
                 match self.0 {
                     $(
                         $(#[cfg($feat)])?

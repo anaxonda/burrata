@@ -367,7 +367,8 @@ impl Device {
         };
 
         let can_pause = set_hw_params_from_format(&handle, conf, sample_format)?;
-        let period_samples = set_sw_params_from_format(&handle, conf, stream_type)?;
+        let (period_samples, buffer_frames) =
+            set_sw_params_from_format(&handle, conf, stream_type)?;
 
         handle.prepare()?;
 
@@ -407,6 +408,7 @@ impl Device {
             num_descriptors,
             conf: conf.clone(),
             period_samples,
+            buffer_frames,
             period_frames,
             silence_template,
             can_pause,
@@ -687,6 +689,7 @@ struct StreamInner {
 
     // Cached values for performance in audio callback hot path
     period_samples: usize,
+    buffer_frames: usize,
     period_frames: usize,
     silence_template: Box<[u8]>,
 
@@ -814,6 +817,7 @@ fn input_stream_worker(
             PollDescriptorsFlow::Ready {
                 status,
                 delay_frames,
+                ..
             } => {
                 if let Err(err) = process_input(
                     stream,
@@ -860,12 +864,14 @@ fn output_stream_worker(
             PollDescriptorsFlow::Ready {
                 status,
                 delay_frames,
+                avail_frames,
             } => {
                 if let Err(err) = process_output(
                     stream,
                     &mut ctxt.transfer_buffer,
                     status,
                     delay_frames,
+                    avail_frames,
                     data_callback,
                     error_callback,
                 ) {
@@ -901,6 +907,7 @@ enum PollDescriptorsFlow {
     Ready {
         status: alsa::pcm::Status,
         delay_frames: usize,
+        avail_frames: usize,
     },
     XRun,
 }
@@ -970,6 +977,7 @@ fn poll_descriptors_and_prepare_buffer(
     Ok(PollDescriptorsFlow::Ready {
         status,
         delay_frames,
+        avail_frames,
     })
 }
 
@@ -1010,6 +1018,7 @@ fn process_output(
     buffer: &mut [u8],
     status: alsa::pcm::Status,
     delay_frames: usize,
+    avail_frames: usize,
     data_callback: &mut (dyn FnMut(&mut Data, &OutputCallbackInfo) + Send + 'static),
     error_callback: &mut dyn FnMut(StreamError),
 ) -> Result<(), BackendSpecificError> {
@@ -1032,7 +1041,14 @@ fn process_output(
             })?;
         let timestamp = crate::OutputStreamTimestamp { callback, playback };
         let info = crate::OutputCallbackInfo { timestamp };
-        data_callback(&mut data, &info);
+        // snd_pcm_delay can include PipeWire graph and sink latency. The
+        // negotiated ring capacity minus writable space isolates our PCM.
+        info.with_client_queue(
+            stream.buffer_frames,
+            avail_frames,
+            stream.conf.sample_rate,
+            || data_callback(&mut data, &info),
+        );
     }
 
     loop {
@@ -1426,10 +1442,10 @@ fn set_sw_params_from_format(
     pcm_handle: &alsa::pcm::PCM,
     config: &StreamConfig,
     stream_type: alsa::Direction,
-) -> Result<usize, BackendSpecificError> {
+) -> Result<(usize, usize), BackendSpecificError> {
     let sw_params = pcm_handle.sw_params_current()?;
 
-    let period_samples = {
+    let (period_samples, buffer_frames) = {
         let (buffer, period) = pcm_handle.get_params()?;
         if buffer == 0 {
             return Err(BackendSpecificError {
@@ -1447,7 +1463,7 @@ fn set_sw_params_from_format(
         sw_params.set_start_threshold(start_threshold as alsa::pcm::Frames)?;
         sw_params.set_avail_min(period as alsa::pcm::Frames)?;
 
-        period as usize * config.channels as usize
+        (period as usize * config.channels as usize, buffer as usize)
     };
 
     sw_params.set_tstamp_mode(true)?;
@@ -1461,7 +1477,7 @@ fn set_sw_params_from_format(
         pcm_handle.sw_params(&sw_params)?;
     }
 
-    Ok(period_samples)
+    Ok((period_samples, buffer_frames))
 }
 
 impl From<alsa::Error> for BackendSpecificError {

@@ -6,6 +6,7 @@ pub mod album_loudness;
 pub mod analysis;
 pub mod analysis_selection;
 pub mod analysis_stream_selection;
+mod audible_clock;
 pub mod autotag;
 pub mod backup;
 pub mod backup_archive;

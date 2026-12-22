@@ -259,7 +259,8 @@ fn estimate_music(
     // Samples of the reference due after the microphone stopped.
     let ahead = (pcm_end.saturating_duration_since(mic_end).as_secs_f64() * fs).round() as usize;
     let behind = (mic_end.saturating_duration_since(pcm_end).as_secs_f64() * fs).round() as usize;
-    if ahead as f64 > 2.0 * fs || behind >= kept {
+    // The trim plus three queued 16k periods can exceed two seconds.
+    if ahead as f64 > 3.0 * fs || behind >= kept {
         return Err("Playback changed during the measurement — try again".into());
     }
     estimate_delay(
@@ -453,7 +454,9 @@ impl DelayRecord {
 
 pub const METHODS: [&str; 3] = ["mic", "tap-beat", "tap-clicks"];
 
-pub const PREFERENCE_KEY: &str = "outputDelay.v1";
+// v1 may include default-device buffering or a tap against raw progress.
+// Keep it intact for rollback. Only manual trims have unambiguous units.
+pub const PREFERENCE_KEY: &str = "outputDelay.v2";
 const MAX_DEVICES: usize = 64;
 
 /// Stored records, by device key.
@@ -463,7 +466,22 @@ pub fn load_records(store: &burrata_store::storage::Store) -> Map<String, Value>
         .ok()
         .flatten()
         .and_then(|v| v.as_object().cloned())
-        .unwrap_or_default()
+        .unwrap_or_else(|| {
+            let legacy = store.get_json_preference("outputDelay.v1").ok().flatten();
+            legacy_trims(legacy.as_ref())
+        })
+}
+
+fn legacy_trims(legacy: Option<&Value>) -> Map<String, Value> {
+    legacy
+        .and_then(Value::as_object)
+        .into_iter()
+        .flatten()
+        .filter_map(|(key, value)| {
+            let trim = DelayRecord::from_json(value).manual_adjust_ms;
+            (trim != 0).then(|| (key.clone(), json!({"manualAdjustMs":trim})))
+        })
+        .collect()
 }
 
 pub fn save_record(
@@ -603,8 +621,8 @@ pub fn current_device() -> Option<OutputDevice> {
         }
         let name = run(&["get-default-sink"])?;
         let sinks = run(&["--format=json", "list", "sinks"])?;
-        let compensated = crate::output_buffer::extra_latency_seconds() * 1000.0;
-        parse_default_sink(&sinks, &name, compensated)
+        // Sink latency excludes the client stream queue.
+        parse_default_sink(&sinks, &name, 0.0)
     }
     #[cfg(not(target_os = "linux"))]
     {
@@ -746,7 +764,8 @@ pub(crate) fn measure_native(
     if !signal && tap.available_seconds(generation) < MAX_DELAY_SECONDS {
         return Err(DelayError::TooShort.message());
     }
-    let compensated_ms = crate::output_buffer::extra_latency_seconds() * 1000.0;
+    // Both signal onset and music batches already include the device lead.
+    let compensated_ms: f64 = 0.0;
     static BUSY: std::sync::Mutex<()> = std::sync::Mutex::new(());
     let _exclusive = BUSY
         .try_lock()
@@ -943,9 +962,16 @@ mod tests {
     /// The mixer as the tap sees it: a whole device buffer is taken at once,
     /// each time the callback runs, and the music measurement asks for the
     /// reference some way into one of those periods.
-    fn music_through_bursts(delay_s: f64, frames: usize, phase: f64, noise: f64) -> f64 {
+    fn music_through_bursts(
+        delay_s: f64,
+        frames: usize,
+        phase: f64,
+        noise: f64,
+        blocks: usize,
+    ) -> f64 {
         let rate = 48_000u32;
         let buffer_s = frames as f64 / f64::from(rate);
+        let lead = blocks as f64 * buffer_s;
         let music = to_mono_8k_up(&song(32.0, 7));
         let tap = crate::pcm_tap::PcmTap::new();
         let mut writer = tap.writer(1, rate, 1);
@@ -958,7 +984,17 @@ mod tests {
         let mut k = 0usize;
         while k as f64 * buffer_s <= snapshot {
             for (i, sample) in music[k * frames..(k + 1) * frames].iter().enumerate() {
-                writer.push_at(*sample, at(k as f64 * buffer_s + 0.001 + i as f64 * 1e-8));
+                if blocks == 0 {
+                    writer.push_at(*sample, at(k as f64 * buffer_s + 0.001 + i as f64 * 1e-8));
+                } else {
+                    crate::audible_clock::advance(
+                        at(k as f64 * buffer_s),
+                        Some(Duration::from_secs_f64(lead)),
+                        Duration::ZERO,
+                        rate as f64,
+                    );
+                    writer.push(*sample);
+                }
             }
             // Let the tap worker keep up, as it does in real time.
             tap.capture_pcm(1, 3.0).ok();
@@ -967,14 +1003,14 @@ mod tests {
         let (r, c, pcm, end) = tap.capture_pcm_timed(1, REFERENCE_SECONDS).unwrap();
         let mic_rate = 8_000u32;
         let mut state = 99u64;
-        // What is audible at time t left the mixer `delay_s` earlier.
+        // The microphone sees both the device queue and the external delay.
         let mic: Vec<f32> = (0..(MEASURE_SECONDS * f64::from(mic_rate)) as usize)
             .map(|i| {
                 state = state
                     .wrapping_mul(6364136223846793005)
                     .wrapping_add(1442695040888963407);
                 let n = ((state >> 33) as f64 / (1u64 << 31) as f64) * 2.0 - 1.0;
-                let heard = mic_start + i as f64 / f64::from(mic_rate) - delay_s;
+                let heard = mic_start + i as f64 / f64::from(mic_rate) - lead - delay_s;
                 0.3 * music[(heard * f64::from(rate)) as usize] + (n * noise) as f32
             })
             .collect();
@@ -992,13 +1028,24 @@ mod tests {
         let mut worst = 0.0f64;
         for delay in [0.15, 0.5, 1.0, 2.0, 2.5] {
             for (frames, phase) in [(16_384, 0.05), (16_384, 0.5), (16_384, 0.95), (1024, 0.5)] {
-                let measured = music_through_bursts(delay, frames, phase, 0.05);
+                let measured = music_through_bursts(delay, frames, phase, 0.05, 0);
                 let error = measured - delay * 1000.0;
                 println!("music delay {delay} buffer {frames} phase {phase}: {error:+.1} ms");
                 worst = worst.max(error.abs());
             }
         }
         assert!(worst < 50.0, "worst error {worst:.1} ms");
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 1)]
+    async fn audible_clock_music_reports_only_the_external_delay() {
+        for (frames, blocks, delay) in [(1024, 1, 0.15), (16384, 1, 2.), (16384, 3, 0.15)] {
+            let measured = music_through_bursts(delay, frames, 0.05, 0.05, blocks);
+            assert!(
+                (measured - delay * 1000.).abs() < 17.,
+                "{frames} {blocks} {measured}"
+            );
+        }
     }
 
     fn round(delay_ms: f64) -> Result<DelayEstimate, String> {
@@ -1110,6 +1157,17 @@ mod tests {
         assert_eq!(r.effective_ms(), 1780.0);
         assert_eq!(r.source(), "measured");
         assert_eq!(DelayRecord::default().effective_ms(), 0.0);
+    }
+
+    #[test]
+    fn legacy_measurements_are_retired_without_losing_manual_trims() {
+        let old = json!({"a":{"manualAdjustMs":-35,"measuredDelayMs":219,"measuredMethod":"mic"},
+                         "b":{"measuredDelayMs":800,"measuredMethod":"tap-beat"}});
+        assert_eq!(
+            Value::Object(legacy_trims(Some(&old))),
+            json!({"a":{"manualAdjustMs":-35}})
+        );
+        assert!(legacy_trims(None).is_empty());
     }
 
     #[test]
