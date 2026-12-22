@@ -172,6 +172,8 @@ export interface NativePlaybackSnapshot {
   radioOccurrenceId?: string | null;
 }
 export interface LiveBpmEstimate {
+  /** False for an abstaining grid with fallback BPM. Absent on older engines. */
+  trailingGrid?: boolean;
   windowEndSeconds?: number | null;
   generation: number;
   seekSerial: number;
