@@ -38,6 +38,8 @@ type NativeCommandPayload =
   | { action: "restore"; tracks: Track[]; index: number; position: number; volume: number; repeat: string; shuffle: boolean; queueLoudnessContexts?: Record<string, LoudnessResourceIdentity> };
 
 export interface NativePositionEvent {
+  positionSampledAtMs?: number;
+  playbackRate?: number;
   generation: number;
   revision?: number;
   position: number;
@@ -76,6 +78,8 @@ export class NativePlaybackBridge {
     return {...snapshot,
       revision: Math.max(snapshot.revision, event.revision ?? snapshot.revision),
       position:event.position,
+      positionSampledAtMs:event.positionSampledAtMs,
+      playbackRate:event.playbackRate ?? snapshot.playbackRate,
       ...(event.duration !== undefined ? {duration:event.duration} : {}),
       ...(event.chapter !== undefined ? {chapter:event.chapter} : {}),
       ...(event.quality !== undefined ? {quality:event.quality} : {}),

@@ -11,19 +11,15 @@ import Harness from "./LyricsPanelScopeHarness.svelte";
 const track = { id: "clock-song", provider: "youtube", providerId: "clock", sourceUrl: "https://youtube.test/watch?v=clock", title: "Clock", artist: "Synthetic", durationSeconds: 180, favorite: false, provenance: {} };
 const lines = [{ id: "a", timeSeconds: 8, text: "First" }, { id: "b", timeSeconds: 10, text: "Second" }];
 
-let now = 0, frames = new Map<number, FrameRequestCallback>(), nextFrame = 0, destroy: (() => void) | undefined;
+let destroy: (() => void) | undefined;
 beforeEach(() => {
-  now = 0; frames = new Map();
-  vi.spyOn(performance, "now").mockImplementation(() => now);
-  vi.stubGlobal("requestAnimationFrame", vi.fn((callback: FrameRequestCallback) => { frames.set(++nextFrame, callback); return nextFrame; }));
-  vi.stubGlobal("cancelAnimationFrame", (id: number) => { frames.delete(id); });
+  vi.useFakeTimers({ toFake: ["performance", "setTimeout", "clearTimeout"] });
+  vi.stubGlobal("requestAnimationFrame", vi.fn());
 });
-afterEach(() => { destroy?.(); destroy = undefined; document.body.innerHTML = ""; vi.unstubAllGlobals(); vi.restoreAllMocks(); });
-async function settle() { for (let i = 0; i < 8; i++) await Promise.resolve(); await tick(); await new Promise(resolve => setTimeout(resolve, 0)); await tick(); }
+afterEach(() => { destroy?.(); destroy = undefined; document.body.innerHTML = ""; vi.useRealTimers(); vi.unstubAllGlobals(); vi.restoreAllMocks(); });
+async function settle() { for (let i = 0; i < 8; i++) await Promise.resolve(); await tick(); await vi.advanceTimersByTimeAsync(0); await tick(); }
 async function advance(ms: number) {
-  now += ms;
-  const due = [...frames.values()]; frames.clear();
-  for (const callback of due) callback(now);
+  await vi.advanceTimersByTimeAsync(ms);
   await tick();
 }
 async function render(extra: Record<string, unknown>) {
@@ -41,8 +37,11 @@ describe("lyrics clock", () => {
     const view = await render({ initialPosition: 9.7, initialPlaying: true });
     await view.show();
     expect(view.active()).toBe("First");
-    await advance(372);
+    await advance(290);
+    expect(view.active()).toBe("First");
+    await advance(20);
     expect(view.active()).toBe("Second");
+    expect(requestAnimationFrame).not.toHaveBeenCalled();
     view.instance.replacePlaying(false); await settle();
     // Paused: the last report is the truth.
     expect(view.active()).toBe("First");
@@ -66,8 +65,11 @@ describe("lyrics clock", () => {
     const view = await render({ initialPosition: 11.7, initialPlaying: true, outputDelayMs: 2000, onSeek });
     await view.show();
     expect(view.active()).toBe("First");
-    await advance(372);
+    await advance(290);
+    expect(view.active()).toBe("First");
+    await advance(20);
     expect(view.active()).toBe("Second");
+    expect(requestAnimationFrame).not.toHaveBeenCalled();
     view.target.querySelectorAll<HTMLButtonElement>(".lyrics-seek-line")[1]!.click();
     expect(onSeek).toHaveBeenCalledWith(10);
   });

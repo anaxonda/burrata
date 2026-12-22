@@ -10299,6 +10299,52 @@ esac
 mod seek_queue_tests {
     use super::*;
     #[test]
+    fn queued_signal_keeps_both_sweeps_and_stamps_the_first_mixed_frame() {
+        use crate::output_delay::{estimate_signal, to_mono_8k, SIGNAL_SECONDS};
+        let rate = NonZeroU32::new(44100).unwrap();
+        let (mixer, mut render) = rodio::mixer::mixer(NonZeroU16::MIN, rate);
+        let music = Player::connect_new(&mixer);
+        let onset = Arc::new(std::sync::OnceLock::new());
+        let guard = Arc::new(());
+        let origin = Instant::now();
+        let at = |frames: usize| origin + Duration::from_secs_f64(frames as f64 / 44100.);
+        let block = 16384;
+        let queue = 3 * block;
+        let offset = 4096;
+        let echo = 2 * 44100;
+        let mut mic = vec![0.; (SIGNAL_SECONDS * 44100.) as usize];
+        let mut signal = None;
+        for i in 0..offset + 3 * 44100 {
+            audible_clock::advance(
+                at(i / block * block),
+                Some(at(queue) - origin),
+                Duration::ZERO,
+                44100.,
+            );
+            if i == offset {
+                signal = Some(Calibration::begin(
+                    &music,
+                    &mixer,
+                    rate,
+                    Arc::downgrade(&guard),
+                    onset.clone(),
+                    1.,
+                ));
+            }
+            mic[queue + i + echo] = render.next().unwrap_or(0.);
+        }
+        let start = (*onset.get().unwrap() - origin).as_secs_f64();
+        let first = (start * 44100.).round() as usize;
+        assert_eq!(first, queue + offset);
+        let captured = to_mono_8k(&mic[first..], 44100, 1);
+        assert!(estimate_signal(&captured[..48000])
+            .unwrap_err()
+            .contains("too short"));
+        assert!((estimate_signal(&captured).unwrap().delay_ms - 2000.).abs() < 2.);
+        signal.unwrap().finish(&music, true);
+    }
+
+    #[test]
     fn output_delay_holds_decoder_and_restores_transport() {
         for paused in [true, false] {
             let rate = NonZeroU32::new(8000).unwrap();

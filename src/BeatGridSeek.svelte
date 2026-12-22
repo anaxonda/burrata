@@ -5,6 +5,7 @@
    * optional slim seek line below. Radio and live streams get beat ticks only. Everything per frame is a transform; waveform tiles
    * are drawn once to canvas (beat-strip-render.ts).
    */
+  import { FrameClock, projected as projectSample, type PositionSample } from "./lib/visual-time";
   import { LivePhaseClock } from "./lib/tempo-lock";
   import { heardPosition } from "./lib/output-delay";
   import { onMount, untrack } from "svelte";
@@ -25,7 +26,8 @@
   import { formatSeekTime } from "./lib/seek-preview";
   import { cycleZoom, scrubTime, snapToBeat, stepZoom, toggleWhole, wholeTrackLines, wholeTrackTime, windowSeconds, windowTrackTime, type GridZoom } from "./lib/beat-grid-seek";
 
-  let { track, positionSec = 0, duration = 0, playing = false, canSeek = true, isLive = false, live = null, liveAtMs = 0, latencyMs = 0, seekTarget = null, waveform = null, coverUrl = null, bookmarks = [], noteAnchors = [], detections = [], detectionSourceOffset = 0, onBookmarkRequest, zoom = 12, onZoomChange, showTitle = false, placement = "bar", gridVertical = "bottom", album = "", onArtist, onAlbum, slim = true, snap = false, revealed = false, pageHidden = false, reducedMotion = false, onSeek, onReveal }: {
+  let { sample, playbackIdentity, track, positionSec = 0, duration = 0, playing = false, canSeek = true, isLive = false, live = null, liveAtMs = 0, latencyMs = 0, seekTarget = null, waveform = null, coverUrl = null, bookmarks = [], noteAnchors = [], detections = [], detectionSourceOffset = 0, onBookmarkRequest, zoom = 12, onZoomChange, showTitle = false, placement = "bar", gridVertical = "bottom", album = "", onArtist, onAlbum, slim = true, snap = false, revealed = false, pageHidden = false, reducedMotion = false, onSeek, onReveal }: {
+    sample?: PositionSample; playbackIdentity?: string;
     track: Track; positionSec?: number; duration?: number; playing?: boolean; canSeek?: boolean; isLive?: boolean;
     live?: LiveBpmEstimate | null; liveAtMs?: number; latencyMs?: number; seekTarget?: number | null; waveform?: WaveformSnapshot | null; coverUrl?: string | null;
     bookmarks?: SeekBookmarkMarker[]; noteAnchors?: NoteAnchor[]; detections?: DetectedTrackObservation[]; detectionSourceOffset?: number; onBookmarkRequest?: (request: SeekBookmarkRequest) => void; showTitle?: boolean; placement?: "bar" | "across" | "full"; gridVertical?: "top" | "centre" | "bottom"; album?: string; onArtist?: () => void; onAlbum?: () => void; zoom?: GridZoom; onZoomChange?: (zoom: GridZoom) => void; slim?: boolean; snap?: boolean;
@@ -91,7 +93,7 @@
   const wholeKey = $derived(JSON.stringify([width, height, dpr, colors, gain, duration, gridModel?.grid]));
 
   $effect(() => { const url = coverUrl; let current = true; void loadCoverPalette(url).then(p => { if (current) palette = p; }); return () => { current = false; }; });
-  $effect(() => { if (!dragging) clock.update(positionSec, performance.now(), playing); });
+  $effect(() => { if (!dragging) clock.update(positionSec, sample?.at ?? performance.now(), playing, sample, playbackIdentity); });
 
   // The normal playback bar (revealed) borrows the cover accent while the grid is in use, instead of the app green.
   $effect(() => {
@@ -178,7 +180,12 @@
   $effect(() => {
     const on = visible && (playing || dragging) && freeze() == null && Boolean(model || duration);
     if (!on) return;
-    const loop = (now: number) => { if (now - lastDraw >= STRIP_FRAME_MS - 2) { lastDraw = now; tick(now); } raf = requestAnimationFrame(loop); };
+    const frames = new FrameClock();
+    const loop = (now: number) => {
+      const presentation = frames.presentation(now);
+      if (now - lastDraw >= STRIP_FRAME_MS - 2) { lastDraw = now; tick(presentation); }
+      raf = requestAnimationFrame(loop);
+    };
     let lastDraw = 0;
     raf = requestAnimationFrame(loop);
     return () => cancelAnimationFrame(raf);
@@ -186,7 +193,7 @@
   // Settled frame whenever anything shown changes while not animating (paused, hidden, frozen).
   $effect(() => {
     void [visible, playing, positionSec, seekTarget, latencyMs, duration, plainWaveform, tileKey, wholeKey, width, height, whole, effZoom, showSlim, isLive, model, bookmarkSecs.length];
-    if (!visible) return;
+    if (!visible || ((playing || dragging) && freeze() == null)) return;
     untrack(() => requestAnimationFrame(now => tick(now)));
   });
 
@@ -269,7 +276,8 @@
     else if (e.key === "-") { e.preventDefault(); setZoom(stepZoom(effZoom, 1)); }
   }
   const infoText = $derived([isLive ? "LIVE" : "", bpmLabel, !isLive && keyLabel ? keyLabel : "", barText ? barText.replace(" · ", ".") : ""].filter(Boolean).join(" · "));
-  const pos0 = $derived(heardPosition(positionSec, latencyMs, seekTarget));
+  const receivedPosition = $derived(sample ? projectSample(positionSec, sample, playing, sample.received) : positionSec);
+  const pos0 = $derived(heardPosition(receivedPosition, latencyMs, seekTarget));
   const zoomLabel = $derived(whole ? "Whole track" : `${effZoom} s`);
   const style = $derived(`--bg-accent:${light ? palette.accentLight : palette.accent};--bg-tint:${light ? palette.tintLight : palette.tint};--bg-deep:${palette.deep};--bg-blur:${palette.blurUrl ? `url(${palette.blurUrl})` : "none"}`);
 </script>
@@ -293,7 +301,7 @@
     {/if}
     <div class="g-tip" bind:this={tipEl}>{tipText}</div>
   </div>
-  {#if showSlim}<div class="g-slimwrap"><SlimSeekLine positionSec={pos0} {duration} bookmarks={bookmarkSecs} canSeek={seekable} accent={colors.accent} tint={colors.tint} onSeek={jump} /></div>{/if}
+  {#if showSlim}<div class="g-slimwrap"><SlimSeekLine playing={playing && pos0 <= receivedPosition - latencyMs / 1000} rate={sample?.rate} positionSec={pos0} {duration} bookmarks={bookmarkSecs} canSeek={seekable} accent={colors.accent} tint={colors.tint} onSeek={jump} /></div>{/if}
   <div class="g-times">
     <button type="button" class="g-cur" onclick={() => onReveal?.()} aria-label="Show playback controls" title="Show playback controls">{curText}</button>
     <span class="g-info">{infoText}</span>

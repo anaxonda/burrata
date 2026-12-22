@@ -3,15 +3,17 @@
    * Beat effects over the cover: Pulse and Beat ring (the beat grid that replaces the playback bar is BeatGridSeek.svelte). One requestAnimationFrame loop that runs only while an effect is
    * visible, audio plays and the page is shown; every per-frame write is a compositor-only property (transform, opacity, scale).
    */
+  import { FrameClock, type PositionSample } from "./lib/visual-time";
   import { LivePhaseClock } from "./lib/tempo-lock";
   import { onMount, untrack } from "svelte";
   import type { Track, LiveBpmEstimate } from "./lib/types";
-  import { beatEnvelope, beatSource, effectiveStrength, liveBeatFrom, phraseSwell, PositionClock, pulseWeight, resolveBeatModel, shouldPulse } from "./lib/beat-source";
+  import { PULSE_ATTACK_MS, beatEnvelope, beatSource, effectiveStrength, liveBeatFrom, phraseSwell, PositionClock, pulseWeight, resolveBeatModel, shouldPulse } from "./lib/beat-source";
   import { cometAlpha, COMET_TAIL_DEG, ringPoint } from "./lib/beat-ring-geometry";
   import { pulseLimits, type BeatStrength } from "./lib/np-appearance";
   import { FALLBACK_PALETTE, loadCoverPalette, type CoverPalette } from "./lib/cover-palette";
 
-  let { track, positionSec = 0, playing = false, pulse = "off", ring = "off", latencyMs = 0, live = null, liveAtMs = 0, coverUrl = null, circular = false, reducedMotion = false, pageHidden = false }: {
+  let { sample, playbackIdentity, track, positionSec = 0, playing = false, pulse = "off", ring = "off", latencyMs = 0, live = null, liveAtMs = 0, coverUrl = null, circular = false, reducedMotion = false, pageHidden = false }: {
+    sample?: PositionSample; playbackIdentity?: string;
     track: Track; positionSec?: number; playing?: boolean;
     pulse?: BeatStrength; ring?: BeatStrength; latencyMs?: number;
     live?: LiveBpmEstimate | null; liveAtMs?: number; coverUrl?: string | null;
@@ -23,6 +25,7 @@
     void phaseOwner;
     return new LivePhaseClock();
   });
+  const pulsePhase = $derived.by(() => { void phaseOwner; return new LivePhaseClock(); });
   const model = $derived(resolveBeatModel({ provenance: track.provenance, live: liveBeatFrom(live, liveAtMs, 4, true) }));
   const anyOn = $derived(Boolean(model) && !reducedMotion && (pulse !== "off" || ring !== "off"));
   const running = $derived(anyOn && playing && !pageHidden);
@@ -38,7 +41,7 @@
   let barText = $state("");
   const clock = new PositionClock();
   $effect(() => { const url = coverUrl; let current = true; void loadCoverPalette(url).then(p => { if (current) palette = p; }); return () => { current = false; }; });
-  $effect(() => { clock.update(positionSec, performance.now(), playing); });
+  $effect(() => { clock.update(positionSec, sample?.at ?? performance.now(), playing, sample, playbackIdentity); });
 
   onMount(() => {
     const shell = root?.closest(".app-shell");
@@ -90,17 +93,21 @@
     ctx.globalAlpha = 1;
   }
 
-  function tick(now: number) {
+  function tick(now: number, presentation = now) {
     if (!model) return;
     const dt = lastTick ? Math.min(100, now - lastTick) : 16; lastTick = now;
     const fixed = freeze();
-    const pos = fixed ?? clock.at(now);
+    const pos = fixed ?? clock.at(presentation);
     const src = beatSource(model, { positionSec: pos, nowMs: now }, latencyMs, phaseClock);
     const settled = fixed != null || !running;
     // Pulse: soft scale of the cover plus a halo around it.
     if (showPulse) {
-      const ps = effectiveStrength(pulse, src.confidence);
-      const env = settled && fixed == null ? 0 : ps !== "off" && shouldPulse(src, ps) ? beatEnvelope(src.msSinceBeat, src.periodMs) * pulseWeight(src.downbeat) : 0;
+      // The attack belongs to the upcoming beat (including its accent).
+      const pulseSource = fixed == null && running
+        ? beatSource(model, { positionSec: pos + PULSE_ATTACK_MS / 1000, nowMs: presentation + PULSE_ATTACK_MS }, latencyMs, pulsePhase)
+        : src;
+      const ps = effectiveStrength(pulse, pulseSource.confidence);
+      const env = settled && fixed == null ? 0 : ps !== "off" && shouldPulse(pulseSource, ps) ? beatEnvelope(pulseSource.msSinceBeat, pulseSource.periodMs) * pulseWeight(pulseSource.downbeat) : 0;
       const lim = pulseLimits(ps, reducedMotion);
       const scale = 1 + lim.scale * env, glow = Math.min(0.5, lim.opacity * 3 * env);
       if (!heroArt) heroArt = root?.closest(".artwork-stage")?.querySelector<HTMLElement>(".hero-art") ?? null;
@@ -136,7 +143,12 @@
     const on = running && freeze() == null;
     if (!on) return;
     // 30 fps is plenty for a soft envelope and halves the compositing/raster cost on weak or software-rendered systems; ticks keep their own dt.
-    const loop = (now: number) => { if (!lastTick || now - lastTick >= FRAME_MS - 2) tick(now); raf = requestAnimationFrame(loop); };
+    const frames = new FrameClock();
+    const loop = (now: number) => {
+      const presentation = frames.presentation(now);
+      if (!lastTick || now - lastTick >= FRAME_MS - 2) tick(now, presentation);
+      raf = requestAnimationFrame(loop);
+    };
     lastTick = 0; raf = requestAnimationFrame(loop);
     return () => cancelAnimationFrame(raf);
   });

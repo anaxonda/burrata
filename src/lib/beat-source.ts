@@ -207,9 +207,11 @@ export function shouldPulse(src: Pick<BeatSource, "beatInBar" | "bpm">, strength
   return src.beatInBar % pulseEveryBeats(strength, src.bpm) === 0;
 }
 
+export const PULSE_ATTACK_MS = 30;
+
 /** Soft envelope after a beat: ~30 ms ease-in, then ease-out over 150-240 ms (shorter at very fast tempos). Never a flash. */
 export function beatEnvelope(msSinceBeat: number, periodMs: number): number {
-  const attack = 30, decay = Math.max(120, Math.min(240, periodMs * 0.8));
+  const attack = PULSE_ATTACK_MS, decay = Math.max(120, Math.min(240, periodMs * 0.8));
   if (msSinceBeat < 0) return 0;
   if (msSinceBeat < attack) { const u = msSinceBeat / attack; return u * u * (3 - 2 * u); }
   const u = Math.min(1, (msSinceBeat - attack) / decay);
@@ -234,17 +236,23 @@ export class PositionClock {
   private anchorAt = 0;
   private playing = false;
   private correction = 0;
-  update(positionSec: number, nowMs: number, playing: boolean) {
+  private rate = 1;
+  private identity?: string;
+  update(positionSec: number, nowMs: number, playing: boolean, sample?: import("./visual-time").PositionSample, identity?: string) {
     const predicted = this.at(nowMs);
     const diff = positionSec - predicted;
-    const snap = !playing || !this.playing || Math.abs(diff) > 0.25;
+    // Timestamped samples have already removed delivery jitter. Blending
+    // them would carry old phase error across a stall or a short seek.
+    const snap = sample?.stamped || identity !== this.identity || !playing || !this.playing || Math.abs(diff) > 0.25;
+    this.identity = identity;
+    this.rate = sample?.rate ?? 1;
     this.anchorSec = snap ? positionSec : predicted + Math.max(0, diff * 0.2);
     this.correction = snap ? 0 : Math.min(0, diff * 0.2);
     this.anchorAt = nowMs;
     this.playing = playing;
   }
   at(nowMs: number): number {
-    const elapsed = Math.max(0, nowMs - this.anchorAt) / 1000;
+    const elapsed = Math.min(1000, Math.max(0, nowMs - this.anchorAt)) * this.rate / 1000;
     return this.playing ? this.anchorSec + elapsed + Math.max(this.correction, -elapsed * 0.2) : this.anchorSec;
   }
 }

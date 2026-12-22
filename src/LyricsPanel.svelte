@@ -9,7 +9,7 @@
   import type { Track } from "./lib/types";
   import { call } from "./lib/api";
   import { lyricsPlaybackPosition } from "./lib/lyrics-request";
-  import { smoothPlaybackPosition } from "./lib/smooth-playback-position.svelte";
+  import { projected, scheduleCue, type PositionSample } from "./lib/visual-time";
   import { validateLyricsTranslation, validateLyricsTranslationProgress, type LyricsTranslationResult } from "./lib/lyrics-translation";
 
   export type LyricCandidate = { id: string; trackName: string; artistName: string; albumName?: string | null; durationSeconds: number; hasSynced: boolean; automaticMatch: boolean; plainTextMatch?: boolean; explanation: string; sourceUrl: string };
@@ -29,7 +29,7 @@
   type Loader = () => Promise<CurrentTrackLyrics>;
   type TranslationLine = { id: string; timeSeconds: number | null; text: string };
   type Translator = (sourceHash: string, lines: TranslationLine[], progress?: (result: LyricsTranslationResult)=>void, signal?:AbortSignal, options?:{useFallback?:boolean}) => Promise<LyricsTranslationResult>;
-  let { inlineRequested = false, fullscreenRequested = false, onFullscreenClose, track, transcriptTrack, absolutePosition, loadLyrics, findLyrics, chooseLyrics, syncLyrics, syncScope = "", saveLyrics, exportLyrics, translationLanguage = "en", changeTranslationLanguage, translationEnabled = false, translationCredentialPresent = false, translateLyrics, bottomInset = 0, outputDelayMs = 0, playing = false, playbackIdentity = "", onSeek, onNoLyrics, playbackControlsId = "burrata-playback-controls" }: { inlineRequested?: boolean; fullscreenRequested?: boolean; onFullscreenClose?: () => void; track: Track; transcriptTrack?: Track; absolutePosition: number; loadLyrics: Loader; findLyrics?: () => Promise<LyricCandidates>; chooseLyrics?: (scopeId: string, candidateId: string) => Promise<CurrentTrackLyrics>; syncLyrics?: () => Promise<LyricsSyncResult | null>; syncScope?: string; saveLyrics?: (sourceHash: string) => Promise<unknown>; exportLyrics?: (sourceHash: string, text: string) => Promise<{cancelled?: boolean}>; translationLanguage?: string; changeTranslationLanguage?: (language: string) => Promise<unknown>; translationEnabled?: boolean; translationCredentialPresent?: boolean; translateLyrics?: Translator; bottomInset?: number; outputDelayMs?: number; playing?: boolean; playbackIdentity?: string; onSeek?: (seconds:number) => void; /** Told whether the opened panel found that this track has nothing to read. */ onNoLyrics?: (none: boolean) => void; playbackControlsId?:string } = $props();
+  let { sample, inlineRequested = false, fullscreenRequested = false, onFullscreenClose, track, transcriptTrack, absolutePosition, loadLyrics, findLyrics, chooseLyrics, syncLyrics, syncScope = "", saveLyrics, exportLyrics, translationLanguage = "en", changeTranslationLanguage, translationEnabled = false, translationCredentialPresent = false, translateLyrics, bottomInset = 0, outputDelayMs = 0, playing = false, playbackIdentity = "", onSeek, onNoLyrics, playbackControlsId = "burrata-playback-controls" }: { sample?: PositionSample; inlineRequested?: boolean; fullscreenRequested?: boolean; onFullscreenClose?: () => void; track: Track; transcriptTrack?: Track; absolutePosition: number; loadLyrics: Loader; findLyrics?: () => Promise<LyricCandidates>; chooseLyrics?: (scopeId: string, candidateId: string) => Promise<CurrentTrackLyrics>; syncLyrics?: () => Promise<LyricsSyncResult | null>; syncScope?: string; saveLyrics?: (sourceHash: string) => Promise<unknown>; exportLyrics?: (sourceHash: string, text: string) => Promise<{cancelled?: boolean}>; translationLanguage?: string; changeTranslationLanguage?: (language: string) => Promise<unknown>; translationEnabled?: boolean; translationCredentialPresent?: boolean; translateLyrics?: Translator; bottomInset?: number; outputDelayMs?: number; playing?: boolean; playbackIdentity?: string; onSeek?: (seconds:number) => void; /** Told whether the opened panel found that this track has nothing to read. */ onNoLyrics?: (none: boolean) => void; playbackControlsId?:string } = $props();
 
   let open = $state(false);
   let fullscreen = $state(false);
@@ -262,17 +262,34 @@
     }
     return lines;
   }
-  /** Reports arrive in device-buffer steps; advance between them, but only while timed text is showing. */
-  const advancing=$derived(playing && open && (transcriptOpen || lyrics?.status==="synced"));
-  const smooth=smoothPlaybackPosition(()=>({ position: absolutePosition, duration: Number.MAX_SAFE_INTEGER, playing: advancing, identity: playbackIdentity }));
-  const playbackPosition=$derived(advancing ? smooth.value : absolutePosition);
-  const lyricPosition=$derived(lyricsPlaybackPosition(track,playbackPosition));
-  /** The output delay (speaker/AirPlay) shifts what is heard; the per-song timingOffset below corrects the lyric file. */
-  const outputDelaySec=$derived(Number.isFinite(outputDelayMs)?outputDelayMs/1000:0);
-  const lyricsClock=$derived(transcriptOpen ? playbackPosition-outputDelaySec : lyricPosition-outputDelaySec+timingOffset+(anchorOffset??0)+sourceTimingOffset());
+  const outputDelaySec = $derived(Number.isFinite(outputDelayMs) ? outputDelayMs / 1000 : 0);
+  const cueOffset = $derived((transcriptOpen ? 0 : timingOffset + (anchorOffset ?? 0) + sourceTimingOffset()) - outputDelaySec);
+  let lyricsClock = $state(0);
+  let visible = $state(true);
+  $effect(() => {
+    const changed = () => { visible = !document.hidden; };
+    changed();
+    document.addEventListener("visibilitychange", changed);
+    return () => document.removeEventListener("visibilitychange", changed);
+  });
+  $effect(() => {
+    void playbackIdentity;
+    if (!open || !visible || lyrics?.status !== "synced") return;
+    const lines = lyrics.lines ?? [];
+    const offset = cueOffset;
+    const song = track, transcriptMode = transcriptOpen;
+    const now = performance.now();
+    const anchor = sample ?? { at: now, received: now, rate: 1, stamped: false };
+    const cueTime = (position: number) => (transcriptMode ? position : lyricsPlaybackPosition(song, position)) + offset;
+    return scheduleCue(absolutePosition, anchor, playing, position => {
+      const current = cueTime(position);
+      const next = lines.find(line => typeof line.timeSeconds === "number" && line.timeSeconds > current);
+      return next?.timeSeconds == null ? undefined : position + (next.timeSeconds - current);
+    }, position => { lyricsClock = cueTime(position); });
+  });
   const nextTimedLine=$derived(lyrics?.status==="synced" ? lyrics.lines?.find(line=>typeof line.timeSeconds==="number"&&line.timeSeconds>lyricsClock) : undefined);
   const activeLine = $derived.by(() => {
-    if (lyrics?.status !== "synced" || timingMismatch || !Number.isFinite(lyricPosition)) return -1;
+    if (lyrics?.status !== "synced" || timingMismatch || !Number.isFinite(lyricsClock)) return -1;
     let active = -1;
     for (let index = 0; index < (lyrics.lines?.length ?? 0); index++) {
       const line = lyrics.lines![index]!;
@@ -462,6 +479,7 @@
   }
   function alignTimingToLine(index:number) {
     const time=lyrics?.lines?.[index]?.timeSeconds;
+    const lyricPosition = lyricsPlaybackPosition(track, sample ? projected(absolutePosition, sample, playing, performance.now()) : absolutePosition);
     if(!timingFromLine || lyrics?.status!=="synced" || typeof time!=="number" || !Number.isFinite(time) || !Number.isFinite(lyricPosition))return;
     const next=Math.round((time-(lyricPosition-outputDelaySec)-sourceTimingOffset()-(anchorOffset??0))*10)/10;
     if(Math.abs(next)>30){timingNotice="Choose a line within 30 seconds of the current playback position.";return;}
@@ -675,7 +693,7 @@
   h2{font-size:24px;margin:0 0 8px}.lyrics-status{margin:.15rem 0 .8rem;color:#b5beb8;font-size:.83rem;line-height:1.45}
   
   .lyrics-open{flex:none}.lyrics-scroll{max-height:min(42vh,420px);overflow:auto;overscroll-behavior:contain;scroll-behavior:smooth;padding:.25rem .45rem}
-  .lyrics-scroll p{margin:0;padding:.5rem .3rem;color:#9ca69f;line-height:1.5;font-size:1rem;transition:color .15s ease}
+  .lyrics-scroll p{margin:0;padding:.5rem .3rem;color:#9ca69f;line-height:1.5;font-size:1rem}
   .lyrics-scroll p.active{color:var(--text,#f0f4f1);font-weight:650}
   .lyrics-line-row.setting-timing,.lyrics-line-row:has(.lyrics-seek-line){position:relative;border-radius:6px}.lyrics-line-row.setting-timing:has(.lyrics-set-line:hover),.lyrics-line-row.setting-timing:has(.lyrics-set-line:focus-visible){background:#ffffff0a;outline:1px solid var(--accent,#b7e88b)}.lyrics-set-line,.lyrics-seek-line{position:absolute;inset:0;z-index:1;width:100%;height:100%;padding:0;border:0;background:transparent;cursor:crosshair}.lyrics-seek-line{cursor:pointer}.lyrics-seek-line:focus-visible{outline:2px solid var(--accent,#b7e88b);outline-offset:1px}.lyrics-timing-notice{display:flex;align-items:center;gap:.7rem;padding:.3rem .15rem;color:#b5beb8;font-size:.82rem}.lyrics-timing-notice button{padding:.2rem .4rem;font-size:inherit}
   .lyrics-translation-controls{display:flex;align-items:center;gap:.65rem;flex-wrap:wrap;padding:.65rem .15rem 0}.lyrics-line-row{min-width:0}.lyrics-line-row.translated-row{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:1rem;padding:0}.lyrics-line-row.translated-row p{margin:0;min-width:0;overflow-wrap:anywhere}.lyrics-plain-rows .translated-line{color:var(--text,#f0f4f1)}

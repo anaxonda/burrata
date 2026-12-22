@@ -26,8 +26,11 @@ pub const MIN_CONFIDENCE: f64 = 7.0;
 /// Microphone tail left out of a music measurement, so the reference (which
 /// runs ahead of the clock by up to one device buffer) still reaches past it.
 const MUSIC_MIC_TRIM_SECONDS: f64 = 1.0;
-/// Recording length of one test-signal round: both sweeps plus the search window.
-const SIGNAL_SECONDS: f64 = 7.5;
+// Three seconds of sweeps plus the full search window AFTER presentation.
+// Allow 1.15 s of client queue, one 16k period to join the mixer and
+// another period for the first input callback and worker scheduling.
+pub(crate) const SIGNAL_SECONDS: f64 = 3.0 + MAX_DELAY_SECONDS + 2.5;
+const SIGNAL_TOO_SHORT: &str = "Recording too short after test signal onset — try again";
 /// Test-signal rounds at most; two of them must agree.
 const SIGNAL_ROUNDS: usize = 3;
 const AGREEMENT_MS: f64 = 30.0;
@@ -220,7 +223,10 @@ pub fn estimate_signal(mic: &[f32]) -> Result<DelayEstimate, String> {
     let signal = calibration_signal(CORRELATION_RATE);
     let n = signal.len() / 2;
     let width = n + (MAX_DELAY_SECONDS * CORRELATION_RATE as f64) as usize;
-    if mic.len() < n + width || rms(mic) < 1e-5 {
+    if mic.len() < n + width {
+        return Err(SIGNAL_TOO_SHORT.into());
+    }
+    if rms(mic) < 1e-5 {
         return Err("No test signal heard — check the microphone and volume".into());
     }
     let measure = |i| {
@@ -299,6 +305,12 @@ fn settle(
     }
     if rounds.len() < SIGNAL_ROUNDS && good.len() + SIGNAL_ROUNDS - rounds.len() >= 2 {
         return None;
+    }
+    if rounds
+        .iter()
+        .any(|r| matches!(r, Err(message) if message == SIGNAL_TOO_SHORT))
+    {
+        return Some(Err(SIGNAL_TOO_SHORT.into()));
     }
     let error = match rounds.last() {
         Some(Err(message)) if rounds.iter().all(|r| r.is_err()) => message.clone(),
@@ -802,9 +814,7 @@ pub(crate) fn measure_native(
                 let offset = (start.saturating_duration_since(origin).as_secs_f64()
                     * mic_rate as f64)
                     .round() as usize;
-                let samples = mic
-                    .get(offset..)
-                    .ok_or("The output started too late — try again")?;
+                let samples = mic.get(offset..).ok_or(SIGNAL_TOO_SHORT)?;
                 estimate_signal(&to_mono_8k(samples, mic_rate, 1))
             })());
             cpu_ms += cpu_started.elapsed().as_secs_f64() * 1000.0;

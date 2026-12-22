@@ -114,6 +114,8 @@ export interface ApproximateExcerptProvenance {
   boundaryUncertaintySeconds?: number;
 }
 export interface NativePlaybackSnapshot {
+  positionSampledAtMs?: number;
+  playbackRate?: number;
   handoffId?: string | null;
   failure?: PlaybackFailure | null;
   engine: "native" | "webview";

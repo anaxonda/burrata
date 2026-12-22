@@ -4706,6 +4706,7 @@ impl PlaybackService {
             && matches!(state.status.as_str(), "playing" | "paused" | "buffering")
         {
             if let Some(seconds) = self.inner.output.current_position(state.generation) {
+                value["positionSampledAtMs"] = json!(system_time_ms());
                 let position = (seconds - state.offset).max(0.);
                 value["position"] = json!(position);
                 value["chapter"] = state.chapter_at(position);
@@ -5170,6 +5171,12 @@ impl PlaybackService {
             }
             let mut full = s.snapshot(self.native_enabled(), include_queue);
             hydrate_view_snapshot(&s, &self.inner.store, &mut full);
+            self.refresh_position(&s, &mut full);
+            if let Some(stamp) = full.get("positionSampledAtMs") {
+                lite["positionSampledAtMs"] = stamp.clone();
+                lite["position"] = full["position"].clone();
+                lite["chapter"] = full["chapter"].clone();
+            }
             (full, lite, revision, include_queue)
         };
         if self.native_enabled() && burrata_providers::playback_diagnostics::is_enabled() {
@@ -7541,11 +7548,13 @@ impl PlaybackService {
     }
     async fn output_event(&self, event: OutputEvent) {
         let _command = self.inner.commands.lock().await;
+        let mut sampled_at = None;
         let event = match event {
             OutputEvent::ProgressReady => {
                 let Some((generation, seconds)) = self.inner.output.take_latest_progress() else {
                     return;
                 };
+                sampled_at = Some(system_time_ms());
                 OutputEvent::Position {
                     generation,
                     seconds,
@@ -7812,10 +7821,11 @@ impl PlaybackService {
                         s.status == "buffering",
                     )
                 };
-                self.inner.events.emit_json("native-playback-position",json!({"generation":generation,"revision":revision,"position":position,"duration":duration,"buffering":buffering,"chapter":lite}));
+                self.inner.events.emit_json("native-playback-position",json!({"generation":generation,"revision":revision,"position":position,"positionSampledAtMs":sampled_at,"duration":duration,"buffering":buffering,"chapter":lite}));
                 self.inner.updates.send_modify(|snapshot| {
                     if snapshot["generation"].as_u64() == Some(generation) {
                         snapshot["position"] = json!(position);
+                        snapshot["positionSampledAtMs"] = json!(sampled_at);
                         snapshot["duration"] = json!(duration);
                         snapshot["revision"] = json!(revision);
                         snapshot["chapter"] = lite;
