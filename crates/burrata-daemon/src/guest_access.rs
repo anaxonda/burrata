@@ -816,8 +816,13 @@ pub const ONLINE_STREAM_PROVIDERS: &[&str] = &[
     "deezer",
 ];
 
-/// Whether `track_id` is a public online catalog id.
+/// Whether `track_id` is a public online catalog id. A `catalog:` id (an album
+/// page row) additionally has to have been shown to a guest: see
+/// `Store::remember_guest_catalog_track`.
 pub fn is_online_stream_id(track_id: &str) -> bool {
+    if burrata_store::storage::guest_catalog_id(track_id) {
+        return true;
+    }
     track_id.len() <= 2000
         && !track_id.chars().any(char::is_control)
         && track_id.split_once(':').is_some_and(|(provider, item)| {
@@ -1664,6 +1669,37 @@ mod tests {
         let mut off = junco();
         off.search_online = false;
         assert!(!may_stream_online(&off, "youtube:abc", false));
+    }
+
+    #[test]
+    fn album_page_catalog_ids_are_online_only_for_public_catalog_sources() {
+        let p = junco();
+        for id in [
+            "catalog:monochrome:323456789012345678",
+            "catalog:musicbrainz:4f7f6950-29cc-448d-a25b-445e383612f1:1:A1:1:d0b8d1b1-05c3-4422-ae75-a5aae859d8dd",
+            "catalog:musicbrainz:0123456789abcdef",
+            "catalog:discogs:249504:1:2:1:77",
+        ] {
+            assert!(may_stream_online(&p, id, false), "{id}");
+            assert!(may_stream_online(&p, id, true), "{id} save to device");
+        }
+        for id in [
+            "catalog:",
+            "catalog:monochrome",
+            "catalog:monochrome:",
+            "catalog:spotify:x",
+            "catalog:youtube:x",
+            "catalog:local:1",
+            "catalog:recording-1",
+            "catalog:lyrics:uuid",
+            "catalog:monochrome:1\n",
+            "lastfm:artist:title",
+        ] {
+            assert!(!may_stream_online(&p, id, false), "{id:?}");
+        }
+        let mut off = junco();
+        off.search_online = false;
+        assert!(!may_stream_online(&off, "catalog:monochrome:1", false));
     }
 
     #[test]

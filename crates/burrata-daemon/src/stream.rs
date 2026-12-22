@@ -670,14 +670,7 @@ pub(crate) async fn authorize_guest_stream(
     };
     // Apply legacy playlist selections at sign time too. Signing must not
     // resolve an arbitrary private listing before serve-time authorization.
-    let mut scope = perms.clone();
-    if scope.library_access.is_none() {
-        scope.library_access = Some(crate::guest_access::GuestLibraryAccess {
-            saved_library: perms.shares_saved_library(),
-            playlists: perms.library.clone(),
-            ..Default::default()
-        });
-    }
+    let scope = explicit_scope(&perms);
     let track = match explicit_guest_stream_track(ctx, &scope, id, download).await {
         Ok(track) => track,
         // Not a shared listing: a public online result still plays on the guest's own device.
@@ -707,6 +700,33 @@ pub(crate) async fn authorize_guest_stream(
             public_only: false,
         })
         .ok_or(())
+}
+
+/// Whether the host shared this exact listing with the guest (never a public
+/// online fallback). Resolves and fetches nothing.
+pub(crate) async fn guest_has_shared_listing(
+    ctx: &burrata_service::ServiceCtx,
+    perms: &crate::guest_access::GuestPermissions,
+    id: &str,
+) -> bool {
+    explicit_guest_stream_track(ctx, &explicit_scope(perms), id, false)
+        .await
+        .is_ok()
+}
+
+/// Legacy playlist selections, expressed as explicit library access.
+fn explicit_scope(
+    perms: &crate::guest_access::GuestPermissions,
+) -> crate::guest_access::GuestPermissions {
+    let mut scope = perms.clone();
+    if scope.library_access.is_none() {
+        scope.library_access = Some(crate::guest_access::GuestLibraryAccess {
+            saved_library: perms.shares_saved_library(),
+            playlists: perms.library.clone(),
+            ..Default::default()
+        });
+    }
+    scope
 }
 
 /// Check explicit guest scopes before any stream planning, including on a

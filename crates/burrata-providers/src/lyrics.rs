@@ -888,6 +888,22 @@ async fn discover_native_title(
     result
 }
 
+/// The lyrics kept with a track's own file (sidecar `.lrc` or embedded tag), for a
+/// caller already authorized to play that exact listing. No lookup, no remembered choice.
+pub async fn stored_lyrics(store: &crate::Store, track_id: &str) -> Option<LyricsResponse> {
+    let track = store.get_track(track_id).ok()??;
+    let request = LyricsRequest {
+        track_name: track.title,
+        artist_name: track.artist,
+        album_name: track.album,
+        duration_seconds: track.duration_seconds?,
+    };
+    if !valid_request(&request) {
+        return None;
+    }
+    local_lyrics(store, track_id, &track.local_path?, &request).await
+}
+
 async fn local_lyrics(
     store: &crate::Store,
     track_id: &str,

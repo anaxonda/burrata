@@ -16,6 +16,7 @@ use serde_json::{json, Value};
 pub(crate) fn catalog_result(store: &Store, track: &Track) -> Result<Track, String> {
     if crate::handlers::GUEST_CATALOG.try_with(|_| ()).is_ok() {
         store.cache_missing_tracks(std::slice::from_ref(track))?;
+        store.remember_guest_catalog_track(track)?;
         Ok(track.clone())
     } else {
         store.cache_track(track)
@@ -401,6 +402,33 @@ pub fn remove_playlist_occurrence_entries(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn only_guest_catalog_pages_make_a_catalog_row_public() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = burrata_store::storage::Store::open(
+            &dir.path().join("db"),
+            std::sync::Arc::new(burrata_store::hooks::NoopStoreHooks),
+        )
+        .unwrap();
+        let row = burrata_core::models::Track {
+            id: "catalog:discogs:1:1:1:1:2".into(),
+            provider: "catalog".into(),
+            provider_id: "discogs:1:1:1:1:2".into(),
+            title: "Song".into(),
+            artist: "Artist".into(),
+            ..Default::default()
+        };
+        super::catalog_result(&store, &row).unwrap();
+        assert!(store.public_catalog_track(&row.id).unwrap().is_none());
+        crate::handlers::GUEST_CATALOG
+            .scope((), async { super::catalog_result(&store, &row).unwrap() })
+            .await;
+        assert_eq!(
+            store.public_catalog_track(&row.id).unwrap().unwrap().title,
+            "Song"
+        );
+    }
 
     fn patch_of(value: Value) -> serde_json::Map<String, Value> {
         value.as_object().unwrap().clone()

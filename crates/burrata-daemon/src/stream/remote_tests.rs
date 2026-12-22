@@ -1499,6 +1499,77 @@ async fn guest_public_download_after_restart_and_rejoin() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn guest_album_page_rows_play_and_say_nothing_about_the_host() {
+    use crate::{guest_access::GuestPermissions, tokens::Tier};
+    let dir = tempfile::tempdir().unwrap();
+    let mut config = crate::DaemonConfig::new(dir.path().join("data"));
+    config.start_playback = false;
+    config.use_memory_credentials();
+    let daemon = crate::start(config).await.unwrap();
+    let store = &daemon.service.ctx.store;
+    let (_, token) = daemon
+        .devices
+        .create_guest(
+            "guest-album",
+            Tier::Read,
+            None,
+            Some(GuestPermissions {
+                search_online: true,
+                library_access: Some(Default::default()),
+                ..Default::default()
+            }),
+        )
+        .unwrap();
+    let device = daemon.devices.authenticate(&token).unwrap();
+    let authorize = |id: &'static str, download: bool| {
+        authorize_guest_stream(
+            &daemon.service.ctx,
+            &daemon.devices,
+            Some(&device),
+            id,
+            download,
+            true,
+        )
+    };
+    let id = "catalog:monochrome:323456789012345678";
+    let row = Track {
+        id: id.into(),
+        provider: "catalog".into(),
+        provider_id: "monochrome:323456789012345678".into(),
+        source_url: "https://tracks.monochrome.st/track/323456789012345678".into(),
+        title: "Public title".into(),
+        artist: "Public artist".into(),
+        artwork_url: Some("http://192.168.0.1/art".into()),
+        duration_seconds: Some(200.0),
+        ..Default::default()
+    };
+    // The host owns it, with an edit. A guest who never saw the page learns nothing.
+    let mine = Track {
+        title: "Host edit".into(),
+        local_path: Some("/private/host.flac".into()),
+        ..row.clone()
+    };
+    store.save_track(&mine).unwrap();
+    assert!(authorize(id, false).await.is_err());
+    // The album page showed it to the guest.
+    store.remember_guest_catalog_track(&row).unwrap();
+    let grant = authorize(id, false).await.unwrap();
+    assert!(grant.public_only);
+    let public = grant.track.unwrap();
+    assert_eq!(public.title, "Public title");
+    assert_eq!(public.source_url, row.source_url);
+    assert!(public.local_path.is_none() && public.artwork_url.is_none());
+    assert!(
+        authorize(id, true).await.is_err(),
+        "no save-to-device grant"
+    );
+    assert!(authorize("catalog:monochrome:999999999999999999", false)
+        .await
+        .is_err());
+    daemon.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn guest_public_plan_is_independent_of_host_assets_and_choices() {
     use crate::{guest_access::GuestPermissions, tokens::Tier};
     use burrata_core::models::LocalAsset;

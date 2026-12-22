@@ -1,5 +1,6 @@
 // @vitest-environment jsdom
 import { expect, it, vi } from "vitest";
+import { SHARING_RETRY_MS } from "./http-transport";
 import { webDevice } from "./web-device.svelte";
 
 function transport(me: unknown) {
@@ -8,6 +9,7 @@ function transport(me: unknown) {
     handlers,
     http: {
       callTool: vi.fn(async () => me),
+      probeSession: vi.fn(async (): Promise<unknown> => null),
       listenServer: vi.fn(async (name: string, handler: () => void) => { handlers.set(name, handler); return () => handlers.delete(name); }),
       setGuestPermissions: vi.fn(),
       setGuestCollections: vi.fn(),
@@ -27,6 +29,7 @@ it("refreshes on guest-permissions-changed and shows the ended notice on guest-a
   expect(http.callTool.mock.calls.length).toBeGreaterThan(calls);
   expect(webDevice.allowed.search).toBe(true);
   handlers.get("guest-access-ended")!();
+  await settle();
   expect(webDevice.ended).toBe("Your guest access has ended.");
   webDevice.detach();
 });
@@ -59,5 +62,61 @@ it("keeps what the guest has while sharing is closed, and comes back when it ope
   http.callTool.mockResolvedValue(me);
   await webDevice.refreshGuestPermissions();
   expect(webDevice.sharingClosed).toBe(false);
+  webDevice.detach();
+});
+
+const openGuest = { kind: "guest", permissions: { library: { mode: "none" }, searchOnline: true, playback: "none", browserPlaylists: true, savePlaylistsOnServer: false, exportPlaylists: false, editPlaylists: { mode: "none" }, saveToDevice: false, downloadOnServer: false } };
+const closedError = () => Object.assign(new Error("Sharing is closed right now"), { code: "GUEST_SHARING_CLOSED" });
+
+it("says sharing is closed when the event stream ends for a closed share, and recovers by itself", async () => {
+  const { http, handlers } = transport(openGuest);
+  webDevice.ended = "";
+  webDevice.attach(player as never, http as never, true);
+  await settle();
+  vi.useFakeTimers();
+  http.probeSession.mockRejectedValue(closedError());
+  http.callTool.mockRejectedValue(closedError());
+  handlers.get("guest-access-ended")!();
+  await vi.advanceTimersByTimeAsync(0);
+  expect(webDevice.sharingClosed).toBe(true);
+  expect(webDevice.ended).toBe("");
+  http.callTool.mockResolvedValue(openGuest);
+  await vi.advanceTimersByTimeAsync(SHARING_RETRY_MS);
+  expect(webDevice.sharingClosed).toBe(false);
+  expect(webDevice.ended).toBe("");
+  expect(webDevice.allowed.search).toBe(true);
+  webDevice.detach();
+  vi.useRealTimers();
+});
+
+it("waits out a restarting server, then reports closed, or ended for a removed guest", async () => {
+  for (const after of ["closed", "removed"]) {
+    const { http, handlers } = transport(openGuest);
+    webDevice.ended = "";
+    webDevice.attach(player as never, http as never, true);
+    await settle();
+    vi.useFakeTimers();
+    http.probeSession.mockRejectedValueOnce(new TypeError("Failed to fetch"));
+    if (after === "closed") http.probeSession.mockRejectedValueOnce(closedError());
+    handlers.get("guest-access-ended")!();
+    await vi.advanceTimersByTimeAsync(0);
+    expect([webDevice.ended, webDevice.sharingClosed]).toEqual(["", false]);
+    await vi.advanceTimersByTimeAsync(SHARING_RETRY_MS);
+    expect(webDevice.sharingClosed).toBe(after === "closed");
+    expect(webDevice.ended).toBe(after === "closed" ? "" : "Your guest access has ended.");
+    webDevice.detach();
+    vi.useRealTimers();
+  }
+});
+
+it("does not end a guest whose session still answers", async () => {
+  const { http, handlers } = transport(openGuest);
+  webDevice.ended = "";
+  http.probeSession.mockResolvedValue({ role: "guest" });
+  webDevice.attach(player as never, http as never, true);
+  await settle();
+  handlers.get("guest-access-ended")!();
+  await settle();
+  expect([webDevice.ended, webDevice.sharingClosed]).toEqual(["", false]);
   webDevice.detach();
 });
