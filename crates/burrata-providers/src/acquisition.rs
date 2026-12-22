@@ -338,6 +338,10 @@ pub fn artifact_track_for_match(
     if !already_actual_source && track.provenance["manualFields"]["artist"] != true {
         artifact.artist = actual_artist
             .map(|artist| artist.trim().to_owned())
+            .or_else(|| {
+                source_names_requested_artist(track, candidate, actual_title)
+                    .then(|| track.artist.clone())
+            })
             .unwrap_or_default();
     }
     if track.provenance["manualFields"]["version"] != true {
@@ -448,6 +452,37 @@ pub fn artifact_track_for_match(
         "sourceUrl": candidate.url,
     });
     Ok(artifact)
+}
+
+/// A source with no artist field still confirms the credit already on the
+/// request when its caption is exactly that artist and title, or its caption is
+/// the title and its channel is that artist. Peer filenames have their own rule.
+fn source_names_requested_artist(requested: &Track, candidate: &Candidate, caption: &str) -> bool {
+    let sorted = |value: &str| {
+        let mut tokens = significant_identity_tokens(value);
+        tokens.sort();
+        tokens
+    };
+    let artist = sorted(&requested.artist);
+    let title = sorted(&requested.title);
+    if candidate.provider == "slskd" || artist.is_empty() || title.is_empty() {
+        return false;
+    }
+    let caption = sorted(&burrata_core::youtube_display_artist::clean_caption(
+        caption,
+    ));
+    let mut both = [artist.clone(), title.clone()].concat();
+    both.sort();
+    if caption == both {
+        return true;
+    }
+    let metadata = candidate.source_metadata.as_ref().unwrap_or(&Value::Null);
+    caption == title
+        && metadata["channel"]
+            .as_str()
+            .or(metadata["uploader"].as_str())
+            .map(|channel| channel.trim().trim_end_matches(" - Topic"))
+            .is_some_and(|channel| sorted(channel) == artist)
 }
 
 /// Keep the user's catalog credit when the selected peer filename and runtime
@@ -15336,6 +15371,52 @@ mod tests {
         assert_eq!(artifact.provider, track.provider);
         assert_eq!(artifact.provider_id, track.provider_id);
         assert_eq!(artifact.source_url, track.source_url);
+    }
+
+    #[test]
+    fn a_source_without_an_artist_field_keeps_the_credit_it_names() {
+        let requested = Track {
+            id: "youtube-music:catalog".into(),
+            provider: "youtube-music".into(),
+            provider_id: "catalog".into(),
+            artist: "Kevin MacLeod".into(),
+            title: "Fluffing a Duck".into(),
+            ..Track::default()
+        };
+        let artist = |title: &str, channel: &str| {
+            let candidate = Candidate {
+                id: "youtube:upload".into(),
+                provider: "youtube".into(),
+                url: "https://youtube.com/watch?v=upload".into(),
+                title: title.into(),
+                source_metadata: Some(serde_json::json!({ "channel": channel })),
+                ..Candidate::default()
+            };
+            artifact_track_for_match(
+                &requested,
+                &candidate,
+                crate::recording_match::MatchRelationship::Alternative,
+                true,
+            )
+            .unwrap()
+            .artist
+        };
+        assert_eq!(
+            artist("Kevin Macleod: Fluffing a Duck", "Uploads"),
+            "Kevin MacLeod"
+        );
+        assert_eq!(
+            artist("Fluffing a Duck", "Kevin MacLeod - Topic"),
+            "Kevin MacLeod"
+        );
+        assert_eq!(
+            artist(
+                "Kevin Macleod: Fluffing a Duck (cover by Someone)",
+                "Uploads"
+            ),
+            ""
+        );
+        assert_eq!(artist("Fluffing a Duck", "Uploads"), "");
     }
 
     #[test]
