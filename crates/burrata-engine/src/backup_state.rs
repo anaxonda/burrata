@@ -1486,6 +1486,8 @@ fn sanitize_library_snapshot(path: &Path, snapshot_id: Uuid) -> Result<BackupSta
     ] {
         summary.omitted_cache_rows += delete_rows_if_table_exists(&tx, table)?;
     }
+    // Session quotas belong to this daemon's tokens, never to a restored library.
+    delete_rows_if_table_exists(&tx, "guest_playlist_counts")?;
     summary.omitted_jobs = delete_rows_if_table_exists(&tx, "download_jobs")?;
     let omitted_server_rows = prune_server_catalog_snapshot(&tx)?;
     summary.omitted_cache_rows += omitted_server_rows;

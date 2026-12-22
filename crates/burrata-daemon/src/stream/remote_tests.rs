@@ -104,7 +104,12 @@ async fn incomplete_bodies_fail_before_serving_a_tagged_download() {
     let server = tokio::spawn(async move {
         let (mut socket, _) = listener.accept().await.unwrap();
         let mut buf = [0; 1024];
-        socket.read(&mut buf).await.unwrap();
+        let mut used = 0;
+        while !buf[..used].windows(4).any(|w| w == b"\r\n\r\n") {
+            let n = socket.read(&mut buf[used..]).await.unwrap();
+            assert!(n > 0, "missing or oversized request headers");
+            used += n;
+        }
         socket
             .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 999999\r\n\r\n")
             .await
@@ -1352,4 +1357,86 @@ async fn an_m4a_with_its_index_at_the_end_converts_from_a_source_without_range()
     audible(response, dir.path(), 12., 330.).await;
     assert_eq!(std::fs::read_dir(&limits.tmp_dir).unwrap().count(), 0);
     task.abort();
+}
+
+/// Offline end-to-end request through authorization, cold planner, direct-source
+/// remux and response cleanup. Only provider extraction is replaced.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn guest_public_download_after_restart_and_rejoin() {
+    use crate::{guest_access::GuestPermissions, tokens::Tier};
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("test.webm");
+    if !tones(&file, &["-c:a", "libopus"]) {
+        return;
+    }
+    let (_, url, upstream) = Object::new(std::fs::read(&file).unwrap()).serve().await;
+    let boot = || {
+        let mut config = crate::DaemonConfig::new(dir.path().join("data"));
+        config.start_playback = false;
+        config.use_memory_credentials();
+        crate::start(config)
+    };
+    let first = boot().await.unwrap();
+    let listing = Track {
+        id: "youtube:abcdefghijk".into(),
+        provider: "youtube".into(),
+        provider_id: "abcdefghijk".into(),
+        title: "Public song".into(),
+        artist: "Public artist".into(),
+        ..Default::default()
+    };
+    first.service.ctx.store.cache_track(&listing).unwrap();
+    first.shutdown().await;
+    let daemon = boot().await.unwrap();
+    let store = &daemon.service.ctx.store;
+    let public = store.public_catalog_track(&listing.id).unwrap().unwrap();
+    let mut fake = plan(station(url));
+    fake.direct = Some(Container::WebmOpus);
+    daemon
+        .service
+        .stream
+        .remember_plan("fixture:youtube:abcdefghijk", &public, &fake);
+    let app = router(
+        daemon.service.clone(),
+        device_authorizer(daemon.devices.clone()),
+        Arc::new(StreamSigner::new(vec![1; 32], daemon.devices.clone())),
+    );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    for who in ["guest-first", "guest-rejoined"] {
+        let (_, token) = daemon
+            .devices
+            .create_guest(
+                who,
+                Tier::Read,
+                None,
+                Some(GuestPermissions {
+                    search_online: true,
+                    save_to_device: true,
+                    library_access: Some(Default::default()),
+                    ..Default::default()
+                }),
+            )
+            .unwrap();
+        let response = reqwest::Client::new()
+            .get(format!(
+                "http://{address}/v1/stream/{}/download",
+                listing.id
+            ))
+            .bearer_auth(token)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        let bytes = response.bytes().await.unwrap();
+        for tag in ["Public song", "Public artist"] {
+            assert!(bytes
+                .windows(tag.len())
+                .any(|window| window == tag.as_bytes()));
+        }
+    }
+    upstream.abort();
+    server.abort();
+    daemon.shutdown().await;
 }

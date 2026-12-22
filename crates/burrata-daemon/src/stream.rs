@@ -629,8 +629,17 @@ fn guest_online_budget(device_id: &str, signing: bool) -> bool {
     true
 }
 
-/// A legacy guest keeps the existing authorization on serve. An explicitly
-/// scoped guest must authorize the same listing at sign and at serve time.
+/// Public search never confers playlist edit rights or access to local artwork.
+pub(crate) struct StreamGrant {
+    pub track: Option<Track>,
+    pub public_only: bool,
+}
+impl StreamGrant {
+    pub fn shared(self) -> Option<Track> {
+        self.track.filter(|_| !self.public_only)
+    }
+}
+
 pub(crate) async fn authorize_guest_stream(
     ctx: &burrata_service::ServiceCtx,
     devices: &crate::tokens::TokenStore,
@@ -638,36 +647,57 @@ pub(crate) async fn authorize_guest_stream(
     id: &str,
     download: bool,
     signing: bool,
-) -> Result<Option<Track>, ()> {
+) -> Result<StreamGrant, ()> {
     let Some(device) = device.filter(|d| d.is_guest() && !d.is_party_guest()) else {
-        return Ok(None);
+        return Ok(StreamGrant {
+            track: None,
+            public_only: false,
+        });
     };
     let Some(perms) = devices.listening_guest_permissions(&device.id).ok_or(())? else {
-        return Ok(None);
+        return Ok(StreamGrant {
+            track: None,
+            public_only: false,
+        });
     };
-    if perms.library_access.is_none() {
-        if crate::guest_access::may_stream_online(&perms, id, download) {
-            return guest_online_budget(&device.id, signing)
-                .then_some(None)
-                .ok_or(());
-        }
-        return (signing || crate::guest_access::may_stream(&perms, ctx, id, download))
-            .then_some(None)
-            .ok_or(());
+    // Apply legacy playlist selections at sign time too. Signing must not
+    // resolve an arbitrary private listing before serve-time authorization.
+    let mut scope = perms.clone();
+    if scope.library_access.is_none() {
+        scope.library_access = Some(crate::guest_access::GuestLibraryAccess {
+            saved_library: perms.shares_saved_library(),
+            playlists: perms.library.clone(),
+            ..Default::default()
+        });
     }
-    let track = match explicit_guest_stream_track(ctx, &perms, id, download).await {
+    let track = match explicit_guest_stream_track(ctx, &scope, id, download).await {
         Ok(track) => track,
         // Not a shared listing: a public online result still plays on the guest's own device.
         Err(()) if crate::guest_access::may_stream_online(&perms, id, download) => {
-            return (guest_online_budget(&device.id, signing)
-                && devices.guest_permissions(&device.id).as_ref() == Some(&perms))
-            .then_some(None)
-            .ok_or(());
+            if !guest_online_budget(&device.id, signing) {
+                return Err(());
+            }
+            let store = ctx.store.clone();
+            let key = id.to_owned();
+            let track = tokio::task::spawn_blocking(move || store.public_catalog_track(&key))
+                .await
+                .map_err(|_| ())?
+                .map_err(|_| ())?
+                .ok_or(())?;
+            return (devices.guest_permissions(&device.id).as_ref() == Some(&perms))
+                .then_some(StreamGrant {
+                    track: Some(track),
+                    public_only: true,
+                })
+                .ok_or(());
         }
         Err(()) => return Err(()),
     };
     (devices.guest_permissions(&device.id).as_ref() == Some(&perms))
-        .then_some(Some(track))
+        .then_some(StreamGrant {
+            track: Some(track),
+            public_only: false,
+        })
         .ok_or(())
 }
 
@@ -736,10 +766,19 @@ async fn plan_for(
     id: &str,
     owner: bool,
     entitled_track: Option<Track>,
+    public_only: bool,
+    guest: bool,
 ) -> Result<(Track, Plan), PlanError> {
-    if let Some(hit) = service.stream.cached_plan(id).filter(|(cached, _)| {
+    if public_only && entitled_track.is_none() {
+        return Err(unavailable());
+    }
+    // Never satisfy an online guest request from an owner plan (which can
+    // point to a saved file or an authenticated media server).
+    let key = format!("{public_only}:{id}");
+    if let Some(hit) = service.stream.cached_plan(&key).filter(|(cached, _)| {
         entitled_track.as_ref().is_none_or(|track| {
-            cached.id == track.id
+            (!public_only || cached == track)
+                && cached.id == track.id
                 && cached.provider == track.provider
                 && cached.provider_id == track.provider_id
                 && cached.source_url == track.source_url
@@ -747,8 +786,56 @@ async fn plan_for(
     }) {
         return Ok(hit);
     }
-    let planned = plan_uncached(service, id, owner, entitled_track).await?;
-    service.stream.remember_plan(id, &planned.0, &planned.1);
+    // Both listeners (including embedded hosts with an externally managed
+    // runtime) use these two workers only for cold stream planning. The
+    // 32 MiB stack is the known-good debug size from the download reproducer.
+    static PLANNER: std::sync::OnceLock<std::io::Result<tokio::runtime::Runtime>> =
+        std::sync::OnceLock::new();
+    // Async network waits yield, but synchronous resolver polls and blocking
+    // jobs can still occupy both workers. Reserve a separate pool for guests.
+    static GUEST_PLANNER: std::sync::OnceLock<std::io::Result<tokio::runtime::Runtime>> =
+        std::sync::OnceLock::new();
+    let pool = if guest { &GUEST_PLANNER } else { &PLANNER };
+    let pool = pool
+        .get_or_init(|| {
+            let stack = 32 * 1024 * 1024;
+            #[cfg(test)]
+            let stack = std::env::var("BURRATA_TEST_PLANNER_STACK")
+                .ok()
+                .and_then(|v| v.parse::<usize>().ok())
+                .unwrap_or(stack);
+            tokio::runtime::Builder::new_multi_thread()
+                .worker_threads(2)
+                .max_blocking_threads(16)
+                .thread_name("stream-planner")
+                .thread_stack_size(stack)
+                .enable_all()
+                .build()
+        })
+        .as_ref()
+        .map_err(|_| unavailable())?;
+    let ctx = service.clone();
+    let listing = id.to_owned();
+    let task = pool.spawn(async move {
+        Box::pin(plan_uncached(
+            &ctx,
+            &listing,
+            owner,
+            entitled_track,
+            public_only,
+        ))
+        .await
+    });
+    // A dropped request must still cancel the resolver and its child processes.
+    struct Cancel(tokio::task::AbortHandle);
+    impl Drop for Cancel {
+        fn drop(&mut self) {
+            self.0.abort();
+        }
+    }
+    let _cancel = Cancel(task.abort_handle());
+    let planned = task.await.map_err(|_| unavailable())??;
+    service.stream.remember_plan(&key, &planned.0, &planned.1);
     Ok(planned)
 }
 
@@ -767,6 +854,8 @@ pub async fn probe(
     format: Option<&str>,
     owner: bool,
     entitled_track: Option<Track>,
+    public_only: bool,
+    guest: bool,
 ) -> Result<StreamProbe, Response<Body>> {
     let Some(format) = parse_format(format) else {
         return Err(error(
@@ -775,9 +864,16 @@ pub async fn probe(
             "format must be auto, source, opus or aac",
         ));
     };
-    let (_, plan) = plan_for(service, id, owner, entitled_track)
-        .await
-        .map_err(|PlanError(r)| r)?;
+    let (_, plan) = Box::pin(plan_for(
+        service,
+        id,
+        owner,
+        entitled_track,
+        public_only,
+        guest,
+    ))
+    .await
+    .map_err(|PlanError(r)| r)?;
     let direct = direct_for_format(plan.direct, format);
     let (transcoded, mime_type) = match direct {
         Some(container) => (false, container.content_type()),
@@ -801,6 +897,7 @@ async fn plan_uncached(
     id: &str,
     owner: bool,
     entitled_track: Option<Track>,
+    public_only: bool,
 ) -> Result<(Track, Plan), PlanError> {
     let ctx = &service.ctx;
     let store = ctx.store.clone();
@@ -832,6 +929,13 @@ async fn plan_uncached(
         .map_err(|_| unavailable())?
         .ok_or_else(|| PlanError(error(StatusCode::NOT_FOUND, "NOT_FOUND", "No such track")))?
     };
+    #[cfg(test)]
+    if public_only {
+        if let Some((expected, plan)) = service.stream.cached_plan(&format!("fixture:{id}")) {
+            assert_eq!(track, expected);
+            return Ok((track, plan));
+        }
+    }
     let mut track = track;
     if let Err(reason) = burrata_providers::chapter_hydration::hydrate_chapter_range(&mut track) {
         return Err(resolution_error(
@@ -864,6 +968,7 @@ async fn plan_uncached(
                 .load(std::sync::atomic::Ordering::Relaxed)
                 .then(|| format!("daemon-stream:{id}")),
             attempts.clone(),
+            public_only,
         ),
     )
     .await
@@ -873,6 +978,15 @@ async fn plan_uncached(
         let attempts = attempts.lock().unwrap_or_else(|e| e.into_inner());
         resolution_error(owner, reason, &attempts)
     })?;
+    if public_only
+        && (!resolved.source.is_http()
+            || resolved.origin
+                == burrata_providers::resolved_source::ResolvedSourceOrigin::MediaServer
+            || resolved.quality["assetId"].is_string()
+            || resolved.station.is_some())
+    {
+        return Err(unavailable());
+    }
     if resolved.source.cenc.is_some() {
         return Err(PlanError(error(
             StatusCode::NOT_IMPLEMENTED,
@@ -913,7 +1027,12 @@ async fn plan_uncached(
 
     // A streamed (not locally stored) source: apply a stored passive
     // measurement or the provider's loudness hint, same policy as the engine.
-    if gain_db.is_none() && range.is_none() && asset_id.is_none() && resolved.station.is_none() {
+    if !public_only
+        && gain_db.is_none()
+        && range.is_none()
+        && asset_id.is_none()
+        && resolved.station.is_none()
+    {
         let store = ctx.store.clone();
         let lookup_track = track.clone();
         let candidate = resolved.candidate.clone();
@@ -1102,7 +1221,10 @@ async fn serve(
     }
     let device = caller.device.clone();
     let devices = state.signer.devices.clone();
-    let response = serve_authorized(state, caller, id, query, method, headers, download).await;
+    let response = Box::pin(serve_authorized(
+        state, caller, id, query, method, headers, download,
+    ))
+    .await;
     match device {
         Some(device) => end_on_revoke(response, devices, device.id),
         None => response,
@@ -1206,11 +1328,23 @@ async fn serve_authorized(
             )
         }
     };
-    let (track, plan) =
-        match plan_for(&service, &id, caller.owner_diagnostics, entitled_track).await {
-            Ok(planned) => planned,
-            Err(PlanError(response)) => return response,
-        };
+    let StreamGrant {
+        track: entitled_track,
+        public_only,
+    } = entitled_track;
+    let (track, plan) = match Box::pin(plan_for(
+        &service,
+        &id,
+        caller.owner_diagnostics,
+        entitled_track,
+        public_only,
+        caller.device.as_ref().is_some_and(Device::is_guest),
+    ))
+    .await
+    {
+        Ok(planned) => planned,
+        Err(PlanError(response)) => return response,
+    };
     if let Some(device) = &caller.device {
         service.remote_audit.record(
             device,
@@ -1243,10 +1377,15 @@ async fn serve_authorized(
     if download {
         meta.filename = Some((track.artist.clone(), track.title.clone()));
     }
-    let wants_tags = tags.unwrap_or(false);
+    // Remux public guest downloads into the existing bounded temporary file.
+    let wants_tags = tags.unwrap_or_else(|| {
+        caller.device.as_ref().is_some_and(|d| d.is_guest())
+            && crate::guest_access::is_online_stream_id(&id)
+            && matches!(plan.origin, Origin::Http(_))
+    });
     match direct {
         Some(container) if !(download && wants_tags) => {
-            serve_direct(&plan, container, &headers, head_only, meta).await
+            Box::pin(serve_direct(&plan, container, &headers, head_only, meta)).await
         }
         _ => {
             let target = match (format, direct) {
@@ -1255,7 +1394,7 @@ async fn serve_authorized(
                 _ => Target::Opus,
             };
             meta.start = start;
-            transcode(
+            Box::pin(transcode(
                 &service.stream,
                 &track,
                 plan,
@@ -1266,7 +1405,7 @@ async fn serve_authorized(
                 head_only,
                 meta,
                 &headers,
-            )
+            ))
             .await
         }
     }
@@ -1662,7 +1801,7 @@ pub(crate) async fn capture_slice(
     let Ok(_permit) = limits.transcodes.clone().try_acquire_owned() else {
         return Err("Too many audio conversions are running; detection will try again".into());
     };
-    let (_track, plan) = plan_for(service, id, false, None)
+    let (_track, plan) = Box::pin(plan_for(service, id, false, None, false, false))
         .await
         .map_err(|_| "No playable source is available for this recording".to_string())?;
     if plan.range.is_some_and(|(from, to)| start >= to - from) {
@@ -1706,13 +1845,15 @@ pub(crate) async fn capture_slice(
     );
     args.push(output.display().to_string());
     let deadline = tokio::time::Instant::now() + Duration::from_secs(90);
-    let (mut child, _pump) =
-        match tokio::time::timeout_at(deadline, start_ffmpeg(limits, &plan, args, false, false))
-            .await
-        {
-            Ok(Ok(started)) => started,
-            _ => return Err("Could not open the audio source".into()),
-        };
+    let (mut child, _pump) = match tokio::time::timeout_at(
+        deadline,
+        Box::pin(start_ffmpeg(limits, &plan, args, false, false)),
+    )
+    .await
+    {
+        Ok(Ok(started)) => started,
+        _ => return Err("Could not open the audio source".into()),
+    };
     let status = tokio::time::timeout_at(deadline, child.child().wait())
         .await
         .map_err(|_| "Reading the audio source took too long".to_string())?
@@ -1911,13 +2052,15 @@ async fn transcode(
         };
     if !download {
         let args = ffmpeg_args(&plan, target, meta.start, &[], false, "pipe:1", None, true);
-        let (mut child, pump) =
-            match tokio::time::timeout_at(deadline, start_ffmpeg(limits, &plan, args, true, false))
-                .await
-            {
-                Ok(Ok(started)) => started,
-                _ => return bad_gateway(),
-            };
+        let (mut child, pump) = match tokio::time::timeout_at(
+            deadline,
+            Box::pin(start_ffmpeg(limits, &plan, args, true, false)),
+        )
+        .await
+        {
+            Ok(Ok(started)) => started,
+            _ => return bad_gateway(),
+        };
         let Some(stdout) = child.child().stdout.take() else {
             return bad_gateway();
         };
@@ -2041,7 +2184,8 @@ async fn transcode(
         args.splice(at..at, ["-fs".to_string(), limit.to_string()]);
     }
     let finished = tokio::time::timeout_at(deadline, async {
-        let (mut child, mut pump) = start_ffmpeg(limits, &plan, args, false, true).await?;
+        let (mut child, mut pump) =
+            Box::pin(start_ffmpeg(limits, &plan, args, false, true)).await?;
         if !child.child().wait().await.map_err(|_| ())?.success() {
             return Err(input::Refused::Failed);
         }
@@ -2233,6 +2377,25 @@ fn cookie_caller(devices: &crate::tokens::TokenStore, headers: &HeaderMap) -> Op
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn guest_stream_future_sizes() {
+        // This catches accidental inlining. Future storage is not a high-water
+        // measurement of the entire poll stack.
+        fn outer<F>(
+            _: impl FnOnce(StreamState, String, StreamQuery, Method, HeaderMap, bool) -> F,
+        ) -> usize {
+            std::mem::size_of::<F>()
+        }
+        fn plan<F>(
+            _: impl FnOnce(&'static Arc<DaemonService>, &'static str, bool, Option<Track>, bool) -> F,
+        ) -> usize {
+            std::mem::size_of::<F>()
+        }
+        let sizes = [outer(serve), plan(plan_uncached)];
+        eprintln!("stream, plan, uncached future bytes: {sizes:?}");
+        assert!(sizes.into_iter().all(|n| n < 128 * 1024));
+    }
 
     #[tokio::test]
     async fn resolution_diagnostics_are_owner_only_and_classified() {

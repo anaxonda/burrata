@@ -1898,6 +1898,7 @@ impl Store {
         conn.execute_batch(
             "CREATE INDEX IF NOT EXISTS local_assets_recording ON local_assets(recording_id);
              -- v1 mixed transient I/O errors with verified unsupported bytes.
+             CREATE TABLE IF NOT EXISTS guest_playlist_counts(guest_id TEXT PRIMARY KEY, saves INTEGER NOT NULL);
              CREATE TABLE IF NOT EXISTS local_audio_retries(path TEXT,file_hash TEXT,retry_at INTEGER NOT NULL,delay INTEGER NOT NULL,PRIMARY KEY(path,file_hash));
              CREATE TABLE IF NOT EXISTS local_audio_backfill_failures_v2(file_hash TEXT PRIMARY KEY);
              CREATE TABLE IF NOT EXISTS local_audio_hashes(
@@ -3414,6 +3415,94 @@ impl Store {
             )
             .map_err(err)
     }
+    /// Exact provider listing only. Never hydrate, join the canonical recording,
+    /// apply manual_metadata, load assets, or return arbitrary provenance.
+    pub fn public_catalog_track(&self, id: &str) -> Result<Option<Track>> {
+        let conn = self.lock_read_connection()?;
+        Self::public_listing(&conn, id)
+    }
+
+    fn public_listing(conn: &Connection, id: &str) -> Result<Option<Track>> {
+        let Some((provider, item)) = id.split_once(':') else {
+            return Ok(None);
+        };
+        if item.is_empty()
+            || !matches!(
+                provider,
+                "youtube"
+                    | "youtube-music"
+                    | "soundcloud"
+                    | "bandcamp"
+                    | "monochrome"
+                    | "itunes"
+                    | "deezer"
+            )
+        {
+            return Ok(None);
+        }
+        let row:Option<(String,String)>=conn.query_row(
+            "SELECT metadata,source_url FROM catalog_listings WHERE id=?1 AND provider=?2 AND provider_id=?3",
+            params![id,provider,item],|r|Ok((r.get(0)?,r.get(1)?))).optional().map_err(err)?;
+        let Some((raw, url)) = row else {
+            return Ok(None);
+        };
+        let metadata: serde_json::Value = decode(raw)?;
+        // A local URL, query credential or private stream binding is never a public source.
+        let source_url = match provider {
+            "youtube" | "youtube-music"
+                if item
+                    .bytes()
+                    .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'-' | b'_')) =>
+            {
+                format!("https://www.youtube.com/watch?v={item}")
+            }
+            "bandcamp" | "soundcloud" => url::Url::parse(&url)
+                .ok()
+                .filter(|u| {
+                    let domain = if provider == "bandcamp" {
+                        "bandcamp.com"
+                    } else {
+                        "soundcloud.com"
+                    };
+                    u.scheme() == "https"
+                        && u.username().is_empty()
+                        && u.password().is_none()
+                        && u.port().is_none()
+                        && u.host_str()
+                            .is_some_and(|h| h == domain || h.ends_with(&format!(".{domain}")))
+                })
+                .map(|mut u| {
+                    u.set_query(None);
+                    u.set_fragment(None);
+                    u.to_string()
+                })
+                .unwrap_or_default(),
+            _ => String::new(),
+        };
+        // Older imports can carry field-level overrides directly in a listing.
+        // Never substitute a manually supplied value for a provider field.
+        let public = |key: &str| metadata["provenance"]["manualFields"][key] != true;
+        let text = |key: &str| {
+            metadata[key]
+                .as_str()
+                .filter(|_| public(key))
+                .map(str::to_owned)
+        };
+        Ok(Some(Track {
+            id: id.to_owned(),
+            provider: provider.into(),
+            provider_id: item.into(),
+            source_url,
+            title: text("title").unwrap_or_default(),
+            artist: text("artist").unwrap_or_default(),
+            album: text("album"),
+            duration_seconds: metadata["durationSeconds"]
+                .as_f64()
+                .filter(|_| public("durationSeconds")),
+            ..Default::default()
+        }))
+    }
+
     pub fn get_track(&self, id: &str) -> Result<Option<Track>> {
         // Hydration can populate local-match work tables and record asset dependencies.
         let conn = self.lock_connection()?;
@@ -6279,6 +6368,75 @@ impl Store {
         .map_err(err)?;
         tx.commit().map_err(err)
     }
+    /// Insert exact occurrences without promoting catalog rows to saved music.
+    /// The caller proves public results, all library checks happen in this transaction.
+    /// Hold the permission guard through commit so revocation is serialized with it.
+    #[allow(clippy::too_many_arguments)]
+    pub fn save_guest_playlist<G>(
+        &self,
+        guest: &str,
+        id: &str,
+        name: &str,
+        tracks: &[(String, bool)],
+        saved: bool,
+        selection: Option<&[String]>,
+        dry: bool,
+        authorize: impl FnOnce() -> Option<G>,
+    ) -> Result<()> {
+        if !(1..=500).contains(&tracks.len())
+            || name.trim().is_empty()
+            || name.chars().count() > 120
+        {
+            return Err("Invalid guest playlist".into());
+        }
+        let mut conn = self.lock_connection()?;
+        let tx = conn.transaction().map_err(err)?;
+        // Keep lifetime accounting across restarts and host deletions. Guest IDs are opaque.
+        let counted = tx
+            .execute(
+                "INSERT INTO guest_playlist_counts(guest_id,saves) VALUES(?1,1)
+             ON CONFLICT(guest_id) DO UPDATE SET saves=saves+1 WHERE saves<20",
+                [guest],
+            )
+            .map_err(err)?;
+        if counted != 1 {
+            return Err("Guest playlist limit".into());
+        }
+        tx.execute(
+            "INSERT INTO collections(id,name) VALUES(?1,?2)",
+            params![id, name],
+        )
+        .map_err(err)?;
+        tx.execute(
+            "INSERT INTO playlist_ordered_collections(collection_id) VALUES(?1)",
+            [id],
+        )
+        .map_err(err)?;
+        for (position, (listing, public)) in tracks.iter().enumerate() {
+            let allowed = (*public && Self::public_listing(&tx,listing)?.is_some())
+                || (saved && tx.query_row(
+                    "SELECT EXISTS(SELECT 1 FROM catalog_listings WHERE id=?1 AND in_library=1)",
+                    [listing],|row|row.get::<_,bool>(0)
+                ).map_err(err)?)
+                || Self::shared_listing(&tx,listing,selection)?;
+            if !allowed {
+                return Err("Unshared listing".into());
+            }
+            tx.execute("INSERT INTO playlist_ordered_entries(collection_id,position,listing_id,occurrence_id) VALUES(?1,?2,?3,?4)",params![id,position,listing,uuid::Uuid::new_v4().to_string()]).map_err(err)?;
+            tx.execute("INSERT OR IGNORE INTO collection_members(collection_id,recording_id,position) SELECT ?1,recording_id,?2 FROM catalog_listings WHERE id=?3",params![id,position,listing]).map_err(err)?;
+        }
+        let rows = ordered_occurrence_rows(&tx, id)?;
+        if rows.len() != tracks.len() {
+            return Err("Missing listing".into());
+        }
+        sync_hierarchy_occurrences(&tx, id, &rows)?;
+        let _guard = authorize().ok_or("Guest grant changed")?;
+        if dry {
+            return Ok(());
+        }
+        tx.commit().map_err(err)
+    }
+
     pub fn create_collection(&self, name: &str) -> Result<Collection> {
         let name = name.trim();
         if name.is_empty() || name.chars().count() > 120 {
@@ -10259,6 +10417,15 @@ impl Store {
         listing_id: &str,
         playlist_ids: Option<&[String]>,
     ) -> Result<bool> {
+        let conn = self.lock_read_connection()?;
+        Self::shared_listing(&conn, listing_id, playlist_ids)
+    }
+
+    fn shared_listing(
+        conn: &Connection,
+        listing_id: &str,
+        playlist_ids: Option<&[String]>,
+    ) -> Result<bool> {
         if playlist_ids.is_some_and(<[String]>::is_empty) {
             return Ok(false);
         }
@@ -10286,7 +10453,7 @@ impl Store {
                  )"
             )
         });
-        let conn = self.lock_read_connection()?;
+
         let mut statement = conn
             .prepare_cached(MEMBERSHIP_QUERY.as_str())
             .map_err(err)?;
@@ -15789,6 +15956,84 @@ mod tests {
             .is_err());
         assert!(store.append_playlist_entries("missing", &[good]).is_err());
     }
+    #[test]
+    fn guest_public_projection_survives_churn_and_ignores_private_state() {
+        let (_dir, store) = db();
+        let listing = Track {
+            id: "youtube:abcdefghijk".into(),
+            provider: "youtube".into(),
+            provider_id: "abcdefghijk".into(),
+            title: "Public".into(),
+            artist: "Artist".into(),
+            ..Default::default()
+        };
+        store.cache_track(&listing).unwrap();
+        let before = store.public_catalog_track(&listing.id).unwrap().unwrap();
+        let private = Track {
+            local_path: Some("/private/path".into()),
+            asset_id: Some("private".into()),
+            favorite: true,
+            provenance: serde_json::json!({"note":"private"}),
+            ..listing.clone()
+        };
+        store.save_track(&private).unwrap();
+        store.lock_connection().unwrap().execute(r#"UPDATE recordings SET manual_metadata='{"title":"Private edit"}',favorite=1 WHERE id=?1"#,[&listing.id]).unwrap();
+        let other: Vec<_> = (0..5000)
+            .map(|i| Track {
+                id: format!("itunes:{i}"),
+                provider: "itunes".into(),
+                provider_id: i.to_string(),
+                ..listing.clone()
+            })
+            .collect();
+        store.cache_missing_tracks(&other).unwrap();
+        assert_eq!(
+            store.public_catalog_track(&listing.id).unwrap(),
+            Some(before.clone())
+        );
+        assert_eq!(before.title, "Public");
+        assert!(!before.favorite && before.local_path.is_none() && before.asset_id.is_none());
+        assert!(store
+            .public_catalog_track("local:secret")
+            .unwrap()
+            .is_none());
+    }
+
+    #[test]
+    fn guest_deposit_is_atomic_scoped_and_bounded() {
+        let (_dir, store) = db();
+        let public = Track {
+            id: "youtube:public".into(),
+            provider: "youtube".into(),
+            provider_id: "public".into(),
+            ..track("public", "")
+        };
+        let private = track("private", "");
+        store.cache_track(&public).unwrap();
+        store.save_track(&private).unwrap();
+        let save = |id: &str, tracks: &[(String, bool)], allowed: bool| {
+            store.save_guest_playlist("guest", id, "Mix", tracks, false, Some(&[]), false, || {
+                allowed.then_some(())
+            })
+        };
+        let online = (public.id.clone(), true);
+        let one = std::slice::from_ref(&online);
+        assert!(save("bad", &[online.clone(), (private.id.clone(), false)], true).is_err());
+        assert!(save("guess", &[(public.id.clone(), false)], true).is_err());
+        assert!(save("revoked", one, false).is_err());
+        assert!(save("large", &vec![online.clone(); 501], true).is_err());
+        assert!(store
+            .list_collections()
+            .unwrap()
+            .iter()
+            .all(|c| c.name != "Mix"));
+        for i in 0..20 {
+            save(&format!("guest-{i}"), one, true).unwrap();
+        }
+        assert!(save("over", one, true).is_err());
+        assert!(store.get_library_track(&public.id).unwrap().is_none());
+    }
+
     #[test]
     fn shared_playlists_admit_exact_ordered_and_canonical_legacy_listings() {
         let (_dir, store) = db();

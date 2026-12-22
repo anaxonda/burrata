@@ -893,6 +893,27 @@ mod tests {
     use serde_json::json;
 
     #[test]
+    fn guest_ownership_probes_share_a_single_denial_code() {
+        let p = GuestPermissions {
+            search_online: true,
+            library_access: Some(Default::default()),
+            ..Default::default()
+        };
+        for name in [
+            "match_artist_playback_sources",
+            "list_artist_local_assets_page",
+            "get_playlist_hierarchy",
+            "list_collections",
+        ] {
+            let spec = burrata_service::catalog::registry().lookup(name).unwrap();
+            assert_eq!(
+                gate(&p, spec, &json!({})).unwrap_err().code.as_str(),
+                "TOKEN_SCOPE_DENIED"
+            );
+        }
+    }
+
+    #[test]
     fn legacy_library_policy_keeps_its_existing_scope() {
         let legacy: GuestPermissions = serde_json::from_value(json!({
             "library": {"mode": "all"}

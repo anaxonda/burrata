@@ -902,6 +902,14 @@ async fn scoped_guest_playlist_authorizes_only_its_members_and_revokes_signed_li
             "{tool} must reject the whole batch"
         );
     }
+    assert!(source
+        .service
+        .ctx
+        .store
+        .list_collections()
+        .unwrap()
+        .iter()
+        .all(|c| c.id != own));
     let (_, added) = net
         .cookie_call(
             &cookie,
@@ -910,6 +918,19 @@ async fn scoped_guest_playlist_authorizes_only_its_members_and_revokes_signed_li
         )
         .await;
     assert_eq!(result(&added)["added"], 1);
+
+    let (status, replay) = net
+        .cookie_call(
+            &cookie,
+            "add_tracks_to_playlist",
+            json!({"playlistId":own,"trackIds":[&shared]}),
+        )
+        .await;
+    assert!(refused(status, &replay));
+    let (_, pending) = net
+        .cookie_call(&cookie, "create_playlist", json!({"name":"Pending"}))
+        .await;
+    let pending_id = result(&pending)["playlistId"].as_str().unwrap();
 
     let sign = |track: &str| {
         net.http
@@ -951,6 +972,23 @@ async fn scoped_guest_playlist_authorizes_only_its_members_and_revokes_signed_li
         )
         .await;
     result(&updated);
+    let (status, revoked) = net
+        .cookie_call(
+            &cookie,
+            "add_tracks_to_playlist",
+            json!({"playlistId":pending_id,"trackIds":[&shared]}),
+        )
+        .await;
+    assert!(refused(status, &revoked));
+    assert!(source
+        .service
+        .ctx
+        .store
+        .list_collections()
+        .unwrap()
+        .iter()
+        .all(|c| c.id != pending_id));
+
     assert_eq!(
         net.http
             .head(net.url(signed_url))
@@ -1016,6 +1054,7 @@ async fn listening_guest_can_only_start_a_party_with_the_hosts_opt_in() {
     let (_, me) = net
         .cookie_call(cookie, "get_my_permissions", json!({}))
         .await;
+    assert_eq!(result(&me)["partyAvailable"], true);
     assert_eq!(result(&me)["permissions"]["canStartParty"], false);
     let (status, body) = net.cookie_call(cookie, "party_start", json!({})).await;
     assert!(refused(status, &body), "{body}");
@@ -1196,11 +1235,46 @@ async fn lan_guest_listener_follows_code_changes_and_audits_attempts() {
     );
 
     // The host switches the requirement off while a guest page is open: entry works without it.
-    manage(json!({"permissions": {"requireCode": false}, "admission": "start"})).await;
+    manage(
+        json!({"permissions": {"requireCode": false,"canStartParty":true}, "admission": "start"}),
+    )
+    .await;
     let relaxed = status().await;
     assert_eq!(relaxed["guestEntryOpen"], true);
     assert_eq!(relaxed["guestEntryRequiresCode"], false);
-    assert_eq!(pair(None, true).await.unwrap().status().as_u16(), 200);
+    let joined = pair(None, true).await.unwrap();
+    assert_eq!(joined.status().as_u16(), 200);
+    let cookie = joined.headers()["set-cookie"]
+        .to_str()
+        .unwrap()
+        .split(';')
+        .next()
+        .unwrap();
+    let guest_call = |name: &str| {
+        http.post(url("/v1/call"))
+            .header("x-burrata-request", "1")
+            .header("origin", format!("http://{guest}"))
+            .header("cookie", cookie)
+            .json(&json!({"name":name,"arguments":{}}))
+            .send()
+    };
+    let me: Value = guest_call("get_my_permissions")
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(result(&me)["partyAvailable"], false);
+    let party: Value = guest_call("party_start")
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(
+        party["structuredContent"]["error"]["code"], "UNSUPPORTED",
+        "{party}"
+    );
 
     // Requiring a code again replaces the code: the old one stops working, the new one works.
     manage(json!({"permissions": {"requireCode": true}, "admission": "start"})).await;

@@ -2379,6 +2379,11 @@ async fn sign_stream(
             )
         }
     };
+    let guest = device.as_ref().is_some_and(|d| d.is_guest());
+    let crate::stream::StreamGrant {
+        track: entitled_track,
+        public_only,
+    } = entitled_track;
     let device_id = match device {
         Some(device) => device.id,
         None if state.loopback.as_ref().is_some_and(|tokens| {
@@ -2403,6 +2408,8 @@ async fn sign_stream(
             body.format.as_deref(),
             false,
             entitled_track,
+            public_only,
+            guest,
         )
         .await
         {
@@ -2508,7 +2515,7 @@ async fn track_artwork(
     {
         return error_response(StatusCode::FORBIDDEN, "TOKEN_SCOPE_DENIED", "not shared");
     }
-    if crate::stream::authorize_guest_stream(
+    let grant = crate::stream::authorize_guest_stream(
         ctx,
         &state.web.devices,
         device.as_ref(),
@@ -2516,9 +2523,9 @@ async fn track_artwork(
         false,
         false,
     )
-    .await
-    .is_err()
-    {
+    .await;
+    // Public playback does not authorize a lookup in the host artwork cache.
+    if !matches!(grant,Ok(grant) if !grant.public_only) {
         return error_response(StatusCode::FORBIDDEN, "TOKEN_SCOPE_DENIED", "not shared");
     }
     let store = ctx.store.clone();

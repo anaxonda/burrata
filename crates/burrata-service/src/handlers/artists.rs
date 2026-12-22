@@ -93,7 +93,7 @@ pub(super) fn call<'a>(
                 .map_err(CommandError::failed)?;
                 let mut saved = Vec::new();
                 for mut track in page.items.drain(..) {
-                    match ctx.store.cache_track(&track) {
+                    match crate::shared::catalog_result(&ctx.store, &track) {
                         Ok(value) => {
                             track = value;
                             saved.push(track_for(ctx.caller, track));
@@ -126,7 +126,7 @@ pub(super) fn call<'a>(
                 .map_err(CommandError::failed)?;
                 let mut saved = Vec::new();
                 for mut track in profile.top_tracks.drain(..) {
-                    match ctx.store.cache_track(&track) {
+                    match crate::shared::catalog_result(&ctx.store, &track) {
                         Ok(value) => {
                             track = value;
                             saved.push(track_for(ctx.caller, track));
