@@ -82,6 +82,8 @@
 <style>
   .phone-row { position: relative; display: flex; align-items: center; gap: 4px; min-width: 0; min-height: 60px; box-sizing: border-box; padding: 6px 0; list-style: none; }
   .phone-row::after { content: ""; position: absolute; left: 60px; right: 0; bottom: 0; height: 1px; background: color-mix(in srgb, var(--line, #454a50) 45%, transparent); }
+  /* A long press opens the row menu (or does nothing); it never starts a text selection. */
+  @media (pointer: coarse) { .phone-row { -webkit-user-select: none; user-select: none; -webkit-touch-callout: none; } }
   .phone-row:hover { background: color-mix(in srgb, var(--text, #fff) 5%, transparent); }
   .phone-row-main { all: unset; box-sizing: border-box; display: flex; align-items: center; gap: 12px; flex: 1 1 0; min-width: 0; min-height: 48px; }
   button.phone-row-main { cursor: pointer; }
