@@ -264,10 +264,33 @@ fn analyze_onsets(
         }
     }
     let (beats_per_bar, downbeat_index, downbeat_confidence) = find_downbeat(onsets, &beats_frames);
+    // Compare the mean flux within four frames of each beat with the
+    // entire interval. A smooth pad can have very regular subdivisions
+    // without any excess onset energy on the proposed beat.
+    let mut near = 0.;
+    let mut total = 0.;
+
+    for pair in beats_frames.windows(2) {
+        let span = &onsets.combined[pair[0]..pair[1]];
+        let width = 4.min(span.len() / 2);
+        if width == 0 {
+            continue;
+        }
+        near += span[..width]
+            .iter()
+            .chain(&span[span.len() - width..])
+            .sum::<f32>() as f64
+            / (2 * width) as f64;
+        total += span.iter().sum::<f32>() as f64 / span.len() as f64;
+    }
+    let contrast = near / total.max(1e-9);
     let regularity = ibi_regularity(&beats);
     let acf_peak =
         acf[(bpm_to_lag(bpm).round() as usize).min(acf.len() - 1)].clamp(0.0, 1.0) as f64;
     let confidence = (0.5 * regularity + 0.5 * (acf_peak * 2.0).min(1.0)).clamp(0.0, 1.0);
+    // Full weight at 25% excess. Regularity alone can reflect the DP
+    // spacing penalty, especially on sustained or unmetered audio.
+    let confidence = confidence * ((contrast - 1.) / 0.25).clamp(0., 1.);
     Some(TempoAnalysis {
         bpm,
         confidence,
@@ -821,4 +844,17 @@ fn attack_grid_has_no_systematic_fft_lead() {
         .sum::<f64>()
         / a.beats.len() as f64;
     assert!(bias.abs() < 0.004, "{bias}");
+}
+
+#[test]
+fn tiny_periodic_ripple_on_a_constant_bed_is_not_a_confident_grid() {
+    let flux: Vec<f32> = (0..1600)
+        .map(|i| if i % 55 == 0 { 1.05 } else { 1.0 })
+        .collect();
+    let onsets = Onsets {
+        bands: vec![flux.clone(); BANDS],
+        combined: flux,
+    };
+    let result = analyze_onsets(&onsets, &TempoParams::default(), &|| true).unwrap();
+    assert!(result.confidence < 0.55, "{}", result.confidence);
 }

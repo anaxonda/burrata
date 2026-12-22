@@ -156,6 +156,9 @@ export function liveBeatFrom(estimate: LiveBpmEstimate | null | undefined, recei
 /** Grid for analysed tracks, otherwise the live estimate; null when neither can drive a beat view. */
 export function resolveBeatModel(input: { provenance?: unknown; live?: LiveBeat | null }): BeatModel | null {
   const grid = parseBeatGrid(input.provenance);
+  // Require a little more evidence for animation than for storing a grid.
+  // A rejected grid still owns the track. Never fall back to live here.
+  if (grid && grid.confidence < 0.60) return null;
   if (grid) return { source: "grid", grid, cum: cumulative(grid) };
   return input.live ? { source: "live", live: input.live } : null;
 }
@@ -171,11 +174,13 @@ export function beatSource(model: BeatModel, clock: { positionSec: number; nowMs
     const beat = Math.floor(b + 1e-9);
     const phase = Math.max(0, Math.min(0.999999, b - beat));
     const local = g.beatsMs ? 60000 / (g.beatsMs[Math.max(0, Math.min(g.beatsMs.length - 2, Math.floor(b)))! + 1]! - g.beatsMs[Math.max(0, Math.min(g.beatsMs.length - 2, Math.floor(b)))]!) : g.sections[sectionAt(g, t)]!.bpm;
+    // A tempo grid can be reliable even when the bar alignment is not.
+    const knownBar = g.downbeatOffsetMs != null && g.downbeatConfidence >= 0.5;
     const fromDown = beat - gridDownbeatBeat(g, model.cum);
     const beatInBar = mod(fromDown, g.beatsPerBar);
     const period = 60000 / local;
     return { source: "grid", bpm: local, phase, beatsPerBar: g.beatsPerBar, confidence: g.confidence, beat, beatInBar,
-      bar: fromDown >= 0 ? Math.floor(fromDown / g.beatsPerBar) + 1 : null, downbeat: beatInBar === 0, periodMs: period, msSinceBeat: phase * period };
+      bar: knownBar && fromDown >= 0 ? Math.floor(fromDown / g.beatsPerBar) + 1 : null, downbeat: knownBar && fromDown >= 0 && beatInBar === 0, periodMs: period, msSinceBeat: phase * period };
   }
   const l = model.live;
   const period = 60000 / l.bpm;
@@ -186,7 +191,7 @@ export function beatSource(model: BeatModel, clock: { positionSec: number; nowMs
   const phase = position - n;
   const beatInBar = mod(n, l.beatsPerBar);
   return { source: "live", bpm: l.bpm, phase, beatsPerBar: l.beatsPerBar, confidence: l.confidence, beat: n, beatInBar, bar: null,
-    downbeat: beatInBar === 0, periodMs: period, msSinceBeat: phase * period };
+    downbeat: false, periodMs: period, msSinceBeat: phase * period };
 }
 
 /** Low confidence fades the effects: below 0.3 nothing, below 0.55 at most Subtle. */

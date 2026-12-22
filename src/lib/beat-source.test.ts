@@ -185,3 +185,21 @@ it("never rewinds across a grid beat when correcting a late position sample", ()
   expect(clock.at(505)).toBeGreaterThanOrEqual(0.505);
   expect(clock.at(1005)).toBeLessThan(1.005);
 });
+
+it("keeps the pulse but withholds bar accents on ambiguous downbeats", () => {
+  for (const m of [grid({downbeatConfidence: 0.01}), grid({downbeatOffsetMs: null})]) {
+    const s = at(m, 0.5);
+    expect(s.phase).toBe(0);
+    expect(s.downbeat).toBe(false);
+    expect(s.bar).toBeNull();
+    expect(phraseSwell(s, "strong")).toBe(0);
+  }
+});
+
+it("does not replace an uncertain whole grid with a free-running live pulse", () => {
+  const provenance = prov();
+  provenance.bpmAnalysis.confidence = 0.54;
+  const live = { bpm: 120, confidence: 1, beatsPerBar: 4, lastBeatAtMs: 0 };
+  expect(resolveBeatModel({ provenance, live })).toBeNull();
+  expect(parseBeatGrid(provenance)).not.toBeNull();
+});
