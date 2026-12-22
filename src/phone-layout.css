@@ -359,6 +359,9 @@
 .app-shell.phone .player-panel-host .playing-info { transform: translateY(var(--sheet-y, 0px)); transition: transform 160ms ease-out; }
 .app-shell.phone .player-panel-host .playback-queue-panel > header .close,
 .app-shell.phone .player-panel-host .playing-info > header .close { display: inline-grid; place-items: center; min-width: 48px; min-height: 48px; }
+/* The sheet's own padding spaces the heading; the page-header padding on top of it left an empty band. */
+.app-shell.phone .player-panel-host .playing-info { padding-top: 4px; }
+.app-shell.phone .player-panel-host .playing-info > header { min-height: 0; padding: 0 0 8px; }
 .app-shell.phone .queue-panel-resize { display: none; }
 .app-shell.phone .playback-queue-panel article { touch-action: pan-y; transform: translateX(var(--swipe-x)); /* unset = none: a resting row has no transform at all */ transition: transform 120ms ease-out; min-height: 56px; }
 .app-shell.phone .playback-queue-panel article[data-swipe] { transition: none; }
