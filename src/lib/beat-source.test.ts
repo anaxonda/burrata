@@ -177,3 +177,11 @@ describe("settings parsing", () => {
     expect(s.beat).toBe(200); expect(s.bpm).toBeGreaterThan(123); expect(s.bpm).toBeLessThan(126.5);
   });
 });
+
+it("never rewinds across a grid beat when correcting a late position sample", () => {
+  const clock = new PositionClock();
+  clock.update(0, 0, true);
+  clock.update(0.44, 505, true);
+  expect(clock.at(505)).toBeGreaterThanOrEqual(0.505);
+  expect(clock.at(1005)).toBeLessThan(1.005);
+});

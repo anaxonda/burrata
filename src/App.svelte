@@ -3116,7 +3116,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
   let npLockBase: LiveBpmEstimate | null = null;
   function feedTempoLock(estimate: LiveBpmEstimate | null) {
     if (estimate) npLockBase = estimate;
-    const locked = npTempoLock.feed(estimate, performance.now());
+    const locked = npTempoLock.feed(estimate, tapClock.at(performance.now()) * 1000);
     npLocked = locked && npLockBase ? lockedAsEstimate(locked, npLockBase) : null;
   }
 

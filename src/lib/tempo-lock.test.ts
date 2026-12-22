@@ -79,3 +79,46 @@ describe("TempoLock", () => {
     expect(Math.max(...maxErr)).toBeLessThan(1);
   });
 });
+
+it("keeps the old phase at a tempo update and slews without crossing a beat twice", async () => {
+  const { LivePhaseClock } = await import("./tempo-lock");
+  const clock = new LivePhaseClock();
+  clock.at(0, 0, 120);
+  const before = clock.at(500, 0, 120);
+  expect(clock.at(500, 540, 121)).toBeCloseTo(before);
+  let last = before;
+  for (let t = 505; t <= 2500; t += 5) {
+    const pos = clock.at(t, 540, 121);
+    expect(pos - last).toBeGreaterThan(0);
+    expect(pos - last).toBeLessThan(0.014);
+    last = pos;
+  }
+  expect(last).toBeCloseTo(1 + (2500 - 540) * 121 / 60000, 2);
+});
+
+it("anchors to consumed PCM despite late delivery and applies residual output delay once", async () => {
+  const { LivePhaseClock } = await import("./tempo-lock");
+  const { beatSource } = await import("./beat-source");
+  const lock = new TempoLock();
+  const e = { ...est(120, 12000), windowEndSeconds: 12 };
+  const out = lock.feed(e, 12137)!;
+  const m = resolveBeatModel({ live: liveBeatFrom(e, out.anchorMs) })!;
+  const clock = new LivePhaseClock();
+  // 2 s sink delay, of which 340 ms is already in the engine song clock.
+  const read = (nowMs: number) => beatSource(m, {positionSec: 13.66, nowMs}, 1660, clock);
+  expect(read(15000).phase).toBeCloseTo(0);
+  expect(read(16000).phase).toBeCloseTo(0);
+});
+
+it("follows strong attacks through an accelerando without taking a single offbeat", () => {
+  const lock = new TempoLock();
+  const observation = (t: number, bpm: number, ago: number) =>
+    lock.feed({...est(bpm,t), lastBeatAgoMs: ago, beatPhaseConfidence: 0.7}, t)!;
+  observation(12000, 118.5, 190);
+  const next = observation(18000, 118.9, 145);
+  expect(next.bpm).toBeGreaterThan(119);
+  expect(next.anchorMs).toBeCloseTo(17855);
+  const p = 60000 / next.bpm;
+  const flip = observation(24000, 119.3, (6145 + p/2) % p);
+  expect(onBeat(flip.anchorMs, p, next.anchorMs)).toBeLessThan(10);
+});

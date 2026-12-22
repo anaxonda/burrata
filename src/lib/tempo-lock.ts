@@ -12,21 +12,25 @@ import type { LiveBpmEstimate } from "./types";
 export const GOOD_CONFIDENCE = 0.3, SAME_TEMPO = 0.03, RELOCK_MS = 8000, FADE_AFTER_MS = 1500, FADE_OVER_MS = 3000, FLOOR = 0.4;
 const BPM_SMOOTH = 0.35, MAX_STEP = 0.005, PHASE_SMOOTH = 0.25, WEAK_PHASE_SMOOTH = 0.08, WEAK_MIN_CONFIDENCE = 0.1;
 
-export interface LockedTempo { bpm: number; /** performance.now() time of one beat (recent). */ anchorMs: number; confidence: number; phaseKnown: boolean }
+export interface LockedTempo { bpm: number; /** Song-clock time of one beat (recent). */ anchorMs: number; confidence: number; phaseKnown: boolean }
 
 const wrap = (x: number, period: number) => x - Math.round(x / period) * period;
 
 export class TempoLock {
   private bpm = 0; private anchor = 0; private conf = 0; private phaseKnown = false;
+  private observed = 0;
   private locked = false; private lastGood = 0; private owner = "";
   private cand: { bpm: number; since: number } | null = null;
 
   reset() { this.locked = false; this.cand = null; this.owner = ""; }
 
-  /** Feed one poll result (null = no estimate) at wall time `nowMs`; returns what the views should follow (null = nothing locked). */
+  /** Feed one poll result (null = no estimate) at song time `nowMs`; returns what the views should follow (null = nothing locked). */
   feed(est: LiveBpmEstimate | null, nowMs: number): LockedTempo | null {
+    if (typeof est?.windowEndSeconds === "number" && Number.isFinite(est.windowEndSeconds)) {
+      nowMs = est.windowEndSeconds * 1000;
+    }
     if (est) { // an estimate for another track or from before a seek invalidates the lock (its phase is no longer valid)
-      const owner = `${est.trackId}|${est.seekSerial}`;
+      const owner = `${est.trackId}|${est.generation}|${est.seekSerial}`;
       if (this.owner && owner !== this.owner) this.reset();
       this.owner = owner;
     }
@@ -36,19 +40,33 @@ export class TempoLock {
     const good = sane && est!.confidence >= GOOD_CONFIDENCE;
     const hasPhase = good && phaseOk(est!);
     const lockTo = () => {
-      this.locked = true; this.bpm = est!.bpm; this.conf = est!.confidence; this.phaseKnown = hasPhase;
+      this.locked = true; this.observed = this.bpm = est!.bpm; this.conf = est!.confidence; this.phaseKnown = hasPhase;
       this.anchor = hasPhase ? nowMs - (est!.lastBeatAgoMs as number) : nowMs; this.lastGood = nowMs; this.cand = null;
     };
     if (!this.locked) { if (good) lockTo(); return this.output(nowMs); }
     if (good) {
       if (Math.abs(est!.bpm / this.bpm - 1) <= SAME_TEMPO) {
         this.cand = null; this.lastGood = nowMs; this.conf = est!.confidence;
-        const want = BPM_SMOOTH * (est!.bpm - this.bpm), cap = this.bpm * MAX_STEP;
+        // Preserve phase at this observation. Changing the period around an
+        // old anchor would apply the new rate retroactively to several seconds.
+        const cycles = (nowMs - this.anchor) * this.bpm / 60000;
+        // A strong observation represents the preceding eight seconds.
+        // Project its trend one poll forward to the next interval's centre.
+        const strong = hasPhase && (est!.beatPhaseConfidence ?? 0) >= 0.45;
+        const trend = est!.bpm - this.observed;
+        this.observed = est!.bpm;
+        const want = strong ? est!.bpm - this.bpm + trend : BPM_SMOOTH * (est!.bpm - this.bpm);
+        const cap = this.bpm * MAX_STEP;
         this.bpm += Math.max(-cap, Math.min(cap, want));
         const period = 60000 / this.bpm;
+        this.anchor = nowMs - (cycles - Math.floor(cycles)) * period;
         if (hasPhase) {
           const seen = nowMs - (est!.lastBeatAgoMs as number);
-          this.anchor += PHASE_SMOOTH * wrap(seen - this.anchor, period); this.phaseKnown = true;
+          const delta = wrap(seen - this.anchor, period);
+          if (!this.phaseKnown || Math.abs(delta) < 0.38 * period) {
+            this.anchor += this.phaseKnown && !strong ? PHASE_SMOOTH * delta : delta;
+            this.phaseKnown = true;
+          }
         }
       } else if (!this.cand || Math.abs(est!.bpm / this.cand.bpm - 1) > SAME_TEMPO) {
         this.cand = { bpm: est!.bpm, since: nowMs };
@@ -80,4 +98,28 @@ export class TempoLock {
 /** The locked tempo as the estimate shape the beat views already consume (its beat is at `atMs`, zero ms ago). */
 export function lockedAsEstimate(locked: LockedTempo, base: LiveBpmEstimate): { estimate: LiveBpmEstimate; atMs: number } {
   return { estimate: { ...base, bpm: locked.bpm, confidence: locked.phaseKnown ? locked.confidence : Math.min(locked.confidence, 0.45), lastBeatAgoMs: 0, beatPhaseConfidence: 0.4 }, atMs: locked.anchorMs };
+}
+
+/** Unwrapped beat count. Advance on song time at the previous rate, then
+ * spend at most 20% of each step correcting the shortest phase error.
+ * Polls may change tempo and anchor together, even at a beat boundary. */
+export class LivePhaseClock {
+  private last = NaN;
+  private position = 0;
+  private rate = 0;
+  at(songMs: number, anchorMs: number, bpm: number): number {
+    const target = (songMs - anchorMs) * bpm / 60000;
+    const elapsed = songMs - this.last;
+    if (!Number.isFinite(elapsed) || elapsed < 0 || elapsed > 1000) {
+      this.position = target;
+    } else {
+      const step = elapsed * this.rate;
+      this.position += step;
+      const error = wrap(target - this.position, 1);
+      this.position += Math.sign(error) * Math.min(Math.abs(error), step * 0.2);
+    }
+    this.last = songMs;
+    this.rate = bpm / 60000;
+    return this.position;
+  }
 }

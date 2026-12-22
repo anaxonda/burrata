@@ -5,6 +5,7 @@
  * Latency convention: `latencyMs` is how much LATER the visuals should land (output latency of the device plus the user's
  * offset). A beat at grid time T is heard at T + latency, so the grid is evaluated at (position - latency).
  */
+import type { LivePhaseClock } from "./tempo-lock";
 import type { LiveBpmEstimate } from "./types";
 import { pulseEveryBeats, type BeatStrength } from "./np-appearance";
 
@@ -25,7 +26,7 @@ export interface BeatGrid {
 export interface LiveBeat {
   bpm: number;
   confidence: number;
-  /** Wall-clock (performance.now) time of the most recent beat, already corrected by lastBeatAgoMs. */
+  /** Time in the caller’s clock domain of the most recent beat, already corrected by lastBeatAgoMs. */
   lastBeatAtMs: number;
   beatsPerBar: number;
 }
@@ -161,8 +162,8 @@ export function resolveBeatModel(input: { provenance?: unknown; live?: LiveBeat 
 
 const mod = (n: number, m: number) => ((n % m) + m) % m;
 
-/** Beat state now. `positionSec` is the engine playback clock (grid), `nowMs` a monotonic wall clock (live). */
-export function beatSource(model: BeatModel, clock: { positionSec: number; nowMs: number }, latencyMs: number): BeatSource {
+/** Grid and tracked live pulses use song time. Untracked callers can supply a wall-clock anchor and nowMs. */
+export function beatSource(model: BeatModel, clock: { positionSec: number; nowMs: number }, latencyMs: number, tracker?: LivePhaseClock): BeatSource {
   if (model.source === "grid") {
     const g = model.grid;
     const t = clock.positionSec * 1000 - latencyMs;
@@ -178,9 +179,11 @@ export function beatSource(model: BeatModel, clock: { positionSec: number; nowMs
   }
   const l = model.live;
   const period = 60000 / l.bpm;
-  const since = clock.nowMs - latencyMs - l.lastBeatAtMs;
-  const n = Math.floor(since / period);
-  const phase = mod(since / period, 1);
+  const position = tracker
+    ? tracker.at(clock.positionSec * 1000 - latencyMs, l.lastBeatAtMs, l.bpm)
+    : (clock.nowMs - latencyMs - l.lastBeatAtMs) / period;
+  const n = Math.floor(position);
+  const phase = position - n;
   const beatInBar = mod(n, l.beatsPerBar);
   return { source: "live", bpm: l.bpm, phase, beatsPerBar: l.beatsPerBar, confidence: l.confidence, beat: n, beatInBar, bar: null,
     downbeat: beatInBar === 0, periodMs: period, msSinceBeat: phase * period };
@@ -225,13 +228,18 @@ export class PositionClock {
   private anchorSec = 0;
   private anchorAt = 0;
   private playing = false;
+  private correction = 0;
   update(positionSec: number, nowMs: number, playing: boolean) {
     const predicted = this.at(nowMs);
     const diff = positionSec - predicted;
-    if (!playing || !this.playing || Math.abs(diff) > 0.25) this.anchorSec = positionSec;
-    else this.anchorSec = predicted + diff * 0.2;
+    const snap = !playing || !this.playing || Math.abs(diff) > 0.25;
+    this.anchorSec = snap ? positionSec : predicted + Math.max(0, diff * 0.2);
+    this.correction = snap ? 0 : Math.min(0, diff * 0.2);
     this.anchorAt = nowMs;
     this.playing = playing;
   }
-  at(nowMs: number): number { return this.playing ? this.anchorSec + (nowMs - this.anchorAt) / 1000 : this.anchorSec; }
+  at(nowMs: number): number {
+    const elapsed = Math.max(0, nowMs - this.anchorAt) / 1000;
+    return this.playing ? this.anchorSec + elapsed + Math.max(this.correction, -elapsed * 0.2) : this.anchorSec;
+  }
 }

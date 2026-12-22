@@ -3,6 +3,7 @@
    * Beat effects over the cover: Pulse and Beat ring (the beat grid that replaces the playback bar is BeatGridSeek.svelte). One requestAnimationFrame loop that runs only while an effect is
    * visible, audio plays and the page is shown; every per-frame write is a compositor-only property (transform, opacity, scale).
    */
+  import { LivePhaseClock } from "./lib/tempo-lock";
   import { onMount, untrack } from "svelte";
   import type { Track, LiveBpmEstimate } from "./lib/types";
   import { beatEnvelope, beatSource, effectiveStrength, liveBeatFrom, phraseSwell, PositionClock, pulseWeight, resolveBeatModel, shouldPulse } from "./lib/beat-source";
@@ -17,6 +18,11 @@
     circular?: boolean; reducedMotion?: boolean; pageHidden?: boolean;
   } = $props();
 
+  const phaseOwner = $derived(JSON.stringify([track.id, live?.generation, live?.seekSerial]));
+  const phaseClock = $derived.by(() => {
+    void phaseOwner;
+    return new LivePhaseClock();
+  });
   const model = $derived(resolveBeatModel({ provenance: track.provenance, live: liveBeatFrom(live, liveAtMs, 4, true) }));
   const anyOn = $derived(Boolean(model) && !reducedMotion && (pulse !== "off" || ring !== "off"));
   const running = $derived(anyOn && playing && !pageHidden);
@@ -89,7 +95,7 @@
     const dt = lastTick ? Math.min(100, now - lastTick) : 16; lastTick = now;
     const fixed = freeze();
     const pos = fixed ?? clock.at(now);
-    const src = beatSource(model, { positionSec: pos, nowMs: now }, latencyMs);
+    const src = beatSource(model, { positionSec: pos, nowMs: now }, latencyMs, phaseClock);
     const settled = fixed != null || !running;
     // Pulse: soft scale of the cover plus a halo around it.
     if (showPulse) {

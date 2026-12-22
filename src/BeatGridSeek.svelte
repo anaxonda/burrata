@@ -5,6 +5,7 @@
    * optional slim seek line below. Radio and live streams get beat ticks only. Everything per frame is a transform; waveform tiles
    * are drawn once to canvas (beat-strip-render.ts).
    */
+  import { LivePhaseClock } from "./lib/tempo-lock";
   import { onMount, untrack } from "svelte";
   import type { Track, LiveBpmEstimate } from "./lib/types";
   import type { WaveformSnapshot } from "./lib/waveform-data";
@@ -31,6 +32,11 @@
     pageHidden?: boolean; reducedMotion?: boolean; onSeek?: (seconds: number) => void; onReveal?: () => void;
   } = $props();
 
+  const phaseOwner = $derived(JSON.stringify([track.id, live?.generation, live?.seekSerial]));
+  const phaseClock = $derived.by(() => {
+    void phaseOwner;
+    return new LivePhaseClock();
+  });
   const model = $derived(resolveBeatModel({ provenance: track.provenance, live: liveBeatFrom(live, liveAtMs) }));
   const gridModel = $derived(model?.source === "grid" ? model : null);
   const seekable = $derived(!isLive && canSeek && duration > 0);
@@ -144,7 +150,7 @@
     const sec = Math.floor(pos);
     if (sec !== lastSecond) { lastSecond = sec; curText = formatSeekTime(pos); curSec = pos; }
     if (model) {
-      const src = beatSource(model, { positionSec: pos, nowMs: now }, latencyMs);
+      const src = beatSource(model, { positionSec: pos, nowMs: now }, latencyMs, phaseClock);
       if (src.bar !== lastBar) { lastBar = src.bar ?? -1; }
       const text = src.bar != null ? `Bar ${src.bar} · ${src.beatInBar + 1}` : isLive ? `Beat ${src.beatInBar + 1}` : "";
       if (text !== barText) barText = text;
