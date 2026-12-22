@@ -2416,6 +2416,8 @@ tr.spacer td {
     padding: 0;
     place-items: stretch;
   }
+  /* The phone shell narrows its dialogs by 16px; this one is full screen. */
+  .app-shell.phone dialog.download-sheet { max-width: none; }
   .download-sheet,
   .download-dialog {
     position: fixed;
