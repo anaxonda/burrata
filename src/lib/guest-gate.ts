@@ -1,41 +1,103 @@
 import type { GuestSwitches } from "./my-permissions";
 
 /**
- * Mirrors the daemon's explicit library gate (guest_access.rs `explicit_library_gate`) so a guest page never
- * sends a read the host is certain to refuse. The server stays the authority; this only avoids the round trip
- * and the error.
+ * Mirrors the daemon's rule for a guest with switches (guest_access.rs `gate`, which denies by default), so a
+ * guest page never sends a call the host is certain to refuse: each one cost a request from the guest's budget.
+ * The server stays the authority. It may refuse more (a playlist or track that is not shared); this only
+ * answers for what it would refuse anyway. A test compares every list here with the Rust source.
  */
-/**
- * Calls the page makes that the server refuses every guest, whatever the host shares (mirrors remote.rs
- * and guest_access.rs; a test checks it). Sending them wasted the guest's request budget on each load.
- */
-export const GUEST_NEVER: ReadonlySet<string> = new Set([
-  "catalog_artist_crosswalk", "check_library_files", "count_assets", "enrich_search_result", "get_artist_overrides", "get_connections", "get_library_entity",
-  "get_loudness_settings", "get_managed_provider_session_status", "get_notes", "get_output_delay",
-  "get_playback_waveform", "get_playlist_hierarchy", "get_playlist_preferences", "get_radio_history_setting",
-  "get_relocate_assets_undo", "get_soulseek_share", "get_track_detections", "list_artist_local_assets_page", "list_browser_imports",
-  "list_favorite_track_ids", "list_notes", "list_radio_stations", "list_remote_playlist_bindings",
-  "list_track_bookmarks", "list_track_files_for_recordings", "local_ownership", "match_artist_playback_sources",
-  "migrate_radio_songs", "notes_markers", "remote_playlist_connection_status", "repair_soulseek_metadata", "set_waveform_demand",
-]);
+export const GUEST_TOOL_LISTS = {
+  BASELINE: ["get_settings", "get_my_permissions"],
+  SELECTED_LIBRARY_TOOLS: ["list_playlists", "list_collections", "get_playlist", "get_playlist_artwork", "list_tracks_page"],
+  SEARCH_TOOLS: ["list_search_sources", "search_source", "catalog_artist_suggestions"],
+  CATALOG_PAGE_TOOLS: [
+    "get_release_tracks", "get_release_editions", "get_remote_album_tracks", "get_remote_track", "get_remote_artist",
+    "get_artist_profile", "get_artist_discography", "get_artist_releases", "get_artist_top_tracks", "get_artist_tracks",
+    "get_artist_artwork", "get_artist_collaborations", "browse_remote_artist_tracks", "lookup_recording_artwork",
+  ],
+  CATALOG_MORE_TOOLS: [
+    "resolve_classical_work_composer", "catalog_search_identity_links", "catalog_search_release_links",
+    "resolve_bandcamp_artist_alias", "browse_youtube_channel_videos", "discover_music", "get_station_details",
+    "search_radio_stations", "get_youtube_transcript", "resolve_youtube_display_artist", "get_track_details",
+    "get_song_radio", "poll_music_search", "poll_search_source", "prepare_bandcamp_playback_source",
+    "prepare_playback_catalog_identity", "preview_artist_links", "resolve_any", "search_albums", "search_artists",
+    "search_tracks", "youtube_upload_dates",
+  ],
+  QUEUE_TOOLS: ["queue_tracks", "play_tracks_queued"],
+  FULL_PLAYBACK_TOOLS: ["playback_command", "pause_playback", "resume_playback", "seek_playback", "play_tracks", "play_search_result", "play_chapter", "restore_queue"],
+  PLAYBACK_READ_TOOLS: ["playback_state", "get_playback_snapshot"],
+  PLAYLIST_EDIT_TOOLS: ["add_tracks_to_playlist", "append_playlist_entries", "move_playlist_entry"],
+  EXPORT_TOOLS: ["preview_portable_playlist_export", "render_portable_playlist_export"],
+  ACCOUNT_PLAYLIST_TOOLS: ["list_remote_playlists", "get_remote_playlist", "search_remote_playlists"],
+  SERVER_DOWNLOAD_TOOLS: ["download_on_server"],
+  OPEN_TOOLS: ["get_capabilities", "get_sidebar_layout"],
+  PLAYABLE_READ_TOOLS: ["get_waveform_analysis"],
+} as const satisfies Record<string, readonly string[]>;
+
+/** Tools that need the guest to name the track itself, and the argument that names it. */
+export const NAMED_TRACK_TOOLS: Readonly<Record<string, string>> = {
+  resolve_track_album: "track", get_cached_track_album: "track", get_lyrics: "visibleTrack", search_lyric_candidates: "visibleTrack",
+};
+/** The library reads an explicit library share answers (guest_access.rs `explicit_library_gate`). */
+export const SHARED_LIBRARY_TOOLS: readonly string[] = [
+  "list_playlists", "list_collections", "get_playlist", "get_playlist_artwork", "get_track", "get_tracks", "list_tracks_page", "ui_list_tracks_page",
+];
+/** Every library read (party.rs `LIBRARY_READ_TOOLS`): a guest of an older host with the whole library gets them all. */
+export const LIBRARY_READ_TOOLS: readonly string[] = [
+  "count_assets", "get_asset_by_id", "get_library_entity", "get_playlist", "get_playlist_artwork",
+  "get_playlist_enrichment_status", "get_playlist_hierarchy", "get_playlist_preferences", "get_track",
+  "get_track_library_summary", "get_tracks", "library_stats", "list_assets", "list_assets_by_ids", "list_collections",
+  "list_deleted_collections", "list_favorite_track_ids", "list_library_albums_for_track", "list_library_entities",
+  "list_library_entity_tracks", "list_playlists", "list_tracks", "list_tracks_page", "query_tracks", "search_library",
+  "ui_list_library_entities", "ui_list_tracks_page",
+];
 
 export function refusedLocally(tool: string, args: Record<string, unknown>, perms: GuestSwitches | null | undefined): boolean {
   // No switches: a party guest, whose allow-list differs.
-  if (!perms) return false;
-  if (GUEST_NEVER.has(tool)) return true;
+  return Boolean(perms) && !mayCall(tool, args, perms!);
+}
+
+function mayCall(tool: string, args: Record<string, unknown>, perms: GuestSwitches): boolean {
+  const listed = (name: keyof typeof GUEST_TOOL_LISTS) => (GUEST_TOOL_LISTS[name] as readonly string[]).includes(tool);
   const access = perms.libraryAccess;
   const none = { mode: "none" as const, playlists: [] as string[] };
   const playlists = access ? (access.playlists ?? none) : (perms.library ?? none);
-  const covers = (id: string) => playlists.mode === "all" || (playlists.mode === "selected" && Boolean(playlists.playlists?.includes(id)));
+  const covers = (id: unknown) => typeof id === "string" && id !== "" && (playlists.mode === "all" || (playlists.mode === "selected" && Boolean(playlists.playlists?.includes(id))));
   const sharesSaved = access ? access.savedLibrary === true : perms.library?.mode === "all";
-  if (tool === "list_playlists" || tool === "list_collections") return playlists.mode === "none";
-  if (tool === "list_tracks_page" || tool === "ui_list_tracks_page") {
-    const privateFilter = args.hasNote === true || (args.addedFrom != null) || args.sortField === "plays" || args.sortField === "views";
-    if (privateFilter) return true;
-    const collectionId = typeof args.collectionId === "string" ? args.collectionId : "";
-    if (args.view === "library") return !(sharesSaved && args.collectionId == null);
-    if (args.view === "collection" || args.view === "collections") return !(collectionId !== "" && covers(collectionId));
+  const spotify = perms.spotify ?? "off";
+  const spotifySearch = spotify === "search" || spotify === "playlists";
+
+  if (listed("BASELINE") || listed("OPEN_TOOLS")) return true;
+  if (tool === "browse_jellyfin" || tool === "get_jellyfin_track_artwork") return Boolean(access);
+  if (tool === "browse_subsonic" || tool === "get_subsonic_track_artwork") return Boolean(access);
+  if (tool === "party_start") return Boolean(perms.canStartParty);
+  if (listed("ACCOUNT_PLAYLIST_TOOLS")) return args.provider === "spotify" ? spotify !== "off" : args.provider === "youtube" && (perms.youtube ?? "off") !== "off";
+  if (tool === "catalog_artist_suggestions") return args.provider === "spotify" ? spotify !== "off" : args.provider === "musicbrainz" && perms.searchOnline;
+  if (LIBRARY_READ_TOOLS.includes(tool)) {
+    if (!access) return perms.library?.mode === "all" || (perms.library?.mode === "selected" && listed("SELECTED_LIBRARY_TOOLS") && (tool !== "list_tracks_page" || covers(args.collectionId)));
+    if (!SHARED_LIBRARY_TOOLS.includes(tool)) return false;
+    if (tool === "list_playlists" || tool === "list_collections") return playlists.mode !== "none";
+    if (tool === "get_playlist") return covers(args.playlistId ?? args.collectionId);
+    if (tool === "list_tracks_page" || tool === "ui_list_tracks_page") {
+      if (args.hasNote === true || args.addedFrom != null || args.sortField === "plays" || args.sortField === "views") return false;
+      if (args.view === "library") return sharesSaved && args.collectionId == null;
+      return (args.view === "collection" || args.view === "collections") && covers(args.collectionId);
+    }
+    if (tool === "get_track" || tool === "get_tracks") return perms.searchOnline || sharesSaved || playlists.mode !== "none";
     return true;
+  }
+  if (listed("SEARCH_TOOLS")) return perms.searchOnline || spotifySearch;
+  if (listed("PLAYBACK_READ_TOOLS")) return perms.playback !== "none";
+  if (listed("QUEUE_TOOLS") || listed("FULL_PLAYBACK_TOOLS")) return false;
+  if (tool === "create_playlist") return perms.savePlaylistsOnServer;
+  // A save adds its one batch to the playlist it has just reserved, which no edit grant covers yet.
+  if (listed("PLAYLIST_EDIT_TOOLS")) return perms.editPlaylists?.mode !== "none" || (tool === "add_tracks_to_playlist" && perms.savePlaylistsOnServer);
+  if (listed("EXPORT_TOOLS")) return perms.exportPlaylists;
+  if (listed("SERVER_DOWNLOAD_TOOLS")) return perms.downloadOnServer;
+  if (listed("PLAYABLE_READ_TOOLS")) return perms.searchOnline || sharesSaved || playlists.mode !== "none";
+  if (Object.prototype.hasOwnProperty.call(NAMED_TRACK_TOOLS, tool)) return perms.searchOnline && Boolean(args[NAMED_TRACK_TOOLS[tool]!]);
+  if (listed("CATALOG_PAGE_TOOLS") || listed("CATALOG_MORE_TOOLS")) {
+    return JSON.stringify(args).toLowerCase().includes("spotify") ? spotifySearch : perms.searchOnline;
   }
   return false;
 }

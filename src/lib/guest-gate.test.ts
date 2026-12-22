@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import { HttpTransport } from "./http-transport";
-import { GUEST_NEVER, refusedLocally } from "./guest-gate";
+import { GUEST_TOOL_LISTS, LIBRARY_READ_TOOLS, NAMED_TRACK_TOOLS, SHARED_LIBRARY_TOOLS, refusedLocally } from "./guest-gate";
 import { cleanErrorText, isSilentRefusal, NOT_SHARED_ACTION, NOT_SHARED_BACKGROUND } from "./not-shared";
 import type { GuestSwitches } from "./my-permissions";
 
@@ -51,16 +51,40 @@ describe("guest library gate", () => {
   });
 });
 
-it("only answers for the server with calls it refuses every guest", () => {
-  const rust = Object.values(import.meta.glob("../../crates/burrata-daemon/src/{remote,guest_access,party}.rs", { query: "?raw", import: "default", eager: true }) as Record<string, string>).join("\n");
-  const list = (name: string) => [...(new RegExp(`const ${name}: &\\[[^\\]]*\\] = &\\[([\\s\\S]*?)\\];`).exec(rust)?.[1] ?? "")
-    .replace(/\/\/.*$/gm, "").matchAll(/"([a-z0-9_]+)"/g)].map((match) => match[1]);
-  // Lists that can let a permissioned guest through; GUEST_DENIED_READ and INTENTIONALLY_DENIED cannot.
-  const granting = ["BASELINE", "SEARCH_TOOLS", "OPEN_TOOLS", "PLAYABLE_READ_TOOLS", "SELECTED_LIBRARY_TOOLS",
-    "CATALOG_PAGE_TOOLS", "CATALOG_MORE_TOOLS", "PLAYLIST_EDIT_TOOLS", "EXPORT_TOOLS", "SERVER_DOWNLOAD_TOOLS",
-    "PLAYBACK_READ_TOOLS", "ACCOUNT_PLAYLIST_TOOLS"].flatMap(list);
-  const refused = new Set([...list("GUEST_DENIED_READ"), ...list("INTENTIONALLY_DENIED")]);
-  expect(refused.size).toBeGreaterThan(50);
-  const offenders = [...GUEST_NEVER].filter((tool) => granting.includes(tool) || (!refused.has(tool) && list("GUEST_ALLOWED").includes(tool)));
-  expect(offenders).toEqual([]);
+const rust = import.meta.glob("../../crates/burrata-daemon/src/{remote,guest_access,party}.rs", { query: "?raw", import: "default", eager: true }) as Record<string, string>;
+const source = (file: string) => rust[`../../crates/burrata-daemon/src/${file}.rs`]!;
+const quoted = (text: string) => [...text.replace(/\/\/.*$/gm, "").matchAll(/"([A-Za-z0-9_]+)"/g)].map((match) => match[1]!);
+const list = (file: string, name: string) => quoted(new RegExp(`const ${name}: &\\[[^\\]]*\\] = &\\[([\\s\\S]*?)\\];`).exec(source(file))![1]!);
+
+it("has the server's guest tool lists, so a new or changed list is caught", () => {
+  const guest = source("guest_access");
+  // GUEST_DOWNLOAD_QUEUE_READS names tools no guest gets.
+  const names = [...guest.matchAll(/^(?:pub )?const (\w*(?:TOOLS|BASELINE)\w*): &\[&str\]/gm)].map((match) => match[1]!);
+  expect(Object.keys(GUEST_TOOL_LISTS).sort()).toEqual(names.sort());
+  for (const [name, tools] of Object.entries(GUEST_TOOL_LISTS)) expect([...tools], name).toEqual(list("guest_access", name));
+  expect([...LIBRARY_READ_TOOLS]).toEqual(list("party", "LIBRARY_READ_TOOLS"));
+  const named = /const NAMED_TRACK_TOOLS[^=]*= &\[([\s\S]*?)\];/.exec(guest)![1]!;
+  expect(Object.entries(NAMED_TRACK_TOOLS).flat()).toEqual(quoted(named));
+  // The arms of the explicit library rule.
+  const gate = guest.slice(guest.indexOf("fn explicit_library_gate"), guest.indexOf("pub(crate) fn catalog_browse_provider"));
+  const arms = [...gate.matchAll(/^ {8}("[a-z_]+"(?: \| "[a-z_]+")*) =>/gm)].flatMap((match) => quoted(match[1]!));
+  expect([...SHARED_LIBRARY_TOOLS].sort()).toEqual(arms.sort());
+});
+
+it("never lets through a tool the server keeps private from guests", () => {
+  const denied = list("remote", "GUEST_DENIED_READ");
+  const { SEARCH_TOOLS, EXPORT_TOOLS, SERVER_DOWNLOAD_TOOLS, PLAYBACK_READ_TOOLS, ACCOUNT_PLAYLIST_TOOLS, QUEUE_TOOLS, FULL_PLAYBACK_TOOLS, ...rest } = GUEST_TOOL_LISTS;
+  expect(Object.values(rest).flat().filter((tool) => denied.includes(tool))).toEqual([]);
+});
+
+it("refuses by default: what the page used to send on every load stays here", () => {
+  for (const tool of ["get_notes", "count_assets", "get_playlist_hierarchy", "enrich_search_result", "match_artist_playback_sources", "a_tool_added_tomorrow"]) {
+    expect(refusedLocally(tool, {}, jellyfinOnly), tool).toBe(true);
+  }
+  expect(refusedLocally("resolve_track_album", {}, jellyfinOnly)).toBe(true);
+  expect(refusedLocally("resolve_track_album", { track: { id: "t" } }, jellyfinOnly)).toBe(false);
+  // The save: create, then the one batch, without any edit grant.
+  const saver = { ...jellyfinOnly, savePlaylistsOnServer: true };
+  expect(refusedLocally("create_playlist", { name: "x" }, saver)).toBe(false);
+  expect(refusedLocally("add_tracks_to_playlist", { playlistId: "h", trackIds: ["a"] }, saver)).toBe(false);
 });
