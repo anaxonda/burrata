@@ -1,7 +1,8 @@
 """Aggregate trailing.mjs output with beat-model-eval's score and agg.
 
 Run with the model evaluation's Python environment and pass its scripts
-directory as argv[1]. Use a temporary scoring directory so the original
+directory as argv[1]. For gate_holdout.py clips pass its JSONL path as argv[2].
+Use a temporary scoring directory so the original
 score.py cannot overwrite model results or read cached activations.
 """
 import csv
@@ -32,6 +33,13 @@ with TemporaryDirectory() as scratch:
 items = {item["id"]: item for item in shared.ITEMS}
 groups = dict(shared.GROUPS)
 groups["real_weak"] = lambda item: item["kind"] == "real" and item["group"] == "weak"
+if len(sys.argv) > 2:
+    with open(sys.argv[2]) as controls:
+        items = {item["id"]: item for item in map(json.loads, controls)}
+    families = {name.split("-")[0] for name in items}
+    groups = {family: lambda item, prefix=family: item["id"].startswith(prefix + "-")
+              for family in families}
+    groups["pulse_free"] = lambda item: not item["beats"]
 groups["all"] = lambda _: True
 rows = defaultdict(list)
 seen = defaultdict(set)
