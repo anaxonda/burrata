@@ -2042,12 +2042,20 @@ fn run_worker(
                             status,
                         });
                     }
+                    // A new live connection cannot seek to the previous
+                    // output clock. Start at its head and preserve the clock
+                    // base independently while the new output format fills.
+                    let decoder_position = if tap.radio_delay.seconds(pending.generation) > 0 {
+                        0.
+                    } else {
+                        pending.position
+                    };
                     let mut restarted = start_playback_with_gain(
                         device.mixer(),
                         volume,
                         pending.generation,
                         pending.source.clone(),
-                        pending.position,
+                        decoder_position,
                         pending.end,
                         pending.position,
                         output_rate,
@@ -2543,9 +2551,20 @@ fn start_playback_with_reserve_policy_and_gain(
         output_channels,
         reserve_policy,
     );
-    let (sample_tx, sample_rx) =
-        std_mpsc::sync_channel(burrata_core::playback_policy::PCM_BLOCK_CAPACITY);
     let samples = Arc::new(AtomicU64::new(0));
+    let delay = tap.radio_delay.start(
+        generation,
+        output_rate,
+        output_channels,
+        base_position,
+        samples.clone(),
+    );
+    let capacity = if delay.is_some() {
+        4
+    } else {
+        burrata_core::playback_policy::PCM_BLOCK_CAPACITY
+    };
+    let (sample_tx, sample_rx) = std_mpsc::sync_channel(capacity);
     // The queue and clock use the immutable output-device format. Decoder metadata
     // lives separately because a source may begin at a different rate/channel count.
     let sample_rate = Arc::new(std::sync::atomic::AtomicU32::new(output_rate));
@@ -2629,7 +2648,7 @@ fn start_playback_with_reserve_policy_and_gain(
                     end,
                     output_rate,
                     output_channels,
-                    sample_tx,
+                    crate::radio_delay::Sender(sample_tx, delay),
                     sw,
                     sr,
                     ch,
@@ -3798,7 +3817,7 @@ pub fn decode_with_session_and_diagnostics(
     end: Option<f64>,
     output_rate: u32,
     output_channels: u16,
-    tx: std_mpsc::SyncSender<Vec<f32>>,
+    tx: impl Into<crate::radio_delay::Sender>,
     samples: Arc<AtomicU64>,
     sample_rate_out: Arc<std::sync::atomic::AtomicU32>,
     channels_out: Arc<std::sync::atomic::AtomicU32>,
@@ -3807,6 +3826,7 @@ pub fn decode_with_session_and_diagnostics(
     cancelled: Arc<AtomicBool>,
     session: Arc<DecoderSession>,
 ) -> Result<(), String> {
+    let tx = tx.into();
     let decode_started = Instant::now();
     let seek_position = burrata_core::playback_policy::position_duration(position)?;
     let initial_samples = position * f64::from(output_rate) * f64::from(output_channels);
@@ -4884,7 +4904,7 @@ fn decode_ffmpeg_with_diagnostics(
     end: Option<f64>,
     output_rate: u32,
     output_channels: u16,
-    tx: std_mpsc::SyncSender<Vec<f32>>,
+    tx: impl Into<crate::radio_delay::Sender>,
     session: &DecoderSession,
     sample_rate_out: Arc<std::sync::atomic::AtomicU32>,
     channels_out: Arc<std::sync::atomic::AtomicU32>,
@@ -4893,6 +4913,7 @@ fn decode_ffmpeg_with_diagnostics(
     diagnostics_out: Option<Arc<std::sync::Mutex<Option<DecoderDiagnostics>>>>,
     decode_started: Instant,
 ) -> Result<(), String> {
+    let tx = tx.into();
     use std::process::{Command, Stdio};
     // Phase timing starts here; only first PCM keeps the original decode origin.
     let ffmpeg_setup_started = Instant::now();

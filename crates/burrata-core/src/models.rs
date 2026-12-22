@@ -675,6 +675,8 @@ pub struct Settings {
     /// beat grid early. Only runs while a waveform or beat view is open.
     #[serde(default = "default_analyze_streams_ahead")]
     pub analyze_streams_ahead: bool,
+    #[serde(default, deserialize_with = "deserialize_radio_delay")]
+    pub radio_beat_delay_seconds: u8,
     /// Strict ("balanced") or Flexible. A stored "exact" from older
     /// versions loads as Strict; a profile without the key keeps Strict.
     #[serde(
@@ -854,11 +856,18 @@ pub const COMPACT_PLAYBACK_BAR_VERSION: u8 = 1;
 fn default_crossfade_seconds() -> u8 {
     5
 }
-/// Existing profiles that never stored a level keep Strict.
+fn deserialize_radio_delay<'de, D: serde::Deserializer<'de>>(d: D) -> Result<u8, D::Error> {
+    Ok(match serde_json::Value::deserialize(d)?.as_u64() {
+        Some(n @ (5 | 10)) => n as u8,
+        _ => 0,
+    })
+}
+
 fn default_analyze_streams_ahead() -> bool {
     true
 }
 
+/// Existing profiles that never stored a level keep Strict.
 fn default_matching_level() -> crate::recording_match::MatchLevel {
     crate::recording_match::MatchLevel::Balanced
 }
@@ -1115,6 +1124,7 @@ impl Default for Settings {
             playback_diagnostics_enabled: false,
             live_bpm_enabled: false,
             analyze_streams_ahead: true,
+            radio_beat_delay_seconds: 0,
             matching_level: new_profile_matching_level(),
             flexible_matching: Default::default(),
             flexible_matching_notice_pending: false,
@@ -1492,6 +1502,37 @@ mod matching_level_settings_tests {
 #[cfg(test)]
 mod live_bpm_settings_tests {
     use super::Settings;
+
+    #[test]
+    fn radio_delay_defaults_and_normalizes_persisted_values() {
+        let mut raw = serde_json::to_value(Settings::default()).unwrap();
+        assert_eq!(
+            raw.as_object_mut().unwrap().remove("radioBeatDelaySeconds"),
+            Some(0.into())
+        );
+        assert_eq!(
+            Settings::from_persisted_value(raw.clone())
+                .unwrap()
+                .radio_beat_delay_seconds,
+            0
+        );
+        for (value, expected) in [
+            (5.into(), 5),
+            (10.into(), 10),
+            ((-1).into(), 0),
+            (6.into(), 0),
+            ("5".into(), 0),
+            (serde_json::Value::Null, 0),
+        ] {
+            raw["radioBeatDelaySeconds"] = value;
+            assert_eq!(
+                Settings::from_persisted_value(raw.clone())
+                    .unwrap()
+                    .radio_beat_delay_seconds,
+                expected
+            );
+        }
+    }
 
     #[test]
     fn live_bpm_defaults_off_for_legacy_settings_and_round_trips() {

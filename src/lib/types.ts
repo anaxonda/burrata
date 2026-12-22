@@ -176,6 +176,7 @@ export interface NativePlaybackSnapshot {
 export interface LiveBpmEstimate {
   /** False for an abstaining grid with fallback BPM. Absent on older engines. */
   trailingGrid?: boolean;
+  radioBeatEpoch?: number;
   windowEndSeconds?: number | null;
   generation: number;
   seekSerial: number;
@@ -380,6 +381,7 @@ export interface Settings {
   playbackDiagnosticsEnabled?: boolean;
   liveBpmEnabled?: boolean;
   analyzeStreamsAhead?: boolean;
+  radioBeatDelaySeconds?: 0 | 5 | 10;
   matchingLevel?: "exact" | "balanced" | "flexible";
   flexibleMatching?: FlexibleMatching;
   flexibleMatchingNoticePending?: boolean;

@@ -239,6 +239,7 @@ pub struct PcmCaptureTiming {
 /// A generation-scoped tap fed by samples at the moment the output consumes
 /// them. It retains at most twelve seconds of interleaved PCM in a worker task.
 pub struct PcmTap {
+    pub(crate) radio_delay: crate::radio_delay::Slots,
     pub(crate) rolling_bpm: Mutex<crate::live_bpm::RollingBpm>,
     pub(crate) ahead: crate::stream_ahead::Slots,
     samples: mpsc::Sender<SampleBatch>,
@@ -259,6 +260,7 @@ impl PcmTap {
         let tap = Arc::new(Self {
             rolling_bpm: Mutex::default(),
             ahead: Default::default(),
+            radio_delay: Default::default(),
             samples: sample_tx,
             captures: capture_tx,
             worker_requests: request_tx,

@@ -53,6 +53,7 @@ pub mod playlist_mirror_options;
 pub mod playlist_sync;
 pub mod queued_playback;
 pub mod r128;
+pub mod radio_delay;
 pub mod recognition_input;
 pub mod recording_match_aliases;
 pub mod recording_timing_identity;

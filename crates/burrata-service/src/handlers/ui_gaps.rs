@@ -468,6 +468,18 @@ async fn run(ctx: &ServiceCtx, name: &str, a: Value) -> Result<Value, CommandErr
                         .map(|guard| (guard.playback_tracking_snapshot(), "sourceGeneration")),
                 }
             };
+            if let Some(playback) = ctx.playback.as_ref().filter(|p| p.native_enabled()) {
+                if let Some(metadata) = playback.delayed_radio_metadata(&station_id) {
+                    if recognize && enabled && metadata.now_playing.is_none() {
+                        return playback
+                            .identify_radio(&station_id)
+                            .await
+                            .map(|m| json!(m))
+                            .map_err(failed);
+                    }
+                    return Ok(json!(metadata));
+                }
+            }
             let before = tracked(ctx);
             let mut metadata = burrata_providers::radio::poll_radio_station(
                 station_id.clone(),

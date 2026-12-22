@@ -556,6 +556,7 @@ const PORTABLE_APPLICATION_FIELDS: &[&str] = &[
     "playRadioOnClick",
     "liveBpmEnabled",
     "analyzeStreamsAhead",
+    "radioBeatDelaySeconds",
     "matchingLevel",
     "crossfadeEnabled",
     "crossfadeSeconds",
@@ -5560,6 +5561,7 @@ fn safe_setting_value(key: &str, value: &Value) -> bool {
                 && serde_json::from_value::<crate::models::ArtistLinkingSettings>(value.clone())
                     .is_ok()
         }
+        "radioBeatDelaySeconds" => matches!(value.as_u64(), Some(0 | 5 | 10)),
         "autoPreview"
         | "playRadioOnClick"
         | "liveBpmEnabled"

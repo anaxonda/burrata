@@ -30,7 +30,7 @@ export class TempoLock {
       nowMs = est.windowEndSeconds * 1000;
     }
     if (est) { // an estimate for another track or from before a seek invalidates the lock (its phase is no longer valid)
-      const owner = `${est.trackId}|${est.generation}|${est.seekSerial}`;
+      const owner = `${est.trackId}|${est.generation}|${est.seekSerial}|${est.radioBeatEpoch ?? 0}`;
       if (this.owner && owner !== this.owner) this.reset();
       this.owner = owner;
     }
@@ -162,7 +162,7 @@ export class LiveGridLock {
     this.accepted = false;
     if (est) {
       const legacy = est.trailingGrid === undefined;
-      const owner = [est.trackId, est.generation, est.seekSerial, legacy].join("|");
+      const owner = [est.trackId, est.generation, est.seekSerial, est.radioBeatEpoch ?? 0, legacy].join("|");
       if (owner !== this.owner) this.reset();
       this.owner = owner;
       if (legacy) {
