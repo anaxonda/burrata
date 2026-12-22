@@ -13,6 +13,8 @@
  * documents with a session history).
  */
 type Layer = { close: () => void; index: number; dead: boolean };
+/** Index of a sheet whose history entry is not pushed yet (above every real entry). */
+const WAITING = Number.MAX_SAFE_INTEGER;
 
 const KEY = "burrataLayer";
 const stack: Layer[] = [];
@@ -80,7 +82,7 @@ function onPopState(event: PopStateEvent) {
   if (suppress > 0) {
     suppress -= 1; current = landed;
     if (ph && typeof (event.state as { page?: unknown } | null)?.page === "number") believedPage = (event.state as { page: number }).page;
-    if (suppress === 0) resync();
+    if (suppress === 0) { resync(); pushWaiting(); }
     return;
   }
   if (ph) { const previous = current; current = landed; pagePop(event.state as Record<string, unknown> | null, landed, previous); return; }
@@ -193,14 +195,22 @@ export function armPageBack() {
 /** True while a sheet, dialog or full view is open above the current page. */
 export function hasOpenLayer(): boolean { return stack.length > 0; }
 
+/** Give sheets opened during a silent traversal their history entry, now that it has landed. */
+function pushWaiting() {
+  for (const layer of stack) if (layer.index === WAITING) layer.index = push();
+}
+
 /** Register an open sheet. Returns a release function for when it closes by other means. */
 export function pushLayer(close: () => void): () => void {
   if (!installed) return () => {};
-  const layer: Layer = { close, index: push(), dead: false };
+  // A sheet that replaces another (a row menu opening Track information) arrives while the old entry is still
+  // unwinding. Pushing now would let that traversal eat the new entry, and Back would then leave the page.
+  const layer: Layer = { close, index: suppress > 0 ? WAITING : push(), dead: false };
   stack.push(layer);
   return () => {
     const at = stack.indexOf(layer);
     if (at < 0) return; // already closed by the back gesture
+    if (layer.index === WAITING) { stack.splice(at, 1); return; }
     if (at === stack.length - 1 && layer.index === current) {
       stack.pop();
       // Layers released earlier while buried left dead entries just below: unwind them in the same traversal.
