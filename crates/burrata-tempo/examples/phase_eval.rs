@@ -16,7 +16,22 @@ fn main() {
         "trailing mode requires --features phase-eval"
     );
     for line in std::io::stdin().lines() {
+        let cpu = || {
+            std::fs::read_to_string("/proc/thread-self/schedstat")
+                .ok()
+                .and_then(|s| s.split_whitespace().next()?.parse::<f64>().ok())
+                .unwrap_or_default()
+                * 1e-9
+        };
         let row: serde_json::Value = serde_json::from_str(&line.unwrap()).unwrap();
+        #[cfg(feature = "phase-eval")]
+        if variant == "activation" {
+            let a: Vec<f32> = serde_json::from_value(row["activation"].clone()).unwrap();
+            let t = cpu();
+            let beats = burrata_tempo::tempo::fit_activation(&a);
+            println!("{}", json!({"beats":beats,"cost":cpu()-t}));
+            continue;
+        }
         let id = row["id"].as_str().unwrap();
         let pcm: Vec<f32> = if let Some(events) = row["events"].as_array() {
             let mut x = vec![0.; RATE * 60];
@@ -45,13 +60,20 @@ fn main() {
                 .collect()
         };
         let mut polls = vec![];
-        let cpu = || {
-            std::fs::read_to_string("/proc/thread-self/schedstat")
-                .ok()
-                .and_then(|s| s.split_whitespace().next()?.parse::<f64>().ok())
-                .unwrap_or_default()
-                * 1e-9
-        };
+        if variant == "contrast" {
+            let mut mask = vec![false];
+            for end in (RATE * 9..pcm.len()).step_by(RATE * 3) {
+                let x =
+                    burrata_tempo::onset::onset_strength(&pcm[end.saturating_sub(12 * RATE)..end])
+                        .combined;
+                let avg = x.iter().sum::<f32>() / x.len() as f32;
+                mask.push(
+                    x.iter().map(|v| v * v).sum::<f32>() / x.len() as f32 / (avg * avg + 1e-6) < 4.,
+                );
+            }
+            println!("{}", json!(mask));
+            continue;
+        }
         if variant == "production" {
             let start = cpu();
             let mut tracker = live::RollingBpm::default();
