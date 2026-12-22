@@ -53,14 +53,14 @@
   .track-copy strong { display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:2;line-clamp:2;white-space:normal;overflow-wrap:anywhere;line-height:1.35;color:var(--text);font-size:12px;font-weight:590; }
   .track-select.current .track-copy strong { color: var(--accent); }
   .track-copy small { color: var(--muted); font-size: 10px; }
-  .track-copy .party-added-by { display:block; color:#e879f9; font-size:.75em; }
+  .track-copy .party-added-by { display:block; color:var(--party, #e879f9); font-size:.75em; }
   .queue-row { display: flex; align-items: center; gap: 0.6rem; min-height: 56px; padding: 6px 4px; box-sizing: border-box; border-radius: 8px; }
-  .queue-row.own { background: color-mix(in srgb, #e879f9 14%, transparent); box-shadow: inset 3px 0 0 #e879f9; }
+  .queue-row.own { background: color-mix(in srgb, var(--party, #e879f9) 14%, transparent); box-shadow: inset 3px 0 0 var(--party, #e879f9); }
   .queue-row.current { font-weight: 600; }
   img, .art { flex: none; width: 44px; height: 44px; border-radius: 6px; object-fit: cover; display: grid; place-items: center; background: rgba(255,255,255,.08); }
   .copy { flex: 1; min-width: 0; display: grid; }
   .line { display: block; overflow: hidden; white-space: nowrap; -webkit-mask-image: linear-gradient(90deg, #000 calc(100% - 24px), transparent); mask-image: linear-gradient(90deg, #000 calc(100% - 24px), transparent); }
   .copy small { opacity: 0.7; }
-  .by { color: #e879f9; }
+  .by { color: var(--party, #e879f9); }
   .actions { display: flex; gap: 0.3rem; flex: none; }
 </style>

@@ -160,7 +160,7 @@
 </div>
 
 <style>
-  .share-qr { position: fixed; inset: 0; z-index: 1000; display: flex; flex-direction: column; align-items: center; justify-content: safe center; overflow: auto; gap: 0.6rem; background: var(--bg, #111); color: var(--text, #eee); padding: 1.5rem; text-align: center; }
+  .share-qr { position: fixed; inset: 0; z-index: 1000; display: flex; flex-direction: column; align-items: center; justify-content: safe center; overflow: auto; gap: 0.6rem; background: var(--base, #111); color: var(--text, #eee); padding: 1.5rem; text-align: center; }
   .share-qr-close { position: absolute; top: 1rem; right: 1rem; }
   .party-heading { display: flex; align-items: center; gap: 0.45rem; }
   .share-qr-code { position: relative; flex: none; width: min(58vmin, 420px); aspect-ratio: 1; background: #fff; border-radius: 12px; overflow: hidden; }
@@ -171,5 +171,5 @@
   .share-qr-code-text strong { font-size: 1.8rem; letter-spacing: 0.15em; }
   .share-qr-url { max-width: 90vw; word-break: break-all; opacity: 0.8; font-family: monospace; }
   .share-qr-note { font-size: 0.85rem; opacity: 0.8; margin: 0; }
-  .share-qr-error { color: #ff8a80; }
+  .share-qr-error { color: var(--danger, #ff8a80); }
 </style>

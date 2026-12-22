@@ -306,6 +306,10 @@
 <style>
   .pl { position: fixed; inset: 0; z-index: 75; pointer-events: none; color: #fff; box-sizing: border-box; padding: max(2.2vmin, var(--sai-top)) max(2.4vw, var(--sai-right)) max(2.2vmin, var(--sai-bottom)) max(2.4vw, var(--sai-left)); --accent: #f0abfc; text-shadow: 0 1px 10px rgba(0,0,0,.55); }
   .pl.standalone { pointer-events: auto; background: #0b0b10; }
+  /* Light theme: Now Playing behind the layer is light, so text on it takes the theme ink; the dark pills keep white. */
+  :global(.app-shell.light) .pl:not(.standalone) { color: var(--text); text-shadow: none; --accent: #a21caf; }
+  :global(.app-shell.light) .pl:not(.standalone) :is(.pl-stale, .pl-paused, .pl-next.sheet.open .pl-next-list, .pl-join.chip, .pl-menu),
+  :global(.app-shell.light) .pl:not(.standalone):is([data-layout="stacked"], [data-layout="phone"]) .pl-join { color: #fff; --accent: #f0abfc; }
   .pl > * { pointer-events: auto; }
   .pl-top { position: absolute; left: max(2.4vw, var(--sai-left)); top: max(1.6vmin, var(--sai-top)); right: 64px; width: auto; min-height: 0; padding: 0; display: flex; justify-content: flex-start; align-items: center; gap: .5rem; flex-wrap: wrap; pointer-events: none; }
   .pl-top > * { pointer-events: auto; }
@@ -379,7 +383,7 @@
   .pl-next-list::-webkit-scrollbar { width: 6px; } .pl-next-list::-webkit-scrollbar-thumb { background: rgba(255,255,255,.3); border-radius: 3px; } .pl-next-list::-webkit-scrollbar-track { background: transparent; }
   .pl-row { display: block; width: 100%; box-sizing: border-box; min-height: 44px; padding: .45em .6em; text-align: left; color: inherit; font: inherit; background: transparent; border: 0; border-radius: 10px; text-shadow: inherit; }
   button.pl-row { cursor: pointer; }
-  button.pl-row:hover, button.pl-row:focus-visible { background: rgba(255,255,255,.14); outline: none; }
+  button.pl-row:hover, button.pl-row:focus-visible { background: color-mix(in srgb, currentColor 14%, transparent); outline: none; }
   .pl-next li { padding: 0; }
   .pl-next-head { display: flex; align-items: center; justify-content: center; gap: .5rem; width: 100%; min-height: 44px; padding: 0 16px; border-radius: 14px 14px 0 0; border: 0; background: rgba(10,10,16,.72); backdrop-filter: blur(8px); color: #fff; font: inherit; font-weight: 600; text-shadow: none; cursor: pointer; }
   .pl-next.sheet { left: 0; right: 0; bottom: 0; top: auto; transform: none; width: auto; max-width: none; margin: 0 auto; text-align: left; }
