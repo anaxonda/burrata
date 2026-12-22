@@ -10,7 +10,7 @@ import { call } from "./lib/api";
 import { webDevice } from "./lib/web-device.svelte";
 import type { Track } from "./lib/types";
 
-vi.mock("./lib/api", () => ({ call: vi.fn(async () => ({ status: "running", completed: 0, total: 2 })) }));
+vi.mock("./lib/api", () => ({ capabilities: () => ({}), call: vi.fn(async () => ({ status: "running", completed: 0, total: 2 })) }));
 
 const trackA: Track = { id: "a", provider: "local", providerId: "a", sourceUrl: "local:a", artist: "Example", title: "A", durationSeconds: 100, favorite: false, provenance: {} };
 const trackB: Track = { id: "b", provider: "local", providerId: "b", sourceUrl: "local:b", artist: "Example", title: "B", durationSeconds: 110, favorite: false, provenance: {} };

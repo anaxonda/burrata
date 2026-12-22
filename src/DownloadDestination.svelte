@@ -1,6 +1,5 @@
 <script lang="ts">
-  import { inAndroidApp } from "./lib/android-app";
-  import { destinationAvailability, offersDestinationChoice, serverLabel, storeDestination, type DownloadDestination } from "./lib/server-downloads";
+  import { destinationAvailability, hostIsThisPhone, offersDestinationChoice, serverLabel, storeDestination, type DownloadDestination } from "./lib/server-downloads";
 
   let {
     value = $bindable<DownloadDestination>("device"),
@@ -20,7 +19,7 @@
     <label class:on={value === "server"}><input type="radio" {name} value="server" bind:group={value} /> {serverLabel()}</label>
   </fieldset>
 {:else if availability.server}
-  <p class="download-destination-note" role="note">{inAndroidApp() ? "This download is saved to your library on this phone." : "This download runs on the server and is added to its library."}</p>
+  <p class="download-destination-note" role="note">{hostIsThisPhone() ? "This download is saved to your library on this phone." : "This download runs on the server and is added to its library."}</p>
 {/if}
 
 <style>

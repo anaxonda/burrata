@@ -7,7 +7,7 @@ import {
   type ImportStatus,
   type ServerPhase,
 } from "./server-download-phase";
-import { serverClient, serverLabel } from "./server-downloads";
+import { hostIsThisPhone, serverClient, serverLabel } from "./server-downloads";
 import type { DownloadJob } from "./types";
 
 export interface ServerDownloadItem {
@@ -32,7 +32,7 @@ export interface ServerDownloadItem {
 
 /** "On <server>" only for a job recorded as queued on a server; everything else is this device. */
 export function whereLabel(destination: unknown, server?: string | null): string {
-  return destination === "server" ? (server?.trim() ? `On ${server.trim()}` : serverLabel()) : "This device";
+  return destination === "server" ? (server?.trim() && !hostIsThisPhone() ? `On ${server.trim()}` : serverLabel()) : "This device";
 }
 
 interface OperationSummary {

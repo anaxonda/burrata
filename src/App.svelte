@@ -318,7 +318,7 @@ import { ObservedWaveformCache, prepareObservedWaveformBinding, type PreparedObs
   import DownloadsList from "./DownloadsList.svelte";
   import ServerDownloads from "./ServerDownloads.svelte";
   import ServerDownloadSettings from "./ServerDownloadSettings.svelte";
-  import { defaultDestination, destinationAvailability, downloadAlbumOnServer, loadServerName, downloadPlaylistOnServer, enqueueOnServer, serverClient, type DownloadDestination as DownloadDestinationKind } from "./lib/server-downloads";
+  import { defaultDestination, destinationAvailability, downloadAlbumOnServer, loadServerName, downloadPlaylistOnServer, enqueueOnServer, hostIsThisPhone, hostName, serverClient, type DownloadDestination as DownloadDestinationKind } from "./lib/server-downloads";
   import { isActivePhase } from "./lib/server-download-phase";
   import { serverDownloads } from "./lib/server-downloads.svelte";
   import SettingsAdvanced from "./SettingsAdvanced.svelte";
@@ -3301,7 +3301,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
       playback: [on(settings.crossfadeEnabled, "Crossfade"), `matching ${settings.matchingLevel === "flexible" ? "flexible" : "strict"}`].join(", "),
       library: settings.playlistMirroringEnabled ? "Playlist files kept in sync" : "Favorites, playlists, backup",
       // A server leaves host paths out of a remote device's settings: absent is not the same as unset.
-      downloads: settings.musicDirectory === undefined ? "Music folder on the server" : settings.musicDirectory ? `Saving to ${settings.musicDirectory.split("/").filter(Boolean).pop() ?? settings.musicDirectory}` : "No music folder set",
+      downloads: settings.musicDirectory === undefined ? `Music folder on ${hostName()}` : settings.musicDirectory ? `Saving to ${settings.musicDirectory.split("/").filter(Boolean).pop() ?? settings.musicDirectory}` : "No music folder set",
       connections: [`Sharing ${sharing === "off" ? "off" : sharing === "party" ? "party" : "on"}`, settingsDeviceCount === null ? "" : `${settingsDeviceCount} ${settingsDeviceCount === 1 ? "device" : "devices"}`, soulseekConfigured ? "Soulseek connected" : ""].filter(Boolean).join(", "),
       advanced: ytSupportBadge ? "YouTube support update available" : "Tools, diagnostics, support",
     };
@@ -8441,7 +8441,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
   async function downloadOnServerAutomatically(track: Track, playlistContext?: PlaylistContext) {
     await run(async () => {
       const result = await enqueueOnServer(track, { auto: true, playlistContext });
-      setNotice(result.watching ? "Waiting for a Soulseek source; the server will download it when one appears." : "Added to the server's download queue.");
+      setNotice(result.watching ? `Waiting for a Soulseek source; ${hostName()} will download it when one appears.` : `Added to ${hostName()}'s download queue.`);
       void serverDownloads.refresh();
     });
   }
@@ -8657,7 +8657,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
           playlistContext: downloadPlaylistContext,
           disposition: downloadDisposition,
         });
-        setNotice("Added to the server's download queue.");
+        setNotice(`Added to ${hostName()}'s download queue.`);
         void serverDownloads.refresh();
         downloadRequest++;
         downloadTrack = null;
@@ -8809,7 +8809,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
     }
     receipt.status = "completed";
     if (receipt.failed.length) error = `Could not download ${receipt.failed.length} of ${batch.length}: ${receipt.failed[0].reason.replace(/^Error:\s*/, "")}`;
-    else setNotice(`Added ${receipt.queuedJobs.length} of ${batch.length} to the server's download queue.`);
+    else setNotice(`Added ${receipt.queuedJobs.length} of ${batch.length} to ${hostName()}'s download queue.`);
     void serverDownloads.refresh();
     await onReceipt?.(receipt);
     return receipt;
@@ -8819,7 +8819,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
   async function downloadPlaylistToServer(id: string, name: string) {
     await run(async () => {
       await downloadPlaylistOnServer(id);
-      setNotice(`Downloading ${name} on the server.`);
+      setNotice(`Downloading ${name} on ${hostName()}.`);
       void serverDownloads.refresh();
     });
   }
@@ -8828,7 +8828,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
     const receipt: AlbumBatchReceipt = { status: "accepted", requestedCount: items.length, completedCount: 0, queuedJobs: [], skipped: [], failed: [] };
     try {
       const started = await downloadAlbumOnServer(items, { name: name ?? items[0]?.album ?? undefined });
-      setNotice(`Downloading ${started.name || "the album"} on the server.`);
+      setNotice(`Downloading ${started.name || "the album"} on ${hostName()}.`);
       void serverDownloads.refresh();
     } catch (failure) {
       receipt.status = "failed";
@@ -12917,7 +12917,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
         {#if desktop()}<SettingsDisclosure id="backup-settings" headingId="backup-restore-title" title="Backup & restore"><LazyView loader={loadBackupRestore} label="backup settings" componentProps={{ inspectBackup: inspectBackupForUi, createBackup: createBackupForUi, restoreBackup: restoreBackupForUi, chooseMediaRoot: chooseBackupMediaRoot, estimateBackup: estimateBackupForUi, cancelJob: cancelBackupJob, loadActiveBackupJob, subscribeBackupProgress, loadSchedule: loadBackupSchedule, saveSchedule: saveBackupSchedule, chooseScheduleDestination: chooseBackupScheduleDestination, exportSettings: exportBackupSettings, inspectSettings: inspectBackupSettings, applySettings: applyBackupSettings, previewRestore: previewBackupRestore, allowReplace: true, inSettings: true, resetSettings: resetApplicationSettings, onSettingsReset: applyApplicationSettingsReset, factoryReset: (confirmation: string) => call<void>("factory_reset", { confirmation }), saveBackupCopy: saveBackupCopyForUi }} /></SettingsDisclosure>{/if}
         {:else if settingsCategory === "downloads"}
         <SettingsDisclosure headingId="download-save-settings-title" title="Save to">
-          <SettingRow id="music-folder-setting" label="Music folder" hint={settings.musicDirectory === undefined ? "Finished downloads are saved in the server's music folder. Its path is not shown on this device." : "Finished downloads are saved here."} wrap={false} wide>
+          <SettingRow id="music-folder-setting" label="Music folder" hint={settings.musicDirectory === undefined ? `Finished downloads are saved in ${hostName()}'s music folder. Its path is not shown on this device.` : "Finished downloads are saved here."} wrap={false} wide>
             {#if settings.musicDirectory !== undefined || supports("update_settings")}<FolderField label="Music folder" value={settings.musicDirectory} disabled={busy>0}
               nativeCommand={supports("choose_music_directory") ? () => call<string | null>("choose_music_directory") : undefined}
               onPick={(path) => { settings.musicDirectory = path; if (supports("choose_music_directory")) { persistedMusicDirectory = path; setNotice("Music folder saved."); } else saveMusicDirectory(); }}
@@ -13727,7 +13727,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
         {#if !settings.musicDirectory}<button onclick={() => { downloadTrack = null; void navigate("settings"); }}>Open Settings</button>{/if}{/if}
         <footer>
           <button onclick={() => { downloadRequest++; downloadTrack = null; downloadPlaylistContext = null; downloadCandidates = []; downloadCandidate = null; }}>Cancel</button>
-          <button class="primary" disabled={!downloadCandidate || downloadSubmitting || downloadCandidate.permission === "restricted" || (splitChapters && !focusedDownloadChapterId && !selectedChapterIds.length)} onclick={() => void queueDownloadChoice()}>{downloadDestination === "server" ? (inAndroidApp() ? "Download" : "Download on the server") : "Download"}</button>
+          <button class="primary" disabled={!downloadCandidate || downloadSubmitting || downloadCandidate.permission === "restricted" || (splitChapters && !focusedDownloadChapterId && !selectedChapterIds.length)} onclick={() => void queueDownloadChoice()}>{downloadDestination === "server" ? (hostIsThisPhone() ? "Download" : "Download on the server") : "Download"}</button>
         </footer>
       </dialog>
     </div>{/if}

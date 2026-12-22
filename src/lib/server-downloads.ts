@@ -8,6 +8,7 @@
  * client's own download (the desktop app's library), `server` is the daemon's
  * library, imported into Lidarr and announced to Jellyfin when those are set up.
  */
+import { capabilities } from "./api";
 import type { HttpTransport } from "./http-transport";
 import type { Candidate, DownloadJob, PlaylistContext, Track } from "./types";
 import { webDevice } from "./web-device.svelte";
@@ -79,8 +80,14 @@ export function offersDestinationChoice(availability: DestinationAvailability = 
 
 let namedServer = "";
 
+/** The host is this phone's own embedded one (the Android app standing alone), not a server somewhere else. */
+export const hostIsThisPhone = (): boolean => capabilities().embedded === true;
+
+/** The host in a sentence: "Added to the server's download queue." */
+export const hostName = (): string => (hostIsThisPhone() ? "this phone" : "the server");
+
 /** The connected host's own name ("On studio-pc"); a desktop shared on the network is a server too. */
-export const serverLabel = (): string => (namedServer ? `On ${namedServer}` : "On the server");
+export const serverLabel = (): string => (namedServer && !hostIsThisPhone() ? `On ${namedServer}` : `On ${hostName()}`);
 
 export async function loadServerName(): Promise<void> {
   const http = serverClient();

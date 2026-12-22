@@ -5,6 +5,7 @@
   import { onDestroy, untrack } from "svelte";
   import { call } from "./lib/api";
   import ListRow from "./ListRow.svelte";
+  import { hostIsThisPhone } from "./lib/server-downloads";
   import { downloadSourceLabel, downloadTitle } from "./lib/download-display";
   import { jobAlbum, rowStatus } from "./lib/download-list";
   import type { DownloadJob } from "./lib/types";
@@ -47,12 +48,13 @@
     timer = setTimeout(() => void untrack(() => load()), 1500);
   });
   onDestroy(() => clearTimeout(timer));
-  const askedBy = (name: string) => name || "this server";
+  const askedBy = (name: string) => name || (hostIsThisPhone() ? "this phone" : "this server");
+  const heading = hostIsThisPhone() ? "Downloads on this phone" : "Server downloads";
 </script>
 
 {#if !refused}
-<details class="server-downloads" aria-label="Server downloads">
-  <summary class="server-downloads-head"><strong>Server downloads{total ? ` (${total})` : ""}</strong></summary>
+<details class="server-downloads" aria-label={heading}>
+  <summary class="server-downloads-head"><strong>{heading}{total ? ` (${total})` : ""}</strong></summary>
   <div class="server-downloads-filter">
     {#if devices.length > 1 || device}
       <select aria-label="Requested by" bind:value={device}>
@@ -74,7 +76,7 @@
       </ListRow>
     {/each}
   </ul>
-  {#if !items.length && !loading && !error}<p class="server-downloads-note">The server has no downloads.</p>{/if}
+  {#if !items.length && !loading && !error}<p class="server-downloads-note">{hostIsThisPhone() ? "This phone" : "The server"} has no downloads.</p>{/if}
   {#if total > items.length}<button type="button" onclick={() => void load(true)} disabled={loading}>Load more</button>{/if}
 </details>
 {/if}

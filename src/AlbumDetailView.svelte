@@ -28,7 +28,7 @@
   import { onDestroy } from "svelte";
   import { call } from "./lib/api";
   import { transport } from "./lib/transport";
-  import { albumLidarrStanding, destinationAvailability, downloadAlbumOnServer, serverLabel, lidarrBadgeLabel, type LidarrStanding } from "./lib/server-downloads";
+  import { albumLidarrStanding, destinationAvailability, downloadAlbumOnServer, hostName, serverLabel, lidarrBadgeLabel, type LidarrStanding } from "./lib/server-downloads";
   import { serverDownloads } from "./lib/server-downloads.svelte";
   import { webDevice } from "./lib/web-device.svelte";
   import { currentAlbumIndex } from "./lib/album-playback-edition";
@@ -304,7 +304,7 @@
       const actionTracks = await resolveActionTracks();
       if (serverAlbum) {
         const started = await downloadAlbumOnServer(actionTracks, { name: metadata.title });
-        localActionStatus = `Downloading ${metadata.title} on the server (${started.state}).`;
+        localActionStatus = `Downloading ${metadata.title} on ${hostName()} (${started.state}).`;
         void serverDownloads.refresh();
         return;
       }

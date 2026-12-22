@@ -1,3 +1,4 @@
+import { hostIsThisPhone, hostName } from "./server-downloads";
 import type { DownloadJob } from "./types";
 import { downloadSourceLabel, downloadTitle } from "./download-display";
 
@@ -33,7 +34,7 @@ export function rowStatus(job: DownloadJob): { kind: "queued" | "downloading" | 
 /** "On <server name>" for a job recorded as queued on a server; nothing otherwise. */
 export function serverNote(job: DownloadJob): string {
   if (job.destination !== "server") return "";
-  return job.server?.trim() ? `On ${job.server.trim()}` : "On the server";
+  return job.server?.trim() && !hostIsThisPhone() ? `On ${job.server.trim()}` : `On ${hostName()}`;
 }
 
 export const jobAlbum = (job: DownloadJob) => job.track.album?.trim() ?? "";
