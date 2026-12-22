@@ -59,7 +59,8 @@ export function indexedDbBackend(factory?: IDBFactory): PlaylistBackend {
   };
   return {
     all: () => run("readonly", (s) => s.getAll() as IDBRequest<GuestPlaylist[]>),
-    put: async (playlist) => void (await run("readwrite", (s) => s.put(playlist))),
+    // Track snapshots arrive as the page's reactive proxies, which IndexedDB cannot clone: store plain data.
+    put: async (playlist) => void (await run("readwrite", (s) => s.put(JSON.parse(JSON.stringify(playlist)) as GuestPlaylist))),
     remove: async (id) => void (await run("readwrite", (s) => s.delete(id))),
   };
 }
@@ -147,9 +148,21 @@ export class GuestPlaylists {
     const created = (await call("create_playlist", { name: playlist.name })) as { playlistId?: string };
     if (!created.playlistId) return null;
     if (playlist.trackIds.length) {
-      await call("add_tracks_to_playlist", { playlistId: created.playlistId, trackIds: playlist.trackIds });
+      try {
+        await call("add_tracks_to_playlist", { playlistId: created.playlistId, trackIds: playlist.trackIds });
+      } catch (failure) {
+        // A guest may not delete on the host, so the empty playlist stays there: say so.
+        throw new HalfSavedPlaylist(playlist.name, { cause: failure });
+      }
     }
     return created.playlistId;
+  }
+}
+
+/** The host made the playlist but refused its tracks. */
+export class HalfSavedPlaylist extends Error {
+  constructor(name: string, options?: ErrorOptions) {
+    super(`The tracks of ${name} could not be saved. An empty playlist named ${name} was left on the host.`, options);
   }
 }
 

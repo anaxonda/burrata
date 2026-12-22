@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
-import { GuestPlaylists, MemoryBackend } from "./guest-playlists";
+import { GuestPlaylists, HalfSavedPlaylist, MemoryBackend, indexedDbBackend } from "./guest-playlists";
 import { allowedFrom, loadMyPermissions, type MyPermissions } from "./my-permissions";
 
 const make = () => {
@@ -88,4 +88,33 @@ describe("my permissions", () => {
   it("loadMyPermissions tolerates a server without the tool", async () => {
     expect(await loadMyPermissions(async () => { throw new Error("x"); })).toBeNull();
   });
+});
+
+describe("indexedDbBackend", () => {
+  it("stores reactive (proxied) track snapshots as plain data", async () => {
+    const stored: unknown[] = [];
+    // Enough of IDBFactory for one put; like the real store it structured-clones what it is given.
+    const request = <T,>(result: () => T) => {
+      const made = { result: undefined as T, error: null as unknown, onsuccess: null as null | (() => void), onerror: null as null | (() => void) };
+      queueMicrotask(() => { try { made.result = result(); made.onsuccess?.(); } catch (error) { made.error = error; made.onerror?.(); } });
+      return made;
+    };
+    const db = { close() {}, transaction: () => ({ objectStore: () => ({ put: (value: unknown) => request(() => { stored.push(structuredClone(value)); }) }) }) };
+    const factory = { open: () => request(() => db) } as unknown as IDBFactory;
+    const track = new Proxy({ id: "a", title: "Song", artist: "Band" }, {});
+    await indexedDbBackend(factory).put({ id: "p", name: "Mine", trackIds: ["a"], tracks: new Proxy([track], {}) as never, updatedAt: 1 });
+    expect(stored).toEqual([{ id: "p", name: "Mine", trackIds: ["a"], tracks: [{ id: "a", title: "Song", artist: "Band" }], updatedAt: 1 }]);
+  });
+});
+
+it("says an empty playlist was left on the host when adding its tracks is refused", async () => {
+  const store = make();
+  const mine = await store.create("Road trip");
+  await store.add(mine.id, ["a"]);
+  const call = async (tool: string) => {
+    if (tool === "create_playlist") return { playlistId: "h1" };
+    throw new Error("refused");
+  };
+  await expect(store.saveToServer(mine.id, call)).rejects.toThrow(HalfSavedPlaylist);
+  await expect(store.saveToServer(mine.id, call)).rejects.toThrow("An empty playlist named Road trip was left on the host");
 });

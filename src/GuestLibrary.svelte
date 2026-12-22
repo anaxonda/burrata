@@ -5,7 +5,7 @@
   import TrackList from "./TrackList.svelte";
   import type { GuestLibraryAccess, Reach } from "./lib/my-permissions";
   import type { Collection, Track } from "./lib/types";
-  import { ADDRESS_CHANGE_NOTE, getGuestPlaylistStore, parseGuestExport, type GuestPlaylists, type ParsedGuestExport } from "./lib/guest-playlists";
+  import { ADDRESS_CHANGE_NOTE, getGuestPlaylistStore, parseGuestExport, type GuestPlaylists, type ParsedGuestExport, HalfSavedPlaylist } from "./lib/guest-playlists";
   import { FIRST_CREATE_HINT, isGuestCollection } from "./lib/guest-collections";
 
   let { access, call, onPlay, onNext, onQueue, playingTrack, bufferingTrack, paused, playbackFailed,
@@ -153,7 +153,11 @@
       const id = await store.saveToServer(selectedPlaylist.id.slice("guest:".length), (tool, args) => playlistTool(tool, args as Record<string, unknown>));
       playlistNotice = id ? `Saved ${selectedPlaylist.name} on the host.` : "Could not save it on the host.";
       if (id) await onPlaylistCreated?.();
-    } catch { playlistNotice = "The host did not allow saving this playlist."; }
+    } catch (failure) {
+      const half = failure instanceof HalfSavedPlaylist;
+      playlistNotice = half ? failure.message : "The host did not allow saving this playlist.";
+      if (half) await onPlaylistCreated?.();
+    }
   }
   async function importMine(file: File | undefined) {
     if (!file) return;
