@@ -512,3 +512,123 @@ integration to run, so no engine red/green or device result is claimed.
 Use focused burrata-engine filters `live_bpm::` and `pcm_tap::`, including
 `rolling_stereo_matches_evaluator_across_partial_blocks_and_resets` and
 `capture_pcm_returns_only_the_requested_latest_generation_window`.
+
+## Agreement between onset features
+
+The baseline is the production path at 6bd573cc, including the display
+lock. The previous 20 pulse-free controls and four free-tempo piano clips
+now count as development. See [problem tracks](beat-problem-tracks.md)
+for the lowest production scores. All live scores use 70 ms matching,
+omit the first five seconds and average over clips, including clips
+without a lock. Wrong/min counts unmatched displayed pulses per scored
+minute. On pulse-free material every displayed pulse counts as wrong.
+
+### GuitarSet baseline before tuning on guitar
+
+GuitarSet (Xi et al., Zenodo 3371780, CC BY 4.0) supplied all 360 mono
+microphone recordings and the JAMS beat_position annotations. I used
+the full clips and resampled to 22.05 kHz. Players 00–03 are development,
+04–05 are held out. This separates players, though musical material is
+shared. The references follow the prescribed beat and can differ from
+the player's expressive timing. No timing offsets were fitted.
+
+| Split | Clips | Production F | F after 15 s | Median / p90 ms | Wrong/min | Silent % |
+|---|---:|---:|---:|---:|---:|---:|
+| Development | 240 | 28.63 | 35.6 | 40 / 275 | 18.3 | 22.1 |
+| Held out | 120 | 25.32 | 31.3 | 32 / 253 | 11.7 | 39.2 |
+| All | 360 | 27.5 | 34.2 | 38 / 273 | 16.1 | 27.8 |
+
+### Development decisions
+
+A second grid driven directly by frequency-max-filtered magnitude
+increases cut the spent controls to 1.4 wrong/min but lost most real
+beats (verified F 16.3, weak F 46.0). A second flux curve restricted to
+attacks near a spectral change brought verified F back to 63.5 and false
+pulses to 0.3/min. Its short 27 ms comparison missed slow legato attacks
+and reduced weak F to 58.0. Allowing 82 ms of attack growth and remembering
+recent spectral peaks recovered weak F to 60.13, but guitar development
+fell from 28.628 to 28.554.
+Relaxing the threshold and extending the support window alone restored
+guitar F but allowed 5.2 wrong pulses/min. The first frozen candidate used both
+fast and slow evidence. It scored 63.3 verified, 90.6 drums and 60.46
+weak. Guitar held-out F was unchanged at 25.315. On the first fresh
+30 pulse-free clips it cut errors from 21.7 to 12.4/min, missing the
+target. Detuned organ still produced 45.6 wrong/min. This failed trial
+is reported separately. Those negatives then became development checks.
+The second verdict uses new seeds, different chord voicing, partial
+weights, noise colour, voice harmonics and piano overtones. No guitar
+holdout recordings or errors were used to tune the gate.
+
+### Agreement rule
+
+The first feature remains log-band flux. The second is flux restricted
+to the vicinity of spectral attacks. For each FFT bin, measure the
+positive rise above 2.25 times the largest of three neighbouring bins in the
+reference. The reference is an exponential average of magnitudes
+ending nine hops (82 ms) earlier, updated with weight 0.015 per hop.
+The delay gives soft notes time to develop. The average addresses the
+interference problem because a partial may disappear at a cancellation
+and still have a substantial recent average. Comparing with just one
+earlier frame mistakes its return for an attack. Mark an attack when
+the sum of these rises exceeds 1.5% of total magnitude. A stricter
+3× threshold with 2.5% minimum reduced weak F to 59.97.
+
+Keep flux within 132 hops (about 1.2 s) of these events, including soft
+notes and subdivisions. All data ends at the poll. Apply the same DP
+and robust period/phase fit to both features, reusing the result if
+the inputs are identical. Require the BPM ratio within 4% of unity and
+circular beat ages within 0.16 cycles. An unsupported grid abstains.
+The existing client hold policy still bridges short gaps. Each FFT runs
+once. Extra state is nine spectra, a running mean and a bounded Boolean
+history. No changes to the whole-track grid or audio callback.
+
+### Reproduction
+
+Use the same production replay and scorer as above. With Python in
+isolated mode, run `scripts/phase/guitarset.py READY_DIRECTORY NEW_DIRECTORY`
+or `scripts/phase/agreement_holdout.py NEW_DIRECTORY` and save stdout
+as JSONL. Feed that JSONL to `phase_eval NEW_DIRECTORY production`, pipe
+through `node scripts/phase/trailing.mjs --gate` and pass the JSONL path
+as the scorer's second argument. Add `--second` to the control generator
+for the final independent set. For GuitarSet, split the JSONL by the
+development and heldout prefixes before candidate replay. Both converters
+write generated identifiers only. No audio is included in the repository.
+
+### Final verdict for 06cce2bd
+
+**Pass.** The final independent set had 40 pulse-free clips and eight
+free-tempo piano clips. All 24 sustained tones remained silent, as did
+all eight wind clips. Two synthetic voices still triggered pulses.
+The guitar holdout and weak synthetic F scores matched production before
+rounding (25.3151885 and 60.0834061 respectively). Guitar accuracy
+remains low. The release goal here was to avoid reducing it. The stop
+rule therefore applied before the chord-phase or main-flux experiments.
+
+| Group | n | F before → after | Wrong/min before → after | Candidate CPU % |
+|---|---:|---:|---:|---:|
+| Verified Beatles | 44 | 63.5 → 63.5 | 25.7 → 25.7 | 0.420 |
+| Clear drums | 24 | 90.6 → 90.6 | 4.4 → 4.4 | 0.446 |
+| Weak synthetic | 24 | 60.08 → 60.08 | 19.9 → 19.9 | 0.453 |
+| Guitar development | 240 | 28.63 → 28.63 | 18.3 → 18.3 | 0.410 |
+| Guitar held out | 120 | 25.32 → 25.32 | 11.7 → 11.7 | 0.436 |
+| Original pulse-free | 6 | — | 0 → 0 | 0.490 |
+| Original rubato | 4 | 0 → 0 | 0 → 0 | 0.518 |
+| Spent pulse-free | 20 | — | 14.1 → 0.3 | 0.505 |
+| First fresh pulse-free, now spent | 30 | — | 21.7 → 1.8 | 0.553 |
+| **Final pulse-free** | **40** | — | **12.1 → 0.6** | **0.539** |
+| Bowed | 8 | — | 8.6 → 0 | 0.562 |
+| Choir | 8 | — | 20.7 → 0 | 0.581 |
+| Organ | 8 | — | 28.0 → 0 | 0.551 |
+| Wind | 8 | — | 0 → 0 | 0.539 |
+| Voice | 8 | — | 3.0 → 3.0 | 0.462 |
+| Free-tempo piano | 8 | 0 → 0 | 0 → 0 | 0.511 |
+
+The final pulse-free set went from 50% to 95% silent. CPU went from
+0.525% to 0.539% of one core on that set, measured as estimator thread
+time in the dev replay with optimization level 2. This excludes key
+analysis, IPC, rendering and tap copies. Fourteen focused tempo tests
+passed and one benchmark was ignored. The sustained-tone regression
+checks both paths on the same signal. The original fit exceeds 0.63
+confidence and the new estimator abstains. Separate assertions cover
+octave disagreement, phase wrap, offbeats, bounded state and batch parity.
+No engine, model or device runs were performed.
