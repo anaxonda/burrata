@@ -31,7 +31,6 @@ export const GUEST_TOOL_LISTS = {
   ACCOUNT_PLAYLIST_TOOLS: ["list_remote_playlists", "get_remote_playlist", "search_remote_playlists"],
   SERVER_DOWNLOAD_TOOLS: ["download_on_server"],
   OPEN_TOOLS: ["get_capabilities", "get_sidebar_layout"],
-  PLAYABLE_READ_TOOLS: ["get_waveform_analysis"],
 } as const satisfies Record<string, readonly string[]>;
 
 /** Tools that need the guest to name the track itself, and the argument that names it. */
@@ -94,7 +93,6 @@ function mayCall(tool: string, args: Record<string, unknown>, perms: GuestSwitch
   if (listed("PLAYLIST_EDIT_TOOLS")) return perms.editPlaylists?.mode !== "none" || (tool === "add_tracks_to_playlist" && perms.savePlaylistsOnServer);
   if (listed("EXPORT_TOOLS")) return perms.exportPlaylists;
   if (listed("SERVER_DOWNLOAD_TOOLS")) return perms.downloadOnServer;
-  if (listed("PLAYABLE_READ_TOOLS")) return perms.searchOnline || sharesSaved || playlists.mode !== "none";
   if (Object.prototype.hasOwnProperty.call(NAMED_TRACK_TOOLS, tool)) return perms.searchOnline && Boolean(args[NAMED_TRACK_TOOLS[tool]!]);
   if (listed("CATALOG_PAGE_TOOLS") || listed("CATALOG_MORE_TOOLS")) {
     return JSON.stringify(args).toLowerCase().includes("spotify") ? spotifySearch : perms.searchOnline;

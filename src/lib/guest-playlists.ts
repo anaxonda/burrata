@@ -151,8 +151,8 @@ export class GuestPlaylists {
     if (!created.playlistId) return null;
     try {
       await call("add_tracks_to_playlist", { playlistId: created.playlistId, trackIds: playlist.trackIds });
-    } catch {
-      throw new HostRefusedTracks(playlist.name, playlist.trackIds.length);
+    } catch (failure) {
+      throw new HostRefusedTracks(playlist.name, playlist.trackIds.length, (failure as { code?: string } | null)?.code === "GUEST_PLAYLIST_LIMIT");
     }
     return created.playlistId;
   }
@@ -160,8 +160,8 @@ export class GuestPlaylists {
 
 /** The host would not take the playlist's tracks, so it saved nothing. */
 export class HostRefusedTracks extends Error {
-  constructor(name: string, tracks: number) {
-    super(`${name} was not saved, and nothing was left on the host.${tracks > 500 ? " A host playlist holds at most 500 tracks." : ""}`);
+  constructor(name: string, tracks: number, full = false) {
+    super(`${name} was not saved, and nothing was left on the host.${full ? " You have already saved 20 playlists there, which is the limit." : tracks > 500 ? " A host playlist holds at most 500 tracks." : ""}`);
   }
 }
 

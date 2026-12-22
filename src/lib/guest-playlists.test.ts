@@ -132,3 +132,14 @@ it("sends every track in one batch and says so when the host takes none", async 
   await expect(store.saveToServer(mine.id, call)).rejects.toThrow("at most 500 tracks");
   expect(calls.slice(0, 2)).toEqual([["create_playlist", { name: "Road trip" }], ["add_tracks_to_playlist", { playlistId: "h1", trackIds: ["a"] }]]);
 });
+
+it("names the host's playlist limit, which the host reports with the tracks", async () => {
+  const store = new GuestPlaylists(new MemoryBackend());
+  const mine = await store.create("One more");
+  await store.add(mine.id, ["a"]);
+  const call = async (tool: string) => {
+    if (tool === "create_playlist") return { playlistId: "h1" };
+    throw Object.assign(new Error("limit"), { code: "GUEST_PLAYLIST_LIMIT" });
+  };
+  await expect(store.saveToServer(mine.id, call)).rejects.toThrow("already saved 20 playlists there");
+});
