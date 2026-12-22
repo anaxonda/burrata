@@ -12401,7 +12401,9 @@ describe("native playback frontend", () => {
     expect(rows()[1]?.dataset.queueOrigin).toBe("userQueued");
     expect(pages.textContent).toContain("Tracks 18701–18750 of 19736");
     const seek = document.querySelector<HTMLInputElement>('[aria-label="Playback position"]')!;
-    expect(seek.value).toBe("15");
+    // Playing, so the bar runs on from the reported 15 s, for one second at most.
+    expect(Math.floor(Number(seek.value))).toBeGreaterThanOrEqual(15);
+    expect(Number(seek.value)).toBeLessThanOrEqual(16);
     const grip = rows()[1]!.querySelector<HTMLButtonElement>(".queue-drag-select")!;
     grip.click();
     emitNative({ ...initial, revision: 102, position: 16 });

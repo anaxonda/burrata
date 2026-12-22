@@ -123,24 +123,25 @@ it.each(["keyboard", "pointer"])("discards a pending %s seek when the queue occu
   }
 });
 
-it("animates between playback reports without issuing seeks", async () => {
-  const frames: FrameRequestCallback[] = [];
-  vi.stubGlobal("requestAnimationFrame", vi.fn((callback: FrameRequestCallback) => { frames.push(callback); return frames.length; }));
-  vi.stubGlobal("cancelAnimationFrame", vi.fn());
-  const clock = vi.spyOn(performance, "now").mockReturnValue(1000);
+it("animates between playback reports ten times a second, without issuing seeks or a frame loop", async () => {
+  vi.useFakeTimers();
+  const frame = vi.spyOn(globalThis, "requestAnimationFrame");
   const onSeek = vi.fn();
   try {
-    instance = mount(SeekSlider, { target: document.body, props: { position: 10, duration: 100, playing: true, disabled: false, onSeek } });
+    instance = mount(SeekSlider, { target: document.body, props: { position: 10, duration: 200, playing: true, disabled: false, onSeek } });
     await tick();
-    frames.shift()!(1250);
-    await tick();
-    expect(Number(document.querySelector("input")!.value)).toBeCloseTo(10.25);
-    frames.shift()!(5000);
-    await tick();
-    expect(Number(document.querySelector("input")!.value)).toBe(11);
-    expect(frames).toHaveLength(0);
+    const value = () => Number(document.querySelector("input")!.value);
+    vi.advanceTimersByTime(99); await tick();
+    expect(value()).toBe(10);
+    vi.advanceTimersByTime(201); await tick();
+    expect(value()).toBeCloseTo(10.3);
+    // Reports stopped: it runs on for one second at most, then no timer is left.
+    vi.advanceTimersByTime(5000); await tick();
+    expect(value()).toBe(11);
+    expect(vi.getTimerCount()).toBe(0);
+    expect(frame).not.toHaveBeenCalled();
     expect(onSeek).not.toHaveBeenCalled();
-  } finally { await unmount(instance); instance = undefined as never; clock.mockRestore(); vi.unstubAllGlobals(); }
+  } finally { await unmount(instance); instance = undefined as never; frame.mockRestore(); vi.useRealTimers(); }
 });
 it("offers a bookmark at the right-clicked time and seeks from bookmark markers", async () => {
   const onSeek = vi.fn(), onBookmarkRequest = vi.fn();
