@@ -13,6 +13,7 @@ use std::{
         atomic::{AtomicU64, Ordering},
         mpsc as std_mpsc, Arc, Mutex,
     },
+    time::{Duration, Instant},
 };
 use tokio::sync::mpsc;
 
@@ -34,6 +35,8 @@ const WORKER_RESPONSE_TIMEOUT: std::time::Duration = std::time::Duration::from_s
 const VERIFIED_END_DELIVERY_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(2);
 
 struct SampleBatch {
+    /// When the output callback handed over the batch's final sample.
+    pulled_at: Instant,
     recycle: Option<std_mpsc::SyncSender<Vec<f32>>>,
     generation: u64,
     sample_rate: u32,
@@ -79,6 +82,7 @@ struct CaptureRequest {
 }
 
 struct CaptureSnapshot {
+    end_pulled_at: Option<Instant>,
     sample_rate: u32,
     channels: u16,
     samples: Vec<f32>,
@@ -264,6 +268,7 @@ impl PcmTap {
             let mut sample_rate = 0u32;
             let mut channels = 0u16;
             let mut ring = VecDeque::<f32>::new();
+            let mut pulls = PullTimes::default();
             let mut playback_end_position_seconds = None;
             let mut waveform = WaveformState::default();
             loop {
@@ -271,7 +276,7 @@ impl PcmTap {
                     batch = sample_rx.recv() => match batch {
                         Some(batch) => process_batch(
                             &mut generation, &mut sample_rate, &mut channels, &mut ring,
-                            &mut playback_end_position_seconds, &mut waveform, &subscribers, batch,
+                            &mut pulls, &mut playback_end_position_seconds, &mut waveform, &subscribers, batch,
                         ),
                         None if capture_rx.is_closed() => break,
                         None => {},
@@ -284,7 +289,7 @@ impl PcmTap {
                             while let Ok(batch) = sample_rx.try_recv() {
                                 process_batch(
                                     &mut generation, &mut sample_rate, &mut channels, &mut ring,
-                                    &mut playback_end_position_seconds, &mut waveform, &subscribers, batch,
+                                    &mut pulls, &mut playback_end_position_seconds, &mut waveform, &subscribers, batch,
                                 );
                             }
                             let result = if request.generation != generation.unwrap_or(u64::MAX) {
@@ -297,6 +302,10 @@ impl PcmTap {
                                     &ring,
                                     playback_end_position_seconds,
                                 )
+                                .map(|snapshot| CaptureSnapshot {
+                                    end_pulled_at: pulls.nominal_end(sample_rate, channels),
+                                    ..snapshot
+                                })
                             };
                             let _ = request.response.send(result);
                         }
@@ -308,7 +317,7 @@ impl PcmTap {
                             while let Ok(batch) = sample_rx.try_recv() {
                                 process_batch(
                                     &mut generation, &mut sample_rate, &mut channels, &mut ring,
-                                    &mut playback_end_position_seconds, &mut waveform, &subscribers, batch,
+                                    &mut pulls, &mut playback_end_position_seconds, &mut waveform, &subscribers, batch,
                                 );
                             }
                             let result = snapshot_waveform(&waveform, requested, start_seconds, duration_seconds, bin_count);
@@ -320,7 +329,7 @@ impl PcmTap {
                             while let Ok(batch) = sample_rx.try_recv() {
                                 process_batch(
                                     &mut generation, &mut sample_rate, &mut channels, &mut ring,
-                                    &mut playback_end_position_seconds, &mut waveform, &subscribers, batch,
+                                    &mut pulls, &mut playback_end_position_seconds, &mut waveform, &subscribers, batch,
                                 );
                             }
                             if !duration_seconds.is_finite() || duration_seconds <= 0.0 || duration_seconds > MAX_WAVEFORM_BINS as f64 / WAVEFORM_BINS_PER_SECOND as f64 {
@@ -579,6 +588,27 @@ impl PcmTap {
         Ok((snapshot.sample_rate, snapshot.channels, snapshot.samples))
     }
 
+    /// [`Self::capture_pcm`] plus when its final sample is due on the output
+    /// callback's clock. The callback takes a whole device buffer at once, so
+    /// that moment can be later than now; delay measurement lines the
+    /// reference up with the microphone by it.
+    pub(crate) fn capture_pcm_timed(
+        &self,
+        generation: u64,
+        seconds: f64,
+    ) -> Result<(u32, u16, Vec<f32>, Instant), String> {
+        let snapshot = self.request_snapshot(generation, seconds)?;
+        let end = snapshot
+            .end_pulled_at
+            .ok_or("Playback changed during the measurement — try again")?;
+        Ok((
+            snapshot.sample_rate,
+            snapshot.channels,
+            snapshot.samples,
+            end,
+        ))
+    }
+
     /// Write the latest requested portion of audible PCM as a 16-bit WAV.
     /// This method waits for the tap worker and must only be called from a
     /// background worker, never from the audio callback.
@@ -674,16 +704,35 @@ impl PcmTapWriter {
     }
 
     pub fn push_with_position(&mut self, sample: f32, playback_end_position_seconds: Option<f64>) {
+        self.append(sample, playback_end_position_seconds, None);
+    }
+
+    #[cfg(test)]
+    pub(crate) fn push_at(&mut self, sample: f32, pulled_at: Instant) {
+        self.append(sample, None, Some(pulled_at));
+    }
+
+    #[inline]
+    fn append(
+        &mut self,
+        sample: f32,
+        playback_end_position_seconds: Option<f64>,
+        pulled_at: Option<Instant>,
+    ) {
         self.pending
             .push(if sample.is_finite() { sample } else { 0.0 });
         self.pending_playback_end_position_seconds = playback_end_position_seconds
             .filter(|position| position.is_finite() && *position >= 0.0);
         if self.pending.len() >= CHUNK_SAMPLES && self.pending.len() % self.channels as usize == 0 {
-            self.flush();
+            self.flush_at(pulled_at);
         }
     }
 
     fn flush(&mut self) {
+        self.flush_at(None);
+    }
+
+    fn flush_at(&mut self, pulled_at: Option<Instant>) {
         if self.pending.is_empty() {
             return;
         }
@@ -699,6 +748,7 @@ impl PcmTapWriter {
         if self
             .sender
             .try_send(SampleBatch {
+                pulled_at: pulled_at.unwrap_or_else(Instant::now),
                 recycle: Some(self.pool.sender.clone()),
                 generation: self.generation,
                 sample_rate: self.sample_rate,
@@ -722,11 +772,75 @@ impl Drop for PcmTapWriter {
     }
 }
 
+/// Arrival time of every batch still (partly) in the ring.
+#[derive(Default)]
+struct PullTimes {
+    /// (samples received up to the end of the batch, arrival)
+    batches: VecDeque<(u64, Instant)>,
+    received: u64,
+}
+
+impl PullTimes {
+    fn clear(&mut self) {
+        self.batches.clear();
+    }
+
+    fn push(&mut self, samples: usize, pulled_at: Instant, retained: usize) {
+        self.received += samples as u64;
+        self.batches.push_back((self.received, pulled_at));
+        let oldest = self.received.saturating_sub(retained as u64);
+        while self.batches.front().is_some_and(|(end, _)| *end <= oldest) {
+            self.batches.pop_front();
+        }
+    }
+
+    /// When the newest sample is due, on a clock that advances with the audio.
+    /// The first batch of each device-buffer burst arrives when the callback
+    /// runs; the rest follow at once, far ahead of their own time. `None` when
+    /// the bursts disagree (a pause or stall inside the window).
+    fn nominal_end(&self, sample_rate: u32, channels: u16) -> Option<Instant> {
+        let per_second = f64::from(sample_rate) * f64::from(channels);
+        let &(_, origin) = self.batches.front()?;
+        if per_second <= 0.0 {
+            return None;
+        }
+        // Arrival minus stream time: the callback clock's offset.
+        let offsets: Vec<f64> = self
+            .batches
+            .iter()
+            .map(|(end, at)| {
+                at.saturating_duration_since(origin).as_secs_f64() - *end as f64 / per_second
+            })
+            .collect();
+        let mut starts: Vec<f64> = offsets
+            .windows(2)
+            .filter(|pair| pair[1] - pair[0] > 0.002)
+            .map(|pair| pair[1])
+            .collect();
+        if starts.is_empty() {
+            starts.clone_from(&offsets);
+        }
+        starts.sort_by(f64::total_cmp);
+        let offset = starts[starts.len() / 2];
+        let close = starts.iter().filter(|v| (*v - offset).abs() < 0.1).count();
+        if close * 10 < starts.len() * 7 {
+            return None;
+        }
+        let end = offset + self.batches.back()?.0 as f64 / per_second;
+        if end >= 0.0 {
+            origin.checked_add(Duration::from_secs_f64(end))
+        } else {
+            origin.checked_sub(Duration::from_secs_f64(-end))
+        }
+    }
+}
+
 fn append_batch(
     generation: &mut Option<u64>,
     sample_rate: &mut u32,
     channels: &mut u16,
     ring: &mut VecDeque<f32>,
+    pulls: &mut PullTimes,
     playback_end_position_seconds: &mut Option<f64>,
     batch: SampleBatch,
 ) {
@@ -741,6 +855,7 @@ fn append_batch(
         *sample_rate = batch.sample_rate;
         *channels = batch.channels;
         ring.clear();
+        pulls.clear();
         *playback_end_position_seconds = None;
     }
     let batch_duration =
@@ -755,11 +870,13 @@ fn append_batch(
             // A dropped batch, seek, or source discontinuity invalidates the
             // retained window as a timing anchor.
             ring.clear();
+            pulls.clear();
         }
     } else if playback_end_position_seconds.is_some()
         != batch.playback_end_position_seconds.is_some()
     {
         ring.clear();
+        pulls.clear();
     }
     let limit = (*sample_rate as usize)
         .saturating_mul(*channels as usize)
@@ -768,6 +885,7 @@ fn append_batch(
     while ring.len() > limit {
         ring.pop_front();
     }
+    pulls.push(batch.samples.len(), batch.pulled_at, ring.len());
     *playback_end_position_seconds = batch.playback_end_position_seconds;
 }
 
@@ -776,6 +894,7 @@ fn process_batch(
     sample_rate: &mut u32,
     channels: &mut u16,
     ring: &mut VecDeque<f32>,
+    pulls: &mut PullTimes,
     playback_end_position_seconds: &mut Option<f64>,
     waveform: &mut WaveformState,
     subscribers: &Arc<Mutex<HashMap<u64, TapSubscriber>>>,
@@ -788,6 +907,7 @@ fn process_batch(
         sample_rate,
         channels,
         ring,
+        pulls,
         playback_end_position_seconds,
         batch,
     );
@@ -1212,6 +1332,7 @@ fn capture_snapshot(
         channels,
         samples,
         playback_end_position_seconds,
+        end_pulled_at: None,
     })
 }
 
@@ -1258,6 +1379,25 @@ mod tests {
     use std::time::Duration;
 
     #[test]
+    fn a_stall_inside_the_window_leaves_no_timing_anchor() {
+        let origin = Instant::now();
+        let bursts = |stall: f64| {
+            let mut pulls = PullTimes::default();
+            for burst in 0..10 {
+                let at = burst as f64 * 0.4 + if burst >= 5 { stall } else { 0.0 };
+                for _ in 0..4 {
+                    pulls.push(100, origin + Duration::from_secs_f64(at), 4000);
+                }
+            }
+            pulls.nominal_end(1000, 1)
+        };
+        // The last burst, at 3.6 s, is due until 4.0 s.
+        let end = bursts(0.0).unwrap().duration_since(origin).as_secs_f64();
+        assert!((end - 3.9).abs() < 0.11, "{end}");
+        assert_eq!(bursts(3.0), None);
+    }
+
+    #[test]
     fn blocked_analysis_worker_drops_batches_without_growing_callback_buffers() {
         let (sender, _receiver) = mpsc::channel(CHANNEL_BATCHES);
         let capacity = CHUNK_SAMPLES;
@@ -1288,6 +1428,7 @@ mod tests {
     ) -> SampleBatch {
         let frames = (duration * f64::from(sample_rate)).round() as usize;
         SampleBatch {
+            pulled_at: Instant::now(),
             recycle: None,
             generation,
             sample_rate,
@@ -1569,6 +1710,7 @@ mod tests {
                     &mut rate,
                     &mut channels,
                     &mut ring,
+                    &mut PullTimes::default(),
                     &mut end,
                     batch,
                 );
@@ -1595,8 +1737,10 @@ mod tests {
             &mut sample_rate,
             &mut channels,
             &mut ring,
+            &mut PullTimes::default(),
             &mut playback_end,
             SampleBatch {
+                pulled_at: Instant::now(),
                 recycle: None,
                 generation: 4,
                 sample_rate: 10,
@@ -1611,8 +1755,10 @@ mod tests {
             &mut sample_rate,
             &mut channels,
             &mut ring,
+            &mut PullTimes::default(),
             &mut playback_end,
             SampleBatch {
+                pulled_at: Instant::now(),
                 recycle: None,
                 generation: 4,
                 sample_rate: 10,
@@ -1634,8 +1780,10 @@ mod tests {
             &mut sample_rate,
             &mut channels,
             &mut ring,
+            &mut PullTimes::default(),
             &mut playback_end,
             SampleBatch {
+                pulled_at: Instant::now(),
                 recycle: None,
                 generation: 4,
                 sample_rate: 10,
