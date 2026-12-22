@@ -199,6 +199,34 @@ class PlatformScan(unittest.TestCase):
             }
             """), [])
 
+    def test_linux_test_gate_and_braced_import_suppress(self):
+        for gate in ('#[cfg(all(test, target_os = "linux"))]', '#[cfg(target_os = "linux")]'):
+            self.assertEqual(self.findings(gate + """
+#[test]
+fn t() {
+    use std::{fs, os::unix::fs::symlink};
+    let _ = std::fs::Permissions::from_mode(0o700);
+}
+"""), [])
+        for gate in ('#[cfg(all(test, target_os = "windows"))]', "#[cfg(test)]"):
+            self.assertEqual(len(self.findings(gate + """
+#[test]
+fn t() {
+    use std::{fs, os::unix::fs::symlink};
+}
+""")), 1)
+        # A gate on a neighbouring function must not cover this one.
+        self.assertEqual(len(self.findings("""\
+            #[cfg(target_os = "linux")]
+            #[test]
+            fn gated() {
+            }
+            #[test]
+            fn open() {
+                use std::{fs, os::unix::fs::symlink};
+            }
+            """)), 1)
+
     def test_cfg_unix_gate_suppresses(self):
         self.assertEqual(self.findings("""\
             #[cfg(unix)]

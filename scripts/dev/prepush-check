@@ -567,7 +567,7 @@ PLATFORM_RULES = [
     (re.compile(r"""Command::new\(\s*"(?:sh|/bin/sh|bash|/bin/bash|true|false|sleep|cat)"\s*\)"""), "spawns a Unix-only program; gate with #[cfg(unix)]"),
 ]
 PATH_SEPARATOR = re.compile(r"""(?:split|join)\(\s*(?:':'|":")\s*\)""")
-GATE = re.compile(r"""cfg\(\s*(?:unix|target_family\s*=\s*"unix"|target_os\s*=\s*"(?:linux|macos)"|any\(unix|all\([^)]*\bunix\b)""")
+GATE = re.compile(r"""cfg\(\s*(?:unix|target_family\s*=\s*"unix"|target_os\s*=\s*"(?:linux|macos)"|any\(unix|all\([^)]*(?:\bunix\b|target_os\s*=\s*"(?:linux|macos)"))""")
 
 
 def unix_gated(lines, index):
@@ -589,7 +589,8 @@ def unix_gated(lines, index):
         if j != index:
             depth += text.count("}") - text.count("{")
         else:
-            depth += text.count("}")
+            # `use std::{a, b};` opens and closes on this line: no net change
+            depth += max(0, text.count("}") - text.count("{"))
         if depth < 0:
             depth = 0
             k = j - 1
