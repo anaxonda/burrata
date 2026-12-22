@@ -345,3 +345,49 @@ this comparison is exploratory. Independent confirmation is needed.
 | grid confidence | 0.7 | 97.2 | 60.5 | 80.9 | 18.7 |
 | grid confidence | 0.75 | 97.2 | 60.5 | 77.2 | 18.7 |
 | grid confidence | 0.8 | 97.2 | 58.3 | 64.4 | 0.0 |
+
+## Final trailing-grid experiment
+
+**Evaluator only (795639f5).** Every setting met the F and CPU targets on
+groups with beat labels. For the pulse-free group F is undefined, so the
+no-regression rule was applied to the percentage of clips correctly left
+silent. This fell from 100% to 33–50% across all nine settings. Production
+playback remains unchanged.
+
+The lowest CPU setting within two verified F points of the best was 12 s
+of history and 3 s between polls. Each run starts at 6 s, decimates new
+22.05 kHz mono PCM once, caches spectral levels, and recomputes flux
+normalization, tempo and DP on the current window. With grid confidence
+at least 0.60, use the median pairwise slope and median intercept over
+the last seven seconds of cleaned beats. Otherwise try the existing live
+estimator on up to 12 s. The normal lock and display clock run at zero
+device delay. Only the replay bypasses the eight-second analysis minimum.
+
+Verified columns cover 44 excerpts. Lock and first pulse are median seconds
+among successful clips. CPU is aggregate thread time across all 128 clips
+as percent of one core, excluding playback, key detection and UI. Drums
+and weak are F on the two 24-clip groups. False is wrong pulses/min on six
+pulse-free clips. No jumps exceeded 0.12 cycles per 5 ms in any replay.
+
+| Window/poll (s) | F | F15 | med | p90 | bias | off | exact | octave | wrong/min | PPM | first | lock | drums | weak | false | CPU % |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| current | 27.4 | 28.8 | 77 | 216 | -4 | 14.3 | 56.8 | 68.2 | 33.5 | 62.2 | 12.5 | 12 | 74.2 | 61.3 | 0.0 | 0.065 |
+| 12/2 | 73.0 | 73.4 | 29 | 246 | -3 | 12.8 | 75.0 | 86.4 | 33.8 | 125.0 | 6.3 | 6.0 | 96.3 | 67.8 | 58.9 | 0.394 |
+| 12/3 | 71.9 | 72.6 | 32 | 265 | -2 | 13.3 | 75.0 | 86.4 | 36.0 | 126.1 | 6.3 | 6.0 | 96.3 | 67.3 | 70.2 | 0.307 |
+| 12/6 | 63.0 | 62.9 | 44 | 248 | -5 | 14.3 | 75.0 | 88.6 | 46.6 | 125.6 | 6.3 | 6.0 | 96.1 | 68.1 | 58.9 | 0.209 |
+| 20/2 | 72.9 | 73.2 | 29 | 273 | -2 | 14.2 | 75.0 | 90.9 | 35.4 | 126.5 | 6.3 | 6.0 | 96.3 | 67.5 | 42.0 | 0.58 |
+| 20/3 | 72.4 | 73.2 | 31 | 263 | -2 | 13.9 | 75.0 | 90.9 | 35.9 | 127.1 | 6.3 | 6.0 | 96.3 | 67.7 | 54.4 | 0.425 |
+| 20/6 | 65.0 | 65.3 | 42 | 250 | -3 | 13.3 | 75.0 | 90.9 | 44.6 | 126.4 | 6.3 | 6.0 | 96.1 | 66.6 | 39.8 | 0.271 |
+| 30/2 | 72.4 | 72.6 | 29 | 272 | -2 | 14.3 | 72.7 | 88.6 | 36.2 | 126.9 | 6.3 | 6.0 | 96.3 | 67.2 | 40.0 | 0.755 |
+| 30/3 | 71.9 | 72.6 | 31 | 261 | -2 | 13.3 | 75.0 | 90.9 | 36.3 | 127.0 | 6.3 | 6.0 | 96.3 | 66.9 | 56.2 | 0.537 |
+| 30/6 | 64.9 | 65.1 | 42 | 250 | -3 | 12.7 | 75.0 | 90.9 | 45.2 | 127.2 | 6.3 | 6.0 | 96.1 | 66.7 | 37.8 | 0.329 |
+
+At 12/3, verified F gained 44.5 points, but p90 rose 49 ms. A short
+window could start a lock that persisted through later abstentions.
+Four of six pulse-free clips started a pulse, versus none before. The four
+rubato clips also went from zero to 51.8 wrong pulses/min. No trained
+models ran. To reproduce, use phase_eval with --features phase-eval and
+arguments CACHE/tmp/root trailing on CACHE/tmp/ours.in. Pipe the JSONL
+through scripts/phase/trailing.mjs with Node 22, then through
+scripts/phase/score_trailing.py CACHE/scripts with the shared scoring
+environment to get all columns by group. CACHE here is beat-model-eval.
