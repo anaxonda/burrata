@@ -17,7 +17,7 @@
   import { limitToGuest } from "./lib/guest-track-actions";
   import type { MenuIconName } from "./lib/menu-icon";
   import type { MenuAnchorRect } from "./lib/menu-geometry";
-  let { group = false, track, onClose, onShare, shareLabel = "Share on Soulseek", onPlay, onNext, onQueue, onPlaylist, onFavorite, onDownload, onLocate, onUpgrade: _onUpgrade, onDetails, onCheckChapters, onShowRecordingCredits, onAddNote, catalogAlternatives = [], onSelect, onRemove, onRemoveFromPlaylist, onRemoveFromQueue, onRemoveFromHistory, contexts = [], onRadio, onMoreInfo, onOpenMpv, queueOnly = false, onGoToAlbum, onArtist, onSearchYouTube, onOpenSource, albumActionLabel = "Go to album", onGoToAlbumUnavailable = false, radioBusy = false, anchor = null, anchorRect = null, playerHeight = 90, videoDescription, moreActions = [], menuClass = "track-menu" }: {
+  let { group = false, track, onClose, onShare, shareLabel = "Share on Soulseek", onPlay, onNext, onQueue, onPlaylist, onFavorite, onDownload, onLocate, onUpgrade: _onUpgrade, onDetails, onCheckChapters, onShowRecordingCredits, onAddNote, catalogAlternatives = [], onSelect, onRemove, onRemoveFromPlaylist, onRemoveFromQueue, onRemoveFromHistory, contexts = [], onRadio, onMoreInfo, onOpenMpv, queueOnly = false, onGoToAlbum, onArtist, onSearchYouTube, onOpenSource, albumActionLabel = "Go to album", onGoToAlbumUnavailable = false, radioBusy = false, downloadedList = false, anchor = null, anchorRect = null, playerHeight = 90, videoDescription, moreActions = [], menuClass = "track-menu" }: {
     /** Description text a search result carries; otherwise the track's own saved YouTube description is used. */
     videoDescription?: string;
     /** Context-specific rows after the canonical groups (queue: move up/down, clear below, chapters...). Same sheet rows in both layouts. */
@@ -37,6 +37,7 @@
     /** "Remove all occurrences of this recording" (collections). */
     onRemove?: () => void;
     /** Context-only removals: the per-context override slot of the track table. */
+    downloadedList?: boolean;
     onRemoveFromPlaylist?: () => void; onRemoveFromQueue?: () => void; onRemoveFromHistory?: () => void;
     /** Which context-only entries apply; inferred from the remove handlers when empty. */
     contexts?: readonly string[];
@@ -109,7 +110,9 @@
     return guest ? limitToGuest(h, webDevice.allowed) : h;
   });
   const activeContexts = $derived([...contexts, ...(onRemoveFromPlaylist ? ["playlist"] : []), ...(onRemoveFromQueue ? ["queue"] : []), ...(onRemoveFromHistory ? ["history"] : []), ...(onRemove ? ["collection"] : [])]);
-  const groups = $derived(buildActionGroups("track", handlers, { contexts: activeContexts, hideDisabled: queueOnly || guest }));
+  // In the Downloaded tracks list, a file that is there has nothing left to download.
+  const omit = $derived(downloadedList && track.localAvailability === "available" ? ["download"] : []);
+  const groups = $derived(buildActionGroups("track", handlers, { contexts: activeContexts, hideDisabled: queueOnly || guest, omit }));
 </script>
 {#if showDescription && description}<VideoDescriptionDialog title={track.title} text={description} {onClose} />{:else}
 <ActionSheet class={menuClass} label={`Actions for ${track.title}`} title={track.title} subtitle={track.artist || undefined} closeLabel="Close track actions" {anchor} {anchorRect} {playerHeight} {groups} {onClose}>
