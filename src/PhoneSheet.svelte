@@ -36,8 +36,11 @@
 </dialog>
 
 <style>
-  .phone-sheet.expandable[open] { height: 50dvh; max-height: 50dvh; transition: height 160ms ease; }
-  .phone-sheet.expandable.tall[open] { height: 90dvh; max-height: 90dvh; }
+  /* Half height only where half is usable; a short (landscape) screen gives the sheet all of it, like any menu. */
+  @media (min-height: 481px) {
+    .phone-sheet.expandable[open] { height: 50dvh; max-height: 50dvh; transition: height 160ms ease; }
+    .phone-sheet.expandable.tall[open] { height: 90dvh; max-height: 90dvh; }
+  }
   .sheet-handle { flex: none; align-self: center; width: 100%; height: 24px; margin: 0; padding: 0; background: transparent; border: 0; touch-action: none; position: relative; }
   .sheet-handle::after { content: ""; position: absolute; left: 50%; top: 9px; width: 40px; height: 5px; margin-left: -20px; border-radius: 3px; background: var(--muted); opacity: .6; }
   .phone-sheet-title { display: flex; align-items: center; gap: 8px; margin-bottom: 4px; }
@@ -58,6 +61,7 @@
       radial-gradient(farthest-side at 50% 0, rgba(0,0,0,.45), transparent) 0 0 / 100% 9px no-repeat scroll,
       radial-gradient(farthest-side at 50% 100%, rgba(0,0,0,.45), transparent) 0 100% / 100% 9px no-repeat scroll; }
     .phone-sheet[open] { padding-top: 8px; }
+    .sheet-handle { display: none; }
   }
   .phone-sheet-list :global(.sheet-group) { display: grid; padding: 4px 0; border-top: 1px solid var(--line); }
   .phone-sheet-list :global(.sheet-group:first-child) { border-top: 0; }
