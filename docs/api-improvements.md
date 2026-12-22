@@ -11,6 +11,7 @@ After moving an item to Done, check for duplicate or outdated copies.
 Format: `- [area] problem → proposed fix (found by, date)`
 
 ## Open
+- [playback] `get_live_playback_estimates` returns null for insufficient captured audio, a busy worker and a completed analysis with no estimate → expose optional status so clients can distinguish a skipped poll from a musical abstention (Codex, 2026-12-21).
 - [sharing] `get_server_visibility` returns a missing LAN address without distinguishing unsupported virtual adapters from disconnection → expose an optional reason when the host can determine it (Codex, 2026-12-21).
 - [sharing] An open QR view has no notification when the desktop changes LAN address and its invitation expires → publish a share address change event so clients can discard stale links and offer a fresh code (Codex, 2026-12-21).
 - [playback] A queued preview hides whether whole-track analysis stopped or is still running. Expose optional analysis state and compressed bytes read in `get_playback_waveform` for bandwidth and coverage checks (Codex, 2026-12-21).

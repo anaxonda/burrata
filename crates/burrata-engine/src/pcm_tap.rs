@@ -81,12 +81,16 @@ struct CaptureRequest {
     response: std_mpsc::SyncSender<Result<CaptureSnapshot, String>>,
 }
 
-struct CaptureSnapshot {
+pub(crate) struct CaptureSnapshot {
+    // The worker's cumulative interleaved sample count and ring reset
+    // serial are valid even when playback has no song timestamp.
+    pub received: u64,
+    pub segment: u64,
     end_pulled_at: Option<Instant>,
-    sample_rate: u32,
-    channels: u16,
-    samples: Vec<f32>,
-    playback_end_position_seconds: Option<f64>,
+    pub sample_rate: u32,
+    pub channels: u16,
+    pub samples: Vec<f32>,
+    pub playback_end_position_seconds: Option<f64>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -235,6 +239,7 @@ pub struct PcmCaptureTiming {
 /// A generation-scoped tap fed by samples at the moment the output consumes
 /// them. It retains at most twelve seconds of interleaved PCM in a worker task.
 pub struct PcmTap {
+    pub(crate) rolling_bpm: Mutex<crate::live_bpm::RollingBpm>,
     pub(crate) ahead: crate::stream_ahead::Slots,
     samples: mpsc::Sender<SampleBatch>,
     captures: mpsc::UnboundedSender<CaptureRequest>,
@@ -252,6 +257,7 @@ impl PcmTap {
         let (request_tx, mut request_rx) = mpsc::unbounded_channel::<WorkerRequest>();
         let subscribers = Arc::new(Mutex::new(HashMap::<u64, TapSubscriber>::new()));
         let tap = Arc::new(Self {
+            rolling_bpm: Mutex::default(),
             ahead: Default::default(),
             samples: sample_tx,
             captures: capture_tx,
@@ -303,6 +309,8 @@ impl PcmTap {
                                     playback_end_position_seconds,
                                 )
                                 .map(|snapshot| CaptureSnapshot {
+                                    received: pulls.received,
+                                    segment: pulls.segment,
                                     end_pulled_at: pulls.nominal_end(sample_rate, channels),
                                     ..snapshot
                                 })
@@ -588,21 +596,6 @@ impl PcmTap {
         Ok((snapshot.sample_rate, snapshot.channels, snapshot.samples))
     }
 
-    /// Keep the consumed-song timestamp paired with this exact worker snapshot.
-    pub(crate) fn capture_positioned_pcm(
-        &self,
-        generation: u64,
-        seconds: f64,
-    ) -> Result<(u32, u16, Vec<f32>, Option<f64>), String> {
-        let s = self.request_snapshot(generation, seconds)?;
-        Ok((
-            s.sample_rate,
-            s.channels,
-            s.samples,
-            s.playback_end_position_seconds,
-        ))
-    }
-
     /// [`Self::capture_pcm`] plus when its final sample is due on the output
     /// callback's clock. The callback takes a whole device buffer at once, so
     /// that moment can be later than now; delay measurement lines the
@@ -658,7 +651,12 @@ impl PcmTap {
         Ok(timing)
     }
 
-    fn request_snapshot(&self, generation: u64, seconds: f64) -> Result<CaptureSnapshot, String> {
+    /// Read samples and the corresponding consumed position atomically on the tap worker.
+    pub(crate) fn request_snapshot(
+        &self,
+        generation: u64,
+        seconds: f64,
+    ) -> Result<CaptureSnapshot, String> {
         if !seconds.is_finite() || seconds <= 0.0 || seconds > WINDOW_SECONDS as f64 {
             return Err(
                 "PCM capture duration must be greater than zero and at most twelve seconds".into(),
@@ -793,10 +791,12 @@ struct PullTimes {
     /// (samples received up to the end of the batch, arrival)
     batches: VecDeque<(u64, Instant)>,
     received: u64,
+    segment: u64,
 }
 
 impl PullTimes {
     fn clear(&mut self) {
+        self.segment += 1;
         self.batches.clear();
     }
 
@@ -1343,6 +1343,8 @@ fn capture_snapshot(
     let count = wanted.min(ring.len());
     let samples = ring.iter().skip(ring.len() - count).copied().collect();
     Ok(CaptureSnapshot {
+        received: 0,
+        segment: 0,
         sample_rate,
         channels,
         samples,
@@ -1825,11 +1827,12 @@ mod tests {
         drop(writer);
         tokio::time::sleep(Duration::from_millis(20)).await;
 
-        let (sample_rate, channels, samples, end) = tap.capture_positioned_pcm(17, 10.0).unwrap();
-        assert_eq!(end, Some(12.));
-        assert_eq!((sample_rate, channels), (100, 2));
-        assert_eq!(samples.len(), 2000);
-        assert!((samples[0] - 400.0 / 2400.0).abs() < f32::EPSILON * 4.0);
+        let snapshot = tap.request_snapshot(17, 10.0).unwrap();
+        assert_eq!(snapshot.received, 2400);
+        assert_eq!(snapshot.playback_end_position_seconds, Some(12.));
+        assert_eq!((snapshot.sample_rate, snapshot.channels), (100, 2));
+        assert_eq!(snapshot.samples.len(), 2000);
+        assert!((snapshot.samples[0] - 400.0 / 2400.0).abs() < f32::EPSILON * 4.0);
         assert!(tap.capture_pcm(16, 10.0).is_err());
         let (_, _, long_window) = tap.capture_pcm(17, 11.0).unwrap();
         assert_eq!(long_window.len(), 2200);

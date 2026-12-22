@@ -2793,6 +2793,9 @@ pub struct PlaybackBackupCheckpoint {
 #[derive(Clone, Debug, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct LiveBpmPlaybackEstimate {
+    /// False when only the legacy tempo fallback returned a value.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub trailing_grid: Option<bool>,
     /// Song position of the last consumed sample before device compensation.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub window_end_seconds: Option<f64>,
@@ -4779,28 +4782,52 @@ impl PlaybackService {
             (state.generation, state.seek_serial, track.id.clone())
         };
         let tap = self.inner.output.tap();
-        if tap.available_seconds(generation) < crate::live_bpm::LIVE_BPM_WINDOW_SECONDS as f64 {
+        if tap.available_seconds(generation) < 8.0 {
             return Ok(None);
         }
         let Some(worker_permit) = crate::live_analysis_gate::try_acquire() else {
             return Ok(None);
         };
 
+        let analysis_track = track_id.clone();
         let analyzed = tokio::task::spawn_blocking(move || {
             let _worker_permit = worker_permit;
-            if tap.available_seconds(generation) < crate::live_bpm::LIVE_BPM_WINDOW_SECONDS as f64 {
+            let seconds = tap
+                .available_seconds(generation)
+                .min(crate::live_bpm::LIVE_BPM_WINDOW_SECONDS as f64)
+                .floor();
+            if seconds < 8.0 {
                 return None;
             }
-            let (sample_rate, channels, samples, window_end_seconds) = tap
-                .capture_positioned_pcm(generation, crate::live_bpm::LIVE_BPM_WINDOW_SECONDS as f64)
-                .ok()?;
-            let bpm = crate::live_bpm::estimate_interleaved_pcm(&samples, sample_rate, channels);
+            let mut history = tap.rolling_bpm.lock().unwrap_or_else(|e| e.into_inner());
+            let crate::pcm_tap::CaptureSnapshot {
+                sample_rate,
+                channels,
+                samples,
+                playback_end_position_seconds: window_end_seconds,
+                received,
+                segment,
+                ..
+            } = tap.request_snapshot(generation, seconds).ok()?;
+            let owner = crate::live_bpm::WindowOwner {
+                generation,
+                seek_serial,
+                track_id: analysis_track,
+                segment,
+                rate: sample_rate,
+                channels,
+            };
+            let fit = history.estimate(owner, received, &samples);
+            drop(history);
+            let bpm = fit.or_else(|| {
+                crate::live_bpm::estimate_interleaved_pcm(&samples, sample_rate, channels)
+            });
             let key = crate::live_key::estimate_interleaved_pcm(&samples, sample_rate, channels);
-            Some((bpm, key, window_end_seconds))
+            Some((bpm, key, window_end_seconds, fit.is_some()))
         })
         .await
         .map_err(|error| format!("Live BPM analysis worker failed: {error}"))?;
-        let Some((bpm, key, window_end_seconds)) = analyzed else {
+        let Some((bpm, key, window_end_seconds, trailing_grid)) = analyzed else {
             return Ok(None);
         };
         if bpm.is_none() && key.is_none() {
@@ -4820,6 +4847,7 @@ impl PlaybackService {
         }
         Ok(Some(LivePlaybackEstimates {
             bpm: bpm.map(|estimate| LiveBpmPlaybackEstimate {
+                trailing_grid: Some(trailing_grid),
                 window_end_seconds,
                 generation,
                 seek_serial,

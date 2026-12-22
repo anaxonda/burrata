@@ -8,6 +8,4 @@ pub mod tempo;
 
 pub use tempo::{analyze_tempo, TempoAnalysis, TempoSection};
 
-#[cfg(feature = "phase-eval")]
-#[path = "../examples/phase_eval/trailing.rs"]
 pub mod trailing;

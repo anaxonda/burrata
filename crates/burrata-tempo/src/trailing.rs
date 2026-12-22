@@ -1,4 +1,4 @@
-//! Offline rolling replay. Each input block ends at the simulated poll.
+//! Rolling spectral grid for consumed PCM. Each input block ends at a poll.
 use crate::onset::{self, BANDS, FFT_SIZE, HOP};
 use crate::tempo::{analyze_frames, TempoParams};
 

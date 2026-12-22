@@ -26,6 +26,96 @@ pub struct LiveBpmEstimate {
     pub beat_phase_confidence: Option<f64>,
 }
 
+/// Identity of the contiguous tap audio, including unpositioned streams.
+#[derive(Default, PartialEq, Eq)]
+pub(crate) struct WindowOwner {
+    pub generation: u64,
+    pub seek_serial: u64,
+    pub track_id: String,
+    pub segment: u64,
+    pub rate: u32,
+    pub channels: u16,
+}
+
+/// Owned by one tap. Used only on demand from the blocking analysis worker.
+#[derive(Default)]
+pub(crate) struct RollingBpm {
+    owner: WindowOwner,
+    received: u64,
+    history: burrata_tempo::trailing::History,
+    partial: f64,
+    weight: u32,
+    odd: Option<f32>,
+    last: Option<LiveBpmEstimate>,
+}
+
+impl RollingBpm {
+    /// The counter and snapshot share the same end. Rebuild from the retained
+    /// window if polling stopped long enough to miss any samples.
+    pub fn estimate(
+        &mut self,
+        owner: WindowOwner,
+        received: u64,
+        samples: &[f32],
+    ) -> Option<LiveBpmEstimate> {
+        const RATE: u32 = 22050;
+        let rate = owner.rate;
+        let channels = owner.channels as usize;
+        if rate == 0 || channels == 0 || samples.len() % channels != 0 {
+            return None;
+        }
+        let delta = received.checked_sub(self.received);
+        let count = match delta {
+            Some(n) if self.owner == owner && n <= samples.len() as u64 => n as usize,
+            _ => {
+                *self = Self {
+                    owner,
+                    ..Self::default()
+                };
+                samples.len()
+            }
+        };
+        if count == 0 {
+            return self.last;
+        }
+        self.received = received;
+        // Integrate over exact output-sample intervals. Keep fractional
+        // coverage and an unfinished decimation pair across arbitrary polls.
+        let mut mono = Vec::with_capacity(count / channels * RATE as usize / rate as usize + 2);
+        mono.extend(self.odd.take());
+        for frame in samples[samples.len() - count..].chunks_exact(channels) {
+            let sample = frame.iter().sum::<f32>() / channels as f32;
+            let mut left = RATE;
+            while left > 0 {
+                let take = (rate - self.weight).min(left);
+                self.partial += f64::from(sample) * f64::from(take);
+                self.weight += take;
+                left -= take;
+                if self.weight == rate {
+                    mono.push((self.partial / f64::from(rate)) as f32);
+                    self.partial = 0.;
+                    self.weight = 0;
+                }
+            }
+        }
+        if mono.len() % 2 == 1 {
+            self.odd = mono.pop();
+        }
+        self.last =
+            self.history
+                .push(&mono, LIVE_BPM_WINDOW_SECONDS)
+                .map(|(bpm, age, confidence)| LiveBpmEstimate {
+                    bpm,
+                    confidence,
+                    last_beat_ago_ms: Some(age),
+                    beat_phase_confidence: Some(confidence),
+                    window_seconds: samples.len() as f64 / channels as f64 / f64::from(rate),
+                    related_tempo_alternative_bpm: None,
+                });
+        self.last
+    }
+}
+
 /// Estimate tempo from interleaved float PCM. Samples must be from the
 /// playback output rate (after resampling), and the caller should pass no more
 /// than the latest twelve seconds. No estimate is returned for short, silent, or
@@ -771,5 +861,68 @@ mod tests {
         assert_eq!(value["windowSeconds"], 10.0);
         assert!(value.get("track").is_none());
         assert!(value.get("trackId").is_none());
+    }
+}
+
+#[cfg(test)]
+mod rolling_tests {
+    use super::*;
+
+    #[test]
+    fn rolling_stereo_matches_evaluator_across_partial_blocks_and_resets() {
+        let owner = || WindowOwner {
+            generation: 1,
+            rate: 44100,
+            channels: 2,
+            ..Default::default()
+        };
+        let mono: Vec<_> = (0..22050 * 18)
+            .map(|i| {
+                let j = (i + 77) % 11025;
+                if j < 300 {
+                    (j as f32 * 0.2).sin()
+                } else {
+                    0.
+                }
+            })
+            .collect();
+        let stereo: Vec<_> = mono.iter().flat_map(|&x| [x; 4]).collect();
+        let mut live = RollingBpm::default();
+        let mut reference = burrata_tempo::trailing::History::default();
+        let mut cursor = 0;
+        for end in [9usize * 88200 + 6, 12 * 88200, 15 * 88200 + 2, 18 * 88200] {
+            let block = &stereo[end.saturating_sub(12 * 88200)..end];
+            let expected = reference.push(&mono[cursor..end / 8 * 2], 12).unwrap();
+            cursor = end / 8 * 2;
+            let fit = live.estimate(owner(), end as u64, block).unwrap();
+            assert_eq!(fit.bpm, expected.0);
+            assert_eq!(fit.last_beat_ago_ms, Some(expected.1));
+            assert_eq!(live.estimate(owner(), end as u64, block), Some(fit));
+        }
+        for next in [
+            WindowOwner {
+                seek_serial: 1,
+                ..owner()
+            },
+            WindowOwner {
+                generation: 2,
+                ..owner()
+            },
+            WindowOwner {
+                track_id: "new".into(),
+                ..owner()
+            },
+            WindowOwner {
+                segment: 3,
+                ..owner()
+            },
+        ] {
+            assert!(live
+                .estimate(next, stereo.len() as u64, &vec![0.; 88200 * 9])
+                .is_none());
+            assert!(live
+                .estimate(owner(), stereo.len() as u64, &stereo[6 * 88200..])
+                .is_some());
+        }
     }
 }
