@@ -534,3 +534,7 @@ On a cache miss with analysis enabled and demand active, the following cases lac
 | Symphonia missing length, over 8 GiB, or a file prefix that never fills | `pending` can persist |
 
 The API lacks a reason for an unsupported route or a size limit. It also cannot distinguish an absent client waveform from an unrelated server playback snapshot in remote mode.
+
+## Desktop Playlists tab (claude-playlists-tab, 2026-12-21)
+
+- [ui] `ui_navigate` cannot open the Library's Playlists tab: `libraryTab` accepts only tracks, artists, albums, works and bookmarks (`UI_LIBRARY_TABS`, `AUTOMATION_LIBRARY_TABS`).
