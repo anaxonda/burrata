@@ -5,6 +5,8 @@ use crate::tempo::{analyze_frames, TempoParams};
 #[derive(Default)]
 pub struct History {
     levels: [Vec<f32>; BANDS],
+    group_delay: [Vec<f32>; BANDS],
+    superflux: [Vec<f32>; BANDS],
     mean: Vec<f32>,
     attacks: Vec<bool>,
     spectra: std::collections::VecDeque<[f32; FFT_SIZE / 2]>,
@@ -23,7 +25,22 @@ impl History {
                 .push(0.25 * self.previous.unwrap_or(pair[0]) + 0.5 * pair[0] + 0.25 * pair[1]);
             self.previous = Some(pair[1]);
         }
-        let fresh = onset::spectral_frames(&self.pending, &|| true, |bins, ranges| {
+
+        let fresh = onset::spectral_frames(&self.pending, &|| true, true, |bins, ranges, ds| {
+            for (b, &(lo, hi)) in ranges.iter().enumerate() {
+                self.group_delay[b].push(ds[b]);
+                // SuperFlux: suppress a vibrato ridge that moved one bin
+                // since the reference two hops ago.
+                let mut v = 0.;
+                if self.spectra.len() >= 2 {
+                    let old = &self.spectra[self.spectra.len() - 2];
+                    for k in lo..hi {
+                        let m = old[k - 1].max(old[k]).max(old[k + 1]);
+                        v += ((1. + 4. * bins[k]) / (1. + 4. * m)).ln().max(0.);
+                    }
+                }
+                self.superflux[b].push(v);
+            }
             // A soft attack can take several hops to develop. Compare
             // against a spectrum ending 82 ms ago, averaged over ~0.6 s.
             // Sustained detuned partials beat even without any new notes.
@@ -55,12 +72,17 @@ impl History {
             band.drain(..band.len().saturating_sub(max));
         }
         self.attacks.drain(..self.attacks.len().saturating_sub(max));
+        for b in self.group_delay.iter_mut().chain(self.superflux.iter_mut()) {
+            b.drain(..b.len().saturating_sub(max));
+        }
+
         let elapsed =
             (self.levels[0].len() * HOP + self.pending.len()) as f64 / onset::ANALYSIS_RATE;
         if elapsed < 5.99 {
             return None;
         }
-        let onsets = onset::from_levels(&self.levels, &|| true)?;
+        let mut onsets = onset::from_levels(&self.levels, &|| true)?;
+        self.refine_soft_attacks(&mut onsets);
         let primary = fit(&onsets, elapsed)?;
         if primary.2 < 0.60 {
             return None;
@@ -84,12 +106,39 @@ impl History {
             }
         }
         // Identical features imply identical grids.
-        if !changed {
-            return Some(primary);
+        if changed && !agree(primary, fit(&other, elapsed)?) {
+            return None;
         }
+        Some(primary)
+    }
 
-        let witness = fit(&other, elapsed)?;
-        agree(primary, witness).then_some(primary)
+    fn refine_soft_attacks(&self, onsets: &mut onset::Onsets) {
+        let avg = onsets.combined.iter().sum::<f32>() / onsets.combined.len() as f32;
+        let contrast = onsets.combined.iter().map(|v| v * v).sum::<f32>()
+            / onsets.combined.len() as f32
+            / (avg * avg + 1e-6);
+        // Preserve ordinary flux on sharp attacks. Broader peaks benefit
+        // from a second timing cue as group delay falls.
+        if contrast >= 4. {
+            return;
+        }
+        for (b, band) in self.group_delay.iter().enumerate() {
+            let mut f = vec![0.; band.len()];
+            for i in 1..f.len() - 1 {
+                f[i] = (band[i - 1] - band[i + 1]).max(0.);
+            }
+            let mean = (f.iter().sum::<f32>() / f.len() as f32).max(0.02);
+            let sf = &self.superflux[b];
+            let sm = (sf.iter().sum::<f32>() / sf.len() as f32).max(0.02);
+            const DELAY_WEIGHT: f32 = 0.4;
+            for (i, x) in f.iter().enumerate() {
+                let v = &mut onsets.bands[b][i];
+                let next = DELAY_WEIGHT * (x / mean).min(12.)
+                    + (1. - DELAY_WEIGHT) * (sf[i] / sm).min(12.);
+                onsets.combined[i] += onset::WEIGHTS[b] * (next - *v);
+                *v = next;
+            }
+        }
     }
 }
 // Ages refer to the same window end. Compare circularly across zero.
@@ -140,6 +189,40 @@ mod tests {
     use super::*;
 
     #[test]
+    fn slow_attacks_with_vibrato_keep_tempo_and_phase() {
+        let rate = onset::SAMPLE_RATE as usize;
+        for bpm in [64., 92., 120., 152.] {
+            let p = 60. / bpm;
+            let mut x = vec![0f32; 12 * rate];
+            for beat in 0..32 {
+                let start = 0.25 + beat as f64 * p;
+                for (i, sample) in x
+                    .iter_mut()
+                    .skip((start * rate as f64) as usize)
+                    .take((1.1 * p * rate as f64) as usize)
+                    .enumerate()
+                {
+                    let t = i as f64 / rate as f64;
+                    let hz = [440., 554., 659., 494.][beat % 4];
+                    let phase = std::f64::consts::TAU * hz * t
+                        + 0.55 * (std::f64::consts::TAU * 5.5 * t).sin();
+                    let tone = (1..=6)
+                        .map(|h| (h as f64 * phase).sin() / (h as f64).powf(1.4))
+                        .sum::<f64>();
+                    *sample +=
+                        (0.2 * tone * (1. - (-t / 0.09).exp()) * ((1.1 * p - t) / 0.1).min(1.))
+                            as f32;
+                }
+            }
+            let mut history = History::default();
+            let (estimate, age, _) = history.push(&x, 12).unwrap();
+            assert!((estimate - bpm).abs() < 0.5);
+            let delta = (age / 1000. - (12. - 0.25)).rem_euclid(p);
+            assert!(delta.min(p - delta) < 0.040, "{bpm} BPM, age {age}");
+        }
+    }
+
+    #[test]
     fn agreement_checks_octave_and_wrapped_phase() {
         let a = (120., 490., 0.8);
         assert!(agree(a, (121., 10., 0.8)));
@@ -187,6 +270,9 @@ mod tests {
             last = history.push(block, 12);
             assert!(history.pending.len() < FFT_SIZE);
             assert_eq!(history.spectra.len(), 9);
+            for band in history.group_delay.iter().chain(&history.superflux) {
+                assert_eq!(band.len(), history.levels[0].len());
+            }
             assert_eq!(history.attacks.len(), history.levels[0].len());
             assert!(history
                 .levels

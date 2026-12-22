@@ -13,6 +13,7 @@ pub const FRAME_RATE: f64 = ANALYSIS_RATE / HOP as f64;
 const BAND_EDGES_HZ: [f64; 7] = [30.0, 100.0, 250.0, 600.0, 1500.0, 3000.0, 5000.0];
 pub const BANDS: usize = 6;
 const LOG_GAIN: f32 = 1000.0;
+pub(crate) const WEIGHTS: [f32; BANDS] = [1.0, 1.2, 1.0, 1.0, 0.8, 0.6];
 
 pub struct Onsets {
     /// Per-band half-wave-rectified log-spectral flux, normalised per band.
@@ -51,7 +52,7 @@ pub(crate) fn onsets_while(samples: &[f32], active: &dyn Fn() -> bool) -> Option
 }
 
 pub(crate) fn spectral_levels(x: &[f32], active: &dyn Fn() -> bool) -> Option<Vec<Vec<f32>>> {
-    spectral_frames(x, active, |_, _| {})
+    spectral_frames(x, active, false, |_, _, _| {})
 }
 
 /// Deliver each unpacked magnitude frame in chronological order. The
@@ -59,7 +60,8 @@ pub(crate) fn spectral_levels(x: &[f32], active: &dyn Fn() -> bool) -> Option<Ve
 pub(crate) fn spectral_frames(
     x: &[f32],
     active: &dyn Fn() -> bool,
-    mut visit: impl FnMut(&[f32; FFT_SIZE / 2], &[(usize, usize)]),
+    delay: bool,
+    mut visit: impl FnMut(&[f32; FFT_SIZE / 2], &[(usize, usize)], &[f32; BANDS]),
 ) -> Option<Vec<Vec<f32>>> {
     let fft = Fft::new(FFT_SIZE);
     let window: Vec<f32> = (0..FFT_SIZE)
@@ -81,6 +83,7 @@ pub(crate) fn spectral_frames(
     let mut levels = vec![vec![0.0f32; frames]; BANDS];
     let (mut re, mut im) = (vec![0.0f32; FFT_SIZE], vec![0.0f32; FFT_SIZE]);
     let norm = LOG_GAIN * 2.0 / FFT_SIZE as f32;
+
     let mut f = 0;
     while f < frames {
         if !active() {
@@ -96,8 +99,10 @@ pub(crate) fn spectral_frames(
         fft.forward(&mut re, &mut im);
         let mut first = [0.; FFT_SIZE / 2];
         let mut second = [0.; FFT_SIZE / 2];
+        let mut ds = [[0.; BANDS]; 2];
         for (b, &(lo, hi)) in ranges.iter().enumerate() {
             let (mut s1, mut s2) = (0.0f32, 0.0f32);
+            let mut last = [(0., 0.); 2];
             for k in lo..hi {
                 let (zr, zi) = (re[k], im[k]);
                 let (cr, ci) = (re[FFT_SIZE - k], -im[FFT_SIZE - k]);
@@ -105,15 +110,28 @@ pub(crate) fn spectral_frames(
                 s1 += first[k];
                 second[k] = 0.5 * (zr - cr).hypot(zi - ci);
                 s2 += second[k];
+                if delay {
+                    for (j, (x, y)) in [(zr + cr, zi + ci), (zi - ci, cr - zr)]
+                        .into_iter()
+                        .enumerate()
+                    {
+                        let (u, v) = last[j];
+                        // centered group delay from adjacent-bin phase slope
+                        ds[j][b] += (v * x - u * y) / (1e-5 + x.hypot(y) + u.hypot(v));
+                        last[j] = (x, y);
+                    }
+                }
             }
+            ds[0][b] /= s1 + 0.02;
+            ds[1][b] /= s2 + 0.02;
             levels[b][f] = (1.0 + norm * s1).ln();
             if f + 1 < frames {
                 levels[b][f + 1] = (1.0 + norm * s2).ln();
             }
         }
-        visit(&first, &ranges);
+        visit(&first, &ranges, &ds[0]);
         if g != f {
-            visit(&second, &ranges);
+            visit(&second, &ranges, &ds[1]);
         }
         f += 2;
     }
@@ -147,11 +165,10 @@ pub(crate) fn from_levels(levels: &[Vec<f32>], active: &dyn Fn() -> bool) -> Opt
         bands.push(flux);
     }
     // Weights favour percussive low/mid bands slightly.
-    const W: [f32; BANDS] = [1.0, 1.2, 1.0, 1.0, 0.8, 0.6];
     let mut combined = vec![0.0f32; frames];
     for (b, flux) in bands.iter().enumerate() {
         for f in 0..frames {
-            combined[f] += W[b] * flux[f];
+            combined[f] += WEIGHTS[b] * flux[f];
         }
     }
     Some(Onsets { bands, combined })
