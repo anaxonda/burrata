@@ -12531,7 +12531,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
         <PlaylistSections showUnsorted={false} filterActive={Boolean(needle)} sections={sidebarLayout.sections} assignments={sidebarLayout.assignments} artworkById={phonePlaylistArtwork}
           collections={ownCollections.filter(item => item.id !== "history" && item.id !== "favorites")}
           activeCollectionId={phone || view === "collections" ? collectionId : ""} rowMenu={!phone} onPlaylist={(id) => void openPlaylist(id)} onPlaylistContext={(id, event) => { const collection = namedCollections.find(c => c.id === id); if (collection) playlistActions = { collection, anchor: { x: event.clientX, y: event.clientY } }; }}
-          onCreateSection={createSection} onRenameSection={renameSection} onDeleteSection={deleteSection} onMovePlaylist={movePlaylistToSection} onCreatePlaylist={() => void createNewPlaylist()} />
+          onCreateSection={createSection} onRenameSection={renameSection} onDeleteSection={deleteSection} onMovePlaylist={movePlaylistToSection} onCreatePlaylist={(sectionId?: string) => void createNewPlaylist(sectionId)} />
         {@render playlistFolders(null)}
         {#snippet phoneSourceGroup(group: (typeof phonePlaylistGroups.groups)[number])}
           <details class="phone-source-group" data-source={group.id} open={group.count > 0} data-fold={`source:${group.id}`} use:foldState={`source:${group.id}`}>
