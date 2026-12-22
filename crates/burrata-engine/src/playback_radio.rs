@@ -63,12 +63,15 @@ pub fn spawn(
         let mut live_history: Vec<Value> = Vec::new();
         let mut audible_since: Option<Instant> = None;
         let mut validation = StationMetadataValidation::default();
+        // Fetch the opening tag while the decoder fills. It describes the
+        // beginning of this connection, not the end of the initial burst.
+        let mut opening = tap.radio_delay.seconds(generation) > 0;
 
         loop {
             if cancelled(&cancel) || events.is_closed() {
                 break;
             }
-            if !*audible.borrow() {
+            if !opening && !*audible.borrow() {
                 // Require a fresh three seconds of continuous output after a
                 // pause/buffer gap before PCM can be sampled again.
                 audible_since = None;
@@ -79,7 +82,9 @@ pub fn spawn(
                 }
                 continue;
             }
-            let audible_since = *audible_since.get_or_insert_with(Instant::now);
+            if !opening {
+                audible_since.get_or_insert_with(Instant::now);
+            }
 
             // Treat each newly observed title/artist pair as one occurrence.
             // The value is retained through metadata expiry so repeated poll
@@ -90,6 +95,14 @@ pub fn spawn(
                 .flatten()
                 .and_then(|v| v.as_bool().map(|enabled| enabled.to_owned()))
                 .unwrap_or(true);
+            // Station reports come from a separate endpoint with no PCM
+            // timestamps. Associate each request with the decoder edge at
+            // dispatch, then release it only once that edge has played.
+            let marker = if opening {
+                None
+            } else {
+                tap.radio_delay.get(generation).map(|d| (d.id, d.edge()))
+            };
             let poll = radio::poll_radio_station(station.id.clone(), false, &store);
             let result = tokio::select! {
                 biased;
@@ -97,16 +110,43 @@ pub fn spawn(
                     if changed.is_err() || *cancel.borrow() { break; }
                     continue;
                 }
-                changed = audible.changed() => {
+                changed = audible.changed(), if !opening => {
                     if changed.is_err() { break; }
                     continue;
                 }
                 result = poll => result,
             };
+            if opening {
+                opening = false;
+                while !*audible.borrow_and_update() {
+                    tokio::select! {
+                        changed = cancel.changed() => if changed.is_err() || *cancel.borrow() { return; },
+                        changed = audible.changed() => if changed.is_err() { return; },
+                    }
+                }
+            }
+            let audible_since = *audible_since.get_or_insert_with(Instant::now);
             if cancelled(&cancel) || !*audible.borrow() || events.is_closed() {
                 continue;
             }
 
+            if let Some((id, edge)) = marker {
+                loop {
+                    match tap.radio_delay.get(generation) {
+                        Some(d) if d.id == id && !d.heard(edge) => {}
+                        _ => break,
+                    }
+                    tokio::select! {
+                        changed = cancel.changed() => if changed.is_err() || *cancel.borrow() { return; },
+                        _ = tokio::time::sleep(Duration::from_millis(50)) => {}
+                    }
+                }
+                if !*audible.borrow()
+                    || !tap.radio_delay.get(generation).is_some_and(|d| d.id == id)
+                {
+                    continue;
+                }
+            }
             let (reported, seconds_remaining, poll_failed) = station_report(result);
             let mut metadata =
                 radio::reconcile_played_radio_metadata(&station.id, generation, reported.clone());

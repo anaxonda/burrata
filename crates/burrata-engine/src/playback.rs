@@ -1586,6 +1586,7 @@ struct State {
     buffered_audio: Option<BufferedAudioLease>,
     station: Option<RadioStation>,
     steady_http_stream: bool,
+    radio_delay_seconds: u8,
     radio_now: Value,
     radio_last_report: Option<Instant>,
     radio_hidden: Value,
@@ -1713,6 +1714,7 @@ impl Default for State {
             buffered_audio: None,
             station: None,
             steady_http_stream: false,
+            radio_delay_seconds: 0,
             radio_now: Value::Null,
             radio_last_report: None,
             radio_hidden: Value::Null,
@@ -2797,6 +2799,9 @@ pub struct PlaybackBackupCheckpoint {
 #[derive(Clone, Debug, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct LiveBpmPlaybackEstimate {
+    /// Advances only on an audio-confirmed radio tempo transition.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub radio_beat_epoch: Option<u64>,
     /// False when only the legacy tempo fallback returned a value.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub trailing_grid: Option<bool>,
@@ -4802,7 +4807,9 @@ impl PlaybackService {
             (state.generation, state.seek_serial, track.id.clone())
         };
         let tap = self.inner.output.tap();
-        if tap.available_seconds(generation) < 8.0 {
+        let delay = tap.radio_delay.get(generation);
+        let delay_id = delay.as_ref().map(|d| d.id);
+        if delay.is_none() && tap.available_seconds(generation) < 8.0 {
             return Ok(None);
         }
         let Some(worker_permit) = crate::live_analysis_gate::try_acquire() else {
@@ -4812,6 +4819,54 @@ impl PlaybackService {
         let analysis_track = track_id.clone();
         let analyzed = tokio::task::spawn_blocking(move || {
             let _worker_permit = worker_permit;
+            if let Some(delay) = delay {
+                let w = delay.read(12);
+                let rate = f64::from(w.rate);
+                let c = u64::from(w.channels);
+                let now = w.base_seconds + w.audible_frame as f64 / rate;
+                // Keep the grid centred near what is heard. Using all ten
+                // future seconds in a twelve-second fit can switch songs
+                // while the listener still hears the previous one.
+                let end = w.end_frame.min(w.audible_frame + 6 * u64::from(w.rate));
+                let ahead = (end - w.audible_frame) as f64 / rate;
+                let start = end
+                    .saturating_sub(12 * u64::from(w.rate))
+                    .max(w.first_frame);
+                let samples = &w.samples
+                    [((start - w.first_frame) * c) as usize..((end - w.first_frame) * c) as usize];
+                if end - start < 8 * u64::from(w.rate) {
+                    return None;
+                }
+                let owner = crate::live_bpm::WindowOwner {
+                    generation,
+                    seek_serial,
+                    track_id: analysis_track,
+                    segment: delay.id,
+                    rate: w.rate,
+                    channels: w.channels,
+                };
+                let fit = tap
+                    .rolling_bpm
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .estimate(owner, end * c, samples);
+                let mut bpm = fit.or_else(|| {
+                    crate::live_bpm::estimate_interleaved_pcm(samples, w.rate, w.channels)
+                });
+                let epoch = bpm.as_mut().map(|b| {
+                    b.last_beat_ago_ms = b
+                        .last_beat_ago_ms
+                        .map(|age| (age - ahead * 1000.).rem_euclid(60000. / b.bpm));
+                    delay.change.lock().unwrap().observe(
+                        now,
+                        b.bpm,
+                        fit.is_some() && b.confidence >= 0.63,
+                    )
+                });
+                let heard = &w.samples[..((w.audible_frame - w.first_frame) * c) as usize];
+                let key = crate::live_key::estimate_interleaved_pcm(heard, w.rate, w.channels);
+                return Some((bpm, key, Some(now), fit.is_some(), epoch));
+            }
             let seconds = tap
                 .available_seconds(generation)
                 .min(crate::live_bpm::LIVE_BPM_WINDOW_SECONDS as f64)
@@ -4843,13 +4898,24 @@ impl PlaybackService {
                 crate::live_bpm::estimate_interleaved_pcm(&samples, sample_rate, channels)
             });
             let key = crate::live_key::estimate_interleaved_pcm(&samples, sample_rate, channels);
-            Some((bpm, key, window_end_seconds, fit.is_some()))
+            Some((bpm, key, window_end_seconds, fit.is_some(), None))
         })
         .await
         .map_err(|error| format!("Live BPM analysis worker failed: {error}"))?;
-        let Some((bpm, key, window_end_seconds, trailing_grid)) = analyzed else {
+        let Some((bpm, key, window_end_seconds, trailing_grid, radio_beat_epoch)) = analyzed else {
             return Ok(None);
         };
+        if self
+            .inner
+            .output
+            .tap()
+            .radio_delay
+            .get(generation)
+            .map(|d| d.id)
+            != delay_id
+        {
+            return Ok(None);
+        }
         if bpm.is_none() && key.is_none() {
             return Ok(None);
         }
@@ -4867,6 +4933,7 @@ impl PlaybackService {
         }
         Ok(Some(LivePlaybackEstimates {
             bpm: bpm.map(|estimate| LiveBpmPlaybackEstimate {
+                radio_beat_epoch,
                 trailing_grid: Some(trailing_grid),
                 window_end_seconds,
                 generation,
@@ -5220,6 +5287,11 @@ impl PlaybackService {
         }
         s.generation_counter += 1;
         s.generation = s.generation_counter;
+        self.inner
+            .output
+            .tap()
+            .radio_delay
+            .configure(s.generation, 0);
         s.output_ready = false;
         s.crossfade_transition = None;
         s.opus_decoder_capability = None;
@@ -6398,10 +6470,9 @@ impl PlaybackService {
         resolved_source: Option<burrata_providers::playback_sources::ResolvedSource>,
         startup_deadline: Option<Instant>,
     ) {
-        let startup_budget = self
-            .inner
-            .store
-            .playback_settings()
+        let settings = self.inner.store.playback_settings();
+        let configured_delay = settings.as_ref().map_or(0, |s| s.radio_beat_delay_seconds);
+        let startup_budget = settings
             .map(|settings| {
                 burrata_providers::playback_sources::effective_startup_budget(
                     settings.playback_startup_timeout(),
@@ -6428,7 +6499,16 @@ impl PlaybackService {
             }
         };
         let (tx, rx) = watch::channel(false);
-        let (g, track, session, initial_radio_metadata, recovery, startup_deadline, album_context) = {
+        let (
+            g,
+            track,
+            session,
+            initial_radio_metadata,
+            recovery,
+            startup_deadline,
+            album_context,
+            session_delay,
+        ) = {
             let mut s = self.inner.state.lock().unwrap();
             let Some(track) = s.hydrate_selected_chapter_for_start() else {
                 return;
@@ -6489,6 +6569,7 @@ impl PlaybackService {
                 s.radio_metadata_identity = None;
             }
             if !resume || s.session.is_empty() {
+                s.radio_delay_seconds = configured_delay;
                 s.decoder_diagnostics = None;
                 s.recovery_deadline = None;
                 s.recovered_audio_since = None;
@@ -6517,6 +6598,7 @@ impl PlaybackService {
                     .get(s.index)
                     .and_then(|entry_id| s.loudness_queue_contexts.get(entry_id))
                     .cloned(),
+                s.radio_delay_seconds,
             )
         };
         if let Ok(mut context) = self.inner.loudness_album_context.lock() {
@@ -6723,6 +6805,11 @@ impl PlaybackService {
                         .map(|range| range.end_time - range.start_time)
                         .or(duration)
                         .or(track.duration_seconds);
+                    let radio_delay = if station.is_some() && service.native_enabled() {
+                        session_delay
+                    } else {
+                        0
+                    };
                     let steady_http_stream =
                         steady_http_stream(&source.input, station.is_some(), known_duration);
                     let (offset, end) = service.resolved_source_bounds(&track, &source.input);
@@ -6899,7 +6986,17 @@ impl PlaybackService {
                         s.quality = quality;
                         s.buffering_count += 1;
                         s.status = "buffering".into();
-                        s.message = "Buffering audio…".into();
+                        service
+                            .inner
+                            .output
+                            .tap()
+                            .radio_delay
+                            .configure(g, radio_delay);
+                        s.message = if radio_delay > 0 {
+                            format!("Buffering {radio_delay} s of live radio…")
+                        } else {
+                            "Buffering audio…".into()
+                        };
                         s.station = station.clone();
                         s.loudness_status = loudness_status;
                         s.opus_decoder_capability = active_opus_decoder_capability(&source);
@@ -7852,6 +7949,10 @@ impl PlaybackService {
                 let mut s = self.inner.state.lock().unwrap();
                 if !apply_buffering_event(&mut s, generation, diagnostics) {
                     return;
+                }
+                let delay = self.inner.output.tap().radio_delay.seconds(generation);
+                if delay > 0 && s.first_audio_ms.is_none() {
+                    s.message = format!("Buffering {delay} s of live radio…");
                 }
                 s.recovered_audio_since = None;
                 s.healthy_output_since = None;
@@ -9231,6 +9332,15 @@ impl PlaybackService {
                 metadata.as_ref(),
             )
         };
+        if !s.radio_now.is_null()
+            && metadata
+                .as_ref()
+                .is_some_and(|m| !same_radio_song(&s.radio_now, m))
+        {
+            if let Some(delay) = self.inner.output.tap().radio_delay.get(generation) {
+                delay.change.lock().unwrap().title_at = Some(s.position);
+            }
+        }
         update_radio_display(
             &mut s,
             &station,
@@ -9283,6 +9393,35 @@ impl PlaybackService {
             });
         }
     }
+    /// Service station polls must not replace a delayed title with a
+    /// network-edge report or identify an excerpt fetched independently.
+    pub fn delayed_radio_metadata(
+        &self,
+        station_id: &str,
+    ) -> Option<burrata_providers::radio::RadioMetadata> {
+        let state = self.inner.state.lock().unwrap();
+        if state.station.as_ref()?.id != station_id
+            || self
+                .inner
+                .output
+                .tap()
+                .radio_delay
+                .seconds(state.generation)
+                == 0
+        {
+            return None;
+        }
+        Some(burrata_providers::radio::RadioMetadata {
+            station_read_failed: false,
+            station_id: station_id.to_owned(),
+            now_playing: serde_json::from_value(state.radio_now["metadata"].clone()).ok(),
+            seconds_remaining: None,
+            history: Vec::new(),
+            history_available: false,
+            note: "Delayed native playback".into(),
+        })
+    }
+
     pub async fn identify_radio(
         &self,
         station_id: &str,

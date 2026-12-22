@@ -187,7 +187,7 @@ describe("LiveGridLock", () => {
   });
 
   it("clears both candidates and locks across playback boundaries", () => {
-    for (const change of [{ generation: 2 }, { trackId: "other" }, { seekSerial: 2 }]) {
+    for (const change of [{ generation: 2 }, { trackId: "other" }, { seekSerial: 2 }, { radioBeatEpoch: 1 }]) {
       const lock = steady();
       expect(lock.feed({ ...grid(21000), ...change }, 21000)).toBeNull();
       lock.reset();

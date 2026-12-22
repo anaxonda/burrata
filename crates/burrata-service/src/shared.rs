@@ -449,6 +449,20 @@ mod tests {
     }
 
     #[test]
+    fn radio_delay_patch_uses_normalized_value_on_both_hosts() {
+        for headless in [false, true] {
+            let patch = |seconds| patch_of(json!({"radioBeatDelaySeconds":seconds}));
+            let (enabled, _) =
+                plan_settings_patch_for(&Settings::default(), &patch(10), headless).unwrap();
+            assert_eq!(enabled.radio_beat_delay_seconds, 10);
+            let (disabled, changes) =
+                plan_settings_patch_for(&enabled, &patch(8), headless).unwrap();
+            assert_eq!(disabled.radio_beat_delay_seconds, 0);
+            assert_eq!(changes[0].2, json!(0));
+        }
+    }
+
+    #[test]
     fn settings_patch_reports_only_real_changes() {
         let current = Settings::default();
         let (next, changes) = plan_settings_patch(
