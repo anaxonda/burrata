@@ -105,7 +105,11 @@ class Cdp {
   send(method, params = {}, sessionId) { const id = ++this.id; return new Promise((res, rej) => { this.pending.set(id, m => m.error ? rej(new Error(method + ": " + m.error.message)) : res(m.result)); this.ws.send(JSON.stringify({ id, method, params, sessionId })); }); }
 }
 
-const chrome = spawn(process.env.CHROME || "chromium", ["--headless=new", "--no-sandbox", "--disable-gpu", "--hide-scrollbars", `--remote-debugging-port=${PORT}`, `--user-data-dir=${fs.mkdtempSync(path.join(os.tmpdir(), "burrata-shots-"))}`, "about:blank"], { stdio: "ignore" });
+const profile = fs.mkdtempSync(path.join(os.tmpdir(), "burrata-shots-"));
+// Every run left its browser profile (about 65 MB) in the temp folder. Chromium may still write while it exits: retry.
+process.on("exit", () => { try { chrome.kill("SIGKILL"); } catch {} try { fs.rmSync(profile, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }); } catch {} });
+for (const signal of ["SIGINT", "SIGTERM"]) process.on(signal, () => process.exit(1));
+const chrome = spawn(process.env.CHROME || "chromium", ["--headless=new", "--no-sandbox", "--disable-gpu", "--hide-scrollbars", `--remote-debugging-port=${PORT}`, `--user-data-dir=${profile}`, "about:blank"], { stdio: "ignore" });
 process.on("exit", () => chrome.kill());
 let version;
 for (let i = 0; i < 50 && !version; i++) { try { version = await (await fetch(`http://127.0.0.1:${PORT}/json/version`)).json(); } catch { await sleep(200); } }
