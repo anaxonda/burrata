@@ -8491,7 +8491,7 @@ mod tests {
             "measuredAt":"2026-10-25T12:00:00Z"
         });
         let valid_bins = vec![
-            serde_json::json!({"min":-0.25,"max":0.25});
+            serde_json::json!({"min":-0.25,"max":0.25,"rms":0.125});
             crate::stream_analysis::STREAM_WAVEFORM_BINS
         ];
         valid["waveform"] = serde_json::json!({

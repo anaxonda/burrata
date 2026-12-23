@@ -39,13 +39,15 @@ impl Slots {
             return None;
         }
         let stride = rate as usize * channels as usize;
+        let reserve = (rate as usize * 3 / 2 * channels as usize)
+            .min(RESERVE_BLOCKS * BLOCK / channels.max(1) as usize * channels as usize);
         let target = stride.checked_mul(slot.1 as usize)?;
         // Up to 40 MiB of interleaved PCM per active output, including history
         // and space for the output queue and the decoder's next block.
-        if stride == 0 || target + 6 * 4096 > MAX_SAMPLES {
+        if stride == 0 || target + QUEUED_BLOCKS * BLOCK > MAX_SAMPLES {
             return None;
         }
-        let capacity = (target + stride * 12 + 6 * 4096).min(MAX_SAMPLES);
+        let capacity = (target + stride * 12 + QUEUED_BLOCKS * BLOCK).min(MAX_SAMPLES);
         static NEXT: AtomicU64 = AtomicU64::new(1);
         let delay = Arc::new(Delay {
             id: NEXT.fetch_add(1, Ordering::Relaxed),
@@ -54,6 +56,7 @@ impl Slots {
             base,
             played,
             target,
+            reserve,
             capacity,
             ring: Mutex::new(Ring {
                 pcm: VecDeque::with_capacity(capacity),
@@ -73,12 +76,20 @@ impl Slots {
 }
 
 const MAX_SAMPLES: usize = 10 * 1024 * 1024;
+const BLOCK: usize = 4096;
+// Released sound that may still be unheard: the output queue, the block being
+// played and the one being sent. The ring keeps it for the analysis.
+const QUEUED_BLOCKS: usize = burrata_core::playback_policy::PCM_BLOCK_CAPACITY + 2;
+// The first release waits for this much on top of the delay, 1.5 s at most.
+// It sits in the output queue and covers gaps in the network.
+const RESERVE_BLOCKS: usize = 48;
 
 #[derive(Default)]
 struct Ring {
     pcm: VecDeque<f32>,
     received: u64,
     sent: u64,
+    started: bool,
 }
 
 pub(crate) struct Delay {
@@ -88,6 +99,7 @@ pub(crate) struct Delay {
     base: f64,
     played: Arc<AtomicU64>,
     target: usize,
+    reserve: usize,
     capacity: usize,
     ring: Mutex<Ring>,
     pub change: Mutex<Change>,
@@ -114,13 +126,27 @@ impl Delay {
         r.received += block.len() as u64;
         r.pcm.extend(block);
         let available = (r.received - r.sent) as usize;
-        if available <= self.target {
+        let held = if r.started {
+            self.target
+        } else {
+            self.target + self.reserve
+        };
+        if available <= held {
             return None;
         }
+        r.started = true;
         let start = r.pcm.len() - available;
         let end = r.pcm.len() - self.target;
         r.sent += (end - start) as u64;
         Some(r.pcm.range(start..end).copied().collect())
+    }
+
+    /// The station ended: what is still held can be played.
+    fn drain(&self) -> Vec<f32> {
+        let mut r = self.ring.lock().unwrap();
+        let start = r.pcm.len() - (r.received - r.sent) as usize;
+        r.sent = r.received;
+        r.pcm.range(start..).copied().collect()
     }
 
     pub fn edge(&self) -> u64 {
@@ -206,14 +232,30 @@ impl From<SyncSender<Vec<f32>>> for Sender {
 }
 impl Sender {
     pub(crate) fn send(&self, block: Vec<f32>) -> Result<(), std::sync::mpsc::SendError<Vec<f32>>> {
-        let block = match &self.1 {
-            None => block,
-            Some(d) => match d.push(block) {
-                Some(b) => b,
-                None => return Ok(()),
-            },
-        };
-        self.0.send(block)
+        match &self.1 {
+            None => self.0.send(block),
+            Some(d) => d.push(block).map_or(Ok(()), |b| self.send_blocks(b)),
+        }
+    }
+
+    /// Play out the held sound at the end of a stream. Blocks like `send`, and
+    /// ends early when the player is gone.
+    pub(crate) fn finish(&self) {
+        if let Some(d) = &self.1 {
+            let held = d.drain();
+            // An empty block would end the player's source.
+            if !held.is_empty() {
+                let _ = self.send_blocks(held);
+            }
+        }
+    }
+
+    // The queue is bounded in blocks, so never pass on a longer one.
+    fn send_blocks(&self, pcm: Vec<f32>) -> Result<(), std::sync::mpsc::SendError<Vec<f32>>> {
+        if pcm.len() <= BLOCK {
+            return self.0.send(pcm);
+        }
+        pcm.chunks(BLOCK).try_for_each(|b| self.0.send(b.to_vec()))
     }
 }
 
@@ -230,15 +272,22 @@ mod radio_delay_tests {
                 slots.configure(1, seconds);
                 let played = Arc::new(AtomicU64::new(0));
                 let d = slots.start(1, 10, 2, 7.5, played.clone()).unwrap();
+                // The delay plus the 1.5 s reserve, which is released with it.
                 let count = seconds as usize * 20;
+                let filled = count + 30;
                 for i in (0..count).step_by(block) {
                     assert!(d.push((i..i + block).map(|n| n as f32).collect()).is_none());
                 }
+                assert!(d.push(vec![0.; 30]).is_none());
                 let marker = d.edge();
                 let released = d
-                    .push((count..count + 20).map(|n| n as f32).collect())
+                    .push((filled..filled + 20).map(|n| n as f32).collect())
                     .unwrap();
-                assert_eq!(released, (0..20).map(|n| n as f32).collect::<Vec<_>>());
+                assert_eq!(released.len(), 50);
+                assert_eq!(
+                    released[..20],
+                    (0..20).map(|n| n as f32).collect::<Vec<_>>()
+                );
                 played.store(11, Ordering::Release);
                 let w = d.read(12);
                 assert_eq!(
@@ -251,7 +300,7 @@ mod radio_delay_tests {
                 // A stall, pause or synthetic silence never moves the title marker.
                 assert!(!d.heard(marker));
                 assert_eq!(d.read(12).audible_frame, 5);
-                for n in 1..seconds {
+                for n in 1..seconds + 2 {
                     d.push(vec![0.; 20]);
                     played.store((n as u64 + 1) * 20, Ordering::Release);
                 }
@@ -276,8 +325,37 @@ mod radio_delay_tests {
         let reopened = open(2);
         assert_ne!(second.id, reopened.id);
         assert_eq!(slots.seconds(2), 10);
-        assert!(reopened.push(vec![3.; 1000]).is_none());
-        assert_eq!(reopened.push(vec![4.]), Some(vec![3.]));
+        assert!(reopened.push(vec![3.; 1150]).is_none());
+        assert_eq!(reopened.push(vec![4.]), Some(vec![3.; 151]));
+        assert_eq!(reopened.push(vec![4.; 2]), Some(vec![3.; 2]));
+    }
+
+    #[test]
+    fn reserve_reaches_the_queue_in_blocks_and_the_end_is_played_out() {
+        let slots = Slots::default();
+        slots.configure(1, 5);
+        let (tx, rx) = sync_channel(burrata_core::playback_policy::PCM_BLOCK_CAPACITY);
+        let sender = Sender(tx, slots.start(1, 8000, 2, 0., Default::default()));
+        let total = 16000 * 7;
+        for i in 0..7 {
+            let block = (i * 16000..(i + 1) * 16000).map(|n| n as f32).collect();
+            sender.send(block).unwrap();
+        }
+        let mut heard: Vec<f32> = Vec::new();
+        for b in rx.try_iter() {
+            assert!(b.len() <= BLOCK);
+            heard.extend(b);
+        }
+        // 1.5 s wait in the queue, which covers a short network gap.
+        assert_eq!(heard.len(), total - 5 * 16000);
+        sender.finish();
+        for b in rx.try_iter() {
+            assert!(!b.is_empty());
+            heard.extend(b);
+        }
+        assert_eq!(heard, (0..total).map(|n| n as f32).collect::<Vec<_>>());
+        sender.finish();
+        assert!(rx.try_recv().is_err());
     }
 
     #[test]
