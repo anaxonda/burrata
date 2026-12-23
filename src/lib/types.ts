@@ -384,7 +384,7 @@ export interface Settings {
   playbackDiagnosticsEnabled?: boolean;
   liveBpmEnabled?: boolean;
   liveKeyEnabled?: boolean;
-  /** Kept per device; accurate on computers and light on phones by default. */
+  /** Kept per device; accurate on computers and balanced on phones by default. */
   beatDetectionMode?: "off" | "light" | "balanced" | "accurate";
   analyzeStreamsAhead?: boolean;
   radioBeatDelaySeconds?: 0 | 5 | 10;

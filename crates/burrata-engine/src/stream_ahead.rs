@@ -797,15 +797,13 @@ fn worker(
                 }
                 // Query physical memory on this low-priority worker, never
                 // while the decoder is registering a playback source.
-                if owner
-                    .job
-                    .upgrade()
-                    .and_then(|j| {
-                        let slot = j.preview.lock().ok()?;
-                        slot.as_ref().filter(|p| p.complete)?.beat_grid.clone()
-                    })
-                    .as_ref()
-                    .is_some_and(crate::beat_detection::sufficient)
+                let done = owner.job.upgrade().and_then(|j| {
+                    let limit = j.manager.upgrade().and_then(|m| m.model_context());
+                    let slot = j.preview.lock().ok()?;
+                    let grid = slot.as_ref().filter(|p| p.complete)?.beat_grid.clone()?;
+                    Some((grid, limit.unwrap_or(1000)))
+                });
+                if done.is_some_and(|(grid, limit)| crate::beat_detection::sufficient(&grid, limit))
                 {
                     return;
                 }
