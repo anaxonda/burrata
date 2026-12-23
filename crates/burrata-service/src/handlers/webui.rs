@@ -975,9 +975,12 @@ pub(super) fn call<'a>(
                 .map_err(failed)?;
                 let mut items = std::mem::take(&mut page.items);
                 // The artist page omits lengths; show the ones the library knows.
-                if let Err(error) = ctx.store.fill_missing_durations(&mut items) {
-                    page.warnings
-                        .push(format!("Track lengths unavailable: {error}"));
+                // Not for guests: a filled length would show that the host has the song.
+                if super::GUEST_CATALOG.try_with(|_| ()).is_err() {
+                    if let Err(error) = ctx.store.fill_missing_durations(&mut items) {
+                        page.warnings
+                            .push(format!("Track lengths unavailable: {error}"));
+                    }
                 }
                 let mut value = to_json(&page)?;
                 value["items"] = tracks_json(ctx, items);

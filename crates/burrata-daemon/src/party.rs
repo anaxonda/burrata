@@ -623,6 +623,9 @@ struct Active {
     guests: HashMap<String, GuestRec>,
     /// Queue occurrence id -> who added it.
     items: HashMap<String, Item>,
+    /// The track a guest is adding now, with the entries queued before it: the
+    /// new entry is a guest's before `items` has its id.
+    adding: Option<(String, HashSet<String>)>,
     votes: HashSet<String>,
     vote_entry: Option<String>,
     blocked_clients: HashSet<String>,
@@ -691,6 +694,15 @@ impl LogState {
 }
 
 impl Active {
+    /// Whether a guest, not the host, queued this entry.
+    fn guest_entry(&self, entry_id: &str, track_id: &str) -> bool {
+        self.items.contains_key(entry_id)
+            || self
+                .adding
+                .as_ref()
+                .is_some_and(|(id, before)| id == track_id && !before.contains(entry_id))
+    }
+
     fn remember(&self, entry_id: &str, track: &Value, added_by: Option<String>) {
         if let Ok(mut log) = self.log.lock() {
             log.remember(entry_id, track, added_by);
@@ -1035,6 +1047,73 @@ impl Party {
         }))
     }
 
+    /// Whether `track_id` is in the queue only because guests added it, while the
+    /// host does not share the library: such a guest gets the public source, never
+    /// the host's copy.
+    pub fn guest_only(&self, ctx: &ServiceCtx, track_id: &str) -> bool {
+        if library_shared(&current_settings(ctx)) {
+            return false;
+        }
+        let entries = ctx
+            .playback
+            .as_ref()
+            .map(|playback| playback.queue_entries_of(track_id))
+            .unwrap_or_default();
+        self.lock().as_ref().is_none_or(|active| {
+            entries
+                .iter()
+                .all(|entry| active.guest_entry(entry, track_id))
+        })
+    }
+
+    /// What a party guest reads from `playback_state` and `get_playback_snapshot`
+    /// while the library is not shared: the transport and the queue. Rows a guest
+    /// queued are public listings. Everything that can describe the host's file
+    /// (candidate, quality, loudness, diagnostics) is left out.
+    pub fn redact_for_guest(&self, ctx: &ServiceCtx, value: &mut Value) {
+        if !CALLER.try_with(Device::is_party_guest).unwrap_or(false)
+            || library_shared(&current_settings(ctx))
+        {
+            return;
+        }
+        let state = self.lock();
+        let Some(object) = value.as_object_mut() else {
+            return;
+        };
+        object.retain(|key, _| GUEST_PLAYBACK_FIELDS.contains(&key.as_str()));
+        let hidden = |entry: Option<&str>, id: &str| match (state.as_ref(), entry) {
+            (Some(active), Some(entry)) => active.guest_entry(entry, id),
+            _ => true,
+        };
+        let entries: Vec<Option<String>> = object
+            .get("queueEntryIds")
+            .and_then(Value::as_array)
+            .map(|ids| {
+                ids.iter()
+                    .map(|id| id.as_str().map(str::to_owned))
+                    .collect()
+            })
+            .unwrap_or_default();
+        if let Some(rows) = object.get_mut("queue").and_then(Value::as_array_mut) {
+            for (at, row) in rows.iter_mut().enumerate() {
+                let id = row["id"].as_str().unwrap_or_default().to_owned();
+                if hidden(entries.get(at).and_then(|e| e.as_deref()), &id) {
+                    *row = public_row(ctx, &id);
+                }
+            }
+        }
+        let current = object
+            .get("entryId")
+            .and_then(Value::as_str)
+            .map(str::to_owned);
+        if let Some(track) = object.get_mut("track").filter(|t| t.is_object()) {
+            let id = track["id"].as_str().unwrap_or_default().to_owned();
+            if hidden(current.as_deref(), &id) {
+                *track = public_row(ctx, &id);
+            }
+        }
+    }
+
     /// Attribution for the queue entries named in `value` (a playback
     /// snapshot): adds `queueAttribution` (occurrence id -> name) and the
     /// current entry's `addedBy`. No-op without a party.
@@ -1083,15 +1162,22 @@ impl Party {
             .cloned()
             .unwrap_or_default();
         let status = snapshot["status"].as_str().unwrap_or("idle").to_owned();
+        let hide = !host && !library_shared(&load_settings(ctx)?);
         let items: Vec<Value> = tracks
             .iter()
             .zip(ids.iter())
             .map(|(track, id)| {
                 let entry = id.as_str().unwrap_or_default();
                 let item = active.items.get(entry);
+                let id = track["id"].as_str().unwrap_or_default();
+                let track = if hide && active.guest_entry(entry, id) {
+                    public_row(ctx, id)
+                } else {
+                    compact_track(track)
+                };
                 let mut view = json!({
                     "entryId": entry,
-                    "track": compact_track(track),
+                    "track": track,
                     // Guests see tracks the host queued as added by "Host".
                     "addedBy": item.map(|i| i.name.clone()).or_else(|| (!host).then(|| HOST_ADDER.to_owned())),
                 });
@@ -1497,6 +1583,23 @@ impl Party {
         }
         Self::sync_votes(active, view["currentEntryId"].as_str(), &entries);
         self.prune(active);
+        let mut history = active.history();
+        if !library_shared(&settings) {
+            for row in &mut history {
+                let Some(id) = row["id"].as_str().map(str::to_owned) else {
+                    continue;
+                };
+                let adding = active
+                    .adding
+                    .as_ref()
+                    .is_some_and(|(adding, _)| *adding == id);
+                if row["addedBy"].is_string() || adding {
+                    let public = public_row(ctx, &id);
+                    row["title"] = public["title"].clone();
+                    row["artist"] = public["artist"].clone();
+                }
+            }
+        }
         let connected = active.guests.len();
         let needed = votes_needed(&settings, connected);
         let mut out = json!({
@@ -1509,7 +1612,7 @@ impl Party {
             "queue": view["queue"],
             "queueTotal": view["queueTotal"],
             "skip": {"mode": settings.skip_mode, "votes": active.votes.len(), "needed": needed},
-            "history": active.history(),
+            "history": history,
             "partyName": settings.display_name(&device_label(ctx)),
         });
         if let Some(device) = caller.filter(Device::is_party_guest) {
@@ -1599,7 +1702,9 @@ impl Party {
                 is_explicit(&track),
             )
             .map_err(Refusal::into_error)?;
-            guest.name.clone()
+            let name = guest.name.clone();
+            active.adding = Some((track_id.clone(), before.iter().cloned().collect()));
+            name
         };
         let was_idle = before.is_empty() || status == "idle";
         let receipt = frontend
@@ -1622,6 +1727,7 @@ impl Party {
                         name: name.clone(),
                     },
                 );
+                active.adding = None;
                 if let Some(guest) = active.guests.get_mut(&device.id) {
                     guest.last_add = Some(Instant::now());
                     guest.adds += 1;
@@ -1647,11 +1753,16 @@ impl Party {
         if settings.auto_start && was_idle && before.is_empty() {
             let _ = playback.execute(json!({"action": "resume"})).await;
         }
+        let title = if library_shared(&settings) {
+            json!(track.title)
+        } else {
+            public_row(ctx, &track_id)["title"].clone()
+        };
         Ok(json!({
             "added": true,
             "entryId": entry,
             "addedBy": name,
-            "title": track.title,
+            "title": title,
         }))
     }
 
@@ -1927,6 +2038,49 @@ fn upcoming_total(total: usize, offset: usize, playing: bool) -> usize {
     total.saturating_sub(offset + usize::from(playing))
 }
 
+const GUEST_PLAYBACK_FIELDS: &[&str] = &[
+    "addedBy",
+    "currentIndex",
+    "duration",
+    "engine",
+    "entryId",
+    "generation",
+    "paused",
+    "position",
+    "queue",
+    "queueAttribution",
+    "queueEntryIds",
+    "queueHasMore",
+    "queueLimit",
+    "queueOffset",
+    "queueRevision",
+    "queueTotal",
+    "repeat",
+    "revision",
+    "shuffle",
+    "status",
+    "track",
+    "trackId",
+    "volume",
+];
+
+/// What a party guest without the shared library is told about a song a guest
+/// queued: the public listing only, whether or not the host owns the song.
+fn public_row(ctx: &ServiceCtx, id: &str) -> Value {
+    let Some(track) = ctx.store.public_catalog_track(id).ok().flatten() else {
+        return json!({"id": id, "title": "Unknown track", "artist": ""});
+    };
+    let mut row = compact_track(&json!(track));
+    // A video's thumbnail follows from its public id; other artwork is left out.
+    if matches!(track.provider.as_str(), "youtube" | "youtube-music") {
+        row["artworkUrl"] = json!(format!(
+            "https://i.ytimg.com/vi/{}/hqdefault.jpg",
+            track.provider_id
+        ));
+    }
+    row
+}
+
 fn compact_track(track: &Value) -> Value {
     let mut out = Map::new();
     for key in [
@@ -2185,6 +2339,68 @@ mod tests {
             .await
             .unwrap();
         assert!(playback.queue_position().0.is_empty());
+        host.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn a_song_only_a_guest_queued_streams_from_the_public_source() {
+        let dir = tempfile::tempdir().unwrap();
+        let host = test_host(dir.path()).await;
+        let service = host.service.clone();
+        let (party, ctx) = (&service.party, &service.ctx);
+        // The host has its own copy, with a private title.
+        let mut row = Track {
+            id: "deezer:111".into(),
+            provider: "deezer".into(),
+            provider_id: "111".into(),
+            title: "Public title".into(),
+            ..Default::default()
+        };
+        ctx.store.cache_track(&row).unwrap();
+        row.local_path = Some("/host/private.wav".into());
+        ctx.store.save_track(&row).unwrap();
+        let ((guest, _, _), _) = party
+            .join(party.generation().as_deref(), None, None)
+            .unwrap();
+        CALLER
+            .scope(
+                guest.clone(),
+                party.tool(ctx, "party_add_to_queue", &json!({"trackId": row.id})),
+            )
+            .await
+            .unwrap();
+        let devices = TokenStore::open(&dir.path().join("grants")).unwrap();
+        let grant = |download| {
+            crate::stream::authorize_stream(
+                ctx,
+                &devices,
+                party,
+                Some(&guest),
+                "deezer:111",
+                download,
+                false,
+            )
+        };
+        for download in [false, true] {
+            let grant = grant(download).await.unwrap();
+            assert!(grant.public_only);
+            assert!(grant.track.unwrap().local_path.is_none());
+        }
+        // Once the host queues it too, it plays as before; so it does while the
+        // library is shared.
+        engine(ctx)
+            .unwrap()
+            .queue_tracks(vec![row.clone()], "append", "userQueued")
+            .await
+            .unwrap();
+        assert!(!grant(false).await.unwrap().public_only);
+        assert!(!party.guest_only(ctx, "deezer:111"));
+        assert!(party.guest_only(ctx, "deezer:222"));
+        party
+            .tool(ctx, "set_party_settings", &json!({"shareLibrary": true}))
+            .await
+            .unwrap();
+        assert!(!party.guest_only(ctx, "deezer:222"));
         host.shutdown().await;
     }
 

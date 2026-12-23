@@ -648,6 +648,37 @@ impl StreamGrant {
     }
 }
 
+/// [`authorize_guest_stream`], plus the party rule: a song only guests queued is
+/// served from its public source while the library is not shared, never from the
+/// host's file. A song the host queued plays as before.
+pub(crate) async fn authorize_stream(
+    ctx: &burrata_service::ServiceCtx,
+    devices: &crate::tokens::TokenStore,
+    party: &crate::party::Party,
+    device: Option<&crate::tokens::Device>,
+    id: &str,
+    download: bool,
+    signing: bool,
+) -> Result<StreamGrant, ()> {
+    let Some(guest) = device.filter(|d| d.is_party_guest() && party.guest_only(ctx, id)) else {
+        return authorize_guest_stream(ctx, devices, device, id, download, signing).await;
+    };
+    if !crate::guest_access::is_online_stream_id(id) || !guest_online_budget(&guest.id, signing) {
+        return Err(());
+    }
+    let store = ctx.store.clone();
+    let key = id.to_owned();
+    let track = tokio::task::spawn_blocking(move || store.public_catalog_track(&key))
+        .await
+        .map_err(|_| ())?
+        .map_err(|_| ())?
+        .ok_or(())?;
+    Ok(StreamGrant {
+        track: Some(track),
+        public_only: true,
+    })
+}
+
 pub(crate) async fn authorize_guest_stream(
     ctx: &burrata_service::ServiceCtx,
     devices: &crate::tokens::TokenStore,
@@ -1462,9 +1493,10 @@ async fn serve_authorized(
             }
         },
     };
-    let entitled_track = match authorize_guest_stream(
+    let entitled_track = match authorize_stream(
         &service.ctx,
         &state.signer.devices,
+        &service.party,
         caller.device.as_ref(),
         &id,
         download,

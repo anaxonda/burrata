@@ -289,6 +289,7 @@ impl Handler for DaemonService {
                     "playback_state" | "queue_tracks" | "get_playback_snapshot"
                 ) {
                     self.party.decorate(&mut result);
+                    self.party.redact_for_guest(&self.ctx, &mut result);
                 }
                 return Ok(result);
             }

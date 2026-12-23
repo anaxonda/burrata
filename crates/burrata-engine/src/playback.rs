@@ -5240,6 +5240,18 @@ impl PlaybackService {
             .any(|track| track.id == track_id)
     }
 
+    /// The queue entry ids that hold a track with this id.
+    pub fn queue_entries_of(&self, track_id: &str) -> Vec<String> {
+        let state = self.inner.state.lock().unwrap_or_else(|e| e.into_inner());
+        state
+            .queue
+            .iter()
+            .zip(state.entries.iter())
+            .filter(|(track, _)| track.id == track_id)
+            .map(|(_, entry)| entry.clone())
+            .collect()
+    }
+
     pub fn snapshot_page(&self, offset: usize, limit: usize) -> Value {
         let state = self.inner.state.lock().unwrap_or_else(|e| e.into_inner());
         let mut value = state.snapshot_page(self.native_enabled(), offset, limit);

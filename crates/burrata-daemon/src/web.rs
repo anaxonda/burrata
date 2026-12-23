@@ -2373,9 +2373,10 @@ async fn sign_stream(
             "party guests can stream tracks in the party queue only",
         );
     }
-    let entitled_track = match crate::stream::authorize_guest_stream(
+    let entitled_track = match crate::stream::authorize_stream(
         &state.remote.service().ctx,
         &state.web.devices,
+        &state.remote.service().party,
         device.as_ref(),
         &body.track_id,
         false,
@@ -2545,9 +2546,10 @@ async fn track_artwork(
     {
         return error_response(StatusCode::FORBIDDEN, "TOKEN_SCOPE_DENIED", "not shared");
     }
-    let grant = crate::stream::authorize_guest_stream(
+    let grant = crate::stream::authorize_stream(
         ctx,
         &state.web.devices,
+        &state.remote.service().party,
         device.as_ref(),
         &query.track,
         false,

@@ -169,7 +169,8 @@ pub(super) fn call<'a>(
                         if let Some(track) = &result.track {
                             if seen.insert(track.id.clone()) && found.len() < 100 {
                                 found.push(
-                                    ctx.store.cache_track(track).map_err(CommandError::failed)?,
+                                    crate::shared::catalog_result(&ctx.store, track)
+                                        .map_err(CommandError::failed)?,
                                 );
                             }
                         }

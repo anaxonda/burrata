@@ -107,8 +107,8 @@ async fn call(http: &Client, host: &EmbeddedHost, token: &str, name: &str, args:
         .unwrap()
 }
 
-fn seed(source: &RunningDaemon, dir: &Path, name: &str, explicit: bool) -> String {
-    let path = dir.join(format!("{name}.wav"));
+/// One second of silent mono PCM.
+fn wav() -> Vec<u8> {
     let mut bytes = b"RIFF".to_vec();
     bytes.extend_from_slice(&(36u32 + 16000).to_le_bytes());
     bytes.extend_from_slice(b"WAVEfmt ");
@@ -120,6 +120,12 @@ fn seed(source: &RunningDaemon, dir: &Path, name: &str, explicit: bool) -> Strin
     bytes.extend_from_slice(b"data");
     bytes.extend_from_slice(&16000u32.to_le_bytes());
     bytes.resize(44 + 16000, 0);
+    bytes
+}
+
+fn seed(source: &RunningDaemon, dir: &Path, name: &str, explicit: bool) -> String {
+    let path = dir.join(format!("{name}.wav"));
+    let bytes = wav();
     std::fs::write(&path, bytes).unwrap();
     let id = format!("local:{name}");
     let track = Track {
@@ -835,4 +841,259 @@ async fn concurrent_host_next_and_guest_append_attribute_only_the_guest_occurren
     assert_eq!(engine.queue_position().0, entries);
     host.stop().await;
     source.shutdown().await;
+}
+
+/// A public online row as a party guest's search leaves it; `owned` adds the
+/// host's downloaded copy with the host's private edits.
+fn public_row(source: &RunningDaemon, dir: &Path, owned: bool) -> Track {
+    let row = Track {
+        id: PUBLIC_ID.into(),
+        provider: "deezer".into(),
+        provider_id: "111".into(),
+        title: "Public title".into(),
+        artist: "Public artist".into(),
+        album: Some("Public album".into()),
+        duration_seconds: Some(1.0),
+        ..Default::default()
+    };
+    let store = &source.service.ctx.store;
+    store
+        .cache_missing_tracks(std::slice::from_ref(&row))
+        .unwrap();
+    if !owned {
+        return row;
+    }
+    let path = dir.join("111.wav");
+    // A playable WAV whose samples spell out whose file it is.
+    let mut bytes = wav();
+    for (at, byte) in bytes.iter_mut().skip(44).enumerate() {
+        *byte = b"PRIVATE HOST "[at % 13];
+    }
+    std::fs::write(&path, bytes).unwrap();
+    std::fs::write(path.with_extension("lrc"), "[00:00.10]Words of the host\n").unwrap();
+    let track = Track {
+        local_path: Some(path.to_string_lossy().into_owned()),
+        asset_id: Some("asset-111".into()),
+        local_availability: "available".into(),
+        artwork_url: Some("https://art.invalid/host-private.jpg".into()),
+        ..row.clone()
+    };
+    store.save_track(&track).unwrap();
+    store
+        .save_asset(&LocalAsset {
+            id: "asset-111".into(),
+            recording_id: String::new(),
+            path: path.to_string_lossy().into_owned(),
+            hash: burrata_providers::media::hash_file(&path).unwrap(),
+            source_codec: "pcm_s16le".into(),
+            final_codec: "pcm_s16le".into(),
+            source_bitrate: None,
+            final_bitrate: None,
+            sample_rate: Some(8_000),
+            channels: Some(1),
+            bit_depth: Some(16),
+            duration_seconds: Some(1.0),
+            size_bytes: None,
+            bitrate_origin: None,
+            processing: "none".into(),
+            track: track.clone(),
+        })
+        .unwrap();
+    store
+        .update_track(&Track {
+            title: "Host private title".into(),
+            album: Some("Host private album".into()),
+            ..track
+        })
+        .unwrap();
+    row
+}
+
+const PUBLIC_ID: &str = "deezer:111";
+
+/// Values that differ between any two parties, or with the clock.
+fn steady(value: &mut Value) {
+    match value {
+        Value::Object(map) => {
+            for (key, child) in map.iter_mut() {
+                if [
+                    "entryId",
+                    "queueEntryIds",
+                    "queueUserQueuedEntryIds",
+                    "queueAttribution",
+                    "currentEntryId",
+                    "generation",
+                    "revision",
+                    "queueRevision",
+                    "queuedOperationId",
+                    "diagnostics",
+                    "positionSampledAtMs",
+                    "nextAddInSeconds",
+                    "reason",
+                    "url",
+                    "downloadUrl",
+                    // The same result again, as text with its own ids.
+                    "content",
+                ]
+                .contains(&key.as_str())
+                    && !child.is_null()
+                {
+                    *child = json!("~");
+                } else {
+                    steady(child);
+                }
+            }
+        }
+        Value::Array(items) => items.iter_mut().for_each(steady),
+        _ => {}
+    }
+}
+
+/// Everything a party guest can ask after queueing one public id.
+async fn party_view(owned: bool, shared: bool, host_queues: bool) -> Vec<(String, String)> {
+    let source_dir = tempfile::tempdir().unwrap();
+    let share_dir = tempfile::tempdir().unwrap();
+    let source = host_services(source_dir.path()).await;
+    public_row(&source, source_dir.path(), owned);
+    let host = share(&source, share_dir.path()).await.unwrap();
+    let net = Net {
+        host: &host,
+        http: client(share_dir.path()),
+    };
+    let owner = owner_token(&host, &net.http).await;
+    tokio::time::timeout(Duration::from_secs(10), async {
+        while host.status()["tls"]["state"] == "pending" {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .unwrap();
+    let started = net
+        .owner(
+            &owner,
+            "party_start",
+            json!({"autoStart": false, "rateLimitSeconds": 1, "startWith": "empty"}),
+        )
+        .await;
+    let code = result(&started)["link"]["code"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    result(
+        &net.owner(
+            &owner,
+            "set_party_settings",
+            json!({"shareLibrary": shared}),
+        )
+        .await,
+    );
+    if host_queues {
+        result(
+            &net.owner(&owner, "queue_tracks", json!({"trackIds": [PUBLIC_ID]}))
+                .await,
+        );
+    }
+    let (status, body, ann) = net.join(&code, "Ann", "client-ann-00001").await;
+    assert_eq!(status, 200, "{body}");
+    let mut seen = Vec::new();
+    let lyrics = json!({"visibleTrack":{"trackId":PUBLIC_ID,"trackName":"Public title",
+        "artistName":"Public artist","durationSeconds":0.0}});
+    let add = (!host_queues).then(|| ("add", "party_add_to_queue", json!({"trackId": PUBLIC_ID})));
+    for (label, tool, args) in add.into_iter().chain([
+        ("party", "get_party_state", json!({})),
+        ("playback", "playback_state", json!({})),
+        ("snapshot", "get_playback_snapshot", json!({})),
+        ("lyrics", "get_lyrics", lyrics),
+        ("details", "get_track", json!({"trackId": PUBLIC_ID})),
+        ("rows", "get_tracks", json!({"trackIds": [PUBLIC_ID]})),
+        ("vote", "party_vote_skip", json!({})),
+        ("pause", "party_set_paused", json!({"paused": true})),
+        ("remove", "party_remove_queue_item", json!({"entryId": "x"})),
+        ("rename", "party_rename_self", json!({"name": "Bea"})),
+        ("after", "get_party_state", json!({})),
+    ]) {
+        let (status, mut body) = net.cookie_call(&ann, tool, args).await;
+        steady(&mut body);
+        seen.push((label.to_owned(), format!("{status} {body}")));
+    }
+    for (label, path, body) in [
+        (
+            "sign",
+            "/v1/stream/sign",
+            Some(json!({"trackId": PUBLIC_ID})),
+        ),
+        ("artwork", "/v1/artwork/track?track=deezer%3A111", None),
+    ] {
+        let request = match &body {
+            Some(body) => net.http.post(net.url(path)).json(body),
+            None => net.http.get(net.url(path)),
+        };
+        let response = request
+            .header("x-burrata-request", "1")
+            .header("origin", base(&host))
+            .header("cookie", &ann)
+            .send()
+            .await
+            .unwrap();
+        let status = response.status().as_u16();
+        let text = response.text().await.unwrap();
+        let mut reply: Value = serde_json::from_str(&text).unwrap_or(Value::String(text));
+        steady(&mut reply);
+        seen.push((label.to_owned(), format!("{status} {reply}")));
+    }
+    let private = [
+        "Host private",
+        "host-private",
+        "asset-111",
+        "PRIVATE HOST",
+        "Words of the host",
+        source_dir.path().to_str().unwrap(),
+    ];
+    if !shared && !host_queues {
+        let shown: Vec<String> = seen
+            .iter()
+            .flat_map(|(label, reply)| {
+                private
+                    .iter()
+                    .filter(|word| reply.contains(**word))
+                    .map(move |word| format!("{label} shows {word}: {reply}"))
+            })
+            .collect();
+        assert!(shown.is_empty(), "{}", shown.join("\n"));
+    }
+    host.stop().await;
+    source.shutdown().await;
+    seen
+}
+
+/// A party guest without the shared library learns nothing about the host's
+/// copy by queueing a public id; with the library shared, or for what the host
+/// queued, the host's row shows as before.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_public_id_a_party_guest_queued_says_nothing_about_what_the_host_owns() {
+    let owned = party_view(true, false, false).await;
+    let other = party_view(false, false, false).await;
+    for (mine, theirs) in owned.iter().zip(&other) {
+        assert_eq!(mine, theirs);
+    }
+    assert_eq!(owned.len(), other.len());
+    let text = |seen: &[(String, String)], label: &str| {
+        seen.iter()
+            .find(|(name, _)| name == label)
+            .unwrap()
+            .1
+            .clone()
+    };
+    assert!(text(&owned, "add").contains("Public title"), "{owned:?}");
+    assert!(text(&owned, "party").contains("Public album"), "{owned:?}");
+    for shared in [true, false] {
+        // Shared library, or queued by the host: unchanged.
+        let seen = party_view(true, shared, !shared).await;
+        for label in ["party", "playback", "snapshot"] {
+            assert!(
+                text(&seen, label).contains("Host private title"),
+                "{label} shared={shared}: {seen:?}"
+            );
+        }
+    }
 }

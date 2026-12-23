@@ -3510,6 +3510,7 @@ impl Store {
                     | "monochrome"
                     | "itunes"
                     | "deezer"
+                    | "musicbrainz"
             )
         {
             return Ok(None);

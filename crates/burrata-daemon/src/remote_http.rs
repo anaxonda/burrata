@@ -991,8 +991,16 @@ async fn gated_call(
         Some(perms) => Some(guest_playlist_view(state, perms, call).await?),
         None => None,
     };
+    // A party guest without the shared library reads catalog rows as listening
+    // guests do: nothing is filled in from what the host has.
+    let party_public = device.is_party_guest()
+        && !crate::party::library_shared(&crate::party::current_settings(&state.service.ctx));
     let dispatch = async {
-        if let Some(view) = guest_view {
+        if party_public {
+            burrata_service::handlers::GUEST_CATALOG
+                .scope((), dispatch)
+                .await
+        } else if let Some(view) = guest_view {
             burrata_service::handlers::GUEST_CATALOG
                 .scope(
                     (),
