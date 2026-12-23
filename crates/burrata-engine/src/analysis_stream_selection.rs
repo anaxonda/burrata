@@ -121,7 +121,8 @@ impl StreamMediaTrackContext {
             source_duration,
             playback_provider,
             source_id,
-            false,
+            matches!(playback_provider, "jellyfin" | "subsonic")
+                && crate::observed_analysis::eligible_source(playback_provider, source_id),
         )
     }
 
@@ -303,10 +304,13 @@ impl SelectedStreamAnalysisJobs {
         request: SelectedStreamMediaAnalysisRequest,
         selected_candidate: Option<Candidate>,
     ) -> Result<SelectedStreamAnalysisJob, String> {
-        if !matches!(
-            request.provider.as_str(),
-            "youtube" | "soundcloud" | "bandcamp" | "monochrome"
-        ) || request.source_id.trim().is_empty()
+        // Lease-backed sources are served by observed_analysis and stream_ahead
+        // only. The acquisition path must never re-resolve a server item.
+        if matches!(request.provider.as_str(), "jellyfin" | "subsonic") {
+            return Err("Server analysis follows active playback".into());
+        }
+        if !crate::observed_analysis::eligible_source(&request.provider, &request.source_id)
+            || request.source_id.trim().is_empty()
             || request.source_id.len() > 512
             || request.source_id.chars().any(char::is_control)
             || request.source_id.contains("://")

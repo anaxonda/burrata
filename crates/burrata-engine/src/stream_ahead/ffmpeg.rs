@@ -52,15 +52,17 @@ fn start_with(
             .enable_all()
             .build()
             .ok()?;
+        let mut hash = owner.media_hash();
         runtime.block_on(decode_stream(
             &source,
             length,
             owner,
             &mut progress,
+            &mut hash,
             #[cfg(test)]
             fixture.as_deref(),
         ))?;
-        progress.finish(KEY_PCM_RATE)
+        progress.finish(KEY_PCM_RATE, hash)
     })
 }
 
@@ -69,6 +71,7 @@ async fn feed(
     length: u64,
     mut input: tokio::process::ChildStdin,
     owner: &Owner,
+    hash: &mut Option<sha2::Sha256>,
     #[cfg(test)] fixture: Option<&std::path::Path>,
 ) -> Result<(), ()> {
     #[cfg(test)]
@@ -90,6 +93,9 @@ async fn feed(
             return Err(());
         }
         remaining = remaining.checked_sub(bytes.len() as u64).ok_or(())?;
+        if let Some(h) = hash.as_mut() {
+            sha2::Digest::update(h, &bytes);
+        }
         input.write_all(&bytes).await.map_err(|_| ())?;
     }
     (remaining == 0).then_some(()).ok_or(())
@@ -100,13 +106,10 @@ async fn decode_stream(
     length: u64,
     owner: &Owner,
     progress: &mut Progress<'_>,
+    hash: &mut Option<sha2::Sha256>,
     #[cfg(test)] fixture: Option<&std::path::Path>,
 ) -> Option<()> {
-    let demuxer = match source.decoder_hint.as_ref()?.mime_type.as_deref()? {
-        "audio/webm" => "matroska",
-        "audio/mp4" => "mov",
-        _ => return None,
-    };
+    let demuxer = crate::native_output::ahead_demuxer(source)?;
     let mut command = tokio::process::Command::new(&source.ffmpeg);
     burrata_providers::tools::configure_no_console_tokio(&mut command);
     let mut child = command
@@ -182,7 +185,7 @@ async fn decode_stream(
     // pipe futures closes the descriptors before the child is reaped.
     let success = tokio::select! {
         result=async {
-            tokio::try_join!(feed(source,length,input,owner,#[cfg(test)] fixture),read)?;
+            tokio::try_join!(feed(source,length,input,owner,hash,#[cfg(test)] fixture),read)?;
             child.wait().await.map_err(|_|()).map(|s|s.success())
         } => result.unwrap_or(false),
         _=async {
@@ -296,4 +299,105 @@ exec sleep 20
     let pid = std::fs::read_to_string(marker).unwrap();
     assert!(!std::path::Path::new("/proc").join(pid.trim()).exists());
     assert!(slots.preview(7, 32.).is_none());
+}
+
+#[cfg(all(test, target_os = "linux"))]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn server_lookahead_uses_one_request_and_rejects_failed_or_incomplete_media() {
+    use crate::native_output::{AudioSourceDecodePolicy, AudioSourceDecoderHint};
+    use std::sync::atomic::AtomicUsize;
+    let media = std::process::Command::new("ffmpeg")
+        .args([
+            "-v",
+            "error",
+            "-f",
+            "lavfi",
+            "-i",
+            "sine=frequency=440:duration=12",
+            "-c:a",
+            "libopus",
+            "-f",
+            "webm",
+            "pipe:1",
+        ])
+        .output()
+        .unwrap();
+    assert!(media.status.success());
+    let length = media.stdout.len();
+    for (status, short) in [(200, false), (401, false), (404, false), (200, true)] {
+        let count = Arc::new(AtomicUsize::new(0));
+        let requests = count.clone();
+        let data = media.stdout[..if short { length / 2 } else { length }].to_vec();
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            while let Ok((mut socket, _)) = listener.accept().await {
+                requests.fetch_add(1, Ordering::SeqCst);
+                let mut buf = Vec::new();
+                while !buf.ends_with(b"\r\n\r\n") && buf.len() < 4096 {
+                    buf.push(socket.read_u8().await.unwrap());
+                }
+                assert!(String::from_utf8_lossy(&buf)
+                    .to_lowercase()
+                    .contains("x-burrata-stream-analysis: 1"));
+                socket.write_all(format!("HTTP/1.1 {status} Test\r\nContent-Length: {length}\r\nConnection: close\r\n\r\n").as_bytes()).await.unwrap();
+                let _ = socket.write_all(&data).await;
+            }
+        });
+        let source = AudioSource {
+            input: format!("http://{addr}/jellyfin-audio/{}", "a".repeat(32)),
+            headers: vec![],
+            ffmpeg: "ffmpeg".into(),
+            cenc: None,
+            decoder_hint: Some(AudioSourceDecoderHint {
+                mime_type: Some("audio/webm".into()),
+                codec: None,
+                duration_seconds: Some(12.),
+                content_length: Some(length as u64),
+                has_video: false,
+                decode_policy: AudioSourceDecodePolicy::Automatic,
+                decoder_fingerprint: None,
+            }),
+        };
+        let slots = Slots::default();
+        let id = "b".repeat(64);
+        slots.register(
+            7,
+            &id,
+            AnalysisResource::Stream {
+                recording_id: "fixture".into(),
+                provider: "jellyfin".into(),
+                source_identity_sha256: stream_source_identity_digest("jellyfin", &id).unwrap(),
+                audio_variant_sha256: None,
+            },
+            12.,
+            Weak::new(),
+            None,
+        );
+        let worker = start_with(
+            slots.pending(7).unwrap(),
+            Arc::default(),
+            Arc::new(|| (500, 0, 0)),
+            source,
+            Demand::always(),
+            None,
+        )
+        .unwrap();
+        tokio::task::spawn_blocking(move || worker.join().unwrap())
+            .await
+            .unwrap();
+        server.abort();
+        assert_eq!(count.load(Ordering::SeqCst), 1);
+        let preview = slots.preview(7, 12.);
+        assert_eq!(
+            preview.as_ref().is_some_and(|p| p.complete),
+            status == 200 && !short
+        );
+        if let Some(p) = preview.filter(|p| p.complete) {
+            assert!(p
+                .bins
+                .iter()
+                .all(|b| b.is_some_and(|v| v.rms.is_some_and(|r| r > 0.))));
+        }
+    }
 }

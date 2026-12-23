@@ -18,23 +18,43 @@ export interface TileRequest {
 
 const usable = (b: WaveformSnapshot["bins"][number]) => Boolean(b && Number.isFinite(b.min) && Number.isFinite(b.max));
 
-/** Display gain for quiet files: a bounded multiplier so the loudest bin reaches ~90 % of the height. */
+function level(bin: NonNullable<WaveformSnapshot["bins"][number]>): number {
+  const rms = bin.rms;
+  return rms !== undefined && Number.isFinite(rms) && rms >= 0 && rms <= 1
+    ? rms : Math.max(Math.abs(bin.min), Math.abs(bin.max));
+}
+
+// A fixed reference avoids rescaling the entire display on each playback poll.
+// Complete songs use the upper tail so a single transient cannot set the scale.
+function levelGain(w: WaveformSnapshot): number | null {
+  const levels: number[] = [];
+  for (const bin of w.bins) if (bin && bin.rms !== undefined && usable(bin)) levels.push(level(bin));
+  if (!levels.length) return null;
+  if (!w.complete) return 2;
+  levels.sort((a, b) => a - b);
+  const reference = levels[Math.floor(levels.length * 0.98)] || levels[levels.length - 1];
+  return reference ? Math.min(32, 0.88 / reference) : 1;
+}
+
 export function waveformGain(w: WaveformSnapshot | null): number {
   if (!w) return 1;
+  const gain = levelGain(w);
+  if (gain !== null) return gain;
+  if (!w.complete) return 1;
   let peak = 0;
-  for (const b of w.bins) if (b && usable(b)) peak = Math.max(peak, Math.abs(b.min), Math.abs(b.max));
+  for (const b of w.bins) if (b && usable(b)) peak = Math.max(peak, level(b));
   return peak > 0.02 ? Math.max(1, Math.min(4, 0.92 / peak)) : 1;
 }
 
-/** Peak amplitude 0..1 at time tSec, interpolated between bin centres; null where nothing was observed. */
+/** Level 0..1 at time tSec, interpolated between bin centres; null where nothing was observed. */
 export function amplitudeAt(w: WaveformSnapshot, tSec: number): number | null {
   const n = w.bins.length;
   if (!n || !(w.durationSeconds > 0) || tSec < 0 || tSec > w.durationSeconds) return null;
   const x = tSec / w.durationSeconds * n - 0.5;
   const i0 = Math.max(0, Math.min(n - 1, Math.floor(x))), i1 = Math.min(n - 1, i0 + 1), f = Math.max(0, Math.min(1, x - i0));
   const a = w.bins[i0], b = w.bins[i1];
-  const va = a && usable(a) ? Math.max(Math.abs(a.min), Math.abs(a.max)) : null;
-  const vb = b && usable(b) ? Math.max(Math.abs(b.min), Math.abs(b.max)) : null;
+  const va = a && usable(a) ? level(a) : null;
+  const vb = b && usable(b) ? level(b) : null;
   if (va == null && vb == null) return null;
   if (va == null) return vb! * f;
   if (vb == null) return va * (1 - f);
@@ -53,6 +73,7 @@ export function tileSignature(w: WaveformSnapshot | null, startSec: number): str
     if (!bin || !usable(bin)) continue;
     seen++;
     hash = Math.imul(hash ^ Math.round(bin.min * 1000), 16777619);
+    hash = Math.imul(hash ^ Math.round((bin.rms ?? -1) * 10000), 16777619);
     hash = Math.imul(hash ^ Math.round(bin.max * 1000), 16777619);
   }
   return `${seen}/${Math.max(0, to - from)}/${(hash >>> 0).toString(36)}`;
@@ -145,6 +166,9 @@ export function isUsableBin(bin: WaveformSnapshot["bins"][number]): bin is NonNu
 /** Display-only multiplier for quiet files (never changes the audio or the stored data). */
 export function minmaxScale(w: WaveformSnapshot | null): number {
   if (!w) return 1;
+  const gain = levelGain(w);
+  if (gain !== null) return gain;
+  if (!w.complete) return 1;
   let peak = 0;
   for (const b of w.bins) if (isUsableBin(b)) peak = Math.max(peak, Math.abs(b.min), Math.abs(b.max));
   return peak > 0 ? Math.min(14, 0.88 / peak) : 1;
@@ -161,7 +185,8 @@ export function minmaxPlan(w: WaveformSnapshot | null): { bars: { x: number; top
     if (!observed && run === null) run = i;
     if ((observed || i === w.bins.length) && run !== null) { if (i > run) unknown.push([run, i]); run = null; }
     if (observed) {
-      const a = Math.max(0, Math.min(100, 50 - amp(bin!.max) * 46)), b = Math.max(0, Math.min(100, 50 - amp(bin!.min) * 46));
+      const half = amp(level(bin!)) * 46;
+      const a = 50 - half, b = 50 + half;
       bars.push({ x: i, top: Math.min(a, b), bottom: Math.max(a, b) });
     }
   }
@@ -209,7 +234,7 @@ export function drawWhole(canvas: HTMLCanvasElement, r: WholeRequest): void {
     let peak = 0;
     if (wf && wf.bins.length) {
       const a = Math.floor((x - 1) / w * wf.bins.length), b = Math.max(a + 1, Math.ceil((x + 1) / w * wf.bins.length));
-      for (let i = a; i < b && i < wf.bins.length; i++) { const bin = wf.bins[i]; if (bin && usable(bin)) peak = Math.max(peak, Math.abs(bin.min), Math.abs(bin.max)); }
+      for (let i = a; i < b && i < wf.bins.length; i++) { const bin = wf.bins[i]; if (bin && usable(bin)) peak = Math.max(peak, level(bin)); }
     }
     const half = Math.max(0.8, Math.min(1, peak * r.gain) ** 0.85 * usableH);
     ctx.moveTo(x, mid - half); ctx.lineTo(x, mid + half);

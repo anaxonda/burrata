@@ -367,7 +367,7 @@ impl Gate {
 /// Summarize only PCM already decoded for the output queue. Never wait on
 /// a consumer, store raw audio, or promote this partial view to a cache hit.
 #[derive(Default)]
-pub(crate) struct QueuedPreview(Gate);
+pub(crate) struct QueuedPreview(Gate, Vec<Option<LevelStats>>);
 
 impl QueuedPreview {
     pub fn push(
@@ -404,7 +404,18 @@ impl QueuedPreview {
             complete: false,
         });
         if !preview.complete {
-            accumulate_waveform(&mut preview.bins, job.duration, start, rate, channels, pcm);
+            self.1.resize(STREAM_WAVEFORM_BINS, None);
+            accumulate_waveform(&mut self.1, job.duration, start, rate, channels, pcm);
+            let index = |t: f64| {
+                ((t / job.duration * STREAM_WAVEFORM_BINS as f64) as usize)
+                    .min(STREAM_WAVEFORM_BINS - 1)
+            };
+            let end = start + pcm.len() as f64 / f64::from(channels) / f64::from(rate);
+            for i in index(start)..=index(end) {
+                if let Some(b) = self.1[i] {
+                    preview.bins[i] = Some(b.finish());
+                }
+            }
         }
     }
 }
@@ -886,8 +897,25 @@ fn worker(
         .ok()
 }
 
+impl Owner {
+    fn media_hash(&self) -> Option<sha2::Sha256> {
+        let job = self.job.upgrade()?;
+        if matches!(&job.resource,AnalysisResource::Stream{provider,..} if matches!(provider.as_str(),"jellyfin"|"subsonic"))
+        {
+            Some(Default::default())
+        } else {
+            None
+        }
+    }
+}
+
 fn decode(reader: Prefix, lowered: bool) -> Option<WholeTrackAnalysis> {
     let owner = reader.owner.clone();
+    // Clone the file handle only. Reading it before dropping the decoder
+    // would move its cursor. Never seek the playback network reader.
+    let copy = owner
+        .media_hash()
+        .and_then(|hash| Some((reader.file.try_clone().ok()?, hash)));
     let length = reader.length;
     let available = reader.available.clone();
     let mut decoder = build_native_decoder(BufReader::new(Box::new(reader)), Some(length)).ok()?;
@@ -920,7 +948,22 @@ fn decode(reader: Prefix, lowered: bool) -> Option<WholeTrackAnalysis> {
         return None;
     }
     drop(decoder);
-    progress.finish(rate)
+    let hash = copy.and_then(|(mut file, mut hash)| {
+        file.rewind().ok()?;
+        let mut left = length;
+        let mut buf = [0u8; 65536];
+        while left > 0 {
+            if !owner.wait() {
+                return None;
+            }
+            let n = left.min(buf.len() as u64) as usize;
+            file.read_exact(&mut buf[..n]).ok()?;
+            sha2::Digest::update(&mut hash, &buf[..n]);
+            left -= n as u64;
+        }
+        Some(hash)
+    });
+    progress.finish(rate, hash)
 }
 
 struct Progress<'a> {
@@ -1016,7 +1059,7 @@ impl<'a> Progress<'a> {
 
         Some(())
     }
-    fn finish(mut self, rate: u32) -> Option<WholeTrackAnalysis> {
+    fn finish(mut self, rate: u32, hash: Option<sha2::Sha256>) -> Option<WholeTrackAnalysis> {
         let end = self.frames as f64 / rate as f64;
         self.capture.set_beat_grid(self.owner.beat_grid_enabled());
         self.capture.accurate = beat_visible(self.generation)
@@ -1026,9 +1069,38 @@ impl<'a> Progress<'a> {
                 .upgrade()
                 .and_then(|j| j.manager.upgrade())
                 .is_some_and(|m| m.accurate());
-        self.capture
+        // Recording metadata alone cannot prove identical timing. Only promote
+        // measurements of a registered asset whose complete bytes match.
+        let local = hash
+            .and_then(|h| {
+                let digest = format!("{:x}", sha2::Digest::finalize(h));
+                self.owner
+                    .job
+                    .upgrade()?
+                    .manager
+                    .upgrade()?
+                    .registered_analysis(&digest)
+            })
+            .filter(|r| (r.duration_seconds - end).abs() <= 0.05_f64.max(end * 0.001));
+        let grid = local
+            .as_ref()
+            .and_then(|r| r.beat_grid.clone())
+            .filter(|g| !self.capture.accurate || crate::beat_detection::sufficient(g));
+        if grid.is_some() {
+            self.capture.set_beat_grid(false);
+            self.capture.accurate = false;
+        }
+        let mut record = self
+            .capture
             .finish_while(end, chrono::Utc::now().to_rfc3339(), || self.owner.wait())
-            .ok()
+            .ok()?;
+        if let Some(local) = local {
+            record.beat_grid = grid.or(record.beat_grid);
+            record.bpm = local.bpm.or(record.bpm);
+            record.key = local.key.or(record.key);
+            record.validate().ok()?;
+        }
+        Some(record)
     }
 }
 

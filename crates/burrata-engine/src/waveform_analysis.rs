@@ -19,7 +19,8 @@ use std::{
 };
 use tokio::{io::AsyncReadExt, process::Command};
 
-pub const ANALYZER_VERSION: &str = "ffmpeg-mono-peaks-8khz-v1";
+pub(crate) const LEGACY_VERSION: &str = "ffmpeg-mono-peaks-8khz-v1";
+pub const ANALYZER_VERSION: &str = "ffmpeg-mono-rms-8khz-v2";
 const CACHE_KEY: &str = "waveformAnalysisCache.v1";
 const DURABLE_CACHE_NAMESPACE: &str = "local-waveform-v1";
 const MAX_CACHE_RECORDS: usize = 128;
@@ -31,12 +32,8 @@ const MAX_BIN_COUNT: usize = 4_096;
 const PROCESS_TIMEOUT: Duration = Duration::from_secs(20 * 60);
 const HASH_BUFFER_BYTES: usize = 1024 * 1024;
 
-#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct WaveformBin {
-    pub min: f32,
-    pub max: f32,
-}
+use crate::stream_analysis::LevelStats;
+pub use crate::stream_analysis::StreamWaveformBin as WaveformBin;
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -57,7 +54,10 @@ impl LocalWaveform {
         if self.asset_id.trim().is_empty()
             || self.file_hash.len() != 64
             || !self.file_hash.bytes().all(|byte| byte.is_ascii_hexdigit())
-            || self.analyzer_version != ANALYZER_VERSION
+            || !matches!(
+                self.analyzer_version.as_str(),
+                ANALYZER_VERSION | LEGACY_VERSION
+            )
             || !(1..=MAX_BIN_COUNT).contains(&self.bin_count)
             || self.bins.len() != self.bin_count
             || !self.duration_seconds.is_finite()
@@ -72,6 +72,8 @@ impl LocalWaveform {
                         || value.min < -1.0
                         || value.max > 1.0
                         || value.min > value.max
+                        || value.rms.is_some_and(|v| !(0.0..=1.0).contains(&v))
+                        || (self.analyzer_version == ANALYZER_VERSION && value.rms.is_none())
                 })
             })
         {
@@ -129,7 +131,7 @@ impl WaveformAnalysisJobs {
             );
         }
         let cached = get_cached_record(&store, &asset_id, &expected_hash, bin_count)?;
-        if cached.is_some() {
+        if cached.is_some_and(|r| r.analyzer_version == ANALYZER_VERSION) {
             return Err("A complete waveform is already cached for this audio file".into());
         }
         let job_id = uuid::Uuid::new_v4().to_string();
@@ -356,7 +358,6 @@ fn get_cached_record(
             serde_json::from_value::<LocalWaveform>(value).map_err(|error| error.to_string())?;
         if record.file_hash.eq_ignore_ascii_case(file_hash)
             && record.bin_count == bin_count
-            && record.analyzer_version == ANALYZER_VERSION
             && record.validate().is_ok()
         {
             let mut record = record;
@@ -372,7 +373,6 @@ fn get_cached_record(
         record.asset_id == asset_id
             && record.file_hash == file_hash
             && record.bin_count == bin_count
-            && record.analyzer_version == ANALYZER_VERSION
             && record.validate().is_ok()
     });
     if let Some(record) = &record {
@@ -391,9 +391,10 @@ fn get_cached_record(
 }
 
 fn local_waveform_cache_key(asset_id: &str, file_hash: &str, bin_count: usize) -> String {
+    // Preserve the v1 content key so a refresh replaces the old entry in place.
     let _ = asset_id; // Asset IDs can change during restore/remapping; bytes are stable.
     let bytes = format!(
-        "burrata-local-waveform-content-v1\n{}\n{bin_count}\n{ANALYZER_VERSION}",
+        "burrata-local-waveform-content-v1\n{}\n{bin_count}\n{LEGACY_VERSION}",
         file_hash.to_ascii_lowercase()
     );
     format!("{:x}", Sha256::digest(bytes.as_bytes()))
@@ -544,7 +545,7 @@ async fn decode_mono_peaks(
     let started = Instant::now();
     let mut read_buffer = vec![0u8; 32 * 1024];
     let mut carry = Vec::<u8>::with_capacity(3);
-    let mut bins = vec![None::<WaveformBin>; bin_count];
+    let mut bins = vec![None::<LevelStats>; bin_count];
     let mut sample_count = 0u64;
     loop {
         if cancelled.load(Ordering::Acquire) {
@@ -579,18 +580,7 @@ async fn decode_mono_peaks(
             }
             let index = ((second / expected_duration) * bin_count as f64).floor() as usize;
             if let Some(bin) = bins.get_mut(index.min(bin_count - 1)) {
-                match bin {
-                    Some(existing) => {
-                        existing.min = existing.min.min(bounded);
-                        existing.max = existing.max.max(bounded);
-                    }
-                    None => {
-                        *bin = Some(WaveformBin {
-                            min: bounded,
-                            max: bounded,
-                        })
-                    }
-                }
+                LevelStats::push(bin, bounded);
             }
             sample_count = sample_count.saturating_add(1);
             if sample_count > (MAX_DURATION_SECONDS * f64::from(OUTPUT_SAMPLE_RATE)) as u64 {
@@ -622,7 +612,10 @@ async fn decode_mono_peaks(
     }
     progress(duration_seconds, Some(duration_seconds));
     Ok(DecodedPeaks {
-        bins,
+        bins: bins
+            .into_iter()
+            .map(|bin| bin.map(LevelStats::finish))
+            .collect(),
         duration_seconds,
     })
 }
@@ -745,6 +738,7 @@ mod tests {
             duration_seconds: 2.0,
             bins: vec![
                 Some(WaveformBin {
+                    rms: Some(0.1),
                     min: -0.5,
                     max: 0.25
                 });
@@ -815,13 +809,13 @@ mod tests {
         assert!(record.bins.iter().all(Option::is_some));
         for bin in record.bins.iter().take(10).flatten() {
             assert!(
-                bin.min > 0.24 && bin.max > 0.24,
+                bin.min > 0.24 && bin.max > 0.24 && (bin.rms.unwrap() - 0.25).abs() < 0.01,
                 "unexpected positive peak bin: {bin:?}"
             );
         }
         for bin in record.bins.iter().skip(10).flatten() {
             assert!(
-                bin.min < -0.49 && bin.max < -0.49,
+                bin.min < -0.49 && bin.max < -0.49 && (bin.rms.unwrap() - 0.5).abs() < 0.01,
                 "unexpected negative peak bin: {bin:?}"
             );
         }
@@ -866,6 +860,21 @@ mod tests {
     }
 
     #[test]
+    fn old_peak_only_records_remain_readable() {
+        let mut old = valid_record("id", 4);
+        old.analyzer_version = LEGACY_VERSION.into();
+        for b in old.bins.iter_mut().flatten() {
+            b.rms = None;
+        }
+        let encoded = serde_json::to_string(&old).unwrap();
+        assert!(!encoded.contains("rms"));
+        let mut restored: LocalWaveform = serde_json::from_str(&encoded).unwrap();
+        restored.validate().unwrap();
+        restored.analyzer_version = ANALYZER_VERSION.into();
+        assert!(restored.validate().is_err());
+    }
+
+    #[test]
     fn malformed_bins_and_incomplete_records_are_rejected() {
         let valid = valid_record("asset", 2);
         assert!(valid.validate().is_ok());
@@ -876,6 +885,7 @@ mod tests {
 
         let mut out_of_range = valid.clone();
         out_of_range.bins[0] = Some(WaveformBin {
+            rms: Some(0.1),
             min: -1.1,
             max: 0.0,
         });
@@ -883,6 +893,7 @@ mod tests {
 
         let mut reversed = valid.clone();
         reversed.bins[0] = Some(WaveformBin {
+            rms: Some(0.1),
             min: 0.5,
             max: -0.5,
         });
@@ -890,6 +901,7 @@ mod tests {
 
         let mut non_finite = valid.clone();
         non_finite.bins[0] = Some(WaveformBin {
+            rms: Some(0.1),
             min: f32::NAN,
             max: 0.5,
         });

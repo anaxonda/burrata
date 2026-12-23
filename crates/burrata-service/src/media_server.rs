@@ -292,6 +292,7 @@ pub enum BrowseScope {
 
 #[derive(Clone)]
 struct Lease {
+    expected_etag: Option<String>,
     issued: Instant,
     account: String,
     id: String,
@@ -305,6 +306,7 @@ impl Lease {
         let now = Instant::now();
         Self {
             issued: now,
+            expected_etag: None,
             account: account.into(),
             id,
             used: Arc::new(Mutex::new(now)),
@@ -1470,12 +1472,28 @@ impl Service {
             .bridge_base
             .get()
             .ok_or_else(|| format!("The {} audio bridge is not ready", self.protocol.label()))?;
+        // Both clients request original audio (static=true / format=raw).
+        // Derive this before creating the ephemeral bridge lease. Never hash a URL.
+        let analysis_id = rendition_id(
+            account,
+            &id,
+            "original",
+            mime.as_deref(),
+            content_length,
+            song.duration,
+            probe.headers().get(header::ETAG).map(HeaderValue::as_bytes),
+        );
         let token = uuid::Uuid::new_v4().simple().to_string();
         let mut leases = self
             .leases
             .lock()
             .map_err(|_| format!("The {} audio bridge is unavailable", self.protocol.label()))?;
-        admit_lease(&mut leases, token.clone(), Lease::new(account, id)).map_err(|reason| {
+        let mut lease = Lease::new(account, id);
+        lease.expected_etag = probe
+            .headers()
+            .get(header::ETAG)
+            .map(|tag| scope_hash(b"etag", tag.as_bytes()));
+        admit_lease(&mut leases, token.clone(), lease).map_err(|reason| {
             format!(
                 "The {} audio bridge is busy: {reason}",
                 self.protocol.label()
@@ -1498,7 +1516,7 @@ impl Service {
                 }),
                 cenc: None,
             },
-            quality: json!({"sourceKind":"stream","provider":self.protocol.provider()}),
+            quality: json!({"sourceKind":"stream","provider":self.protocol.provider(),"analysisSourceId":analysis_id}),
             candidate: None,
             station: None,
             duration: song.duration,
@@ -1514,6 +1532,54 @@ fn strawberry_default_path() -> Option<PathBuf> {
             .join("strawberry.db"),
     )
     .filter(|path| path.is_file())
+}
+
+// A future transcoding request must supply its codec, bitrate and start in form.
+fn rendition_id(
+    account: &str,
+    item: &str,
+    form: &str,
+    mime: Option<&str>,
+    bytes: Option<u64>,
+    duration: Option<f64>,
+    etag: Option<&[u8]>,
+) -> String {
+    let descriptor = json!(["media-v1", item, form, mime, bytes, duration, etag]);
+    scope_hash(account.as_bytes(), descriptor.to_string().as_bytes())
+}
+
+#[test]
+fn rendition_id_is_opaque_and_bound_to_server_item_and_representation() {
+    let account = scope_hash(b"https://secret.example", b"secret-user");
+    let id = |scope: &str, item: &str, form: &str, size, tag: &[u8]| {
+        rendition_id(
+            scope,
+            item,
+            form,
+            Some("audio/mp4"),
+            Some(size),
+            Some(180.),
+            Some(tag),
+        )
+    };
+    let tag = b"secret-etag";
+    let key = id(&account, "secret-item", "original", 42, tag);
+    assert_eq!(key, id(&account, "secret-item", "original", 42, tag));
+    assert!(key.len() == 64 && key.bytes().all(|b| b.is_ascii_hexdigit()));
+    assert_ne!(
+        key,
+        id(
+            &scope_hash(b"https://other.example", b"secret-user"),
+            "secret-item",
+            "original",
+            42,
+            tag
+        )
+    );
+    assert_ne!(key, id(&account, "other", "original", 42, tag));
+    assert_ne!(key, id(&account, "secret-item", "aac-128", 42, tag));
+    assert_ne!(key, id(&account, "secret-item", "original", 43, tag));
+    assert_ne!(key, id(&account, "secret-item", "original", 42, b"new"));
 }
 
 fn scope_hash(first: &[u8], second: &[u8]) -> String {
@@ -1807,6 +1873,20 @@ async fn audio(
         Ok(opened) => opened,
         Err(status) => return empty(status),
     };
+    // Playback may continue if an item changed after the probe. Never let
+    // the optional independent reader publish new bytes under the old key.
+    if headers.contains_key("x-burrata-stream-analysis")
+        && open.1.expected_etag.as_ref().is_some_and(|expected| {
+            upstream
+                .headers()
+                .get(header::ETAG)
+                .map(|t| scope_hash(b"etag", t.as_bytes()))
+                .as_ref()
+                != Some(expected)
+        })
+    {
+        return empty(StatusCode::PRECONDITION_FAILED);
+    }
     let status = upstream.status();
     if status == StatusCode::RANGE_NOT_SATISFIABLE {
         let mut response = empty(status);
@@ -2039,6 +2119,30 @@ mod tests {
                 .await
                 .unwrap();
             assert_eq!(lease.origin, ResolvedSourceOrigin::MediaServer);
+            let again = service
+                .resolve(&track, &store.settings().unwrap())
+                .await
+                .unwrap();
+            assert_ne!(again.source.input, lease.source.input);
+            assert_eq!(
+                again.quality["analysisSourceId"],
+                lease.quality["analysisSourceId"]
+            );
+            assert_eq!(
+                lease.quality["analysisSourceId"].as_str().unwrap().len(),
+                64
+            );
+            let public = lease.quality.to_string();
+            for secret in [
+                "listener",
+                "example-test",
+                "127.0.0.1",
+                "localhost",
+                ID,
+                lease.source.input.rsplit('/').next().unwrap(),
+            ] {
+                assert!(!public.contains(secret));
+            }
             let url = lease.source.input;
             let response = service.open_lease(&url, Some("bytes=2-3")).await.unwrap();
             assert_eq!(response.status(), StatusCode::PARTIAL_CONTENT);

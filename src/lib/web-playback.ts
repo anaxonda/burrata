@@ -13,7 +13,7 @@ export interface SignedStream {
   downloadUrl: string;
   expiresInSeconds: number;
   /** What a HEAD would report, answered with the signature (saves a round trip). */
-  info?: { transcoded: boolean; duration: number | null; mimeType: string | null };
+  info?: { analysisSourceId?: string; transcoded: boolean; duration: number | null; mimeType: string | null };
   /** The server's probe was refused: report it instead of resolving again with a HEAD. */
   probeError?: { status: number };
 }
@@ -36,6 +36,7 @@ export interface WebPlaybackDeps {
 }
 
 interface StreamInfo {
+  analysisSourceId?: string;
   /** The daemon cannot serve byte ranges: seek by restarting with `?start=`. */
   transcoded: boolean;
   duration: number | null;
@@ -172,7 +173,9 @@ export class WebPlaybackBackend implements PlaybackBackend {
       shuffle: this.shuffle,
       repeat: this.repeat,
       playerMessage: this.message,
-      quality: { mimeType: this.current.info?.mimeType ?? undefined, sourceKind: "stream" },
+      quality: { ...(this.current.entryId === entryId && this.current.info?.analysisSourceId && /^[a-f0-9]{64}$/.test(this.current.info.analysisSourceId)
+        ? { analysisSourceId: this.current.info.analysisSourceId, provider: track?.provider } : {}),
+        mimeType: this.current.info?.mimeType ?? undefined, sourceKind: "stream" },
       chapter: null,
     };
   }
@@ -674,6 +677,7 @@ export class WebPlaybackBackend implements PlaybackBackend {
     }
     const duration = Number(response.headers.get("x-burrata-duration"));
     return {
+      analysisSourceId: response.headers.get("x-burrata-analysis-id") ?? undefined,
       transcoded: (response.headers.get("accept-ranges") ?? "").toLowerCase() === "none",
       duration: Number.isFinite(duration) && duration > 0 ? duration : null,
       mimeType: response.headers.get("content-type"),
@@ -694,7 +698,7 @@ export class WebPlaybackBackend implements PlaybackBackend {
         if (urls.probeError) throw new Error(this.refusalMessage(urls.probeError.status));
         slot.baseUrl = urls.url;
         slot.info = urls.info
-          ? { transcoded: urls.info.transcoded, duration: urls.info.duration, mimeType: urls.info.mimeType }
+          ? { analysisSourceId: urls.info.analysisSourceId, transcoded: urls.info.transcoded, duration: urls.info.duration, mimeType: urls.info.mimeType }
           : await this.probe(urls.url);
         return slot.entryId === entryId;
       } catch (failure) {

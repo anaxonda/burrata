@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { createRedrawGate, createTileStrip, readCssColors } from "./seek-canvas";
-import { drawWhole, isUsableBin, minmaxPlan, minmaxScale } from "./beat-strip-render";
+import { waveformGain, amplitudeAt, tileSignature, drawWhole, isUsableBin, minmaxPlan, minmaxScale } from "./beat-strip-render";
 import type { WaveformSnapshot } from "./waveform-data";
 
 afterEach(() => vi.restoreAllMocks());
@@ -56,5 +56,38 @@ describe("redraw gate and tile strip: nothing is redrawn unless an input changed
   it("readCssColors resolves custom properties with fallbacks", () => {
     const el = document.createElement("div"); el.style.setProperty("--accent", " #123456 "); document.body.append(el);
     expect(readCssColors(el, { accent: "--accent|#000", missing: "--nope|#abcdef" })).toEqual({ accent: "#123456", missing: "#abcdef" });
+  });
+});
+
+describe("level waveform", () => {
+  const bin = (amplitude: number) => {
+    const samples = Array.from({ length: 200 }, (_, i) => i < 2 ? (i ? -1 : 1) : amplitude * Math.sin(i));
+    return { min: Math.min(...samples), max: Math.max(...samples), rms: Math.sqrt(samples.reduce((s, v) => s + v * v, 0) / samples.length) };
+  };
+  const quiet = bin(0.05), loud = bin(0.7);
+  const song = wave([quiet, loud], 2);
+  it("separates equally limited peaks on the strip and bar and keeps old bins visible", () => {
+    const [a, b] = minmaxPlan(song).bars;
+    expect(b.bottom - b.top).toBeGreaterThan(3 * (a.bottom - a.top));
+    expect(amplitudeAt(song, 1.5)!).toBeGreaterThan(3 * amplitudeAt(song, 0.5)!);
+    const old = wave([{ min: -0.6, max: 0.5 }]);
+    expect(amplitudeAt(old, 50)).toBeCloseTo(0.6);
+    expect(tileSignature(song, 0)).not.toBe(tileSignature(wave([loud, loud], 2), 0));
+    expect(waveformGain(wave([quiet]))).toBeGreaterThan(waveformGain(song));
+  });
+  it("keeps old heights stable while observations arrive", () => {
+    const before = { ...song, complete: false, bins: [quiet, null] };
+    const after = { ...before, bins: [quiet, loud] };
+    expect(waveformGain(before)).toBe(waveformGain(after));
+    expect(minmaxPlan(before).bars[0]).toEqual(minmaxPlan(after).bars[0]);
+  });
+  it.each(["#173a64", "#a3d6ff"])("draws the same dynamics with accent %s", color => {
+    const lines: number[] = [];
+    const ctx = { setTransform() {}, clearRect() {}, beginPath() {}, stroke() {}, moveTo() {},
+      lineTo(_x: number, y: number) { lines.push(y); }, strokeStyle: "" };
+    drawWhole({ style: {}, getContext: () => ctx } as unknown as HTMLCanvasElement,
+      { width: 60, height: 100, dpr: 1, duration: 2, waveform: song, gain: waveformGain(song), color });
+    expect(ctx.strokeStyle).toBe(color);
+    expect(Math.abs(lines[0] - 50)).toBeLessThan(Math.abs(lines[lines.length - 1] - 50) / 3);
   });
 });

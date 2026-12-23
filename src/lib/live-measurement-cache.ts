@@ -5,7 +5,7 @@ export const LIVE_MEASUREMENT_CACHE_NAMESPACE = "live-analysis-v3";
 export const LIVE_MEASUREMENT_CACHE_SCHEMA = 1;
 
 export type LiveMeasurementResource =
-  | { kind: "stream"; provider: "youtube" | "soundcloud" | "bandcamp" | "monochrome"; sourceId: string; durationSeconds: number; recordingId?: string | null }
+  | { kind: "stream"; provider: "youtube" | "soundcloud" | "bandcamp" | "monochrome" | "jellyfin" | "subsonic"; sourceId: string; durationSeconds: number; recordingId?: string | null }
   | { kind: "localAsset"; assetId: string; fileHash: string; durationSeconds?: number; recordingId?: string | null };
 
 export type PersistedLiveBpm = Pick<LiveBpmEstimate, "bpm" | "confidence" | "windowSeconds"> & {

@@ -3,8 +3,9 @@
 use crate::{
     pcm_tap::{PcmTap, PcmTapEvent},
     stream_analysis::{
-        AnalysisResource, PcmBatch, SessionOnlyStreamAnalysisResults, StreamAnalysisCache,
-        StreamAudioVariant, WholeTrackAnalysis, WholeTrackCapture, KEY_PCM_RATE,
+        cache_duration_matches, AnalysisResource, PcmBatch, SessionOnlyStreamAnalysisResults,
+        StreamAnalysisCache, StreamAudioVariant, WholeTrackAnalysis, WholeTrackCapture,
+        KEY_PCM_RATE,
     },
 };
 use burrata_core::models::{Candidate, Track};
@@ -38,6 +39,37 @@ fn persist_stream_analysis_record(
     )
 }
 
+/// A headless owner can read a completed, content-bound result without
+/// initializing a native output device or an analysis manager.
+pub fn server_cache(
+    store: &Store,
+    track: &Track,
+    provider: &str,
+    id: &str,
+    duration: f64,
+) -> Option<WholeTrackAnalysis> {
+    if !matches!(provider, "jellyfin" | "subsonic")
+        || !eligible_source(provider, id)
+        || !(8.0..=crate::stream_analysis::MAX_TRACK_SECONDS).contains(&duration)
+    {
+        return None;
+    }
+    let candidate = Candidate {
+        provider: provider.into(),
+        id: id.into(),
+        ..Default::default()
+    };
+    let resource = resource_for(track, Some(&candidate))?;
+    let value = store
+        .read_analysis_cache_record(DURABLE_CACHE_NAMESPACE, &resource.cache_identity().ok()?)
+        .ok()??;
+    let record: WholeTrackAnalysis = serde_json::from_value(value).ok()?;
+    record.validate().ok()?;
+    (record.resource == resource
+        && cache_duration_matches(&resource, duration, record.duration_seconds))
+    .then_some(record)
+}
+
 pub struct ObservedAnalysis {
     store: Arc<Store>,
     persistence: Mutex<()>,
@@ -69,16 +101,35 @@ fn prune_expired_webview_captures(
     before - sessions.len()
 }
 
+pub(crate) fn eligible_source(provider: &str, id: &str) -> bool {
+    match provider {
+        "jellyfin" | "subsonic" => id.len() == 64 && id.bytes().all(|b| b.is_ascii_hexdigit()),
+        "youtube" | "soundcloud" | "bandcamp" | "monochrome" => true,
+        _ => false,
+    }
+}
+
+// Keep this projection private to analysis. It must never participate in playback
+// fallback, resolution or downloads.
+pub(crate) fn server_identity(quality: &serde_json::Value) -> Option<Candidate> {
+    let provider = quality.get("provider")?.as_str()?;
+    let id = quality.get("analysisSourceId")?.as_str()?;
+    (matches!(provider, "jellyfin" | "subsonic") && eligible_source(provider, id)).then(|| {
+        Candidate {
+            provider: provider.into(),
+            id: id.into(),
+            ..Default::default()
+        }
+    })
+}
+
 pub fn resource_for(track: &Track, candidate: Option<&Candidate>) -> Option<AnalysisResource> {
     // Only a resolver-provided durable audio identity qualifies. A catalog
     // recording ID alone cannot distinguish different acquired performances.
     let candidate = candidate?;
     if track.provider == "radio"
         || track.playback_range.is_some()
-        || !matches!(
-            candidate.provider.as_str(),
-            "youtube" | "soundcloud" | "bandcamp" | "monochrome"
-        )
+        || !eligible_source(&candidate.provider, &candidate.id)
     {
         return None;
     }
@@ -240,10 +291,7 @@ impl ObservedAnalysis {
         if uuid::Uuid::parse_str(session_id).is_err()
             || recording_id.trim().is_empty()
             || recording_id.len() > 512
-            || !matches!(
-                provider,
-                "youtube" | "soundcloud" | "bandcamp" | "monochrome"
-            )
+            || !eligible_source(provider, source_id)
             || source_id.trim().is_empty()
             || source_id.len() > 512
             || source_id.chars().any(char::is_control)
@@ -425,10 +473,7 @@ impl ObservedAnalysis {
             || source_id.contains('#')
             || !duration_seconds.is_finite()
             || !(8.0..=crate::stream_analysis::MAX_TRACK_SECONDS).contains(&duration_seconds)
-            || !matches!(
-                provider,
-                "youtube" | "soundcloud" | "bandcamp" | "monochrome"
-            )
+            || !eligible_source(provider, source_id)
         {
             return None;
         }
@@ -458,8 +503,7 @@ impl ObservedAnalysis {
                     .ok()??;
                 let record = serde_json::from_value::<WholeTrackAnalysis>(value).ok()?;
                 if record.resource.cache_identity().ok().as_deref() != Some(identity.as_str())
-                    || (record.duration_seconds - duration_seconds).abs()
-                        > 0.05_f64.max(duration_seconds * 0.001)
+                    || !cache_duration_matches(&resource, duration_seconds, record.duration_seconds)
                 {
                     return None;
                 }
@@ -469,8 +513,7 @@ impl ObservedAnalysis {
                 record
             }
         };
-        let tolerance = 0.05_f64.max(duration_seconds * 0.001);
-        if (record.duration_seconds - duration_seconds).abs() > tolerance {
+        if !cache_duration_matches(&resource, duration_seconds, record.duration_seconds) {
             return None;
         }
         let waveform = record.waveform.as_ref()?;
@@ -569,6 +612,14 @@ impl ObservedAnalysis {
                 Some(record),
             );
         }
+    }
+
+    pub(crate) fn registered_analysis(&self, hash: &str) -> Option<WholeTrackAnalysis> {
+        let asset = self.store.find_asset_by_hash(hash).ok()??;
+        if asset.track.playback_range.is_some() {
+            return None;
+        }
+        crate::stream_analysis::read_asset_cache(&self.store, &asset.id, hash).ok()?
     }
 
     pub fn cached_resource(&self, resource: &AnalysisResource) -> Option<WholeTrackAnalysis> {
@@ -692,11 +743,17 @@ impl ObservedAnalysis {
         // A generation may be reused by a resolver refresh. Revoke any prior
         // capture/result for it before binding a new source owner.
         self.cancel_generation(generation);
-        let cached = self
-            .cache
-            .lock()
-            .ok()
-            .and_then(|cache| cache.get_for_duration(&resource, duration).cloned());
+        let cached = self.cache.lock().ok().and_then(|cache| {
+            cache
+                .get_for_duration(&resource, duration)
+                .filter(|r| {
+                    r.waveform.as_ref().is_none_or(|w| {
+                        w.analyzer_version
+                            == crate::stream_analysis::STREAM_WAVEFORM_ANALYZER_VERSION
+                    })
+                })
+                .cloned()
+        });
         tap.ahead.register(
             generation,
             candidate.map(|c| c.id.as_str()).unwrap_or_default(),
@@ -720,9 +777,26 @@ impl ObservedAnalysis {
             return;
         }
         let event_resource = resource.clone();
-        let Ok(mut capture) =
+        let server = matches!(&resource,AnalysisResource::Stream{provider,..} if matches!(provider.as_str(),"jellyfin"|"subsonic"));
+        let capture = if server && duration.fract() == 0. {
+            WholeTrackCapture::new_with_rounded_duration(
+                generation,
+                resource.clone(),
+                duration,
+                initial_position,
+                true,
+            )
+        } else if server {
+            WholeTrackCapture::new_with_waveform(
+                generation,
+                resource.clone(),
+                duration,
+                initial_position,
+            )
+        } else {
             WholeTrackCapture::new(generation, resource.clone(), duration, initial_position)
-        else {
+        };
+        let Ok(mut capture) = capture else {
             return;
         };
         if capture.budget_observer().is_none() {
@@ -1207,7 +1281,7 @@ mod tests {
         let directory = tempfile::tempdir().unwrap();
         let store =
             Arc::new(crate::open_test_store(&directory.path().join("library.sqlite")).unwrap());
-        let observed = ObservedAnalysis::new(store);
+        let observed = ObservedAnalysis::new(store.clone());
         let track = Track {
             id: "fixture:recording-1".into(),
             provider: "musicbrainz".into(),
@@ -1268,7 +1342,8 @@ mod tests {
                     bins: vec![
                         StreamWaveformBin {
                             min: -0.25,
-                            max: 0.25
+                            max: 0.25,
+                            rms: Some(0.2)
                         };
                         STREAM_WAVEFORM_BINS
                     ],
@@ -1279,6 +1354,31 @@ mod tests {
                 beat_grid: None,
             })
             .unwrap();
+
+        // The same cache is readable without native playback. Rounded catalog
+        // durations work only within a single verified rendition.
+        for provider in ["jellyfin", "subsonic"] {
+            let id = "1".repeat(64);
+            let candidate = server_identity(&serde_json::json!({
+                "provider": provider, "analysisSourceId": id, "token": "secret-token"
+            }))
+            .unwrap();
+            let mut record = observed
+                .cached_stream_media(&track, "youtube", "youtube:video-1", 32.3647, None)
+                .unwrap();
+            record.resource = resource_for(&track, Some(&candidate)).unwrap();
+            observed.cache_record(record.clone()).unwrap();
+            let hit = server_cache(&store, &track, provider, &id, 32.).unwrap();
+            assert_eq!(hit, record);
+            assert!(!serde_json::to_string(&hit)
+                .unwrap()
+                .contains("secret-token"));
+            assert!(server_cache(&store, &track, provider, &"2".repeat(64), 32.).is_none());
+            assert!(server_cache(&store, &track, provider, &id, 34.).is_none());
+            assert!(observed
+                .cached_stream_media(&track, provider, &id, 32., None)
+                .is_some());
+        }
 
         assert!(observed
             .cached_stream_media(
@@ -1550,5 +1650,16 @@ mod tests {
             );
             let _ = cpu0;
         }
+    }
+}
+
+#[test]
+fn server_identity_projects_only_the_digest() {
+    for provider in ["jellyfin", "subsonic"] {
+        let mut q = serde_json::json!({"provider":provider,"analysisSourceId":"b".repeat(64),"url":"https://secret.example?password=secret","token":"secret-token"});
+        let c = server_identity(&q).unwrap();
+        assert!(!serde_json::to_string(&c).unwrap().contains("secret"));
+        q["analysisSourceId"] = q["url"].clone();
+        assert!(server_identity(&q).is_none());
     }
 }

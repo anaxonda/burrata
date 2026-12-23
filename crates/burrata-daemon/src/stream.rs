@@ -553,6 +553,7 @@ enum Origin {
 
 #[derive(Clone)]
 struct Plan {
+    analysis_source_id: Option<String>,
     origin: Origin,
     ffmpeg: PathBuf,
     direct: Option<Container>,
@@ -560,6 +561,28 @@ struct Plan {
     range: Option<(f64, f64)>,
     duration: Option<f64>,
     gain_db: Option<f64>,
+}
+
+impl Plan {
+    fn analysis_id(&self, guest: bool, transcoded: bool, mime: &str) -> Option<String> {
+        if guest || self.range.is_some() {
+            return None;
+        }
+        let id = self.analysis_source_id.as_ref()?;
+        if !transcoded {
+            return Some(id.clone());
+        }
+        use sha2::{Digest, Sha256};
+        let form = if mime == "audio/mp4" {
+            "aac-160"
+        } else {
+            "opus-128"
+        };
+        Some(format!(
+            "{:x}",
+            Sha256::digest(format!("web-v1/{id}/{form}").as_bytes())
+        ))
+    }
 }
 
 struct PlanError(Response<Body>);
@@ -871,6 +894,7 @@ async fn plan_for(
 /// stream, the duration and the content type. Resolving it also warms the plan
 /// cache, so the stream request that follows starts without resolving again.
 pub struct StreamProbe {
+    pub analysis_source_id: Option<String>,
     pub transcoded: bool,
     pub duration: Option<f64>,
     pub mime_type: &'static str,
@@ -914,6 +938,7 @@ pub async fn probe(
         ),
     };
     Ok(StreamProbe {
+        analysis_source_id: plan.analysis_id(guest, transcoded, mime_type),
         transcoded,
         duration: plan.duration,
         mime_type,
@@ -1202,6 +1227,10 @@ async fn plan_uncached(
     Ok((
         track,
         Plan {
+            analysis_source_id: resolved.quality["analysisSourceId"]
+                .as_str()
+                .filter(|id| id.len() == 64 && id.bytes().all(|b| b.is_ascii_hexdigit()))
+                .map(str::to_owned),
             origin,
             ffmpeg: source.ffmpeg.clone(),
             direct: if range.is_some() { None } else { direct },
@@ -1538,7 +1567,23 @@ async fn serve_authorized(
     });
     match direct {
         Some(container) if !(download && wants_tags) => {
-            Box::pin(serve_direct(&plan, container, &headers, head_only, meta)).await
+            let mut response =
+                Box::pin(serve_direct(&plan, container, &headers, head_only, meta)).await;
+            if head_only && !download && response.status().is_success() {
+                if let Some(value) = plan
+                    .analysis_id(
+                        caller.device.as_ref().is_some_and(Device::is_guest),
+                        false,
+                        container.content_type(),
+                    )
+                    .and_then(|id| id.parse().ok())
+                {
+                    response
+                        .headers_mut()
+                        .insert("x-burrata-analysis-id", value);
+                }
+            }
+            response
         }
         _ => {
             let target = match (format, direct) {
@@ -2645,6 +2690,7 @@ mod tests {
     #[test]
     fn ffmpeg_never_receives_a_remote_url_or_upstream_headers() {
         let plan = |origin| Plan {
+            analysis_source_id: None,
             origin,
             ffmpeg: PathBuf::from("ffmpeg"),
             direct: None,

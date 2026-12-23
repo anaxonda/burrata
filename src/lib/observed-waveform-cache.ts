@@ -43,7 +43,7 @@ export type PreparedObservedWaveformBinding = Readonly<{
 }>;
 
 type StorageLike = Pick<Storage, "getItem" | "setItem" | "removeItem">;
-type EncodedBin = [number, number] | null;
+type EncodedBin = [number, number, number?] | null;
 type StoredRecord = {
   key: string;
   updatedAt: number;
@@ -54,7 +54,7 @@ type StoredRecord = {
   range: [number, number] | null;
   bins: EncodedBin[];
 };
-type CacheEnvelope = { schemaVersion: 1; records: StoredRecord[] };
+type CacheEnvelope = { schemaVersion: 1 | 2; records: StoredRecord[] };
 type MemoryRecord = { binding: PreparedObservedWaveformBinding; updatedAt: number; bins: Array<WaveformBin | null> };
 
 const validHash = (value: unknown): value is string => typeof value === "string" && /^[a-f0-9]{64}$/i.test(value);
@@ -62,8 +62,8 @@ const validDuration = (value: number) => Number.isFinite(value) && value > 0 && 
 const validCount = (value: number) => Number.isSafeInteger(value) && value > 0 && value <= MAX_WAVEFORM_BIN_COUNT;
 const validAmplitude = (bin: unknown): bin is WaveformBin => {
   if (!bin || typeof bin !== "object") return false;
-  const { min, max } = bin as WaveformBin;
-  return Number.isFinite(min) && Number.isFinite(max) && min >= -1 && max <= 1 && min <= max;
+  const { min, max, rms } = bin as WaveformBin;
+  return Number.isFinite(min) && Number.isFinite(max) && min >= -1 && max <= 1 && min <= max && (rms === undefined || (Number.isFinite(rms) && rms >= 0 && rms <= 1));
 };
 
 function safeLocalStorage(): StorageLike | null {
@@ -182,7 +182,7 @@ export async function prepareObservedWaveformBinding(
 }
 
 function encodeBins(bins: Array<WaveformBin | null>): EncodedBin[] {
-  return bins.map(bin => bin ? [bin.min, bin.max] : null);
+  return bins.map(bin => bin ? (bin.rms === undefined ? [bin.min, bin.max] : [bin.min, bin.max, bin.rms]) : null);
 }
 
 function decodeBins(value: unknown, binCount: number): Array<WaveformBin | null> | null {
@@ -190,8 +190,8 @@ function decodeBins(value: unknown, binCount: number): Array<WaveformBin | null>
   const result: Array<WaveformBin | null> = [];
   for (const item of value) {
     if (item === null) { result.push(null); continue; }
-    if (!Array.isArray(item) || item.length !== 2 || !validAmplitude({ min: item[0], max: item[1] })) return null;
-    result.push({ min: item[0], max: item[1] });
+    if (!Array.isArray(item) || (item.length !== 2 && item.length !== 3) || !validAmplitude({ min: item[0], max: item[1], rms: item[2] })) return null;
+    result.push({ min: item[0], max: item[1], ...(item.length === 3 ? { rms: item[2] } : {}) });
   }
   return result;
 }
@@ -201,7 +201,9 @@ function mergeBins(previous: Array<WaveformBin | null>, next: Array<WaveformBin 
     const prior = previous[index];
     if (!prior) return bin ? { ...bin } : null;
     if (!bin) return { ...prior };
-    return { min: Math.min(prior.min, bin.min), max: Math.max(prior.max, bin.max) };
+    // A poll repeats cumulative bins. Averaging polls would count old samples twice.
+    const rms = bin.rms ?? prior.rms;
+    return { min: Math.min(prior.min, bin.min), max: Math.max(prior.max, bin.max), ...(rms === undefined ? {} : { rms }) };
   });
 }
 
@@ -297,7 +299,7 @@ export class ObservedWaveformCache {
     const combined = memory ? encodeBins(mergeBins(decodeBins(bins, record.binCount)!, memory.bins)) : bins;
     const changed = !existing || existing.bins.length !== combined.length || combined.some((bin,index) => {
       const previous = existing.bins[index];
-      return bin === null ? previous !== null : !previous || bin[0] !== previous[0] || bin[1] !== previous[1];
+      return bin === null ? previous !== null : !previous || bin[0] !== previous[0] || bin[1] !== previous[1] || bin[2] !== previous[2];
     });
     if (changed) {
       this.persistent.set(binding.persistenceKey, { ...record, key: binding.persistenceKey,
@@ -366,7 +368,7 @@ export class ObservedWaveformCache {
         stored.bins.length === merged.length &&
         merged.every((bin, index) => {
           const previous = stored.bins[index];
-          return bin === null ? previous === null : previous !== null && previous[0] === bin.min && previous[1] === bin.max;
+          return bin === null ? previous === null : previous !== null && previous[0] === bin.min && previous[1] === bin.max && previous[2] === bin.rms;
         });
       // A paused native observer can return the same snapshot repeatedly.
       // Only changed coverage/amplitudes dirty the durable cache; still retry
@@ -397,7 +399,7 @@ export class ObservedWaveformCache {
     if (!this.storage || !this.loaded || this.readFailed) return false;
     this.clearFlushTimer();
     try {
-      const envelope: CacheEnvelope = { schemaVersion: 1, records: [...this.persistent.values()] };
+      const envelope: CacheEnvelope = { schemaVersion: 2, records: [...this.persistent.values()] };
       const serialized = JSON.stringify(envelope);
       if (new TextEncoder().encode(serialized).byteLength > OBSERVED_WAVEFORM_CACHE_MAX_SERIALIZED_BYTES) {
         this.trimPersistent();
@@ -444,7 +446,7 @@ export class ObservedWaveformCache {
       this.dirty = false;
       return;
     }
-    if (!parsed || typeof parsed !== "object" || (parsed as CacheEnvelope).schemaVersion !== 1 || !Array.isArray((parsed as CacheEnvelope).records)) {
+    if (!parsed || typeof parsed !== "object" || ![1, 2].includes((parsed as CacheEnvelope).schemaVersion) || !Array.isArray((parsed as CacheEnvelope).records)) {
       try { this.storage.removeItem(OBSERVED_WAVEFORM_CACHE_STORAGE_KEY); } catch { this.readFailed = true; }
       return;
     }
@@ -483,7 +485,7 @@ export class ObservedWaveformCache {
   private sessionRecordBytes(record: MemoryRecord): number {
     // Conservative bounded estimate for the JS arrays/objects and their exact
     // resource key, which remains memory-only.
-    return 256 + record.bins.length * 48 + record.binding.resourceKey.length * 2 + record.binding.trackId.length * 2;
+    return 256 + record.bins.length * 56 + record.binding.resourceKey.length * 2 + record.binding.trackId.length * 2;
   }
 
   private deleteSession(key: string): void {
@@ -494,7 +496,7 @@ export class ObservedWaveformCache {
   }
 
   private trimPersistent(checkSerializedBytes = true, preserveKey?: string): void {
-    const serializedBytes = () => new TextEncoder().encode(JSON.stringify({ schemaVersion: 1, records: [...this.persistent.values()] })).byteLength;
+    const serializedBytes = () => new TextEncoder().encode(JSON.stringify({ schemaVersion: 2, records: [...this.persistent.values()] })).byteLength;
     while (this.persistent.size > OBSERVED_WAVEFORM_CACHE_MAX_ENTRIES || checkSerializedBytes && serializedBytes() > OBSERVED_WAVEFORM_CACHE_MAX_SERIALIZED_BYTES) {
       const oldest = [...this.persistent.entries()]
         .filter(([key]) => key !== preserveKey)

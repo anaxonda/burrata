@@ -3381,6 +3381,13 @@ fn merge_analysis_cache_records(
             let Some(analyzer) = payload.get("analyzerVersion").and_then(Value::as_str) else {
                 continue;
             };
+            // Both envelope versions share one content slot.
+            let analyzer = match analyzer {
+                crate::waveform_analysis::ANALYZER_VERSION => {
+                    crate::waveform_analysis::LEGACY_VERSION
+                }
+                other => other,
+            };
             let identity = format!(
                 "burrata-local-waveform-content-v1\n{}\n{bin_count}\n{analyzer}",
                 file_hash.to_ascii_lowercase()

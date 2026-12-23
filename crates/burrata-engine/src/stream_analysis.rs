@@ -178,7 +178,7 @@ fn verified_asset_path(path: &str) -> Result<PathBuf, AnalysisError> {
     Ok(canonical)
 }
 
-fn read_asset_cache(
+pub(crate) fn read_asset_cache(
     store: &burrata_store::storage::Store,
     asset_id: &str,
     file_hash: &str,
@@ -467,7 +467,7 @@ pub struct WholeTrackCapture {
     format: Option<(u32, u16)>,
     key_pcm: Option<MonoDownsampler>,
     bpm_pcm: Option<MonoDownsampler>,
-    waveform_bins: Option<Vec<Option<StreamWaveformBin>>>,
+    waveform_bins: Option<Vec<Option<LevelStats>>>,
     invalid: Option<AnalysisError>,
     lease: Option<PcmLease>,
     /// False when "Beat detection" is off: key, BPM and waveform only.
@@ -739,7 +739,13 @@ impl WholeTrackCapture {
     }
 
     pub(crate) fn preview_bins(&self) -> Option<Vec<Option<StreamWaveformBin>>> {
-        self.waveform_bins.clone()
+        Some(
+            self.waveform_bins
+                .as_ref()?
+                .iter()
+                .map(|b| b.map(LevelStats::finish))
+                .collect(),
+        )
     }
 
     pub(crate) fn set_beat_grid(&mut self, enabled: bool) {
@@ -866,6 +872,7 @@ impl WholeTrackCapture {
                     waveform_bins_from_mono_pcm(&key_pcm.output, analysis_duration)?
                 } else {
                     bins.into_iter()
+                        .map(|bin| bin.map(LevelStats::finish))
                         .collect::<Option<Vec<_>>>()
                         .ok_or(AnalysisError::IncompleteCapture)?
                 };
@@ -908,8 +915,72 @@ impl WholeTrackCapture {
     }
 }
 
+/// Keep the sum of squares until the bin is published. In particular, merging
+/// partial observations must weight each by its sample count.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct LevelStats {
+    min: f32,
+    max: f32,
+    energy: f64,
+    count: u64,
+}
+impl LevelStats {
+    pub(crate) fn push(slot: &mut Option<Self>, sample: f32) {
+        let v = if sample.is_finite() {
+            sample.clamp(-1., 1.)
+        } else {
+            0.
+        };
+        let b = slot.get_or_insert(Self {
+            min: v,
+            max: v,
+            energy: 0.,
+            count: 0,
+        });
+        b.min = b.min.min(v);
+        b.max = b.max.max(v);
+        b.energy += f64::from(v) * f64::from(v);
+        b.count += 1;
+    }
+    pub(crate) fn merge(self, slot: &mut Option<Self>) {
+        if let Some(b) = slot {
+            b.min = b.min.min(self.min);
+            b.max = b.max.max(self.max);
+            b.energy += self.energy;
+            b.count += self.count;
+        } else {
+            *slot = Some(self);
+        }
+    }
+    pub(crate) fn finish(self) -> StreamWaveformBin {
+        StreamWaveformBin {
+            min: self.min,
+            max: self.max,
+            rms: Some((self.energy / self.count as f64).sqrt() as f32),
+        }
+    }
+}
+
+#[test]
+fn equal_peaks_preserve_distinct_rms_after_merging() {
+    let mut quiet = None;
+    let mut loud = None;
+    for i in 0..100 {
+        LevelStats::push(&mut quiet, if i < 2 { 1. } else { 0. });
+        LevelStats::push(&mut loud, 1.);
+    }
+    let q = quiet.unwrap().finish();
+    let l = loud.unwrap().finish();
+    assert_eq!(q.max, l.max);
+    assert!(q.rms.unwrap() < l.rms.unwrap() / 5.);
+    loud.unwrap().merge(&mut quiet);
+    assert!((quiet.unwrap().finish().rms.unwrap() - 0.51_f32.sqrt()).abs() < 1e-6);
+    let legacy: StreamWaveformBin = serde_json::from_str(r#"{"min":-1,"max":1}"#).unwrap();
+    assert_eq!(legacy.rms, None);
+}
+
 pub(crate) fn accumulate_waveform(
-    bins: &mut [Option<StreamWaveformBin>],
+    bins: &mut [Option<LevelStats>],
     duration: f64,
     start: f64,
     sample_rate: u32,
@@ -922,23 +993,7 @@ pub(crate) fn accumulate_waveform(
         let bin_index = ((position / duration) * STREAM_WAVEFORM_BINS as f64).floor() as usize;
         let bin = &mut bins[bin_index.min(STREAM_WAVEFORM_BINS - 1)];
         for sample in frame {
-            let sample = if sample.is_finite() {
-                sample.clamp(-1.0, 1.0)
-            } else {
-                0.0
-            };
-            match bin {
-                Some(existing) => {
-                    existing.min = existing.min.min(sample);
-                    existing.max = existing.max.max(sample);
-                }
-                None => {
-                    *bin = Some(StreamWaveformBin {
-                        min: sample,
-                        max: sample,
-                    });
-                }
-            }
+            LevelStats::push(bin, *sample);
         }
     }
 }
@@ -953,31 +1008,16 @@ fn waveform_bins_from_mono_pcm(
     {
         return Err(AnalysisError::IncompleteCapture);
     }
-    let mut bins: Vec<Option<StreamWaveformBin>> = vec![None; STREAM_WAVEFORM_BINS];
+    let mut bins: Vec<Option<LevelStats>> = vec![None; STREAM_WAVEFORM_BINS];
     for (sample_index, sample) in samples.iter().copied().enumerate() {
         let position = (sample_index as f64 / f64::from(KEY_PCM_RATE)).min(duration_seconds);
         let bin_index =
             ((position / duration_seconds) * STREAM_WAVEFORM_BINS as f64).floor() as usize;
         let slot = &mut bins[bin_index.min(STREAM_WAVEFORM_BINS - 1)];
-        let value = if sample.is_finite() {
-            sample.clamp(-1.0, 1.0)
-        } else {
-            0.0
-        };
-        match slot {
-            Some(existing) => {
-                existing.min = existing.min.min(value);
-                existing.max = existing.max.max(value);
-            }
-            None => {
-                *slot = Some(StreamWaveformBin {
-                    min: value,
-                    max: value,
-                });
-            }
-        }
+        LevelStats::push(slot, sample);
     }
     bins.into_iter()
+        .map(|bin| bin.map(LevelStats::finish))
         .collect::<Option<Vec<_>>>()
         .ok_or(AnalysisError::IncompleteCapture)
 }
@@ -1031,7 +1071,7 @@ impl SessionOnlyStreamAnalysisResults {
         };
         if !matches!(
             provider.as_str(),
-            "youtube" | "soundcloud" | "bandcamp" | "monochrome"
+            "youtube" | "soundcloud" | "bandcamp" | "monochrome" | "jellyfin" | "subsonic"
         ) {
             return Err(AnalysisError::InvalidResource);
         }
@@ -1154,11 +1194,11 @@ impl StreamAnalysisCache {
             return None;
         }
         let identity = resource.cache_identity().ok()?;
-        let tolerance = 0.05_f64.max(duration_seconds * 0.001);
+
         self.records.iter().find(|record| {
             record.analyzer_version == ANALYZER_VERSION
                 && record.resource.cache_identity().ok().as_deref() == Some(identity.as_str())
-                && (record.duration_seconds - duration_seconds).abs() <= tolerance
+                && cache_duration_matches(resource, duration_seconds, record.duration_seconds)
                 && record.validate().is_ok()
         })
     }
@@ -1827,7 +1867,8 @@ mod tests {
             bins: vec![
                 StreamWaveformBin {
                     min: -0.5,
-                    max: 0.5
+                    max: 0.5,
+                    rms: Some(0.3)
                 };
                 STREAM_WAVEFORM_BINS
             ],
@@ -2202,4 +2243,16 @@ pub fn registered_beats(
         "bpm":record.bpm.as_ref().map(|v|v.bpm),"key":record.key.as_ref().map(|v|&v.key),"analysis":record
     })).ok()?;
     Some(grid)
+}
+
+/// Server rendition IDs already include the catalog duration. Some servers
+/// round that duration to whole seconds, while the decoder reports exact EOF.
+pub(crate) fn cache_duration_matches(
+    resource: &AnalysisResource,
+    expected: f64,
+    actual: f64,
+) -> bool {
+    (actual - expected).abs() <= 0.05_f64.max(expected * 0.001)
+        || (matches!(resource,AnalysisResource::Stream{provider,..} if matches!(provider.as_str(),"subsonic"|"jellyfin"))
+            && StreamDurationPrecision::RoundedToSecond.accepts(expected, actual))
 }

@@ -451,3 +451,19 @@ describe("ObservedWaveformCache", () => {
     expect(cache.restore(prepared[0]!)).toBeNull();
   });
 });
+
+it("retains changes in level at identical peaks across server playback sessions", async () => {
+  const storage = new MemoryStorage();
+  const writer = new ObservedWaveformCache(storage);
+  const make = (id: string) => prepareObservedWaveformBinding(binding({
+    identity: { kind: "stream", provider: "jellyfin", sourceId: id.repeat(64), audioVariant: null },
+  }));
+  const key = (await make("a"))!;
+  for (const rms of [0.14, 0.36]) {
+    writer.record(key, partial(key, [{ min: -1, max: 1, rms }, null, null, null]));
+    expect(writer.flush()).toBe(true);
+    const reader = new ObservedWaveformCache(storage);
+    expect(reader.restore(key)?.bins[0]?.rms).toBe(rms);
+    expect(reader.restore((await make("b"))!)).toBeNull();
+  }
+});

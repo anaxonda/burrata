@@ -132,12 +132,8 @@ pub enum PcmTapEvent {
     },
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, serde::Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct WaveformPeak {
-    pub min: f32,
-    pub max: f32,
-}
+use crate::stream_analysis::LevelStats;
+pub use crate::stream_analysis::StreamWaveformBin as WaveformPeak;
 
 #[derive(Debug, Clone, PartialEq, serde::Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -158,18 +154,12 @@ pub struct ObservedWaveform {
     pub reason: Option<String>,
 }
 
-#[derive(Debug, Clone, Copy)]
-struct WaveformBin {
-    min: f32,
-    max: f32,
-}
-
 #[derive(Default)]
 struct WaveformState {
     generation: Option<u64>,
     sample_rate: u32,
     channels: u16,
-    bins: Vec<Option<WaveformBin>>,
+    bins: Vec<Option<LevelStats>>,
     first_position_seconds: Option<f64>,
     last_position_seconds: Option<f64>,
     observed_end_seconds: Option<f64>,
@@ -1033,24 +1023,9 @@ fn observe_waveform_batch(
         }
         let frame_start = frame * batch.channels.max(1) as usize;
         let frame_end = (frame_start + batch.channels.max(1) as usize).min(batch.samples.len());
-        let mut min = f32::INFINITY;
-        let mut max = f32::NEG_INFINITY;
-        for sample in &batch.samples[frame_start..frame_end] {
+        for &sample in &batch.samples[frame_start..frame_end] {
             if sample.is_finite() {
-                min = min.min(*sample);
-                max = max.max(*sample);
-            }
-        }
-        if min.is_finite() && max.is_finite() {
-            let bin = &mut state.bins[index];
-            if let Some(previous) = bin {
-                previous.min = previous.min.min(min.max(-1.0));
-                previous.max = previous.max.max(max.min(1.0));
-            } else {
-                *bin = Some(WaveformBin {
-                    min: min.max(-1.0),
-                    max: max.min(1.0),
-                });
+                LevelStats::push(&mut state.bins[index], sample);
             }
         }
     }
@@ -1267,8 +1242,7 @@ fn snapshot_waveform(
             (((start_seconds + (target + 1) as f64 * scale) * WAVEFORM_BINS_PER_SECOND as f64)
                 .ceil() as usize)
                 .max(start + 1);
-        let mut min = f32::INFINITY;
-        let mut max = f32::NEG_INFINITY;
+        let mut combined = None;
         for source in state
             .bins
             .get(start..end.min(state.bins.len()))
@@ -1276,10 +1250,9 @@ fn snapshot_waveform(
             .iter()
             .flatten()
         {
-            min = min.min(source.min);
-            max = max.max(source.max);
+            source.merge(&mut combined);
         }
-        bins.push((min.is_finite() && max.is_finite()).then_some(WaveformPeak { min, max }));
+        bins.push(combined.map(LevelStats::finish));
     }
     let observed = bins.iter().filter(|item| item.is_some()).count();
     let fraction = observed as f64 / bin_count as f64;
