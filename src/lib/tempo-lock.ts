@@ -142,6 +142,7 @@ export class LiveGridLock {
   /** False during a hold. Never persist the extrapolation as a measurement. */
   get measured() { return this.accepted; }
 
+  private lastModel = -Infinity;
   private recent: (Observation | null)[] = [];
   private last: Observation | null = null;
   private confirmations = 0;
@@ -152,6 +153,7 @@ export class LiveGridLock {
   reset() {
     this.accepted = false;
     this.loop.reset();
+    this.lastModel = -Infinity;
     this.recent = [];
     this.last = null;
     this.confirmations = this.missed = this.conflicts = 0;
@@ -179,6 +181,18 @@ export class LiveGridLock {
     const obs = est?.trailingGrid && est.windowSeconds >= 8 && est.confidence >= (this.last ? 0.60 : 0.63) &&
       est.bpm >= 40 && est.bpm <= 260 && est.lastBeatAgoMs != null && est.lastBeatAgoMs >= 0
       ? { at: now, anchor: now - est.lastBeatAgoMs, bpm: est.bpm } : null;
+    // A gated model window already confirms multiple beats. Use the same
+    // phase clock across handovers and never hold a lost model indefinitely.
+    if (obs && est?.modelGrid) {
+      this.lastModel = now;
+      this.last = obs;
+      this.confirmations = 3;
+      this.missed = this.conflicts = 0;
+      this.accepted = true;
+      this.loop.reset();
+      return this.loop.feed(est, now);
+    }
+    if (Number.isFinite(this.lastModel) && now - this.lastModel > 8000) this.reset();
     const pair = obs && this.recent.some(a => a && now > a.at && now - a.at <= 7000 && agrees(a, obs, 0.12));
     this.recent.push(obs);
     if (this.recent.length > 2) this.recent.shift();
@@ -187,6 +201,7 @@ export class LiveGridLock {
     if (obs && (this.last ? agrees(this.last, obs, 0.30) : pair)) {
       this.accepted = true;
       this.last = obs;
+      this.lastModel = -Infinity;
       this.confirmations++;
       this.missed = this.conflicts = 0;
       return this.loop.feed(est, now);
@@ -194,7 +209,7 @@ export class LiveGridLock {
     if (this.last) {
       this.missed++;
       if (obs) this.conflicts++;
-      if (this.conflicts >= 2 || (this.confirmations < 3 && this.missed >= 2)) {
+      if (!Number.isFinite(this.lastModel) && (this.conflicts >= 2 || (this.confirmations < 3 && this.missed >= 2))) {
         this.reset();
         return null;
       }

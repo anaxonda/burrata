@@ -811,7 +811,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
     durationSeconds: number; scope: "wholeTrack"; coverage: number; measuredAt: string;
     bpm?: { bpm: number; confidence: number; relatedTempoAlternativeBpm?: number | null } | null;
     key?: { key: string; confidence: number; wholeTrackKey: string; windowKeys: Array<string | null>; agreementCount: number } | null;
-    beatGrid?: { version: number; firstBeatMs: number; beatsPerBar: number; downbeatOffsetMs?: number | null; downbeatConfidence?: number; beatCount?: number; sections: Array<{ startMs: number; bpm: number }>; beatDeltasMs?: number[] } | null;
+    beatGrid?: { version: number; method?: string; firstBeatMs: number; beatsPerBar: number; downbeatOffsetMs?: number | null; downbeatConfidence?: number; beatCount?: number; sections: Array<{ startMs: number; bpm: number }>; beatDeltasMs?: number[] } | null;
     waveform?: { analyzerVersion: string; binCount: number; durationSeconds: number; bins: Array<{ min: number; max: number } | null>; scope: "wholeTrack"; complete: boolean; measuredAt: string } | null;
   };
   type SelectedAnalysisResult = { assetId: string; recordingId: string; status: string; analysis: WholeTrackAnalysisDto | null; error?: string | null; kind?: "asset" | "stream"; sourceProvider?: string | null; sourceId?: string | null };
@@ -1605,11 +1605,17 @@ import { radioMarking } from "./lib/radio-marking.svelte";
   type AheadPreview = Pick<WholeTrackAnalysisDto, "beatGrid"> & { bins: WaveformSnapshot["bins"]; complete: boolean };
   let aheadPreview = $state.raw<{ owner: string; data: AheadPreview } | null>(null);
   const currentAhead = $derived.by(() => aheadPreview?.owner === cachedStreamAnalysisCurrentOwnerKey ? aheadPreview.data : null);
+  let localModel = $state.raw<{ owner: string; grid: NonNullable<LivePlaybackEstimates["beatGrid"]> } | null>(null);
+  const selectedModel = $derived.by(() => {
+    const local = localModel?.owner === cachedStreamAnalysisCurrentOwnerKey ? localModel.grid : null;
+    const cached = cachedStreamAnalysisOwnerKey === cachedStreamAnalysisCurrentOwnerKey ? cachedStreamAnalysis?.beatGrid : null;
+    return [local, cached, currentAhead?.beatGrid].find(g => g && "method" in g && g.method === "beat-this-small0" && g.version === 2);
+  });
   const npBeatGrid = $derived.by(() => {
-    if (!playingTrack) return { track: null as Track | null, origin: null as "library" | "stream" | null };
+    if (!playingTrack || !beatDetectionOn) return { track: null as Track | null, origin: null as "library" | "stream" | null };
     const analysis = cachedStreamAnalysis && cachedStreamAnalysisOwnerKey === cachedStreamAnalysisCurrentOwnerKey ? cachedStreamAnalysis : null;
     return trackWithStreamGrid(expandedPlayingTrack ?? playingTrack, streamGridForPlayback(
-      analysis, currentPlaybackAnalysisEstimate?.resource.kind === "stream" ? currentPlaybackAnalysisEstimate : null, currentAhead));
+      selectedModel ? { beatGrid: selectedModel } : null, analysis, currentPlaybackAnalysisEstimate?.resource.kind === "stream" ? currentPlaybackAnalysisEstimate : null, currentAhead));
   });
   const npBeatInfo = $derived.by((): { kind: "grid" | "live" | "tempo" | "analyzing" | "none" | "off"; bpm?: number | null; origin?: "library" | "stream" } | null => {
     if (!playingTrack) return null;
@@ -2958,7 +2964,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
   });
   let liveBpmEstimate = $state<LiveBpmEstimate | null>(null);
   const beatDetectionMode = $derived(settings.beatDetectionMode ?? (isPhone() ? "light" : "accurate"));
-  const beatDetectionOn = $derived(beatDetectionMode !== "off");
+  const beatDetectionOn = $derived(beatDetectionMode !== "off" && !capabilities().guest);
   const npSpinSeconds = $derived(spinSecondsWith(spinRpm(npSpinSpeed, trackTempo(playingTrack, beatDetectionOn && liveBpmEstimate && liveBpmEstimate.trackId === playingTrack?.id ? liveBpmEstimate : null)), npSpinMultiplier));
   let liveKeyEstimate = $state<LiveKeyEstimate | null>(null);
   let persistedLiveMeasurements = $state<LiveMeasurementCacheRecord | null>(null);
@@ -2980,12 +2986,13 @@ import { radioMarking } from "./lib/radio-marking.svelte";
   const liveBpmGeneration = $derived(nativeSnapshot?.generation ?? null);
   const liveBpmNativeSeekSerial = $derived(nativeSnapshot?.seekSerial ?? 0);
   /** Something on screen follows the beat and has no saved grid to read. */
-  const beatDemand = $derived.by(() => beatDetectionOn && showFullNowPlaying && Boolean(playingTrack) && !npBeatGrid.origin &&
+  const beatView = $derived.by(() => beatDetectionOn && showFullNowPlaying && Boolean(playingTrack) &&
     (npGridMode || npBeatPulse !== "off" || npBeatRing !== "off" || npArtworkStyle === "record" && (npSpinSpeed === "bar" || npSpinSpeed === "beat")));
+  const beatDemand = $derived(beatView && (!npBeatGrid.origin || beatDetectionMode === "accurate" && !selectedModel));
   const liveAnalysisWanted = $derived.by(() => settings.liveBpmEnabled === true || settings.liveKeyEnabled === true || beatDemand);
   const liveBpmCanPoll = $derived(liveAnalysisWanted && nativeSnapshot?.engine === "native" && nativeSnapshot.status === "playing" && !paused && Boolean(liveBpmTrackId));
   /** The locked tempo the beat views may follow; none while beat detection is off. */
-  const npBeatLive = $derived.by(() => beatDetectionOn && npLocked && npLocked.estimate.trackId === playingTrack?.id ? npLocked : null);
+  const npBeatLive = $derived.by(() => beatDetectionOn && !npBeatGrid.origin && npLocked && npLocked.estimate.trackId === playingTrack?.id ? npLocked : null);
   function currentLiveMeasurementResource(): LiveMeasurementResource | null {
     const track = playingTrack;
     if (!track || track.playbackRange) return null;
@@ -3181,7 +3188,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
     liveBpmPollStatus = "warming";
     liveBpmPollReason = null;
     const poll = async () => {
-      if (!active || inFlight) return;
+      if (!active || inFlight || isPhone() && document.hidden) return;
       inFlight = true;
       try {
         // A hidden window shows no beat views, so only the readouts keep it running.
@@ -3198,7 +3205,10 @@ import { radioMarking } from "./lib/radio-marking.svelte";
         const validBpm = isCurrentLiveBpmEstimate(bpm, latestOwner) ? bpm : null;
         const validKey = isCurrentLiveKeyEstimate(key, latestOwner) ? key : null;
         liveBpmReceivedAt = performance.now();
-        feedTempoLock(validBpm);
+        if (beats && estimates?.beatGrid) localModel = { owner: cachedStreamAnalysisCurrentOwnerKey, grid: estimates.beatGrid };
+        if (beats && estimates?.beatSilent) {
+          npTempoLock.reset(); npLocked = null; npLockBase = null; liveBpmEstimate = null;
+        } else feedTempoLock(validBpm);
         liveKeyEstimate = validKey;
         const accepted = settings.liveBpmEnabled === true && npTempoLock.measured ? liveBpmEstimate : null;
         if (accepted || validKey) {
@@ -3215,8 +3225,8 @@ import { radioMarking } from "./lib/radio-marking.svelte";
     // ahead grid changes cadence without resetting an established lock.
     let ticks = 0;
     const timer = window.setInterval(() => {
-      if (++ticks >= 2 || beatDemand) { ticks = 0; void poll(); }
-    }, 3000);
+      if (++ticks >= (beatDemand ? liveRadioPlayback && beatDetectionMode === "accurate" ? 1 : 3 : 6)) { ticks = 0; void poll(); }
+    }, 1000);
     return () => {
       active = false;
       window.clearInterval(timer);
@@ -12013,6 +12023,18 @@ import { radioMarking } from "./lib/radio-marking.svelte";
     (waveformEnabled && (playbarLayout !== "narrow" || phoneNowPlaying)) ||
     (npGridBar && showFullNowPlaying && !phonePanel) ||
     (showFullNowPlaying && (npBeatPulse !== "off" || npBeatRing !== "off"))));
+  // Bind model demand to the playing generation. A preloaded successor
+  // may have its own waveform job but must not consume model time.
+  const beatClient = randomUuid().slice(0, 16);
+  $effect(() => {
+    if (!beatView || liveBpmGeneration == null) return;
+    const lease = createWaveformDemand({
+      clientId: `beats-${liveBpmGeneration}-${beatDetectionMode}-${beatClient}`, debounceMs: 0,
+      send: (active, clientId) => call("set_waveform_demand", { active, clientId }),
+    });
+    lease.set(true);
+    return () => lease.dispose();
+  });
   const waveformDemand = createWaveformDemand({ clientId: randomUuid(), send: (active, clientId) => call("set_waveform_demand", { active, clientId }) });
   $effect(() => { waveformDemand.set(waveformDemandWanted); });
   onDestroy(() => waveformDemand.dispose());
@@ -12937,7 +12959,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
           <SettingsDisclosure headingId="audio-analysis-settings" title="Audio analysis" level={3}>
             <SettingRow label="Show live BPM" hint="Estimate tempo while listening." infoLabel="About live BPM" info="Uses recent audio while listening. Estimates may change as the song plays and do not update saved metadata. Enabling analysis uses additional processing power."><input type="checkbox" class="setting-switch" role="switch" id="live-bpm-setting" aria-label="Show live BPM" checked={settings.liveBpmEnabled === true} onchange={(event) => { settings.liveBpmEnabled = event.currentTarget.checked; void saveSettingsFields(["liveBpmEnabled"], "Live BPM preference saved."); }} /></SettingRow>
             <SettingRow label="Show live key" hint="Estimate the key while listening." infoLabel="About live key" info="Uses recent audio while listening. Estimates may change as the song plays and do not update saved metadata. Enabling analysis uses additional processing power."><input type="checkbox" class="setting-switch" role="switch" id="live-key-setting" aria-label="Show live key" checked={settings.liveKeyEnabled === true} onchange={(event) => { settings.liveKeyEnabled = event.currentTarget.checked; void saveSettingsFields(["liveKeyEnabled"], "Live key preference saved."); }} /></SettingRow>
-            <SettingRow label="Beat detection" hint="For Pulse, Ring and the beat grid. Kept on this device." infoLabel="About beat detection" info="Live beat analysis runs only while a beat effect or the beat grid is on screen. Off skips beat analysis; songs with a saved beat grid keep following it."><SettingChoice id="beat-detection-setting" label="Beat detection" value={beatDetectionMode} options={[{value:"off",label:"Off"},{value:"light",label:"Light",hint:"Less processing"},{value:"accurate",label:"Accurate"}]} onchange={(value) => { settings.beatDetectionMode = value as Settings["beatDetectionMode"]; void saveSettingsFields(["beatDetectionMode"], "Beat detection saved."); }} /></SettingRow>
+            <SettingRow label="Beat detection" hint="For Pulse, Ring and the beat grid. Kept on this device." infoLabel="About beat detection" info="Live beat analysis runs only while a beat effect or the beat grid is on screen. Off also hides saved beats."><SettingChoice id="beat-detection-setting" label="Beat detection" value={beatDetectionMode} options={[{value:"off",label:"Off"},{value:"light",label:"Light",hint:"Less processing"},{value:"accurate",label:"Accurate",hint:"More accurate, uses more processing"}]} onchange={(value) => { settings.beatDetectionMode = value as Settings["beatDetectionMode"]; void saveSettingsFields(["beatDetectionMode"], "Beat detection saved."); }} /></SettingRow>
             <!-- "Radio delay for beat matching" belongs here, after Beat detection. -->
             <SettingRow label="Analyze streams ahead of playback" hint="Builds the waveform and beat grid for streamed songs before you reach them. Uses about 40–100 MB of memory (less on Android) while a waveform or beat view is open. Look-ahead releases its audio buffers about 20 seconds after the last view closes." infoLabel="About analyzing streams ahead" info="Only runs while the waveform seek bar, the beat grid or beat effects are visible. Turn it off to analyze streams only from what has already played. Applies to every device using this library."><input type="checkbox" id="np-analyze-ahead-setting" class="setting-switch" role="switch" aria-label="Analyze streams ahead of playback" checked={settings.analyzeStreamsAhead !== false} onchange={(event) => { settings.analyzeStreamsAhead = event.currentTarget.checked; void saveSettingsFields(["analyzeStreamsAhead"], "Stream look-ahead preference saved."); }} /></SettingRow>
             <StreamMediaAnalysisSettings
@@ -13960,7 +13982,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
         <p class="lazy-view-status" role="status">Loading Now Playing…</p>
       </div>
     {:then NowPlayingView}
-    <NowPlayingView outputDelayMs={visualDelayMs} playbackIdentity={lyricsClockIdentity} sample={visualSample} onOpenDisplay={capabilities().guest ? undefined : (rect) => openDisplayMenu(rect)} beat={{ track: npBeatGrid.track, pulse: npBeatPulse, ring: npBeatRing, latencyMs: visualDelayMs, live: npBeatLive?.estimate ?? null, liveAtMs: npBeatLive?.atMs ?? 0 }} ambientBackground={npBackground === "ambient"} artworkStyle={npArtworkStyle} recordLabel={npRecordLabel} spinSeconds={npSpinSeconds} backgroundMovement={npMovement} sideBySide={sideBySideActive(npSideLyrics, phone, screenWidth)} onNoLyrics={none => npNoLyrics = none} playing={!paused && !bufferingAudio} artworkGestures={phone ? { onSwipeLeft: () => void advanceQueue(1), onSwipeRight: () => void advanceQueue(-1), onSwipeDown: closePhonePlayer, threshold: 64 } : undefined} notesPlaylistId={nowPlayingNotesSource.playlistId} notesPosition={nowPlayingNotesSource.position} notesOccurrenceId={nowPlayingNotesSource.occurrenceId} {artworkTrack} {musicVideoVersion} {showFullArtwork} onShowFullArtworkChange={changeFullscreenArtworkFit} contextLookupConfigured={contextLookupConfigured} contextLookupRevision={contextLookupRevision} setTrack={nowPlayingTrack} onSeek={seekChapter} track={expandedPlayingTrack ?? nowPlayingTrack} lyricsTrack={currentLyricsTrack ?? nowPlayingTrack} absolutePosition={position} loadLyrics={()=>call("get_current_track_lyrics",{visibleTrack:currentVisibleLyricsTrack()})} findLyrics={hostTools ? ()=>call("search_current_track_lyric_candidates",{visibleTrack:currentVisibleLyricsTrack()}) : undefined} chooseLyrics={hostTools ? (scopeId,candidateId)=>call("select_current_track_lyric_candidate",{visibleTrack:currentVisibleLyricsTrack(),scopeId,candidateId}) : undefined} saveLyrics={hostTools ? async(sourceHash)=>{const result=await call("save_current_track_lyrics_to_file",{visibleTrack:currentVisibleLyricsTrack(),sourceHash});await refreshCurrentAssetFiles();return result;} : undefined} exportLyrics={(sourceHash,text)=>call("export_current_track_lyrics_text",{visibleTrack:currentVisibleLyricsTrack(),sourceHash,text})} translationLanguage={lyricsTranslationLanguage} changeTranslationLanguage={hostTools ? changeLyricsTranslationLanguage : undefined} translationEnabled={lyricsTranslationEnabled} translationCredentialPresent={lyricsTranslationCredentialPresent} translateLyrics={hostTools ? translateCurrentTrackLyrics : null} syncLyrics={hostTools ? (playingTrack && currentLyricsTrack?.id === playingTrack.id && nativeSnapshot?.status === "playing" && !paused && !playingRadioStation && !playingTrack.playbackRange && !nativeSnapshot?.chapter ? () => syncLyricsWithAudio(playingTrack!.id) : undefined) : undefined} syncScope={JSON.stringify([playingTrack?.id??null,nativeSnapshot?.generation??null,seekSerial,nativeSnapshot?.entryId??null])} title={playerDisplayText.title} displayArtist={showSetTitleChoice ? playerDisplayText.artist : undefined}
+    <NowPlayingView outputDelayMs={visualDelayMs} playbackIdentity={lyricsClockIdentity} sample={visualSample} onOpenDisplay={capabilities().guest ? undefined : (rect) => openDisplayMenu(rect)} beat={{ track: npBeatGrid.track, pulse: beatDetectionOn ? npBeatPulse : "off", ring: beatDetectionOn ? npBeatRing : "off", latencyMs: visualDelayMs, live: npBeatLive?.estimate ?? null, liveAtMs: npBeatLive?.atMs ?? 0 }} ambientBackground={npBackground === "ambient"} artworkStyle={npArtworkStyle} recordLabel={npRecordLabel} spinSeconds={npSpinSeconds} backgroundMovement={npMovement} sideBySide={sideBySideActive(npSideLyrics, phone, screenWidth)} onNoLyrics={none => npNoLyrics = none} playing={!paused && !bufferingAudio} artworkGestures={phone ? { onSwipeLeft: () => void advanceQueue(1), onSwipeRight: () => void advanceQueue(-1), onSwipeDown: closePhonePlayer, threshold: 64 } : undefined} notesPlaylistId={nowPlayingNotesSource.playlistId} notesPosition={nowPlayingNotesSource.position} notesOccurrenceId={nowPlayingNotesSource.occurrenceId} {artworkTrack} {musicVideoVersion} {showFullArtwork} onShowFullArtworkChange={changeFullscreenArtworkFit} contextLookupConfigured={contextLookupConfigured} contextLookupRevision={contextLookupRevision} setTrack={nowPlayingTrack} onSeek={seekChapter} track={expandedPlayingTrack ?? nowPlayingTrack} lyricsTrack={currentLyricsTrack ?? nowPlayingTrack} absolutePosition={position} loadLyrics={()=>call("get_current_track_lyrics",{visibleTrack:currentVisibleLyricsTrack()})} findLyrics={hostTools ? ()=>call("search_current_track_lyric_candidates",{visibleTrack:currentVisibleLyricsTrack()}) : undefined} chooseLyrics={hostTools ? (scopeId,candidateId)=>call("select_current_track_lyric_candidate",{visibleTrack:currentVisibleLyricsTrack(),scopeId,candidateId}) : undefined} saveLyrics={hostTools ? async(sourceHash)=>{const result=await call("save_current_track_lyrics_to_file",{visibleTrack:currentVisibleLyricsTrack(),sourceHash});await refreshCurrentAssetFiles();return result;} : undefined} exportLyrics={(sourceHash,text)=>call("export_current_track_lyrics_text",{visibleTrack:currentVisibleLyricsTrack(),sourceHash,text})} translationLanguage={lyricsTranslationLanguage} changeTranslationLanguage={hostTools ? changeLyricsTranslationLanguage : undefined} translationEnabled={lyricsTranslationEnabled} translationCredentialPresent={lyricsTranslationCredentialPresent} translateLyrics={hostTools ? translateCurrentTrackLyrics : null} syncLyrics={hostTools ? (playingTrack && currentLyricsTrack?.id === playingTrack.id && nativeSnapshot?.status === "playing" && !paused && !playingRadioStation && !playingTrack.playbackRange && !nativeSnapshot?.chapter ? () => syncLyricsWithAudio(playingTrack!.id) : undefined) : undefined} syncScope={JSON.stringify([playingTrack?.id??null,nativeSnapshot?.generation??null,seekSerial,nativeSnapshot?.entryId??null])} title={playerDisplayText.title} displayArtist={showSetTitleChoice ? playerDisplayText.artist : undefined}
       titleMode={playbackDisplay.title} onTitleModeChange={showSetTitleChoice ? title => setPlaybackDisplay({ title }) : undefined}
       artworkUrl={radioStationCover ?? artworkDisplayUrls[artworkTrack.artworkUrl ?? ""]} fallbackArtworkUrl={playingFallbackCover} stationLogo={Boolean(radioStationCover)} sourceArtworkUrl={originalArtworkSource(artworkTrack.artworkUrl)} detectedArtworkUrl={segmentDisplayArtwork} artworkMode={playbackDisplay.artwork} onArtworkModeChange={artwork => setPlaybackDisplay({ artwork })} bottom={immersedNowPlaying || npGridMode ? 0 : playerHeight}
       immersive={immersedNowPlaying} onToggleImmersive={() => void toggleImmersiveNowPlaying()} onArtworkTap={phone && immersedNowPlaying ? () => void toggleImmersiveNowPlaying() : undefined}

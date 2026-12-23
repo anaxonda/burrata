@@ -280,6 +280,8 @@ pub struct BeatGridSection {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct BeatGridMeasurement {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub method: Option<String>,
     pub version: u32,
     pub first_beat_ms: f64,
     pub beats_per_bar: u8,
@@ -290,12 +292,33 @@ pub struct BeatGridMeasurement {
     /// Per-beat storage: whole-millisecond gaps between consecutive (cleaned) beats, starting at `first_beat_ms`. Empty in records written
     /// before per-beat storage; readers then fall back to `sections`. Follows tempo drift that constant or sectioned grids cannot.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub beat_deltas_ms: Vec<u16>,
+    pub beat_deltas_ms: Vec<u32>,
 }
 
 impl BeatGridMeasurement {
+    pub const MODEL: &'static str = "beat-this-small0";
+    pub fn accurate(&self) -> bool {
+        self.version == 2 && self.method.as_deref() == Some(Self::MODEL)
+    }
     pub fn validate(&self, duration_seconds: f64) -> Result<(), AnalysisError> {
         let ms_ok = |v: f64| v.is_finite() && v >= 0.0 && v <= duration_seconds * 1000.0 + 1000.0;
+        if self.accurate() {
+            // Empty is a completed analysis with no reliable pulse.
+            if !ms_ok(self.first_beat_ms)
+                || self.beat_deltas_ms.len() != self.beat_count.saturating_sub(1)
+                || self.beat_deltas_ms.contains(&0)
+                || !ms_ok(
+                    self.first_beat_ms + self.beat_deltas_ms.iter().map(|&x| x as f64).sum::<f64>(),
+                )
+                || self.beats_per_bar != 4
+                || self.downbeat_offset_ms.is_some()
+                || self.downbeat_confidence != 0.
+                || !self.sections.is_empty()
+            {
+                return Err(AnalysisError::InvalidMeasurement);
+            }
+            return Ok(());
+        }
         if self.version != 1
             || !ms_ok(self.first_beat_ms)
             || !(2..=12).contains(&self.beats_per_bar)
@@ -376,7 +399,10 @@ impl WholeTrackAnalysis {
             || !self.coverage.is_finite()
             || !(0.99..=1.001).contains(&self.coverage)
             || self.measured_at.is_empty()
-            || (self.bpm.is_none() && self.key.is_none() && self.waveform.is_none())
+            || (self.bpm.is_none()
+                && self.key.is_none()
+                && self.waveform.is_none()
+                && self.beat_grid.is_none())
         {
             return Err(AnalysisError::InvalidMeasurement);
         }

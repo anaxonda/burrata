@@ -118,6 +118,17 @@ pub fn demand() -> &'static Arc<Demand> {
     })
 }
 
+/// Reuse the per-client visibility heartbeat, with an explicit generation
+/// and mode so ordinary waveform consumers cannot start inference.
+pub(crate) fn beat_visible(generation: u64) -> bool {
+    let prefix = format!("beats-{generation}-accurate-");
+    demand().leases.lock().is_ok_and(|leases| {
+        leases
+            .iter()
+            .any(|(id, expiry)| id.starts_with(&prefix) && *expiry > Instant::now())
+    })
+}
+
 /// Record that `client` does (or no longer does) show a waveform or beat view.
 pub fn set_waveform_demand(client: &str, active: bool) {
     demand().set(client, active, Instant::now());
@@ -147,7 +158,11 @@ pub(crate) struct Job {
 impl Drop for Job {
     fn drop(&mut self) {
         if let Some(demand) = self.wake.get().and_then(Weak::upgrade) {
-            demand.wake();
+            if let Some(timer) = demand.timer.get() {
+                timer.unpark()
+            } else {
+                demand.wake()
+            }
         }
     }
 }
@@ -260,7 +275,7 @@ impl Slots {
             .lock()
             .ok()?
             .as_ref()
-            .is_some_and(|p| p.complete)
+            .is_some_and(|p| p.complete && p.beat_grid.as_ref().is_some_and(|g| g.accurate()))
         {
             return None;
         }
@@ -463,10 +478,35 @@ impl Owner {
     // With no capture there is no deadline. Demand changes and owner
     // retirement are the only reasons to wake up.
     fn await_view(&self, timeout: Option<Duration>) -> bool {
+        // A completed waveform needs a second decode only for a missing
+        // grid or a change of method. Never hold a Job across a wait.
+        let cached = if timeout.is_none() {
+            self.job.upgrade().and_then(|job| {
+                let preview = job.preview.lock().ok()?;
+                let p = preview.as_ref().filter(|p| p.complete)?;
+                Some(p.beat_grid.is_some())
+            })
+        } else {
+            None
+        };
         let mut leases = self.demand.leases.lock().unwrap_or_else(|e| e.into_inner());
         let start = Instant::now();
         while self.active() {
-            if self.demand.always || leases.values().any(|expiry| *expiry > Instant::now()) {
+            let prefix = cached.and_then(|light| {
+                self.job.upgrade().map(|j| {
+                    let generation = j.generation.load(Ordering::Relaxed);
+                    if light {
+                        format!("beats-{generation}-accurate-")
+                    } else {
+                        format!("beats-{generation}-")
+                    }
+                })
+            });
+            if self.demand.always
+                || leases.iter().any(|(id, expiry)| {
+                    *expiry > Instant::now() && prefix.as_ref().is_none_or(|p| id.starts_with(p))
+                })
+            {
                 return true;
             }
             leases = if let Some(limit) = timeout {
@@ -683,6 +723,41 @@ pub(crate) fn start_with(
     })
 }
 
+pub(crate) fn lower_priority() -> bool {
+    #[cfg(any(target_os = "linux", target_os = "android"))]
+    // SAFETY: Linux applies priority to the calling thread only.
+    let lowered = unsafe { libc::setpriority(libc::PRIO_PROCESS, 0, 19) == 0 };
+    #[cfg(target_os = "macos")]
+    let lowered = unsafe {
+        unsafe extern "C" {
+            fn pthread_set_qos_class_self_np(class: u32, relative_priority: i32) -> i32;
+        }
+        const QOS_CLASS_BACKGROUND: u32 = 0x09;
+        pthread_set_qos_class_self_np(QOS_CLASS_BACKGROUND, 0) == 0
+    };
+    #[cfg(windows)]
+    let lowered = {
+        #[link(name = "kernel32")]
+        unsafe extern "system" {
+            fn GetCurrentThread() -> *mut std::ffi::c_void;
+            fn SetThreadPriority(handle: *mut std::ffi::c_void, priority: i32) -> i32;
+        }
+        unsafe { SetThreadPriority(GetCurrentThread(), -15) != 0 }
+    };
+    #[cfg(not(any(
+        target_os = "linux",
+        target_os = "android",
+        target_os = "macos",
+        windows
+    )))]
+    let lowered = false;
+    if !lowered {
+        static WARN: std::sync::Once = std::sync::Once::new();
+        WARN.call_once(|| eprintln!("Stream analysis priority unavailable, using slower pacing"));
+    }
+    lowered
+}
+
 fn worker(
     job: Weak<Job>,
     cancel: Arc<AtomicBool>,
@@ -701,40 +776,9 @@ fn worker(
     };
     thread::Builder::new()
         .name("burrata-stream-ahead".into())
+        .stack_size(8 << 20)
         .spawn(move || {
-            #[cfg(any(target_os = "linux", target_os = "android"))]
-            // SAFETY: Linux applies priority to the calling thread only.
-            let lowered = unsafe { libc::setpriority(libc::PRIO_PROCESS, 0, 19) == 0 };
-            #[cfg(target_os = "macos")]
-            let lowered = unsafe {
-                unsafe extern "C" {
-                    fn pthread_set_qos_class_self_np(class: u32, relative_priority: i32) -> i32;
-                }
-                const QOS_CLASS_BACKGROUND: u32 = 0x09;
-                pthread_set_qos_class_self_np(QOS_CLASS_BACKGROUND, 0) == 0
-            };
-            #[cfg(windows)]
-            let lowered = {
-                #[link(name = "kernel32")]
-                unsafe extern "system" {
-                    fn GetCurrentThread() -> *mut std::ffi::c_void;
-                    fn SetThreadPriority(handle: *mut std::ffi::c_void, priority: i32) -> i32;
-                }
-                unsafe { SetThreadPriority(GetCurrentThread(), -15) != 0 }
-            };
-            #[cfg(not(any(
-                target_os = "linux",
-                target_os = "android",
-                target_os = "macos",
-                windows
-            )))]
-            let lowered = false;
-            if !lowered {
-                static WARN: std::sync::Once = std::sync::Once::new();
-                WARN.call_once(|| {
-                    eprintln!("Stream analysis priority unavailable, using slower pacing")
-                });
-            }
+            let lowered = lower_priority();
             // Serialize the two PCM lanes even when tracks are rapidly skipped.
             static WORKER: Mutex<()> = Mutex::new(());
             'resume: loop {
@@ -782,6 +826,13 @@ fn worker(
                 if !owner.active() {
                     return;
                 }
+                let record_has_grid = record.beat_grid.is_some();
+                let attempted_light = owner.beat_grid_enabled()
+                    && !owner
+                        .job
+                        .upgrade()
+                        .and_then(|j| j.manager.upgrade())
+                        .is_some_and(|m| m.accurate());
                 if let Some(job) = owner.job.upgrade() {
                     if let Some(manager) = job.manager.upgrade() {
                         manager.complete_ahead(
@@ -798,7 +849,21 @@ fn worker(
                         });
                     }
                 }
-                return;
+                // The local prefix can be reopened when a beat view appears
+                // later. Never issue a second remote request.
+                if attempted_light && !record_has_grid
+                    || owner.demand.always
+                    || owner.job.upgrade().is_none_or(|job| {
+                        job.remote_started.load(Ordering::Acquire)
+                            || job.preview.lock().map_or(true, |p| {
+                                p.as_ref().is_none_or(|p| {
+                                    p.beat_grid.as_ref().is_some_and(|g| g.accurate())
+                                })
+                            })
+                    })
+                {
+                    return;
+                }
             }
         })
         .ok()
@@ -937,6 +1002,13 @@ impl<'a> Progress<'a> {
     fn finish(mut self, rate: u32) -> Option<WholeTrackAnalysis> {
         let end = self.frames as f64 / rate as f64;
         self.capture.set_beat_grid(self.owner.beat_grid_enabled());
+        self.capture.accurate = beat_visible(self.generation)
+            && self
+                .owner
+                .job
+                .upgrade()
+                .and_then(|j| j.manager.upgrade())
+                .is_some_and(|m| m.accurate());
         self.capture
             .finish_while(end, chrono::Utc::now().to_rfc3339(), || self.owner.wait())
             .ok()
@@ -1406,6 +1478,27 @@ mod tests {
             gate: Default::default(),
             demand,
         }
+    }
+
+    #[test]
+    fn beat_detection_reopens_cached_waveform_only_for_matching_view() {
+        let slots = Slots::default();
+        slots.register(7, "fixture", resource(), 32., Weak::new(), None);
+        let demand = Arc::new(Demand::default());
+        let owner = parked_owner(demand.clone(), &slots);
+        *owner.job.upgrade().unwrap().preview.lock().unwrap() = Some(Preview {
+            bins: vec![],
+            beat_grid: None,
+            complete: true,
+        });
+        demand.set("waveform", true, Instant::now());
+        demand.set("beats-8-accurate-view", true, Instant::now());
+        let (tx, rx) = std::sync::mpsc::channel();
+        let worker = thread::spawn(move || tx.send(owner.await_view(None)).unwrap());
+        assert!(rx.recv_timeout(Duration::from_millis(100)).is_err());
+        demand.set("beats-7-light-view", true, Instant::now());
+        assert!(rx.recv_timeout(Duration::from_secs(3)).unwrap());
+        worker.join().unwrap();
     }
 
     #[test]

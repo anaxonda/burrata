@@ -2752,7 +2752,17 @@ fn persist_playback_state<E>(
     }
 }
 
+#[derive(Default)]
+struct LocalBeats {
+    generation: u64,
+    asset: String,
+    retry_after: Option<std::time::Instant>,
+    running: bool,
+    grid: Option<burrata_core::analysis_model::BeatGridMeasurement>,
+}
+
 struct Inner {
+    local_beats: Mutex<LocalBeats>,
     host: Arc<dyn crate::host::EngineHost>,
     events: Arc<dyn burrata_core::event_sink::EventSink>,
     store: Arc<Store>,
@@ -2799,6 +2809,7 @@ pub struct PlaybackBackupCheckpoint {
 #[derive(Clone, Debug, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct LiveBpmPlaybackEstimate {
+    pub model_grid: bool,
     /// Advances only on an audio-confirmed radio tempo transition.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub radio_beat_epoch: Option<u64>,
@@ -2828,6 +2839,9 @@ pub struct LiveKeyPlaybackEstimate {
 #[derive(Clone, Debug, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct LivePlaybackEstimates {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub beat_grid: Option<burrata_core::analysis_model::BeatGridMeasurement>,
+    pub beat_silent: bool,
     pub bpm: Option<LiveBpmPlaybackEstimate>,
     pub key: Option<LiveKeyPlaybackEstimate>,
 }
@@ -3280,6 +3294,7 @@ impl PlaybackService {
         let stream_loudness = crate::stream_loudness::StreamLoudnessObserver::new(store.clone());
         let service = Arc::new(Self {
             inner: Arc::new(Inner {
+                local_beats: Default::default(),
                 host,
                 events: event_sink,
                 observed_analysis,
@@ -4790,6 +4805,93 @@ impl PlaybackService {
         })
     }
 
+    fn local_grid(
+        &self,
+        generation: u64,
+        track_id: String,
+        asset: String,
+    ) -> Option<burrata_core::analysis_model::BeatGridMeasurement> {
+        let mut slot = self.inner.local_beats.lock().ok()?;
+        if slot.running {
+            return None;
+        }
+        if slot.generation == generation && slot.asset == asset {
+            if slot.grid.is_some()
+                || slot
+                    .retry_after
+                    .is_some_and(|at| at > std::time::Instant::now())
+            {
+                return slot.grid.clone();
+            }
+        }
+        if !crate::stream_ahead::beat_visible(generation) {
+            return None;
+        }
+        *slot = LocalBeats {
+            generation,
+            asset: asset.clone(),
+            retry_after: None,
+            running: true,
+            grid: None,
+        };
+        let inner = self.inner.clone();
+        if std::thread::Builder::new()
+            .name("song-beats".into())
+            .stack_size(8 << 20)
+            .spawn(move || {
+                crate::stream_ahead::lower_priority();
+                // The decoder can produce thousands of blocks per second.
+                // Avoid cloning settings or locking playback state per block.
+                let checked = std::cell::Cell::new(None::<std::time::Instant>);
+                let active = || {
+                    if checked
+                        .get()
+                        .is_some_and(|at| at.elapsed().as_millis() < 100)
+                    {
+                        return true;
+                    }
+                    let valid = crate::stream_ahead::beat_visible(generation)
+                        && inner.observed_analysis.accurate()
+                        && inner.state.lock().is_ok_and(|s| {
+                            s.generation == generation
+                                && s.status == "playing"
+                                && s.quality["assetId"].as_str() == Some(asset.as_str())
+                        });
+                    if valid {
+                        checked.set(Some(std::time::Instant::now()))
+                    }
+                    valid
+                };
+                let grid = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                    crate::stream_analysis::registered_beats(
+                        &inner.store,
+                        &asset,
+                        &track_id,
+                        &active,
+                    )
+                }))
+                .ok()
+                .flatten();
+                checked.set(None);
+                let current = active();
+                let mut slot = inner.local_beats.lock().unwrap();
+                slot.running = false;
+                if current {
+                    // Unsupported files must not be hashed again on every poll.
+                    if grid.is_none() {
+                        slot.retry_after =
+                            Some(std::time::Instant::now() + std::time::Duration::from_secs(60))
+                    }
+                    slot.grid = grid;
+                }
+            })
+            .is_err()
+        {
+            slot.running = false
+        }
+        None
+    }
+
     /// Estimate BPM and provisional key only from the current native playback
     /// generation. These are ephemeral display values, never Track metadata.
     /// `beats` says a beat view is open. Tempo runs for "Show live BPM" or for
@@ -4803,7 +4905,7 @@ impl PlaybackService {
         if !self.native_enabled() || demand.is_empty() {
             return Ok(None);
         }
-        let (generation, seek_serial, track_id) = {
+        let (generation, seek_serial, track_id, asset) = {
             let state = self.inner.state.lock().unwrap_or_else(|e| e.into_inner());
             if state.status != "playing" {
                 return Ok(None);
@@ -4811,13 +4913,25 @@ impl PlaybackService {
             let Some(track) = state.track() else {
                 return Ok(None);
             };
-            (state.generation, state.seek_serial, track.id.clone())
+            let asset = (state.quality["sourceKind"] == "localAsset"
+                && track.playback_range.is_none())
+            .then(|| state.quality["assetId"].as_str().map(str::to_owned))
+            .flatten();
+            (state.generation, state.seek_serial, track.id.clone(), asset)
         };
+        let beat_grid = asset
+            .filter(|_| demand.tempo == Some(burrata_core::models::BeatDetectionMode::Accurate))
+            .and_then(|id| self.local_grid(generation, track_id.clone(), id));
         let tap = self.inner.output.tap();
         let delay = tap.radio_delay.get(generation);
         let delay_id = delay.as_ref().map(|d| d.id);
         if delay.is_none() && tap.available_seconds(generation) < 8.0 {
-            return Ok(None);
+            return Ok(beat_grid.map(|grid| LivePlaybackEstimates {
+                beat_grid: Some(grid),
+                beat_silent: false,
+                bpm: None,
+                key: None,
+            }));
         }
         let Some(worker_permit) = crate::live_analysis_gate::try_acquire() else {
             return Ok(None);
@@ -4828,6 +4942,11 @@ impl PlaybackService {
             let _worker_permit = worker_permit;
             if let Some(delay) = delay {
                 let w = delay.read(12);
+                if demand.tempo == Some(burrata_core::models::BeatDetectionMode::Accurate) {
+                    delay
+                        .model
+                        .schedule(&w, tap.radio_delay.seconds(generation), generation);
+                }
                 let rate = f64::from(w.rate);
                 let c = u64::from(w.channels);
                 let now = w.base_seconds + w.audible_frame as f64 / rate;
@@ -4856,17 +4975,24 @@ impl PlaybackService {
                     let mut history = tap.rolling_bpm.lock().unwrap_or_else(|e| e.into_inner());
                     crate::beat_detection::detect_live_tempo(
                         mode,
+                        Some((&delay.model, w.audible_frame)),
                         &mut history,
                         owner,
                         end * c,
                         samples,
                     )
                 });
-                let (mut bpm, trailing_grid) = tempo.unwrap_or((None, false));
+                let crate::beat_detection::Detection {
+                    estimate: mut bpm,
+                    fitted: trailing_grid,
+                    model,
+                } = tempo.unwrap_or_default();
                 let epoch = bpm.as_mut().map(|b| {
-                    b.last_beat_ago_ms = b
-                        .last_beat_ago_ms
-                        .map(|age| (age - ahead * 1000.).rem_euclid(60000. / b.bpm));
+                    if !model {
+                        b.last_beat_ago_ms = b
+                            .last_beat_ago_ms
+                            .map(|age| (age - ahead * 1000.).rem_euclid(60000. / b.bpm));
+                    }
                     delay.change.lock().unwrap().observe(
                         now,
                         b.bpm,
@@ -4878,7 +5004,7 @@ impl PlaybackService {
                     .key
                     .then(|| crate::live_key::estimate_interleaved_pcm(heard, w.rate, w.channels))
                     .flatten();
-                return Some((bpm, key, Some(now), trailing_grid, epoch));
+                return Some((bpm, key, Some(now), trailing_grid, epoch, model));
             }
             let seconds = tap
                 .available_seconds(generation)
@@ -4908,22 +5034,29 @@ impl PlaybackService {
                 let mut history = tap.rolling_bpm.lock().unwrap_or_else(|e| e.into_inner());
                 crate::beat_detection::detect_live_tempo(
                     mode,
+                    None,
                     &mut history,
                     owner,
                     received,
                     &samples,
                 )
             });
-            let (bpm, trailing_grid) = tempo.unwrap_or((None, false));
+            let crate::beat_detection::Detection {
+                estimate: bpm,
+                fitted: trailing_grid,
+                model,
+            } = tempo.unwrap_or_default();
             let key = demand
                 .key
                 .then(|| crate::live_key::estimate_interleaved_pcm(&samples, sample_rate, channels))
                 .flatten();
-            Some((bpm, key, window_end_seconds, trailing_grid, None))
+            Some((bpm, key, window_end_seconds, trailing_grid, None, model))
         })
         .await
         .map_err(|error| format!("Live BPM analysis worker failed: {error}"))?;
-        let Some((bpm, key, window_end_seconds, trailing_grid, radio_beat_epoch)) = analyzed else {
+        let Some((bpm, key, window_end_seconds, trailing_grid, radio_beat_epoch, model_grid)) =
+            analyzed
+        else {
             return Ok(None);
         };
         if self
@@ -4937,16 +5070,24 @@ impl PlaybackService {
         {
             return Ok(None);
         }
-        if bpm.is_none() && key.is_none() {
+        let beat_silent = model_grid && bpm.is_none();
+        if bpm.is_none() && key.is_none() && beat_grid.is_none() && !beat_silent {
             return Ok(None);
         }
 
         // A setting turned off while the analysis ran drops that result.
         let demand =
             crate::beat_detection::live_demand(&self.inner.store.playback_settings()?, beats);
+        if model_grid && demand.tempo != Some(burrata_core::models::BeatDetectionMode::Accurate) {
+            return Ok(None);
+        }
         let bpm = bpm.filter(|_| demand.tempo.is_some());
         let key = key.filter(|_| demand.key);
-        if !self.native_enabled() || (bpm.is_none() && key.is_none()) {
+        let beat_grid = beat_grid
+            .filter(|_| demand.tempo == Some(burrata_core::models::BeatDetectionMode::Accurate));
+        if !self.native_enabled()
+            || (bpm.is_none() && key.is_none() && beat_grid.is_none() && !beat_silent)
+        {
             return Ok(None);
         }
         let state = self.inner.state.lock().unwrap_or_else(|e| e.into_inner());
@@ -4958,7 +5099,10 @@ impl PlaybackService {
             return Ok(None);
         }
         Ok(Some(LivePlaybackEstimates {
+            beat_grid,
+            beat_silent,
             bpm: bpm.map(|estimate| LiveBpmPlaybackEstimate {
+                model_grid,
                 radio_beat_epoch,
                 trailing_grid: Some(trailing_grid),
                 window_end_seconds,

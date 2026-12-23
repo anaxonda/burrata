@@ -32,29 +32,48 @@ pub fn live_demand(settings: &Settings, beats: bool) -> LiveDemand {
     }
 }
 
-/// Tempo and beat position of the latest window; the flag marks a fitted grid.
+#[derive(Default)]
+pub(crate) struct Detection {
+    pub estimate: Option<LiveBpmEstimate>,
+    pub fitted: bool,
+    pub model: bool,
+}
+
+/// Model phase is already on the audible clock. Native phase is relative
+/// to the end of the input window, which can include future samples.
 pub(crate) fn detect_live_tempo(
     mode: BeatDetectionMode,
+    radio: Option<(&RadioState, u64)>,
     history: &mut RollingBpm,
     owner: WindowOwner,
     received: u64,
     samples: &[f32],
-) -> (Option<LiveBpmEstimate>, bool) {
+) -> Detection {
     match mode {
-        BeatDetectionMode::Off => (None, false),
+        BeatDetectionMode::Off => Detection::default(),
         BeatDetectionMode::Light => light_tempo(history, owner, received, samples),
-        BeatDetectionMode::Accurate => accurate_tempo(history, owner, received, samples),
+        BeatDetectionMode::Accurate => accurate_tempo(radio, history, owner, received, samples),
     }
 }
 
-/// Where the small beat model plugs in. TODO: not integrated, so this runs the
-/// light method.
+/// A completed rejection is authoritative. Missing/late analysis leaves
+/// the native fit in charge, with the same playback clock and phase lock.
 fn accurate_tempo(
+    radio: Option<(&RadioState, u64)>,
     history: &mut RollingBpm,
     owner: WindowOwner,
     received: u64,
     samples: &[f32],
-) -> (Option<LiveBpmEstimate>, bool) {
+) -> Detection {
+    if let Some((state, audible)) = radio {
+        if let Some(estimate) = state.estimate(audible, owner.rate) {
+            return Detection {
+                estimate,
+                fitted: true,
+                model: true,
+            };
+        }
+    }
     light_tempo(history, owner, received, samples)
 }
 
@@ -63,12 +82,16 @@ fn light_tempo(
     owner: WindowOwner,
     received: u64,
     samples: &[f32],
-) -> (Option<LiveBpmEstimate>, bool) {
+) -> Detection {
     let (rate, channels) = (owner.rate, owner.channels);
     let fit = history.estimate(owner, received, samples);
     let trailing_grid = fit.is_some();
     let bpm = fit.or_else(|| estimate_interleaved_pcm(samples, rate, channels));
-    (bpm, trailing_grid)
+    Detection {
+        estimate: bpm,
+        fitted: trailing_grid,
+        model: false,
+    }
 }
 
 #[cfg(test)]
@@ -101,5 +124,192 @@ mod tests {
         // Off: a beat view adds nothing, the BPM number still works.
         assert_eq!(demand(false, false, Off, true), (None, false));
         assert_eq!(demand(true, false, Off, true), (Some(Light), false));
+    }
+}
+
+use burrata_core::analysis_model::BeatGridMeasurement;
+use std::sync::{Arc, Mutex};
+
+pub fn whole_grid(pcm: &[f32], active: &dyn Fn() -> bool) -> Option<BeatGridMeasurement> {
+    let beats = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        burrata_beats::song(pcm, active)
+    }))
+    .ok()??;
+    Some(BeatGridMeasurement {
+        version: 2,
+        method: Some(BeatGridMeasurement::MODEL.into()),
+        beat_count: beats.len(),
+        first_beat_ms: beats.first().copied().unwrap_or_default() as f64,
+        beats_per_bar: 4,
+        downbeat_offset_ms: None,
+        downbeat_confidence: 0.,
+        sections: vec![],
+        beat_deltas_ms: beats.windows(2).map(|w| w[1] - w[0]).collect(),
+    })
+}
+
+#[derive(Default)]
+pub(crate) struct RadioState {
+    plan: Mutex<burrata_beats::Radio>,
+    slot: Mutex<Slot>,
+}
+#[derive(Default)]
+struct Slot {
+    next: u64,
+    running: bool,
+    result: Option<(u64, Vec<u32>)>,
+}
+
+impl RadioState {
+    pub fn schedule(self: &Arc<Self>, w: &crate::radio_delay::Window, delay: u8, generation: u64) {
+        let rate = u64::from(w.rate);
+        let frames = 12 * rate;
+        if !(delay == 5 || delay == 10)
+            || w.end_frame - w.first_frame < frames
+            || !crate::stream_ahead::beat_visible(generation)
+        {
+            return;
+        }
+        let mut slot = self.slot.lock().unwrap();
+        if w.end_frame < slot.next {
+            return;
+        }
+        // Keep the input clock cadence across jittery UI polls. Do not
+        // queue missed deadlines or launch a catch-up burst.
+        let step = rate * u64::from(delay);
+        slot.next = if slot.next == 0 || w.end_frame - slot.next >= step {
+            w.end_frame + step
+        } else {
+            slot.next + step
+        };
+        if slot.running {
+            return;
+        }
+        slot.running = true;
+        let channels = w.channels;
+        let end = w.end_frame;
+        let pcm = w.samples[w.samples.len() - frames as usize * channels as usize..].to_vec();
+        let state = self.clone();
+        if std::thread::Builder::new()
+            .name("radio-beats".into())
+            .stack_size(8 << 20)
+            .spawn(move || {
+                crate::stream_ahead::lower_priority();
+                let start = std::time::Instant::now();
+                let beats = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                    let mut mono =
+                        crate::stream_analysis::MonoDownsampler::new(rate as u32, 22050, channels)
+                            .ok()?;
+                    mono.push_interleaved(&pcm).ok()?;
+                    if !crate::stream_ahead::beat_visible(generation) {
+                        return None;
+                    }
+                    state.plan.lock().ok()?.window_while(mono.output(), &|| {
+                        Arc::strong_count(&state) > 1
+                            && crate::stream_ahead::beat_visible(generation)
+                    })
+                }))
+                .ok()
+                .flatten();
+                let mut slot = state.slot.lock().unwrap();
+                slot.running = false;
+                if start.elapsed().as_secs() < delay as u64
+                    && crate::stream_ahead::beat_visible(generation)
+                {
+                    slot.result = beats.map(|b| (end, b));
+                } else {
+                    slot.result = None
+                }
+            })
+            .is_err()
+        {
+            slot.running = false
+        }
+    }
+    fn estimate(&self, frame: u64, rate: u32) -> Option<Option<LiveBpmEstimate>> {
+        let slot = self.slot.lock().ok()?;
+        let (end, beats) = slot.result.as_ref()?;
+        let t = 12000. + (frame as f64 - *end as f64) * 1000. / rate as f64;
+        if !(0.0..14500.).contains(&t) {
+            return None;
+        }
+        Some(fit(beats, t))
+    }
+}
+
+fn fit(beats: &[u32], t: f64) -> Option<LiveBpmEstimate> {
+    let right = beats.partition_point(|&b| b as f64 <= t);
+    let last = *beats.get(right.checked_sub(1)?)? as f64;
+    // A 20 ms frame changes the apparent instantaneous BPM by several
+    // percent. Use the median slope around the listener, or over the last
+    // seven seconds when predicting past the input edge.
+    let center = t.min(8500.);
+    let tail = &beats[beats.partition_point(|&b| (b as f64) < center - 3500.)
+        ..beats.partition_point(|&b| (b as f64) <= center + 3500.)];
+    if tail.len() < 3 || t - last > 8000. {
+        return None;
+    }
+    let mut periods = Vec::new();
+    for (i, &a) in tail.iter().enumerate() {
+        for (j, &b) in tail.iter().enumerate().skip(i + 1) {
+            periods.push((b - a) as f64 / (j - i) as f64);
+        }
+    }
+    periods.sort_by(f64::total_cmp);
+    let period = periods[periods.len() / 2];
+    let mut age = (t - last).rem_euclid(period);
+    if right == beats.len() {
+        let mut errors = tail
+            .iter()
+            .map(|&b| (last - b as f64 + period / 2.).rem_euclid(period) - period / 2.)
+            .collect::<Vec<_>>();
+        errors.sort_by(f64::total_cmp);
+        age = (age + errors[errors.len() / 2]).rem_euclid(period);
+    }
+    let bpm = 60000. / period;
+    (40.0..=260.).contains(&bpm).then_some(LiveBpmEstimate {
+        bpm,
+        confidence: 0.95,
+        related_tempo_alternative_bpm: None,
+        window_seconds: 12.,
+        last_beat_ago_ms: Some(age),
+        beat_phase_confidence: Some(0.95),
+    })
+}
+
+#[cfg(test)]
+mod model_tests {
+    use super::*;
+    #[test]
+    fn stale_window_falls_back_but_rejection_is_final() {
+        let state = RadioState::default();
+        assert_eq!(state.estimate(10000, 1000), None);
+        state.slot.lock().unwrap().result = Some((12000, vec![]));
+        assert_eq!(state.estimate(10000, 1000), Some(None));
+        assert_eq!(state.estimate(15000, 1000), None);
+        state.slot.lock().unwrap().result = Some((12000, (0..24).map(|n| n * 500).collect()));
+        let bpm = state.estimate(13100, 1000).unwrap().unwrap();
+        assert_eq!((bpm.bpm, bpm.last_beat_ago_ms), (120., Some(100.)));
+    }
+    #[test]
+    fn method_and_version_are_required_and_long_gaps_survive() {
+        let mut grid = BeatGridMeasurement {
+            method: Some(BeatGridMeasurement::MODEL.into()),
+            version: 2,
+            first_beat_ms: 500.,
+            beat_count: 3,
+            beat_deltas_ms: vec![500, 70000],
+            beats_per_bar: 4,
+            downbeat_offset_ms: None,
+            downbeat_confidence: 0.,
+            sections: vec![],
+        };
+        assert!(grid.validate(72.).is_ok());
+        assert!(grid.validate(68.).is_err());
+        grid.version = 1;
+        assert!(!grid.accurate());
+        grid.version = 2;
+        grid.method = None;
+        assert!(grid.validate(72.).is_err());
     }
 }

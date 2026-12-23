@@ -21,6 +21,7 @@ export interface BeatGrid {
   sections: { startMs: number; bpm: number }[];
   /** Absolute beat times (ms, ascending) when the analysis stored per-beat positions; follows tempo drift. Absent for older analyses. */
   beatsMs?: number[];
+  bounded?: boolean;
 }
 
 export interface LiveBeat {
@@ -72,6 +73,7 @@ export function parseBeatGrid(provenance: unknown): BeatGrid | null {
   }
   return {
     ...(beatsMs ? { beatsMs } : {}),
+    ...(raw.method === "beat-this-small0" ? { bounded: true } : {}),
     bpm: analysis.bpm,
     confidence: finite(analysis.confidence) ? Math.max(0, Math.min(1, analysis.confidence)) : 0.6,
     firstBeatMs: raw.firstBeatMs,
@@ -175,11 +177,13 @@ export function beatSource(model: BeatModel, clock: { positionSec: number; nowMs
     const phase = Math.max(0, Math.min(0.999999, b - beat));
     const local = g.beatsMs ? 60000 / (g.beatsMs[Math.max(0, Math.min(g.beatsMs.length - 2, Math.floor(b)))! + 1]! - g.beatsMs[Math.max(0, Math.min(g.beatsMs.length - 2, Math.floor(b)))]!) : g.sections[sectionAt(g, t)]!.bpm;
     // A tempo grid can be reliable even when the bar alignment is not.
+    const silent = g.bounded && g.beatsMs && (beat < 0 || beat >= g.beatsMs.length ||
+      (beat === g.beatsMs.length - 1 || local < 40) && t - g.beatsMs[beat]! > 60000 / g.bpm);
     const knownBar = g.downbeatOffsetMs != null && g.downbeatConfidence >= 0.5;
     const fromDown = beat - gridDownbeatBeat(g, model.cum);
     const beatInBar = mod(fromDown, g.beatsPerBar);
     const period = 60000 / local;
-    return { source: "grid", bpm: local, phase, beatsPerBar: g.beatsPerBar, confidence: g.confidence, beat, beatInBar,
+    return { source: "grid", bpm: local, phase, beatsPerBar: g.beatsPerBar, confidence: silent ? 0 : g.confidence, beat, beatInBar,
       bar: knownBar && fromDown >= 0 ? Math.floor(fromDown / g.beatsPerBar) + 1 : null, downbeat: knownBar && fromDown >= 0 && beatInBar === 0, periodMs: period, msSinceBeat: phase * period };
   }
   const l = model.live;

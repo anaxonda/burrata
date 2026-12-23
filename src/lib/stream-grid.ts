@@ -4,7 +4,7 @@ import type { Track } from "./types";
 /** Beat grid of a whole-track stream analysis (same compact shape as a library track's `bpmAnalysis.beatGrid`). */
 export interface StreamGridAnalysis {
   bpm?: { bpm: number; confidence: number } | null;
-  beatGrid?: { version?: number; firstBeatMs: number; beatsPerBar?: number; downbeatOffsetMs?: number | null; downbeatConfidence?: number; beatCount?: number; sections?: { startMs: number; bpm: number }[]; beatDeltasMs?: number[] } | null;
+  beatGrid?: { version?: number; method?: string; firstBeatMs: number; beatsPerBar?: number; downbeatOffsetMs?: number | null; downbeatConfidence?: number; beatCount?: number; sections?: { startMs: number; bpm: number }[]; beatDeltasMs?: number[] } | null;
 }
 
 export type BeatGridOrigin = "library" | "stream" | null;
@@ -15,17 +15,22 @@ export type BeatGridOrigin = "library" | "stream" | null;
  * views fall back to live tempo. Returns the track the beat views should read (a copy with the stream grid in `provenance.bpmAnalysis`).
  */
 export function trackWithStreamGrid(track: Track, analysis: StreamGridAnalysis | null | undefined): { track: Track; origin: BeatGridOrigin } {
-  if (parseBeatGrid(track.provenance)) return { track, origin: "library" };
+  const model = analysis?.beatGrid?.method === "beat-this-small0" && analysis.beatGrid.version === 2;
+  if (!model && parseBeatGrid(track.provenance)) return { track, origin: "library" };
   const grid = analysis?.beatGrid;
   if (!grid) return { track, origin: null };
-  const bpm = grid.sections?.[0]?.bpm ?? analysis?.bpm?.bpm;
+  if (model && (!grid.beatDeltasMs || grid.beatDeltasMs.length < 2)) {
+    return { track: { ...track, provenance: {} }, origin: "stream" };
+  }
+  const gaps = model ? grid.beatDeltasMs!.filter(d => d >= 231 && d <= 1500).sort((a,b) => a-b) : [];
+  const bpm = model ? 60000 / (gaps[Math.floor(gaps.length/2)] ?? 500) : grid.sections?.[0]?.bpm ?? analysis?.bpm?.bpm;
   const prov = (track.provenance && typeof track.provenance === "object" ? track.provenance : {}) as Record<string, unknown>;
-  const candidate: Track = { ...track, provenance: { ...prov, bpmAnalysis: { source: "stream analysis", status: "complete", bpm, confidence: analysis?.bpm?.confidence ?? 0.6, beatGrid: grid } } as Track["provenance"] };
+  const candidate: Track = { ...track, provenance: { ...prov, bpmAnalysis: { source: "stream analysis", status: "complete", bpm, confidence: model ? 1 : analysis?.bpm?.confidence ?? 0.6, beatGrid: grid } } as Track["provenance"] };
   return parseBeatGrid(candidate.provenance) ? { track: candidate, origin: "stream" } : { track, origin: null };
 }
 
 export function streamGridForPlayback(...sources: (StreamGridAnalysis | null | undefined)[]) {
-  return sources.find(source => source?.beatGrid);
+  return sources.find(source => source?.beatGrid?.method === "beat-this-small0") ?? sources.find(source => source?.beatGrid);
 }
 
 type Peaks = import("./waveform-data").WaveformSnapshot["bins"];
