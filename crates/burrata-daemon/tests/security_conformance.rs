@@ -1317,15 +1317,27 @@ async fn request_bodies_over_the_limit_are_refused() {
     let net = net().await;
     let huge = "a".repeat(3 * 1024 * 1024);
     for token in [&net.control, &net.guest] {
-        let response = net
-            .client
-            .post(format!("{}/v1/call", net.base))
-            .bearer_auth(token)
-            .json(&json!({"name": "get_my_permissions", "arguments": {"x": huge}}))
-            .send()
-            .await
-            .unwrap();
-        assert_eq!(response.status().as_u16(), 413);
+        // The server refuses without reading the rest of the body. If it closes the
+        // connection while the client still writes, the client reports that instead
+        // of the answer, so ask again until the answer itself arrives.
+        let mut status = None;
+        for _ in 0..20 {
+            let sent = net
+                .client
+                .post(format!("{}/v1/call", net.base))
+                .bearer_auth(token)
+                .json(&json!({"name": "get_my_permissions", "arguments": {"x": huge}}))
+                .send()
+                .await;
+            match sent {
+                Ok(response) => {
+                    status = Some(response.status().as_u16());
+                    break;
+                }
+                Err(error) => assert!(error.is_request() && !error.is_timeout(), "{error:?}"),
+            }
+        }
+        assert_eq!(status, Some(413));
     }
 }
 
