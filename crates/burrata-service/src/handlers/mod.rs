@@ -20,12 +20,17 @@ mod discovery;
 mod downloads;
 mod enrichment;
 mod extras;
+mod guest_library;
 mod history;
 mod imports;
 
 tokio::task_local! {
     /// Public provider results must not be hydrated from host metadata.
     pub static GUEST_CATALOG: ();
+}
+tokio::task_local! {
+    /// Set for a listening guest: its library lists come from [`guest_library`] alone.
+    pub static GUEST_SCOPE: burrata_store::storage::GuestScope;
 }
 tokio::task_local! {
     /// A restricted caller's playlist IDs, applied before listing or pagination.
@@ -296,6 +301,16 @@ async fn run_off_workers(
     name: &str,
     arguments: Value,
 ) -> Result<Value, CommandError> {
+    // A guest's library lists never reach the host's own handlers.
+    if let Some(scope) = guest_library::scope().filter(|_| guest_library::serves(name, &arguments))
+    {
+        let (ctx, name) = (ctx.clone(), name.to_owned());
+        return tokio::task::spawn_blocking(move || {
+            guest_library::run(&ctx, scope, &name, &arguments)
+        })
+        .await
+        .map_err(|_| CommandError::failed("The shared library could not be loaded"))?;
+    }
     let Ok(handle) = tokio::runtime::Handle::try_current() else {
         return call(ctx, name, arguments).await;
     };

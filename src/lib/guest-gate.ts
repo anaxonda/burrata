@@ -8,7 +8,6 @@ import type { GuestSwitches } from "./my-permissions";
  */
 export const GUEST_TOOL_LISTS = {
   BASELINE: ["get_settings", "get_my_permissions"],
-  SELECTED_LIBRARY_TOOLS: ["list_playlists", "list_collections", "get_playlist", "get_playlist_artwork", "list_tracks_page"],
   SEARCH_TOOLS: ["list_search_sources", "search_source", "catalog_artist_suggestions"],
   CATALOG_PAGE_TOOLS: [
     "get_release_tracks", "get_release_editions", "get_remote_album_tracks", "get_remote_track", "get_remote_artist",
@@ -39,8 +38,7 @@ export const NAMED_TRACK_TOOLS: Readonly<Record<string, string>> = {
 };
 /** The library reads an explicit library share answers (guest_access.rs `explicit_library_gate`). */
 export const SHARED_LIBRARY_TOOLS: readonly string[] = [
-  "list_playlists", "list_collections", "get_playlist", "get_playlist_artwork", "get_track", "get_tracks", "list_tracks_page", "ui_list_tracks_page",
-];
+  "list_playlists", "list_collections", "get_playlist", "get_playlist_artwork", "get_track", "get_tracks", "list_tracks_page", "ui_list_tracks_page", "ui_list_library_entities", "list_library_entity_tracks", "get_library_entity"];
 /** Every library read (party.rs `LIBRARY_READ_TOOLS`): a guest of an older host with the whole library gets them all. */
 export const LIBRARY_READ_TOOLS: readonly string[] = [
   "count_assets", "get_asset_by_id", "get_library_entity", "get_playlist", "get_playlist_artwork",
@@ -73,30 +71,32 @@ function publicPageArguments(args: Record<string, unknown>): boolean {
 
 function mayCall(tool: string, args: Record<string, unknown>, perms: GuestSwitches): boolean {
   const listed = (name: keyof typeof GUEST_TOOL_LISTS) => (GUEST_TOOL_LISTS[name] as readonly string[]).includes(tool);
-  const access = perms.libraryAccess;
+  // Old-style switches, as the server maps them.
+  const access = perms.libraryAccess ?? { savedLibrary: perms.library?.mode === "all", jellyfin: false, subsonic: false, playlists: perms.library };
   const none = { mode: "none" as const, playlists: [] as string[] };
-  const playlists = access ? (access.playlists ?? none) : (perms.library ?? none);
+  const playlists = access.playlists ?? none;
   const covers = (id: unknown) => typeof id === "string" && id !== "" && (playlists.mode === "all" || (playlists.mode === "selected" && Boolean(playlists.playlists?.includes(id))));
-  const sharesSaved = access ? access.savedLibrary === true : perms.library?.mode === "all";
+  const sharesSaved = access.savedLibrary === true;
+  const sharesLibrary = sharesSaved || access.jellyfin === true || access.subsonic === true;
   const spotify = perms.spotify ?? "off";
   const spotifySearch = spotify === "search" || spotify === "playlists";
 
   if (listed("BASELINE") || listed("OPEN_TOOLS")) return true;
-  if (tool === "browse_jellyfin" || tool === "get_jellyfin_track_artwork") return Boolean(access);
-  if (tool === "browse_subsonic" || tool === "get_subsonic_track_artwork") return Boolean(access);
+  if (tool === "browse_jellyfin" || tool === "get_jellyfin_track_artwork") return Boolean(perms.libraryAccess);
+  if (tool === "browse_subsonic" || tool === "get_subsonic_track_artwork") return Boolean(perms.libraryAccess);
   if (tool === "party_start") return Boolean(perms.canStartParty);
   if (listed("ACCOUNT_PLAYLIST_TOOLS")) return args.provider === "spotify" ? spotify !== "off" : args.provider === "youtube" && (perms.youtube ?? "off") !== "off";
   if (tool === "catalog_artist_suggestions") return args.provider === "spotify" ? spotify !== "off" : args.provider === "musicbrainz" && perms.searchOnline;
   if (LIBRARY_READ_TOOLS.includes(tool)) {
-    if (!access) return perms.library?.mode === "all" || (perms.library?.mode === "selected" && listed("SELECTED_LIBRARY_TOOLS") && (tool !== "list_tracks_page" || covers(args.collectionId)));
     if (!SHARED_LIBRARY_TOOLS.includes(tool)) return false;
     if (tool === "list_playlists" || tool === "list_collections") return playlists.mode !== "none";
     if (tool === "get_playlist") return covers(args.playlistId ?? args.collectionId);
     if (tool === "list_tracks_page" || tool === "ui_list_tracks_page") {
       if (!publicPageArguments(args)) return false;
-      if (args.view === "library") return sharesSaved && args.collectionId == null;
+      if (args.view === "library") return sharesLibrary && args.collectionId == null;
       return (args.view === "collection" || args.view === "collections") && covers(args.collectionId);
     }
+    if (["ui_list_library_entities", "list_library_entity_tracks", "get_library_entity"].includes(tool)) return sharesLibrary;
     if (tool === "get_track" || tool === "get_tracks") return perms.searchOnline || sharesSaved || playlists.mode !== "none";
     return true;
   }

@@ -630,7 +630,13 @@ async fn gated_call(
         None
     };
     // Older read-only guests have no switches; the same track-list arguments apply to them.
-    if device.is_guest() && !device.is_party_guest() {
+    if device.is_guest()
+        && !device.is_party_guest()
+        && matches!(
+            call.name.as_str(),
+            "list_tracks_page" | "ui_list_tracks_page"
+        )
+    {
         crate::guest_access::refuse_private_page_arguments(&call.name, &call.arguments)?;
     }
     let reservation = guest_perms
@@ -892,12 +898,9 @@ async fn gated_call(
     let request = |dry_run: bool| Request {
         name: call.name.clone(),
         arguments: if guest_perms.is_some() {
-            crate::guest_access::sanitize_named_track_args(
-                &call.name,
-                &scoped_guest_library_arguments(&call.name, &call.arguments, guest_perms.as_ref()),
-            )
+            crate::guest_access::sanitize_named_track_args(&call.name, &call.arguments)
         } else {
-            scoped_guest_library_arguments(&call.name, &call.arguments, guest_perms.as_ref())
+            call.arguments.clone()
         },
         principal: match (&guest_perms, spec) {
             (Some(_), Some(spec)) if crate::guest_access::needs_full_principal(spec) => {
@@ -1016,6 +1019,25 @@ async fn gated_call(
             dispatch.await
         }
     };
+    // A guest's library lists are built from its grant alone, inside the handlers.
+    let guest_scope = guest_perms
+        .as_ref()
+        .and_then(|perms| perms.library_access.as_ref())
+        .map(|access| burrata_store::storage::GuestScope {
+            saved: access.saved_library,
+            jellyfin: access.jellyfin,
+            subsonic: access.subsonic,
+        });
+    let dispatch = async {
+        match guest_scope {
+            Some(scope) => {
+                burrata_service::handlers::GUEST_SCOPE
+                    .scope(scope, dispatch)
+                    .await
+            }
+            None => dispatch.await,
+        }
+    };
     let result = if guest_artwork_provider.is_some() {
         let result = tokio::time::timeout(std::time::Duration::from_secs(8), dispatch)
             .await
@@ -1033,17 +1055,7 @@ async fn gated_call(
             .scope(ids, dispatch)
             .await
     } else {
-        match &guest_perms {
-            Some(perms)
-                if !perms.has_explicit_library_access()
-                    && perms.playlists_access().mode != crate::guest_access::Reach::All =>
-            {
-                burrata_service::handlers::VISIBLE_PLAYLIST_IDS
-                    .scope(perms.playlists_access().playlists.clone(), dispatch)
-                    .await
-            }
-            _ => dispatch.await,
-        }
+        dispatch.await
     };
     let mut result = result.map_err(|error| {
         if guest_perms.is_some()
@@ -1081,26 +1093,6 @@ async fn gated_call(
         project_guest_page_fields(&call.name, &mut result);
     }
     Ok(result)
-}
-
-fn scoped_guest_library_arguments(
-    tool: &str,
-    arguments: &Value,
-    guest: Option<&crate::guest_access::GuestPermissions>,
-) -> Value {
-    let mut args = arguments.clone();
-    if guest.is_some_and(|perms| perms.has_explicit_library_access())
-        && matches!(tool, "list_tracks_page" | "ui_list_tracks_page")
-        && args["view"] == "library"
-    {
-        // The store's personal selector excludes provider catalog-only rows in
-        // SQL before the page, total and sort availability are computed.
-        args["provider"] = json!("personal");
-        if let Some(object) = args.as_object_mut() {
-            object.remove("source");
-        }
-    }
-    args
 }
 
 /// Top-level fields of a guest's track page. What else the host's page reports (which sorts
@@ -1144,9 +1136,10 @@ fn project_scoped_guest_library_response(tool: &str, result: &mut Value) {
             return;
         }
         "list_tracks_page" => result.get_mut("items").and_then(Value::as_array_mut),
-        "ui_list_tracks_page" | "browse_jellyfin" | "browse_subsonic" => {
-            result.get_mut("tracks").and_then(Value::as_array_mut)
-        }
+        "ui_list_tracks_page"
+        | "list_library_entity_tracks"
+        | "browse_jellyfin"
+        | "browse_subsonic" => result.get_mut("tracks").and_then(Value::as_array_mut),
         _ => return,
     };
     for row in rows.into_iter().flatten() {
@@ -1354,27 +1347,6 @@ pub async fn call_response(
 
 #[cfg(test)]
 mod tests {
-    #[test]
-    fn scoped_saved_library_forces_saved_only_before_paging() {
-        use crate::guest_access::{GuestLibraryAccess, GuestPermissions};
-        let guest = GuestPermissions {
-            library_access: Some(GuestLibraryAccess {
-                saved_library: true,
-                ..Default::default()
-            }),
-            ..Default::default()
-        };
-        let supplied = serde_json::json!({
-            "view":"library","provider":"jellyfin","source":"subsonic","offset":20,"limit":10
-        });
-        for tool in ["list_tracks_page", "ui_list_tracks_page"] {
-            assert_eq!(
-                super::scoped_guest_library_arguments(tool, &supplied, Some(&guest)),
-                serde_json::json!({"view":"library","provider":"personal","offset":20,"limit":10}),
-            );
-        }
-    }
-
     #[test]
     fn scoped_guest_playlist_and_track_responses_expose_display_fields_only() {
         let mut playlists = serde_json::json!({"items":[{

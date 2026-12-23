@@ -804,7 +804,7 @@ impl TokenStore {
         {
             return None;
         }
-        Some(record.guest.clone())
+        Some(record.guest.clone().map(GuestPermissions::mapped))
     }
 
     /// The switches of a live permissioned guest session.
@@ -814,7 +814,7 @@ impl TokenStore {
         if record.expires_at.is_some_and(|at| at <= Utc::now()) {
             return None;
         }
-        record.guest.clone()
+        record.guest.clone().map(GuestPermissions::mapped)
     }
 
     /// Replace one guest's switches. Only browser guests (not party guests, not devices) carry them.
@@ -855,7 +855,7 @@ impl TokenStore {
                 && !record.name.starts_with(PARTY_GUEST_PREFIX)
                 && record.expires_at.is_none_or(|at| at > Utc::now())
                 && !record.paused
-                && record.guest.as_ref() == Some(expected)
+                && record.guest.clone().map(GuestPermissions::mapped).as_ref() == Some(expected)
         })?;
         Some(state)
     }
