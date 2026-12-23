@@ -2301,6 +2301,11 @@ async fn a_hub_introduction_needs_a_confirmed_non_hub_introducer_and_a_hub_that_
         .is_err());
 }
 
+/// A hosted Windows runner needs about 9 s for each batch of a debug build, the same for the first batch and
+/// the 24th, so the whole library takes it over five minutes. Elsewhere it takes about two.
+const LARGE_SYNC_LIMIT: std::time::Duration =
+    std::time::Duration::from_secs(if cfg!(windows) { 600 } else { 300 });
+
 /// A phone pairs with a desktop that already holds a large library; the first sync, a second sync
 /// started at the same moment, the desktop's own loop and ordinary local writes on both devices all
 /// run at once. None may fail with a locked database, and the phone ends up with everything.
@@ -2331,7 +2336,8 @@ fn first_sync_of_a_large_library_survives_concurrent_syncs_and_local_writes() {
         ])
         .spawn()
         .expect("start isolated large-sync fixture");
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(480);
+    let deadline =
+        std::time::Instant::now() + LARGE_SYNC_LIMIT + std::time::Duration::from_secs(180);
     loop {
         if let Some(status) = child.try_wait().expect("poll large-sync fixture child") {
             assert!(
@@ -2464,7 +2470,7 @@ async fn run_large_library_sync_fixture() {
             }
         })
     });
-    let deadline = tokio::time::Instant::from_std(started + Duration::from_secs(300));
+    let deadline = tokio::time::Instant::from_std(started + LARGE_SYNC_LIMIT);
     let results = tokio::time::timeout_at(deadline, async {
         tokio::join!(
             timed("phone sync 1", phone_sync.clone()),
@@ -2479,11 +2485,11 @@ async fn run_large_library_sync_fixture() {
         reporter.abort();
         print_commits(&commits);
     }
-    let (a, b, c) = results.expect("concurrent large sync calls exceeded the 300s deadline");
+    let (a, b, c) = results.expect("concurrent large sync calls exceeded the deadline");
     for writer in writers {
         let writes = tokio::time::timeout_at(deadline, writer)
             .await
-            .expect("local writer did not finish before the 300s deadline")
+            .expect("local writer did not finish before the deadline")
             .expect("local writer panicked");
         assert!(
             writes >= 16,
@@ -2500,7 +2506,7 @@ async fn run_large_library_sync_fixture() {
     eprintln!("large-sync fixture: final convergence");
     tokio::time::timeout_at(deadline, sync_all(&[&phone, &desktop]))
         .await
-        .expect("final large sync convergence exceeded the 300s deadline");
+        .expect("final large sync convergence exceeded the deadline");
     let elapsed = started.elapsed();
     eprintln!(
         "12,000 entry first sync (three concurrent syncs, local writes, debug build): {elapsed:?}"
@@ -2509,7 +2515,7 @@ async fn run_large_library_sync_fixture() {
     // busy workstation; the bound catches a return to the per-batch full collect (which made this scale with
     // library size times batches), not machine speed.
     assert!(
-        elapsed < std::time::Duration::from_secs(300),
+        elapsed < LARGE_SYNC_LIMIT,
         "a 12,000 entry first sync took {elapsed:?}"
     );
     for pid in &playlists {
