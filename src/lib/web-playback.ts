@@ -29,6 +29,8 @@ export interface WebPlaybackDeps {
   artworkUrl?(track: Track): Promise<string | null> | string | null;
   /** Safari cannot play Opus in WebM: ask the daemon for AAC instead. */
   preferAac?: boolean;
+  /** This Safari says it plays Opus, so such sources need no conversion (AAC if a song then fails). */
+  nativeOpus?: boolean;
   createAudio?(): HTMLAudioElement;
   fetch?: typeof fetch;
   mediaSession?: MediaSession | null;
@@ -49,6 +51,8 @@ interface StreamInfo {
 }
 
 interface Slot {
+  /** The stream format asked for this song (`safari` or `safari-opus`). */
+  format?: string;
   audio: HTMLAudioElement;
   entryId: string | null;
   baseUrl: string;
@@ -65,6 +69,8 @@ const SESSION_POSITION_INTERVAL_MS = 5_000;
 /** The server runs few conversions at once: a play that finds none free waits this often, then says so. */
 export const BUSY_RETRY_MS = 2_000;
 const BUSY_RETRIES = 4;
+/** This many tracks failing in a row stops the queue instead of racing through it. */
+const MAX_CONSECUTIVE_FAILURES = 3;
 export const HOST_BUSY_TEXT = "The host is busy. Try again in a moment.";
 
 const clampVolume = (value: number) => (Number.isFinite(value) ? Math.min(1, Math.max(0, value)) : 1);
@@ -72,6 +78,11 @@ const clampVolume = (value: number) => (Number.isFinite(value) ? Math.min(1, Mat
 /** Safari (and every iOS browser) cannot play Opus in WebM. */
 export function wantsAac(userAgent: string = typeof navigator === "undefined" ? "" : navigator.userAgent): boolean {
   return /Safari\//.test(userAgent) && !/Chrome\/|Chromium\/|CriOS\/|Android/.test(userAgent) || /iPhone|iPad|iPod/.test(userAgent);
+}
+
+/** Whether an element says it plays Opus in both containers the server passes through. */
+export function playsOpus(audio: Pick<HTMLAudioElement, "canPlayType"> | null): boolean {
+  return ["audio/webm; codecs=\"opus\"", "audio/ogg; codecs=\"opus\""].every((type) => audio?.canPlayType?.(type) === "probably");
 }
 
 /**
@@ -146,6 +157,8 @@ export class WebPlaybackBackend implements PlaybackBackend {
   private busyRetries = 0;
   private recovering = "";
   private consecutiveFailures = 0;
+  /** Songs whose unconverted Opus did not start: they are asked for as AAC. */
+  private readonly needsAac = new Set<string>();
   private recordedGeneration = -1;
   private lastSessionEmit = 0;
   private readonly listeners = new Map<PlaybackEventName, Set<(payload: unknown) => void>>();
@@ -296,6 +309,8 @@ export class WebPlaybackBackend implements PlaybackBackend {
   }
 
   async command(command: NativeCommand): Promise<NativePlaybackSnapshot | void> {
+    // Asking for something to play starts a new count of failures.
+    if (["play", "next", "previous", "select", "resume"].includes(command.action)) this.consecutiveFailures = 0;
     switch (command.action) {
       case "play": {
         const tracks = command.tracks ?? [];
@@ -333,7 +348,6 @@ export class WebPlaybackBackend implements PlaybackBackend {
           // A browser can request a fresh signed stream for the track ID,
           // but it cannot change the server's selected source via local metadata.
           this.signed.delete(track.id);
-          this.consecutiveFailures = 0;
           if (this.standby.entryId === command.expectedEntryId) this.release(this.standby);
         }
         if (command.index >= 0 && command.index < this.queue.length) {
@@ -691,7 +705,8 @@ export class WebPlaybackBackend implements PlaybackBackend {
   private async urlsFor(track: Track): Promise<SignedStream> {
     const cached = this.signed.get(track.id);
     if (cached && cached.expiresAt - this.now() > SIGN_REFRESH_MARGIN_MS) return cached;
-    const fresh = await this.deps.signStream(track.id, { probe: true, ...(this.deps.preferAac ? { format: "aac" } : {}) });
+    const format = this.formatFor(track.id);
+    const fresh = await this.deps.signStream(track.id, { probe: true, ...(format ? { format } : {}) });
     const entry = { ...fresh, expiresAt: this.now() + fresh.expiresInSeconds * 1000 };
     if (fresh.probeError) return entry; // a refusal is not cached: the next attempt asks again
     this.signed.delete(track.id);
@@ -706,9 +721,14 @@ export class WebPlaybackBackend implements PlaybackBackend {
     return entry;
   }
 
-  private streamUrl(base: string, start = 0): string {
+  private formatFor(trackId: string): "safari" | "safari-opus" | undefined {
+    if (!this.deps.preferAac) return undefined;
+    return this.deps.nativeOpus && !this.needsAac.has(trackId) ? "safari-opus" : "safari";
+  }
+
+  private streamUrl(base: string, start = 0, format?: string): string {
     const extra: string[] = [];
-    if (this.deps.preferAac) extra.push("format=aac");
+    if (format) extra.push(`format=${format}`);
     if (start > 0) extra.push(`start=${start.toFixed(3)}`);
     if (!extra.length) return base;
     return `${base}${base.includes("?") ? "&" : "?"}${extra.join("&")}`;
@@ -719,8 +739,8 @@ export class WebPlaybackBackend implements PlaybackBackend {
     return status === 404 ? "This track has no playable source." : `The server could not stream this track (HTTP ${status}).`;
   }
 
-  private async probe(base: string): Promise<StreamInfo> {
-    const response = await this.fetchImpl(this.streamUrl(base), { method: "HEAD" });
+  private async probe(base: string, format?: string): Promise<StreamInfo> {
+    const response = await this.fetchImpl(this.streamUrl(base, 0, format), { method: "HEAD" });
     if (!response.ok) {
       throw new Error(this.refusalMessage(response.status));
     }
@@ -742,6 +762,7 @@ export class WebPlaybackBackend implements PlaybackBackend {
     slot.offset = 0;
     const loading = (async () => {
       try {
+        slot.format = this.formatFor(track.id);
         let urls = await this.urlsFor(track);
         if (slot.entryId !== entryId) return false;
         for (let tries = 0; urls.probeError?.status === 503 && tries < BUSY_RETRIES; tries++) {
@@ -754,7 +775,7 @@ export class WebPlaybackBackend implements PlaybackBackend {
         slot.baseUrl = urls.url;
         slot.info = urls.info
           ? { beatKey: urls.info.beatKey, analysisSourceId: urls.info.analysisSourceId, transcoded: urls.info.transcoded, duration: urls.info.duration, mimeType: urls.info.mimeType }
-          : await this.probe(urls.url);
+          : await this.probe(urls.url, slot.format);
         return slot.entryId === entryId;
       } catch (failure) {
         if (slot.entryId === entryId) slot.loading = null;
@@ -775,7 +796,7 @@ export class WebPlaybackBackend implements PlaybackBackend {
     const slot = this.standby;
     try {
       if (!(await this.prepare(slot, index)) || slot.entryId !== planned) return;
-      slot.audio.src = this.streamUrl(slot.baseUrl);
+      slot.audio.src = this.streamUrl(slot.baseUrl, 0, slot.format);
       slot.audio.load();
     } catch {
       // Preload is best effort: the handover loads it again and reports then.
@@ -818,15 +839,16 @@ export class WebPlaybackBackend implements PlaybackBackend {
       if (generation !== this.generation || this.disposed) return;
       const start = slot.info?.transcoded ? options.position : 0;
       slot.offset = start;
-      slot.audio.src = this.streamUrl(slot.baseUrl, start);
+      slot.audio.src = this.streamUrl(slot.baseUrl, start, slot.format);
       if (!slot.info?.transcoded && options.position > 0) {
         slot.audio.addEventListener("loadedmetadata", () => { slot.audio.currentTime = options.position; }, { once: true });
       }
     }
     this.applyVolume();
-    this.status = options.autoplay ? "buffering" : "paused";
+    // Pause may have been pressed while the track was resolving.
+    this.status = this.paused ? "paused" : "buffering";
     this.publish();
-    if (options.autoplay) await this.play(slot, generation);
+    if (!this.paused) await this.play(slot, generation);
     this.planNext();
   }
 
@@ -860,7 +882,17 @@ export class WebPlaybackBackend implements PlaybackBackend {
     this.recovering = attempt;
     const stale = () => this.disposed || generation !== this.generation || slot !== this.current || slot.entryId !== entryId || slot.audio.src !== src;
     try {
-      const status = slot.info?.transcoded && !(slot.audio.currentTime > 0) ? await this.streamStatus(src) : 0;
+      // canPlayType can promise too much: ask once for this song as AAC before counting a failure.
+      const track = this.queue[this.index];
+      if (track && slot.format === "safari-opus" && !(slot.audio.currentTime > 0) && /webm|ogg/.test(slot.info?.mimeType ?? "")) {
+        this.needsAac.add(track.id);
+        this.signed.delete(track.id);
+        await this.load(this.index, { position: this.lastPosition, autoplay: !this.paused });
+        return;
+      }
+      // Safari's converted files are ranged (not `transcoded`) but can meet a busy server too.
+      const converts = slot.info?.transcoded || this.deps.preferAac;
+      const status = converts && !(slot.audio.currentTime > 0) ? await this.streamStatus(src) : 0;
       if (stale()) return;
       const busy = status === 503;
       // A conversion may have come free between the failure and the question: one more try.
@@ -902,13 +934,16 @@ export class WebPlaybackBackend implements PlaybackBackend {
   }
 
   private async onFailure(message: string): Promise<void> {
+    // A paused player stays where it is; only one that is meant to play skips on.
+    const playing = !this.paused;
     this.message = message;
     this.paused = true;
     this.status = "failed";
     this.consecutiveFailures++;
     this.publish();
     // Like the native engine, skip a bad track unless everything is failing.
-    if (this.consecutiveFailures < Math.max(1, this.queue.length) && !this.disposed) {
+    const limit = Math.min(MAX_CONSECUTIVE_FAILURES, Math.max(1, this.queue.length));
+    if (playing && this.consecutiveFailures < limit && !this.disposed) {
       const next = this.chooseNext();
       if (next !== null && next !== this.index) {
         await this.load(next, { position: 0, autoplay: true });
@@ -990,8 +1025,8 @@ export class WebPlaybackBackend implements PlaybackBackend {
   private async resume(): Promise<void> {
     if (this.index < 0) return;
     const slot = this.current;
-    if (!slot.entryId || !slot.audio.src) {
-      // Restored or ended: load the current track at the saved position.
+    if (!slot.entryId || !slot.audio.src || this.status === "failed") {
+      // Restored, ended or failed: load the current track at the saved position.
       await this.load(this.index, { position: this.status === "ended" ? 0 : this.lastPosition, autoplay: true });
       return;
     }
@@ -1003,6 +1038,7 @@ export class WebPlaybackBackend implements PlaybackBackend {
   }
 
   private stop(): void {
+    this.generation++; // a track still resolving must not start afterwards
     this.stopAudio();
     this.paused = true;
     this.status = "idle";
@@ -1024,7 +1060,7 @@ export class WebPlaybackBackend implements PlaybackBackend {
     if (slot.info?.transcoded) {
       // No byte ranges on a transcode: restart the stream at the new offset.
       slot.offset = target;
-      slot.audio.src = this.streamUrl(slot.baseUrl, target);
+      slot.audio.src = this.streamUrl(slot.baseUrl, target, slot.format);
       this.lastPosition = target;
       if (!this.paused) {
         this.status = "buffering";
@@ -1055,11 +1091,11 @@ export class WebPlaybackBackend implements PlaybackBackend {
     const set = (action: MediaSessionAction, handler: MediaSessionActionHandler) => {
       try { session.setActionHandler(action, handler); } catch { /* unsupported action */ }
     };
-    set("play", () => { void this.resume(); });
+    set("play", () => { void this.command({ action: "resume" }); });
     set("pause", () => this.pause());
     set("stop", () => this.stop());
-    set("nexttrack", () => { void this.advance(true); });
-    set("previoustrack", () => { void this.previous(); });
+    set("nexttrack", () => { void this.command({ action: "next" }); });
+    set("previoustrack", () => { void this.command({ action: "previous" }); });
     set("seekto", (details) => { if (typeof details.seekTime === "number") void this.seek(details.seekTime); });
     set("seekbackward", (details) => { void this.seek(this.position() - (details.seekOffset ?? 10)); });
     set("seekforward", (details) => { void this.seek(this.position() + (details.seekOffset ?? 10)); });
