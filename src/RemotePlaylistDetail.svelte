@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { durationRange } from "./lib/list-filters";
   import ListHeader from "./ListHeader.svelte";
   import { heroRow } from "./lib/hero-row";
   import { autoPage } from "./lib/auto-page";
@@ -16,7 +17,7 @@
   import { fromLegacy, toLegacy, trackListSpec } from "./lib/list-filter-bridge";
   import type { ListFilterState } from "./lib/list-filters";
   import { ProviderReadCancellation } from "./lib/provider-read-cancellation";
-  import { filterTracks, parseDurationBound, sortTracks, type SortDirection, type TrackSortField } from "./lib/track-sort";
+  import { filterTracks, sortTracks, type SortDirection, type TrackSortField } from "./lib/track-sort";
   import type { Track } from "./lib/types";
   import { normalizeSpotifyUserProfileUrl } from "./lib/spotify-profile-url";
   import { providerAccountScope, providerNavigationSnapshots } from "./lib/provider-navigation-snapshots";
@@ -88,19 +89,18 @@
   const snapshotKey = () => `${provider}:${playlistUrl}`;
 
   const visibleOccurrences = $derived.by(() => {
-    const lower = parseDurationBound(minDuration), upper = parseDurationBound(maxDuration);
+    const range = durationRange(minDuration, maxDuration);
     const occurrences = tracks.map((track, sourceIndex) => ({ track, sourceIndex, sortObject: { ...track } }));
     const bySortObject = new Map(occurrences.map(row => [row.sortObject, row]));
     const filtered = filterTracks(occurrences.map(row => row.sortObject), {
       availability: downloadAvailability,
       query: filter,
-      ...(lower === null ? {} : { minDurationSeconds: lower }),
-      ...(upper === null ? {} : { maxDurationSeconds: upper }),
+      ...range,
     });
     return sortTracks(filtered, sort, sortDirection).map(row => bySortObject.get(row)!);
   });
   const visibleTracks = $derived(visibleOccurrences.map(row => row.track));
-  const hasActiveTrackFilter = $derived(Boolean(filter.trim() || downloadAvailability !== "all" || parseDurationBound(minDuration) !== null || parseDurationBound(maxDuration) !== null));
+  const hasActiveTrackFilter = $derived(Boolean(filter.trim() || downloadAvailability !== "all" || Object.keys(durationRange(minDuration, maxDuration)).length > 0));
   const hasMoreRemoteTracks = $derived(Boolean(cursor || page?.complete !== true || (page?.total != null && tracks.length < page.total)));
   const sortAvailability = $derived(trackSortAvailabilityForSources(tracks, [provider], hasMoreRemoteTracks));
   const SORT_FIELDS: [TrackSortField, string][] = [["title", "Title"], ["artist", "Artist"], ["album", "Album"], ["duration", "Duration"], ["releaseDate", "Release date"], ["dateAdded", "Date added"], ["bpm", "BPM"], ["key", "Key"], ["plays", "Plays on service"], ["views", "Views"]];

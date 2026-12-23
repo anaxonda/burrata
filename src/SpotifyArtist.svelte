@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { durationRange } from "./lib/list-filters";
   import { autoPage } from "./lib/auto-page";
   import { currentAlbumIndex } from "./lib/album-playback-edition";
   import { trackSortChoices } from "./lib/list-filter-bridge";
@@ -8,7 +9,7 @@
   import AlbumDetailView from "./AlbumDetailView.svelte";
   import { ProviderReadCancellation } from "./lib/provider-read-cancellation";
   import { onDestroy, onMount, tick, untrack, type Snippet } from "svelte";
-  import { filterTracks, parseDurationBound, sortTracks, type SortDirection, type TrackSortField } from "./lib/track-sort";
+  import { filterTracks, sortTracks, type SortDirection, type TrackSortField } from "./lib/track-sort";
   import { providerAccountScope, providerNavigationSnapshots } from "./lib/provider-navigation-snapshots";
 
   /**
@@ -74,8 +75,7 @@
     const filtered = filterTracks(sortable, {
       availability: downloadAvailability,
       query: trackQuery,
-      ...(parseDurationBound(minDuration) === null ? {} : { minDurationSeconds: parseDurationBound(minDuration)! }),
-      ...(parseDurationBound(maxDuration) === null ? {} : { maxDurationSeconds: parseDurationBound(maxDuration)! }),
+      ...durationRange(minDuration, maxDuration),
     });
     return sortTracks(filtered, sort, sortDirection).map(track => bySortObject.get(track)!);
   });

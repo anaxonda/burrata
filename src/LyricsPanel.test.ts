@@ -6,6 +6,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 vi.mock("svelte", async () => await import("../node_modules/svelte/src/index-client.js"));
 import { webRadioTrack } from "./lib/radio-song-identity";
 import LyricsPanelScopeHarness from "./LyricsPanelScopeHarness.svelte";
+import { chooseSort } from "./test-list-controls";
 import LyricsPanel, { type CurrentTrackLyrics } from "./LyricsPanel.svelte";
 import {lyricsTiming} from "./lib/lyrics-timing.svelte";
 
@@ -508,9 +509,8 @@ describe("LyricsPanel", () => {
     ];
     const {target}=render({status:"unmatched",provider:"lrclib",candidates});
     await settle();target.querySelector<HTMLButtonElement>(".lyrics-open")!.click();await settle();
-    const select=target.querySelector<HTMLSelectElement>('[aria-label="Sort lyric results"]')!;
     expect(target.textContent).toContain("Playing 3:00");
-    select.value="duration";select.dispatchEvent(new Event("change",{bubbles:true}));await settle();
+    await chooseSort(target,"duration");await settle();
     expect(target.querySelector(".lyric-candidates article")?.textContent).toContain("Closest candidate");
     expect(target.querySelector(".lyric-candidates article")?.textContent).toContain("2:59 · 0:01 shorter");
     expect(candidates[0].id).toBe("a");

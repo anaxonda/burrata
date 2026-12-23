@@ -733,9 +733,11 @@ def dates(rig):
     rows = result_rows(rig, 400, 400)
     rig.shot("dates-rows")
     aged = [r for r in rows if re.search(r"\b(ago|today)\b", r)]
-    option = next(o for o in rig.probe("q", 'select[aria-label="Sort loaded tracks"] option', 30) if o["text"] == "Release date")
+    button = next(e for e in rig.probe("q", ".sort-menu-button") if e["visible"])
+    rig.click_el(button); time.sleep(0.6)
+    listed = bool(rig.probe("q", '[data-sort="releaseDate"]', 5))
     missing = [re.sub(r"^\d+\s+", "", r)[:160] for r in rows if r not in aged]
-    return bool(aged), f"{len(aged)} of {len(rows)} video rows show an upload age; 'Release date' sort option disabled={option['disabled']}; without age: {missing}"
+    return bool(aged), f"{len(aged)} of {len(rows)} video rows show an upload age; 'Release date' sort offered={listed}; without age: {missing}"
 
 
 @scenario("uploaded")
@@ -743,19 +745,15 @@ def uploaded(rig):
     """Item 50: the Uploaded filter (server-side) narrows Videos / Sets to recent uploads."""
     youtube_video_search(rig)
     before = result_rows(rig, 6)
-    rig.click_text("summary", r"Filters & playback"); time.sleep(0.8)
-    sel = next(e for e in rig.probe("q", 'select[aria-label="Uploaded since"]') if e["visible"])
-    rig.click_el(sel); time.sleep(0.6)
-    for _ in range(3):
-        rig.key("Down")            # Any > Last hour > Today > This week
-    rig.key("Return")
+    button = next(e for e in rig.probe("q", '.search-toolbar button[aria-label="Sort and filter"], .list-header button[aria-label="Sort and filter"]') if e["visible"])
+    rig.click_el(button); time.sleep(0.8)
+    rig.click_text("button", r"^This week$")
     time.sleep(20)
     after = result_rows(rig, 6)
     rig.shot("uploaded-this-week")
     strip = lambda r: re.sub(r"^\d+\s+", "", r)[:40]
-    shown = rig.probe("attr", 'select[aria-label="Uploaded since"]', "value")
     changed = [strip(r) for r in before] != [strip(r) for r in after]
-    return changed and bool(after), f"filter={shown or 'This week'}; first rows changed: {changed}; now: {[strip(r) for r in after[:3]]}"
+    return changed and bool(after), f"filter=This week; first rows changed: {changed}; now: {[strip(r) for r in after[:3]]}"
 
 
 

@@ -559,7 +559,7 @@ describe('saved library views', () => {
     const { target } = render({ browserState: { ...initialLibraryBrowserState(), tab: 'artists', entitySource: 'musicbrainz' }, call });
     await settle();
     expect(target.querySelector('.library-source-inline')?.textContent?.trim()).toBe('Local library');
-    expect(target.querySelectorAll('.library-source-inline input')).toHaveLength(1);
+    expect(target.querySelectorAll('.library-source-inline button[aria-pressed]')).toHaveLength(1);
     expect(call).toHaveBeenCalledWith('list_library_entities', expect.objectContaining({ source: null }));
   });
 

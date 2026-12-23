@@ -1,6 +1,6 @@
 // Adapters for pages whose sort/filter variables predate the unified panel: they keep their own variables and the panel
 // reads and writes them through these two functions (use with `bind:filter={() => fromLegacy(...), next => apply(toLegacy(next))}`).
-import { defaultState, downloadAvailabilityOf, hasSavedState, lengthBounds, loadState, presetFor, type ListFilterSpec, type ListFilterState, type SortDir } from "./list-filters";
+import { defaultState, downloadAvailabilityOf, hasSavedState, lengthState, lengthValues, loadState, type ListFilterSpec, type ListFilterState, type SortDir } from "./list-filters";
 
 export interface LegacyFilterVars {
   sort: string; dir: SortDir; availability?: "all" | "downloaded" | "not-downloaded"; minDuration?: string; maxDuration?: string; noted?: boolean;
@@ -21,11 +21,11 @@ export function fromLegacy(spec: ListFilterSpec, vars: LegacyFilterVars): ListFi
   const show: ListFilterState["show"] = [];
   if (vars.availability === "downloaded" || vars.availability === "not-downloaded") show.push(vars.availability);
   if (vars.noted) show.push("notes");
-  return { ...defaultState(spec), sort: vars.sort, dir: vars.dir, show, length: presetFor(vars.minDuration ?? "", vars.maxDuration ?? "") };
+  return { ...defaultState(spec), sort: vars.sort, dir: vars.dir, show, ...lengthState(vars.minDuration ?? "", vars.maxDuration ?? "") };
 }
 
 export function toLegacy(state: ListFilterState): Required<LegacyFilterVars> {
-  const bounds = lengthBounds(state.length);
+  const bounds = lengthValues(state);
   return { sort: state.sort, dir: state.dir, availability: downloadAvailabilityOf(state), minDuration: bounds.min, maxDuration: bounds.max, noted: state.show.includes("notes") };
 }
 

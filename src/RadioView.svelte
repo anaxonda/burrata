@@ -3,7 +3,7 @@
   import Notice from "./Notice.svelte";
   import CollectionActions from "./CollectionActions.svelte";
   import ListHeader from "./ListHeader.svelte";
-  import { defaultState, downloadAvailabilityOf, lengthBounds, presetFor, type ListFilterSpec, type ListFilterState } from "./lib/list-filters";
+  import { defaultState, downloadAvailabilityOf, type ListFilterSpec, type ListFilterState, lengthState, lengthValues, durationRange } from "./lib/list-filters";
   import { restoreSavedOnce, trackListSpec, trackSortChoices } from "./lib/list-filter-bridge";
   import { searchFold } from "./lib/search-fold";
   import { matchesListFilter } from "./lib/list-filter";
@@ -26,7 +26,7 @@
   import ActionSheet from "./ActionSheet.svelte";
   import { buildActionGroups } from "./lib/track-actions";
   import { identifiedAgoLabel, showLastIdentification } from "./lib/radio-identification-age";
-  import { filterTracks, parseDurationBound, sortTracks, type SortDirection, type TrackSortField } from "./lib/track-sort";
+  import { filterTracks, sortTracks, type SortDirection, type TrackSortField } from "./lib/track-sort";
 
   export type RadioStation = {
     id: string; name: string; streamUrl: string; sourceUrl: string;
@@ -214,7 +214,7 @@
       const page = await call<{items: {track: Track; playedAt: string}[]; total: number}>("search_playback_history", { options: {
         provider: "radio", stationId, query: historyQuery, sort: historySort,
         sortField: historyTrackSort, direction: historyTrackSort === "sourceOrder" ? (historySort === "oldest" ? "asc" : "desc") : historyTrackSortDirection,
-        minDurationSeconds: parseDurationBound(historyMinDuration), maxDurationSeconds: parseDurationBound(historyMaxDuration),
+        minDurationSeconds: durationRange(historyMinDuration, historyMaxDuration).minDurationSeconds ?? null, maxDurationSeconds: durationRange(historyMinDuration, historyMaxDuration).maxDurationSeconds ?? null,
         limit: historyPageSize, offset: pageIndex * historyPageSize,
       } });
       if (request !== historyRequest || stationId !== selectedStationId) return;
@@ -456,11 +456,10 @@
     }
   });
   const stationHistoryTracks = $derived.by(() => {
-    const lower = parseDurationBound(historyMinDuration), upper = parseDurationBound(historyMaxDuration);
+    const range = durationRange(historyMinDuration, historyMaxDuration);
     const tracks = filterTracks(visibleHistory.map(trackForMetadata), {
       availability: downloadAvailability,
-      ...(lower === null ? {} : { minDurationSeconds: lower }),
-      ...(upper === null ? {} : { maxDurationSeconds: upper }),
+      ...range,
     });
     return sortTracks(tracks, historyTrackSort, historyTrackSortDirection);
   });
@@ -483,10 +482,10 @@
     extras: [{ id: "order", label: "Order", section: "show", none: "newest", choices: [{ id: "newest", label: "Newest first" }, { id: "oldest", label: "Oldest first" }] }],
   });
   const historyView: ListFilterState = $derived({ ...defaultState(historySpec), sort: historyTrackSort, dir: historyTrackSortDirection, show: downloadAvailability === "all" ? [] : [downloadAvailability],
-    length: presetFor(historyMinDuration, historyMaxDuration), extras: { order: historySort } });
+    ...lengthState(historyMinDuration, historyMaxDuration), extras: { order: historySort } });
   function setHistoryView(next: ListFilterState) {
     historyTrackSort = next.sort as TrackSortField; historyTrackSortDirection = next.dir; downloadAvailability = downloadAvailabilityOf(next);
-    const bounds = lengthBounds(next.length); historyMinDuration = bounds.min; historyMaxDuration = bounds.max;
+    const bounds = lengthValues(next); historyMinDuration = bounds.min; historyMaxDuration = bounds.max;
     historySort = next.extras.order === "oldest" ? "oldest" : "newest";
   }
   $effect(() => { const spec = historySpec; untrack(() => restoreSavedOnce(spec, setHistoryView)); });

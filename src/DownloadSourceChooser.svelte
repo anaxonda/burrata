@@ -2,8 +2,9 @@
   import EmptyState from "./EmptyState.svelte";
   import type { Candidate, LocalAsset } from "./lib/types";
   import { bestCandidate, candidateBadges, candidateFormatsLabel, candidateSizeLabel, filterBySources, filterCandidates, groupDownloadCandidates, providerLabel, sourceChips, whyBest, type CandidateFilters, type CandidateSort } from "./lib/download-source-chooser";
-  import { parseDurationBound, type SortDirection } from "./lib/track-sort";
-  import TrackDurationFilter from "./TrackDurationFilter.svelte";
+  import { type SortDirection } from "./lib/track-sort";
+  import { durationRange, lengthState, lengthValues, type ListFilterSpec, type ListFilterState } from "./lib/list-filters";
+  import ListHeader from "./ListHeader.svelte";
   import TrackFiles from "./TrackFiles.svelte";
 
   let {
@@ -36,28 +37,49 @@
   let chosenSources = $state<string[]>([]);
   /** The user's own open/closed choice per provider section; absent means the default. */
   let sectionOpen = $state<Record<string, boolean>>({});
-  const moreFiltersActive = $derived(Boolean(filters.user?.trim() || filters.freeSlotOnly || String(filters.maxQueue ?? "").trim()));
   // Everything except the source chips, so each chip's count reflects the other filters.
   const filtered = $derived.by(() => {
-    const lower = parseDurationBound(minimumDuration), upper = parseDurationBound(maximumDuration);
+    const { minDurationSeconds: lower, maxDurationSeconds: upper } = durationRange(minimumDuration, maximumDuration);
     return filterCandidates(candidates, filters).filter(candidate => {
-      if (lower === null && upper === null) return true;
+      if (lower === undefined && upper === undefined) return true;
       const duration = candidate.durationSeconds;
       if (typeof duration !== "number" || !Number.isFinite(duration) || duration < 0) return false;
-      return (lower === null || duration >= lower) && (upper === null || duration <= upper);
+      return (lower === undefined || duration >= lower) && (upper === undefined || duration <= upper);
     });
   });
   const chips = $derived(sourceChips(filtered, [preferredProvider, ...providerOrder].filter(Boolean)));
   const visibleCandidates = $derived(filterBySources(filtered, chosenSources));
   const best = $derived(bestCandidate(visibleCandidates));
   const groups = $derived(groupDownloadCandidates(visibleCandidates, { preferredProvider, providerOrder, sort, direction }));
+  // The shared Sort & filter controls in their compact form; the list has no text field of its own.
+  const YES_NO = (yes: string) => [{ id: "", label: "Any" }, { id: "yes", label: yes }];
+  const filterSpec: ListFilterSpec = $derived({
+    id: "download-sources", defaultSort: "match", length: true,
+    sorts: [{ id: "match", label: "Match", fixed: true }, { id: "quality", label: "Quality", fixed: true }, { id: "size", label: "Size", fixed: true }, { id: "availability", label: "Availability", fixed: true }, { id: "duration", label: "Duration" }],
+    sources: chips.map(chip => ({ id: chip.provider, label: `${chip.label} · ${chip.count}` })),
+    extras: [
+      { id: "lossless", label: "Quality", section: "show", none: "", choices: YES_NO("Lossless only") },
+      { id: "freeSlot", label: "Upload slot", section: "show", none: "", choices: YES_NO("Free slot only") },
+      { id: "minBitrate", label: "Minimum bitrate (kbps)", section: "show", choices: [], input: "number" },
+      { id: "maxSizeMb", label: "Maximum size (MB)", section: "show", choices: [], input: "number" },
+      { id: "maxQueue", label: "Maximum queue length", section: "show", choices: [], input: "number" },
+      { id: "user", label: "User or uploader", section: "source", choices: [], input: "text" },
+    ],
+  });
+  const filterState: ListFilterState = $derived({
+    sort, dir: direction, show: [], sources: chosenSources, types: [], view: "", group: "", ...lengthState(minimumDuration, maximumDuration),
+    extras: { lossless: filters.losslessOnly ? "yes" : "", freeSlot: filters.freeSlotOnly ? "yes" : "", minBitrate: filters.minBitrate ?? "", maxSizeMb: filters.maxSizeMb ?? "", maxQueue: filters.maxQueue ?? "", user: filters.user ?? "" },
+  });
+  function setFilterState(next: ListFilterState) {
+    sort = next.sort as CandidateSort; direction = next.dir; chosenSources = next.sources;
+    ({ min: minimumDuration, max: maximumDuration } = lengthValues(next));
+    const { lossless, freeSlot, minBitrate, maxSizeMb, maxQueue, user } = next.extras;
+    filters = { losslessOnly: lossless === "yes", freeSlotOnly: freeSlot === "yes", minBitrate, maxSizeMb, maxQueue, user };
+  }
   function same(a: Candidate | null, b: Candidate | null) {
     return !!a && !!b && (a === b || (a.provider === b.provider && a.id === b.id));
   }
   function isSelected(candidate: Candidate) { return same(selected, candidate); }
-  function toggleSource(provider: string) {
-    chosenSources = chosenSources.includes(provider) ? chosenSources.filter(item => item !== provider) : [...chosenSources, provider];
-  }
   function isOpen(provider: string, group: Candidate[]) {
     return sectionOpen[provider] ?? (best?.provider === provider || group.some(isSelected));
   }
@@ -101,34 +123,7 @@
 
   <div class="chooser-heading">
     <div><h3>Available sources</h3><span>{visibleCandidates.length} {visibleCandidates.length === 1 ? "source" : "sources"}</span></div>
-    <label>Sort <select bind:value={sort} aria-label="Sort download sources">
-      <option value="match">Match</option><option value="quality">Quality</option><option value="size">Size</option><option value="availability">Availability</option><option value="duration">Duration</option>
-    </select></label>
-  </div>
-
-  {#if chips.length}
-    <div class="source-chips" role="group" aria-label="Filter by source">
-      <button type="button" class="chip" class:on={chosenSources.length === 0} aria-pressed={chosenSources.length === 0} onclick={() => (chosenSources = [])}>All · {filtered.length}</button>
-      {#each chips as chip (chip.provider)}
-        <button type="button" class="chip" class:on={chosenSources.includes(chip.provider)} aria-pressed={chosenSources.includes(chip.provider)} onclick={() => toggleSource(chip.provider)}>{chip.label} · {chip.count}</button>
-      {/each}
-    </div>
-  {/if}
-
-  <div class="quick-filters" aria-label="Quality filters">
-    <label class="check"><input type="checkbox" bind:checked={filters.losslessOnly} /> Lossless only</label>
-    <label>Min kbps <input type="number" min="0" inputmode="numeric" aria-label="Minimum bitrate" bind:value={filters.minBitrate} /></label>
-    <label>Max MB <input type="number" min="0" inputmode="numeric" aria-label="Maximum size in MB" bind:value={filters.maxSizeMb} /></label>
-    <TrackDurationFilter inline bind:minDuration={minimumDuration} bind:maxDuration={maximumDuration} minLabel="Minimum source duration" maxLabel="Maximum source duration" />
-    <details class="more-filters" open={moreFiltersActive}>
-      <summary>More{moreFiltersActive ? " (on)" : ""}</summary>
-      <div class="filter-grid">
-        {#if sort === "duration"}<label>Direction<select aria-label="Sort direction" bind:value={direction}><option value="asc">Ascending</option><option value="desc">Descending</option></select></label>{/if}
-        <label>User <input type="search" aria-label="Filter by user or uploader" bind:value={filters.user} /></label>
-        <label class="check"><input type="checkbox" bind:checked={filters.freeSlotOnly} /> Free slot only</label>
-        <label>Max queue <input type="number" min="0" inputmode="numeric" aria-label="Maximum queue length" bind:value={filters.maxQueue} /></label>
-      </div>
-    </details>
+    <ListHeader compact listName="download sources" ariaLabel="Filter download sources" sortName="Sort download sources" spec={filterSpec} bind:filter={() => filterState, setFilterState} resultCount={visibleCandidates.length} noun="source" />
   </div>
 
   {#if soulseekStatus}<p class="source-status" role="status">{soulseekStatus}</p>{/if}
@@ -162,12 +157,8 @@
 </section>
 
 <style>
-  .source-chooser :global(label){margin:0;flex-direction:row;display:flex;align-items:center}.source-chooser :global(input[type=number]),.source-chooser :global(input[type=search]),.source-chooser :global(select){width:auto;min-height:32px}
   .source-chooser{container-type:inline-size;min-width:0;display:grid;gap:8px;color:var(--text)}
-  .chooser-heading{display:flex;align-items:center;justify-content:space-between;gap:10px}.chooser-heading>div{display:flex;align-items:baseline;gap:8px;min-width:0}.chooser-heading h3{margin:0;font-size:13px}.chooser-heading>div>span{color:var(--muted);font-size:11px}.chooser-heading label{display:flex;align-items:center;gap:6px;color:var(--muted);font-size:11px}.chooser-heading select{max-width:130px;min-height:34px;padding:5px 24px 5px 8px;border:1px solid var(--line);border-radius:7px;background:var(--surface);color:var(--text);font:inherit}
-  .source-chips{display:flex;flex-wrap:wrap;gap:6px}.chip{min-height:30px;padding:3px 11px;border:1px solid var(--line);border-radius:99px;background:transparent;color:var(--muted);font-size:11px;cursor:pointer}.chip.on{border-color:var(--accent);color:var(--accent);background:color-mix(in srgb,var(--accent) 12%,transparent)}
-  .quick-filters{display:flex;flex-wrap:wrap;align-items:center;gap:6px 12px}.quick-filters label{display:flex;align-items:center;gap:5px;color:var(--muted);font-size:11px}.quick-filters input[type=checkbox]{width:auto;min-height:0;padding:0}.quick-filters input[type=number]{width:4.8rem}.quick-filters input[type=search]{width:8rem}
-  .more-filters summary{cursor:pointer;color:var(--muted);font-size:11px}.filter-grid{display:flex;flex-wrap:wrap;gap:6px 12px;margin-top:6px}.filter-grid select{padding:5px 8px;border:1px solid var(--line);border-radius:7px;background:var(--surface);color:var(--text);font:inherit}
+  .chooser-heading{display:flex;align-items:center;justify-content:space-between;gap:10px}.chooser-heading>div{display:flex;align-items:baseline;gap:8px;min-width:0}.chooser-heading h3{margin:0;font-size:13px}.chooser-heading>div>span{color:var(--muted);font-size:11px}
   .source-status{margin:0;color:var(--muted);font-size:11px}
   .best-pick{display:grid;gap:4px}.best-label{color:var(--accent);font-size:10px;font-weight:650;letter-spacing:.06em;text-transform:uppercase}
   .provider-group{display:grid;gap:5px;min-width:0}.provider-group h4{margin:2px 0 0;font-size:11px}
@@ -178,6 +169,6 @@
   .badges{display:flex;flex-wrap:wrap;gap:4px}.badge{padding:1px 7px;border-radius:99px;background:var(--raised);color:var(--muted);font-size:9px;white-space:nowrap}.badge.good{background:color-mix(in srgb,var(--accent) 16%,transparent);color:var(--accent)}.badge.warn{background:color-mix(in srgb,#d9a441 20%,transparent);color:#d9a441}
   .why{color:var(--muted);font-size:10px}
   .loading{display:flex;align-items:center;gap:8px;margin:0;padding:11px;border:1px dashed var(--line);border-radius:8px;color:var(--muted);font-size:11px}.spinner{width:12px;height:12px;border:2px solid var(--line);border-top-color:var(--accent);border-radius:50%;animation:spin .8s linear infinite}@keyframes spin{to{transform:rotate(360deg)}}
-  @container (max-width:420px){.quick-filters input[type=number]{width:4rem}.chooser-heading>div{display:grid;gap:2px}.chooser-heading select{max-width:110px}}
+  @container (max-width:420px){.chooser-heading>div{display:grid;gap:2px}}
   @media(prefers-reduced-motion:reduce){.spinner{animation:none}}
 </style>

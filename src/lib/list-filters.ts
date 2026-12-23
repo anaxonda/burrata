@@ -1,3 +1,5 @@
+import { parseDurationBound } from "./track-sort";
+
 // One filter/sort model for every list. Pages declare a ListFilterSpec (which sections and options they support) and
 // hold a ListFilterState; src/FilterPanel.svelte draws it and ListHeader hosts it. Pure helpers here apply and describe.
 
@@ -19,10 +21,10 @@ export const LENGTH_PRESETS: { id: Exclude<LengthPreset, "">; label: string; min
 export const VIEW_LABELS: Record<string, string> = { list: "List", grid: "Grid", compact: "Compact" };
 export const GROUP_LABELS: Record<string, string> = { none: "None", track: "Track", album: "Album", artist: "Artist", source: "Source" };
 
-export interface SortOption { id: SortId; label?: string; /** Shown but not selectable (the field is absent from the loaded list). */ disabled?: boolean }
+export interface SortOption { id: SortId; label?: string; /** Shown but not selectable (the field is absent from the loaded list). */ disabled?: boolean; /** One order only: the sort menu offers no direction. */ fixed?: boolean }
 export interface Choice { id: string; label: string }
 /** A page-specific option that has no home in the fixed sections; drawn inside `section` as single-choice chips (or a select when long). */
-export interface ExtraFilter { id: string; label: string; section: "show" | "source" | "type" | "length"; choices: Choice[]; /** value meaning "no filter" */ none?: string; }
+export interface ExtraFilter { id: string; label: string; section: "show" | "source" | "type" | "length"; choices: Choice[]; /** value meaning "no filter" */ none?: string; /** A typed value instead of choices (pass `choices: []`). */ input?: "number" | "text"; }
 
 export interface ListFilterSpec {
   /** Persistence key: one per list. */
@@ -51,6 +53,8 @@ export interface ListFilterState {
   sources: string[];
   types: TypeId[];
   length: LengthPreset;
+  /** Typed length bounds (seconds or mm:ss) that no preset stands for; absent in states saved before they existed. */
+  bounds?: { min: string; max: string };
   view: string;
   group: string;
   extras: Record<string, string>;
@@ -87,13 +91,51 @@ export function describe(spec: ListFilterSpec, state: ListFilterState): ActiveCh
   for (const flag of state.show) chips.push({ id: `show:${flag}`, label: SHOW_LABELS[flag], clear: s => ({ ...s, show: s.show.filter(value => value !== flag) }) });
   for (const source of state.sources) chips.push({ id: `source:${source}`, label: spec.sources?.find(choice => choice.id === source)?.label ?? source, clear: s => ({ ...s, sources: s.sources.filter(value => value !== source) }) });
   for (const type of state.types) chips.push({ id: `type:${type}`, label: TYPE_LABELS[type], clear: s => ({ ...s, types: s.types.filter(value => value !== type) }) });
-  if (state.length) chips.push({ id: "length", label: LENGTH_PRESETS.find(preset => preset.id === state.length)?.label ?? state.length, clear: s => ({ ...s, length: "" }) });
+  const length = lengthChipLabel(state);
+  if (length) chips.push({ id: "length", label: length, clear: s => ({ ...s, length: "", bounds: undefined }) });
   if (spec.groups && state.group !== base.group) chips.push({ id: "group", label: `Group: ${GROUP_LABELS[state.group] ?? state.group}`, clear: s => ({ ...s, group: base.group }) });
   for (const extra of spec.extras ?? []) {
     const value = state.extras[extra.id] ?? extra.none ?? "";
     if (value !== (extra.none ?? "")) chips.push({ id: `extra:${extra.id}`, label: `${extra.label}: ${extra.choices.find(choice => choice.id === value)?.label ?? value}`, clear: s => ({ ...s, extras: { ...s.extras, [extra.id]: extra.none ?? "" } }) });
   }
   return chips;
+}
+
+const clock = (seconds: number) => `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, "0")}`;
+
+/** What typed bounds actually filter by: invalid text is ignored, and so is a From that is greater than To. */
+export function durationRange(min: string | number | null | undefined, max: string | number | null | undefined): { minDurationSeconds?: number; maxDurationSeconds?: number } {
+  const lower = parseDurationBound(min), upper = parseDurationBound(max);
+  if (lower !== null && upper !== null && lower > upper) return {};
+  return { ...(lower === null ? {} : { minDurationSeconds: lower }), ...(upper === null ? {} : { maxDurationSeconds: upper }) };
+}
+
+/** Which of the two typed fields to mark, and why. */
+export function lengthProblems(min: string, max: string): { min: boolean; max: boolean; message: string } {
+  const lower = parseDurationBound(min), upper = parseDurationBound(max);
+  const badMin = Boolean(min.trim()) && lower === null, badMax = Boolean(max.trim()) && upper === null;
+  if (badMin || badMax) return { min: badMin, max: badMax, message: "Use seconds or mm:ss" };
+  const reversed = lower !== null && upper !== null && lower > upper;
+  return { min: reversed, max: reversed, message: reversed ? "From is longer than To" : "" };
+}
+
+/** The From and To texts a state stands for: typed bounds, else the preset's. */
+export function lengthValues(state: { length: LengthPreset; bounds?: { min: string; max: string } }): { min: string; max: string } {
+  return state.bounds ?? lengthBounds(state.length);
+}
+
+/** The length part of a state for these texts: a preset's exact bounds select it, both empty mean any length. */
+export function lengthState(min: string, max: string): { length: LengthPreset; bounds: { min: string; max: string } | undefined } {
+  const length = presetFor(min, max);
+  return { length, bounds: length || (!min.trim() && !max.trim()) ? undefined : { min, max } };
+}
+
+function lengthChipLabel(state: ListFilterState): string {
+  if (state.length) return LENGTH_PRESETS.find(preset => preset.id === state.length)?.label ?? state.length;
+  if (!state.bounds) return "";
+  const { minDurationSeconds: min, maxDurationSeconds: max } = durationRange(state.bounds.min, state.bounds.max);
+  if (min !== undefined && max !== undefined) return `${clock(min)}–${clock(max)}`;
+  return min !== undefined ? `From ${clock(min)}` : max !== undefined ? `Up to ${clock(max)}` : "";
 }
 
 /** Count for the filter button badge: every non-default setting except the view layout. */
@@ -154,6 +196,13 @@ export function applyFilters<T>(rows: readonly T[], spec: ListFilterSpec, state:
     if (state.sources.length && adapter.source && !state.sources.includes(adapter.source(row) ?? "")) return false;
     if (state.types.length && adapter.type) { const type = adapter.type(row); if (!type || !state.types.includes(type)) return false; }
     if (state.length && adapter.seconds && !inLength(adapter.seconds(row), state.length)) return false;
+    if (!state.length && state.bounds && adapter.seconds) {
+      const { minDurationSeconds: min, maxDurationSeconds: max } = durationRange(state.bounds.min, state.bounds.max);
+      if (min !== undefined || max !== undefined) {
+        const seconds = adapter.seconds(row);
+        if (seconds == null || !Number.isFinite(seconds) || (min !== undefined && seconds < min) || (max !== undefined && seconds > max)) return false;
+      }
+    }
     for (const extra of spec.extras ?? []) {
       const value = state.extras[extra.id] ?? extra.none ?? "";
       const test = adapter.extra?.[extra.id];
@@ -186,7 +235,8 @@ export function sanitize(spec: ListFilterSpec, saved: Partial<ListFilterState> |
   const ids = new Set((spec.sorts ?? []).map(sort => sort.id));
   const arr = <T extends string>(value: unknown, allowed: readonly T[] | undefined): T[] => Array.isArray(value) && allowed ? value.filter((item): item is T => allowed.includes(item as T)) : [];
   const extras = { ...base.extras };
-  for (const extra of spec.extras ?? []) { const value = saved.extras?.[extra.id]; if (typeof value === "string" && extra.choices.some(choice => choice.id === value)) extras[extra.id] = value; }
+  for (const extra of spec.extras ?? []) { const value = saved.extras?.[extra.id]; if (typeof value === "string" && (extra.input || extra.choices.some(choice => choice.id === value))) extras[extra.id] = value; }
+  const typed = spec.length && typeof saved.bounds?.min === "string" && typeof saved.bounds?.max === "string" ? { min: saved.bounds.min, max: saved.bounds.max } : undefined;
   return {
     sort: typeof saved.sort === "string" && ids.has(saved.sort) ? saved.sort : base.sort,
     dir: saved.dir === "asc" || saved.dir === "desc" ? saved.dir : base.dir,
@@ -195,6 +245,7 @@ export function sanitize(spec: ListFilterSpec, saved: Partial<ListFilterState> |
     view: typeof saved.view === "string" && spec.views?.includes(saved.view) ? saved.view : base.view,
     group: typeof saved.group === "string" && spec.groups?.includes(saved.group) ? saved.group : base.group,
     extras,
+    ...(typed ? { bounds: typed } : {}),
   };
 }
 
@@ -224,12 +275,11 @@ export function filterCount(spec: ListFilterSpec, state: ListFilterState): numbe
 }
 
 // ---- Bridges for pages that still filter with the older variables (host args, mm:ss strings, "all|downloaded|not-downloaded").
-const mmss = (seconds: number) => `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, "0")}`;
 /** The min/max duration strings (mm:ss, "" for open) that a length preset stands for. */
 export function lengthBounds(preset: LengthPreset): { min: string; max: string } {
   const range = LENGTH_PRESETS.find(entry => entry.id === preset);
   if (!range) return { min: "", max: "" };
-  return { min: range.min > 0 ? mmss(range.min) : "", max: Number.isFinite(range.max) ? mmss(range.max) : "" };
+  return { min: range.min > 0 ? clock(range.min) : "", max: Number.isFinite(range.max) ? clock(range.max) : "" };
 }
 export function downloadAvailabilityOf(state: ListFilterState): "all" | "downloaded" | "not-downloaded" {
   return state.show.includes("downloaded") ? "downloaded" : state.show.includes("not-downloaded") ? "not-downloaded" : "all";

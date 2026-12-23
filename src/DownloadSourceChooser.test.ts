@@ -4,6 +4,7 @@ import { mount, tick, unmount } from "../node_modules/svelte/src/index-client.js
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { Candidate, LocalAsset } from "./lib/types";
 import DownloadSourceChooser from "./DownloadSourceChooser.svelte";
+import { chip as listChip, durationInput, typeDuration } from "./test-list-controls";
 import { bestCandidate, candidateBadges, candidateSizeLabel, filterBySources, groupDownloadCandidates, sourceChips, whyBest } from "./lib/download-source-chooser";
 
 const candidate = (id: string, provider: string, overrides: Partial<Candidate> = {}): Candidate => ({
@@ -104,12 +105,11 @@ describe("DownloadSourceChooser", () => {
     const instance = mount(DownloadSourceChooser, { target, props: { candidates, onSelect: vi.fn() } });
     destroy = () => unmount(instance);
     await tick();
-    const filters = target.querySelector<HTMLButtonElement>(".filter-toggle")!;
+    const filters = target.querySelector<HTMLButtonElement>('[aria-label="Filter download sources"]')!;
     expect(filters.getAttribute("aria-expanded")).toBe("false");
-    expect(target.querySelector('[aria-label="Minimum source duration"]')?.parentElement?.parentElement?.hasAttribute("hidden")).toBe(true);
     filters.click(); await tick();
-    const minimum = target.querySelector<HTMLInputElement>('[aria-label="Minimum source duration"]')!;
-    minimum.value = "2:00"; minimum.dispatchEvent(new Event("input", { bubbles: true })); await tick();
+    const minimum = durationInput(target, "Minimum")!;
+    await typeDuration(target, "Minimum", "2:00");
     expect(target.querySelectorAll("button.candidate")).toHaveLength(1);
     expect(target.querySelector("button.candidate")?.textContent).toContain("source long");
     minimum.focus();
@@ -161,15 +161,16 @@ describe("unified download sheet", () => {
     expect(filterBySources(items, ["youtube", "slskd"]).map(item => item.id).sort()).toEqual(["peer1", "yt1", "yt2"]);
     expect(filterBySources(items, [])).toHaveLength(4);
     const target = await mountSheet({ candidates: items });
-    const chip = (text: string) => [...target.querySelectorAll<HTMLButtonElement>(".chip")].find(button => button.textContent?.trim() === text)!;
-    expect(chip("All · 4")).toBeTruthy();
+    const chip = (text: string) => listChip(target, text)!;
     expect(chip("YouTube · 2")).toBeTruthy();
     chip("YouTube · 2").click(); await tick();
     chip("Soulseek · 1").click(); await tick();
     expect(chip("YouTube · 2").getAttribute("aria-pressed")).toBe("true");
     expect(target.textContent).toContain("3 sources");
     expect(target.textContent).not.toContain("soundcloud sc1");
-    chip("All · 4").click(); await tick();
+    // Clearing both chips means every source again.
+    chip("YouTube · 2").click(); await tick();
+    chip("Soulseek · 1").click(); await tick();
     expect(target.textContent).toContain("4 sources");
   });
 
@@ -198,8 +199,7 @@ describe("unified download sheet", () => {
   it("filters on lossless, bitrate and size and replaces stacked text with badges", async () => {
     const items = mixed();
     const target = await mountSheet({ candidates: items });
-    const box = target.querySelector<HTMLInputElement>(".quick-filters input[type=checkbox]")!;
-    box.click(); await tick();
+    listChip(target, "Lossless only")!.click(); await tick();
     expect(target.textContent).toContain("1 source");
     expect(target.querySelector(".badges")?.textContent).toMatch(/High match/);
     expect(target.querySelector(".badges")?.textContent).toMatch(/Free slot/);

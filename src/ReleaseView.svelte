@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { durationRange } from "./lib/list-filters";
   import { releaseYear } from "./lib/release-year";
   import { territoryLabel } from "./lib/territory-label";
   let downloadAvailability = $state<"all"|"downloaded"|"not-downloaded">("all");
@@ -12,7 +13,7 @@
   import type { LoudnessResourceIdentity } from "./lib/loudness-normalization";
   import TrackList from "./TrackList.svelte";
   import OtherEditions from "./OtherEditions.svelte";
-  import { filterTracks, parseDurationBound, sortTracks, type SortDirection, type TrackSortField } from "./lib/track-sort";
+  import { filterTracks, sortTracks, type SortDirection, type TrackSortField } from "./lib/track-sort";
 
   let {
     release, getReleaseEditions, onOpenEdition, tracks = [], loading = false, error = "", onPlay = () => {}, onQueue = () => {}, onQueueAlbum,
@@ -87,7 +88,7 @@
   }
   const sortAvailability = $derived(trackSortAvailability(albumTracks));
   const visibleOccurrences = $derived.by(() => {
-    const lower = parseDurationBound(minDuration), upper = parseDurationBound(maxDuration);
+    const range = durationRange(minDuration, maxDuration);
     // Give each occurrence a unique sort object, so a repeated reference still
     // carries its original source index through descending and other sorts.
     const bySortObject = new Map<Track, (typeof albumOccurrences)[number]>();
@@ -99,8 +100,7 @@
     const filtered = filterTracks(sortable, {
       availability: downloadAvailability,
       query: filter,
-      ...(lower === null ? {} : { minDurationSeconds: lower }),
-      ...(upper === null ? {} : { maxDurationSeconds: upper }),
+      ...range,
     });
     return sortTracks(filtered, sort, sortDirection).map(row => bySortObject.get(row)!);
   });

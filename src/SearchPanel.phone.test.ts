@@ -9,6 +9,7 @@ vi.mock("./lib/api", () => ({ call: apiCall, desktop: () => true }));
 const layout = vi.hoisted(() => ({ phone: true }));
 vi.mock("./lib/phone.svelte", () => ({ isPhone: () => layout.phone, PHONE_MAX_WIDTH: 699, PHONE_QUERY: "(max-width: 699px)" }));
 import SearchPanel from "./SearchPanel.svelte";
+import { chooseSort, setDirection, sortRow } from "./test-list-controls";
 
 let destroy: (() => void) | undefined;
 const storage = new Map<string, string>();
@@ -64,14 +65,14 @@ describe("SearchPanel on a phone", () => {
     await settle();
     expect(toolbar.classList.contains("phone-sheet-open")).toBe(true);
     expect(target.querySelector(".phone-sheet-scrim")).not.toBeNull();
-    for (const label of ["Search scope", "Result type", "Sort loaded tracks"]) {
+    for (const label of ["Search scope", "Result type"]) {
       expect(toolbar.querySelector(`[aria-label="${label}"]`)).not.toBeNull();
     }
     expect(toolbar.querySelector(".sources-toggle")).not.toBeNull();
     toolbar.querySelector<HTMLButtonElement>('[aria-label="Merged catalogs"]')!.click();
     await settle();
     expect(filters.classList.contains("filters-active")).toBe(true);
-    expect(filters.getAttribute("aria-label")).toBe("Filters, active");
+    expect(filters.getAttribute("aria-label")).toBe("Search options, changed");
     expect(filters.textContent?.trim()).toBe("");
     toolbar.querySelector<HTMLButtonElement>(".phone-sheet-head button")!.click();
     await settle();
@@ -84,7 +85,9 @@ describe("SearchPanel on a phone", () => {
     const resultsFilter = target.querySelector(".phone-results-heading + .phone-results-filter .list-header");
     expect(resultsFilter?.querySelector('[aria-label="Filter results"]')).not.toBeNull();
     expect(target.querySelector(".source-results .phone-results-more")?.textContent).toBe("Load more results");
-    expect(toolbar.querySelector('[aria-label="Filter results"], .collect-more, .phone-results-more')).toBeNull();
+    expect(toolbar.querySelector('[aria-label="Filter results"], .sort-menu, .filter-panel, .phone-results-more')).toBeNull();
+    expect(resultsFilter?.querySelector('.sort-menu')).not.toBeNull();
+    expect(resultsFilter?.querySelector('[aria-label="Sort and filter"]')).not.toBeNull();
   });
 
   it("shows recent searches as the desktop dropdown never as chips", async () => {
@@ -133,12 +136,13 @@ it("groups providers before previewing and sorts whole sections with undated row
   expect(titles()).toHaveLength(6);
   expect(target.textContent).toContain("Uploaded 2020-05-03");
   expect(target.textContent).toContain("Released 2022");
-  const sort = target.querySelector<HTMLSelectElement>('[aria-label="Sort loaded tracks"]')!;
-  sort.value = "releaseDate";
-  sort.dispatchEvent(new Event("change", { bubbles: true }));
+  target.querySelector<HTMLButtonElement>(".sort-menu-button")!.click();
+  await settle();
+  await chooseSort(target, "releaseDate");
+  await setDirection(target, "asc");
   await settle();
   expect(titles()).toEqual(["bandcamp2", "soundcloud0", "soundcloud2", "bandcamp0", "soundcloud1", "bandcamp1"]);
-  target.querySelector<HTMLButtonElement>('[aria-label="Toggle loaded track sort direction"]')!.click();
+  await setDirection(target, "desc");
   await settle();
   expect(titles()).toEqual(["soundcloud1", "bandcamp0", "soundcloud2", "soundcloud0", "bandcamp2", "bandcamp1"]);
 });
@@ -179,12 +183,15 @@ it.each([true, false])("uses provider order when switching from reversed All to 
   layout.phone = phone;
   const { target } = await searchCards("artist", 3);
   const titles = () => [...target.querySelectorAll(".result-title strong, .phone-row-title")].map(node => node.textContent);
-  target.querySelector<HTMLButtonElement>('[aria-label="Toggle loaded track sort direction"]')!.click();
+  target.querySelector<HTMLButtonElement>(".sort-menu-button")?.click();
+  await settle();
+  // "Source order" has no direction buttons: choosing it again reverses it.
+  sortRow(target, "sourceOrder")!.click();
   await settle();
   expect(titles()).toEqual(["artist3", "artist2", "artist1"]);
   [...target.querySelectorAll<HTMLButtonElement>(".filters button")].find(button => button.textContent === "Artists")!.click();
   await settle();
-  expect(target.querySelector('[aria-label="Sort loaded tracks"]')).toBeNull();
+  expect(target.querySelector(".sort-menu")).toBeNull();
   expect(titles()).toEqual(["artist1", "artist2", "artist3"]);
 });
 
@@ -205,4 +212,18 @@ it("restores the expanded album group on Back after opening album eight", async 
   await settle();
   expect(back.target.querySelector(eighth)).not.toBeNull();
   expect(back.target.querySelector(".phone-see-all")?.getAttribute("aria-expanded")).toBe("true");
+});
+
+it("shows Queue results as a named icon button in the phone results bar", async () => {
+  const track = { id: "q", provider: "bandcamp", providerId: "q", sourceUrl: "", title: "Night", artist: "Artist", favorite: false, provenance: {} };
+  const { target } = render({ onQueueTracks: vi.fn(), query: "night", searchSource: async () => ({ complete: false, nextCursor: "next", results: [{ id: "q", sourceId: "bandcamp", kind: "track", title: "Night", track }] }) });
+  await settle();
+  const queue = target.querySelector<HTMLButtonElement>(".phone-results-filter .queue-search-results")!;
+  expect(queue.getAttribute("aria-label")).toBe("Queue results");
+  expect(queue.textContent?.trim()).toBe("");
+  target.querySelector<HTMLButtonElement>(".search-more")!.click();
+  await settle();
+  // Phones load more from the end of the list, not from the menu.
+  expect(document.body.textContent).toContain("Automatically queue newly loaded results");
+  expect(document.body.textContent).not.toContain("Collect more tracks");
 });

@@ -3,12 +3,12 @@
   import PageError from "./PageError.svelte";
   import type { SortDirection, TrackSortField } from "./lib/track-sort";
   import { grantAndroidMusicFolder, androidFolderPickerAvailable } from "./lib/android-folder";
-  import { parseDurationBound } from "./lib/track-sort";
   export type DirectoryBrowserLocation = { rootId: string; relativePath: string };
   export type DirectoryBrowserSnapshot = { location: DirectoryBrowserLocation | null; query: string; sortField: "filename" | TrackSortField; sortDirection: SortDirection; durationMinimum: string; durationMaximum: string; loadedCount: number; scrollTop: number };
 </script>
 
 <script lang="ts">
+  import { durationRange } from "./lib/list-filters";
   import CollectionActions from "./CollectionActions.svelte";
   import ListStatusLine from "./ListStatusLine.svelte";
   import { fromLegacy, toLegacy, trackListSpec } from "./lib/list-filter-bridge";
@@ -78,13 +78,6 @@
   let sortDirection = $state<SortDirection>("asc");
   let durationMinimum = $state("");
   let durationMaximum = $state("");
-  const durationProblem = $derived.by(() => {
-    const minimum = durationMinimum.trim() ? parseDurationBound(durationMinimum) : null;
-    const maximum = durationMaximum.trim() ? parseDurationBound(durationMaximum) : null;
-    if ((durationMinimum.trim() && minimum === null) || (durationMaximum.trim() && maximum === null)) return "Enter duration in seconds or mm:ss.";
-    if (minimum !== null && maximum !== null && minimum > maximum) return "Minimum duration must be less than or equal to maximum duration.";
-    return "";
-  });
   let queryTimer: ReturnType<typeof setTimeout> | null = null;
   let scan = $state<DirectoryScanJob | null>(null);
   let scanError = $state("");
@@ -116,7 +109,11 @@
     const stem = name.replace(/\.[^.]+$/, "").replace(/^unknown\s+-\s+/i, "");
     return [track.title, `${track.artist} - ${track.title}`].some(label => label.toLowerCase() === stem.toLowerCase()) ? "" : name;
   }
-  function durationValue(raw: string): number | undefined { return raw.trim() ? parseDurationBound(raw) ?? undefined : undefined; }
+  // Typed bounds that do not make sense are marked in the panel and not applied.
+  function durationArgs(): { durationMin?: number; durationMax?: number } {
+    const { minDurationSeconds: min, maxDurationSeconds: max } = durationRange(durationMinimum, durationMaximum);
+    return { ...(min === undefined ? {} : { durationMin: min }), ...(max === undefined ? {} : { durationMax: max }) };
+  }
   function cancelSnapshotRestore() {
     snapshotRestoreRevision++;
     browseRevision++;
@@ -127,7 +124,7 @@
     if (queryTimer !== null) clearTimeout(queryTimer);
     queryTimer = null;
     cancelSnapshotRestore();
-    if (!durationProblem) void browseDirectory(selectedRelativePath, false);
+    void browseDirectory(selectedRelativePath, false);
   }
   function boundedQueryText() {
     let output = "";
@@ -144,12 +141,11 @@
     cancelSnapshotRestore();
     invalidateSortAvailability();
     if (queryTimer !== null) clearTimeout(queryTimer);
-    if (durationProblem) { queryTimer = null; return; }
     queryTimer = setTimeout(() => { queryTimer = null; refreshResults(); }, 250);
   }
 
   export function getSnapshot(): DirectoryBrowserSnapshot {
-    const pendingFilter = queryTimer !== null || Boolean(durationProblem);
+    const pendingFilter = queryTimer !== null;
     return {
       location: selectedRootId ? { rootId: selectedRootId, relativePath: selectedRelativePath } : null,
       query, sortField, sortDirection, durationMinimum, durationMaximum,
@@ -307,8 +303,7 @@
     try {
       const started = await call<DirectorySortAvailabilityJob>("start_directory_browser_sort_availability", {
         rootId, relativePath, query: boundedQueryText(),
-        ...(durationValue(durationMinimum) === undefined ? {} : {durationMin:durationValue(durationMinimum)}),
-        ...(durationValue(durationMaximum) === undefined ? {} : {durationMax:durationValue(durationMaximum)}),
+        ...durationArgs(),
       });
       if (destroyed || revision !== availabilityRevision || rootId !== selectedRootId || relativePath !== selectedRelativePath) {
         void call("cancel_directory_browser_sort_availability", {jobId:started.jobId}).catch(()=>{}); return;
@@ -364,7 +359,6 @@
     const rootId = selectedRootId;
     if (!rootId || (append && loadingMore)) return;
     if (!append) invalidateSortAvailability();
-    if (durationProblem) return;
     const revision = ++browseRevision;
     if (append) loadingMore = true;
     else {
@@ -378,8 +372,7 @@
       const next = await call<DirectoryBrowsePage>("browse_directory_browser", {
         rootId, relativePath, offset, limit: PAGE_SIZE,
         query: boundedQueryText(), sortField, sortDirection,
-        ...(durationValue(durationMinimum) === undefined ? {} : { durationMin: durationValue(durationMinimum) }),
-        ...(durationValue(durationMaximum) === undefined ? {} : { durationMax: durationValue(durationMaximum) }),
+        ...durationArgs(),
       });
       if (destroyed || revision !== browseRevision || rootId !== selectedRootId || relativePath !== selectedRelativePath) return;
       if (next.rootId !== rootId || next.relativePath !== relativePath || next.offset !== offset) {
@@ -498,8 +491,7 @@
     return {
       view: "folder", startTrackId: "", rootId: selectedRootId, relativePath: selectedRelativePath,
       query: boundedQueryText(), sortField, sortDirection,
-      ...(durationValue(durationMinimum) === undefined ? {} : { durationMin: durationValue(durationMinimum) }),
-      ...(durationValue(durationMaximum) === undefined ? {} : { durationMax: durationValue(durationMaximum) }),
+      ...durationArgs(),
     };
   }
   function playOccurrence(track: Track, _list: Track[], index: number) {
@@ -638,7 +630,6 @@
     <ListHeader dock bind:value={query} ariaLabel="Filter directory tracks" listName="this folder" resultCount={displayedFiles.length} totalCount={page ? Math.max(page.total, displayedFiles.length) : undefined} noun="track" oninput={filterChanged} spec={filterSpec} bind:filter={() => filterView, setFilterView} />
     <ListStatusLine spec={filterSpec} filter={filterView} shown={0} onReset={setFilterView} hideCount />
     {#if availabilityState === "pending"}<p class="directory-sort-availability" role="status">Checking sort fields across this folder…</p>{:else if availabilityError}<p class="directory-sort-availability" role="status">{availabilityError}</p>{/if}
-    {#if durationProblem}<PageError message={durationProblem} />{/if}
     {#if loadingPage}<p class="directory-loading" role="status">Loading folder…</p>
     {:else if page}
       {#if phone}{@render phoneBody()}{:else}

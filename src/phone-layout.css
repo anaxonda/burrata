@@ -241,8 +241,6 @@
 .app-shell.phone .search-toolbar.phone-sheet-open select { width: 100%; max-width: none; min-height: 48px; box-sizing: border-box; }
 .app-shell.phone .table-tools.phone-sheet-open label,
 .app-shell.phone .search-toolbar.phone-sheet-open label { display: flex; flex-direction: row; text-align: left; align-items: center; justify-content: space-between; gap: 12px; min-height: 48px; }
-/* A checkbox stays beside its own words. */
-.app-shell.phone .search-toolbar.phone-sheet-open label.continue-setting { justify-content: flex-start; }
 .app-shell.phone .table-tools.phone-sheet-open label > select,
 .app-shell.phone .search-toolbar.phone-sheet-open label > select { flex: 1 1 auto; width: auto; }
 .app-shell.phone .table-tools.phone-sheet-open input[type="checkbox"],
@@ -425,16 +423,10 @@
 .app-shell.phone .phone-recent-searches ul { display: flex; flex-wrap: wrap; gap: 8px; margin: 0; padding: 0; list-style: none; }
 .app-shell.phone .phone-recent-chip { min-height: 44px; max-width: 100%; padding: 0 16px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .app-shell.phone .search-toolbar.phone-sheet-open .scope-controls,
-.app-shell.phone .search-toolbar.phone-sheet-open .primary-controls-toolbar,
-.app-shell.phone .search-toolbar.phone-sheet-open .track-toolbar,
-.app-shell.phone .search-toolbar.phone-sheet-open .track-controls,
-.app-shell.phone .search-toolbar.phone-sheet-open .collection-controls { display: flex; flex-direction: column; align-items: stretch; gap: 10px; min-width: 0; border: 0; padding: 0; margin: 0; }
+.app-shell.phone .search-toolbar.phone-sheet-open .primary-controls-toolbar { display: flex; flex-direction: column; align-items: stretch; gap: 10px; min-width: 0; border: 0; padding: 0; margin: 0; }
 .app-shell.phone .search-toolbar.phone-sheet-open .section-switcher { flex-wrap: wrap; overflow: visible; padding: 0; }
-.app-shell.phone .search-toolbar.phone-sheet-open .loaded-track-filters summary { white-space: normal; min-height: 48px; display: flex; align-items: center; }
-.app-shell.phone .search-toolbar.phone-sheet-open .loaded-track-filters .dropdown-menu { position: static; width: 100%; box-shadow: none; }
 .app-shell.phone .search-toolbar.phone-sheet-open .sources-toggle { width: 100%; }
 .app-shell.phone .search-toolbar.phone-sheet-open .source-field { display: flex; align-items: center; gap: 12px; }
-.app-shell.phone .search-toolbar.phone-sheet-open .track-toolbar { position: static; top: auto; z-index: auto; background: transparent; }
 
 /* ---- Rows: long titles end in a single-line ellipsis ----------------------- */
 .app-shell.phone .track-list-viewport li .track-title strong,
@@ -682,7 +674,6 @@ html:has(.app-shell.phone) { -webkit-text-size-adjust: 100%; text-size-adjust: 1
 .app-shell.phone .playback-queue-panel .queue-selection span { min-width: 52px; }
 .app-shell.phone .playback-queue-panel .phone-actions .queue-sort-upcoming { flex-wrap: wrap; }
 .app-shell.phone .queue-header .eyebrow,
-.app-shell.phone .playback-queue-panel:not(.tools-open) > .download-filter,
 .app-shell.phone .playback-queue-panel:not(.tools-open):not(.has-selection) .queue-selection,
 .app-shell.phone .playback-queue-panel:not(.tools-open) .queue-header :is(.identify, .clear-queue) { display: none; }
 .app-shell.phone .queue-header :is(.identify, .clear-queue) { order: 1; }

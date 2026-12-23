@@ -22,7 +22,6 @@ describe("desktop sticky track toolbars", () => {
   });
   it("keeps the toolbar on one line with the Filters button centred", () => {
     expect(bar).toMatch(/flex-wrap:\s*nowrap/);
-    expect(css).toMatch(/\.compact-track-filter-bar > \.duration-filter \{ align-self: center; \}/);
   });
   it("lets an unpadded scroller (remote playlist detail) opt out of the offset", () => {
     expect(read("./RemotePlaylistDetail.svelte")).toMatch(/\.remote-playlist-detail \{ --sticky-bleed:0px;/);

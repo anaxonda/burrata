@@ -27,7 +27,7 @@
   import InfoPopover from './InfoPopover.svelte';
   import LibrarySourcePicker from './LibrarySourcePicker.svelte';
   import ListStatusLine from './ListStatusLine.svelte';
-  import { defaultState, lengthBounds, presetFor, type ListFilterSpec, type ListFilterState } from './lib/list-filters';
+  import { defaultState, type ListFilterSpec, type ListFilterState, lengthState, lengthValues, durationRange } from './lib/list-filters';
   import { restoreSavedOnce, trackListSpec } from './lib/list-filter-bridge';
   import { isListeningSort, LISTENING_SORTS } from './lib/listening-sort';
   import ListHeader from './ListHeader.svelte';
@@ -40,7 +40,6 @@
   import AlbumNoteBadge from './AlbumNoteBadge.svelte';
   import type { SeekBookmarkMarker, TrackBookmark } from './lib/track-bookmarks';
   import LocalAlbumMatch from './LocalAlbumMatch.svelte';
-  import { parseDurationBound } from './lib/track-sort';
   import { serverLibraryEntityId, subsonicArtworkDataUrl, subsonicTrackArtworkKey } from './lib/subsonic';
   import { groupLibraryEntities, initialLibraryBrowserState, LIBRARY_ORIGIN_OPTIONS, libraryOriginLabel, saveLibraryArtistGrouping, saveLibraryEntityLayouts, type LibraryArtistGrouping, type LibraryBrowserState, type LibraryEntity, type LibraryEntityGroup, type LibraryEntityPage } from './lib/library';
   import type { Track } from './lib/types';
@@ -318,7 +317,7 @@
     chooser.querySelector('summary')?.focus({ preventScroll: true });
   }
   function trackQueryArgs(snapshot: LibraryBrowserState, limit: number, offset: number) {
-    return { id: snapshot.entity!.id, familyListingId: snapshot.familyListingId, query: snapshot.query, sort: snapshot.sort, descending: snapshot.descending, availability: snapshot.availability, minDuration: parseDurationBound(snapshot.minDuration), maxDuration: parseDurationBound(snapshot.maxDuration), limit, offset,
+    return { id: snapshot.entity!.id, familyListingId: snapshot.familyListingId, query: snapshot.query, sort: snapshot.sort, descending: snapshot.descending, availability: snapshot.availability, minDuration: durationRange(snapshot.minDuration, snapshot.maxDuration).minDurationSeconds ?? null, maxDuration: durationRange(snapshot.minDuration, snapshot.maxDuration).maxDurationSeconds ?? null, limit, offset,
       ...(snapshot.entitySource === '__saved__' && { savedOnly: true }) };
   }
   function filteredEntitySource(source: string): string | null {
@@ -475,12 +474,12 @@
   const panelSpec = $derived(trackView ? trackSpec : entitySpec);
   const AVAIL_TO_SHOW: Record<string, 'downloaded' | 'not-downloaded' | undefined> = { local: 'downloaded', 'not-local': 'not-downloaded' };
   const panelView: ListFilterState = $derived(trackView
-    ? { ...defaultState(trackSpec), sort: browserState.sort, dir: browserState.descending ? 'desc' : 'asc', show: AVAIL_TO_SHOW[browserState.availability] ? [AVAIL_TO_SHOW[browserState.availability]!] : [], length: presetFor(browserState.minDuration, browserState.maxDuration) }
+    ? { ...defaultState(trackSpec), sort: browserState.sort, dir: browserState.descending ? 'desc' : 'asc', show: AVAIL_TO_SHOW[browserState.availability] ? [AVAIL_TO_SHOW[browserState.availability]!] : [], ...lengthState(browserState.minDuration, browserState.maxDuration) }
     : { ...defaultState(entitySpec), sort: browserState.entitySort, dir: browserState.entityDescending ? 'desc' : 'asc', view: entityLayout,
         extras: { ...(artistListView ? { grouping: browserState.artistGrouping } : {}), ...(showCatalogProviderFilter ? { addedFrom: browserState.entityAddedFrom ?? '' } : {}) } });
   function setPanelView(next: ListFilterState) {
     if (trackView) {
-      const bounds = lengthBounds(next.length);
+      const bounds = lengthValues(next);
       change({ sort: next.sort, descending: next.dir === 'desc', availability: next.show.includes('downloaded') ? 'local' : next.show.includes('not-downloaded') ? 'not-local' : 'all', minDuration: bounds.min, maxDuration: bounds.max });
       return;
     }

@@ -376,7 +376,7 @@ import { ObservedWaveformCache, prepareObservedWaveformBinding, type PreparedObs
   import PlaylistMenu from "./PlaylistMenu.svelte";
   import AccountPlaylistSidebar from "./AccountPlaylistSidebar.svelte";
   import { matchesListFilter } from "./lib/list-filter";
-  import { defaultState, downloadAvailabilityOf, lengthBounds, loadState, presetFor, type ListFilterSpec, type ListFilterState } from "./lib/list-filters";
+  import { defaultState, downloadAvailabilityOf, loadState, type ListFilterSpec, type ListFilterState, lengthState, lengthValues, durationRange } from "./lib/list-filters";
   import { restoreSavedOnce, trackListSpec, trackSortChoices } from "./lib/list-filter-bridge";
   import { LISTENING_SORTS } from "./lib/listening-sort";
   let phoneRadioFilter = $state("");
@@ -489,7 +489,7 @@ import { ObservedWaveformCache, prepareObservedWaveformBinding, type PreparedObs
   import OutputDelayControl from "./OutputDelayControl.svelte";
   import { loadNpAppearance, artworkBackgroundKey, artworkStyleKey, spinSpeedKey, parseSpinSpeed, backgroundMovementKey, parseBackgroundMovement, sideBySideKey, parseSideBySide, sideBySideActive, type BackgroundMovement, spinRpm, spinSecondsWith, spinMultiplierKey, parseSpinMultiplier, trackTempo, type SpinSpeed, beatEffectKey, parseBeatStrength, type BeatStrength, beatLatencyKey, parseBeatLatency, BEAT_LATENCY_LIMIT_MS, parseGridPlacement, parseGridVertical, gridVerticalKey, type GridPlacement, type GridVertical } from "./lib/np-appearance";
   import {providerNavigationSnapshots} from "./lib/provider-navigation-snapshots";
-  import { sortTracks, filterTracks, parseDurationBound, playableDuration, type TrackSortField, type SortDirection } from "./lib/track-sort";
+  import { sortTracks, filterTracks, playableDuration, type TrackSortField, type SortDirection } from "./lib/track-sort";
   import SpotifyArtist from "./SpotifyArtist.svelte";
   import SoulseekWishlist from "./SoulseekWishlist.svelte";
   import SoulseekDownloadPolicy from "./SoulseekDownloadPolicy.svelte";
@@ -3871,7 +3871,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
   let classicalOnly = $state(false);
   let notedOnly = $state(false);
   const activeMainFilterCount = $derived(
-    Number(parseDurationBound(durationMinimum) !== null || parseDurationBound(durationMaximum) !== null)
+    Number(Object.keys(durationRange(durationMinimum, durationMaximum)).length > 0)
     + Number(localFilter !== "all")
     + Number(view === "library" && classicalOnly)
     + Number((view === "library" || view === "collections") && notedOnly)
@@ -4017,7 +4017,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
       if (localPrefixRefreshHandled < localPrefixRefreshRevision) void drainLocalPrefixRefreshes();
     }
   }
-  function localPageOptions() { return {view,collectionId:view==="collections"?collectionId:null,query:appliedFilter,sortField:sort==="rank"?"sourceOrder":sort==="durationSeconds"?"duration":sort,direction:descending?"desc":"asc",minDurationSeconds:parseDurationBound(durationMinimum),maxDurationSeconds:parseDurationBound(durationMaximum),availability:localFilter,provider:view==="library"?normalizeLibraryTrackProviderFilter(librarySource):"all",...(view==="library"&&settings.showLibraryCatalogFilter===true&&libraryAddedFrom?{addedFrom:libraryAddedFrom}:{}),...((view==="library"||view==="collections")&&notedOnly?{hasNote:true}:{})}; }
+  function localPageOptions() { return {view,collectionId:view==="collections"?collectionId:null,query:appliedFilter,sortField:sort==="rank"?"sourceOrder":sort==="durationSeconds"?"duration":sort,direction:descending?"desc":"asc",minDurationSeconds:durationRange(durationMinimum, durationMaximum).minDurationSeconds ?? null,maxDurationSeconds:durationRange(durationMinimum, durationMaximum).maxDurationSeconds ?? null,availability:localFilter,provider:view==="library"?normalizeLibraryTrackProviderFilter(librarySource):"all",...(view==="library"&&settings.showLibraryCatalogFilter===true&&libraryAddedFrom?{addedFrom:libraryAddedFrom}:{}),...((view==="library"||view==="collections")&&notedOnly?{hasNote:true}:{})}; }
   // Tests drive the filter synchronously; the pause only matters for real typing.
   const LIBRARY_FILTER_DEBOUNCE_MS = import.meta.env.MODE === "test" ? 0 : 220;
   let legacyArtistAssetsCache: LocalAsset[] | null = null;
@@ -4459,7 +4459,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
     if (view === "library" && classicalOnly) return tracks.filter(track => classicalWorkPlacement(track) !== null);
     if (["library","favorites","collections"].includes(view)) return tracks;
     const q = searchFold(filter);
-    const list = filterTracks(tracks, {minDurationSeconds:parseDurationBound(durationMinimum)??undefined,maxDurationSeconds:parseDurationBound(durationMaximum)??undefined}).filter((t) => {
+    const list = filterTracks(tracks, durationRange(durationMinimum, durationMaximum)).filter((t) => {
       const presence = filePresence(t);
       const isLocal = presence === "present" || (presence === "unverified" && Boolean(t.localPath));
       const matchesLocal = localFilter === "all"
@@ -6782,7 +6782,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
     if (list.length) void startPreview(list[0]!, false, false, list, 0);
   }
   function historySearchOptions() {
-    return {availability:historyDownloadAvailability,query:historyQuery,provider:historyProvider||null,stationId:historyStationId||null,from:historyFrom?new Date(`${historyFrom}T00:00:00`).toISOString():null,to:historyTo?new Date(`${historyTo}T23:59:59.999`).toISOString():null,sort:historySortField==="sourceOrder"&&historySortDirection==="asc"?"oldest":"newest",sortField:historySortField,direction:historySortDirection,minDurationSeconds:parseDurationBound(historyMinDuration),maxDurationSeconds:parseDurationBound(historyMaxDuration)};
+    return {availability:historyDownloadAvailability,query:historyQuery,provider:historyProvider||null,stationId:historyStationId||null,from:historyFrom?new Date(`${historyFrom}T00:00:00`).toISOString():null,to:historyTo?new Date(`${historyTo}T23:59:59.999`).toISOString():null,sort:historySortField==="sourceOrder"&&historySortDirection==="asc"?"oldest":"newest",sortField:historySortField,direction:historySortDirection,minDurationSeconds:durationRange(historyMinDuration, historyMaxDuration).minDurationSeconds ?? null,maxDurationSeconds:durationRange(historyMinDuration, historyMaxDuration).maxDurationSeconds ?? null};
   }
   const historyOptionsPending = $derived(historyAppliedOptions !== JSON.stringify(historySearchOptions()));
   async function loadHistory(append=false) {
@@ -9244,12 +9244,12 @@ import { radioMarking } from "./lib/radio-marking.svelte";
     ],
   });
   const historyView: ListFilterState = $derived({ ...defaultState(historySpec), sort: historySortField, dir: historySortDirection,
-    show: historyDownloadAvailability === "all" ? [] : [historyDownloadAvailability], length: presetFor(historyMinDuration, historyMaxDuration),
+    show: historyDownloadAvailability === "all" ? [] : [historyDownloadAvailability], ...lengthState(historyMinDuration, historyMaxDuration),
     extras: { source: historyProvider, ...(historyProvider === "radio" ? { station: historyStationId } : {}) } });
   function setHistoryView(next: ListFilterState, reload = true) {
     historySortField = next.sort as TrackSortField; historySortDirection = next.dir;
     historyDownloadAvailability = downloadAvailabilityOf(next);
-    const bounds = lengthBounds(next.length); historyMinDuration = bounds.min; historyMaxDuration = bounds.max;
+    const bounds = lengthValues(next); historyMinDuration = bounds.min; historyMaxDuration = bounds.max;
     historyProvider = next.extras.source ?? ""; historyStationId = historyProvider === "radio" ? next.extras.station ?? "" : ""; 
     if (reload) void loadHistory();
   }
@@ -9272,13 +9272,13 @@ import { radioMarking } from "./lib/radio-marking.svelte";
   });
   const mainView: ListFilterState = $derived({ ...defaultState(mainSpec), sort, dir: descending ? "desc" : "asc",
     show: [...(localFilter === "local" ? ["downloaded" as const] : localFilter === "not-local" ? ["not-downloaded" as const] : []), ...(notedOnly ? ["notes" as const] : [])],
-    length: presetFor(durationMinimum, durationMaximum),
+    ...lengthState(durationMinimum, durationMaximum),
     extras: { files: localFilter === "missing" ? "missing" : "", addedFrom: libraryAddedFrom, classical: classicalOnly ? "only" : "", duplicates: settings.hideLibraryDuplicates === true ? "hide" : "show" } });
   function setMainView(next: ListFilterState) {
     sort = next.sort; descending = next.dir === "desc";
     localFilter = next.extras.files === "missing" ? "missing" : next.show.includes("downloaded") ? "local" : next.show.includes("not-downloaded") ? "not-local" : "all";
     notedOnly = next.show.includes("notes");
-    const bounds = lengthBounds(next.length); durationMinimum = bounds.min; durationMaximum = bounds.max;
+    const bounds = lengthValues(next); durationMinimum = bounds.min; durationMaximum = bounds.max;
     if (view === "library") {
       libraryAddedFrom = next.extras.addedFrom ?? ""; classicalOnly = next.extras.classical === "only";
       const hide = next.extras.duplicates === "hide";

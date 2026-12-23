@@ -7,6 +7,7 @@ vi.mock("svelte", async () => await import("../node_modules/svelte/src/index-cli
 const apiCall = vi.hoisted(() => vi.fn());
 vi.mock("./lib/api", () => ({ call: apiCall, desktop: () => true }));
 import SearchPanel from "./SearchPanel.svelte";
+import { chip, chooseSort, direction, durationInput, moreAction, moreSwitch, setDirection, sortRow, typeDuration } from "./test-list-controls";
 import * as phone from "./lib/phone.svelte";
 
 let destroy: (() => void) | undefined;
@@ -539,7 +540,7 @@ describe("SearchPanel", () => {
     await settle();
     const results = target.querySelector('[aria-label="Merged catalogs results"]')!;
     await vi.waitFor(() => expect(results.querySelectorAll("article")).toHaveLength(2), { timeout: 1000 });
-    target.querySelector<HTMLButtonElement>('[aria-label="Select search tracks"]')!.click();
+    (await moreAction(target, "Select tracks"))!.click();
     await settle();
     const focusedRow = [...results.querySelectorAll<HTMLElement>("article")].find(row => row.textContent?.includes("Spotify"))!;
     const checkbox = focusedRow.querySelector<HTMLInputElement>('input[aria-label="Select Song for playlist"]')!;
@@ -606,9 +607,7 @@ describe("SearchPanel", () => {
     [...target.querySelectorAll<HTMLButtonElement>(".filters button")].find(button => button.textContent?.trim() === "Tracks")!.click();
     await settle();
     if (sort) {
-      const control = target.querySelector<HTMLSelectElement>("[aria-label='Sort loaded tracks']")!;
-      control.value = "duration";
-      control.dispatchEvent(new Event("change", { bubbles: true }));
+      await chooseSort(target, "duration");
       await settle();
     }
     const snapshot = instance.inspectAutomationSearchUi();
@@ -627,7 +626,7 @@ describe("SearchPanel", () => {
     await settle();
     target.querySelector<HTMLButtonElement>(".queue-search-results")!.click();
     expect(onQueueTracks).toHaveBeenLastCalledWith(tracks, "append");
-    target.querySelector<HTMLInputElement>('[aria-label="Play remaining loaded search results"]')!.click(); await settle();
+    (await moreSwitch(target, "Play remaining loaded search results"))!.click(); await settle();
     target.querySelector<HTMLButtonElement>(`[aria-label="Play Act Naturally"]`)!.click();
     expect(onPlay).toHaveBeenLastCalledWith(tracks[1], tracks, 1);
   });
@@ -1144,13 +1143,10 @@ describe("SearchPanel", () => {
     target.querySelector("form")!.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
     await settle();
     expect(searchSource.mock.calls.every(([request]) => request.uploaded === undefined)).toBe(true);
-    const uploaded = target.querySelector<HTMLSelectElement>('[aria-label="Uploaded since"]')!;
-    uploaded.value = "week";
-    uploaded.dispatchEvent(new Event("change", { bubbles: true }));
+    chip(target, "This week")!.click();
     await settle();
     expect(searchSource.mock.calls[searchSource.mock.calls.length - 1][0].uploaded).toBe("week");
-    const release = [...target.querySelectorAll<HTMLOptionElement>('[aria-label="Sort loaded tracks"] option')].find(option => option.value === "releaseDate")!;
-    expect(release.disabled).toBe(false);
+    expect(sortRow(target, "releaseDate")?.getAttribute("aria-disabled")).toBeFalsy();
     expect(target.textContent).toContain("~");
   });
 
@@ -1460,7 +1456,7 @@ describe("SearchPanel", () => {
     const input = target.querySelector<HTMLInputElement>("[aria-label='Search music']")!;
     input.value = "source mix"; input.dispatchEvent(new Event("input", { bubbles: true }));
     target.querySelector<HTMLFormElement>(".search-form")!.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true })); await settle();
-    target.querySelector<HTMLButtonElement>(".start-search-selection")!.click(); await settle();
+    (await moreAction(target, "Select tracks"))!.click(); await settle();
     target.querySelector<HTMLInputElement>("[aria-label='Select First Source Track for playlist']")!.click();
     target.querySelector<HTMLInputElement>("[aria-label='Select Second Source Track for playlist']")!.click(); await settle();
     expect(target.querySelector<HTMLButtonElement>(".queue-selected")?.textContent).toContain("Add to queue");
@@ -1579,7 +1575,7 @@ describe("SearchPanel", () => {
     await settle();
     expect(instance.playAutomationSearchResult(snapshot.revision, snapshot.rows[1]!.occurrenceToken, Number.MAX_SAFE_INTEGER)).toMatchObject({ status: "dispatched" });
     expect(onPlay).toHaveBeenCalledWith(enriched, [first, enriched], 1);
-    target.querySelector<HTMLButtonElement>("[aria-label='Toggle loaded track sort direction']")!.click(); await settle();
+    await setDirection(target, direction(target) === "asc" ? "desc" : "asc"); await settle();
     expect(instance.playAutomationSearchResult(snapshot.revision, snapshot.rows[0]!.occurrenceToken, Number.MAX_SAFE_INTEGER)).toMatchObject({ status: "stale" });
     expect(onPlay).toHaveBeenCalledOnce();
   });
@@ -1685,7 +1681,7 @@ describe("SearchPanel", () => {
     query.value = "song"; query.dispatchEvent(new Event("input", { bubbles: true }));
     target.querySelector(".search-form")!.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
     await settle();
-    target.querySelector<HTMLInputElement>(".continue-setting input")!.click();
+    (await moreSwitch(target, "Play remaining loaded search results"))!.click();
     await settle();
     const initial = instance.inspectAutomationSearchUi() as { revision: string; rows: { occurrenceToken: string; sourceId: string }[] };
     expect(initial.rows.map(item => item.sourceId)).toEqual(["musicbrainz", "musicbrainz"]);
@@ -1726,7 +1722,7 @@ describe("SearchPanel", () => {
     query.value = "Right Here Right Now"; query.dispatchEvent(new Event("input", { bubbles: true }));
     target.querySelector(".search-form")!.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
     await settle();
-    const durationFilter = target.querySelector<HTMLInputElement>("[aria-label='Minimum loaded track duration']")!;
+    const durationFilter = durationInput(target, "Minimum")!;
     durationFilter.value = minimum;
     durationFilter.dispatchEvent(new Event("input", { bubbles: true }));
     await settle();
@@ -1821,7 +1817,7 @@ describe("SearchPanel", () => {
     expect(await second.setAutomationContinueSearch(before.revision, true, Number.MAX_SAFE_INTEGER)).toMatchObject({ status: "stale" });
     expect(second.inspectAutomationSearchUi()).toMatchObject({ continueSearch: false });
   });
-  it("keeps primary search controls visible and collapses optional loaded-track filters", async () => {
+  it("keeps sort, filter and the ⋯ menu in the results bar", async () => {
     const track = { id: "compact-track", provider: "spotify", providerId: "compact-track", sourceUrl: "https://open.spotify.com/track/compact-track", artist: "Artist", title: "Compact result", favorite: false, provenance: {} };
     const target = render({ initialSources: ["spotify"], availableSources: [
       { id: "library", name: "My library", enabled: true, kinds: ["track"] },
@@ -1835,24 +1831,41 @@ describe("SearchPanel", () => {
     query.value = "compact"; query.dispatchEvent(new Event("input", { bubbles: true }));
     target.querySelector<HTMLFormElement>(".search-form")!.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
     await settle();
-    const details = target.querySelector<HTMLDetailsElement>("details.loaded-track-filters")!;
-    expect(details.open).toBe(false);
-    expect(target.querySelector(".track-toolbar > fieldset.track-controls [aria-label='Sort loaded tracks']")).not.toBeNull();
-    expect(target.querySelector(".track-toolbar > .collect-more")).not.toBeNull();
-    // The continue option is a primary control: visible next to the results, not inside the filters.
-    const continuation = target.querySelector<HTMLInputElement>(".track-toolbar > .continue-results input[aria-label='Play remaining loaded search results']")!;
-    expect(details.contains(continuation)).toBe(false);
+    const bar = target.querySelector(".list-header")!;
+    expect(bar.querySelector(".queue-search-results")).toBeNull(); // no queue handler in this render
+    expect(bar.querySelector(".sort-menu")).not.toBeNull();
+    expect(bar.querySelector('[aria-label="Sort and filter"]')).not.toBeNull();
+    expect(target.querySelector(".search-more-menu")).toBeNull();
+    const continuation = (await moreSwitch(target, "Play remaining loaded search results"))!;
     expect(continuation.closest("label")?.textContent).toContain("Queue the rest of the results");
-    continuation.click();
-    details.querySelector("summary")!.click(); details.querySelector("summary")!.click(); details.querySelector("summary")!.click();
-    expect(details.open).toBe(true);
+    continuation.click(); await settle();
+    // A switch leaves the menu open.
+    expect(target.querySelector(".search-more-menu")).not.toBeNull();
     expect(continuation.checked).toBe(true);
-    const minimum = details.querySelector<HTMLInputElement>("[aria-label='Minimum loaded track duration']")!;
-    minimum.value = "0:01"; minimum.dispatchEvent(new Event("input", { bubbles: true })); await settle();
-    details.querySelector("summary")!.click();
-    expect(details.open).toBe(false);
-    expect(details.querySelector("summary")!.getAttribute("aria-label")).toContain("active duration filters");
+    expect(await moreAction(target, "Collect more tracks")).not.toBeNull();
+    await typeDuration(target, "Minimum", "0:01"); await settle();
+    expect(bar.querySelector('[aria-label="Sort and filter"]')!.classList.contains("active")).toBe(true);
   });
+  it("keeps Queue results in the bar before sort, with the other result actions in ⋯", async () => {
+    const track = { id: "bar", provider: "library", providerId: "bar", sourceUrl: "local:bar", artist: "Artist", title: "Bar", favorite: false, provenance: {} };
+    const onQueueTracks = vi.fn();
+    const target = render({ onQueueTracks, searchSource: async () => ({ complete: true, results: [{ id: "bar", kind: "track", sourceId: "library", title: "Bar", track }] }) });
+    await settle();
+    const input = target.querySelector<HTMLInputElement>("[aria-label='Search music']")!;
+    input.value = "bar"; input.dispatchEvent(new Event("input", { bubbles: true }));
+    target.querySelector(".search-form")!.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
+    await settle();
+    const controls = [...target.querySelector(".list-header")!.querySelectorAll(".queue-search-results, .sort-menu-button, [aria-label='Sort and filter'], .search-more")];
+    const order = controls.map(node => ["queue-search-results", "sort-menu-button", "search-more"].find(name => node.classList.contains(name)) ?? "filter")
+      .filter((name, i, all) => name !== all[i - 1]);
+    expect(order).toEqual(["queue-search-results", "sort-menu-button", "filter", "search-more"]);
+    expect(await moreSwitch(target, "Automatically queue newly loaded search results")).not.toBeNull();
+    // Nothing left to collect: the entry is not offered.
+    expect(await moreAction(target, "Collect more tracks")).toBeNull();
+    target.querySelector<HTMLButtonElement>(".queue-search-results")!.click();
+    expect(onQueueTracks).toHaveBeenCalledWith([expect.objectContaining({ id: "bar" })], "append");
+  });
+
   it("clears restored account-owned rows and cursors after an account change without issuing a replacement query", async () => {
     const {providerNavigationSnapshots}=await import("./lib/provider-navigation-snapshots");providerNavigationSnapshots.clear();
     let account="first-account";
@@ -1940,7 +1953,7 @@ describe("SearchPanel", () => {
     input.value = "song"; input.dispatchEvent(new Event("input", { bubbles: true }));
     target.querySelector(".search-form")!.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true })); await settle();
     expect(target.querySelectorAll<HTMLInputElement>('.search-track-select input')).toHaveLength(0);
-    target.querySelector<HTMLButtonElement>('.start-search-selection')!.click(); await settle();
+    (await moreAction(target, "Select tracks"))!.click(); await settle();
     const checks = [...target.querySelectorAll<HTMLInputElement>('.search-track-select input')];
     expect(checks).toHaveLength(2);
     checks[1]!.click(); checks[0]!.click();
@@ -1963,18 +1976,18 @@ describe("SearchPanel", () => {
     input.value = "song"; input.dispatchEvent(new Event("input", { bubbles: true }));
     target.querySelector(".search-form")!.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true })); await settle();
     expect(target.querySelectorAll<HTMLInputElement>('.search-track-select input')).toHaveLength(0);
-    target.querySelector<HTMLButtonElement>('.start-search-selection')!.click(); await settle();
+    (await moreAction(target, "Select tracks"))!.click(); await settle();
     const checkbox = target.querySelector<HTMLInputElement>('.search-track-select input')!;
     checkbox.click();
     expect(checkbox.checked).toBe(true);
     target.querySelector<HTMLButtonElement>('.cancel-selection')!.click(); await settle();
     expect(target.querySelectorAll<HTMLInputElement>('.search-track-select input')).toHaveLength(0);
-    expect(target.querySelector('.start-search-selection')).not.toBeNull();
-    target.querySelector<HTMLButtonElement>('.start-search-selection')!.click(); await settle();
+    expect(await moreAction(target, "Select tracks")).not.toBeNull();
+    (await moreAction(target, "Select tracks"))!.click(); await settle();
     target.querySelector<HTMLInputElement>('.search-track-select input')!.click();
     input.value = "different query"; input.dispatchEvent(new Event("input", { bubbles: true })); await settle();
     expect(target.querySelectorAll<HTMLInputElement>('.search-track-select input')).toHaveLength(0);
-    expect(target.querySelector('.start-search-selection')).not.toBeNull();
+    expect(await moreAction(target, "Select tracks")).not.toBeNull();
   });
   it("runs an automation search through the selected source and reports bounded counts", async () => {
     const onAutomationSearchComplete = vi.fn();
@@ -2112,8 +2125,8 @@ describe("SearchPanel", () => {
     const input = target.querySelector<HTMLInputElement>('[aria-label="Search music"]')!;
     input.value = "loaded"; input.dispatchEvent(new Event("input", { bubbles: true }));
     target.querySelector(".search-form")!.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true })); await settle();
-    target.querySelector<HTMLInputElement>(".continue-setting input")!.click(); await settle();
-    target.querySelector<HTMLButtonElement>(".collect-more")!.click(); await settle();
+    (await moreSwitch(target, "Play remaining loaded search results"))!.click(); await settle();
+    (await moreAction(target, "Collect more tracks"))!.click(); await settle();
     const requestId = apiCall.mock.calls.find(([command, args]) => command === "search_source" && (args as Record<string, unknown>)?.cursor === "page-2")?.[1]?.requestId;
     target.querySelector<HTMLButtonElement>(".collection-status button")!.click(); await settle();
     expect(apiCall).toHaveBeenCalledWith("cancel_remote_read", { requestId });
@@ -2135,8 +2148,8 @@ describe("SearchPanel", () => {
     const input = target.querySelector<HTMLInputElement>('[aria-label="Search music"]')!;
     input.value = "loaded"; input.dispatchEvent(new Event("input", { bubbles: true }));
     target.querySelector(".search-form")!.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true })); await settle();
-    target.querySelector<HTMLInputElement>(".continue-setting input")!.click(); await settle();
-    target.querySelector<HTMLButtonElement>(".collect-more")!.click(); await settle();
+    (await moreSwitch(target, "Play remaining loaded search results"))!.click(); await settle();
+    (await moreAction(target, "Collect more tracks"))!.click(); await settle();
     const requestId = apiCall.mock.calls.find(([command, args]) => command === "search_source" && (args as Record<string, unknown>)?.cursor === "page-2")?.[1]?.requestId;
     await vi.advanceTimersByTimeAsync(120_000); await settle();
     expect(apiCall).toHaveBeenCalledWith("cancel_remote_read", { requestId });
@@ -2161,11 +2174,11 @@ describe("SearchPanel", () => {
     const input = target.querySelector<HTMLInputElement>('[aria-label="Search music"]')!;
     input.value = "loaded"; input.dispatchEvent(new Event("input", { bubbles: true }));
     target.querySelector(".search-form")!.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true })); await settle();
-    target.querySelector<HTMLButtonElement>(".collect-more")!.click(); await settle();
+    (await moreAction(target, "Collect more tracks"))!.click(); await settle();
     expect(searchSource).toHaveBeenCalledWith(expect.objectContaining({ cursor: "page-1", limit: 30 }));
     expect(target.textContent).toContain("Artist result");
 
-    target.querySelector<HTMLButtonElement>(".collect-more")!.click(); await settle();
+    (await moreAction(target, "Collect more tracks"))!.click(); await settle();
     expect(searchSource).toHaveBeenCalledWith(expect.objectContaining({ cursor: "page-2" }));
     expect(target.textContent).toContain("Later result");
   });
@@ -2186,9 +2199,9 @@ describe("SearchPanel", () => {
     expect(target.querySelector(".compact-track .track-list-viewport")?.classList.contains("playlist")).toBe(true);
     expect(target.querySelector<HTMLButtonElement>('.compact-track .position-play[aria-label="Play A Song"]')).not.toBeNull();
     expect(target.querySelector<HTMLButtonElement>(".compact-track .more-trigger")?.getAttribute("aria-label")).toBe("Actions for A Song");
-    const albumSort = [...target.querySelectorAll<HTMLOptionElement>("[aria-label='Sort loaded tracks'] option")].find(option => option.value === "album");
-    expect(albumSort?.disabled).toBe(true);
-    expect(albumSort?.textContent).toBe("Album (unavailable)");
+    // A field the loaded results lack is not offered at all.
+    expect(sortRow(target, "title")).not.toBeNull();
+    expect(sortRow(target, "album")).toBeNull();
     expect(target.querySelector<HTMLButtonElement>('[aria-label="Download A Song"]')).not.toBeNull();
     target.querySelector<HTMLButtonElement>('.compact-track .row-actions .icon-action[aria-label="Download A Song"]')!.click();
     target.querySelector<HTMLButtonElement>('.compact-track .position-play[aria-label="Play A Song"]')!.click();
@@ -2223,7 +2236,7 @@ describe("SearchPanel", () => {
     expect(target.querySelector('[aria-label="Download BaBa Extended Mix"]')).not.toBeNull();
     expect(target.querySelector('[aria-label="Add BaBa Extended Mix to favorites"]')).not.toBeNull();
 
-    target.querySelector<HTMLInputElement>(".continue-setting input")!.click();
+    (await moreSwitch(target, "Play remaining loaded search results"))!.click();
     await settle();
     target.querySelector<HTMLButtonElement>('.position-play[aria-label="Play BaBa Extended Mix"]')!.click();
     expect(onPlay).toHaveBeenCalledWith(video, [video, catalogTrack], 0);
@@ -2251,15 +2264,14 @@ describe("SearchPanel", () => {
     await settle();
     expect(target.textContent).toContain("Short with tempo");
     expect(target.textContent).toContain("Long without tempo");
-    const bpmOption = () => target.querySelector<HTMLSelectElement>("[aria-label='Sort loaded tracks']")?.querySelector<HTMLOptionElement>('option[value="bpm"]');
-    expect(bpmOption()?.disabled).toBe(false);
+    const bpmOption = () => sortRow(target, "bpm");
+    expect(bpmOption()).not.toBeNull();
 
-    const minimum = target.querySelector<HTMLInputElement>("[aria-label='Minimum loaded track duration']")!;
+    const minimum = durationInput(target, "Minimum")!;
     minimum.value = "90"; minimum.dispatchEvent(new Event("input", { bubbles: true })); await settle();
     expect(target.textContent).toContain("Long without tempo");
     expect(target.textContent).not.toContain("Short with tempo");
-    expect(bpmOption()?.disabled).toBe(false);
-    expect(bpmOption()?.textContent).toBe("BPM");
+    expect(bpmOption()?.textContent?.trim()).toBe("BPM");
   });
 
   it("keeps a large mixed result set bounded and scrolls to the correct row", async () => {
@@ -2387,29 +2399,29 @@ describe("SearchPanel", () => {
           : ({ complete: true, results: [] }),
     });
     await settle();
-    const minDuration = target.querySelector<HTMLInputElement>('[aria-label="Minimum loaded track duration"]')!;
-    minDuration.value = "90";
-    minDuration.dispatchEvent(new Event("input", { bubbles: true }));
+    const first = target.querySelector<HTMLInputElement>("[aria-label='Search music']")!;
+    first.value = "saved"; first.dispatchEvent(new Event("input", { bubbles: true }));
+    target.querySelector(".search-form")!.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
+    await settle();
+    await typeDuration(target, "Minimum", "90");
     const playlists = [...target.querySelectorAll<HTMLButtonElement>(".filters button")].find(button => button.textContent === "Playlists")!;
     playlists.click();
     const input = target.querySelector<HTMLInputElement>("[aria-label='Search music']")!;
     input.value = "saved"; input.dispatchEvent(new Event("input", { bubbles: true }));
     target.querySelector(".search-form")!.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
     await settle();
-    expect(target.querySelector(".track-controls")).toBeNull();
-    expect(target.querySelector("#track-controls-unavailable")).toBeNull();
+    expect(target.querySelector(".sort-menu, .filter-panel, .search-more")).toBeNull();
     expect(target.textContent).toContain("Saved mix");
     for (const label of ["Profiles", "Channels", "Artists", "Albums"]) {
       [...target.querySelectorAll<HTMLButtonElement>(".filters button")].find(button => button.textContent === label)!.click();
       await settle();
-      expect(target.querySelector(".track-controls"), `${label} results hide track-only controls`).toBeNull();
+      expect(target.querySelector(".sort-menu, .filter-panel, .search-more"), `${label} results hide track-only controls`).toBeNull();
     }
 
     const tracks = [...target.querySelectorAll<HTMLButtonElement>(".filters button")].find(button => button.textContent === "Tracks")!;
     tracks.click();
     await settle();
-    expect(target.querySelector<HTMLFieldSetElement>(".track-controls")?.disabled).toBe(false);
-    expect(target.querySelector<HTMLInputElement>('[aria-label="Minimum loaded track duration"]')?.value).toBe("90");
+    expect(durationInput(target, "Minimum")?.value).toBe("90");
     expect(target.textContent).toContain("Long enough");
     expect(target.textContent).not.toContain("Too short");
   });
@@ -2546,11 +2558,11 @@ describe("SearchPanel", () => {
     const input = target.querySelector<HTMLInputElement>('[aria-label="Search music"]')!;
     input.value = "collect"; input.dispatchEvent(new Event("input", { bubbles: true }));
     target.querySelector(".search-form")!.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true })); await settle();
-    expect(target.querySelector<HTMLInputElement>(".continue-setting input")!.checked).toBe(false);
-    target.querySelector<HTMLButtonElement>(".collect-more")!.click(); await settle();
+    expect((await moreSwitch(target, "Play remaining loaded search results"))!.checked).toBe(false);
+    (await moreAction(target, "Collect more tracks"))!.click(); await settle();
     expect(searchSource).toHaveBeenCalledTimes(2);
     expect(target.textContent).toContain("Second");
-    expect(target.querySelector<HTMLInputElement>(".continue-setting input")!.checked).toBe(false);
+    expect((await moreSwitch(target, "Play remaining loaded search results"))!.checked).toBe(false);
     target.querySelector<HTMLButtonElement>('[aria-label="Play Second"]')!.click(); await settle();
     expect(onPlay).toHaveBeenCalledWith(tracks[1]);
   });
@@ -2599,10 +2611,10 @@ describe("SearchPanel", () => {
     input.dispatchEvent(new Event("input", { bubbles: true }));
     target.querySelector(".search-form")!.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
     await settle();
-    const minimum = target.querySelector<HTMLInputElement>('[aria-label="Minimum loaded track duration"]')!;
+    const minimum = durationInput(target, "Minimum")!;
     minimum.value = "60";
     minimum.dispatchEvent(new Event("input", { bubbles: true }));
-    target.querySelector<HTMLButtonElement>('[aria-label="Toggle loaded track sort direction"]')!.click();
+    await setDirection(target, direction(target) === "asc" ? "desc" : "asc");
     await settle();
 
     queueButton()!.click();
@@ -2628,13 +2640,13 @@ describe("SearchPanel", () => {
     const onQueueTracks = vi.fn();
     const onPlay = vi.fn();
     const target = render({ searchSource, onQueueTracks, onPlay }); await settle();
-    const autoQueue = target.querySelector<HTMLInputElement>('[aria-label="Automatically queue newly loaded search results"]')!;
-    expect(autoQueue.checked).toBe(false);
     const input = target.querySelector<HTMLInputElement>('[aria-label="Search music"]')!;
     input.value = "song"; input.dispatchEvent(new Event("input", { bubbles: true }));
     target.querySelector<HTMLFormElement>(".search-form")!.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true })); await settle();
     expect(onQueueTracks).not.toHaveBeenCalled();
 
+    const autoQueue = (await moreSwitch(target, "Automatically queue newly loaded search results"))!;
+    expect(autoQueue.checked).toBe(false);
     autoQueue.click(); await settle();
     expect(storage.get("burrata.discovery.auto-queue-search-results.v1")).toBe("true");
     target.querySelector<HTMLButtonElement>(".load-more")!.click(); await settle();
@@ -2740,7 +2752,7 @@ describe("SearchPanel", () => {
     const input = target.querySelector<HTMLInputElement>('[aria-label="Search music"]')!;
     input.value = "cycle"; input.dispatchEvent(new Event("input", { bubbles: true }));
     const submit = () => target.querySelector(".search-form")!.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
-    submit(); await settle(); target.querySelector<HTMLButtonElement>(".collect-more")!.click();
+    submit(); await settle(); (await moreAction(target, "Collect more tracks"))!.click();
     for (let i=0;i<4;i++) await settle();
     expect(searchSource).toHaveBeenCalledTimes(3);
     expect(target.textContent).toContain("Song first"); expect(target.textContent).toContain("Song a"); expect(target.textContent).toContain("Song b");
@@ -2762,11 +2774,11 @@ describe("SearchPanel", () => {
     input.value = "partial"; input.dispatchEvent(new Event("input", { bubbles: true }));
     target.querySelector(".search-form")!.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
     await settle();
-    expect(target.querySelector<HTMLButtonElement>(".collect-more")).not.toBeNull();
-    target.querySelector<HTMLButtonElement>(".collect-more")!.click();
+    expect(await moreAction(target, "Collect more tracks")).not.toBeNull();
+    (await moreAction(target, "Collect more tracks"))!.click();
     await settle();
     expect(target.textContent).toContain("Partial result");
-    target.querySelector<HTMLButtonElement>(".collect-more")!.click();
+    (await moreAction(target, "Collect more tracks"))!.click();
     await settle();
     expect(target.textContent).toContain("Incomplete results; no continuation is available");
     expect(target.textContent).not.toContain("More results available");
@@ -2812,7 +2824,7 @@ describe("SearchPanel", () => {
     play(mismatched.title);
     expect(onPlay).toHaveBeenLastCalledWith(mismatched);
 
-    target.querySelector<HTMLInputElement>('[aria-label="Play remaining loaded search results"]')!.click();
+    (await moreSwitch(target, "Play remaining loaded search results"))!.click();
     await settle();
     play(track.title);
     expect(onPlay).toHaveBeenLastCalledWith(selected, [shorter, selected, mismatched], 1);
@@ -2830,13 +2842,11 @@ describe("SearchPanel", () => {
     input.value = "tracks"; input.dispatchEvent(new Event("input", { bubbles: true }));
     target.querySelector(".search-form")!.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
     await settle();
-    expect(target.querySelector<HTMLInputElement>(".continue-setting input")?.checked).toBe(false);
-    target.querySelector<HTMLInputElement>(".continue-setting input")!.click();
+        (await moreSwitch(target, "Play remaining loaded search results"))!.click();
     await settle();
     expect(storage.get("burrata.discovery.continue-search.v1")).toBe("true");
-    const sort = target.querySelector<HTMLSelectElement>("[aria-label='Sort loaded tracks']")!;
-    sort.value = "title"; sort.dispatchEvent(new Event("change", { bubbles: true }));
-    target.querySelector<HTMLButtonElement>(".collect-more")!.click();
+    await chooseSort(target, "title");
+    (await moreAction(target, "Collect more tracks"))!.click();
     await settle();
     target.querySelector<HTMLButtonElement>("[aria-label='Play Second']")!.click();
     await settle();
@@ -2856,9 +2866,9 @@ describe("SearchPanel", () => {
     input.value = "repeated"; input.dispatchEvent(new Event("input", { bubbles: true }));
     target.querySelector(".search-form")!.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
     await settle();
-    target.querySelector<HTMLInputElement>(".continue-setting input")!.click();
+    (await moreSwitch(target, "Play remaining loaded search results"))!.click();
     await settle();
-    target.querySelector<HTMLButtonElement>("[aria-label='Toggle loaded track sort direction']")!.click();
+    await setDirection(target, direction(target) === "asc" ? "desc" : "asc");
     await settle();
 
     // The first rendered row is the second provider occurrence after reversal.
@@ -2880,8 +2890,8 @@ describe("SearchPanel", () => {
     input.value = "tracks"; input.dispatchEvent(new Event("input", { bubbles: true }));
     target.querySelector(".search-form")!.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
     await settle();
-    target.querySelector<HTMLInputElement>(".continue-setting input")!.click();
-    const maximum = target.querySelector<HTMLInputElement>("[aria-label='Maximum loaded track duration']")!;
+    (await moreSwitch(target, "Play remaining loaded search results"))!.click();
+    const maximum = durationInput(target, "Maximum")!;
     maximum.value = "0:45"; maximum.dispatchEvent(new Event("input", { bubbles: true }));
     await settle();
     expect(target.querySelectorAll(".source-group .result-row")).toHaveLength(1);
@@ -3405,7 +3415,7 @@ describe("SearchPanel", () => {
     input.value = "song"; input.dispatchEvent(new Event("input", { bubbles: true }));
     target.querySelector<HTMLFormElement>(".search-form")!.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
     await settle();
-    target.querySelector<HTMLInputElement>(".continue-setting input")!.click(); await settle();
+    (await moreSwitch(target, "Play remaining loaded search results"))!.click(); await settle();
     const initialAutomation = instance.inspectAutomationSearchUi(0, 10) as { revision: string; total: number; rows: { occurrenceToken: string; sourceId: string }[] };
     expect(initialAutomation.total).toBe(2);
     expect(searchSource.mock.calls.map(([request]) => request.sourceIds[0])).toEqual(["musicbrainz", "discogs"]);

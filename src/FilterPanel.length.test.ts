@@ -1,0 +1,84 @@
+// @vitest-environment jsdom
+// @ts-expect-error Exercise Svelte's browser runtime in jsdom.
+import { mount, tick, unmount } from "../node_modules/svelte/src/index-client.js";
+import { afterEach, describe, expect, it, vi } from "vitest";
+// @ts-expect-error Svelte internal client runtime has no public declarations
+vi.mock("svelte", async () => await import("../node_modules/svelte/src/index-client.js"));
+import FilterPanelHarness from "./FilterPanelHarness.svelte";
+import { fromLegacy, toLegacy, trackListSpec } from "./lib/list-filter-bridge";
+import { applyFilters, defaultState, describe as chips, durationRange, sanitize, type ListFilterState } from "./lib/list-filters";
+import { chip, durationInput, typeDuration } from "./test-list-controls";
+
+const spec = trackListSpec({ id: "length-test", sorts: [{ id: "title", label: "Title" }], length: true });
+let destroy: (() => void) | undefined;
+afterEach(() => { destroy?.(); destroy = undefined; document.body.innerHTML = ""; });
+
+function panel(initial: ListFilterState = defaultState(spec)) {
+  let state = initial;
+  const target = document.createElement("div"); document.body.append(target);
+  const instance = mount(FilterPanelHarness, { target, props: { spec, initial, onchange: (next: ListFilterState) => { state = next; } } });
+  destroy = () => unmount(instance);
+  return { target, state: () => state };
+}
+const seconds = [60, 150, 200, 360, 700];
+const kept = (state: ListFilterState) => applyFilters(seconds, spec, state, { seconds: value => value });
+const lengthChip = (state: ListFilterState) => chips(spec, state).find(entry => entry.id === "length")?.label;
+
+describe("typed length", () => {
+  it("fills the fields from a preset and deselects it when something else is typed", async () => {
+    const { target, state } = panel();
+    chip(target, "3–10 min")!.click(); await tick();
+    expect(durationInput(target, "Minimum")!.value).toBe("3:00");
+    expect(durationInput(target, "Maximum")!.value).toBe("10:00");
+    await typeDuration(target, "Maximum", "6:00");
+    expect(state().length).toBe("");
+    expect(chip(target, "3–10 min")!.getAttribute("aria-pressed")).toBe("false");
+    expect(state().bounds).toEqual({ min: "3:00", max: "6:00" });
+    expect(lengthChip(state())).toBe("3:00–6:00");
+    expect(kept(state())).toEqual([200, 360]);
+  });
+
+  it("selects the preset whose bounds are typed, and clearing both fields means any length", async () => {
+    const { target, state } = panel();
+    await typeDuration(target, "Minimum", "3:00");
+    await typeDuration(target, "Maximum", "10:00");
+    expect(state().length).toBe("medium");
+    expect(state().bounds).toBeUndefined();
+    await typeDuration(target, "Minimum", "");
+    await typeDuration(target, "Maximum", "");
+    expect(state()).toMatchObject({ length: "" });
+    expect(state().bounds).toBeUndefined();
+    expect(kept(state())).toEqual(seconds);
+  });
+
+  it("accepts seconds, and marks but does not apply invalid or reversed values", async () => {
+    const { target, state } = panel();
+    await typeDuration(target, "Minimum", "150");
+    expect(kept(state())).toEqual([150, 200, 360, 700]);
+    await typeDuration(target, "Maximum", "abc");
+    expect(durationInput(target, "Maximum")!.getAttribute("aria-invalid")).toBe("true");
+    expect(durationInput(target, "Minimum")!.getAttribute("aria-invalid")).toBe("false");
+    expect(target.textContent).toContain("Use seconds or mm:ss");
+    expect(kept(state())).toEqual([150, 200, 360, 700]);
+    await typeDuration(target, "Maximum", "1:00");
+    expect(target.textContent).toContain("From is longer than To");
+    expect(durationInput(target, "Minimum")!.getAttribute("aria-invalid")).toBe("true");
+    expect(kept(state())).toEqual(seconds);
+    expect(lengthChip(state())).toBeUndefined();
+    // Junk can still be reset.
+    target.querySelector<HTMLButtonElement>(".fp-reset")!.click(); await tick();
+    expect(state().bounds).toBeUndefined();
+    expect(durationInput(target, "Minimum")!.value).toBe("");
+  });
+
+  it("survives the legacy page variables and saved states, old and new", () => {
+    const custom = fromLegacy(spec, { sort: "title", dir: "asc", minDuration: "2:30", maxDuration: "6:00" });
+    expect(toLegacy(custom)).toMatchObject({ minDuration: "2:30", maxDuration: "6:00" });
+    expect(sanitize(spec, JSON.parse(JSON.stringify(custom))).bounds).toEqual({ min: "2:30", max: "6:00" });
+    const old = sanitize(spec, { sort: "title", length: "short" });
+    expect(old.bounds).toBeUndefined();
+    expect(toLegacy(old)).toMatchObject({ minDuration: "", maxDuration: "3:00" });
+    expect(durationRange("9:00", "1:00")).toEqual({});
+    expect(durationRange("90", "")).toEqual({ minDurationSeconds: 90 });
+  });
+});
