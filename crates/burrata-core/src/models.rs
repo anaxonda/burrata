@@ -488,7 +488,20 @@ pub enum OutputBufferMode {
 pub enum BeatDetectionMode {
     Off,
     Light,
+    /// The model with less context: about half the memory, slightly less exact.
+    Balanced,
     Accurate,
+}
+
+impl BeatDetectionMode {
+    /// Model frames of context for whole songs. None when the mode does not use the model.
+    pub fn model_context(self) -> Option<usize> {
+        match self {
+            Self::Off | Self::Light => None,
+            Self::Balanced => Some(600),
+            Self::Accurate => Some(1000),
+        }
+    }
 }
 
 impl Default for BeatDetectionMode {

@@ -419,7 +419,7 @@ impl Jobs {
                                 || matches!(song.source, Source::RegisteredAsset { .. })
                             {
                                 o.ready = Some((req.client_id, req.mode, result));
-                                if req.mode == Mode::Accurate {
+                                if req.mode.model_context().is_some() {
                                     o.audio = None;
                                 }
                             }
@@ -442,7 +442,7 @@ fn analyze(
     mode: Mode,
     active: &dyn Fn() -> bool,
 ) -> Option<Grid> {
-    let accurate = mode == Mode::Accurate;
+    let model = mode.model_context();
     let identity = match &song.source {
         Source::RegisteredAsset {
             asset_id: id,
@@ -452,7 +452,7 @@ fn analyze(
             if &store.get_asset_by_id(id).ok()??.hash != file_hash {
                 return None;
             }
-            let mut grid = stream_analysis::registered_grid(store, id, track, accurate, active)?;
+            let mut grid = stream_analysis::registered_grid(store, id, track, model, active)?;
             if song.aac {
                 shift(&mut grid, 1024. * 1000. / 48000.)
             }
@@ -485,7 +485,7 @@ fn analyze(
         .max_by_key(Grid::model_frames);
     if best
         .as_ref()
-        .is_some_and(|g| !accurate || beat_detection::sufficient(g))
+        .is_some_and(|g| model.is_none_or(|n| beat_detection::sufficient(g, n)))
     {
         return best;
     }
@@ -494,8 +494,8 @@ fn analyze(
         return best;
     }
     let pcm = decode(song, audio, active)?;
-    let grid = if accurate {
-        beat_detection::whole_grid(&pcm, active)
+    let grid = if let Some(limit) = model {
+        beat_detection::whole_grid(&pcm, limit, active)
     } else {
         burrata_providers::media::beat_grid_while(&pcm, active)
     }?;

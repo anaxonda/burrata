@@ -11,6 +11,9 @@ pub struct LiveDemand {
 }
 
 impl LiveDemand {
+    pub fn uses_model(self) -> bool {
+        self.tempo.is_some_and(|m| m.model_context().is_some())
+    }
     pub fn is_empty(self) -> bool {
         self.tempo.is_none() && !self.key
     }
@@ -52,7 +55,9 @@ pub(crate) fn detect_live_tempo(
     match mode {
         BeatDetectionMode::Off => Detection::default(),
         BeatDetectionMode::Light => light_tempo(history, owner, received, samples),
-        BeatDetectionMode::Accurate => accurate_tempo(radio, history, owner, received, samples),
+        BeatDetectionMode::Balanced | BeatDetectionMode::Accurate => {
+            accurate_tempo(radio, history, owner, received, samples)
+        }
     }
 }
 
@@ -100,7 +105,7 @@ mod tests {
 
     #[test]
     fn live_analysis_runs_only_for_what_is_asked() {
-        use BeatDetectionMode::{Accurate, Light, Off};
+        use BeatDetectionMode::{Accurate, Balanced, Light, Off};
         let demand = |bpm, key, mode, beats| {
             let settings = Settings {
                 live_bpm_enabled: bpm,
@@ -121,6 +126,8 @@ mod tests {
             (Some(Accurate), false)
         );
         assert_eq!(demand(false, false, Light, true), (Some(Light), false));
+        assert_eq!(Balanced.model_context(), Some(600));
+        assert_eq!(Light.model_context(), None);
         // Off: a beat view adds nothing, the BPM number still works.
         assert_eq!(demand(false, false, Off, true), (None, false));
         assert_eq!(demand(true, false, Off, true), (Some(Light), false));
@@ -142,11 +149,11 @@ fn context(mib: Option<usize>) -> Option<usize> {
         _ => None,
     }
 }
-fn preferred() -> Option<usize> {
-    context(crate::stream_analysis::available_mib())
+fn preferred(limit: usize) -> Option<usize> {
+    context(crate::stream_analysis::available_mib()).map(|n| n.min(limit))
 }
-pub fn sufficient(g: &BeatGridMeasurement) -> bool {
-    preferred().is_none_or(|wanted| g.model_frames().is_some_and(|n| n >= wanted))
+pub fn sufficient(g: &BeatGridMeasurement, limit: usize) -> bool {
+    preferred(limit).is_none_or(|wanted| g.model_frames().is_some_and(|n| n >= wanted))
 }
 
 /// Serialize registered files, stream completion and web leases in the
@@ -166,9 +173,14 @@ pub fn song_slot(active: &dyn Fn() -> bool) -> Option<std::sync::MutexGuard<'sta
     None
 }
 
-pub fn whole_grid(pcm: &[f32], active: &dyn Fn() -> bool) -> Option<BeatGridMeasurement> {
+/// `limit` is the context chosen in the settings; free memory can lower it.
+pub fn whole_grid(
+    pcm: &[f32],
+    limit: usize,
+    active: &dyn Fn() -> bool,
+) -> Option<BeatGridMeasurement> {
     select_grid(
-        preferred(),
+        preferred(limit),
         active,
         |frames| burrata_beats::song(pcm, frames, active),
         || burrata_providers::media::beat_grid_while(pcm, active),

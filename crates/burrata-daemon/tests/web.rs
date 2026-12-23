@@ -1832,7 +1832,7 @@ async fn web_beats_use_signed_song_without_a_playback_device() {
         &w.daemon.service.ctx.store,
         "asset-clicks",
         "local:clicks",
-        false,
+        None,
         &|| true,
     )
     .unwrap();

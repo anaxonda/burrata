@@ -385,7 +385,7 @@ export interface Settings {
   liveBpmEnabled?: boolean;
   liveKeyEnabled?: boolean;
   /** Kept per device; accurate on computers and light on phones by default. */
-  beatDetectionMode?: "off" | "light" | "accurate";
+  beatDetectionMode?: "off" | "light" | "balanced" | "accurate";
   analyzeStreamsAhead?: boolean;
   radioBeatDelaySeconds?: 0 | 5 | 10;
   matchingLevel?: "exact" | "balanced" | "flexible";

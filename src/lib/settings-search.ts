@@ -60,7 +60,7 @@ const settings: Setting[] = [
   { category: "playback", label: "Audio analysis", target: "audio-analysis-settings", keywords: "advanced live bpm tempo musical key beat detection waveform spectrum" },
   { category: "playback", label: "Show live BPM", target: "live-bpm-setting", keywords: "advanced audio analysis tempo estimate" },
   { category: "playback", label: "Show live key", target: "live-key-setting", keywords: "advanced audio analysis musical key estimate" },
-  { category: "playback", label: "Beat detection", target: "beat-detection-setting", keywords: "advanced audio analysis pulse ring beat grid effects light accurate off cpu processing" },
+  { category: "playback", label: "Beat detection", target: "beat-detection-setting", keywords: "advanced audio analysis pulse ring beat grid effects light balanced accurate off cpu processing" },
   { category: "playback", label: "Radio delay for beat matching", target: "radio-beat-delay-setting", keywords: "advanced audio analysis radio beat detection pulse sync later 5 10 seconds", desktopOnly: true, nativeOnly: true },
   { category: "playback", label: "Analyze streams ahead of playback", target: "np-analyze-ahead-setting", keywords: "advanced audio analysis now playing waveform beat grid look-ahead stream analysis memory ram preview" },
   { category: "library", label: "Favorites playlist", target: "playlist-settings-title", keywords: "liked songs heart playlist default" },

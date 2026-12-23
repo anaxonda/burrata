@@ -472,7 +472,7 @@ pub struct WholeTrackCapture {
     lease: Option<PcmLease>,
     /// False when "Beat detection" is off: key, BPM and waveform only.
     beat_grid: bool,
-    pub(crate) accurate: bool,
+    pub(crate) model_context: Option<usize>,
 }
 
 /// Duration provenance used only by resolver-backed whole-recording analysis.
@@ -600,7 +600,7 @@ impl WholeTrackCapture {
             invalid: None,
             lease: None,
             beat_grid: true,
-            accurate: false,
+            model_context: None,
         })
     }
 
@@ -843,11 +843,11 @@ impl WholeTrackCapture {
             self.expected_duration
         };
         // The 22.05 kHz mono key stream is burrata-tempo's native input: derive the beat grid of this audio content from it.
-        let beat_grid = (self.beat_grid || self.accurate)
+        let beat_grid = (self.beat_grid || self.model_context.is_some())
             .then(|| {
                 let _slot = crate::beat_detection::song_slot(&active)?;
-                if self.accurate {
-                    crate::beat_detection::whole_grid(&key_pcm.output, &|| {
+                if let Some(limit) = self.model_context {
+                    crate::beat_detection::whole_grid(&key_pcm.output, limit, &|| {
                         crate::stream_ahead::beat_visible(self.generation) && active()
                     })
                 } else {
@@ -2130,20 +2130,11 @@ mod tests {
 
 /// Analyze the registered content without changing library metadata. The
 /// caller owns the worker, visibility lease and playback generation fence.
-pub fn registered_beats(
-    store: &burrata_store::storage::Store,
-    asset_id: &str,
-    recording: &str,
-    active: &dyn Fn() -> bool,
-) -> Option<BeatGridMeasurement> {
-    registered_grid(store, asset_id, recording, true, active)
-}
-
 pub fn registered_grid(
     store: &burrata_store::storage::Store,
     asset_id: &str,
     recording: &str,
-    accurate: bool,
+    model_context: Option<usize>,
     active: &dyn Fn() -> bool,
 ) -> Option<BeatGridMeasurement> {
     use rodio::Source;
@@ -2183,7 +2174,7 @@ pub fn registered_grid(
     let read = || read_asset_cache(store, asset_id, &asset.hash).ok();
     if let Some(grid) = read()?
         .and_then(|r| r.beat_grid)
-        .filter(|g| !accurate || crate::beat_detection::sufficient(g))
+        .filter(|g| model_context.is_none_or(|n| crate::beat_detection::sufficient(g, n)))
     {
         return Some(grid);
     }
@@ -2228,8 +2219,8 @@ pub fn registered_grid(
     {
         return None;
     }
-    let grid = if accurate {
-        crate::beat_detection::whole_grid(mono.output(), active)
+    let grid = if let Some(limit) = model_context {
+        crate::beat_detection::whole_grid(mono.output(), limit, active)
     } else {
         burrata_providers::media::beat_grid_while(mono.output(), active)
     }?;

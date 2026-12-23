@@ -19,7 +19,7 @@ export interface SignedStream {
 }
 
 export type BeatReply = import("./stream-grid").StreamGridAnalysis & { done: boolean };
-export type BeatRequest = { key: string; clientId: string; mode: "off" | "light" | "accurate" };
+export type BeatRequest = { key: string; clientId: string; mode: "off" | "light" | "balanced" | "accurate" };
 
 export interface WebPlaybackDeps {
   streamBeats?(request: BeatRequest): Promise<BeatReply>;
@@ -86,7 +86,7 @@ export function webBeatKey(entryId: string | null | undefined) {
   return (entryId && activeBackend?.beatKey(entryId)) || null;
 }
 
-export function watchWebBeats(key: string, mode: "light" | "accurate", receive: (result: BeatReply) => void) {
+export function watchWebBeats(key: string, mode: "light" | "balanced" | "accurate", receive: (result: BeatReply) => void) {
   const send = activeBackend?.beatSender();
   if (!send) return;
   let timer: ReturnType<typeof setTimeout> | undefined;

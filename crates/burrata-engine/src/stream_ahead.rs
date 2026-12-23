@@ -860,7 +860,7 @@ fn worker(
                         .job
                         .upgrade()
                         .and_then(|j| j.manager.upgrade())
-                        .is_some_and(|m| m.accurate());
+                        .is_some_and(|m| m.model_context().is_some());
                 if let Some(job) = owner.job.upgrade() {
                     if let Some(manager) = job.manager.upgrade() {
                         manager.complete_ahead(
@@ -1062,13 +1062,9 @@ impl<'a> Progress<'a> {
     fn finish(mut self, rate: u32, hash: Option<sha2::Sha256>) -> Option<WholeTrackAnalysis> {
         let end = self.frames as f64 / rate as f64;
         self.capture.set_beat_grid(self.owner.beat_grid_enabled());
-        self.capture.accurate = beat_visible(self.generation)
-            && self
-                .owner
-                .job
-                .upgrade()
-                .and_then(|j| j.manager.upgrade())
-                .is_some_and(|m| m.accurate());
+        self.capture.model_context = beat_visible(self.generation)
+            .then(|| self.owner.job.upgrade()?.manager.upgrade()?.model_context())
+            .flatten();
         // Recording metadata alone cannot prove identical timing. Only promote
         // measurements of a registered asset whose complete bytes match.
         let local = hash
@@ -1085,10 +1081,14 @@ impl<'a> Progress<'a> {
         let grid = local
             .as_ref()
             .and_then(|r| r.beat_grid.clone())
-            .filter(|g| !self.capture.accurate || crate::beat_detection::sufficient(g));
+            .filter(|g| {
+                self.capture
+                    .model_context
+                    .is_none_or(|n| crate::beat_detection::sufficient(g, n))
+            });
         if grid.is_some() {
             self.capture.set_beat_grid(false);
-            self.capture.accurate = false;
+            self.capture.model_context = None;
         }
         let mut record = self
             .capture

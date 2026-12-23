@@ -1720,10 +1720,8 @@ import { radioMarking } from "./lib/radio-marking.svelte";
   let aheadPreview = $state.raw<{ owner: string; data: AheadPreview } | null>(null);
   const currentAhead = $derived.by(() => aheadPreview?.owner === cachedStreamAnalysisCurrentOwnerKey ? aheadPreview.data : null);
   let localModel = $state.raw<{ owner: string; grid: NonNullable<LivePlaybackEstimates["beatGrid"]> } | null>(null);
-  const browserBeatKey = $derived(nativeSnapshot?.trackId === playingTrack?.id && capabilities().browserAudio && beatDetectionOn && !liveRadioPlayback
-    ? webBeatKey(nativeSnapshot?.entryId) : null);
   let browserBeats = $state.raw<{ key: string; data: BeatReply } | null>(null);
-  const servedBeats = $derived(browserBeats?.key === browserBeatKey ? browserBeats?.data : null);
+  const servedBeats = $derived.by(() => browserBeats && browserBeats.key === browserBeatKey ? browserBeats.data : null);
   const selectedModel = $derived.by(() => {
     const local = localModel?.owner === cachedStreamAnalysisCurrentOwnerKey ? localModel.grid : null;
     const cached = cachedStreamAnalysisOwnerKey === cachedStreamAnalysisCurrentOwnerKey ? cachedStreamAnalysis?.beatGrid : null;
@@ -3084,17 +3082,19 @@ import { radioMarking } from "./lib/radio-marking.svelte";
     return lyricsTrackWithPlaybackDuration(currentRadioSong ?? detected ?? playingTrack, nativeSnapshot);
   });
   let liveBpmEstimate = $state<LiveBpmEstimate | null>(null);
+  type BeatMode = NonNullable<Settings["beatDetectionMode"]>;
+  const isBeatMode = (v: unknown): v is BeatMode => v === "off" || v === "light" || v === "balanced" || v === "accurate";
   const browserModeKey = "burrata.web.beatDetectionMode";
   let browserBeatMode = $state<Settings["beatDetectionMode"]>((() => {
     try {
       const saved = localStorage.getItem(browserModeKey);
-      if (saved === "off" || saved === "light" || saved === "accurate") return saved;
+      if (isBeatMode(saved)) return saved;
     } catch { /* Storage disabled. */ }
     return undefined;
   })());
   const beatDetectionMode = $derived((capabilities().browserAudio ? browserBeatMode : undefined) ?? settings.beatDetectionMode ?? (isPhone() ? "light" : "accurate"));
   function changeBeatMode(value: string) {
-    if (value !== "off" && value !== "light" && value !== "accurate") return;
+    if (!isBeatMode(value)) return;
     if (capabilities().browserAudio) {
       browserBeatMode = value;
       try { localStorage.setItem(browserModeKey, value); } catch { /* Keep the choice in this tab. */ }
@@ -3103,6 +3103,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
     settings.beatDetectionMode = value;
     void saveSettingsFields(["beatDetectionMode"], "Beat detection saved.");
   }
+  const beatModel = $derived(beatDetectionMode === "balanced" || beatDetectionMode === "accurate");
   const beatDetectionOn = $derived(beatDetectionMode !== "off" && !capabilities().guest);
   /** Only the native engine delays radio: not for guests or the browser player. */
   const nativeRadioPlayback = desktop() && !capabilities().guest && !capabilities().webPlayback;
@@ -3132,7 +3133,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
   /** Something on screen follows the beat and has no saved grid to read. */
   const beatView = $derived.by(() => beatDetectionOn && showFullNowPlaying && Boolean(playingTrack) &&
     (npGridMode || npBeatPulse !== "off" || npBeatRing !== "off" || npArtworkStyle === "record" && (npSpinSpeed === "bars2" || npSpinSpeed === "bar" || npSpinSpeed === "beat")));
-  const beatDemand = $derived(beatView && (!npBeatGrid.origin || beatDetectionMode === "accurate" && !selectedModel));
+  const beatDemand = $derived(beatView && (!npBeatGrid.origin || beatModel && !selectedModel));
   const liveAnalysisWanted = $derived.by(() => settings.liveBpmEnabled === true || settings.liveKeyEnabled === true || beatDemand);
   const liveBpmCanPoll = $derived(liveAnalysisWanted && nativeSnapshot?.engine === "native" && nativeSnapshot.status === "playing" && !paused && Boolean(liveBpmTrackId));
   /** The locked tempo the beat views may follow; none while beat detection is off. */
@@ -3370,7 +3371,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
     // ahead grid changes cadence without resetting an established lock.
     let ticks = 0;
     const timer = window.setInterval(() => {
-      if (++ticks >= (beatDemand ? liveRadioPlayback && beatDetectionMode === "accurate" ? 1 : 3 : 6)) { ticks = 0; void poll(); }
+      if (++ticks >= (beatDemand ? liveRadioPlayback && beatModel ? 1 : 3 : 6)) { ticks = 0; void poll(); }
     }, 1000);
     return () => {
       active = false;
@@ -5384,6 +5385,8 @@ import { radioMarking } from "./lib/radio-marking.svelte";
   /** A new seek, track or output generation restarts the lyric clock. */
   const lyricsClockIdentity = $derived(JSON.stringify([playingTrack?.id ?? null, nativeSnapshot?.generation ?? null, seekSerial, nativeSnapshot?.entryId ?? null]));
   const liveRadioPlayback = $derived(isStationPlaybackTrack(playingTrack));
+  const browserBeatKey = $derived(nativeSnapshot?.trackId === playingTrack?.id && capabilities().browserAudio && beatDetectionOn && !liveRadioPlayback
+    ? webBeatKey(nativeSnapshot?.entryId) : null);
   const playerDuration = $derived.by(() => {
     // Media element properties are not reactive; durationchange updates this signal.
     duration;
@@ -13131,7 +13134,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
           <SettingsDisclosure headingId="audio-analysis-settings" title="Audio analysis" level={3}>
             <SettingRow label="Show live BPM" hint="Estimate tempo while listening." infoLabel="About live BPM" info="Uses recent audio while listening. Estimates may change as the song plays and do not update saved metadata. Enabling analysis uses additional processing power."><input type="checkbox" class="setting-switch" role="switch" id="live-bpm-setting" aria-label="Show live BPM" checked={settings.liveBpmEnabled === true} onchange={(event) => { settings.liveBpmEnabled = event.currentTarget.checked; void saveSettingsFields(["liveBpmEnabled"], "Live BPM preference saved."); }} /></SettingRow>
             <SettingRow label="Show live key" hint="Estimate the key while listening." infoLabel="About live key" info="Uses recent audio while listening. Estimates may change as the song plays and do not update saved metadata. Enabling analysis uses additional processing power."><input type="checkbox" class="setting-switch" role="switch" id="live-key-setting" aria-label="Show live key" checked={settings.liveKeyEnabled === true} onchange={(event) => { settings.liveKeyEnabled = event.currentTarget.checked; void saveSettingsFields(["liveKeyEnabled"], "Live key preference saved."); }} /></SettingRow>
-            <SettingRow label="Beat detection" hint="For Pulse, Ring and the beat grid. Kept on this device." infoLabel="About beat detection" info="Live beat analysis runs only while a beat effect or the beat grid is on screen. Off also hides saved beats."><SettingChoice id="beat-detection-setting" label="Beat detection" value={beatDetectionMode} options={[{value:"off",label:"Off"},{value:"light",label:"Light",hint:"Less processing"},{value:"accurate",label:"Accurate",hint:"More accurate, uses more processing"}]} onchange={changeBeatMode} /></SettingRow>
+            <SettingRow label="Beat detection" hint="For Pulse, Ring and the beat grid. Kept on this device." infoLabel="About beat detection" info="Live beat analysis runs only while a beat effect or the beat grid is on screen. Off also hides saved beats."><SettingChoice id="beat-detection-setting" label="Beat detection" value={beatDetectionMode} options={[{value:"off",label:"Off"},{value:"light",label:"Light",hint:"Less processing"},{value:"balanced",label:"Balanced",hint:"Nearly as accurate, half the memory"},{value:"accurate",label:"Accurate",hint:"Most accurate, uses more processing"}]} onchange={changeBeatMode} /></SettingRow>
             {#if nativeRadioPlayback}<SettingRow label="Radio delay for beat matching" hint={beatDetectionOn ? "Radio is heard that much later so pulses fit better. Applies from the next station start." : "Needs Beat detection."}><SettingChoice id="radio-beat-delay-setting" label="Radio delay for beat matching" disabled={!beatDetectionOn} value={settings.radioBeatDelaySeconds ?? 0} options={[{value:0,label:"Off"},{value:5,label:"5 s"},{value:10,label:"10 s"}]} onchange={(value) => { settings.radioBeatDelaySeconds = Number(value) as Settings["radioBeatDelaySeconds"]; void saveSettingsFields(["radioBeatDelaySeconds"], "Radio delay saved."); }} /></SettingRow>{/if}
             <SettingRow label="Analyze streams ahead of playback" hint="Waveform and beat grid before you reach them." infoLabel="About analyzing streams ahead" info="Builds the waveform and beat grid for streamed songs before you reach them. Uses about 40–100 MB of memory (less on Android) while a waveform or beat view is open, and releases its audio buffers about 20 seconds after the last view closes. Only runs while the waveform seek bar, the beat grid or beat effects are visible. Turn it off to analyze streams only from what has already played. Applies to every device using this library."><input type="checkbox" id="np-analyze-ahead-setting" class="setting-switch" role="switch" aria-label="Analyze streams ahead of playback" checked={settings.analyzeStreamsAhead !== false} onchange={(event) => { settings.analyzeStreamsAhead = event.currentTarget.checked; void saveSettingsFields(["analyzeStreamsAhead"], "Stream look-ahead preference saved."); }} /></SettingRow>
             <StreamMediaAnalysisSettings

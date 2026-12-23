@@ -4851,7 +4851,7 @@ impl PlaybackService {
                         return true;
                     }
                     let valid = crate::stream_ahead::beat_visible(generation)
-                        && inner.observed_analysis.accurate()
+                        && inner.observed_analysis.model_context().is_some()
                         && inner.state.lock().is_ok_and(|s| {
                             s.generation == generation
                                 && s.status == "playing"
@@ -4863,10 +4863,11 @@ impl PlaybackService {
                     valid
                 };
                 let grid = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                    crate::stream_analysis::registered_beats(
+                    crate::stream_analysis::registered_grid(
                         &inner.store,
                         &asset,
                         &track_id,
+                        Some(inner.observed_analysis.model_context()?),
                         &active,
                     )
                 }))
@@ -4920,7 +4921,7 @@ impl PlaybackService {
             (state.generation, state.seek_serial, track.id.clone(), asset)
         };
         let beat_grid = asset
-            .filter(|_| demand.tempo == Some(burrata_core::models::BeatDetectionMode::Accurate))
+            .filter(|_| demand.uses_model())
             .and_then(|id| self.local_grid(generation, track_id.clone(), id));
         let tap = self.inner.output.tap();
         let delay = tap.radio_delay.get(generation);
@@ -4942,7 +4943,7 @@ impl PlaybackService {
             let _worker_permit = worker_permit;
             if let Some(delay) = delay {
                 let w = delay.read(12);
-                if demand.tempo == Some(burrata_core::models::BeatDetectionMode::Accurate) {
+                if demand.uses_model() {
                     delay
                         .model
                         .schedule(&w, tap.radio_delay.seconds(generation), generation);
@@ -5078,13 +5079,12 @@ impl PlaybackService {
         // A setting turned off while the analysis ran drops that result.
         let demand =
             crate::beat_detection::live_demand(&self.inner.store.playback_settings()?, beats);
-        if model_grid && demand.tempo != Some(burrata_core::models::BeatDetectionMode::Accurate) {
+        if model_grid && !demand.uses_model() {
             return Ok(None);
         }
         let bpm = bpm.filter(|_| demand.tempo.is_some());
         let key = key.filter(|_| demand.key);
-        let beat_grid = beat_grid
-            .filter(|_| demand.tempo == Some(burrata_core::models::BeatDetectionMode::Accurate));
+        let beat_grid = beat_grid.filter(|_| demand.uses_model());
         if !self.native_enabled()
             || (bpm.is_none() && key.is_none() && beat_grid.is_none() && !beat_silent)
         {
