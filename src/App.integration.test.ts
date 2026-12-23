@@ -10432,11 +10432,14 @@ describe("native playback frontend", () => {
     eventHandlers.get("stream-analysis-updated")?.({ event: "stream-analysis-updated", id: 4, payload: {
       generation: 33, trackId: track.id, resourceIdentity: "resource-cache-key",
       sourceIdentitySha256: digest, audioVariantSha256: null, provider: candidate.provider,
-      sourceId: candidate.id, state: "completed", analysis,
+      sourceId: candidate.id, state: "completed", analysis: { ...analysis, key: { key: "Gbm", confidence: 0.6, wholeTrackKey: "Gbm", windowKeys: [], agreementCount: 3 } },
     } });
     await waitForAnalysisDigests(beforeEventDigest);
     expect(document.body.textContent).toContain("Whole-track analysis · 95.1 BPM");
     expect(cacheReadCount).toBe(1);
+    document.querySelector<HTMLButtonElement>('[aria-label="Show track info"]')!.click();
+    await settle(); await settle();
+    expect(document.querySelector(".playing-info")?.textContent).toContain("KeyGbm · estimated from audio");
 
     eventHandlers.get("stream-analysis-updated")?.({ event: "stream-analysis-updated", id: 5, payload: {
       generation: 32, trackId: track.id, resourceIdentity: "stale-resource",

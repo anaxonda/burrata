@@ -1021,7 +1021,9 @@ import { radioMarking } from "./lib/radio-marking.svelte";
     if (local?.resource.kind === "registeredAsset" && local.resource.assetId === waveformLocalAssetId &&
         local.resource.recordingId === playingTrack?.id) return local;
     const stream = currentStreamMediaResource();
-    return stream && streamMediaAnalysisResultKey === stream.key ? streamMediaAnalysisResult : null;
+    if (stream && streamMediaAnalysisResult && streamMediaAnalysisResultKey === stream.key) return streamMediaAnalysisResult;
+    // The look-ahead reports its whole-song result by event while the song plays.
+    return stream && cachedStreamAnalysisOwnerKey === cachedStreamAnalysisCurrentOwnerKey ? cachedStreamAnalysis : null;
   });
   let localWaveformCacheRebindRequest = 0;
   let localWaveformCacheRebindOwnerKey = "";

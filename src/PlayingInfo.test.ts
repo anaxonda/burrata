@@ -291,6 +291,15 @@ describe("PlayingInfo compact metadata", () => {
     expect(target.querySelector('[title*="does not change saved track metadata"]')).not.toBeNull();
   });
 
+  it("replaces the live key with the key of the whole song", async () => {
+    const liveKey = { generation: 5, seekSerial: 2, trackId: radioTrack.id, key: "Bm", profileFit: .34, profileMargin: .08, windowSeconds: 10 };
+    const target = render({ ...radioTrack, key: undefined }, { liveKey, liveKeyStatus: "estimating", analysisEstimate: { bpm: null, key: { key: "Gbm" } } });
+    await settle();
+    const rows = [...target.querySelectorAll("dl > div")].map(row => row.textContent ?? "");
+    expect(rows).toContain("KeyGbm · estimated from audio");
+    expect(rows.some(row => /Live key|Last key/.test(row))).toBe(false);
+  });
+
   it("shows accepted last-measured BPM and key as compact fallbacks without live placeholders", async () => {
     const target = render(radioTrack, {
       liveBpmStatus: "warming",
