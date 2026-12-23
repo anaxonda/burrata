@@ -1329,10 +1329,12 @@ mod tests {
     #[test]
     fn a_downloaded_opus_song_gets_a_whole_song_grid() {
         let dir = tempfile::tempdir().unwrap();
+        // Imports store the canonical path, and analysis accepts no other.
+        let root = std::fs::canonicalize(dir.path()).unwrap();
         let store = crate::open_test_store(&dir.path().join("t.sqlite")).unwrap();
         let clicks = r"aevalsrc=if(lt(mod(t+0.25\,0.5)\,0.02)\,sin(2*PI*1000*t)\,0):s=48000:d=30";
         for (id, codec) in [("flac", "flac"), ("opus", "libopus")] {
-            let path = dir.path().join(format!("{id}.{id}"));
+            let path = root.join(format!("{id}.{id}"));
             assert!(std::process::Command::new("ffmpeg")
                 .args(["-nostdin", "-v", "error", "-f", "lavfi", "-i", clicks])
                 .args(["-c:a", codec])
@@ -1377,7 +1379,7 @@ mod tests {
             assert_eq!(grid(id), Some(found), "the second play reads the cache");
 
             // Half a file is not the whole song.
-            let cut = dir.path().join(format!("cut.{id}"));
+            let cut = root.join(format!("cut.{id}"));
             let bytes = std::fs::read(&path).unwrap();
             std::fs::write(&cut, &bytes[..bytes.len() / 2]).unwrap();
             let cut_id = format!("cut-{id}");

@@ -1029,6 +1029,8 @@ fn seed_flac_duration(w: &Web, id: &str, bytes: &[u8], duration: f64) {
     use burrata_core::models::{LocalAsset, Track};
     let path = w._dir.path().join(format!("{id}.flac"));
     std::fs::write(&path, bytes).unwrap();
+    // Imports store the canonical path, and analysis accepts no other.
+    let path = std::fs::canonicalize(path).unwrap();
     let path = path.to_string_lossy().into_owned();
     let item = Track {
         id: format!("local:{id}"),

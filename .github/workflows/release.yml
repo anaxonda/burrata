@@ -425,7 +425,7 @@ jobs:
           export BURRATA_NATIVE_PLAYBACK_FIXTURE="$fixture_dir/sine-440hz.wav"
           trap 'rm -f -- "$BURRATA_NATIVE_PLAYBACK_FIXTURE"' EXIT
           python scripts/release/test-native-playback-contract.py --write-fixture "$BURRATA_NATIVE_PLAYBACK_FIXTURE"
-          cargo test --workspace --locked --color never | tee "$fixture_dir/suite.log"
+          cargo test --workspace --locked --no-fail-fast --color never | tee "$fixture_dir/suite.log"
       - name: Decode deterministic native playback fixture without audio hardware
         if: needs.ci-gate.outputs.ci_full != 'true'
         shell: bash
