@@ -474,3 +474,4 @@ section .sticky-toolbar.compact-track-filter-bar > select { flex: 0 1 128px; min
 .app-shell:not(.phone) .desktop-playlists-page .playlist-sections .add-section { font-size: 13px !important; }
 /* The row's "move to section" picker stays the quiet glyph it is in the sidebar. */
 #app .app-shell:not(.phone) .desktop-playlists-page .playlist-sections .move-control select:not(:focus) { width: 28px; min-width: 28px; padding: 3px; border-color: transparent; background: transparent; box-shadow: none; color: transparent; }
+.detail-actions > .history-count { align-self: center; }
