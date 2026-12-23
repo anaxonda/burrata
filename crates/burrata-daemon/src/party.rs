@@ -1681,6 +1681,18 @@ impl Party {
             .store
             .get_track(&track_id)
             .map_err(CommandError::failed)?
+            // Without the library, a guest adds what the public search returned or what is already in
+            // the queue. A guessed id of the host's own track gets the same answer as an unknown one.
+            .filter(|_| {
+                library_shared(&settings)
+                    || playback.queue_contains_track(&track_id)
+                    || ctx
+                        .store
+                        .public_catalog_track(&track_id)
+                        .ok()
+                        .flatten()
+                        .is_some()
+            })
             .ok_or_else(|| err(ErrorCode::NotFound, "That track is not available"))?;
         let (before, index, status) = playback.queue_position();
         let name = {
@@ -2411,6 +2423,46 @@ mod tests {
             .await
             .unwrap();
         assert!(!party.guest_only(ctx, "deezer:222"));
+        host.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn a_guest_cannot_add_a_private_host_track_by_its_id() {
+        let dir = tempfile::tempdir().unwrap();
+        let host = test_host(dir.path()).await;
+        let service = host.service.clone();
+        let (party, ctx) = (&service.party, &service.ctx);
+        let row = Track {
+            id: "local:private".into(),
+            provider: "local".into(),
+            provider_id: "private".into(),
+            title: "Private title".into(),
+            local_path: Some("/host/private.wav".into()),
+            ..Default::default()
+        };
+        ctx.store.save_track(&row).unwrap();
+        let ((guest, _, _), _) = party
+            .join(party.generation().as_deref(), None, None)
+            .unwrap();
+        let add = |id: &'static str| {
+            CALLER.scope(guest.clone(), async move {
+                party
+                    .tool(ctx, "party_add_to_queue", &json!({"trackId": id}))
+                    .await
+            })
+        };
+        let private = add("local:private").await.unwrap_err();
+        let unknown = add("local:unknown").await.unwrap_err();
+        assert_eq!(
+            (private.code, private.message),
+            (unknown.code, unknown.message)
+        );
+        // Shared library: the same track may be added.
+        party
+            .tool(ctx, "set_party_settings", &json!({"shareLibrary": true}))
+            .await
+            .unwrap();
+        add("local:private").await.unwrap();
         host.shutdown().await;
     }
 
