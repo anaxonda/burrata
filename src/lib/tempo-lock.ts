@@ -124,6 +124,11 @@ export class LivePhaseClock {
     this.rate = bpm / 60000;
     return this.position;
   }
+  /** The count another reader is advancing, at `songMs`, without advancing it; null when nobody has done so within a second. */
+  peek(songMs: number): number | null {
+    const elapsed = songMs - this.last;
+    return Math.abs(elapsed) <= 1000 ? this.position + elapsed * this.rate : null;
+  }
 }
 
 type Observation = { at: number; bpm: number; anchor: number };

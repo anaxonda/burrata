@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { capabilities } from "./lib/api";
   import { findSettings, settingsCategories, type SettingsCategory } from "./lib/settings-search";
   import SettingsCategoryIcon from "./SettingsCategoryIcon.svelte";
 
@@ -19,7 +20,7 @@
   let query = $state("");
   let searchInput: HTMLInputElement;
   const current = $derived(active);
-  const results = $derived(findSettings(query, desktop, phone)
+  const results = $derived(findSettings(query, desktop, phone, !capabilities().guest && !capabilities().webPlayback)
     .filter(setting => soulseekConfigured || setting.target !== "soulseek-policy-settings"));
 
   function openSetting(setting: (typeof results)[number]) {

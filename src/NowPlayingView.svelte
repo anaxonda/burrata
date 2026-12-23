@@ -28,8 +28,11 @@
   import { fullscreenArtworkUpgradeCandidates, verifiedReleaseCoverUrls } from "./lib/fullscreen-artwork";
   import type { ArtistProfile, ArtistRef } from "./lib/artist-types";
   import { recordPlayState, driftSeconds, type BackgroundMovement } from "./lib/np-appearance";
+  import { beatSource, effectiveStrength, liveBeatFrom, PositionClock, resolveBeatModel } from "./lib/beat-source";
+  import { LivePhaseClock } from "./lib/tempo-lock";
+  import { correctSpin, spinTarget, stepsPerTurn, SPIN_UPDATE_MS, type SpinLock, type SpinState } from "./lib/spin-lock";
   import { touchGestures, type TouchGestureOptions } from "./lib/touch-gestures";
-  let { sample, onOpenDisplay, ambientBackground = true, artworkStyle = "square", playing = false, spinSeconds = 1.8, backgroundMovement = "drift", sideBySide = false, onNoLyrics, outputDelayMs = 0, playbackIdentity = "", beat = null, recordLabel = "none", onChooseSource, artworkGestures, notesPlaylistId = null, notesPosition = null, notesOccurrenceId = null, musicVideoVersion, fallbackArtworkUrl = null, showFullArtwork = false, stationLogo = false, onShowFullArtworkChange, track, setTrack = track, artworkTrack = setTrack, lyricsTrack = track, contextLookupConfigured = false, contextLookupRevision = 0, absolutePosition = 0, loadLyrics, findLyrics, chooseLyrics, saveLyrics, exportLyrics, translationLanguage, changeTranslationLanguage, syncLyrics, syncScope, translationEnabled = false, translationCredentialPresent = false, translateLyrics, onSeek, nextTrack = null, title, displayArtist, titleMode = "full", onTitleModeChange, artworkUrl, sourceArtworkUrl, detectedArtworkUrl = null, artworkMode = "set", onArtworkModeChange, bottom = 100, context = "Now playing", loadArtist, loadRecording, onRecordingRelease, onClose, onArtist, onArtistRef, onArtistName, onAlbum, onQueue, panelOpen = false, immersive = false, onToggleImmersive, onArtworkTap, onFavorite }: {
+  let { sample, onOpenDisplay, ambientBackground = true, artworkStyle = "square", playing = false, spinSeconds = 1.8, spinLock = null, backgroundMovement = "drift", sideBySide = false, onNoLyrics, outputDelayMs = 0, playbackIdentity = "", beat = null, recordLabel = "none", onChooseSource, artworkGestures, notesPlaylistId = null, notesPosition = null, notesOccurrenceId = null, musicVideoVersion, fallbackArtworkUrl = null, showFullArtwork = false, stationLogo = false, onShowFullArtworkChange, track, setTrack = track, artworkTrack = setTrack, lyricsTrack = track, contextLookupConfigured = false, contextLookupRevision = 0, absolutePosition = 0, loadLyrics, findLyrics, chooseLyrics, saveLyrics, exportLyrics, translationLanguage, changeTranslationLanguage, syncLyrics, syncScope, translationEnabled = false, translationCredentialPresent = false, translateLyrics, onSeek, nextTrack = null, title, displayArtist, titleMode = "full", onTitleModeChange, artworkUrl, sourceArtworkUrl, detectedArtworkUrl = null, artworkMode = "set", onArtworkModeChange, bottom = 100, context = "Now playing", loadArtist, loadRecording, onRecordingRelease, onClose, onArtist, onArtistRef, onArtistName, onAlbum, onQueue, panelOpen = false, immersive = false, onToggleImmersive, onArtworkTap, onFavorite }: {
     musicVideoVersion?: string;
     /** Blurred cover behind the whole view (false: plain colour). */ ambientBackground?: boolean;
     /** The artwork is a radio station logo (shown on a backdrop sized by its shape). */ stationLogo?: boolean;
@@ -39,7 +42,7 @@
     sample?: import("./lib/visual-time").PositionSample;
     playbackIdentity?: string;
     beat?: { track?: Track | null; pulse: BeatStrength; ring: BeatStrength; latencyMs: number; live: LiveBpmEstimate | null; liveAtMs: number } | null;
-    onNoLyrics?: (none: boolean) => void; recordLabel?: "none" | "cover"; artworkStyle?: "square" | "record"; playing?: boolean; /** Seconds per turn of the record. */ spinSeconds?: number; backgroundMovement?: BackgroundMovement; /** Artwork left, lyrics right (desktop, wide windows only: the CSS media query gates it). */ sideBySide?: boolean;
+    onNoLyrics?: (none: boolean) => void; recordLabel?: "none" | "cover"; artworkStyle?: "square" | "record"; playing?: boolean; /** Seconds per turn of the record. */ spinSeconds?: number; /** The record also follows the beat position. */ spinLock?: SpinLock | null; backgroundMovement?: BackgroundMovement; /** Artwork left, lyrics right (desktop, wide windows only: the CSS media query gates it). */ sideBySide?: boolean;
     fallbackArtworkUrl?: string | null;
     /** Opens the Display menu (presets, background, cover, beat, layout); desktop corner button, phones use the ⋯ menu. */ onOpenDisplay?: (anchor: DOMRect) => void;
     track: Track; setTrack?: Track; artworkTrack?: Track; contextLookupConfigured?: boolean; contextLookupRevision?: number; nextTrack?: Track | null; title: string; artworkUrl?: string | null; sourceArtworkUrl?: string | null; bottom?: number; context?: string;
@@ -135,24 +138,85 @@
   let discEl = $state<HTMLElement>();
   let discAnim: Animation | null = null;
   let shownRate = 0;
+  /** The disc's animation turns once in this many ms at playbackRate 1. */
+  const DISC_MS = 1800;
+  let discSteps = 54, easing = false;
+  /** Speed of the beat last locked to (playbackRate), kept while the beat is lost for the same track and choice. */
+  let lockedRate = 0, lockedKey = "";
+  function setSteps(anim: Animation, steps: number) {
+    if (discSteps % 12 === 0 && Math.abs(steps / discSteps - 1) < 0.15) return;
+    if (steps === discSteps) return;
+    discSteps = steps;
+    anim.effect?.updateTiming({ easing: `steps(${steps}, end)` });
+  }
+  const beatTrack = $derived(beat?.track ?? track);
+  const spinKey = $derived(`${beatTrack.id}|${spinLock}`);
   /** Starting, stopping and tempo changes ease the turning speed over ~1 s (never a jump); reduce-motion keeps the disc still. */
   $effect(() => {
-    const el = discEl; const seconds = spinSeconds;
+    const el = discEl; const seconds = spinSeconds; const key = spinKey;
     const still = discState !== "running" || reducedMotion;
     if (artworkStyle !== "record" || !el || typeof el.animate !== "function") { discAnim?.cancel(); discAnim = null; shownRate = 0; return; }
-    if (!discAnim) { discAnim = el.animate([{ transform: "rotate(0deg)" }, { transform: "rotate(360deg)" }], { duration: 1800, iterations: Infinity, easing: "steps(54, end)" /* 30 steps a second at base speed: half the compositing cost of a 60 fps rotation, 6.7° per step is not visible as judder */ }); discAnim.pause(); }
-    const anim = discAnim, target = still || !Number.isFinite(seconds) ? 0 : 1.8 / Math.max(0.2, seconds);
+    if (!discAnim) { discSteps = 54; discAnim = el.animate([{ transform: "rotate(0deg)" }, { transform: "rotate(360deg)" }], { duration: DISC_MS, iterations: Infinity, easing: "steps(54, end)" /* 30 steps a second at base speed: half the compositing cost of a 60 fps rotation, 6.7° per step is not visible as judder */ }); discAnim.pause(); }
+    const anim = discAnim, held = spinLock && lockedKey === key ? lockedRate : 0;
+    const target = still || !Number.isFinite(seconds) ? 0 : held || DISC_MS / 1000 / Math.max(0.2, seconds);
+    // Once locked, the lock owns the speed: a new tempo estimate must not restart the ease.
+    if (target > 0 && held && anim.playState === "running") return;
+    if (target > 0) setSteps(anim, Math.abs(target - 1) < 0.01 ? 54 : stepsPerTurn(DISC_MS / 1000 / target));
     if (target > 0 && anim.playState !== "running") { anim.playbackRate = Math.max(shownRate, 0.01); anim.play(); }
     const from = shownRate, start = performance.now();
     let frame = 0;
+    easing = true;
     const step = (now: number) => {
-      const t = Math.min(1, (now - start) / 1000), eased = t * t * (3 - 2 * t);
+      const t = Math.max(0, Math.min(1, (now - start) / 1000)), eased = t * t * (3 - 2 * t);
       shownRate = from + (target - from) * eased;
       if (shownRate > 0.01) anim.playbackRate = shownRate;
-      if (t < 1) frame = requestAnimationFrame(step); else if (target === 0) anim.pause();
+      if (t < 1) frame = requestAnimationFrame(step); else { easing = false; if (target === 0) anim.pause(); }
     };
     frame = requestAnimationFrame(step);
-    return () => cancelAnimationFrame(frame);
+    return () => { cancelAnimationFrame(frame); easing = false; };
+  });
+
+  // The record follows the beat position: the same beat source, clock and latency as the ring and pulse (see lib/spin-lock.ts).
+  const liveOwner = $derived(JSON.stringify([beatTrack.id, beat?.live?.generation, beat?.live?.seekSerial]));
+  const phaseClock = $derived.by(() => { void liveOwner; return new LivePhaseClock(); });
+  const spinModel = $derived(spinLock && beat && artworkStyle === "record" ? resolveBeatModel({ provenance: beatTrack.provenance, live: liveBeatFrom(beat.live, beat.liveAtMs, 4, true) }) : null);
+  const spinClock = new PositionClock();
+  $effect(() => { spinClock.update(absolutePosition, sample?.at ?? performance.now(), playing, sample, playbackIdentity); });
+  const spinLocking = $derived(Boolean(spinModel) && discState === "running" && !reducedMotion);
+  /** A few corrections a second to the compositor animation's speed; nothing is written per frame. */
+  $effect(() => {
+    if (!spinLocking || !discEl) return;
+    let state: SpinState = { speed: 0, error: 0 };
+    let timer: ReturnType<typeof setTimeout> | undefined, frame = 0;
+    const setRate = (rate: number) => {
+      const anim = discAnim;
+      if (!anim || Math.abs(rate - shownRate) < 0.001) return;
+      shownRate = rate;
+      if (anim.updatePlaybackRate) anim.updatePlaybackRate(rate); else anim.playbackRate = rate;
+    };
+    const update = (now: number) => {
+      timer = setTimeout(() => { frame = requestAnimationFrame(update); }, SPIN_UPDATE_MS);
+      const anim = discAnim, model = spinModel;
+      if (!anim || !model || !beat || !spinLock || easing || anim.currentTime == null) return;
+      // Ring or pulse advance the live beat count while they are on; otherwise the record does.
+      const driven = beat.pulse !== "off" || beat.ring !== "off";
+      const shared = phaseClock;
+      const reader = { at: (songMs: number, anchorMs: number, bpm: number) => (driven ? shared.peek(songMs) : null) ?? shared.at(songMs, anchorMs, bpm) } as LivePhaseClock;
+      const src = beatSource(model, { positionSec: spinClock.at(now), nowMs: now }, beat.latencyMs, reader);
+      // No usable beat: keep turning evenly at the last speed.
+      if (effectiveStrength("strong", src.confidence) === "off") { if (lockedKey === spinKey) setRate(lockedRate); return; }
+      const target = spinTarget(spinLock, src);
+      lockedRate = target.omega * DISC_MS / 360000; lockedKey = spinKey;
+      setSteps(anim, stepsPerTurn(360 / target.omega));
+      // Ease from the speed the disc really has (it may have just started on a rounded tempo).
+      state = correctSpin({ ...state, speed: shownRate * 360000 / DISC_MS }, Number(anim.currentTime) * 360 / DISC_MS, target, 180 / discSteps);
+      setRate(state.speed * DISC_MS / 360000);
+    };
+    frame = requestAnimationFrame(update);
+    return () => {
+      clearTimeout(timer); cancelAnimationFrame(frame);
+      if (lockedKey === spinKey && discState === "running") setRate(lockedRate);
+    };
   });
   let artworkMenu = $state<HTMLDetailsElement>();
   const playerInset = $derived(Math.max(0, Number.isFinite(bottom) ? bottom : 0));
@@ -208,7 +272,7 @@
       {#if artworkStyle === "record" && recordLabel === "cover" && backdropUrl}<i class="record-label" style:background-image={`url("${backdropUrl}")`} aria-hidden="true"></i>{/if}
     </div>
     {#if artworkStyle === "record"}<div class="record-sheen" aria-hidden="true"></div>{/if}
-    <div class="np-overlay-slot" data-np-overlay>{#if beat && (beat.pulse !== "off" || beat.ring !== "off")}<BeatViews {sample} {playbackIdentity} track={beat.track ?? track} positionSec={absolutePosition} {playing} pulse={beat.pulse} ring={beat.ring} latencyMs={beat.latencyMs} live={beat.live} liveAtMs={beat.liveAtMs} coverUrl={backdropUrl} circular={artworkStyle === "record"} reducedMotion={reducedMotion} {pageHidden} />{/if}</div>
+    <div class="np-overlay-slot" data-np-overlay>{#if beat && (beat.pulse !== "off" || beat.ring !== "off")}<BeatViews {sample} {playbackIdentity} {phaseClock} track={beatTrack} positionSec={absolutePosition} {playing} pulse={beat.pulse} ring={beat.ring} latencyMs={beat.latencyMs} live={beat.live} liveAtMs={beat.liveAtMs} coverUrl={backdropUrl} circular={artworkStyle === "record"} reducedMotion={reducedMotion} {pageHidden} />{/if}</div>
   </div>
   <div class="content">
     {#if context !== "Now playing" || onTitleModeChange || (detectedArtworkUrl && onArtworkModeChange)}
@@ -336,6 +400,11 @@
   @media (prefers-reduced-motion: reduce) { .artwork-stage { transition: none; } }
   /* Pulse glow and Beat ring extend ~50 px beyond the cover: keep room on the sides and below so the view never clips them and the ring never touches the title. */
   .artwork-stage:has(:global(.bv-glow)), .artwork-stage:has(:global(.bv-ring)) { padding-inline: max(var(--cover-gutter), 52px); padding-block-end: max(var(--cover-gutter), 44px); }
+  /* The bar number sits 34 px below the ring's cover: size the cover so it fits inside the stage instead of being cut off at the player. */
+  @media (min-height: 641px) and (min-aspect-ratio: 1/1) {
+    :global(.app-shell:not(.phone):not(.np-gridbar)) .now-playing-view:has(:global(.bv-ring)) { --cover-height: max(0px, calc(var(--stage-height) - 2 * max(var(--cover-gutter), 38px))); }
+    :global(.app-shell:not(.phone):not(.np-gridbar)) .now-playing-view:has(:global(.bv-ring)) .artwork-stage { padding-block: max(var(--cover-gutter), 38px); }
+  }
   /* overflow:hidden on the stage clipped the cover glow into a hard horizontal edge (the y≈426 seam on phones). */
   :global(.app-shell.phone) .artwork-stage, :global(.app-shell.np-gridbar) .artwork-stage { overflow: visible; }
   /* A big dark shadow is clipped flat by the Now Playing view's bottom edge (olive seam on pastel backdrops): keep it inside the gap. */

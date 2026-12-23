@@ -12,18 +12,19 @@
   import { pulseLimits, type BeatStrength } from "./lib/np-appearance";
   import { FALLBACK_PALETTE, loadCoverPalette, type CoverPalette } from "./lib/cover-palette";
 
-  let { sample, playbackIdentity, track, positionSec = 0, playing = false, pulse = "off", ring = "off", latencyMs = 0, live = null, liveAtMs = 0, coverUrl = null, circular = false, reducedMotion = false, pageHidden = false }: {
+  let { sample, playbackIdentity, track, positionSec = 0, playing = false, pulse = "off", ring = "off", latencyMs = 0, live = null, liveAtMs = 0, coverUrl = null, circular = false, reducedMotion = false, pageHidden = false, phaseClock: sharedPhaseClock }: {
     sample?: PositionSample; playbackIdentity?: string;
     track: Track; positionSec?: number; playing?: boolean;
     pulse?: BeatStrength; ring?: BeatStrength; latencyMs?: number;
     live?: LiveBpmEstimate | null; liveAtMs?: number; coverUrl?: string | null;
     circular?: boolean; reducedMotion?: boolean; pageHidden?: boolean;
+    /** Live beat count shared with the spinning record, so both agree on which beat is the one. */ phaseClock?: LivePhaseClock;
   } = $props();
 
   const phaseOwner = $derived(JSON.stringify([track.id, live?.generation, live?.seekSerial]));
   const phaseClock = $derived.by(() => {
     void phaseOwner;
-    return new LivePhaseClock();
+    return sharedPhaseClock ?? new LivePhaseClock();
   });
   const pulsePhase = $derived.by(() => { void phaseOwner; return new LivePhaseClock(); });
   const model = $derived(resolveBeatModel({ provenance: track.provenance, live: liveBeatFrom(live, liveAtMs, 4, true) }));

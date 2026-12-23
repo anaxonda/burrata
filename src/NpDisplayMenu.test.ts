@@ -83,21 +83,21 @@ it("renames and deletes the active saved preset", async () => {
 it("Spin speed appears only for the Record cover, applies live and is part of the config", async () => {
   const h = setup({ config: { ...DEFAULT_NP_DISPLAY, style: "record" } }); await tick();
   const spin = group("Spin speed");
-  expect([...spin.querySelectorAll("button")].map(b => b.textContent)).toEqual(["−", "Still", "33⅓ rpm", "One turn per bar", "One turn per beat", "+"]);
-  byText("One turn per bar", spin).click();
+  expect([...spin.querySelectorAll("button")].map(b => b.textContent)).toEqual(["Still", "33⅓ rpm", "Every 2 bars", "Every bar", "Every beat"]);
+  byText("Every bar", spin).click();
   expect(h.onChange).toHaveBeenCalledWith({ spinSpeed: "bar" });
   cleanup?.(); document.body.innerHTML = "";
   setup({ config: DEFAULT_NP_DISPLAY }); await tick();
   expect(document.querySelector('[aria-label="Spin speed"]')).toBeNull();
 });
 
-it("wraps spin speed arrows past the step buttons with one radio tab stop", async () => {
+it("wraps spin speed arrows around the choices with one radio tab stop", async () => {
   const h = setup({ config: { ...DEFAULT_NP_DISPLAY, style: "record", spinSpeed: "still" } });
   await tick();
   const radios = [...group("Spin speed").querySelectorAll<HTMLButtonElement>('[role="radio"]')];
-  expect(radios.map(button => button.tabIndex)).toEqual([0, -1, -1, -1]);
+  expect(radios.map(button => button.tabIndex)).toEqual([0, -1, -1, -1, -1]);
   radios[0].focus();
-  for (const [key, index, spinSpeed] of [["ArrowLeft", 3, "beat"], ["ArrowDown", 0, "still"], ["ArrowRight", 1, "record"], ["ArrowUp", 0, "still"]] as const) {
+  for (const [key, index, spinSpeed] of [["ArrowLeft", 4, "beat"], ["ArrowDown", 0, "still"], ["ArrowRight", 1, "record"], ["ArrowUp", 0, "still"]] as const) {
     document.activeElement!.dispatchEvent(new KeyboardEvent("keydown", { key, bubbles: true }));
     expect(document.activeElement).toBe(radios[index]);
     expect(h.onChange).toHaveBeenLastCalledWith({ spinSpeed });

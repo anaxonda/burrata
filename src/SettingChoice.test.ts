@@ -17,6 +17,9 @@ it("shows the current value, opens a menu instead of a native select, and report
   expect(button.getAttribute("aria-expanded")).toBe("false");
   button.click(); flushSync();
   expect(button.getAttribute("aria-expanded")).toBe("true");
+  // Only the chosen option carries the tick.
+  const ticked = [...document.querySelectorAll<HTMLButtonElement>("[data-action]")].filter(item => item.querySelector("svg *"));
+  expect(ticked.map(item => item.dataset.action)).toEqual(["dark"]);
   const light = [...document.querySelectorAll<HTMLButtonElement>("button")].find(item => item !== button && item.textContent?.includes("Light"))!;
   light.click(); flushSync();
   expect(onchange).toHaveBeenCalledWith("light");
