@@ -8,7 +8,6 @@ use crate::onset::decimate_while;
 const N: usize = 8192;
 const HOP: usize = 4096;
 const RATE: f64 = 11_025.0;
-const MAX_FRAMES: usize = 160;
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct KeyEstimate {
@@ -223,20 +222,20 @@ pub fn estimate_key_while(
     if x.len() < N * 2 {
         return None;
     }
+    // Read every frame. A stride over a long song falls into step with its
+    // chord loop, so a tenth of a second could change the key or lose it.
     let total = (x.len() - N) / HOP + 1;
-    let step = (total as f64 / MAX_FRAMES as f64).max(1.0);
     let fft = Fft::new(N);
     let window: Vec<f32> = (0..N)
         .map(|i| 0.5 - 0.5 * (2.0 * std::f32::consts::PI * i as f32 / N as f32).cos())
         .collect();
     let (mut re, mut im) = (vec![0.0f32; N], vec![0.0f32; N]);
     let mut frames: Vec<Vec<Peak>> = Vec::new();
-    let mut idx = 0.0;
-    while (idx as usize) < total {
+    for idx in 0..total {
         if !active() {
             return None;
         }
-        let off = idx as usize * HOP;
+        let off = idx * HOP;
         // Skip impulsive frames (isolated clicks, hits in silence): a pitch cannot be
         // heard in them and their leakage looks like structured peaks.
         let mut blocks = [0.0f32; 16];
@@ -247,7 +246,6 @@ pub fn estimate_key_while(
         blocks.sort_by(|a, b| b.total_cmp(a));
         if total > 0.0 && blocks[..3].iter().sum::<f32>() > 0.8 * total {
             frames.push(Vec::new());
-            idx += step;
             continue;
         }
         for i in 0..N {
@@ -256,7 +254,6 @@ pub fn estimate_key_while(
         }
         fft.forward(&mut re, &mut im);
         frames.push(frame_peaks(&re, &im));
-        idx += step;
     }
     // Tuning: weighted histogram of peak deviations from the equal-tempered grid.
     let mut tuning = 0.0;
@@ -432,6 +429,40 @@ mod tests {
                     * 0.1
             })
             .collect()
+    }
+
+    /// A server copy of a song had no key while a stream of the same song had
+    /// one: only 160 frames were read, in step with the chord loop.
+    #[test]
+    fn the_key_of_a_long_song_does_not_depend_on_where_it_starts() {
+        // 1000 analysis frames; a 160-frame stride equals this loop.
+        let loop_seconds = 6.25 * HOP as f64 / RATE;
+        let song = |start: f64| -> Vec<f32> {
+            (0..22050 * 372)
+                .map(|i| {
+                    let t = start + f64::from(i) / 22050.0;
+                    let chord = if t % loop_seconds < 1.4 {
+                        [261.63, 329.63, 392.0]
+                    } else {
+                        [277.18, 349.23, 415.3]
+                    };
+                    let sum: f64 = chord
+                        .iter()
+                        .map(|f| (std::f64::consts::TAU * f * t).sin())
+                        .sum();
+                    (sum * 0.2) as f32
+                })
+                .collect()
+        };
+        let expected = estimate_key(&song(0.0)).unwrap();
+        for start in [0.4, 0.8, 1.2, 1.6, 2.0] {
+            let key = estimate_key(&song(start)).unwrap();
+            assert_eq!(key.name(), expected.name(), "from {start} s");
+            assert!(
+                (key.margin - expected.margin).abs() < 0.02,
+                "from {start} s"
+            );
+        }
     }
 
     #[test]

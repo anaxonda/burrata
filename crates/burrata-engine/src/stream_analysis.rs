@@ -1325,6 +1325,67 @@ mod tests {
         assert_eq!(checks.get(), 4);
     }
 
+    /// The native decoder has no Opus, so these downloads never got beats.
+    #[test]
+    fn a_downloaded_opus_song_gets_a_whole_song_grid() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = crate::open_test_store(&dir.path().join("t.sqlite")).unwrap();
+        let clicks = r"aevalsrc=if(lt(mod(t+0.25\,0.5)\,0.02)\,sin(2*PI*1000*t)\,0):s=48000:d=30";
+        for (id, codec) in [("flac", "flac"), ("opus", "libopus")] {
+            let path = dir.path().join(format!("{id}.{id}"));
+            assert!(std::process::Command::new("ffmpeg")
+                .args(["-nostdin", "-v", "error", "-f", "lavfi", "-i", clicks])
+                .args(["-c:a", codec])
+                .arg(&path)
+                .status()
+                .unwrap()
+                .success());
+            let track = Track {
+                id: format!("fixture:{id}"),
+                provider: "fixture".into(),
+                provider_id: id.into(),
+                artist: "Synthetic fixture".into(),
+                title: "Clicks".into(),
+                ..Track::default()
+            };
+            store.save_track(&track).unwrap();
+            let save = |id: &str, path: &Path| {
+                let asset = burrata_core::models::LocalAsset {
+                    id: id.into(),
+                    recording_id: track.id.clone(),
+                    path: path.to_string_lossy().into_owned(),
+                    hash: burrata_core::file_identity::hash_file(path).unwrap(),
+                    source_codec: id.into(),
+                    final_codec: id.into(),
+                    source_bitrate: None,
+                    final_bitrate: None,
+                    sample_rate: Some(48_000),
+                    channels: Some(1),
+                    bit_depth: None,
+                    duration_seconds: Some(30.),
+                    size_bytes: Some(std::fs::metadata(path).unwrap().len()),
+                    bitrate_origin: None,
+                    processing: "ready".into(),
+                    track: track.clone(),
+                };
+                store.save_asset(&asset).unwrap();
+            };
+            save(id, &path);
+            let grid = |id| registered_grid(&store, id, &track.id, None, &|| true);
+            let found = grid(id).unwrap_or_else(|| panic!("{id} has no grid"));
+            assert!((55..=62).contains(&found.beat_count), "{id}: {found:?}");
+            assert_eq!(grid(id), Some(found), "the second play reads the cache");
+
+            // Half a file is not the whole song.
+            let cut = dir.path().join(format!("cut.{id}"));
+            let bytes = std::fs::read(&path).unwrap();
+            std::fs::write(&cut, &bytes[..bytes.len() / 2]).unwrap();
+            let cut_id = format!("cut-{id}");
+            save(&cut_id, &cut);
+            assert_eq!(grid(&cut_id), None);
+        }
+    }
+
     #[test]
     fn stream_ahead_cancelled_grid_cannot_publish_a_record() {
         let samples = vec![0.25; BPM_PCM_RATE as usize * 32];
@@ -2087,6 +2148,85 @@ mod tests {
     }
 }
 
+/// Read blocks of interleaved samples until one is empty.
+fn collect_mono(
+    rate: u32,
+    channels: u16,
+    duration: Option<f64>,
+    active: &dyn Fn() -> bool,
+    mut read: impl FnMut(&mut Vec<f32>, usize) -> Option<()>,
+) -> Option<MonoDownsampler> {
+    let mut mono = MonoDownsampler::new(rate, KEY_PCM_RATE, channels).ok()?;
+    // Avoid a capacity doubling near EOF for long tracks.
+    if let Some(d) = duration {
+        mono.output
+            .try_reserve_exact(((d + 1.) * f64::from(KEY_PCM_RATE)) as usize)
+            .ok()?;
+    }
+    let mut block = Vec::with_capacity(4096);
+    let size = 1024 * usize::from(channels);
+    loop {
+        if !active() || mono.output.len() > KEY_PCM_RATE as usize * MAX_TRACK_SECONDS as usize {
+            return None;
+        }
+        block.clear();
+        read(&mut block, size)?;
+        if block.is_empty() {
+            return Some(mono);
+        }
+        mono.push_interleaved(&block).ok()?;
+    }
+}
+
+/// Decode a local file with the configured FFmpeg. The open file is its stdin,
+/// so this also works for Android documents that have no path.
+fn ffmpeg_mono(
+    store: &burrata_store::storage::Store,
+    path: &Path,
+    duration: Option<f64>,
+    active: &dyn Fn() -> bool,
+) -> Option<MonoDownsampler> {
+    use std::process::{Command, Stdio};
+    struct Reaped(std::process::Child);
+    impl Drop for Reaped {
+        fn drop(&mut self) {
+            let _ = self.0.kill();
+            let _ = self.0.wait();
+        }
+    }
+    let settings = store.playback_settings().ok()?;
+    let mut command = Command::new(burrata_providers::tools::executable(
+        &settings.ffmpeg_path,
+        "ffmpeg",
+    ));
+    burrata_providers::tools::configure_no_console(&mut command);
+    let rate = KEY_PCM_RATE.to_string();
+    command
+        .args(["-nostdin", "-v", "error", "-threads", "1"])
+        .args(["-filter_threads", "1", "-protocol_whitelist", "pipe"])
+        .args(["-i", "pipe:0", "-map", "0:a:0", "-vn", "-ac", "1"])
+        .args(["-ar", &rate, "-f", "f32le", "pipe:1"])
+        .stdin(Stdio::from(burrata_core::local_source::open(path).ok()?))
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null());
+    let mut child = Reaped(command.spawn().ok()?);
+    let mut pcm = std::io::BufReader::new(child.0.stdout.take()?);
+    let mono = collect_mono(KEY_PCM_RATE, 1, duration, active, |block, size| {
+        let mut bytes = Vec::with_capacity(size * 4);
+        pcm.by_ref()
+            .take(size as u64 * 4)
+            .read_to_end(&mut bytes)
+            .ok()?;
+        block.extend(
+            bytes
+                .chunks_exact(4)
+                .map(|b| f32::from_le_bytes([b[0], b[1], b[2], b[3]])),
+        );
+        Some(())
+    })?;
+    child.0.wait().ok()?.success().then_some(mono)
+}
+
 /// Analyze the registered content without changing library metadata. The
 /// caller owns the worker, visibility lease and playback generation fence.
 pub fn registered_grid(
@@ -2139,37 +2279,33 @@ pub fn registered_grid(
     }
     let file = burrata_core::local_source::open(path).ok()?;
     let len = file.metadata().ok()?.len();
-    let mut decoder =
-        crate::native_output::build_native_decoder(BufReader::new(Box::new(file)), Some(len))
-            .ok()?;
-    let mut mono =
-        MonoDownsampler::new(decoder.sample_rate().get(), 22050, decoder.channels().get()).ok()?;
-    // Avoid a capacity doubling near EOF for long tracks.
-    if let Some(d) = asset.duration_seconds {
-        mono.output
-            .try_reserve_exact(((d + 1.) * 22050.) as usize)
-            .ok()?;
-    }
-    let mut block = Vec::with_capacity(4096);
-    let size = 1024 * decoder.channels().get() as usize;
-    loop {
-        if !active() || mono.output.len() > 22050 * MAX_TRACK_SECONDS as usize {
-            return None;
-        }
-        block.clear();
-        block.extend(decoder.by_ref().take(size));
-        if block.is_empty() {
-            break;
-        }
-        mono.push_interleaved(&block).ok()?;
-    }
-    if decoder
-        .failure_handle()
-        .is_some_and(|f| f.lock().map_or(true, |v| v.is_some()))
-    {
-        return None;
-    }
-    drop(decoder);
+    let mono =
+        match crate::native_output::build_native_decoder(BufReader::new(Box::new(file)), Some(len))
+        {
+            Ok(mut decoder) => {
+                let (rate, channels) = (decoder.sample_rate().get(), decoder.channels().get());
+                let mono = collect_mono(
+                    rate,
+                    channels,
+                    asset.duration_seconds,
+                    active,
+                    |block, size| {
+                        block.extend(decoder.by_ref().take(size));
+                        Some(())
+                    },
+                )?;
+                if decoder
+                    .failure_handle()
+                    .is_some_and(|f| f.lock().map_or(true, |v| v.is_some()))
+                {
+                    return None;
+                }
+                mono
+            }
+            // The native decoder has no Opus. Playback uses FFmpeg for these
+            // files, so the grid does too.
+            Err(_) => ffmpeg_mono(store, path, asset.duration_seconds, active)?,
+        };
     let duration = mono.output.len() as f64 / 22050.;
     if !(8.0..=MAX_TRACK_SECONDS).contains(&duration)
         || asset
