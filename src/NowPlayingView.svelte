@@ -400,6 +400,11 @@
   @media (prefers-reduced-motion: reduce) { .artwork-stage { transition: none; } }
   /* Pulse glow and Beat ring extend ~50 px beyond the cover: keep room on the sides and below so the view never clips them and the ring never touches the title. */
   .artwork-stage:has(:global(.bv-glow)), .artwork-stage:has(:global(.bv-ring)) { padding-inline: max(var(--cover-gutter), 52px); padding-block-end: max(var(--cover-gutter), 44px); }
+  /* The bar number sits 34 px below the ring's cover: size the cover so it fits inside the stage instead of being cut off at the player. */
+  @media (min-height: 641px) and (min-aspect-ratio: 1/1) {
+    :global(.app-shell:not(.phone):not(.np-gridbar)) .now-playing-view:has(:global(.bv-ring)) { --cover-height: max(0px, calc(var(--stage-height) - 2 * max(var(--cover-gutter), 38px))); }
+    :global(.app-shell:not(.phone):not(.np-gridbar)) .now-playing-view:has(:global(.bv-ring)) .artwork-stage { padding-block: max(var(--cover-gutter), 38px); }
+  }
   /* overflow:hidden on the stage clipped the cover glow into a hard horizontal edge (the y≈426 seam on phones). */
   :global(.app-shell.phone) .artwork-stage, :global(.app-shell.np-gridbar) .artwork-stage { overflow: visible; }
   /* A big dark shadow is clipped flat by the Now Playing view's bottom edge (olive seam on pastel backdrops): keep it inside the gap. */
