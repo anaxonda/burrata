@@ -1,3 +1,4 @@
+import { keepDocumentAtTop } from "./lib/viewport-reset";
 import { mount } from "svelte";
 import { call, capabilities, desktop } from "./lib/api";
 
@@ -12,6 +13,7 @@ import { beginBackupStartupReads } from "./lib/backup-startup-reads";
 import { installNativeDropdowns } from "./lib/native-dropdown";
 import { sharedInstallPrompt } from "./lib/install-app";
 import { startupMark, timeStartupStep } from "./lib/startup-timing";
+import "./lib/old-safari";
 import "./style.css";
 import "./desktop-layout.css";
 import "./player.css";
@@ -201,6 +203,7 @@ async function start() {
     }
   }
   installNativeDropdowns(document.body);
+  keepDocumentAtTop();
   startupMark("app.mount.begin");
   mount(App, { target, props: { startupWarning, startupBackupReads } });
   startupMark("app.mount.end");

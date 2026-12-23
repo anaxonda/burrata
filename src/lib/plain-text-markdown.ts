@@ -24,11 +24,12 @@ export function plainTextMarkdown(value: unknown): string {
       .replace(/^(\s{0,3})[-+*]\s+/, "$1• ");
 
     normalized = normalized
-      .replace(/(?<![\w*])\*\*(?=\S)([^\n*]+?)(?<=\S)\*\*(?![\w*])/g, "$1")
-      .replace(/(?<![\w_])__(?=\S)([^\n_]+?)(?<=\S)__(?![\w_])/g, "$1")
-      .replace(/~~(?=\S)([^\n~]+?)(?<=\S)~~/g, "$1")
-      .replace(/(?<![\w*])\*(?!\s)([^*\n]+?)(?<!\s)\*(?![\w*])/g, "$1")
-      .replace(/(?<![\w])_(?=\S)([^\n_]+?)(?<=\S)_(?![\w])/g, "$1")
+      // No lookbehind: iOS older than 16.4 cannot even parse it. The first group keeps the character before.
+      .replace(/(^|[^\w*])\*\*(?=\S)([^\n*]*?[^\s*])\*\*(?![\w*])/g, "$1$2")
+      .replace(/(^|[^\w_])__(?=\S)([^\n_]*?[^\s_])__(?![\w_])/g, "$1$2")
+      .replace(/~~(?=\S)([^\n~]*?[^\s~])~~/g, "$1")
+      .replace(/(^|[^\w*])\*(?!\s)([^*\n]*?[^*\s])\*(?![\w*])/g, "$1$2")
+      .replace(/(^|[^\w])_(?=\S)([^\n_]*?[^\s_])_(?![\w])/g, "$1$2")
       .replace(/`([^`\n]+)`/g, "$1");
     return normalized;
   }).join("\n");
