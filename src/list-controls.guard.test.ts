@@ -11,6 +11,7 @@ const WORDS = /\b(sort|sorting|direction|ascending|descending|availability|filte
 const ALLOWED: Record<string, string> = {
   "App.svelte: Apply filters and reload Show earlier plays": "history paging button; the filters themselves are in the shared panel",
   "App.svelte: Close sort and filter": "scrim that closes the phone tools sheet, not a control of its own",
+  "App.svelte: Clear filter": "empty-result action that resets the shared state",
   "App.svelte: Preparing sort… Loading… Load more tracks": "paging button whose busy text mentions sorting",
   "AddRadioStationDialog.svelte: Station country filter Country": "term of the online station directory query, sent with its search form",
   "AddRadioStationDialog.svelte: Station genre filter Genre": "term of the online station directory query, sent with its search form",

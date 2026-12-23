@@ -14,7 +14,18 @@ export interface TileRequest {
   colors: StripColors;
   waveform: WaveformSnapshot | null; gain: number;
   grid: BeatGrid | null; cum: number[];
+  /** Soft outline for lines drawn straight over the artwork ("dark": under light ink, "light": under dark ink). */
+  halo?: TileHalo;
 }
+
+export type TileHalo = "dark" | "light";
+/** Room around a tile for the halo, so neighbouring tiles join without a seam and the glow is not cut off (CSS px). */
+export const HALO_PAD = 16;
+/** Two stacked shadows, as `drop-shadow(0 0 2px …) drop-shadow(0 0 8px …)` drew them: [standard deviation in CSS px, colour]. */
+const HALOS: Record<TileHalo, [number, string][]> = {
+  dark: [[2, "rgba(0,0,0,.6)"], [8, "rgba(0,0,0,.35)"]],
+  light: [[2, "rgba(255,255,255,.75)"], [7, "rgba(255,255,255,.4)"]],
+};
 
 const usable = (b: WaveformSnapshot["bins"][number]) => Boolean(b && Number.isFinite(b.min) && Number.isFinite(b.max));
 
@@ -81,18 +92,40 @@ export function tileSignature(w: WaveformSnapshot | null, startSec: number): str
 }
 
 export function drawTile(canvas: HTMLCanvasElement, r: TileRequest): void {
-  const w = Math.ceil(TILE_SECONDS * r.pps), h = r.height;
-  canvas.width = Math.ceil(w * r.dpr); canvas.height = Math.ceil(h * r.dpr);
-  canvas.style.width = `${w}px`; canvas.style.height = `${h}px`;
+  const w = Math.ceil(TILE_SECONDS * r.pps), h = r.height, pad = r.halo ? HALO_PAD : 0;
+  canvas.width = Math.ceil(w * r.dpr); canvas.height = Math.ceil((h + 2 * pad) * r.dpr);
+  canvas.style.width = `${w}px`; canvas.style.height = `${h + 2 * pad}px`; canvas.style.top = `${-pad}px`;
   const ctx = canvas.getContext("2d");
   if (!ctx) return;
-  ctx.setTransform(r.dpr, 0, 0, r.dpr, 0, 0);
-  ctx.clearRect(0, 0, w, h);
+  if (!r.halo) { ctx.setTransform(r.dpr, 0, 0, r.dpr, 0, 0); ctx.clearRect(0, 0, w, h); paintTile(ctx, r, w, 0); return; }
+  // The halo is part of the bitmap: a CSS filter on the moving strip would run again on every frame.
+  // The tile is painted with its neighbours' edges included, shadowed, and the canvas keeps only its own width.
+  const layer = () => { const c = document.createElement("canvas"); c.width = Math.ceil((w + 2 * pad) * r.dpr); c.height = canvas.height; return c; };
+  let image = layer();
+  const base = image.getContext("2d");
+  if (!base) return;
+  base.setTransform(r.dpr, 0, 0, r.dpr, pad * r.dpr, pad * r.dpr);
+  paintTile(base, r, w, pad);
+  HALOS[r.halo].forEach(([sigma, color], i, all) => {
+    const last = i === all.length - 1, target = last ? canvas : layer(), out = last ? ctx : target.getContext("2d");
+    if (!out) return;
+    out.setTransform(1, 0, 0, 1, 0, 0); out.clearRect(0, 0, target.width, target.height);
+    out.shadowColor = color; out.shadowBlur = 2 * sigma * r.dpr;
+    out.drawImage(image, last ? -pad * r.dpr : 0, 0);
+    out.shadowColor = "transparent"; out.shadowBlur = 0;
+    image = target;
+  });
+}
+
+/** Lines and waveform of one tile in CSS px, x = 0 at the tile's start; `pad` also paints that far beyond both edges. */
+function paintTile(ctx: CanvasRenderingContext2D, r: TileRequest, w: number, pad: number): void {
+  const h = r.height;
   const mid = h / 2, usableH = h * 0.5 - 5;
   // Beat and bar lines first so the waveform sits on top of them.
   if (r.grid) {
     const g = r.grid, endSec = r.startSec + TILE_SECONDS;
-    const first = Math.ceil(gridBeatPosition(g, r.startSec * 1000, r.cum) - 1e-6), last = Math.floor(gridBeatPosition(g, endSec * 1000, r.cum));
+    const padSec = pad / r.pps;
+    const first = Math.ceil(gridBeatPosition(g, (r.startSec - padSec) * 1000, r.cum) - 1e-6), last = Math.floor(gridBeatPosition(g, (endSec + padSec) * 1000, r.cum));
     const down = gridDownbeatBeat(g, r.cum);
     for (let n = first; n <= last; n++) {
       if (g.bounded && (n < 0 || n >= g.beatCount)) continue;
@@ -122,12 +155,13 @@ export function drawTile(canvas: HTMLCanvasElement, r: TileRequest): void {
   if (r.variant === "c") {
     grad.addColorStop(0, withAlpha(r.colors.tint, 0.28)); grad.addColorStop(0.5, withAlpha(r.colors.accent, 0.95)); grad.addColorStop(1, withAlpha(r.colors.tint, 0.28));
     const step = 2, pts: number[] = [];
-    for (let x = 0; x <= w + step; x += step) pts.push(Math.max(0.6, amp(x) ** 0.85 * usableH));
-    ctx.beginPath(); ctx.moveTo(0, mid);
-    pts.forEach((a, i) => ctx.lineTo(i * step, mid - a));
-    for (let i = pts.length - 1; i >= 0; i--) ctx.lineTo(i * step, mid + pts[i]!);
+    const from = -Math.ceil(pad / step) * step;
+    for (let x = from; x <= w + pad + step; x += step) pts.push(Math.max(0.6, amp(x) ** 0.85 * usableH));
+    ctx.beginPath(); ctx.moveTo(from, mid);
+    pts.forEach((a, i) => ctx.lineTo(from + i * step, mid - a));
+    for (let i = pts.length - 1; i >= 0; i--) ctx.lineTo(from + i * step, mid + pts[i]!);
     ctx.closePath(); ctx.fillStyle = grad; ctx.fill();
-    ctx.beginPath(); pts.forEach((a, i) => (i ? ctx.lineTo(i * step, mid - a) : ctx.moveTo(0, mid - a)));
+    ctx.beginPath(); pts.forEach((a, i) => (i ? ctx.lineTo(from + i * step, mid - a) : ctx.moveTo(from, mid - a)));
     ctx.strokeStyle = withAlpha(r.colors.accent, 0.9); ctx.lineWidth = 1; ctx.lineJoin = "round"; ctx.stroke();
     return;
   }
@@ -135,7 +169,7 @@ export function drawTile(canvas: HTMLCanvasElement, r: TileRequest): void {
   grad.addColorStop(0, r.colors.tint); grad.addColorStop(0.5, r.colors.accent); grad.addColorStop(1, r.colors.tint);
   ctx.strokeStyle = grad; ctx.lineWidth = width; ctx.lineCap = "round";
   ctx.beginPath();
-  for (let x = pitch / 2; x < w; x += pitch) {
+  for (let x = pitch / 2 - Math.ceil(pad / pitch) * pitch; x < w + pad; x += pitch) {
     const a = amp(x);
     const half = Math.max(0.8, a ** 0.85 * usableH);
     ctx.moveTo(x, mid - half); ctx.lineTo(x, mid + half);

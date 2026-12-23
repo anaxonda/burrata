@@ -9,6 +9,7 @@
   import { LivePhaseClock } from "./lib/tempo-lock";
   import { heardPosition } from "./lib/output-delay";
   import { onMount, untrack } from "svelte";
+  import { pageVisibility } from "./lib/page-visibility.svelte";
   import type { Track, LiveBpmEstimate } from "./lib/types";
   import type { WaveformSnapshot } from "./lib/waveform-data";
   import type { SeekBookmarkMarker } from "./lib/track-bookmarks";
@@ -50,7 +51,7 @@
   const projected = $derived(Boolean(model) && model!.source === "live" && !isLive && !whole);
   const windowSec = $derived(windowSeconds(effZoom, duration));
   const showSlim = $derived(slim && !whole && !isLive && duration > 0);
-  const visible = $derived(!revealed && !pageHidden);
+  const visible = $derived(!revealed && !pageHidden && !pageVisibility.hidden);
   const bpmLabel = $derived(model?.source === "grid" ? `${Math.round(model.grid.bpm)} BPM` : model && showLiveBpm ? `${Math.round(model.live.bpm)} BPM` : "");
   const keyLabel = $derived(track.key ? formatKey(track.key, "camelot") : "");
   const bookmarkSecs = $derived(bookmarks.map(b => b.positionSeconds).filter(t => Number.isFinite(t)));
@@ -89,7 +90,9 @@
   const colors = $derived(lightUi
     ? { accent: palette.accentLight, tint: palette.tintLight, line: "rgba(24,22,30,.14)", barLine: withAlpha(palette.accentLight, 0.5) }
     : { accent: palette.accent, tint: palette.tint, line: "rgba(255,255,255,.12)", barLine: withAlpha(palette.accent, 0.55) });
-  const tileKey = $derived(JSON.stringify([pps, height, dpr, colors, gain, gridModel?.grid]));
+  /** Lines drawn straight over the artwork carry their soft outline in the bitmap. */
+  const halo = $derived(over ? (darkInk ? "light" as const : "dark" as const) : undefined);
+  const tileKey = $derived(JSON.stringify([pps, height, dpr, colors, gain, gridModel?.grid, halo]));
   const wholeKey = $derived(JSON.stringify([width, height, dpr, colors, gain, duration, gridModel?.grid]));
 
   $effect(() => { const url = coverUrl; let current = true; void loadCoverPalette(url).then(p => { if (current) palette = p; }); return () => { current = false; }; });
@@ -124,7 +127,7 @@
   function ensureTiles(eff: number, now: number) {
     if (!trackEl) return;
     strip.ensure({ host: trackEl, centreSec: eff, windowSec, pps, height, key: tileKey, waveform: plainWaveform, nowMs: now,
-      request: () => ({ dpr, variant: "a", colors, gain, grid: gridModel?.grid ?? null, cum: gridModel?.cum ?? [] }) });
+      request: () => ({ dpr, variant: "a", colors, gain, halo, grid: gridModel?.grid ?? null, cum: gridModel?.cum ?? [] }) });
   }
   function ensureWhole() {
     if (!wholeBase || !wholeAccent || width <= 0 || height <= 0 || !(duration > 0)) return;
@@ -367,8 +370,9 @@
      underneath and faded ends. Across sits in the lower third of the cover, Full width spans the whole view at the chosen height. */
   .bgs.over .bgs-grid { position: fixed; left: 16px; right: 16px; background: none !important; box-shadow: none !important; border-radius: 0; overflow: visible; translate: 0 -50%; -webkit-mask-image: linear-gradient(90deg, transparent, #000 7%, #000 93%, transparent); mask-image: linear-gradient(90deg, transparent, #000 7%, #000 93%, transparent); }
   .bgs.over .bgs-grid::before, .bgs.over .bgs-grid::after { display: none; }
-  .bgs.over .g-trackline, .bgs.over .g-wc { filter: drop-shadow(0 0 2px rgba(0,0,0,.6)) drop-shadow(0 0 8px rgba(0,0,0,.35)); }
-  .bgs.over.darkink .g-trackline, .bgs.over.darkink .g-wc { filter: drop-shadow(0 0 2px rgba(255,255,255,.75)) drop-shadow(0 0 7px rgba(255,255,255,.4)); }
+  /* The moving strip's tiles carry this outline themselves (beat-strip-render.ts); only its markers and the still canvases are filtered. */
+  .bgs.over .g-trackline > :global(:not(canvas)), .bgs.over .g-wc { filter: drop-shadow(0 0 2px rgba(0,0,0,.6)) drop-shadow(0 0 8px rgba(0,0,0,.35)); }
+  .bgs.over.darkink .g-trackline > :global(:not(canvas)), .bgs.over.darkink .g-wc { filter: drop-shadow(0 0 2px rgba(255,255,255,.75)) drop-shadow(0 0 7px rgba(255,255,255,.4)); }
   .bgs.across .bgs-grid { top: calc(var(--npg-pt, 0px) + var(--npg-y0, 0px) + var(--npg-g, 16px) + var(--npg-cover, 300px) * .8); }
   .bgs.full.over .bgs-grid { left: 0; right: 0; }
   .bgs.vtop .bgs-grid { top: calc(var(--npg-pt, 0px) + var(--npg-gtop, 40px)); }

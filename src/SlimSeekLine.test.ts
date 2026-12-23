@@ -1,0 +1,37 @@
+// @vitest-environment jsdom
+// @ts-expect-error Exercise Svelte's browser runtime in jsdom.
+import { flushSync, mount, unmount } from "../node_modules/svelte/src/index-client.js";
+import { afterEach, expect, it, vi } from "vitest";
+// @ts-expect-error Svelte internal client runtime has no public declarations
+vi.mock("svelte", async () => await import("../node_modules/svelte/src/index-client.js"));
+import SlimSeekLine from "./SlimSeekLine.svelte";
+
+let destroy: (() => void) | undefined;
+const hide = (hidden: boolean) => {
+  Object.defineProperty(document, "visibilityState", { configurable: true, get: () => hidden ? "hidden" : "visible" });
+  document.dispatchEvent(new Event("visibilitychange")); flushSync();
+};
+afterEach(() => { destroy?.(); hide(false); document.body.innerHTML = ""; delete (HTMLElement.prototype as any).animate; });
+
+function setup(props: Record<string, unknown>) {
+  const cancel = vi.fn(), animate = vi.fn(() => ({ cancel, currentTime: 0 }));
+  (HTMLElement.prototype as any).animate = animate;
+  const instance = mount(SlimSeekLine, { target: document.body, props: { positionSec: 10, duration: 100, ...props } as never });
+  destroy = () => { void unmount(instance); destroy = undefined; };
+  flushSync();
+  return { animate, cancel };
+}
+
+it("runs no animation while paused", () => {
+  expect(setup({ playing: false }).animate).not.toHaveBeenCalled();
+});
+it("stops the animation when the page is hidden and resumes when it is shown", () => {
+  const { animate, cancel } = setup({ playing: true });
+  expect(animate).toHaveBeenCalledTimes(1);
+  hide(true);
+  expect(cancel).toHaveBeenCalledTimes(1);
+  expect(animate).toHaveBeenCalledTimes(1);
+  expect(document.documentElement.classList.contains("page-hidden")).toBe(true);
+  hide(false);
+  expect(animate).toHaveBeenCalledTimes(2);
+});

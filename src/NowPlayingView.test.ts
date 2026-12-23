@@ -229,3 +229,11 @@ it("casts the record's shadow from a still layer beside the turning disc", async
   const shadow = document.querySelector(".record-shadow")!;
   expect(shadow.parentElement).toBe(document.querySelector(".hero-art.record")!.parentElement);
 });
+
+it("holds the ambient drift while paused", async () => {
+  setup({ ambientBackground: true, playing: false }); await tick();
+  expect(document.querySelector(".np-backdrop")?.classList.contains("drift-paused")).toBe(true);
+  await cleanup?.(); document.body.innerHTML = "";
+  setup({ ambientBackground: true, playing: true }); await tick();
+  expect(document.querySelector(".np-backdrop")?.classList.contains("drift-paused")).toBe(false);
+});

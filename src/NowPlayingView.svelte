@@ -16,6 +16,8 @@
   import type { LiveBpmEstimate } from "./lib/types";
   import { highResArtworkSources } from "./lib/artwork-url";
   import { loadCoverPalette } from "./lib/cover-palette";
+  import { loadSoftCover, type SoftCover } from "./lib/soft-backdrop";
+  import { pageVisibility } from "./lib/page-visibility.svelte";
   import PlaybackDisplayChoices from "./PlaybackDisplayChoices.svelte";
   import type { PlaybackArtworkMode, PlaybackTitleMode } from "./lib/playback-display";
   import ArtistInformation from "./ArtistInformation.svelte";
@@ -116,12 +118,14 @@
     load(0);
     return () => { current = false; probe.onload = null; probe.onerror = null; };
   });
-  let pageHidden = $state(typeof document !== "undefined" && document.visibilityState === "hidden");
+  const pageHidden = $derived(pageVisibility.hidden);
   const discState = $derived(recordPlayState(playing, pageHidden));
   const backdropUrl = $derived(artworkMode !== "set" && detectedArtworkUrl ? detectedArtworkUrl : highResArtworkSources([verifiedReleaseCover, artworkUrl, artworkTrack.artworkUrl, fallbackArtworkUrl]).find(Boolean) ?? null);
   /** Pre-blurred ambient: the cover sampled once into a tiny smooth bitmap that the browser scales up, so no live blur filter runs on a screen-sized
    *  (and drifting) layer. Cross-origin covers the canvas cannot read fall back to the blurred image. */
   let backdropBlur = $state<string | null>(null);
+  let softCover = $state.raw<SoftCover | null>(null);
+  $effect(() => { const tiny = backdropBlur; let current = true; softCover = null; if (tiny) void loadSoftCover(tiny).then(soft => { if (current) softCover = soft; }); return () => { current = false; }; });
   /** Mean luminance of the cover (0..1): a dark cover must not turn the light-theme backdrop mid-grey, so the backdrop opacity follows it. */
   let backdropLuma = $state(0.35);
   $effect(() => {
@@ -155,9 +159,12 @@
   $effect(() => {
     const el = discEl; const seconds = spinSeconds; const key = spinKey;
     const still = discState !== "running" || reducedMotion;
+    const hidden = pageHidden;
     if (artworkStyle !== "record" || !el || typeof el.animate !== "function") { discAnim?.cancel(); discAnim = null; shownRate = 0; return; }
     if (!discAnim) { discSteps = 54; discAnim = el.animate([{ transform: "rotate(0deg)" }, { transform: "rotate(360deg)" }], { duration: DISC_MS, iterations: Infinity, easing: "steps(54, end)" /* 30 steps a second at base speed: half the compositing cost of a 60 fps rotation, 6.7° per step is not visible as judder */ }); discAnim.pause(); }
     const anim = discAnim, held = spinLock && lockedKey === key ? lockedRate : 0;
+    // Hidden: stop at once. No frames run there, so an eased stop would never finish.
+    if (hidden) { anim.pause(); shownRate = 0; return; }
     const target = still || !Number.isFinite(seconds) ? 0 : held || DISC_MS / 1000 / Math.max(0.2, seconds);
     // Once locked, the lock owns the speed: a new tempo estimate must not restart the ease.
     if (target > 0 && held && anim.playState === "running") return;
@@ -240,7 +247,6 @@
     return () => { if (previous instanceof HTMLElement && previous.isConnected) previous.focus(); };
   });
 </script>
-<svelte:document onvisibilitychange={() => pageHidden = document.visibilityState === "hidden"} />
 <svelte:window onkeydown={(event) => { if (event.key === "Escape" && !panelOpen && !event.defaultPrevented) { event.preventDefault(); onClose(); } }} />
 <section bind:this={view} class="now-playing-view" class:ambient={ambientBackground} class:side-by-side={sideBySide && Boolean(loadLyrics) && !noLyrics} style:bottom={`${playerInset}px`} style:--player-inset={`${playerInset}px`} aria-label="Expanded Now Playing" tabindex="-1">
   {#if onToggleImmersive || onOpenDisplay}
@@ -255,20 +261,21 @@
       {/if}
     </div>
   {/if}
-  {#if ambientBackground}<div class="np-backdrop" aria-hidden="true" use:portal style:--np-drift={`${driftCycle}s`} style:--np-light-op={lightBackdropOpacity(backdropLuma)} style:--np-drift-steps={Math.max(1, Math.round(driftCycle * 8))} class:drifting={driftCycle > 0} class:drift-paused={pageHidden}>{#if backdropUrl}<span class="np-backdrop-crop">{#if backdropBlur}<i class="np-backdrop-tiny" style:background-image={`url(${backdropBlur})`}></i>{:else}<img src={backdropUrl} alt="" decoding="async" />{/if}</span>{/if}</div>{/if}
+  {#if ambientBackground}<div class="np-backdrop" aria-hidden="true" use:portal style:--np-drift={`${driftCycle}s`} style:--np-light-op={lightBackdropOpacity(backdropLuma)} style:--np-drift-steps={Math.max(1, Math.round(driftCycle * 8))} class:drifting={driftCycle > 0 && Boolean(backdropBlur)} class:drift-paused={pageHidden || !playing}>{#if backdropUrl}<span class="np-backdrop-crop">{#if backdropBlur}{#if softCover}<i class="np-backdrop-tiny" style:--np-soft={`url(${softCover.dark})`} style:--np-soft-light={`url(${softCover.light})`}></i>{/if}{:else}<img src={backdropUrl} alt="" decoding="async" />{/if}</span>{/if}</div>{/if}
   <div class="artwork-stage" role="presentation" onclick={() => onArtworkTap?.()} use:touchGestures={artworkGestures ?? { accepts: () => false }}>
     {#if artworkMode !== "set" && detectedArtworkUrl}
       <img class="artwork-ambient detected-ambient" src={detectedArtworkUrl} alt="" aria-hidden="true" loading="lazy" decoding="async" />
     {/if}
     <!-- The record's drop shadow is its own still layer: on the disc it would turn with it. -->
     {#if artworkStyle === "record" && !(artworkMode === "both" && detectedArtworkUrl)}<div class="record-shadow" aria-hidden="true"></div>{/if}
-    <div class="hero-art" bind:this={discEl} class:record={artworkStyle === "record"} class:both-art={artworkMode === "both" && Boolean(detectedArtworkUrl)} class:full-artwork={showFullArtwork} class:label-cover={artworkStyle === "record" && recordLabel === "cover"}>
+    <div class="hero-art" bind:this={discEl} class:record={artworkStyle === "record"} class:both-art={artworkMode === "both" && Boolean(detectedArtworkUrl)} class:full-artwork={showFullArtwork} class:label-cover={artworkStyle === "record" && recordLabel === "cover"} class:soft-face={Boolean(softCover)}>
       {#if showSetArtwork}
         <ArtworkImage urls={highResArtworkSources([verifiedReleaseCover, artworkUrl, artworkTrack.artworkUrl, fallbackArtworkUrl])} upgradeCandidates={verifiedReleaseCover ? [] : fullscreenArtworkUpgradeCandidates(sourceArtworkUrl ? {...artworkTrack, artworkUrl:sourceArtworkUrl} : artworkTrack)} ambient rejectPlaceholder fillFrame fit={showFullArtwork ? "contain" : "cover"} generated={artworkTrack.provider === "radio" ? { title: artworkTrack.title, album: artworkTrack.title } : artworkTrack} logo={stationLogo} generatedText={false} label={artworkStyle === "record"} />
       {/if}
       {#if (artworkMode === "detected" || artworkMode === "both") && detectedArtworkUrl}
         <img class="detected-artwork" src={detectedArtworkUrl} alt="Detected track artwork" />
       {/if}
+      {#if artworkStyle === "record" && recordLabel === "cover" && softCover}<i class="record-face" style:background-image={`url(${softCover.record})`} aria-hidden="true"></i>{/if}
       {#if artworkStyle === "record" && recordLabel === "cover" && backdropUrl}<i class="record-label" style:background-image={`url("${backdropUrl}")`} aria-hidden="true"></i>{/if}
     </div>
     {#if artworkStyle === "record"}<div class="record-sheen" aria-hidden="true"></div>{/if}
@@ -362,9 +369,10 @@
   /* 8 steps a second: the drift moves a fraction of a pixel per step (invisible), but a screen-sized layer is re-composited 8x, not 60x, a second (software compositing: ~62% -> ~12% of a core). */
   .np-backdrop.drift-paused .np-backdrop-crop { animation-play-state: paused; }
   @keyframes np-drift { from { transform: translate(-50%, -50%) scale(1.12) translate(-3%, -2%) rotate(-2deg); } to { transform: translate(-50%, -50%) scale(1.22) translate(3%, 2%) rotate(2deg); } }
-  /* Blur is static on the image (rasterised once); drift animates only the wrapper's transform, which the compositor handles. */
-  .np-backdrop-tiny { display: block; position: absolute; inset: -6%; background-size: 100% 100%; filter: blur(36px) saturate(1.2); } /* the blur smooths the 24 px bitmap's stair-steps; the oversize box keeps its faded edge off-screen */
-  :global(.app-shell.light) .np-backdrop-tiny { filter: blur(36px) saturate(1.05) brightness(1.12); }
+  /* The blur is part of the bitmap (lib/soft-backdrop.ts): the drift only moves a finished picture, no filter runs per frame. */
+  .np-backdrop-tiny { display: block; position: absolute; inset: -6%; background: var(--np-soft) 0 0 / 100% 100%; }
+  :global(.app-shell.light) .np-backdrop-tiny { background-image: var(--np-soft-light); }
+  /* Only where the cover's pixels cannot be read (no palette): a filtered picture, which therefore does not drift. */
   .np-backdrop-crop img { width: 100%; height: 100%; object-fit: cover; filter: blur(60px) saturate(1.2); }
   .np-backdrop::after { content: ""; position: absolute; inset: 0; background: linear-gradient(color-mix(in srgb, var(--base, #101512) 45%, transparent), color-mix(in srgb, var(--base, #101512) 85%, transparent)); }
   /* Light theme: a clearly visible pastel of the cover (not a white wash); the base shows through only softly. */
@@ -415,14 +423,15 @@
   :global(.app-shell.light) .np-backdrop-crop { width: calc(max(100vw, 100dvh) * 1.3); height: calc(max(100vw, 100dvh) * 1.3); }
   /* Vinyl sheen: fixed light that stays put while the disc turns (it is a sibling of the rotating disc), groove texture and rim shadow. */
   .hero-art, .record-sheen, .record-shadow { grid-area: 1 / 1; }
-  .record-shadow { width: min(100%, 1000px, var(--cover-height)); aspect-ratio: 1; border-radius: 50%; pointer-events: none; place-self: center; box-shadow: 0 18px 60px #0006; }
+  .record-shadow { width: min(100%, 1000px, var(--cover-height)); aspect-ratio: 1; border-radius: 50%; pointer-events: none; place-self: center; box-shadow: 0 18px 60px #0006; will-change: transform; /* its own layer: otherwise the wide blur is painted again while the disc turns */ }
   :global(.app-shell.light) .record-shadow { box-shadow: 0 2px 20px rgba(60, 30, 70, .2); }
   .record-sheen { z-index: 1; width: min(100%, 1000px, var(--cover-height)); aspect-ratio: 1; border-radius: 50%; pointer-events: none; place-self: center;
     background:
       conic-gradient(from 28deg, transparent 0 5%, rgba(255,255,255,.16) 10%, transparent 17%, transparent 50%, rgba(255,255,255,.11) 60%, transparent 68%),
       repeating-radial-gradient(circle, rgba(255,255,255,.05) 0 1px, transparent 1px 3px);
     -webkit-mask: radial-gradient(circle, transparent 0 3%, #000 4% 100%); mask: radial-gradient(circle, transparent 0 3%, #000 4% 100%);
-    box-shadow: inset 0 0 0 1px rgba(255,255,255,.08), inset 0 0 40px rgba(0,0,0,.45); mix-blend-mode: screen; }
+    /* White light only, drawn normally: the same pixels as `mix-blend-mode: screen` gave, without blending over the turning disc on every frame. */
+    box-shadow: inset 0 0 0 1px rgba(255,255,255,.08); }
   .hero-art.record > :global(.image-frame), .hero-art.record > img.detected-artwork { box-shadow: 0 0 0 2px rgba(0,0,0,.65), 0 0 18px 3px rgba(0,0,0,.75); }
   .np-overlay-slot { position: absolute; inset: 0; z-index: 2; pointer-events: none; }
   /* Artwork and lyrics side by side (desktop option): the stage fills the left half, the right half holds the title and the lyrics. */
@@ -444,7 +453,9 @@
     will-change: transform; }
   .hero-art.record > :global(.image-frame), .hero-art.record > img.detected-artwork { position: absolute; inset: 3%; width: 94%; height: 94%; border-radius: 50%; overflow: hidden; }
   .hero-art.record::after { content: ""; position: absolute; left: 50%; top: 50%; width: 5%; height: 5%; transform: translate(-50%, -50%); border-radius: 50%; background: #0e0e10; box-shadow: 0 0 0 2px #0008, inset 0 0 3px #000; }
-  .hero-art.record.label-cover > :global(.image-frame), .hero-art.record.label-cover > img.detected-artwork { filter: brightness(.34) saturate(.6) blur(16px); }
+  .hero-art.record.label-cover:not(.soft-face) > :global(.image-frame), .hero-art.record.label-cover:not(.soft-face) > img.detected-artwork { filter: brightness(.34) saturate(.6) blur(16px); }
+  .hero-art.record.label-cover.soft-face > :global(.image-frame), .hero-art.record.label-cover.soft-face > img.detected-artwork { opacity: 0; }
+  .record-face { position: absolute; inset: 3%; border-radius: 50%; background-size: 100% 100%; box-shadow: inset 0 0 32px 8px rgba(0,0,0,.7); /* the soft dark edge the blurred frame had */ }
   .record-label { position: absolute; left: 50%; top: 50%; width: 42%; height: 42%; transform: translate(-50%, -50%); border-radius: 50%; background-size: cover; background-position: 50% 50%; box-shadow: 0 0 0 2px rgba(0,0,0,.7), 0 0 0 5px rgba(255,255,255,.08); }
   /* No spindle hole over a station logo or generated label text. */
   .hero-art.record:has(:global(.logo-frame))::after, .hero-art.record:has(:global(img.generated-cover))::after { display: none; }
