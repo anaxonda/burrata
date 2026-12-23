@@ -472,7 +472,14 @@ fn scrub_history_tombstones(conn: &Connection) -> Result<()> {
     // Bound reads too, using the (kind,key) primary key. Wrap to catch
     // profiles reopened by an older version between maintenance passes.
     const CURSOR: &str = "history-scrub-after";
+    // One full pass a day: this runs after every exchange, and starting over each
+    // time read and wrote the database every 30 seconds for as long as it was open.
+    const DONE: &str = "history-scrub-day";
+    let today = (chrono::Utc::now().timestamp() / 86_400).to_string();
     let after = meta_get(conn, CURSOR)?.unwrap_or_default();
+    if after.is_empty() && meta_get(conn, DONE)?.as_deref() == Some(today.as_str()) {
+        return Ok(());
+    }
     let end: Option<String> = conn
         .query_row(
             "SELECT max(key) FROM (SELECT key FROM sync_records
@@ -490,7 +497,9 @@ fn scrub_history_tombstones(conn: &Connection) -> Result<()> {
         .map_err(err)?;
         meta_set(conn, CURSOR, &end)?;
     } else if !after.is_empty() {
+        // Only a pass that saw records counts: an empty history has nothing to write.
         meta_set(conn, CURSOR, "")?;
+        meta_set(conn, DONE, &today)?;
     }
     Ok(())
 }
@@ -10318,6 +10327,20 @@ mod tests {
         assert_eq!(remaining(), 1);
         a.sync_compact().unwrap();
         assert_eq!(remaining(), 0);
+
+        // Once the pass is complete, further exchanges that day write nothing.
+        a.sync_compact().unwrap();
+        let writes = || {
+            a.lock_connection()
+                .unwrap()
+                .query_row("SELECT total_changes()", [], |r| r.get::<_, i64>(0))
+                .unwrap()
+        };
+        let before = writes();
+        for _ in 0..3 {
+            a.sync_compact().unwrap();
+        }
+        assert_eq!(writes(), before);
     }
 
     #[test]
