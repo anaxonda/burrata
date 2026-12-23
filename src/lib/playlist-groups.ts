@@ -52,7 +52,7 @@ export const KNOWN_PLAYLIST_SOURCES = [
   { id: "beatport", label: "Beatport", mark: "B" },
   { id: "traxsource", label: "Traxsource", mark: "T" },
   { id: "spotify", label: "Spotify", mark: "S" },
-  { id: "youtube", label: "YouTube", mark: "▶" },
+  { id: "youtube", label: "YouTube", mark: "▶︎" },
   { id: "shazam", label: "Shazam", mark: "Z" },
   { id: "lastfm", label: "Last.fm", mark: "L" },
   { id: "bandcamp", label: "Bandcamp", mark: "b" },

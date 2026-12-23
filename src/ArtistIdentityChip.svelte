@@ -13,7 +13,7 @@
 </script>
 
 <span class="chip">
-  {#if href}<a {href} target="_blank" rel="noreferrer">{label} ↗</a>{:else}<span>{label}</span>{/if}
+  {#if href}<a {href} target="_blank" rel="noreferrer">{label} ↗︎</a>{:else}<span>{label}</span>{/if}
   {#if action || onClear}
     <details use:dismissDetails>
       <summary aria-label={`Actions for ${label}`}><MenuIcon name="more" /></summary>

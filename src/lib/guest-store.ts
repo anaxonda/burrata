@@ -124,16 +124,22 @@ export async function downloadToThisDevice(
   deps: {
     sign: (trackId: string) => Promise<{ downloadUrl: string }>;
     save?: (url: string) => void;
+    /** Safari asks for a file its own apps can play (`format=safari`). */
+    safari?: boolean;
   },
 ): Promise<void> {
-  const { downloadUrl } = await deps.sign(trackId);
+  let { downloadUrl } = await deps.sign(trackId);
+  if (deps.safari) downloadUrl += `${downloadUrl.includes("?") ? "&" : "?"}format=safari`;
   (deps.save ?? saveViaAnchor)(downloadUrl);
 }
 
 function saveViaAnchor(url: string): void {
   const anchor = document.createElement("a");
   anchor.href = url;
-  // The response carries Content-Disposition: attachment, which names the file.
+  // The response carries Content-Disposition: attachment, which names the file. `download` also
+  // keeps an error response from replacing the app, and asks Safari to save rather than open audio.
+  // A same-window link needs no user gesture, so clicking it after the signature is fine.
+  anchor.download = "";
   anchor.rel = "noopener";
   anchor.style.display = "none";
   document.body.append(anchor);

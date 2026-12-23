@@ -22,16 +22,16 @@
     <h2>Charts</h2><p>Choose a region and import its latest chart. Top 200 imports directly; other charts may require capture in the companion browser.</p>
     <div class="controls"><label>Region<select aria-label="Shazam region" bind:value={region}>{#each countries as [value,name]}<option {value}>{name}</option>{/each}</select></label>
     <label>Chart<select aria-label="Shazam chart" bind:value={chartType}><option value="top-200">Top 200</option><option value="viral">Viral</option><option value="genre">Genre charts</option></select></label>{#if chartType === "genre"}<label>Genre<select aria-label="Shazam genre" bind:value={shazamGenre}>{#each shazamGenres as [value,name]}<option {value}>{name}</option>{/each}</select></label>{/if}</div>
-    <div class="actions"><button class="primary" disabled={importing} onclick={()=>void importUrl(shazamUrl)}>{importing?'Importing…':'Import chart'}</button><button onclick={()=>onOpen(shazamUrl)}>Open in browser ↗</button></div>
+    <div class="actions"><button class="primary" disabled={importing} onclick={()=>void importUrl(shazamUrl)}>{importing?'Importing…':'Import chart'}</button><button onclick={()=>onOpen(shazamUrl)}>Open in browser ↗︎</button></div>
   {:else if provider === 'lastfm'}
     <h2>Top tracks</h2><p>Import popular tracks globally, by genre or from a Last.fm profile.</p>
     <button class="primary" disabled={importing} onclick={()=>void importUrl('https://www.last.fm/charts')}>Import global top tracks</button>
-    <div class="preset-block"><label>Genre / tag<select aria-label="Last.fm genre" bind:value={tag}>{#each tags as value}<option {value}>{label(value)}</option>{/each}</select></label><div class="actions"><button disabled={importing} onclick={()=>void importUrl(tagUrl)}>Import genre tracks</button><button onclick={()=>onOpen(tagUrl)}>Open in browser ↗</button></div></div>
+    <div class="preset-block"><label>Genre / tag<select aria-label="Last.fm genre" bind:value={tag}>{#each tags as value}<option {value}>{label(value)}</option>{/each}</select></label><div class="actions"><button disabled={importing} onclick={()=>void importUrl(tagUrl)}>Import genre tracks</button><button onclick={()=>onOpen(tagUrl)}>Open in browser ↗︎</button></div></div>
     <details class="preset-block"><summary>Profile top tracks</summary><div class="controls"><label>Username<input aria-label="Last.fm username" bind:value={username} onchange={rememberUsername} placeholder="Your Last.fm username" autocomplete="off" /></label><label>Period<select aria-label="Last.fm period" bind:value={period}>{#each periods as [value,name]}<option {value}>{name}</option>{/each}</select></label></div><button disabled={importing || !username.trim() || !/^[a-zA-Z0-9_-]+$/.test(username.trim())} onclick={()=>void importUrl(userUrl)}>Import profile top tracks</button></details>
   {:else if provider === 'bandcamp'}
     <h2>Discover albums</h2><p>Browse a genre in your browser, choose an album, then use the Burrata companion to import its tracklist. Saved albums appear under Bandcamp.</p>
-    <div class="genre-grid">{#each bandcampGenres as [genre,name]}<button onclick={()=>onOpen(`https://bandcamp.com/discover/${genre}`)}>{name} <span aria-hidden="true">↗</span></button>{/each}</div>
-    <button class="browse-all" onclick={()=>onOpen('https://bandcamp.com/discover')}>Browse all Bandcamp music ↗</button>
+    <div class="genre-grid">{#each bandcampGenres as [genre,name]}<button onclick={()=>onOpen(`https://bandcamp.com/discover/${genre}`)}>{name} <span aria-hidden="true">↗︎</span></button>{/each}</div>
+    <button class="browse-all" onclick={()=>onOpen('https://bandcamp.com/discover')}>Browse all Bandcamp music ↗︎</button>
   {/if}
 </section>
 <style>

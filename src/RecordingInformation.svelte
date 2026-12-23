@@ -183,10 +183,10 @@
     {/each}
     {#if contextPending}<p role="status">Looking up context…</p>{/if}
     {#if contextError}<p role="alert">{contextError}</p>{/if}
-    {#if contextAnswer}<div class="context-result"><small class="context-badge">{contextSources.length ? "AI summary · web sources" : "AI-generated · unverified"}</small><strong>{contextAnswerLabel}</strong><p>{contextAnswer}</p>{#if contextSources.length}<nav class="context-sources" aria-label="AI context sources">{#each contextSources as source,index}<a href={source.url} target="_blank" rel="noopener noreferrer" onclick={event=>void openSourcePage(event,source.url)}>{index+1}. {source.title} ↗</a>{/each}</nav>{/if}<button class="context-clear" onclick={clearContext}>Clear answer</button></div>{/if}
+    {#if contextAnswer}<div class="context-result"><small class="context-badge">{contextSources.length ? "AI summary · web sources" : "AI-generated · unverified"}</small><strong>{contextAnswerLabel}</strong><p>{contextAnswer}</p>{#if contextSources.length}<nav class="context-sources" aria-label="AI context sources">{#each contextSources as source,index}<a href={source.url} target="_blank" rel="noopener noreferrer" onclick={event=>void openSourcePage(event,source.url)}>{index+1}. {source.title} ↗︎</a>{/each}</nav>{/if}<button class="context-clear" onclick={clearContext}>Clear answer</button></div>{/if}
   </section>{/if}
   {#if showSourceDetails && (pageLinks.length || Object.keys(imported).length)}<details><summary>Imported source information</summary>
-    <nav aria-label="Original source pages">{#each pageLinks as item}<a href={String(item.url)} target="_blank" rel="noopener noreferrer" onclick={event=>void openSourcePage(event,String(item.url))}>{item.label} ↗</a>{/each}</nav>
+    <nav aria-label="Original source pages">{#each pageLinks as item}<a href={String(item.url)} target="_blank" rel="noopener noreferrer" onclick={event=>void openSourcePage(event,String(item.url))}>{item.label} ↗︎</a>{/each}</nav>
     {#if imported.albumArtist}<p>Album artist: {String(imported.albumArtist)}</p>{/if}
     {#if imported.location}<p>{String(imported.location)}</p>{/if}
     {#if imported.description}<p>{String(imported.description)}</p>{/if}

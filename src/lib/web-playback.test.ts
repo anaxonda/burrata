@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import type { NativePlaybackSnapshot, Track } from "./types";
-import { BUSY_RETRY_MS, HOST_BUSY_TEXT, WebPlaybackBackend, webBeatKey, watchWebBeats, wantsAac, type WebPlaybackDeps } from "./web-playback";
+import { BUSY_RETRY_MS, HOST_BUSY_TEXT, WebPlaybackBackend, playsOpus, webBeatKey, watchWebBeats, wantsAac, type WebPlaybackDeps } from "./web-playback";
 
 class FakeAudio {
   src = "";
@@ -25,7 +25,7 @@ class FakeAudio {
 const track = (id: string, extra: Partial<Track> = {}): Track =>
   ({ id, provider: "local", providerId: id, sourceUrl: id, title: `Title ${id}`, artist: "Artist", favorite: false, provenance: null, durationSeconds: 100, ...extra }) as Track;
 
-function setup(options: { stationDetails?: WebPlaybackDeps["stationDetails"]; transcoded?: boolean; mediaSession?: unknown; onPlayed?: WebPlaybackDeps["onPlayed"]; preferAac?: boolean } = {}) {
+function setup(options: { stationDetails?: WebPlaybackDeps["stationDetails"]; transcoded?: boolean; mediaSession?: unknown; onPlayed?: WebPlaybackDeps["onPlayed"]; preferAac?: boolean; nativeOpus?: boolean; mimeType?: string; getStatus?: number } = {}) {
   const audios: FakeAudio[] = [];
   const fetchCalls: string[] = [];
   const signStream = vi.fn(async (id: string) => ({ url: `/v1/stream/${id}?dev=d&exp=1&sig=s`, downloadUrl: `/v1/stream/${id}/download?dev=d`, expiresInSeconds: 3600 }));
@@ -34,11 +34,12 @@ function setup(options: { stationDetails?: WebPlaybackDeps["stationDetails"]; tr
     createAudio: () => { const audio = new FakeAudio(); audios.push(audio); return audio as unknown as HTMLAudioElement; },
     fetch: (async (url: string, init?: RequestInit) => {
       fetchCalls.push(`${init?.method} ${url}`);
-      return new Response(null, { status: 200, headers: { "accept-ranges": options.transcoded ? "none" : "bytes", "x-burrata-duration": "100", "content-type": "audio/flac" } });
+      return new Response(null, { status: init?.method ? 200 : options.getStatus ?? 200, headers: { "accept-ranges": options.transcoded ? "none" : "bytes", "x-burrata-duration": "100", "content-type": options.mimeType ?? "audio/flac" } });
     }) as unknown as typeof fetch,
     mediaSession: (options.mediaSession ?? null) as MediaSession | null,
     onPlayed: options.onPlayed,
     preferAac: options.preferAac,
+    nativeOpus: options.nativeOpus,
   });
   const states: NativePlaybackSnapshot[] = [];
   backend.on("native-playback-state", (payload) => states.push(payload as NativePlaybackSnapshot));
@@ -154,7 +155,7 @@ describe("WebPlaybackBackend", () => {
   it("asks for AAC when the browser cannot play Opus in WebM", async () => {
     const { backend, audios } = setup({ preferAac: true });
     await backend.command({ action: "play", tracks: [track("a")], index: 0 });
-    expect(audios[0].src).toContain("format=aac");
+    expect(audios[0].src).toContain("format=safari");
     expect(wantsAac("Mozilla/5.0 (Macintosh) AppleWebKit/605 Version/17 Safari/605")).toBe(true);
     expect(wantsAac("Mozilla/5.0 Chrome/120 Safari/537")).toBe(false);
     expect(wantsAac("Mozilla/5.0 (iPhone) AppleWebKit Version/17 Mobile Safari/604")).toBe(true);
@@ -324,6 +325,71 @@ describe("WebPlaybackBackend", () => {
     await allBad.command({ action: "play", tracks: [track("bad"), track("worse")], index: 0 });
     expect(allBad.snapshot()).toMatchObject({ status: "failed", paused: true });
     expect(allBad.snapshot().playerMessage).toMatch(/no playable source/);
+  });
+
+  it("asks a Safari that plays Opus for it, and for AAC once when a song does not start", async () => {
+    const { backend, audios, signStream } = setup({ preferAac: true, nativeOpus: true, mimeType: "audio/webm", getStatus: 502 });
+    await backend.command({ action: "play", tracks: [track("a"), track("b")], index: 0 });
+    expect(audios[0].src).toContain("format=safari-opus");
+    expect(signStream).toHaveBeenCalledWith("a", { probe: true, format: "safari-opus" });
+    audios[0].fire("error");
+    await settle();
+    expect(backend.snapshot()).toMatchObject({ trackId: "a", status: "playing" });
+    expect(audios[0].src).toMatch(/\/v1\/stream\/a.*format=safari$/);
+    // AAC failing too is an ordinary failure: on to the next song, which gets its own try with Opus.
+    audios[0].fire("error");
+    await settle();
+    expect(backend.snapshot().trackId).toBe("b");
+    expect(backend.diagnostics().src).toContain("format=safari-opus");
+  });
+
+  it("takes a browser at its word only when it is sure about both Opus containers", () => {
+    expect(playsOpus({ canPlayType: () => "probably" })).toBe(true);
+    expect(playsOpus({ canPlayType: (type) => type.startsWith("audio/webm") ? "probably" : "" })).toBe(false);
+    expect(playsOpus({ canPlayType: () => "maybe" })).toBe(false);
+    expect(playsOpus(null)).toBe(false);
+  });
+
+  it("stops after three failures in a row instead of racing through the queue", async () => {
+    const { backend, signStream } = setup();
+    signStream.mockResolvedValue({ url: "/s", downloadUrl: "/d", expiresInSeconds: 3600, probeError: { status: 404 } } as never);
+    await backend.command({ action: "play", tracks: ["a", "b", "c", "d", "e", "f"].map((id) => track(id)), index: 0 });
+    expect(signStream).toHaveBeenCalledTimes(3);
+    expect(backend.snapshot()).toMatchObject({ status: "failed", paused: true, trackId: "c", playerMessage: "This track has no playable source." });
+    // The next press gets its own three tries.
+    await backend.command({ action: "next" });
+    expect(signStream).toHaveBeenCalledTimes(6);
+    expect(backend.snapshot()).toMatchObject({ status: "failed", paused: true, trackId: "f" });
+  });
+
+  it.each(["pause", "stop"] as const)("a %s while failing tracks are being skipped ends the skipping", async (action) => {
+    const { backend, signStream, audios } = setup();
+    let answer!: () => void;
+    signStream.mockImplementation((id: string) => id === "a"
+      ? Promise.reject(new Error("broken"))
+      : new Promise((resolve) => { answer = () => resolve({ url: `/s/${id}`, downloadUrl: "/d", expiresInSeconds: 3600 }); }));
+    const playing = backend.command({ action: "play", tracks: [track("a"), track("b"), track("c")], index: 0 });
+    await settle();
+    expect(backend.snapshot()).toMatchObject({ trackId: "b", status: "resolving" });
+    await backend.command({ action });
+    answer();
+    await playing;
+    await settle();
+    expect(backend.snapshot()).toMatchObject({ trackId: "b", paused: true, status: action === "stop" ? "idle" : "paused" });
+    expect(audios.every((audio) => audio.paused)).toBe(true);
+    // A pause only preloads the following track; a stop asks for nothing more.
+    expect(signStream).toHaveBeenCalledTimes(action === "stop" ? 2 : 3);
+  });
+
+  it("does not skip on when a paused track fails", async () => {
+    const { backend, audios, signStream } = setup();
+    await backend.command({ action: "play", tracks: [track("a"), track("b")], index: 0 });
+    signStream.mockClear();
+    await backend.command({ action: "pause" });
+    audios[0].fire("error");
+    await settle();
+    expect(backend.snapshot()).toMatchObject({ trackId: "a", paused: true, status: "failed" });
+    expect(signStream).not.toHaveBeenCalled();
   });
 
   it("sets MediaSession metadata and routes lock-screen actions to the player", async () => {

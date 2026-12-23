@@ -2437,7 +2437,7 @@
     </div>
     {#if trackControlsApplicable && searchSelectionMode && onPlaylistTracks && loadedSearchTrackRows.length}
       <div class="search-playlist-selection" role="group" aria-label="Search track selection">
-        <SelectionBar count={selectedSearchTracks.length} hint={`${loadedSearchTrackRows.length} tracks loaded`} actions={searchSelectionActions} onCancel={cancelSearchTrackSelection} />
+        <SelectionBar compact={phone} count={selectedSearchTracks.length} hint={`${loadedSearchTrackRows.length} tracks loaded`} actions={searchSelectionActions} onCancel={cancelSearchTrackSelection} />
       </div>
     {/if}
   {/if}
@@ -2515,7 +2515,7 @@
                 {#if !phoneRowKind && row.kind === "album"}{@const release = rowAlbum(row)}{#if release && albumOwnership.label(release.sourceUrl)}<small>{albumOwnership.label(release.sourceUrl)}</small>{/if}{/if}
                 {#if !track && !phoneRowKind && (row.subtitle || mergedMode || phone)}<p class="subtitle">{#if row.kind === "album" && rowAlbum(row)?.credits.length}{#each rowAlbum(row)!.credits as credit, index}{#if index}, {/if}{#if credit.artist}<button class="artist-credit entity-link" onclick={() => onArtist(credit.artist!, credit.name)}>{credit.name}</button>{:else}<button class="artist-credit entity-link" onclick={() => void openArtistByName(credit.name)}>{credit.name}</button>{/if}{/each}{(mergedMode || phone) ? ` · ${providerName}` : ""}{:else if row.kind === "album" && row.subtitle}<button class="artist-credit entity-link" onclick={() => void openArtistByName(row.subtitle!)}>{row.subtitle}</button>{(mergedMode || phone) ? ` · ${providerName}` : ""}{:else}{#if mergedMode && row.kind === "artist" && alternatives.length > 1}{@const providers = [...new Set(alternatives.map(item => item.sourceId))]}{row.subtitle ? `${row.subtitle} · ` : ""}<span class="artist-source-icons">{#each providers as provider (provider)}<span title={sourceName(provider)}><ProviderLogo provider={provider === "youtube-music" ? "youtube" : provider} size={14} /></span>{/each}</span> {alternatives.length} sources{:else}{[row.subtitle, (mergedMode || phone) ? providerName : null].filter(Boolean).join(" · ")}{/if}{/if}</p>{/if}
                 {#if !track && !phoneRowKind && dateLabel}<p class="subtitle">{dateLabel}</p>{/if}
-                {#if bandcampAliasUrl(row)}<a href={bandcampAliasUrl(row)} target="_blank" rel="noreferrer">Open Bandcamp source ↗</a>{/if}
+                {#if bandcampAliasUrl(row)}<a href={bandcampAliasUrl(row)} target="_blank" rel="noreferrer">Open Bandcamp source ↗︎</a>{/if}
                 {#if track}
                   {#if onPlaylistTracks && searchSelectionMode}<label class="search-track-select"><input type="checkbox" aria-label={`Select ${track.title} for playlist`} checked={isSearchTrackSelected(row)} onchange={() => toggleSelectedSearchTrack(row)} />Select</label>{/if}
                   <div class="compact-track"><TrackList queueOnly={guest} showNotes={!guest} {showProviderCounts} showLibraryStatus libraryMembership={searchLibraryMembership} showUpcomingAvailability={searchMode === "online" && row.sourceId === "youtube"} tracks={[track]} videoDescription={row.sourceId === "youtube" && row.kind === "video" ? boundedDescription((row.data as { description?: unknown } | null)?.description) : null} presentation="playlist" fixedRowHeight={searchTrackHeight} position={() => rows.slice(0, _index + 1).filter(item => item.track).length} listLabel={`${providerName} track result`} onPlay={guest || isUndownloadedSoulseek(track, row.sourceId) ? undefined : () => playSearchResult(track, row.sourceId, row)} onDownload={guest ? undefined : onDownload} onFavorite={guest ? undefined : onFavorite} onNext={onNext ? (item) => onNext(queueSearchTrack(item, row)) : undefined} onQueue={onQueue ? (item) => onQueue(queueSearchTrack(item, row)) : undefined} onArtist={guest ? undefined : onArtistTrack} onAlbum={onTrackAlbum && !guest ? (item) => onTrackAlbum(item, searchMode === "library" && row.sourceId === "library") : undefined} onContext={onContext && !guest ? (item, event) => openResultActions(item, row, event) : undefined} onInfo={guest ? undefined : () => { expanded = { ...expanded, [identity(row)]: !expanded[identity(row)] }; }} meta={() => [providerName, playbackRow.sourceId !== row.sourceId ? `Play from ${sourceName(playbackRow.sourceId)}` : track.provider === "slskd" ? "Download to play" : null, searchMode === "online" ? dateLabel : track.releaseDate].filter(Boolean).join(" · ")} metaTail={() => track.durationSeconds ? `${Math.floor(track.durationSeconds / 60)}:${String(Math.floor(track.durationSeconds % 60)).padStart(2, "0")}` : null} playingTrack={playbackDisplayTrack(playingTrack, playingTrackId, track, alternatives)} bufferingTrack={playbackDisplayTrack(bufferingTrack, bufferingTrackId, track, alternatives)} {playingTrackId} {bufferingTrackId} {paused} /></div>
@@ -2567,7 +2567,7 @@
                     <button class="details-toggle" aria-expanded={Boolean(expanded[identity(row)])} onclick={() => expanded = { ...expanded, [identity(row)]: !expanded[identity(row)] }}>{expanded[identity(row)] ? "Hide details" : "Details"}</button>
                     {#if expanded[identity(row)]}<p class="result-details">{details.join(" · ")}</p>{/if}
                   {/if}
-                  {#if row.url && row.kind !== "artist"}<a class="entity-link" href={row.url} target="_blank" rel="noreferrer">Open source ↗</a>{/if}
+                  {#if row.url && row.kind !== "artist"}<a class="entity-link" href={row.url} target="_blank" rel="noreferrer">Open source ↗︎</a>{/if}
                 {/if}
 
               </div>
@@ -2612,7 +2612,7 @@
                 {#if nonTrackAction(alternative)}
                   <button onclick={() => { openNonTrackResult(alternative, false); albumSourceMenu = null; }}>Open in {sourceName(alternative.sourceId)}</button>
                 {:else if alternative.url}
-                  <a href={alternative.url} target="_blank" rel="noreferrer">Open {sourceName(alternative.sourceId)} ↗</a>
+                  <a href={alternative.url} target="_blank" rel="noreferrer">Open {sourceName(alternative.sourceId)} ↗︎</a>
                 {/if}
                 {#if edition && onDownloadAlbum}
                   <button type="button" onclick={() => { albumSourceMenu = null; void onDownloadAlbum?.(edition); }}>Download from {sourceName(alternative.sourceId)}</button>
