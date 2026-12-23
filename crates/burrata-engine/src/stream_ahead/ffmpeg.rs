@@ -66,6 +66,32 @@ fn start_with(
     })
 }
 
+/// How long the server may send nothing, and how long the whole pass may take.
+const STALL_LIMIT: Duration = Duration::from_secs(15);
+const DECODE_LIMIT: Duration = Duration::from_secs(180);
+
+impl Owner {
+    fn stall_limit(&self) -> Duration {
+        #[cfg(test)]
+        if let Some(limit) = self.demand.stall_limit {
+            return limit;
+        }
+        STALL_LIMIT
+    }
+}
+
+/// `Owner::wait` holds this whole thread while playback is paused, and a plain
+/// timeout would count that. Count polled seconds instead: any hold adds one.
+async fn within<T>(limit: Duration, work: impl std::future::Future<Output = T>) -> Result<T, ()> {
+    tokio::pin!(work);
+    for _ in 0..limit.as_secs() {
+        if let Ok(done) = tokio::time::timeout(Duration::from_secs(1), &mut work).await {
+            return Ok(done);
+        }
+    }
+    Err(())
+}
+
 async fn feed(
     source: &AudioSource,
     length: u64,
@@ -79,16 +105,19 @@ async fn feed(
         let data = tokio::fs::read(path).await.map_err(|_| ())?;
         http::Response::from(axum::http::Response::new(data))
     } else {
-        request_media(source).await?
+        request_media(source, owner).await?
     };
     #[cfg(not(test))]
-    let response = request_media(source).await?;
+    let response = request_media(source, owner).await?;
     let mut response = response;
     if response.status() != http::StatusCode::OK || response.content_length() != Some(length) {
         return Err(());
     }
     let mut remaining = length;
-    while let Some(bytes) = response.chunk().await.map_err(|_| ())? {
+    while let Some(bytes) = within(owner.stall_limit(), response.chunk())
+        .await?
+        .map_err(|_| ())?
+    {
         if !owner.wait() {
             return Err(());
         }
@@ -184,13 +213,12 @@ async fn decode_stream(
     // Poll retirement even if the network or the child stalls. Dropping both
     // pipe futures closes the descriptors before the child is reaped.
     let success = tokio::select! {
-        result=async {
+        result=within(DECODE_LIMIT, async {
             tokio::try_join!(feed(source,length,input,owner,hash,#[cfg(test)] fixture),read)?;
             child.wait().await.map_err(|_|()).map(|s|s.success())
-        } => result.unwrap_or(false),
+        }) => matches!(result, Ok(Ok(true))),
         _=async {
-            let start=Instant::now();
-            while start.elapsed()<Duration::from_secs(180) && owner.wait(){tokio::time::sleep(POLL).await;}
+            while owner.wait(){tokio::time::sleep(POLL).await;}
         }=>false,
     };
     if !success {
@@ -200,12 +228,10 @@ async fn decode_stream(
     owner.wait().then_some(())
 }
 
-async fn request_media(source: &AudioSource) -> Result<http::Response, ()> {
+async fn request_media(source: &AudioSource, owner: &Owner) -> Result<http::Response, ()> {
     let mut builder = http::Client::builder()
         .redirect(http::redirect::Policy::none())
-        .retry(http::retry::never())
-        .connect_timeout(Duration::from_secs(10))
-        .read_timeout(Duration::from_secs(15));
+        .retry(http::retry::never());
     if source.input.starts_with("http://") {
         builder = builder.no_proxy();
     }
@@ -223,7 +249,117 @@ async fn request_media(source: &AudioSource) -> Result<http::Response, ()> {
     if source.input.starts_with("http://") {
         request = request.header("x-burrata-stream-analysis", "1");
     }
-    request.send().await.map_err(|_| ())
+    within(owner.stall_limit(), request.send())
+        .await?
+        .map_err(|_| ())
+}
+
+#[cfg(test)]
+#[tokio::test]
+async fn a_held_thread_does_not_use_up_a_time_limit() {
+    let limit = Duration::from_secs(2);
+    assert!(within(limit, std::future::pending::<()>()).await.is_err());
+    let (tx, rx) = tokio::sync::oneshot::channel();
+    let held = async {
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        thread::sleep(limit * 2); // As Owner::wait does during a pause.
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        tx.send(7).unwrap();
+    };
+    assert_eq!(tokio::join!(within(limit, rx), held).0, Ok(Ok(7)));
+}
+
+/// The server sends half the song and the rest only after a pause that is
+/// longer than the time limit for a silent server.
+#[cfg(all(test, target_os = "linux"))]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_long_pause_keeps_the_look_ahead() {
+    use crate::native_output::{AudioSourceDecodePolicy, AudioSourceDecoderHint, DecoderSession};
+    let media = std::process::Command::new("ffmpeg")
+        .args(["-v", "error", "-f", "lavfi", "-i"])
+        .arg("sine=frequency=440:duration=12")
+        .args(["-c:a", "libopus", "-f", "webm", "pipe:1"])
+        .output()
+        .unwrap()
+        .stdout;
+    let length = media.len();
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let (half, half_sent) = tokio::sync::oneshot::channel();
+    let (resume, resumed) = tokio::sync::oneshot::channel::<()>();
+    let server = tokio::spawn(async move {
+        let (mut socket, _) = listener.accept().await.unwrap();
+        let mut head = Vec::new();
+        while !head.ends_with(b"\r\n\r\n") {
+            head.push(socket.read_u8().await.unwrap());
+        }
+        let head =
+            format!("HTTP/1.1 200 OK\r\nContent-Length: {length}\r\nConnection: close\r\n\r\n");
+        socket.write_all(head.as_bytes()).await.unwrap();
+        socket.write_all(&media[..length / 2]).await.unwrap();
+        half.send(()).unwrap();
+        resumed.await.unwrap();
+        socket.write_all(&media[length / 2..]).await.unwrap();
+    });
+    let source = AudioSource {
+        input: format!("http://{addr}/jellyfin-audio/{}", "a".repeat(32)),
+        headers: vec![],
+        ffmpeg: "ffmpeg".into(),
+        cenc: None,
+        decoder_hint: Some(AudioSourceDecoderHint {
+            mime_type: Some("audio/webm".into()),
+            codec: None,
+            duration_seconds: Some(12.),
+            content_length: Some(length as u64),
+            has_video: false,
+            decode_policy: AudioSourceDecodePolicy::Automatic,
+            decoder_fingerprint: None,
+        }),
+    };
+    let id = "b".repeat(64);
+    let slots = Slots::default();
+    slots.register(
+        7,
+        &id,
+        AnalysisResource::Stream {
+            recording_id: "fixture".into(),
+            provider: "jellyfin".into(),
+            source_identity_sha256: stream_source_identity_digest("jellyfin", &id).unwrap(),
+            audio_variant_sha256: None,
+        },
+        12.,
+        Weak::new(),
+        None,
+    );
+    let session = Arc::new(DecoderSession::default());
+    let cancel = Arc::new(AtomicBool::new(false));
+    session.bind(&cancel);
+    session.set_ahead_reserve(Arc::new(|| (500, 0, 0)));
+    slots.bind_session(7, &session);
+    let worker = start_with(
+        slots.pending(7).unwrap(),
+        cancel.clone(),
+        Arc::new(|| (500, 0, 0)),
+        source,
+        Arc::new(Demand {
+            always: true,
+            stall_limit: Some(Duration::from_secs(2)),
+            ..Default::default()
+        }),
+        None,
+    )
+    .unwrap();
+    half_sent.await.unwrap();
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    session.set_paused(true);
+    tokio::time::sleep(Duration::from_secs(5)).await;
+    session.set_paused(false);
+    resume.send(()).unwrap();
+    tokio::task::spawn_blocking(move || worker.join().unwrap())
+        .await
+        .unwrap();
+    server.await.unwrap();
+    assert!(slots.preview(7, 12.).is_some_and(|p| p.complete));
 }
 
 #[cfg(all(test, target_os = "linux"))]

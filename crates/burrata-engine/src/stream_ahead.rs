@@ -9,7 +9,7 @@ use std::{
     fs::File,
     io::{self, BufReader, Read, Seek, SeekFrom},
     sync::{
-        atomic::{AtomicBool, AtomicU64, Ordering},
+        atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering},
         Arc, Condvar, Mutex, OnceLock, Weak,
     },
     thread,
@@ -35,6 +35,8 @@ pub struct Demand {
     idle_limit: Option<Duration>,
     #[cfg(test)]
     refill_limit: Option<Duration>,
+    #[cfg(test)]
+    stall_limit: Option<Duration>,
     #[cfg(test)]
     wakes: AtomicU64,
 }
@@ -92,6 +94,16 @@ impl Demand {
             }
         }
     }
+    /// The highest level that an open beat view of this generation asks for.
+    fn beat_level(&self, generation: u64) -> Option<usize> {
+        let now = Instant::now();
+        let leases = self.leases.lock().unwrap_or_else(|e| e.into_inner());
+        leases
+            .iter()
+            .filter(|(_, expiry)| **expiry > now)
+            .filter_map(|(id, _)| beat_level(id, generation))
+            .max()
+    }
     pub fn active(&self, now: Instant) -> bool {
         self.always
             || self
@@ -118,15 +130,30 @@ pub fn demand() -> &'static Arc<Demand> {
     })
 }
 
-/// Reuse the per-client visibility heartbeat, with an explicit generation
-/// and mode so ordinary waveform consumers cannot start inference.
+/// What an open beat view asks for: `LIGHT`, or the model's frames of context.
+const LIGHT: usize = 1;
+const BEST: usize = 1000;
+
+/// Beat views put the playing generation and the mode in their client id, so
+/// ordinary waveform consumers cannot start inference. App.svelte builds it:
+/// `beats-<generation>-<mode>-<client>`.
+fn beat_level(id: &str, generation: u64) -> Option<usize> {
+    use burrata_core::models::BeatDetectionMode::{Accurate, Balanced};
+    let (owner, rest) = id.strip_prefix("beats-")?.split_once('-')?;
+    if owner.parse() != Ok(generation) {
+        return None;
+    }
+    match rest.split('-').next()? {
+        "light" => Some(LIGHT),
+        "balanced" => Balanced.model_context(),
+        "accurate" => Accurate.model_context(),
+        _ => None,
+    }
+}
+
+/// A beat view of this generation that uses the model is open.
 pub(crate) fn beat_visible(generation: u64) -> bool {
-    let prefix = format!("beats-{generation}-accurate-");
-    demand().leases.lock().is_ok_and(|leases| {
-        leases
-            .iter()
-            .any(|(id, expiry)| id.starts_with(&prefix) && *expiry > Instant::now())
-    })
+    demand().beat_level(generation) > Some(LIGHT)
 }
 
 /// Record that `client` does (or no longer does) show a waveform or beat view.
@@ -148,6 +175,11 @@ pub(crate) struct Job {
     wake: OnceLock<Weak<Demand>>,
     source_id: String,
     generation: AtomicU64,
+    /// When a seek last changed the generation.
+    rebound: Mutex<Option<Instant>>,
+    /// Highest beat level already tried, whatever came of it. A view must ask
+    /// for more to start another pass over the song.
+    attempted: AtomicUsize,
     session: OnceLock<Weak<crate::native_output::DecoderSession>>,
     duration: f64,
     resource: AnalysisResource,
@@ -203,12 +235,17 @@ impl Slots {
                 complete: true,
             })
         });
+        let attempted = cached
+            .and_then(|r| r.beat_grid.as_ref())
+            .map_or(0, |g| g.model_frames().unwrap_or(LIGHT));
         slots.push(Arc::new(Job {
             remote_started: AtomicBool::new(false),
             unavailable: AtomicBool::new(false),
             wake: Default::default(),
             source_id: source_id.to_owned(),
             generation: AtomicU64::new(generation),
+            rebound: Mutex::new(None),
+            attempted: AtomicUsize::new(attempted),
             session: OnceLock::new(),
             duration,
             resource,
@@ -227,7 +264,9 @@ impl Slots {
         let weak = Arc::downgrade(session);
         for job in slots.iter() {
             if job.session.get().is_some_and(|old| old.ptr_eq(&weak)) {
-                job.generation.store(generation, Ordering::Relaxed);
+                if job.generation.swap(generation, Ordering::Relaxed) != generation {
+                    *job.rebound.lock().unwrap_or_else(|e| e.into_inner()) = Some(Instant::now());
+                }
                 return;
             }
             if job.generation.load(Ordering::Relaxed) == generation {
@@ -337,6 +376,8 @@ const POLL: Duration = Duration::from_millis(10);
 /// gives up. Paused time does not count: the queue cannot refill then.
 const REFILL_LIMIT: Duration = Duration::from_secs(30);
 const PAUSED_POLL: Duration = Duration::from_millis(250);
+/// How long a view may take to renew its lease under a seek's new generation.
+const LEASE_HANDOVER: Duration = Duration::from_secs(3);
 
 #[derive(Default)]
 struct Gate {
@@ -488,13 +529,13 @@ impl Owner {
     // With no capture there is no deadline. Demand changes and owner
     // retirement are the only reasons to wake up.
     fn await_view(&self, timeout: Option<Duration>) -> bool {
-        // A completed waveform needs a second decode only for a missing
-        // grid or a change of method. Never hold a Job across a wait.
-        let cached = if timeout.is_none() {
+        // A completed waveform needs a second decode only for a beat level
+        // not tried yet. Never hold a Job across a wait.
+        let attempted = if timeout.is_none() {
             self.job.upgrade().and_then(|job| {
                 let preview = job.preview.lock().ok()?;
-                let p = preview.as_ref().filter(|p| p.complete)?;
-                Some(p.beat_grid.is_some())
+                preview.as_ref().filter(|p| p.complete)?;
+                Some(job.attempted.load(Ordering::Relaxed))
             })
         } else {
             None
@@ -502,19 +543,16 @@ impl Owner {
         let mut leases = self.demand.leases.lock().unwrap_or_else(|e| e.into_inner());
         let start = Instant::now();
         while self.active() {
-            let prefix = cached.and_then(|light| {
-                self.job.upgrade().map(|j| {
-                    let generation = j.generation.load(Ordering::Relaxed);
-                    if light {
-                        format!("beats-{generation}-accurate-")
-                    } else {
-                        format!("beats-{generation}-")
-                    }
-                })
+            let beyond = attempted.and_then(|level| {
+                let job = self.job.upgrade()?;
+                Some((job.generation.load(Ordering::Relaxed), level))
             });
             if self.demand.always
                 || leases.iter().any(|(id, expiry)| {
-                    *expiry > Instant::now() && prefix.as_ref().is_none_or(|p| id.starts_with(p))
+                    *expiry > Instant::now()
+                        && beyond.is_none_or(|(generation, level)| {
+                            beat_level(id, generation) > Some(level)
+                        })
                 })
             {
                 return true;
@@ -540,7 +578,37 @@ impl Owner {
         false
     }
 
+    /// The level open beat views ask for. A seek changes the generation and
+    /// the view renews its lease a moment later, so allow for that gap.
+    fn beat_level(&self) -> Option<usize> {
+        loop {
+            let job = self.job.upgrade()?;
+            let level = self
+                .demand
+                .beat_level(job.generation.load(Ordering::Relaxed));
+            let moved = job
+                .rebound
+                .lock()
+                .is_ok_and(|at| at.is_some_and(|at| at.elapsed() < LEASE_HANDOVER));
+            drop(job);
+            if level.is_some() || !moved {
+                return level;
+            }
+            thread::sleep(POLL);
+        }
+    }
+
     fn wait(&self) -> bool {
+        self.wait_until_ready(true)
+    }
+
+    /// For the final analysis, which holds the shared song slot and the model:
+    /// a pause leaves playback nothing to protect, so finish instead of waiting.
+    fn wait_final(&self) -> bool {
+        self.wait_until_ready(false)
+    }
+
+    fn wait_until_ready(&self, hold_paused: bool) -> bool {
         {
             let gate = self.gate.lock().unwrap();
             if gate.reclaimed || gate.timed_out {
@@ -575,6 +643,9 @@ impl Owner {
                 continue;
             }
             if self.paused() {
+                if !hold_paused {
+                    return true;
+                }
                 start = Instant::now();
                 thread::sleep(PAUSED_POLL);
                 continue;
@@ -798,14 +869,19 @@ fn worker(
                 // Query physical memory on this low-priority worker, never
                 // while the decoder is registering a playback source.
                 let done = owner.job.upgrade().and_then(|j| {
-                    let limit = j.manager.upgrade().and_then(|m| m.model_context());
                     let slot = j.preview.lock().ok()?;
-                    let grid = slot.as_ref().filter(|p| p.complete)?.beat_grid.clone()?;
-                    Some((grid, limit.unwrap_or(1000)))
+                    Some(slot.as_ref().filter(|p| p.complete)?.beat_grid.clone())
                 });
-                if done.is_some_and(|(grid, limit)| crate::beat_detection::sufficient(&grid, limit))
-                {
-                    return;
+                if let (Some(grid), false) = (done, owner.demand.always) {
+                    let Some(level) = owner.beat_level() else {
+                        continue; // The view closed again.
+                    };
+                    if grid.is_some_and(|g| crate::beat_detection::sufficient(&g, level)) {
+                        if !owner.attempted(level) {
+                            return;
+                        }
+                        continue;
+                    }
                 }
                 owner.gate.lock().unwrap().reclaimed = false;
                 let worker = loop {
@@ -848,17 +924,6 @@ fn worker(
                 if !owner.active() {
                     return;
                 }
-                let record_has_grid = record.beat_grid.is_some();
-                let attempted_model = owner
-                    .job
-                    .upgrade()
-                    .is_some_and(|job| beat_visible(job.generation.load(Ordering::Relaxed)));
-                let attempted_light = owner.beat_grid_enabled()
-                    && !owner
-                        .job
-                        .upgrade()
-                        .and_then(|j| j.manager.upgrade())
-                        .is_some_and(|m| m.model_context().is_some());
                 if let Some(job) = owner.job.upgrade() {
                     if let Some(manager) = job.manager.upgrade() {
                         manager.complete_ahead(
@@ -875,18 +940,14 @@ fn worker(
                         });
                     }
                 }
-                // The local prefix can be reopened when a beat view appears
-                // later. Never issue a second remote request.
-                if (attempted_light || attempted_model) && !record_has_grid
-                    || owner.demand.always
-                    || owner.job.upgrade().is_none_or(|job| {
-                        job.remote_started.load(Ordering::Acquire)
-                            || job.preview.lock().map_or(true, |p| {
-                                p.as_ref().is_none_or(|p| {
-                                    p.beat_grid.as_ref().is_some_and(|g| g.accurate())
-                                })
-                            })
-                    })
+                // The local prefix can be reopened when a beat view asks for
+                // more later. Never issue a second remote request.
+                if owner.demand.always
+                    || !owner.attempted(0)
+                    || owner
+                        .job
+                        .upgrade()
+                        .is_none_or(|job| job.remote_started.load(Ordering::Acquire))
                 {
                     return;
                 }
@@ -896,6 +957,12 @@ fn worker(
 }
 
 impl Owner {
+    /// Record a tried beat level. False when no higher one is left to ask for.
+    fn attempted(&self, level: usize) -> bool {
+        self.job
+            .upgrade()
+            .is_some_and(|job| job.attempted.fetch_max(level, Ordering::Relaxed).max(level) < BEST)
+    }
     fn media_hash(&self) -> Option<sha2::Sha256> {
         let job = self.job.upgrade()?;
         if matches!(&job.resource,AnalysisResource::Stream{provider,..} if matches!(provider.as_str(),"jellyfin"|"subsonic"))
@@ -1060,9 +1127,14 @@ impl<'a> Progress<'a> {
     fn finish(mut self, rate: u32, hash: Option<sha2::Sha256>) -> Option<WholeTrackAnalysis> {
         let end = self.frames as f64 / rate as f64;
         self.capture.set_beat_grid(self.owner.beat_grid_enabled());
-        self.capture.model_context = beat_visible(self.generation)
-            .then(|| self.owner.job.upgrade()?.manager.upgrade()?.model_context())
-            .flatten();
+        let owner = self.owner;
+        let level = owner.beat_level();
+        let uses_model = owner
+            .job
+            .upgrade()
+            .and_then(|job| job.manager.upgrade())
+            .is_some_and(|m| m.model_context().is_some());
+        self.capture.model_context = level.filter(|level| uses_model && *level > LIGHT);
         // Recording metadata alone cannot prove identical timing. Only promote
         // measurements of a registered asset whose complete bytes match.
         let local = hash
@@ -1088,10 +1160,28 @@ impl<'a> Progress<'a> {
             self.capture.set_beat_grid(false);
             self.capture.model_context = None;
         }
+        // A view that closes stops the model. That pass does not count, so the
+        // view gets its beats when it opens again.
+        let closed = AtomicBool::new(false);
+        let light = owner.beat_grid_enabled();
         let mut record = self
             .capture
-            .finish_while(end, chrono::Utc::now().to_rfc3339(), || self.owner.wait())
+            .finish_with_view(
+                end,
+                chrono::Utc::now().to_rfc3339(),
+                || owner.wait_final(),
+                &|| {
+                    let open = owner.beat_level() > Some(LIGHT);
+                    if !open {
+                        closed.store(true, Ordering::Relaxed);
+                    }
+                    open
+                },
+            )
             .ok()?;
+        if !closed.load(Ordering::Relaxed) {
+            owner.attempted(level.unwrap_or(0).max(usize::from(light)));
+        }
         if let Some(local) = local {
             record.beat_grid = grid.or(record.beat_grid);
             record.bpm = local.bpm.or(record.bpm);
@@ -1610,6 +1700,142 @@ mod tests {
             assert!(Instant::now() < deadline);
             thread::sleep(POLL);
         }
+    }
+
+    #[test]
+    fn every_beat_level_is_read_from_the_id_the_ui_sends() {
+        let app = std::fs::read_to_string(
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../src/App.svelte"),
+        )
+        .unwrap();
+        let id = app.split_once("clientId: `beats-").unwrap().1;
+        let id = format!("beats-{}", id.split_once('`').unwrap().0);
+        for (mode, level) in [
+            ("off", None),
+            ("light", Some(LIGHT)),
+            ("balanced", Some(600)),
+            ("accurate", Some(1000)),
+        ] {
+            let id = id
+                .replace("${liveBpmGeneration}", "7")
+                .replace("${beatDetectionMode}", mode)
+                .replace("${beatClient}", "0f8fad5b-d9cb-46");
+            assert!(!id.contains('$') && id.len() <= 64, "{id}");
+            assert_eq!(beat_level(&id, 7), level, "{id}");
+            assert_eq!(beat_level(&id, 77), None);
+            let demand = Demand::default();
+            demand.set(&id, true, Instant::now());
+            demand.set("waveform", true, Instant::now());
+            assert_eq!(demand.beat_level(7), level);
+        }
+    }
+
+    #[test]
+    fn a_pass_without_the_wanted_grid_is_not_repeated() {
+        let slots = Slots::default();
+        // No manager, so every pass falls back to the light method.
+        slots.register(7, "fixture", resource(), 12., Weak::new(), None);
+        let mut file = tempfile::NamedTempFile::new().unwrap();
+        let wav = crate::native_output::tests::pcm_wav(44100, 1, 12);
+        file.write_all(&wav).unwrap();
+        let demand = Arc::new(Demand::default());
+        demand.set("beats-7-balanced-view", true, Instant::now());
+        let (tx, passes) = std::sync::mpsc::channel();
+        let worker = start_with(
+            slots.pending(7).unwrap(),
+            move || {
+                tx.send(()).unwrap();
+                file.reopen().ok()
+            },
+            Some(wav.len() as u64),
+            Arc::new(AtomicU64::new(wav.len() as u64)),
+            Arc::default(),
+            Arc::new(|| (500, 0, 0)),
+            demand.clone(),
+        )
+        .unwrap();
+        passes.recv_timeout(Duration::from_secs(60)).unwrap();
+        let deadline = Instant::now() + Duration::from_secs(60);
+        while !slots.preview(7, 12.).is_some_and(|p| p.complete) {
+            assert!(Instant::now() < deadline);
+            thread::sleep(POLL);
+        }
+        demand.set("beats-7-balanced-other", true, Instant::now());
+        assert!(passes.recv_timeout(Duration::from_secs(1)).is_err());
+        assert!(!worker.is_finished());
+        // A higher level gets one pass of its own, and nothing is above it.
+        demand.set("beats-7-accurate-view", true, Instant::now());
+        passes.recv_timeout(Duration::from_secs(60)).unwrap();
+        worker.join().unwrap();
+        assert!(passes.try_recv().is_err());
+    }
+
+    #[test]
+    fn a_seek_during_analysis_keeps_the_model_grid() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Arc::new(crate::open_test_store(&dir.path().join("library.sqlite")).unwrap());
+        let manager = ObservedAnalysis::new(store);
+        let slots = Slots::default();
+        slots.register(
+            7,
+            "fixture",
+            resource(),
+            12.,
+            Arc::downgrade(&manager),
+            None,
+        );
+        let session = Arc::new(crate::native_output::DecoderSession::default());
+        let cancel = Arc::new(AtomicBool::new(false));
+        session.bind(&cancel);
+        session.set_paused(true); // The final pass must not wait for this.
+        slots.bind_session(7, &session);
+        let demand = Arc::new(Demand::default());
+        demand.set("beats-7-balanced-view", true, Instant::now());
+        let owner = parked_owner(demand.clone(), &slots);
+        let job = owner.job.upgrade().unwrap();
+        let mut progress = Progress::new(&owner, true).unwrap();
+        // Short batches would stop at the paused preview pass.
+        progress.estimate = 100.;
+        let pcm: Vec<f32> = (0..22050 * 12)
+            .map(|i| match i % 11025 {
+                j if j < 500 => (j as f32 * 0.7).sin() * (500 - j) as f32 / 500.,
+                _ => 0.,
+            })
+            .collect();
+        for block in pcm.chunks(2205) {
+            progress.push(block, 22050, 1).unwrap();
+        }
+        slots.bind_session(9, &session);
+        let view = thread::spawn(move || {
+            demand.set("beats-7-balanced-view", false, Instant::now());
+            thread::sleep(Duration::from_millis(300));
+            demand.set("beats-9-balanced-view", true, Instant::now());
+        });
+        thread::sleep(Duration::from_millis(100));
+        let record = progress.finish(22050, None).unwrap();
+        view.join().unwrap();
+        assert_eq!(job.attempted.load(Ordering::Relaxed), 600);
+        // With too little free memory the light method stands in.
+        if available_mib().is_none_or(|n| n > 700) {
+            assert_eq!(record.beat_grid.unwrap().model_frames(), Some(600));
+        }
+    }
+
+    #[test]
+    fn the_final_pass_goes_on_while_paused() {
+        let slots = Slots::default();
+        slots.register(7, "fixture", resource(), 32., Weak::new(), None);
+        let session = Arc::new(crate::native_output::DecoderSession::default());
+        let cancel = Arc::new(AtomicBool::new(false));
+        session.bind(&cancel);
+        session.set_paused(true);
+        slots.bind_session(7, &session);
+        let owner = parked_owner(Demand::always(), &slots);
+        let start = Instant::now();
+        assert!(owner.wait_final());
+        assert!(start.elapsed() < Duration::from_secs(1));
+        cancel.store(true, Ordering::Release);
+        assert!(!owner.wait_final());
     }
 
     #[test]

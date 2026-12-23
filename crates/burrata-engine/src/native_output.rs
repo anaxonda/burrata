@@ -956,6 +956,11 @@ impl DecoderSession {
         self.stream_stats.paused.store(paused, Ordering::Release);
     }
 
+    #[cfg(test)]
+    pub(crate) fn set_ahead_reserve(&self, reserve: crate::stream_ahead::Reserve) {
+        *self.ahead.lock().unwrap() = Some((std::sync::Weak::new(), reserve));
+    }
+
     pub(crate) fn ahead_reserve(&self) -> Option<(u64, u64, u64)> {
         let reserve = self.ahead.lock().ok()?.as_ref()?.1.clone();
         Some(reserve())
@@ -2559,12 +2564,8 @@ fn start_playback_with_reserve_policy_and_gain(
         base_position,
         samples.clone(),
     );
-    let capacity = if delay.is_some() {
-        4
-    } else {
-        burrata_core::playback_policy::PCM_BLOCK_CAPACITY
-    };
-    let (sample_tx, sample_rx) = std_mpsc::sync_channel(capacity);
+    let (sample_tx, sample_rx) =
+        std_mpsc::sync_channel(burrata_core::playback_policy::PCM_BLOCK_CAPACITY);
     // The queue and clock use the immutable output-device format. Decoder metadata
     // lives separately because a source may begin at a different rate/channel count.
     let sample_rate = Arc::new(std::sync::atomic::AtomicU32::new(output_rate));
@@ -4488,6 +4489,7 @@ pub fn decode_with_session_and_diagnostics(
         }
         let _ = tx.send(block);
     }
+    tx.finish();
     let decoded_end =
         decoded_samples as f64 / (f64::from(output_rate) * f64::from(output_channels));
     if source.is_http()
@@ -5312,6 +5314,7 @@ fn decode_ffmpeg_with_diagnostics(
         .wait()
         .map_err(|e| e.to_string())?;
     if !cancelled.load(Ordering::Relaxed) {
+        tx.finish();
         let (diagnostic, incomplete_demux) = _reap
             .stderr
             .take()

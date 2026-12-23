@@ -428,6 +428,13 @@ pub fn available_mib() -> Option<usize> {
     };
     #[cfg(target_os = "macos")]
     let available = unsafe {
+        // Not in the libc crate.
+        extern "C" {
+            fn mach_port_deallocate(
+                task: libc::mach_port_t,
+                name: libc::mach_port_t,
+            ) -> libc::c_int;
+        }
         let mut stats: libc::vm_statistics64 = std::mem::zeroed();
         let mut n = libc::HOST_VM_INFO64_COUNT;
         let host = libc::mach_host_self();
@@ -437,7 +444,7 @@ pub fn available_mib() -> Option<usize> {
             (&mut stats as *mut libc::vm_statistics64).cast(),
             &mut n,
         );
-        libc::mach_port_deallocate(libc::mach_task_self(), host);
+        mach_port_deallocate(libc::mach_task_self(), host);
         let page = libc::sysconf(libc::_SC_PAGESIZE);
         (ok == 0 && page > 0).then(|| {
             (stats.free_count as usize + stats.inactive_count as usize) * page as usize / MIB
@@ -785,7 +792,7 @@ impl WholeTrackCapture {
         if self.duration_precision != StreamDurationPrecision::Exact {
             return Err(AnalysisError::UnsupportedDuration);
         }
-        self.finish_inner(natural_end_position, measured_at, false, || true)
+        self.finish_inner(natural_end_position, measured_at, false, || true, &|| true)
     }
 
     pub fn finish_with_rounded_duration(
@@ -796,7 +803,7 @@ impl WholeTrackCapture {
         if self.duration_precision != StreamDurationPrecision::RoundedToSecond {
             return Err(AnalysisError::UnsupportedDuration);
         }
-        self.finish_inner(natural_end_position, measured_at, true, || true)
+        self.finish_inner(natural_end_position, measured_at, true, || true, &|| true)
     }
 
     pub(crate) fn finish_while(
@@ -805,8 +812,19 @@ impl WholeTrackCapture {
         now: String,
         active: impl Fn() -> bool + Sync,
     ) -> Result<WholeTrackAnalysis, AnalysisError> {
+        self.finish_with_view(end, now, active, &|| true)
+    }
+
+    /// `view` says whether a beat view that uses the model is still open.
+    pub(crate) fn finish_with_view(
+        self,
+        end: f64,
+        now: String,
+        active: impl Fn() -> bool + Sync,
+        view: &dyn Fn() -> bool,
+    ) -> Result<WholeTrackAnalysis, AnalysisError> {
         let rounded = self.duration_precision == StreamDurationPrecision::RoundedToSecond;
-        self.finish_inner(end, now, rounded, active)
+        self.finish_inner(end, now, rounded, active, view)
     }
 
     fn finish_inner(
@@ -815,6 +833,7 @@ impl WholeTrackCapture {
         measured_at: String,
         use_measured_duration: bool,
         active: impl Fn() -> bool + Sync,
+        view: &dyn Fn() -> bool,
     ) -> Result<WholeTrackAnalysis, AnalysisError> {
         if let Some(error) = self.invalid {
             return Err(error);
@@ -848,7 +867,7 @@ impl WholeTrackCapture {
                 let _slot = crate::beat_detection::song_slot(&active)?;
                 if let Some(limit) = self.model_context {
                     crate::beat_detection::whole_grid(&key_pcm.output, limit, &|| {
-                        crate::stream_ahead::beat_visible(self.generation) && active()
+                        view() && active()
                     })
                 } else {
                     burrata_providers::media::beat_grid_while(&key_pcm.output, &active)
