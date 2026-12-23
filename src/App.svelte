@@ -3092,7 +3092,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
     } catch { /* Storage disabled. */ }
     return undefined;
   })());
-  const beatDetectionMode = $derived((capabilities().browserAudio ? browserBeatMode : undefined) ?? settings.beatDetectionMode ?? (isPhone() ? "light" : "accurate"));
+  const beatDetectionMode = $derived((capabilities().browserAudio ? browserBeatMode : undefined) ?? settings.beatDetectionMode ?? (isPhone() ? "balanced" : "accurate"));
   function changeBeatMode(value: string) {
     if (!isBeatMode(value)) return;
     if (capabilities().browserAudio) {

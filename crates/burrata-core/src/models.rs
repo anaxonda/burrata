@@ -505,10 +505,10 @@ impl BeatDetectionMode {
 }
 
 impl Default for BeatDetectionMode {
-    /// Accurate on computers, light on phones.
+    /// Accurate on computers, balanced on phones.
     fn default() -> Self {
         if cfg!(any(target_os = "android", target_os = "ios")) {
-            Self::Light
+            Self::Balanced
         } else {
             Self::Accurate
         }
