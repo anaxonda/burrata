@@ -179,7 +179,20 @@ pub(super) fn call<'a>(
                 };
                 let (availability, no_matches) =
                     query_track_availability(availability.as_deref(), owned);
-                let (rows, total) = if no_matches {
+                let guest_rows = collection_id.as_deref().and_then(super::guest_rows);
+                let (rows, total) = if let Some(rows) = guest_rows {
+                    super::guest_page(
+                        rows,
+                        query.as_deref(),
+                        sort_field.as_deref(),
+                        direction.as_deref(),
+                        min_duration,
+                        max_duration,
+                        provider.as_deref(),
+                        offset,
+                        limit,
+                    )
+                } else if no_matches {
                     (Vec::new(), 0)
                 } else if has_note {
                     let (rows, total, _, _) = ctx
@@ -326,10 +339,8 @@ pub(super) fn call<'a>(
                     let versions=imports.iter().map(|v|json!({"snapshotId":v.id,"fetchedAt":v.fetched_at,"title":v.title,"complete":v.complete})).collect::<Vec<_>>();
                     json!({"playlist":collection,"snapshot":{"snapshotId":info.id,"fetchedAt":info.fetched_at,"title":info.title,"sourceUrl":info.source_url,"complete":info.complete},"versions":versions,"tracks":tracks.into_iter().map(safe_track).collect::<Vec<_>>(),"offset":offset,"limit":limit,"total":total,"hasMore":offset.saturating_add(limit)<total})
                 } else {
-                    let all = ctx
-                        .store
-                        .list_tracks("collection", Some(&id))
-                        .map_err(CommandError::failed)?;
+                    let all =
+                        super::playlist_rows(&ctx.store, &id).map_err(CommandError::failed)?;
                     let total = all.len();
                     let tracks = all.into_iter().skip(offset).take(limit).collect::<Vec<_>>();
                     json!({"playlist":collection,"tracks":tracks.into_iter().map(safe_track).collect::<Vec<_>>(),"offset":offset,"limit":limit,"total":total,"hasMore":offset.saturating_add(limit)<total})

@@ -539,6 +539,27 @@ pub(super) fn call<'a>(
                     )?;
                 }
                 let limit = args.limit.unwrap_or(100).clamp(1, 1000);
+                let guest_rows = (view_name(&args.view) == "collection")
+                    .then(|| args.collection_id.as_deref().and_then(super::guest_rows))
+                    .flatten();
+                if let Some(rows) = guest_rows {
+                    let (tracks, total) = super::guest_page(
+                        rows,
+                        args.query.as_deref(),
+                        args.sort_field.as_deref(),
+                        args.direction.as_deref(),
+                        args.min_duration_seconds,
+                        args.max_duration_seconds,
+                        args.provider.as_deref(),
+                        args.offset.unwrap_or(0),
+                        limit,
+                    );
+                    return Ok(json!({
+                        "tracks": tracks_json(ctx, tracks), "total": total, "offset": args.offset.unwrap_or(0),
+                        "limit": limit, "sortAvailability": null,
+                        "sortAvailabilityPending": false, "sortPending": false
+                    }));
+                }
                 let (tracks, total, availability, sort_pending) = ctx
                     .store
                     .list_tracks_page_filtered(
@@ -806,14 +827,23 @@ pub(super) fn call<'a>(
                 let _guard = ctx.mutations.lock().await;
                 let store = ctx.store.clone();
                 let appended = tracks.len();
+                // The blocking thread has no task-locals: say again that a guest is adding.
+                let guest = super::GUEST_CATALOG.try_with(|_| ()).is_ok();
                 let target = tokio::task::spawn_blocking(move || {
-                    crate::shared::edit_collection_entries(
-                        &store,
-                        edit.as_deref(),
-                        &playlist_id,
-                        &tracks,
-                        unique,
-                    )
+                    let add = || {
+                        crate::shared::edit_collection_entries(
+                            &store,
+                            edit.as_deref(),
+                            &playlist_id,
+                            &tracks,
+                            unique,
+                        )
+                    };
+                    if guest {
+                        super::GUEST_CATALOG.sync_scope((), add)
+                    } else {
+                        add()
+                    }
                 })
                 .await
                 .map_err(|_| CommandError::failed("The operation did not finish"))?
@@ -867,7 +897,12 @@ pub(super) fn call<'a>(
             }
             "get_playlist_artwork" => {
                 let ids = crate::args::string_array(&a, "collectionIds", 200)?;
-                to_json(ctx.store.playlist_artwork(&ids).map_err(failed)?)
+                let covers = if super::GUEST_CATALOG.try_with(|_| ()).is_ok() {
+                    ctx.store.playlist_artwork_for_guest(&ids)
+                } else {
+                    ctx.store.playlist_artwork(&ids)
+                };
+                to_json(covers.map_err(failed)?)
             }
             "get_playlist_hierarchy" => {
                 let hierarchy =

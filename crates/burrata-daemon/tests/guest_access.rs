@@ -1464,3 +1464,381 @@ async fn a_shared_track_keeps_its_stored_lyrics_and_no_other_track_does() {
     assert!(!other.to_string().contains("Words of the host"), "{other}");
     assert_eq!(result(&other)["status"], "invalidRequest");
 }
+
+/// A public id the host happens to own (a downloaded file it shares with nobody).
+fn public_row(source: &RunningDaemon, dir: &Path, id: &str, owned: bool) {
+    let (provider, item) = id.split_once(':').unwrap();
+    let row = Track {
+        id: id.into(),
+        provider: provider.into(),
+        provider_id: item.into(),
+        title: "Public title".into(),
+        artist: "Public artist".into(),
+        duration_seconds: Some(1.0),
+        ..Default::default()
+    };
+    let store = &source.service.ctx.store;
+    // What a guest's search or album page leaves behind.
+    store
+        .cache_missing_tracks(std::slice::from_ref(&row))
+        .unwrap();
+    if provider == "catalog" {
+        store.remember_guest_catalog_track(&row).unwrap();
+    }
+    if !owned {
+        return;
+    }
+    let path = dir.join(format!("{}.wav", item.replace(':', "-")));
+    std::fs::write(&path, b"PRIVATE HOST BYTES").unwrap();
+    std::fs::write(path.with_extension("lrc"), "[00:00.10]Words of the host\n").unwrap();
+    let track = Track {
+        local_path: Some(path.to_string_lossy().into_owned()),
+        asset_id: Some(format!("asset-{item}")),
+        local_availability: "available".into(),
+        ..row
+    };
+    store.save_track(&track).unwrap();
+    store
+        .save_asset(&LocalAsset {
+            id: format!("asset-{item}"),
+            recording_id: String::new(),
+            path: path.to_string_lossy().into_owned(),
+            hash: burrata_providers::media::hash_file(&path).unwrap(),
+            source_codec: "pcm_s16le".into(),
+            final_codec: "pcm_s16le".into(),
+            source_bitrate: None,
+            final_bitrate: None,
+            sample_rate: Some(8_000),
+            channels: Some(1),
+            bit_depth: Some(16),
+            duration_seconds: Some(1.0),
+            size_bytes: None,
+            bitrate_origin: None,
+            processing: "none".into(),
+            track: track.clone(),
+        })
+        .unwrap();
+    // The host's own edit: nothing of it may reach a guest.
+    store
+        .update_track(&Track {
+            title: "Host private title".into(),
+            album: Some("Host private album".into()),
+            ..track
+        })
+        .unwrap();
+}
+
+/// Everything a guest can ask about one id.
+async fn about(net: &Net<'_>, cookie: &str, playlist: &str, id: &str) -> Vec<(String, String)> {
+    let mut seen = Vec::new();
+    let page = json!({"view":"collection","collectionId":playlist});
+    let with = |extra: Value| {
+        let mut args = page.clone();
+        for (key, value) in extra.as_object().unwrap() {
+            args[key] = value.clone();
+        }
+        args
+    };
+    let lyrics = json!({"visibleTrack":{"trackId":id,"trackName":"Public title",
+        "artistName":"Public artist","durationSeconds":0.0}});
+    let export = json!({"collectionId":playlist,
+        "options":{"purpose":"share","format":"m3u8"}});
+    for (label, tool, args) in [
+        ("details", "get_track", json!({"trackId":id})),
+        ("lyrics", "get_lyrics", lyrics),
+        ("playlist", "get_playlist", json!({"playlistId":playlist})),
+        ("page", "list_tracks_page", page.clone()),
+        (
+            "local only",
+            "ui_list_tracks_page",
+            with(json!({"availability":"local"})),
+        ),
+        (
+            "host title",
+            "ui_list_tracks_page",
+            with(json!({"query":"Host private"})),
+        ),
+        (
+            "by title",
+            "ui_list_tracks_page",
+            with(json!({"sortField":"title","direction":"desc"})),
+        ),
+        (
+            "artwork",
+            "get_playlist_artwork",
+            json!({"collectionIds":[playlist]}),
+        ),
+        ("export", "render_portable_playlist_export", export),
+        // A second or padded id must not slip past the check.
+        (
+            "page, second id",
+            "list_tracks_page",
+            with(json!({"playlistId":"nothing"})),
+        ),
+        (
+            "ui page, second id",
+            "ui_list_tracks_page",
+            with(json!({"playlistId":"nothing"})),
+        ),
+        (
+            "padded",
+            "get_playlist",
+            json!({"playlistId":format!(" {playlist} ")}),
+        ),
+        (
+            "padded page",
+            "list_tracks_page",
+            with(json!({"collectionId":format!(" {playlist} ")})),
+        ),
+    ] {
+        // The per-guest call budget is not what is under test: wait it out.
+        let (status, body) = loop {
+            let (status, body) = net.cookie_call(cookie, tool, args.clone()).await;
+            if !body.to_string().contains("RATE_LIMITED") {
+                break (status, body);
+            }
+            tokio::time::sleep(Duration::from_secs(1)).await;
+        };
+        seen.push((label.into(), format!("{status} {body}")));
+    }
+    let response = net
+        .http
+        .post(net.url("/v1/stream/sign"))
+        .header("x-burrata-request", "1")
+        .header("origin", base(net.host))
+        .header("cookie", cookie)
+        .json(&json!({"trackId": id, "probe": false}))
+        .send()
+        .await
+        .unwrap();
+    let status = response.status().as_u16();
+    let body: Value = response.json().await.unwrap();
+    let keys: Vec<_> = body.as_object().unwrap().keys().cloned().collect();
+    seen.push(("sign".into(), format!("{status} {keys:?}")));
+    let response = net
+        .http
+        .get(net.url("/v1/assets/artwork/track"))
+        .query(&[("track", id)])
+        .header("cookie", cookie)
+        .header("origin", base(net.host))
+        .send()
+        .await
+        .unwrap();
+    let status = response.status().as_u16();
+    let body = response.text().await.unwrap();
+    seen.push(("cover".into(), format!("{status} {body}")));
+    seen
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_public_id_a_guest_saved_says_nothing_about_what_the_host_owns() {
+    let dir = tempfile::tempdir().unwrap();
+    let source = host_services(&dir.path().join("src")).await;
+    let share_dir = dir.path().join("share");
+    let mut managed = config(&share_dir);
+    managed.remote_manage = true;
+    let host = start_embedded(source.service.ctx.clone(), source.bus.clone(), managed)
+        .await
+        .unwrap();
+    let net = Net {
+        host: &host,
+        http: client(&share_dir),
+    };
+    let owner = owner_token(&host, &net.http).await;
+    let files = dir.path().canonicalize().unwrap();
+    // Each pair differs only in whether the host owns it.
+    let pairs = [
+        ("youtube:ownedAAAAAA", "youtube:otherAAAAAA"),
+        (
+            "catalog:monochrome:111111111111111111",
+            "catalog:monochrome:222222222222222222",
+        ),
+    ];
+    for (owned, other) in pairs {
+        public_row(&source, &files, owned, true);
+        public_row(&source, &files, other, false);
+    }
+    let access = |mode: &str, playlists: Vec<String>| {
+        json!({"searchOnline":true,"saveToDevice":true,"exportPlaylists":true,
+            "savePlaylistsOnServer":true,
+            "libraryAccess":{"playlists":{"mode":mode,"playlists":playlists}}})
+    };
+    result(
+        &net.owner(
+            &owner,
+            "set_guest_access",
+            json!({"permissions": access("none", vec![])}),
+        )
+        .await,
+    );
+    let mut guests = Vec::new();
+    for name in ["Saver", "Viewer"] {
+        let invite = host
+            .invite(InviteRequest {
+                role: Role::Guest,
+                ttl: None,
+                network_wide: None,
+            })
+            .unwrap();
+        let (status, _, cookie) = net
+            .join(invite["code"].as_str().unwrap(), name, "web")
+            .await;
+        assert_eq!(status, 200);
+        guests.push(cookie);
+    }
+
+    let mut saved = Vec::new();
+    for (owned, other) in pairs {
+        // One playlist per id, so each reply speaks about that id alone.
+        for id in [owned, other] {
+            let (status, body) = net
+                .cookie_call(&guests[0], "create_playlist", json!({"name":"Mix"}))
+                .await;
+            assert!(!refused(status, &body), "{body}");
+            let made = result(&body)["playlistId"].as_str().unwrap().to_owned();
+            let (status, body) = net
+                .cookie_call(
+                    &guests[0],
+                    "add_tracks_to_playlist",
+                    json!({"playlistId":made,"trackIds":[id]}),
+                )
+                .await;
+            assert!(!refused(status, &body), "{id}: {body}");
+            saved.push(made);
+        }
+    }
+
+    let normalised = |text: &str, id: &str, playlist: &str| {
+        let item = id.rsplit(':').next().unwrap();
+        text.replace(id, "ID")
+            .replace(item, "ITEM")
+            .replace(playlist, "PLAYLIST")
+    };
+    let mut differences = Vec::new();
+    for mode in ["selected", "all"] {
+        let list = if mode == "all" { vec![] } else { saved.clone() };
+        let guest_ids: Vec<String> =
+            result(&net.owner(&owner, "get_guest_access", json!({})).await)["guests"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .filter_map(|g| g["permissions"].is_object().then(|| g["id"].as_str()))
+                .flatten()
+                .map(str::to_owned)
+                .collect();
+        assert_eq!(guest_ids.len(), 2);
+        for guest in guest_ids {
+            result(
+                &net.owner(
+                    &owner,
+                    "set_guest_access",
+                    json!({"guestId":guest,"permissions": access(mode, list.clone())}),
+                )
+                .await,
+            );
+        }
+        for (who, cookie) in ["saver", "viewer"].iter().zip(&guests) {
+            for (pair, (owned, other)) in pairs.iter().enumerate() {
+                let (mine, theirs) = (&saved[pair * 2], &saved[pair * 2 + 1]);
+                let a = about(&net, cookie, mine, owned).await;
+                let b = about(&net, cookie, theirs, other).await;
+                for ((label, a), (_, b)) in a.iter().zip(&b) {
+                    let (a, b) = (normalised(a, owned, mine), normalised(b, other, theirs));
+                    if a != b {
+                        differences.push(format!(
+                            "{mode}/{who}/{owned}/{label}\n   owned: {a}\n   other: {b}"
+                        ));
+                    }
+                }
+            }
+        }
+    }
+    assert!(
+        differences.is_empty(),
+        "{} replies tell an owned id apart:\n{}",
+        differences.len(),
+        differences.join("\n")
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn what_a_guest_adds_to_a_shared_playlist_is_not_shared_with_anyone() {
+    let dir = tempfile::tempdir().unwrap();
+    let source = host_services(&dir.path().join("src")).await;
+    let share_dir = dir.path().join("share");
+    let mut managed = config(&share_dir);
+    managed.remote_manage = true;
+    let host = start_embedded(source.service.ctx.clone(), source.bus.clone(), managed)
+        .await
+        .unwrap();
+    let net = Net {
+        host: &host,
+        http: client(&share_dir),
+    };
+    let owner = owner_token(&host, &net.http).await;
+    let files = dir.path().canonicalize().unwrap();
+    let [first, second] = ["first", "second"].map(|name| seed(&source, &files, name, false));
+    let created = net
+        .owner(&owner, "create_playlist", json!({"name":"Shared"}))
+        .await;
+    let playlist = result(&created)["playlistId"].as_str().unwrap().to_owned();
+    let lists = json!({"mode":"selected","playlists":[playlist]});
+    let mut guests = Vec::new();
+    // The editor may see the whole saved library; the viewer only the playlist.
+    for (name, permissions) in [
+        (
+            "Editor",
+            json!({"libraryAccess":{"savedLibrary":true,"playlists":lists},
+                "editPlaylists":lists}),
+        ),
+        ("Viewer", json!({"libraryAccess":{"playlists":lists}})),
+    ] {
+        result(
+            &net.owner(
+                &owner,
+                "set_guest_access",
+                json!({"permissions":permissions}),
+            )
+            .await,
+        );
+        let invite = host
+            .invite(InviteRequest {
+                role: Role::Guest,
+                ttl: None,
+                network_wide: None,
+            })
+            .unwrap();
+        let (status, _, cookie) = net
+            .join(invite["code"].as_str().unwrap(), name, "web")
+            .await;
+        assert_eq!(status, 200);
+        guests.push(cookie);
+    }
+    let sign = |track: &str| {
+        net.http
+            .post(net.url("/v1/stream/sign"))
+            .header("x-burrata-request", "1")
+            .header("origin", base(&host))
+            .header("cookie", &guests[1])
+            .json(&json!({"trackId": track, "probe": false}))
+            .send()
+    };
+    for (tool, track) in [
+        ("add_tracks_to_playlist", &first),
+        ("append_playlist_entries", &second),
+    ] {
+        let add = json!({"playlistId":playlist,"trackIds":[track]});
+        let (status, body) = net.cookie_call(&guests[0], tool, add.clone()).await;
+        assert!(!refused(status, &body), "{tool}: {body}");
+        assert_eq!(sign(track).await.unwrap().status().as_u16(), 403, "{tool}");
+        let (status, body) = net
+            .cookie_call(&guests[1], "get_playlist", json!({"playlistId":playlist}))
+            .await;
+        assert!(!refused(status, &body), "{body}");
+        let title = format!("Fixture {}", track.trim_start_matches("local:"));
+        assert!(!body.to_string().contains(&title), "{tool}: {body}");
+        // The host adding the same song themselves shares it, as before.
+        result(&net.owner(&owner, tool, add).await);
+        assert_eq!(sign(track).await.unwrap().status().as_u16(), 200, "{tool}");
+    }
+}

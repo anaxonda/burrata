@@ -485,6 +485,68 @@ async fn check_guest_playlist_edit(
     Ok(())
 }
 
+/// A playlist read by a guest: what to show for the rows of a playlist that
+/// holds entries added by guests. Such an entry shows the host's row only when
+/// the host shares that listing some other way, else the public result.
+async fn guest_playlist_view(
+    state: &RemoteState,
+    perms: &crate::guest_access::GuestPermissions,
+    call: &ToolCall,
+) -> Result<std::collections::HashMap<String, Vec<burrata_core::models::Track>>, CommandError> {
+    let mut view = std::collections::HashMap::new();
+    // The argument each handler reads, and no other: a second id must not
+    // decide which playlist gets checked.
+    let key = match call.name.as_str() {
+        "get_playlist" => "playlistId",
+        "list_tracks_page"
+        | "ui_list_tracks_page"
+        | "preview_portable_playlist_export"
+        | "render_portable_playlist_export" => "collectionId",
+        _ => return Ok(view),
+    };
+    // The handlers trim ids.
+    let Some(id) = call.arguments[key].as_str().map(|id| id.trim().to_owned()) else {
+        return Ok(view);
+    };
+    let failed = || CommandError::failed("Could not read the playlist");
+    let ctx = &state.service.ctx;
+    let store = ctx.store.clone();
+    let key = id.clone();
+    let (marked, tracks) = tokio::task::spawn_blocking(move || {
+        let marked = store.guest_playlist_entry_ids(&key)?;
+        let tracks = if marked.is_empty() {
+            Vec::new()
+        } else {
+            store.list_tracks("collection", Some(&key))?
+        };
+        Ok::<_, String>((marked, tracks))
+    })
+    .await
+    .map_err(|_| failed())?
+    .map_err(|_| failed())?;
+    if marked.is_empty() {
+        return Ok(view);
+    }
+    let mut rows = Vec::with_capacity(tracks.len());
+    for track in tracks {
+        if !marked.contains(&track.id)
+            || perms.shares_media_server(&track.provider)
+            || crate::stream::guest_has_shared_listing(ctx, perms, &track.id).await
+        {
+            rows.push(track);
+            continue;
+        }
+        let store = ctx.store.clone();
+        let public = tokio::task::spawn_blocking(move || store.public_catalog_track(&track.id))
+            .await
+            .map_err(|_| failed())?
+            .map_err(|_| failed())?;
+        rows.extend(public);
+    }
+    view.insert(id, rows);
+    Ok(view)
+}
+
 /// The call after the gate: dispatch (or the first step of a deletion).
 #[allow(clippy::too_many_arguments)]
 async fn gated_call(
@@ -925,10 +987,17 @@ async fn gated_call(
             ),
         ),
     );
+    let guest_view = match &guest_perms {
+        Some(perms) => Some(guest_playlist_view(state, perms, call).await?),
+        None => None,
+    };
     let dispatch = async {
-        if guest_perms.is_some() {
+        if let Some(view) = guest_view {
             burrata_service::handlers::GUEST_CATALOG
-                .scope((), dispatch)
+                .scope(
+                    (),
+                    burrata_service::handlers::GUEST_PLAYLIST_ROWS.scope(view, dispatch),
+                )
                 .await
         } else {
             dispatch.await

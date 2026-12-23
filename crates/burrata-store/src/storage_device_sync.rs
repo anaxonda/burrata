@@ -578,7 +578,13 @@ fn canonical(value: &Value) -> Value {
 /// position only, so a peer normalising the track snapshot cannot echo.
 fn fingerprint(kind: &str, payload: &Value) -> String {
     let basis = match kind {
-        KIND_ENTRY => json!({"track": payload["trackId"], "pos": payload["pos"]}),
+        KIND_ENTRY => {
+            let mut basis = json!({"track": payload["trackId"], "pos": payload["pos"]});
+            if let Some(guest) = payload.get("guest") {
+                basis["guest"] = guest.clone();
+            }
+            basis
+        }
         // The hydrated entity is a device cache (apply deliberately keeps an
         // existing copy). Only the save itself is shared state.
         KIND_SAVED_ENTITY => {
@@ -926,6 +932,7 @@ impl Store {
             for (table, update_columns, row_filter) in [
                 ("playlist_ordered_entries", "", ""),
                 ("playlist_ordered_collections", "", ""),
+                ("playlist_guest_entries", "", ""),
                 ("collection_members", "", ""),
                 ("collections", " OF id,deleted_at", ""),
                 ("catalog_listings", " OF id,recording_id,metadata", ""),
@@ -2767,6 +2774,18 @@ fn local_entry_list(conn: &Connection, pid: &str) -> Result<Vec<(String, String,
     rows.collect::<std::result::Result<_, _>>().map_err(err)
 }
 
+/// Playlist entries a guest added (`false`: since added by the host), by
+/// (playlist, listing). Travels with the entry so a paired device keeps it.
+fn guest_entry_marks(conn: &Connection) -> Result<HashMap<(String, String), bool>> {
+    let mut stmt = conn
+        .prepare_cached("SELECT collection_id,listing_id,guest FROM playlist_guest_entries")
+        .map_err(err)?;
+    let rows = stmt
+        .query_map([], |r| Ok(((r.get(0)?, r.get(1)?), r.get(2)?)))
+        .map_err(err)?;
+    rows.collect::<std::result::Result<_, _>>().map_err(err)
+}
+
 /// Where the superseded clock of a note or bookmark record is remembered.
 fn base_meta_key(kind: &str, key: &str) -> String {
     format!("base|{kind}|{key}")
@@ -3575,6 +3594,7 @@ impl Store {
             return Ok(());
         }
         snap.kinds.insert(KIND_ENTRY);
+        let marks = guest_entry_marks(&conn)?;
         let mut entries = conn.prepare(
             "SELECT e.collection_id,COALESCE(m.entry_id,e.occurrence_id),l.id,
                     json_extract(s.fp,'$.pos'),l.metadata,r.favorite,r.disposition,r.manual_metadata
@@ -3596,7 +3616,7 @@ impl Store {
         while let Some(row) = rows.next().map_err(err)? {
             let pid: String = row.get(0).map_err(err)?;
             if pid != playlist {
-                Self::snapshot_playlist_entries(snap, &playlist, &mut pending, &metadata);
+                Self::snapshot_playlist_entries(snap, &playlist, &mut pending, &metadata, &marks);
                 playlist = pid;
             }
             let entry_id: String = row.get(1).map_err(err)?;
@@ -3612,7 +3632,7 @@ impl Store {
                 row.get::<_, Option<String>>(3).map_err(err)?,
             ));
         }
-        Self::snapshot_playlist_entries(snap, &playlist, &mut pending, &metadata);
+        Self::snapshot_playlist_entries(snap, &playlist, &mut pending, &metadata, &marks);
         Ok(())
     }
 
@@ -3621,6 +3641,7 @@ impl Store {
         playlist: &str,
         pending: &mut Vec<(String, String, Option<String>)>,
         metadata: &HashMap<String, Value>,
+        marks: &HashMap<(String, String), bool>,
     ) {
         let stored: Vec<_> = pending
             .iter()
@@ -3628,11 +3649,11 @@ impl Store {
             .collect();
         let positions = assign_positions(&stored);
         for ((entry_id, track_id, _), pos) in pending.drain(..).zip(positions) {
-            snap.put(
-                KIND_ENTRY,
-                format!("{playlist}/{entry_id}"),
-                json!({"trackId":track_id,"track":metadata[&track_id],"pos":pos}),
-            );
+            let mut payload = json!({"trackId":track_id,"track":metadata[&track_id],"pos":pos});
+            if let Some(guest) = marks.get(&(playlist.to_owned(), track_id)) {
+                payload["guest"] = json!(guest);
+            }
+            snap.put(KIND_ENTRY, format!("{playlist}/{entry_id}"), payload);
         }
     }
 
@@ -3921,7 +3942,8 @@ impl Store {
                         .map(|l| l.0.as_str())
                         .filter(|id| base_ids.contains(id)));
             }
-            Self::snapshot_playlist_entries(&mut snap, pid, &mut pending, &metadata);
+            let marks = guest_entry_marks(tx)?;
+            Self::snapshot_playlist_entries(&mut snap, pid, &mut pending, &metadata, &marks);
         }
         let prefix = format!("{pid}/");
         let end = format!("{pid}0");
@@ -4979,6 +5001,7 @@ impl Store {
     fn rebuild_playlist_entries_once(&self, pid: &str) -> Result<bool> {
         let mut entries: Vec<(String, String, Track)> = Vec::new(); // (pos, entry id, track)
         let mut held: Vec<String> = Vec::new();
+        let mut marks: HashMap<String, bool> = HashMap::new();
         let prefix = format!("{pid}/");
         // '0' immediately follows '/' in the binary collation of the
         // (kind,key) primary key. The range is the exact literal prefix.
@@ -5055,6 +5078,9 @@ impl Store {
                     held.push(key.clone());
                     continue;
                 };
+                if let Some(guest) = payload["guest"].as_bool() {
+                    *marks.entry(track.id.clone()).or_default() |= guest;
+                }
                 entries.push((
                     payload["pos"].as_str().unwrap_or("").to_owned(),
                     entry_id.to_owned(),
@@ -5086,6 +5112,14 @@ impl Store {
                 tx.commit().map_err(err)?;
                 return Ok(true);
             }
+        }
+        // A record without the field (an older app) changes nothing.
+        for (listing, guest) in &marks {
+            tx.execute(
+                "INSERT OR REPLACE INTO playlist_guest_entries(collection_id,listing_id,guest) VALUES(?1,?2,?3)",
+                params![pid, listing, guest],
+            )
+            .map_err(err)?;
         }
         if local
             .iter()
@@ -6161,6 +6195,23 @@ mod tests {
             settle(&a, &b);
             assert_eq!(entry_titles(&a, &pid), entry_titles(&b, &pid));
         }
+    }
+
+    #[test]
+    fn a_guest_entry_stays_a_guest_entry_on_a_paired_device() {
+        let (_da, a, _db, b, pid) = synced_playlist_pair();
+        let added = track("guest-added");
+        a.mark_guest_playlist_entries(&pid, std::slice::from_ref(&added.id))
+            .unwrap();
+        a.add_to_collection(&pid, std::slice::from_ref(&added))
+            .unwrap();
+        settle(&a, &b);
+        assert!(entry_titles(&b, &pid).contains(&added.id));
+        assert!(!b.track_in_shared_playlists(&added.id, None).unwrap());
+        a.clear_guest_playlist_entries(&pid, std::slice::from_ref(&added.id))
+            .unwrap();
+        settle(&a, &b);
+        assert!(b.track_in_shared_playlists(&added.id, None).unwrap());
     }
 
     #[test]

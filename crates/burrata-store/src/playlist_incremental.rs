@@ -68,6 +68,7 @@ pub fn install(conn: &Connection) -> Result<(), String> {
     for table in [
         "collection_members",
         "playlist_ordered_entries",
+        "playlist_guest_entries",
         "collections",
         "recordings",
         "catalog_listings",
@@ -89,7 +90,7 @@ pub fn install(conn: &Connection) -> Result<(), String> {
             let mut body = String::from(bump);
             let mut condition = String::new();
             match table {
-                "collection_members" | "playlist_ordered_entries" => {
+                "collection_members" | "playlist_ordered_entries" | "playlist_guest_entries" => {
                     for row in &refs {
                         body.push_str(&mark(&format!(
                             "SELECT {row}.collection_id AS collection_id"

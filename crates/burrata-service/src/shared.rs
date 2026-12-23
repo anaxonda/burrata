@@ -98,6 +98,7 @@ pub fn edit_collection_entries(
         Some(edit) => edit.ensure_editable_collection(store, collection_id)?,
         None => collection_id.to_owned(),
     };
+    record_entry_origin(store, &target, tracks)?;
     if unique {
         store.add_to_collection(&target, tracks)?;
         burrata_providers::playlist_preferences::resync_favorite_flags_after_collection_change(
@@ -107,6 +108,21 @@ pub fn edit_collection_entries(
         store.append_playlist_entries(&target, tracks)?;
     }
     Ok(target)
+}
+
+/// Call before adding tracks to a playlist: notes whether a guest or the host
+/// is adding them. A guest's entry never shares the host's copy.
+pub(crate) fn record_entry_origin(
+    store: &Store,
+    collection_id: &str,
+    tracks: &[Track],
+) -> Result<(), String> {
+    let ids: Vec<String> = tracks.iter().map(|track| track.id.clone()).collect();
+    if crate::handlers::GUEST_CATALOG.try_with(|_| ()).is_ok() {
+        store.mark_guest_playlist_entries(collection_id, &ids)
+    } else {
+        store.clear_guest_playlist_entries(collection_id, &ids)
+    }
 }
 
 /// Saves tracks to the library the way the Save buttons do: a radio song is

@@ -174,6 +174,16 @@ impl Store {
                 |row| row.get(0),
             )
             .map_err(err)?;
+        // A guest's entry stays a guest's entry under the new id.
+        tx.execute(
+            "INSERT INTO playlist_guest_entries(collection_id,listing_id,guest)
+             SELECT g.collection_id,?2,g.guest FROM playlist_guest_entries g
+             WHERE g.listing_id=?1 AND NOT EXISTS(SELECT 1 FROM playlist_ordered_entries e
+                 WHERE e.collection_id=g.collection_id AND e.listing_id=?2)
+             ON CONFLICT(collection_id,listing_id) DO UPDATE SET guest=excluded.guest",
+            params![old_id, new_id],
+        )
+        .map_err(err)?;
         tx.execute(
             "UPDATE playlist_ordered_entries SET listing_id=?2 WHERE listing_id=?1",
             params![old_id, new_id],

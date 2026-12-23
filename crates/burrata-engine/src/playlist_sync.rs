@@ -3703,6 +3703,7 @@ pub fn ensure_editable_collection(store: &Store, collection_id: &str) -> Result<
         .ok_or("Collection not found")?;
     let tracks = current_collection_tracks(store, collection_id)?;
     let copy = store.create_collection(&format!("{} (Personal copy)", original.name))?;
+    store.copy_guest_playlist_entries(collection_id, &copy.id)?;
     store.replace_playlist_entries(&copy.id, &tracks)?;
     crate::playlist_hierarchy::copy_layout(store, collection_id, &copy.id)?;
     if let Some(path) = binding_path {
@@ -5746,6 +5747,7 @@ fn apply_mirror_edit_with_options(
             chrono::Utc::now().format("%Y%m%d-%H%M%S")
         );
         let conflict = store.create_collection(&conflict_name)?;
+        store.copy_guest_playlist_entries(collection_id, &conflict.id)?;
         replace_mirror_entries(store, &conflict.id, &tracks, portable_sections.as_ref())?;
         state
             .mirror_hashes

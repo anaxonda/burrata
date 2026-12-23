@@ -515,6 +515,11 @@ const LIBRARY_TABLES: &[TableSpec] = &[
         name: "artist_manual_unlinks",
         columns: &["first_provider", "first_id", "second_provider", "second_id"],
     },
+    // Keep last: earlier entries are addressed by index.
+    TableSpec {
+        name: "playlist_guest_entries",
+        columns: &["collection_id", "listing_id", "guest"],
+    },
 ];
 
 // Durable, user-authored settings. Unknown settings are excluded by design.
@@ -1634,6 +1639,7 @@ fn sanitize_table(
             "collection_members"
                 | "playlist_ordered_collections"
                 | "playlist_ordered_entries"
+                | "playlist_guest_entries"
                 | "asset_analyses"
                 | "asset_autotags"
                 | "analysis_cache_records"
@@ -2817,6 +2823,23 @@ fn merge_library(
             .collect::<Vec<_>>();
         insert_values(target, "playlist_ordered_entries", &columns, &row, false)?;
         summary.imported_playlist_occurrences += 1;
+    }
+    // Who added an entry comes back with it: a guest's entry must stay one.
+    let guest_columns = &["collection_id", "listing_id", "guest"];
+    if table_exists(source, "playlist_guest_entries")? {
+        for mut row in read_rows(source, "playlist_guest_entries", guest_columns)? {
+            let collection = text(&row, "collection_id").cloned().unwrap_or_default();
+            if !new_collection_ids.contains(&collection) {
+                continue;
+            }
+            if let Some(listing) = text(&row, "listing_id")
+                .and_then(|id| listing_id_mapping.get(id))
+                .cloned()
+            {
+                row.insert("listing_id".into(), SqlValue::Text(listing));
+            }
+            let _ = insert_values(target, "playlist_guest_entries", guest_columns, &row, true)?;
+        }
     }
     merge_assets(
         source,
@@ -6964,6 +6987,54 @@ mod tests {
                     vec![a.clone()]
                 );
             }
+        }
+    }
+
+    #[test]
+    fn guest_playlist_entries_stay_guest_entries_through_backup_restore() {
+        let source = tempfile::tempdir().unwrap();
+        let path = source.path().join("burrata.sqlite");
+        let store = crate::storage_open::open_store(&path).unwrap();
+        let track = crate::models::Track {
+            id: "fixture:guest".into(),
+            provider: "fixture".into(),
+            provider_id: "guest".into(),
+            title: "Guest".into(),
+            ..Default::default()
+        };
+        let playlist = store.create_collection("Mix").unwrap().id;
+        store
+            .mark_guest_playlist_entries(&playlist, std::slice::from_ref(&track.id))
+            .unwrap();
+        store
+            .add_to_collection(&playlist, std::slice::from_ref(&track))
+            .unwrap();
+        drop(store);
+        sanitize_library_snapshot(&path, Uuid::new_v4()).unwrap();
+
+        for mode in [RestoreMode::Merge, RestoreMode::Replace] {
+            let target = tempfile::tempdir().unwrap();
+            reconstruct_staged(
+                Some(&path),
+                None,
+                None,
+                None,
+                target.path(),
+                &RestoreStateOptions {
+                    mode,
+                    include_library: true,
+                    snapshot_id: Uuid::new_v4().to_string(),
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+            let restored =
+                crate::storage_open::open_store(&target.path().join("burrata.sqlite")).unwrap();
+            assert_eq!(
+                restored.list_playlist_occurrences(&playlist).unwrap().len(),
+                1
+            );
+            assert!(!restored.track_in_shared_playlists(&track.id, None).unwrap());
         }
     }
 

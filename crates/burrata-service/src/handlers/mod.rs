@@ -2,6 +2,8 @@
 //! module per group. Each group owns a list of names and a `call` that holds
 //! the original match arms verbatim (same JSON, errors and ordering).
 use crate::{BoxFuture, CommandError, ServiceCtx};
+use burrata_core::models::Track;
+use burrata_store::storage::Store;
 use serde_json::Value;
 
 mod analysis;
@@ -32,6 +34,76 @@ tokio::task_local! {
 tokio::task_local! {
     /// Ordinary playlists permitted to an explicitly scoped guest.
     pub static VISIBLE_SHARED_PLAYLIST_IDS: Vec<String>;
+}
+
+tokio::task_local! {
+    /// What this guest may be told about the rows of playlists that hold
+    /// entries added by guests, by playlist id.
+    pub static GUEST_PLAYLIST_ROWS: std::collections::HashMap<String, Vec<Track>>;
+}
+
+/// The rows to show for this playlist when they differ from the stored ones.
+fn guest_rows(id: &str) -> Option<Vec<Track>> {
+    GUEST_PLAYLIST_ROWS
+        .try_with(|rows| rows.get(id).cloned())
+        .ok()
+        .flatten()
+}
+
+fn playlist_rows(store: &Store, id: &str) -> Result<Vec<Track>, String> {
+    match guest_rows(id) {
+        Some(rows) => Ok(rows),
+        None => store.list_tracks("collection", Some(id)),
+    }
+}
+
+/// Filter, sort and page a guest's rows using only what the rows show, so
+/// nothing stored about them (files, edits, analysis) can be probed.
+#[allow(clippy::too_many_arguments)]
+fn guest_page(
+    mut rows: Vec<Track>,
+    query: Option<&str>,
+    sort_field: Option<&str>,
+    direction: Option<&str>,
+    min_duration: Option<u32>,
+    max_duration: Option<u32>,
+    provider: Option<&str>,
+    offset: usize,
+    limit: usize,
+) -> (Vec<Track>, usize) {
+    let query = query.map(|q| q.trim().to_lowercase()).unwrap_or_default();
+    let text = |t: &Track| {
+        format!(
+            "{}\n{}\n{}",
+            t.title,
+            t.artist,
+            t.album.as_deref().unwrap_or_default()
+        )
+        .to_lowercase()
+    };
+    rows.retain(|t| {
+        let seconds = t.duration_seconds.unwrap_or_default();
+        (query.is_empty() || text(t).contains(&query))
+            && min_duration.is_none_or(|min| seconds >= f64::from(min))
+            && max_duration.is_none_or(|max| seconds <= f64::from(max))
+            && provider.is_none_or(|p| p == "all" || t.provider == p)
+    });
+    match sort_field {
+        Some("title") => rows.sort_by_cached_key(|t| t.title.to_lowercase()),
+        Some("artist") => rows.sort_by_cached_key(|t| t.artist.to_lowercase()),
+        Some("album") => rows.sort_by_cached_key(|t| t.album.as_deref().map(str::to_lowercase)),
+        Some("duration") => rows.sort_by(|a, b| {
+            a.duration_seconds
+                .partial_cmp(&b.duration_seconds)
+                .unwrap_or(std::cmp::Ordering::Equal)
+        }),
+        _ => {}
+    }
+    if direction == Some("desc") {
+        rows.reverse();
+    }
+    let total = rows.len();
+    (rows.into_iter().skip(offset).take(limit).collect(), total)
 }
 
 fn visible_playlist(id: &str) -> bool {
@@ -217,6 +289,7 @@ async fn run_off_workers(
     let visible = VISIBLE_PLAYLIST_IDS.try_with(Clone::clone).ok();
     let guest_catalog = GUEST_CATALOG.try_with(|_| ()).is_ok();
     let shared = VISIBLE_SHARED_PLAYLIST_IDS.try_with(Clone::clone).ok();
+    let guest_playlist_rows = GUEST_PLAYLIST_ROWS.try_with(Clone::clone).ok();
     let carried: Vec<(&'static TaskContext, Box<dyn std::any::Any + Send>)> = task_contexts()
         .iter()
         .filter_map(|c| (c.capture)().map(|v| (*c, v)))
@@ -231,6 +304,9 @@ async fn run_off_workers(
         }
         if let Some(ids) = shared {
             work = Box::pin(VISIBLE_SHARED_PLAYLIST_IDS.scope(ids, work));
+        }
+        if let Some(rows) = guest_playlist_rows {
+            work = Box::pin(GUEST_PLAYLIST_ROWS.scope(rows, work));
         }
         for (context, value) in carried {
             work = (context.wrap)(value, work);
