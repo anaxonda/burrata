@@ -13,15 +13,21 @@ mod audible_clock {
 }
 #[path = "../../../crates/burrata-engine/src/pcm_tap.rs"]
 mod pcm_tap;
+#[path = "../../../crates/burrata-engine/src/stream_levels.rs"]
+mod stream_levels;
 #[path = "../../../crates/burrata-engine/src/live_bpm.rs"]
 mod live_bpm;
 #[path = "../../../crates/burrata-providers/src/playback_diagnostics_context.rs"]
 mod playback_diagnostics_context;
-// pcm_tap names the look-ahead analysis types; the real module needs the decoder and
+// pcm_tap names the look-ahead and radio delay types; the real modules need the decoder and
 // analysis stack, which this gate does not import. Inert stand-ins keep pcm_tap unchanged.
 mod stream_ahead {
     #[derive(Clone, Debug, PartialEq, serde::Serialize)]
     pub struct Preview;
+    #[derive(Default)]
+    pub(crate) struct Slots;
+}
+mod radio_delay {
     #[derive(Default)]
     pub(crate) struct Slots;
 }

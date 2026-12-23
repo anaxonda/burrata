@@ -132,8 +132,8 @@ pub enum PcmTapEvent {
     },
 }
 
-use crate::stream_analysis::LevelStats;
-pub use crate::stream_analysis::StreamWaveformBin as WaveformPeak;
+use crate::stream_levels::LevelStats;
+pub use burrata_core::analysis_model::StreamWaveformBin as WaveformPeak;
 
 #[derive(Debug, Clone, PartialEq, serde::Serialize)]
 #[serde(rename_all = "camelCase")]

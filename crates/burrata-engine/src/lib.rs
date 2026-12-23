@@ -63,6 +63,7 @@ pub mod restore_work_policy;
 pub mod storage_open;
 pub mod stream_ahead;
 pub mod stream_analysis;
+pub(crate) mod stream_levels;
 pub mod stream_loudness;
 pub mod waveform_analysis;
 
