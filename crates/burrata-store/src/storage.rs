@@ -1773,6 +1773,9 @@ impl Store {
         hooks: Arc<dyn crate::hooks::StoreHooks>,
     ) -> Result<Self> {
         let mut conn = Connection::open(path).map_err(err)?;
+        // Room for the statements a sync applies per record. With the default 16 they
+        // evict each other and are prepared, triggers and all, again for every record.
+        conn.set_prepared_statement_cache_capacity(64);
         register_page_functions(&conn)?;
         conn.execute_batch(
             "PRAGMA foreign_keys=ON; PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL; PRAGMA busy_timeout=5000; PRAGMA journal_size_limit=8388608;",
@@ -10975,17 +10978,24 @@ fn write_ordered_playlist_rows<'a>(
         [collection_id],
     )
     .map_err(err)?;
-    for (position, (listing, occurrence)) in rows.enumerate() {
-        tx.execute(
+    let mut entry = tx
+        .prepare_cached(
             "INSERT INTO playlist_ordered_entries(collection_id,position,listing_id,occurrence_id) VALUES(?1,?2,?3,?4)",
-            params![collection_id, position as i64, listing, occurrence],
-        ).map_err(err)?;
-        tx.execute(
-            "INSERT OR IGNORE INTO collection_members(collection_id,recording_id,position)
-             SELECT ?1,recording_id,?2 FROM catalog_listings WHERE id=?3",
-            params![collection_id, position as i64, listing],
         )
         .map_err(err)?;
+    let mut member = tx
+        .prepare_cached(
+            "INSERT OR IGNORE INTO collection_members(collection_id,recording_id,position)
+             SELECT ?1,recording_id,?2 FROM catalog_listings WHERE id=?3",
+        )
+        .map_err(err)?;
+    for (position, (listing, occurrence)) in rows.enumerate() {
+        entry
+            .execute(params![collection_id, position as i64, listing, occurrence])
+            .map_err(err)?;
+        member
+            .execute(params![collection_id, position as i64, listing])
+            .map_err(err)?;
     }
     sync_hierarchy_occurrences(
         tx,
