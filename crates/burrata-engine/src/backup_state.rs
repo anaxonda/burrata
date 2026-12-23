@@ -520,6 +520,10 @@ const LIBRARY_TABLES: &[TableSpec] = &[
         name: "playlist_guest_entries",
         columns: &["collection_id", "listing_id", "guest"],
     },
+    TableSpec {
+        name: "beat_corrections",
+        columns: &["source_key", "reference_ms", "period_ms", "updated_at"],
+    },
 ];
 
 // Durable, user-authored settings. Unknown settings are excluded by design.
@@ -1650,6 +1654,7 @@ fn sanitize_table(
                 | "library_album_reconciliation"
                 | "artist_manual_links"
                 | "artist_manual_unlinks"
+                | "beat_corrections"
         )
     {
         return Err(format!(
@@ -2592,6 +2597,33 @@ fn merge_library(
                 row.insert("recording_id".into(), SqlValue::Text(mapped));
             }
             insert_values(target, spec.name, spec.columns, &row, true)?;
+        }
+    }
+    // Tapped beat corrections, keyed by audio like the bookmarks above. A
+    // correction already made here wins, and only values the app would save pass.
+    if table_exists(source, "beat_corrections")? {
+        let spec = LIBRARY_TABLES
+            .iter()
+            .find(|s| s.name == "beat_corrections")
+            .unwrap();
+        for row in read_rows(source, spec.name, spec.columns)? {
+            let number = |column: &str| match row.get(column) {
+                Some(SqlValue::Real(value)) => *value,
+                Some(SqlValue::Integer(value)) => *value as f64,
+                _ => f64::NAN,
+            };
+            let correction = crate::storage::beat_corrections::BeatCorrection {
+                reference_ms: number("reference_ms"),
+                period_ms: number("period_ms"),
+            };
+            if row
+                .get("source_key")
+                .and_then(sql_text)
+                .is_some_and(|key| correction.is_valid_for(key))
+                && !insert_values(target, spec.name, spec.columns, &row, true)?
+            {
+                summary.skipped_conflicts += 1;
+            }
         }
     }
     // User notes; track notes follow restored recordings to their new IDs.
@@ -7042,6 +7074,69 @@ mod tests {
                 1
             );
             assert!(!restored.track_in_shared_playlists(&track.id, None).unwrap());
+        }
+    }
+
+    #[test]
+    fn beat_corrections_survive_backup_restore_and_existing_ones_win() {
+        use crate::storage::beat_corrections::BeatCorrection;
+        let tapped = |reference_ms| BeatCorrection {
+            reference_ms,
+            period_ms: 468.75,
+        };
+        let source = tempfile::tempdir().unwrap();
+        let path = source.path().join("burrata.sqlite");
+        let store = crate::storage_open::open_store(&path).unwrap();
+        for (key, reference) in [("song", 61_250.5), ("both", 100.0)] {
+            store
+                .set_beat_correction(key, Some(tapped(reference)))
+                .unwrap();
+        }
+        drop(store);
+        Connection::open(&path)
+            .unwrap()
+            .execute(
+                "INSERT INTO beat_corrections VALUES('damaged',5.0,1.0,'2026-12-01T00:00:00Z')",
+                [],
+            )
+            .unwrap();
+        sanitize_library_snapshot(&path, Uuid::new_v4()).unwrap();
+
+        for mode in [RestoreMode::Merge, RestoreMode::Replace] {
+            let merge = matches!(mode, RestoreMode::Merge);
+            let target = tempfile::tempdir().unwrap();
+            let target_path = target.path().join("burrata.sqlite");
+            // Replace always starts from an empty directory.
+            if merge {
+                let existing = crate::storage_open::open_store(&target_path).unwrap();
+                existing
+                    .set_beat_correction("both", Some(tapped(900.0)))
+                    .unwrap();
+            }
+            reconstruct_staged(
+                Some(&path),
+                None,
+                None,
+                None,
+                target.path(),
+                &RestoreStateOptions {
+                    mode,
+                    include_library: true,
+                    snapshot_id: Uuid::new_v4().to_string(),
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+            let restored = crate::storage_open::open_store(&target_path).unwrap();
+            assert_eq!(
+                restored.beat_correction("song").unwrap(),
+                Some(tapped(61_250.5))
+            );
+            assert_eq!(
+                restored.beat_correction("both").unwrap(),
+                Some(tapped(if merge { 900.0 } else { 100.0 }))
+            );
+            assert_eq!(restored.beat_correction("damaged").unwrap(), None);
         }
     }
 

@@ -346,7 +346,7 @@ impl Store {
                 let valid: bool = tx.query_row(
                     "SELECT EXISTS(SELECT 1 FROM catalog_listings WHERE id=?1 AND recording_id=?2)
                      AND NOT EXISTS(SELECT 1 FROM catalog_listings WHERE recording_id=?3)
-                     AND EXISTS(SELECT 1 FROM sync_meta WHERE key=?4 AND value=?1)",
+                     AND EXISTS(SELECT 1 FROM sync_meta WHERE key=?4 AND value IN (?1,?2))",
                     params![target,primary,other,key],|r|r.get(0)).map_err(err)?;
                 if !valid
                     || snapshot["other"]["listing"] != *listing

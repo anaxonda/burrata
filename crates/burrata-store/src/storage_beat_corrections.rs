@@ -18,6 +18,19 @@ pub struct BeatCorrection {
 const PERIOD_MS: std::ops::RangeInclusive<f64> = 230.0..=1500.0;
 const MAX_REFERENCE_MS: f64 = 86_400_000.0;
 
+impl BeatCorrection {
+    /// Whether this correction may be stored for that audio.
+    pub fn is_valid_for(&self, source_key: &str) -> bool {
+        valid_source_key(source_key)
+            && (0.0..=MAX_REFERENCE_MS).contains(&self.reference_ms)
+            && PERIOD_MS.contains(&self.period_ms)
+    }
+}
+
+fn valid_source_key(source_key: &str) -> bool {
+    !source_key.is_empty() && source_key.len() <= 256
+}
+
 pub(super) fn initialize(conn: &Connection) -> Result<()> {
     conn.execute_batch(
         "CREATE TABLE IF NOT EXISTS beat_corrections(
@@ -53,15 +66,11 @@ impl Store {
         source_key: &str,
         correction: Option<BeatCorrection>,
     ) -> Result<()> {
-        if source_key.is_empty() || source_key.len() > 256 {
+        if !valid_source_key(source_key) {
             return Err("Beat correction source identity is invalid".into());
         }
-        if let Some(c) = correction {
-            if !(0.0..=MAX_REFERENCE_MS).contains(&c.reference_ms)
-                || !PERIOD_MS.contains(&c.period_ms)
-            {
-                return Err("Beat correction is out of range".into());
-            }
+        if correction.is_some_and(|c| !c.is_valid_for(source_key)) {
+            return Err("Beat correction is out of range".into());
         }
         let conn = self.lock_connection()?;
         match correction {

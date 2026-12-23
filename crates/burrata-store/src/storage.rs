@@ -294,6 +294,7 @@ pub struct Store {
     /// Last fully compared saved-track revision, external data version and schema version.
     sync_saved_tracks_clean: Mutex<Option<(i64, i64, i64)>>,
     sync_playlist_entries_clean: Mutex<device_sync::PlaylistEntrySnapshotState>,
+    sync_history_clean: Mutex<Option<device_sync::HistoryStamp>>,
     playback_view_leases:
         Mutex<HashMap<String, std::sync::Weak<playback_views::PlaybackViewLease>>>,
     library_barrier: LibraryWriteBarrier,
@@ -1999,6 +2000,7 @@ impl Store {
             sync_flips: Mutex::new(Default::default()),
             sync_saved_tracks_clean: Mutex::new(None),
             sync_playlist_entries_clean: Mutex::new(Default::default()),
+            sync_history_clean: Mutex::new(None),
             playback_view_leases: Mutex::new(HashMap::new()),
             library_barrier: Arc::new(RwLock::new(())),
             connection_metrics_enabled: db_wait_metrics_enabled(),
@@ -2066,6 +2068,7 @@ impl Store {
         let connection = self.lock_connection()?;
         // A SQLite restore can replace pages without firing row triggers.
         *self.sync_saved_tracks_clean.lock().map_err(err)? = None;
+        *self.sync_history_clean.lock().map_err(err)? = None;
         if let Ok(mut state) = self.sync_playlist_entries_clean.lock() {
             state.invalidate();
         }
@@ -2231,6 +2234,7 @@ impl Store {
         let connection = self.lock_connection()?;
         // A SQLite restore can replace pages without firing row triggers.
         *self.sync_saved_tracks_clean.lock().map_err(err)? = None;
+        *self.sync_history_clean.lock().map_err(err)? = None;
         if let Ok(mut state) = self.sync_playlist_entries_clean.lock() {
             state.invalidate();
         }
@@ -7638,9 +7642,10 @@ impl Store {
             .map_err(err)?;
             // Preserve original work/recording rows as identity history; incoming refreshes do not undo the merge.
         }
-        for other in other_ids {
+        for other in other_ids.iter().filter(|other| **other != primary) {
             // Sync tells a replacement from a deletion: the old record's tombstone carries this.
-            device_sync::meta_set(tx, &format!("replaced|{other}"), primary_id)?;
+            // Name the recording itself; `primary_id` may be a listing linked to it.
+            device_sync::meta_set(tx, &format!("replaced|{other}"), &primary)?;
         }
         Ok(())
     }
