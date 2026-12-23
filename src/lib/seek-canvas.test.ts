@@ -75,9 +75,9 @@ describe("level waveform", () => {
     expect(tileSignature(song, 0)).not.toBe(tileSignature(wave([loud, loud], 2), 0));
     expect(waveformGain(wave([quiet]))).toBeGreaterThan(waveformGain(song));
   });
-  it("keeps old heights stable while observations arrive", () => {
-    const before = { ...song, complete: false, bins: [quiet, null] };
-    const after = { ...before, bins: [quiet, loud] };
+  it("keeps old heights stable while similar observations arrive", () => {
+    const before = { ...song, complete: false, bins: [loud, null] };
+    const after = { ...before, bins: [loud, quiet] };
     expect(waveformGain(before)).toBe(waveformGain(after));
     expect(minmaxPlan(before).bars[0]).toEqual(minmaxPlan(after).bars[0]);
   });
@@ -89,5 +89,18 @@ describe("level waveform", () => {
       { width: 60, height: 100, dpr: 1, duration: 2, waveform: song, gain: waveformGain(song), color });
     expect(ctx.strokeStyle).toBe(color);
     expect(Math.abs(lines[0] - 50)).toBeLessThan(Math.abs(lines[lines.length - 1] - 50) / 3);
+  });
+});
+
+describe("waveform scale while a song is still being analysed", () => {
+  const song = (levels: number[], complete = false) => ({
+    bins: levels.map(rms => ({ min: -Math.min(1, rms * 3), max: Math.min(1, rms * 3), rms })), complete, durationSeconds: levels.length,
+  }) as unknown as WaveformSnapshot;
+  it("makes a quiet song readable at once and rescales only in coarse steps", () => {
+    const quiet = minmaxPlan(song(Array(40).fill(0.02))).bars[0]!;
+    expect(quiet.bottom - quiet.top).toBeGreaterThan(50);
+    const gains = Array.from({ length: 200 }, (_, n) => minmaxScale(song(Array.from({ length: n + 1 }, (_, i) => 0.05 + i * 0.001))));
+    expect(new Set(gains).size).toBeLessThanOrEqual(6);
+    for (let i = 1; i < gains.length; i++) expect(gains[i]!).toBeLessThanOrEqual(gains[i - 1]!);
   });
 });

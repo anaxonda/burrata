@@ -24,23 +24,24 @@ function level(bin: NonNullable<WaveformSnapshot["bins"][number]>): number {
     ? rms : Math.max(Math.abs(bin.min), Math.abs(bin.max));
 }
 
-// A fixed reference avoids rescaling the entire display on each playback poll.
-// Complete songs use the upper tail so a single transient cannot set the scale.
+// The upper tail is the reference, so a single transient cannot set the scale.
+// While a song is still being analysed the gain moves in coarse steps (x1.4), so quiet
+// songs are readable at once and the display does not rescale on each playback poll.
 function levelGain(w: WaveformSnapshot): number | null {
   const levels: number[] = [];
   for (const bin of w.bins) if (bin && bin.rms !== undefined && usable(bin)) levels.push(level(bin));
   if (!levels.length) return null;
-  if (!w.complete) return 2;
   levels.sort((a, b) => a - b);
   const reference = levels[Math.floor(levels.length * 0.98)] || levels[levels.length - 1];
-  return reference ? Math.min(32, 0.88 / reference) : 1;
+  if (!reference) return 1;
+  const gain = Math.min(32, 0.88 / reference);
+  return w.complete ? gain : 2 ** (Math.floor(Math.log2(gain) * 2) / 2);
 }
 
 export function waveformGain(w: WaveformSnapshot | null): number {
   if (!w) return 1;
   const gain = levelGain(w);
   if (gain !== null) return gain;
-  if (!w.complete) return 1;
   let peak = 0;
   for (const b of w.bins) if (b && usable(b)) peak = Math.max(peak, level(b));
   return peak > 0.02 ? Math.max(1, Math.min(4, 0.92 / peak)) : 1;
@@ -168,7 +169,6 @@ export function minmaxScale(w: WaveformSnapshot | null): number {
   if (!w) return 1;
   const gain = levelGain(w);
   if (gain !== null) return gain;
-  if (!w.complete) return 1;
   let peak = 0;
   for (const b of w.bins) if (isUsableBin(b)) peak = Math.max(peak, Math.abs(b.min), Math.abs(b.max));
   return peak > 0 ? Math.min(14, 0.88 / peak) : 1;
