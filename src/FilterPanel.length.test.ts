@@ -6,12 +6,14 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 vi.mock("svelte", async () => await import("../node_modules/svelte/src/index-client.js"));
 import FilterPanelHarness from "./FilterPanelHarness.svelte";
 import { fromLegacy, toLegacy, trackListSpec } from "./lib/list-filter-bridge";
-import { applyFilters, defaultState, describe as chips, durationRange, sanitize, type ListFilterState } from "./lib/list-filters";
+import { applyFilters, defaultState, describe as chips, durationRange, loadState, sanitize, saveState, type ListFilterState } from "./lib/list-filters";
 import { chip, durationInput, typeDuration } from "./test-list-controls";
 
 const spec = trackListSpec({ id: "length-test", sorts: [{ id: "title", label: "Title" }], length: true });
 let destroy: (() => void) | undefined;
-afterEach(() => { destroy?.(); destroy = undefined; document.body.innerHTML = ""; });
+const storage = new Map<string, string>();
+Object.defineProperty(globalThis, "localStorage", { configurable: true, value: { getItem: (k: string) => storage.get(k) ?? null, setItem: (k: string, v: string) => storage.set(k, v), removeItem: (k: string) => storage.delete(k), clear: () => storage.clear() } });
+afterEach(() => { destroy?.(); destroy = undefined; document.body.innerHTML = ""; storage.clear(); });
 
 function panel(initial: ListFilterState = defaultState(spec)) {
   let state = initial;
@@ -80,5 +82,32 @@ describe("typed length", () => {
     expect(toLegacy(old)).toMatchObject({ minDuration: "", maxDuration: "3:00" });
     expect(durationRange("9:00", "1:00")).toEqual({});
     expect(durationRange("90", "")).toEqual({ minDurationSeconds: 90 });
+  });
+});
+
+describe("page-kept fields", () => {
+  const own = { id: "year-test", sorts: [{ id: "name", label: "Name" }], extras: [{ id: "year", label: "Year", section: "show" as const, input: "number" as const, maxLength: 4, transient: true, choices: [] }] };
+
+  it("takes up to four digits for a year and never saves it with the panel", async () => {
+    let state = defaultState(own);
+    const target = document.createElement("div"); document.body.append(target);
+    const instance = mount(FilterPanelHarness, { target, props: { spec: own, initial: state, onchange: (next: ListFilterState) => { state = next; saveState(own, next); } } });
+    destroy = () => unmount(instance);
+    const input = target.querySelector<HTMLInputElement>('input[aria-label="Year"]')!;
+    input.value = "19a98 7"; input.dispatchEvent(new Event("input", { bubbles: true })); await tick();
+    expect(input.value).toBe("1998");
+    expect(state.extras.year).toBe("1998");
+    // Restoring saved panel state must leave the page's own value alone.
+    expect("year" in loadState(own).extras).toBe(false);
+    expect(localStorage.getItem("burrata.list-filter.year-test")).not.toContain("1998");
+  });
+
+  it("offers a default for all lists only where there is a sort or view to save", () => {
+    expect(panel().target.textContent).toContain("Use this sort and view for all lists");
+    destroy?.(); document.body.innerHTML = "";
+    const target = document.createElement("div"); document.body.append(target);
+    const instance = mount(FilterPanelHarness, { target, props: { spec: { id: "no-order", length: true }, initial: defaultState({ id: "no-order" }), onchange: () => {} } });
+    destroy = () => unmount(instance);
+    expect(target.querySelector(".fp-link")).toBeNull();
   });
 });

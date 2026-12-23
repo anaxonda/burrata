@@ -5,6 +5,7 @@
   // and the queue's "Sort upcoming".
   import { isPhone } from "./lib/phone.svelte";
   import PhoneSheet from "./PhoneSheet.svelte";
+  import { placePopover, popoverBottom } from "./lib/popover-place";
   import { sortDirectionLabels, sortGroupOf, SORT_GROUPS, type SortMenuOption } from "./lib/sort-menu";
   let { options, field, dir, defaultField, defaultDir = "asc", onchange, label = "Sort" }: {
     options: SortMenuOption[]; field: string; dir: "asc" | "desc"; defaultField?: string; defaultDir?: "asc" | "desc";
@@ -54,12 +55,13 @@
   }
   // Floating placement (same mechanism as the list-options popover): top layer, clamped to the viewport, scrolls when tall.
   const canPopover = typeof HTMLElement !== "undefined" && typeof HTMLElement.prototype.showPopover === "function";
-  let floating = $state(false), menuTop = $state(0), menuLeft = $state(0);
+  let floating = $state(false), menuTop = $state(0), menuLeft = $state(0), menuMax = $state(0);
   function position() {
     if (!floating || !trigger || !menu || !open) return;
-    const anchor = trigger.getBoundingClientRect(), panel = menu.getBoundingClientRect(), gap = 8;
-    menuLeft = Math.max(gap, Math.min(anchor.right - panel.width, window.innerWidth - gap - panel.width));
-    menuTop = Math.max(gap, Math.min(anchor.bottom + 6, window.innerHeight - gap - panel.height));
+    const panel = menu.getBoundingClientRect();
+    const at = placePopover(trigger.getBoundingClientRect(), { width: panel.width, height: panel.height + menu.scrollHeight - menu.clientHeight },
+      { width: window.innerWidth, bottom: popoverBottom(trigger) }, 6);
+    menuLeft = at.left; menuTop = at.top; menuMax = at.maxHeight;
   }
   $effect(() => {
     if (phone || !menu || typeof menu.showPopover !== "function") return;
@@ -103,7 +105,7 @@
   </button>
   {#if !phone}
     <div class="sm-popover" class:floating bind:this={menu} popover={canPopover ? "manual" : undefined} role="dialog" aria-label={label} hidden={!open}
-      style:top={floating ? `${menuTop}px` : undefined} style:left={floating ? `${menuLeft}px` : undefined}>{@render body()}</div>
+      style:top={floating ? `${menuTop}px` : undefined} style:left={floating ? `${menuLeft}px` : undefined} style:max-height={floating && menuMax ? `${menuMax}px` : undefined}>{@render body()}</div>
   {/if}
 </span>
 {#if open && phone}<PhoneSheet label={label} title={label} onClose={close} closeLabel="Done" closeX footer={false}>{@render body()}</PhoneSheet>{/if}

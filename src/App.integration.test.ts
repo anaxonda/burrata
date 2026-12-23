@@ -6178,7 +6178,7 @@ describe("saved recording navigation", () => {
     const instance = mount(App, { target: document.body });
     unmountApp = () => { void unmount(instance); };
     await settle();
-    const filterButton = document.querySelector<HTMLButtonElement>('[aria-label="Sort and filter"]')!;
+    const filterButton = document.querySelector<HTMLButtonElement>('[aria-label="Filter"]')!;
     const filterMenu = document.querySelector<HTMLDivElement>(".list-header-popover")!;
     expect(filterMenu.hidden).toBe(true);
     filterButton.click();
@@ -6217,7 +6217,7 @@ describe("saved recording navigation", () => {
     expect(rows.join(" ")).toContain("Long Song");
     expect(rows.join(" ")).not.toContain("Other Song");
 
-    document.querySelector<HTMLButtonElement>('[aria-label="Sort and filter"]')!.click(); await settle();
+    document.querySelector<HTMLButtonElement>('[aria-label="Filter"]')!.click(); await settle();
     panelChip("3–10 min").click();
     await settle();
     rows = [...document.querySelectorAll(".shared-track-list > li")].map(row => row.textContent ?? "");
@@ -6293,7 +6293,7 @@ describe("saved recording navigation", () => {
     };
     for (const [requestId, view] of [["charts-duration", "charts"]] as const) {
       await go(requestId, { kind: "view", view });
-      const filters = document.querySelector<HTMLButtonElement>('[aria-label="Sort and filter"]')!;
+      const filters = document.querySelector<HTMLButtonElement>('[aria-label="Filter"]')!;
       const fields = document.querySelector<HTMLDivElement>(".list-header-popover")!;
       expect(filters.getAttribute("aria-expanded")).toBe("false");
       expect(fields.hidden).toBe(true);
@@ -7060,7 +7060,7 @@ describe("saved recording navigation", () => {
     expect(document.querySelector('.detail-actions [aria-label="More history actions"]')).not.toBeNull();
     expect(form.parentElement?.querySelector(".history-export-action")).toBeNull();
     expect(form.querySelector('[aria-label="Search playback history"]')).not.toBeNull();
-    const summary = form.querySelector<HTMLButtonElement>('[aria-label="Sort and filter"]')!;
+    const summary = form.querySelector<HTMLButtonElement>('[aria-label="Filter"]')!;
     summary.click();
     await tick();
     expect(advanced.hidden).toBe(false);
@@ -13593,7 +13593,7 @@ it("opens Subsonic artist and album views, fetches their artwork, and saves the 
   await settle();
   document.querySelector<HTMLButtonElement>('.library-sidebar button[aria-label="Library"]')!.click();
   await settle();
-  document.querySelector<HTMLButtonElement>('button[aria-label="Sort and filter"]')!.click();
+  document.querySelector<HTMLButtonElement>('button[aria-label="Filter"]')!.click();
   await settle();
   [...document.querySelectorAll<HTMLButtonElement>('.library-source-inline button')]
     .find(label => label.textContent?.trim() === "Local library")!.click();
@@ -13697,8 +13697,8 @@ it("filters combined Library sources immediately and carries the selection betwe
   unmountApp = () => { void unmount(instance); };
   const trigger = () => document.querySelector<HTMLElement>('.library-source-inline');
   const sources = () => [...document.querySelectorAll<HTMLButtonElement>('.library-source-inline button[aria-pressed="true"]')].map(button => button.textContent?.trim()).join(" + ");
-  await waitFor(() => expect(document.querySelector('button[aria-label="Sort and filter"]')).not.toBeNull());
-  document.querySelector<HTMLButtonElement>('button[aria-label="Sort and filter"]')!.click();
+  await waitFor(() => expect(document.querySelector('button[aria-label="Filter"]')).not.toBeNull());
+  document.querySelector<HTMLButtonElement>('button[aria-label="Filter"]')!.click();
   await waitFor(() => expect(trigger()).not.toBeNull());
   await settle();
   const choice = (name: string) => [...document.querySelectorAll<HTMLButtonElement>('.library-source-inline button')]
@@ -13747,7 +13747,7 @@ it.each([false, true])("filters Jellyfin rows when source availability changes (
     document.querySelector<HTMLButtonElement>('.library-sidebar [aria-label="Library"]')!.click();
     visible = true; // The connection became visible after this UI mounted.
   }
-  const filters = () => document.querySelector<HTMLButtonElement>('button[aria-label="Sort and filter"]');
+  const filters = () => document.querySelector<HTMLButtonElement>('button[aria-label="Filter"]');
   await waitFor(() => expect(filters()).not.toBeNull());
   filters()!.click();
   await waitFor(() => expect(document.querySelector<HTMLElement>(".library-source-inline")).not.toBeNull());
@@ -15040,7 +15040,7 @@ describe("narrow phone navigation", () => {
     expect(header).not.toBeNull();
     expect(header.querySelector<HTMLInputElement>('input[type="search"]')?.placeholder).toBe("Filter 1 track…");
     expect(header.querySelector(".sort-menu-button")).not.toBeNull();
-    header.querySelector<HTMLButtonElement>('button[aria-label="Sort and filter"]')!.click();
+    header.querySelector<HTMLButtonElement>('button[aria-label="Filter"]')!.click();
     await tick();
     const sheet = document.querySelector("dialog.phone-sheet")!;
     expect(sheet).not.toBeNull();

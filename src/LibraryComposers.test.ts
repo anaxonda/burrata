@@ -74,7 +74,7 @@ it("lists one row per composer, merging spellings, with works and recordings cou
   expect(bach.textContent).toContain("3 works · 4 recordings");
   // The composer chip row is gone; the controls match the Artists tab.
   expect(target.querySelector(".composer-chips")).toBeNull();
-  for (const label of ["Filter composers", "Sort and filter", "Sort by", "Library sources"]) {
+  for (const label of ["Filter composers", "Filter", "Sort by", "Library sources"]) {
     expect(target.querySelector(`[aria-label="${label}"]`)).not.toBeNull();
   }
   const input = target.querySelector<HTMLInputElement>('[aria-label="Filter composers"]')!;

@@ -116,7 +116,7 @@ describe('saved library views', () => {
     expect(browser.firstElementChild).toBe(toolbar);
     expect(toolbar.querySelector('[aria-label="Filter saved albums"]')).not.toBeNull();
     expect(toolbar.querySelector('[aria-label^="View albums as"]')).toBeNull();
-    const options = toolbar.querySelector<HTMLButtonElement>('[aria-label="Sort and filter"]')!;
+    const options = toolbar.querySelector<HTMLButtonElement>('[aria-label="Filter"]')!;
     expect(options.getAttribute('aria-expanded')).toBe('false');
     options.click();
     await settle();

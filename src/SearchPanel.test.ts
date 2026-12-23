@@ -1834,7 +1834,7 @@ describe("SearchPanel", () => {
     const bar = target.querySelector(".list-header")!;
     expect(bar.querySelector(".queue-search-results")).toBeNull(); // no queue handler in this render
     expect(bar.querySelector(".sort-menu")).not.toBeNull();
-    expect(bar.querySelector('[aria-label="Sort and filter"]')).not.toBeNull();
+    expect(bar.querySelector('[aria-label="Filter"]')).not.toBeNull();
     expect(target.querySelector(".search-more-menu")).toBeNull();
     const continuation = (await moreSwitch(target, "Play remaining loaded search results"))!;
     expect(continuation.closest("label")?.textContent).toContain("Queue the rest of the results");
@@ -1844,7 +1844,7 @@ describe("SearchPanel", () => {
     expect(continuation.checked).toBe(true);
     expect(await moreAction(target, "Collect more tracks")).not.toBeNull();
     await typeDuration(target, "Minimum", "0:01"); await settle();
-    expect(bar.querySelector('[aria-label="Sort and filter"]')!.classList.contains("active")).toBe(true);
+    expect(bar.querySelector('[aria-label="Filter"]')!.classList.contains("active")).toBe(true);
   });
   it("keeps Queue results in the bar before sort, with the other result actions in ⋯", async () => {
     const track = { id: "bar", provider: "library", providerId: "bar", sourceUrl: "local:bar", artist: "Artist", title: "Bar", favorite: false, provenance: {} };
@@ -1855,7 +1855,7 @@ describe("SearchPanel", () => {
     input.value = "bar"; input.dispatchEvent(new Event("input", { bubbles: true }));
     target.querySelector(".search-form")!.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
     await settle();
-    const controls = [...target.querySelector(".list-header")!.querySelectorAll(".queue-search-results, .sort-menu-button, [aria-label='Sort and filter'], .search-more")];
+    const controls = [...target.querySelector(".list-header")!.querySelectorAll(".queue-search-results, .sort-menu-button, [aria-label='Filter'], .search-more")];
     const order = controls.map(node => ["queue-search-results", "sort-menu-button", "search-more"].find(name => node.classList.contains(name)) ?? "filter")
       .filter((name, i, all) => name !== all[i - 1]);
     expect(order).toEqual(["queue-search-results", "sort-menu-button", "filter", "search-more"]);

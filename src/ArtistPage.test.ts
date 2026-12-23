@@ -1832,7 +1832,7 @@ describe("ArtistPage", () => {
       await settle();
       expect(getArtistReleases).toHaveBeenCalledExactlyOnceWith(linked, null);
       expect(target.querySelector(".release-pagination")?.textContent).not.toContain("Retry");
-      target.querySelector<HTMLButtonElement>('[aria-label="Discography filters"] [aria-label="Sort and filter"]')!.click();
+      target.querySelector<HTMLButtonElement>('[aria-label="Discography filters"] [aria-label="Filter"]')!.click();
       await settle();
       target.querySelector<HTMLElement>('[aria-label="Catalog source status"]')!.click();
       await settle();
@@ -1857,7 +1857,7 @@ describe("ArtistPage", () => {
         getArtistProfile: async () => profile(ref, emptyReleasePage(ref.artist.id, [one])) });
       await settle();
       expect(target.querySelector(".release-list.discography-grid")).toBeNull();
-      target.querySelector<HTMLButtonElement>('[aria-label="Discography filters"] [aria-label="Sort and filter"]')!.click();
+      target.querySelector<HTMLButtonElement>('[aria-label="Discography filters"] [aria-label="Filter"]')!.click();
       await settle();
       [...target.querySelectorAll<HTMLButtonElement>('[aria-label="View"] [role="radio"]')].find(b => b.textContent === "Grid")!.click();
       await settle();

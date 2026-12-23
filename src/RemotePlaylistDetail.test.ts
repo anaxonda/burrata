@@ -722,7 +722,7 @@ describe("RemotePlaylistDetail", () => {
     expect(target.querySelectorAll(".current")).toHaveLength(1);
     expect(target.querySelectorAll(".buffering")).toHaveLength(1);
 
-    const filters = target.querySelector<HTMLButtonElement>('[aria-label="Sort and filter"]')!;
+    const filters = target.querySelector<HTMLButtonElement>('[aria-label="Filter"]')!;
     expect(filters.getAttribute("aria-expanded")).toBe("false");
     filters.click(); await settle();
     [...document.body.querySelectorAll<HTMLButtonElement>(".fp-chip")].find(b => b.textContent === "3–10 min")!.click(); await settle();
@@ -741,9 +741,9 @@ describe("RemotePlaylistDetail", () => {
         tracks: [{ ...track("one", "One"), durationSeconds: 240 }], total: 1, complete: true,
       })));
       await settle();
-      const trigger = target.querySelector<HTMLButtonElement>('[aria-label="Sort and filter"]')!;
+      const trigger = target.querySelector<HTMLButtonElement>('[aria-label="Filter"]')!;
       trigger.click(); await settle();
-      const sheet = target.querySelector<HTMLDialogElement>('dialog[aria-label="Sort and filter"]')!;
+      const sheet = target.querySelector<HTMLDialogElement>('dialog[aria-label="Filter"]')!;
       const chipIn = (label: string) => [...sheet.querySelectorAll<HTMLButtonElement>(".fp-chip")].find(b => b.textContent === label)!;
       expect(sheet.querySelector(".filter-toggle")).toBeNull();
       expect(sheet.querySelector('input[type="search"]')).toBeNull();

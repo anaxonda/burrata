@@ -745,7 +745,7 @@ def uploaded(rig):
     """Item 50: the Uploaded filter (server-side) narrows Videos / Sets to recent uploads."""
     youtube_video_search(rig)
     before = result_rows(rig, 6)
-    button = next(e for e in rig.probe("q", '.search-toolbar button[aria-label="Sort and filter"], .list-header button[aria-label="Sort and filter"]') if e["visible"])
+    button = next(e for e in rig.probe("q", '.search-toolbar button[aria-label="Filter"], .list-header button[aria-label="Filter"]') if e["visible"])
     rig.click_el(button); time.sleep(0.8)
     rig.click_text("button", r"^This week$")
     time.sleep(20)

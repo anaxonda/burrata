@@ -24,7 +24,7 @@ export const GROUP_LABELS: Record<string, string> = { none: "None", track: "Trac
 export interface SortOption { id: SortId; label?: string; /** Shown but not selectable (the field is absent from the loaded list). */ disabled?: boolean; /** One order only: the sort menu offers no direction. */ fixed?: boolean }
 export interface Choice { id: string; label: string }
 /** A page-specific option that has no home in the fixed sections; drawn inside `section` as single-choice chips (or a select when long). */
-export interface ExtraFilter { id: string; label: string; section: "show" | "source" | "type" | "length"; choices: Choice[]; /** value meaning "no filter" */ none?: string; /** A typed value instead of choices (pass `choices: []`). */ input?: "number" | "text"; }
+export interface ExtraFilter { id: string; label: string; section: "show" | "source" | "type" | "length"; choices: Choice[]; /** value meaning "no filter" */ none?: string; /** A typed value instead of choices (pass `choices: []`). */ input?: "number" | "text"; placeholder?: string; maxLength?: number; /** Accessible name when the visible label is too short. */ ariaLabel?: string; /** Always chips, however many choices. */ chips?: boolean; /** The page keeps this value (navigation state); it is never saved with the panel. */ transient?: boolean; }
 
 export interface ListFilterSpec {
   /** Persistence key: one per list. */
@@ -235,7 +235,7 @@ export function sanitize(spec: ListFilterSpec, saved: Partial<ListFilterState> |
   const ids = new Set((spec.sorts ?? []).map(sort => sort.id));
   const arr = <T extends string>(value: unknown, allowed: readonly T[] | undefined): T[] => Array.isArray(value) && allowed ? value.filter((item): item is T => allowed.includes(item as T)) : [];
   const extras = { ...base.extras };
-  for (const extra of spec.extras ?? []) { const value = saved.extras?.[extra.id]; if (typeof value === "string" && (extra.input || extra.choices.some(choice => choice.id === value))) extras[extra.id] = value; }
+  for (const extra of spec.extras ?? []) { if (extra.transient) { delete extras[extra.id]; continue; } const value = saved.extras?.[extra.id]; if (typeof value === "string" && (extra.input || extra.choices.some(choice => choice.id === value))) extras[extra.id] = value; }
   const typed = spec.length && typeof saved.bounds?.min === "string" && typeof saved.bounds?.max === "string" ? { min: saved.bounds.min, max: saved.bounds.max } : undefined;
   return {
     sort: typeof saved.sort === "string" && ids.has(saved.sort) ? saved.sort : base.sort,
@@ -262,7 +262,9 @@ export function loadState(spec: ListFilterSpec): ListFilterState {
 }
 
 export function saveState(spec: ListFilterSpec, state: ListFilterState) {
-  try { storage()?.setItem(KEY(spec.id), JSON.stringify(state)); } catch { /* Session only. */ }
+  const transient = new Set((spec.extras ?? []).filter(extra => extra.transient).map(extra => extra.id));
+  const stored = transient.size ? { ...state, extras: Object.fromEntries(Object.entries(state.extras).filter(([id]) => !transient.has(id))) } : state;
+  try { storage()?.setItem(KEY(spec.id), JSON.stringify(stored)); } catch { /* Session only. */ }
 }
 
 export function saveAsDefaultForAll(state: ListFilterState) {

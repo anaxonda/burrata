@@ -87,7 +87,7 @@ describe("SearchPanel on a phone", () => {
     expect(target.querySelector(".source-results .phone-results-more")?.textContent).toBe("Load more results");
     expect(toolbar.querySelector('[aria-label="Filter results"], .sort-menu, .filter-panel, .phone-results-more')).toBeNull();
     expect(resultsFilter?.querySelector('.sort-menu')).not.toBeNull();
-    expect(resultsFilter?.querySelector('[aria-label="Sort and filter"]')).not.toBeNull();
+    expect(resultsFilter?.querySelector('[aria-label="Filter"]')).not.toBeNull();
   });
 
   it("shows recent searches as the desktop dropdown never as chips", async () => {
