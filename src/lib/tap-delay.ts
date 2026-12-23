@@ -2,8 +2,9 @@
  * Output delay by tapping, no microphone: the person taps along with the beat they HEAR; the difference to where the
  * engine's position clock says that beat is, is the delay. Works on every client (plain HTTP, guests, phones).
  *
- *  - "tap-beat": the playing song's analysed beat grid is the schedule.
- *  - "tap-clicks": a short click track (played through the output) is the schedule.
+ * The schedule is a short click track played through the output ("tap-clicks"). Tapping along with a song does not set
+ * the delay: it cannot tell a late speaker from a misplaced beat grid, so it corrects the grid (beat-correction.ts).
+ * "tap-beat" remains only as the method of delays saved by earlier versions.
  *
  * All times are in milliseconds on one clock (the engine position clock for beats, a wall clock for clicks).
  * A tap is a position/time; `nearestBeat(t)` returns the scheduled beat closest to t.

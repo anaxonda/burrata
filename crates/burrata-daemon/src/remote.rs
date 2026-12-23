@@ -282,6 +282,7 @@ struct Pending {
 pub const GUEST_DENIED_READ: &[&str] = &[
     "get_waveform_analysis",
     "get_output_delay",
+    "get_beat_correction",
     "get_album_loudness",
     "rename_this_device",
     "get_device_name",

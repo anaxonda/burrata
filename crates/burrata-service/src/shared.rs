@@ -81,6 +81,16 @@ pub fn create_track_bookmark(
     store.create_track_bookmark(&key, recording_id, track, position_seconds, name)
 }
 
+/// The key of a track's beat correction: the audio its beat times count from,
+/// so an excerpt of a longer source has its own.
+pub fn beat_correction_key(store: &Store, track: &Track) -> Result<String, String> {
+    let key = burrata_providers::playing_track_detections::track_bookmark_source_key(store, track)?;
+    Ok(match &track.playback_range {
+        Some(range) => format!("{key}@{}", range.start_time),
+        None => key,
+    })
+}
+
 /// Adds tracks to the end of a playlist, the way the playlist menus do. A
 /// synced or protected playlist is edited through its personal copy (`edit`
 /// supplies that rule; without it the playlist is edited in place). With

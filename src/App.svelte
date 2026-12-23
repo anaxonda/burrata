@@ -473,18 +473,19 @@ import { ObservedWaveformCache, prepareObservedWaveformBinding, type PreparedObs
   import { reducedMotionPref } from "./lib/reduced-motion.svelte";
   import SlimSeekLine from "./SlimSeekLine.svelte";
   import { createReveal, gridBarKey, gridZoomKey, migrateGridBar, nearBottomEdge, parseBoolSetting, parseGridZoom, slimSeekKey, snapBeatKey, type GridZoom, type Reveal } from "./lib/beat-grid-seek";
-  import { liveBeatFrom, parseBeatGrid, PositionClock, gridBeatPosition, gridBeatTimeMs } from "./lib/beat-source";
-  import { preferAhead, streamGridForPlayback, trackWithStreamGrid } from "./lib/stream-grid";
+  import { liveBeatFrom, parseBeatGrid, PositionClock, type BeatCorrection, type BeatGrid } from "./lib/beat-source";
+  import { decideCorrection, delayConfirmed, fitTaps, followLive, liveFix, liveGrid, retimedBpm, type LiveFix } from "./lib/beat-correction";
+  import { preferAhead, streamGridForPlayback, trackWithBeatCorrection, trackWithStreamGrid } from "./lib/stream-grid";
   import { LiveGridLock, lockedAsEstimate } from "./lib/tempo-lock";
   import { installWakeTap } from "./lib/wake-tap";
   import { measureIdleGroup, type IdleLayout } from "./lib/np-idle-center";
   import { createIdleHide, hideControlsKey, parseHideControls, type IdleHide } from "./lib/idle-hide";
-  import { acceptBlockReason, nativeDelayOutput, recordFromHost, loadWebRecord, saveWebRecord, webDeviceKey, webSystemDelayMs, webAudioContext, measureInBrowser, canMeasureWithMic, deviceDelayMs as recordDeviceDelayMs, clampManual, heardPosition, INSECURE_MESSAGE, type OutputDelayRecord } from "./lib/output-delay";
+  import { acceptBlockReason, nativeDelayOutput, recordFromHost, loadWebRecord, saveWebRecord, webDeviceKey, webSystemDelayMs, webAudioContext, formatSeconds, measureInBrowser, canMeasureWithMic, deviceDelayMs as recordDeviceDelayMs, clampManual, heardPosition, INSECURE_MESSAGE, type OutputDelayRecord } from "./lib/output-delay";
   import { humanMessage } from "./lib/user-error";
   import { activeWebAudio } from "./lib/web-playback";
   import { setAndroidDisplay } from "./lib/android-bridge";
   import { androidOutputRoute, ensureAndroidMic } from "./lib/android-output";
-  import { estimateTapDelay, estimateClickDelay, playClickTrack, TAPS_WANTED, type MeasureMethod } from "./lib/tap-delay";
+  import { estimateClickDelay, playClickTrack, TAPS_WANTED, type MeasureMethod } from "./lib/tap-delay";
   import TapDelayOverlay from "./TapDelayOverlay.svelte";
   import OutputDelayControl from "./OutputDelayControl.svelte";
   import { loadNpAppearance, artworkBackgroundKey, artworkStyleKey, spinSpeedKey, parseSpinSpeed, backgroundMovementKey, parseBackgroundMovement, sideBySideKey, parseSideBySide, sideBySideActive, type BackgroundMovement, spinRpm, spinSecondsWith, spinMultiplierKey, parseSpinMultiplier, trackTempo, type SpinSpeed, beatEffectKey, parseBeatStrength, type BeatStrength, beatLatencyKey, parseBeatLatency, BEAT_LATENCY_LIMIT_MS, parseGridPlacement, parseGridVertical, gridVerticalKey, type GridPlacement, type GridVertical } from "./lib/np-appearance";
@@ -754,7 +755,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
     rowDownloadFeedback = $state<Record<string, string>>({}),
     downloadRequest = 0;
   type NoticeExpiry = "transient" | "persistent";
-  type NoticeOwner = "playbackSkip" | "albumMissing" | "albumLookup" | "albumTimeout" | "artistLookup" | "queueUndo" | "bookmarkAdded" | "monochromeCheck" | null;
+  type NoticeOwner = "playbackSkip" | "albumMissing" | "albumLookup" | "albumTimeout" | "artistLookup" | "queueUndo" | "bookmarkAdded" | "beatCorrection" | "monochromeCheck" | null;
   let noticeState = $state<{message: string; expiry: NoticeExpiry; owner: NoticeOwner}>({message: "", expiry: "transient", owner: null});
   const notice = $derived(noticeState.message);
   let albumMissingSearch = $state("");
@@ -1493,58 +1494,170 @@ import { radioMarking } from "./lib/radio-marking.svelte";
   }
   const tapClock = new PositionClock();
   $effect(() => { tapClock.update(playerPosition, visualSample.at, !paused && !bufferingAudio, visualSample, lyricsClockIdentity); });
-  const tapGrid = $derived.by(() => parseBeatGrid((expandedPlayingTrack ?? playingTrack)?.provenance));
-  const tapBeatNote = $derived.by(() => !playingTrack ? "Play a song first." : paused ? "Start the song first." : !tapGrid || tapGrid.confidence < 0.5 ? "This song has no confident beat grid; use Tap to clicks." : "");
-  let tapSession = $state<{ mode: "beat" | "clicks"; count: number; waiting: boolean; error: string } | null>(null);
-  let tapTimes: number[] = [], tapNearest: ((t: number) => number) | null = null, tapPeriod = 500, tapPrior = 0, tapStopClicks: (() => void) | null = null, tapResume = false, tapFirstAt = 0, tapDeviceKey = "";
+  // Tap to the beat fixes the beat (lib/beat-correction.ts) once the output delay is known, so a late speaker is never
+  // mistaken for a misplaced grid. Songs keep the correction in the library in use; radio, live streams and guests keep it
+  // for this listening session only.
+  /** The audio that is playing, whose positions the beat times count from. */
+  const beatAudioTrack = $derived.by(() => activeRecordingMatch?.assessment.relationship === "alternative" ? expandedPlayingTrack ?? playingTrack : playingTrack);
+  const beatSongKey = $derived.by(() => playingTrack ? JSON.stringify([beatAudioTrack?.id, beatAudioTrack?.playbackRange?.startTime ?? null, currentRadioSong?.title ?? null]) : "");
+  const beatSessionOnly = () => Boolean(liveRadioPlayback || playingRadioStation || capabilities().guest);
+  let beatFix = $state.raw<{ key: string; correction: BeatCorrection } | null>(null);
+  let liveBeatFix: { key: string; fix: LiveFix } | null = null;
+  let npFixedLock = $state.raw<{ key: string; estimate: LiveBpmEstimate; atMs: number } | null>(null);
+  $effect(() => {
+    const key = beatSongKey;
+    if (!key || !beatDetectionOn || liveRadioPlayback || playingRadioStation) return;
+    untrack(() => call<{ correction: BeatCorrection | null } | undefined>("get_beat_correction", { track: beatAudioTrack }))
+      .then(result => { if (key === beatSongKey) beatFix = result?.correction ? { key, correction: result.correction } : null; })
+      .catch(() => {});
+  });
+  function applyLiveBeatFix() {
+    if (!npLocked || liveBeatFix?.key !== beatSongKey) { npFixedLock = null; return; }
+    const next = followLive(liveBeatFix.fix, { bpm: npLocked.estimate.bpm, atMs: npLocked.atMs });
+    liveBeatFix = { key: liveBeatFix.key, fix: next.fix };
+    npFixedLock = { key: liveBeatFix.key, estimate: { ...npLocked.estimate, bpm: next.lock.bpm }, atMs: next.lock.atMs };
+  }
+  /** The beats the views follow now (`shown`) and the same without any correction (`raw`). */
+  function tapBeats(): { shown: BeatGrid; raw: BeatGrid; live: boolean } | null {
+    if (npBeatGrid.origin) {
+      const shown = parseBeatGrid(npBeatGrid.track?.provenance), raw = parseBeatGrid(npBeatGrid.raw?.provenance);
+      return shown && raw && shown.confidence >= 0.6 ? { shown, raw, live: false } : null;
+    }
+    return npBeatLive && npLocked ? { shown: liveGrid({ bpm: npBeatLive.estimate.bpm, atMs: npBeatLive.atMs }), raw: liveGrid({ bpm: npLocked.estimate.bpm, atMs: npLocked.atMs }), live: true } : null;
+  }
+  const tapBeatNote = $derived.by(() => !playingTrack ? "Play a song first." : paused ? "Start the song first." : !beatDetectionOn ? "Beat detection is off." : !tapBeats() ? "No beat found for this song yet; use Tap to clicks." : "");
+  const hasBeatCorrection = $derived.by(() => beatDetectionOn && (beatFix?.key === beatSongKey && Boolean(npBeatGrid.origin) || npFixedLock?.key === beatSongKey));
+  /** The corrected tempo, only where the correction changed the beat level (twice, half …). */
+  const correctedBpm = $derived.by(() => {
+    const shown = npBeatGrid.origin ? parseBeatGrid(npBeatGrid.track?.provenance)?.bpm : npFixedLock?.key === beatSongKey ? npFixedLock.estimate.bpm : null;
+    const raw = npBeatGrid.origin ? parseBeatGrid(npBeatGrid.raw?.provenance)?.bpm : npLocked?.estimate.bpm;
+    return shown && raw && Math.abs(shown / raw - 1) > 0.2 ? shown : null;
+  });
+  type TapSession = { mode: "beat" | "clicks"; count: number; waiting: boolean; error: string; /** The song to tap to after the clicks, if any. */ song: string | null; twoSteps: boolean };
+  let tapSession = $state<TapSession | null>(null);
+  let tapTimes: number[] = [], tapStopClicks: (() => void) | null = null, tapResume = false, tapFirstAt = 0, tapDeviceKey = "", tapRun = 0, tapDelayNote = "";
+  let tapUndo = $state.raw<(() => Promise<void>) | null>(null);
   function tapNow() { return tapSession?.mode === "beat" ? tapClock.at(performance.now()) * 1000 : performance.now(); }
+  /** No tap counts before the song can be heard and there is something to fix. */
+  const tapSongWaiting = $derived.by(() => paused || bufferingAudio || !tapBeats());
   function endTap(resume = true) {
-    tapStopClicks?.(); tapStopClicks = null; tapSession = null; tapNearest = null;
+    tapRun++;
+    tapStopClicks?.(); tapStopClicks = null; tapSession = null;
     if (tapResume && resume) { tapResume = false; void nativeCommand({ action: "resume" }); }
   }
-  function finishTap() {
-    const session = tapSession; const nearest = tapNearest;
-    if (!session || (session.mode === "beat" && !nearest)) return;
-    const result = session.mode === "clicks" ? estimateClickDelay(tapTimes, tapFirstAt) : estimateTapDelay(tapTimes, nearest!, tapPeriod, tapPrior);
-    if (!result.ok) { tapTimes = []; tapSession = { ...session, count: 0, error: result.message, waiting: false }; if (session.mode === "clicks") endTap(); return; }
-    const method: MeasureMethod = session.mode === "beat" ? "tap-beat" : "tap-clicks";
+  function tapFailed(message: string) {
+    outputDelayError = message;
+    setNotice(message);
+  }
+  async function finishTap() {
+    const session = tapSession;
+    if (!session) return;
+    if (session.mode === "beat") { await finishSongTaps(session); return; }
+    const result = estimateClickDelay(tapTimes, tapFirstAt);
+    if (!result.ok) { endTap(); tapFailed(result.message); return; }
+    const pending = { deviceKey: tapDeviceKey, delayMs: result.delayMs, spreadMs: result.spreadMs, method: "tap-clicks" as const };
+    if (!session.song) { endTap(); outputDelayPending = pending; return; }
+    const run = tapRun;
+    tapStopClicks = null; tapTimes = [];
+    tapSession = { ...session, mode: "beat", count: 0, waiting: true, error: "" };
+    outputDelayPending = pending;
+    await acceptOutputDelay();
+    if (run !== tapRun) return;
+    if (outputDelayError) { const message = outputDelayError; endTap(); tapFailed(message); return; }
+    tapDelayNote = `Delay ${formatSeconds(result.delayMs)}. `;
+    if (tapResume) { tapResume = false; await nativeCommand({ action: "resume" }); }
+    if (run === tapRun && tapSession) tapSession = { ...tapSession, waiting: false };
+  }
+  async function finishSongTaps(session: TapSession) {
+    const beats = tapBeats(), key = session.song;
+    if (key !== beatSongKey) { endTap(); tapFailed("The song changed — the beat was not saved"); return; }
+    const fit = fitTaps(tapTimes, visualDelayMs);
+    const decision = fit.ok && beats ? decideCorrection(beats.shown, beats.raw, fit.correction) : null;
+    if (!fit.ok || !beats || !decision || decision.kind === "mismatch") {
+      tapTimes = [];
+      tapSession = { ...session, count: 0, error: !fit.ok ? fit.message : decision?.message ?? "No beat found for this song" };
+      return;
+    }
+    const note = tapDelayNote, track = beatAudioTrack;
     endTap();
-    outputDelayPending = { deviceKey: tapDeviceKey, delayMs: result.delayMs, spreadMs: result.spreadMs, method };
+    // The sheet is modal: close it, so the message's Undo can be reached and the beat views are seen.
+    showTimingMenu = false;
+    if (decision.kind === "fits") { setNotice(note + decision.message); return; }
+    const correction = fit.correction;
+    if (beats.live) {
+      const fix = liveFix({ bpm: npLocked!.estimate.bpm, atMs: npLocked!.atMs }, correction)!;
+      const previous = liveBeatFix;
+      liveBeatFix = { key, fix }; applyLiveBeatFix();
+      tapUndo = async () => { liveBeatFix = previous; applyLiveBeatFix(); };
+    } else {
+      const previous = beatFix?.key === key ? beatFix.correction : null, sessionOnly = beatSessionOnly();
+      if (!(await storeBeatCorrection(track, key, correction, sessionOnly))) return;
+      tapUndo = async () => { await storeBeatCorrection(track, key, previous, sessionOnly); };
+    }
+    setNotice(note + decision.message, "transient", "beatCorrection");
+  }
+  /** Save (null: remove) a track's correction, or only hold it for this session. False when it could not be saved. */
+  async function storeBeatCorrection(track: Track | null, key: string, correction: BeatCorrection | null, sessionOnly: boolean) {
+    try {
+      if (!sessionOnly) await call("set_beat_correction", correction ? { track, ...correction } : { track, remove: true });
+    } catch (error) {
+      tapFailed(`Could not save the beat correction: ${humanMessage(error instanceof Error ? error.message : String(error))}`);
+      return false;
+    }
+    if (key === beatSongKey) beatFix = correction ? { key, correction } : null;
+    return true;
+  }
+  async function removeBeatCorrection() {
+    tapUndo = null;
+    if (npFixedLock?.key === beatSongKey) { liveBeatFix = null; npFixedLock = null; }
+    else if (!(await storeBeatCorrection(beatAudioTrack, beatSongKey, null, beatSessionOnly()))) return;
+    setNotice("Beat correction removed");
+  }
+  async function undoBeatCorrection() {
+    const undo = tapUndo;
+    tapUndo = null; setNotice("");
+    await undo?.();
   }
   function onTapPressed() {
     const session = tapSession;
-    if (!session || session.waiting) return;
+    if (!session || session.waiting || session.mode === "beat" && tapSongWaiting) return;
     const t = tapNow();
     if (session.mode === "clicks" && t < tapFirstAt - 400) return;
     tapTimes.push(t);
     tapSession = { ...session, count: tapTimes.length, error: "" };
-    if (session.mode === "beat" && tapTimes.length >= TAPS_WANTED) finishTap();
+    if (session.mode === "beat" && tapTimes.length >= TAPS_WANTED) void finishTap();
   }
-  function startTapBeat() {
-    const grid = tapGrid;
-    if (!grid || tapBeatNote) return;
-    outputDelayError = ""; outputDelayPending = null; tapTimes = []; tapDeviceKey = outputDelay?.deviceKey ?? "";
-    tapNearest = (t) => gridBeatTimeMs(grid, Math.round(gridBeatPosition(grid, t)));
-    tapPeriod = 60000 / grid.bpm; tapPrior = outputDelay ? recordDeviceDelayMs(outputDelay) : 0; tapResume = false;
-    tapSession = { mode: "beat", count: 0, waiting: false, error: "" };
+  async function startTapBeat() {
+    if (tapBeatNote) return;
+    // Inside the click, so the browser lets the clicks sound later.
+    void webAudioContext()?.resume().catch(() => {});
+    outputDelayError = ""; outputDelayPending = null; tapDelayNote = "";
+    const song = beatSongKey;
+    if (!(await refreshOutputDelay(true)) || song !== beatSongKey) return;
+    if (delayConfirmed(outputDelay)) {
+      tapRun++; tapTimes = []; tapResume = false;
+      tapSession = { mode: "beat", count: 0, waiting: false, error: "", song, twoSteps: false };
+    } else await startTapClicks(song);
   }
-  async function startTapClicks() {
+  async function startTapClicks(song: string | null = null) {
     const ctx = webAudioContext();
     if (!ctx) { outputDelayError = "This browser cannot play the clicks — use the slider"; return; }
-    outputDelayError = ""; outputDelayPending = null; tapTimes = []; tapDeviceKey = outputDelay?.deviceKey ?? "";
+    outputDelayError = ""; outputDelayPending = null; tapDelayNote = ""; tapTimes = []; tapDeviceKey = outputDelay?.deviceKey ?? "";
+    const run = ++tapRun;
     tapResume = !paused;
     if (tapResume) await nativeCommand({ action: "pause" });
     try { await ctx.resume(); } catch {}
+    if (run !== tapRun) return;
     const clicks = playClickTrack(ctx);
     // The saved delay may be wrong or missing, so nothing here depends on it.
     tapFirstAt = clicks.startMs;
     tapStopClicks = clicks.stop;
-    tapSession = { mode: "clicks", count: 0, waiting: true, error: "" };
-    setTimeout(() => { if (tapSession?.mode === "clicks") tapSession = { ...tapSession, waiting: false }; }, Math.max(0, clicks.startMs - 400 - performance.now()));
-    void clicks.done.then(() => setTimeout(() => { if (tapSession?.mode === "clicks") finishTap(); }, 3300));
+    tapSession = { mode: "clicks", count: 0, waiting: true, error: "", song, twoSteps: song !== null };
+    setTimeout(() => { if (run === tapRun && tapSession?.mode === "clicks") tapSession = { ...tapSession, waiting: false }; }, Math.max(0, clicks.startMs - 400 - performance.now()));
+    void clicks.done.then(() => setTimeout(() => { if (run === tapRun && tapSession?.mode === "clicks") void finishTap(); }, 3300));
   }
   const outputDelayControlProps = $derived({
-    record: outputDelay, busy: outputDelayBusy, pending: outputDelayPending, error: outputDelayError, measureNote: outputDelayMeasureNote, tapBeatNote, onTapBeat: startTapBeat, onTapClicks: () => void startTapClicks(),
+    record: outputDelay, busy: outputDelayBusy, pending: outputDelayPending, error: outputDelayError, measureNote: outputDelayMeasureNote, tapBeatNote, onTapBeat: capabilities().guest ? null : () => void startTapBeat(), onTapClicks: () => void startTapClicks(),
     onMeasure: (method: "signal" | "music") => void measureOutputDelayNow(method), onAccept: () => void acceptOutputDelay(), onDiscard: () => { outputDelayPending = null; },
     onReset: () => { outputDelayError = ""; npBeatLatency = 0; void persistOutputDelay({ reset: true }); },
   });
@@ -1613,17 +1726,18 @@ import { radioMarking } from "./lib/radio-marking.svelte";
     return [local, cached, currentAhead?.beatGrid].find(g => g && "method" in g && g.method === "beat-this-small0" && g.version === 2);
   });
   const npBeatGrid = $derived.by(() => {
-    if (!playingTrack || !beatDetectionOn) return { track: null as Track | null, origin: null as "library" | "stream" | null };
+    if (!playingTrack || !beatDetectionOn) return { track: null as Track | null, raw: null as Track | null, origin: null as "library" | "stream" | null };
     const analysis = cachedStreamAnalysis && cachedStreamAnalysisOwnerKey === cachedStreamAnalysisCurrentOwnerKey ? cachedStreamAnalysis : null;
-    return trackWithStreamGrid(expandedPlayingTrack ?? playingTrack, streamGridForPlayback(
+    const chosen = trackWithStreamGrid(expandedPlayingTrack ?? playingTrack, streamGridForPlayback(
       selectedModel ? { beatGrid: selectedModel } : null, analysis, currentPlaybackAnalysisEstimate?.resource.kind === "stream" ? currentPlaybackAnalysisEstimate : null, currentAhead));
+    return { track: trackWithBeatCorrection(chosen.track, beatFix?.key === beatSongKey ? beatFix.correction : null), raw: chosen.track, origin: chosen.origin };
   });
   const npBeatInfo = $derived.by((): { kind: "grid" | "live" | "tempo" | "analyzing" | "none" | "off"; bpm?: number | null; origin?: "library" | "stream" } | null => {
     if (!playingTrack) return null;
     if (npBeatGrid.origin) return { kind: "grid", origin: npBeatGrid.origin };
     if (!beatDetectionOn) return { kind: "off" };
     const est = liveBpmEstimate && liveBpmEstimate.trackId === playingTrack.id ? liveBpmEstimate : null;
-    if (est) return { kind: liveBeatFrom(est, 0) ? "live" : "tempo", bpm: settings.liveBpmEnabled === true ? est.bpm : null };
+    if (est) return { kind: liveBeatFrom(est, 0) ? "live" : "tempo", bpm: settings.liveBpmEnabled === true ? retimedBpm(est.bpm, correctedBpm) : null };
     return { kind: nativeSnapshot?.engine === "native" ? "analyzing" : "none" };
   });
   const sideBySideCapable = $derived.by(() => sideBySideActive(true, phone, screenWidth));
@@ -2968,7 +3082,10 @@ import { radioMarking } from "./lib/radio-marking.svelte";
   const beatDetectionOn = $derived(beatDetectionMode !== "off" && !capabilities().guest);
   /** Only the native engine delays radio: not for guests or the browser player. */
   const nativeRadioPlayback = desktop() && !capabilities().guest && !capabilities().webPlayback;
-  const npSpinSeconds = $derived(spinSecondsWith(spinRpm(npSpinSpeed, trackTempo(playingTrack, beatDetectionOn && liveBpmEstimate && liveBpmEstimate.trackId === playingTrack?.id ? liveBpmEstimate : null)), npSpinMultiplier));
+  const npSpinSeconds = $derived.by(() => {
+    const tempo = trackTempo(playingTrack, beatDetectionOn && liveBpmEstimate && liveBpmEstimate.trackId === playingTrack?.id ? liveBpmEstimate : null);
+    return spinSecondsWith(spinRpm(npSpinSpeed, tempo?.bpm ? { ...tempo, bpm: retimedBpm(tempo.bpm, correctedBpm) } : tempo), npSpinMultiplier);
+  });
   let liveKeyEstimate = $state<LiveKeyEstimate | null>(null);
   let persistedLiveMeasurements = $state<LiveMeasurementCacheRecord | null>(null);
   const lastLiveBpm = $derived(persistedLiveMeasurements?.bpm && persistedLiveMeasurements.bpm.positionSeconds !== null
@@ -2995,7 +3112,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
   const liveAnalysisWanted = $derived.by(() => settings.liveBpmEnabled === true || settings.liveKeyEnabled === true || beatDemand);
   const liveBpmCanPoll = $derived(liveAnalysisWanted && nativeSnapshot?.engine === "native" && nativeSnapshot.status === "playing" && !paused && Boolean(liveBpmTrackId));
   /** The locked tempo the beat views may follow; none while beat detection is off. */
-  const npBeatLive = $derived.by(() => beatDetectionOn && !npBeatGrid.origin && npLocked && npLocked.estimate.trackId === playingTrack?.id ? npLocked : null);
+  const npBeatLive = $derived.by(() => beatDetectionOn && !npBeatGrid.origin && npLocked && npLocked.estimate.trackId === playingTrack?.id ? npFixedLock?.key === beatSongKey ? npFixedLock : npLocked : null);
   function currentLiveMeasurementResource(): LiveMeasurementResource | null {
     const track = playingTrack;
     if (!track || track.playbackRange) return null;
@@ -3165,6 +3282,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
     const locked = npTempoLock.feed(estimate, tapClock.at(performance.now()) * 1000);
     if (npTempoLock.measured) npLockBase = estimate;
     npLocked = locked && npLockBase ? lockedAsEstimate(locked, npLockBase) : null;
+    applyLiveBeatFix();
     // The BPM label and pulse follow one decision, including holds.
     liveBpmEstimate = estimate && estimate.trailingGrid === undefined ? estimate : npLocked?.estimate ?? null;
   }
@@ -12404,6 +12522,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
           {#if noticeState.owner === "albumTimeout" && albumLookupRetry}<button type="button" onclick={() => { const retry = albumLookupRetry; setNotice(""); retry?.(); }}>Retry</button>{/if}
           {#if noticeState.owner === "albumMissing" && albumMissingSearch}<button type="button" onclick={() => void searchInsteadOfAlbum()}>Search instead</button>{/if}
           {#if noticeState.owner === "bookmarkAdded" && lastAddedBookmark}<button type="button" onclick={() => void undoAddedBookmark()}>Undo</button><button type="button" onclick={addNoteToAddedBookmark}>Add note</button>{/if}
+          {#if noticeState.owner === "beatCorrection" && tapUndo}<button type="button" onclick={() => void undoBeatCorrection()}>Undo</button>{/if}
           {#if noticeState.owner === "monochromeCheck"}<button type="button" onclick={() => void call("open_monochrome_verification").catch(error => setNotice(String(error)))}>Open</button>{/if}
           {#if noticeState.owner === "queueUndo" && queueUndoToken}<button type="button" onclick={() => void undoQueueReplacement()}>Undo</button>{/if}
           {#if noticeState.owner === "playbackSkip" && skippedFailureAnotherSource && !skippedFailureYouTubeQuery}<button type="button" class="choose-another-source" onclick={() => void openRegularYouTubeSearch(skippedFailureAnotherSource)}>Choose another source</button>{/if}
@@ -13748,7 +13867,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
   {#if showPortableHistory}<PortableHistory {call} includeYtdlpSearchDefault={includeYtdlpSearchDefault} onClose={()=>showPortableHistory=false} />{/if}
     {/key}
   </main>
-  {#if tapSession}<TapDelayOverlay title={tapSession.mode === "beat" ? "Tap along with the beat you hear" : "Tap along with the clicks you hear"} hint={tapSession.mode === "beat" ? "Tap, click or press Space on every beat of the song, as you hear it from the speaker. About 12 taps." : "Music is paused. Tap, click or press Space with every click you hear from the speaker."} count={tapSession.count} wanted={tapSession.mode === "beat" ? TAPS_WANTED : 16} waiting={tapSession.waiting} error={tapSession.error} onTap={onTapPressed} onCancel={() => endTap()} />{/if}
+  {#if tapSession}{@const song = tapSession.mode === "beat"}<TapDelayOverlay title={tapSession.twoSteps ? song ? "Step 2 of 2: the song" : "Step 1 of 2: clicks" : song ? "Tap to the beat" : "Tap along with the clicks you hear"} hint={song ? "Tap, or press Space, on every beat of the song." : tapSession.twoSteps ? "Tap, or press Space, with every click." : "Music is paused. Tap, click or press Space with every click you hear from the speaker."} count={tapSession.count} wanted={song ? TAPS_WANTED : 16} waiting={tapSession.waiting || song && tapSongWaiting} error={tapSession.error} onTap={onTapPressed} onCancel={() => endTap()} />{/if}
   {#if kioskOpen && (capabilities().tauri || (capabilities().web && !capabilities().guest))}
     <PartyLayer onclose={closeKiosk} onJump={partyJump} {paused} standalone={!playingTrack} onOpenDisplay={playingTrack ? rect => openDisplayMenu(rect) : undefined} onOpenSettings={() => { closeKiosk(); openShareSettings(); }} />
   {/if}
@@ -13909,7 +14028,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
   {#if showPlayingInfo || showQueue}<section class="player-panel-host" class:fullscreen-panel={showFullNowPlaying} aria-label="Player panel">{#if showQueue}
   <!-- svelte-ignore a11y_no_noninteractive_tabindex, a11y_no_noninteractive_element_interactions (Keyboard and pointer splitter.) -->
   <div class="queue-panel-resize" role="separator" tabindex="0" aria-label="Resize queue panel" aria-orientation="vertical" aria-valuemin="280" aria-valuemax="420" aria-valuenow={infoPanelWidth} onpointerdown={resizeQueuePanel} onkeydown={(event)=>{if(event.key==="ArrowLeft"||event.key==="ArrowRight"){event.preventDefault();saveLayoutWidth("info",infoPanelWidth+(event.key==="ArrowLeft"?10:-10));}}}></div>{/if}<nav class="player-panel-tabs"><button class:active={showPlayingInfo} onclick={()=>openPlayerPanel("info")}>{showPlayingInfo && infoTrack && infoTrack.id !== playingTrack?.id ? "Track info" : "Now playing"}</button><button class:active={showQueue} onclick={()=>openPlayerPanel("queue")}>Queue</button><button aria-label="Close player panel" onclick={()=>openPlayerPanel(null)}>×</button></nav>
-  {#if showPlayingInfo && (infoTrack || playingTrack)}{@const shownTrack = infoTrack || playingTrack!}{@const shownActionTrack = shownTrack.id===playingTrack?.id ? playbackActionTrack??shownTrack : shownTrack}<PlayingInfo musicVideoVersion={shownTrack.id === playingTrack?.id ? musicVideoVersion : undefined} contextTargets={shownActionTrack.id !== shownTrack.id ? [{track:shownActionTrack,label:"Current item",targetKind:"song"},{track:shownTrack,label:"Playing source",targetKind:"set"}] : undefined} contextLookupConfigured={contextLookupConfigured} contextLookupRevision={contextLookupRevision} loadRecording={recordingInformation.load} onChooseSource={(t: Track) => void openRegularYouTubeSearch(youtubeSearchText(t.title, t.artist, t.version))} onRecordingRelease={(release,artist) => void browseRecordingRelease(release,artist)} loadArtist={loadNowPlayingArtist} onArtistRef={(artist) => {openPlayerPanel(null);void discoverArtistRef(artist);}} onArtistName={(name) => {openPlayerPanel(null);void openSharedArtistByName(name);}} onAlbum={trackAlbumTarget(shownTrack) ? () => { const track = shownTrack; openPlayerPanel(null); void openTrackAlbum(track, { allowExternal: false }); } : undefined} stationName={shownTrack.id===playingTrack?.id ? playingRadioStation?.name ?? "" : ""} stationUrl={shownTrack.id===playingTrack?.id ? playingRadioStation?.homepageUrl ?? playingRadioStation?.sourceUrl : undefined} liveBpm={shownTrack.id===playingTrack?.id && !paused && settings.liveBpmEnabled === true ? liveBpmEstimate : null} liveKey={shownTrack.id===playingTrack?.id && !paused && settings.liveKeyEnabled === true ? liveKeyEstimate : null} lastLiveBpm={shownTrack.id===playingTrack?.id ? lastLiveBpm : null} lastLiveKey={shownTrack.id===playingTrack?.id ? lastLiveKey : null} liveBpmStatus={shownTrack.id===playingTrack?.id ? settings.liveBpmEnabled !== true ? "disabled" : paused ? "paused" : liveBpmPollStatus : undefined} liveKeyStatus={shownTrack.id===playingTrack?.id ? settings.liveKeyEnabled !== true ? "disabled" : paused ? "paused" : liveBpmPollStatus : undefined} liveBpmStatusReason={shownTrack.id===playingTrack?.id ? liveBpmPollReason : null} artworkDisplayUrl={artworkDisplayUrls[shownTrack.artworkUrl ?? ""]} onArtworkError={(track,failedUrl)=>void recoverDisplayArtwork(track,failedUrl)} onFavorite={hostTools ? ()=>void favorite(shownTrack.id===playingTrack?.id?(playbackActionTrack??shownTrack):shownTrack) : undefined} favorite={isFavorite(shownActionTrack)} docked={true} current={shownTrack.id === playingTrack?.id} activeChapter={shownTrack.id===playingTrack?.id ? activeChapter?.title : undefined} panelWidth={infoPanelWidth} onPanelWidthChange={(width)=>saveLayoutWidth("info",width)} onPlay={()=>{if(shownTrack.id===playingTrack?.id)void toggleCurrentPlayback();else void startPreview(shownTrack);}} onOpenMpv={mpvAvailable?()=>void openTrackInMpv(shownTrack):undefined} onIdentifyRadio={hostTools&&shownTrack.id===playingTrack?.id&&(playingRadioStation||true||preview?.sourceGeneration!==undefined)?()=>void (radioRecognizing?cancelRadioIdentification():identifyPlayingTrack()):undefined} onCancelIdentifyRadio={!playingRadioStation ? () => cancelRadioIdentification() : undefined} identifyProgress={radioIdentifyProgress} identifyingRadio={radioRecognizing} loudnessStatus={shownTrack.id === playingTrack?.id ? (nativeSnapshot as (NativePlaybackSnapshot & {
+  {#if showPlayingInfo && (infoTrack || playingTrack)}{@const shownTrack = infoTrack || playingTrack!}{@const shownActionTrack = shownTrack.id===playingTrack?.id ? playbackActionTrack??shownTrack : shownTrack}<PlayingInfo correctedBpm={shownTrack.id===playingTrack?.id ? correctedBpm : null} musicVideoVersion={shownTrack.id === playingTrack?.id ? musicVideoVersion : undefined} contextTargets={shownActionTrack.id !== shownTrack.id ? [{track:shownActionTrack,label:"Current item",targetKind:"song"},{track:shownTrack,label:"Playing source",targetKind:"set"}] : undefined} contextLookupConfigured={contextLookupConfigured} contextLookupRevision={contextLookupRevision} loadRecording={recordingInformation.load} onChooseSource={(t: Track) => void openRegularYouTubeSearch(youtubeSearchText(t.title, t.artist, t.version))} onRecordingRelease={(release,artist) => void browseRecordingRelease(release,artist)} loadArtist={loadNowPlayingArtist} onArtistRef={(artist) => {openPlayerPanel(null);void discoverArtistRef(artist);}} onArtistName={(name) => {openPlayerPanel(null);void openSharedArtistByName(name);}} onAlbum={trackAlbumTarget(shownTrack) ? () => { const track = shownTrack; openPlayerPanel(null); void openTrackAlbum(track, { allowExternal: false }); } : undefined} stationName={shownTrack.id===playingTrack?.id ? playingRadioStation?.name ?? "" : ""} stationUrl={shownTrack.id===playingTrack?.id ? playingRadioStation?.homepageUrl ?? playingRadioStation?.sourceUrl : undefined} liveBpm={shownTrack.id===playingTrack?.id && !paused && settings.liveBpmEnabled === true ? liveBpmEstimate : null} liveKey={shownTrack.id===playingTrack?.id && !paused && settings.liveKeyEnabled === true ? liveKeyEstimate : null} lastLiveBpm={shownTrack.id===playingTrack?.id ? lastLiveBpm : null} lastLiveKey={shownTrack.id===playingTrack?.id ? lastLiveKey : null} liveBpmStatus={shownTrack.id===playingTrack?.id ? settings.liveBpmEnabled !== true ? "disabled" : paused ? "paused" : liveBpmPollStatus : undefined} liveKeyStatus={shownTrack.id===playingTrack?.id ? settings.liveKeyEnabled !== true ? "disabled" : paused ? "paused" : liveBpmPollStatus : undefined} liveBpmStatusReason={shownTrack.id===playingTrack?.id ? liveBpmPollReason : null} artworkDisplayUrl={artworkDisplayUrls[shownTrack.artworkUrl ?? ""]} onArtworkError={(track,failedUrl)=>void recoverDisplayArtwork(track,failedUrl)} onFavorite={hostTools ? ()=>void favorite(shownTrack.id===playingTrack?.id?(playbackActionTrack??shownTrack):shownTrack) : undefined} favorite={isFavorite(shownActionTrack)} docked={true} current={shownTrack.id === playingTrack?.id} activeChapter={shownTrack.id===playingTrack?.id ? activeChapter?.title : undefined} panelWidth={infoPanelWidth} onPanelWidthChange={(width)=>saveLayoutWidth("info",width)} onPlay={()=>{if(shownTrack.id===playingTrack?.id)void toggleCurrentPlayback();else void startPreview(shownTrack);}} onOpenMpv={mpvAvailable?()=>void openTrackInMpv(shownTrack):undefined} onIdentifyRadio={hostTools&&shownTrack.id===playingTrack?.id&&(playingRadioStation||true||preview?.sourceGeneration!==undefined)?()=>void (radioRecognizing?cancelRadioIdentification():identifyPlayingTrack()):undefined} onCancelIdentifyRadio={!playingRadioStation ? () => cancelRadioIdentification() : undefined} identifyProgress={radioIdentifyProgress} identifyingRadio={radioRecognizing} loudnessStatus={shownTrack.id === playingTrack?.id ? (nativeSnapshot as (NativePlaybackSnapshot & {
     loudnessNormalization?: LoudnessPlaybackStatus;
 }) | null)?.loudnessNormalization ?? null : null} loudnessMode={loudnessSettings.mode} loudnessAnalysisJob={loudnessAnalysisJob} pendingLoudnessAnalysisCount={pendingLoudnessAssetIds.length} loudnessAnalysisMessage={loudnessAnalysisMessage} onAnalyzeLoudness={trackAsset(shownActionTrack) || shownActionTrack.localPath ? () => void analyzeLoudnessTracks([shownActionTrack]) : undefined} onCancelLoudnessAnalysis={cancelLoudnessAnalysis} onRetryLoudnessAnalysis={retryQueuedLoudnessAnalysis} analysisEstimate={shownTrack.id===playingTrack?.id ? currentPlaybackAnalysisEstimate : null} analysisStatus={shownTrack.id===playingTrack?.id ? currentLocalAnalysisStatus || streamMediaAnalysisStatus : ""} trackDetectionView={shownTrack.id===playingTrack?.id && currentPlayingTrackDetectionOwner()!==null ? playingTrackDetectionView : savedDetectionViewsByTrack[shownTrack.id] ?? null} trackDetectionStatus={shownTrack.id===playingTrack?.id ? playingTrackDetectionStatus : ""} trackDetectionDisabledReason={shownTrack.id===playingTrack?.id ? playingTrackDetectionDisabledReason : ""} trackDetectionAvailable={hostTools && desktop() && shownTrack.id===playingTrack?.id && currentPlayingTrackDetectionOwner()!==null} onTrackDetectionToggle={togglePlayingTrackDetection} trackDetectionKeepEnabledForQueue={keepTrackDetectionForQueue} onTrackDetectionKeepEnabledForQueueToggle={(enabled)=>keepTrackDetectionForQueue=enabled} trackDetectionMarkersEnabled={detectionMarkersEnabled} onTrackDetectionMarkersToggle={(enabled)=>detectionMarkersEnabled=enabled} onTrackDetectionSeek={(seconds)=>{if(shownTrack.id===playingTrack?.id)seekChapter(seconds);else void (async()=>{await startPreview(shownTrack);if(playingTrack?.id===shownTrack.id)seekChapter(seconds);})();}} onTrackDetectionOpen={(track)=>void startPreview(track)} onTrackDetectionAddToPlaylist={(track)=>void addArtistTrack(track,false)} onTrackDetectionsAddToPlaylist={(tracks)=>void addTracksToPlaylist(tracks)} track={shownTrack} trackLibrarySummary={trackLibrarySummaryTrackId === shownTrack.id && trackLibrarySummary ? { ...trackLibrarySummary, playlists: projectPlaylistMembershipsForDisplay(trackLibrarySummary.playlists, remotePlaylistBindings) } : null} trackLibrarySummaryLoading={trackLibrarySummaryLoading && trackLibrarySummaryTrackId === shownTrack.id} trackLibrarySummaryRequested={trackLibrarySummaryTrackId === shownTrack.id} onSaveLibraryArtistCredits={saveLibraryArtistCredits} asset={trackAsset(shownTrack)} verifyFilePresence availableFiles={trackInfoFiles?.trackId === shownTrack.id && (trackInfoFiles.files.length > 0 || !shownTrack.playbackRange) ? trackInfoFiles.files : filesForTrack(shownTrack)} preferredAssetId={shownTrack.assetId??null} onPreferredFile={(assetId)=>void preferTrackFile(shownTrack,assetId)} onLocateFile={assetId => void locateTrackInfoFile(shownTrack, assetId)} onRedownloadFile={() => void openDownloadChooser(shownTrack)} onRemoveFileRecord={assetId => void removeTrackInfoFileRecord(shownTrack, assetId)} streamQuality={shownTrack.id === playingTrack?.id && ((preview?.kind === "native" ? nativeSnapshot?.quality?.sourceKind !== "localAsset" : preview?.kind === "audio" || !playingTrack?.localPath)) ? { codec: nativeSnapshot?.quality?.codec ?? preview?.audioCodec, bitrateKbps: nativeSnapshot?.quality?.bitrateKbps ?? preview?.audioBitrateKbps, sampleRate: nativeSnapshot?.quality?.sampleRate, channels: nativeSnapshot?.quality?.channels, bitrateOrigin: nativeSnapshot?.quality?.bitrateOrigin, live: Boolean(playingRadioStation) } : undefined} onUpgrade={()=>void openDownloadChooser(shownActionTrack)} onRadio={() => { showPlayingInfo = false; void startSongRadio(shownActionTrack); }} radioBusy={radioBusy === shownTrack.id} candidate={shownTrack.id === playingTrack?.id ? playingCandidate : null} libraryCopy={shownTrack.id === playingTrack?.id ? nativeSnapshot?.quality?.libraryCopy ?? null : null} onPlayOriginal={() => void startPreview({ ...shownTrack, provenance: { ...(shownTrack.provenance ?? {}), libraryCopyDeclined: true } })} onClose={() => { showPlayingInfo = false; infoTrack = null; }} onArtist={() => { const track = shownTrack; openPlayerPanel(null); void discoverArtist(track, { resolveFromRecording: true }); }} onDownload={() => { showPlayingInfo = false; void openDownloadChooser(shownActionTrack); }} onPlaylist={() => { showPlayingInfo = false; void addArtistTrack(shownActionTrack); }} onHistoryOccurrence={(sessionId)=>void openHistoryOccurrence(sessionId)} onPlaylistMembership={(playlistId,trackId)=>void openPlaylistMembership(playlistId,trackId)} onMoreInfo={() => searchMoreInfo(shownTrack,shownTrack.id===playingTrack?.id?playingCandidate:null,shownTrack.id===playingTrack?.id?activeChapter?.title:undefined)} />{/if}
   {#if showQueue}<PlaybackQueuePanel compactTools={showFullNowPlaying && !phone} hostActions={!capabilities().guest} onSelectionAction={(action, picked) => action === "playlist" ? addTracksToPlaylist(picked) : action === "download" ? void queueSelected(picked) : likeTracks(picked)} {phone} inline={phoneNowPlaying} partyItems={partyQueueItems} onPartyBlock={(id, name) => void blockPartyGuest(id, name)} {favoriteTrackIds} onVisibleTrack={loadSavedTrackDetections} {detectionsByTrack} onSeekDetection={(parent,observation,index)=>{void (async()=>{if(parent.id!==playingTrack?.id)await startPreview(parent,true,false,queueTracks,index);if(playingTrack?.id===parent.id)seekChapter(observation.detectedAtSeconds);})();}} onInfoDetection={(track)=>void startPreview(track)} onAddDetectionToPlaylist={(track)=>void addArtistTrack(track,false)} onAddDetectionsToPlaylist={(tracks)=>void addTracksToPlaylist(tracks)} queueRevision={nativeSnapshot?.queueRevision} onInteractionMove={queueUiMove??undefined} interactionSignal={queueUiController?.signal} paused={paused} buffering={playbackLoading} activePlaybackTrack={playbackActionTrack} {chapterRangesByTrack} radioNowPlaying={currentRadioSong} radioStationName={playingRadioStation?.name??""} radioQueueHistory={previousRadioQueue} {radioRecognizing} radioIdentifyProgress={radioIdentifyProgress} onIdentifyRadio={hostTools&&playingRadioStation?()=>void (radioRecognizing?cancelRadioIdentification():identifyPlayingRadio()):undefined} onCancelIdentifyRadio={undefined} onIdentifyCurrent={hostTools && playingTrack && !playingRadioStation ? () => void (radioRecognizing ? cancelRadioIdentification() : identifyPlayingTrack()) : undefined} onCancelIdentifyCurrent={()=>cancelRadioIdentification()} identifyingCurrentAudio={radioRecognizing} onPlayRadioTrack={(track)=>void startPreview(track)} onDownloadRadioTrack={(track)=>void openDownloadChooser(track)} onFavoriteRadioTrack={(track)=>void favorite(track)} onArtistRadioTrack={(track)=>void discoverArtist(track)} onInfoRadioTrack={(track)=>openPlayerPanel("info",track)} onContextRadioTrack={(track)=>{actionTrack=track;actionAnchor=null;}} onInfoTrack={(track)=>openPlayerPanel("info",track)} onAddToPlaylist={(track)=>void addArtistTrack(track,false)} {chaptersByTrack} onPlayChapter={(parent,chapter)=>{const candidate=candidateForQueue(parent);if(candidate)playChapter(parent,candidate,chapter);}} onQueueChapter={(parent,chapter)=>{const candidate=candidateForQueue(parent);if(candidate)queueChapter(parent,candidate,chapter,"append");}} onAddChapterToPlaylist={(parent,chapter)=>void addChapterToPlaylist(parent,chapter)} onDownloadChapter={(parent,chapter)=>{const candidate=candidateForQueue(parent);if(candidate)void downloadChapter(parent,candidate,chapter);}} onInfoChapter={(parent,chapter)=>{const candidate=candidateForQueue(parent);if(candidate){const virtual=virtualChapterTrack(parent,candidate,chapter);if(virtual)searchMoreInfo(virtual,candidate,chapter.title);}}} onQueueAllChapters={(parent,chapters)=>queueAllChapters(parent,chapters)} onInspectChapters={(parent)=>void inspectQueueChapters(parent)} tracks={queueTracks} queueOffset={queueOffset} queueTotal={queueTotal} queueLimit={queueLimit} onPageChange={loadQueuePage} onClearQueue={clearQueueExceptCurrent} onClearBelow={clearQueueBelow} entryIds={nativeSnapshot?.queueEntryIds} userQueuedEntryIds={nativeSnapshot?.queueUserQueuedEntryIds} contextName={nativeSnapshot?.queueContextName ?? null} undoNotice={queueUndoInPanel ? {message:notice,canUndo:Boolean(queueUndoToken)} : null} onUndoReplacement={() => void undoQueueReplacement()} onDismissUndoNotice={() => { noticeHeld = false; setNotice(""); }} onHoldUndoNotice={(held) => noticeHeld = held} currentIndex={queueIndex-queueOffset} chapters={currentSourceChapters} {position} chapterPosition={playingTrack?.playbackRange ? chapterAbsolutePosition(playingTrack, position) : position} {repeatMode} {shuffleEnabled} onClose={() => openPlayerPanel(null)} onPlay={playQueueIndex} onMove={moveQueueItem} onSortUpcoming={sortUpcoming} onRemove={removeQueueItem} onRemoveMany={removeQueueItems} onSeek={seekChapter} onToggleShuffle={toggleShuffle} onCycleRepeat={cycleRepeat} />{/if}
@@ -13964,7 +14083,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
   {#if bookmarksDialogTrack}<TrackBookmarksDialog track={bookmarksDialogTrack} {call} onPlay={bookmark => playTrackBookmark(bookmark)} onSave={savePlayingBookmark} onDelete={deletePlayingBookmark} onClose={() => bookmarksDialogTrack = null} />{/if}
   {#if bookmarkNoteEditor}<BookmarkEditDialog bookmark={bookmarkNoteEditor} focus="note" noteOnly onSave={savePlayingBookmark} onClose={() => bookmarkNoteEditor = null} />{/if}
   {#if showDisplayMenu && (showFullNowPlaying || kioskOpen)}<NpDisplayMenu config={npConfig} presets={allPresets(npUserPresets)} activeId={npActiveId} beatOff={!beatDetectionOn} canSideBySide={sideBySideCapable} showFullArtwork={showFullArtwork} onShowFullArtworkChange={changeFullscreenArtworkFit} coverTint={npCoverTint} onCoverTint={(value) => { npCoverTint = parseCoverTintMode(value); }} hideControls={npHideControls} onHideControls={(value) => { npHideControls = value; }} spinMultiplier={npSpinMultiplier} onSpinMultiplier={(value) => { npSpinMultiplier = parseSpinMultiplier(value); }} anchorRect={displayMenuAnchor} onChange={applyNpConfig} onApplyPreset={applyNpPreset} onSavePreset={saveCurrentNpPreset} onRenamePreset={renameCurrentNpPreset} onDeletePreset={deleteCurrentNpPreset} onClose={() => { showDisplayMenu = false; }} />{/if}
-  {#if showTimingMenu && (showFullNowPlaying || kioskOpen)}<NpTimingMenu config={npConfig} latencyMs={npBeatLatency} onLatency={(ms) => { npBeatLatency = parseBeatLatency(ms); }} outputDelay={outputDelayControlProps} beatInfo={npBeatInfo} onEnableBeatDetection={() => { settings.beatDetectionMode = isPhone() ? "light" : "accurate"; void saveSettingsFields(["beatDetectionMode"], "Beat detection saved."); }} partyScreen={partyScreenAvailable ? { label: kioskOpen ? "Close party screen" : "Party screen", onOpen: () => { if (kioskOpen) closeKiosk(); else void openPartyScreen(); } } : undefined} anchorRect={displayMenuAnchor} onChange={applyNpConfig} onMoreSettings={openNowPlayingSettings} onClose={() => { showTimingMenu = false; }} />{/if}
+  {#if showTimingMenu && (showFullNowPlaying || kioskOpen)}<NpTimingMenu config={npConfig} latencyMs={npBeatLatency} onLatency={(ms) => { npBeatLatency = parseBeatLatency(ms); }} outputDelay={{ ...outputDelayControlProps, onRemoveBeat: hasBeatCorrection ? () => void removeBeatCorrection() : undefined }} beatInfo={npBeatInfo} onEnableBeatDetection={() => { settings.beatDetectionMode = isPhone() ? "light" : "accurate"; void saveSettingsFields(["beatDetectionMode"], "Beat detection saved."); }} partyScreen={partyScreenAvailable ? { label: kioskOpen ? "Close party screen" : "Party screen", onOpen: () => { if (kioskOpen) closeKiosk(); else void openPartyScreen(); } } : undefined} anchorRect={displayMenuAnchor} onChange={applyNpConfig} onMoreSettings={openNowPlayingSettings} onClose={() => { showTimingMenu = false; }} />{/if}
   {#if seekBookmarkRequest}<SeekBookmarkMenu request={seekBookmarkRequest} playerHeight={phoneNowPlaying ? 0 : playerHeight} onAdd={addPlayingBookmark} onSeek={(value) => void seekPlayer(value)} onSave={savePlayingBookmark} onDelete={deletePlayingBookmark} onClose={() => seekBookmarkRequest = null} />{/if}
   {#if infoSearchTarget}<TrackInfoSearch track={infoSearchTarget.track} candidate={infoSearchTarget.candidate} chapterTitle={infoSearchTarget.chapterTitle} onClose={() => (infoSearchTarget=null)} onCatalogSearch={openCatalogInfoSearch} onWebSearch={openWebInfoSearch} onOpenSource={openInfoSource} />{/if}
   {#if npSlimKeep && showFullNowPlaying && !npGridMode && npControlsHidden && playingTrack && (phone || !liveRadioPlayback && playerDuration > 0)}

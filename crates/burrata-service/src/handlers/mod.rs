@@ -9,6 +9,7 @@ use serde_json::Value;
 mod analysis;
 mod artists;
 mod backups;
+mod beat_correction;
 mod bookmarks;
 pub mod catalog_enrichment;
 mod connections;
@@ -251,6 +252,7 @@ const GROUPS: &[(&[&str], Call)] = &[
     (ui::NAMES, ui::call),
     (ui_gaps::NAMES, ui_gaps::call),
     (output_delay::NAMES, output_delay::call),
+    (beat_correction::NAMES, beat_correction::call),
     (navigation::NAMES, navigation::call),
     (webui::NAMES, webui::call),
     (speakers::NAMES, speakers::call),

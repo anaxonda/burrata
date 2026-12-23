@@ -492,6 +492,10 @@
       "reason": "",
       "status": "supported"
     },
+    "get_beat_correction": {
+      "reason": "",
+      "status": "supported"
+    },
     "get_cached_stream_analysis": {
       "reason": "",
       "status": "supported"
@@ -1690,6 +1694,10 @@
     },
     "set_backup_schedule": {
       "reason": "not probed here (network or host state); same shared handler as the daemon",
+      "status": "supported"
+    },
+    "set_beat_correction": {
+      "reason": "",
       "status": "supported"
     },
     "set_device_name": {

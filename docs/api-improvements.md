@@ -11,6 +11,7 @@ After moving an item to Done, check for duplicate or outdated copies.
 Format: `- [area] problem → proposed fix (found by, date)`
 
 ## Open
+- [playback] `get_beat_correction` returns the stored taps only; `get_playback_waveform` and the analysis tools still report the uncorrected grid and BPM, and a saved correction emits no event → report the applied factor and shift where grids are returned, and publish a change event (Claude, 2026-12-22).
 - [settings] "Beat detection" (`beatDetectionMode`) has no get/set tool, unlike `set_live_bpm_enabled` and `set_live_key_enabled`, and `get_acquisition_preferences` omits it → expose it next to them (Claude, 2026-12-22).
 - [playback] `get_live_playback_estimates` returns null for insufficient captured audio, a busy worker and a completed analysis with no estimate → expose optional status so clients can distinguish a skipped poll from a musical abstention (Codex, 2026-12-21).
 - [sharing] `get_server_visibility` returns a missing LAN address without distinguishing unsupported virtual adapters from disconnection → expose an optional reason when the host can determine it (Codex, 2026-12-21).

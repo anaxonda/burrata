@@ -1,7 +1,7 @@
 <script lang="ts">
   import { describeDelay, formatSeconds, type OutputDelayRecord } from "./lib/output-delay";
 
-  let { record, busy = false, pending = null, error = "", measureNote = "", tapBeatNote = "", onMeasure, onTapBeat, onTapClicks, onAccept, onDiscard, onReset }: {
+  let { record, busy = false, pending = null, error = "", measureNote = "", tapBeatNote = "", onMeasure, onTapBeat, onTapClicks, onRemoveBeat, onAccept, onDiscard, onReset }: {
     record: OutputDelayRecord | null;
     busy?: boolean;
     pending?: { delayMs: number; confidence?: number; spreadMs?: number } | null;
@@ -11,8 +11,11 @@
     /** Why "Tap to the beat" is unavailable for this song (empty when available). */
     tapBeatNote?: string;
     onMeasure?: (method: "signal" | "music") => void;
-    onTapBeat?: () => void;
+    /** Null hides "Tap to the beat" (guests have no beat effects to fix). */
+    onTapBeat?: (() => void) | null;
     onTapClicks?: () => void;
+    /** Present only when this song has a beat correction. */
+    onRemoveBeat?: () => void;
     onAccept?: () => void;
     onDiscard?: () => void;
     onReset?: () => void;
@@ -30,13 +33,14 @@
     <div class="od-actions">
       <button type="button" disabled={busy || Boolean(measureNote)} onclick={() => onMeasure?.("signal")}>{busy ? "Listening…" : "Measure exactly"}</button>
       <button type="button" disabled={busy || Boolean(measureNote)} onclick={() => onMeasure?.("music")}>Measure with the music</button>
-      <button type="button" disabled={busy || Boolean(tapBeatNote)} title={tapBeatNote || "Tap along with the beat you hear; no microphone needed"} onclick={() => onTapBeat?.()}>Tap to the beat</button>
+      {#if onTapBeat !== null}<button type="button" disabled={busy || Boolean(tapBeatNote)} title={tapBeatNote || "Tap along with the song to set the beat; no microphone needed"} onclick={() => onTapBeat?.()}>Tap to the beat</button>{/if}
       <button type="button" disabled={busy} title="Plays a few clicks through the speaker; tap along. No microphone needed" onclick={() => onTapClicks?.()}>Tap to clicks</button>
       <button type="button" disabled={!canReset || busy} onclick={() => onReset?.()}>Reset</button>
     </div>
   {/if}
+  {#if onRemoveBeat}<div class="od-actions"><button type="button" disabled={busy} onclick={() => onRemoveBeat()}>Remove beat correction</button></div>{/if}
   {#if error}<p class="od-error" role="alert">{error}</p>{/if}
-  {#if measureNote}<small>{measureNote} Tapping works without a microphone.</small>{:else}<small>Measure exactly pauses music briefly and plays a short test sound while the microphone listens.</small>{/if}{#if tapBeatNote}<small>{tapBeatNote}</small>{/if}
+  {#if measureNote}<small>{measureNote} Tapping works without a microphone.</small>{:else}<small>Measure exactly pauses music briefly and plays a short test sound while the microphone listens.</small>{/if}{#if onTapBeat !== null && tapBeatNote}<small>{tapBeatNote}</small>{/if}
 </div>
 
 <style>

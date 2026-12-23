@@ -55,6 +55,10 @@ export interface BeatSource {
 const finite = (v: unknown): v is number => typeof v === "number" && Number.isFinite(v);
 const validBpm = (v: unknown): v is number => finite(v) && v >= 40 && v <= 260;
 
+/** A beat correction made by tapping: one beat time in the audio and the tapped period. Absolute, so it stays right
+ *  when the grid it is applied to is replaced by another analysis. */
+export interface BeatCorrection { referenceMs: number; periodMs: number }
+
 export function parseBeatGrid(provenance: unknown): BeatGrid | null {
   const analysis = (provenance as { bpmAnalysis?: Record<string, unknown> } | null | undefined)?.bpmAnalysis;
   const raw = analysis?.beatGrid as Record<string, unknown> | undefined;
@@ -71,7 +75,7 @@ export function parseBeatGrid(provenance: unknown): BeatGrid | null {
     beatsMs = [raw.firstBeatMs];
     for (const d of raw.beatDeltasMs as number[]) beatsMs.push(beatsMs[beatsMs.length - 1]! + d);
   }
-  return {
+  const parsed: BeatGrid = {
     ...(beatsMs ? { beatsMs } : {}),
     ...(raw.method === "beat-this-small0" ? { bounded: true } : {}),
     bpm: analysis.bpm,
@@ -83,6 +87,8 @@ export function parseBeatGrid(provenance: unknown): BeatGrid | null {
     beatCount: finite(raw.beatCount) ? raw.beatCount : 0,
     sections,
   };
+  const c = analysis.beatCorrection as BeatCorrection | undefined;
+  return c && finite(c.referenceMs) && finite(c.periodMs) && c.periodMs > 0 ? fitBeatCorrection(parsed, c)?.grid ?? parsed : parsed;
 }
 
 /** Cumulative beat count at the start of every section (beat 0 = first beat). */
@@ -133,6 +139,71 @@ export function gridBeatTimeMs(grid: BeatGrid, n: number, cum: number[] = cumula
 /** Beat index of the first downbeat (0 when unknown). */
 export function gridDownbeatBeat(grid: BeatGrid, cum: number[] = cumulative(grid)): number {
   return grid.downbeatOffsetMs == null ? 0 : Math.round(gridBeatPosition(grid, grid.downbeatOffsetMs, cum));
+}
+
+/** Tempo factors a correction may apply, with how closely the tapped period has to fit (the triples only when clearly). */
+const TEMPO_FACTORS = [[1, 0.04], [2, 0.04], [1 / 2, 0.04], [3, 0.02], [1 / 3, 0.02]] as const;
+
+/** The factor that brings a grid period to the tapped one, null when none fits. */
+export function tempoFactor(gridPeriodMs: number, tappedPeriodMs: number): number | null {
+  let best: number | null = null, bestError = Infinity;
+  for (const [factor, tolerance] of TEMPO_FACTORS) {
+    const error = Math.abs(gridPeriodMs / factor / tappedPeriodMs - 1);
+    if (error <= tolerance && error < bestError) { best = factor; bestError = error; }
+  }
+  return best;
+}
+
+/** The grid's beat period around time tMs (median of the neighbouring intervals). */
+export function gridPeriodAt(grid: BeatGrid, tMs: number): number {
+  const cum = cumulative(grid), at = Math.floor(gridBeatPosition(grid, tMs, cum));
+  const gaps = Array.from({ length: 8 }, (_, i) => gridBeatTimeMs(grid, at + i - 3, cum) - gridBeatTimeMs(grid, at + i - 4, cum)).sort((a, b) => a - b);
+  return (gaps[3]! + gaps[4]!) / 2;
+}
+
+/**
+ * Fit a grid to a correction: change the tempo by the factor that matches the tapped period, then move the grid so that its
+ * nearest beat falls on the reference. Every interval keeps its own length, so tempo drift survives. Null when no factor fits.
+ * `shiftMs` is how far that nearest beat moved.
+ */
+export function fitBeatCorrection(grid: BeatGrid, c: BeatCorrection): { grid: BeatGrid; factor: number; shiftMs: number } | null {
+  const factor = tempoFactor(gridPeriodAt(grid, c.referenceMs), c.periodMs);
+  if (factor == null) return null;
+  let next = grid;
+  if (factor !== 1) {
+    const cum = cumulative(grid);
+    // Slower: keep every 2nd or 3rd beat, counted from the one nearest the reference.
+    const every = factor < 1 ? Math.round(1 / factor) : 1;
+    const first = mod(Math.round(gridBeatPosition(grid, c.referenceMs, cum)), every);
+    let beatsMs: number[] | undefined;
+    if (grid.beatsMs) {
+      const last = grid.beatsMs.length - 1;
+      beatsMs = [];
+      for (let j = Math.ceil(-first * factor - 1e-9); first + j / factor <= last + 1e-9; j++) beatsMs.push(gridBeatTimeMs(grid, first + j / factor, cum));
+      if (beatsMs.length < 2) return null;
+    }
+    next = {
+      ...grid,
+      ...(beatsMs ? { beatsMs } : {}),
+      bpm: grid.bpm * factor,
+      beatCount: beatsMs ? beatsMs.length : Math.round(grid.beatCount * factor),
+      firstBeatMs: beatsMs ? beatsMs[0]! : gridBeatTimeMs(grid, first, cum),
+      sections: grid.sections.map(s => ({ startMs: s.startMs, bpm: s.bpm * factor })),
+    };
+  }
+  const cum = cumulative(next);
+  const shiftMs = c.referenceMs - gridBeatTimeMs(next, Math.round(gridBeatPosition(next, c.referenceMs, cum)), cum);
+  return {
+    factor,
+    shiftMs,
+    grid: {
+      ...next,
+      ...(next.beatsMs ? { beatsMs: next.beatsMs.map(t => t + shiftMs) } : {}),
+      firstBeatMs: next.firstBeatMs + shiftMs,
+      downbeatOffsetMs: next.downbeatOffsetMs == null ? null : next.downbeatOffsetMs + shiftMs,
+      sections: next.sections.map(s => ({ startMs: s.startMs + shiftMs, bpm: s.bpm })),
+    },
+  };
 }
 
 /** Confidence ceiling for a tempo-only live estimate (BPM known, beat phase not): effects run at most Subtle. */

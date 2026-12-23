@@ -20,6 +20,8 @@ use tokio::sync::{OwnedRwLockReadGuard, OwnedRwLockWriteGuard, RwLock};
 
 #[path = "storage_artist_links.rs"]
 pub mod artist_links;
+#[path = "storage_beat_corrections.rs"]
+pub mod beat_corrections;
 #[path = "storage_bookmarks.rs"]
 pub mod bookmarks;
 #[path = "storage_device_sync.rs"]
@@ -1792,6 +1794,7 @@ impl Store {
         )?;
         server_library::initialize(&conn)?;
         bookmarks::initialize(&conn)?;
+        beat_corrections::initialize(&conn)?;
         locators::initialize(&conn)?;
         notes::initialize(&conn)?;
         device_sync::initialize(&conn)?;

@@ -1,4 +1,4 @@
-import { parseBeatGrid } from "./beat-source";
+import { parseBeatGrid, type BeatCorrection } from "./beat-source";
 import type { Track } from "./types";
 
 /** Beat grid of a whole-track stream analysis (same compact shape as a library track's `bpmAnalysis.beatGrid`). */
@@ -27,6 +27,13 @@ export function trackWithStreamGrid(track: Track, analysis: StreamGridAnalysis |
   const prov = (track.provenance && typeof track.provenance === "object" ? track.provenance : {}) as Record<string, unknown>;
   const candidate: Track = { ...track, provenance: { ...prov, bpmAnalysis: { source: "stream analysis", status: "complete", bpm, confidence: model ? 1 : analysis?.bpm?.confidence ?? 0.6, beatGrid: grid } } as Track["provenance"] };
   return parseBeatGrid(candidate.provenance) ? { track: candidate, origin: "stream" } : { track, origin: null };
+}
+
+/** The selected grid with the person's beat correction: every view that parses this track's grid sees it applied. */
+export function trackWithBeatCorrection(track: Track, correction: BeatCorrection | null | undefined): Track {
+  const prov = track.provenance as Record<string, unknown> | null | undefined;
+  const analysis = prov?.bpmAnalysis as Record<string, unknown> | undefined;
+  return correction && analysis ? { ...track, provenance: { ...prov, bpmAnalysis: { ...analysis, beatCorrection: correction } } as Track["provenance"] } : track;
 }
 
 export function streamGridForPlayback(...sources: (StreamGridAnalysis | null | undefined)[]) {
