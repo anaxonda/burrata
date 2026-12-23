@@ -4506,12 +4506,66 @@ pub fn decode_with_session_and_diagnostics(
     Ok(())
 }
 
+// Media servers supply a private loopback lease and frequently omit a codec.
+// Restrict container-only routing to those exact leases. Ordinary HTTP inputs
+// still require the existing verified codec hints.
+fn server_demuxer(source: &AudioSource) -> Option<&'static str> {
+    let hint = source.decoder_hint.as_ref()?;
+    if hint.has_video
+        || hint.content_length? == 0
+        || !(8.0..=crate::stream_analysis::MAX_TRACK_SECONDS).contains(&hint.duration_seconds?)
+    {
+        return None;
+    }
+    let url = url::Url::parse(&source.input).ok()?;
+    if url.scheme() != "http"
+        || !matches!(url.host_str(), Some("127.0.0.1" | "[::1]"))
+        || url.query().is_some()
+        || url.fragment().is_some()
+    {
+        return None;
+    }
+    let token = url
+        .path()
+        .strip_prefix("/jellyfin-audio/")
+        .or_else(|| url.path().strip_prefix("/subsonic-audio/"))?;
+    if token.len() != 32 || !token.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return None;
+    }
+    match hint
+        .mime_type
+        .as_deref()?
+        .split(';')
+        .next()?
+        .trim()
+        .to_ascii_lowercase()
+        .as_str()
+    {
+        "audio/mp4" | "audio/x-m4a" | "audio/m4a" => Some("mov"),
+        "audio/webm" => Some("matroska"),
+        "audio/opus" | "audio/ogg" | "application/ogg" => Some("ogg"),
+        _ => None,
+    }
+}
+
+pub(crate) fn ahead_demuxer(source: &AudioSource) -> Option<&'static str> {
+    server_demuxer(source).or_else(
+        || match source.decoder_hint.as_ref()?.mime_type.as_deref()? {
+            "audio/webm" => Some("matroska"),
+            "audio/mp4" => Some("mov"),
+            _ => None,
+        },
+    )
+}
+
 fn can_read_ffmpeg_ahead(source: &AudioSource, session: &DecoderSession) -> bool {
     // A Symphonia fallback has already opened the playback download.
     !session.stream_stats.network_reader.load(Ordering::Relaxed)
         && source.cenc.is_none()
         && !is_remote_transcode(source)
-        && (is_finite_remote_opus_webm(source) || is_finite_remote_aac_mp4(source))
+        && (server_demuxer(source).is_some()
+            || is_finite_remote_opus_webm(source)
+            || is_finite_remote_aac_mp4(source))
 }
 
 fn is_finite_remote_aac_mp4(source: &AudioSource) -> bool {
@@ -4654,6 +4708,7 @@ pub fn should_use_ffmpeg_for_source(source: &AudioSource) -> bool {
         // The desktop's remote mode plays the daemon's Opus/WebM and AAC/MP4
         // transcodes (unseekable, no length) through a loopback proxy.
         || is_remote_transcode(source)
+        || server_demuxer(source).is_some_and(|format|format=="mov" || !cfg!(feature="experimental-opus"))
         || is_finite_remote_aac_mp4(source)
         // The default Symphonia registry has no Opus decoder. Avoid opening a
         // seekable WebM reader only to fail codec creation and reopen via FFmpeg.
@@ -6890,7 +6945,10 @@ esac
             "missing grid and peaks at midpoint with only 5.46s playback PCM"
         );
         assert!(
-            tap.ahead.pending(71).is_none(),
+            tap.ahead.preview(71, duration).is_some_and(|p| {
+                let value = serde_json::to_value(p).unwrap();
+                value["complete"] == true && !value["beatGrid"].is_null()
+            }),
             "whole recording did not finish"
         );
         let after = usage(libc::RUSAGE_SELF);
@@ -6907,7 +6965,8 @@ esac
         // Replaying this recording must have full peaks and beats immediately,
         // without another request or waiting for observed playback EOF.
         manager.begin(tap.clone(), 72, &track, Some(&candidate), duration, 0.);
-        assert!(tap.ahead.pending(72).is_none());
+        // Light results can still be upgraded, so pending() may return a
+        // parked job. Check the complete cached result itself below.
         let replay = serde_json::to_value(tap.ahead.preview(72, duration).unwrap()).unwrap();
         assert_eq!(replay["complete"], true);
         assert!(replay["beatGrid"]["beatCount"].as_u64().unwrap() > 8);
@@ -11200,5 +11259,40 @@ mod android_tls_roots_tests {
         assert!(
             pem_roots(b"-----BEGIN CERTIFICATE-----\n!!!\n-----END CERTIFICATE-----\n").is_empty()
         );
+    }
+}
+
+#[test]
+fn stream_ahead_server_leases_require_finite_media_and_no_open_reader() {
+    for (provider, mime, demuxer) in [
+        ("jellyfin", "audio/mp4", "mov"),
+        ("subsonic", "audio/webm; codecs=opus", "matroska"),
+        ("jellyfin", "audio/opus", "ogg"),
+    ] {
+        let mut source = AudioSource {
+            input: format!("http://127.0.0.1:1234/{provider}-audio/{}", "a".repeat(32)),
+            headers: vec![],
+            ffmpeg: "ffmpeg".into(),
+            cenc: None,
+            decoder_hint: Some(AudioSourceDecoderHint {
+                mime_type: Some(mime.into()),
+                codec: None,
+                duration_seconds: Some(42.),
+                content_length: Some(5000),
+                has_video: false,
+                decode_policy: AudioSourceDecodePolicy::Automatic,
+                decoder_fingerprint: None,
+            }),
+        };
+        assert_eq!(server_demuxer(&source), Some(demuxer));
+        let session = DecoderSession::default();
+        assert!(can_read_ffmpeg_ahead(&source, &session));
+        session
+            .stream_stats
+            .network_reader
+            .store(true, Ordering::Relaxed);
+        assert!(!can_read_ffmpeg_ahead(&source, &session));
+        source.decoder_hint.as_mut().unwrap().content_length = None;
+        assert!(server_demuxer(&source).is_none());
     }
 }

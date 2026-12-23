@@ -105,6 +105,18 @@ describe("WebPlaybackBackend", () => {
     expect(backend.snapshot().duration).toBe(90);
   });
 
+  it("binds server analysis to probe metadata without copying the signed URL", async () => {
+    const id = "b".repeat(64);
+    const backend = new WebPlaybackBackend({
+      signStream: async () => ({ url: "/stream?sig=fake-secret", downloadUrl: "/download", expiresInSeconds: 900,
+        info: { transcoded: false, duration: 90, mimeType: "audio/flac", analysisSourceId: id } }),
+      createAudio: () => new FakeAudio() as unknown as HTMLAudioElement,
+    });
+    await backend.command({ action: "play", tracks: [track("a", { provider: "jellyfin" })], index: 0 });
+    expect(backend.snapshot().quality).toMatchObject({ provider: "jellyfin", analysisSourceId: id });
+    expect(JSON.stringify(backend.snapshot().quality)).not.toContain("fake-secret");
+  });
+
   it("asks for AAC when the browser cannot play Opus in WebM", async () => {
     const { backend, audios } = setup({ preferAac: true });
     await backend.command({ action: "play", tracks: [track("a")], index: 0 });

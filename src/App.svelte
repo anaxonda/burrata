@@ -814,7 +814,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
     bpm?: { bpm: number; confidence: number; relatedTempoAlternativeBpm?: number | null } | null;
     key?: { key: string; confidence: number; wholeTrackKey: string; windowKeys: Array<string | null>; agreementCount: number } | null;
     beatGrid?: { version: number; method?: string; firstBeatMs: number; beatsPerBar: number; downbeatOffsetMs?: number | null; downbeatConfidence?: number; beatCount?: number; sections: Array<{ startMs: number; bpm: number }>; beatDeltasMs?: number[] } | null;
-    waveform?: { analyzerVersion: string; binCount: number; durationSeconds: number; bins: Array<{ min: number; max: number } | null>; scope: "wholeTrack"; complete: boolean; measuredAt: string } | null;
+    waveform?: { analyzerVersion: string; binCount: number; durationSeconds: number; bins: Array<{ min: number; max: number; rms?: number } | null>; scope: "wholeTrack"; complete: boolean; measuredAt: string } | null;
   };
   type SelectedAnalysisResult = { assetId: string; recordingId: string; status: string; analysis: WholeTrackAnalysisDto | null; error?: string | null; kind?: "asset" | "stream"; sourceProvider?: string | null; sourceId?: string | null };
   type StreamAnalysisUpdatedEvent = { generation: number; trackId: string; resourceIdentity: string; sourceIdentitySha256: string; audioVariantSha256?: string | null; provider: string; sourceId: string; state: "started" | "completed" | "cancelled"; analysis?: WholeTrackAnalysisDto | null };
@@ -1723,7 +1723,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
   const selectedModel = $derived.by(() => {
     const local = localModel?.owner === cachedStreamAnalysisCurrentOwnerKey ? localModel.grid : null;
     const cached = cachedStreamAnalysisOwnerKey === cachedStreamAnalysisCurrentOwnerKey ? cachedStreamAnalysis?.beatGrid : null;
-    return [local, cached, currentAhead?.beatGrid].find(g => g && "method" in g && g.method === "beat-this-small0" && g.version === 2);
+    return [local, cached, currentAhead?.beatGrid].find(g => g && "method" in g && g.method === "beat-this-small0" && [2, 3, 4].includes(g.version ?? 0));
   });
   const npBeatGrid = $derived.by(() => {
     if (!playingTrack || !beatDetectionOn) return { track: null as Track | null, raw: null as Track | null, origin: null as "library" | "stream" | null };
@@ -3129,7 +3129,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
     const stream = currentObservedStreamIdentity();
     const durationSeconds = (nativeSnapshot?.duration || nativeSnapshot?.candidate?.durationSeconds || track.durationSeconds || 0);
     return stream && Number.isFinite(durationSeconds) && durationSeconds > 0
-      ? { kind: "stream", provider: stream.provider as "youtube" | "soundcloud" | "bandcamp" | "monochrome", sourceId: stream.sourceId, durationSeconds, recordingId: track.id }
+      ? { kind: "stream", provider: stream.provider as "youtube" | "soundcloud" | "bandcamp" | "monochrome" | "jellyfin" | "subsonic", sourceId: stream.sourceId, durationSeconds, recordingId: track.id }
       : null;
   }
   const liveMeasurementResource = $derived.by(() => currentLiveMeasurementResource());
@@ -5401,9 +5401,9 @@ import { radioMarking } from "./lib/radio-marking.svelte";
       const requestData = { assetId, expectedHash: asset.hash, binCount: 1200 };
       const install = async (record: {
         assetId: string; fileHash: string; analyzerVersion: string; durationSeconds: number;
-        bins: Array<{ min: number; max: number } | null>; complete: boolean; scope?: "wholeTrack" | "playbackRange";
+        bins: Array<{ min: number; max: number; rms?: number } | null>; complete: boolean; scope?: "wholeTrack" | "playbackRange";
       }) => {
-        if (!isCurrent() || record.assetId !== assetId || record.fileHash !== asset.hash || record.analyzerVersion !== "ffmpeg-mono-peaks-8khz-v1" ||
+        if (!isCurrent() || record.assetId !== assetId || record.fileHash !== asset.hash || !["ffmpeg-mono-peaks-8khz-v1", "ffmpeg-mono-rms-8khz-v2"].includes(record.analyzerVersion) ||
             record.bins.length !== 1200 || !Number.isFinite(record.durationSeconds) || record.durationSeconds <= 0) return false;
         const waveform = waveformData;
         const playbackRange = playingTrack?.playbackRange;
@@ -5430,7 +5430,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
       };
       const cached = await call<Parameters<typeof install>[0] | null>("get_local_waveform_analysis", requestData);
       if (!isCurrent()) return;
-      if (cached && await install(cached)) return;
+      if (cached && await install(cached) && cached.analyzerVersion === "ffmpeg-mono-rms-8khz-v2") return;
       const jobId = await call<string>("start_local_waveform_analysis", requestData);
       if (!isCurrent()) { await call("cancel_local_waveform_analysis", { jobId }).catch(() => {}); return; }
       localWaveformAnalysisJobId = jobId;
@@ -5600,10 +5600,10 @@ import { radioMarking } from "./lib/radio-marking.svelte";
         }
         const record = await call<{
           assetId: string; fileHash: string; analyzerVersion: string; durationSeconds: number;
-          bins: Array<{ min: number; max: number } | null>; complete: boolean; scope?: "wholeTrack" | "playbackRange";
+          bins: Array<{ min: number; max: number; rms?: number } | null>; complete: boolean; scope?: "wholeTrack" | "playbackRange";
         } | null>("get_local_waveform_analysis", { assetId, expectedHash: asset.hash, binCount: 1200 });
         if (!isCurrent()) return;
-        if (!record || record.assetId !== assetId || record.fileHash !== asset.hash || record.analyzerVersion !== "ffmpeg-mono-peaks-8khz-v1" ||
+        if (!record || record.assetId !== assetId || record.fileHash !== asset.hash || !["ffmpeg-mono-peaks-8khz-v1", "ffmpeg-mono-rms-8khz-v2"].includes(record.analyzerVersion) ||
             record.scope !== "wholeTrack" || record.complete !== true || record.bins.length !== 1200 || record.bins.some(bin =>
               !bin || !Number.isFinite(bin.min) || !Number.isFinite(bin.max) || bin.min < -1 || bin.max > 1 || bin.min > bin.max) ||
             !Number.isFinite(record.durationSeconds) || record.durationSeconds <= 0) {
@@ -5665,6 +5665,10 @@ import { radioMarking } from "./lib/radio-marking.svelte";
           currentStreamMediaResource()?.key === resource.key;
         if (await installStreamMediaWaveform(analysis, resource, generation, stillOwnsLookup)) {
           if (!stillOwnsLookup()) return;
+          if (capabilities().webPlayback && (resource.provider === "jellyfin" || resource.provider === "subsonic")) {
+            cachedStreamAnalysis = analysis;
+            cachedStreamAnalysisOwnerKey = cachedStreamAnalysisCurrentOwnerKey;
+          }
           streamMediaAnalysisResult = analysis;
           streamMediaAnalysisResultKey = resource.key;
           streamMediaAnalysisStatus = "Complete waveform cache available for this exact stream resource.";
@@ -5717,7 +5721,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
       inFlight = true;
       try {
         const result = await call<{
-          generation: number; durationSeconds: number; bins: Array<{ min: number; max: number } | null>;
+          generation: number; durationSeconds: number; bins: Array<{ min: number; max: number; rms?: number } | null>;
           ahead?: AheadPreview;
           observedFraction: number; continuousFromZero: boolean; observedEndSeconds: number | null;
           complete: boolean; reason?: string | null;
@@ -5742,7 +5746,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
         if (pollKey === lastWaveformPollKey && playbackWaveform?.source === "observed-playback" && playbackWaveform.trackId === trackId && playbackWaveform.generation === generation) return;
         lastWaveformPollKey = pollKey;
         const bins = result.bins.map((bin) => bin && Number.isFinite(bin.min) && Number.isFinite(bin.max) && bin.min >= -1 && bin.max <= 1 && bin.min <= bin.max
-          ? { min: bin.min, max: bin.max } : null);
+          ? { min: bin.min, max: bin.max, rms: bin.rms } : null);
         observedWaveformSnapshotOwner = currentObservedWaveformOwnerKey();
         playbackWaveform = {
           generation: result.generation,
@@ -6420,20 +6424,30 @@ import { radioMarking } from "./lib/radio-marking.svelte";
   function currentStreamAudioVariant(): StreamAudioVariant | null {
 
       const quality = nativeSnapshot?.quality;
+      if (quality?.analysisSourceId) return null; // Already bound to the exact rendition.
       return quality ? { formatId: quality.formatId, codec: quality.codec, mimeType: quality.mimeType,
         bitrateKbps: quality.bitrateKbps, expectedContentLength: quality.expectedContentLength,
         containsVideo: quality.formatHasVideo } : null;
 
   }
   type ActiveStreamMediaResource = StreamMediaResource & { key: string };
+  function activeAnalysisSource() {
+    const quality = nativeSnapshot?.quality;
+    const provider = quality?.provider;
+    const id = quality?.analysisSourceId;
+    if ((provider === "jellyfin" || provider === "subsonic") && id && /^[a-f0-9]{64}$/.test(id)) {
+      return { provider, id, durationSeconds: nativeSnapshot?.duration };
+    }
+    return nativeSnapshot?.candidate;
+  }
   function currentStreamMediaResource(): ActiveStreamMediaResource | null {
     const track = playingTrack;
-    const candidate = (nativeSnapshot?.candidate);
+    const candidate = activeAnalysisSource();
     const durationSeconds = (nativeSnapshot?.duration || candidate?.durationSeconds || track?.durationSeconds || 0);
     if (!track || !candidate || playingRadioStation || track.localPath || track.playbackRange ||
         (nativeSnapshot?.quality?.sourceKind === "localAsset") ||
         false ||
-        !["youtube", "soundcloud", "bandcamp", "monochrome"].includes(candidate.provider) ||
+        !["youtube", "soundcloud", "bandcamp", "monochrome", "jellyfin", "subsonic"].includes(candidate.provider) ||
         !/^[A-Za-z0-9:_-]{1,512}$/.test(candidate.id) || !Number.isFinite(durationSeconds) || durationSeconds < 8 || durationSeconds > 900) return null;
     const resource = { trackId: track.id, provider: candidate.provider, sourceId: candidate.id, durationSeconds, audioVariant: currentStreamAudioVariant(),
       sessionGeneration: (nativeSnapshot?.generation) };
@@ -6441,13 +6455,13 @@ import { radioMarking } from "./lib/radio-marking.svelte";
   }
   function currentObservedStreamIdentity(): { provider: string; sourceId: string; audioVariant: StreamAudioVariant | null } | null {
     const track = playingTrack;
-    const candidate = (nativeSnapshot?.candidate);
+    const candidate = activeAnalysisSource();
     // A catalog track can retain a local path while an explicitly selected
     // remote source is playing. Bind observations to that active source.
     if (!track || !candidate || playingRadioStation ||
         (nativeSnapshot?.quality?.sourceKind === "localAsset") ||
         false ||
-        !["youtube", "soundcloud", "bandcamp", "monochrome"].includes(candidate.provider) ||
+        !["youtube", "soundcloud", "bandcamp", "monochrome", "jellyfin", "subsonic"].includes(candidate.provider) ||
         !/^[A-Za-z0-9:_-]{1,512}$/.test(candidate.id)) return null;
     return { provider: candidate.provider, sourceId: candidate.id, audioVariant: currentStreamAudioVariant() };
   }
@@ -6468,9 +6482,9 @@ import { radioMarking } from "./lib/radio-marking.svelte";
     if (!playingTrack || playingTrack.localPath || (nativeSnapshot?.quality?.sourceKind === "localAsset") ||
         false) return "";
     if (playingTrack.playbackRange || preview?.isExcerpt || preview?.approximateExcerpt) return "Full-track analysis is unavailable for an excerpt or playback range.";
-    const candidate = (nativeSnapshot?.candidate);
+    const candidate = activeAnalysisSource();
     if (!candidate) return "A stable verified stream identity is unavailable for this playback.";
-    if (!["youtube", "soundcloud", "bandcamp", "monochrome"].includes(candidate.provider)) return "This provider does not support full streamed-track analysis.";
+    if (!["youtube", "soundcloud", "bandcamp", "monochrome", "jellyfin", "subsonic"].includes(candidate.provider)) return "This provider does not support full streamed-track analysis.";
     const duration = (nativeSnapshot?.duration ?? 0);
     if (!Number.isFinite(duration) || duration < 8 || duration > 900) return "Full analysis requires a verified stream duration between 8 seconds and 15 minutes.";
     return "This playback route cannot provide an eligible full stream resource.";
@@ -6502,6 +6516,12 @@ import { radioMarking } from "./lib/radio-marking.svelte";
     if (wasStarting || wasRunning) streamMediaAnalysisStatus = statusMessage;
   }
   async function startStreamMediaAnalysis(resource: ActiveStreamMediaResource, automatic = false): Promise<void> {
+    // Only playback owns the server lease. Never dispatch a catalog acquisition
+    // to re-fetch a server item (or a different performance) for analysis.
+    if (resource.provider === "jellyfin" || resource.provider === "subsonic") {
+      if (!automatic) streamMediaAnalysisStatus = "Analysis follows the playback buffer while this view is open.";
+      return;
+    }
     if (streamMediaAnalysisStartingKey === resource.key) return;
     if (streamMediaAnalysisJob && !["completed", "failed", "cancelled"].includes(streamMediaAnalysisJob.state)) {
       if (streamMediaAnalysisJob.resourceKey === resource.key) return;

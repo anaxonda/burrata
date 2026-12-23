@@ -469,9 +469,6 @@ pub(super) fn call<'a>(
             }
             "get_cached_stream_media_analysis" => {
                 let (track, provider, source_id, duration, variant) = stream_media_args(&a)?;
-                let Some(playback) = ctx.playback.as_deref() else {
-                    return Ok(Value::Null);
-                };
                 let track = match ctx.local_guard.as_ref() {
                     // The app's own player may hold the active YouTube handoff the strict check refuses.
                     Some(guard) => guard
@@ -481,13 +478,19 @@ pub(super) fn call<'a>(
                         .into_sanitized_track(duration, &provider, &source_id)
                         .map_err(CommandError::invalid_argument)?,
                 };
-                let cached = playback.observed_analysis_manager().cached_stream_media(
-                    &track,
-                    &provider,
-                    &source_id,
-                    duration,
-                    variant.as_ref(),
-                );
+                let cached = if let Some(playback) = ctx.playback.as_deref() {
+                    playback.observed_analysis_manager().cached_stream_media(
+                        &track,
+                        &provider,
+                        &source_id,
+                        duration,
+                        variant.as_ref(),
+                    )
+                } else {
+                    burrata_engine::observed_analysis::server_cache(
+                        &ctx.store, &track, &provider, &source_id, duration,
+                    )
+                };
                 serde_json::to_value(cached)
                     .map_err(|_| CommandError::failed("Result could not be encoded"))
             }

@@ -17,7 +17,7 @@ pub const ROUNDED_DURATION_TOLERANCE_SECONDS: f64 = 1.0;
 /// the SQLite analysis cache and is intentionally independent of this hot set.
 pub const MAX_CACHE_RECORDS: usize = 128;
 pub const STREAM_WAVEFORM_BINS: usize = 512;
-pub const STREAM_WAVEFORM_ANALYZER_VERSION: &str = "stream-waveform-peak-512-v1";
+pub const STREAM_WAVEFORM_ANALYZER_VERSION: &str = "stream-waveform-rms-512-v2";
 pub const ASSET_ANALYSIS_VERSION: &str =
     "burrata-selected-asset-whole-track-v1-bpm-v4-keyfinder-2.2.8-percussion-v1";
 pub const MAX_ASSET_BYTES: u64 = 8 * 1024 * 1024 * 1024;
@@ -298,7 +298,18 @@ pub struct BeatGridMeasurement {
 impl BeatGridMeasurement {
     pub const MODEL: &'static str = "beat-this-small0";
     pub fn accurate(&self) -> bool {
-        self.version == 2 && self.method.as_deref() == Some(Self::MODEL)
+        self.model_frames().is_some()
+    }
+    pub fn model_frames(&self) -> Option<usize> {
+        if self.method.as_deref() != Some(Self::MODEL) {
+            return None;
+        }
+        match self.version {
+            2 => Some(600),
+            3 => Some(1000),
+            4 => Some(1500),
+            _ => None,
+        }
     }
     pub fn validate(&self, duration_seconds: f64) -> Result<(), AnalysisError> {
         let ms_ok = |v: f64| v.is_finite() && v >= 0.0 && v <= duration_seconds * 1000.0 + 1000.0;
@@ -343,15 +354,17 @@ impl BeatGridMeasurement {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct StreamWaveformBin {
     pub min: f32,
     pub max: f32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rms: Option<f32>,
 }
 
 /// Bounded full-track peak envelope produced alongside BPM/key in the same
-/// decode pass. It contains min/max summaries only, never retained PCM.
+/// decode pass. It contains peak and level summaries only, never retained PCM.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct StreamWaveform {
@@ -366,8 +379,10 @@ pub struct StreamWaveform {
 
 impl StreamWaveform {
     pub fn validate(&self, analysis_duration_seconds: f64) -> Result<(), AnalysisError> {
-        if self.analyzer_version != STREAM_WAVEFORM_ANALYZER_VERSION
-            || self.bin_count != STREAM_WAVEFORM_BINS
+        if !matches!(
+            self.analyzer_version.as_str(),
+            STREAM_WAVEFORM_ANALYZER_VERSION | "stream-waveform-peak-512-v1"
+        ) || self.bin_count != STREAM_WAVEFORM_BINS
             || self.bins.len() != STREAM_WAVEFORM_BINS
             || !self.duration_seconds.is_finite()
             || (self.duration_seconds - analysis_duration_seconds).abs()
@@ -381,6 +396,9 @@ impl StreamWaveform {
                     || bin.min < -1.0
                     || bin.max > 1.0
                     || bin.min > bin.max
+                    || bin.rms.is_some_and(|r| !(0.0..=1.0).contains(&r))
+                    || (self.analyzer_version == STREAM_WAVEFORM_ANALYZER_VERSION
+                        && bin.rms.is_none())
             })
         {
             return Err(AnalysisError::InvalidMeasurement);

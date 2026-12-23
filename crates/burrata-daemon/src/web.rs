@@ -2433,6 +2433,9 @@ async fn sign_stream(
                     "duration": info.duration,
                     "mimeType": info.mime_type,
                 });
+                if let Some(id) = info.analysis_source_id {
+                    answer["info"]["analysisSourceId"] = json!(id);
+                }
             }
             // Report the refusal with the signature so the client does not repeat the
             // resolution with a HEAD (older clients ignore the field and still fall back).

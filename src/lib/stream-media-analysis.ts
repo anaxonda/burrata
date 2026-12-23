@@ -184,7 +184,9 @@ export async function verifiedStreamWaveform(
       !waveform || analysis.scope !== "wholeTrack" || !Number.isFinite(analysis.coverage) || analysis.coverage < 0.999 ||
       !Number.isFinite(resource.durationSeconds) || resource.durationSeconds < 8 || resource.durationSeconds > 900 ||
       !Number.isFinite(analysis.durationSeconds) || !Number.isFinite(waveform.durationSeconds) ||
-      Math.abs(analysis.durationSeconds - resource.durationSeconds) > Math.max(0.05, resource.durationSeconds * 0.001) ||
+      (Math.abs(analysis.durationSeconds - resource.durationSeconds) > Math.max(0.05, resource.durationSeconds * 0.001) &&
+        !(["jellyfin", "subsonic"].includes(resource.provider) && Number.isInteger(resource.durationSeconds) &&
+          Math.abs(analysis.durationSeconds - resource.durationSeconds) < 1)) ||
       Math.abs(waveform.durationSeconds - analysis.durationSeconds) > 0.01 || !isCompleteStreamMediaWaveform(analysis)) return null;
   const digest = await streamSourceIdentitySha256(resource.provider, resource.sourceId);
   if (identity.sourceIdentitySha256 !== digest) return null;

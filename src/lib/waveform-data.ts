@@ -1,8 +1,8 @@
 /** Playback waveforms keep unobserved audio visibly empty. These summaries
- * contain only amplitude bounds; they never retain or expose PCM samples.
+ * contain only amplitude bounds and levels; they never retain or expose PCM samples.
  */
 
-export type WaveformBin = { min: number; max: number };
+export type WaveformBin = { min: number; max: number; rms?: number };
 export type WaveformSource = "observed-playback" | "local-analysis" | "stream-analysis" | "stream-ahead";
 export type WaveformSnapshot = {
   generation: number;
@@ -91,7 +91,7 @@ export function localWaveformSnapshot(input: {
 }): WaveformSnapshot {
   if (!Number.isSafeInteger(input.generation) || input.generation < 0 || !input.trackId || input.trackId.length > 512 ||
       !validDuration(input.durationSeconds) || !validCount(input.bins.length)) throw new Error("Invalid local waveform data.");
-  for (const bin of input.bins) if (bin && !validAmplitude(bin.min, bin.max)) throw new Error("Invalid waveform amplitude.");
+  for (const bin of input.bins) if (bin && (!validAmplitude(bin.min, bin.max) || (bin.rms !== undefined && !(bin.rms >= 0 && bin.rms <= 1)))) throw new Error("Invalid waveform amplitude.");
   const fullCoverage = input.bins.every(bin => bin !== null);
   if (input.complete && !fullCoverage) throw new Error("A complete waveform must cover the entire audio resource.");
   return { ...input, scope: input.scope ?? "wholeTrack", bins: input.bins.slice(), source: "local-analysis", complete: input.complete && fullCoverage };
@@ -139,7 +139,7 @@ export function cropWaveformBins(input: {
       input.endSeconds <= input.startSeconds || input.endSeconds > input.durationSeconds + 1e-6) {
     throw new Error("Invalid waveform playback range.");
   }
-  for (const bin of input.bins) if (bin && !validAmplitude(bin.min, bin.max)) throw new Error("Invalid waveform amplitude.");
+  for (const bin of input.bins) if (bin && (!validAmplitude(bin.min, bin.max) || (bin.rms !== undefined && !(bin.rms >= 0 && bin.rms <= 1)))) throw new Error("Invalid waveform amplitude.");
   const start = Math.min(input.durationSeconds, input.startSeconds);
   const end = Math.min(input.durationSeconds, input.endSeconds);
   return Array.from({ length: outputCount }, (_, outputIndex) => {
@@ -147,14 +147,20 @@ export function cropWaveformBins(input: {
     const targetEnd = start + (end - start) * (outputIndex + 1) / outputCount;
     const first = Math.min(input.bins.length - 1, Math.floor(targetStart / input.durationSeconds * input.bins.length));
     const last = Math.min(input.bins.length - 1, Math.max(first, Math.ceil(targetEnd / input.durationSeconds * input.bins.length) - 1));
-    let min = Infinity, max = -Infinity;
+    let min = Infinity, max = -Infinity, energy = 0, weight = 0;
     for (let sourceIndex = first; sourceIndex <= last; sourceIndex++) {
       const bin = input.bins[sourceIndex];
       if (!bin) return null;
       min = Math.min(min, bin.min);
       max = Math.max(max, bin.max);
+      const width = input.durationSeconds / input.bins.length;
+      const overlap = Math.min(targetEnd, (sourceIndex + 1) * width) - Math.max(targetStart, sourceIndex * width);
+      if (bin.rms !== undefined) {
+        energy += bin.rms ** 2 * overlap;
+        weight += overlap;
+      }
     }
-    return Number.isFinite(min) && Number.isFinite(max) ? { min, max } : null;
+    return Number.isFinite(min) && Number.isFinite(max) ? { min, max, ...(weight > 0 ? { rms: Math.sqrt(energy / weight) } : {}) } : null;
   });
 }
 

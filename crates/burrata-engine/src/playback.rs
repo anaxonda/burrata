@@ -5240,18 +5240,18 @@ impl PlaybackService {
         if state.generation != generation || state.track()?.id != track_id {
             return None;
         }
+        let server = crate::observed_analysis::server_identity(&state.quality);
+        let candidate = state.candidate.as_ref().or(server.as_ref());
         self.inner
             .observed_analysis
-            .cached(state.track()?, state.candidate.as_ref())
+            .cached(state.track()?, candidate)
             .or_else(|| {
                 if state.station.is_some() {
                     return None;
                 }
-                self.inner.observed_analysis.session_cached(
-                    generation,
-                    state.track()?,
-                    state.candidate.as_ref(),
-                )
+                self.inner
+                    .observed_analysis
+                    .session_cached(generation, state.track()?, candidate)
             })
     }
 
@@ -7161,7 +7161,10 @@ impl PlaybackService {
                                 service.inner.output.tap(),
                                 g,
                                 &track,
-                                candidate.as_ref(),
+                                candidate
+                                    .as_ref()
+                                    .or(crate::observed_analysis::server_identity(&quality)
+                                        .as_ref()),
                                 known_duration.unwrap_or(0.0),
                                 position,
                             );
@@ -9082,7 +9085,10 @@ impl PlaybackService {
                     service.inner.output.tap(),
                     generation,
                     &track,
-                    resolved.candidate.as_ref(),
+                    resolved
+                        .candidate
+                        .as_ref()
+                        .or(crate::observed_analysis::server_identity(&resolved.quality).as_ref()),
                     known_duration.unwrap_or(0.0),
                     offset,
                 );
