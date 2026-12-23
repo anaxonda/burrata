@@ -130,13 +130,44 @@ mod tests {
 use burrata_core::analysis_model::BeatGridMeasurement;
 use std::sync::{Arc, Mutex};
 
+// Reserve space for playback, decoded PCM and allocator overhead. Unknown
+// memory stays conservative. A new playback can upgrade a cheaper grid.
+fn context(mib: Option<usize>, mobile: bool) -> Option<usize> {
+    match mib {
+        Some(1536..) if !mobile => Some(1500),
+        Some(896..) => Some(1000),
+        Some(512..) | None => Some(600),
+        _ => None,
+    }
+}
+fn preferred() -> Option<usize> {
+    context(
+        crate::stream_analysis::available_mib(),
+        cfg!(target_os = "android"),
+    )
+}
+pub(crate) fn sufficient(g: &BeatGridMeasurement) -> bool {
+    g.model_frames()
+        .is_some_and(|n| preferred().is_none_or(|wanted| n >= wanted))
+}
+
 pub fn whole_grid(pcm: &[f32], active: &dyn Fn() -> bool) -> Option<BeatGridMeasurement> {
-    let beats = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        burrata_beats::song(pcm, active)
-    }))
-    .ok()??;
+    let frames = preferred()?;
+    let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        burrata_beats::song(pcm, frames, active)
+    }));
+    // Same glibc cleanup as the store after a large temporary collection.
+    #[cfg(all(target_os = "linux", target_env = "gnu"))]
+    unsafe {
+        libc::malloc_trim(0);
+    }
+    let beats = result.ok()??;
     Some(BeatGridMeasurement {
-        version: 2,
+        version: match frames {
+            1500 => 4,
+            1000 => 3,
+            _ => 2,
+        },
         method: Some(BeatGridMeasurement::MODEL.into()),
         beat_count: beats.len(),
         first_beat_ms: beats.first().copied().unwrap_or_default() as f64,
@@ -290,6 +321,14 @@ mod model_tests {
         state.slot.lock().unwrap().result = Some((12000, (0..24).map(|n| n * 500).collect()));
         let bpm = state.estimate(13100, 1000).unwrap().unwrap();
         assert_eq!((bpm.bpm, bpm.last_beat_ago_ms), (120., Some(100.)));
+    }
+    #[test]
+    fn context_respects_memory_and_phone_limits() {
+        assert_eq!(context(Some(2048), false), Some(1500));
+        assert_eq!(context(Some(2048), true), Some(1000));
+        assert_eq!(context(Some(960), false), Some(1000));
+        assert_eq!(context(Some(600), false), Some(600));
+        assert_eq!(context(Some(380), false), None);
     }
     #[test]
     fn method_and_version_are_required_and_long_gaps_survive() {

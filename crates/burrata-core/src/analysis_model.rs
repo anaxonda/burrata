@@ -298,7 +298,18 @@ pub struct BeatGridMeasurement {
 impl BeatGridMeasurement {
     pub const MODEL: &'static str = "beat-this-small0";
     pub fn accurate(&self) -> bool {
-        self.version == 2 && self.method.as_deref() == Some(Self::MODEL)
+        self.model_frames().is_some()
+    }
+    pub fn model_frames(&self) -> Option<usize> {
+        if self.method.as_deref() != Some(Self::MODEL) {
+            return None;
+        }
+        match self.version {
+            2 => Some(600),
+            3 => Some(1000),
+            4 => Some(1500),
+            _ => None,
+        }
     }
     pub fn validate(&self, duration_seconds: f64) -> Result<(), AnalysisError> {
         let ms_ok = |v: f64| v.is_finite() && v >= 0.0 && v <= duration_seconds * 1000.0 + 1000.0;

@@ -1609,7 +1609,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
   const selectedModel = $derived.by(() => {
     const local = localModel?.owner === cachedStreamAnalysisCurrentOwnerKey ? localModel.grid : null;
     const cached = cachedStreamAnalysisOwnerKey === cachedStreamAnalysisCurrentOwnerKey ? cachedStreamAnalysis?.beatGrid : null;
-    return [local, cached, currentAhead?.beatGrid].find(g => g && "method" in g && g.method === "beat-this-small0" && g.version === 2);
+    return [local, cached, currentAhead?.beatGrid].find(g => g && "method" in g && g.method === "beat-this-small0" && [2, 3, 4].includes(g.version ?? 0));
   });
   const npBeatGrid = $derived.by(() => {
     if (!playingTrack || !beatDetectionOn) return { track: null as Track | null, origin: null as "library" | "stream" | null };

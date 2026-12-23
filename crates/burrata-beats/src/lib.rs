@@ -85,9 +85,7 @@ fn log_mel(x: &[f32], frames: std::ops::Range<usize>, active: &dyn Fn() -> bool)
     out
 }
 
-const CHUNK: usize = 600;
 const BORDER: usize = 6;
-const STEP: usize = CHUNK - 2 * BORDER;
 static BUSY: Mutex<()> = Mutex::new(());
 
 // This lock protects no data. A failed inference should not prevent
@@ -120,34 +118,41 @@ fn run(plan: &Arc<TypedRunnableModel>, mel: &[f32]) -> TractResult<Vec<f32>> {
 
 /// Nonblocking admission. None means busy, cancelled or failed. An empty
 /// successful result means the detector withheld beats and is cacheable.
-pub fn song(pcm: &[f32], active: &dyn Fn() -> bool) -> Option<Vec<u32>> {
+pub fn song(pcm: &[f32], frames: usize, active: &dyn Fn() -> bool) -> Option<Vec<u32>> {
     let _permit = admit()?;
-    if pcm.len() < FFT || !active() {
+    if !matches!(frames, 600 | 1000 | 1500) || pcm.len() < FFT || !active() {
         return None;
     }
-    let plan = load(CHUNK).ok()?;
+    // Like the reference, specialize short songs to their true length
+    // plus six frames at each edge, without adding silent context.
+    let frames = frames.min(pcm.len() / HOP + 1 + 2 * BORDER);
+    let plan = load(frames).ok()?;
     // Keep just one window of features. Reflect at the original signal
     // boundaries, never at an internal chunk boundary.
     let logits = stitch(
+        frames,
         pcm.len() / HOP + 1,
         |range| log_mel(pcm, range, active),
         |chunk| active().then(|| run(&plan, chunk).ok()).flatten(),
     )?;
+    drop(plan);
     active().then(|| decode(&logits, false))
 }
 
 fn stitch(
+    frames: usize,
     n: usize,
     mut features: impl FnMut(std::ops::Range<usize>) -> Vec<f32>,
     mut infer: impl FnMut(&[f32]) -> Option<Vec<f32>>,
 ) -> Option<Vec<f32>> {
+    let step = frames - 2 * BORDER;
     let mut out = vec![0.; n];
-    let mut chunk = vec![0.; CHUNK * MELS];
+    let mut chunk = vec![0.; frames * MELS];
     // Align the last chunk to EOF. Earlier chunks own any overlap.
-    for k in (0..n.div_ceil(STEP)).rev() {
-        let start = (k * STEP).min(n.saturating_sub(STEP));
+    for k in (0..n.div_ceil(step)).rev() {
+        let start = (k * step).min(n.saturating_sub(step));
         let a = start.saturating_sub(BORDER);
-        let b = (start + STEP + BORDER).min(n);
+        let b = (start + step + BORDER).min(n);
         let left = BORDER.saturating_sub(start);
         chunk.fill(0.);
         let mel = features(a..b);
@@ -156,7 +161,7 @@ fn stitch(
         }
         chunk[left * MELS..(left + b - a) * MELS].copy_from_slice(&mel);
         let logits = infer(&chunk)?;
-        let count = (n - start).min(STEP);
+        let count = (n - start).min(step);
         out[start..start + count].copy_from_slice(logits.get(BORDER..BORDER + count)?);
     }
     Some(out)
@@ -305,7 +310,16 @@ mod tests {
                     }
             })
             .collect();
-        assert_eq!(song(&clicks().repeat(2), &|| true), Some(expected));
+        assert_eq!(song(&clicks().repeat(2), 600, &|| true), Some(expected));
+        let reference: Vec<_> = (0..72)
+            .map(|i| if i == 1 { 780 } else { 260 + i * 500 })
+            .collect();
+        for frames in [1000, 1500] {
+            assert_eq!(
+                song(&clicks().repeat(3), frames, &|| true).as_ref(),
+                Some(&reference)
+            );
+        }
     }
     #[test]
     fn gate() {
@@ -327,16 +341,19 @@ mod tests {
     }
     #[test]
     fn borders_and_cancel() {
-        for n in [400, 588, 589, 1176, 1201] {
-            let m: Vec<_> = (0..n * MELS).map(|i| (i / MELS) as f32).collect();
-            let features = |r: std::ops::Range<usize>| m[r.start * MELS..r.end * MELS].to_vec();
-            let y = stitch(n, features, |x| {
-                Some(x.iter().step_by(MELS).copied().collect())
-            })
-            .unwrap();
-            assert_eq!(y, (0..n).map(|i| i as f32).collect::<Vec<_>>());
-            assert!(stitch(n, features, |_| None).is_none());
+        for frames in [600, 1000, 1500] {
+            let step = frames - 12;
+            for n in [400, step, step + 1, step * 2, step * 2 + 25] {
+                let m: Vec<_> = (0..n * MELS).map(|i| (i / MELS) as f32).collect();
+                let features = |r: std::ops::Range<usize>| m[r.start * MELS..r.end * MELS].to_vec();
+                let y = stitch(frames, n, features, |x| {
+                    Some(x.iter().step_by(MELS).copied().collect())
+                })
+                .unwrap();
+                assert_eq!(y, (0..n).map(|i| i as f32).collect::<Vec<_>>());
+                assert!(stitch(frames, n, features, |_| None).is_none());
+            }
         }
-        assert!(song(&clicks(), &|| false).is_none());
+        assert!(song(&clicks(), 1500, &|| false).is_none());
     }
 }

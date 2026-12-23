@@ -391,6 +391,9 @@ fn ahead_limit(available_mib: Option<usize>) -> usize {
 }
 
 pub(crate) fn ahead_pcm_limit() -> usize {
+    ahead_limit(available_mib())
+}
+pub(crate) fn available_mib() -> Option<usize> {
     #[cfg(any(target_os = "android", target_os = "linux"))]
     let available = std::fs::read_to_string("/proc/meminfo")
         .ok()
@@ -404,9 +407,50 @@ pub(crate) fn ahead_pcm_limit() -> usize {
                     .map(|kb| kb / 1024)
             })
         });
-    #[cfg(not(any(target_os = "android", target_os = "linux")))]
+    #[cfg(windows)]
+    let available = unsafe {
+        // MEMORYSTATUSEX consists of two DWORDs followed by seven DWORDLONGs.
+        #[repr(C)]
+        struct Status {
+            length: u32,
+            load: u32,
+            total: u64,
+            available: u64,
+            rest: [u64; 5],
+        }
+        #[link(name = "kernel32")]
+        unsafe extern "system" {
+            fn GlobalMemoryStatusEx(info: *mut Status) -> i32;
+        }
+        let mut info: Status = std::mem::zeroed();
+        info.length = std::mem::size_of::<Status>() as u32;
+        (GlobalMemoryStatusEx(&mut info) != 0).then_some((info.available >> 20) as usize)
+    };
+    #[cfg(target_os = "macos")]
+    let available = unsafe {
+        let mut stats: libc::vm_statistics64 = std::mem::zeroed();
+        let mut n = libc::HOST_VM_INFO64_COUNT;
+        let host = libc::mach_host_self();
+        let ok = libc::host_statistics64(
+            host,
+            libc::HOST_VM_INFO64,
+            (&mut stats as *mut libc::vm_statistics64).cast(),
+            &mut n,
+        );
+        libc::mach_port_deallocate(libc::mach_task_self(), host);
+        let page = libc::sysconf(libc::_SC_PAGESIZE);
+        (ok == 0 && page > 0).then(|| {
+            (stats.free_count as usize + stats.inactive_count as usize) * page as usize / MIB
+        })
+    };
+    #[cfg(not(any(
+        windows,
+        target_os = "macos",
+        target_os = "android",
+        target_os = "linux"
+    )))]
     let available = None;
-    ahead_limit(available)
+    available
 }
 
 /// Captures only audio already consumed by playback. The caller invokes finish
@@ -1049,11 +1093,16 @@ impl StreamAnalysisCache {
         record.validate()?;
         let identity = record.resource.cache_identity()?;
         // A later observer or BPM/key job must not downgrade the grid.
-        if !record.beat_grid.as_ref().is_some_and(|g| g.accurate()) {
+        let incoming = record
+            .beat_grid
+            .as_ref()
+            .and_then(|g| g.model_frames())
+            .unwrap_or(0);
+        if incoming < 1500 {
             if let Some(previous) = self
                 .get_for_duration(&record.resource, record.duration_seconds)
                 .and_then(|r| r.beat_grid.as_ref())
-                .filter(|g| g.accurate())
+                .filter(|g| g.model_frames().is_some_and(|n| n > incoming))
             {
                 record.beat_grid = Some(previous.clone());
             }
@@ -1228,6 +1277,20 @@ mod tests {
         cache.insert(r.clone()).unwrap();
         cache.insert(result()).unwrap();
         assert_eq!(cache.get(&r.resource).unwrap().beat_grid, r.beat_grid);
+        for (version, expected) in [(3, 1000), (4, 1500), (2, 1500), (3, 1500)] {
+            r.beat_grid.as_mut().unwrap().version = version;
+            cache.insert(r.clone()).unwrap();
+            assert_eq!(
+                cache
+                    .get(&r.resource)
+                    .unwrap()
+                    .beat_grid
+                    .as_ref()
+                    .unwrap()
+                    .model_frames(),
+                Some(expected)
+            );
+        }
     }
 
     #[test]
@@ -2063,7 +2126,10 @@ pub fn registered_beats(
     };
     matches()?;
     let read = || read_asset_cache(store, asset_id, &asset.hash).ok();
-    if let Some(grid) = read()?.and_then(|r| r.beat_grid).filter(|g| g.accurate()) {
+    if let Some(grid) = read()?
+        .and_then(|r| r.beat_grid)
+        .filter(|g| crate::beat_detection::sufficient(g))
+    {
         return Some(grid);
     }
     let file = burrata_core::local_source::open(path).ok()?;

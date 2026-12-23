@@ -270,13 +270,12 @@ impl Slots {
         if job.manager.upgrade().is_some_and(|m| !m.ahead_enabled()) {
             return None;
         }
-        if job
-            .preview
-            .lock()
-            .ok()?
-            .as_ref()
-            .is_some_and(|p| p.complete && p.beat_grid.as_ref().is_some_and(|g| g.accurate()))
-        {
+        if job.preview.lock().ok()?.as_ref().is_some_and(|p| {
+            p.complete
+                && p.beat_grid
+                    .as_ref()
+                    .is_some_and(|g| g.model_frames() == Some(1500))
+        }) {
             return None;
         }
         Some(Arc::downgrade(job))
@@ -785,6 +784,20 @@ fn worker(
                 if !owner.await_view(None) {
                     return;
                 }
+                // Query physical memory on this low-priority worker, never
+                // while the decoder is registering a playback source.
+                if owner
+                    .job
+                    .upgrade()
+                    .and_then(|j| {
+                        let slot = j.preview.lock().ok()?;
+                        slot.as_ref().filter(|p| p.complete)?.beat_grid.clone()
+                    })
+                    .as_ref()
+                    .is_some_and(crate::beat_detection::sufficient)
+                {
+                    return;
+                }
                 owner.gate.lock().unwrap().reclaimed = false;
                 let worker = loop {
                     if !owner.wait() {
@@ -827,6 +840,10 @@ fn worker(
                     return;
                 }
                 let record_has_grid = record.beat_grid.is_some();
+                let attempted_model = owner
+                    .job
+                    .upgrade()
+                    .is_some_and(|job| beat_visible(job.generation.load(Ordering::Relaxed)));
                 let attempted_light = owner.beat_grid_enabled()
                     && !owner
                         .job
@@ -851,7 +868,7 @@ fn worker(
                 }
                 // The local prefix can be reopened when a beat view appears
                 // later. Never issue a second remote request.
-                if attempted_light && !record_has_grid
+                if (attempted_light || attempted_model) && !record_has_grid
                     || owner.demand.always
                     || owner.job.upgrade().is_none_or(|job| {
                         job.remote_started.load(Ordering::Acquire)
@@ -1419,8 +1436,12 @@ mod tests {
             Arc::downgrade(&replay),
             Some(&cached),
         );
-        assert!(slots.pending(8).is_none());
-        assert!(slots.preview(8, 32.).unwrap().complete);
+        // The cached light grid is complete even though a future Accurate
+        // lease can wake the parked worker to upgrade it.
+        assert!(slots.pending(8).is_some());
+        let preview = slots.preview(8, 32.).unwrap();
+        assert!(preview.complete);
+        assert_eq!(preview.beat_grid, cached.beat_grid);
     }
 
     #[test]

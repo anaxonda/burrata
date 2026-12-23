@@ -6890,7 +6890,10 @@ esac
             "missing grid and peaks at midpoint with only 5.46s playback PCM"
         );
         assert!(
-            tap.ahead.pending(71).is_none(),
+            tap.ahead.preview(71, duration).is_some_and(|p| {
+                let value = serde_json::to_value(p).unwrap();
+                value["complete"] == true && !value["beatGrid"].is_null()
+            }),
             "whole recording did not finish"
         );
         let after = usage(libc::RUSAGE_SELF);
@@ -6907,7 +6910,8 @@ esac
         // Replaying this recording must have full peaks and beats immediately,
         // without another request or waiting for observed playback EOF.
         manager.begin(tap.clone(), 72, &track, Some(&candidate), duration, 0.);
-        assert!(tap.ahead.pending(72).is_none());
+        // Light results can still be upgraded, so pending() may return a
+        // parked job. Check the complete cached result itself below.
         let replay = serde_json::to_value(tap.ahead.preview(72, duration).unwrap()).unwrap();
         assert_eq!(replay["complete"], true);
         assert!(replay["beatGrid"]["beatCount"].as_u64().unwrap() > 8);

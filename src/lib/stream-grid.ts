@@ -15,7 +15,7 @@ export type BeatGridOrigin = "library" | "stream" | null;
  * views fall back to live tempo. Returns the track the beat views should read (a copy with the stream grid in `provenance.bpmAnalysis`).
  */
 export function trackWithStreamGrid(track: Track, analysis: StreamGridAnalysis | null | undefined): { track: Track; origin: BeatGridOrigin } {
-  const model = analysis?.beatGrid?.method === "beat-this-small0" && analysis.beatGrid.version === 2;
+  const model = analysis?.beatGrid?.method === "beat-this-small0" && [2, 3, 4].includes(analysis.beatGrid.version ?? 0);
   if (!model && parseBeatGrid(track.provenance)) return { track, origin: "library" };
   const grid = analysis?.beatGrid;
   if (!grid) return { track, origin: null };
