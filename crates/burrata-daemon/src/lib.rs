@@ -372,7 +372,7 @@ pub struct RunningDaemon {
     share_manager: Option<Arc<embedded::ShareManager>>,
     /// Answers devices on the network that search for a typed owner code.
     _announce: Option<burrata_remote::discover::Responder>,
-    _lock: File,
+    _lock: DataDirLock,
 }
 
 impl RunningDaemon {
@@ -432,7 +432,20 @@ impl RunningDaemon {
     }
 }
 
-pub(crate) fn lock_data_dir(data_dir: &Path) -> Result<File, String> {
+/// The exclusive claim on a data directory.
+///
+/// Closing the file is not enough to give it up: a helper process being started at that moment
+/// holds a copy of the descriptor until it has replaced itself, and the lock belongs to all
+/// copies. Unlocking releases it for every copy at once.
+pub(crate) struct DataDirLock(File);
+
+impl Drop for DataDirLock {
+    fn drop(&mut self) {
+        let _ = self.0.unlock();
+    }
+}
+
+pub(crate) fn lock_data_dir(data_dir: &Path) -> Result<DataDirLock, String> {
     let file = std::fs::OpenOptions::new()
         .create(true)
         .truncate(false)
@@ -441,7 +454,23 @@ pub(crate) fn lock_data_dir(data_dir: &Path) -> Result<File, String> {
         .map_err(|error| format!("cannot open the daemon lock file: {error}"))?;
     file.try_lock()
         .map_err(|_| format!("another burrata-daemon already uses {}", data_dir.display()))?;
-    Ok(file)
+    Ok(DataDirLock(file))
+}
+
+#[cfg(test)]
+mod data_dir_lock_tests {
+    #[test]
+    fn dropping_the_lock_releases_it_while_a_copied_descriptor_is_still_open() {
+        let dir = tempfile::tempdir().unwrap();
+        let lock = super::lock_data_dir(dir.path()).unwrap();
+        // A starting child process shares the open file in the same way.
+        let copy = lock.0.try_clone().unwrap();
+        assert!(super::lock_data_dir(dir.path()).is_err());
+        drop(lock);
+        let again = super::lock_data_dir(dir.path());
+        assert!(again.is_ok(), "{:?}", again.err());
+        drop(copy);
+    }
 }
 
 /// Turn the user permission switch `manage` on, keeping read and control as

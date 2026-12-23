@@ -23,7 +23,6 @@ use crate::{
 use burrata_service::{events::EventBus, CommandError, ErrorCode, ServiceCtx};
 use serde_json::{json, Value};
 use std::{
-    fs::File,
     net::{IpAddr, SocketAddr},
     path::PathBuf,
     sync::Arc,
@@ -1285,7 +1284,7 @@ pub struct EmbeddedHost {
     /// Answers devices on the network that search for a typed owner code.
     _announce: Option<burrata_remote::discover::Responder>,
     _sync_permissions: Option<Arc<dyn burrata_service::device_sync::TokenMinter>>,
-    _lock: File,
+    _lock: crate::DataDirLock,
 }
 
 impl EmbeddedHost {

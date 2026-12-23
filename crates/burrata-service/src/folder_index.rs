@@ -767,8 +767,10 @@ mod tests {
             return;
         }
         let dir = tempfile::tempdir().unwrap();
+        // Imports store the canonical path.
+        let root = std::fs::canonicalize(dir.path()).unwrap();
         let store = open_store(dir.path());
-        let path = dir.path().join("master.wav");
+        let path = root.join("master.wav");
         let mut bytes = wav("Same title");
         std::fs::write(&path, &bytes).unwrap();
         let hash = burrata_core::file_identity::hash_file(&path).unwrap();
@@ -803,8 +805,10 @@ mod tests {
             return;
         }
         let dir = tempfile::tempdir().unwrap();
+        // Imports store the canonical path.
+        let root = std::fs::canonicalize(dir.path()).unwrap();
         let store = open_store(dir.path());
-        let path = dir.path().join("legacy.wav");
+        let path = root.join("legacy.wav");
         std::fs::write(&path, wav("First Song")).unwrap();
         let hash = burrata_core::file_identity::hash_file(&path).unwrap();
         let first = crate::local_import::inspect(&path, &store).await.unwrap();
@@ -1024,9 +1028,11 @@ mod tests {
             return;
         }
         let dir = tempfile::tempdir().unwrap();
+        // Imports store the canonical path.
+        let root = std::fs::canonicalize(dir.path()).unwrap();
         let store = open_store(dir.path());
         for backfill in [false, true] {
-            let path = dir.path().join(format!("legacy-{backfill}.wav"));
+            let path = root.join(format!("legacy-{backfill}.wav"));
             std::fs::write(&path, wav(&format!("Original {backfill}"))).unwrap();
             let import = || crate::local_import::import_path(&store, &path, None);
             let hash = burrata_core::file_identity::hash_file(&path).unwrap();
@@ -1082,9 +1088,11 @@ mod tests {
             return;
         }
         let dir = tempfile::tempdir().unwrap();
+        // Imports store the canonical path.
+        let root = std::fs::canonicalize(dir.path()).unwrap();
         let store = open_store(dir.path());
-        let a = dir.path().join("a.wav");
-        let c = dir.path().join("c.wav");
+        let a = root.join("a.wav");
+        let c = root.join("c.wav");
         std::fs::write(&a, wav("Original")).unwrap();
         let (old, _) = crate::local_import::import_path(&store, &a, None)
             .await
@@ -1117,7 +1125,9 @@ mod tests {
             return;
         }
         let dir = tempfile::tempdir().unwrap();
-        let music = dir.path().join("music");
+        // Imports store the canonical path.
+        let root = std::fs::canonicalize(dir.path()).unwrap();
+        let music = root.join("music");
         std::fs::create_dir_all(&music).unwrap();
         let a = music.join("a.wav");
         let b = music.join("b.wav");

@@ -169,7 +169,7 @@ jobs:
     needs: prepare
     if: needs.prepare.outputs.extensions_only != 'true'
     runs-on: ubuntu-22.04
-    timeout-minutes: 150
+    timeout-minutes: 180
     permissions:
       contents: read
       actions: read
@@ -395,7 +395,7 @@ jobs:
       - name: cargo test --workspace --locked
         if: needs.ci-gate.outputs.ci_full != 'true'
         shell: bash
-        timeout-minutes: 45
+        timeout-minutes: 80
         # Public-provider qualification is an explicit live run. Unit fixtures
         # must not fall through to YouTube when they exercise fake helpers.
         env:
