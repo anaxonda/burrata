@@ -1850,7 +1850,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
       : { id: "fullscreen", icon: "⤢", label: "Full-screen Now Playing", pressed: showFullNowPlaying, disabled: !playingTrack, onSelect: () => { const open = !showFullNowPlaying; openPlayerPanel(null); showFullNowPlaying = open; } });
     if (!capabilities().guest) add("heart", { id: "heart", icon: "♡", label: playbackActionTrack?.favorite ? "Remove playing track from favorites" : "Add playing track to favorites", pressed: playbackActionTrack?.favorite ?? false, disabled: !playbackActionTrack || Boolean(liveRadioPlayback && !currentRadioSong), keepOpen: true, onSelect: () => { const track = playbackActionTrack; if (track) void favorite(track); } });
     add("queue", { id: "queue", icon: "☰", label: "Queue and chapters", pressed: showQueue, onSelect: () => openPlayerPanel(showQueue ? null : "queue") });
-    add("lyrics", { id: "lyrics", icon: "♫", label: "Fullscreen lyrics", disabled: !playingTrack, onSelect: () => { showFullscreenLyrics = true; } });
+    add("lyrics", { id: "lyrics", icon: "🎤", label: "Fullscreen lyrics", disabled: !playingTrack, onSelect: () => { showFullscreenLyrics = true; } });
     add("info", { id: "info", icon: "ⓘ", label: "Track info", disabled: !playingTrack, onSelect: () => openPlayerPanel("info") });
     if (webDevice.active && webDevice.allowed.saveToDevice && !inAndroidApp() && playingTrack && !playingRadioStation) { const id = playingTrack.id; items.push({ id: "downloadHere", icon: "↓", label: "Download to this device", onSelect: () => { void webDevice.downloadTrack(id); } }); }
     if (playingTrack && !liveRadioPlayback && !playingRadioStation && playingBookmarks.length) {
@@ -1860,11 +1860,11 @@ import { radioMarking } from "./lib/radio-marking.svelte";
       items.push({ id: "previousBookmark", icon: "◂", label: "Previous bookmark", disabled: !previous, onSelect: () => { if (previous) void seekPlayer(previous.positionSeconds); } });
       items.push({ id: "nextBookmark", icon: "▸", label: "Next bookmark", disabled: !next, onSelect: () => { if (next) void seekPlayer(next.positionSeconds); } });
     }
-    if (showFullNowPlaying && playingTrack && partyScreenAvailable) items.push({ id: "partyScreen", icon: "✧", label: kioskOpen ? "Close party screen" : "Party screen", pressed: kioskOpen, onSelect: () => { if (kioskOpen) closeKiosk(); else void openPartyScreen(); } });
+    if (showFullNowPlaying && playingTrack && partyScreenAvailable) items.push({ id: "partyScreen", icon: "🎉", label: kioskOpen ? "Close party screen" : "Party screen", pressed: kioskOpen, onSelect: () => { if (kioskOpen) closeKiosk(); else void openPartyScreen(); } });
     if (showFullNowPlaying && playingTrack && hostTools) items.push({ id: "translation", icon: "文", label: "Translate lyrics", onSelect: () => { void toggleLyricsTranslation(); } });
     if (showFullNowPlaying && playingTrack && !capabilities().guest) items.push({ id: "display", icon: "◐", label: "Display…", onSelect: () => openDisplayMenu(document.querySelector(".player-overflow-trigger")?.getBoundingClientRect() ?? null) });
     if (showFullNowPlaying && playingTrack && !capabilities().guest) items.push({ id: "timing", icon: "⏱︎", label: "Timing & controls…", onSelect: () => openTimingMenu(document.querySelector(".player-overflow-trigger")?.getBoundingClientRect() ?? null) });
-    if (playingTrack && !liveRadioPlayback && !playingRadioStation && !capabilities().guest) items.push({ id: "addBookmark", icon: "⚑", label: "Add bookmark", onSelect: () => { void addPlayingBookmark(playerPosition); } });
+    if (playingTrack && !liveRadioPlayback && !playingRadioStation && !capabilities().guest) items.push({ id: "addBookmark", icon: "🔖", label: "Add bookmark", onSelect: () => { void addPlayingBookmark(playerPosition); } });
     return items;
   });
   function readLayoutWidth(kind: "sidebar" | "info", fallback: number) {
@@ -11889,7 +11889,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
     if (!album) return "";
     // Internet radio (and sloppy tags) repeat the artist or the title as the album: show it once.
     if (normalizeArtistLookup(album) === normalizeArtistLookup(playerArtistLine.full) || normalizeArtistLookup(album) === normalizeArtistLookup(playerDisplayText.title)) return "";
-    const decorated = album.trim().match(/^[►▶︎][\uFE0E\uFE0F]?\s+([^|]+?)\s+\|\s+([^|]+?)(?:\s+\|\s+([^|]+))?$/u);
+    const decorated = album.trim().match(/^[►▶][\uFE0E\uFE0F]?\s+([^|]+?)\s+\|\s+([^|]+?)(?:\s+\|\s+([^|]+))?$/u);
     if (!decorated || normalizeArtistLookup(decorated[2]) !== normalizeArtistLookup(playerArtistLine.full)) return album;
     const [, title, , label] = decorated;
     return label?.trim() ? `${title} | ${label.trim()}` : title;

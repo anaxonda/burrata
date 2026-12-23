@@ -41,7 +41,6 @@ export default defineConfig({
   css: { postcss: { plugins: [breakpointTokens] } },
   test: { include: ["src/**/*.test.ts"], setupFiles: ["src/test-setup.ts"] },
   cacheDir: runtimeEnv?.BURRATA_VITE_CACHE_DIR ?? ".cache/vite",
-  // Older iOS cannot read the `width<=…` form the minifier would otherwise write.
   clearScreen: false,
   server: {
     port: 1420,
@@ -72,5 +71,6 @@ export default defineConfig({
     ...(runtimeEnv?.BURRATA_PROTECTED_FRONTEND === "1" ? { watch: null, hmr: false } : {}),
   },
   envPrefix: ["VITE_", "TAURI_ENV_*"],
+  // Older iOS cannot read the `width<=…` form the minifier would otherwise write.
   build: { target: "es2021", cssTarget: "safari15" },
 });

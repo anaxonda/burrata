@@ -86,6 +86,8 @@
   <ActionSheet class="track-menu selection-menu" label="More selection actions" title={count ? `${count} selected` : "Selection"} closeLabel="Close selection actions" {anchorRect} anchorAlign="end" {groups} onClose={() => menuOpen = false} />
 {/if}
 <style>
+  /* The heart is as large as the other icons, so every label sits on one line. */
+  .action-like :global(svg) { width: 20px; height: 20px; }
   /* Wide: count, actions, Cancel on one line. */
   .selection-host { container-type: inline-size; flex: 1 1 100%; width: 100%; min-width: 0; }
   .selection-bar { display: flex; align-items: center; gap: .3rem .4rem; padding: .3rem .4rem; border-bottom: 1px solid var(--border, #383d43); font-size: .8rem; color: var(--muted, #a3a8ae); }
