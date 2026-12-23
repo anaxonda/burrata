@@ -30,6 +30,8 @@ mod download_operations;
 pub mod downloads_playlist;
 #[path = "storage_enrichment.rs"]
 pub mod enrichment;
+#[path = "storage_guest_entries.rs"]
+mod guest_entries;
 #[path = "storage_library.rs"]
 pub mod library;
 #[path = "storage_local_albums.rs"]
@@ -1916,6 +1918,7 @@ impl Store {
             "CREATE INDEX IF NOT EXISTS local_assets_recording ON local_assets(recording_id);
              -- v1 mixed transient I/O errors with verified unsupported bytes.
              CREATE TABLE IF NOT EXISTS guest_playlist_counts(guest_id TEXT PRIMARY KEY, saves INTEGER NOT NULL);
+             CREATE TABLE IF NOT EXISTS playlist_guest_entries(collection_id TEXT NOT NULL REFERENCES collections(id) ON DELETE CASCADE, listing_id TEXT NOT NULL, guest INTEGER NOT NULL, PRIMARY KEY(collection_id,listing_id));
              CREATE TABLE IF NOT EXISTS local_audio_retries(path TEXT,file_hash TEXT,retry_at INTEGER NOT NULL,delay INTEGER NOT NULL,PRIMARY KEY(path,file_hash));
              CREATE TABLE IF NOT EXISTS local_audio_backfill_failures_v2(file_hash TEXT PRIMARY KEY);
              CREATE TABLE IF NOT EXISTS local_audio_hashes(
@@ -6486,6 +6489,8 @@ impl Store {
                 return Err("Unshared listing".into());
             }
             tx.execute("INSERT INTO playlist_ordered_entries(collection_id,position,listing_id,occurrence_id) VALUES(?1,?2,?3,?4)",params![id,position,listing,uuid::Uuid::new_v4().to_string()]).map_err(err)?;
+            // A guest's entry never grants anyone the host's copy.
+            tx.execute("INSERT OR REPLACE INTO playlist_guest_entries(collection_id,listing_id,guest) VALUES(?1,?2,1)",params![id,listing]).map_err(err)?;
             tx.execute("INSERT OR IGNORE INTO collection_members(collection_id,recording_id,position) SELECT ?1,recording_id,?2 FROM catalog_listings WHERE id=?3",params![id,position,listing]).map_err(err)?;
         }
         let rows = ordered_occurrence_rows(&tx, id)?;
@@ -10503,10 +10508,15 @@ impl Store {
                     SELECT 1 FROM catalog_listings target WHERE target.id=:listing_id AND (
                         EXISTS(SELECT 1 FROM playlist_ordered_entries e
                                JOIN shareable c ON c.id=e.collection_id
-                               WHERE e.listing_id=target.id)
+                               WHERE e.listing_id=target.id AND NOT EXISTS(
+                                 SELECT 1 FROM playlist_guest_entries g WHERE g.collection_id=c.id
+                                   AND g.listing_id=target.id AND g.guest=1))
                         OR (target.id=target.recording_id AND EXISTS(
                             SELECT 1 FROM shareable c CROSS JOIN collection_members m
                             WHERE m.collection_id=c.id AND m.recording_id=target.recording_id
+                              AND NOT EXISTS(
+                                SELECT 1 FROM playlist_guest_entries g WHERE g.collection_id=c.id
+                                  AND g.listing_id=target.id AND g.guest=1)
                               AND NOT EXISTS(
                                 SELECT 1 FROM playlist_ordered_collections o
                                 WHERE o.collection_id=c.id

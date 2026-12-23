@@ -193,13 +193,18 @@ pub(super) fn call<'a>(
                             "Guest playlist exports support Share only",
                         ));
                     }
+                    // Read the task-local here: the blocking thread has none.
+                    let guest_rows = super::guest_rows(&id);
                     let input = blocking(move || {
                         let collection = store
                             .list_collections()?
                             .into_iter()
                             .find(|collection| collection.id == id)
                             .ok_or("Playlist not found")?;
-                        let tracks = store.list_tracks("collection", Some(&id))?;
+                        let tracks = match guest_rows {
+                            Some(rows) => rows,
+                            None => store.list_tracks("collection", Some(&id))?,
+                        };
                         Ok(shared_export_input(collection.name, tracks))
                     })
                     .await?;

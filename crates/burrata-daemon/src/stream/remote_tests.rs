@@ -1812,3 +1812,128 @@ async fn guest_transfer_stops_before_first_byte_or_during_body() {
             .is_err());
     }
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_public_id_a_guest_saved_is_served_from_the_public_source_only() {
+    use crate::{guest_access::GuestPermissions, tokens::Tier};
+    let dir = tempfile::tempdir().unwrap();
+    let (_, url, upstream) = Object::new(b"PUBLIC PROVIDER AUDIO".to_vec()).serve().await;
+    let mut config = crate::DaemonConfig::new(dir.path().join("data"));
+    config.start_playback = false;
+    config.use_memory_credentials();
+    let daemon = crate::start(config).await.unwrap();
+    let store = &daemon.service.ctx.store;
+    let private = dir.path().join("private.wav");
+    std::fs::write(&private, b"PRIVATE HOST BYTES").unwrap();
+    let owned = "youtube:ownedAAAAAA";
+    let other = "youtube:otherAAAAAA";
+    for id in [owned, other] {
+        let listing = Track {
+            id: id.into(),
+            provider: "youtube".into(),
+            provider_id: id.split_once(':').unwrap().1.into(),
+            title: "Title".into(),
+            artist: "Artist".into(),
+            local_path: (id == owned).then(|| private.to_string_lossy().into_owned()),
+            ..Default::default()
+        };
+        if id == owned {
+            store.save_track(&listing).unwrap();
+        } else {
+            store.cache_track(&listing).unwrap();
+        }
+        // What the public source and the host's own plan would each give.
+        let expected = store.public_catalog_track(id).unwrap().unwrap();
+        let mut public = plan(station(url.clone()));
+        public.direct = Some(Container::Mp3);
+        public.duration = Some(230.0);
+        let mut host = public.clone();
+        host.origin = Origin::File(private.clone());
+        let stream = &daemon.service.stream;
+        stream.remember_plan(&format!("fixture:{id}"), &expected, &public);
+        stream.remember_plan(&format!("false:{id}"), &listing, &host);
+    }
+    store
+        .save_guest_playlist(
+            "guest-saver",
+            "mix",
+            "Mix",
+            &[(owned.into(), true), (other.into(), true)],
+            false,
+            Some(&[]),
+            false,
+            || Some(()),
+        )
+        .unwrap();
+    for (mode, playlists) in [
+        (
+            crate::guest_access::Reach::Selected,
+            vec!["mix".to_string()],
+        ),
+        (crate::guest_access::Reach::All, vec![]),
+    ] {
+        let name = format!("guest-{}", playlists.len());
+        let mut access = crate::guest_access::GuestLibraryAccess::default();
+        access.playlists.mode = mode;
+        access.playlists.playlists = playlists;
+        let (_, token) = daemon
+            .devices
+            .create_guest(
+                &name,
+                Tier::Read,
+                None,
+                Some(GuestPermissions {
+                    search_online: true,
+                    save_to_device: true,
+                    library_access: Some(access),
+                    ..Default::default()
+                }),
+            )
+            .unwrap();
+        let device = daemon.devices.authenticate(&token).unwrap();
+        for id in [owned, other] {
+            for download in [false, true] {
+                let grant = authorize_guest_stream(
+                    &daemon.service.ctx,
+                    &daemon.devices,
+                    Some(&device),
+                    id,
+                    download,
+                    false,
+                )
+                .await
+                .unwrap();
+                assert!(grant.public_only, "{id}");
+                assert_eq!(grant.track, store.public_catalog_track(id).unwrap());
+                let response = serve_authorized(
+                    StreamState {
+                        service: daemon.service.clone(),
+                        auth: device_authorizer(daemon.devices.clone()),
+                        signer: Arc::new(StreamSigner::new(vec![1; 32], daemon.devices.clone())),
+                    },
+                    Caller {
+                        key: device.id.clone(),
+                        device: Some(device.clone()),
+                        owner_diagnostics: false,
+                    },
+                    id.into(),
+                    StreamQuery {
+                        tags: Some("0".into()),
+                        ..Default::default()
+                    },
+                    Method::GET,
+                    HeaderMap::new(),
+                    download,
+                )
+                .await;
+                assert_eq!(response.status(), StatusCode::OK, "{id}");
+                let bytes = axum::body::to_bytes(response.into_body(), 4096)
+                    .await
+                    .unwrap();
+                assert_eq!(&bytes[..], b"PUBLIC PROVIDER AUDIO", "{id}");
+            }
+        }
+    }
+    daemon.shutdown().await;
+    upstream.abort();
+}

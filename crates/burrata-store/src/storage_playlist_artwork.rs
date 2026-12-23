@@ -3,12 +3,29 @@ use super::*;
 impl Store {
     /// One bounded sidebar read; never loads full playlists or fetches providers.
     pub fn playlist_artwork(&self, ids: &[String]) -> Result<HashMap<String, Vec<String>>> {
+        self.playlist_artwork_of(ids, true)
+    }
+
+    /// As `playlist_artwork`, for a guest: covers of entries a guest added are
+    /// left out, since the stored cover can be the host's own.
+    pub fn playlist_artwork_for_guest(
+        &self,
+        ids: &[String],
+    ) -> Result<HashMap<String, Vec<String>>> {
+        self.playlist_artwork_of(ids, false)
+    }
+
+    fn playlist_artwork_of(
+        &self,
+        ids: &[String],
+        guest_entries: bool,
+    ) -> Result<HashMap<String, Vec<String>>> {
         if ids.len() > 200 {
             return Err("At most 200 playlists may be queried at once".into());
         }
         let conn = self.lock_read_connection()?;
-        let mut ordered = conn.prepare("SELECT json_extract(CASE WHEN r.manual_metadata='{}' THEN l.metadata ELSE json_patch(l.metadata,r.manual_metadata) END,'$.artworkUrl') FROM playlist_ordered_entries e JOIN catalog_listings l ON l.id=e.listing_id JOIN recordings r ON r.id=l.recording_id JOIN collections c ON c.id=e.collection_id AND c.deleted_at IS NULL WHERE e.collection_id=?1 ORDER BY e.position LIMIT 32").map_err(err)?;
-        let mut legacy = conn.prepare("SELECT json_extract(CASE WHEN r.manual_metadata='{}' THEN l.metadata ELSE json_patch(l.metadata,r.manual_metadata) END,'$.artworkUrl') FROM collection_members m JOIN catalog_listings l ON l.id=l.recording_id AND l.recording_id=m.recording_id JOIN recordings r ON r.id=l.recording_id JOIN collections c ON c.id=m.collection_id AND c.deleted_at IS NULL WHERE m.collection_id=?1 ORDER BY m.position,l.id LIMIT 32").map_err(err)?;
+        let mut ordered = conn.prepare("SELECT json_extract(CASE WHEN r.manual_metadata='{}' THEN l.metadata ELSE json_patch(l.metadata,r.manual_metadata) END,'$.artworkUrl') FROM playlist_ordered_entries e JOIN catalog_listings l ON l.id=e.listing_id JOIN recordings r ON r.id=l.recording_id JOIN collections c ON c.id=e.collection_id AND c.deleted_at IS NULL WHERE e.collection_id=?1 AND (?2 OR NOT EXISTS(SELECT 1 FROM playlist_guest_entries g WHERE g.collection_id=e.collection_id AND g.listing_id=e.listing_id AND g.guest=1)) ORDER BY e.position LIMIT 32").map_err(err)?;
+        let mut legacy = conn.prepare("SELECT json_extract(CASE WHEN r.manual_metadata='{}' THEN l.metadata ELSE json_patch(l.metadata,r.manual_metadata) END,'$.artworkUrl') FROM collection_members m JOIN catalog_listings l ON l.id=l.recording_id AND l.recording_id=m.recording_id JOIN recordings r ON r.id=l.recording_id JOIN collections c ON c.id=m.collection_id AND c.deleted_at IS NULL WHERE m.collection_id=?1 AND (?2 OR NOT EXISTS(SELECT 1 FROM playlist_guest_entries g WHERE g.collection_id=m.collection_id AND g.listing_id=l.id AND g.guest=1)) ORDER BY m.position,l.id LIMIT 32").map_err(err)?;
         let mut result = HashMap::new();
         for id in ids {
             let is_ordered:bool=conn.query_row("SELECT EXISTS(SELECT 1 FROM playlist_ordered_collections WHERE collection_id=?1)",[id],|r|r.get(0)).map_err(err)?;
@@ -17,7 +34,9 @@ impl Store {
             } else {
                 &mut legacy
             }
-            .query_map([id], |r| r.get::<_, Option<String>>(0))
+            .query_map(params![id, guest_entries], |r| {
+                r.get::<_, Option<String>>(0)
+            })
             .map_err(err)?
             .collect::<rusqlite::Result<Vec<_>>>()
             .map_err(err)?;

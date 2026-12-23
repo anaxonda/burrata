@@ -210,6 +210,8 @@ pub(super) fn call<'a>(
                     .list_tracks("collection", Some(&target_id))
                     .map_err(CommandError::failed)?
                     .len();
+                crate::shared::record_entry_origin(&ctx.store, &target_id, &ts)
+                    .map_err(CommandError::failed)?;
                 ctx.store
                     .add_to_collection(&target_id, &ts)
                     .map_err(CommandError::failed)?;
