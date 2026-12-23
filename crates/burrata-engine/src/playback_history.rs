@@ -1352,6 +1352,41 @@ mod tests {
     }
 
     #[test]
+    fn device_sync_collects_every_change_of_a_quiet_history() {
+        let directory = tempdir().unwrap();
+        let path = directory.path().join("history.sqlite");
+        let store = crate::open_test_store(&directory.path().join("library.sqlite")).unwrap();
+        let history = Arc::new(PlaybackHistory::open(&path).unwrap());
+        store
+            .register_sync_domain(Arc::new(HistorySync(history.clone())))
+            .unwrap();
+        let quiet = || {
+            for _ in 0..4 {
+                store.sync_collect().unwrap();
+            }
+            assert_eq!(store.sync_collect().unwrap(), 0);
+        };
+        for session in ["one", "two"] {
+            quiet();
+            history.record(session, "catalog", &track(), None).unwrap();
+            assert_eq!(store.sync_collect().unwrap(), 1);
+        }
+        quiet();
+        assert!(history.remove_entry("one").unwrap());
+        assert_eq!(store.sync_collect().unwrap(), 1);
+        quiet();
+        // Another process, such as the command line.
+        PlaybackHistory::open(&path)
+            .unwrap()
+            .record("three", "catalog", &track(), None)
+            .unwrap();
+        assert_eq!(store.sync_collect().unwrap(), 1);
+        quiet();
+        history.clear().unwrap();
+        assert_eq!(store.sync_collect().unwrap(), 2);
+    }
+
+    #[test]
     fn restore_freeze_rejects_history_writes_and_thaws_on_abort() {
         let directory = tempdir().unwrap();
         let store = crate::open_test_store(&directory.path().join("library.sqlite")).unwrap();
@@ -2454,6 +2489,9 @@ impl burrata_store::storage::device_sync::SyncDomain for HistorySync {
     }
     fn snapshot(&self) -> Result<Vec<(String, Value)>, String> {
         self.0.sync_export()
+    }
+    fn revision(&self) -> Option<(u64, i64)> {
+        self.0.mirror_revision().ok()
     }
     fn apply(&self, key: &str, deleted: bool, payload: &Value) -> Result<(), String> {
         self.0.sync_apply(key, deleted, payload)

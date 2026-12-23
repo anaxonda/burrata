@@ -34,6 +34,16 @@ impl PlaylistEntrySnapshotState {
     }
 }
 
+/// The play-history domain's own revision, the revision of its records here, and
+/// this database's data and schema versions. Equal stamps mean nothing to compare.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) struct HistoryStamp {
+    domain: (u64, i64),
+    records: i64,
+    external_version: i64,
+    schema: i64,
+}
+
 #[cfg(all(target_os = "linux", target_env = "gnu"))]
 struct TrimAfterCollect;
 
@@ -312,6 +322,16 @@ pub(super) fn initialize(conn: &Connection) -> Result<()> {
          CREATE TRIGGER IF NOT EXISTS sync_projection_membership AFTER UPDATE OF recording_id,in_library ON catalog_listings
          WHEN OLD.recording_id<>NEW.recording_id OR OLD.in_library<>NEW.in_library BEGIN
             DELETE FROM sync_projection WHERE kind='saved_track' AND key=OLD.id;
+         END;
+         -- A source match held back because its track was linked elsewhere or not
+         -- saved gets another try. The marker keeps it from looking deleted.
+         CREATE TRIGGER IF NOT EXISTS sync_projection_sources AFTER UPDATE OF recording_id,in_library ON catalog_listings
+         WHEN OLD.recording_id<>NEW.recording_id OR OLD.in_library<>NEW.in_library BEGIN
+            INSERT OR REPLACE INTO sync_meta(key,value)
+            SELECT 'unmat:playback_source|'||key,'1' FROM sync_projection
+            WHERE kind='playback_source' AND key>=OLD.id||'|' AND key<OLD.id||'}';
+            DELETE FROM sync_projection
+            WHERE kind='playback_source' AND key>=OLD.id||'|' AND key<OLD.id||'}';
          END;
          CREATE TRIGGER IF NOT EXISTS sync_projection_listing AFTER DELETE ON catalog_listings BEGIN
             DELETE FROM sync_projection WHERE kind='saved_track' AND key=OLD.id;
@@ -654,6 +674,11 @@ pub trait SyncDomain: Send + Sync {
     fn category(&self) -> &'static str;
     /// Everything that currently exists, by record key.
     fn snapshot(&self) -> std::result::Result<Vec<(String, Value)>, String>;
+    /// A value that changes with every change `snapshot` could show, when that is
+    /// cheap to know. Without one the domain is read in full on every collection.
+    fn revision(&self) -> Option<(u64, i64)> {
+        None
+    }
     /// Write the winning state of one record.
     fn apply(&self, key: &str, deleted: bool, payload: &Value) -> std::result::Result<(), String>;
 }
@@ -671,6 +696,14 @@ pub fn kind_allowed(kind: &str, categories: &[String]) -> bool {
         _ => has(CATEGORY_LIBRARY),
     }
 }
+
+// Track metadata is not part of what makes a saved track or a playlist entry
+// differ (see `fingerprint`); it decides only whether the record fits the size
+// limit. 16384 characters are at most 64 KiB, far below MAX_PAYLOAD_BYTES.
+const LARGE_METADATA_CHANGED: &str = "(OLD.metadata IS NOT NEW.metadata
+    AND MAX(length(OLD.metadata),length(NEW.metadata))>16384)";
+const RECORDING_CHANGED: &str = "(OLD.id<>NEW.id OR OLD.favorite IS NOT NEW.favorite
+    OR OLD.disposition IS NOT NEW.disposition OR OLD.manual_metadata IS NOT NEW.manual_metadata)";
 
 fn playlist_source(value: &str) -> Option<&str> {
     matches!(
@@ -799,10 +832,24 @@ pub fn validate_op(op: &SyncOp) -> std::result::Result<(), String> {
     {
         return Err("invalid playlist source group".into());
     }
+    // Keep last: `is_newer_setting` relies on every other check having passed.
     if op.kind == KIND_SETTING && !SYNCED_SETTING_KEYS.contains(&op.key.as_str()) {
-        return Err("setting is not synced".into());
+        return Err(SETTING_NOT_SYNCED.into());
     }
     Ok(())
+}
+
+const SETTING_NOT_SYNCED: &str = "setting is not synced";
+
+/// A valid record for a setting this version has never heard of: a newer app
+/// syncs it. A setting this version knows and keeps on the device (a path, the
+/// audio device) is still refused, and so is a record with any other fault.
+fn is_newer_setting(op: &SyncOp, now: i64) -> bool {
+    op.kind == KIND_SETTING
+        && validate_op(op).is_err_and(|error| error == SETTING_NOT_SYNCED)
+        && parse_hlc(&op.hlc)
+            .is_some_and(|(wall, _, origin)| wall - now <= MAX_CLOCK_SKEW_MS && origin == op.origin)
+        && serde_json::to_value(Settings::default()).is_ok_and(|known| known.get(&op.key).is_none())
 }
 
 #[derive(Default)]
@@ -876,24 +923,68 @@ impl Store {
                 "CREATE TEMP TABLE IF NOT EXISTS sync_saved_track_revision(value INTEGER NOT NULL);
                  INSERT INTO sync_saved_track_revision SELECT 0 WHERE NOT EXISTS(SELECT 1 FROM sync_saved_track_revision);",
             ).map_err(err)?;
-            for table in ["catalog_listings", "recordings", "sync_records"] {
-                for (event, row) in [("INSERT", "NEW"), ("UPDATE", "NEW"), ("DELETE", "OLD")] {
-                    let guard = if table == "sync_records" {
-                        if event == "UPDATE" {
-                            "WHEN OLD.kind='saved_track' OR NEW.kind='saved_track'".to_owned()
-                        } else {
-                            format!("WHEN {row}.kind='saved_track'")
-                        }
-                    } else {
-                        String::new()
-                    };
-                    conn.execute_batch(&format!(
-                        "CREATE TEMP TRIGGER IF NOT EXISTS sync_saved_track_{table}_{event}
-                         AFTER {event} ON main.{table} {guard} BEGIN
-                         UPDATE sync_saved_track_revision SET value=value+1; END;"
-                    ))
-                    .map_err(err)?;
-                }
+            // Browsing, searching and sorting write these tables all the time. Only
+            // a change the snapshot can see may cost a full comparison.
+            let saved = |row: &str| {
+                format!("({row}.in_library=1 AND {row}.id={row}.recording_id AND {row}.provider<>'local')")
+            };
+            // A listing outside the snapshot matters while a record still names it.
+            let recorded = |row: &str| {
+                format!("EXISTS(SELECT 1 FROM main.sync_records WHERE kind='saved_track' AND key={row}.id)")
+            };
+            let (old, new) = (saved("OLD"), saved("NEW"));
+            let library_recording = |row: &str| {
+                format!(
+                    "EXISTS(SELECT 1 FROM main.catalog_listings l WHERE l.id={row}.id
+                      AND l.recording_id=l.id AND l.in_library=1 AND l.provider<>'local')"
+                )
+            };
+            for (table, event, columns, guard) in [
+                ("catalog_listings", "INSERT", "", new.clone()),
+                (
+                    "catalog_listings",
+                    "UPDATE",
+                    " OF id,recording_id,provider,in_library,metadata",
+                    format!(
+                        "({old} OR {new} OR {}) AND (OLD.id<>NEW.id OR OLD.recording_id<>NEW.recording_id
+                          OR OLD.provider<>NEW.provider OR OLD.in_library<>NEW.in_library
+                          OR {LARGE_METADATA_CHANGED})",
+                        recorded("OLD")
+                    ),
+                ),
+                (
+                    "catalog_listings",
+                    "DELETE",
+                    "",
+                    format!("{old} OR {}", recorded("OLD")),
+                ),
+                ("recordings", "INSERT", "", library_recording("NEW")),
+                (
+                    "recordings",
+                    "UPDATE",
+                    " OF id,favorite,disposition,manual_metadata",
+                    format!(
+                        "{RECORDING_CHANGED} AND ({} OR {})",
+                        library_recording("OLD"),
+                        library_recording("NEW")
+                    ),
+                ),
+                ("recordings", "DELETE", "", library_recording("OLD")),
+                ("sync_records", "INSERT", "", "NEW.kind='saved_track'".into()),
+                (
+                    "sync_records",
+                    "UPDATE",
+                    "",
+                    "OLD.kind='saved_track' OR NEW.kind='saved_track'".into(),
+                ),
+                ("sync_records", "DELETE", "", "OLD.kind='saved_track'".into()),
+            ] {
+                conn.execute_batch(&format!(
+                    "CREATE TEMP TRIGGER IF NOT EXISTS sync_saved_track_{table}_{event}
+                     AFTER {event}{columns} ON main.{table} WHEN {guard} BEGIN
+                     UPDATE sync_saved_track_revision SET value=value+1; END;"
+                ))
+                .map_err(err)?;
             }
         }
         let revision = conn
@@ -929,26 +1020,47 @@ impl Store {
             .map_err(err)?;
             // Column-specific UPDATE triggers avoid invalidation from unrelated
             // collection names, sort projections, and other derived metadata.
-            for (table, update_columns, row_filter) in [
-                ("playlist_ordered_entries", "", ""),
-                ("playlist_ordered_collections", "", ""),
-                ("playlist_guest_entries", "", ""),
-                ("collection_members", "", ""),
-                ("collections", " OF id,deleted_at", ""),
-                ("catalog_listings", " OF id,recording_id,metadata", ""),
+            // Listings and recordings count only while a playlist holds them, and
+            // the Downloads and system collections are not in the snapshot at all.
+            let synced = format!(
+                "({{row}}.collection_id<>'{DOWNLOADS_COLLECTION_ID}' AND {{row}}.collection_id NOT GLOB 'system:*')"
+            );
+            let listing_changed = format!(
+                "(OLD.id<>NEW.id OR OLD.recording_id<>NEW.recording_id OR {LARGE_METADATA_CHANGED})"
+            );
+            for (table, update_columns, row_filter, changed) in [
+                ("playlist_ordered_entries", "", synced.as_str(), ""),
+                ("playlist_ordered_collections", "", synced.as_str(), ""),
+                ("playlist_guest_entries", "", "", ""),
+                ("collection_members", "", synced.as_str(), ""),
+                (
+                    "collections",
+                    " OF id,deleted_at",
+                    "",
+                    "(OLD.id<>NEW.id OR OLD.deleted_at IS NOT NEW.deleted_at)",
+                ),
+                (
+                    "catalog_listings",
+                    " OF id,recording_id,metadata",
+                    "EXISTS(SELECT 1 FROM main.playlist_ordered_entries WHERE listing_id={row}.id)",
+                    listing_changed.as_str(),
+                ),
                 (
                     "recordings",
                     " OF id,favorite,disposition,manual_metadata",
-                    "",
+                    "EXISTS(SELECT 1 FROM main.catalog_listings l JOIN main.playlist_ordered_entries e
+                        ON e.listing_id=l.id WHERE l.recording_id={row}.id)",
+                    RECORDING_CHANGED,
                 ),
-                ("sync_entry_ids", "", ""),
-                ("sync_records", "", "{row}.kind='playlist_entry'"),
+                ("sync_entry_ids", "", "", ""),
+                ("sync_records", "", "{row}.kind='playlist_entry'", ""),
                 (
                     "sync_meta",
                     "",
                     "({row}.key GLOB 'unmat:playlist_entry|*'
                       OR {row}.key GLOB 'unmat:entries|*'
                       OR {row}.key GLOB 'replaced|*')",
+                    "",
                 ),
             ] {
                 for (event, update, rows) in [
@@ -956,14 +1068,21 @@ impl Store {
                     ("UPDATE", update_columns, &["OLD", "NEW"][..]),
                     ("DELETE", "", &["OLD"][..]),
                 ] {
-                    let guard = if row_filter.is_empty() {
-                        String::new()
-                    } else {
+                    let mut conditions = Vec::new();
+                    if event == "UPDATE" && !changed.is_empty() {
+                        conditions.push(changed.to_owned());
+                    }
+                    if !row_filter.is_empty() {
                         let predicates: Vec<_> = rows
                             .iter()
                             .map(|row| row_filter.replace("{row}", row))
                             .collect();
-                        format!("WHEN {}", predicates.join(" OR "))
+                        conditions.push(format!("({})", predicates.join(" OR ")));
+                    }
+                    let guard = if conditions.is_empty() {
+                        String::new()
+                    } else {
+                        format!("WHEN {}", conditions.join(" AND "))
                     };
                     install
                         .execute_batch(&format!(
@@ -994,6 +1113,60 @@ impl Store {
         })
     }
 
+    /// Reading and comparing every play is the largest part of a collection once
+    /// nothing else has changed. `None` when the history cannot tell.
+    fn sync_history_stamp(&self) -> Result<Option<HistoryStamp>> {
+        let history = self
+            .sync_domains
+            .lock()
+            .map_err(err)?
+            .iter()
+            .find(|domain| domain.kind() == KIND_HISTORY)
+            .cloned();
+        let Some(domain) = history.and_then(|history| history.revision()) else {
+            return Ok(None);
+        };
+        let conn = self.lock_connection()?;
+        let schema = conn
+            .query_row("PRAGMA main.schema_version", [], |r| r.get(0))
+            .map_err(err)?;
+        let previous = *self.sync_history_clean.lock().map_err(err)?;
+        if previous.is_none_or(|stamp| stamp.schema != schema) {
+            conn.execute_batch(
+                "CREATE TEMP TABLE IF NOT EXISTS sync_history_revision(value INTEGER NOT NULL);
+                 INSERT INTO sync_history_revision SELECT 0 WHERE NOT EXISTS(SELECT 1 FROM sync_history_revision);",
+            )
+            .map_err(err)?;
+            for (event, guard) in [
+                ("INSERT", "NEW.kind='play_history'"),
+                (
+                    "UPDATE",
+                    "OLD.kind='play_history' OR NEW.kind='play_history'",
+                ),
+                ("DELETE", "OLD.kind='play_history'"),
+            ] {
+                conn.execute_batch(&format!(
+                    "CREATE TEMP TRIGGER IF NOT EXISTS sync_history_records_{event}
+                     AFTER {event} ON main.sync_records WHEN {guard} BEGIN
+                     UPDATE sync_history_revision SET value=value+1; END;"
+                ))
+                .map_err(err)?;
+            }
+        }
+        Ok(Some(HistoryStamp {
+            domain,
+            records: conn
+                .query_row("SELECT value FROM temp.sync_history_revision", [], |r| {
+                    r.get(0)
+                })
+                .map_err(err)?,
+            external_version: conn
+                .query_row("PRAGMA main.data_version", [], |r| r.get(0))
+                .map_err(err)?,
+            schema,
+        }))
+    }
+
     /// Diff the live tables against the last synced state and log a local op
     /// for every create, change and removal. Returns the number of ops.
     pub fn sync_collect(&self) -> Result<usize> {
@@ -1020,6 +1193,9 @@ impl Store {
                 .lock()
                 .is_ok_and(|state| state.clean == Some(stamp))
         });
+        let history_stamp = self.sync_history_stamp()?;
+        let skip_history = history_stamp.is_some()
+            && *self.sync_history_clean.lock().map_err(err)? == history_stamp;
         #[cfg(test)]
         if !skip_saved_tracks || !skip_playlist_entries {
             FULL_PASSES.set(FULL_PASSES.get() + 1);
@@ -1027,7 +1203,10 @@ impl Store {
         // Declared before the snapshot so even error paths drop all large
         // maps and SQLite guards before returning unused pages to glibc.
         #[cfg(all(target_os = "linux", target_env = "gnu"))]
-        let _trim = (!skip_saved_tracks || !skip_playlist_entries).then(|| TrimAfterCollect);
+        let _trim = (!skip_saved_tracks
+            || !skip_playlist_entries
+            || (history_stamp.is_some() && !skip_history))
+            .then(|| TrimAfterCollect);
         let snapshot = {
             #[cfg(all(target_os = "android", debug_assertions))]
             let _sync_io =
@@ -1036,7 +1215,7 @@ impl Store {
                 } else {
                     "collect_snapshot_entries_dirty"
                 });
-            self.sync_snapshot(skip_saved_tracks, skip_playlist_entries)?
+            self.sync_snapshot(skip_saved_tracks, skip_playlist_entries, skip_history)?
         };
         let mut projections = BTreeMap::new();
         let mut existing: BTreeMap<(String, String), (String, bool)> = BTreeMap::new();
@@ -1268,6 +1447,9 @@ impl Store {
         // Our own writes deliberately require one final full comparison next time.
         if !skip_saved_tracks && self.sync_saved_track_stamp()? == saved_track_stamp {
             *self.sync_saved_tracks_clean.lock().map_err(err)? = Some(saved_track_stamp);
+        }
+        if history_stamp.is_some() && !skip_history && self.sync_history_stamp()? == history_stamp {
+            *self.sync_history_clean.lock().map_err(err)? = history_stamp;
         }
         if let Some(stamp) = playlist_entry_stamp.filter(|_| !skip_playlist_entries) {
             if self.sync_playlist_entry_stamp().ok() == Some(stamp) {
@@ -2143,6 +2325,14 @@ impl Store {
             let mut bindings = None;
             for op in chunk {
                 let name = stream(&op.kind, &op.key, op.deleted);
+                if stream_allowed(name, categories) && is_newer_setting(op, now) {
+                    // Nothing to store or apply. Acknowledge it, or everything after
+                    // it in this stream would be sent again on every exchange.
+                    if !blocked.contains(&(name, op.origin.as_str())) {
+                        acknowledge(&tx, op, name)?;
+                    }
+                    continue;
+                }
                 if validate_op(op).is_err()
                     || !stream_allowed(name, categories)
                     || (!oversized.is_empty()
@@ -2271,13 +2461,8 @@ impl Store {
                         }
                     }
                 }
-                if let Some((sender, seq)) = &op.delivery {
-                    if *seq > 0 && !blocked.contains(&(name, op.origin.as_str())) {
-                        tx.prepare_cached("DELETE FROM sync_rejections WHERE sender=?1 AND stream=?2 AND origin=?3 AND seq<=?4").map_err(err)?.execute(params![sender,name,op.origin,seq]).map_err(err)?;
-                        tx.prepare_cached("INSERT INTO sync_receipts(sender,stream,origin,seq) VALUES(?1,?2,?3,?4)
-                            ON CONFLICT(sender,stream,origin) DO UPDATE SET seq=MAX(seq,excluded.seq)").map_err(err)?
-                            .execute(params![sender,name,op.origin,seq]).map_err(err)?;
-                    }
+                if !blocked.contains(&(name, op.origin.as_str())) {
+                    acknowledge(&tx, op, name)?;
                 }
                 let mut losing_text = None;
                 let mut prior = lineage(&tx, &op.kind, &op.key)?;
@@ -2905,6 +3090,27 @@ fn pending_marker(kind: &str, key: &str, domain_kinds: &[&str]) -> Option<String
     }
 }
 
+/// Record how far this sender got; also for a record that is deliberately not stored.
+fn acknowledge(conn: &Connection, op: &SyncOp, name: &str) -> Result<()> {
+    let Some((sender, seq)) = op.delivery.as_ref().filter(|(_, seq)| *seq > 0) else {
+        return Ok(());
+    };
+    conn.prepare_cached(
+        "DELETE FROM sync_rejections WHERE sender=?1 AND stream=?2 AND origin=?3 AND seq<=?4",
+    )
+    .map_err(err)?
+    .execute(params![sender, name, op.origin, seq])
+    .map_err(err)?;
+    conn.prepare_cached(
+        "INSERT INTO sync_receipts(sender,stream,origin,seq) VALUES(?1,?2,?3,?4)
+         ON CONFLICT(sender,stream,origin) DO UPDATE SET seq=MAX(seq,excluded.seq)",
+    )
+    .map_err(err)?
+    .execute(params![sender, name, op.origin, seq])
+    .map_err(err)?;
+    Ok(())
+}
+
 fn record_rejection(conn: &Connection, op: &SyncOp, name: &str) -> Result<()> {
     if let Some((sender, seq)) = &op.delivery {
         conn.execute(
@@ -3104,6 +3310,62 @@ fn write_record(
     Ok(())
 }
 
+/// Follow a replaced track to where it ended up. True when that is another
+/// track saved here, or one the user really deleted. False for a cycle and for
+/// anything this device does not know (yet): the old copy then has to stay.
+fn replacement_settled(conn: &Connection, id: &str, target: &str) -> Result<bool> {
+    const MAX_STEPS: usize = 64;
+    let mut seen = HashSet::from([id.to_owned()]);
+    let mut current = target.to_owned();
+    while seen.len() <= MAX_STEPS && seen.insert(current.clone()) {
+        let listing: Option<(String, bool)> = conn
+            .prepare_cached("SELECT recording_id,in_library=1 FROM catalog_listings WHERE id=?1")
+            .map_err(err)?
+            .query_row([&current], |r| Ok((r.get(0)?, r.get(1)?)))
+            .optional()
+            .map_err(err)?;
+        let saved = match listing {
+            Some((recording, _)) if recording != current => {
+                current = recording;
+                continue;
+            }
+            Some((_, saved)) => saved,
+            None => false,
+        };
+        let tombstone: Option<Value> = conn
+            .prepare_cached(
+                "SELECT payload FROM sync_records WHERE kind='saved_track' AND key=?1 AND deleted=1",
+            )
+            .map_err(err)?
+            .query_row([&current], |r| r.get::<_, String>(0))
+            .optional()
+            .map_err(err)?
+            .map(|text| serde_json::from_str(&text).unwrap_or(Value::Null));
+        match tombstone {
+            Some(payload) => match payload["replacedBy"].as_str() {
+                Some(next) => current = next.to_owned(),
+                // A compacted tombstone no longer says which kind it was.
+                None => return Ok(saved || payload.is_object()),
+            },
+            None => return Ok(saved),
+        }
+    }
+    Ok(false)
+}
+
+/// Never un-save something still in a playlist, favourited or backed by a file here.
+fn unsave_unused_track(conn: &Connection, id: &str) -> Result<()> {
+    conn.execute(
+        "UPDATE catalog_listings SET in_library=0 WHERE id=?1
+         AND NOT EXISTS(SELECT 1 FROM local_assets a WHERE a.recording_id=catalog_listings.recording_id)
+         AND NOT EXISTS(SELECT 1 FROM collection_members m WHERE m.recording_id=catalog_listings.recording_id)
+         AND NOT EXISTS(SELECT 1 FROM recordings r WHERE r.id=catalog_listings.recording_id AND r.favorite=1)",
+        [id],
+    )
+    .map_err(err)?;
+    Ok(())
+}
+
 // ------------------------------------------------------------ adapters: read
 
 impl Store {
@@ -3111,6 +3373,7 @@ impl Store {
         &self,
         skip_saved_tracks: bool,
         skip_playlist_entries: bool,
+        skip_history: bool,
     ) -> Result<Snapshot> {
         let mut snap = Snapshot::default();
         // settings
@@ -3197,8 +3460,8 @@ impl Store {
             }
         }
         // saved single tracks (provider tracks only; files stay on their device)
-        // Other kinds remain live: preferences, externally owned history and
-        // time-based playback-source expiry must never inherit this shortcut.
+        // Other kinds remain live: preferences and time-based playback-source
+        // expiry must never inherit this shortcut; history has its own stamp.
         if !skip_saved_tracks {
             snap.kinds.insert(KIND_SAVED_TRACK);
             let conn = self.lock_read_connection()?;
@@ -3227,6 +3490,9 @@ impl Store {
         // domains owned by higher layers (play history)
         let domains: Vec<Arc<dyn SyncDomain>> = self.sync_domains.lock().map_err(err)?.clone();
         for domain in domains {
+            if skip_history && domain.kind() == KIND_HISTORY {
+                continue;
+            }
             snap.kinds.insert(domain.kind());
             for (key, payload) in domain.snapshot()? {
                 snap.put(domain.kind(), key, payload);
@@ -4130,6 +4396,9 @@ impl Store {
                 );
             }
         }
+        if !of(KIND_SAVED_TRACK).is_empty() {
+            self.retry_kept_replacements()?;
+        }
         for (_, key, dead, payload) in of(KIND_PLAYBACK_SOURCE) {
             note(
                 KIND_PLAYBACK_SOURCE,
@@ -4681,6 +4950,7 @@ impl Store {
         let mut domains = self.sync_domains.lock().map_err(err)?;
         domains.retain(|d| d.kind() != domain.kind());
         domains.push(domain);
+        *self.sync_history_clean.lock().map_err(err)? = None;
         Ok(())
     }
 
@@ -4693,22 +4963,37 @@ impl Store {
         }
         // A replacement is an annotation, never a remote instruction to
         // merge identities. Do not remove the only available copy when the
-        // target is missing, already replaced or resolves back here.
-        let target = p["replacedBy"].as_str();
-        // Never un-save something still in a playlist, favourited or backed by a file here.
-        self.lock_connection()?
-            .execute(
-                "UPDATE catalog_listings SET in_library=0 WHERE id=?1
-                 AND (?2 IS NULL OR (EXISTS(SELECT 1 FROM catalog_listings t
-                     WHERE t.id=?2 AND t.id=t.recording_id AND t.id<>?1 AND t.in_library=1)
-                     AND NOT EXISTS(SELECT 1 FROM sync_records WHERE kind='saved_track' AND key=?2 AND deleted=1)
-                     AND NOT EXISTS(SELECT 1 FROM catalog_listings l WHERE l.recording_id=?1 AND l.id<>?1)))
-                 AND NOT EXISTS(SELECT 1 FROM local_assets a WHERE a.recording_id=catalog_listings.recording_id)
-                 AND NOT EXISTS(SELECT 1 FROM collection_members m WHERE m.recording_id=catalog_listings.recording_id)
-                 AND NOT EXISTS(SELECT 1 FROM recordings r WHERE r.id=catalog_listings.recording_id AND r.favorite=1)",
-                params![id,target],
+        // replacement is unknown here or resolves back to this track.
+        let conn = self.lock_connection()?;
+        if let Some(target) = p["replacedBy"].as_str() {
+            if !replacement_settled(&conn, id, target)? {
+                return Ok(());
+            }
+        }
+        unsave_unused_track(&conn, id)
+    }
+
+    /// Replaced tracks this device kept because their replacement was not here
+    /// yet: look again now that more saved tracks have arrived.
+    fn retry_kept_replacements(&self) -> Result<()> {
+        let conn = self.lock_connection()?;
+        let kept: Vec<(String, String)> = conn
+            .prepare_cached(
+                "SELECT p.key,json_extract(r.payload,'$.replacedBy') FROM sync_projection p
+                 JOIN sync_records r ON r.kind=p.kind AND r.key=p.key
+                 WHERE p.kind='saved_track' AND p.fp<>'' AND r.deleted=1
+                 AND json_type(r.payload,'$.replacedBy')='text'",
             )
+            .map_err(err)?
+            .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))
+            .map_err(err)?
+            .collect::<rusqlite::Result<_>>()
             .map_err(err)?;
+        for (id, target) in kept {
+            if replacement_settled(&conn, &id, &target)? {
+                unsave_unused_track(&conn, &id)?;
+            }
+        }
         Ok(())
     }
 
@@ -4838,15 +5123,17 @@ impl Store {
         {
             return Ok(());
         }
-        let canonical: Option<bool> = connection
+        // Whether the listing is its own recording, and whether this device
+        // offers its sources (the same condition as `playback_source_records`).
+        let listing: Option<(bool, bool)> = connection
             .query_row(
-                "SELECT id=recording_id FROM catalog_listings WHERE id=?1",
+                "SELECT id=recording_id,in_library=1 AND provider<>'local' FROM catalog_listings WHERE id=?1",
                 [recording],
-                |r| r.get(0),
+                |r| Ok((r.get(0)?, r.get(1)?)),
             )
             .optional()
             .map_err(err)?;
-        match canonical {
+        match listing.map(|(canonical, _)| canonical) {
             Some(true) => {}
             // This listing resolves to another recording on this device. A
             // verified source for the old identity must never follow that link.
@@ -4884,6 +5171,16 @@ impl Store {
                 params![recording, fingerprint.to_ascii_lowercase(), provider, provider_id, url, expires, updated, proof],
             )
             .map_err(err)?;
+        if listing.is_some_and(|(_, offered)| !offered) {
+            // Usable here, but not offered from here: its absence from the next
+            // collection must not delete the peer's match.
+            transaction
+                .execute(
+                    "INSERT OR REPLACE INTO sync_projection(kind,key,fp) VALUES(?1,?2,'')",
+                    params![KIND_PLAYBACK_SOURCE, key],
+                )
+                .map_err(err)?;
+        }
         transaction.commit().map_err(err)
     }
 
@@ -5758,6 +6055,394 @@ mod tests {
         s.save_library_tracks(&[track("big")]).unwrap();
         assert_eq!(s.sync_collect().unwrap(), 1);
         assert!(s.sync_delivery_warning("peer").unwrap().is_none());
+    }
+
+    #[test]
+    fn full_collection_ignores_browsing_and_unchanged_saves() {
+        let (_d, s) = open();
+        let songs: Vec<_> = ["one", "two", "three"].map(track).into();
+        s.save_library_tracks(&songs).unwrap();
+        let listed = track("listed");
+        s.cache_track(&listed).unwrap();
+        let pid = s.create_collection("Mix").unwrap().id;
+        s.replace_playlist_entries(&pid, &[songs[0].clone(), listed.clone()])
+            .unwrap();
+        for _ in 0..4 {
+            s.sync_collect().unwrap();
+        }
+        let expect = |full: bool, ops: bool, what: &str| {
+            FULL_PASSES.set(0);
+            assert_eq!(s.sync_collect().unwrap() > 0, ops, "{what}");
+            assert_eq!(FULL_PASSES.get() > 0, full, "{what}");
+            for _ in 0..3 {
+                s.sync_collect().unwrap();
+            }
+        };
+        let sql = |text: &str| {
+            s.lock_connection().unwrap().execute_batch(text).unwrap();
+        };
+        // What an active host does all day.
+        let found: Vec<_> = (0..30).map(|i| track(&format!("found{i}"))).collect();
+        s.cache_missing_tracks(&found).unwrap();
+        expect(false, false, "search results are cached");
+        for found in &found {
+            s.cache_track(found).unwrap();
+        }
+        expect(false, false, "a page is opened again");
+        for song in songs.iter().chain([&listed]) {
+            s.cache_track(song).unwrap();
+        }
+        s.save_library_tracks(&songs).unwrap();
+        expect(false, false, "unchanged tracks are saved again");
+        let mut refreshed = songs[0].clone();
+        refreshed.genre = Some("House".into());
+        s.cache_track(&refreshed).unwrap();
+        expect(false, false, "a provider refreshes metadata");
+        sql("UPDATE catalog_listings SET updated_at='2026-12-22T00:00:00Z',source_url=source_url,sort_projection_revision=NULL;
+             UPDATE recordings SET version='Mix',favorite=favorite,manual_metadata=manual_metadata;
+             UPDATE collections SET deleted_at=deleted_at;");
+        expect(false, false, "columns outside the snapshot change");
+        s.merge_recordings(&found[0].id, std::slice::from_ref(&found[1].id))
+            .unwrap();
+        for _ in 0..3 {
+            s.sync_collect().unwrap();
+        }
+        sql("DELETE FROM catalog_listings WHERE id='fixture:found5'");
+        expect(false, false, "a cached listing is pruned");
+
+        // Real edits are still collected on the next tick.
+        s.save_library_tracks(&found[2..3]).unwrap();
+        expect(true, true, "a cached track is saved");
+        s.save_library_tracks(&[track("brand new")]).unwrap();
+        expect(true, true, "a new track is saved");
+        sql("UPDATE catalog_listings SET in_library=0 WHERE id='fixture:two'");
+        expect(true, true, "a track is removed");
+        s.merge_recordings(&songs[0].id, std::slice::from_ref(&songs[2].id))
+            .unwrap();
+        expect(true, true, "saved tracks are merged");
+        s.replace_playlist_entries(&pid, &[listed.clone(), songs[0].clone()])
+            .unwrap();
+        expect(true, true, "a playlist is reordered");
+        s.set_favorite(&songs[0], true).unwrap();
+        expect(true, false, "a saved track is liked");
+        let mut big = songs[0].clone();
+        big.title = "x".repeat(MAX_PAYLOAD_BYTES);
+        s.save_library_tracks(&[big]).unwrap();
+        expect(true, false, "metadata nears the size limit");
+    }
+
+    #[test]
+    fn unchanged_play_history_is_not_read_again() {
+        #[derive(Default)]
+        struct Plays {
+            rows: std::sync::Mutex<BTreeMap<String, Value>>,
+            revision: std::sync::atomic::AtomicU64,
+            reads: std::sync::atomic::AtomicUsize,
+        }
+        use std::sync::atomic::Ordering::SeqCst;
+        impl SyncDomain for Plays {
+            fn kind(&self) -> &'static str {
+                KIND_HISTORY
+            }
+            fn category(&self) -> &'static str {
+                CATEGORY_HISTORY
+            }
+            fn snapshot(&self) -> std::result::Result<Vec<(String, Value)>, String> {
+                self.reads.fetch_add(1, SeqCst);
+                Ok(self.rows.lock().unwrap().clone().into_iter().collect())
+            }
+            fn revision(&self) -> Option<(u64, i64)> {
+                Some((self.revision.load(SeqCst), 0))
+            }
+            fn apply(&self, key: &str, dead: bool, p: &Value) -> std::result::Result<(), String> {
+                let mut rows = self.rows.lock().unwrap();
+                if dead {
+                    rows.remove(key);
+                } else {
+                    rows.insert(key.into(), p.clone());
+                }
+                self.revision.fetch_add(1, SeqCst);
+                Ok(())
+            }
+        }
+        let (_da, a) = open();
+        let (_db, b) = open();
+        let (pa, pb) = (Arc::new(Plays::default()), Arc::new(Plays::default()));
+        a.register_sync_domain(pa.clone()).unwrap();
+        b.register_sync_domain(pb.clone()).unwrap();
+        let quiet = |s: &Store, plays: &Plays| {
+            for _ in 0..3 {
+                s.sync_collect().unwrap();
+            }
+            plays.reads.store(0, SeqCst);
+            for i in 0..5 {
+                // Browsing and saving elsewhere does not read the history either.
+                s.save_library_tracks(&[track(&format!("busy{i}"))])
+                    .unwrap();
+                s.sync_collect().unwrap();
+                assert_eq!(s.sync_collect().unwrap(), 0);
+            }
+            assert_eq!(plays.reads.load(SeqCst), 0);
+        };
+        pa.apply("one", false, &json!({"playedAt":"x"})).unwrap();
+        settle(&a, &b);
+        assert!(pb.rows.lock().unwrap().contains_key("one"));
+        quiet(&a, &pa);
+        quiet(&b, &pb);
+        // New plays and removals are still found at the next collection.
+        pb.apply("two", false, &json!({"playedAt":"y"})).unwrap();
+        assert_eq!(b.sync_collect().unwrap(), 1);
+        pb.apply("one", true, &Value::Null).unwrap();
+        assert_eq!(b.sync_collect().unwrap(), 1);
+        settle(&a, &b);
+        assert_eq!(pa.rows.lock().unwrap().keys().collect::<Vec<_>>(), ["two"]);
+        quiet(&a, &pa);
+        // So is a record lost here while the history stayed the same.
+        a.lock_connection()
+            .unwrap()
+            .execute(
+                "DELETE FROM sync_records WHERE kind=?1 AND key='two'",
+                [KIND_HISTORY],
+            )
+            .unwrap();
+        assert_eq!(a.sync_collect().unwrap(), 1);
+    }
+
+    #[test]
+    fn unmerged_track_with_a_live_record_is_collected() {
+        // A live record held back by a merge here: once the listing stands
+        // alone and unsaved again, the comparison has to run.
+        let (_da, a) = open();
+        let (_db, b) = open();
+        let (old, new) = (track("old"), track("new"));
+        b.save_library_tracks(&[old.clone(), new.clone()]).unwrap();
+        b.merge_recordings(&new.id, std::slice::from_ref(&old.id))
+            .unwrap();
+        for _ in 0..4 {
+            b.sync_collect().unwrap();
+        }
+        a.save_library_tracks(std::slice::from_ref(&old)).unwrap();
+        push(&a, &b);
+        for _ in 0..3 {
+            assert_eq!(b.sync_collect().unwrap(), 0);
+        }
+        b.lock_connection()
+            .unwrap()
+            .execute(
+                "UPDATE catalog_listings SET recording_id=id,in_library=0 WHERE id=?1",
+                [&old.id],
+            )
+            .unwrap();
+        assert_eq!(b.sync_collect().unwrap(), 1);
+    }
+
+    #[test]
+    fn replaced_duplicates_leave_when_the_replacement_moved_on() {
+        let saved = |s: &Store, id: &str| s.recording_is_in_library(id).unwrap();
+        // The replacement was itself replaced while the other device was away.
+        let (_da, a) = open();
+        let (_db, b) = open();
+        let (_dc, c) = open();
+        let [x, y, z, w] = ["x", "y", "z", "w"].map(track);
+        a.save_library_tracks(&[x.clone(), y.clone(), z.clone()])
+            .unwrap();
+        settle(&a, &b);
+        settle(&a, &c);
+        a.merge_recordings(&y.id, std::slice::from_ref(&x.id))
+            .unwrap();
+        a.sync_collect().unwrap();
+        a.merge_recordings(&z.id, std::slice::from_ref(&y.id))
+            .unwrap();
+        for s in [&b, &c] {
+            settle(&a, s);
+        }
+        settle(&b, &c);
+        for s in [&b, &c] {
+            assert!(!saved(s, &x.id) && !saved(s, &y.id) && saved(s, &z.id));
+        }
+        assert_idle(&[&a, &b, &c]);
+
+        // The replacement was then deleted by the user.
+        let (_da, a) = open();
+        let (_db, b) = open();
+        a.save_library_tracks(&[x.clone(), y.clone()]).unwrap();
+        settle(&a, &b);
+        a.merge_recordings(&y.id, std::slice::from_ref(&x.id))
+            .unwrap();
+        a.sync_collect().unwrap();
+        a.lock_connection()
+            .unwrap()
+            .execute(
+                "UPDATE catalog_listings SET in_library=0 WHERE id=?1",
+                [&y.id],
+            )
+            .unwrap();
+        settle(&a, &b);
+        assert!(!saved(&b, &x.id) && !saved(&b, &y.id));
+        assert_idle(&[&a, &b]);
+
+        // The merge named a listing that is linked to the surviving recording,
+        // and the receiving device had linked something to the old one.
+        let (_da, a) = open();
+        let (_db, b) = open();
+        a.save_library_tracks(&[x.clone(), y.clone(), z.clone()])
+            .unwrap();
+        settle(&a, &b);
+        b.save_library_tracks(std::slice::from_ref(&w)).unwrap();
+        b.merge_recordings(&x.id, std::slice::from_ref(&w.id))
+            .unwrap();
+        a.merge_recordings(&z.id, std::slice::from_ref(&y.id))
+            .unwrap();
+        a.merge_recordings(&y.id, std::slice::from_ref(&x.id))
+            .unwrap();
+        assert_eq!(
+            a.sync_meta(&format!("replaced|{}", x.id))
+                .unwrap()
+                .as_deref(),
+            Some(z.id.as_str())
+        );
+        settle(&a, &b);
+        assert!(!saved(&b, &x.id) && saved(&b, &z.id));
+        assert_idle(&[&a, &b]);
+    }
+
+    #[test]
+    fn kept_duplicate_leaves_once_its_replacement_arrives() {
+        let (_da, a) = open();
+        let (_db, b) = open();
+        let (old, new) = (track("old"), track("new"));
+        a.save_library_tracks(std::slice::from_ref(&old)).unwrap();
+        settle(&a, &b);
+        a.save_library_tracks(std::slice::from_ref(&new)).unwrap();
+        a.merge_recordings(&new.id, std::slice::from_ref(&old.id))
+            .unwrap();
+        a.sync_collect().unwrap();
+        let (ops, _) = a.sync_ops_for(&b.sync_vv().unwrap(), &all(), 100).unwrap();
+        let (first, rest): (Vec<_>, Vec<_>) = ops.into_iter().partition(|op| op.key == old.id);
+        b.sync_apply(&first, &all()).unwrap();
+        assert!(b.recording_is_in_library(&old.id).unwrap());
+        b.sync_apply(&rest, &all()).unwrap();
+        assert!(b.recording_is_in_library(&new.id).unwrap());
+        assert!(!b.recording_is_in_library(&old.id).unwrap());
+        settle(&a, &b);
+        assert_idle(&[&a, &b]);
+    }
+
+    #[test]
+    fn held_back_source_matches_never_delete_the_peers_and_return_later() {
+        let fingerprint = "a".repeat(64);
+        let url = "https://www.youtube.com/watch?v=4-XSYttqtls";
+        let song = track("song");
+        let key = format!("{}|{fingerprint}|youtube", song.id);
+        let live = |s: &Store| s.sync_record(KIND_PLAYBACK_SOURCE, &key).unwrap().is_some();
+        let source = |s: &Store| {
+            s.verified_playback_source(&song.id, &fingerprint, "youtube")
+                .unwrap()
+                .is_some()
+        };
+        for linked in [false, true] {
+            let (_da, a) = open();
+            let (_db, b) = open();
+            a.save_track(&song).unwrap();
+            a.save_verified_playback_source(&song.id, &fingerprint, "youtube", "4-XSYttqtls", url)
+                .unwrap();
+            b.cache_track(&song).unwrap();
+            if linked {
+                b.cache_track(&track("other")).unwrap();
+                b.merge_recordings("fixture:other", std::slice::from_ref(&song.id))
+                    .unwrap();
+            }
+            // The link carries sources, not the library.
+            let sources = vec![CATEGORY_SOURCES.to_string()];
+            a.sync_collect().unwrap();
+            let (ops, _) = a
+                .sync_ops_for(&b.sync_vv().unwrap(), &sources, 100)
+                .unwrap();
+            assert_eq!(b.sync_apply(&ops, &sources).unwrap().applied, 1);
+            for _ in 0..3 {
+                assert_eq!(b.sync_collect().unwrap(), 0);
+            }
+            assert!(live(&b));
+            assert_eq!(source(&b), !linked);
+            // The track becomes an ordinary saved track here.
+            b.lock_connection()
+                .unwrap()
+                .execute(
+                    "UPDATE catalog_listings SET recording_id=id,in_library=1 WHERE id=?1",
+                    [&song.id],
+                )
+                .unwrap();
+            assert_eq!(b.sync_collect().unwrap(), 1, "only the saved track");
+            assert!(live(&b) && source(&b));
+            // From here on removing the match is a real deletion again.
+            b.lock_connection()
+                .unwrap()
+                .execute("DELETE FROM verified_playback_sources", [])
+                .unwrap();
+            assert_eq!(b.sync_collect().unwrap(), 1);
+            assert!(!live(&b));
+        }
+    }
+
+    #[test]
+    fn settings_from_a_newer_version_are_acknowledged_and_ignored() {
+        let (_d, s) = open();
+        let now = chrono::Utc::now().timestamp_millis();
+        let op = |n: u64, key: &str, payload: Value| SyncOp {
+            delivery: Some(("peer".into(), n as _)),
+            base: None,
+            ancestors: vec![],
+            archived_text: None,
+            kind: KIND_SETTING.into(),
+            key: key.into(),
+            hlc: format_hlc(now, n as _, "origin"),
+            origin: "origin".into(),
+            deleted: false,
+            payload,
+        };
+        let receipts = || {
+            s.lock_connection()
+                .unwrap()
+                .query_row(
+                    "SELECT COALESCE(MAX(seq),0) FROM sync_receipts WHERE sender='peer' AND stream='setting'",
+                    [],
+                    |r| r.get::<_, i64>(0),
+                )
+                .unwrap()
+        };
+        let outcome = s
+            .sync_apply(
+                &[
+                    op(1, "addedInANewerVersion", json!(true)),
+                    op(2, "crossfadeSeconds", json!(9)),
+                ],
+                &all(),
+            )
+            .unwrap();
+        assert_eq!((outcome.applied, outcome.rejected), (1, 0));
+        assert_eq!(receipts(), 2);
+        assert!(s
+            .sync_record(KIND_SETTING, "addedInANewerVersion")
+            .unwrap()
+            .is_none());
+        assert_eq!(s.sync_collect().unwrap(), 0);
+        // Real faults still stop the stream: a device setting, a broken clock,
+        // and an unknown key after a refused record.
+        let mut skewed = op(3, "addedInANewerVersion", json!(true));
+        skewed.hlc = format_hlc(now + 30 * 24 * 3600 * 1000, 3, "origin");
+        assert_eq!(s.sync_apply(&[skewed], &all()).unwrap().rejected, 1);
+        let outcome = s
+            .sync_apply(
+                &[
+                    op(4, "musicDirectory", json!("/etc")),
+                    op(5, "addedInANewerVersion", json!(true)),
+                ],
+                &all(),
+            )
+            .unwrap();
+        assert_eq!((outcome.applied, outcome.rejected), (0, 1));
+        assert_eq!(receipts(), 2);
+        assert_ne!(s.settings().unwrap().music_directory, "/etc");
     }
 
     #[test]
@@ -7233,7 +7918,7 @@ mod tests {
             )
             .unwrap();
         assert_eq!(before, store.sync_saved_track_stamp().unwrap());
-        let snapshot = store.sync_snapshot(true, false).unwrap();
+        let snapshot = store.sync_snapshot(true, false, false).unwrap();
         assert!(!snapshot.kinds.contains(KIND_SAVED_TRACK));
         assert!(!snapshot
             .records
@@ -7365,7 +8050,7 @@ mod tests {
         let first = format!("{playlist}/{}", original[0].occurrence_id);
         let stamp = warm_playlist_entry_collection(&store);
         assert_eq!(store.sync_collect().unwrap(), 0);
-        let skipped = store.sync_snapshot(true, true).unwrap();
+        let skipped = store.sync_snapshot(true, true, false).unwrap();
         assert!(!skipped.kinds.contains(KIND_ENTRY));
         assert!(skipped
             .records

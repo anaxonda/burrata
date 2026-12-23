@@ -707,7 +707,7 @@ pub struct Settings {
     pub live_key_enabled: bool,
     /// Beat analysis for pulse, beat grid and effects. Kept per device (it
     /// depends on the processor), so it is neither synced nor backed up.
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_beat_detection_mode")]
     pub beat_detection_mode: BeatDetectionMode,
     /// Decode downloaded stream audio ahead of playback to build the waveform and
     /// beat grid early. Only runs while a waveform or beat view is open.
@@ -899,6 +899,13 @@ fn deserialize_radio_delay<'de, D: serde::Deserializer<'de>>(d: D) -> Result<u8,
         Some(n @ (5 | 10)) => n as u8,
         _ => 0,
     })
+}
+
+/// A mode stored by a newer version must not make every setting unreadable.
+fn deserialize_beat_detection_mode<'de, D: serde::Deserializer<'de>>(
+    d: D,
+) -> Result<BeatDetectionMode, D::Error> {
+    Ok(serde_json::from_value(serde_json::Value::deserialize(d)?).unwrap_or_default())
 }
 
 fn default_analyze_streams_ahead() -> bool {
@@ -1573,6 +1580,23 @@ mod live_bpm_settings_tests {
         split["liveBpmEnabled"] = true.into();
         let restored = Settings::from_persisted_value(split).unwrap();
         assert!(restored.live_bpm_enabled && !restored.live_key_enabled);
+    }
+
+    #[test]
+    fn an_unknown_beat_detection_mode_falls_back_without_losing_other_settings() {
+        for (value, expected) in [
+            ("balanced".into(), BeatDetectionMode::Balanced),
+            ("fromANewerVersion".into(), BeatDetectionMode::default()),
+            (7.into(), BeatDetectionMode::default()),
+            (serde_json::Value::Null, BeatDetectionMode::default()),
+        ] {
+            let mut raw = serde_json::to_value(Settings::default()).unwrap();
+            raw["beatDetectionMode"] = value;
+            raw["liveBpmEnabled"] = true.into();
+            let restored = Settings::from_persisted_value(raw).unwrap();
+            assert_eq!(restored.beat_detection_mode, expected);
+            assert!(restored.live_bpm_enabled);
+        }
     }
 
     #[test]
