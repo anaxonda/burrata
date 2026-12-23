@@ -2205,11 +2205,13 @@ impl Store {
                     fingerprint(&op.kind, &op.payload)
                 };
                 let current: Option<(String, String, String, bool)> = tx
-                    .query_row(
+                    .prepare_cached(
                         "SELECT hlc,origin,fp,deleted FROM sync_records WHERE kind=?1 AND key=?2",
-                        params![op.kind, op.key],
-                        |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get::<_, i64>(3)? != 0)),
                     )
+                    .map_err(err)?
+                    .query_row(params![op.kind, op.key], |r| {
+                        Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get::<_, i64>(3)? != 0))
+                    })
                     .optional()
                     .map_err(err)?;
                 if current.is_none()
@@ -2271,10 +2273,10 @@ impl Store {
                 }
                 if let Some((sender, seq)) = &op.delivery {
                     if *seq > 0 && !blocked.contains(&(name, op.origin.as_str())) {
-                        tx.execute("DELETE FROM sync_rejections WHERE sender=?1 AND stream=?2 AND origin=?3 AND seq<=?4",params![sender,name,op.origin,seq]).map_err(err)?;
-                        tx.execute("INSERT INTO sync_receipts(sender,stream,origin,seq) VALUES(?1,?2,?3,?4)
-                            ON CONFLICT(sender,stream,origin) DO UPDATE SET seq=MAX(seq,excluded.seq)",
-                            params![sender,name,op.origin,seq]).map_err(err)?;
+                        tx.prepare_cached("DELETE FROM sync_rejections WHERE sender=?1 AND stream=?2 AND origin=?3 AND seq<=?4").map_err(err)?.execute(params![sender,name,op.origin,seq]).map_err(err)?;
+                        tx.prepare_cached("INSERT INTO sync_receipts(sender,stream,origin,seq) VALUES(?1,?2,?3,?4)
+                            ON CONFLICT(sender,stream,origin) DO UPDATE SET seq=MAX(seq,excluded.seq)").map_err(err)?
+                            .execute(params![sender,name,op.origin,seq]).map_err(err)?;
                     }
                 }
                 let mut losing_text = None;
@@ -2482,10 +2484,11 @@ impl Store {
     // Separate from the rotating receipt log. Keep both originals even
     // after the user saves a resolution or the receipt ages out.
     fn save_wire_version(conn: &Connection, kind: &str, key: &str, text: &str) -> Result<()> {
-        conn.execute(
+        conn.prepare_cached(
             "INSERT OR IGNORE INTO sync_wire_versions(domain,wire_key,content) VALUES(?1,?2,?3)",
-            params![kind, key, text],
         )
+        .map_err(err)?
+        .execute(params![kind, key, text])
         .map_err(err)?;
         Ok(())
     }
@@ -2505,10 +2508,11 @@ impl Store {
         } else {
             key.to_owned()
         };
-        conn.execute("INSERT OR IGNORE INTO sync_text_versions(domain,local_key,content)
-          SELECT domain,?3,content FROM sync_wire_versions WHERE domain=?1 AND wire_key=?2 AND local_key IS NULL",
-          params![kind,key,local_key]).map_err(err)?;
-        conn.execute("UPDATE sync_wire_versions SET local_key=?3 WHERE domain=?1 AND wire_key=?2 AND local_key IS NULL",params![kind,key,local_key]).map_err(err)?;
+        conn.prepare_cached("INSERT OR IGNORE INTO sync_text_versions(domain,local_key,content)
+          SELECT domain,?3,content FROM sync_wire_versions WHERE domain=?1 AND wire_key=?2 AND local_key IS NULL")
+          .map_err(err)?.execute(params![kind,key,local_key]).map_err(err)?;
+        conn.prepare_cached("UPDATE sync_wire_versions SET local_key=?3 WHERE domain=?1 AND wire_key=?2 AND local_key IS NULL")
+          .map_err(err)?.execute(params![kind,key,local_key]).map_err(err)?;
         Ok(())
     }
 
@@ -2977,18 +2981,19 @@ fn record_protected(conn: &Connection, me: &str, kind: &str, key: &str) -> Resul
 }
 
 fn meta_get(conn: &Connection, key: &str) -> Result<Option<String>> {
-    conn.query_row("SELECT value FROM sync_meta WHERE key=?1", [key], |r| {
-        r.get(0)
-    })
-    .optional()
-    .map_err(err)
+    conn.prepare_cached("SELECT value FROM sync_meta WHERE key=?1")
+        .map_err(err)?
+        .query_row([key], |r| r.get(0))
+        .optional()
+        .map_err(err)
 }
 
 pub(crate) fn meta_set(conn: &Connection, key: &str, value: &str) -> Result<()> {
-    conn.execute(
+    conn.prepare_cached(
         "INSERT INTO sync_meta(key,value) VALUES(?1,?2) ON CONFLICT(key) DO UPDATE SET value=?2",
-        params![key, value],
     )
+    .map_err(err)?
+    .execute(params![key, value])
     .map_err(err)?;
     Ok(())
 }
@@ -3069,11 +3074,12 @@ fn write_record(
             "Cannot sync {kind}. The record exceeds the 256 KiB payload or 512-byte key limit."
         ));
     }
-    conn.execute(
+    conn.prepare_cached(
         "INSERT INTO sync_records(kind,key,hlc,origin,deleted,fp,payload) VALUES(?1,?2,?3,?4,?5,?6,?7)
          ON CONFLICT(kind,key) DO UPDATE SET hlc=?3,origin=?4,deleted=?5,fp=?6,payload=?7",
-        params![kind, key, hlc, origin, deleted as i64, fp, body],
     )
+    .map_err(err)?
+    .execute(params![kind, key, hlc, origin, deleted as i64, fp, body])
     .map_err(err)?;
     if matches!(kind, KIND_NOTE | KIND_BOOKMARK) {
         // An archive can precede the first write. Move its delivery into the
@@ -3089,10 +3095,11 @@ fn write_record(
     }
     // The sender's sequence, unlike the origin's HLC, is monotone even
     // when this write is an old operation arriving late through a relay.
-    conn.execute(
+    conn.prepare_cached(
         "INSERT OR REPLACE INTO sync_outbox(kind,key,origin,stream) VALUES(?1,?2,?3,?4)",
-        params![kind, key, origin, stream(kind, key, deleted)],
     )
+    .map_err(err)?
+    .execute(params![kind, key, origin, stream(kind, key, deleted)])
     .map_err(err)?;
     Ok(())
 }
