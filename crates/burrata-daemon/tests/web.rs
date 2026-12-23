@@ -1022,6 +1022,10 @@ async fn the_https_listener_serves_the_ui_and_sets_secure_cookies() {
 }
 
 fn seed_flac(w: &Web, id: &str, bytes: &[u8]) {
+    seed_flac_duration(w, id, bytes, 4.);
+}
+
+fn seed_flac_duration(w: &Web, id: &str, bytes: &[u8], duration: f64) {
     use burrata_core::models::{LocalAsset, Track};
     let path = w._dir.path().join(format!("{id}.flac"));
     std::fs::write(&path, bytes).unwrap();
@@ -1033,7 +1037,7 @@ fn seed_flac(w: &Web, id: &str, bytes: &[u8]) {
         source_url: format!("local:{id}"),
         title: "Song".into(),
         artist: "Artist".into(),
-        duration_seconds: Some(4.0),
+        duration_seconds: Some(duration),
         local_path: Some(path.clone()),
         local_availability: "available".into(),
         ..Default::default()
@@ -1053,7 +1057,7 @@ fn seed_flac(w: &Web, id: &str, bytes: &[u8]) {
             sample_rate: None,
             channels: None,
             bit_depth: None,
-            duration_seconds: Some(4.0),
+            duration_seconds: Some(duration),
             size_bytes: Some(bytes.len() as u64),
             bitrate_origin: None,
             processing: "none".into(),
@@ -1775,4 +1779,63 @@ async fn https_negotiates_h2_compresses_json_and_never_audio() {
 
 fn http_body_util_empty() -> axum::body::Body {
     axum::body::Body::empty()
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn web_beats_use_signed_song_without_a_playback_device() {
+    let Ok(clicks) = std::process::Command::new("ffmpeg")
+        .args([
+            "-nostdin",
+            "-v",
+            "error",
+            "-f",
+            "lavfi",
+            "-i",
+            r"aevalsrc=if(lt(mod(t+0.25\,0.5)\,0.02)\,sin(2*PI*1000*t)\,0):s=44100:d=30",
+            "-f",
+            "flac",
+            "pipe:1",
+        ])
+        .output()
+    else {
+        return;
+    };
+    assert!(clicks.status.success());
+    let w = web(true, false).await;
+    seed_flac_duration(&w, "clicks", &clicks.stdout, 30.);
+    let owner = w.pair("owner", json!({})).await;
+    let guest = w.pair("guest", json!({})).await;
+    let sign = |cookie: &str| {
+        w.browser_post("/v1/stream/sign", Some(cookie))
+            .json(&json!({"trackId":"local:clicks","probe":true}))
+    };
+    let anonymous: Value = sign(&guest).send().await.unwrap().json().await.unwrap();
+    assert!(anonymous["info"].get("beatKey").is_none());
+    let signed: Value = sign(&owner).send().await.unwrap().json().await.unwrap();
+    let key = &signed["info"]["beatKey"];
+    assert!(key.is_string(), "{signed}");
+    let req = json!({"key":key,"clientId":uuid::Uuid::new_v4(),"mode":"light"});
+    let (_, refused) = w.call(&guest, "get_stream_beats", req.clone()).await;
+    assert_eq!(error_code(&refused), "TOKEN_SCOPE_DENIED", "{refused}");
+    let mut result = Value::Null;
+    for _ in 0..30 {
+        let (_, body) = w.call(&owner, "get_stream_beats", req.clone()).await;
+        assert_eq!(body["isError"], false, "{body}");
+        result = body["structuredContent"]["result"].clone();
+        if result["done"] == true {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(500)).await;
+    }
+    assert_eq!(result["beatGrid"]["version"], 1, "{result}");
+    let cached = burrata_engine::stream_analysis::registered_grid(
+        &w.daemon.service.ctx.store,
+        "asset-clicks",
+        "local:clicks",
+        false,
+        &|| true,
+    )
+    .unwrap();
+    assert_eq!(json!(cached), result["beatGrid"]);
+    w.daemon.shutdown().await;
 }

@@ -202,6 +202,12 @@ impl RemotePolicy {
         device: &Device,
         spec: &CommandSpec,
     ) -> Result<Verdict, CommandError> {
+        if spec.name == "get_stream_beats" && !crate::stream::web_beats::allowed(device) {
+            return Err(CommandError::new(
+                ErrorCode::TokenScopeDenied,
+                "Full access required",
+            ));
+        }
         // Party tools (item 73c): only a party guest may add or vote, whatever
         // its read-only token tier; nobody else may call them over the network.
         if crate::party::is_guest_tool(&spec.name) {
@@ -1288,7 +1294,7 @@ mod tests {
         let mut party = legacy.clone();
         party.name = format!("{}test", crate::tokens::PARTY_GUEST_PREFIX);
         let owner = device(Tier::Manage);
-        for name in ["pause_playback", "queue_tracks"] {
+        for name in ["pause_playback", "queue_tracks", "get_stream_beats"] {
             let spec = registry.lookup(name).unwrap();
             assert!(policy.check_device(&legacy, spec).is_err(), "{name}");
             assert!(policy.check_device(&party, spec).is_err(), "{name}");

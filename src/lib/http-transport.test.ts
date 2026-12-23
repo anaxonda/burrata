@@ -32,6 +32,14 @@ class FakeSource {
 }
 
 describe("HttpTransport.call", () => {
+  it("leases beats through the shared command without sending a playback URL", async () => {
+    const fetchMock = vi.fn().mockResolvedValue(reply(envelope({ done: false })));
+    const http = new HttpTransport({ fetch: fetchMock });
+    const args = { mode: "light", key: crypto.randomUUID(), clientId: crypto.randomUUID() };
+    expect(await http.call("get_stream_beats", args)).toEqual({ done: false });
+    expect(JSON.parse(fetchMock.mock.calls[0][1].body)).toEqual({ name: "get_stream_beats", arguments: args });
+  });
+
   it("posts the mapped tool with the CSRF header and unwraps the result", async () => {
     const fetchMock = vi.fn().mockResolvedValue(reply(envelope({ rows: [1] })));
     const http = new HttpTransport({ fetch: fetchMock });

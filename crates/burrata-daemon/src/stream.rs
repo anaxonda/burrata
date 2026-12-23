@@ -46,6 +46,7 @@
 mod input;
 #[cfg(test)]
 mod remote_tests;
+pub(crate) mod web_beats;
 use crate::{service::DaemonService, tokens::Device};
 use axum::{
     body::Body,
@@ -124,6 +125,7 @@ pub type Authorizer = Arc<dyn Fn(&HeaderMap) -> Option<Caller> + Send + Sync>;
 
 /// Shared limits and helpers, owned by the [`DaemonService`].
 pub struct StreamLimits {
+    pub(crate) beats: Arc<web_beats::Jobs>,
     transcodes: Arc<Semaphore>,
     per_window: u32,
     windows: Mutex<HashMap<String, (Instant, u32)>>,
@@ -160,6 +162,7 @@ impl StreamLimits {
             output: Arc::new(Semaphore::new((DOWNLOAD_BUDGET / 1024) as usize)),
             output_cap: DOWNLOAD_OUTPUT_CAP,
             output_total: DOWNLOAD_BUDGET,
+            beats: Default::default(),
             plans: Default::default(),
         }
     }
@@ -553,6 +556,7 @@ enum Origin {
 
 #[derive(Clone)]
 struct Plan {
+    beats: Option<burrata_core::analysis_model::AnalysisResource>,
     analysis_source_id: Option<String>,
     origin: Origin,
     ffmpeg: PathBuf,
@@ -925,6 +929,7 @@ async fn plan_for(
 /// stream, the duration and the content type. Resolving it also warms the plan
 /// cache, so the stream request that follows starts without resolving again.
 pub struct StreamProbe {
+    pub(crate) beats: Option<web_beats::Song>,
     pub analysis_source_id: Option<String>,
     pub transcoded: bool,
     pub duration: Option<f64>,
@@ -969,6 +974,7 @@ pub async fn probe(
         ),
     };
     Ok(StreamProbe {
+        beats: web_beats::Song::from_plan(&plan, format, guest),
         analysis_source_id: plan.analysis_id(guest, transcoded, mime_type),
         transcoded,
         duration: plan.duration,
@@ -1168,6 +1174,7 @@ async fn plan_uncached(
         .map(|range| (range.start_time, range.end_time));
     let asset_id = resolved.quality["assetId"].as_str().map(str::to_owned);
     let mut gain_db = None;
+    let mut asset_resource = None;
     if let Some(asset_id) = asset_id.clone() {
         let store = ctx.store.clone();
         let asset = tokio::task::spawn_blocking(move || store.get_asset_by_id(&asset_id))
@@ -1182,6 +1189,13 @@ async fn plan_uncached(
             }
             if range.is_none() {
                 gain_db = loudness_gain_db(&ctx.store, &asset);
+                asset_resource = Some(
+                    burrata_core::analysis_model::AnalysisResource::RegisteredAsset {
+                        asset_id: asset.id,
+                        recording_id: asset.recording_id,
+                        file_hash: asset.hash,
+                    },
+                );
             }
         }
     }
@@ -1255,9 +1269,26 @@ async fn plan_uncached(
         Some((start, end)) => Some(end - start),
         None => resolved.duration.or(track.duration_seconds),
     };
+    let beats = if resolved.station.is_some() || range.is_some() || track.provider == "radio" {
+        None
+    } else if matches!(origin, Origin::File(_)) {
+        asset_resource
+    } else {
+        use burrata_engine::observed_analysis::{resource_for_variant, server_identity};
+        let server = server_identity(&resolved.quality);
+        resource_for_variant(
+            &track,
+            server.as_ref().or(resolved.candidate.as_ref()),
+            burrata_core::analysis_model::StreamAudioVariant::from_resolver_quality(
+                &resolved.quality,
+            )
+            .as_ref(),
+        )
+    };
     Ok((
         track,
         Plan {
+            beats,
             analysis_source_id: resolved.quality["analysisSourceId"]
                 .as_str()
                 .filter(|id| id.len() == 64 && id.bytes().all(|b| b.is_ascii_hexdigit()))
@@ -1597,7 +1628,17 @@ async fn serve_authorized(
             && crate::guest_access::is_online_stream_id(&id)
             && matches!(plan.origin, Origin::Http(_))
     });
-    match direct {
+    let capture =
+        (!download && !head_only && start == 0. && matches!(plan.origin, Origin::Http(_)))
+            .then(|| {
+                web_beats::Song::from_plan(
+                    &plan,
+                    format,
+                    caller.device.as_ref().is_some_and(Device::is_guest),
+                )
+            })
+            .flatten();
+    let response = match direct {
         Some(container) if !(download && wants_tags) => {
             let mut response =
                 Box::pin(serve_direct(&plan, container, &headers, head_only, meta)).await;
@@ -1638,7 +1679,15 @@ async fn serve_authorized(
             ))
             .await
         }
+    };
+    if let Some(song) = capture {
+        let device = caller
+            .device
+            .as_ref()
+            .map_or(LOOPBACK_DEVICE, |d| d.id.as_str());
+        return service.stream.beats.capture(device, &song, response);
     }
+    response
 }
 
 /// The pass-through container to serve for the requested `format`: `auto` and
@@ -1988,6 +2037,8 @@ fn ffmpeg_args(
                     "aac",
                     "-b:a",
                     "160k",
+                    "-ar",
+                    "48000",
                     "-f",
                     "mp4",
                     "-movflags",
@@ -2722,6 +2773,7 @@ mod tests {
     #[test]
     fn ffmpeg_never_receives_a_remote_url_or_upstream_headers() {
         let plan = |origin| Plan {
+            beats: None,
             analysis_source_id: None,
             origin,
             ffmpeg: PathBuf::from("ffmpeg"),

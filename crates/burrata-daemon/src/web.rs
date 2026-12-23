@@ -2433,6 +2433,11 @@ async fn sign_stream(
                     "duration": info.duration,
                     "mimeType": info.mime_type,
                 });
+                if let (Some(device), Some(song)) = (beat_device(&state, &headers), info.beats) {
+                    if let Some(key) = state.remote.service().stream.beats.offer(device, song) {
+                        answer["info"]["beatKey"] = json!(key);
+                    }
+                }
                 if let Some(id) = info.analysis_source_id {
                     answer["info"]["analysisSourceId"] = json!(id);
                 }
@@ -3499,4 +3504,18 @@ fn lan_first(urls: Vec<String>) -> Option<String> {
         })
         .or_else(|| urls.first())
         .cloned()
+}
+
+// Only issue a beat ticket to a caller allowed to use the control command.
+fn beat_device(state: &WebState, headers: &HeaderMap) -> Option<String> {
+    if state
+        .loopback
+        .as_ref()
+        .is_some_and(|t| auth::authorized(headers, &t.full, false))
+    {
+        return Some(crate::stream::LOOPBACK_DEVICE.into());
+    }
+    session_device(state, headers)
+        .filter(crate::stream::web_beats::allowed)
+        .map(|d| d.id)
 }

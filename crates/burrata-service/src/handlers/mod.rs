@@ -449,6 +449,8 @@ pub const APP_SIDE_NAMES: &[&str] = &[
     "get_server_visibility",
     "set_server_visibility",
     "unlink_server",
+    // Bound to the serving daemon’s signed playback plan.
+    "get_stream_beats",
     // Party mode (item 73c): state lives in the embedded/daemon server.
     "party_start",
     "party_end",

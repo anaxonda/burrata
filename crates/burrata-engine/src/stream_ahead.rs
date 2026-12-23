@@ -733,7 +733,7 @@ pub(crate) fn start_with(
     })
 }
 
-pub(crate) fn lower_priority() -> bool {
+pub fn lower_priority() -> bool {
     #[cfg(any(target_os = "linux", target_os = "android"))]
     // SAFETY: Linux applies priority to the calling thread only.
     let lowered = unsafe { libc::setpriority(libc::PRIO_PROCESS, 0, 19) == 0 };

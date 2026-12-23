@@ -16,6 +16,13 @@ describe("stream-content grid selection", () => {
     const s = beatSource(model, { positionSec: 0.48 + 2 * 0.5 + 0.1, nowMs: 0 }, 0);
     expect(s.bpm).toBe(120); expect(s.bar).toBe(1); expect(s.beatInBar).toBe(2);
   });
+  it("uses the served clock even with a library grid, and respects model silence", () => {
+    const lib = trackWithStreamGrid(track, analysis).track;
+    const shifted = { beatGrid: { ...grid, firstBeatMs: 501 } };
+    expect(parseBeatGrid(trackWithStreamGrid(lib, shifted, true).track.provenance)?.firstBeatMs).toBe(501);
+    const silent = { beatGrid: { ...grid, version: 3, method: "beat-this-small0", beatCount: 0 } };
+    expect(parseBeatGrid(trackWithStreamGrid(lib, silent, true).track.provenance)).toBeFalsy();
+  });
   it("a library grid wins over the stream grid", () => {
     const lib = { ...track, provenance: { bpmAnalysis: { status: "complete", bpm: 100, confidence: 0.8, beatGrid: { ...grid, sections: [{ startMs: 480, bpm: 100 }] } } } } as unknown as Track;
     const r = trackWithStreamGrid(lib, analysis);

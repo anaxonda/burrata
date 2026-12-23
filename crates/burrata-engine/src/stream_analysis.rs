@@ -393,7 +393,7 @@ fn ahead_limit(available_mib: Option<usize>) -> usize {
 pub(crate) fn ahead_pcm_limit() -> usize {
     ahead_limit(available_mib())
 }
-pub(crate) fn available_mib() -> Option<usize> {
+pub fn available_mib() -> Option<usize> {
     #[cfg(any(target_os = "android", target_os = "linux"))]
     let available = std::fs::read_to_string("/proc/meminfo")
         .ok()
@@ -843,16 +843,19 @@ impl WholeTrackCapture {
             self.expected_duration
         };
         // The 22.05 kHz mono key stream is burrata-tempo's native input: derive the beat grid of this audio content from it.
-        let beat_grid = if self.accurate {
-            crate::beat_detection::whole_grid(&key_pcm.output, &|| {
-                crate::stream_ahead::beat_visible(self.generation) && active()
+        let beat_grid = (self.beat_grid || self.accurate)
+            .then(|| {
+                let _slot = crate::beat_detection::song_slot(&active)?;
+                if self.accurate {
+                    crate::beat_detection::whole_grid(&key_pcm.output, &|| {
+                        crate::stream_ahead::beat_visible(self.generation) && active()
+                    })
+                } else {
+                    burrata_providers::media::beat_grid_while(&key_pcm.output, &active)
+                }
             })
-        } else {
-            self.beat_grid
-                .then(|| burrata_providers::media::beat_grid_while(&key_pcm.output, &active))
-                .flatten()
-        }
-        .filter(|grid| grid.validate(analysis_duration).is_ok());
+            .flatten()
+            .filter(|grid| grid.validate(analysis_duration).is_ok());
         if !active() {
             return Err(AnalysisError::Cancelled);
         }
@@ -2133,8 +2136,19 @@ pub fn registered_beats(
     recording: &str,
     active: &dyn Fn() -> bool,
 ) -> Option<BeatGridMeasurement> {
+    registered_grid(store, asset_id, recording, true, active)
+}
+
+pub fn registered_grid(
+    store: &burrata_store::storage::Store,
+    asset_id: &str,
+    recording: &str,
+    accurate: bool,
+    active: &dyn Fn() -> bool,
+) -> Option<BeatGridMeasurement> {
     use rodio::Source;
     use std::io::BufReader;
+    let _slot = crate::beat_detection::song_slot(active)?;
     let asset = store.get_asset_by_id(asset_id).ok()??;
     if asset.recording_id != recording || asset.track.playback_range.is_some() || !active() {
         return None;
@@ -2169,7 +2183,7 @@ pub fn registered_beats(
     let read = || read_asset_cache(store, asset_id, &asset.hash).ok();
     if let Some(grid) = read()?
         .and_then(|r| r.beat_grid)
-        .filter(|g| crate::beat_detection::sufficient(g))
+        .filter(|g| !accurate || crate::beat_detection::sufficient(g))
     {
         return Some(grid);
     }
@@ -2214,7 +2228,11 @@ pub fn registered_beats(
     {
         return None;
     }
-    let grid = crate::beat_detection::whole_grid(mono.output(), active)?;
+    let grid = if accurate {
+        crate::beat_detection::whole_grid(mono.output(), active)
+    } else {
+        burrata_providers::media::beat_grid_while(mono.output(), active)
+    }?;
     drop(mono);
     matches()?;
     let mut record = read()?.unwrap_or_else(|| WholeTrackAnalysis {
@@ -2234,6 +2252,12 @@ pub fn registered_beats(
         waveform: None,
         beat_grid: None,
     });
+    if let Some(saved) = record
+        .beat_grid
+        .filter(|g| g.model_frames() > grid.model_frames())
+    {
+        return Some(saved);
+    }
     record.beat_grid = Some(grid.clone());
     record.validate().ok()?;
     if !active() {

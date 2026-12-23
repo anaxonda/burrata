@@ -76,6 +76,7 @@ export const SHARED_ONLY_TOOLS: ReadonlySet<string> = new Set([
   "get_server_link_status",
   "get_server_visibility",
   "get_soulseek_share",
+  "get_stream_beats",
   "get_track",
   "get_track_detections",
   "get_waveform_analysis",
