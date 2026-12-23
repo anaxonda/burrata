@@ -913,7 +913,10 @@ pub(super) fn call<'a>(
                 Ok(response)
             }
             "get_sidebar_layout" => {
-                to_json(burrata_providers::sidebar_layout::load(&ctx.store).map_err(failed)?)
+                let mut layout =
+                    burrata_providers::sidebar_layout::load(&ctx.store).map_err(failed)?;
+                super::retain_visible_sections(&mut layout);
+                to_json(layout)
             }
             "get_settings" => {
                 let mut settings = safe_json(ctx, ctx.store.settings().map_err(failed)?)?;

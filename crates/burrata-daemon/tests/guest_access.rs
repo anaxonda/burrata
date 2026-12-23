@@ -890,6 +890,47 @@ async fn scoped_guest_playlist_authorizes_only_its_members_and_revokes_signed_li
         .await;
     assert_eq!(result(&lists).as_array().unwrap().len(), 1);
     assert_eq!(result(&lists)[0]["id"], playlist);
+    // Sections and renamed titles of playlists that are not shared stay with the host.
+    let private = net
+        .owner(&owner, "create_playlist", json!({"name":"Kept back"}))
+        .await;
+    let private = result(&private)["playlistId"].as_str().unwrap();
+    let mut layout = json!({"sections":[{"id":"s1","name":"Open section"},
+        {"id":"s2","name":"Secret section"}],"assignments":{},"names":{}});
+    layout["assignments"][playlist] = json!("s1");
+    layout["assignments"][private] = json!("s2");
+    layout["names"][private] = json!("Secret title");
+    result(
+        &net.owner(&owner, "save_sidebar_layout", json!({ "layout": layout }))
+            .await,
+    );
+    let (_, seen) = net
+        .cookie_call(&cookie, "get_sidebar_layout", json!({}))
+        .await;
+    let seen = result(&seen).to_string();
+    assert!(seen.contains("Open section"), "{seen}");
+    assert!(
+        !seen.contains("Secret") && !seen.contains(private),
+        "{seen}"
+    );
+    let owned = net.owner(&owner, "get_sidebar_layout", json!({})).await;
+    assert!(result(&owned).to_string().contains("Secret title"));
+    let page = json!({"view":"collection","collectionId":playlist});
+    let (_, rows) = net
+        .cookie_call(&cookie, "ui_list_tracks_page", page.clone())
+        .await;
+    assert_eq!(result(&rows)["total"], 1);
+    assert!(result(&rows)["sortAvailability"].is_null());
+    for (key, value) in [
+        ("availability", "local"),
+        ("sortField", "bpm"),
+        ("provider", "local"),
+    ] {
+        let mut args = page.clone();
+        args[key] = json!(value);
+        let (status, body) = net.cookie_call(&cookie, "ui_list_tracks_page", args).await;
+        assert!(refused(status, &body), "{key}={value}");
+    }
     let (status, songs) = net
         .cookie_call(&cookie, "list_tracks_page", json!({"view":"library"}))
         .await;

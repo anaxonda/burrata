@@ -2565,13 +2565,19 @@ async fn track_artwork(
     )
     .await;
     // Public playback does not authorize a lookup in the host artwork cache.
-    if !matches!(grant,Ok(grant) if !grant.public_only) {
-        return error_response(StatusCode::FORBIDDEN, "TOKEN_SCOPE_DENIED", "not shared");
-    }
+    let granted = match grant {
+        Ok(grant) if !grant.public_only => grant.track,
+        _ => return error_response(StatusCode::FORBIDDEN, "TOKEN_SCOPE_DENIED", "not shared"),
+    };
     let store = ctx.store.clone();
     let id = query.track.clone();
     let key = tokio::task::spawn_blocking(move || {
-        let track = store.get_track(&id).ok().flatten()?;
+        // A guest's cover comes from the listing it was granted: a track shared from a media
+        // server carries no host file, even when the host saved its own copy.
+        let track = match granted {
+            Some(track) => track,
+            None => store.get_track(&id).ok().flatten()?,
+        };
         let asset = store
             .get_asset_by_id(track.asset_id.as_deref()?)
             .ok()

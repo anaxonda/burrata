@@ -1154,6 +1154,10 @@ mod tests {
                 .any(|provider| {
                     let mut args = args.clone();
                     args["provider"] = json!(provider);
+                    // Track lists refuse any argument they do not know.
+                    if matches!(*name, "list_tracks_page" | "ui_list_tracks_page") {
+                        args = json!({"view": "collection", "collectionId": "p"});
+                    }
                     gate(&everything, spec, &args).is_ok()
                 });
             let listed = INTENTIONALLY_DENIED.contains(name);

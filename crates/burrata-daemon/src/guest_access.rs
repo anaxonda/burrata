@@ -502,21 +502,13 @@ fn explicit_library_gate(
         "get_track" | "get_tracks" => {
             perms.search_online || perms.shares_saved_library() || playlists.mode != Reach::None
         }
-        "list_tracks_page" | "ui_list_tracks_page" => {
-            let private_filter = args["hasNote"].as_bool() == Some(true)
-                || args.get("addedFrom").is_some_and(|v| !v.is_null())
-                || matches!(args["sortField"].as_str(), Some("plays" | "views"));
-            !private_filter
-                && match args["view"].as_str() {
-                    Some("library") => {
-                        perms.shares_saved_library() && args["collectionId"].is_null()
-                    }
-                    Some("collection" | "collections") => args["collectionId"]
-                        .as_str()
-                        .is_some_and(|id| !id.is_empty() && playlists.covers(id)),
-                    _ => false,
-                }
-        }
+        "list_tracks_page" | "ui_list_tracks_page" => match args["view"].as_str() {
+            Some("library") => perms.shares_saved_library() && args["collectionId"].is_null(),
+            Some("collection" | "collections") => args["collectionId"]
+                .as_str()
+                .is_some_and(|id| !id.is_empty() && playlists.covers(id)),
+            _ => false,
+        },
         _ => false,
     };
     if permitted {
@@ -559,6 +551,58 @@ pub(crate) fn refuse_listening_sort(args: &Value) -> Result<(), CommandError> {
     }
 }
 
+/// The arguments a listening guest may give a track list, by name and value. Anything else could
+/// filter or order by something private: listening history, when tracks were added, the host's
+/// files, notes or tempo edits, likes. Unknown names are refused.
+pub(crate) fn refuse_private_page_arguments(name: &str, args: &Value) -> Result<(), CommandError> {
+    if !matches!(name, "list_tracks_page" | "ui_list_tracks_page") {
+        return Ok(());
+    }
+    let one_of = |value: &Value, allowed: &[&str]| {
+        value.is_null() || value.as_str().is_some_and(|v| allowed.contains(&v))
+    };
+    let allowed = args.as_object().is_some_and(|args| {
+        args.iter().all(|(key, value)| match key.as_str() {
+            "collectionId" | "limit" | "offset" | "query" | "direction" | "minDurationSeconds"
+            | "maxDurationSeconds" => true,
+            "view" => one_of(value, &["library", "collection", "collections"]),
+            // "rank" is the list's own order.
+            "sortField" => one_of(
+                value,
+                &[
+                    "sourceOrder",
+                    "title",
+                    "artist",
+                    "album",
+                    "duration",
+                    "durationSeconds",
+                    "releaseDate",
+                    "rank",
+                ],
+            ),
+            "availability" => one_of(value, &["all"]),
+            // Library sources, alone or combined. "local" would filter by the host's files.
+            "provider" => {
+                value.is_null()
+                    || value.as_str().is_some_and(|value| {
+                        matches!(value, "" | "all" | "none" | "personal")
+                            || value.split(',').all(|part| {
+                                matches!(part, "saved" | "__saved__" | "jellyfin" | "subsonic")
+                            })
+                    })
+            }
+            "hasNote" => value.is_null() || value == &Value::Bool(false),
+            "addedFrom" => value.is_null(),
+            _ => false,
+        })
+    });
+    if allowed {
+        Ok(())
+    } else {
+        Err(denied("The host has not shared this with guests"))
+    }
+}
+
 /// Whether a guest with `perms` may call `spec` with `args`. Deny by default.
 pub fn gate(
     perms: &GuestPermissions,
@@ -567,6 +611,7 @@ pub fn gate(
 ) -> Result<(), CommandError> {
     let name = spec.name.as_str();
     refuse_listening_sort(args)?;
+    refuse_private_page_arguments(name, args)?;
     if BASELINE.contains(&name) {
         return Ok(());
     }
@@ -1128,6 +1173,69 @@ mod tests {
                 ),
                 "{tool}"
             );
+        }
+    }
+
+    #[test]
+    fn guests_may_only_filter_and_sort_track_lists_by_public_fields() {
+        let shared = GuestPermissions {
+            library_access: Some(GuestLibraryAccess {
+                saved_library: true,
+                playlists: PlaylistAccess::all(),
+                ..Default::default()
+            }),
+            ..GuestPermissions::default()
+        };
+        let library = json!({"view":"library"});
+        let playlist = json!({"view":"collections","collectionId":"p1"});
+        for tool in ["list_tracks_page", "ui_list_tracks_page"] {
+            for view in [&library, &playlist] {
+                let with = |key: &str, value: Value| {
+                    let mut args = view.clone();
+                    args[key] = value;
+                    ok(&shared, tool, args)
+                };
+                // What the guest page sends, and the public orders.
+                assert!(with("query", json!("a")) && with("offset", json!(100)));
+                assert!(with("limit", json!(100)) && with("availability", json!("all")));
+                assert!(with("availability", Value::Null) && with("provider", json!("all")));
+                assert!(with("provider", json!("saved,jellyfin")));
+                assert!(!with("provider", json!("saved,local")));
+                for sort in [
+                    "sourceOrder",
+                    "title",
+                    "artist",
+                    "album",
+                    "duration",
+                    "durationSeconds",
+                    "releaseDate",
+                    "rank",
+                ] {
+                    assert!(with("sortField", json!(sort)), "{tool} {sort}");
+                }
+                for sort in [
+                    "dateAdded",
+                    "bpm",
+                    "key",
+                    "plays",
+                    "views",
+                    "lastPlayed",
+                    "myPlays",
+                ] {
+                    assert!(!with("sortField", json!(sort)), "{tool} {sort}");
+                }
+                for availability in ["local", "not-local", "missing", ""] {
+                    assert!(
+                        !with("availability", json!(availability)),
+                        "{tool} {availability}"
+                    );
+                }
+                assert!(!with("provider", json!("local")), "{tool}");
+                assert!(!with("hasNote", json!(true)));
+                assert!(!with("addedFrom", json!("youtube")));
+                assert!(!with("favoritesOnly", json!(true)));
+                assert!(!with("sort", json!("title")));
+            }
         }
     }
 

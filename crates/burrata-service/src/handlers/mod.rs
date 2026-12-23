@@ -114,6 +114,22 @@ fn visible_playlist(id: &str) -> bool {
         .unwrap_or(true)
 }
 
+/// A guest learns only about playlists shared with it: no other playlist's section or renamed
+/// title, and no section that holds none of the shared ones.
+fn retain_visible_sections(layout: &mut burrata_providers::sidebar_layout::SidebarLayout) {
+    if VISIBLE_SHARED_PLAYLIST_IDS.try_with(|_| ()).is_err()
+        && VISIBLE_PLAYLIST_IDS.try_with(|_| ()).is_err()
+    {
+        return;
+    }
+    layout.assignments.retain(|id, _| visible_playlist(id));
+    layout.names.retain(|id, _| visible_playlist(id));
+    layout
+        .sections
+        .retain(|section| layout.assignments.values().any(|id| *id == section.id));
+    layout.show_account_playlists = Default::default();
+}
+
 /// `sortField: "lastPlayed"` for a playlist listing: by the newest play of any of its songs,
 /// never-played last in both directions; the incoming name order breaks ties.
 fn sort_playlists<T>(

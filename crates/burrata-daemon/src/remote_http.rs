@@ -629,6 +629,10 @@ async fn gated_call(
     } else {
         None
     };
+    // Older read-only guests have no switches; the same track-list arguments apply to them.
+    if device.is_guest() && !device.is_party_guest() {
+        crate::guest_access::refuse_private_page_arguments(&call.name, &call.arguments)?;
+    }
     let reservation = guest_perms
         .as_ref()
         .filter(|_| call.name == "add_tracks_to_playlist")
@@ -943,6 +947,7 @@ async fn gated_call(
                 "list_collections"
                 | "list_playlists"
                 | "get_playlist"
+                | "get_sidebar_layout"
                 | "preview_portable_playlist_export"
                 | "render_portable_playlist_export" => true,
                 "list_tracks_page" | "ui_list_tracks_page" => call.arguments["view"] != "library",
@@ -1031,7 +1036,7 @@ async fn gated_call(
         match &guest_perms {
             Some(perms)
                 if !perms.has_explicit_library_access()
-                    && perms.playlists_access().mode == crate::guest_access::Reach::Selected =>
+                    && perms.playlists_access().mode != crate::guest_access::Reach::All =>
             {
                 burrata_service::handlers::VISIBLE_PLAYLIST_IDS
                     .scope(perms.playlists_access().playlists.clone(), dispatch)
@@ -1072,6 +1077,9 @@ async fn gated_call(
     {
         project_scoped_guest_library_response(&call.name, &mut result);
     }
+    if device.is_guest() && !device.is_party_guest() {
+        project_guest_page_fields(&call.name, &mut result);
+    }
     Ok(result)
 }
 
@@ -1093,6 +1101,26 @@ fn scoped_guest_library_arguments(
         }
     }
     args
+}
+
+/// Top-level fields of a guest's track page. What else the host's page reports (which sorts
+/// have data, for one) describes the host's library.
+fn project_guest_page_fields(tool: &str, result: &mut Value) {
+    if !matches!(tool, "list_tracks_page" | "ui_list_tracks_page") {
+        return;
+    }
+    if let Some(page) = result.as_object_mut() {
+        page.retain(|key, _| {
+            matches!(
+                key.as_str(),
+                "items" | "tracks" | "total" | "offset" | "limit" | "hasMore" | "sortPending"
+            )
+        });
+        if tool == "ui_list_tracks_page" {
+            page.insert("sortAvailability".into(), Value::Null);
+            page.insert("sortAvailabilityPending".into(), json!(false));
+        }
+    }
 }
 
 fn project_scoped_guest_library_response(tool: &str, result: &mut Value) {

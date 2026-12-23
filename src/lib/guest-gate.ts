@@ -56,6 +56,21 @@ export function refusedLocally(tool: string, args: Record<string, unknown>, perm
   return Boolean(perms) && !mayCall(tool, args, perms!);
 }
 
+/** Mirrors the server's `refuse_private_page_arguments`: what a guest may give a track list. */
+const PAGE_ARGUMENTS = ["collectionId", "limit", "offset", "query", "direction", "minDurationSeconds", "maxDurationSeconds"];
+const PAGE_VALUES: Record<string, (value: unknown) => boolean> = {
+  view: (value) => value === "library" || value === "collection" || value === "collections",
+  sortField: (value) => ["sourceOrder", "title", "artist", "album", "duration", "durationSeconds", "releaseDate", "rank"].includes(value as string),
+  availability: (value) => value === "all",
+  provider: (value) => typeof value === "string" && (["", "all", "none", "personal"].includes(value) || value.split(",").every((part) => ["saved", "__saved__", "jellyfin", "subsonic"].includes(part))),
+  hasNote: (value) => value === false,
+  addedFrom: () => false,
+};
+function publicPageArguments(args: Record<string, unknown>): boolean {
+  return Object.entries(args).every(([key, value]) =>
+    PAGE_ARGUMENTS.includes(key) || value === undefined || (Object.prototype.hasOwnProperty.call(PAGE_VALUES, key) && (value === null || PAGE_VALUES[key]!(value))));
+}
+
 function mayCall(tool: string, args: Record<string, unknown>, perms: GuestSwitches): boolean {
   const listed = (name: keyof typeof GUEST_TOOL_LISTS) => (GUEST_TOOL_LISTS[name] as readonly string[]).includes(tool);
   const access = perms.libraryAccess;
@@ -78,7 +93,7 @@ function mayCall(tool: string, args: Record<string, unknown>, perms: GuestSwitch
     if (tool === "list_playlists" || tool === "list_collections") return playlists.mode !== "none";
     if (tool === "get_playlist") return covers(args.playlistId ?? args.collectionId);
     if (tool === "list_tracks_page" || tool === "ui_list_tracks_page") {
-      if (args.hasNote === true || args.addedFrom != null || args.sortField === "plays" || args.sortField === "views") return false;
+      if (!publicPageArguments(args)) return false;
       if (args.view === "library") return sharesSaved && args.collectionId == null;
       return (args.view === "collection" || args.view === "collections") && covers(args.collectionId);
     }
