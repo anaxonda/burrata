@@ -11,7 +11,7 @@ export interface NpDisplayConfig {
   movement: BackgroundMovement;
   style: ArtworkStyle;
   recordLabel: "none" | "cover";
-  /** Record cover only: 33⅓ rpm, one turn per bar, one turn per beat. */
+  /** Record cover only: still, 33⅓ rpm, one turn every two bars, per bar or per beat. */
   spinSpeed: SpinSpeed;
   /** Beat grid instead of the playback bar. */
   grid: boolean;

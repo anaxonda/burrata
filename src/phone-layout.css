@@ -824,6 +824,10 @@ html:has(.app-shell.phone) { -webkit-text-size-adjust: 100%; text-size-adjust: 1
 /* Settings: the pinned-tab editor is as tall as its content, and the (i) help button stays round. */
 .app-shell.phone .phone-tab-editor { align-self: start; min-height: 0; height: auto; }
 .app-shell.phone .setting-row > .setting-row-info { align-self: center; }
+/* A row with an (i) and a choice button: the (i) stays beside the text, where the switch rows have it, and the button wraps under them. */
+.app-shell.phone .setting-row:has(> .setting-row-info):has(.setting-choice) .setting-row-text { flex: 1 1 10rem; }
+/* 44px = the switch and its gap, so the (i) buttons form one column. */
+.app-shell.phone .setting-row:has(.setting-choice) > .setting-row-info { margin-right: 44px; }
 .app-shell.phone .setting-row-info summary { box-sizing: border-box; flex: none; width: 36px; height: 36px; min-width: 36px; min-height: 36px; max-width: 36px; padding: 0; aspect-ratio: 1; }
 .app-shell.phone .detection-help > button { box-sizing: border-box; flex: none; width: 36px; height: 36px; min-width: 36px; min-height: 36px; padding: 0; aspect-ratio: 1; }
 

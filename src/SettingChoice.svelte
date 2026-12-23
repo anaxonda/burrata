@@ -18,7 +18,7 @@
   let anchorRect = $state<{ left: number; top: number; right: number; bottom: number } | null>(null);
   const current = $derived(options.find(option => String(option.value) === String(value))?.label ?? String(value));
   const groups = $derived<ActionGroup[]>([{ id: "play", title: label, entries: options.map(option => ({
-    id: String(option.value), label: option.label, icon: "select", destructive: false, primary: false, disabled: false,
+    id: String(option.value), label: option.label, icon: String(option.value) === String(value) ? "select" : "none", destructive: false, primary: false, disabled: false,
     pressed: String(option.value) === String(value), detail: String(option.value) === String(value) ? (option.hint ? `Current · ${option.hint}` : "Current") : option.hint,
     run: () => onchange(String(option.value)),
   })) }]);

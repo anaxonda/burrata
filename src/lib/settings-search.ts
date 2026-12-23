@@ -22,6 +22,8 @@ type Setting = {
   desktopOnly?: boolean;
   /** The control is not drawn in the phone layout, so search must not offer it there. */
   wideOnly?: boolean;
+  /** Only drawn where the native engine plays (not for guests or the browser player). */
+  nativeOnly?: boolean;
 };
 
 const settings: Setting[] = [
@@ -59,6 +61,7 @@ const settings: Setting[] = [
   { category: "playback", label: "Show live BPM", target: "live-bpm-setting", keywords: "advanced audio analysis tempo estimate" },
   { category: "playback", label: "Show live key", target: "live-key-setting", keywords: "advanced audio analysis musical key estimate" },
   { category: "playback", label: "Beat detection", target: "beat-detection-setting", keywords: "advanced audio analysis pulse ring beat grid effects light accurate off cpu processing" },
+  { category: "playback", label: "Radio delay for beat matching", target: "radio-beat-delay-setting", keywords: "advanced audio analysis radio beat detection pulse sync later 5 10 seconds", desktopOnly: true, nativeOnly: true },
   { category: "playback", label: "Analyze streams ahead of playback", target: "np-analyze-ahead-setting", keywords: "advanced audio analysis now playing waveform beat grid look-ahead stream analysis memory ram preview" },
   { category: "library", label: "Favorites playlist", target: "playlist-settings-title", keywords: "liked songs heart playlist default" },
   { category: "library", label: "Keep playlist files (M3U) in sync", target: "playlist-mirroring-setting", keywords: "m3u8 mirror sync local copies files playlist" },
@@ -104,7 +107,7 @@ function words(value: string): string[] {
   return value.toLowerCase().match(/[\p{L}\p{N}]+/gu) ?? [];
 }
 
-export function findSettings(query: string, desktop: boolean, phone = false): Setting[] {
+export function findSettings(query: string, desktop: boolean, phone = false, native = true): Setting[] {
   const terms = words(query);
   if (!terms.length) return [];
 
@@ -112,6 +115,7 @@ export function findSettings(query: string, desktop: boolean, phone = false): Se
   for (const setting of settings) {
     if (setting.desktopOnly && !desktop) continue;
     if (setting.wideOnly && phone) continue;
+    if (setting.nativeOnly && !native) continue;
     const label = words(setting.label);
     const searchable = [...label, ...words(setting.keywords ?? "")];
     const matchesTerms = (tokens: string[]) => terms.every(term => tokens.some(token => token.startsWith(term)));

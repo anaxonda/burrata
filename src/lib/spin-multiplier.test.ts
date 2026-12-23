@@ -27,3 +27,8 @@ describe("still record", () => {
     expect(spinSecondsWith(spinRpm("still", null), 2)).toBe(Infinity);
   });
 });
+it("knows the two-bar turn and still falls back safely for unknown choices", () => {
+  expect(parseSpinSpeed("bars2")).toBe("bars2");
+  expect(spinRpm("bars2", { bpm: 120 })).toBe(15);
+  expect(parseSpinSpeed("bars8")).toBe("record");
+});

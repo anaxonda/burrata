@@ -14,9 +14,9 @@ export function loadNpAppearance(storage: Pick<Storage, "getItem">): { backgroun
 export function recordPlayState(playing: boolean, pageHidden: boolean): "running" | "paused" { return playing && !pageHidden ? "running" : "paused"; }
 
 /** "still": the record keeps its look but does not turn (no animation at all). */
-export type SpinSpeed = "still" | "record" | "bar" | "beat";
+export type SpinSpeed = "still" | "record" | "bars2" | "bar" | "beat";
 export const spinSpeedKey = "burrata.np-spin-speed.v1";
-export const parseSpinSpeed = (value: string | null | undefined): SpinSpeed => value === "still" || value === "bar" || value === "beat" ? value : "record";
+export const parseSpinSpeed = (value: string | null | undefined): SpinSpeed => value === "still" || value === "bars2" || value === "bar" || value === "beat" ? value : "record";
 /** Tempo the disc follows. One place to change when a live beat source ({source, bpm, phase, confidence}) replaces track BPM. */
 export interface TempoSource { bpm?: number | null; confidence?: number | null }
 export function trackTempo(track: { bpm?: number | null } | null | undefined, live?: TempoSource | null): TempoSource | null {
@@ -30,7 +30,7 @@ export function spinRpm(mode: SpinSpeed, tempo: TempoSource | null | undefined):
   const bpm = tempo?.bpm;
   if (mode === "record" || !bpm || !Number.isFinite(bpm) || bpm < 40 || bpm > 260) return RECORD_RPM;
   if (tempo?.confidence != null && tempo.confidence < 0.4) return RECORD_RPM;
-  return mode === "bar" ? bpm / 4 : bpm;
+  return mode === "bars2" ? bpm / 8 : mode === "bar" ? bpm / 4 : bpm;
 }
 export const spinSeconds = (rpm: number) => 60 / rpm;
 
