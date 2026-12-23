@@ -12217,6 +12217,8 @@ import { radioMarking } from "./lib/radio-marking.svelte";
   const npGridMode = $derived(npGridBar && showFullNowPlaying && Boolean(playingTrack) && !phonePanel);
   /** Phone: controls that are faded out take no input, and the tap that brings them back does nothing else. */
   const npControlsInert = $derived(phoneNowPlaying && (npControlsHidden || (npGridMode && !npRevealed)));
+  /** The playback bar is faded or slid out of sight: its seek control does not animate. */
+  const seekBarUnseen = $derived(showFullNowPlaying && (npGridMode ? !npRevealed : npControlsHidden) || immersedNowPlaying && !playerRevealed && !showQueue && !showPlayingInfo);
   $effect(() => {
     if (!phoneNowPlaying || phonePanel) return;
     return installWakeTap({
@@ -14346,14 +14348,14 @@ import { radioMarking } from "./lib/radio-marking.svelte";
       {#if !liveRadioPlayback}<div class="player-scrubber">
         <span class="time">{time(playerPosition)}</span>
         {#if waveformEnabled && (playbarLayout !== "narrow" || phoneNowPlaying)}
-          <WaveformSeek position={heardSeconds} duration={playerDuration} playing={!paused && !bufferingAudio && !heardHeld} playbackIdentity={`${seekIdentity}:${nativeSnapshot?.generation}:${seekSerial}`} {seekIdentity}
+          <WaveformSeek position={heardSeconds} duration={playerDuration} playing={!paused && !bufferingAudio && !heardHeld && !seekBarUnseen} playbackIdentity={`${seekIdentity}:${nativeSnapshot?.generation}:${seekSerial}`} {seekIdentity}
             disabled={!nativeSnapshot?.canSeek}
             generation={waveformGeneration} trackId={waveformTrackId} waveform={playbackWaveformForDisplay}
             detections={playbackDetectionMarkers} detectionSourceOffset={playbackDetectionMarkerSourceOffset}
             bookmarks={playingBookmarkMarkers} noteAnchors={playingNoteAnchors} onBookmarkRequest={hostTools && playingTrack && !liveRadioPlayback ? (request) => seekBookmarkRequest = request : undefined}
             onSeek={(value) => void seekPlayer(value)} />
         {:else}
-          <SeekSlider position={heardSeconds} duration={playerDuration} playing={!paused && !bufferingAudio && !heardHeld} playbackIdentity={`${seekIdentity}:${nativeSnapshot?.generation}:${seekSerial}`} {seekIdentity}
+          <SeekSlider position={heardSeconds} duration={playerDuration} playing={!paused && !bufferingAudio && !heardHeld && !seekBarUnseen} playbackIdentity={`${seekIdentity}:${nativeSnapshot?.generation}:${seekSerial}`} {seekIdentity}
             disabled={!nativeSnapshot?.canSeek}
             detections={playbackDetectionMarkers} detectionSourceOffset={playbackDetectionMarkerSourceOffset}
             bookmarks={playingBookmarkMarkers} noteAnchors={playingNoteAnchors} onBookmarkRequest={hostTools && playingTrack && !liveRadioPlayback ? (request) => seekBookmarkRequest = request : undefined}

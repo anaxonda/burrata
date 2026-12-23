@@ -2904,3 +2904,8 @@ button.entity-link:where(:hover:not(:disabled)), a.entity-link:hover { backgroun
 button.entity-link:focus-visible, a.entity-link:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; text-decoration: underline; }
 /* Scrolling a row into view (keyboard focus, scrollIntoView) stops below a sticky filter bar, not under it. */
 .track-scroll, .radio-page, .library-scroll { scroll-padding-block-start: 3.5rem; }
+
+/* Paused or hidden means no running animation. A hidden page (screen off, app in the background) holds every CSS animation;
+   the equaliser icons in the list behind the full-screen Now Playing view are held as well. */
+html.page-hidden *, html.page-hidden *::before, html.page-hidden *::after { animation-play-state: paused !important; }
+.app-shell.np-open #main-content .playback-eq .eq-bar { animation-play-state: paused !important; }

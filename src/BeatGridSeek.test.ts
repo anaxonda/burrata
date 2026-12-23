@@ -19,6 +19,13 @@ async function render(props: Record<string, unknown>) {
   return target;
 }
 describe("BeatGridSeek", () => {
+  it("runs a frame loop only while playing on a visible page", async () => {
+    const hide = (hidden: boolean) => { Object.defineProperty(document, "visibilityState", { configurable: true, get: () => hidden ? "hidden" : "visible" }); document.dispatchEvent(new Event("visibilitychange")); };
+    await render({ playing: true }); expect(raf).toHaveBeenCalled();
+    destroy?.(); raf!.mockRestore(); hide(true);
+    await render({ playing: true }); expect(raf).not.toHaveBeenCalled();
+    hide(false);
+  });
   it("window mode: grid, BPM and Camelot key, slim seek line, times", async () => {
     const t = await render({ zoom: 12 });
     expect(t.querySelector(".g-trackline")).not.toBeNull();

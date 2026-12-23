@@ -1,5 +1,7 @@
 <script lang="ts">
   /** The sleek 3 px seek line: played part in the cover accent, bookmark dots, knob on hover, click or tap to jump. Shared by the beat grid and the auto-hide mode. */
+  import { onMount } from "svelte";
+  import { pageVisibility } from "./lib/page-visibility.svelte";
   import { FALLBACK_PALETTE, loadCoverPalette, type CoverPalette } from "./lib/cover-palette";
   let { playing = false, rate = 1, positionSec = 0, duration = 0, bookmarks = [], canSeek = true, accent: accentProp = "", tint: tintProp = "", coverUrl = null, onSeek }: {
     playing?: boolean; rate?: number; positionSec?: number; duration?: number; bookmarks?: number[]; canSeek?: boolean; accent?: string; tint?: string; coverUrl?: string | null; onSeek?: (seconds: number) => void;
@@ -11,14 +13,32 @@
   const f = $derived(duration > 0 ? Math.max(0, Math.min(1, positionSec / duration)) : 0);
   // Animate forward from the sample on the compositor. A transition to
   // each incoming value continually trails it by the transition duration.
+  // The line moves about one pixel a second, so it moves in whole device pixels (no frame for an invisible change),
+  // and a sample that agrees with the running animation leaves it running.
   let fill = $state.raw<HTMLElement>();
+  let width = $state(0);
+  const LOOKAHEAD_S = 2;
+  let running: { animation: Animation; key: string; from: number; to: number; ms: number } | null = null;
+  const stop = () => { running?.animation.cancel(); running = null; };
   $effect(() => {
-    if (!playing || !fill?.animate || duration <= 0 || f >= 1) return;
-    const end = Math.min(1, f + rate / duration);
-    const animation = fill.animate([{ transform: `scaleX(${f})` }, { transform: `scaleX(${end})` }],
-      { duration: (end - f) * duration * 1000 / rate, fill: "forwards" });
-    return () => animation.cancel();
+    const at = f, speed = rate, total = duration, pixels = width * (globalThis.devicePixelRatio || 1);
+    if (!playing || pageVisibility.hidden || !fill?.animate || total <= 0 || at >= 1) { stop(); return; }
+    const key = `${total}|${speed}|${pixels}`;
+    if (running?.key === key) {
+      const elapsed = Number(running.animation.currentTime ?? 0);
+      const shown = running.from + (running.to - running.from) * Math.min(1, elapsed / running.ms);
+      if (Math.abs(shown - at) * total < 0.5 && elapsed < running.ms - 500) return;
+    }
+    stop();
+    // A short way ahead only: the line stops by itself when reports stop.
+    const to = Math.min(1, at + LOOKAHEAD_S * speed / total);
+    const ms = (to - at) * total * 1000 / speed;
+    const steps = Math.max(1, Math.round((to - at) * pixels));
+    const animation = fill.animate([{ transform: `scaleX(${at})` }, { transform: `scaleX(${to})` }],
+      { duration: ms, fill: "forwards", ...(pixels > 0 ? { easing: `steps(${steps}, end)` } : {}) });
+    running = { animation, key, from: at, to, ms };
   });
+  onMount(() => stop);
   function jump(e: PointerEvent) {
     if (!canSeek || !(duration > 0) || !box) return;
     const r = box.getBoundingClientRect();
@@ -26,7 +46,7 @@
   }
 </script>
 
-<div class="slim" bind:this={box} onpointerdown={jump} role="presentation" style:--sl-accent={accent} style:--sl-tint={tint}>
+<div class="slim" bind:this={box} bind:clientWidth={width} onpointerdown={jump} role="presentation" style:--sl-accent={accent} style:--sl-tint={tint}>
   <div class="track"><div class="fill" bind:this={fill} style:transform={`scaleX(${f.toFixed(4)})`}></div>{#each bookmarks as t (t)}<i class="bm" style:left={`${duration > 0 ? t / duration * 100 : 0}%`}></i>{/each}</div>
   <i class="knob" style:left={`${(f * 100).toFixed(2)}%`}></i>
 </div>

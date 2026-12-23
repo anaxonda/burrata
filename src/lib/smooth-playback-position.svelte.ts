@@ -1,3 +1,5 @@
+import { pageVisibility } from "./page-visibility.svelte";
+
 /** Animate only the seek control, keeping backend updates and app state unchanged. */
 export function smoothPlaybackPosition(read: () => { position: number; duration: number; playing: boolean; identity: unknown }) {
   let value = $state(0);
@@ -6,7 +8,7 @@ export function smoothPlaybackPosition(read: () => { position: number; duration:
     void identity;
     const anchor = Number.isFinite(position) ? Math.max(0, Math.min(duration || 0, position)) : 0;
     value = anchor;
-    if (!playing || duration <= 0) return;
+    if (!playing || duration <= 0 || pageVisibility.hidden) return;
     const started = performance.now();
     // A seek bar moves a few pixels a second: redrawing it every frame only costs CPU. Ten updates a second is the
     // range input's own 0.1 s step; a short recording gets more, so the marker never jumps over a pixel.
