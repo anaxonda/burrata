@@ -11116,6 +11116,41 @@ describe("native playback frontend", () => {
     expect(document.querySelector(".playing-info")?.textContent).not.toContain("preferred-second.mp3");
   });
 
+  it("says nothing matches, with a way to clear, and counts with the server's totals", async () => {
+    const original = mocks.call.getMockImplementation()!;
+    mocks.call.mockImplementation(async (command, args) => {
+      if (command === "list_tracks_page" && args?.view === "library") return String(args.query ?? "")
+        ? { tracks: [], total: 0, offset: 0, limit: 200 }
+        : { tracks: [savedTrack, secondTrack], total: 340, offset: 0, limit: 200 };
+      return original(command, args);
+    });
+    const instance = mount(App, { target: document.body }); unmountApp = () => { void unmount(instance); }; await settle(); await settle();
+    const filter = document.querySelector<HTMLInputElement>('[aria-label="Filter tracks"]')!;
+    expect(filter.placeholder).toContain("340");
+    filter.value = "nothing like this"; filter.dispatchEvent(new Event("input", { bubbles: true })); await settle(); await settle();
+    const empty = document.querySelector(".empty-state")!;
+    expect(empty.textContent).toContain("No matching recordings");
+    expect(empty.textContent).not.toContain("Import a playlist");
+    expect(document.querySelector(".filter-count")?.textContent).toContain("0 of 340");
+    [...empty.querySelectorAll("button")].find(button => button.textContent === "Clear filter")!.click(); await settle(); await settle();
+    expect(filter.value).toBe("");
+    expect(document.querySelector(".shared-track-list")?.textContent).toContain(savedTrack.title);
+  });
+
+  it("shows the short playback message for an expired stream address, never the tool output", async () => {
+    const failed = makeNativeSnapshot({
+      revision: 44, generation: 8, status: "failed", trackId: savedTrack.id, track: savedTrack, queue: [savedTrack], currentIndex: 0, paused: false,
+      playerMessage: "ffmpeg exited with status exit status: 8: https://media.example.invalid/a.mp3?Policy=secret-value: Server returned 403 Forbidden (access denied)",
+    });
+    mountNative(failed);
+    await settle();
+    emitNative({ ...failed, revision: 45, diagnostics: { lastSourceFailure: { trackId: savedTrack.id, title: savedTrack.title, artist: savedTrack.artist, reason: failed.playerMessage } } });
+    await settle();
+    expect(document.querySelector(".player-error")?.textContent).toContain("The source refused the audio stream.");
+    expect(document.querySelector(".player-error-details")?.textContent).toContain("ffmpeg · HTTP 403");
+    expect(document.body.innerHTML).not.toMatch(/exited with status|media\.example|secret-value|Server returned/);
+  });
+
   it("shows a safe native source failure through recovery and clears it on successful audio", async () => {
     const failed = makeNativeSnapshot({
       revision: 44, generation: 8, status: "buffering", trackId: savedTrack.id, track: savedTrack,
