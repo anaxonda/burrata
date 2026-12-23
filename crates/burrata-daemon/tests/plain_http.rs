@@ -577,8 +577,8 @@ async fn post_json(
     (status, response.json().await.unwrap_or(Value::Null))
 }
 
-/// F1: a party guest may sign and stream only tracks in the party queue,
-/// unless the host shares the library; on both listeners.
+/// F1: a party guest may sign and stream only tracks in the party queue (the
+/// host's copy only when the host queued it), unless the host shares the library; on both listeners.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_party_guest_signs_and_streams_only_queued_tracks() {
     let source_dir = tempfile::tempdir().unwrap();
@@ -673,7 +673,8 @@ async fn a_party_guest_signs_and_streams_only_queued_tracks() {
         assert_eq!(direct.status(), 403, "{base}");
     }
 
-    // Queued: signing works and the stream is not refused by the party rule.
+    // A guest who knows the id of the host's file and queues it does not get the file:
+    // a song only guests queued plays from its public source, and this one has none.
     let (added, reply) = guest
         .call(
             &plain_cookie,
@@ -682,6 +683,25 @@ async fn a_party_guest_signs_and_streams_only_queued_tracks() {
         )
         .await;
     assert_eq!(added, 200, "{reply}");
+    let (status, _) = sign(
+        &guest.http,
+        plain.clone(),
+        plain_cookie.clone(),
+        ids[0].clone(),
+    )
+    .await;
+    assert_eq!(status, 403);
+
+    // Queued by the host: signing works and the stream is not refused by the party rule.
+    let queued = call(
+        &https,
+        &host,
+        &owner,
+        "queue_tracks",
+        json!({"trackIds": [ids[0]]}),
+    )
+    .await;
+    result(&queued);
     for (http, base, cookie) in [
         (&guest.http, plain.clone(), plain_cookie.clone()),
         (&https, https_base.clone(), https_cookie.clone()),
