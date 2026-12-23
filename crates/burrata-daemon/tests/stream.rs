@@ -873,7 +873,7 @@ fn hertz(samples: &[i16]) -> usize {
 /// An ADTS AAC station that never ends and stays slightly slower than real
 /// time, like an Icecast relay.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn an_endless_aac_station_keeps_producing_mp4_fragments_for_safari() {
+async fn an_endless_aac_station_keeps_producing_plain_aac_for_safari() {
     use axum::{body::Body, http::header, response::Response, routing::get, Router};
     if !ffmpeg_can_opus() {
         return;
@@ -915,7 +915,9 @@ async fn an_endless_aac_station_keeps_producing_mp4_fragments_for_safari() {
     let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
     let id = radio_track(&f, &url).await;
     for (format, marker, wanted) in [
-        ("aac", &b"moof"[..], 4),
+        // ADTS frame headers: about 47 a second.
+        ("aac", &[0xFF, 0xF1][..], 120),
+        ("safari", &[0xFF, 0xF1][..], 120),
         ("opus", &[0x1F, 0x43, 0xB6, 0x75][..], 2),
     ] {
         let mut response = f
@@ -924,6 +926,9 @@ async fn an_endless_aac_station_keeps_producing_mp4_fragments_for_safari() {
             .await
             .unwrap();
         assert_eq!(response.status(), 200, "{format}");
+        if format != "opus" {
+            assert_eq!(response.headers()[header::CONTENT_TYPE], "audio/aac");
+        }
         let mut body = Vec::new();
         let count = |body: &[u8]| body.windows(marker.len()).filter(|w| *w == marker).count();
         let began = std::time::Instant::now();
@@ -940,11 +945,9 @@ async fn an_endless_aac_station_keeps_producing_mp4_fragments_for_safari() {
                 "{format} too slow"
             );
         }
-        if format == "aac" {
-            assert_eq!(&body[4..8], b"ftyp");
-            // Decode up to the last complete fragment: real audio, not just a header.
-            let cut = body.windows(4).rposition(|w| w == b"moof").unwrap() - 4;
-            let samples = pcm(f.dir.path(), &body[..cut]);
+        if format != "opus" {
+            assert_eq!(&body[..2], &[0xFF, 0xF1]);
+            let samples = pcm(f.dir.path(), &body);
             assert!(
                 samples.len() > 8000 * 2,
                 "decoded {} samples",

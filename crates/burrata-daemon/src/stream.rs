@@ -1009,6 +1009,7 @@ pub async fn probe(
     let (converted, transcoded, mime_type) = match (direct, format) {
         (Some(container), _) => (false, false, container.content_type()),
         (None, Format::Safari | Format::SafariOpus) => (true, false, "audio/mp4"),
+        (None, Format::Aac) if is_station(&plan) => (true, true, LIVE_AAC),
         (None, Format::Aac) => (true, true, "audio/mp4"),
         (None, _) => (true, true, "audio/webm"),
     };
@@ -1776,11 +1777,18 @@ async fn serve_authorized(
     response
 }
 
+/// A converted live station: plain AAC frames (ADTS). iPhone Safari plays an endless one without
+/// byte ranges, but refuses fragmented MP4 without them (measured on iOS 27.2).
+const LIVE_AAC: &str = "audio/aac";
+
+fn is_station(plan: &Plan) -> bool {
+    matches!(plan.origin, Origin::Http(Remote::Web { radio: true, .. }))
+}
+
 /// A live station has no end to convert to a file: `safari` means `aac` there.
 fn format_for_plan(format: Format, plan: &Plan) -> Format {
-    let station = matches!(plan.origin, Origin::Http(Remote::Web { radio: true, .. }));
     match format {
-        Format::Safari | Format::SafariOpus if station => Format::Aac,
+        Format::Safari | Format::SafariOpus if is_station(plan) => Format::Aac,
         other => other,
     }
 }
@@ -2214,6 +2222,21 @@ fn ffmpeg_args(
                 ]
                 .map(String::from),
             ),
+            (Target::Aac, true) if is_station(plan) => args.extend(
+                [
+                    "-c:a",
+                    "aac",
+                    "-b:a",
+                    "160k",
+                    "-ar",
+                    "48000",
+                    "-f",
+                    "adts",
+                    "-flush_packets",
+                    "1",
+                ]
+                .map(String::from),
+            ),
             (Target::Aac, true) => args.extend(
                 [
                     "-c:a",
@@ -2478,6 +2501,7 @@ async fn transcode(
     let (content_type, extension) = match (target, download) {
         (Target::Opus, false) => ("audio/webm", "webm"),
         (Target::Opus, true) => ("audio/ogg", "opus"),
+        (Target::Aac, false) if is_station(&plan) => (LIVE_AAC, "aac"),
         (Target::Aac, false) => ("audio/mp4", "mp4"),
         (Target::Aac, true) => ("audio/mp4", "m4a"),
     };
