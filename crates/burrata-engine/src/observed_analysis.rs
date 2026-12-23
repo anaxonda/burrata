@@ -111,7 +111,7 @@ pub(crate) fn eligible_source(provider: &str, id: &str) -> bool {
 
 // Keep this projection private to analysis. It must never participate in playback
 // fallback, resolution or downloads.
-pub(crate) fn server_identity(quality: &serde_json::Value) -> Option<Candidate> {
+pub fn server_identity(quality: &serde_json::Value) -> Option<Candidate> {
     let provider = quality.get("provider")?.as_str()?;
     let id = quality.get("analysisSourceId")?.as_str()?;
     (matches!(provider, "jellyfin" | "subsonic") && eligible_source(provider, id)).then(|| {

@@ -13,12 +13,16 @@ export interface SignedStream {
   downloadUrl: string;
   expiresInSeconds: number;
   /** What a HEAD would report, answered with the signature (saves a round trip). */
-  info?: { analysisSourceId?: string; transcoded: boolean; duration: number | null; mimeType: string | null };
+  info?: { beatKey?: string; analysisSourceId?: string; transcoded: boolean; duration: number | null; mimeType: string | null };
   /** The server's probe was refused: report it instead of resolving again with a HEAD. */
   probeError?: { status: number };
 }
 
+export type BeatReply = import("./stream-grid").StreamGridAnalysis & { done: boolean };
+export type BeatRequest = { key: string; clientId: string; mode: "off" | "light" | "accurate" };
+
 export interface WebPlaybackDeps {
+  streamBeats?(request: BeatRequest): Promise<BeatReply>;
   stationDetails?(stationId: string): Promise<{ nowPlaying?: RadioTrackMetadata | null }>;
   signStream(trackId: string, options?: { probe?: boolean; format?: string }): Promise<SignedStream>;
   /** A URL the OS media controls can load for this track's artwork, when any. */
@@ -36,6 +40,7 @@ export interface WebPlaybackDeps {
 }
 
 interface StreamInfo {
+  beatKey?: string;
   analysisSourceId?: string;
   /** The daemon cannot serve byte ranges: seek by restarting with `?start=`. */
   transcoded: boolean;
@@ -76,6 +81,39 @@ export function wantsAac(userAgent: string = typeof navigator === "undefined" ? 
  * snapshot and event protocol as the native engine so the UI is unchanged.
  */
 let activeBackend: WebPlaybackBackend | null = null;
+// Keep the device-bound ticket out of snapshots, saved sessions and handoff.
+export function webBeatKey(entryId: string | null | undefined) {
+  return (entryId && activeBackend?.beatKey(entryId)) || null;
+}
+
+export function watchWebBeats(key: string, mode: "light" | "accurate", receive: (result: BeatReply) => void) {
+  const send = activeBackend?.beatSender();
+  if (!send) return;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  let clientId = "";
+  let done = false;
+  function stop() {
+    clearTimeout(timer);
+    if (clientId && !done) void send!({ key, clientId, mode: "off" }).catch(() => {});
+    clientId = "";
+  }
+  async function poll(id: string) {
+    const result = await send!({ key, clientId: id, mode }).catch(() => null);
+    if (id !== clientId) return;
+    if (result?.done) {
+      done = true;
+      receive(result);
+    } else timer = setTimeout(() => void poll(id), result ? 2000 : 5000);
+  }
+  function visibility() {
+    if (document.hidden) stop();
+    else if (!clientId && !done) void poll(clientId = randomUuid());
+  }
+  document.addEventListener("visibilitychange", visibility);
+  visibility();
+  return () => { document.removeEventListener("visibilitychange", visibility); stop(); };
+}
+
 /** The browser audio element that is playing, if this client plays in the browser. */
 export function activeWebAudio(): HTMLAudioElement | null { return activeBackend?.currentAudioElement() ?? null; }
 
@@ -124,6 +162,12 @@ export class WebPlaybackBackend implements PlaybackBackend {
   }
 
   /** The element that is playing now (the output delay measurement taps it on a user click). */
+  beatKey(entryId: string) {
+    return this.current.entryId === entryId ? this.current.info?.beatKey : undefined;
+  }
+
+  beatSender() { return this.deps.streamBeats; }
+
   currentAudioElement(): HTMLAudioElement | null {
     return this.current.entryId ? this.current.audio : null;
   }
@@ -698,7 +742,7 @@ export class WebPlaybackBackend implements PlaybackBackend {
         if (urls.probeError) throw new Error(this.refusalMessage(urls.probeError.status));
         slot.baseUrl = urls.url;
         slot.info = urls.info
-          ? { analysisSourceId: urls.info.analysisSourceId, transcoded: urls.info.transcoded, duration: urls.info.duration, mimeType: urls.info.mimeType }
+          ? { beatKey: urls.info.beatKey, analysisSourceId: urls.info.analysisSourceId, transcoded: urls.info.transcoded, duration: urls.info.duration, mimeType: urls.info.mimeType }
           : await this.probe(urls.url);
         return slot.entryId === entryId;
       } catch (failure) {

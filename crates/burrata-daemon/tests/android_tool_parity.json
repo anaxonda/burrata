@@ -792,6 +792,10 @@
       "reason": "",
       "status": "supported"
     },
+    "get_stream_beats": {
+      "reason": "",
+      "status": "supported"
+    },
     "get_subsonic_status": {
       "reason": "not probed: reaches the network or host state; review",
       "status": "supported"

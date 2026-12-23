@@ -15,6 +15,7 @@ fn meta(start: f64) -> Meta {
 
 fn plan(remote: Remote) -> Plan {
     Plan {
+        beats: None,
         analysis_source_id: None,
         origin: Origin::Http(remote),
         ffmpeg: "ffmpeg".into(),
@@ -682,6 +683,7 @@ async fn a_local_tagged_copy_is_not_capped_at_the_remote_limit() {
     let Some(_) = wav(dir.path()) else { return };
     let limits = StreamLimits::new(dir.path()).with_output_budget(64 * 1024 * 1024, 16 * 1024);
     let local = Plan {
+        beats: None,
         analysis_source_id: None,
         origin: Origin::File(dir.path().join("tones.wav")),
         ffmpeg: "ffmpeg".into(),
@@ -1300,6 +1302,7 @@ async fn a_local_tagged_copy_that_cannot_fit_the_budget_is_refused_before_conver
     // Budget far smaller than the file: a clear 413 up front, no temp file.
     let limits = StreamLimits::new(dir.path()).with_output_budget(64 * 1024, 16 * 1024);
     let local = Plan {
+        beats: None,
         analysis_source_id: None,
         origin: Origin::File(dir.path().join("tones.wav")),
         ffmpeg: "ffmpeg".into(),
@@ -1944,6 +1947,7 @@ async fn a_public_id_a_guest_saved_is_served_from_the_public_source_only() {
 #[test]
 fn stream_analysis_owner_only_and_distinct_transcodes() {
     let mut p = Plan {
+        beats: None,
         analysis_source_id: Some("b".repeat(64)),
         origin: Origin::File("fixture".into()),
         ffmpeg: "ffmpeg".into(),

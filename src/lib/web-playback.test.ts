@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import type { NativePlaybackSnapshot, Track } from "./types";
-import { BUSY_RETRY_MS, HOST_BUSY_TEXT, WebPlaybackBackend, wantsAac, type WebPlaybackDeps } from "./web-playback";
+import { BUSY_RETRY_MS, HOST_BUSY_TEXT, WebPlaybackBackend, webBeatKey, watchWebBeats, wantsAac, type WebPlaybackDeps } from "./web-playback";
 
 class FakeAudio {
   src = "";
@@ -103,6 +103,40 @@ describe("WebPlaybackBackend", () => {
     expect(signStream).toHaveBeenCalledWith("a", { probe: true });
     expect(audios[0].src).toBe("/v1/stream/a?sig=s");
     expect(backend.snapshot().duration).toBe(90);
+  });
+
+  it("keeps beat tickets on the current entry and cancels a hidden lease", async () => {
+    const page = Object.assign(new EventTarget(), { hidden: false });
+    vi.stubGlobal("document", page);
+    try {
+      const streamBeats = vi.fn<NonNullable<WebPlaybackDeps["streamBeats"]>>()
+        .mockResolvedValue({ done: false });
+      const backend = new WebPlaybackBackend({
+        streamBeats,
+        signStream: async id => ({ url: "/a", downloadUrl: "/d", expiresInSeconds: 900,
+          info: { beatKey: "secret-" + id, transcoded: true, duration: 90, mimeType: "audio/webm" } }),
+        createAudio: () => new FakeAudio() as unknown as HTMLAudioElement,
+        mediaSession: null,
+      });
+      await backend.command({ action: "play", tracks: [track("a"), track("b")], index: 0 });
+      const snapshot = backend.snapshot();
+      expect(webBeatKey(snapshot.entryId)).toBe("secret-a");
+      expect(webBeatKey(snapshot.queueEntryIds?.[1])).toBeNull();
+      expect(JSON.stringify([snapshot, backend.exportSession()])).not.toContain("secret-");
+      expect(streamBeats).not.toHaveBeenCalled();
+      const receive = vi.fn();
+      const dispose = watchWebBeats("secret-a", "accurate", receive);
+      const clientId = streamBeats.mock.calls[0]![0].clientId;
+      page.hidden = true;
+      page.dispatchEvent(new Event("visibilitychange"));
+      expect(streamBeats).toHaveBeenLastCalledWith({ key: "secret-a", mode: "off", clientId });
+      page.hidden = false;
+      page.dispatchEvent(new Event("visibilitychange"));
+      expect(streamBeats.mock.calls[2]![0].clientId).not.toBe(clientId);
+      dispose?.();
+      expect(streamBeats).toHaveBeenCalledTimes(4);
+      expect(receive).not.toHaveBeenCalled();
+    } finally { vi.unstubAllGlobals(); }
   });
 
   it("binds server analysis to probe metadata without copying the signed URL", async () => {

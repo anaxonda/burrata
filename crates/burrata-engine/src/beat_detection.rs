@@ -130,41 +130,76 @@ mod tests {
 use burrata_core::analysis_model::BeatGridMeasurement;
 use std::sync::{Arc, Mutex};
 
-// Reserve space for playback, decoded PCM and allocator overhead. Unknown
-// memory stays conservative. A new playback can upgrade a cheaper grid.
-fn context(mib: Option<usize>, mobile: bool) -> Option<usize> {
+// Reserve space for playback, decoded PCM and allocator overhead. 20 s of
+// context matches human taps as well as 30 s with half the memory and fewer
+// false pulses in passages without a beat. 12 s is close behind and far better
+// than the light method, which is left for machines without room for the model.
+// Unknown memory stays conservative. A later playback can upgrade a cheaper grid.
+fn context(mib: Option<usize>) -> Option<usize> {
     match mib {
-        Some(1536..) if !mobile => Some(1500),
         Some(896..) => Some(1000),
         Some(512..) | None => Some(600),
         _ => None,
     }
 }
 fn preferred() -> Option<usize> {
-    context(
-        crate::stream_analysis::available_mib(),
-        cfg!(target_os = "android"),
-    )
+    context(crate::stream_analysis::available_mib())
 }
-pub(crate) fn sufficient(g: &BeatGridMeasurement) -> bool {
-    g.model_frames()
-        .is_some_and(|n| preferred().is_none_or(|wanted| n >= wanted))
+pub fn sufficient(g: &BeatGridMeasurement) -> bool {
+    preferred().is_none_or(|wanted| g.model_frames().is_some_and(|n| n >= wanted))
+}
+
+/// Serialize registered files, stream completion and web leases in the
+/// same process. Only background workers may wait here. A cancelled view
+/// drops out before allocating PCM or starting the next inference.
+pub fn song_slot(active: &dyn Fn() -> bool) -> Option<std::sync::MutexGuard<'static, ()>> {
+    static SLOT: Mutex<()> = Mutex::new(());
+    while active() {
+        match SLOT.try_lock() {
+            Ok(guard) => return Some(guard),
+            Err(std::sync::TryLockError::Poisoned(e)) => return Some(e.into_inner()),
+            Err(std::sync::TryLockError::WouldBlock) => {
+                std::thread::sleep(std::time::Duration::from_millis(100))
+            }
+        }
+    }
+    None
 }
 
 pub fn whole_grid(pcm: &[f32], active: &dyn Fn() -> bool) -> Option<BeatGridMeasurement> {
-    let frames = preferred()?;
-    let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        burrata_beats::song(pcm, frames, active)
-    }));
+    select_grid(
+        preferred(),
+        active,
+        |frames| burrata_beats::song(pcm, frames, active),
+        || burrata_providers::media::beat_grid_while(pcm, active),
+    )
+}
+
+fn select_grid(
+    frames: Option<usize>,
+    active: &dyn Fn() -> bool,
+    model: impl FnOnce(usize) -> Option<Vec<u32>>,
+    light: impl FnOnce() -> Option<BeatGridMeasurement>,
+) -> Option<BeatGridMeasurement> {
+    if !active() {
+        return None;
+    }
+    let Some(frames) = frames else { return light() };
+    let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| model(frames)));
     // Same glibc cleanup as the store after a large temporary collection.
     #[cfg(all(target_os = "linux", target_env = "gnu"))]
     unsafe {
         libc::malloc_trim(0);
     }
-    let beats = result.ok()??;
+    if !active() {
+        return None;
+    }
+    // An empty vector is a successful silence decision.
+    let Some(beats) = result.ok().flatten() else {
+        return light();
+    };
     Some(BeatGridMeasurement {
         version: match frames {
-            1500 => 4,
             1000 => 3,
             _ => 2,
         },
@@ -324,11 +359,33 @@ mod model_tests {
     }
     #[test]
     fn context_respects_memory_and_phone_limits() {
-        assert_eq!(context(Some(2048), false), Some(1500));
-        assert_eq!(context(Some(2048), true), Some(1000));
-        assert_eq!(context(Some(960), false), Some(1000));
-        assert_eq!(context(Some(600), false), Some(600));
-        assert_eq!(context(Some(380), false), None);
+        assert_eq!(context(Some(2048)), Some(1000));
+        assert_eq!(context(Some(896)), Some(1000));
+        assert_eq!(context(Some(600)), Some(600));
+        assert_eq!(context(None), Some(600));
+        assert_eq!(context(Some(380)), None);
+    }
+    #[test]
+    fn fallback_respects_cancel_and_authoritative_silence() {
+        let active = std::cell::Cell::new(true);
+        let calls = std::cell::Cell::new(0);
+        let light = || {
+            calls.set(calls.get() + 1);
+            None
+        };
+        let run = |frames, model: &dyn Fn(usize) -> Option<Vec<u32>>| {
+            select_grid(frames, &|| active.get(), model, light)
+        };
+        run(None, &|_| unreachable!());
+        run(Some(1000), &|_| None);
+        run(Some(1000), &|_| panic!("failed inference"));
+        assert_eq!(run(Some(1000), &|_| Some(vec![])).unwrap().beat_count, 0);
+        run(Some(1000), &|_| {
+            active.set(false);
+            None
+        });
+        run(None, &|_| unreachable!());
+        assert_eq!(calls.get(), 3);
     }
     #[test]
     fn method_and_version_are_required_and_long_gaps_survive() {
