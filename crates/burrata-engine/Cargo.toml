@@ -13,6 +13,7 @@ test-isolation = []
 experimental-opus = ["dep:symphonia-experiment", "dep:symphonia-opus-adapter"]
 
 [dependencies]
+burrata-beats = { path = "../burrata-beats" }
 burrata-core.workspace = true
 burrata-tempo.workspace = true
 burrata-providers.workspace = true

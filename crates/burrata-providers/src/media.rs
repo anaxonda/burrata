@@ -209,9 +209,13 @@ pub fn beat_grid_while(
     let ms = |s: f64| (s * 1000.0).round();
     let beats = t.beat_deltas_ms();
     Some(BeatGridMeasurement {
+        method: None,
         version: 1,
         beat_count: beats.as_ref().map_or(t.beats.len(), |(_, d)| d.len() + 1),
-        beat_deltas_ms: beats.as_ref().map(|(_, d)| d.clone()).unwrap_or_default(),
+        beat_deltas_ms: beats
+            .as_ref()
+            .map(|(_, d)| d.iter().copied().map(u32::from).collect())
+            .unwrap_or_default(),
         first_beat_ms: beats.as_ref().map_or_else(
             || ms(t.first_beat_seconds().unwrap_or(0.0)),
             |(f, _)| f64::from(*f),

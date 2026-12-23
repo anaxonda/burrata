@@ -48,6 +48,7 @@ export function windowTrackTime(xPx: number, widthPx: number, centreSec: number,
 export function snapToBeat(tSec: number, grid: BeatGrid | null | undefined, duration = Infinity): number {
   if (!grid) return tSec;
   const n = Math.round(gridBeatPosition(grid, tSec * 1000));
+  if (grid.bounded && grid.beatsMs && Math.abs((grid.beatsMs[n] ?? Infinity) - tSec * 1000) > 750) return tSec;
   const snapped = gridBeatTimeMs(grid, n) / 1000;
   return snapped >= 0 && snapped <= duration ? snapped : tSec;
 }
@@ -62,6 +63,7 @@ export function wholeTrackLines(grid: BeatGrid | null | undefined, duration: num
   const down = gridDownbeatBeat(grid), first = Math.ceil(gridBeatPosition(grid, 0) - 1e-6), last = Math.floor(gridBeatPosition(grid, duration * 1000));
   const times: number[] = [];
   for (let n = first; n <= last; n++) {
+    if (grid.bounded && (n < 0 || n >= grid.beatCount)) continue;
     const fromDown = n - down;
     if (fromDown % grid.beatsPerBar !== 0) continue;
     if (((fromDown / grid.beatsPerBar) % every + every) % every !== 0) continue;

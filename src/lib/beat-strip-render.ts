@@ -73,6 +73,7 @@ export function drawTile(canvas: HTMLCanvasElement, r: TileRequest): void {
     const first = Math.ceil(gridBeatPosition(g, r.startSec * 1000, r.cum) - 1e-6), last = Math.floor(gridBeatPosition(g, endSec * 1000, r.cum));
     const down = gridDownbeatBeat(g, r.cum);
     for (let n = first; n <= last; n++) {
+      if (g.bounded && (n < 0 || n >= g.beatCount)) continue;
       const x = Math.round((gridBeatTimeMs(g, n, r.cum) / 1000 - r.startSec) * r.pps * r.dpr) / r.dpr + 0.5 / r.dpr;
       const rel = n - down, bar = (rel % g.beatsPerBar + g.beatsPerBar) % g.beatsPerBar === 0;
       const phrase = bar && (((rel / g.beatsPerBar) % 8) + 8) % 8 === 0;

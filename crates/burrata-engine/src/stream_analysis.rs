@@ -140,7 +140,7 @@ pub async fn analyze_registered_asset(
             })
             .or_else(|| cached.as_ref().and_then(|record| record.key.clone())),
         waveform: None,
-        beat_grid: None,
+        beat_grid: cached.and_then(|r| r.beat_grid),
     };
     record.validate()?;
     let payload = json!({
@@ -428,6 +428,7 @@ pub struct WholeTrackCapture {
     lease: Option<PcmLease>,
     /// False when "Beat detection" is off: key, BPM and waveform only.
     beat_grid: bool,
+    pub(crate) accurate: bool,
 }
 
 /// Duration provenance used only by resolver-backed whole-recording analysis.
@@ -555,6 +556,7 @@ impl WholeTrackCapture {
             invalid: None,
             lease: None,
             beat_grid: true,
+            accurate: false,
         })
     }
 
@@ -791,11 +793,16 @@ impl WholeTrackCapture {
             self.expected_duration
         };
         // The 22.05 kHz mono key stream is burrata-tempo's native input: derive the beat grid of this audio content from it.
-        let beat_grid = self
-            .beat_grid
-            .then(|| burrata_providers::media::beat_grid_while(&key_pcm.output, &active))
-            .flatten()
-            .filter(|grid| grid.validate(analysis_duration).is_ok());
+        let beat_grid = if self.accurate {
+            crate::beat_detection::whole_grid(&key_pcm.output, &|| {
+                crate::stream_ahead::beat_visible(self.generation) && active()
+            })
+        } else {
+            self.beat_grid
+                .then(|| burrata_providers::media::beat_grid_while(&key_pcm.output, &active))
+                .flatten()
+        }
+        .filter(|grid| grid.validate(analysis_duration).is_ok());
         if !active() {
             return Err(AnalysisError::Cancelled);
         }
@@ -1041,6 +1048,16 @@ impl StreamAnalysisCache {
     pub fn insert(&mut self, mut record: WholeTrackAnalysis) -> Result<(), AnalysisError> {
         record.validate()?;
         let identity = record.resource.cache_identity()?;
+        // A later observer or BPM/key job must not downgrade the grid.
+        if !record.beat_grid.as_ref().is_some_and(|g| g.accurate()) {
+            if let Some(previous) = self
+                .get_for_duration(&record.resource, record.duration_seconds)
+                .and_then(|r| r.beat_grid.as_ref())
+                .filter(|g| g.accurate())
+            {
+                record.beat_grid = Some(previous.clone());
+            }
+        }
         if record.waveform.is_none() {
             let tolerance = 0.05_f64.max(record.duration_seconds * 0.001);
             if let Some(existing) = self.records.iter().find(|existing| {
@@ -1190,6 +1207,27 @@ mod tests {
             waveform: None,
             beat_grid: None,
         }
+    }
+
+    #[test]
+    fn model_cache_survives_observer_updates() {
+        let mut cache = StreamAnalysisCache::default();
+        let mut r = result();
+        cache.insert(r.clone()).unwrap();
+        r.beat_grid = Some(BeatGridMeasurement {
+            method: Some(BeatGridMeasurement::MODEL.into()),
+            version: 2,
+            first_beat_ms: 0.,
+            beat_count: 0,
+            beats_per_bar: 4,
+            downbeat_offset_ms: None,
+            downbeat_confidence: 0.,
+            sections: vec![],
+            beat_deltas_ms: vec![],
+        });
+        cache.insert(r.clone()).unwrap();
+        cache.insert(result()).unwrap();
+        assert_eq!(cache.get(&r.resource).unwrap().beat_grid, r.beat_grid);
     }
 
     #[test]
@@ -1981,4 +2019,121 @@ mod tests {
         capture.invalidate();
         assert!(!capture.progress().continuous_so_far);
     }
+}
+
+/// Analyze the registered content without changing library metadata. The
+/// caller owns the worker, visibility lease and playback generation fence.
+pub fn registered_beats(
+    store: &burrata_store::storage::Store,
+    asset_id: &str,
+    recording: &str,
+    active: &dyn Fn() -> bool,
+) -> Option<BeatGridMeasurement> {
+    use rodio::Source;
+    use std::io::BufReader;
+    let asset = store.get_asset_by_id(asset_id).ok()??;
+    if asset.recording_id != recording || asset.track.playback_range.is_some() || !active() {
+        return None;
+    }
+    if asset
+        .duration_seconds
+        .is_some_and(|d| !(8.0..=MAX_TRACK_SECONDS).contains(&d))
+    {
+        return None;
+    }
+    let path = Path::new(&asset.path);
+    if !burrata_core::local_source::is_saf(path) {
+        verified_asset_path(&asset.path).ok()?;
+    }
+    let matches = || {
+        let mut f = burrata_core::local_source::open(path).ok()?;
+        if f.metadata().ok()?.len() > MAX_ASSET_BYTES {
+            return None;
+        }
+        let mut digest = Sha256::new();
+        let mut buf = [0; 65536];
+        while active() {
+            let n = f.read(&mut buf).ok()?;
+            if n == 0 {
+                return (format!("{:x}", digest.finalize()) == asset.hash).then_some(());
+            }
+            digest.update(&buf[..n]);
+        }
+        None
+    };
+    matches()?;
+    let read = || read_asset_cache(store, asset_id, &asset.hash).ok();
+    if let Some(grid) = read()?.and_then(|r| r.beat_grid).filter(|g| g.accurate()) {
+        return Some(grid);
+    }
+    let file = burrata_core::local_source::open(path).ok()?;
+    let len = file.metadata().ok()?.len();
+    let mut decoder =
+        crate::native_output::build_native_decoder(BufReader::new(Box::new(file)), Some(len))
+            .ok()?;
+    let mut mono =
+        MonoDownsampler::new(decoder.sample_rate().get(), 22050, decoder.channels().get()).ok()?;
+    // Avoid a capacity doubling near EOF for long tracks.
+    if let Some(d) = asset.duration_seconds {
+        mono.output
+            .try_reserve_exact(((d + 1.) * 22050.) as usize)
+            .ok()?;
+    }
+    let mut block = Vec::with_capacity(4096);
+    let size = 1024 * decoder.channels().get() as usize;
+    loop {
+        if !active() || mono.output.len() > 22050 * MAX_TRACK_SECONDS as usize {
+            return None;
+        }
+        block.clear();
+        block.extend(decoder.by_ref().take(size));
+        if block.is_empty() {
+            break;
+        }
+        mono.push_interleaved(&block).ok()?;
+    }
+    if decoder
+        .failure_handle()
+        .is_some_and(|f| f.lock().map_or(true, |v| v.is_some()))
+    {
+        return None;
+    }
+    drop(decoder);
+    let duration = mono.output.len() as f64 / 22050.;
+    if !(8.0..=MAX_TRACK_SECONDS).contains(&duration)
+        || asset
+            .duration_seconds
+            .is_some_and(|d| (d - duration).abs() > 1.)
+    {
+        return None;
+    }
+    let grid = crate::beat_detection::whole_grid(mono.output(), active)?;
+    drop(mono);
+    matches()?;
+    let mut record = read()?.unwrap_or_else(|| WholeTrackAnalysis {
+        schema_version: SCHEMA_VERSION,
+        analyzer_version: ANALYZER_VERSION.into(),
+        resource: AnalysisResource::RegisteredAsset {
+            asset_id: asset_id.into(),
+            recording_id: recording.into(),
+            file_hash: asset.hash.clone(),
+        },
+        duration_seconds: duration,
+        scope: "wholeTrack".into(),
+        coverage: 1.,
+        measured_at: chrono::Utc::now().to_rfc3339(),
+        bpm: None,
+        key: None,
+        waveform: None,
+        beat_grid: None,
+    });
+    record.beat_grid = Some(grid.clone());
+    record.validate().ok()?;
+    if !active() {
+        return None;
+    }
+    store.save_analysis_record(asset_id,&asset.hash,ASSET_ANALYSIS_VERSION,"completed",&json!({
+        "bpm":record.bpm.as_ref().map(|v|v.bpm),"key":record.key.as_ref().map(|v|&v.key),"analysis":record
+    })).ok()?;
+    Some(grid)
 }

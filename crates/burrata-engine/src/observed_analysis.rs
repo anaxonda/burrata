@@ -117,6 +117,11 @@ impl ObservedAnalysis {
 
     /// "Beat detection" off skips whole-track beat grids. A failed read keeps
     /// the default (on).
+    pub(crate) fn accurate(&self) -> bool {
+        self.store.playback_settings().is_ok_and(|s| {
+            s.beat_detection_mode == burrata_core::models::BeatDetectionMode::Accurate
+        })
+    }
     pub(crate) fn beat_grid_enabled(&self) -> bool {
         self.store.playback_settings().map_or(true, |settings| {
             settings.beat_detection_mode != burrata_core::models::BeatDetectionMode::Off

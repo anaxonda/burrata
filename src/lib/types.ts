@@ -175,6 +175,7 @@ export interface NativePlaybackSnapshot {
 }
 export interface LiveBpmEstimate {
   /** False for an abstaining grid with fallback BPM. Absent on older engines. */
+  modelGrid?: boolean;
   trailingGrid?: boolean;
   radioBeatEpoch?: number;
   windowEndSeconds?: number | null;
@@ -201,6 +202,8 @@ export interface LiveKeyEstimate {
   windowSeconds: number;
 }
 export interface LivePlaybackEstimates {
+  beatGrid?: import("./stream-grid").StreamGridAnalysis["beatGrid"];
+  beatSilent?: boolean;
   bpm?: LiveBpmEstimate | null;
   key?: LiveKeyEstimate | null;
 }

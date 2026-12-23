@@ -29,7 +29,7 @@
   let { sample, playbackIdentity, track, positionSec = 0, duration = 0, playing = false, canSeek = true, isLive = false, live = null, liveAtMs = 0, beatOff = false, showLiveBpm = true, latencyMs = 0, seekTarget = null, waveform = null, coverUrl = null, bookmarks = [], noteAnchors = [], detections = [], detectionSourceOffset = 0, onBookmarkRequest, zoom = 12, onZoomChange, showTitle = false, placement = "bar", gridVertical = "bottom", album = "", onArtist, onAlbum, slim = true, snap = false, revealed = false, pageHidden = false, reducedMotion = false, onSeek, onReveal }: {
     sample?: PositionSample; playbackIdentity?: string;
     track: Track; positionSec?: number; duration?: number; playing?: boolean; canSeek?: boolean; isLive?: boolean;
-    live?: LiveBpmEstimate | null; liveAtMs?: number; /** Beat detection is off: say so when there is no saved grid. */ beatOff?: boolean; /** "Show live BPM": whether a live tempo may be printed. */ showLiveBpm?: boolean; latencyMs?: number; seekTarget?: number | null; waveform?: WaveformSnapshot | null; coverUrl?: string | null;
+    live?: LiveBpmEstimate | null; liveAtMs?: number; /** Beat detection is off: ignore saved grids too. */ beatOff?: boolean; /** "Show live BPM": whether a live tempo may be printed. */ showLiveBpm?: boolean; latencyMs?: number; seekTarget?: number | null; waveform?: WaveformSnapshot | null; coverUrl?: string | null;
     bookmarks?: SeekBookmarkMarker[]; noteAnchors?: NoteAnchor[]; detections?: DetectedTrackObservation[]; detectionSourceOffset?: number; onBookmarkRequest?: (request: SeekBookmarkRequest) => void; showTitle?: boolean; placement?: "bar" | "across" | "full"; gridVertical?: "top" | "centre" | "bottom"; album?: string; onArtist?: () => void; onAlbum?: () => void; zoom?: GridZoom; onZoomChange?: (zoom: GridZoom) => void; slim?: boolean; snap?: boolean;
     /** The normal playback bar is showing: the grid fades out. */ revealed?: boolean;
     pageHidden?: boolean; reducedMotion?: boolean; onSeek?: (seconds: number) => void; onReveal?: () => void;
@@ -40,7 +40,7 @@
     void phaseOwner;
     return new LivePhaseClock();
   });
-  const model = $derived(resolveBeatModel({ provenance: track.provenance, live: liveBeatFrom(live, liveAtMs) }));
+  const model = $derived(beatOff ? null : resolveBeatModel({ provenance: track.provenance, live: liveBeatFrom(live, liveAtMs) }));
   const gridModel = $derived(model?.source === "grid" ? model : null);
   const seekable = $derived(!isLive && canSeek && duration > 0);
   /** Reduce motion: no sliding waveform, the whole track with a moving playhead instead. */

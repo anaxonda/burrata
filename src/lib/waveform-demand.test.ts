@@ -79,3 +79,13 @@ it("polls provisional grids for every demand consumer including pulse and ring a
   expect(polling).toContain("if (!waveformDemandWanted) return;");
   expect(polling).not.toContain("!waveformEnabled && !npGridBar");
 });
+
+it("revokes a model lease synchronously before Android can freeze timers", () => {
+  const page = fakeDoc();
+  const send = vi.fn();
+  const demand = createWaveformDemand({ doc: page.doc, clientId: "beats-1-accurate-test", send, debounceMs: 0 });
+  demand.set(true);
+  page.hide(true);
+  expect(send.mock.calls.map(call => call[0])).toEqual([true, false]);
+  demand.dispose();
+});

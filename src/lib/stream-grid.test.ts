@@ -43,3 +43,20 @@ it("projects a provisional grid ahead even when only BPM was cached", () => {
   expect(gridBeatTimeMs(parsed, 24)).toBe(12480);
   expect(streamGridForPlayback(null, analysis, early)).toBe(analysis);
 });
+
+describe("Beat This! cached grids", () => {
+  const precise = { method: "beat-this-small0", version: 2, firstBeatMs: 2000, beatCount: 5, beatDeltasMs: [500, 500, 70000, 500] };
+  it("replaces a library grid and stays quiet before, between and after groups", () => {
+    const old = trackWithStreamGrid(track, analysis).track;
+    const t = trackWithStreamGrid(old, { beatGrid: precise }).track;
+    const model = resolveBeatModel({ provenance: t.provenance })!;
+    const strength = (positionSec: number) => beatSource(model, { positionSec, nowMs: 0 }, 0).confidence;
+    expect([1, 2, 2.5, 12, 73, 80].map(strength)).toEqual([0, 1, 1, 0, 1, 0]);
+  });
+  it("keeps a rejected song silent even with a saved library grid", () => {
+    const old = trackWithStreamGrid(track, analysis).track;
+    const result = trackWithStreamGrid(old, { beatGrid: { ...precise, beatCount: 0, beatDeltasMs: [] } });
+    expect(result.origin).toBe("stream");
+    expect(parseBeatGrid(result.track.provenance)).toBeNull();
+  });
+});

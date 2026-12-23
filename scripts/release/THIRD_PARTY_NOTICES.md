@@ -14,3 +14,29 @@ This release bundles the following pinned tools. Exact versions, URLs, and archi
 - stream-download 0.24.4 — MIT OR Apache-2.0; the native application links the checked-in library with Burrata's sparse-seek gap-selection and pending-request cancellation patches. The supporting downloads contain `stream-download-0.24.4-burrata-patched.tar.gz`, both upstream license texts (`STREAM_DOWNLOAD_LICENSE_MIT.txt` and `STREAM_DOWNLOAD_LICENSE_APACHE.txt`) and `STREAM_DOWNLOAD_PATCHES.md`. `THIRD_PARTY_SOURCES.md` records the upstream package checksum and the exact patched archive checksum.
 
 The Burrata source tree is distributed under GPL-3.0-or-later. See `THIRD_PARTY_SOURCES.md` for vendored native source inventory. Browser companion packages retain their own manifest and licensing metadata; Firefox is signed by AMO as unlisted and Chromium is supplied as a ZIP.
+
+## Beat This! small0
+
+Bundled float model from [Beat This!](https://github.com/CPJKU/beat_this), JKU Linz. Inference uses tract 0.23.12 (MIT or Apache-2.0).
+
+MIT License
+
+Copyright (c) 2024 Institute of Computational Perception, JKU Linz, Austria
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.

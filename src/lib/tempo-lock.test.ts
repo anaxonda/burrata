@@ -196,3 +196,22 @@ describe("LiveGridLock", () => {
     expect(new LiveGridLock().feed(est(120, 9000), 9000)?.bpm).toBe(120);
   });
 });
+
+describe("radio model handover", () => {
+  it("uses a gated window immediately and holds briefly through a late poll", () => {
+    const lock = new LiveGridLock();
+    const gated = { ...est(120, 1000), modelGrid: true, trailingGrid: true };
+    expect(lock.feed(gated, 1000)?.bpm).toBe(120);
+    expect(lock.feed(null, 2000)?.bpm).toBe(120);
+    expect(lock.measured).toBe(false);
+    expect(lock.feed(null, 9100)).toBeNull();
+  });
+  it("accepts native phase on the same clock after a missed model deadline", () => {
+    const lock = new LiveGridLock();
+    const input = { ...est(120, 1000), trailingGrid: true };
+    const first = lock.feed({ ...input, modelGrid: true }, 1000)!;
+    const next = lock.feed(input, 2000)!;
+    expect(lock.measured).toBe(true);
+    expect(next.anchorMs - first.anchorMs).toBe(1000);
+  });
+});

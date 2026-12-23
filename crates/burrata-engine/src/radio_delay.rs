@@ -60,6 +60,7 @@ impl Slots {
                 ..Default::default()
             }),
             change: Default::default(),
+            model: Default::default(),
         });
         slot.2 = Some(delay.clone());
         Some(delay)
@@ -90,6 +91,7 @@ pub(crate) struct Delay {
     capacity: usize,
     ring: Mutex<Ring>,
     pub change: Mutex<Change>,
+    pub model: Arc<crate::beat_detection::RadioState>,
 }
 
 /// Interleaved output-rate samples. Positions are frame boundaries relative

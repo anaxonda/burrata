@@ -41,7 +41,9 @@ export function createWaveformDemand(options: WaveformDemandOptions): WaveformDe
   const schedule = () => {
     if (disposed) return;
     if (debounce !== undefined) clearTimeout(debounce);
-    debounce = setTimeout(settle, debounceMs);
+    // Android may freeze timers immediately after visibilitychange.
+    if (debounceMs === 0 || doc?.hidden) settle();
+    else debounce = setTimeout(settle, debounceMs);
   };
   doc?.addEventListener("visibilitychange", schedule);
   return {
