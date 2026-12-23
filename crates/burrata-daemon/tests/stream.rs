@@ -1103,3 +1103,258 @@ async fn live_hls_follows_a_window_that_jumps_ahead_and_refuses_live_seeks() {
     server.abort();
     f.daemon.shutdown().await;
 }
+
+fn stream_tmp_files(f: &Fixture) -> usize {
+    std::fs::read_dir(f.dir.path().join("data/stream-tmp")).map_or(0, |entries| entries.count())
+}
+
+/// Puts a shell script in front of the real ffmpeg that logs each run.
+#[cfg(unix)]
+fn install_counting_ffmpeg(f: &Fixture) -> std::path::PathBuf {
+    use std::os::unix::fs::PermissionsExt;
+    let script = f.dir.path().join("counting-ffmpeg.sh");
+    let log = f.dir.path().join("runs");
+    std::fs::write(
+        &script,
+        format!(
+            "#!/bin/sh\necho run >> \"{}\"\nsleep 1\nexec ffmpeg \"$@\"\n",
+            log.display()
+        ),
+    )
+    .unwrap();
+    std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+    f.set_ffmpeg(&script.to_string_lossy());
+    log
+}
+
+fn runs(log: &Path) -> usize {
+    std::fs::read_to_string(log).map_or(0, |text| text.lines().count())
+}
+
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread")]
+async fn safari_gets_byte_ranges_from_one_shared_conversion() {
+    if !ffmpeg_can_opus() {
+        eprintln!("skipped: ffmpeg with libopus is not installed");
+        return;
+    }
+    let f = fixture().await;
+    f.seed("s1", "tone.wav", &wav(), "wav", "Tone", "Four Seconds");
+    let log = install_counting_ffmpeg(&f);
+    let url = "/v1/stream/local:s1?format=safari";
+
+    // A probe starts no conversion.
+    let head = f
+        .client
+        .head(format!("{}{url}", f.base))
+        .bearer_auth(&f.daemon.tokens.read_only)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(head.status(), 200);
+    assert_eq!(head.headers()["accept-ranges"], "bytes");
+    assert_eq!(head.headers()["content-type"], "audio/mp4");
+    assert_eq!(runs(&log), 0);
+
+    // Safari's first request, twice at once.
+    let probe = || f.get(url).header("range", "bytes=0-1").send();
+    let (one, two) = tokio::join!(probe(), probe());
+    let mut total = 0usize;
+    for response in [one.unwrap(), two.unwrap()] {
+        assert_eq!(response.status(), 206);
+        assert_eq!(response.headers()["accept-ranges"], "bytes");
+        assert_eq!(response.headers()["content-type"], "audio/mp4");
+        assert_eq!(response.headers()["content-length"], "2");
+        let content_range = response.headers()["content-range"].to_str().unwrap();
+        total = content_range
+            .strip_prefix("bytes 0-1/")
+            .unwrap()
+            .parse()
+            .unwrap();
+        assert_eq!(response.bytes().await.unwrap().len(), 2);
+    }
+    assert_eq!(runs(&log), 1, "parallel requests share one conversion");
+
+    let whole = f.get(url).send().await.unwrap();
+    assert_eq!(whole.status(), 200);
+    assert_eq!(
+        whole.headers()["content-length"],
+        total.to_string().as_str()
+    );
+    assert_eq!(whole.headers()["x-burrata-duration"], "4.000");
+    let body = whole.bytes().await.unwrap();
+    assert_eq!(body.len(), total);
+    assert_eq!(&body[4..8], b"ftyp");
+    let moov = body.windows(4).position(|w| w == b"moov").unwrap();
+    let mdat = body.windows(4).position(|w| w == b"mdat").unwrap();
+    assert!(moov < mdat, "the index comes first");
+
+    let middle = f
+        .get(url)
+        .header("range", "bytes=1000-1999")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(middle.status(), 206);
+    assert_eq!(middle.bytes().await.unwrap().as_ref(), &body[1000..2000]);
+    assert_eq!(runs(&log), 1);
+    assert_eq!(stream_tmp_files(&f), 1);
+
+    // A Safari that plays Opus still gets AAC for a source it cannot decode.
+    let opus_capable = f
+        .get("/v1/stream/local:s1?format=safari-opus")
+        .header("range", "bytes=0-1")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(opus_capable.status(), 206);
+    assert_eq!(opus_capable.headers()["content-type"], "audio/mp4");
+    assert_eq!(runs(&log), 1, "both Safari forms share the conversion");
+
+    // `start` is another file, with its own length.
+    let seeked = f.get(&format!("{url}&start=2")).send().await.unwrap();
+    assert_eq!(seeked.headers()["x-burrata-start"], "2.000");
+    assert_eq!(seeked.headers()["x-burrata-duration"], "2.000");
+    assert!(seeked.bytes().await.unwrap().len() < total);
+    assert_eq!(runs(&log), 2);
+
+    // `format=aac` is unchanged: a live conversion without ranges.
+    let aac = f
+        .get("/v1/stream/local:s1?format=aac")
+        .header("range", "bytes=0-1")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(aac.status(), 200);
+    assert_eq!(aac.headers()["accept-ranges"], "none");
+    drop(aac);
+    // A Safari download is an M4A; without the parameter it stays as before.
+    for (query, mime, extension) in [
+        ("?format=safari&tags=1", "audio/mp4", ".m4a\""),
+        ("?tags=1", "audio/ogg", ".opus\""),
+    ] {
+        let download = f
+            .get(&format!("/v1/stream/local:s1/download{query}"))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(download.status(), 200);
+        assert_eq!(download.headers()["content-type"], mime);
+        let disposition = download.headers()["content-disposition"].to_str().unwrap();
+        assert!(disposition.contains(extension), "{disposition}");
+        assert!(!download.bytes().await.unwrap().is_empty());
+    }
+
+    f.daemon.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn safari_passes_mp3_and_flac_through() {
+    let f = fixture().await;
+    let flac = fake_flac(4_000);
+    let mut mp3 = b"ID3".to_vec();
+    mp3.resize(3_000, 7);
+    f.seed("p1", "a.flac", &flac, "flac", "A", "Flac");
+    f.seed("p2", "b.mp3", &mp3, "mp3", "B", "Mp3");
+    for (id, bytes, mime) in [("p1", &flac, "audio/flac"), ("p2", &mp3, "audio/mpeg")] {
+        let part = f
+            .get(&format!("/v1/stream/local:{id}?format=safari"))
+            .header("range", "bytes=0-1")
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(part.status(), 206);
+        assert_eq!(part.headers()["content-type"], mime);
+        assert_eq!(
+            part.headers()["content-range"],
+            format!("bytes 0-1/{}", bytes.len()).as_str()
+        );
+        assert_eq!(part.bytes().await.unwrap().as_ref(), &bytes[..2]);
+        let download = f
+            .get(&format!("/v1/stream/local:{id}/download?format=safari"))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(download.headers()["content-type"], mime);
+        assert_eq!(download.bytes().await.unwrap().as_ref(), bytes.as_slice());
+    }
+    assert_eq!(stream_tmp_files(&f), 0);
+    f.daemon.shutdown().await;
+}
+
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread")]
+async fn skipped_songs_do_not_make_the_next_one_or_a_download_busy() {
+    let f = fixture().await;
+    for id in ["s1", "s2", "s3", "s4", "s5", "s6"] {
+        f.seed(id, &format!("{id}.wav"), &wav(), "wav", "A", id);
+    }
+    // Two songs skipped while still converting hold both slots.
+    install_fake_ffmpeg(&f);
+    for id in ["s1", "s2"] {
+        let skipped = f
+            .get(&format!("/v1/stream/local:{id}?format=safari"))
+            .timeout(Duration::from_millis(700))
+            .send()
+            .await;
+        assert!(skipped.is_err());
+    }
+    assert_eq!(f.daemon.service.stream.active_transcodes(2), 2);
+    // The next song gets one at once, before the abandonment grace (5 s).
+    install_counting_ffmpeg(&f);
+    let next = f
+        .get("/v1/stream/local:s3?format=safari")
+        .timeout(Duration::from_secs(4))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(next.status(), 200);
+    assert!(wait_for(|| f.daemon.service.stream.active_transcodes(2) == 0).await);
+    // With both slots really busy, a download waits instead of failing.
+    let play = |id: &str| {
+        f.get(&format!("/v1/stream/local:{id}?format=safari"))
+            .send()
+    };
+    let download = async {
+        tokio::time::sleep(Duration::from_millis(400)).await;
+        // Not s1: its cached plan still names the hanging fake ffmpeg.
+        f.get("/v1/stream/local:s6/download?format=opus")
+            .send()
+            .await
+    };
+    let (a, b, c) = tokio::join!(play("s4"), play("s5"), download);
+    for response in [a, b, c] {
+        assert_eq!(response.unwrap().status(), 200);
+    }
+    f.daemon.shutdown().await;
+}
+
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread")]
+async fn an_abandoned_safari_conversion_is_stopped_and_cleaned_up() {
+    let f = fixture().await;
+    f.seed("a1", "a.wav", &wav(), "wav", "A", "B");
+    let pidfile = install_fake_ffmpeg(&f);
+    let gave_up = f
+        .get("/v1/stream/local:a1?format=safari")
+        .timeout(Duration::from_secs(1))
+        .send()
+        .await;
+    assert!(gave_up.is_err());
+    let pid: i32 = std::fs::read_to_string(&pidfile)
+        .unwrap()
+        .trim()
+        .parse()
+        .unwrap();
+    assert!(
+        pid_alive(pid),
+        "kept for a moment in case the player returns"
+    );
+    assert!(
+        wait_for(|| !pid_alive(pid)).await,
+        "ffmpeg survived the disconnect"
+    );
+    assert!(wait_for(|| stream_tmp_files(&f) == 0).await);
+    assert!(wait_for(|| f.daemon.service.stream.active_transcodes(2) == 0).await);
+    f.daemon.shutdown().await;
+}

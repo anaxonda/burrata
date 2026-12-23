@@ -12,7 +12,7 @@
 //! * Everything else (WAV, ALAC, Vorbis, unknown containers, encrypted
 //!   sources are refused) and every chapter excerpt is transcoded with the
 //!   resolver's ffmpeg to Opus in WebM (default) or AAC in fragmented MP4
-//!   (`?format=aac`, for Safari). A transcode has no byte ranges
+//!   (`?format=aac`). Such a live transcode has no byte ranges
 //!   (`Accept-Ranges: none`); to seek, the client restarts the request with
 //!   `?start=<seconds>` (relative to the track or chapter start). The applied
 //!   offset is echoed in `X-Burrata-Start`. For pass-through sources `start`
@@ -25,17 +25,28 @@
 //!   tagged download writes a size-capped temp file first and then serves it
 //!   whole (`Accept-Ranges: none`: each conversion differs byte for byte, so
 //!   ranges of separate requests would not describe one file).
+//! * `?format=safari` (the web client on iOS and macOS Safari, which need byte
+//!   ranges): AAC (MP4), MP3 and FLAC sources pass through; anything else,
+//!   and every chapter excerpt, is converted once to an AAC file and served
+//!   with ranges, a length and `start` applied (see [`converted`]). The first
+//!   response waits for the whole conversion. A live radio station has no
+//!   length, so for stations `safari` means exactly `aac`. A `safari` download
+//!   keeps MP3, FLAC and AAC (MP4) sources and converts the rest to M4A.
 //! * Chapters: a track with a playback range is served as that range only
 //!   (ffmpeg `-ss`/`-t`), unless the resolved source is already a saved
 //!   excerpt file of exactly that chapter.
-//! * Limits: at most [`MAX_TRANSCODES`] concurrent ffmpeg children (503 +
+//! * Limits: at most [`MAX_TRANSCODES`] concurrent ffmpeg children (a `safari`
+//!   conversion and a download wait up to 20 s for one, a live pipe gets 503 +
 //!   `Retry-After` beyond that), a per-caller request window (429), ffmpeg is
 //!   killed when the client disconnects, download temp files live in
 //!   `<data>/stream-tmp` and are removed with the response (stale ones are
 //!   swept at start).
+//! * `?format=safari-opus`: the same for a Safari that reports it plays Opus;
+//!   Opus (Ogg or WebM) sources then pass through as well. The web client
+//!   falls back to `safari` for a song that does not start.
 //! * Headers: `X-Burrata-Duration` (seconds, when known), `X-Burrata-Start`,
 //!   `X-Burrata-Gain-Db` (track loudness gain when a verified measurement
-//!   exists). Query: `format=auto|source|opus|aac`, `start=<s>`, download only
+//!   exists). Query: `format=auto|source|opus|aac|safari|safari-opus`, `start=<s>`, download only
 //!   `tags=0|1`.
 //! * Browsers: cookie sessions (owner and guest) are accepted for these GET
 //!   and HEAD requests (nothing here changes state; `SameSite=Strict` and the
@@ -43,6 +54,7 @@
 //!   session also mints short-lived signed links with `POST /v1/stream/sign`
 //!   (see [`StreamSigner`]): HMAC over track, device, kind and expiry, valid
 //!   for one hour and only while the device token is still live.
+mod converted;
 mod input;
 #[cfg(test)]
 mod remote_tests;
@@ -138,6 +150,8 @@ pub struct StreamLimits {
     output: Arc<Semaphore>,
     output_cap: u64,
     output_total: u64,
+    /// Converted files served with ranges (`format=safari`).
+    converted: Arc<converted::Cache>,
     /// Recently resolved plans, so the probe, the stream request and a
     /// repeat play do not each re-resolve the source over a slow upstream.
     plans: [Mutex<HashMap<String, (Instant, Track, Plan)>>; 2],
@@ -162,6 +176,7 @@ impl StreamLimits {
             output: Arc::new(Semaphore::new((DOWNLOAD_BUDGET / 1024) as usize)),
             output_cap: DOWNLOAD_OUTPUT_CAP,
             output_total: DOWNLOAD_BUDGET,
+            converted: Default::default(),
             beats: Default::default(),
             plans: Default::default(),
         }
@@ -483,6 +498,16 @@ enum Format {
     Source,
     Opus,
     Aac,
+    Safari,
+    /// A Safari that also says it plays Opus: nothing playable is converted.
+    SafariOpus,
+}
+
+impl Format {
+    /// Converted output must be served with byte ranges.
+    fn ranged(self) -> bool {
+        matches!(self, Format::Safari | Format::SafariOpus)
+    }
 }
 
 fn parse_format(value: Option<&str>) -> Option<Format> {
@@ -491,6 +516,8 @@ fn parse_format(value: Option<&str>) -> Option<Format> {
         Some("source") | Some("original") => Some(Format::Source),
         Some("opus") | Some("webm") => Some(Format::Opus),
         Some("aac") | Some("mp4") | Some("m4a") => Some(Format::Aac),
+        Some("safari") => Some(Format::Safari),
+        Some("safari-opus") => Some(Format::SafariOpus),
         _ => None,
     }
 }
@@ -962,7 +989,7 @@ pub async fn probe(
         return Err(error(
             StatusCode::BAD_REQUEST,
             "INVALID_ARGUMENT",
-            "format must be auto, source, opus or aac",
+            "format must be auto, source, opus, aac, safari or safari-opus",
         ));
     };
     let (_, plan) = Box::pin(plan_for(
@@ -975,20 +1002,19 @@ pub async fn probe(
     ))
     .await
     .map_err(|PlanError(r)| r)?;
+    let format = format_for_plan(format, &plan);
     let direct = direct_for_format(plan.direct, format);
-    let (transcoded, mime_type) = match direct {
-        Some(container) => (false, container.content_type()),
-        None => (
-            true,
-            match (format, direct) {
-                (Format::Aac, _) => "audio/mp4",
-                _ => "audio/webm",
-            },
-        ),
+    // `converted`: the audio differs from the source. `transcoded`: it also
+    // has no byte ranges.
+    let (converted, transcoded, mime_type) = match (direct, format) {
+        (Some(container), _) => (false, false, container.content_type()),
+        (None, Format::Safari | Format::SafariOpus) => (true, false, "audio/mp4"),
+        (None, Format::Aac) => (true, true, "audio/mp4"),
+        (None, _) => (true, true, "audio/webm"),
     };
     Ok(StreamProbe {
         beats: web_beats::Song::from_plan(&plan, format, guest),
-        analysis_source_id: plan.analysis_id(guest, transcoded, mime_type),
+        analysis_source_id: plan.analysis_id(guest, converted, mime_type),
         transcoded,
         duration: plan.duration,
         mime_type,
@@ -1550,7 +1576,7 @@ async fn serve_authorized(
         return error(
             StatusCode::BAD_REQUEST,
             "INVALID_ARGUMENT",
-            "format must be auto, source, opus or aac",
+            "format must be auto, source, opus, aac, safari or safari-opus",
         );
     };
     let start = match query.start.as_deref() {
@@ -1625,6 +1651,11 @@ async fn serve_authorized(
 
     // Pass-through when the source already plays in browsers and the client
     // did not ask for the other codec family.
+    let format = match format_for_plan(format, &plan) {
+        // Apple's own apps cannot open Opus: a saved copy never is.
+        Format::SafariOpus if download => Format::Safari,
+        other => other,
+    };
     let direct = direct_for_format(plan.direct, format);
     let mut meta = Meta {
         duration: plan.duration,
@@ -1651,10 +1682,29 @@ async fn serve_authorized(
                 )
             })
             .flatten();
-    let response = match direct {
+    // A source that ignores `Range` cannot be passed through to Safari.
+    let mut ignored_range = false;
+    let passthrough = match direct {
         Some(container) if !(download && wants_tags) => {
-            let mut response =
-                Box::pin(serve_direct(&plan, container, &headers, head_only, meta)).await;
+            let response = Box::pin(serve_direct(
+                &plan,
+                container,
+                &headers,
+                head_only,
+                meta.clone(),
+            ))
+            .await;
+            ignored_range = format.ranged()
+                && !head_only
+                && headers.contains_key(header::RANGE)
+                && !headers.contains_key(header::IF_RANGE)
+                && response.status() == StatusCode::OK;
+            (!ignored_range).then_some((container, response))
+        }
+        _ => None,
+    };
+    let response = match passthrough {
+        Some((container, mut response)) => {
             if head_only && !download && response.status().is_success() {
                 if let Some(value) = plan
                     .analysis_id(
@@ -1671,9 +1721,32 @@ async fn serve_authorized(
             }
             response
         }
-        _ => {
+        None if format.ranged() && !download && (direct.is_none() || ignored_range) => {
+            meta.start = start;
+            let guest = caller.device.as_ref().is_some_and(Device::is_guest);
+            let analysis = plan.analysis_id(guest, true, "audio/mp4");
+            let mut response = Box::pin(serve_converted(
+                &service,
+                &id,
+                public_only,
+                &plan,
+                &headers,
+                head_only,
+                meta,
+            ))
+            .await;
+            if head_only && response.status().is_success() {
+                if let Some(value) = analysis.and_then(|id| id.parse().ok()) {
+                    response
+                        .headers_mut()
+                        .insert("x-burrata-analysis-id", value);
+                }
+            }
+            response
+        }
+        None => {
             let target = match (format, direct) {
-                (Format::Aac, _) => Target::Aac,
+                (Format::Aac, _) | (Format::Safari | Format::SafariOpus, None) => Target::Aac,
                 (_, Some(container)) => container.family().unwrap_or(Target::Opus),
                 _ => Target::Opus,
             };
@@ -1703,19 +1776,33 @@ async fn serve_authorized(
     response
 }
 
+/// A live station has no end to convert to a file: `safari` means `aac` there.
+fn format_for_plan(format: Format, plan: &Plan) -> Format {
+    let station = matches!(plan.origin, Origin::Http(Remote::Web { radio: true, .. }));
+    match format {
+        Format::Safari | Format::SafariOpus if station => Format::Aac,
+        other => other,
+    }
+}
+
 /// The pass-through container to serve for the requested `format`: `auto` and
 /// `source` keep any browser-playable source; `opus` and `aac` keep only a
 /// source already in that codec family (an AAC source with `format=aac` is
-/// streamed as is, with byte ranges and without a `start` offset); anything
-/// else is transcoded.
+/// streamed as is, with byte ranges and without a `start` offset); `safari`
+/// keeps what Safari decodes by itself; anything else is transcoded.
 fn direct_for_format(direct: Option<Container>, format: Format) -> Option<Container> {
     direct.filter(|container| match format {
-        Format::Auto | Format::Source => true,
+        Format::Auto | Format::Source | Format::SafariOpus => true,
         Format::Opus => container.family() == Some(Target::Opus),
         Format::Aac => container.family() == Some(Target::Aac),
+        Format::Safari => matches!(
+            container,
+            Container::Mp3 | Container::Flac | Container::Mp4Aac
+        ),
     })
 }
 
+#[derive(Clone)]
 struct Meta {
     duration: Option<f64>,
     gain_db: Option<f64>,
@@ -1860,8 +1947,11 @@ fn parse_range(header: Option<&str>, len: u64) -> ByteRange {
 /// Keeps a temp file alive for as long as the response body.
 struct Guarded<S> {
     inner: S,
-    _guard: Option<Held>,
+    _guard: Option<FileGuard>,
 }
+
+/// Whatever must live as long as the file is being sent.
+type FileGuard = Arc<dyn std::any::Any + Send + Sync>;
 
 /// A converted download: the file and its share of the disk budget go together.
 struct Held(
@@ -1883,7 +1973,7 @@ async fn serve_file(
     range: Option<&str>,
     head_only: bool,
     meta: Meta,
-    guard: Option<Held>,
+    guard: Option<FileGuard>,
     ranges: bool,
 ) -> Response<Body> {
     let range = range.filter(|_| ranges);
@@ -1935,6 +2025,86 @@ async fn serve_file(
             _guard: guard,
         }))
         .expect("file response")
+}
+
+// ---------------------------------------------------------- converted, ranged
+
+/// Serve a source Safari cannot use as it is from one shared AAC file.
+async fn serve_converted(
+    service: &Arc<DaemonService>,
+    id: &str,
+    public_only: bool,
+    plan: &Plan,
+    headers: &HeaderMap,
+    head_only: bool,
+    meta: Meta,
+) -> Response<Body> {
+    let cache = &service.stream.converted;
+    let key = converted::key(id, public_only, plan, meta.start).await;
+    let file = if head_only {
+        // A probe starts no conversion, so it can only tell a known length.
+        match cache.ready(&key) {
+            Some(file) => file,
+            None => {
+                let builder = base_headers(Response::builder())
+                    .status(StatusCode::OK)
+                    .header(header::CONTENT_TYPE, "audio/mp4")
+                    .header(header::ACCEPT_RANGES, "bytes");
+                return apply_meta(builder, &meta, "mp4")
+                    .body(Body::empty())
+                    .expect("head");
+            }
+        }
+    } else {
+        match cache.get(service, key, plan, meta.start).await {
+            Ok(file) => file,
+            Err(failure) => return conversion_failure(failure),
+        }
+    };
+    let range = headers
+        .get(header::RANGE)
+        .and_then(|v| v.to_str().ok())
+        .filter(|_| !headers.contains_key(header::IF_RANGE));
+    let path = file.path.to_path_buf();
+    serve_file(
+        &path,
+        "audio/mp4",
+        "mp4",
+        range,
+        head_only,
+        meta,
+        Some(file),
+        true,
+    )
+    .await
+}
+
+fn conversion_failure(failure: converted::Failure) -> Response<Body> {
+    use converted::Failure;
+    match failure {
+        Failure::Busy => {
+            let mut response = error(
+                StatusCode::SERVICE_UNAVAILABLE,
+                "BUSY",
+                "Too many transcodes are running; try again shortly",
+            );
+            response
+                .headers_mut()
+                .insert(header::RETRY_AFTER, HeaderValue::from_static("5"));
+            response
+        }
+        Failure::TooLarge => error(
+            StatusCode::PAYLOAD_TOO_LARGE,
+            "TOO_LARGE",
+            "This audio is too long to convert",
+        ),
+        Failure::Live => error(
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "LIVE_SOURCE",
+            "A live stream has no end and cannot be converted to a file",
+        ),
+        Failure::Source => bad_gateway(),
+    }
 }
 
 // ---------------------------------------------------------------- transcode
@@ -2327,7 +2497,21 @@ async fn transcode(
             .body(Body::empty())
             .expect("head");
     }
-    let Ok(permit) = limits.transcodes.clone().try_acquire_owned() else {
+    if limits.transcodes.available_permits() == 0 {
+        limits.converted.drop_abandoned();
+    }
+    // A download is a plain link: the browser cannot retry a busy answer, so
+    // it waits its turn. A live pipe answers at once (the player retries).
+    let permit = if download {
+        let slot = limits.transcodes.clone().acquire_owned();
+        tokio::time::timeout(converted::SLOT_WAIT, slot)
+            .await
+            .ok()
+            .and_then(Result::ok)
+    } else {
+        limits.transcodes.clone().try_acquire_owned().ok()
+    };
+    let Some(permit) = permit else {
         let mut response = error(
             StatusCode::SERVICE_UNAVAILABLE,
             "BUSY",
@@ -2420,6 +2604,7 @@ async fn transcode(
             (len * 2 + 1024 * 1024).min(limits.output_total)
         }
     };
+    limits.converted.make_room(&limits.output, permits(limit));
     let Ok(mut reservation) = limits.output.clone().try_acquire_many_owned(permits(limit)) else {
         let mut response = error(
             StatusCode::SERVICE_UNAVAILABLE,
@@ -2530,7 +2715,7 @@ async fn transcode(
         range,
         false,
         meta,
-        Some(Held(temp, budget)),
+        Some(Arc::new(Held(temp, budget))),
         false,
     )
     .await
@@ -2743,6 +2928,19 @@ mod tests {
             Some(Container::Mp3)
         );
         assert_eq!(direct_for_format(None, Format::Aac), None);
+        for container in [Container::Mp3, Container::Flac, Container::Mp4Aac] {
+            assert_eq!(
+                direct_for_format(Some(container), Format::Safari),
+                Some(container)
+            );
+        }
+        for container in [Container::OggOpus, Container::WebmOpus] {
+            assert_eq!(
+                direct_for_format(Some(container), Format::SafariOpus),
+                Some(container)
+            );
+            assert_eq!(direct_for_format(Some(container), Format::Safari), None);
+        }
     }
 
     #[test]

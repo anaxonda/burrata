@@ -70,7 +70,7 @@ impl Song {
         }
         let source = plan.beats.clone()?;
         let transcode = direct_for_format(plan.direct, format).is_none();
-        let aac = transcode && format == Format::Aac;
+        let aac = transcode && matches!(format, Format::Aac | Format::Safari | Format::SafariOpus);
         // Native cache lookup groups by recording. The served clock must
         // additionally bind the exact variant and output codec.
         source.cache_identity().ok()?;
