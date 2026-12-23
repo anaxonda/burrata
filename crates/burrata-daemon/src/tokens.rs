@@ -775,7 +775,7 @@ impl TokenStore {
             return saved;
         }
         state.revocation_pending |= saved.is_err(); // written again later
-        // A policy-only update must leave independently invited guests alone.
+                                                    // A policy-only update must leave independently invited guests alone.
         if !close && !reopen {
             return Ok(());
         }
