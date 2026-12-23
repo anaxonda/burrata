@@ -4560,12 +4560,57 @@ pub(crate) fn ahead_demuxer(source: &AudioSource) -> Option<&'static str> {
     )
 }
 
-fn can_read_ffmpeg_ahead(source: &AudioSource, session: &DecoderSession) -> bool {
+/// FFmpeg options that open `source` with its own request headers.
+pub(crate) fn ffmpeg_input_options(source: &AudioSource) -> Vec<String> {
+    let mut options = Vec::new();
+    if cfg!(target_os = "android") && source.input.starts_with("https://") {
+        // The bundled OpenSSL build must verify peers against the CA bundle in SSL_CERT_FILE.
+        options.extend(["-tls_verify".into(), "1".into()]);
+    }
+    for (name, value) in &source.headers {
+        if name.eq_ignore_ascii_case("user-agent") {
+            options.extend(["-user_agent".into(), value.clone()]);
+        }
+    }
+    let header_block = source
+        .headers
+        .iter()
+        .filter(|(name, _)| !name.eq_ignore_ascii_case("user-agent"))
+        .map(|(name, value)| format!("{name}: {value}\r\n"))
+        .collect::<String>();
+    if !header_block.is_empty() {
+        options.extend(["-headers".into(), header_block]);
+    }
+    options
+}
+
+/// One recording served as an HLS playlist (SoundCloud). A live playlist has
+/// no duration. There is no total size: the duration bounds the read instead.
+pub(crate) fn is_finite_hls(source: &AudioSource) -> bool {
+    let secure = source.input.starts_with("https://");
+    #[cfg(test)]
+    let secure = secure || source.input.starts_with("http://127.0.0.1:");
+    secure
+        && source.cenc.is_none()
+        && source.decoder_hint.as_ref().is_some_and(|hint| {
+            !hint.has_video
+                && hint
+                    .mime_type
+                    .as_deref()
+                    .is_some_and(|mime| mime.to_ascii_lowercase().contains("mpegurl"))
+                && hint.duration_seconds.is_some_and(|seconds| {
+                    (8.0..=crate::stream_analysis::MAX_TRACK_SECONDS).contains(&seconds)
+                })
+        })
+}
+
+pub(crate) fn can_read_ffmpeg_ahead(source: &AudioSource, session: &DecoderSession) -> bool {
     // A Symphonia fallback has already opened the playback download.
     !session.stream_stats.network_reader.load(Ordering::Relaxed)
         && source.cenc.is_none()
         && !is_remote_transcode(source)
         && (server_demuxer(source).is_some()
+            || is_finite_hls(source)
             || is_finite_remote_opus_webm(source)
             || is_finite_remote_aac_mp4(source))
 }
@@ -5019,24 +5064,7 @@ fn decode_ffmpeg_with_diagnostics(
         command.args(["-protocol_whitelist", protocols]);
         command.args(["-f", "concat", "-safe", "0", "-i", "pipe:0"]);
     } else {
-        if cfg!(target_os = "android") && source.input.starts_with("https://") {
-            // The bundled OpenSSL build must verify peers against the CA bundle in SSL_CERT_FILE.
-            command.args(["-tls_verify", "1"]);
-        }
-        for (name, value) in &source.headers {
-            if name.eq_ignore_ascii_case("user-agent") {
-                command.arg("-user_agent").arg(value);
-            }
-        }
-        let header_block = source
-            .headers
-            .iter()
-            .filter(|(name, _)| !name.eq_ignore_ascii_case("user-agent"))
-            .map(|(name, value)| format!("{name}: {value}\r\n"))
-            .collect::<String>();
-        if !header_block.is_empty() {
-            command.arg("-headers").arg(header_block);
-        }
+        command.args(ffmpeg_input_options(&source));
         // A `saf://` library file is read through a descriptor the child inherits; the guard keeps it open
         // until ffmpeg has exited (it lives to the end of this function).
         #[cfg(unix)]
@@ -6641,7 +6669,7 @@ pub(crate) mod tests {
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn stream_ahead_excludes_radio_hls_and_encrypted_before_scheduling() {
+    async fn stream_ahead_excludes_radio_live_hls_and_encrypted_before_scheduling() {
         use burrata_core::models::{Candidate, Track};
         let dir = tempfile::tempdir().unwrap();
         let manager = crate::observed_analysis::ObservedAnalysis::new(Arc::new(
@@ -6682,8 +6710,9 @@ pub(crate) mod tests {
             match case {
                 "playlist" => source.input.push_str(".M3U8?variant=1"),
                 "mime" => {
-                    source.decoder_hint.as_mut().unwrap().mime_type =
-                        Some("application/x-mpegURL".into())
+                    let hint = source.decoder_hint.as_mut().unwrap();
+                    hint.mime_type = Some("application/x-mpegURL".into());
+                    hint.duration_seconds = None;
                 }
                 "encrypted" => {
                     source.cenc = Some(EncryptedMp4Audio::new(

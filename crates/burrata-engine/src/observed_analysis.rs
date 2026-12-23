@@ -616,6 +616,26 @@ impl ObservedAnalysis {
         }
     }
 
+    /// Drop the fallback PCM of `resource`, or with `after` that of songs
+    /// prepared to play after this generation. Look-ahead needs the memory.
+    pub(crate) fn release_fallback(&self, resource: &AnalysisResource, after: Option<u64>) {
+        let Ok(identity) = resource.cache_identity() else {
+            return;
+        };
+        if let Ok(mut captures) = self.captures.lock() {
+            captures.retain(|generation, capture| {
+                let release = match after {
+                    Some(current) => *generation > current,
+                    None => capture.resource_identity == identity,
+                };
+                if release {
+                    capture.cancel.send_replace(true);
+                }
+                !release
+            });
+        }
+    }
+
     pub(crate) fn registered_analysis(&self, hash: &str) -> Option<WholeTrackAnalysis> {
         let asset = self.store.find_asset_by_hash(hash).ok()??;
         if asset.track.playback_range.is_some() {

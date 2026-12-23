@@ -1,5 +1,6 @@
 //! FFmpeg owns its playback input. Feed an independent, non-seekable pipe
-//! from the same resolved URL, never a new provider resolution.
+//! from the same resolved URL, never a new provider resolution. An HLS
+//! playlist has no single body to feed, so there FFmpeg opens that URL itself.
 use super::*;
 use crate::native_output::AudioSource;
 use std::process::Stdio;
@@ -33,7 +34,12 @@ fn start_with(
     views: Arc<Demand>,
     #[cfg(test)] fixture: Option<std::path::PathBuf>,
 ) -> Option<thread::JoinHandle<()>> {
-    let length = source.decoder_hint.as_ref()?.content_length?;
+    let hls = crate::native_output::is_finite_hls(&source);
+    let length = match source.decoder_hint.as_ref()?.content_length {
+        Some(length) => length,
+        None if hls => 0,
+        None => return None,
+    };
     worker(job, cancel, reserve, views, move |owner, lowered| {
         if owner
             .job
@@ -43,7 +49,7 @@ fn start_with(
         {
             return None;
         }
-        if !(1..=64 * 1024 * 1024).contains(&length) {
+        if !hls && !(1..=64 * 1024 * 1024).contains(&length) {
             return None;
         }
         // Claim both lanes before opening the URL or starting the child.
@@ -138,12 +144,17 @@ async fn decode_stream(
     hash: &mut Option<sha2::Sha256>,
     #[cfg(test)] fixture: Option<&std::path::Path>,
 ) -> Option<()> {
-    let demuxer = crate::native_output::ahead_demuxer(source)?;
+    let hls = crate::native_output::is_finite_hls(source);
+    let demuxer = if hls {
+        "hls"
+    } else {
+        crate::native_output::ahead_demuxer(source)?
+    };
     let mut command = tokio::process::Command::new(&source.ffmpeg);
     burrata_providers::tools::configure_no_console_tokio(&mut command);
-    let mut child = command
+    command
         .kill_on_drop(true)
-        .stdin(Stdio::piped())
+        .stdin(if hls { Stdio::null() } else { Stdio::piped() })
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
         .args([
@@ -162,11 +173,24 @@ async fn decode_stream(
             "-analyzeduration",
             "3000000",
             "-protocol_whitelist",
-            "pipe",
-            "-f",
-            demuxer,
-            "-i",
-            "pipe:0",
+            if hls {
+                "https,http,httpproxy,tls,tcp,crypto,data"
+            } else {
+                "pipe"
+            },
+        ]);
+    if hls {
+        command
+            .args([
+                "-rw_timeout",
+                burrata_core::playback_policy::NETWORK_READ_TIMEOUT_US,
+            ])
+            .args(crate::native_output::ffmpeg_input_options(source));
+    }
+    let mut child = command
+        .args(["-f", demuxer, "-i"])
+        .arg(if hls { source.input.as_str() } else { "pipe:0" })
+        .args([
             "-map",
             "0:a:0",
             "-vn",
@@ -182,12 +206,21 @@ async fn decode_stream(
         ])
         .spawn()
         .ok()?;
-    let input = child.stdin.take()?;
+    let input = child.stdin.take();
+    // Encoder padding makes an HLS recording end slightly late. A duration in
+    // whole seconds is rounded, and the capture allows for that itself.
+    let duration = owner.job.upgrade()?.duration;
+    let expected = if duration.fract() == 0. {
+        u64::MAX
+    } else {
+        (duration * f64::from(KEY_PCM_RATE)) as u64
+    };
     let mut output = child.stdout.take()?;
     let read = async {
         let mut bytes = [0u8; 4096];
         let mut pcm = Vec::with_capacity(1024);
         let mut carry = 0;
+        let mut padding = 0;
         loop {
             if !owner.wait() {
                 return Err(());
@@ -205,6 +238,15 @@ async fn decode_stream(
             );
             carry = total % 4;
             bytes.copy_within(total - carry..total, 0);
+            if hls {
+                // progress.frames never passes expected, so excess <= pcm.len().
+                let excess = (progress.frames + pcm.len() as u64).saturating_sub(expected);
+                pcm.truncate(pcm.len() - excess as usize);
+                padding += excess;
+                if padding > u64::from(KEY_PCM_RATE) / 2 {
+                    return Err(()); // Not the recording that is playing.
+                }
+            }
             if !pcm.is_empty() {
                 progress.push(&pcm, KEY_PCM_RATE, 1).ok_or(())?;
             }
@@ -214,7 +256,13 @@ async fn decode_stream(
     // pipe futures closes the descriptors before the child is reaped.
     let success = tokio::select! {
         result=within(DECODE_LIMIT, async {
-            tokio::try_join!(feed(source,length,input,owner,hash,#[cfg(test)] fixture),read)?;
+            let feed = async {
+                match input {
+                    Some(input) => feed(source,length,input,owner,hash,#[cfg(test)] fixture).await,
+                    None => Ok(()),
+                }
+            };
+            tokio::try_join!(feed,read)?;
             child.wait().await.map_err(|_|()).map(|s|s.success())
         }) => matches!(result, Ok(Ok(true))),
         _=async {
@@ -535,5 +583,121 @@ async fn server_lookahead_uses_one_request_and_rejects_failed_or_incomplete_medi
                 .iter()
                 .all(|b| b.is_some_and(|v| v.rms.is_some_and(|r| r > 0.))));
         }
+    }
+}
+
+/// SoundCloud serves most songs as an HLS playlist with no total size.
+#[cfg(all(test, target_os = "linux"))]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_finite_hls_song_is_read_once_and_a_lost_segment_is_not_a_result() {
+    use crate::native_output::{AudioSourceDecodePolicy, AudioSourceDecoderHint, DecoderSession};
+    let dir = tempfile::tempdir().unwrap();
+    assert!(std::process::Command::new("ffmpeg")
+        .current_dir(dir.path())
+        .args(["-v", "error", "-f", "lavfi", "-i"])
+        .arg("sine=frequency=440:duration=12:sample_rate=44100")
+        .args(["-c:a", "aac", "-f", "hls", "-hls_time", "3"])
+        .args(["-hls_segment_type", "fmp4", "-hls_playlist_type", "vod"])
+        .arg("song.m3u8")
+        .status()
+        .unwrap()
+        .success());
+    let files: Arc<HashMap<String, Vec<u8>>> = Arc::new(
+        std::fs::read_dir(dir.path())
+            .unwrap()
+            .map(|file| file.unwrap())
+            .map(|file| {
+                let name = file.file_name().into_string().unwrap();
+                (name, std::fs::read(file.path()).unwrap())
+            })
+            .collect(),
+    );
+    assert!(files.len() >= 5, "playlist, init and segments");
+    for lost in [None, Some("song1.m4s")] {
+        let seen = Arc::new(Mutex::new(Vec::<String>::new()));
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let (media, log) = (files.clone(), seen.clone());
+        let server = tokio::spawn(async move {
+            while let Ok((mut socket, _)) = listener.accept().await {
+                let mut head = Vec::new();
+                while !head.ends_with(b"\r\n\r\n") {
+                    head.push(socket.read_u8().await.unwrap());
+                }
+                let head = String::from_utf8(head).unwrap();
+                assert!(head.contains("Referer: https://fixture.invalid/"));
+                let name = head.split(' ').nth(1).unwrap().trim_start_matches('/');
+                log.lock().unwrap().push(name.to_owned());
+                let body = media.get(name).filter(|_| lost != Some(name));
+                let (status, body) = body.map_or((404, &[][..]), |body| (200, &body[..]));
+                let head = format!(
+                    "HTTP/1.1 {status} Test\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                    body.len()
+                );
+                socket.write_all(head.as_bytes()).await.unwrap();
+                let _ = socket.write_all(body).await;
+            }
+        });
+        let mut source = AudioSource {
+            input: format!("http://{addr}/song.m3u8"),
+            headers: vec![("Referer".into(), "https://fixture.invalid/".into())],
+            ffmpeg: "ffmpeg".into(),
+            cenc: None,
+            decoder_hint: Some(AudioSourceDecoderHint {
+                mime_type: Some("application/vnd.apple.mpegurl".into()),
+                codec: Some("mp4a.40.2".into()),
+                duration_seconds: Some(12.004),
+                content_length: None,
+                has_video: false,
+                decode_policy: AudioSourceDecodePolicy::Automatic,
+                decoder_fingerprint: None,
+            }),
+        };
+        let slots = Slots::default();
+        slots.register(
+            7,
+            "soundcloud:1",
+            AnalysisResource::Stream {
+                recording_id: "fixture".into(),
+                provider: "soundcloud".into(),
+                source_identity_sha256: stream_source_identity_digest("soundcloud", "1").unwrap(),
+                audio_variant_sha256: None,
+            },
+            12.004,
+            Weak::new(),
+            None,
+        );
+        let job = slots
+            .pending_for_source(7, &source)
+            .expect("a finite HLS song is eligible");
+        assert!(crate::native_output::can_read_ffmpeg_ahead(
+            &source,
+            &DecoderSession::default()
+        ));
+        let worker = start_with(
+            job,
+            Arc::default(),
+            Arc::new(|| (500, 0, 0)),
+            source.clone(),
+            Demand::always(),
+            None,
+        )
+        .unwrap();
+        tokio::task::spawn_blocking(move || worker.join().unwrap())
+            .await
+            .unwrap();
+        server.abort();
+        let complete = slots.preview(7, 12.004).is_some_and(|p| p.complete);
+        assert_eq!(complete, lost.is_none(), "lost {lost:?}");
+        if lost.is_none() {
+            let mut seen = seen.lock().unwrap().clone();
+            seen.sort();
+            let mut every: Vec<_> = files.keys().cloned().collect();
+            every.sort();
+            assert_eq!(seen, every, "one pass over the song");
+        }
+        // Radio: the same playlist type without an end.
+        source.decoder_hint.as_mut().unwrap().duration_seconds = None;
+        assert!(slots.pending_for_source(7, &source).is_none());
     }
 }

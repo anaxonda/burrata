@@ -7957,9 +7957,9 @@ pub fn safe_extractor_format_id(value: Option<&str>) -> Option<String> {
         .filter(|value| {
             !value.is_empty()
                 && value.len() <= 40
-                && value
-                    .bytes()
-                    .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'+' | b'.' | b'-'))
+                && value.bytes().all(|byte| {
+                    byte.is_ascii_alphanumeric() || matches!(byte, b'+' | b'.' | b'-' | b'_')
+                })
         })
         .map(str::to_owned)
 }
@@ -24778,8 +24778,13 @@ echo "$result"
         };
         let hls_audio = preview_audio_from_metadata(
             &migrated_soundcloud,
-            &serde_json::json!({"id":"1998651815","url":"https://playback.media-streaming.soundcloud.cloud/trackid/aac_160k/uuid/playlist.m3u8?token=redacted","ext":"m4a","protocol":"m3u8_native","acodec":"mp4a.40.2","vcodec":"none"})
+            &serde_json::json!({"id":"1998651815","url":"https://playback.media-streaming.soundcloud.cloud/trackid/aac_160k/uuid/playlist.m3u8?token=redacted","ext":"m4a","protocol":"m3u8_native","acodec":"mp4a.40.2","vcodec":"none","format_id":"hls_aac_160k"})
         ).unwrap();
+        // Without it the stream has no audio identity to save an analysis under.
+        assert_eq!(
+            hls_audio.selected_format_id.as_deref(),
+            Some("hls_aac_160k")
+        );
         assert_eq!(hls_audio.mime_type, "application/vnd.apple.mpegurl");
         assert!(preview_audio_from_metadata(
             &migrated_soundcloud,

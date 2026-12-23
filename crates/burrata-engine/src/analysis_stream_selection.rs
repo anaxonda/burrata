@@ -319,12 +319,15 @@ impl SelectedStreamAnalysisJobs {
             || !request.duration_seconds.is_finite()
             || !(8.0..=MAX_TRACK_SECONDS).contains(&request.duration_seconds)
             || !valid_webview_generation(request.webview_generation)
-            || request
-                .audio_variant
-                .as_ref()
-                .is_some_and(|variant| variant.identity_sha256().is_none())
         {
             return Err("Full stream analysis source identity is invalid".into());
+        }
+        if request
+            .audio_variant
+            .as_ref()
+            .is_some_and(|variant| variant.identity_sha256().is_none())
+        {
+            return Err("This stream does not say which audio format it is, so a full analysis could not be saved for it".into());
         }
         let source_duration = request.duration_seconds;
         let playback_provider = request.provider.clone();

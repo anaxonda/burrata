@@ -723,6 +723,10 @@ impl WholeTrackCapture {
         ((seconds + self.expected_duration * 0.001) * f64::from(rate)).ceil() as usize
     }
 
+    pub(crate) fn pcm_bytes(&self) -> usize {
+        (self.lane_samples(KEY_PCM_RATE) + self.lane_samples(BPM_PCM_RATE)) * size_of::<f32>()
+    }
+
     pub(crate) fn budget_pcm(&mut self, limit: usize) -> Option<()> {
         self.claim_pcm(&PCM_USED, limit)
     }
@@ -731,8 +735,7 @@ impl WholeTrackCapture {
         if self.format.is_some() || self.lease.is_some() {
             return None;
         }
-        let bytes =
-            (self.lane_samples(KEY_PCM_RATE) + self.lane_samples(BPM_PCM_RATE)) * size_of::<f32>();
+        let bytes = self.pcm_bytes();
         used.fetch_update(Ordering::Relaxed, Ordering::Relaxed, |n| {
             n.checked_add(bytes)
                 .filter(|sum| *sum <= limit.min(PCM_LIMIT))

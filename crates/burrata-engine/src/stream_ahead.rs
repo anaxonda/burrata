@@ -38,6 +38,8 @@ pub struct Demand {
     #[cfg(test)]
     stall_limit: Option<Duration>,
     #[cfg(test)]
+    pcm_limit: Option<usize>,
+    #[cfg(test)]
     wakes: AtomicU64,
 }
 impl Demand {
@@ -284,12 +286,13 @@ impl Slots {
         // Both queued PCM and the independent reader need this handle.
         // Revoke registration too so snapshots cannot report pending forever.
         if source.cenc.is_some()
-            || source.input.to_ascii_lowercase().contains(".m3u8")
-            || source
-                .decoder_hint
-                .as_ref()
-                .and_then(|hint| hint.mime_type.as_deref())
-                .is_some_and(|mime| mime.to_ascii_lowercase().contains("mpegurl"))
+            || !crate::native_output::is_finite_hls(source)
+                && (source.input.to_ascii_lowercase().contains(".m3u8")
+                    || source
+                        .decoder_hint
+                        .as_ref()
+                        .and_then(|hint| hint.mime_type.as_deref())
+                        .is_some_and(|mime| mime.to_ascii_lowercase().contains("mpegurl")))
         {
             self.0
                 .lock()
@@ -963,6 +966,53 @@ impl Owner {
             .upgrade()
             .is_some_and(|job| job.attempted.fetch_max(level, Ordering::Relaxed).max(level) < BEST)
     }
+    fn pcm_limit(&self) -> usize {
+        #[cfg(test)]
+        if let Some(limit) = self.demand.pcm_limit {
+            return limit;
+        }
+        ahead_pcm_limit()
+    }
+
+    /// Reserve this pass's PCM. Playback also keeps a fallback copy of what was
+    /// heard, for the current song and a prepared next one, from the same
+    /// budget. On a phone two copies of a song over 4:39 do not fit, so give up
+    /// the fallback copies: this pass measures the same song, and sooner.
+    fn admit(&self, capture: &mut WholeTrackCapture) -> Option<()> {
+        let limit = self.pcm_limit();
+        if capture.pcm_bytes() > limit {
+            return None;
+        }
+        if capture.budget_pcm(limit).is_some() {
+            return Some(());
+        }
+        // The next song's copy goes only if this song's own was not enough.
+        for (next_song, patience) in [(false, 1), (true, 20)] {
+            {
+                let job = self.job.upgrade()?;
+                if let Some(manager) = job.manager.upgrade() {
+                    manager.release_fallback(
+                        &job.resource,
+                        next_song.then(|| job.generation.load(Ordering::Relaxed)),
+                    );
+                }
+            }
+            // The owning task frees its copy a moment later, and a song that
+            // just ended keeps its copy until it has been measured.
+            let start = Instant::now();
+            while start.elapsed() < Duration::from_secs(patience) {
+                if !self.wait() {
+                    return None;
+                }
+                if capture.budget_pcm(limit).is_some() {
+                    return Some(());
+                }
+                thread::sleep(POLL);
+            }
+        }
+        None
+    }
+
     fn media_hash(&self) -> Option<sha2::Sha256> {
         let job = self.job.upgrade()?;
         if matches!(&job.resource,AnalysisResource::Stream{provider,..} if matches!(provider.as_str(),"jellyfin"|"subsonic"))
@@ -1058,8 +1108,7 @@ impl<'a> Progress<'a> {
             WholeTrackCapture::new_with_waveform(generation, resource, duration, 0.0)
         }
         .ok()?;
-        capture.budget_pcm(ahead_pcm_limit())?;
-
+        owner.admit(&mut capture)?;
         Some(Self {
             owner,
             lowered,
@@ -2048,5 +2097,70 @@ mod tests {
         settings.analyze_streams_ahead = true;
         store.save_settings(&settings).unwrap();
         assert!(slots.pending(7).is_some());
+    }
+
+    /// A phone allows 64 MiB. Measured there: a 4:33 song got its whole
+    /// waveform, a 5:34 song never did.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_phone_makes_room_for_a_song_of_over_five_minutes() {
+        use burrata_core::models::{Candidate, Track};
+        const PHONE: usize = 64 << 20;
+        let dir = tempfile::tempdir().unwrap();
+        let store = Arc::new(crate::open_test_store(&dir.path().join("library.sqlite")).unwrap());
+        let manager = ObservedAnalysis::new(store);
+        let tap = crate::pcm_tap::PcmTap::new();
+        let play = |generation, id: &str, seconds| {
+            let track = Track {
+                id: id.into(),
+                provider: "youtube".into(),
+                ..Default::default()
+            };
+            let candidate = Candidate {
+                id: track.id.clone(),
+                provider: track.provider.clone(),
+                ..Default::default()
+            };
+            manager.begin(
+                tap.clone(),
+                generation,
+                &track,
+                Some(&candidate),
+                seconds,
+                0.,
+            );
+        };
+        play(7, "youtube:now", 334.);
+        play(8, "youtube:next", 240.);
+        let job = tap.ahead.pending(7).unwrap();
+        let resource = job.upgrade().unwrap().resource.clone();
+        let song = move |seconds| {
+            WholeTrackCapture::new_with_waveform(7, resource.clone(), seconds, 0.).unwrap()
+        };
+        let mut capture = song(334.);
+        assert!(
+            capture.budget_pcm(PHONE).is_none(),
+            "the fallback copies use the memory"
+        );
+        let owner = Owner {
+            job,
+            cancel: Arc::default(),
+            reserve: Arc::new(|| (500, 0, 0)),
+            gate: Default::default(),
+            demand: Arc::new(Demand {
+                always: true,
+                pcm_limit: Some(PHONE),
+                ..Default::default()
+            }),
+        };
+        tokio::task::spawn_blocking(move || {
+            // Too long even alone: nothing is given up for it.
+            let used = pcm_used_bytes();
+            assert!(used >= song(334.).pcm_bytes() + song(240.).pcm_bytes());
+            assert!(owner.admit(&mut song(600.)).is_none());
+            assert!(song(334.).budget_pcm(PHONE).is_none());
+            assert!(owner.admit(&mut capture).is_some(), "no room was made");
+        })
+        .await
+        .unwrap();
     }
 }
