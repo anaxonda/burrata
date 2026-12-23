@@ -62,6 +62,10 @@
   .artist-banner:hover .portrait-tools, .artist-banner:focus-within .portrait-tools { opacity:1; }
   @media (hover:none) { .portrait-tools { opacity:.85; } }
   .original-name { color: var(--muted); }
+  /* A very narrow or very short phone: the round Back button gets its own column instead of lying on the portrait. */
+  @media (max-width: 340px), (max-height: 200px) {
+    :global(.app-shell.phone) .artist-banner:has(> .hero-back) { padding-left: 50px; }
+  }
   .artist-banner {
     position:relative; isolation:isolate; display:flex; align-items:flex-end;
     gap:clamp(12px,2vw,20px); flex:none; min-width:0; min-height:clamp(132px,16vw,198px);

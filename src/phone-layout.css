@@ -1137,7 +1137,7 @@ html:has(.app-shell.phone) { -webkit-text-size-adjust: 100%; text-size-adjust: 1
   .app-shell.phone .track-list-viewport li .row-actions .row-download { display: none; }
 }
 /* Inline play count ("48M plays") rides the subtitle in muted small text instead of taking a column. */
-.app-shell.phone .track-list-viewport li .track-subtitle > .plays-inline { flex: none; color: var(--muted); font-size: 12px; }
+.app-shell.phone .track-list-viewport li .track-subtitle > .plays-inline { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--muted); font-size: 12px; }
 /* Virtualized phone rows are exactly the height the window maths assumes (a taller row made the spacers drift and rows overlap). */
 .app-shell.phone .track-list-viewport.virtualized .shared-track-list > li:not(.virtual-spacer) {
   box-sizing: border-box; height: var(--track-row-height, 56px); max-height: var(--track-row-height, 56px); padding-block: 0; overflow: hidden;
@@ -1305,3 +1305,42 @@ html:has(.app-shell.phone) { -webkit-text-size-adjust: 100%; text-size-adjust: 1
 .app-shell.phone .radio-page .station-page-options { align-self: flex-start; margin-inline-start: auto; }
 .app-shell.phone .radio-page .station-hero .station-page-options { position: absolute; top: 0; right: 0; }
 .app-shell.phone .radio-page .station-hero ~ .radio-now-playing { margin-top: 12px; }
+
+/* ---- Very small windows: a small phone whose browser bars take part of the screen. ---- */
+/* Short portrait Now Playing: the artwork gives way first; the title is one line. */
+@media (orientation: portrait) and (max-height: 480px) {
+  .app-shell.phone.phone-np:not(.np-expanded) { --np-art: max(48px, 100dvh - 332px - var(--sai-top) - var(--sai-bottom)); }
+  .app-shell.phone.phone-np .now-playing-view .artwork-stage { padding-bottom: 4px; }
+  .app-shell.phone.phone-np:not(.np-expanded) > footer.player .player-track-title { display: block; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 17px; }
+}
+/* Short landscape: rows start under the close button and stack downward, so nothing is pushed off the top. */
+@media (orientation: landscape) and (max-height: 340px) {
+  .app-shell.phone.phone-np:not(.np-expanded) > footer.player { align-content: start; row-gap: 2px; overflow-y: auto; overscroll-behavior-y: contain; }
+  .app-shell.phone.phone-np:not(.np-expanded) > footer.player .player-track-title { display: block; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 17px; }
+  .app-shell.phone.phone-np:not(.np-expanded) > footer.player .phone-recording-links { flex-direction: row; gap: 12px; }
+  .app-shell.phone.phone-np:not(.np-expanded) > footer.player .player-transport .play-button { width: 48px; min-width: 48px; }
+}
+/* Landscape with the browser bars showing on a small phone (about 150 px): close, title and tabs on one row, then the
+   seek bar, then the transport. Artwork, artist and album go (Track info has them); an open panel takes the screen. */
+@media (orientation: landscape) and (max-height: 200px) {
+  .app-shell.phone:not(.phone-np) { --phone-mini-height: 48px; }
+  .app-shell.phone:not(.phone-np) > footer.player .player-transport .play-button { width: 44px; height: 44px; min-width: 44px; min-height: 44px; }
+  .app-shell.phone:not(.phone-np) > footer.player .mini-art { width: 32px; height: 32px; }
+  .app-shell.phone.phone-np, .app-shell.phone.phone-np.np-expanded { --np-left: 0px; }
+  .app-shell.phone.phone-np .now-playing-view, .app-shell.phone.phone-np.np-expanded .now-playing-view { visibility: hidden; }
+  .app-shell.phone.phone-np:not(.np-expanded) > footer.player { left: 0; grid-template-rows: 44px 44px auto; row-gap: 0; padding: var(--sai-top) 8px var(--sai-bottom); }
+  .app-shell.phone.phone-np:not(.np-expanded) > footer.player > .now-playing { box-sizing: border-box; padding: 0 220px 0 48px; align-self: center; }
+  .app-shell.phone.phone-np:not(.np-expanded) > footer.player .phone-recording-links { display: none; }
+  .app-shell.phone.phone-np:not(.np-expanded) .phone-np-handle { left: 4px; }
+  .app-shell.phone.phone-np:not(.np-expanded) .phone-player-tabs { inset: var(--sai-top) calc(4px + var(--sai-right)) auto auto; width: 214px; height: 44px; }
+  .app-shell.phone.phone-np.np-expanded > footer.player { display: none; }
+}
+/* Playback error on a short screen: message, Retry, close and Details on one row, scrolling if details are long. */
+@media (max-height: 520px) {
+  .app-shell.phone .notification-stack .player-error { display: flex; flex-wrap: wrap; align-items: center; gap: 0 8px; max-height: max(96px, 100dvh - 180px); overflow-y: auto; padding-block: 2px; }
+  .app-shell.phone .notification-stack .player-error > span { flex: 1 1 100px; min-width: 0; }
+  .app-shell.phone .notification-stack .player-error-actions { flex: none; flex-wrap: nowrap; }
+  .app-shell.phone .notification-stack .player-error-details[open] { flex: 1 0 100%; }
+}
+/* The pinned filter row is part of the page: the page's own background, with no lighter band at its edges. */
+.app-shell.phone > main .sticky-toolbar { background: var(--base); }

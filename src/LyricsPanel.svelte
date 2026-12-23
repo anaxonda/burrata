@@ -554,7 +554,7 @@
     {#if findLyrics && !unidentifiedRadio}<button class="lyrics-other-results dropdown-option" type="button" aria-expanded={candidatesOpen} onclick={() => {if(optionsMenu)optionsMenu.open=false; void showCandidates();}}>Other lyric results</button>{/if}
     {#if lyrics?.match?.artistName}<small class="lyrics-source">Lyrics credit: {lyrics.match.artistName}{#if lyrics.match.albumName} · {lyrics.match.albumName}{/if} · {lyrics.provider === "lrclib" ? "LRCLIB" : lyrics.provider}</small>{/if}
     {#if lyrics?.selectionNotice}<p class="lyrics-status" role="status">{lyrics.selectionNotice}</p>{/if}
-    {#if candidatesOpen}<small class="lyrics-external-source">Other transcriptions: <a href={`https://www.google.com/search?q=${encodeURIComponent(`site:lyricstranslate.com ${track.title} lyrics`)}`} target="_blank" rel="noreferrer">Search LyricsTranslate ↗</a>. Performances and repetitions may differ.</small>{/if}
+    {#if candidatesOpen}<small class="lyrics-external-source">Other transcriptions: <a href={`https://www.google.com/search?q=${encodeURIComponent(`site:lyricstranslate.com ${track.title} lyrics`)}`} target="_blank" rel="noreferrer">Search LyricsTranslate ↗︎</a>. Performances and repetitions may differ.</small>{/if}
         {#if lyrics?.status === "unsynced" && !translation}<button class="lyrics-pair-lines dropdown-option" type="button" aria-pressed={pairAlternatingLines} onclick={() => {pairAlternatingLines = !pairAlternatingLines; sourceTranslationEnabled = ["en","english"].includes(translationLanguage.toLowerCase()); showTranslation = pairAlternatingLines && sourceTranslationEnabled;}}>Source has alternating bilingual lines</button>{/if}
         {#if translationMessage && (translation || !showTranslation)}<p class="lyrics-status" role="status">{translationMessage}</p>{/if}
         {#if translateLyrics && translationEnabled}<button type="button" class="dropdown-option" disabled={translating} title="Use the configured fallback provider and API key for this translation" onclick={()=>{showTranslation=true;void translateLoadedLyrics(true);}}>Retry with fallback</button>{/if}
@@ -615,7 +615,7 @@
         <div class="candidate-sort"><SortMenu label="Sort lyric results" options={LYRIC_SORTS} field={candidateSort} dir="asc" defaultField="match" onchange={field => candidateSort = field as LyricResultSort} />{#if track.durationSeconds}<span>Playing {lyricRuntime(track.durationSeconds)}</span>{/if}</div>
         {#each displayedCandidates as candidate (candidate.id)}
           <article><strong>{candidate.trackName}</strong><p>{candidate.artistName}{#if candidate.albumName} · {candidate.albumName}{/if} · {lyricRuntime(candidate.durationSeconds)}{lyricDurationDifference(candidate.durationSeconds, track.durationSeconds) ? ` · ${lyricDurationDifference(candidate.durationSeconds, track.durationSeconds)}` : ""} · {candidate.hasSynced ? candidate.automaticMatch ? "Timed lyrics" : "Timed source · displayed as plain text" : "Plain lyrics"}</p><small>{candidate.explanation}</small>
-          <div><button type="button" disabled={candidatesBusy} onclick={() => void selectCandidate(candidate.id)}>Show these lyrics</button> <a href={candidate.sourceUrl} target="_blank" rel="noreferrer">LRCLIB source ↗</a></div></article>
+          <div><button type="button" disabled={candidatesBusy} onclick={() => void selectCandidate(candidate.id)}>Show these lyrics</button> <a href={candidate.sourceUrl} target="_blank" rel="noreferrer">LRCLIB source ↗︎</a></div></article>
         {/each}
       </div>
     {/if}

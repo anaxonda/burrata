@@ -1,6 +1,6 @@
 <script lang="ts">
   // The one card for artists, composers, playlists, radio stations and search results. Grid layout is the quiet card
-  // (cover or avatar, two-line title, one-line subtitle, one muted meta line, no button row; hover and focus show ▶ and
+  // (cover or avatar, two-line title, one-line subtitle, one muted meta line, no button row; hover and focus show ▶︎ and
   // ⋯ on the cover). List layout is the shared ListRow. Click or tap opens, right click or long press opens the menu.
   // "Detailed cards" (gridCardPrefs) swaps the muted line for the verbose `detail` text.
   import type { Snippet } from "svelte";
@@ -27,7 +27,7 @@
     sourceBadge?: string;
     label?: string;
     menuLabel?: string;
-    /** Accessible name of the cover ▶ button; ▶ is drawn only when `onPlay` is set. */
+    /** Accessible name of the cover ▶︎ button; ▶︎ is drawn only when `onPlay` is set. */
     playLabel?: string;
     onOpen: () => void;
     onPlay?: () => void;

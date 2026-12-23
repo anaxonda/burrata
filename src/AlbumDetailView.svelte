@@ -54,7 +54,7 @@
   type SharedTrackListProps = Omit<ComponentProps<typeof TrackList>, "presentation">;
   let {
     metadata, artworkLookup, albumTracks, resolveAlbumTracks, actionTrackCount = albumTracks.length, ownershipTotal = actionTrackCount, ownershipRelease, analysisScopeComplete = true, analysisUnavailableReason = "Album loudness needs the complete album track list.", analysisIdentity, loading = false, ownsScroll = true, onArtistClick,
-    onPlayAlbum, onQueueAlbum, playAlbumLabel = "▶ Play album", queueAlbumLabel = "＋ Queue album", onDownloadAlbum, downloadAlbumLabel = "Download album", onSearchAlbumSoulseek, onSearchAlbumYouTube, soulseekSearchAvailable = false,
+    onPlayAlbum, onQueueAlbum, playAlbumLabel = "▶︎ Play album", queueAlbumLabel = "＋ Queue album", onDownloadAlbum, downloadAlbumLabel = "Download album", onSearchAlbumSoulseek, onSearchAlbumYouTube, soulseekSearchAvailable = false,
     onAddAlbumToPlaylist, onSaveAlbum, saveAlbumLabel = "Save album", saving = false,
     trackListProps,
     filterValue = "", onFilterChange, sortValue = "sourceOrder", sortOptions = [], onSortChange, mobileListActions, mobileBack,
@@ -351,7 +351,7 @@
   <AlbumHeader back={mobileBack} title={metadata.title} artists={metadata.artistNames?.length ? metadata.artistNames : metadata.artist ? [metadata.artist] : []} onArtist={onArtistClick}
     meta={[metadata.year, metadata.scopeLabel, ownership.label(analysisIdentity)]}
     artworkUrl={headerArtwork} artworkFallback={musicBrainzCover(metadata.sourceUrl)} artworkLookup={headerLookup} ariaLabel="Album overview" oncontextmenu={openAlbumContextMenu}
-    disabled={actionTrackCount < 1 || loading} playTitle={playAlbumLabel.replace(/^▶\s*/, "")} onPlay={() => void playAlbum()} onShuffle={() => void shuffleAlbum()}
+    disabled={actionTrackCount < 1 || loading} playTitle={playAlbumLabel.replace(/^▶︎\s*/, "")} onPlay={() => void playAlbum()} onShuffle={() => void shuffleAlbum()}
     onSave={saveAlbum ? () => void runAlbumCallback("Could not save album", items => onSaveAlbum?.(items)) : undefined} saveLabel={saveAlbumLabel === "Save album" ? "Save album to library" : saveAlbumLabel} saving={saving}
     moreLabel={`More album actions for ${metadata.title}`} moreExpanded={albumMenuOpen} onMore={openAlbumMenu}>
     {#snippet extra()}

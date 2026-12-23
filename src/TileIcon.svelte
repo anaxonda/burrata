@@ -1,7 +1,8 @@
 <script lang="ts">
   /** A tile icon drawn as an SVG, so it is centred and never clipped whatever font the system falls back to. */
   let { glyph, size = "1.15em" }: { glyph: string; size?: string } = $props();
-  const kind = $derived(glyph.trim() === "♥" ? "heart" : glyph.trim() === "◷" ? "history" : glyph.trim() === "▤" ? "list" : "");
+  const mark = $derived(glyph.replace("\ufe0e", "").trim());
+  const kind = $derived(mark === "♥" ? "heart" : mark === "◷" ? "history" : mark === "▤" ? "list" : "");
 </script>
 {#if kind}
   <svg class="tile-icon" viewBox="0 0 24 24" width={size} height={size} aria-hidden="true" focusable="false" fill="currentColor" stroke="none">

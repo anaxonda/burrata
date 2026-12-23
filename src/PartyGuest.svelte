@@ -1,4 +1,5 @@
 <script lang="ts">
+  import TransportIcon from "./TransportIcon.svelte";
   import "./guest-tokens.css";
   import { playable } from "./lib/api";
   import QueueRow from "./QueueRow.svelte";
@@ -213,7 +214,7 @@
         <strong class="line">{playing.track.title}</strong><small class="line">{playing.track.artist ?? ""}</small>
       </button>
       {#if skip && skip.mode !== "off"}
-        <button type="button" class="mini-skip" aria-label={skip.mode === "direct" ? "Skip" : "Vote to skip"} disabled={busy || (skip.mode === "vote" && you?.votedToSkip)} onclick={() => void voteSkip()}>⏭</button>
+        <button type="button" class="mini-skip" aria-label={skip.mode === "direct" ? "Skip" : "Vote to skip"} disabled={busy || (skip.mode === "vote" && you?.votedToSkip)} onclick={() => void voteSkip()}><TransportIcon name="next" /></button>
       {/if}
     </div>
   {/if}

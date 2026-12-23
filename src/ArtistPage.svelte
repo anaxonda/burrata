@@ -2303,7 +2303,7 @@ import { compareTrackText } from "./lib/track-sort";
         <div class="error-actions">
           <button class="secondary" type="button" onclick={() => void openArtist(selectedArtist!, catalogTrackQuery, false)}>Retry</button>
           {#if selectedArtist.sourceUrl || artistCatalogUrl(selectedArtist.artist)}
-            <a class="secondary" href={selectedArtist.sourceUrl || artistCatalogUrl(selectedArtist.artist)} target="_blank" rel="noreferrer">Open in browser ↗</a>
+            <a class="secondary" href={selectedArtist.sourceUrl || artistCatalogUrl(selectedArtist.artist)} target="_blank" rel="noreferrer">Open in browser ↗︎</a>
           {/if}
         </div>
       {/if}
@@ -2315,7 +2315,7 @@ import { compareTrackText } from "./lib/track-sort";
   {#if overrideError && hostFeatures}<p role="status">Artist source changes are unavailable.</p>{/if}
   {#if bandcampTrackOrigin?.label}
     <a class="secondary" href={bandcampTrackOrigin.url} target="_blank" rel="noreferrer">
-      Label · {bandcampTrackOrigin.name} ↗
+      Label · {bandcampTrackOrigin.name} ↗︎
     </a>
   {/if}
   {#if onRetrySpotifyArtist && !spotifyLinkResolved}
@@ -2373,7 +2373,7 @@ import { compareTrackText } from "./lib/track-sort";
           <details class="artist-provider-menu" use:dismissDetails><summary aria-label={`More actions for ${selectedArtist.name}`}><MenuIcon name="more" /></summary><div class="release-menu-content">
             {#if bandcampTrackOrigin && !bandcampTrackOrigin.label}
               <p class="provider-menu-heading">Track source</p>
-              <a class="provider-menu-main" href={bandcampTrackOrigin.url} target="_blank" rel="noreferrer">Bandcamp · {bandcampTrackOrigin.name} ↗</a>
+              <a class="provider-menu-main" href={bandcampTrackOrigin.url} target="_blank" rel="noreferrer">Bandcamp · {bandcampTrackOrigin.name} ↗︎</a>
             {/if}
             {#if mobileBack}<button type="button" data-testid="artist-page-options" onclick={requestPageOptions}>Page options…</button>{/if}
             {#if !bandcampLabel && hostFeatures}<button type="button" data-testid="artist-note-action" onclick={editArtistNote}>{artistHasNote ? "Edit artist note" : "Add artist note"}</button>{/if}
@@ -2433,7 +2433,7 @@ import { compareTrackText } from "./lib/track-sort";
         </button>
       {/snippet}
       {#snippet bioSection()}
-        {#if shownProfile?.biography}<section class="artist-biography" aria-label="Artist biography"><h3>Biography {#if shownProfile.biographySource}<small>· {shownProfile.biographySource}</small>{/if}{#if biographyChoices.options.length > 1 && biographyChoices.selected}<select class="quiet-source-select" aria-label="Biography source" value={biographyChoices.selected.source} onchange={(event) => chooseSource("biography", event.currentTarget.value)}>{#each biographyChoices.options as option (option.source)}<option value={option.source}>{artistSourceLabel(option.source)}</option>{/each}</select>{/if}{#if wikipediaPage}<a class="wikipedia-link" href={wikipediaPage} target="_blank" rel="noopener noreferrer">Wikipedia ↗</a>{/if}</h3>{#if profile?.aliases.length}<p class="alias-line">Also known as {profile.aliases.join(" · ")}</p>{/if}
+        {#if shownProfile?.biography}<section class="artist-biography" aria-label="Artist biography"><h3>Biography {#if shownProfile.biographySource}<small>· {shownProfile.biographySource}</small>{/if}{#if biographyChoices.options.length > 1 && biographyChoices.selected}<select class="quiet-source-select" aria-label="Biography source" value={biographyChoices.selected.source} onchange={(event) => chooseSource("biography", event.currentTarget.value)}>{#each biographyChoices.options as option (option.source)}<option value={option.source}>{artistSourceLabel(option.source)}</option>{/each}</select>{/if}{#if wikipediaPage}<a class="wikipedia-link" href={wikipediaPage} target="_blank" rel="noopener noreferrer">Wikipedia ↗︎</a>{/if}</h3>{#if profile?.aliases.length}<p class="alias-line">Also known as {profile.aliases.join(" · ")}</p>{/if}
           <p class="bio" bind:this={bioElement} class:preview={!bioExpanded}
             style:overflow={bioExpanded ? "visible" : "clip"}
             style:max-height="none">{#each biographySegments(shownProfile.biography, shownProfile.biographySource, mergeBiographyEntities(shownProfile.biographyEntities, resolvedBiography && resolvedBiography.id === biographyResolution ? resolvedBiography.names : null)) as segment}{#if segment.url}<a href={segment.url} class:unresolved={segment.unnamed}
@@ -2533,16 +2533,16 @@ import { compareTrackText } from "./lib/track-sort";
         <div class="overview-grid">
           <article><h3>Genres and tags by source</h3>{#if sourceTags.length}<ul class="source-tags">{#each sourceTags as tag (tag.provider + tag.name)}<li><span>{tag.name}</span><small>{tag.kinds.join(", ")} · {providerLabel(tag.provider)}</small></li>{/each}</ul>{:else}<p>No source tags available.</p>{/if}</article>
           <article><h3>Aliases</h3><p>{profile.aliases.join(" · ") || "No aliases listed."}</p></article>
-          <article><h3>Provider coverage</h3><ul class="source-coverage">{#each profile.sourceCoverage ?? [] as coverage (coverage.provider)}<li><strong>{providerLabel(coverage.provider)}</strong><span>{coverageLabel(coverage.status)}</span>{#if coverage.status !== "unavailable" && coverage.status !== "partial"}<small>{coverage.detail}</small>{/if}{#if coverage.sourceUrl}<a href={coverage.sourceUrl} target="_blank" rel="noreferrer">Source ↗</a>{/if}</li>{/each}</ul></article>
+          <article><h3>Provider coverage</h3><ul class="source-coverage">{#each profile.sourceCoverage ?? [] as coverage (coverage.provider)}<li><strong>{providerLabel(coverage.provider)}</strong><span>{coverageLabel(coverage.status)}</span>{#if coverage.status !== "unavailable" && coverage.status !== "partial"}<small>{coverage.detail}</small>{/if}{#if coverage.sourceUrl}<a href={coverage.sourceUrl} target="_blank" rel="noreferrer">Source ↗︎</a>{/if}</li>{/each}</ul></article>
         </div>
-        {#if externalLinks.length}<div class="links">{#each externalLinks as link}<a href={link.url} target="_blank" rel="noreferrer">{link.label} ↗</a>{/each}</div>{/if}
+        {#if externalLinks.length}<div class="links">{#each externalLinks as link}<a href={link.url} target="_blank" rel="noreferrer">{link.label} ↗︎</a>{/each}</div>{/if}
         </details>
       {:else}<p class="muted">Loading artist profile…</p>{/if}
     {:else if section === "releases"}
       {#snippet releaseSourceStatus()}
         {#if releaseCoverage.length || primaryReleaseRetry || linkedReleaseRetries.length || retryingReleases}
         <details class="catalog-provider-details">
-          <summary class="secondary" aria-label="Catalog source status" title="Catalog source status"><MenuIcon name="more" /></summary>
+          <summary aria-label="Catalog source status">Catalog source status</summary>
           {#if primaryReleaseRetry || linkedReleaseRetries.length || retryingReleases}
             <button type="button" disabled={busy || retryingReleases} onclick={() => void retryFailedReleases()}>{retryingReleases ? "Retrying…" : "Retry"}</button>
           {/if}
@@ -2747,7 +2747,7 @@ import { compareTrackText } from "./lib/track-sort";
       {#if review.recordingCandidates.length}<h4>Choose a recording identity</h4>{#each review.recordingCandidates as candidate (candidate.recording.id)}
         <article class="candidate"><span>{candidate.title} — {candidate.artist} · score {Math.round(candidate.score)}</span><button disabled={!activeTrack || busy} onclick={async () => { if (!activeTrack) return; busy = true; try { review = await resolveRecordingMetadata(activeTrack, null, candidate.recording); selectedFields = []; } catch (cause) { error = message(cause); } finally { busy = false; } }}>Select recording</button>
       </article>{/each}{/if}
-      {#each review.fields as field (field.key)}<label class="field"><input type="checkbox" checked={selectedFields.includes(field.key as MetadataFieldKey)} onchange={(event) => toggleField(field.key as MetadataFieldKey, event.currentTarget.checked)} /><span><strong>{field.key}</strong><span>{field.value ?? "(empty)"}</span><small><a href={field.sourceUrl} target="_blank" rel="noreferrer">{field.source} ↗</a>{#if field.note} · {field.note}{/if}</small></span></label>{/each}
+      {#each review.fields as field (field.key)}<label class="field"><input type="checkbox" checked={selectedFields.includes(field.key as MetadataFieldKey)} onchange={(event) => toggleField(field.key as MetadataFieldKey, event.currentTarget.checked)} /><span><strong>{field.key}</strong><span>{field.value ?? "(empty)"}</span><small><a href={field.sourceUrl} target="_blank" rel="noreferrer">{field.source} ↗︎</a>{#if field.note} · {field.note}{/if}</small></span></label>{/each}
       {#if review.credits.length}<h4>Credits (source roles retained)</h4><p>{review.credits.map((credit) => `${credit.name} — ${credit.role}`).join(" · ")}</p>{/if}
       <button class="primary" onclick={() => void applyReview()} disabled={busy || !selectedFields.length || !activeTrack}>Apply selected fields</button>
       <button class="secondary" onclick={() => { review = null; }}>Dismiss</button>
