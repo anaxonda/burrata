@@ -672,7 +672,7 @@ pub fn lan_sans(
 /// Prefer a physical LAN. Legacy headless and Android installations may
 /// have only a container or tunnel route.
 pub fn primary_lan_ip() -> Option<IpAddr> {
-    if let Some(ip) = crate::lan::physical() {
+    if let Some(ip) = crate::lan::physical(None) {
         return Some(ip);
     }
     let socket = std::net::UdpSocket::bind("0.0.0.0:0").ok()?;

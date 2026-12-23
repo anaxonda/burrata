@@ -374,7 +374,14 @@ impl Jobs {
                     && *mode == req.mode
                     && grid.is_some())
             {
-                return Ok(json!({"done":true,"beatGrid":grid}));
+                let answer = json!({"done":true,"beatGrid":grid});
+                if s.views
+                    .get(&device)
+                    .is_some_and(|v| v.client == req.client_id)
+                {
+                    s.views.remove(&device);
+                }
+                return Ok(answer);
             }
         }
         let song = offer.song.clone();
@@ -382,6 +389,13 @@ impl Jobs {
         let waiting = matches!(song.source, Source::Stream { .. })
             && audio.is_none()
             && offer.checked == Some(req.mode);
+        // A second tab waits for the first one instead of cancelling its analysis.
+        if s.views
+            .get(&device)
+            .is_some_and(|v| v.client != req.client_id)
+        {
+            return Ok(json!({"done":false}));
+        }
         s.views.insert(
             device.clone(),
             Lease {
@@ -753,9 +767,23 @@ mod tests {
                 .active("owner", &request(id, Mode::Light))
         };
         assert!(active());
+        // A second tab waits; it takes over once the first one is gone.
+        let second = Uuid::new_v4();
+        assert_eq!(
+            poll("owner", second, Mode::Light).unwrap(),
+            json!({"done":false})
+        );
+        assert!(active());
         poll("owner", id, Mode::Off).unwrap();
         assert!(!active());
-        for _ in 0..59 {
+        poll("owner", second, Mode::Light).unwrap();
+        assert!(jobs
+            .state
+            .lock()
+            .unwrap()
+            .active("owner", &request(second, Mode::Light)));
+        poll("owner", second, Mode::Off).unwrap();
+        for _ in 0..57 {
             poll("owner", id, Mode::Light).unwrap();
         }
         assert_eq!(

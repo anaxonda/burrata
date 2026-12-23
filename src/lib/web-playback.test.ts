@@ -395,6 +395,22 @@ describe("WebPlaybackBackend", () => {
     expect(backend.snapshot()).toMatchObject({ status: "failed", playerMessage: "This track has no playable source." });
   });
 
+  it("asks again when the host is busy looking up other songs", async () => {
+    vi.useFakeTimers();
+    try {
+      const { backend, signStream } = setup();
+      const ready = await signStream("a");
+      signStream.mockClear();
+      signStream.mockResolvedValueOnce({ url: "/v1/stream/a?sig=s", downloadUrl: "/d/a", expiresInSeconds: 3600, probeError: { status: 503 } } as never);
+      signStream.mockResolvedValue(ready as never);
+      const playing = backend.command({ action: "play", tracks: [track("a")], index: 0 });
+      await vi.advanceTimersByTimeAsync(BUSY_RETRY_MS);
+      await playing;
+      expect(signStream.mock.calls.length).toBeGreaterThan(1);
+      expect(backend.snapshot().status).not.toBe("failed");
+    } finally { vi.useRealTimers(); }
+  });
+
   it("plays the shuffle track it preloaded", async () => {
     const { backend, signStream } = setup();
     const tracks = Array.from({ length: 30 }, (_, i) => track(`t${i}`));

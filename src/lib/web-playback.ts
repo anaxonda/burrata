@@ -92,6 +92,7 @@ export function watchWebBeats(key: string, mode: "light" | "balanced" | "accurat
   let timer: ReturnType<typeof setTimeout> | undefined;
   let clientId = "";
   let done = false;
+  let failures = 0;
   function stop() {
     clearTimeout(timer);
     if (clientId && !done) void send!({ key, clientId, mode: "off" }).catch(() => {});
@@ -100,6 +101,9 @@ export function watchWebBeats(key: string, mode: "light" | "balanced" | "accurat
   async function poll(id: string) {
     const result = await send!({ key, clientId: id, mode }).catch(() => null);
     if (id !== clientId) return;
+    failures = result ? 0 : failures + 1;
+    // An expired ticket stays refused until the song is loaded again.
+    if (failures >= 5) return;
     if (result?.done) {
       done = true;
       receive(result);
@@ -711,6 +715,7 @@ export class WebPlaybackBackend implements PlaybackBackend {
   }
 
   private refusalMessage(status: number): string {
+    if (status === 503) return HOST_BUSY_TEXT;
     return status === 404 ? "This track has no playable source." : `The server could not stream this track (HTTP ${status}).`;
   }
 
@@ -737,8 +742,14 @@ export class WebPlaybackBackend implements PlaybackBackend {
     slot.offset = 0;
     const loading = (async () => {
       try {
-        const urls = await this.urlsFor(track);
+        let urls = await this.urlsFor(track);
         if (slot.entryId !== entryId) return false;
+        for (let tries = 0; urls.probeError?.status === 503 && tries < BUSY_RETRIES; tries++) {
+          await new Promise((resolve) => setTimeout(resolve, BUSY_RETRY_MS));
+          if (slot.entryId !== entryId || this.disposed) return false;
+          urls = await this.urlsFor(track);
+          if (slot.entryId !== entryId) return false;
+        }
         if (urls.probeError) throw new Error(this.refusalMessage(urls.probeError.status));
         slot.baseUrl = urls.url;
         slot.info = urls.info

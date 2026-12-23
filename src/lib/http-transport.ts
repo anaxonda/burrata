@@ -266,7 +266,7 @@ export class HttpTransport implements Transport {
         return (await this.playback.command(playback)) as T;
       }
       if (command === "get_playback_snapshot") return this.playback.snapshot() as T;
-      if (command === "get_live_playback_estimates") return null as T;
+      if (command === "get_live_playback_estimates" && !this.playback.usesDaemonPlayback) return null as T;
     }
     if (this.playback?.usesDaemonPlayback && args.visibleTrack) {
       args = { ...args, visibleTrack: undefined };

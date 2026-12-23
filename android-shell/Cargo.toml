@@ -1,6 +1,6 @@
 [package]
 name = "burrata-android"
-version = "0.1.67"
+version = "0.1.68"
 description = "Burrata Android shell (Tauri 2 mobile): standalone on-device app, A1b diagnostics"
 edition = "2021"
 license = "GPL-3.0-or-later"

@@ -7,6 +7,7 @@ use std::{
 
 const WINDOW: Duration = Duration::from_secs(10);
 const MAX_ACTIVE: usize = 8;
+const MAX_WAITING: usize = 8;
 const MAX_IDS: usize = 1024;
 
 struct Usage {
@@ -14,6 +15,7 @@ struct Usage {
     calls: usize,
     network: usize,
     active: Arc<()>,
+    waiting: Arc<()>,
 }
 
 #[derive(Default)]
@@ -52,8 +54,13 @@ impl Budgets {
 
     // Bound queued requests as well as work in flight. Dropping a request releases its slot.
     pub(super) async fn acquire(&self, id: &str, network: bool) -> Option<Slot> {
+        if let Some(slot) = self.admit(id, network, Instant::now()) {
+            return Some(slot);
+        }
         let queued = self.waiting.clone();
-        if Arc::strong_count(&queued) > 65 {
+        let own = self.guests.lock().ok()?.get(id)?.waiting.clone();
+        // Each count includes the stored reference. One guest cannot fill the shared queue.
+        if Arc::strong_count(&queued) > 65 || Arc::strong_count(&own) > MAX_WAITING + 1 {
             return None;
         }
         let deadline = Instant::now() + Duration::from_millis(750);
@@ -92,6 +99,7 @@ impl Budgets {
             calls: 0,
             network: 0,
             active: Arc::new(()),
+            waiting: Arc::new(()),
         });
         if now.duration_since(u.start) >= WINDOW {
             u.start = now;
@@ -161,5 +169,26 @@ mod tests {
         assert!(b.admit("one", false, t + WINDOW * 2).is_none());
         held.pop();
         b.admit("one", false, t + WINDOW * 2).unwrap();
+    }
+
+    #[tokio::test]
+    async fn one_guest_cannot_fill_the_waiting_queue() {
+        let budgets = Arc::new(Budgets::default());
+        let held: Vec<_> = (0..MAX_ACTIVE)
+            .map(|_| budgets.admit("busy", false, Instant::now()).unwrap())
+            .collect();
+        let waiters: Vec<_> = (0..100)
+            .map(|_| {
+                let budgets = budgets.clone();
+                tokio::spawn(async move { budgets.acquire("busy", false).await.is_some() })
+            })
+            .collect();
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        assert!(Arc::strong_count(&budgets.waiting) <= MAX_WAITING + 1);
+        assert!(budgets.acquire("other", false).await.is_some());
+        for waiter in waiters {
+            assert!(!waiter.await.unwrap());
+        }
+        drop(held);
     }
 }

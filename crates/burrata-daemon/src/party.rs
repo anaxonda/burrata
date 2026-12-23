@@ -1706,6 +1706,16 @@ impl Party {
             active.adding = Some((track_id.clone(), before.iter().cloned().collect()));
             name
         };
+        // Cleared on every way out, also when the request is dropped midway.
+        struct Adding<'a>(&'a Party);
+        impl Drop for Adding<'_> {
+            fn drop(&mut self) {
+                if let Some(active) = self.0.lock().as_mut() {
+                    active.adding = None;
+                }
+            }
+        }
+        let adding = Adding(self);
         let was_idle = before.is_empty() || status == "idle";
         let receipt = frontend
             .queue_tracks(
@@ -1727,7 +1737,6 @@ impl Party {
                         name: name.clone(),
                     },
                 );
-                active.adding = None;
                 if let Some(guest) = active.guests.get_mut(&device.id) {
                     guest.last_add = Some(Instant::now());
                     guest.adds += 1;
@@ -1750,6 +1759,7 @@ impl Party {
                 }
             }
         }
+        drop(adding);
         if settings.auto_start && was_idle && before.is_empty() {
             let _ = playback.execute(json!({"action": "resume"})).await;
         }

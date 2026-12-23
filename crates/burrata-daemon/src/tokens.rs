@@ -767,11 +767,14 @@ impl TokenStore {
             enabled.then_some(GuestRestart { entry }),
         );
         let old_policy = std::mem::replace(&mut state.file.guest_policy, policy);
-        if let Err(error) = self.persist(&mut state) {
+        let saved = self.persist(&mut state);
+        // Closing takes effect now even if the file cannot be written; the caller still gets the error.
+        if saved.is_err() && !close {
             state.file.guest_restart = old;
             state.file.guest_policy = old_policy;
-            return Err(error);
+            return saved;
         }
+        state.revocation_pending |= saved.is_err(); // written again later
         // A policy-only update must leave independently invited guests alone.
         if !close && !reopen {
             return Ok(());
@@ -786,7 +789,7 @@ impl TokenStore {
             }
         }
         self.revoked.send_modify(|g| *g += 1);
-        Ok(())
+        saved
     }
 
     /// A live listening guest can carry explicit switches or the legacy policy.

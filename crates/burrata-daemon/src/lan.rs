@@ -152,13 +152,25 @@ fn select(interfaces: &[Interface]) -> Option<IpAddr> {
         .map(|i| i.ip.into())
 }
 
-pub(crate) fn physical() -> Option<IpAddr> {
+fn keep_or_select(interfaces: &[Interface], bound: Option<IpAddr>) -> Option<IpAddr> {
+    let current: Vec<_> = interfaces
+        .iter()
+        .filter(|i| Some(IpAddr::from(i.ip)) == bound)
+        .cloned()
+        .collect();
+    select(&current).or_else(|| select(interfaces))
+}
+
+/// The address to share on. `bound` stays the answer while an eligible interface
+/// still has it, so plugging in a cable does not restart a running server.
+pub(crate) fn physical(bound: Option<IpAddr>) -> Option<IpAddr> {
     #[cfg(any(target_os = "linux", target_os = "macos", windows))]
     {
-        select(&interfaces())
+        keep_or_select(&interfaces(), bound)
     }
     #[cfg(not(any(target_os = "linux", target_os = "macos", windows)))]
     {
+        let _ = bound;
         None
     }
 }
@@ -351,6 +363,24 @@ mod tests {
             gateway_metric: None,
         }
     }
+    #[test]
+    fn a_valid_binding_is_kept() {
+        let mut wifi = nic("wifi", 8);
+        wifi.gateway_metric = Some(600);
+        let mut cable = nic("eth", 9);
+        cable.gateway_metric = Some(100);
+        let bound = Some(IpAddr::from(wifi.ip));
+        let both = [wifi.clone(), cable.clone()];
+        assert_eq!(select(&both), Some(cable.ip.into()));
+        assert_eq!(keep_or_select(&both, bound), bound);
+        assert_eq!(keep_or_select(&both, None), Some(cable.ip.into()));
+        wifi.up = false;
+        assert_eq!(
+            keep_or_select(&[wifi, cable.clone()], bound),
+            Some(cable.ip.into())
+        );
+    }
+
     #[test]
     fn lan_selection() {
         let wifi = nic("wifi", 8);

@@ -59,7 +59,12 @@ pub fn desktop_lan_unavailable() -> &'static str {
 
 /// Desktop auto-binding must never migrate to a VPN when Wi-Fi drops.
 pub fn desktop_lan_ip() -> Option<IpAddr> {
-    crate::lan::physical()
+    crate::lan::physical(None)
+}
+
+/// Like [`desktop_lan_ip`], but keeps `bound` while this computer still has it.
+pub fn desktop_lan_ip_keeping(bound: Option<IpAddr>) -> Option<IpAddr> {
+    crate::lan::physical(bound)
 }
 
 pub(crate) fn party_lan_ip(ip: Option<IpAddr>) -> Option<IpAddr> {

@@ -595,6 +595,19 @@ fn unavailable() -> PlanError {
     resolution_error(false, FailureCategory::Unknown, &[])
 }
 
+/// Too many online songs are being looked up at once. Unlike a missing source, this is worth a retry.
+fn busy() -> PlanError {
+    let mut response = error(
+        StatusCode::SERVICE_UNAVAILABLE,
+        "BUSY",
+        "The server is busy. Try again in a moment.",
+    );
+    response
+        .headers_mut()
+        .insert(header::RETRY_AFTER, HeaderValue::from_static("5"));
+    PlanError(response)
+}
+
 fn resolution_error(
     owner: bool,
     reason: FailureCategory,
@@ -1057,9 +1070,9 @@ async fn plan_uncached(
     static PUBLIC_SLOTS: Semaphore = Semaphore::const_new(4);
     let _permit = if public_only {
         Some(
-            tokio::time::timeout(Duration::from_secs(3), PUBLIC_SLOTS.acquire())
+            tokio::time::timeout(Duration::from_secs(10), PUBLIC_SLOTS.acquire())
                 .await
-                .map_err(|_| unavailable())?
+                .map_err(|_| busy())?
                 .map_err(|_| unavailable())?,
         )
     } else {

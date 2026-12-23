@@ -248,6 +248,7 @@ impl NetworkShare {
 
         // One task for the app lifetime. A VPN route change alone leaves the
         // LAN snapshot intact, preserving open connections and invitations.
+        let mut moved = Moved::default();
         loop {
             tokio::time::sleep(Duration::from_secs(15)).await;
             let mut transition = self.transition.lock().await;
@@ -263,15 +264,21 @@ impl NetworkShare {
             {
                 continue;
             }
-            let Ok(lan) = tokio::task::spawn_blocking(visibility::desktop_lan_ip).await else {
-                continue;
-            };
             let bound = self
                 .host
                 .lock()
                 .await
                 .as_ref()
                 .and_then(EmbeddedHost::lan_ip);
+            let Ok(lan) =
+                tokio::task::spawn_blocking(move || visibility::desktop_lan_ip_keeping(bound))
+                    .await
+            else {
+                continue;
+            };
+            if !moved.settled(bound, lan) {
+                continue;
+            }
             transition.refresh(self, &config, bound, lan).await;
         }
     }
@@ -465,6 +472,26 @@ impl NetworkShare {
             ttl: ttl_seconds.map(Duration::from_secs),
             network_wide,
         })
+    }
+}
+
+/// Restarting the server ends a party and closes guest sharing, so a lost address
+/// (Wi-Fi reconnecting, waking up) has to be missing on three checks in a row.
+#[derive(Default)]
+struct Moved(u8);
+
+impl Moved {
+    fn settled(&mut self, bound: Option<IpAddr>, lan: Option<IpAddr>) -> bool {
+        if bound.is_none() || bound == lan {
+            self.0 = 0;
+            return true;
+        }
+        self.0 += 1;
+        if self.0 < 3 {
+            return false;
+        }
+        self.0 = 0;
+        true
     }
 }
 
@@ -1191,5 +1218,17 @@ mod persistence_tests {
             serde_json::from_str(r#"{"enabled":true,"port":8443,"acknowledged":true}"#).unwrap();
         assert!(config.enabled && config.port == 8443 && config.acknowledged);
         assert!(!config.port_chosen && config.plain_http && config.plain_port == 8788);
+    }
+
+    #[test]
+    fn a_short_drop_does_not_restart_sharing() {
+        let a = Some(IpAddr::from([192, 168, 1, 2]));
+        let b = Some(IpAddr::from([192, 168, 1, 3]));
+        let mut moved = Moved::default();
+        assert!(moved.settled(None, a), "nothing is running: start at once");
+        assert!(!moved.settled(a, None) && !moved.settled(a, None));
+        assert!(moved.settled(a, a), "the address came back");
+        assert!(!moved.settled(a, b) && !moved.settled(a, None));
+        assert!(moved.settled(a, b));
     }
 }

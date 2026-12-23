@@ -1,5 +1,7 @@
 // @ts-expect-error The app's TypeScript config carries no Node types; this runs in Node.
 import { execFileSync } from "node:child_process";
+// @ts-expect-error See above.
+import { readFileSync } from "node:fs";
 import { defineConfig } from "vitest/config";
 import { svelte } from "@sveltejs/vite-plugin-svelte";
 import { expandBreakpointTokens } from "./src/lib/breakpoints";
@@ -25,9 +27,17 @@ const buildId = (() => {
     return "unknown";
   }
 })();
+// Licences that must travel with every copy: this build is inside the desktop app, the server package and the APK.
+const thirdPartyNotices = {
+  name: "burrata-third-party-notices",
+  apply: "build" as const,
+  generateBundle(this: { emitFile: (file: { type: "asset"; fileName: string; source: string }) => string }) {
+    this.emitFile({ type: "asset", fileName: "THIRD_PARTY_NOTICES.md", source: readFileSync("scripts/release/THIRD_PARTY_NOTICES.md", "utf8") });
+  },
+};
 export default defineConfig({
   define: { __BURRATA_BUILD_ID__: JSON.stringify(buildId) },
-  plugins: [svelte()],
+  plugins: [svelte(), thirdPartyNotices],
   css: { postcss: { plugins: [breakpointTokens] } },
   test: { include: ["src/**/*.test.ts"], setupFiles: ["src/test-setup.ts"] },
   cacheDir: runtimeEnv?.BURRATA_VITE_CACHE_DIR ?? ".cache/vite",
