@@ -101,7 +101,7 @@ fn cases() -> Vec<Case> {
         case!("apply_selected_analysis" => Track),
         case!(
             "get_cached_stream_media_analysis",
-            json!({"track":{"id":"local:dl1","provider":"local","providerId":"dl1","artist":"Fixture Artist","title":"Real Title","sourcePageUrl":null,"version":null,"album":null,"albumArtist":null,"durationSeconds":1.0,"isrc":null,"catalogNumber":null},"provider":"local","sourceId":"dl1","durationSeconds":1.0}),
+            json!({"track":{"id":"local:dl1","provider":"local","providerId":"dl1","artist":"Fixture Artist","title":"Real Title","sourcePageUrl":null,"version":null,"album":null,"albumArtist":null,"durationSeconds":10.0,"isrc":null,"catalogNumber":null},"provider":"local","sourceId":"dl1","durationSeconds":10.0}),
             Option<WholeTrackAnalysis>
         ),
         case!(
