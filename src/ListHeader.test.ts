@@ -126,7 +126,7 @@ describe("playlist search scroll origin", () => {
       vi.spyOn(phoneLayout, "isPhone").mockReturnValue(phone);
       const filter = { ...defaultState(spec), show: ["liked" as const] };
       const instance = mount(ListHeader, { target: document.body, props: { listName: "Tracks", spec, filter, resultCount: 5 } });
-      const button = document.querySelector<HTMLButtonElement>('button[aria-label="Sort and filter"]')!;
+      const button = document.querySelector<HTMLButtonElement>('button[aria-label="Filter"]')!;
       expect(button.classList.contains("active")).toBe(true);
       expect(document.getElementById(button.getAttribute("aria-describedby")!)?.textContent).toBe("1 active filter");
       button.click(); await tick();

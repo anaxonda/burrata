@@ -4,10 +4,12 @@
   import type { Snippet } from "svelte";
   import { gridCardPrefs, type GridCardSize } from "./lib/grid-card-prefs.svelte";
   import {
-    LENGTH_PRESETS, SHOW_LABELS, SORT_LABELS, TYPE_LABELS, VIEW_LABELS, GROUP_LABELS, chooseSort, countLabel, defaultState, isDefault, saveAsDefaultForAll, toggleIn, toggleShow,
+    LENGTH_PRESETS, SHOW_LABELS, lengthProblems, lengthState, lengthValues, SORT_LABELS, TYPE_LABELS, VIEW_LABELS, GROUP_LABELS, chooseSort, countLabel, defaultState, isDefault, saveAsDefaultForAll, toggleIn, toggleShow,
     type ExtraFilter, type ListFilterSpec, type ListFilterState,
   } from "./lib/list-filters";
-  let { spec, filter = $bindable(), count, noun = "track", onchange, sourceControls, externalActive = false, onExternalReset, hideSort = false }: {
+  let { spec, filter = $bindable(), count, noun = "track", onchange, sourceControls, externalActive = false, onExternalReset, hideSort = false, noDefaults = false }: {
+    /** A dialog's own list: no "use for all lists". */
+    noDefaults?: boolean;
     /** The page draws sort in its toolbar (SortMenu), so the panel leaves the Sort section out. */
     hideSort?: boolean;
     /** Filters the page keeps outside the spec (a server, a date range): they keep Reset enabled and Reset clears them through `onExternalReset`. */
@@ -25,6 +27,16 @@
   const extrasIn = (section: ExtraFilter["section"]) => (spec.extras ?? []).filter(extra => extra.section === section);
   const pristine = $derived(isDefault(spec, filter));
   const sources = $derived(spec.sources ?? []);
+  // Only lists with a sort, view or grouping have anything to save as a default.
+  const presentable = $derived(Boolean(spec.sorts?.length || spec.views?.length || spec.groups?.length));
+  const typed = $derived(lengthValues(filter));
+  const problem = $derived(lengthProblems(typed.min, typed.max));
+  const typeLength = (min: string, max: string) => set({ ...filter, ...lengthState(min, max) });
+  // A fixed-length number (a year) takes digits only; the field shows exactly what is filtered by.
+  function typeExtra(extra: ExtraFilter, input: HTMLInputElement) {
+    if (extra.input === "number" && extra.maxLength) input.value = input.value.replace(/\D/g, "").slice(0, extra.maxLength);
+    set({ ...filter, extras: { ...filter.extras, [extra.id]: input.value } });
+  }
   function arrow(event: KeyboardEvent) {
     // Arrow keys move through the sort radios.
     if (event.key !== "ArrowDown" && event.key !== "ArrowUp") return;
@@ -37,9 +49,11 @@
 
 {#snippet extras(section: ExtraFilter["section"])}
   {#each extrasIn(section) as extra (extra.id)}
-    <div class="fp-extra" role="group" aria-label={extra.label}>
+    <div class="fp-extra" role="group" aria-label={extra.ariaLabel ?? extra.label}>
       <span class="fp-sub">{extra.label}</span>
-      {#if extra.choices.length > 8}
+      {#if extra.input}
+        <input type="text" class="fp-input" class:fp-short={extra.maxLength} inputmode={extra.input === "number" ? "numeric" : undefined} autocomplete="off" maxlength={extra.maxLength} placeholder={extra.placeholder} aria-label={extra.ariaLabel ?? extra.label} value={filter.extras[extra.id] ?? extra.none ?? ""} oninput={event => typeExtra(extra, event.currentTarget)} />
+      {:else if extra.choices.length > 8 && !extra.chips}
         <select aria-label={extra.label} value={filter.extras[extra.id] ?? extra.none ?? ""} onchange={event => set({ ...filter, extras: { ...filter.extras, [extra.id]: event.currentTarget.value } })}>
           {#each extra.choices as choice (choice.id)}<option value={choice.id}>{choice.label}</option>{/each}
         </select>
@@ -115,9 +129,14 @@
       {#if spec.length}
         <div class="fp-chips">
           {#each LENGTH_PRESETS as preset (preset.id)}
-            <button type="button" class="fp-chip" aria-pressed={filter.length === preset.id} onclick={() => set({ ...filter, length: filter.length === preset.id ? "" : preset.id })}>{preset.label}</button>
+            <button type="button" class="fp-chip" aria-pressed={filter.length === preset.id} onclick={() => set({ ...filter, length: filter.length === preset.id ? "" : preset.id, bounds: undefined })}>{preset.label}</button>
           {/each}
         </div>
+        <div class="fp-range">
+          <label><span>From</span><input type="text" class="fp-input" autocomplete="off" placeholder="mm:ss" aria-label="Minimum duration" aria-invalid={problem.min} aria-describedby={problem.message ? `${uid}-length-problem` : undefined} value={typed.min} oninput={event => typeLength(event.currentTarget.value, typed.max)} /></label>
+          <label><span>To</span><input type="text" class="fp-input" autocomplete="off" placeholder="mm:ss" aria-label="Maximum duration" aria-invalid={problem.max} aria-describedby={problem.message ? `${uid}-length-problem` : undefined} value={typed.max} oninput={event => typeLength(typed.min, event.currentTarget.value)} /></label>
+        </div>
+        {#if problem.message}<p class="fp-problem" id={`${uid}-length-problem`} role="status">{problem.message}</p>{/if}
       {/if}
       {@render extras("length")}
     </section>
@@ -160,8 +179,8 @@
 
   <footer class="fp-footer">
     {#if count !== undefined}<span class="fp-count" aria-live="polite">{countLabel(count, noun)}</span>{/if}
-    <button type="button" class="fp-link" onclick={() => { saveAsDefaultForAll(filter); savedDefault = true; }}>{savedDefault ? "Saved as default" : "Use as default for all lists"}</button>
-    <button type="button" class="fp-reset" disabled={pristine && !externalActive} onclick={() => { set(defaultState(spec)); onExternalReset?.(); }}>Reset</button>
+    {#if !noDefaults && presentable}<button type="button" class="fp-link" title="Saves the sort order, view and grouping. Filters, including length, are not saved." onclick={() => { saveAsDefaultForAll(filter); savedDefault = true; }}>{savedDefault ? "Saved as default" : "Use this sort and view for all lists"}</button>{/if}
+    <button type="button" class="fp-reset" disabled={pristine && !externalActive && !filter.bounds} onclick={() => { set(defaultState(spec)); onExternalReset?.(); }}>Reset</button>
   </footer>
 </div>
 
@@ -182,6 +201,14 @@
   .fp-extra { display: grid; gap: 6px; }
   .fp-detailed { justify-self: start; }
   .fp-extra select { max-width: 100%; }
+  .fp-short { width: 7rem; }
+  .fp-range { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 8px; }
+  .fp-range label { display: grid !important; gap: 4px; justify-items: stretch !important; margin: 0; color: var(--muted); font-size: 12px; }
+  .fp-input { box-sizing: border-box; width: 100%; min-width: 0; min-height: 36px; margin: 0; padding: 0 10px; border: 1px solid var(--line); border-radius: 8px; background: var(--base, transparent); color: var(--text); font: inherit; }
+  /* Inside the sheet and popover an outside focus ring is clipped at the edge. */
+  .fp-input:focus-visible { outline-offset: -2px; }
+  .fp-input[aria-invalid="true"] { border-color: var(--danger, #e79a93); }
+  .fp-problem { margin: 0; color: var(--danger, #e79a93); font-size: 12px; }
   .fp-footer { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; border-top: 1px solid var(--line); padding-top: 8px; }
   .fp-count { flex: 1 1 100%; color: var(--muted); font-size: 13px; }
   .fp-link { flex: 1 1 auto; margin: 0; min-height: 36px; border: 0; background: none; color: var(--accent); text-align: left; padding: 0; }
@@ -189,6 +216,6 @@
   @media (max-width: PHONE_MAX_WIDTH), (pointer: coarse) and (max-height: PHONE_SHORT_MAX_HEIGHT) {
     .fp-chip, .fp-dir, .fp-reset, .fp-link { min-height: 44px; }
     .fp-sort-row { min-height: 48px; }
-    .fp-extra select { min-height: 44px; font-size: 1rem; }
+    .fp-extra select, .fp-input { min-height: 44px; font-size: 1rem; }
   }
 </style>

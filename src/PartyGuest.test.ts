@@ -22,6 +22,7 @@ vi.mock("./lib/api", () => ({
 }));
 vi.mock("./lib/transport", () => ({ transport: () => ({}) }));
 import PartyGuest from "./PartyGuest.svelte";
+import { chooseSort } from "./test-list-controls";
 
 let destroy: (() => void) | undefined;
 beforeEach(() => {
@@ -300,15 +301,17 @@ describe("PartyGuest", () => {
     await settle();
     await search(target, "x");
     expect(titles(target)).toEqual(["Beta", "Alpha"]);
-    const sort = target.querySelector<HTMLSelectElement>('select[aria-label="Sort loaded tracks"]')!;
-    sort.value = "title";
-    sort.dispatchEvent(new Event("change", { bubbles: true }));
+    await chooseSort(target, "title");
     await settle();
     expect(titles(target)).toEqual(["Alpha", "Beta"]);
-    expect(target.querySelector('input[aria-label="Minimum loaded track duration"]')).not.toBeNull();
+    expect(target.querySelector('input[aria-label="Minimum duration"]')).not.toBeNull();
     expect(target.querySelector('button[aria-label="Sources, All sources"], button.sources-toggle')).not.toBeNull();
     expect(target.querySelector('button[aria-label="Merged catalogs"]')).toBeNull();
     expect(target.querySelector('[aria-label="Result type"]')!.textContent!.trim()).toBe("Tracks");
+    // A guest has no queue handler and may not queue the rest: nothing is left for the ⋯ menu to offer as a switch.
+    target.querySelector<HTMLButtonElement>(".search-more")?.click();
+    await settle();
+    expect(target.querySelector('[aria-label="Play remaining loaded search results"]')).toBeNull();
     expect(target.textContent).not.toContain("Queue the rest of the results");
   });
 

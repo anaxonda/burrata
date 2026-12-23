@@ -5,6 +5,7 @@
   // and the queue's "Sort upcoming".
   import { isPhone } from "./lib/phone.svelte";
   import PhoneSheet from "./PhoneSheet.svelte";
+  import { placePopover, popoverBottom } from "./lib/popover-place";
   import { sortDirectionLabels, sortGroupOf, SORT_GROUPS, type SortMenuOption } from "./lib/sort-menu";
   let { options, field, dir, defaultField, defaultDir = "asc", onchange, label = "Sort" }: {
     options: SortMenuOption[]; field: string; dir: "asc" | "desc"; defaultField?: string; defaultDir?: "asc" | "desc";
@@ -17,7 +18,8 @@
   let menu = $state<HTMLDivElement>();
   const current = $derived(options.find(option => option.id === field));
   const labels = $derived(sortDirectionLabels(field));
-  const summary = $derived(`${label}: ${current?.label ?? field}, ${dir === "asc" ? labels.asc : labels.desc}`.toLowerCase().replace(/^./, ch => ch.toUpperCase()));
+  const oneWay = $derived(Boolean(current?.fixed) || ["original", "order", "sourceOrder", "position"].includes(field));
+  const summary = $derived(`${label}: ${current?.label ?? field}${current?.fixed ? "" : `, ${dir === "asc" ? labels.asc : labels.desc}`}`.toLowerCase().replace(/^./, ch => ch.toUpperCase()));
   const changed = $derived(Boolean(defaultField) && (field !== defaultField || dir !== defaultDir));
   const groups = $derived.by(() => {
     const out = new Map<string, SortMenuOption[]>();
@@ -30,8 +32,8 @@
   });
   function pick(option: SortMenuOption) {
     if (option.disabled) return;
-    if (option.id === field) onchange(field, dir === "asc" ? "desc" : "asc");
-    else onchange(option.id, option.defaultDir ?? sortDirectionLabels(option.id).defaultDir);
+    if (option.id === field && !option.fixed) onchange(field, dir === "asc" ? "desc" : "asc");
+    else if (option.id !== field) onchange(option.id, option.defaultDir ?? sortDirectionLabels(option.id).defaultDir);
   }
   function close() { open = false; trigger?.focus(); }
   const enabled = $derived(options.filter(option => !option.disabled));
@@ -53,12 +55,13 @@
   }
   // Floating placement (same mechanism as the list-options popover): top layer, clamped to the viewport, scrolls when tall.
   const canPopover = typeof HTMLElement !== "undefined" && typeof HTMLElement.prototype.showPopover === "function";
-  let floating = $state(false), menuTop = $state(0), menuLeft = $state(0);
+  let floating = $state(false), menuTop = $state(0), menuLeft = $state(0), menuMax = $state(0);
   function position() {
     if (!floating || !trigger || !menu || !open) return;
-    const anchor = trigger.getBoundingClientRect(), panel = menu.getBoundingClientRect(), gap = 8;
-    menuLeft = Math.max(gap, Math.min(anchor.right - panel.width, window.innerWidth - gap - panel.width));
-    menuTop = Math.max(gap, Math.min(anchor.bottom + 6, window.innerHeight - gap - panel.height));
+    const panel = menu.getBoundingClientRect();
+    const at = placePopover(trigger.getBoundingClientRect(), { width: panel.width, height: panel.height + menu.scrollHeight - menu.clientHeight },
+      { width: window.innerWidth, bottom: popoverBottom(trigger) }, 6);
+    menuLeft = at.left; menuTop = at.top; menuMax = at.maxHeight;
   }
   $effect(() => {
     if (phone || !menu || typeof menu.showPopover !== "function") return;
@@ -78,7 +81,7 @@
   onpointerdown={event => { if (!phone && open && event.target instanceof Node && !menu?.contains(event.target) && !trigger?.contains(event.target)) open = false; }} />
 
 {#snippet body()}
-  <div class="sm-dir" class:sm-dir-hidden={["original", "order", "sourceOrder", "position"].includes(field)} role="group" aria-label="Sort direction" tabindex="-1" onkeydown={event => arrows(event, "button", ["ArrowLeft", "ArrowRight"])}>
+  <div class="sm-dir" class:sm-dir-hidden={oneWay} role="group" aria-label="Sort direction" tabindex="-1" onkeydown={event => arrows(event, "button", ["ArrowLeft", "ArrowRight"])}>
     <button type="button" aria-pressed={dir === "asc"} aria-disabled={currentDisabled ? "true" : undefined} onclick={() => setDir("asc")}>{labels.asc}</button>
     <button type="button" aria-pressed={dir === "desc"} aria-disabled={currentDisabled ? "true" : undefined} onclick={() => setDir("desc")}>{labels.desc}</button>
   </div>
@@ -98,11 +101,11 @@
 <span class="sort-menu">
   <button type="button" class="icon-button sort-menu-button" class:active={changed} aria-label={summary} title={summary} aria-haspopup="dialog" aria-expanded={open} bind:this={trigger} onkeydown={triggerKey} onclick={() => open = !open}>
     <svg aria-hidden="true" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M4 7h10M4 12h7M4 17h4" /><path d="M18 5v14M15 16l3 3 3-3" class:flip={dir === "asc"} /></svg>
-    <span class="sm-arrow" aria-hidden="true">{dir === "asc" ? "↑" : "↓"}</span>
+    {#if !current?.fixed}<span class="sm-arrow" aria-hidden="true">{dir === "asc" ? "↑" : "↓"}</span>{/if}
   </button>
   {#if !phone}
     <div class="sm-popover" class:floating bind:this={menu} popover={canPopover ? "manual" : undefined} role="dialog" aria-label={label} hidden={!open}
-      style:top={floating ? `${menuTop}px` : undefined} style:left={floating ? `${menuLeft}px` : undefined}>{@render body()}</div>
+      style:top={floating ? `${menuTop}px` : undefined} style:left={floating ? `${menuLeft}px` : undefined} style:max-height={floating && menuMax ? `${menuMax}px` : undefined}>{@render body()}</div>
   {/if}
 </span>
 {#if open && phone}<PhoneSheet label={label} title={label} onClose={close} closeLabel="Done" closeX footer={false}>{@render body()}</PhoneSheet>{/if}

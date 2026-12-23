@@ -1,6 +1,6 @@
 // Shared helpers for SortMenu: which group a sort field belongs to and the field-appropriate direction wording.
-export interface SortMenuOption { id: string; label: string; group?: string; disabled?: boolean; defaultDir?: "asc" | "desc" }
-export const SORT_GROUPS = ["Basic", "Dates", "Music", "Popularity", "Other"];
+export interface SortMenuOption { id: string; label: string; group?: string; disabled?: boolean; defaultDir?: "asc" | "desc"; /** One order only: no direction to pick. */ fixed?: boolean }
+export const SORT_GROUPS = ["Basic", "Dates", "Music", "Popularity", "Other", "Order"];
 const GROUPS: Record<string, string> = {
   original: "Basic", order: "Basic", sourceOrder: "Basic", position: "Basic", filename: "Basic", title: "Basic", artist: "Basic", album: "Basic", duration: "Basic", name: "Basic",
   release: "Dates", releaseDate: "Dates", recent: "Dates", dateAdded: "Dates", added: "Dates", lastPlayed: "Dates",

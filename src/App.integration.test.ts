@@ -44,6 +44,7 @@ const waitFor: typeof vi.waitFor = (callback, options) =>
 vi.setConfig({ testTimeout: 20_000 });
 
 import App from "./App.svelte";
+import { chooseSort, direction, moreAction, setDirection, sortRow } from "./test-list-controls";
 import { HttpTransport } from "./lib/http-transport";
 import * as downloads from "./lib/server-downloads";
 // @ts-expect-error Match Svelte's browser runtime for the reactive breakpoint.
@@ -6177,7 +6178,7 @@ describe("saved recording navigation", () => {
     const instance = mount(App, { target: document.body });
     unmountApp = () => { void unmount(instance); };
     await settle();
-    const filterButton = document.querySelector<HTMLButtonElement>('[aria-label="Sort and filter"]')!;
+    const filterButton = document.querySelector<HTMLButtonElement>('[aria-label="Filter"]')!;
     const filterMenu = document.querySelector<HTMLDivElement>(".list-header-popover")!;
     expect(filterMenu.hidden).toBe(true);
     filterButton.click();
@@ -6216,7 +6217,7 @@ describe("saved recording navigation", () => {
     expect(rows.join(" ")).toContain("Long Song");
     expect(rows.join(" ")).not.toContain("Other Song");
 
-    document.querySelector<HTMLButtonElement>('[aria-label="Sort and filter"]')!.click(); await settle();
+    document.querySelector<HTMLButtonElement>('[aria-label="Filter"]')!.click(); await settle();
     panelChip("3–10 min").click();
     await settle();
     rows = [...document.querySelectorAll(".shared-track-list > li")].map(row => row.textContent ?? "");
@@ -6292,7 +6293,7 @@ describe("saved recording navigation", () => {
     };
     for (const [requestId, view] of [["charts-duration", "charts"]] as const) {
       await go(requestId, { kind: "view", view });
-      const filters = document.querySelector<HTMLButtonElement>('[aria-label="Sort and filter"]')!;
+      const filters = document.querySelector<HTMLButtonElement>('[aria-label="Filter"]')!;
       const fields = document.querySelector<HTMLDivElement>(".list-header-popover")!;
       expect(filters.getAttribute("aria-expanded")).toBe("false");
       expect(fields.hidden).toBe(true);
@@ -7059,7 +7060,7 @@ describe("saved recording navigation", () => {
     expect(document.querySelector('.detail-actions [aria-label="More history actions"]')).not.toBeNull();
     expect(form.parentElement?.querySelector(".history-export-action")).toBeNull();
     expect(form.querySelector('[aria-label="Search playback history"]')).not.toBeNull();
-    const summary = form.querySelector<HTMLButtonElement>('[aria-label="Sort and filter"]')!;
+    const summary = form.querySelector<HTMLButtonElement>('[aria-label="Filter"]')!;
     summary.click();
     await tick();
     expect(advanced.hidden).toBe(false);
@@ -9093,8 +9094,7 @@ describe("saved recording navigation", () => {
     })])})});
     document.querySelector<HTMLButtonElement>('[data-testid="artist-tab-local"]')!.click();
     await settle();
-    const sort = document.querySelector<HTMLSelectElement>('[aria-label="Sort local artist tracks"]')!;
-    sort.value = "title"; sort.dispatchEvent(new Event("change", { bubbles: true })); await settle();
+    await chooseSort(document.querySelector<HTMLElement>(".artist-page")!, "title"); await settle();
     const titles = [...document.querySelectorAll('[aria-label="Local artist recordings"] li')].map(item => item.textContent ?? "");
     expect(titles).toHaveLength(3);
     expect(titles[0]).toContain("Alpha Recording");
@@ -9957,7 +9957,7 @@ describe("saved recording navigation", () => {
     document.querySelector<HTMLButtonElement>('[aria-label="Search"]')!.click(); await settle();
     await searchDiscovery("two tracks", ["youtube"]);
     expect(document.querySelectorAll('.search-track-select input')).toHaveLength(0);
-    document.querySelector<HTMLButtonElement>('[aria-label="Select search tracks"]')!.click(); await settle();
+    (await moreAction(document.body, "Select tracks"))!.click(); await settle();
     const selects = [...document.querySelectorAll<HTMLInputElement>('.search-track-select input')];
     expect(selects).toHaveLength(2);
     selects.forEach(input => input.click()); await settle();
@@ -10017,7 +10017,7 @@ describe("saved recording navigation", () => {
     await settle(); holdLoads = true;
     document.querySelector<HTMLButtonElement>('[aria-label="Search"]')!.click(); await settle();
     await searchDiscovery("two tracks", ["youtube"]);
-    document.querySelector<HTMLButtonElement>('[aria-label="Select search tracks"]')!.click(); await settle();
+    (await moreAction(document.body, "Select tracks"))!.click(); await settle();
     const checkboxes = [...document.querySelectorAll<HTMLInputElement>(".search-track-select input")];
     checkboxes[0]!.click(); await settle();
     [...document.querySelectorAll<HTMLButtonElement>("button")].find(button => button.textContent?.trim() === "Add to playlist…")!.click(); await settle();
@@ -12731,9 +12731,8 @@ describe("native playback frontend", () => {
     [...document.querySelectorAll<HTMLButtonElement>(".filters button")].find(button=>button.textContent?.trim()==="Tracks")!.click();await settle();
     await searchDiscovery("Navigation search",["musicbrainz"]);
     document.querySelector<HTMLButtonElement>(".source-results .load-more")!.click();await settle();
-    const sort=document.querySelector<HTMLSelectElement>('[aria-label="Sort loaded tracks"]')!;sort.value="title";sort.dispatchEvent(new Event("change",{bubbles:true}));
-    document.querySelector<HTMLButtonElement>('[aria-label="Toggle loaded track sort direction"]')!.click();
-    for(const [label,value] of [["Minimum loaded track duration","200"],["Maximum loaded track duration","300"]]){const input=document.querySelector<HTMLInputElement>(`[aria-label="${label}"]`)!;input.value=value;input.dispatchEvent(new Event("input",{bubbles:true}));}
+    await chooseSort(document.body,"title");await setDirection(document.body,"desc");
+    for(const [label,value] of [["Minimum duration","200"],["Maximum duration","300"]]){const input=document.querySelector<HTMLInputElement>(`[aria-label="${label}"]`)!;input.value=value;input.dispatchEvent(new Event("input",{bubbles:true}));}
     await settle();
     const panel=document.querySelector<HTMLElement>(".search-content")!;panel.scrollTop=480;panel.dispatchEvent(new Event("scroll"));
     const searchCount=()=>mocks.call.mock.calls.filter(([command,args])=>command==="search_source"&&args?.query==="Navigation search").length;
@@ -12744,10 +12743,10 @@ describe("native playback frontend", () => {
       expect(document.querySelector<HTMLInputElement>('[aria-label="Search music"]')?.value).toBe("Navigation search");
       expect(selectedSearchSource()).toBe("musicbrainz");
       expect([...document.querySelectorAll<HTMLButtonElement>(".filters button")].find(button=>button.textContent?.trim()==="Tracks")?.getAttribute("aria-selected")).toBe("true");
-      expect(document.querySelector<HTMLSelectElement>('[aria-label="Sort loaded tracks"]')?.value).toBe("title");
-      expect(document.querySelector('[aria-label="Toggle loaded track sort direction"]')?.textContent).toContain("Descending");
-      expect(document.querySelector<HTMLInputElement>('[aria-label="Minimum loaded track duration"]')?.value).toBe("200");
-      expect(document.querySelector<HTMLInputElement>('[aria-label="Maximum loaded track duration"]')?.value).toBe("300");
+      expect(sortRow(document.body, "title")?.getAttribute("aria-checked")).toBe("true");
+      expect(direction(document.body)).toBe("desc");
+      expect(document.querySelector<HTMLInputElement>('[aria-label="Minimum duration"]')?.value).toBe("200");
+      expect(document.querySelector<HTMLInputElement>('[aria-label="Maximum duration"]')?.value).toBe("300");
       expect(document.querySelector(".source-results")?.textContent).toContain(first.title);expect(document.querySelector(".source-results")?.textContent).toContain(second.title);
       expect(document.querySelector<HTMLElement>(".search-content")?.scrollTop).toBe(480);expect(searchCount()).toBe(2);
     };
@@ -13594,10 +13593,10 @@ it("opens Subsonic artist and album views, fetches their artwork, and saves the 
   await settle();
   document.querySelector<HTMLButtonElement>('.library-sidebar button[aria-label="Library"]')!.click();
   await settle();
-  document.querySelector<HTMLButtonElement>('button[aria-label="Sort and filter"]')!.click();
+  document.querySelector<HTMLButtonElement>('button[aria-label="Filter"]')!.click();
   await settle();
-  [...document.querySelectorAll<HTMLLabelElement>('.library-source-inline label')]
-    .find(label => label.textContent?.trim() === "Local library")!.querySelector('input')!.click();
+  [...document.querySelectorAll<HTMLButtonElement>('.library-source-inline button')]
+    .find(label => label.textContent?.trim() === "Local library")!.click();
   await waitFor(() => {
     expect(mocks.call).toHaveBeenCalledWith("list_tracks_page", expect.objectContaining({ provider: "subsonic" }));
     expect(document.querySelector('.track-list-viewport img[src^="data:image/"]')?.getAttribute("src")).toBe(artwork);
@@ -13697,16 +13696,16 @@ it("filters combined Library sources immediately and carries the selection betwe
   const instance = mount(App, { target: document.body });
   unmountApp = () => { void unmount(instance); };
   const trigger = () => document.querySelector<HTMLElement>('.library-source-inline');
-  const sources = () => [...document.querySelectorAll<HTMLInputElement>('.library-source-inline input:checked')].map(input => input.closest("label")?.textContent?.trim()).join(" + ");
-  await waitFor(() => expect(document.querySelector('button[aria-label="Sort and filter"]')).not.toBeNull());
-  document.querySelector<HTMLButtonElement>('button[aria-label="Sort and filter"]')!.click();
+  const sources = () => [...document.querySelectorAll<HTMLButtonElement>('.library-source-inline button[aria-pressed="true"]')].map(button => button.textContent?.trim()).join(" + ");
+  await waitFor(() => expect(document.querySelector('button[aria-label="Filter"]')).not.toBeNull());
+  document.querySelector<HTMLButtonElement>('button[aria-label="Filter"]')!.click();
   await waitFor(() => expect(trigger()).not.toBeNull());
   await settle();
-  const choice = (name: string) => [...document.querySelectorAll<HTMLLabelElement>('.library-source-inline label')]
-    .find(label => label.textContent?.trim() === name)?.querySelector("input");
-  expect(choice("Local library")?.checked).toBe(true);
-  expect(choice("Jellyfin")?.checked).toBe(true);
-  expect(choice("Subsonic")?.checked).toBe(true);
+  const choice = (name: string) => [...document.querySelectorAll<HTMLButtonElement>('.library-source-inline button')]
+    .find(label => label.textContent?.trim() === name);
+  expect(choice("Local library")?.getAttribute("aria-pressed")).toBe("true");
+  expect(choice("Jellyfin")?.getAttribute("aria-pressed")).toBe("true");
+  expect(choice("Subsonic")?.getAttribute("aria-pressed")).toBe("true");
   choice("Subsonic")!.click();
   await waitFor(() => {
     expect(sources()).toBe("Local library + Jellyfin");
@@ -13748,16 +13747,16 @@ it.each([false, true])("filters Jellyfin rows when source availability changes (
     document.querySelector<HTMLButtonElement>('.library-sidebar [aria-label="Library"]')!.click();
     visible = true; // The connection became visible after this UI mounted.
   }
-  const filters = () => document.querySelector<HTMLButtonElement>('button[aria-label="Sort and filter"]');
+  const filters = () => document.querySelector<HTMLButtonElement>('button[aria-label="Filter"]');
   await waitFor(() => expect(filters()).not.toBeNull());
   filters()!.click();
   await waitFor(() => expect(document.querySelector<HTMLElement>(".library-source-inline")).not.toBeNull());
-  const choice = (name: string) => [...document.querySelectorAll<HTMLLabelElement>(".library-source-inline label")]
-    .find(label => label.textContent?.trim() === name)?.querySelector("input");
-  await waitFor(() => expect(choice("Jellyfin")?.checked).toBe(true));
+  const choice = (name: string) => [...document.querySelectorAll<HTMLButtonElement>(".library-source-inline button")]
+    .find(label => label.textContent?.trim() === name);
+  await waitFor(() => expect(choice("Jellyfin")?.getAttribute("aria-pressed")).toBe("true"));
   choice("Local library")!.click();
   await waitFor(() => {
-    expect(document.querySelector<HTMLInputElement>(".library-source-inline input:checked")?.closest("label")?.textContent).toContain("Jellyfin");
+    expect(document.querySelector<HTMLButtonElement>('.library-source-inline button[aria-pressed="true"]')?.textContent).toContain("Jellyfin");
     expect(document.querySelector(".track-list-viewport")?.textContent).toContain(track.title);
     expect(document.querySelector(".track-list-viewport")?.textContent).not.toContain(savedTrack.title);
   });
@@ -14822,7 +14821,7 @@ describe("narrow phone navigation", () => {
     expect(submit.getAttribute("aria-label")).toBe("Search");
     expect(submit.textContent?.trim()).toBe("");
     const filters = document.querySelector<HTMLButtonElement>(".phone-filters-open")!;
-    expect(filters.getAttribute("aria-label")).toBe("Filters");
+    expect(filters.getAttribute("aria-label")).toBe("Search options");
     expect(filters.querySelector(".phone-filters-badge")).toBeNull();
   });
   it("opens Composers from the Library list (the works view) and remembers it", async () => {
@@ -15041,7 +15040,7 @@ describe("narrow phone navigation", () => {
     expect(header).not.toBeNull();
     expect(header.querySelector<HTMLInputElement>('input[type="search"]')?.placeholder).toBe("Filter 1 track…");
     expect(header.querySelector(".sort-menu-button")).not.toBeNull();
-    header.querySelector<HTMLButtonElement>('button[aria-label="Sort and filter"]')!.click();
+    header.querySelector<HTMLButtonElement>('button[aria-label="Filter"]')!.click();
     await tick();
     const sheet = document.querySelector("dialog.phone-sheet")!;
     expect(sheet).not.toBeNull();

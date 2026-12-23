@@ -22,7 +22,6 @@
   import type { ArtistReleaseRef } from "./lib/artist-types";
   import { albumOwnershipCounts } from "./lib/album-ownership.svelte";
   import AlbumHeader from "./AlbumHeader.svelte";
-  import { parseDurationBound } from "./lib/track-sort";
   import { musicBrainzCover, trackArtworkSources, trackArtworkLookup } from "./lib/catalog-artwork";
   import type { ComponentProps, Snippet } from "svelte";
   import { onDestroy } from "svelte";
@@ -38,7 +37,7 @@
   import ListCount from "./ListCount.svelte";
   import StickyBar from "./StickyBar.svelte";
   import ListStatusLine from "./ListStatusLine.svelte";
-  import { defaultState, lengthBounds, presetFor, type ListFilterSpec, type ListFilterState } from "./lib/list-filters";
+  import { defaultState, type ListFilterSpec, type ListFilterState, lengthState, lengthValues } from "./lib/list-filters";
   import MenuIcon from "./MenuIcon.svelte";
   import { requestPageOptions } from "./lib/page-options";
   import PhoneSheet from "./PhoneSheet.svelte";
@@ -115,13 +114,14 @@
     show: ["notes"], length: Boolean(onDurationChange),
     extras: availabilityOptions.length ? [{ id: "availability", label: "Availability", section: "show", none: "all", choices: availabilityOptions.filter(option => !option.disabled || option.value === availabilityValue).map(option => ({ id: option.value, label: option.label })) }] : [],
   });
-  const albumFilter: ListFilterState = $derived({ ...defaultState(albumSpec), sort: sortValue, dir: sortDirection, show: notedOnly ? ["notes"] : [], length: presetFor(minDuration, maxDuration), extras: { availability: availabilityValue || "all" } });
+  const albumFilter: ListFilterState = $derived({ ...defaultState(albumSpec), sort: sortValue, dir: sortDirection, show: notedOnly ? ["notes"] : [], ...lengthState(minDuration, maxDuration), extras: { availability: availabilityValue || "all" } });
   function setAlbumFilter(next: ListFilterState) {
     if (next.sort !== sortValue) onSortChange?.(next.sort);
     if (next.dir !== sortDirection) onDirectionChange?.(next.dir);
     notedOnly = next.show.includes("notes");
     if ((next.extras.availability ?? "all") !== (availabilityValue || "all")) onAvailabilityChange?.(next.extras.availability ?? "all");
-    if (next.length !== albumFilter.length) { const bounds = lengthBounds(next.length); onDurationChange?.(bounds.min, bounds.max); }
+    const bounds = lengthValues(next), before = lengthValues(albumFilter);
+    if (bounds.min !== before.min || bounds.max !== before.max) onDurationChange?.(bounds.min, bounds.max);
   }
   // The album note lives in the ⋯ menu; a card shows only when a note exists.
   let albumHasNote = $state(false);

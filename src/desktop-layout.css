@@ -421,7 +421,6 @@ section .sticky-toolbar.compact-track-filter-bar {
   padding-block: 3px;
   background: var(--panel, var(--surface));
 }
-section .sticky-toolbar.compact-track-filter-bar > .duration-filter { align-self: center; }
 section .sticky-toolbar.compact-track-filter-bar > input,
 section .sticky-toolbar.compact-track-filter-bar > .list-filter { flex: 1 1 0; width: auto; min-width: 68px; }
 section .sticky-toolbar.compact-track-filter-bar > select { flex: 0 1 128px; min-width: 68px; max-width: 160px; }

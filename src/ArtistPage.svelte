@@ -22,7 +22,8 @@ import { compareTrackText } from "./lib/track-sort";
   import ListHeader from "./ListHeader.svelte";
   import { heroRow } from "./lib/hero-row";
   import { matchesListFilter } from "./lib/list-filter";
-  import { defaultState, type ListFilterSpec, type ListFilterState } from "./lib/list-filters";
+  import { defaultState, durationRange, type ListFilterSpec, type ListFilterState } from "./lib/list-filters";
+  import { fromLegacy, toLegacy, trackListSpec, trackSortChoices, type LegacyFilterVars } from "./lib/list-filter-bridge";
   import { libraryOriginLabel, normalizeLibraryTrackProviderFilter } from "./lib/library";
   import NoteCard from "./NoteCard.svelte";
   import { openNoteEditor } from "./lib/note-editor";
@@ -34,10 +35,8 @@ import { compareTrackText } from "./lib/track-sort";
   import { completeLibraryAlbumTrackCount } from "./lib/library";
   import { IncompleteAlbumTracklistError } from "./lib/catalog-tracklist";
   import { territoryLabel } from "./lib/territory-label";
-  import TrackDownloadFilter from "./TrackDownloadFilter.svelte";
   let topDownloadAvailability = $state<"all"|"downloaded"|"not-downloaded">("all");
   let releaseDownloadAvailability = $state<"all"|"downloaded"|"not-downloaded">("all");
-  import TrackDurationFilter from "./TrackDurationFilter.svelte";
   import { allTrackSortFieldsAvailable, trackSortAvailability, trackSortAvailabilityForSources, trackSortOptionLabel, trackSortOptionLabelForSources } from "./lib/track-sort-availability";
   import type { Track } from "./lib/types";
   import TrackList from "./TrackList.svelte";
@@ -57,7 +56,7 @@ import { compareTrackText } from "./lib/track-sort";
   import { groupCatalogItems, releaseCatalogIdentity } from "./lib/catalog-identity";
   import { compareArtistNames } from "./lib/matching-text";
   import { filterConflictingReleaseEditionPairs, possibleReleaseEdition, releaseEditionBucket, releaseEditionCandidatePairs, releaseEditionProof } from "./lib/release-edition-proof";
-  import { isTrackDownloaded, filterTracks, parseDurationBound, sortTracks, type SortDirection, type TrackSortField } from "./lib/track-sort";
+  import { isTrackDownloaded, filterTracks, sortTracks, type SortDirection, type TrackSortField } from "./lib/track-sort";
   import type {
     ArtistPageProps, ArtistProvider, ArtistRef, ArtistSearchResult, ArtistSearchPage, ArtistProfile, ArtistReleaseRef,
     ArtistReleasePage, ArtistTrackPage, ArtistCollaborationPage, ArtistSourceCoverage, MetadataReview,
@@ -873,12 +872,11 @@ import { compareTrackText } from "./lib/track-sort";
 
   const fallbackLocalMatches = $derived.by(() => {
     const normalized = localArtistNames().map(normalizeName);
-    const minimum = parseDurationBound(localArtistMinDuration), maximum = parseDurationBound(localArtistMaxDuration);
+    const range = durationRange(localArtistMinDuration, localArtistMaxDuration);
     const sourceOccurrences = localTracks.map((track, sourceIndex) => ({ track, sourceIndex, sortTrack: { ...track } })).filter(row => normalized.includes(normalizeName(row.track.artist)));
     const filtered = filterTracks(sourceOccurrences.map(row => row.sortTrack), {
       query: localArtistQuery,
-      ...(minimum === null ? {} : { minDurationSeconds: minimum }),
-      ...(maximum === null ? {} : { maxDurationSeconds: maximum }),
+      ...range,
     }).filter(track => localArtistAvailability === "all" || (localArtistAvailability === "on-device" ? isTrackDownloaded(track) : !isTrackDownloaded(track)));
     const bySortTrack = new Map(sourceOccurrences.map(row => [row.sortTrack, row]));
     return sortTracks(filtered, localArtistSort, localArtistDirection).map(row => { const item = bySortTrack.get(row)!; return { track: item.track, sourceIndex: item.sourceIndex }; });
@@ -902,15 +900,14 @@ import { compareTrackText } from "./lib/track-sort";
     views: localArtistSortAvailability?.views ?? false,
   });
   const visibleTopTrackOccurrences = $derived.by(() => {
-    const minimum = parseDurationBound(topTrackMinDuration), maximum = parseDurationBound(topTrackMaxDuration);
+    const range = durationRange(topTrackMinDuration, topTrackMaxDuration);
     const source = topTracks;
     const occurrences = source.map((track, sourceIndex) => ({ track, sourceIndex, sortTrack: { ...track } }));
     const bySortTrack = new Map(occurrences.map(row => [row.sortTrack, row]));
     const filtered = filterTracks(occurrences.map(row => row.sortTrack), {
       availability: topDownloadAvailability,
       query: topTrackQuery,
-      ...(minimum === null ? {} : { minDurationSeconds: minimum }),
-      ...(maximum === null ? {} : { maxDurationSeconds: maximum }),
+      ...range,
     });
     return sortTracks(filtered, topTrackSort, topTrackDirection).map(row => bySortTrack.get(row)!);
   });
@@ -918,13 +915,12 @@ import { compareTrackText } from "./lib/track-sort";
   const visibleTopTracks = $derived(visibleTopTrackOccurrences.map(row => row.track));
 
   function localArtistPageRequest(offset: number): ArtistLocalAssetsPageRequest {
-    const minimum = parseDurationBound(localArtistMinDuration), maximum = parseDurationBound(localArtistMaxDuration);
+    const range = durationRange(localArtistMinDuration, localArtistMaxDuration);
     return {
       names: localArtistNames(), limit: 200, offset, query: localArtistQuery,
       sortField: localArtistSort, direction: localArtistDirection, availability: localArtistAvailability,
       provider: normalizeLibraryTrackProviderFilter(localArtistSource),
-      ...(minimum === null ? {} : { minDurationSeconds: minimum }),
-      ...(maximum === null ? {} : { maxDurationSeconds: maximum }),
+      ...range,
     };
   }
 
@@ -1185,6 +1181,15 @@ import { compareTrackText } from "./lib/track-sort";
     releaseFilter = (next.extras.kind || "Albums") as typeof releaseFilter;
     if (next.view !== discographyLayout) setDiscographyLayout(next.view as DiscographyLayout);
   }
+
+  // Track lists use the shared Sort & filter controls; these adapt the page's own variables ("on this device" = Downloaded).
+  const trackLists = (id: string, firstLabel: string, availability: Partial<Record<TrackSortField, boolean>>, notes: boolean) => trackListSpec({
+    id, defaultSort: "sourceOrder", downloads: true, length: true, notes,
+    sorts: trackSortChoices({ id: "sourceOrder", label: firstLabel }, availability, (field, label) => trackSortOptionLabel(availability as never, field as TrackSortField, label)),
+  });
+  type OnDevice = "all" | "on-device" | "not-on-device";
+  const asDownloaded = (value: OnDevice) => value === "on-device" ? "downloaded" : value === "not-on-device" ? "not-downloaded" : "all";
+  const asOnDevice = (value: LegacyFilterVars["availability"]): OnDevice => value === "downloaded" ? "on-device" : value === "not-downloaded" ? "not-on-device" : "all";
 
   const hiddenSingleCount = $derived(releaseFilter !== "Albums" ? 0 : new Set(combinedReleaseItems
     .filter(item => (releaseProvider === "All sources" || item.release.provider === releaseProvider)
@@ -1684,15 +1689,14 @@ import { compareTrackText } from "./lib/track-sort";
   });
   const hasNoteVisible = (track: Track) => !notedOnly || notedIds.has(track.id);
   function filteredReleaseOccurrences(source: Track[]): { track: Track; sourceIndex: number }[] {
-    const minimum = parseDurationBound(releaseTrackMinDuration), maximum = parseDurationBound(releaseTrackMaxDuration);
+    const range = durationRange(releaseTrackMinDuration, releaseTrackMaxDuration);
     const occurrences = source.map((track, sourceIndex) => ({ track, sourceIndex, sortTrack: { ...track } }));
     const bySortTrack = new Map<Track, (typeof occurrences)[number]>();
     for (const occurrence of occurrences) bySortTrack.set(occurrence.sortTrack, occurrence);
     const filtered = filterTracks(occurrences.map(occurrence => occurrence.sortTrack), {
       availability: releaseDownloadAvailability,
       query: releaseTrackQuery,
-      ...(minimum === null ? {} : { minDurationSeconds: minimum }),
-      ...(maximum === null ? {} : { maxDurationSeconds: maximum }),
+      ...range,
     });
     return sortTracks(filtered, releaseTrackSort, releaseTrackSortDirection).map(sortTrack => {
       const occurrence = bySortTrack.get(sortTrack)!;
@@ -1812,10 +1816,9 @@ import { compareTrackText } from "./lib/track-sort";
     const source = tracks?.items ?? [];
     const items = source.map((track, sourceIndex) => ({ track, sourceIndex, sortTrack: { ...track } })).filter((row) => !trackQuery.trim() || normalizeName(`${row.track.title} ${row.track.artist} ${row.track.album ?? ""} ${row.track.version ?? ""} ${row.track.releaseDate ?? ""}`).includes(normalizeName(trackQuery)))
       .filter(({track}) => trackAvailability === "all" || (trackAvailability === "on-device" ? isTrackDownloaded(track) : !isTrackDownloaded(track)));
-    const minimum = parseDurationBound(trackMinDuration), maximum = parseDurationBound(trackMaxDuration);
+    const range = durationRange(trackMinDuration, trackMaxDuration);
     const filtered = filterTracks(items.map(row => row.sortTrack), {
-      ...(minimum === null ? {} : { minDurationSeconds: minimum }),
-      ...(maximum === null ? {} : { maxDurationSeconds: maximum }),
+      ...range,
     });
     const bySortTrack = new Map(items.map(row => [row.sortTrack, row]));
     return sortTracks(filtered, trackSort, trackSortDirection).map(row => { const item = bySortTrack.get(row)!; return { track: item.track, sourceIndex: item.sourceIndex }; }).filter(row => hasNoteVisible(row.track));
@@ -2654,30 +2657,11 @@ import { compareTrackText } from "./lib/track-sort";
               {@const visibleReleaseOccurrences = filteredReleaseOccurrences(sourceTracks)}
               {@const visibleReleaseTracks = visibleReleaseOccurrences.map(row => row.track)}
               {@const releaseAvailability = trackSortAvailability(sourceTracks)}
-              {#snippet releaseTrackOptions()}
-                <label class="notes-filter"><input type="checkbox" bind:checked={notedOnly} /> Has note</label>
-                <label>Sort loaded tracks
-                  <select aria-label="Sort loaded release tracks" bind:value={releaseTrackSort}>
-                    <option value="sourceOrder">Album order</option>
-                    <option value="title" disabled={!releaseAvailability.title}>{trackSortOptionLabel(releaseAvailability, "title", "Title")}</option>
-                    <option value="artist" disabled={!releaseAvailability.artist}>{trackSortOptionLabel(releaseAvailability, "artist", "Artist")}</option>
-                    <option value="album" disabled={!releaseAvailability.album}>{trackSortOptionLabel(releaseAvailability, "album", "Album")}</option>
-                    <option value="duration" disabled={!releaseAvailability.duration}>{trackSortOptionLabel(releaseAvailability, "duration", "Duration")}</option>
-                    <option value="releaseDate" disabled={!releaseAvailability.releaseDate}>{trackSortOptionLabel(releaseAvailability, "releaseDate", "Release date")}</option>
-                    <option value="dateAdded" disabled={!releaseAvailability.dateAdded}>{trackSortOptionLabel(releaseAvailability, "dateAdded", "Date added")}</option>
-                    <option value="bpm" disabled={!releaseAvailability.bpm}>{trackSortOptionLabel(releaseAvailability, "bpm", "BPM")}</option>
-                    <option value="key" disabled={!releaseAvailability.key}>{trackSortOptionLabel(releaseAvailability, "key", "Key")}</option>
-                    <option value="plays" disabled={!releaseAvailability.plays}>{trackSortOptionLabel(releaseAvailability, "plays", "Plays on service")}</option>
-                    <option value="views" disabled={!releaseAvailability.views}>{trackSortOptionLabel(releaseAvailability, "views", "Views")}</option>
-                  </select>
-                </label>
-                <label>Direction<select aria-label="Release track sort direction" bind:value={releaseTrackSortDirection}><option value="asc">Ascending</option><option value="desc">Descending</option></select></label>
-                <TrackDurationFilter expanded showClear={false} bind:minDuration={releaseTrackMinDuration} bind:maxDuration={releaseTrackMaxDuration} minLabel="Minimum loaded release track duration" maxLabel="Maximum loaded release track duration" /><TrackDownloadFilter bind:value={releaseDownloadAvailability} />
-              {/snippet}
+              {@const releaseSpecTracks = trackLists("artist-release-tracks", "Album order", releaseAvailability, true)}
               <div class="catalog-controls artist-list-controls release-track-controls" aria-label="Loaded release tracks">
-                <ListHeader bind:value={releaseTrackQuery} ariaLabel="Filter loaded release tracks" listName="this release" resultCount={visibleReleaseTracks.length} totalCount={sourceTracks.length} noun="track" options={releaseTrackOptions}
-      activeCount={Number(releaseDownloadAvailability !== "all") + Number(parseDurationBound(releaseTrackMinDuration) !== null || parseDurationBound(releaseTrackMaxDuration) !== null)}
-      onClear={() => { releaseDownloadAvailability = "all"; releaseTrackMinDuration = ""; releaseTrackMaxDuration = ""; }} />
+                <ListHeader bind:value={releaseTrackQuery} ariaLabel="Filter loaded release tracks" listName="this release" resultCount={visibleReleaseTracks.length} totalCount={sourceTracks.length} noun="track" spec={releaseSpecTracks}
+                  bind:filter={() => fromLegacy(releaseSpecTracks, { sort: releaseTrackSort, dir: releaseTrackSortDirection, availability: releaseDownloadAvailability, minDuration: releaseTrackMinDuration, maxDuration: releaseTrackMaxDuration, noted: notedOnly }), next => {
+                    const vars = toLegacy(next); releaseTrackSort = vars.sort as TrackSortField; releaseTrackSortDirection = vars.dir; releaseDownloadAvailability = vars.availability; releaseTrackMinDuration = vars.minDuration; releaseTrackMaxDuration = vars.maxDuration; notedOnly = vars.noted; }} />
                 <ListCount class="loaded-track-count" shown={visibleReleaseTracks.length} total={sourceTracks.length} />
               </div>
               {#if visibleReleaseTracks.length}
@@ -2708,11 +2692,11 @@ import { compareTrackText } from "./lib/track-sort";
       </div>
       {#if !combinedReleaseItems.length && !busy && !primaryReleaseUnavailable && !Object.values(linkedReleaseLoading).some(Boolean)}<p class="muted">No releases are available from the linked catalogs.</p>{#if nameOnly === "unresolved"}{@render findThisArtist()}{/if}{:else if nameOnly === "checking" && !combinedReleaseItems.length}<p class="muted" role="status">Looking for this artist…</p>{/if}
     {:else if section === "tracks"}
-      {#snippet loadedOptions()}<select bind:value={trackAvailability} aria-label="Track availability"><option value="all">All tracks</option><option value="on-device">On this device</option><option value="not-on-device">Not on this device</option></select><select bind:value={trackSort} aria-label="Sort tracks"><option value="sourceOrder">Source order</option><option value="title" disabled={!sortAvailability.title}>{trackSortOptionLabel(sortAvailability, "title", "Title")}</option><option value="artist" disabled={!sortAvailability.artist}>{trackSortOptionLabel(sortAvailability, "artist", "Artist")}</option><option value="album" disabled={!sortAvailability.album}>{trackSortOptionLabel(sortAvailability, "album", "Album")}</option><option value="duration" disabled={!sortAvailability.duration}>{trackSortOptionLabel(sortAvailability, "duration", "Duration")}</option><option value="releaseDate" disabled={!sortAvailability.releaseDate}>{trackSortOptionLabel(sortAvailability, "releaseDate", "Release date")}</option><option value="dateAdded" disabled={!sortAvailability.dateAdded}>{trackSortOptionLabel(sortAvailability, "dateAdded", "Date added")}</option><option value="bpm" disabled={!sortAvailability.bpm}>{trackSortOptionLabel(sortAvailability, "bpm", "BPM")}</option><option value="key" disabled={!sortAvailability.key}>{trackSortOptionLabel(sortAvailability, "key", "Key")}</option><option value="plays" disabled={!sortAvailability.plays}>{trackSortOptionLabel(sortAvailability, "plays", "Plays on service")}</option><option value="views" disabled={!sortAvailability.views}>{trackSortOptionLabel(sortAvailability, "views", "Views")}</option></select><select bind:value={trackSortDirection} aria-label="Sort direction"><option value="asc">Ascending</option><option value="desc">Descending</option></select><TrackDurationFilter expanded showClear={false} bind:minDuration={trackMinDuration} bind:maxDuration={trackMaxDuration} minLabel="Minimum track duration" maxLabel="Maximum track duration" /><label class="notes-filter"><input type="checkbox" bind:checked={notedOnly} /> Has note</label>{/snippet}
+      {@const loadedSpec = trackLists("artist-tracks", "Source order", sortAvailability, true)}
       <div class="artist-list-controls sticky-toolbar" use:heroRow={Boolean(mobileBack)}>
-        <ListHeader trailing={mobileBack} dock bind:value={trackQuery} ariaLabel="Filter loaded tracks" listName="loaded tracks" resultCount={visibleSourceTracks.length} totalCount={(tracks?.items ?? []).length} noun="track" options={loadedOptions}
-      activeCount={Number(trackAvailability !== "all") + Number(parseDurationBound(trackMinDuration) !== null || parseDurationBound(trackMaxDuration) !== null) + Number(notedOnly)}
-      onClear={() => { trackAvailability = "all"; trackMinDuration = ""; trackMaxDuration = ""; notedOnly = false; }} />
+        <ListHeader trailing={mobileBack} dock bind:value={trackQuery} ariaLabel="Filter loaded tracks" listName="loaded tracks" resultCount={visibleSourceTracks.length} totalCount={(tracks?.items ?? []).length} noun="track" spec={loadedSpec}
+          bind:filter={() => fromLegacy(loadedSpec, { sort: trackSort, dir: trackSortDirection, availability: asDownloaded(trackAvailability), minDuration: trackMinDuration, maxDuration: trackMaxDuration, noted: notedOnly }), next => {
+            const vars = toLegacy(next); trackSort = vars.sort as TrackSortField; trackSortDirection = vars.dir; trackAvailability = asOnDevice(vars.availability); trackMinDuration = vars.minDuration; trackMaxDuration = vars.maxDuration; notedOnly = vars.noted; }} />
       </div>
       <form class="catalog-controls" aria-label="Artist catalog search" onsubmit={(event) => { event.preventDefault(); void searchCatalogTracks(catalogTrackInput.trim()); }}>
           <input bind:value={catalogTrackInput} maxlength="120" placeholder="Song title" aria-label="Song title" />
@@ -2729,29 +2713,15 @@ import { compareTrackText } from "./lib/track-sort";
       <ArtistHistory mobileListActions={mobileBack} artistKey={selectedArtist ? `${selectedArtist.artist.provider}:${selectedArtist.artist.id}` : ""} refs={[...(selectedArtist ? [selectedArtist.artist] : []), ...supplementalArtists, ...linkedArtistRefs]} names={localArtistNames()} {showProviderCounts} onPlay={onPlayTrack} onDownload={onDownloadTrack} onFavorite={onFavoriteTrack} {onQueueTracks} onAddToPlaylist={onAddTrackToPlaylist} {onAddSelectedToPlaylist} onArtist={navigateTrackArtist} onAlbum={onTrackAlbum} onContext={onTrackContext} {playingTrack} {bufferingTrack} {playingTrackId} {bufferingTrackId} {paused} />
     {:else}
       {#if onLoadLocalAssetsPage}
-        {#snippet localOptions()}
-          <LibrarySourcePicker value={localArtistSource} servers={libraryServers} onchange={value => { localArtistSource = value; resetLocalArtistQuery(); }} />
-          <select aria-label="Local artist track availability" bind:value={localArtistAvailability} onchange={resetLocalArtistQuery}><option value="all">All tracks</option><option value="on-device">On this device</option><option value="not-on-device">Not on this device</option></select>
-          <label>Sort local tracks<select aria-label="Sort local artist tracks" bind:value={localArtistSort} onchange={resetLocalArtistQuery}>
-            <option value="sourceOrder">Library order</option>
-            <option value="title" disabled={!localArtistSortOptions.title}>{trackSortOptionLabel(localArtistSortOptions, "title", "Title")}</option>
-            <option value="artist" disabled={!localArtistSortOptions.artist}>{trackSortOptionLabel(localArtistSortOptions, "artist", "Artist")}</option>
-            <option value="album" disabled={!localArtistSortOptions.album}>{trackSortOptionLabel(localArtistSortOptions, "album", "Album")}</option>
-            <option value="duration" disabled={!localArtistSortOptions.duration}>{trackSortOptionLabel(localArtistSortOptions, "duration", "Duration")}</option>
-            <option value="releaseDate" disabled={!localArtistSortOptions.releaseDate}>{trackSortOptionLabel(localArtistSortOptions, "releaseDate", "Release date")}</option>
-            <option value="dateAdded" disabled={!localArtistSortOptions.dateAdded}>{trackSortOptionLabel(localArtistSortOptions, "dateAdded", "Date added")}</option>
-            <option value="bpm" disabled={!localArtistSortOptions.bpm}>{trackSortOptionLabel(localArtistSortOptions, "bpm", "BPM")}</option>
-            <option value="key" disabled={!localArtistSortOptions.key}>{trackSortOptionLabel(localArtistSortOptions, "key", "Key")}</option>
-            <option value="plays" disabled={!localArtistSortOptions.plays}>{trackSortOptionLabel(localArtistSortOptions, "plays", "Plays on service")}</option>
-            <option value="views" disabled={!localArtistSortOptions.views}>{trackSortOptionLabel(localArtistSortOptions, "views", "Views")}</option>
-          </select></label>
-          <label>Direction<select aria-label="Local artist sort direction" bind:value={localArtistDirection} onchange={resetLocalArtistQuery}><option value="asc">Ascending</option><option value="desc">Descending</option></select></label>
-          <TrackDurationFilter expanded showClear={false} bind:minDuration={localArtistMinDuration} bind:maxDuration={localArtistMaxDuration} minLabel="Minimum local artist duration" maxLabel="Maximum local artist duration" onchange={resetLocalArtistQuery} />
+        {@const localSpec = trackLists("artist-local", "Library order", localArtistSortOptions, false)}
+        {#snippet localSources()}
+          <LibrarySourcePicker inline value={localArtistSource} servers={libraryServers} onchange={value => { localArtistSource = value; resetLocalArtistQuery(); }} />
         {/snippet}
         <div class="catalog-controls artist-list-controls sticky-toolbar" aria-label="Artist tracks in your library controls" use:heroRow={Boolean(mobileBack)}>
-          <ListHeader trailing={mobileBack} dock bind:value={() => localArtistQuery, value => { localArtistQuery = value; resetLocalArtistQuery(); }} ariaLabel="Filter local artist recordings" listName="local recordings" resultCount={localArtistTracks.length} totalCount={Math.max(localArtistTotal, localArtistTracks.length)} noun="track" options={localOptions}
-      activeCount={Number(localArtistAvailability !== "all") + Number(parseDurationBound(localArtistMinDuration) !== null || parseDurationBound(localArtistMaxDuration) !== null) + Number(localArtistSource !== "all")}
-      onClear={() => { localArtistAvailability = "all"; localArtistMinDuration = ""; localArtistMaxDuration = ""; localArtistSource = "all"; resetLocalArtistQuery(); }} />
+          <ListHeader trailing={mobileBack} dock bind:value={() => localArtistQuery, value => { localArtistQuery = value; resetLocalArtistQuery(); }} ariaLabel="Filter local artist recordings" listName="local recordings" resultCount={localArtistTracks.length} totalCount={Math.max(localArtistTotal, localArtistTracks.length)} noun="track" spec={localSpec} sourceControls={localSources}
+            bind:filter={() => fromLegacy(localSpec, { sort: localArtistSort, dir: localArtistDirection, availability: asDownloaded(localArtistAvailability), minDuration: localArtistMinDuration, maxDuration: localArtistMaxDuration }), next => {
+              const vars = toLegacy(next); localArtistSort = vars.sort as TrackSortField; localArtistDirection = vars.dir; localArtistAvailability = asOnDevice(vars.availability); localArtistMinDuration = vars.minDuration; localArtistMaxDuration = vars.maxDuration; resetLocalArtistQuery(); }}
+            activeCount={Number(localArtistSource !== "all")} onClear={() => { localArtistSource = "all"; resetLocalArtistQuery(); }} />
         </div>
         {#if localArtistError}<Notice kind="error">This artist's library tracks are unavailable.{#snippet action()}<button class="quiet" type="button" onclick={() => void loadLocalArtistPage(false)}>Retry</button>{/snippet}</Notice>
         {:else}<p class="muted">{localArtistTotal} {localArtistTotal === 1 ? "track" : "tracks"}</p>{/if}
@@ -2876,28 +2846,21 @@ import { compareTrackText } from "./lib/track-sort";
   .release-pagination{display:flex;flex-wrap:wrap;align-items:center;gap:.35rem}
   .release-pagination:empty{display:none}
   .catalog-provider-details{font-size:.82rem;color:var(--muted)}.catalog-provider-details summary{cursor:pointer}.edition-select{margin:0}
-  .notes-filter{display:inline-flex;align-items:center;gap:.3rem;font-size:.82rem;color:var(--muted,#a3a8ae)}.notes-filter input{flex:0 0 auto;min-width:0}
-  .catalog-controls{display:flex;gap:.55rem;align-items:center;flex-wrap:wrap;min-width:0}.catalog-controls input{flex:1;min-width:min(12rem,100%)}.catalog-controls select,.edition-select select{background:var(--input,#22262b);color:var(--text,#eee);border:1px solid var(--border,#383d43);border-radius:7px;padding:.6rem;max-width:100%;min-width:0}.catalog-count{margin-top:-.6rem}.edition-select{grid-column:1/-1;display:flex;align-items:center;gap:.5rem;font-size:.82rem;color:var(--muted,#a3a8ae);min-width:0}.edition-select select{flex:1}.source-track-details{font-size:.85rem;color:var(--muted,#a3a8ae)}
+  .catalog-controls{display:flex;gap:.55rem;align-items:center;flex-wrap:wrap;min-width:0}.catalog-controls>input{flex:1;min-width:min(12rem,100%)}.edition-select select{background:var(--input,#22262b);color:var(--text,#eee);border:1px solid var(--border,#383d43);border-radius:7px;padding:.6rem;max-width:100%;min-width:0}.catalog-count{margin-top:-.6rem}.edition-select{grid-column:1/-1;display:flex;align-items:center;gap:.5rem;font-size:.82rem;color:var(--muted,#a3a8ae);min-width:0}.edition-select select{flex:1}.source-track-details{font-size:.85rem;color:var(--muted,#a3a8ae)}
   .album-save-status{grid-column:1/-1;margin:0;font-size:.82rem}
   .release-tracklist{max-height:14rem;overflow:auto;padding-left:1.7rem}.release-tracklist li{padding:.3rem}.release-tracklist li.possible-match{font-weight:700;color:var(--accent,#67c3a5)}.release-tracklist small{display:block}.source-tags,.source-coverage{list-style:none;padding:0;margin:.5rem 0;display:flex;flex-direction:column;gap:.45rem}.source-tags li,.source-coverage li{display:flex;flex-wrap:wrap;gap:.45rem;align-items:baseline}.source-tags small,.source-coverage small{flex-basis:100%;padding-left:.2rem}.source-coverage li{padding:.35rem 0;border-bottom:1px solid var(--border,#383d43)}
   @media(max-width:650px){.search{flex-wrap:wrap}.search input{flex-basis:100%}.catalog-controls>*{flex:1;min-width:9rem}}
-  @container artist-pane (max-width:700px){.artist-result{align-items:flex-start;flex-direction:column;gap:.35rem}.artist-result .source{text-align:left}.overview-grid{grid-template-columns:minmax(0,1fr)}.search{flex-wrap:wrap}.search input{flex-basis:100%}.catalog-controls input{flex-basis:100%}.catalog-controls>select{flex:1 1 9rem}.candidate{align-items:flex-start;flex-direction:column;overflow-wrap:anywhere}}
+  @container artist-pane (max-width:700px){.artist-result{align-items:flex-start;flex-direction:column;gap:.35rem}.artist-result .source{text-align:left}.overview-grid{grid-template-columns:minmax(0,1fr)}.search{flex-wrap:wrap}.search input{flex-basis:100%}.catalog-controls>input{flex-basis:100%}.candidate{align-items:flex-start;flex-direction:column;overflow-wrap:anywhere}}
 
   /* Nested controls must not inherit the pane rule's vertical 9rem flex basis. */
   @media (min-width:901px) {
     .catalog-controls { gap:6px 8px; align-items:end; }
-    .catalog-controls > label { display:flex; flex-direction:column; align-items:stretch; flex:1 1 140px; min-width:0; margin:0; gap:3px; font-size:11px; color:var(--muted); }
-    .catalog-controls > label > select { flex:none; box-sizing:border-box; width:100%; min-width:0; max-width:100%; height:34px; min-height:34px; padding:5px 8px; font-size:12px; line-height:normal; }
     .catalog-controls > input { box-sizing:border-box; min-height:34px; height:34px; padding:5px 8px; font-size:12px; }
-    .catalog-controls > select { box-sizing:border-box; flex:1 1 140px; min-height:34px; height:auto; padding:5px 8px; font-size:12px; line-height:normal; }
     .release-track-controls { margin:0 0 6px; }
-    .release-track-controls > :global(.list-filter) { flex:1 1 100%; min-width:0; }
-    .release-track-controls > label:first-of-type { flex-basis:170px; }
-    .release-track-controls > label:nth-of-type(2) { flex-basis:110px; }
   }
   .artist-page .artist-provider-action{box-sizing:border-box;min-height:34px;height:auto;padding:.3rem .6rem;font-size:.8rem;line-height:1.2}
   .artist-page .artist-provider-action{display:inline-flex;vertical-align:middle;margin-top:0;margin-left:.5rem}
-  .artist-page .catalog-controls>select,.artist-page .catalog-controls>label>select,.artist-page .edition-select select{appearance:none;-webkit-appearance:none;box-sizing:border-box;display:block;height:34px;min-height:34px;max-height:34px;padding:0 30px 0 9px;font-size:12px;line-height:18px;text-align:left;background-image:linear-gradient(45deg,transparent 50%,var(--muted,#a3a8ae) 50%),linear-gradient(135deg,var(--muted,#a3a8ae) 50%,transparent 50%);background-position:calc(100% - 14px) 50%,calc(100% - 10px) 50%;background-size:4px 4px;background-repeat:no-repeat}
+  .artist-page .edition-select select{appearance:none;-webkit-appearance:none;box-sizing:border-box;display:block;height:34px;min-height:34px;max-height:34px;padding:0 30px 0 9px;font-size:12px;line-height:18px;text-align:left;background-image:linear-gradient(45deg,transparent 50%,var(--muted,#a3a8ae) 50%),linear-gradient(135deg,var(--muted,#a3a8ae) 50%,transparent 50%);background-position:calc(100% - 14px) 50%,calc(100% - 10px) 50%;background-size:4px 4px;background-repeat:no-repeat}
   :global(.loaded-track-count) { flex:0 1 auto; min-width:0; font-size:12px; line-height:1.3; color:var(--muted,#a3a8ae); align-self:center; }
   .catalog-controls > .shared-discography-toggle{flex:0 0 auto;min-width:0;max-width:100%;white-space:normal}
 </style>

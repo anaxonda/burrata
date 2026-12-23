@@ -8,9 +8,16 @@
   import { claimHeaderDock, headerDock } from "./lib/header-dock.svelte";
   import FilterPanel from "./FilterPanel.svelte";
   import SortMenu from "./SortMenu.svelte";
+  import { placePopover, popoverBottom } from "./lib/popover-place";
   import { sortLabel } from "./lib/list-filters";
   import { activeCount as specActiveCount, countLabel as formatCount, saveState, type ListFilterSpec, type ListFilterState } from "./lib/list-filters";
-  let { spec, filter = $bindable(), resultCount, noun = "track", onFilterChange, value = $bindable(""), listName, options, sourceControls, trailing, activeCount = 0, ariaLabel, oninput, onOptionsOpen, onClear, dock = false, totalCount }: {
+  let { spec, filter = $bindable(), resultCount, noun = "track", onFilterChange, value = $bindable(""), listName, options, sourceControls, trailing, activeCount = 0, ariaLabel, oninput, onOptionsOpen, onClear, dock = false, totalCount, compact = false, sortName, actions }: {
+    /** Dialogs and small sections: only the sort and filter buttons, no text field. `ariaLabel` then names the filter button. */
+    compact?: boolean;
+    /** Accessible name of the sort button's menu when "Sort" alone is ambiguous. */
+    sortName?: string;
+    /** Page actions that stay visible between the field and the sort button. */
+    actions?: Snippet;
     /** Rows before filtering; with `resultCount` it reads "12 of 312" while a filter is active. */
     totalCount?: number;
     /** Wide layouts: show this bar in the app header's search slot (one top row) instead of in the page. */
@@ -44,20 +51,23 @@
   // With sort in its own toolbar control, the options button only stays when the panel has something else to show.
   const panelHasMore = $derived(Boolean(spec && (spec.show?.length || spec.sources?.length || spec.types?.length || spec.length || spec.views?.length || spec.groups?.length || spec.extras?.length || sourceControls || spec.gridCards)));
   const hasOptions = $derived(Boolean(options || (spec && filter && (!hasSort || panelHasMore))));
+  // With sort in its own control the panel only filters; page-supplied `options` may still hold both.
+  const panelName = $derived(spec && filter ? "Filter" : "Sort and filter");
   const badge = $derived(activeCount + (spec && filter ? specActiveCount(spec, filter) : 0));
   function filterChanged(next: ListFilterState) { if (spec) saveState(spec, next); onFilterChange?.(next); }
   let open = $state(false);
   let trigger = $state<HTMLButtonElement>();
   let popover = $state<HTMLDivElement>();
   let floating = $state(false);
-  let panelTop = $state(0), panelLeft = $state(0);
+  let panelTop = $state(0), panelLeft = $state(0), panelMax = $state(0);
   function positionPopover() {
     if (!floating || !trigger || !popover || !open) return;
-    const anchor = trigger.getBoundingClientRect();
     const panel = popover.getBoundingClientRect();
-    const gap = 8;
-    panelLeft = Math.max(gap, Math.min(anchor.right - panel.width, window.innerWidth - gap - panel.width));
-    panelTop = Math.max(gap, Math.min(anchor.bottom + gap, window.innerHeight - gap - panel.height));
+    // The height the panel would take with room to spare: its frame plus everything the scrolling part holds.
+    const body = popover.querySelector(".list-option-controls");
+    const height = panel.height + (body ? body.scrollHeight - body.clientHeight : 0);
+    const at = placePopover(trigger.getBoundingClientRect(), { width: panel.width, height }, { width: window.innerWidth, bottom: popoverBottom(trigger) });
+    panelLeft = at.left; panelTop = at.top; panelMax = at.maxHeight;
   }
   function close() { open = false; trigger?.focus(); }
   $effect(() => {
@@ -189,15 +199,15 @@
 
 {#snippet filterControls()}
   {#if spec && filter}
-    <div class="list-option-controls"><FilterPanel {spec} {sourceControls} hideSort={hasSort} bind:filter={filter} count={shownCount} {noun} onchange={filterChanged} externalActive={activeCount > 0} onExternalReset={onClear} /></div>
+    <div class="list-option-controls"><FilterPanel noDefaults={compact} {spec} {sourceControls} hideSort={hasSort} bind:filter={filter} count={shownCount} {noun} onchange={filterChanged} externalActive={activeCount > 0} onExternalReset={onClear} /></div>
   {:else}
     <div class="list-option-controls">{@render options?.()}</div>
   {/if}
 {/snippet}
 
 {#snippet bar()}
-<div class="list-header" class:docked role="search" data-testid="list-header" bind:this={barEl}>
-<div class="list-header-filter" class:active class:focused data-testid="list-filter">
+<div class="list-header" class:docked class:compact class:with-actions={Boolean(actions)} role={compact ? "group" : "search"} data-testid="list-header" bind:this={barEl}>
+{#if !compact}<div class="list-header-filter" class:active class:focused data-testid="list-filter">
     <span class="filter-funnel" aria-hidden="true">
       <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round" stroke-linecap="round"><path d="M3 5h18l-7 8v6l-4-2v-4z" /></svg>
     </span>
@@ -205,20 +215,21 @@
       onfocus={() => { focused = true; }} onblur={() => { focused = false; }}
       onkeydown={event => { if (event.key === "Escape" && value) { value = ""; event.stopPropagation(); oninput?.(); } }} />
     {#if active}<span class="filter-count" aria-live="polite">{countLabel}{#if countLabel}<span class="filter-count-sep" aria-hidden="true">·</span>{/if}<button type="button" class="filter-clear" aria-label="Clear filter" onmousedown={event => event.preventDefault()} onclick={() => { value = ""; oninput?.(); inputEl?.focus(); }}>✕</button></span>{/if}
-  </div>
+  </div>{/if}
+  {@render actions?.()}
   {#if hasSort && spec && filter}
-    <SortMenu options={spec.sorts!.map(sort => ({ id: sort.id, label: sort.label ?? sortLabel(spec, sort.id), disabled: sort.disabled }))} field={filter.sort} dir={filter.dir} defaultField={spec.defaultSort ?? spec.sorts![0]?.id} defaultDir={spec.defaultDir ?? "asc"}
+    <SortMenu label={sortName} options={spec.sorts!.map(sort => ({ id: sort.id, label: sort.label ?? sortLabel(spec, sort.id), disabled: sort.disabled, fixed: sort.fixed }))} field={filter.sort} dir={filter.dir} defaultField={spec.defaultSort ?? spec.sorts![0]?.id} defaultDir={spec.defaultDir ?? "asc"}
       onchange={(field, dir) => { filter = { ...filter!, sort: field, dir }; filterChanged(filter); }} />
   {/if}
   {#if hasOptions}
     <span class="list-header-tools">
-      <button type="button" class="icon-button list-header-options" class:active={shownActive > 0} aria-label="Sort and filter" aria-describedby={shownActive > 0 ? countDescriptionId : undefined} aria-haspopup="dialog" aria-expanded={open} bind:this={trigger} onclick={() => { open = !open; if (open) onOptionsOpen?.(); }}>
+      <button type="button" class="icon-button list-header-options" class:active={shownActive > 0} aria-label={compact ? shownAria ?? panelName : panelName} aria-describedby={shownActive > 0 ? countDescriptionId : undefined} aria-haspopup="dialog" aria-expanded={open} bind:this={trigger} onclick={() => { open = !open; if (open) onOptionsOpen?.(); }}>
         <svg aria-hidden="true" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"><path d="M4 7h16M7 12h10M10 17h4" /></svg>
       </button>
       {#if shownActive > 0}<span class="sr-only" id={countDescriptionId}>{shownActive} active {shownActive === 1 ? "filter" : "filters"}</span>{/if}
       {#if !phone}
-        <div class="list-header-popover" class:floating bind:this={popover} popover="manual" role="dialog" aria-label="Sort and filter" hidden={!open}
-          style:top={floating ? `${panelTop}px` : undefined} style:left={floating ? `${panelLeft}px` : undefined}>
+        <div class="list-header-popover" class:floating bind:this={popover} popover="manual" role="dialog" aria-label={panelName} hidden={!open}
+          style:top={floating ? `${panelTop}px` : undefined} style:left={floating ? `${panelLeft}px` : undefined} style:max-height={floating && panelMax ? `${panelMax}px` : undefined}>
           {@render filterControls()}
           {#if !spec}<div class="list-option-footer">
             {#if onClear}<button type="button" onclick={onClear}>Clear filters</button>{/if}
@@ -232,11 +243,12 @@
 </div>
 {/snippet}
 {#if !docked}{@render bar()}{:else}<div class="list-header-spacer" bind:this={spacerEl} style:height="{scrollsWithPage ? barHeight : 0}px" aria-hidden="true"></div>{/if}
-{#if open && phone && hasOptions}<PhoneSheet label="Sort and filter" title="Sort & filter" onClose={close} closeLabel="Done" closeX footer={!spec} expandable={Boolean(spec)} onClear={spec ? undefined : onClear}>{@render filterControls()}</PhoneSheet>{/if}
+{#if open && phone && hasOptions}<PhoneSheet label={panelName} title={spec && filter ? "Filter" : "Sort & filter"} onClose={close} closeLabel="Done" closeX footer={!spec} expandable={Boolean(spec)} onClear={spec ? undefined : onClear}>{@render filterControls()}</PhoneSheet>{/if}
 
 <style>
   .list-header { position: sticky; top: 0; z-index: 4; background: var(--panel, var(--surface)); display: flex; align-items: center; gap: 6px; width: 100%; min-width: 0; box-sizing: border-box; }
   .list-header-spacer { position: static; flex: none; }
+  .list-header.compact { position: static; width: auto; flex: none; justify-content: flex-end; background: none; }
   .list-header.docked { position: static; z-index: auto; flex: 1 1 auto; background: none; }
   /* The Back button comes first on every list page, wherever the page's trailing actions put it. */
   .list-header > :global(.mobile-list-back) { order: -1; }
@@ -258,17 +270,21 @@
   .list-header-popover { position: absolute; z-index: 30; top: 100%; right: 0; display: flex; flex-direction: column; gap: 8px; width: min(22rem, calc(100vw - 16px)); max-height: min(32rem, calc(100dvh - 16px)); padding: 10px; box-sizing: border-box; background: var(--panel, #1b1d20); color: var(--text); border: 1px solid var(--border, #383d43); border-radius: 8px; }
   .list-header-popover.floating { position: fixed; inset: auto; margin: 0; overflow: hidden; }
   .list-option-controls { display: grid; gap: 8px; min-width: 0; padding: 2px; }
-  .list-header-popover .list-option-controls { min-height: 0; overflow: auto; }
+  .list-header-popover .list-option-controls { min-height: 0; overflow: auto; scrollbar-gutter: stable; padding-inline-end: 8px; }
   .list-option-controls :global(label:not(:has(input[type="checkbox"]))) { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 6px; min-width: 0; margin: 0; white-space: normal; }
   .list-option-controls :global(label:has(input[type="checkbox"])) { display: flex; align-items: center; gap: 8px; min-height: 36px; margin: 0; }
   .list-option-controls :global(input:not([type="checkbox"])), .list-option-controls :global(select) { min-width: 0; max-width: 100%; }
-  .list-option-controls :global(.duration-inputs > label) { justify-content: flex-start; }
   /* Phone: a compact boxed field sits in the toolbar row (back, field, sort, more); focusing it takes the whole row. */
   @media (max-width: PHONE_MAX_WIDTH), (pointer: coarse) and (max-height: PHONE_SHORT_MAX_HEIGHT) {
     .list-header-filter { min-width: 7rem; min-height: 40px; padding-inline: 10px; border: 1px solid color-mix(in srgb, var(--muted) 35%, transparent); border-radius: 20px; background: color-mix(in srgb, var(--muted) 10%, transparent); }
     .list-header-filter.focused, .list-header-filter.active { border-color: var(--accent); }
     .list-header:has(.list-header-filter.focused) > :not(.list-header-filter) { display: none; }
+    /* Page actions take a button's width: the field drops its funnel so the placeholder stays readable at 360 px. */
+    .list-header.with-actions { gap: 2px; }
+    .list-header.with-actions .filter-funnel { display: none; }
   }
+  /* The count and Reset stay in view; the sections above them scroll. */
+  .list-header-popover :global(.fp-footer) { position: sticky; bottom: -2px; padding-bottom: 2px; background: var(--panel, #1b1d20); }
   .list-option-footer { display: flex; gap: 8px; justify-content: flex-end; border-top: 1px solid var(--line); padding-top: 8px; }
   @media (max-width: PHONE_MAX_WIDTH), (pointer: coarse) and (max-height: PHONE_SHORT_MAX_HEIGHT) {
     .list-option-controls :global(select), .list-option-controls :global(input:not([type="checkbox"])), .list-option-controls :global(button) { min-height: 44px; font-size: 1rem; }

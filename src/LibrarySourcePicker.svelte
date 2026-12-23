@@ -4,7 +4,7 @@
 
   let { value, entity = false, inline = false, servers, onchange }: {
     value: string;
-    /** Checkboxes drawn directly (inside the Sort & filter panel) instead of a dropdown. */
+    /** Chips drawn directly (inside the Sort & filter panel) instead of a dropdown. */
     inline?: boolean;
     entity?: boolean;
     servers: { jellyfin: boolean; subsonic: boolean };
@@ -50,7 +50,7 @@
 {#if inline}
   <div class="library-source-inline" role="group" aria-label="Library sources">
     {#each options as option (option.id)}
-      <label class="dropdown-option"><input type="checkbox" checked={selected.includes(option.id)} onchange={event => toggle(option.id, event.currentTarget.checked)} />{option.label}</label>
+      <button type="button" class="source-chip" aria-pressed={selected.includes(option.id)} onclick={() => toggle(option.id, !selected.includes(option.id))}>{option.label}</button>
     {/each}
   </div>
 {:else}
@@ -74,12 +74,11 @@
 {/if}
 
 <style>
-  .library-source-inline { display: flex; flex-wrap: wrap; gap: 6px 14px; min-width: 0; }
-  .library-source-inline label { display: flex; flex-direction: row; align-items: center; gap: 6px; margin: 0; min-height: 36px; font-size: 14px; }
-  /* The app's own checkbox look (accent fill + tick), not the native green box. */
-  .library-source-inline input { appearance: none; -webkit-appearance: none; flex: none; display: grid; place-items: center; width: 18px; height: 18px; margin: 0; padding: 0; border: 1px solid var(--line); border-radius: 5px; background: var(--base); }
-  .library-source-inline input:checked { background: var(--accent); border-color: var(--accent); color: var(--accent-ink); }
-  .library-source-inline input:checked::after { content: ""; width: 9px; height: 5px; margin-top: -2px; border-left: 2px solid var(--accent-ink); border-bottom: 2px solid var(--accent-ink); transform: rotate(-45deg); }
+  /* The same chips as every other choice in the Sort & filter panel. */
+  .library-source-inline { display: flex; flex-wrap: wrap; gap: 6px; min-width: 0; }
+  .library-source-inline > button.source-chip { flex: 0 0 auto; width: auto; min-height: 36px; margin: 0; padding: 0 12px; border-radius: var(--button-round, 18px); background: transparent; border-color: var(--line); }
+  .library-source-inline > button.source-chip[aria-pressed="true"] { background: var(--accent); border-color: transparent; color: var(--accent-ink); }
+  @media (max-width: PHONE_MAX_WIDTH), (pointer: coarse) and (max-height: PHONE_SHORT_MAX_HEIGHT) { .library-source-inline > button.source-chip { min-height: 44px; } }
   .library-source-filter {
     display: grid;
     grid-template-columns: auto minmax(0, 1fr);

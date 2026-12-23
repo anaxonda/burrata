@@ -174,13 +174,13 @@ import { compareTrackText } from "./lib/track-sort";
   const composerSpec: ListFilterSpec = $derived({ id: "library-composers", sorts: [{ id: "name", label: "Name" }, { id: "works", label: "Works" }, { id: "recordings", label: "Recordings" }], defaultSort: "name", defaultDir: "asc",
     show: ["downloaded", "not-downloaded"], views: ["grid", "list"], defaultView: "grid", gridCards: true, extras: addedFromExtra });
   const workSpec: ListFilterSpec = $derived({ id: "library-works", sorts: [{ id: "catalogue", label: "Catalogue number" }, { id: "title", label: "Title" }, { id: "recordings", label: "Recordings" }], defaultSort: "catalogue", defaultDir: "asc",
-    show: ["downloaded", "not-downloaded"], extras: addedFromExtra });
+    show: ["downloaded", "not-downloaded"], extras: [...addedFromExtra, ...(forms.length > 1 ? [{ id: "form", label: "Form", section: "type" as const, none: "", chips: true, transient: true, ariaLabel: "Filter by form", choices: [{ id: "", label: "All forms" }, ...forms.map(value => ({ id: value, label: value }))] }] : [])] });
   const recordingSpec: ListFilterSpec = $derived({ id: "library-recordings", show: ["downloaded", "not-downloaded"], extras: addedFromExtra });
   const panelShow: ListFilterState["show"] = $derived(availability === "local" ? ["downloaded"] : availability === "not-local" ? ["not-downloaded"] : []);
   const composerView: ListFilterState = $derived({ ...defaultState(composerSpec), sort: listSort, dir: descending ? "desc" : "asc", show: panelShow, view: layout, extras: { addedFrom: origin } });
-  const workView: ListFilterState = $derived({ ...defaultState(workSpec), sort: pageSort, dir: descending ? "desc" : "asc", show: panelShow, extras: { addedFrom: origin } });
+  const workView: ListFilterState = $derived({ ...defaultState(workSpec), sort: pageSort, dir: descending ? "desc" : "asc", show: panelShow, extras: { addedFrom: origin, form } });
   function setPanelView(next: ListFilterState) {
-    change({ classicalSort: next.sort, entityDescending: next.dir === "desc", availability: next.show.includes("downloaded") ? "local" : next.show.includes("not-downloaded") ? "not-local" : "all",
+    change({ classicalSort: next.sort, entityDescending: next.dir === "desc", ...("form" in next.extras ? { classicalForm: next.extras.form } : {}), availability: next.show.includes("downloaded") ? "local" : next.show.includes("not-downloaded") ? "not-local" : "all",
       ...(showCatalogProviderFilter && (next.extras.addedFrom ?? "") !== origin ? { entityAddedFrom: next.extras.addedFrom ?? "", classicalSource: undefined } : {}) });
     if (next.view && next.view !== layout && composerKey === null) setLayout(next.view === "list" ? "list" : "grid");
   }
@@ -403,12 +403,6 @@ import { compareTrackText } from "./lib/track-sort";
         <ListHeader dock bind:value={() => browserState.query, value => change({ query: value })} ariaLabel="Filter works" listName="works" spec={workSpec} bind:filter={() => workView, setPanelView} {sourceControls} resultCount={visibleWorks.length} noun="work" trailing={mobileListActions} />
         <ListStatusLine spec={workSpec} filter={workView} shown={visibleWorks.length} onReset={setPanelView} hideCount />
       </div>
-      {#if forms.length > 1}
-        <div class="section-switcher form-filter" role="group" aria-label="Filter by form">
-          <button type="button" aria-pressed={!form} onclick={() => change({ classicalForm: "" })}>All forms</button>
-          {#each forms as value (value)}<button type="button" aria-pressed={form === value} onclick={() => change({ classicalForm: value })}>{value}</button>{/each}
-        </div>
-      {/if}
       {#if playbackError}<PageError message={playbackError} />{/if}
       <small>{visibleWorks.length} of {count(entry.works.length, "work")}</small>
       <ul class="work-list">
@@ -525,7 +519,6 @@ import { compareTrackText } from "./lib/track-sort";
   .work-details{display:flex;flex-wrap:wrap;align-items:baseline;gap:.3rem .6rem}
   .composer-link{padding:0;border:0;background:transparent;color:var(--text);font:inherit;font-weight:600;text-decoration:underline;text-underline-offset:2px;cursor:pointer}
   .work-movements{display:flex;flex-wrap:wrap;gap:.15rem .9rem;margin:.35rem 0 0;padding:0;list-style:none;color:var(--muted);font-size:.8rem}
-  .form-filter{display:flex;flex-wrap:wrap;gap:.25rem}
   .work-list,.recording-list{display:flex;flex-direction:column;list-style:none;margin:0;padding:0;min-width:0}
   .work-list>li,.recording-list>li{border-bottom:1px solid var(--line)}
   .work-row{display:flex;flex-wrap:wrap;align-items:baseline;gap:.2rem .75rem;width:100%;padding:.5rem .4rem;border:0;border-radius:0;background:transparent;color:inherit;text-align:left;white-space:normal}

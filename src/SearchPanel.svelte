@@ -3,11 +3,14 @@
   import { pushLayer } from "./lib/back-stack";
   import Notice from "./Notice.svelte";
   import Tabs from "./Tabs.svelte";
-  import { dismissDetails } from "./lib/dismiss";
   import { randomUuid } from "./lib/uuid";
   import { autoPage, roundRobinPages } from "./lib/auto-page";
-  import TrackDownloadFilter from "./TrackDownloadFilter.svelte";
   import ListHeader from "./ListHeader.svelte";
+  import SearchMoreMenu from "./SearchMoreMenu.svelte";
+  import { fromLegacy, toLegacy, trackListSpec } from "./lib/list-filter-bridge";
+  import { durationRange, type ListFilterSpec, type ListFilterState } from "./lib/list-filters";
+  import type { ActionEntry, ActionGroup } from "./lib/track-actions";
+  import type { MenuIconName } from "./lib/menu-icon";
   import { observeHeight } from "./lib/observe-height";
   import SelectionBar from "./SelectionBar.svelte";
   import type { TrackActionId } from "./lib/track-actions";
@@ -27,7 +30,7 @@
   import ListRow from "./ListRow.svelte";
   import { UPLOADED_FILTERS, trackUploadDate, uploadedRequestValue, type UploadedFilter } from "./lib/youtube-upload";
   import { groupPhoneResults, orderResults, searchDates } from "./lib/search-results";
-  import { filterTracks, normalizeTrackText, parseDurationBound, type SortDirection, type TrackSortField } from "./lib/track-sort";
+  import { filterTracks, normalizeTrackText, type SortDirection, type TrackSortField } from "./lib/track-sort";
   import { searchFold } from "./lib/search-fold";
   import { trackSortAvailabilityForSources, trackSortOptionLabelForSources } from "./lib/track-sort-availability";
   import { safeArtworkUrl, safeArtworkUrls } from "./lib/artwork-url";
@@ -260,10 +263,7 @@
   const effectiveSort = $derived(trackControlsApplicable ? collectedSort : "sourceOrder");
   const effectiveDirection = $derived(trackControlsApplicable ? collectedDirection : "asc");
   const uploadApplicable = $derived((kind === "videos" || kind === "tracks") && searchMode === "online" && activeSourceIds().includes("youtube"));
-  const uploadActive = $derived(uploadApplicable && uploadedFilter !== "any");
-  const hasActiveSearchFilters = $derived(searchMode !== "online" || sourceChoice !== "all" || mergeCatalogs || kind !== "all"
-    || trackControlsApplicable && (parseDurationBound(minimumDuration) !== null || parseDurationBound(maximumDuration) !== null || downloadAvailability !== "all")
-    || uploadActive);
+  const hasActiveSearchFilters = $derived(searchMode !== "online" || sourceChoice !== "all" || mergeCatalogs || kind !== "all");
 
   $effect(() => {
     const initial = initialSources;
@@ -1117,8 +1117,7 @@
   const durationFilter = $derived({
     ...(resultFilter.trim() ? { query: resultFilter } : {}),
     availability: downloadAvailability,
-    ...(parseDurationBound(minimumDuration ?? "") !== null ? { minDurationSeconds: parseDurationBound(minimumDuration ?? "")! } : {}),
-    ...(parseDurationBound(maximumDuration ?? "") !== null ? { maxDurationSeconds: parseDurationBound(maximumDuration ?? "")! } : {}),
+    ...durationRange(minimumDuration, maximumDuration),
   });
   const matchingRows = $derived.by(() => displayedSources.flatMap(source => {
     const rows = rowsBySource[source.id] ?? [];
@@ -1263,6 +1262,36 @@
     return [source.id, phone || mergedMode ? visible : orderResults(visible, effectiveSort, effectiveDirection)];
   })));
   const shownTrackCount = $derived(Object.values(displayedRowsBySource).reduce((total, rows) => total + rows.filter(row => Boolean(row.track)).length, 0));
+  // The ⋯ menu at the end of the results bar. Switches live in the menu component.
+  const searchMoreGroups: ActionGroup[] = $derived.by(() => {
+    const entries: ActionEntry[] = [];
+    const entry = (id: string, label: string, icon: MenuIconName, disabled: boolean, run: () => void): ActionEntry => ({ id, label, icon, disabled, run, destructive: false, primary: false });
+    if (onPlaylistTracks && loadedSearchTrackRows.length && !searchSelectionMode) entries.push(entry("select-search-tracks", "Select tracks", "select", false, () => searchSelectionMode = true));
+    if (!phone && (Object.values(cursors).some(Boolean) || Object.values(overflowRows).some(rows => rows.length > 0))) entries.push(entry("collect-more", "Collect more tracks", "plus", collectingSearch, () => void collectMoreSearchResults()));
+    return entries.length ? [{ id: "info", title: "Results", entries }] : [];
+  });
+  const searchMoreItems = $derived(trackControlsApplicable && (searchMoreGroups.length > 0 || !guest || Boolean(onQueueTracks)));
+  // The shared Sort & filter controls, reading and writing the panel's own variables (navigation and automation use them).
+  const SEARCH_SORTS = [["title", "Title"], ["artist", "Artist"], ["album", "Album"], ["duration", "Duration"], ["releaseDate", "Release date"], ["dateAdded", "Date added"], ["bpm", "BPM"], ["key", "Key"], ["plays", "Plays on service"], ["views", "Views"]] as const;
+  const searchSpec: ListFilterSpec = $derived({
+    ...trackListSpec({ id: "search", defaultSort: "sourceOrder", downloads: !guest, length: true,
+      sorts: [{ id: "sourceOrder", label: "Source order" }, ...SEARCH_SORTS.map(([id, label]) => id === "releaseDate"
+        ? { id, label: hasResultDate && searchMode === "online" ? "Release / upload date" : trackSortOptionLabelForSources(loadedSortAvailability, id, label, loadedSortSources), disabled: !releaseDateSortAvailable }
+        : { id, label: trackSortOptionLabelForSources(loadedSortAvailability, id, label, loadedSortSources), disabled: !loadedSortAvailability[id] })] }),
+    ...(uploadApplicable ? { extras: [{ id: "uploaded", label: "Uploaded", section: "show" as const, none: "any", choices: UPLOADED_FILTERS.map(({ id, label }) => ({ id, label })) }] } : {}),
+  });
+  const searchView: ListFilterState = $derived({
+    ...fromLegacy(searchSpec, { sort: collectedSort, dir: collectedDirection, availability: downloadAvailability, minDuration: minimumDuration, maxDuration: maximumDuration }),
+    extras: (uploadApplicable ? { uploaded: uploadedFilter } : {}) as Record<string, string>,
+  });
+  function setSearchView(next: ListFilterState) {
+    const vars = toLegacy(next);
+    collectedSort = vars.sort as TrackSortField; collectedDirection = vars.dir; downloadAvailability = vars.availability;
+    minimumDuration = vars.minDuration; maximumDuration = vars.maxDuration;
+    // "Uploaded" is applied by the source, so a change asks it again.
+    const uploaded = next.extras.uploaded as UploadedFilter | undefined;
+    if (uploaded && uploaded !== uploadedFilter) { uploadedFilter = uploaded; if (submitted) void runSearch(); }
+  }
   const mergedMode = $derived(!guest && searchMode === "online" && mergeCatalogs);
   const mergedSource = { id: "merged", name: "Merged catalogs" };
   const searchPages = roundRobinPages();
@@ -2305,11 +2334,20 @@
     </div>
     <button class="primary" type="submit" class:icon-submit={phone && !spotifyLink && !bandcampPlaylistLink} aria-label={phone && !spotifyLink && !bandcampPlaylistLink ? "Search" : undefined} disabled={!spotifyLink && !bandcampPlaylistLink && (!text.trim() || !activeSourceIds().length)}>{#if phone && !spotifyLink && !bandcampPlaylistLink}<svg aria-hidden="true" width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="11" cy="11" r="6.5" /><path d="m16 16 4.5 4.5" /></svg>{:else}{spotifyLink ? `Open Spotify ${spotifyLink.kind}` : bandcampPlaylistLink ? "Open Bandcamp playlist" : "Search"}{/if}</button>
     {#if Object.values(statuses).some(status => status === "Searching…" || status === "Loading more…" || status.endsWith("…"))}<button type="button" class="phone-cancel" onclick={cancel}>Cancel</button>{/if}
-    <button type="button" class="phone-filters-open" class:filters-active={hasActiveSearchFilters} aria-haspopup="dialog" aria-expanded={filtersOpen} aria-label={hasActiveSearchFilters ? "Filters, active" : "Filters"} onclick={() => filtersOpen = true}><svg aria-hidden="true" width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M4 7h16M7 12h10M10 17h4" /></svg></button>
+    <button type="button" class="phone-filters-open" class:filters-active={hasActiveSearchFilters} aria-haspopup="dialog" aria-expanded={filtersOpen} aria-label={hasActiveSearchFilters ? "Search options, changed" : "Search options"} onclick={() => filtersOpen = true}><svg aria-hidden="true" width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M4 7h10M18 7h2M4 17h2M10 17h10" /><circle cx="16" cy="7" r="2" /><circle cx="8" cy="17" r="2" /></svg></button>
   </form>
   {#if phone && !text.trim() && !submitted && !searchHistory.length}<p class="phone-recent-empty">Search tracks, artists, albums, videos and sets.</p>{/if}
-  {#if filtersOpen}<button type="button" class="phone-sheet-scrim" aria-label="Close filters" onclick={() => filtersOpen = false}></button>{/if}
+  {#if filtersOpen}<button type="button" class="phone-sheet-scrim" aria-label="Close search options" onclick={() => filtersOpen = false}></button>{/if}
   {#if navigationNotice}<p role="status" class="navigation-notice">{navigationNotice}</p>{/if}
+  {#snippet queueAction()}
+    {#if trackControlsApplicable && onQueueTracks && playableOccurrences.length}
+      <button type="button" class="queue-search-results" class:icon-button={phone} aria-label="Queue results" title="Append loaded tracks in the displayed order" onclick={() => onQueueTracks(playableOccurrences.map(({ track, row }) => trackWithSearchChapters(track, row)), "append")}>{#if phone}<MenuIcon name="queue" />{:else}Queue results{/if}</button>
+    {/if}
+  {/snippet}
+  {#snippet searchMore()}
+    <SearchMoreMenu groups={searchMoreGroups} queueRest={guest ? undefined : continueSearch} onQueueRest={enabled => continueSearch = enabled}
+      autoQueue={onQueueTracks ? autoQueueSearchResults : undefined} onAutoQueue={setAutoQueueSearchResults} />
+  {/snippet}
   {#snippet sourceCoverage()}
           {#if submitted && displayedSources.length}
             <details class="catalog-coverage">
@@ -2328,7 +2366,7 @@
           {/if}
   {/snippet}
   <div class="search-toolbar" class:phone-sheet-open={filtersOpen} onkeydown={event => { if (event.key === "Escape" && filtersOpen && phone) { event.preventDefault(); event.stopPropagation(); filtersOpen = false; } }} role="presentation">
-  <div class="phone-sheet-head"><strong>Filters</strong><button type="button" onclick={() => filtersOpen = false}>Done</button></div>
+  <div class="phone-sheet-head"><strong>Search options</strong><button type="button" onclick={() => filtersOpen = false}>Done</button></div>
   {#if phone && !coverageNeedsAttention}{@render sourceCoverage()}{/if}
   <div class="primary-controls-toolbar">
   <div class="scope-controls">
@@ -2389,47 +2427,23 @@
   {:else if youtubeCollectionSearchUnavailable}
     <p id="unsupported-result-kinds" class="scope-hint" role="note">To search YouTube playlists and channels, connect YouTube in Settings or enable Browser-assisted access in the Burrata extension.</p>
   {:else if selectedSourceUnsupportedKinds.length}<p id="unsupported-result-kinds" class="scope-hint" role="note">{selectedSource?.name} does not support {selectedSourceUnsupportedKinds.map(item => item.label.toLowerCase()).join(", ")} result types.{#if selectedSource?.id === "bandcamp" && onOpenBandcampPlaylist} Paste a public Bandcamp playlist link to preview it.{/if}</p>{/if}
-  {#if trackControlsApplicable}
-    {#if !phone && submitted}<div class="results-text-filter sticky-toolbar">
-      <ListHeader dock bind:value={resultFilter} ariaLabel="Filter results" listName="results" resultCount={shownTrackCount} totalCount={collectedTrackCount} noun="result" />
-    </div>{/if}
-    <div class="track-toolbar">
-    <fieldset class="track-controls">
-      <legend class="sr-only">Loaded track controls</legend>
-    <div class="collection-controls" role="group" aria-label="Loaded track ordering">
-    <label>Sort <select aria-label="Sort loaded tracks" bind:value={collectedSort}><option value="sourceOrder">Source order</option><option value="title" disabled={!loadedSortAvailability.title} hidden={phone && !loadedSortAvailability.title}>{trackSortOptionLabelForSources(loadedSortAvailability, "title", "Title", loadedSortSources)}</option><option value="artist" disabled={!loadedSortAvailability.artist} hidden={phone && !loadedSortAvailability.artist}>{trackSortOptionLabelForSources(loadedSortAvailability, "artist", "Artist", loadedSortSources)}</option><option value="album" disabled={!loadedSortAvailability.album} hidden={phone && !loadedSortAvailability.album}>{trackSortOptionLabelForSources(loadedSortAvailability, "album", "Album", loadedSortSources)}</option><option value="duration" disabled={!loadedSortAvailability.duration} hidden={phone && !loadedSortAvailability.duration}>{trackSortOptionLabelForSources(loadedSortAvailability, "duration", "Duration", loadedSortSources)}</option><option value="releaseDate" disabled={!releaseDateSortAvailable} hidden={phone && !releaseDateSortAvailable} title={releaseDateSortAvailable ? undefined : "No dates for these results"}>{hasResultDate && searchMode === "online" ? "Release / upload date" : trackSortOptionLabelForSources(loadedSortAvailability, "releaseDate", "Release date", loadedSortSources)}</option><option value="dateAdded" disabled={!loadedSortAvailability.dateAdded} hidden={phone && !loadedSortAvailability.dateAdded}>{trackSortOptionLabelForSources(loadedSortAvailability, "dateAdded", "Date added", loadedSortSources)}</option><option value="bpm" disabled={!loadedSortAvailability.bpm} hidden={phone && !loadedSortAvailability.bpm}>{trackSortOptionLabelForSources(loadedSortAvailability, "bpm", "BPM", loadedSortSources)}</option><option value="key" disabled={!loadedSortAvailability.key} hidden={phone && !loadedSortAvailability.key}>{trackSortOptionLabelForSources(loadedSortAvailability, "key", "Key", loadedSortSources)}</option><option value="plays" disabled={!loadedSortAvailability.plays} hidden={phone && !loadedSortAvailability.plays}>{trackSortOptionLabelForSources(loadedSortAvailability, "plays", "Plays on service", loadedSortSources)}</option><option value="views" disabled={!loadedSortAvailability.views} hidden={phone && !loadedSortAvailability.views}>{trackSortOptionLabelForSources(loadedSortAvailability, "views", "Views", loadedSortSources)}</option></select></label>
-    <button type="button" aria-label="Toggle loaded track sort direction" onclick={() => collectedDirection = collectedDirection === "asc" ? "desc" : "asc"}>{collectedDirection === "asc" ? "Ascending" : "Descending"}</button>
-
-
-    </div>
-      <details use:dismissDetails class="loaded-track-filters"><summary class="dropdown-trigger" aria-label={`Search filters and playback options${minimumDuration.trim() || maximumDuration.trim() || downloadAvailability !== "all" ? ", active duration filters" : uploadActive ? ", active upload filter" : ""}`}>Filters &amp; playback{#if minimumDuration.trim() || maximumDuration.trim() || downloadAvailability !== "all" || uploadActive} <span class="active-filter-indicator">· Active</span>{/if}</summary><div class="loaded-filter-fields dropdown-menu">
-    {#if onQueueTracks}<label class="continue-setting"><input type="checkbox" aria-label="Automatically queue newly loaded search results" checked={autoQueueSearchResults} onchange={(event) => setAutoQueueSearchResults(event.currentTarget.checked)} /> Automatically queue newly loaded results</label>{/if}
-    {#if !guest}<TrackDownloadFilter bind:value={downloadAvailability} />{/if}
-    {#if uploadApplicable}<label>Uploaded <select aria-label="Uploaded since" value={uploadedFilter} onchange={(event) => { uploadedFilter = event.currentTarget.value as UploadedFilter; if (submitted) void runSearch(); }}>{#each UPLOADED_FILTERS as option}<option value={option.id}>{option.label}</option>{/each}</select></label>{/if}
-    <label>Min duration <input aria-label="Minimum loaded track duration" type="text" inputmode="decimal" placeholder="seconds or mm:ss" value={minimumDuration} oninput={(event) => minimumDuration = event.currentTarget.value} /></label>
-    <label>Max duration <input aria-label="Maximum loaded track duration" type="text" inputmode="decimal" placeholder="seconds or mm:ss" value={maximumDuration} oninput={(event) => maximumDuration = event.currentTarget.value} /></label>
-      </div></details>
-    </fieldset>
-    {#if !guest}<label class="continue-setting continue-results" title="When you play a result, the remaining loaded results play after it"><input type="checkbox" aria-label="Play remaining loaded search results" bind:checked={continueSearch} /> Queue the rest of the results</label>{/if}
-      {#if !phone && (Object.values(cursors).some(Boolean) || Object.values(overflowRows).some(rows => rows.length > 0))}<button type="button" class="collect-more" onclick={() => void collectMoreSearchResults()} disabled={collectingSearch}>Collect more tracks</button>{/if}
-    {#if onQueueTracks && playableOccurrences.length}
-      <button type="button" class="queue-search-results" title="Append loaded tracks in the displayed order" onclick={() => onQueueTracks(playableOccurrences.map(({ track, row }) => trackWithSearchChapters(track, row)), "append")}>Queue results</button>
-    {/if}
-    {#if onPlaylistTracks && loadedSearchTrackRows.length}<div class="search-playlist-selection" role="group" aria-label="Search track selection">
-      {#if searchSelectionMode}<SelectionBar count={selectedSearchTracks.length} hint={`${loadedSearchTrackRows.length} tracks loaded`} actions={searchSelectionActions} onCancel={cancelSearchTrackSelection} />
-      {:else}<span>{loadedSearchTrackRows.length} tracks loaded</span><button type="button" class="start-search-selection" aria-label="Select search tracks" onclick={() => searchSelectionMode = true}>Select</button>{/if}
-    </div>{/if}
-  </div>{/if}
   </div>
+  {#if submitted}
+    {#if phone}<h2 class="phone-results-heading">Results</h2>{/if}
+    <div class="results-text-filter sticky-toolbar" class:phone-results-filter={phone}>
+      <ListHeader dock bind:value={resultFilter} ariaLabel="Filter results" listName="results" resultCount={shownTrackCount} totalCount={collectedTrackCount} noun="result"
+        spec={trackControlsApplicable ? searchSpec : undefined} bind:filter={() => searchView, setSearchView}
+        actions={queueAction} trailing={searchMoreItems ? searchMore : undefined} />
+    </div>
+    {#if trackControlsApplicable && searchSelectionMode && onPlaylistTracks && loadedSearchTrackRows.length}
+      <div class="search-playlist-selection" role="group" aria-label="Search track selection">
+        <SelectionBar count={selectedSearchTracks.length} hint={`${loadedSearchTrackRows.length} tracks loaded`} actions={searchSelectionActions} onCancel={cancelSearchTrackSelection} />
+      </div>
+    {/if}
+  {/if}
   {#if collectingSearch || collectionProgress}<div class="collection-status" role="status">{collectionProgress}{#if collectingSearch}<button type="button" onclick={cancelCollection}>Cancel collection</button>{/if}</div>{/if}
   {#if selectedSourceUnsupported && !(youtubeCollectionSearchUnavailable && (kind === "playlists" || kind === "channels"))}<p class="scope-hint" role="status">{selectedSourceUnsupported.name} does not support {kinds.find(item => item.id === kind)?.label.toLocaleLowerCase()}. Choose another source or change the result type.</p>{/if}
 
-  {#if submitted && (phone || !trackControlsApplicable)}
-    {#if phone}<h2 class="phone-results-heading">Results</h2>{/if}
-    <div class="results-text-filter sticky-toolbar" class:phone-results-filter={phone}>
-      <ListHeader dock bind:value={resultFilter} ariaLabel="Filter results" listName="results" resultCount={shownTrackCount} totalCount={collectedTrackCount} noun="result" />
-    </div>
-  {/if}
   <div class="source-results" aria-live="polite">
     {#if searchMode === "online" && (kind === "tracks" || kind === "all") && ownedLocalCopies.length}
     <section class="results-section" aria-label="Your local copies">
@@ -2504,7 +2518,7 @@
                 {#if bandcampAliasUrl(row)}<a href={bandcampAliasUrl(row)} target="_blank" rel="noreferrer">Open Bandcamp source ↗</a>{/if}
                 {#if track}
                   {#if onPlaylistTracks && searchSelectionMode}<label class="search-track-select"><input type="checkbox" aria-label={`Select ${track.title} for playlist`} checked={isSearchTrackSelected(row)} onchange={() => toggleSelectedSearchTrack(row)} />Select</label>{/if}
-                  <div class="compact-track"><TrackList queueOnly={guest} showNotes={!guest} {showProviderCounts} showLibraryStatus libraryMembership={searchLibraryMembership} showUpcomingAvailability={searchMode === "online" && row.sourceId === "youtube"} tracks={[track]} videoDescription={row.sourceId === "youtube" && row.kind === "video" ? boundedDescription((row.data as { description?: unknown } | null)?.description) : null} presentation="playlist" fixedRowHeight={searchTrackHeight} position={() => rows.slice(0, _index + 1).filter(item => item.track).length} listLabel={`${providerName} track result`} onPlay={guest || isUndownloadedSoulseek(track, row.sourceId) ? undefined : () => playSearchResult(track, row.sourceId, row)} onDownload={guest ? undefined : onDownload} onFavorite={guest ? undefined : onFavorite} onNext={onNext ? (item) => onNext(queueSearchTrack(item, row)) : undefined} onQueue={onQueue ? (item) => onQueue(queueSearchTrack(item, row)) : undefined} onArtist={guest ? undefined : onArtistTrack} onAlbum={onTrackAlbum && !guest ? (item) => onTrackAlbum(item, searchMode === "library" && row.sourceId === "library") : undefined} onContext={onContext && !guest ? (item, event) => openResultActions(item, row, event) : undefined} onInfo={guest ? undefined : () => { expanded = { ...expanded, [identity(row)]: !expanded[identity(row)] }; }} meta={() => [providerName, playbackRow.sourceId !== row.sourceId ? `Play from ${sourceName(playbackRow.sourceId)}` : track.provider === "slskd" ? "Download to play" : null, searchMode === "online" ? dateLabel : track.releaseDate, track.durationSeconds ? `${Math.floor(track.durationSeconds / 60)}:${String(Math.floor(track.durationSeconds % 60)).padStart(2, "0")}` : null].filter(Boolean).join(" · ")} playingTrack={playbackDisplayTrack(playingTrack, playingTrackId, track, alternatives)} bufferingTrack={playbackDisplayTrack(bufferingTrack, bufferingTrackId, track, alternatives)} {playingTrackId} {bufferingTrackId} {paused} /></div>
+                  <div class="compact-track"><TrackList queueOnly={guest} showNotes={!guest} {showProviderCounts} showLibraryStatus libraryMembership={searchLibraryMembership} showUpcomingAvailability={searchMode === "online" && row.sourceId === "youtube"} tracks={[track]} videoDescription={row.sourceId === "youtube" && row.kind === "video" ? boundedDescription((row.data as { description?: unknown } | null)?.description) : null} presentation="playlist" fixedRowHeight={searchTrackHeight} position={() => rows.slice(0, _index + 1).filter(item => item.track).length} listLabel={`${providerName} track result`} onPlay={guest || isUndownloadedSoulseek(track, row.sourceId) ? undefined : () => playSearchResult(track, row.sourceId, row)} onDownload={guest ? undefined : onDownload} onFavorite={guest ? undefined : onFavorite} onNext={onNext ? (item) => onNext(queueSearchTrack(item, row)) : undefined} onQueue={onQueue ? (item) => onQueue(queueSearchTrack(item, row)) : undefined} onArtist={guest ? undefined : onArtistTrack} onAlbum={onTrackAlbum && !guest ? (item) => onTrackAlbum(item, searchMode === "library" && row.sourceId === "library") : undefined} onContext={onContext && !guest ? (item, event) => openResultActions(item, row, event) : undefined} onInfo={guest ? undefined : () => { expanded = { ...expanded, [identity(row)]: !expanded[identity(row)] }; }} meta={() => [providerName, playbackRow.sourceId !== row.sourceId ? `Play from ${sourceName(playbackRow.sourceId)}` : track.provider === "slskd" ? "Download to play" : null, searchMode === "online" ? dateLabel : track.releaseDate].filter(Boolean).join(" · ")} metaTail={() => track.durationSeconds ? `${Math.floor(track.durationSeconds / 60)}:${String(Math.floor(track.durationSeconds % 60)).padStart(2, "0")}` : null} playingTrack={playbackDisplayTrack(playingTrack, playingTrackId, track, alternatives)} bufferingTrack={playbackDisplayTrack(bufferingTrack, bufferingTrackId, track, alternatives)} {playingTrackId} {bufferingTrackId} {paused} /></div>
                   {@const cachedChapterState = chapterState(row)}
                   {@const pendingRecordingCredits = row.sourceId === "musicbrainz" ? recordingCredits[track.providerId] : undefined}
                   {#if expanded[identity(row)]}<p class="result-details">{detailLines(track).join(" · ")}</p>
@@ -2689,33 +2703,26 @@
   @media(max-height:280px){.source-picker{display:block;overflow:auto}.source-picker-options{overflow:visible}}
   @container search-pane (max-width:640px){.source-field{grid-column:1/-1}}
 
-
   .source-status{display:inline-flex;align-items:center;gap:.45rem}
   .source-search-spinner{width:.9em;height:.9em;flex:none;border:2px solid var(--line);border-top-color:var(--accent);border-radius:50%;animation:source-search-spin .8s linear infinite}
   @keyframes source-search-spin{to{transform:rotate(1turn)}}
   @media(prefers-reduced-motion:reduce){.source-search-spinner{animation:none}}
   .source-toggle{border:0;padding:.15rem .25rem;background:transparent;color:inherit;font:inherit;font-weight:650;text-align:left;cursor:pointer}.source-toggle:focus-visible{outline:2px solid var(--accent,#9dbfff);outline-offset:2px}
   .search-panel{--search-inline-inset:1rem;--panel:var(--surface,#17191c);--border:var(--line,#454a50);display:flex;flex-direction:column;gap:.85rem;min-width:0;min-height:0;height:100%;overflow:hidden;padding-block:1rem;color:var(--text,#eee);background:var(--panel,#17191c);border-radius:12px;container-name:search-pane;container-type:inline-size}
-  .search-form,.source-group>header{display:flex;align-items:center;justify-content:space-between;gap:.75rem;min-width:0}.search-input-wrap{position:relative;flex:1;min-width:0}.search-form .search-input-wrap input{box-sizing:border-box;width:100%;min-width:0}.search-history-menu{position:absolute;z-index:60;top:calc(100% + 4px);left:0;right:0;max-height:300px;overflow:auto;margin:0;padding:4px;border:1px solid var(--border,#454a50);border-radius:8px;background:var(--surface,#202328);box-shadow:0 8px 24px #0008}.search-history-menu button{display:flex;width:100%;flex-direction:column;align-items:flex-start;gap:2px;padding:8px;text-align:left;border:0;background:transparent}.search-history-menu button:hover,.search-history-row[aria-selected="true"] .history-query{background:var(--raised,#2a2e34)}.search-history-menu small{color:var(--muted,#a3a8ae);font-size:.75rem}.search-history-heading,.search-history-row{display:flex;align-items:center;gap:4px}.search-history-heading{justify-content:space-between;padding:4px 6px 6px;color:var(--muted,#a3a8ae);font-size:.78rem}.search-history-heading .clear-search-history{padding:3px 6px;border:0;background:transparent;color:var(--accent,#9dbfff);font-size:.74rem}.search-history-row{border-radius:6px}.search-history-row .history-query{flex:1;min-width:0}.search-history-row .remove-search-history{flex:none;width:30px;height:30px;justify-content:center;align-items:center;padding:0;border:0;background:transparent;color:var(--muted,#a3a8ae);font-size:18px}.search-history-row .remove-search-history:hover{color:var(--text,#eee)}.source-group>header h3,.source-group>header span{min-width:0;overflow-wrap:anywhere}.source-group>header span,.subtitle,.search-empty,.result-details{color:var(--muted,#a3a8ae);font-size:.82rem}.track-controls{display:contents;border:0;margin:0;padding:0;min-width:0}.sr-only{position:absolute;width:1px;height:1px;padding:0;margin:-1px;overflow:hidden;clip:rect(0,0,0,0);white-space:nowrap;border:0}.continue-setting{display:flex;align-items:center;gap:.45rem;font-size:.8rem;color:var(--muted,#a3a8ae)}.continue-setting input{accent-color:var(--accent,#4c78c8)}.collection-controls{display:flex;align-items:end;gap:.5rem;flex-wrap:wrap}.collection-controls label{display:flex;flex-direction:column;gap:.2rem;font-size:.72rem;color:var(--muted,#a3a8ae)}.collection-controls select{max-width:100%;font-size:.78rem}.collection-status{display:flex;align-items:center;gap:.5rem;font-size:.8rem;color:var(--muted,#a3a8ae)}
-  .continue-setting{flex-direction:row;margin:0}.continue-results{display:inline-flex;align-items:center;gap:.35rem;white-space:nowrap;font-size:.85rem}.continue-setting input{width:auto;flex:none;margin:0;padding:0}.collection-controls label{margin:0}
+  .search-form,.source-group>header{display:flex;align-items:center;justify-content:space-between;gap:.75rem;min-width:0}.search-input-wrap{position:relative;flex:1;min-width:0}.search-form .search-input-wrap input{box-sizing:border-box;width:100%;min-width:0}.search-history-menu{position:absolute;z-index:60;top:calc(100% + 4px);left:0;right:0;max-height:300px;overflow:auto;margin:0;padding:4px;border:1px solid var(--border,#454a50);border-radius:8px;background:var(--surface,#202328);box-shadow:0 8px 24px #0008}.search-history-menu button{display:flex;width:100%;flex-direction:column;align-items:flex-start;gap:2px;padding:8px;text-align:left;border:0;background:transparent}.search-history-menu button:hover,.search-history-row[aria-selected="true"] .history-query{background:var(--raised,#2a2e34)}.search-history-menu small{color:var(--muted,#a3a8ae);font-size:.75rem}.search-history-heading,.search-history-row{display:flex;align-items:center;gap:4px}.search-history-heading{justify-content:space-between;padding:4px 6px 6px;color:var(--muted,#a3a8ae);font-size:.78rem}.search-history-heading .clear-search-history{padding:3px 6px;border:0;background:transparent;color:var(--accent,#9dbfff);font-size:.74rem}.search-history-row{border-radius:6px}.search-history-row .history-query{flex:1;min-width:0}.search-history-row .remove-search-history{flex:none;width:30px;height:30px;justify-content:center;align-items:center;padding:0;border:0;background:transparent;color:var(--muted,#a3a8ae);font-size:18px}.search-history-row .remove-search-history:hover{color:var(--text,#eee)}.source-group>header h3,.source-group>header span{min-width:0;overflow-wrap:anywhere}.source-group>header span,.subtitle,.search-empty,.result-details{color:var(--muted,#a3a8ae);font-size:.82rem}.sr-only{position:absolute;width:1px;height:1px;padding:0;margin:-1px;overflow:hidden;clip:rect(0,0,0,0);white-space:nowrap;border:0}.collection-status{display:flex;align-items:center;gap:.5rem;font-size:.8rem;color:var(--muted,#a3a8ae)}
+
   input,select{font:inherit}input,select{color:inherit;background:var(--surface,#202328);border:1px solid var(--border,#454a50);border-radius:7px;padding:.5rem .65rem}select:disabled{opacity:.55;cursor:default}.search-form input{flex:1;min-width:0;height:36px;padding:.35rem .6rem}.search-form button{min-height:36px;padding:.35rem .6rem}:global(.filters){display:flex;gap:.4rem;flex-wrap:wrap}:global(.filters button){font-size:.84rem}
   .scope-controls{display:grid;grid-template-columns:auto minmax(0,1fr);align-items:center;gap:.55rem;min-width:0}:global(.search-mode){display:flex;min-width:0;padding:3px;gap:2px;border:1px solid var(--border,#454a50);border-radius:9px;background:var(--surface,#202328)}:global(.search-mode button){min-width:0;padding:.4rem .65rem;font-size:.82rem;white-space:nowrap}.library-helper{grid-column:2/-1;min-width:0;margin:0;color:var(--muted,#a3a8ae);font-size:.76rem;line-height:1.35}.scope-hint{margin:0;color:var(--muted,#a3a8ae);font-size:.8rem;line-height:1.4}
   .source-results{display:flex;flex-direction:column;gap:.65rem;min-width:0}.source-group{min-width:0;max-width:100%;border:1px solid var(--border,#383d43);border-radius:10px;padding:.55rem}.source-group>header{padding:0 .15rem .35rem}.source-group h3{margin:0;font-size:.93rem}.result-row{min-width:0;border-top:1px solid var(--border,#30343a);padding:.5rem .15rem}.result-main{min-width:0;overflow-wrap:anywhere}.result-title{display:flex;align-items:center;gap:.5rem;min-width:0}.result-title strong{font-size:.92rem;min-width:0;overflow-wrap:anywhere}.result-row-title{flex:1 1 auto}.search-result-art{position:relative;display:grid;place-items:center;flex:0 0 32px;width:32px;height:32px;overflow:hidden;border-radius:4px;background:var(--surface,#202328);color:var(--muted,#a3a8ae)}.search-result-art.portrait{border-radius:50%}.kind-badge{display:inline-flex;flex:none;border-radius:999px;background:var(--surface,#202328);padding:.18rem .48rem;color:var(--muted,#a3a8ae);font-size:.69rem}.subtitle{margin:.2rem 0 0 .1rem;overflow-wrap:anywhere}.open-result{display:inline-flex;align-items:baseline;flex:1 1 auto;gap:.45rem;max-width:100%;min-width:0;border:0;padding:.2rem 0;background:none;text-align:left;color:inherit;font-weight:600;white-space:normal;overflow-wrap:anywhere}.open-result strong{flex:1 1 auto;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.open-result span{flex:none;color:var(--accent,#9dbfff);font-size:.76rem}.result-main>a{display:inline-block;margin-top:.35rem;color:var(--accent,#9dbfff);font-size:.78rem;overflow-wrap:anywhere}.details-toggle{margin-top:.4rem;padding:.3rem .45rem;font-size:.75rem}.result-details{margin:.35rem 0;overflow-wrap:anywhere}.chapter-details{margin-top:.4rem;max-width:100%}.chapter-badge{display:inline-flex;margin-top:.4rem;border-radius:999px;background:var(--surface,#202328);padding:.2rem .55rem;color:var(--muted,#a3a8ae);font-size:.72rem;white-space:normal;overflow-wrap:anywhere}.chapter-badge.available{color:var(--accent,#9dbfff);cursor:pointer}.chapter-check{margin:.25rem 0;padding:.2rem .4rem;font-size:.72rem;color:var(--muted,#a3a8ae)}.chapter-lookup-status{margin:.25rem;color:var(--muted,#a3a8ae);font-size:.72rem}.chapter-list{margin-top:.55rem;padding:.45rem;border-left:2px solid var(--accent,#9dbfff);min-width:0}.chapter-row{display:flex;align-items:center;gap:.3rem;margin-top:.35rem;min-width:0;flex-wrap:wrap}.chapter-row span{flex:1 1 10rem;min-width:0;font-size:.78rem;overflow-wrap:anywhere}.chapter-row button{font-size:.76rem;padding:.35rem .5rem}.error{color:var(--danger)}.load-more{margin:.4rem}.search-empty{padding:.25rem;overflow-wrap:anywhere}.source-group a{color:var(--accent,#9dbfff)}
   .search-playlist-selection{display:flex;align-items:center;gap:.5rem;padding:.4rem .55rem;border:1px solid var(--border,#454a50);border-radius:8px;margin:.4rem 0}.search-playlist-selection span{margin-right:auto}.search-track-select{display:inline-flex;align-items:center;gap:.25rem;font-size:.75rem;color:var(--muted,#a3a8ae)}.add-playlist-result{margin:.4rem .45rem 0 0}
-  .queue-search-results{min-height:32px;padding:.3rem .6rem;font-size:.78rem}
+  .queue-search-results{flex:none;min-height:36px;padding:.3rem .7rem;font-size:.8rem;white-space:nowrap}
+  .queue-search-results.icon-button{width:44px;height:44px;padding:0}
   .result-row:has(.compact-track){padding:0 .15rem}
   @media(max-width:640px){.search-panel{--search-inline-inset:.7rem;padding-block:.7rem}.search-form{flex-wrap:wrap}.search-form .search-input-wrap{flex:1 1 100%}.search-form input{flex-basis:100%}.scope-controls{grid-template-columns:auto minmax(0,1fr)}:global(.search-mode){grid-column:1/-1;justify-self:start}.library-helper{grid-column:1/-1}:global(.search-mode button){padding:.4rem .5rem}.chapter-row{flex-wrap:wrap}.chapter-row span{flex-basis:100%}}
   @container search-pane (max-width:640px){.search-form{align-items:flex-start;flex-wrap:wrap}.search-form input{flex:1 1 100%}.scope-controls{grid-template-columns:minmax(0,1fr) minmax(0,2fr)}:global(.search-mode){grid-column:1/-1;justify-self:start}.library-helper{grid-column:1/-1}.source-group>header{align-items:flex-start;flex-wrap:wrap}.result-title{align-items:flex-start}.chapter-row span{flex-basis:100%}}
-  @media(min-width:641px){.search-panel{--search-inline-inset:.75rem;gap:.45rem;padding-block:.75rem}.scope-controls{display:flex;justify-content:flex-start;gap:.45rem;min-width:0;flex-wrap:wrap}.library-helper{margin:0}:global(.filters){gap:.3rem}:global(.filters button){padding:.32rem .55rem;font-size:.78rem}.track-toolbar{display:flex;align-items:center;gap:.5rem;flex-wrap:wrap;min-width:0}.track-toolbar .collection-controls{align-items:center;gap:.4rem}.track-toolbar .collection-controls label{display:flex;flex-direction:row;align-items:center;gap:.35rem;font-size:.76rem;white-space:nowrap}.track-toolbar .collection-controls select{box-sizing:border-box;height:34px;min-height:34px;padding:0 .55rem;font-size:.78rem;line-height:normal;overflow:visible}.track-toolbar .collection-controls button{min-height:32px;padding:.25rem .55rem;font-size:.76rem}.loaded-track-filters{flex:none;min-width:0}.loaded-track-filters[open]{flex:1 1 100%}.loaded-track-filters>summary{list-style:none;cursor:pointer;white-space:nowrap;border:1px solid var(--border,#454a50);border-radius:7px;padding:.35rem .55rem;font-size:.78rem;color:var(--muted,#a3a8ae)}.loaded-track-filters>summary::-webkit-details-marker{display:none}.loaded-track-filters>summary::after{content:" ▾"}.loaded-track-filters[open]>summary::after{content:" ▴"}.active-filter-indicator{color:var(--accent,#9dbfff)}.loaded-filter-fields{display:flex;align-items:end;gap:.6rem;flex-wrap:wrap;max-width:100%;margin-top:.45rem;padding:.65rem;border:1px solid var(--border,#454a50);border-radius:8px;background:var(--panel,#17191c)}.loaded-filter-fields>label:not(.continue-setting){display:flex;flex-direction:column;gap:.2rem;font-size:.72rem;color:var(--muted,#a3a8ae)}.loaded-filter-fields input:not([type="checkbox"]){box-sizing:border-box;width:132px;min-width:0;height:32px;padding:.25rem .45rem;font-size:.76rem}.loaded-filter-fields .continue-setting{max-width:250px;line-height:1.3}.track-toolbar .collect-more{flex:none;margin:0;min-height:32px;padding:.3rem .6rem;font-size:.78rem}.collection-status{flex-wrap:wrap}}
-  @media(min-width:641px){.primary-controls-toolbar{display:flex;align-items:center;gap:.5rem;flex-wrap:wrap;min-width:0}.primary-controls-toolbar .scope-controls{flex:0 1 auto}.primary-controls-toolbar :global(.filters){flex:1 1 auto;align-items:center}.track-toolbar .search-playlist-selection{flex:0 1 auto;min-width:0;max-width:100%;margin:0;padding:0;gap:.3rem;flex-wrap:wrap;border:0;font-size:.76rem}.track-toolbar .search-playlist-selection span{margin-right:.2rem}.track-toolbar .search-playlist-selection button{min-height:30px;padding:.25rem .45rem;font-size:.76rem}}
-  .track-toolbar{display:flex;align-items:center;gap:.5rem;flex-wrap:wrap;min-width:0}
-  /* The app's checkbox (accent fill + tick) instead of the native box. */
-  .continue-setting{display:inline-flex;align-items:center;gap:8px}
-  .continue-setting input[type=checkbox]{appearance:none;-webkit-appearance:none;flex:none;display:grid;place-items:center;width:18px;height:18px;margin:0;padding:0;border:1px solid var(--line);border-radius:5px;background:var(--base)}
-  .continue-setting input[type=checkbox]:checked{background:var(--accent);border-color:var(--accent);color:var(--accent-ink)}
-  .continue-setting input[type=checkbox]:checked::after{content:"";width:9px;height:5px;margin-top:-2px;border-left:2px solid var(--accent-ink);border-bottom:2px solid var(--accent-ink);transform:rotate(-45deg)}
-  .loaded-track-filters{min-width:0}
-  .loaded-track-filters>summary{box-sizing:border-box;display:inline-flex;align-items:center;gap:6px;width:fit-content;min-height:var(--button-min-height,34px);cursor:pointer;border:1px solid var(--button-edge,var(--line));border-radius:var(--button-radius,8px);padding:0 12px;background:var(--button-fill,var(--raised));color:var(--text);font-size:12px;font-weight:600;list-style:none}
+  @media(min-width:641px){.search-panel{--search-inline-inset:.75rem;gap:.45rem;padding-block:.75rem}.scope-controls{display:flex;justify-content:flex-start;gap:.45rem;min-width:0;flex-wrap:wrap}.library-helper{margin:0}:global(.filters){gap:.3rem}:global(.filters button){padding:.32rem .55rem;font-size:.78rem}.collection-status{flex-wrap:wrap}}
+  @media(min-width:641px){.primary-controls-toolbar{display:flex;align-items:center;gap:.5rem;flex-wrap:wrap;min-width:0}.primary-controls-toolbar .scope-controls{flex:0 1 auto}.primary-controls-toolbar :global(.filters){flex:1 1 auto;align-items:center}}
+
   .search-playlist-selection{min-width:0;max-width:100%;flex-wrap:wrap;margin:0;padding:0;border:0}
   .soulseek-unverified,.soulseek-folder-status{margin:.35rem 0;color:var(--muted,#a3a8ae);font-size:.78rem;line-height:1.4}
   .soulseek-browse { margin-block:.2rem; }

@@ -27,7 +27,7 @@
   import InfoPopover from './InfoPopover.svelte';
   import LibrarySourcePicker from './LibrarySourcePicker.svelte';
   import ListStatusLine from './ListStatusLine.svelte';
-  import { defaultState, lengthBounds, presetFor, type ListFilterSpec, type ListFilterState } from './lib/list-filters';
+  import { defaultState, type ListFilterSpec, type ListFilterState, lengthState, lengthValues, durationRange } from './lib/list-filters';
   import { restoreSavedOnce, trackListSpec } from './lib/list-filter-bridge';
   import { isListeningSort, LISTENING_SORTS } from './lib/listening-sort';
   import ListHeader from './ListHeader.svelte';
@@ -40,7 +40,6 @@
   import AlbumNoteBadge from './AlbumNoteBadge.svelte';
   import type { SeekBookmarkMarker, TrackBookmark } from './lib/track-bookmarks';
   import LocalAlbumMatch from './LocalAlbumMatch.svelte';
-  import { parseDurationBound } from './lib/track-sort';
   import { serverLibraryEntityId, subsonicArtworkDataUrl, subsonicTrackArtworkKey } from './lib/subsonic';
   import { groupLibraryEntities, initialLibraryBrowserState, LIBRARY_ORIGIN_OPTIONS, libraryOriginLabel, saveLibraryArtistGrouping, saveLibraryEntityLayouts, type LibraryArtistGrouping, type LibraryBrowserState, type LibraryEntity, type LibraryEntityGroup, type LibraryEntityPage } from './lib/library';
   import type { Track } from './lib/types';
@@ -318,7 +317,7 @@
     chooser.querySelector('summary')?.focus({ preventScroll: true });
   }
   function trackQueryArgs(snapshot: LibraryBrowserState, limit: number, offset: number) {
-    return { id: snapshot.entity!.id, familyListingId: snapshot.familyListingId, query: snapshot.query, sort: snapshot.sort, descending: snapshot.descending, availability: snapshot.availability, minDuration: parseDurationBound(snapshot.minDuration), maxDuration: parseDurationBound(snapshot.maxDuration), limit, offset,
+    return { id: snapshot.entity!.id, familyListingId: snapshot.familyListingId, query: snapshot.query, sort: snapshot.sort, descending: snapshot.descending, availability: snapshot.availability, minDuration: durationRange(snapshot.minDuration, snapshot.maxDuration).minDurationSeconds ?? null, maxDuration: durationRange(snapshot.minDuration, snapshot.maxDuration).maxDurationSeconds ?? null, limit, offset,
       ...(snapshot.entitySource === '__saved__' && { savedOnly: true }) };
   }
   function filteredEntitySource(source: string): string | null {
@@ -468,6 +467,7 @@
     sorts: [...(artistListView ? ['name', 'source', 'tracks'] : ['name', 'artist', 'year', 'source', 'tracks']), 'dateAdded', ...playSorts.map(sort => sort.id)].map(id => ({ id, label: ENTITY_SORT_LABELS[id] })),
     defaultSort: 'name', defaultDir: 'asc', views: phone ? ['grid', 'list'] as const : undefined, defaultView: 'grid', gridCards: true,
     extras: [
+      ...(artistListView ? [] : [{ id: 'year', label: 'Year', section: 'show' as const, input: 'number' as const, maxLength: 4, placeholder: 'YYYY', ariaLabel: 'Filter albums by year', transient: true, choices: [] }]),
       ...(artistListView ? [{ id: 'grouping', label: 'Artists', section: 'type' as const, none: 'individual', choices: [{ id: 'individual', label: 'Individual artists' }, { id: 'credited', label: 'Credited combinations' }] }] : []),
       ...(showCatalogProviderFilter ? [{ id: 'addedFrom', label: 'Added from', section: 'source' as const, none: '', choices: [{ id: '', label: 'All origins' }, ...LIBRARY_ORIGIN_OPTIONS.map(origin => ({ id: origin.id, label: origin.label }))] }] : []),
     ],
@@ -475,16 +475,16 @@
   const panelSpec = $derived(trackView ? trackSpec : entitySpec);
   const AVAIL_TO_SHOW: Record<string, 'downloaded' | 'not-downloaded' | undefined> = { local: 'downloaded', 'not-local': 'not-downloaded' };
   const panelView: ListFilterState = $derived(trackView
-    ? { ...defaultState(trackSpec), sort: browserState.sort, dir: browserState.descending ? 'desc' : 'asc', show: AVAIL_TO_SHOW[browserState.availability] ? [AVAIL_TO_SHOW[browserState.availability]!] : [], length: presetFor(browserState.minDuration, browserState.maxDuration) }
+    ? { ...defaultState(trackSpec), sort: browserState.sort, dir: browserState.descending ? 'desc' : 'asc', show: AVAIL_TO_SHOW[browserState.availability] ? [AVAIL_TO_SHOW[browserState.availability]!] : [], ...lengthState(browserState.minDuration, browserState.maxDuration) }
     : { ...defaultState(entitySpec), sort: browserState.entitySort, dir: browserState.entityDescending ? 'desc' : 'asc', view: entityLayout,
-        extras: { ...(artistListView ? { grouping: browserState.artistGrouping } : {}), ...(showCatalogProviderFilter ? { addedFrom: browserState.entityAddedFrom ?? '' } : {}) } });
+        extras: { ...(artistListView ? { grouping: browserState.artistGrouping } : { year: browserState.entityYear }), ...(showCatalogProviderFilter ? { addedFrom: browserState.entityAddedFrom ?? '' } : {}) } });
   function setPanelView(next: ListFilterState) {
     if (trackView) {
-      const bounds = lengthBounds(next.length);
+      const bounds = lengthValues(next);
       change({ sort: next.sort, descending: next.dir === 'desc', availability: next.show.includes('downloaded') ? 'local' : next.show.includes('not-downloaded') ? 'not-local' : 'all', minDuration: bounds.min, maxDuration: bounds.max });
       return;
     }
-    change({ entitySort: next.sort as LibraryBrowserState['entitySort'], entityDescending: next.dir === 'desc', ...(showCatalogProviderFilter ? { entityAddedFrom: next.extras.addedFrom ?? '' } : {}) });
+    change({ entitySort: next.sort as LibraryBrowserState['entitySort'], entityDescending: next.dir === 'desc', ...('year' in next.extras ? { entityYear: next.extras.year } : {}), ...(showCatalogProviderFilter ? { entityAddedFrom: next.extras.addedFrom ?? '' } : {}) });
     if (artistListView && next.extras.grouping && next.extras.grouping !== browserState.artistGrouping) setArtistGrouping(next.extras.grouping === 'credited' ? 'credited' : 'individual');
     if (next.view && next.view !== entityLayout) setEntityLayout(next.view === 'list' ? 'list' : 'grid');
   }
@@ -572,7 +572,6 @@
   {#snippet entitySourceControls()}
     {#if !trackView}
       <LibrarySourcePicker inline entity value={browserState.entitySource} servers={libraryServers} onchange={entitySource => change({ entitySource })} />
-      {#if !artistListView}<label class="library-year-filter">Year<input aria-label="Filter albums by year" inputmode="numeric" maxlength="4" placeholder="YYYY" value={browserState.entityYear} oninput={event => change({ entityYear: event.currentTarget.value.replace(/\D/g, '').slice(0, 4) })} /></label>{/if}
     {/if}
   {/snippet}
   {#snippet rowTrailing()}{@render mobileListActions?.()}{#if !phone && !trackView}<ListGridToggle value={entityLayout} itemLabel={layoutLabel} groupLabel="Library layout" onchange={setEntityLayout} />{/if}{/snippet}
@@ -581,7 +580,7 @@
       <ListHeader dock bind:value={() => browserState.query, value => change({ query: value })} listName={headerListName} ariaLabel={trackView ? 'Filter saved tracks' : browserState.entity ? 'Filter saved albums' : browserState.tab === 'artists' ? 'Filter saved artists' : 'Filter saved albums'}
         spec={panelSpec} bind:filter={() => panelView, setPanelView} sourceControls={entitySourceControls} trailing={rowTrailing}
         resultCount={total} noun={trackView ? 'track' : artistListView ? 'artist' : 'album'}
-        activeCount={Number(!trackView && Boolean(browserState.entitySource)) + Number(!trackView && !artistListView && Boolean(browserState.entityYear))} onClear={() => change({ entitySource: '', entityYear: '' })} />
+        activeCount={Number(!trackView && Boolean(browserState.entitySource))} onClear={() => change({ entitySource: '', entityYear: '' })} />
     </div>
     <ListStatusLine spec={panelSpec} filter={panelView} shown={trackView ? tracks.length : entityGroups.length} onReset={setPanelView} hideCount />
     {#if browserState.entity?.kind === 'artist'}
@@ -778,7 +777,5 @@
   .version-choice{display:flex;flex-direction:column;gap:.25rem;width:100%;min-width:0;max-width:100%;box-sizing:border-box;text-align:left;white-space:normal;overflow-wrap:anywhere}
   .artist-family-host :global(details){min-width:0;max-width:100%;box-sizing:border-box}
   .artist-family-host :global(summary){white-space:normal;overflow-wrap:anywhere}
-  .library-year-filter { display: flex; flex-direction: row; align-items: center; justify-content: space-between; gap: 12px; margin: 0; font-size: 14px; }
-  .library-year-filter input { width: 96px; }
   .album-header-links { display: flex; flex-wrap: wrap; gap: 8px; }
 </style>

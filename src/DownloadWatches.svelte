@@ -5,9 +5,12 @@
   import { call, listen, desktop } from "./lib/api";
   import type { Track } from "./lib/types";
   import InfoPopover from "./InfoPopover.svelte";
+  import ListHeader from "./ListHeader.svelte";
+  import type { ListFilterSpec } from "./lib/list-filters";
   type Item={id:string;kind:string;state:string;nextCheck:number;lastChecked?:number;jobId?:string;request:{track:Track;requiresLossless:boolean}};
   let {onReview,onCount=()=>{}}:{onReview:(track:Track)=>void;onCount?:(count:number)=>void}=$props();
   let items=$state<Item[]>([]),filter=$state("all"),message=$state("");
+  const filterSpec:ListFilterSpec={id:"waiting-downloads",extras:[{id:"state",label:"Requests",section:"show",none:"all",choices:[{id:"all",label:"All requests"},{id:"waiting",label:"Waiting for source"},{id:"upgrade",label:"Lossless upgrades"},{id:"review",label:"Needs review"},{id:"paused",label:"Paused"}]}]};
   const active=$derived(items.filter(item=>!["completed","cancelled","queued"].includes(item.state)));
   const visible=$derived(active.filter(item=>filter==="all" || (filter==="upgrade" ? item.kind==="upgrade" : item.state===filter)));
   const label=(item:Item)=>item.state==="paused"?"Paused":item.state==="review"?"Needs review":item.state==="checking"?"Checking Soulseek…":item.state==="queued"?"Source found · queued for download":item.kind==="upgrade"?"Downloaded · looking for lossless":"Waiting for source";
@@ -25,7 +28,8 @@
 {#if active.length || message}
 <section bind:this={root} class="download-watches" aria-label="Waiting downloads and lossless checks">
   <header><h2>Waiting and upgrades <small>{active.length}</small></h2><InfoPopover label="About waiting downloads and lossless checks">These requests check Soulseek periodically while Burrata is open. Waiting does not use a transfer slot. Lossless checks keep your existing download playable. A source must meet the original recording and quality rules; uncertain results need review. Pausing or cancelling a check keeps any downloaded copy.</InfoPopover>
-    <select aria-label="Filter waiting downloads" bind:value={filter}><option value="all">All requests</option><option value="waiting">Waiting for source</option><option value="upgrade">Lossless upgrades</option><option value="review">Needs review</option><option value="paused">Paused</option></select>
+    <span class="watch-filter"><ListHeader compact listName="waiting downloads" ariaLabel="Filter waiting downloads" spec={filterSpec} resultCount={visible.length} noun="request"
+      bind:filter={()=>({sort:"",dir:"asc" as const,show:[],sources:[],types:[],length:"" as const,view:"",group:"",extras:{state:filter}}), next=>{filter=next.extras.state??"all";}} /></span>
   </header>
   {#if message}<p role="status">{message}</p>{/if}
   {#each visible as item(item.id)}
@@ -42,7 +46,7 @@
 </section>
 {/if}
 <style>
-.download-watches{padding:16px 20px;border-bottom:1px solid var(--line)}header{display:flex;align-items:center;gap:10px;flex-wrap:wrap}h2{font-size:14px;margin:0}h2 small{display:inline;margin-left:6px;font-weight:400;color:var(--muted)}header select{margin-left:auto;width:auto;min-width:150px}article{display:flex;align-items:center;justify-content:space-between;gap:12px;padding:12px 0;border-top:1px solid var(--line)}article:first-of-type{margin-top:12px}article>div{min-width:0}strong,p,small{overflow-wrap:anywhere}p{margin:4px 0;color:var(--muted);font-size:12px}small{display:block;color:var(--muted);font-size:11px}details{position:relative;align-self:flex-start}
+.download-watches{padding:16px 20px;border-bottom:1px solid var(--line)}header{display:flex;align-items:center;gap:10px;flex-wrap:wrap}h2{font-size:14px;margin:0}h2 small{display:inline;margin-left:6px;font-weight:400;color:var(--muted)}.watch-filter{margin-left:auto}article{display:flex;align-items:center;justify-content:space-between;gap:12px;padding:12px 0;border-top:1px solid var(--line)}article:first-of-type{margin-top:12px}article>div{min-width:0}strong,p,small{overflow-wrap:anywhere}p{margin:4px 0;color:var(--muted);font-size:12px}small{display:block;color:var(--muted);font-size:11px}details{position:relative;align-self:flex-start}
 summary{display:grid;place-items:center;width:34px;height:34px;padding:0;cursor:pointer;list-style:none;font-size:18px}
 summary::-webkit-details-marker{display:none}
 .watch-menu{position:absolute;right:0;top:calc(100% + 4px);z-index:20;min-width:160px}

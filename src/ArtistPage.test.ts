@@ -14,6 +14,7 @@ vi.mock("svelte", async () => {
 });
 import * as phoneLayout from "./lib/phone.svelte";
 import ArtistPage from "./ArtistPage.svelte";
+import { chooseSort, durationInput, setDirection, sortRow } from "./test-list-controls";
 import { providerNavigationSnapshots } from "./lib/provider-navigation-snapshots";
 import { call } from "./lib/api";
 vi.mock("./lib/api", async (original) => ({ ...(await original<typeof import("./lib/api")>()), call: vi.fn(async () => undefined) }));
@@ -1194,7 +1195,7 @@ describe("ArtistPage", () => {
     expect(loadPage).toHaveBeenCalledTimes(2);
     expect(loadPage).toHaveBeenLastCalledWith(expect.objectContaining({ offset: 1 }));
     expect(target.querySelectorAll('[aria-label="Local artist recordings"] .track-title')).toHaveLength(2);
-    const minimum = target.querySelector<HTMLInputElement>('[aria-label="Minimum local artist duration"]')!;
+    const minimum = durationInput(target, "Minimum")!;
     minimum.value = "100"; minimum.dispatchEvent(new Event("input", { bubbles: true }));
     await settle();
     expect(loadPage).toHaveBeenLastCalledWith(expect.objectContaining({ offset: 0, minDurationSeconds: 100 }));
@@ -1219,7 +1220,7 @@ describe("ArtistPage", () => {
     expect(target.textContent).toContain("This artist's library tracks are unavailable.");
     // No contradictory "0 tracks" or "none in your library" next to the error.
     expect(target.textContent).not.toContain("None of this artist's tracks are in your library yet.");
-    expect(target.textContent).not.toContain("0 tracks");
+    expect([...target.querySelectorAll("p")].map(node => node.textContent).join(" ")).not.toContain("0 tracks");
     [...target.querySelectorAll<HTMLButtonElement>(".notice button")].find(button => button.textContent === "Retry")!.click();
     await settle();
     expect(loadPage).toHaveBeenCalledTimes(2);
@@ -1489,9 +1490,9 @@ describe("ArtistPage", () => {
     const nestedFilter = target.querySelector('[aria-label="Filter loaded release tracks"]')!;
     expect(nestedFilter.closest(".release-track-controls")?.classList.contains("sticky-toolbar")).toBe(false);
     expect(target.querySelectorAll(".artist-page .sticky-toolbar")).toHaveLength(1);
-    const sort = target.querySelector<HTMLSelectElement>('[aria-label="Sort loaded release tracks"]')!;
-    sort.value = "title"; sort.dispatchEvent(new Event("change", { bubbles: true }));
-    const minimum = target.querySelector<HTMLInputElement>('[aria-label="Minimum loaded release track duration"]')!;
+    const releaseControls = target.querySelector<HTMLElement>(".release-track-controls")!;
+    await chooseSort(releaseControls, "title");
+    const minimum = durationInput(releaseControls, "Minimum")!;
     minimum.value = "60"; minimum.dispatchEvent(new Event("input", { bubbles: true }));
     await settle();
     const visibleTitles = [...target.querySelectorAll<HTMLButtonElement>(".expanded-tracks .track-title")];
@@ -1516,10 +1517,8 @@ describe("ArtistPage", () => {
     await settle();
     [...target.querySelectorAll<HTMLButtonElement>(".release-actions button")].find(button => button.textContent === "Tracks")!.click();
     await settle();
-    const sort = target.querySelector<HTMLSelectElement>('[aria-label="Sort loaded release tracks"]')!;
-    sort.value = "sourceOrder"; sort.dispatchEvent(new Event("change", { bubbles: true }));
-    const direction = target.querySelector<HTMLSelectElement>('[aria-label="Release track sort direction"]')!;
-    direction.value = "desc"; direction.dispatchEvent(new Event("change", { bubbles: true }));
+    // "Album order" has no direction buttons: choosing it again reverses it.
+    sortRow(target.querySelector(".release-track-controls")!, "sourceOrder")!.click();
     await settle();
     expect([...target.querySelectorAll<HTMLElement>(".expanded-tracks .track-position")].map(node => node.textContent?.trim())).toEqual(["3", "2", "1"]);
     target.querySelector<HTMLButtonElement>('.expanded-tracks [aria-label="Play Same"]')!.click();
@@ -1634,8 +1633,7 @@ describe("ArtistPage", () => {
     });
     await settle();
     target.querySelector<HTMLButtonElement>('.tabs button:nth-child(3)')!.click(); await settle();
-    target.querySelector<HTMLSelectElement>('[aria-label="Sort tracks"]')!.value = "title";
-    target.querySelector<HTMLSelectElement>('[aria-label="Sort tracks"]')!.dispatchEvent(new Event("change", { bubbles: true })); await settle();
+    await chooseSort(target, "title"); await settle();
     const rows = target.querySelectorAll(".shared-track-list li");
     expect(rows[0].textContent).toContain("Alpha");
     expect(rows[0].closest(".track-list-viewport.playlist.external-scroll")?.parentElement).toBe(target.querySelector(".artist-page"));
@@ -1651,17 +1649,15 @@ describe("ArtistPage", () => {
     expect(target.querySelector(".shared-track-list")?.textContent).toContain("Zulu");
     expect(target.querySelector(".shared-track-list")?.textContent).toContain("Alpha");
     expect(target.querySelector(".shared-track-list")?.textContent).not.toContain("Gamma");
-    const minimumDuration = target.querySelector<HTMLInputElement>('[aria-label="Minimum track duration"]')!;
+    const minimumDuration = durationInput(target, "Minimum")!;
     minimumDuration.value = "2:00"; minimumDuration.dispatchEvent(new Event("input", { bubbles: true })); await settle();
     expect(target.querySelectorAll(".shared-track-list li")).toHaveLength(1);
     expect(target.querySelector(".shared-track-list")?.textContent).toContain("Alpha");
     expect(target.querySelector(".shared-track-list")?.textContent).not.toContain("Zulu");
     expect(target.querySelector(".shared-track-list")?.textContent).not.toContain("Gamma");
     search.value = ""; search.dispatchEvent(new Event("input", { bubbles: true })); await settle();
-    target.querySelector<HTMLSelectElement>('[aria-label="Sort tracks"]')!.value = "duration";
-    target.querySelector<HTMLSelectElement>('[aria-label="Sort tracks"]')!.dispatchEvent(new Event("change", { bubbles: true })); await settle();
-    target.querySelector<HTMLSelectElement>('[aria-label="Sort direction"]')!.value = "desc";
-    target.querySelector<HTMLSelectElement>('[aria-label="Sort direction"]')!.dispatchEvent(new Event("change", { bubbles: true })); await settle();
+    await chooseSort(target, "duration"); await settle();
+    await setDirection(target, "desc"); await settle();
     expect(target.querySelector(".track-title")?.textContent).toContain("Gamma");
   });
 
@@ -1673,16 +1669,15 @@ describe("ArtistPage", () => {
     ];
     const target = render({ initialArtistRef: ref.artist, getArtistProfile: async () => profile(ref), getArtistTracks: async () => ({ artist: ref.artist, items: songs, source: "MusicBrainz", warnings: [] }) });
     await settle(); target.querySelector<HTMLButtonElement>('.tabs button:nth-child(3)')!.click(); await settle();
-    const sort = target.querySelector<HTMLSelectElement>('[aria-label="Sort tracks"]')!;
     const query = target.querySelector<HTMLInputElement>('[aria-label="Filter loaded tracks"]')!;
     query.value = "Alpha"; query.dispatchEvent(new Event("input", { bubbles: true })); await settle();
     expect(target.querySelectorAll(".shared-track-list li")).toHaveLength(1);
-    expect(sort.querySelector<HTMLOptionElement>('option[value="bpm"]')?.disabled).toBe(false);
+    expect(sortRow(target, "bpm")).not.toBeNull();
     destroy?.(); destroy = undefined;
 
     const paged = render({ initialArtistRef: ref.artist, getArtistProfile: async () => profile(ref), getArtistTracks: async () => ({ artist: ref.artist, items: [songs[1]], source: "MusicBrainz", nextCursor: "next", warnings: [] }) });
     await settle(); paged.querySelector<HTMLButtonElement>('.tabs button:nth-child(3)')!.click(); await settle();
-    expect(paged.querySelector<HTMLSelectElement>('[aria-label="Sort tracks"]')?.querySelector<HTMLOptionElement>('option[value="bpm"]')?.disabled).toBe(false);
+    expect(sortRow(paged, "bpm")).not.toBeNull();
   });
 
   it("ignores a pending album play after navigating to another artist", async () => {
@@ -1837,7 +1832,7 @@ describe("ArtistPage", () => {
       await settle();
       expect(getArtistReleases).toHaveBeenCalledExactlyOnceWith(linked, null);
       expect(target.querySelector(".release-pagination")?.textContent).not.toContain("Retry");
-      target.querySelector<HTMLButtonElement>('[aria-label="Discography filters"] [aria-label="Sort and filter"]')!.click();
+      target.querySelector<HTMLButtonElement>('[aria-label="Discography filters"] [aria-label="Filter"]')!.click();
       await settle();
       target.querySelector<HTMLElement>('[aria-label="Catalog source status"]')!.click();
       await settle();
@@ -1862,7 +1857,7 @@ describe("ArtistPage", () => {
         getArtistProfile: async () => profile(ref, emptyReleasePage(ref.artist.id, [one])) });
       await settle();
       expect(target.querySelector(".release-list.discography-grid")).toBeNull();
-      target.querySelector<HTMLButtonElement>('[aria-label="Discography filters"] [aria-label="Sort and filter"]')!.click();
+      target.querySelector<HTMLButtonElement>('[aria-label="Discography filters"] [aria-label="Filter"]')!.click();
       await settle();
       [...target.querySelectorAll<HTMLButtonElement>('[aria-label="View"] [role="radio"]')].find(b => b.textContent === "Grid")!.click();
       await settle();

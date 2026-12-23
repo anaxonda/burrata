@@ -73,11 +73,11 @@ describe("phone album action sheet", () => {
     row("Select tracks").click(); await flush();
     expect(document.querySelector(".playlist-selection-actions .cancel-selection")).not.toBeNull();
   });
-  it("shows the shared search field and a Sort & filter sheet", async () => {
+  it("shows the shared search field and a Filter sheet", async () => {
     render(); await tick();
     expect(document.querySelector('input[aria-label="Filter tracks"]')?.getAttribute("placeholder")).toBe("Filter 2 tracks…");
-    document.querySelector<HTMLButtonElement>('[aria-label="Sort and filter"]')!.click(); await tick();
-    expect(sheet()!.querySelector("h2")?.textContent).toBe("Sort & filter");
+    document.querySelector<HTMLButtonElement>('[aria-label="Filter"]')!.click(); await tick();
+    expect(sheet()!.querySelector("h2")?.textContent).toBe("Filter");
     // Sort has its own toolbar button (SortMenu); the Sort & filter sheet holds only the filters.
     expect(document.querySelector(".sort-menu-button")).not.toBeNull();
     expect(sheet()!.querySelector('[aria-label="Sort by"]')).toBeNull();

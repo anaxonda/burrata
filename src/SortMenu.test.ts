@@ -42,7 +42,7 @@ describe("SortMenu", () => {
     const filter = { sort: "title", dir: "asc" as const, show: [], sources: [], types: [], length: "" as const, view: "", group: "", extras: {} };
     const instance = mount(ListHeader, { target: document.body, props: { listName: "Tracks", spec, filter } });
     expect(document.querySelector(".sort-menu-button")).not.toBeNull();
-    document.querySelector<HTMLButtonElement>('button[aria-label="Sort and filter"]')!.click(); await tick();
+    document.querySelector<HTMLButtonElement>('button[aria-label="Filter"]')!.click(); await tick();
     expect(document.querySelector("dialog.phone-sheet [data-sort]")).toBeNull();
     void unmount(instance);
   });

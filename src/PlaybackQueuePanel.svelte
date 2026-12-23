@@ -655,7 +655,6 @@
     box-shadow: 0 18px 60px #0009;
   }
 
-  .playback-queue-panel > :global(.download-filter) { align-self:flex-start; margin:8px 10px; }
   .queue-section-heading { margin: 12px 12px 4px; font-size: 0.72rem; font-weight: 700; letter-spacing: 0.06em; text-transform: uppercase; color: var(--muted, #9a9a9a); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .queue-section-heading.next-up { color: var(--accent, var(--text)); }
 

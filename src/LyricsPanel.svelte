@@ -2,6 +2,7 @@
   import { copyText } from "./lib/copy-text";
   import MenuIcon from "./MenuIcon.svelte";
   import { dismissDetails } from "./lib/dismiss";
+  import SortMenu from "./SortMenu.svelte";
   import { tick, untrack, onDestroy, onMount } from "svelte";
   import { sortLyricCandidates, lyricRuntime, lyricDurationDifference, type LyricResultSort } from "./lib/lyric-candidates";
   import LanguagePicker from "./LanguagePicker.svelte";
@@ -91,6 +92,7 @@
   let candidatesBusy = $state(false);
   let candidateMessage = $state("");
   let candidateSort = $state<LyricResultSort>("match");
+  const LYRIC_SORTS = [["match", "Best match"], ["duration", "Closest duration"], ["shortest", "Shortest first"], ["longest", "Longest first"]].map(([id, label]) => ({ id: id!, label: label!, fixed: true, group: "Order" }));
   let failure = $state("");
   let songLyrics = $state<CurrentTrackLyrics | null>(null);
   let transcript = $state<YoutubeTranscript | null>(null);
@@ -610,7 +612,7 @@
       <div class="lyric-candidates" class:results-only={!lyrics?.lines?.length} aria-label="Lyric results">
         {#if candidatesBusy}<p role="status">Looking up lyric results…</p>{/if}
         {#if candidateMessage}<p role="status">{candidateMessage}</p>{/if}
-        <div class="candidate-sort"><label>Sort results <select aria-label="Sort lyric results" bind:value={candidateSort}><option value="match">Best match</option><option value="duration">Closest duration</option><option value="shortest">Shortest first</option><option value="longest">Longest first</option></select></label>{#if track.durationSeconds}<span>Playing {lyricRuntime(track.durationSeconds)}</span>{/if}</div>
+        <div class="candidate-sort"><SortMenu label="Sort lyric results" options={LYRIC_SORTS} field={candidateSort} dir="asc" defaultField="match" onchange={field => candidateSort = field as LyricResultSort} />{#if track.durationSeconds}<span>Playing {lyricRuntime(track.durationSeconds)}</span>{/if}</div>
         {#each displayedCandidates as candidate (candidate.id)}
           <article><strong>{candidate.trackName}</strong><p>{candidate.artistName}{#if candidate.albumName} · {candidate.albumName}{/if} · {lyricRuntime(candidate.durationSeconds)}{lyricDurationDifference(candidate.durationSeconds, track.durationSeconds) ? ` · ${lyricDurationDifference(candidate.durationSeconds, track.durationSeconds)}` : ""} · {candidate.hasSynced ? candidate.automaticMatch ? "Timed lyrics" : "Timed source · displayed as plain text" : "Plain lyrics"}</p><small>{candidate.explanation}</small>
           <div><button type="button" disabled={candidatesBusy} onclick={() => void selectCandidate(candidate.id)}>Show these lyrics</button> <a href={candidate.sourceUrl} target="_blank" rel="noreferrer">LRCLIB source ↗</a></div></article>
@@ -665,7 +667,7 @@
 </article>
 
 <style>
-  .candidate-sort{display:flex;align-items:center;justify-content:space-between;gap:12px;margin:0 0 14px;font-size:12px;color:var(--muted)}.candidate-sort label{display:flex;flex-direction:row;flex-wrap:wrap;align-items:center;gap:8px;margin:0;min-width:0}.candidate-sort select{max-width:180px}
+  .candidate-sort{display:flex;align-items:center;justify-content:space-between;gap:12px;margin:0 0 14px;font-size:12px;color:var(--muted)}
   .translation-notice{display:flex;align-items:center;gap:.75rem;color:var(--muted);font-size:.85rem}.translation-notice:empty{display:none}.translation-notice button{flex:none}
   .lyrics-menu{position:relative}
   .lyrics-menu summary{display:grid;place-items:center;width:34px;height:34px;cursor:pointer;list-style:none;font-size:18px}
