@@ -6238,7 +6238,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
   const playingFallbackCover = $derived.by(() => {
     if (!playingTrack || (playingTrack.artworkUrl && !failedArtwork[playingTrack.artworkUrl])) return null;
     if (playingRadioStation && radioLargeArtwork?.stationId === playingRadioStation.id && radioLargeArtwork.url) return radioLargeArtwork.url;
-    return fetchedPlayingCover?.trackId === playingTrack.id ? fetchedPlayingCover.url : null;
+    return fetchedPlayingCover?.trackId === playingTrack.id && !failedArtwork[fetchedPlayingCover.url ?? ""] ? fetchedPlayingCover.url : null;
   });
   // A library bookmark plays its track, then seeks once the new source can seek.
   let pendingBookmarkSeek = $state<{ trackId: string; position: number; expires: number } | null>(null);
@@ -14388,7 +14388,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
           src={artworkDisplayUrls[artworkSource] ?? artworkSource}
           onerror={(event) => { if (event.currentTarget instanceof HTMLImageElement && event.currentTarget.isConnected && playingTrack && !event.currentTarget.src.startsWith("data:")) void recoverDisplayArtwork(playingTrack, artworkSource); }}
           alt=""
-        />{/key}{:else if playingFallbackCover}<img src={playingFallbackCover} alt="" />{:else if playingRadioStation}<StationLogo stationId={playingRadioStation.id} favicon={playingRadioStation.faviconUrl ?? ""} name={playingRadioStation.name} />{:else}♫{/if}
+        />{/key}{:else if playingFallbackCover}<img src={playingFallbackCover} alt="" onerror={() => { if (playingFallbackCover) failedArtwork = { ...failedArtwork, [playingFallbackCover]: true }; }} />{:else if playingRadioStation}<StationLogo stationId={playingRadioStation.id} favicon={playingRadioStation.faviconUrl ?? ""} name={playingRadioStation.name} />{:else}♫{/if}
       </div>
     {/snippet}
     {#snippet playButton()}

@@ -194,6 +194,7 @@ mod radio;
 mod remote;
 mod server_downloads;
 mod server_library;
+pub use server_library::track_cover;
 pub use server_downloads::linked_metadata;
 pub(crate) mod output_delay;
 mod settings;

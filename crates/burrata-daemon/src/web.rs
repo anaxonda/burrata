@@ -2566,26 +2566,44 @@ async fn track_artwork(
     };
     let store = ctx.store.clone();
     let id = query.track.clone();
-    let key = tokio::task::spawn_blocking(move || {
+    let (server_track, key) = tokio::task::spawn_blocking(move || {
         // A guest's cover comes from the listing it was granted: a track shared from a media
         // server carries no host file, even when the host saved its own copy.
         let track = match granted {
             Some(track) => track,
-            None => store.get_track(&id).ok().flatten()?,
+            None => match store.get_track(&id).ok().flatten() {
+                Some(track) => track,
+                None => return (None, None),
+            },
         };
-        let asset = store
-            .get_asset_by_id(track.asset_id.as_deref()?)
-            .ok()
-            .flatten()?;
-        Some(format!("asset:{}:{}", asset.id, asset.hash))
+        let key = track
+            .asset_id
+            .as_deref()
+            .and_then(|asset| store.get_asset_by_id(asset).ok().flatten())
+            .map(|asset| format!("asset:{}:{}", asset.id, asset.hash));
+        (Some((track.provider, track.id)), key)
     })
     .await
-    .ok()
-    .flatten();
-    match key {
-        Some(key) => serve_artwork(&state, &headers, key, false).await,
-        None => error_response(StatusCode::NOT_FOUND, "NOT_FOUND", "artwork is not cached"),
+    .unwrap_or_default();
+    if let Some(key) = key {
+        return serve_artwork(&state, &headers, key, false).await;
     }
+    // A media-server track has no stored cover: its server is asked, as it is for the audio.
+    let cover = match server_track {
+        Some((provider, id)) => burrata_service::handlers::track_cover(ctx, &provider, &id).await,
+        None => None,
+    };
+    let Some((mime, bytes)) = cover else {
+        return error_response(StatusCode::NOT_FOUND, "NOT_FOUND", "artwork is not cached");
+    };
+    Response::builder()
+        .status(StatusCode::OK)
+        .header(header::CONTENT_TYPE, mime)
+        .header(header::CACHE_CONTROL, "private, max-age=86400")
+        .header(header::REFERRER_POLICY, "no-referrer")
+        .header(header::X_CONTENT_TYPE_OPTIONS, "nosniff")
+        .body(Body::from(bytes))
+        .expect("static response parts")
 }
 
 async fn serve_artwork(

@@ -2168,3 +2168,114 @@ async fn a_shared_playlist_view_says_no_more_than_its_rows() {
         );
     }
 }
+
+/// A media server whose every track has a cover.
+struct CoverServer;
+
+impl burrata_service::ServerLibraryHost for CoverServer {
+    fn browse(
+        &self,
+        _: &str,
+        _: &str,
+        _: usize,
+        _: usize,
+        _: Option<Value>,
+    ) -> Result<Value, String> {
+        Err("unused".into())
+    }
+    fn refresh<'a>(&'a self, _: &'a str) -> burrata_service::BoxFuture<'a, Result<Value, String>> {
+        Box::pin(async { Err("unused".into()) })
+    }
+    fn status<'a>(&'a self, _: &'a str) -> burrata_service::BoxFuture<'a, Result<Value, String>> {
+        Box::pin(async { Err("unused".into()) })
+    }
+    fn connect<'a>(
+        &'a self,
+        _: &'a str,
+        _: &'a str,
+        _: &'a str,
+        _: String,
+    ) -> burrata_service::BoxFuture<'a, Result<Value, String>> {
+        Box::pin(async { Err("unused".into()) })
+    }
+    fn disconnect<'a>(
+        &'a self,
+        _: &'a str,
+    ) -> burrata_service::BoxFuture<'a, Result<Value, String>> {
+        Box::pin(async { Err("unused".into()) })
+    }
+    fn preferences<'a>(
+        &'a self,
+        _: &'a str,
+        _: bool,
+        _: bool,
+    ) -> burrata_service::BoxFuture<'a, Result<Value, String>> {
+        Box::pin(async { Err("unused".into()) })
+    }
+    fn track_artwork<'a>(
+        &'a self,
+        _: &'a str,
+        _: &'a str,
+    ) -> burrata_service::BoxFuture<'a, Result<Option<String>, String>> {
+        Box::pin(async { Ok(Some("data:image/png;base64,iVBORw0KGgo=".into())) })
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_guest_sees_the_cover_of_a_shared_media_server_track_only() {
+    let dir = tempfile::tempdir().unwrap();
+    let source = host_services(&dir.path().join("src")).await;
+    let share_dir = dir.path().join("share");
+    let mut managed = config(&share_dir);
+    managed.remote_manage = true;
+    let mut ctx = source.service.ctx.clone();
+    ctx.server_library = Some(std::sync::Arc::new(CoverServer));
+    let host = start_embedded(ctx, source.bus.clone(), managed)
+        .await
+        .unwrap();
+    let net = Net {
+        host: &host,
+        http: client(&share_dir),
+    };
+    let owner = owner_token(&host, &net.http).await;
+    // Saved from the media server, so the shared library holds it (a track shared only through the
+    // server needs a signed-in account, which this fixture has not).
+    let track = Track {
+        id: "jellyfin:account.one".into(),
+        provider: "jellyfin".into(),
+        provider_id: "account.one".into(),
+        title: "Server song".into(),
+        artist: "Fixture Artist".into(),
+        ..Default::default()
+    };
+    source.service.ctx.store.save_track(&track).unwrap();
+    let share = json!({"permissions": {"libraryAccess": {"savedLibrary": true}}});
+    result(&net.owner(&owner, "set_guest_access", share).await);
+    let invite = host
+        .invite(InviteRequest {
+            role: Role::Guest,
+            ttl: None,
+            network_wide: None,
+        })
+        .unwrap();
+    let (status, _, cookie) = net
+        .join(invite["code"].as_str().unwrap(), "Cover Guest", "web")
+        .await;
+    assert_eq!(status, 200);
+    let cover = |id: &'static str| {
+        net.http
+            .get(net.url("/v1/assets/artwork/track"))
+            .query(&[("track", id)])
+            .header("cookie", &cookie)
+            .send()
+    };
+    let shown = cover("jellyfin:account.one").await.unwrap();
+    assert_eq!(shown.status(), 200);
+    assert_eq!(shown.headers()["content-type"], "image/png");
+    assert!(shown.bytes().await.unwrap().starts_with(b"\x89PNG"));
+    // Not shared, and unknown: the same refusal, without asking the server.
+    let hidden = cover("subsonic:account.one").await.unwrap();
+    let unknown = cover("subsonic:account.none").await.unwrap();
+    assert_eq!(hidden.status(), 403);
+    assert_eq!(unknown.status(), 403);
+}

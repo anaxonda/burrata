@@ -42,6 +42,28 @@ fn host(ctx: &ServiceCtx) -> Result<&dyn crate::ServerLibraryHost, CommandError>
     })
 }
 
+/// The cover of a media-server track as image bytes, for a reader that may play that track.
+/// The caller authorizes the track; at most a few covers are fetched from the server at once.
+pub async fn track_cover(
+    ctx: &ServiceCtx,
+    provider: &str,
+    track_id: &str,
+) -> Option<(&'static str, Vec<u8>)> {
+    use base64::{engine::general_purpose::STANDARD, Engine};
+    static FETCHES: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(6);
+    if !matches!(provider, "jellyfin" | "subsonic") {
+        return None;
+    }
+    let host = host(ctx).ok()?;
+    let _fetch = FETCHES.acquire().await.ok()?;
+    let data = host.track_artwork(provider, track_id).await.ok()??;
+    let (mime, encoded) = data.strip_prefix("data:")?.split_once(";base64,")?;
+    let mime = ["image/jpeg", "image/png", "image/webp"]
+        .into_iter()
+        .find(|known| *known == mime)?;
+    Some((mime, STANDARD.decode(encoded).ok()?))
+}
+
 /// One browse page as the host reports it, for the discovery search too.
 pub(crate) fn browse(
     ctx: &ServiceCtx,
