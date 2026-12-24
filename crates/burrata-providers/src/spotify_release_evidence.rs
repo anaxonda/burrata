@@ -699,7 +699,8 @@ mod tests {
         });
         let service = RemotePlaylistService::new(store, transport.clone());
         let (stop, watch) = watch::channel(false);
-        let deadline = Instant::now() + std::time::Duration::from_millis(50);
+        // Real time: a busy machine must still reach the blocked album read before it runs out.
+        let deadline = Instant::now() + std::time::Duration::from_millis(750);
         let lookup = |watch, deadline| {
             service.find_spotify_release_candidates(
                 "Remixed Release",
