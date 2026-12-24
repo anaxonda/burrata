@@ -495,6 +495,8 @@
     .embedded .artwork-stage { container-type: size; }
     .embedded .hero-art, .embedded .record-sheen, .embedded .record-shadow { width: min(100cqw, 100cqh, 1000px); }
   }
+  /* The cover's blurred glow would end in a hard edge at the stage beside the controls. */
+  .embedded .artwork-stage :global(.artwork-ambient) { display: none; }
   /* Short screens: artwork beside the title and controls. */
   @media (max-height: 500px) {
     .now-playing-view.embedded { flex-direction: row; }

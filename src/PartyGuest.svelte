@@ -296,10 +296,12 @@
   .panes { flex: 1; min-height: 0; display: flex; flex-direction: column; }
   .pane { flex: 1; min-height: 0; overflow-y: auto; overscroll-behavior: contain; padding: 0 1rem 1rem; }
   .pane[hidden] { display: none; }
-  .pane.now { display: flex; flex-direction: column; padding: 0; }
+  .pane.now:not([hidden]) { display: flex; flex-direction: column; padding: 0; }
   .empty, .ended { margin: auto; padding: 1rem; text-align: center; }
   .shared-search { min-height: 0; }
   ul { list-style: none; margin: 0.5rem 0 0; padding: 0; display: grid; grid-template-columns: minmax(0, 1fr); gap: 0.15rem; }
+  /* A guest cannot hover for the rest of a cut line: queue rows wrap. */
+  .queue :global(.queue-row .line) { white-space: normal; overflow-wrap: anywhere; -webkit-mask-image: none; mask-image: none; }
   .by, .votes { margin: 2px 0 0; }
   .progress { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; align-items: center; gap: 8px; margin-top: 4px; font-size: 0.75rem; font-variant-numeric: tabular-nums; }
   .progress :global(.slim) { cursor: default; }
