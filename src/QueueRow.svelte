@@ -4,7 +4,7 @@
   import type { Snippet } from "svelte";
   import { playable } from "./lib/api";
   import type { PartyTrack } from "./lib/party";
-  let { track, playback, phoneRow = false, addedBy = null, own = false, current = false, actions, testId }: {
+  let { track, playback, phoneRow = false, addedBy = null, own = false, current = false, actions, testId, onSelect, selectLabel, selectTestId }: {
     track: PartyTrack | Track;
     /** Phone queue row: artwork instead of a track number. */
     phoneRow?: boolean;
@@ -15,6 +15,10 @@
     current?: boolean;
     actions?: Snippet;
     testId?: string;
+    /** The whole row is one button (the host's party screen: jump to this entry). */
+    onSelect?: () => void;
+    selectLabel?: string;
+    selectTestId?: string;
   } = $props();
 </script>
 
@@ -28,6 +32,11 @@
   </span>
 {/snippet}
 
+{#snippet body()}
+  {#if track.artworkUrl}<img src={playable(track.artworkUrl)} alt="" width="44" height="44" />{:else}<span class="art" aria-hidden="true">♫</span>{/if}
+  {@render copy()}
+{/snippet}
+
 {#if playback}
   <button class="track-select" class:current onkeydown={playback.onKey} onclick={playback.onClick}
     title={[track.title, track.artist].filter(Boolean).join(" · ")}
@@ -38,8 +47,9 @@
   </button>
 {:else}
   <li class="queue-row" class:own class:current data-testid={testId}>
-    {#if track.artworkUrl}<img src={playable(track.artworkUrl)} alt="" width="44" height="44" />{:else}<span class="art" aria-hidden="true">♫</span>{/if}
-    {@render copy()}
+    {#if onSelect}
+      <button type="button" class="row-select" data-testid={selectTestId} aria-label={selectLabel} onclick={onSelect}>{@render body()}</button>
+    {:else}{@render body()}{/if}
     {#if actions}<span class="actions">{@render actions()}</span>{/if}
   </li>
 {/if}
@@ -62,5 +72,7 @@
   .line { display: block; overflow: hidden; white-space: nowrap; -webkit-mask-image: linear-gradient(90deg, #000 calc(100% - 24px), transparent); mask-image: linear-gradient(90deg, #000 calc(100% - 24px), transparent); }
   .copy small { opacity: 0.7; }
   .by { color: var(--party, #e879f9); }
+  .row-select { display: flex; align-items: center; gap: 0.6rem; flex: 1; min-width: 0; min-height: 44px; padding: 0; border: 0; border-radius: 8px; background: transparent; color: inherit; font: inherit; text-align: left; text-shadow: inherit; cursor: pointer; }
+  .row-select:hover, .row-select:focus-visible { background: color-mix(in srgb, currentColor 14%, transparent); }
   .actions { display: flex; gap: 0.3rem; flex: none; }
 </style>
