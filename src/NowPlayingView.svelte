@@ -486,7 +486,7 @@
   .now-playing-view.ambient { background: transparent; }
   /* Embedded in a page: the artwork takes what the title and controls leave, so nothing is below the fold on a usual screen. */
   .now-playing-view.embedded { position: relative; inset: auto; z-index: 55; flex: 1; min-height: 0; display: flex; flex-direction: column; --cover-gutter: 12px; }
-  .embedded .artwork-stage { flex: 1 1 0; height: auto; min-height: 112px; --cover-height: calc(100dvh - 23rem); }
+  .embedded .artwork-stage { flex: 1 1 0; height: auto; min-height: 112px; --cover-height: calc(100dvh - 23rem); overflow: visible; /* the cover's shadow and beat rings must not end in a hard edge */ }
   .embedded .content { flex: none; width: auto; margin: 0; padding: 0 16px 10px; }
   .embedded .recording { margin: 0 auto; padding-right: 0; text-align: center; }
   .embedded .recording h1 { font-size: clamp(18px, 5vw, 26px); margin-bottom: 4px; }
@@ -495,6 +495,8 @@
     .embedded .artwork-stage { container-type: size; }
     .embedded .hero-art, .embedded .record-sheen, .embedded .record-shadow { width: min(100cqw, 100cqh, 1000px); }
   }
+  /* A turning record's corners must not become something to scroll to. */
+  .embedded .artwork-stage:has(.record) { overflow: hidden; }
   /* The cover's blurred glow would end in a hard edge at the stage beside the controls. */
   .embedded .artwork-stage :global(.artwork-ambient) { display: none; }
   /* Short screens: artwork beside the title and controls. */
@@ -505,6 +507,8 @@
     .embedded .recording { margin: auto; }
     .embedded .recording h1 { font-size: 18px; }
   }
+  /* The smallest phones: the album line gives way, so the controls fit without scrolling. */
+  @media (max-height: 500px) and (max-width: 360px) { .embedded .album-caption { display: none; } }
   .np-backdrop { contain: strict; }
   .artwork-stage { background: transparent; }
   /* Spinning record: the cover is the label of a vinyl disc that turns while playing (GPU rotate; paused keeps the angle). */
