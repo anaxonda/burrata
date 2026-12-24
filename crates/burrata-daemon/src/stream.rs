@@ -177,7 +177,7 @@ impl StreamLimits {
             output_cap: DOWNLOAD_OUTPUT_CAP,
             output_total: DOWNLOAD_BUDGET,
             converted: Default::default(),
-            beats: Default::default(),
+            beats: Arc::new(web_beats::Jobs::new(data_dir.join(TMP_DIR))),
             plans: Default::default(),
         }
     }

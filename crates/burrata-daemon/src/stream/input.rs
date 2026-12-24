@@ -207,6 +207,22 @@ impl Remote {
         }
     }
 
+    /// The whole finite object in a temporary file, for an analysis that must
+    /// not wait for the pace at which a browser reads its copy.
+    pub(super) async fn spool(&self, limit: &SpoolLimit) -> Option<Spooled> {
+        let response = tokio::time::timeout(super::FIRST_BYTE_TIMEOUT, self.get(None))
+            .await
+            .ok()?
+            .ok()?;
+        if response.status() != StatusCode::OK {
+            return None;
+        }
+        let len = response.content_length()?;
+        spool_input(response, bytes::Bytes::new(), len, limit)
+            .await
+            .ok()
+    }
+
     async fn related(&self, target: &Url, range: Option<&str>) -> Result<Response, ()> {
         let Self::Web {
             url,

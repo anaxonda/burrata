@@ -1,12 +1,17 @@
 //! Browser beat views lease a single background worker. Tickets refer only
-//! to signed playback plans. This module has no resolver or network client.
+//! to signed playback plans. This module has no resolver: it only ever reads the
+//! source a plan already names, and only while a beat view waits for it.
 //!
 //! A listening guest with "Beats and visualizations" uses the same tickets and
 //! polls, but its analysis is always computed from the audio it is served: the
 //! guest path has no store, so nothing the host has saved (analysis, tapped
 //! beats, tempo edits, cache) can show in an answer or its timing. All guests
 //! together run one analysis at a time, which gives way to the host's.
-use super::{direct_for_format, Format, Origin, Plan, Remote};
+use super::{
+    direct_for_format,
+    input::{SpoolLimit, Spooled},
+    Format, Origin, Plan, Remote,
+};
 use axum::{
     body::Body,
     http::{header, Response, StatusCode},
@@ -31,6 +36,11 @@ use uuid::Uuid;
 const LEASE: Duration = Duration::from_secs(8);
 use burrata_core::analysis_model::{AnalysisResource as Source, MAX_TRACK_SECONDS};
 const CACHE: &str = "web-beats-v1";
+/// A browser reads a long song about as fast as it plays it, and Safari in
+/// pieces. A view that still waits after this gets the source read for it.
+const FETCH_AFTER: Duration = Duration::from_secs(2);
+const FETCH_CAP: u64 = 256 * 1024 * 1024;
+const FETCH_TIME: Duration = Duration::from_secs(180);
 
 /// Offers kept: for the host's devices, for all guests, for one guest.
 const HOST_OFFERS: usize = 64;
@@ -75,6 +85,8 @@ pub(crate) struct Song {
     aac: bool,
     /// The served file, for a guest's own analysis (devices use the saved one).
     file: Option<PathBuf>,
+    /// The source being served, when it is not a file here.
+    remote: Option<Remote>,
 }
 impl Song {
     /// Whether the caller may analyse it is decided by whoever issues the ticket.
@@ -109,11 +121,15 @@ impl Song {
                 Origin::File(path) => Some(path.clone()),
                 Origin::Http(_) => None,
             },
+            remote: match &plan.origin {
+                Origin::File(_) => None,
+                Origin::Http(remote) => Some(remote.clone()),
+            },
         })
     }
 }
 
-#[derive(serde::Deserialize)]
+#[derive(Clone, serde::Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct Request {
     key: Uuid,
@@ -125,6 +141,9 @@ struct Offer {
     song: Song,
     created: Instant,
     audio: Option<Arc<Audio>>,
+    /// The source as read by [`Jobs::fetch`], before any conversion.
+    fetched: Option<Arc<Spooled>>,
+    fetch_failed: bool,
     checked: Option<Mode>,
     ready: Option<(Uuid, Mode, Option<Grid>)>,
     guest: Option<Guard>,
@@ -134,6 +153,7 @@ struct Offer {
 impl Offer {
     fn input_ready(&self) -> bool {
         self.audio.is_some()
+            || self.fetched.is_some()
             || match self.guest {
                 Some(_) => self.song.file.is_some(),
                 None => matches!(self.song.source, Source::RegisteredAsset { .. }),
@@ -157,6 +177,8 @@ struct State {
     guest_songs: Rates,
     running: bool,
     guest_running: bool,
+    /// One source is read at a time for the host's devices, and one for guests.
+    fetching: [bool; 2],
 }
 fn count(rates: &mut Rates, device: &str, window: Duration, max: u32, entries: usize) -> bool {
     rates.retain(|_, (start, _)| start.elapsed() < window);
@@ -199,6 +221,7 @@ pub(crate) struct Jobs {
     budget: Arc<tokio::sync::Semaphore>,
     /// Guests never take the memory the host's own captures need.
     guest_budget: Arc<tokio::sync::Semaphore>,
+    spool: Option<Arc<SpoolLimit>>,
 }
 impl Default for Jobs {
     fn default() -> Self {
@@ -206,6 +229,7 @@ impl Default for Jobs {
             state: Default::default(),
             budget: Arc::new(tokio::sync::Semaphore::new(64 * 1024 * 1024)),
             guest_budget: Arc::new(tokio::sync::Semaphore::new(64 * 1024 * 1024)),
+            spool: None,
         }
     }
 }
@@ -214,6 +238,20 @@ struct Audio {
     permits: tokio::sync::OwnedSemaphorePermit,
 }
 impl Jobs {
+    /// `dir`: where a source read for a waiting view is kept until it is analysed.
+    pub(crate) fn new(dir: PathBuf) -> Self {
+        Self {
+            spool: Some(Arc::new(SpoolLimit {
+                dir,
+                cap: FETCH_CAP,
+                budget: Arc::new(tokio::sync::Semaphore::new(
+                    (2 * (FETCH_CAP / 1024 + 1)) as usize,
+                )),
+            })),
+            ..Default::default()
+        }
+    }
+
     pub(crate) fn offer(&self, device: String, song: Song, guest: Option<Guard>) -> Option<Uuid> {
         let mut s = self.state.lock().ok()?;
         s.offers
@@ -244,6 +282,8 @@ impl Jobs {
                 song,
                 created: Instant::now(),
                 audio: None,
+                fetched: None,
+                fetch_failed: false,
                 ready: None,
                 checked: None,
                 guest,
@@ -423,6 +463,13 @@ impl Jobs {
             .lock()
             .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?;
         s.views.retain(|_, v| v.at.elapsed() < LEASE);
+        // A source read for a view that is gone is not kept.
+        let State { offers, views, .. } = &mut *s;
+        for (id, offer) in offers.iter_mut().filter(|(_, o)| o.fetched.is_some()) {
+            if !views.values().any(|v| v.ticket == *id) && *id != req.key {
+                offer.fetched = None;
+            }
+        }
         if req.mode == Mode::Off {
             if s.views
                 .get(&device)
@@ -470,6 +517,7 @@ impl Jobs {
         }
         let song = offer.song.clone();
         let audio = offer.audio.clone();
+        let fetched = offer.fetched.clone();
         let guard = offer.guest.clone();
         let (ready_input, counted) = (offer.input_ready(), offer.counted);
         // A guest job needs audio: there is no saved answer to look up.
@@ -478,6 +526,7 @@ impl Jobs {
             None => {
                 matches!(song.source, Source::Stream { .. })
                     && audio.is_none()
+                    && fetched.is_none()
                     && offer.checked == Some(req.mode)
             }
         };
@@ -513,6 +562,9 @@ impl Jobs {
                 since,
             },
         );
+        if waiting {
+            self.fetch(&mut s, &device, &req, since)?;
+        }
         if s.running || waiting {
             return Ok(json!({"done":false}));
         }
@@ -542,7 +594,10 @@ impl Jobs {
                 }
             }
             s.guest_running = true;
-            if self.start_guest(device, req, song, audio, allowed).is_err() {
+            if self
+                .start_guest(device, req, song, (audio, fetched), allowed)
+                .is_err()
+            {
                 s.guest_running = false;
                 return Err(StatusCode::SERVICE_UNAVAILABLE);
             }
@@ -559,7 +614,8 @@ impl Jobs {
                     if !burrata_engine::stream_ahead::lower_priority() || !active() {
                         return None;
                     }
-                    analyze(&store, &song, audio.as_deref(), req.mode, &active)
+                    let input = served(audio.as_deref(), fetched.as_deref());
+                    analyze(&store, &song, input, req.mode, &active)
                 }))
                 .ok()
                 .flatten();
@@ -570,9 +626,11 @@ impl Jobs {
                             o.checked = Some(req.mode);
                             if result.is_some()
                                 || audio.is_some()
+                                || fetched.is_some()
                                 || matches!(song.source, Source::RegisteredAsset { .. })
                             {
                                 o.ready = Some((req.client_id, req.mode, result));
+                                o.fetched = None;
                                 if req.mode.model_context().is_some() {
                                     o.audio = None;
                                 }
@@ -590,12 +648,98 @@ impl Jobs {
 }
 
 impl Jobs {
+    /// Read the source of a waiting view's song once, so that its beats do not
+    /// have to wait until the browser has loaded the last byte.
+    fn fetch(
+        self: &Arc<Self>,
+        s: &mut State,
+        device: &str,
+        req: &Request,
+        since: Instant,
+    ) -> Result<(), StatusCode> {
+        let (Some(limit), Ok(runtime)) =
+            (self.spool.clone(), tokio::runtime::Handle::try_current())
+        else {
+            return Ok(());
+        };
+        let Some(offer) = s.offers.get(&req.key) else {
+            return Ok(());
+        };
+        let Some(remote) = offer.song.remote.clone() else {
+            return Ok(());
+        };
+        let (guest, counted) = (offer.guest.is_some(), offer.counted);
+        if offer.fetch_failed || since.elapsed() < FETCH_AFTER || s.fetching[usize::from(guest)] {
+            return Ok(());
+        }
+        if guest && !counted {
+            if !count(
+                &mut s.guest_songs,
+                device,
+                GUEST_SONG_WINDOW,
+                GUEST_SONGS,
+                256,
+            ) {
+                s.views.remove(device);
+                return Err(StatusCode::TOO_MANY_REQUESTS);
+            }
+            if let Some(o) = s.offers.get_mut(&req.key) {
+                o.counted = true;
+            }
+        }
+        s.fetching[usize::from(guest)] = true;
+        let (jobs, device, req) = (self.clone(), device.to_owned(), req.clone());
+        runtime.spawn(async move {
+            let left = async {
+                loop {
+                    tokio::time::sleep(Duration::from_millis(500)).await;
+                    let watched = jobs.state.lock().is_ok_and(|s| {
+                        s.active(&device, &req)
+                            && s.offers
+                                .get(&req.key)
+                                .is_some_and(|o| o.guest.as_ref().is_none_or(|allowed| allowed()))
+                    });
+                    if !watched {
+                        break;
+                    }
+                }
+            };
+            // `None`: nobody waits any more. A later view may start again.
+            let read = tokio::select! {
+                () = left => None,
+                read = tokio::time::timeout(FETCH_TIME, remote.spool(&limit)) =>
+                    Some(read.ok().flatten().map(Arc::new)),
+            };
+            let kept = read.as_ref().and_then(|r| r.as_ref().map(Arc::downgrade));
+            if let Ok(mut s) = jobs.state.lock() {
+                s.fetching[usize::from(guest)] = false;
+                if let (Some(read), Some(o)) = (read, s.offers.get_mut(&req.key)) {
+                    o.fetch_failed = read.is_none();
+                    o.fetched = read;
+                }
+            }
+            let Some(kept) = kept else { return };
+            tokio::time::sleep(Duration::from_secs(300)).await;
+            if let Ok(mut s) = jobs.state.lock() {
+                if let Some(o) = s.offers.get_mut(&req.key) {
+                    if o.fetched
+                        .as_ref()
+                        .is_some_and(|f| kept.ptr_eq(&Arc::downgrade(f)))
+                    {
+                        o.fetched = None;
+                    }
+                }
+            }
+        });
+        Ok(())
+    }
+
     fn start_guest(
         self: &Arc<Self>,
         device: String,
         req: Request,
         song: Song,
-        audio: Option<Arc<Audio>>,
+        (audio, fetched): (Option<Arc<Audio>>, Option<Arc<Spooled>>),
         allowed: Guard,
     ) -> std::io::Result<()> {
         let jobs = self.clone();
@@ -623,7 +767,11 @@ impl Jobs {
                         return None;
                     };
                     beat_detection::in_background(|| {
-                        analyze_guest(&song, audio.as_deref(), req.mode, &active)
+                        let input = match &song.file {
+                            Some(path) => Some(Input::File(path)),
+                            None => served(audio.as_deref(), fetched.as_deref()),
+                        };
+                        analyze_guest(&song, input?, req.mode, &active)
                     })
                 }))
                 .ok()
@@ -635,6 +783,7 @@ impl Jobs {
                         if let Some(o) = s.offers.get_mut(&req.key) {
                             o.ready = Some((req.client_id, req.mode, result));
                             o.audio = None;
+                            o.fetched = None;
                         }
                     }
                 }
@@ -660,27 +809,27 @@ fn evict(s: &mut State, kind: impl Fn(&Offer) -> bool) -> bool {
     oldest.and_then(|id| s.offers.remove(&id)).is_some()
 }
 
+/// What to decode: the bytes the browser got, else the source they come from.
+fn served<'a>(audio: Option<&'a Audio>, fetched: Option<&'a Spooled>) -> Option<Input<'a>> {
+    audio
+        .map(Input::Served)
+        .or(fetched.map(|source| Input::File(source.path())))
+}
+
 /// A guest's beats: from the served audio only, with no store to read or write.
-fn analyze_guest(
-    song: &Song,
-    audio: Option<&Audio>,
-    mode: Mode,
-    active: &dyn Fn() -> bool,
-) -> Option<Grid> {
+fn analyze_guest(song: &Song, input: Input, mode: Mode, active: &dyn Fn() -> bool) -> Option<Grid> {
     if stream_analysis::available_mib().is_some_and(|n| n < 512) {
         return None;
     }
-    let pcm = match &song.file {
-        Some(path) => decode(song, Input::File(path), active)?,
-        None => decode(song, Input::Served(audio?), active)?,
-    };
+    let source = matches!(input, Input::File(_));
+    let pcm = decode(song, input, active)?;
     // Guests never get the longest model context.
     let mut grid = match mode.model_context().zip(Mode::Balanced.model_context()) {
         Some((limit, cap)) => beat_detection::whole_grid(&pcm, limit.min(cap), active),
         None => burrata_providers::media::beat_grid_while(&pcm, active),
     }?;
     // A converted file starts later by the encoder's priming, as for devices.
-    if song.aac && song.file.is_some() {
+    if song.aac && source {
         shift(&mut grid, 1024. * 1000. / 48000.)
     }
     grid.validate(song.duration).ok()?;
@@ -690,7 +839,7 @@ fn analyze_guest(
 fn analyze(
     store: &Store,
     song: &Song,
-    audio: Option<&Audio>,
+    input: Option<Input>,
     mode: Mode,
     active: &dyn Fn() -> bool,
 ) -> Option<Grid> {
@@ -741,18 +890,23 @@ fn analyze(
     {
         return best;
     }
-    let Some(audio) = audio else { return None };
+    let input = input?;
+    let source = matches!(input, Input::File(_));
     if stream_analysis::available_mib().is_some_and(|n| n < 384) {
         return best;
     }
-    let pcm = decode(song, Input::Served(audio), active)?;
-    let grid = if let Some(limit) = model {
+    let pcm = decode(song, input, active)?;
+    let mut grid = if let Some(limit) = model {
         beat_detection::whole_grid(&pcm, limit, active)
     } else {
         burrata_providers::media::beat_grid_while(&pcm, active)
     }?;
     if !active() {
         return None;
+    }
+    // The source has no encoder priming, the converted copy the browser plays has.
+    if song.aac && source {
+        shift(&mut grid, 1024. * 1000. / 48000.)
     }
     grid.validate(song.duration).ok()?;
     if best
@@ -812,6 +966,8 @@ async fn decode_async(
             "1",
             "-protocol_whitelist",
             protocol,
+            "-format_whitelist",
+            super::INPUT_FORMATS,
             "-i",
         ])
         .arg(from)
@@ -1192,6 +1348,98 @@ mod tests {
             store.read_analysis_cache_record(CACHE, &song.key).unwrap(),
             Some(json!(planted))
         );
+    }
+
+    /// The song's source behind a media server; `None` hands out nothing.
+    struct Library(Option<String>, Arc<std::sync::atomic::AtomicUsize>);
+
+    #[async_trait::async_trait]
+    impl burrata_providers::playback_sources_host::MediaServerPlayback for Library {
+        fn fallback_track(
+            &self,
+            _: &burrata_core::models::Track,
+        ) -> Option<burrata_core::models::Track> {
+            None
+        }
+        async fn resolve(
+            &self,
+            _: &burrata_core::models::Track,
+            _: &burrata_core::models::Settings,
+        ) -> Result<burrata_providers::resolved_source::ResolvedSource, String> {
+            unreachable!()
+        }
+        async fn open_lease(
+            &self,
+            _: &str,
+            range: Option<&str>,
+        ) -> Result<reqwest::Response, String> {
+            assert_eq!(range, None);
+            self.1.fetch_add(1, SeqCst);
+            let url = self.0.as_ref().ok_or("gone")?;
+            reqwest::Client::builder()
+                .no_proxy()
+                .build()
+                .unwrap()
+                .get(url)
+                .send()
+                .await
+                .map_err(|_| "failed".into())
+        }
+    }
+
+    /// A browser that has not loaded the whole song (Jellyfin, long song, or
+    /// Safari's ranges) still gets its beats, and the source is read only once.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn beats_do_not_wait_for_the_browser_to_load_the_song() {
+        let (dir, store) = test_store();
+        let Some(path) = clicks(dir.path()) else {
+            return;
+        };
+        let data = bytes::Bytes::from(std::fs::read(&path).unwrap());
+        let app = axum::Router::new().route(
+            "/",
+            axum::routing::get(move || std::future::ready(data.clone())),
+        );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}/", listener.local_addr().unwrap());
+        let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        for (device, url, found) in [
+            ("owner", Some(url.clone()), true),
+            ("guest", Some(url), true),
+            ("guest", None, false),
+        ] {
+            let reads = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+            let mut plan = fixture();
+            plan.origin = Origin::Http(Remote::Lease {
+                server: Arc::new(Library(url, reads.clone())),
+                input: "lease".into(),
+            });
+            let spool = dir.path().join("spool");
+            let jobs = Arc::new(Jobs::new(spool.clone()));
+            let guard = (device == "guest").then(|| -> Guard { Arc::new(|| true) });
+            let song = Song::from_plan(&plan, Format::Auto).unwrap();
+            let key = jobs.offer(device.into(), song, guard).unwrap();
+            let mut answer = Value::Null;
+            // Slower than the request limit; the page asks every two seconds.
+            for _ in 0..if found { 40 } else { 12 } {
+                answer = ask(&jobs, &store, device, key, Mode::Light).unwrap();
+                if answer["done"] == true {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(500)).await;
+            }
+            assert_eq!(answer["done"], found, "{device}: {answer}");
+            assert_eq!(reads.load(SeqCst), 1, "{device}");
+            if found {
+                let grid: Grid = serde_json::from_value(answer["beatGrid"].clone()).unwrap();
+                assert!((grid.beat_deltas_ms[0] as i64 - 500).abs() < 40, "{grid:?}");
+            }
+            // Nothing is left on disk once the answer is there.
+            tokio::time::sleep(Duration::from_millis(200)).await;
+            let left = std::fs::read_dir(&spool).map_or(0, |d| d.count());
+            assert_eq!(left, 0, "{device}");
+        }
+        server.abort();
     }
 
     #[test]
