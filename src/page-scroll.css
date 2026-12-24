@@ -27,7 +27,8 @@ html.page-scroll .app-shell.phone {
   /* A clipping or bounce-containing box here would swallow the swipe that should scroll the page. */
   overflow: visible; overscroll-behavior: auto;
 }
-html.page-scroll .app-shell.phone > main { flex: 1 0 auto; min-height: 0; overflow: visible; }
+/* `clip`, not `hidden`: it cuts a too-wide line without becoming a scroll container (sticky bars and swipes still work). */
+html.page-scroll .app-shell.phone > main { flex: 1 0 auto; min-height: 0; overflow-x: clip; overflow-y: visible; }
 html.page-scroll .app-shell.phone > .phone-tabs {
   position: fixed; left: 0; right: 0; bottom: 0;
   padding-left: var(--sai-left); padding-right: var(--sai-right);
@@ -64,11 +65,17 @@ html.page-scroll .app-shell.phone > main :is(
   .directory-browser .track-list-viewport, div:has(> .directory-browser)) {
   flex: 0 0 auto; height: auto; max-height: none; min-height: 0; overflow: visible; overscroll-behavior: auto;
 }
-html.page-scroll .app-shell.phone > main:has(> .history-page) { overflow: visible; }
+html.page-scroll .app-shell.phone > main:has(> .history-page) { overflow-x: clip; overflow-y: visible; }
 
 /* ---- Sticky bars stop below the status bar ---------------------------------------------------------------------- */
 html.page-scroll .app-shell.phone > main :is(.sticky-bar, .sticky-toolbar) { top: calc(var(--sai-top) - var(--sticky-bleed, 0px)); }
 html.page-scroll .app-shell.phone > main .search-content .results-text-filter.sticky-toolbar { top: calc(var(--sai-top) + var(--search-form-height, 0px)); }
+
+html.page-scroll .app-shell.phone > main :is(.list-header:not(.compact, .docked), .phone-letter-head) { top: var(--sai-top); }
+/* Bars that stick to the bottom of a list stop above the fixed mini player and tab bar. */
+html.page-scroll .app-shell.phone > main :is(.playlist-selection-actions, .selection-host:has(> .compact), .phone-selection-bar, .remote-import-footer, .party-panel .actions) {
+  bottom: var(--page-bottom);
+}
 
 /* ---- The party guest page's lists ------------------------------------------------------------------------------- */
 html.page-scroll .party-guest:not([data-tab="now"]) {

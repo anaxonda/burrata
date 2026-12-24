@@ -116,7 +116,7 @@ describe("playlist search scroll origin", () => {
     const app = source("App");
     expect(app).toContain("scrollTop - (playlistHeroVisible ? playlistIntroHeight + playlistSearchHeight : 0)");
     expect(app).toContain("index * rowHeight + (playlistHeroVisible ? playlistIntroHeight + playlistSearchHeight : 0)");
-    expect(app).toContain("if (top < table.scrollTop + stickyHeight) table.scrollTop = top - stickyHeight");
+    expect(app).toContain("if (top < seen + stickyHeight) setOffsetWithin(table, top - stickyHeight)");
     expect(app).toContain('bind:offsetHeight={playlistSearchHeight}');
   });
 
