@@ -984,6 +984,9 @@ pub(super) fn call<'a>(
                         page.warnings
                             .push(format!("Track lengths unavailable: {error}"));
                     }
+                } else {
+                    // A guest may only play public rows the host has kept.
+                    ctx.store.cache_missing_tracks(&items).map_err(failed)?;
                 }
                 let mut value = to_json(&page)?;
                 value["items"] = tracks_json(ctx, items);
