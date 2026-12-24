@@ -2229,6 +2229,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
   }
   async function openTrackAlbum(track: Track, { allowExternal = true, preferLocal = true } = {}) {
     leaveNowPlaying();
+    if (!hostTools) return openGuestEntity(track, "album");
     if (track.provider === "subsonic" || track.provider === "jellyfin") return openSubsonicTrackScope(track, "album");
     cancelAlbumLookup();
     const request = ++trackAlbumLookupRequest, ownerNavigation = navigationRequest, ownerRoute = routeRestorationEpoch;
@@ -7652,8 +7653,19 @@ import { radioMarking } from "./lib/radio-marking.svelte";
       spotifyTrackArtistChoices = detailed;
     }
   }
+  // A web guest's artist and album pages are those of the library shared with it.
+  async function openGuestEntity(track: Track, kind: "artist" | "album") {
+    if (!page.library) { setNotice("The host has not shared its library."); return; }
+    const owner = navigationRequest, request = ++artistLinkRequest;
+    const entity = await call<LibraryEntity | null>("get_library_entity", { id: `guest-${kind}:${track.id}` }).catch(() => null);
+    if (owner !== navigationRequest || request !== artistLinkRequest) return;
+    if (!entity) { setNotice(`This ${kind} is not in the shared library.`); return; }
+    navigateLibraryBrowser({ ...initialLibraryBrowserState(), tab: kind === "artist" ? "artists" : "albums", entity });
+    if (view !== "library") await navigate("library", false);
+  }
   async function discoverArtist(track: Track, { resolveFromRecording = false } = {}) {
     leaveNowPlaying();
+    if (!hostTools) return openGuestEntity(track, "artist");
     if (track.provider === "subsonic" || track.provider === "jellyfin") return openSubsonicTrackScope(track, "artist");
     const nativeArtist = youtubeMusicArtist(track);
     if (nativeArtist) return discoverArtistRef(nativeArtist);

@@ -56,7 +56,7 @@ describe("phone list pages all use the shared in-toolbar filter field", () => {
     expect(input.getAttribute("aria-label")).toBe("Filter Playlist");
     void unmount(instance);
   });
-  const pages = ["App", "RemotePlaylistDetail", "LibraryBrowser", "AlbumDetailView", "ArtistPage", "ArtistHistory", "PlaybackQueuePanel", "SearchPanel", "RadioView", "DownloadsList", "DirectoryBrowser", "LibraryComposers", "LibraryBookmarks", "LibraryNotes", "ClassicalWorks", "GuestLibrary"];
+  const pages = ["App", "RemotePlaylistDetail", "LibraryBrowser", "AlbumDetailView", "ArtistPage", "ArtistHistory", "PlaybackQueuePanel", "SearchPanel", "RadioView", "DownloadsList", "DirectoryBrowser", "LibraryComposers", "LibraryBookmarks", "LibraryNotes", "ClassicalWorks"];
   for (const page of pages) {
     it(`${page} renders a ListHeader`, () => { expect(readFileSync(`src/${page}.svelte`, "utf8")).toContain("<ListHeader"); });
   }

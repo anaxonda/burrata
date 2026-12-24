@@ -8,7 +8,8 @@ const guest = (permissions: object) => allowedFrom({ kind: "guest", permissions:
 it("hides host-only and disallowed actions from a guest", () => {
   // The library is shared, so the guest may play and queue on their own device; nothing else is offered.
   expect(Object.keys(limitToGuest(all, guest({})))).toEqual(["play", "next", "queue", "details", "artist"]);
-  expect(Object.keys(limitToGuest(all, guest({ library: { mode: "none" } })))).toEqual(["details", "artist"]);
+  // With no library shared there is no artist page to go to.
+  expect(Object.keys(limitToGuest(all, guest({ library: { mode: "none" } })))).toEqual(["details"]);
 });
 it("offers Add to playlist for an editable host playlist without browser playlists", () => {
   const ids = (permissions: object) => Object.keys(limitToGuest(all, guest(permissions)));
