@@ -66,9 +66,17 @@ export class GuestCollections {
       case "remove_playlist_entries": {
         if (!isGuestCollection(id)) return { handled: false };
         // Highest first, so earlier removals do not shift the later positions.
-        const positions = (Array.isArray(args.positions) ? (args.positions as unknown[]) : []).map(Number).filter(Number.isInteger).sort((a, b) => b - a);
+        // The list names an entry as the host does: the n-th copy (from 0) of a recording in stored order.
+        const ids = (await this.store.get(localId(id)))?.trackIds ?? [];
+        const named = (Array.isArray(args.entries) ? (args.entries as { trackId: string; ordinal: number }[]) : []).flatMap(entry => {
+          let seen = 0;
+          const at = ids.findIndex(trackId => trackId === entry.trackId && seen++ === entry.ordinal);
+          return at < 0 ? [] : [at];
+        });
+        const listed = (Array.isArray(args.positions) ? (args.positions as unknown[]) : []).map(Number).filter(Number.isInteger);
+        const positions = [...new Set([...named, ...listed])].filter(at => at >= 0 && at < ids.length).sort((a, b) => b - a);
         for (const position of positions) await this.store.removeAt(localId(id), position);
-        return { handled: true, value: id };
+        return { handled: true, value: { playlistId: id, removed: positions } };
       }
       case "move_playlist_entry":
         if (!isGuestCollection(id)) return { handled: false };
