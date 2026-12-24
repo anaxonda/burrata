@@ -31,15 +31,15 @@
 
   /** What a new guest gets before the host saves a policy (the server applies the same default). */
   const newGuestDefault = (): Perms => ({
-    ...minimal(), searchOnline: true, browserPlaylists: true,
+    ...minimal(), searchOnline: true, browserPlaylists: true, saveToDevice: true, beats: true,
     // A host older than the source controls has no media-server switches to default on.
     ...(sourceControls ? { libraryAccess: { savedLibrary: false, jellyfin: true, subsonic: true, playlists: { mode: "none" as const, playlists: [] } } } : {}),
   });
   /** Quick starting points for the defaults; the link's duration and code stay as set. */
   const presets = {
-    listenOnly: (): Perms => ({ ...minimal(), libraryAccess: { savedLibrary: true, jellyfin: true, subsonic: true, playlists: { mode: "all", playlists: [] } } }),
+    listenOnly: (): Perms => ({ ...minimal(), saveToDevice: true, beats: true, libraryAccess: { savedLibrary: true, jellyfin: true, subsonic: true, playlists: { mode: "all", playlists: [] } } }),
     trustedFriend: (): Perms => ({
-      ...minimal(), searchOnline: true, browserPlaylists: true, savePlaylistsOnServer: true, canStartParty: true,
+      ...minimal(), searchOnline: true, browserPlaylists: true, savePlaylistsOnServer: true, canStartParty: true, saveToDevice: true, beats: true,
       libraryAccess: { savedLibrary: true, jellyfin: true, subsonic: true, playlists: { mode: "all", playlists: [] } },
     }),
   };

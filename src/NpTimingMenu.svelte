@@ -16,7 +16,7 @@
     outputDelay?: ComponentProps<typeof OutputDelayControl> | null;
     beatInfo?: { kind: "grid" | "live" | "tempo" | "analyzing" | "none" | "off"; bpm?: number | null; origin?: "library" | "stream" } | null; onEnableBeatDetection?: () => void;
     partyScreen?: { label: string; onOpen: () => void };
-    onChange: (patch: Partial<NpDisplayConfig>) => void; onMoreSettings: () => void; onClose: () => void;
+    onChange: (patch: Partial<NpDisplayConfig>) => void; onMoreSettings?: () => void; onClose: () => void;
   } = $props();
 </script>
 
@@ -43,10 +43,10 @@
           {/if}
       </section>
 
-      <div class="dm-foot">
+      {#if partyScreen || onMoreSettings}<div class="dm-foot">
         {#if partyScreen}<button type="button" class="dm-link" onclick={() => { partyScreen.onOpen(); onClose(); }}>{partyScreen.label}</button>{/if}
-        <button type="button" class="dm-link" onclick={() => { onMoreSettings(); onClose(); }}>More settings…</button>
-      </div>
+        {#if onMoreSettings}<button type="button" class="dm-link" onclick={() => { onMoreSettings(); onClose(); }}>More settings…</button>{/if}
+      </div>{/if}
     </div>
   {/snippet}
 </ActionSheet>

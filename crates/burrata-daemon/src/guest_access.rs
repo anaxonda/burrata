@@ -161,13 +161,15 @@ impl<'de> Deserialize<'de> for GuestPermissions {
 
 impl GuestPermissions {
     /// What a NEW guest gets when the host has not saved a guest policy: search online, the host's
-    /// media-server libraries (they only matter when connected), and playlists kept in the guest's own
-    /// browser; everything else off, for "Today", without a code. `Default` stays the minimal guest:
+    /// media-server libraries (they only matter when connected), playlists kept in the guest's own
+    /// browser, songs saved to their device, and beats; everything else off, for "Today", without a code. `Default` stays the minimal guest:
     /// it is what fields missing from an already stored policy fall back to.
     pub fn new_guest_default() -> Self {
         Self {
             search_online: true,
             browser_playlists: true,
+            save_to_device: true,
+            beats: true,
             library_access: Some(GuestLibraryAccess {
                 saved_library: false,
                 jellyfin: true,
@@ -369,6 +371,7 @@ const NAMED_TRACK_TOOLS: &[(&str, &str)] = &[
     ("get_cached_track_album", "track"),
     ("get_lyrics", "visibleTrack"),
     ("search_lyric_candidates", "visibleTrack"),
+    ("select_lyric_candidate", "visibleTrack"),
 ];
 
 /// The generic refusal a guest sees (the tool name stays in the host's log only).
@@ -948,14 +951,14 @@ pub fn may_stream(
 #[cfg(test)]
 mod tests {
     #[test]
-    fn new_guest_default_is_search_media_servers_and_browser_playlists_only() {
+    fn new_guest_default_shares_public_music_and_nothing_personal() {
         let p = GuestPermissions::new_guest_default();
-        assert!(p.search_online && p.browser_playlists);
+        assert!(p.search_online && p.browser_playlists && p.save_to_device && p.beats);
         assert!(p.shares_media_server("jellyfin") && p.shares_media_server("subsonic"));
         assert!(!p.shares_saved_library());
         assert_eq!(p.duration, GuestDuration::Today);
         assert!(!p.require_code && !p.can_start_party && !p.save_playlists_on_server);
-        assert!(!p.export_playlists && !p.save_to_device && !p.download_on_server);
+        assert!(!p.export_playlists && !p.download_on_server);
         assert_eq!(p.playback, PlaybackAccess::None);
         assert_eq!(p.spotify, SpotifyAccess::Off);
         assert_eq!(p.youtube, YoutubeAccess::Off);
@@ -965,6 +968,7 @@ mod tests {
         assert!(
             !stored.search_online && !stored.browser_playlists && stored.library_access.is_none()
         );
+        assert!(!stored.save_to_device && !stored.beats);
     }
 
     use super::*;
@@ -1710,19 +1714,23 @@ mod tests {
     }
 
     #[test]
-    fn beats_is_its_own_switch_off_by_default_and_for_older_records() {
+    fn beats_is_its_own_switch_on_for_new_guests_and_off_for_older_records() {
         let older: GuestPermissions =
             serde_json::from_value(json!({"searchOnline": true, "browserPlaylists": true}))
                 .unwrap();
         for perms in [
             GuestPermissions::default(),
-            GuestPermissions::new_guest_default(),
             GuestPermissions::party_preset(true),
             older,
         ] {
             assert!(!perms.beats);
             assert!(!ok(&perms, "get_stream_beats", json!({})));
         }
+        assert!(ok(
+            &GuestPermissions::new_guest_default(),
+            "get_stream_beats",
+            json!({})
+        ));
         let on: GuestPermissions = serde_json::from_value(json!({"beats": true})).unwrap();
         assert!(ok(&on, "get_stream_beats", json!({})));
         // It opens nothing else.
@@ -1778,6 +1786,7 @@ mod tests {
             ("get_capabilities", json!({})),
             ("get_track", json!({"trackId": "youtube:x"})),
             ("get_lyrics", lyrics.clone()),
+            ("select_lyric_candidate", lyrics.clone()),
             ("resolve_track_album", named.clone()),
             ("get_cached_track_album", named.clone()),
             ("browse_jellyfin", json!({})),
@@ -1787,6 +1796,10 @@ mod tests {
         for (name, args) in [
             ("get_waveform_analysis", json!({"assetId":"private"})),
             ("get_lyrics", json!({})),
+            (
+                "select_lyric_candidate",
+                json!({"scopeId": "s", "candidateId": "1"}),
+            ),
             (
                 "get_lyrics",
                 json!({"visibleTrack": {"trackId": "local:1"}}),

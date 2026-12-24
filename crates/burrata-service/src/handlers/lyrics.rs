@@ -133,7 +133,7 @@ pub(super) fn call<'a>(
 ) -> BoxFuture<'a, Result<Value, CommandError>> {
     Box::pin(async move {
         match name {
-            "get_lyrics" | "search_lyric_candidates"
+            "get_lyrics" | "search_lyric_candidates" | "select_lyric_candidate"
                 if super::GUEST_CATALOG.try_with(|_| ()).is_ok() =>
             {
                 let visible =
@@ -141,6 +141,14 @@ pub(super) fn call<'a>(
                         .map_err(|_| CommandError::invalid_argument("Invalid visible track"))?;
                 if name == "search_lyric_candidates" {
                     return encode(&lyrics_discovery::public_search(visible).await);
+                }
+                if name == "select_lyric_candidate" {
+                    let id = str_arg(&a, "candidateId", 64)?;
+                    return encode(
+                        &lyrics_discovery::public_choice(visible, &id)
+                            .await
+                            .map_err(failed)?,
+                    );
                 }
                 let request = lyrics::LyricsRequest {
                     track_name: visible.track_name,

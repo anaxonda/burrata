@@ -600,6 +600,8 @@ import { ObservedWaveformCache, prepareObservedWaveformBinding, type PreparedObs
   import { applyPendingBackupPlaybackRestore, type BackupPlaybackRestoreAck } from "./lib/backup-playback-hydration";
   import { consumeStartupPlaybackControls, persistPlaybackControlsWhenOwned, playbackToggleAction } from "./lib/playback-controls";
   import { lyricsTiming } from "./lib/lyrics-timing.svelte";
+  import type { CurrentTrackLyrics } from "./LyricsPanel.svelte";
+  import { guestLyricsChoice, rememberGuestLyrics } from "./lib/guest-lyrics";
   import { startAfterBackupHydration } from "./lib/backup-startup-gate";
   import { artistPlaybackTracks } from "./lib/artist-playback";
   import { bandcampReleaseArtist, nativeBandcampArtist, spotifyArtistReleaseCredits } from "./lib/artist-catalog";
@@ -1122,6 +1124,22 @@ import { radioMarking } from "./lib/radio-marking.svelte";
     const detection=observation && detected && observation.detectedAtSeconds===detected.detectedAtSeconds && view?.resourceKey
       ? {...owner!,resourceKey:view.resourceKey,detectedAtSeconds:observation.detectedAtSeconds} : undefined;
     return makeVisibleLyricsTrack(currentLyricsTrack,detection);
+  }
+  // A guest's choice of lyrics stays in this browser and is sent along again; the host keeps its own.
+  async function loadCurrentLyrics(): Promise<CurrentTrackLyrics> {
+    const visibleTrack = currentVisibleLyricsTrack();
+    const chosen = hostTools ? null : guestLyricsChoice(localStorage, visibleTrack);
+    if (chosen) {
+      try { return await call<CurrentTrackLyrics>("select_current_track_lyric_candidate", { visibleTrack, scopeId: "guest", candidateId: chosen }); }
+      catch { /* No longer offered: show the automatic match. */ }
+    }
+    return call<CurrentTrackLyrics>("get_current_track_lyrics", { visibleTrack });
+  }
+  async function chooseCurrentLyrics(scopeId: string, candidateId: string): Promise<CurrentTrackLyrics> {
+    const visibleTrack = currentVisibleLyricsTrack();
+    const result = await call<CurrentTrackLyrics>("select_current_track_lyric_candidate", { visibleTrack, scopeId, candidateId });
+    if (!hostTools) rememberGuestLyrics(localStorage, visibleTrack, candidateId);
+    return result;
   }
   async function translateCurrentTrackLyrics(sourceHash: string, lines: LyricsSourceLine[], progress?: TranslationProgress, signal?:AbortSignal, options?:{useFallback?:boolean}): Promise<LyricsTranslationResult> {
     const visibleTrack=currentVisibleLyricsTrack();
@@ -1894,7 +1912,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
     if (showFullNowPlaying && playingTrack && partyScreenAvailable) items.push({ id: "partyScreen", icon: "🎉", label: kioskOpen ? "Close party screen" : "Party screen", pressed: kioskOpen, onSelect: () => { if (kioskOpen) closeKiosk(); else void openPartyScreen(); } });
     if (showFullNowPlaying && playingTrack && hostTools) items.push({ id: "translation", icon: "文", label: "Translate lyrics", onSelect: () => { void toggleLyricsTranslation(); } });
     if (showFullNowPlaying && playingTrack) items.push({ id: "display", icon: "◐", label: "Display…", onSelect: () => openDisplayMenu(document.querySelector(".player-overflow-trigger")?.getBoundingClientRect() ?? null) });
-    if (showFullNowPlaying && playingTrack && !capabilities().guest) items.push({ id: "timing", icon: "⏱︎", label: "Timing & controls…", onSelect: () => openTimingMenu(document.querySelector(".player-overflow-trigger")?.getBoundingClientRect() ?? null) });
+    if (showFullNowPlaying && playingTrack) items.push({ id: "timing", icon: "⏱︎", label: "Timing & controls…", onSelect: () => openTimingMenu(document.querySelector(".player-overflow-trigger")?.getBoundingClientRect() ?? null) });
     if (playingTrack && !liveRadioPlayback && !playingRadioStation && !capabilities().guest) items.push({ id: "addBookmark", icon: "🔖", label: "Add bookmark", onSelect: () => { void addPlayingBookmark(playerPosition); } });
     return items;
   });
@@ -2243,7 +2261,10 @@ import { radioMarking } from "./lib/radio-marking.svelte";
   }
   async function openTrackAlbum(track: Track, { allowExternal = true, preferLocal = true } = {}) {
     leaveNowPlaying();
-    if (!hostTools) return openGuestEntity(track, "album");
+    if (!hostTools) {
+      const online = webDevice.allowed.search && track.provider !== "subsonic" && track.provider !== "jellyfin";
+      if (await openGuestEntity(track, "album", online) || !online) return;
+    }
     if (track.provider === "subsonic" || track.provider === "jellyfin") return openSubsonicTrackScope(track, "album");
     cancelAlbumLookup();
     const request = ++trackAlbumLookupRequest, ownerNavigation = navigationRequest, ownerRoute = routeRestorationEpoch;
@@ -2414,11 +2435,11 @@ import { radioMarking } from "./lib/radio-marking.svelte";
         immersedNowPlaying = false;
         playerRevealed = false;
       } else if (showFullNowPlaying) {
-        if (desktop()) {
+        if (supports("set_now_playing_fullscreen")) {
           const wasFullscreen = await call<boolean>("set_now_playing_fullscreen", { fullscreen: true });
           if (!wasFullscreen) restoreFullscreen = async () => { await call("set_now_playing_fullscreen", { fullscreen: false }); };
-        } else if (!document.fullscreenElement) {
-          // Phone: the Fullscreen API hides the system bars where the shell supports it; otherwise the in-app immersive view still applies.
+        } else if (!document.fullscreenElement && typeof document.documentElement.requestFullscreen === "function") {
+          // Browser: the Fullscreen API hides the bars where it exists (not in Safari on iPhone); otherwise the in-app immersive view still applies.
           try { await document.documentElement.requestFullscreen(); restoreFullscreen = async () => { if (document.fullscreenElement) await document.exitFullscreen(); }; }
           catch (failure) { if (!phone) throw failure; }
         }
@@ -7673,19 +7694,36 @@ import { radioMarking } from "./lib/radio-marking.svelte";
       spotifyTrackArtistChoices = detailed;
     }
   }
-  // A web guest's artist and album pages are those of the library shared with it.
-  async function openGuestEntity(track: Track, kind: "artist" | "album") {
-    if (!page.library) { setNotice("The host has not shared its library."); return; }
+  // A web guest opens what an online song names itself; other artist and album pages are those of the library shared with it.
+  // False: nothing was found and the caller looks the album up online.
+  async function openGuestEntity(track: Track, kind: "artist" | "album", online = false): Promise<boolean> {
+    if (kind === "artist") {
+      const exact = youtubeMusicArtist(track) ?? singleCatalogCreditedArtist(track, availableSources);
+      if (exact) { await discoverArtistRef(exact, "overview", [], track.artist); return true; }
+    } else if (online && directCatalogAlbumTarget(track)) return false;
     const owner = navigationRequest, request = ++artistLinkRequest;
-    const entity = await call<LibraryEntity | null>("get_library_entity", { id: `guest-${kind}:${track.id}` }).catch(() => null);
-    if (owner !== navigationRequest || request !== artistLinkRequest) return;
-    if (!entity) { setNotice(`This ${kind} is not in the shared library.`); return; }
-    navigateLibraryBrowser({ ...initialLibraryBrowserState(), tab: kind === "artist" ? "artists" : "albums", entity });
-    if (view !== "library") await navigate("library", false);
+    const current = () => owner === navigationRequest && request === artistLinkRequest;
+    const entity = page.library ? await call<LibraryEntity | null>("get_library_entity", { id: `guest-${kind}:${track.id}` }).catch(() => null) : null;
+    if (!current()) return true;
+    if (entity) {
+      navigateLibraryBrowser({ ...initialLibraryBrowserState(), tab: kind === "artist" ? "artists" : "albums", entity });
+      if (view !== "library") await navigate("library", false);
+      return true;
+    }
+    if (online && trackAlbumTarget(track)) return false;
+    const wanted = normalizeArtistLookup(track.artist);
+    if (kind === "artist" && wanted) {
+      const found = await searchArtists(track.artist, 1).catch(() => null);
+      if (!current()) return true;
+      const match = found?.results.find(result => normalizeArtistLookup(result.name) === wanted);
+      if (match) { await discoverArtistRef(match.artist, "overview", [], match.name); return true; }
+    }
+    setNotice(page.library || kind === "artist" ? `Could not find this ${kind}.` : "The host has not shared its library.");
+    return true;
   }
   async function discoverArtist(track: Track, { resolveFromRecording = false } = {}) {
     leaveNowPlaying();
-    if (!hostTools) return openGuestEntity(track, "artist");
+    if (!hostTools) return void await openGuestEntity(track, "artist");
     if (track.provider === "subsonic" || track.provider === "jellyfin") return openSubsonicTrackScope(track, "artist");
     const nativeArtist = youtubeMusicArtist(track);
     if (nativeArtist) return discoverArtistRef(nativeArtist);
@@ -8935,13 +8973,24 @@ import { radioMarking } from "./lib/radio-marking.svelte";
       } finally { if (request === downloadRequest) downloadLoading = false; }
     });
   }
+  // Guests have no source lookup; the online search they do have names the same recording.
+  async function guestRadioSeed(track: Track): Promise<Candidate | undefined> {
+    const page = await call<{ results?: { track?: Track | null }[] }>("search_source", {
+      query: `${track.title.trim()} ${track.artist.trim()}`, sourceIds: ["youtube-music"], kinds: ["track"], cursor: null,
+    });
+    const same = (left: string, right: string) => normalizeArtistLookup(left) === normalizeArtistLookup(right);
+    const match = (page.results ?? []).map(row => row.track).find(found => found && same(found.title, track.title) && same(found.artist, track.artist)
+      && (!track.durationSeconds || !found.durationSeconds || Math.abs(found.durationSeconds - track.durationSeconds) <= 5));
+    return match ? linkedSearchCandidate(match) : undefined;
+  }
   async function startSongRadio(track: Track) {
     const request = ++radioRequest;
     radioBusy = track.id;
     await run(async () => {
       try {
         let seed = playingTrack?.id === track.id && playingCandidate?.provider === "youtube" ? playingCandidate : linkedSearchCandidate(track);
-        if (seed?.provider !== "youtube") {
+        if (seed?.provider !== "youtube" && !hostTools) seed = await guestRadioSeed(track);
+        else if (seed?.provider !== "youtube") {
           const found = await call<Candidate[]>("find_candidates", { track, providerIds: ["youtube"] });
           seed = choosePreviewCandidate(track, found, "youtube");
         }
@@ -12744,7 +12793,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
   {/if}
 {/snippet}
 <!-- Keep the compact rail and 280px pane minimums in sync with the 624px docking rule in desktop-layout.css. -->
-<div class:light={settings.theme === "light" || settings.theme === "system" && systemLight} class:has-player-panel={showPlayingInfo || showQueue} class:phone class:phone-np={phoneNowPlaying} class:np-idle={npControlsHidden} style:--np-idle-shift={npIdleLayout ? `${npIdleLayout.shift}px` : null} class:np-open={showFullNowPlaying} class:np-menu={(showDisplayMenu || showTimingMenu) && showFullNowPlaying && !phone} class:np-gridbar={npGridMode} class:np-across={npGridMode && npGridPlacement === "across"} class:np-side={npGridMode && !npNoLyrics && sideBySideActive(npSideLyrics, phone, screenWidth)} class:np-gbar={npGridMode && npGridPlacement === "bar"} class:np-gvtop={npGridMode && npGridPlacement === "full" && npGridVertical === "top"} class:np-gflow={npGridMode && (npGridPlacement === "bar" || (npGridPlacement === "full" && npGridVertical === "bottom"))} class:np-reveal={npRevealed} class:phone-art-full={phone && immersedNowPlaying} class:phone-landscape={phone && isPhoneLandscape()} class:seek-top={phone && landscapeSeek === "top"} class:seek-full={phone && landscapeSeekFull} class:np-expanded={phoneNowPlaying && Boolean(phonePanel)} class:phone-more={phone && phoneMoreOpen} class="app-shell" inert={startupPending} aria-busy={startupPending} style={`--player-height: ${playerHeight}px; --library-sidebar-width:${sidebarLayoutWidth}px; --info-panel-width:clamp(280px, calc(${screenWidth - MAIN_PANE_KEEP_WIDTH}px - var(--library-sidebar-width)), ${infoPanelWidth}px)`}>
+<div class:light={settings.theme === "light" || settings.theme === "system" && systemLight} class:has-player-panel={showPlayingInfo || showQueue} class:phone class:phone-np={phoneNowPlaying} class:np-idle={npControlsHidden} class:np-immersed={immersedNowPlaying && !playerRevealed && !showQueue && !showPlayingInfo} style:--np-idle-shift={npIdleLayout ? `${npIdleLayout.shift}px` : null} class:np-open={showFullNowPlaying} class:np-menu={(showDisplayMenu || showTimingMenu) && showFullNowPlaying && !phone} class:np-gridbar={npGridMode} class:np-across={npGridMode && npGridPlacement === "across"} class:np-side={npGridMode && !npNoLyrics && sideBySideActive(npSideLyrics, phone, screenWidth)} class:np-gbar={npGridMode && npGridPlacement === "bar"} class:np-gvtop={npGridMode && npGridPlacement === "full" && npGridVertical === "top"} class:np-gflow={npGridMode && (npGridPlacement === "bar" || (npGridPlacement === "full" && npGridVertical === "bottom"))} class:np-reveal={npRevealed} class:phone-art-full={phone && immersedNowPlaying} class:phone-landscape={phone && isPhoneLandscape()} class:seek-top={phone && landscapeSeek === "top"} class:seek-full={phone && landscapeSeekFull} class:np-expanded={phoneNowPlaying && Boolean(phonePanel)} class:phone-more={phone && phoneMoreOpen} class="app-shell" inert={startupPending} aria-busy={startupPending} style={`--player-height: ${playerHeight}px; --library-sidebar-width:${sidebarLayoutWidth}px; --info-panel-width:clamp(280px, calc(${screenWidth - MAIN_PANE_KEEP_WIDTH}px - var(--library-sidebar-width)), ${infoPanelWidth}px)`}>
   {#if !showFullNowPlaying}<a class="skip-navigation" href="#main-content" onclick={() => { mainElement?.setAttribute("data-skipped", ""); }}>Skip to main content</a>{/if}
   <LibrarySidebar bind:drawerRequested={phoneMoreOpen} sheetMode={phoneSheetMode} restrictedLibrary={!hostTools} hideSearch={Boolean(webDevice.active?.guest) && !webDevice.allowed.search} onSettingsCategory={(category) => void phoneSettings(category)} inert={showFullNowPlaying} call={!hostTools || (startupPending && !startupError) ? undefined : call} signedInSources={signedInSidebarSources} showAccountPlaylists={sidebarAccountPlaylists} onRemotePlaylist={(source,url) => void openRemotePlaylist(source,url)} compact={sidebarCompact} drawerMode={sidebarNarrow} onToggleCollapsed={toggleSidebarCollapsed} favoritesPlaylistId={playlistPreferences.favoritesPlaylistId} playlistNames={sidebarLayout.names??{}} onRadioContext={(station,event)=>radioActions={station,anchor:{x:event.clientX,y:event.clientY}}} {radioStations} activeRadioStationId={selectedRadioStationId} {playingRadioStationId} radioPaused={paused} onRadioStation={selectRadioStation} onAddRadio={()=>{showAddRadio=true;}} width={sidebarWidth} onWidthChange={(width)=>saveLayoutWidth("sidebar",width)} {view} collections={namedCollections} organization={playlistOrganization} browserImports={sidebarImports} {localPlaylistIds} activeSource="all" activeCollectionId={view === "collections" || view === "charts" ? collectionId : ""}
     onDirectoryBrowser={() => { directoryBrowserVisited = true; if (view !== "directory-browser") void navigate("directory-browser"); }}
@@ -14282,12 +14331,12 @@ import { radioMarking } from "./lib/radio-marking.svelte";
       {/snippet}
     </ActionSheet>
   {/if}
-  {#if actionTrack}{@const menuTrack = actionTrack}{@const searchActions = view === "search" && searchTrackMenu?.trackId === menuTrack.id ? searchTrackMenu.actions : undefined}{@const albumTarget = hostTools ? trackAlbumTarget(menuTrack) : menuTrack.album?.trim() ? { kind: "server" as const } : null}<TrackMenu track={menuTrack} onPlay={view === "collections" ? () => { const exact = actionRow?.track === menuTrack ? actionRow.index : -1; const at = exact >= 0 ? exact : sorted.findIndex(item => item.id === menuTrack.id); void startPreview(menuTrack, false, false, sorted, at < 0 ? undefined : at); } : undefined} onSearchYouTube={() => void openRegularYouTubeSearch(youtubeSearchText(menuTrack.title, menuTrack.artist, menuTrack.version))} onRadio={() => void startSongRadio(menuTrack)} radioBusy={radioBusy === menuTrack.id} anchor={actionAnchor} {playerHeight} onRemoveFromHistory={view === "history" && capabilities().tauri && actionRow?.track === menuTrack ? () => void removeHistoryEntry(actionRow!.index) : undefined} onRemoveFromPlaylist={mayRemoveHere && view === "collections" && collectionId !== DOWNLOADS_PLAYLIST_ID && actionRow?.track === menuTrack ? () => void removePlaylistEntryAt(menuTrack, actionRow!.index) : undefined} downloadedList={view === "collections" && collectionId === DOWNLOADS_PLAYLIST_ID} onRemove={mayRemoveHere && view === "collections" ? () => void removePlaylistRecordingOccurrences(menuTrack) : undefined} onClose={() => { actionTrack = null; actionRow = null; searchTrackMenu = null; }} onNext={() => queueArtistTracks([searchActions?.trackForQueue() ?? menuTrack], "next")} onQueue={() => queueArtistTracks([searchActions?.trackForQueue() ?? menuTrack], "append")} onCheckChapters={searchActions?.checkChapters} onShowRecordingCredits={searchActions?.showRecordingCredits} catalogAlternatives={searchActions?.catalogAlternatives} onPlaylist={() => void addArtistTrack(menuTrack)} albumActionLabel={albumTarget?.kind === "search" ? "Find album" : "Go to album"} onGoToAlbum={albumTarget ? () => void openTrackAlbum(menuTrack) : undefined} onGoToAlbumUnavailable={hostTools && !albumTarget} onFavorite={() => void favorite(menuTrack)} onDownload={() => void openDownloadChooser(menuTrack, undefined, undefined, currentSavedPlaylistContext())} onLocate={menuTrack.localAvailability === "missing" ? () => openPlayerPanel("info", menuTrack) : undefined} onRemoveFileRecord={menuTrack.localAvailability === "missing" ? () => void removeMissingFileRecords(menuTrack) : undefined} onUpgrade={()=>void openDownloadChooser(menuTrack)} onMoreInfo={() => searchMoreInfo(menuTrack,importedAudioCandidate(menuTrack))} onArtist={() => void discoverArtist(menuTrack)} onOpenMpv={mpvAvailable?()=>void openTrackInMpv(menuTrack):undefined} onDetails={() => openPlayerPanel("info", menuTrack)} onAddNote={() => { const entry = view === "collections" && collectionId ? playlistPosition(menuTrack) : null; openNoteEditor({ track: menuTrack, playlistId: entry === null ? null : collectionId, position: entry === null ? null : entry - 1 }); }} onSelect={searchActions ? searchActions.startSelection : () => { if (view === "collections") { localPlaylistSelectionMode = true; const exact = actionRow?.track === menuTrack ? actionRow.index : -1; const at = exact >= 0 ? exact : localOccurrenceRows.findIndex(row => row.track.id === menuTrack.id); if (at >= 0) { toggleLocalOccurrence(at, true); localOccurrenceAnchor = at; } return; } batchSelectionMode = true; if (!checked.includes(menuTrack.id)) checked = [...checked, menuTrack.id]; }} />{/if}
+  {#if actionTrack}{@const menuTrack = actionTrack}{@const searchActions = view === "search" && searchTrackMenu?.trackId === menuTrack.id ? searchTrackMenu.actions : undefined}{@const albumTarget = hostTools || webDevice.allowed.search && menuTrack.provider !== "subsonic" && menuTrack.provider !== "jellyfin" ? trackAlbumTarget(menuTrack) : menuTrack.album?.trim() ? { kind: "server" as const } : null}<TrackMenu track={menuTrack} onPlay={view === "collections" ? () => { const exact = actionRow?.track === menuTrack ? actionRow.index : -1; const at = exact >= 0 ? exact : sorted.findIndex(item => item.id === menuTrack.id); void startPreview(menuTrack, false, false, sorted, at < 0 ? undefined : at); } : undefined} onSearchYouTube={() => void openRegularYouTubeSearch(youtubeSearchText(menuTrack.title, menuTrack.artist, menuTrack.version))} onRadio={() => void startSongRadio(menuTrack)} radioBusy={radioBusy === menuTrack.id} anchor={actionAnchor} {playerHeight} onRemoveFromHistory={view === "history" && capabilities().tauri && actionRow?.track === menuTrack ? () => void removeHistoryEntry(actionRow!.index) : undefined} onRemoveFromPlaylist={mayRemoveHere && view === "collections" && collectionId !== DOWNLOADS_PLAYLIST_ID && actionRow?.track === menuTrack ? () => void removePlaylistEntryAt(menuTrack, actionRow!.index) : undefined} downloadedList={view === "collections" && collectionId === DOWNLOADS_PLAYLIST_ID} onRemove={mayRemoveHere && view === "collections" ? () => void removePlaylistRecordingOccurrences(menuTrack) : undefined} onClose={() => { actionTrack = null; actionRow = null; searchTrackMenu = null; }} onNext={() => queueArtistTracks([searchActions?.trackForQueue() ?? menuTrack], "next")} onQueue={() => queueArtistTracks([searchActions?.trackForQueue() ?? menuTrack], "append")} onCheckChapters={searchActions?.checkChapters} onShowRecordingCredits={searchActions?.showRecordingCredits} catalogAlternatives={searchActions?.catalogAlternatives} onPlaylist={() => void addArtistTrack(menuTrack)} albumActionLabel={albumTarget?.kind === "search" ? "Find album" : "Go to album"} onGoToAlbum={albumTarget ? () => void openTrackAlbum(menuTrack) : undefined} onGoToAlbumUnavailable={hostTools && !albumTarget} onFavorite={() => void favorite(menuTrack)} onDownload={() => void openDownloadChooser(menuTrack, undefined, undefined, currentSavedPlaylistContext())} onLocate={menuTrack.localAvailability === "missing" ? () => openPlayerPanel("info", menuTrack) : undefined} onRemoveFileRecord={menuTrack.localAvailability === "missing" ? () => void removeMissingFileRecords(menuTrack) : undefined} onUpgrade={()=>void openDownloadChooser(menuTrack)} onMoreInfo={() => searchMoreInfo(menuTrack,importedAudioCandidate(menuTrack))} onArtist={() => void discoverArtist(menuTrack)} onOpenMpv={mpvAvailable?()=>void openTrackInMpv(menuTrack):undefined} onDetails={() => openPlayerPanel("info", menuTrack)} onAddNote={() => { const entry = view === "collections" && collectionId ? playlistPosition(menuTrack) : null; openNoteEditor({ track: menuTrack, playlistId: entry === null ? null : collectionId, position: entry === null ? null : entry - 1 }); }} onSelect={searchActions ? searchActions.startSelection : () => { if (view === "collections") { localPlaylistSelectionMode = true; const exact = actionRow?.track === menuTrack ? actionRow.index : -1; const at = exact >= 0 ? exact : localOccurrenceRows.findIndex(row => row.track.id === menuTrack.id); if (at >= 0) { toggleLocalOccurrence(at, true); localOccurrenceAnchor = at; } return; } batchSelectionMode = true; if (!checked.includes(menuTrack.id)) checked = [...checked, menuTrack.id]; }} />{/if}
   <NoteEditorHost />
   {#if bookmarksDialogTrack}<TrackBookmarksDialog track={bookmarksDialogTrack} {call} onPlay={bookmark => playTrackBookmark(bookmark)} onSave={savePlayingBookmark} onDelete={deletePlayingBookmark} onClose={() => bookmarksDialogTrack = null} />{/if}
   {#if bookmarkNoteEditor}<BookmarkEditDialog bookmark={bookmarkNoteEditor} focus="note" noteOnly onSave={savePlayingBookmark} onClose={() => bookmarkNoteEditor = null} />{/if}
   {#if showDisplayMenu && (showFullNowPlaying || kioskOpen)}<NpDisplayMenu config={npConfig} presets={allPresets(npUserPresets)} activeId={npActiveId} beatOff={!beatDetectionOn} beats={beatsAllowed} canSideBySide={sideBySideCapable} showFullArtwork={showFullArtwork} onShowFullArtworkChange={changeFullscreenArtworkFit} coverTint={npCoverTint} onCoverTint={(value) => { npCoverTint = parseCoverTintMode(value); }} hideControls={npHideControls} onHideControls={(value) => { npHideControls = value; }} spinMultiplier={npSpinMultiplier} onSpinMultiplier={(value) => { npSpinMultiplier = parseSpinMultiplier(value); }} anchorRect={displayMenuAnchor} onChange={applyNpConfig} onApplyPreset={applyNpPreset} onSavePreset={saveCurrentNpPreset} onRenamePreset={renameCurrentNpPreset} onDeletePreset={deleteCurrentNpPreset} onClose={() => { showDisplayMenu = false; }} />{/if}
-  {#if showTimingMenu && (showFullNowPlaying || kioskOpen)}<NpTimingMenu config={npConfig} latencyMs={npBeatLatency} onLatency={(ms) => { npBeatLatency = parseBeatLatency(ms); }} outputDelay={{ ...outputDelayControlProps, onRemoveBeat: hasBeatCorrection ? () => void removeBeatCorrection() : undefined }} beatInfo={npBeatInfo} onEnableBeatDetection={() => changeBeatMode(isPhone() ? "balanced" : "accurate")} partyScreen={partyScreenAvailable ? { label: kioskOpen ? "Close party screen" : "Party screen", onOpen: () => { if (kioskOpen) closeKiosk(); else void openPartyScreen(); } } : undefined} anchorRect={displayMenuAnchor} onChange={applyNpConfig} onMoreSettings={openNowPlayingSettings} onClose={() => { showTimingMenu = false; }} />{/if}
+  {#if showTimingMenu && (showFullNowPlaying || kioskOpen)}<NpTimingMenu config={npConfig} latencyMs={npBeatLatency} onLatency={(ms) => { npBeatLatency = parseBeatLatency(ms); }} outputDelay={{ ...outputDelayControlProps, onRemoveBeat: hasBeatCorrection ? () => void removeBeatCorrection() : undefined }} beatInfo={beatsAllowed ? npBeatInfo : null} onEnableBeatDetection={() => changeBeatMode(isPhone() ? "balanced" : "accurate")} partyScreen={partyScreenAvailable ? { label: kioskOpen ? "Close party screen" : "Party screen", onOpen: () => { if (kioskOpen) closeKiosk(); else void openPartyScreen(); } } : undefined} anchorRect={displayMenuAnchor} onChange={applyNpConfig} onMoreSettings={playbackSettings ? openNowPlayingSettings : undefined} onClose={() => { showTimingMenu = false; }} />{/if}
   {#if seekBookmarkRequest}<SeekBookmarkMenu request={seekBookmarkRequest} playerHeight={phoneNowPlaying ? 0 : playerHeight} onAdd={addPlayingBookmark} onSeek={(value) => void seekPlayer(value)} onSave={savePlayingBookmark} onDelete={deletePlayingBookmark} onClose={() => seekBookmarkRequest = null} />{/if}
   {#if infoSearchTarget}<TrackInfoSearch track={infoSearchTarget.track} candidate={infoSearchTarget.candidate} chapterTitle={infoSearchTarget.chapterTitle} onClose={() => (infoSearchTarget=null)} onCatalogSearch={openCatalogInfoSearch} onWebSearch={openWebInfoSearch} onOpenSource={openInfoSource} />{/if}
   {#if npSlimKeep && showFullNowPlaying && !npGridMode && npControlsHidden && playingTrack && (phone || !liveRadioPlayback && playerDuration > 0)}
@@ -14308,7 +14357,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
         <p class="lazy-view-status" role="status">Loading Now Playing…</p>
       </div>
     {:then NowPlayingView}
-    <NowPlayingView outputDelayMs={visualDelayMs} playbackIdentity={lyricsClockIdentity} sample={visualSample} onOpenDisplay={(rect) => openDisplayMenu(rect)} beat={{ track: npBeatGrid.track, pulse: beatDetectionOn ? npBeatPulse : "off", ring: beatDetectionOn ? npBeatRing : "off", latencyMs: visualDelayMs, live: npBeatLive?.estimate ?? null, liveAtMs: npBeatLive?.atMs ?? 0 }} ambientBackground={npBackground === "ambient"} artworkStyle={npArtworkStyle} recordLabel={npRecordLabel} spinSeconds={npSpinSeconds} spinLock={spinLockFor(npSpinSpeed, npSpinMultiplier)} backgroundMovement={npMovement} sideBySide={sideBySideActive(npSideLyrics, phone, screenWidth)} onNoLyrics={none => npNoLyrics = none} playing={!paused && !bufferingAudio} artworkGestures={phone ? { onSwipeLeft: () => void advanceQueue(1), onSwipeRight: () => void advanceQueue(-1), onSwipeDown: closePhonePlayer, threshold: 64 } : undefined} notesPlaylistId={nowPlayingNotesSource.playlistId} notesPosition={nowPlayingNotesSource.position} notesOccurrenceId={nowPlayingNotesSource.occurrenceId} {artworkTrack} {musicVideoVersion} {showFullArtwork} onShowFullArtworkChange={changeFullscreenArtworkFit} contextLookupConfigured={contextLookupConfigured} contextLookupRevision={contextLookupRevision} setTrack={nowPlayingTrack} onSeek={seekChapter} track={expandedPlayingTrack ?? nowPlayingTrack} lyricsTrack={currentLyricsTrack ?? nowPlayingTrack} absolutePosition={position} loadLyrics={()=>call("get_current_track_lyrics",{visibleTrack:currentVisibleLyricsTrack()})} findLyrics={hostTools ? ()=>call("search_current_track_lyric_candidates",{visibleTrack:currentVisibleLyricsTrack()}) : undefined} chooseLyrics={hostTools ? (scopeId,candidateId)=>call("select_current_track_lyric_candidate",{visibleTrack:currentVisibleLyricsTrack(),scopeId,candidateId}) : undefined} saveLyrics={hostTools ? async(sourceHash)=>{const result=await call("save_current_track_lyrics_to_file",{visibleTrack:currentVisibleLyricsTrack(),sourceHash});await refreshCurrentAssetFiles();return result;} : undefined} exportLyrics={(sourceHash,text)=>call("export_current_track_lyrics_text",{visibleTrack:currentVisibleLyricsTrack(),sourceHash,text})} translationLanguage={lyricsTranslationLanguage} changeTranslationLanguage={hostTools ? changeLyricsTranslationLanguage : undefined} translationEnabled={lyricsTranslationEnabled} translationCredentialPresent={lyricsTranslationCredentialPresent} translateLyrics={hostTools ? translateCurrentTrackLyrics : null} syncLyrics={hostTools ? (playingTrack && currentLyricsTrack?.id === playingTrack.id && nativeSnapshot?.status === "playing" && !paused && !playingRadioStation && !playingTrack.playbackRange && !nativeSnapshot?.chapter ? () => syncLyricsWithAudio(playingTrack!.id) : undefined) : undefined} syncScope={JSON.stringify([playingTrack?.id??null,nativeSnapshot?.generation??null,seekSerial,nativeSnapshot?.entryId??null])} title={playerDisplayText.title} displayArtist={showSetTitleChoice ? playerDisplayText.artist : undefined}
+    <NowPlayingView outputDelayMs={visualDelayMs} playbackIdentity={lyricsClockIdentity} sample={visualSample} onOpenDisplay={(rect) => openDisplayMenu(rect)} beat={{ track: npBeatGrid.track, pulse: beatDetectionOn ? npBeatPulse : "off", ring: beatDetectionOn ? npBeatRing : "off", latencyMs: visualDelayMs, live: npBeatLive?.estimate ?? null, liveAtMs: npBeatLive?.atMs ?? 0 }} ambientBackground={npBackground === "ambient"} artworkStyle={npArtworkStyle} recordLabel={npRecordLabel} spinSeconds={npSpinSeconds} spinLock={spinLockFor(npSpinSpeed, npSpinMultiplier)} backgroundMovement={npMovement} sideBySide={sideBySideActive(npSideLyrics, phone, screenWidth)} onNoLyrics={none => npNoLyrics = none} playing={!paused && !bufferingAudio} artworkGestures={phone ? { onSwipeLeft: () => void advanceQueue(1), onSwipeRight: () => void advanceQueue(-1), onSwipeDown: closePhonePlayer, threshold: 64 } : undefined} notesPlaylistId={nowPlayingNotesSource.playlistId} notesPosition={nowPlayingNotesSource.position} notesOccurrenceId={nowPlayingNotesSource.occurrenceId} {artworkTrack} {musicVideoVersion} {showFullArtwork} onShowFullArtworkChange={changeFullscreenArtworkFit} contextLookupConfigured={contextLookupConfigured} contextLookupRevision={contextLookupRevision} setTrack={nowPlayingTrack} onSeek={seekChapter} track={expandedPlayingTrack ?? nowPlayingTrack} lyricsTrack={currentLyricsTrack ?? nowPlayingTrack} absolutePosition={position} loadLyrics={loadCurrentLyrics} findLyrics={hostTools || webDevice.allowed.search ? ()=>call("search_current_track_lyric_candidates",{visibleTrack:currentVisibleLyricsTrack()}) : undefined} chooseLyrics={hostTools || webDevice.allowed.search ? chooseCurrentLyrics : undefined} saveLyrics={hostTools ? async(sourceHash)=>{const result=await call("save_current_track_lyrics_to_file",{visibleTrack:currentVisibleLyricsTrack(),sourceHash});await refreshCurrentAssetFiles();return result;} : undefined} exportLyrics={(sourceHash,text)=>call("export_current_track_lyrics_text",{visibleTrack:currentVisibleLyricsTrack(),sourceHash,text})} translationLanguage={lyricsTranslationLanguage} changeTranslationLanguage={hostTools ? changeLyricsTranslationLanguage : undefined} translationEnabled={lyricsTranslationEnabled} translationCredentialPresent={lyricsTranslationCredentialPresent} translateLyrics={hostTools ? translateCurrentTrackLyrics : null} syncLyrics={hostTools ? (playingTrack && currentLyricsTrack?.id === playingTrack.id && nativeSnapshot?.status === "playing" && !paused && !playingRadioStation && !playingTrack.playbackRange && !nativeSnapshot?.chapter ? () => syncLyricsWithAudio(playingTrack!.id) : undefined) : undefined} syncScope={JSON.stringify([playingTrack?.id??null,nativeSnapshot?.generation??null,seekSerial,nativeSnapshot?.entryId??null])} title={playerDisplayText.title} displayArtist={showSetTitleChoice ? playerDisplayText.artist : undefined}
       titleMode={playbackDisplay.title} onTitleModeChange={showSetTitleChoice ? title => setPlaybackDisplay({ title }) : undefined}
       artworkUrl={radioStationCover ?? artworkDisplayUrls[artworkTrack.artworkUrl ?? ""]} fallbackArtworkUrl={playingFallbackCover} stationLogo={Boolean(radioStationCover)} sourceArtworkUrl={originalArtworkSource(artworkTrack.artworkUrl)} detectedArtworkUrl={segmentDisplayArtwork} artworkMode={playbackDisplay.artwork} onArtworkModeChange={artwork => setPlaybackDisplay({ artwork })} bottom={immersedNowPlaying || npGridMode ? 0 : playerHeight}
       immersive={immersedNowPlaying} onToggleImmersive={() => void toggleImmersiveNowPlaying()} onArtworkTap={phone && immersedNowPlaying ? () => void toggleImmersiveNowPlaying() : undefined}
@@ -14328,7 +14377,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
   {#snippet playerLyrics(inline: boolean)}
   {#if playingTrack}
     <LyricsPanel outputDelayMs={visualDelayMs} sample={visualSample} playing={!paused && !bufferingAudio} playbackIdentity={lyricsClockIdentity} transcriptTrack={playingTrack} bottomInset={playerHeight} onSeek={seekChapter} track={currentLyricsTrack ?? playingTrack} absolutePosition={chapterAbsolutePosition(playingTrack, position)} fullscreenRequested={!inline} inlineRequested={inline} onFullscreenClose={()=>{showFullscreenLyrics=false;void tick().then(()=>lyricsButton?.focus());}}
-      loadLyrics={()=>call("get_current_track_lyrics",{visibleTrack:currentVisibleLyricsTrack()})} findLyrics={hostTools ? ()=>call("search_current_track_lyric_candidates",{visibleTrack:currentVisibleLyricsTrack()}) : undefined} chooseLyrics={hostTools ? (scopeId,candidateId)=>call("select_current_track_lyric_candidate",{visibleTrack:currentVisibleLyricsTrack(),scopeId,candidateId}) : undefined} saveLyrics={hostTools ? async(sourceHash)=>{const result=await call("save_current_track_lyrics_to_file",{visibleTrack:currentVisibleLyricsTrack(),sourceHash});await refreshCurrentAssetFiles();return result;} : undefined} exportLyrics={(sourceHash,text)=>call("export_current_track_lyrics_text",{visibleTrack:currentVisibleLyricsTrack(),sourceHash,text})} translationLanguage={lyricsTranslationLanguage} changeTranslationLanguage={hostTools ? changeLyricsTranslationLanguage : undefined}
+      loadLyrics={loadCurrentLyrics} findLyrics={hostTools || webDevice.allowed.search ? ()=>call("search_current_track_lyric_candidates",{visibleTrack:currentVisibleLyricsTrack()}) : undefined} chooseLyrics={hostTools || webDevice.allowed.search ? chooseCurrentLyrics : undefined} saveLyrics={hostTools ? async(sourceHash)=>{const result=await call("save_current_track_lyrics_to_file",{visibleTrack:currentVisibleLyricsTrack(),sourceHash});await refreshCurrentAssetFiles();return result;} : undefined} exportLyrics={(sourceHash,text)=>call("export_current_track_lyrics_text",{visibleTrack:currentVisibleLyricsTrack(),sourceHash,text})} translationLanguage={lyricsTranslationLanguage} changeTranslationLanguage={hostTools ? changeLyricsTranslationLanguage : undefined}
       translationEnabled={lyricsTranslationEnabled} translationCredentialPresent={lyricsTranslationCredentialPresent} translateLyrics={hostTools ? translateCurrentTrackLyrics : null} />
   {/if}
   {/snippet}

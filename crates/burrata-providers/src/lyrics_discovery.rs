@@ -345,9 +345,84 @@ pub async fn public_search(input: LyricsRequestInput) -> Page {
 async fn search_requests(
     key: String,
     request: LyricsRequest,
-    mut requests: Vec<LyricsRequest>,
+    requests: Vec<LyricsRequest>,
     artists: Option<&crate::artists::ArtistService>,
 ) -> Page {
+    let (page, records) = search_records(key.clone(), request, requests, artists).await;
+    if artists.is_some() && !page.candidates.is_empty() {
+        if let Ok(mut entries) = cache().lock() {
+            prune_entries(&mut entries, &key);
+            entries.insert(
+                key,
+                Entry {
+                    inserted: Instant::now(),
+                    page: page.clone(),
+                    records,
+                    selected: None,
+                },
+            );
+        }
+    }
+    page
+}
+
+/// A guest's own pick from [`public_search`]. It searches again and stores
+/// nothing, so it can never replace the lyrics the host chose.
+pub async fn public_choice(input: LyricsRequestInput, id: &str) -> Result<Document, String> {
+    let (key, request, _) =
+        context(&Value::Null, Some(input)).ok_or("Name a song with a title and an artist")?;
+    let (page, mut records) =
+        search_records(key, request.clone(), vec![request.clone()], None).await;
+    let record = records
+        .remove(id)
+        .ok_or("These lyrics are no longer available; search again")?;
+    chosen_document(&request, &page, id, record, false)
+}
+
+fn chosen_document(
+    request: &LyricsRequest,
+    page: &Page,
+    id: &str,
+    record: ApiRecord,
+    untimed: bool,
+) -> Result<Document, String> {
+    let candidate = page
+        .candidates
+        .iter()
+        .find(|c| c.id == id)
+        .ok_or("Choose a current lyric candidate")?;
+    let document = if candidate.automatic_match && !untimed {
+        let chosen = LyricsRequest {
+            track_name: record.track_name.clone(),
+            artist_name: record.artist_name.clone(),
+            album_name: record.album_name.clone(),
+            duration_seconds: request.duration_seconds,
+        };
+        lyrics::classify_record(&chosen, record)
+    } else {
+        lyrics::untimed_record(request, record)
+    };
+    Ok(Document {
+        document,
+        scope_id: page.scope_id.clone(),
+        candidates: page.candidates.clone(),
+        selection_notice: (!candidate.automatic_match).then(|| {
+            if candidate.plain_text_match {
+                "Lyrics matched by song and performer. Timing is disabled for this version.".into()
+            } else {
+                "You selected related lyrics. The exact performance is unverified; timing is disabled.".into()
+            }
+        }),
+    })
+}
+
+/// Searches without keeping anything: the page and the lyrics behind it.
+async fn search_records(
+    key: String,
+    request: LyricsRequest,
+    mut requests: Vec<LyricsRequest>,
+    artists: Option<&crate::artists::ArtistService>,
+) -> (Page, HashMap<String, ApiRecord>) {
     let mut records = HashMap::new();
     let mut reachable = false;
     let lookup = async {
@@ -498,21 +573,7 @@ async fn search_requests(
         .into(),
         candidates,
     };
-    if artists.is_some() && !page.candidates.is_empty() {
-        if let Ok(mut entries) = cache().lock() {
-            prune_entries(&mut entries, &key);
-            entries.insert(
-                key,
-                Entry {
-                    inserted: Instant::now(),
-                    page: page.clone(),
-                    records,
-                    selected: None,
-                },
-            );
-        }
-    }
-    page
+    (page, records)
 }
 pub fn choose(
     snapshot: &Value,
@@ -531,29 +592,12 @@ pub fn choose(
         .get_mut(&key)
         .filter(|e| e.inserted.elapsed() < Duration::from_secs(600))
         .ok_or("Lyric candidates expired; search again")?;
-    let candidate = entry
-        .page
-        .candidates
-        .iter()
-        .find(|c| c.id == id)
-        .ok_or("Choose a current lyric candidate")?;
-    let mut record = entry
+    let record = entry
         .records
         .get(id)
         .cloned()
-        .ok_or("Lyric candidate unavailable")?;
-    let document = if candidate.automatic_match && !untimed {
-        let chosen = LyricsRequest {
-            track_name: record.track_name.clone(),
-            artist_name: record.artist_name.clone(),
-            album_name: record.album_name.clone(),
-            duration_seconds: request.duration_seconds,
-        };
-        lyrics::classify_record(&chosen, record)
-    } else {
-        lyrics::untimed_record(&request, record)
-    };
-    let result=Document{document,scope_id:key,candidates:entry.page.candidates.clone(),selection_notice:(!candidate.automatic_match).then(|| if candidate.plain_text_match { "Lyrics matched by song and performer. Timing is disabled for this version.".into() } else { "You selected related lyrics. The exact performance is unverified; timing is disabled.".into() })};
+        .ok_or("Choose a current lyric candidate")?;
+    let result = chosen_document(&request, &entry.page, id, record, untimed)?;
     entry.selected = Some(result.clone());
     Ok(result)
 }

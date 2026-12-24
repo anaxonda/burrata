@@ -1307,12 +1307,24 @@ html:has(.app-shell.phone) { -webkit-text-size-adjust: 100%; text-size-adjust: 1
 .app-shell.phone .radio-page .station-hero ~ .radio-now-playing { margin-top: 12px; }
 
 /* ---- Very small windows: a small phone whose browser bars take part of the screen. ---- */
-/* Short portrait Now Playing: the artwork gives way first; the title is one line. */
+/* Short portrait Now Playing: the artwork shares its row with the title and artist, so it can stay a good size. */
 @media (orientation: portrait) and (max-height: 480px) {
-  .app-shell.phone.phone-np:not(.np-expanded) { --np-art: max(48px, 100dvh - 332px - var(--sai-top) - var(--sai-bottom)); }
-  .app-shell.phone.phone-np .now-playing-view .artwork-stage { padding-bottom: 4px; }
   .app-shell.phone.phone-np:not(.np-expanded) > footer.player { padding-inline: max(14px, var(--np-side)); }
   .app-shell.phone.phone-np:not(.np-expanded) > footer.player .player-track-title { display: block; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 17px; }
+  .app-shell.phone.phone-np .now-playing-view .artwork-stage { padding-bottom: 4px; }
+  /* Beat grid: np-layout.css already limits the artwork to the free height. */
+  .app-shell.phone.phone-np.np-gridbar:not(.np-expanded) { --np-art: calc(100vw - 2 * max(14px, var(--np-side))); }
+  .app-shell.phone.phone-np:not(.np-expanded, .np-gridbar) { --np-art: max(64px, min(42vw, 100dvh - 246px - var(--sai-top) - var(--sai-bottom))); }
+  .app-shell.phone.phone-np:not(.np-expanded, .np-gridbar, .np-idle, .np-immersed) .now-playing-view .artwork-stage { justify-items: start; padding-inline: max(14px, var(--np-side)); }
+  /* The player lies over the artwork: only its controls take touches. */
+  .app-shell.phone.phone-np:not(.np-expanded, .np-gridbar) > footer.player { top: calc(var(--sai-top) + 48px); align-content: space-between; pointer-events: none; }
+  .app-shell.phone.phone-np:not(.np-expanded, .np-gridbar) > footer.player > * { pointer-events: auto; }
+  .app-shell.phone.phone-np:not(.np-expanded, .np-gridbar) > footer.player > .now-playing { box-sizing: border-box; width: auto; min-height: var(--np-art); margin-inline-start: calc(var(--np-art) + 14px); }
+  .app-shell.phone.phone-np:not(.np-expanded, .np-gridbar) > footer.player .player-track-title:not(.np-return *) { display: -webkit-box; white-space: normal; -webkit-line-clamp: 3; line-clamp: 3; }
+}
+/* Portrait with the controls hidden: the artwork takes the room they leave (title and seek line stay below it). */
+@media (orientation: portrait) {
+  .app-shell.phone.phone-np:is(.np-idle, .np-immersed):not(.np-expanded, .np-gridbar) { --np-art: max(120px, min(calc(100vw - 2 * var(--np-side)), 100dvh - 156px - var(--sai-top) - var(--sai-bottom))); }
 }
 /* Short landscape: rows start under the close button and stack downward, so nothing is pushed off the top. */
 @media (orientation: landscape) and (max-height: 340px) {
@@ -1337,12 +1349,13 @@ html:has(.app-shell.phone) { -webkit-text-size-adjust: 100%; text-size-adjust: 1
   .app-shell.phone.phone-np:not(.np-expanded) .phone-player-tabs { inset: var(--sai-top) calc(4px + var(--sai-right)) auto auto; width: 244px; height: 44px; }
   .app-shell.phone.phone-np.np-expanded > footer.player { display: none; }
 }
-/* Playback error on a short screen: message, Retry, close and Details on one row, scrolling if details are long. */
+/* Playback error on a short screen: the message on at most two lines, then Details, Retry and close; long details scroll. */
 @media (max-height: 520px) {
   .app-shell.phone .notification-stack .player-error { display: flex; flex-wrap: wrap; align-items: center; gap: 0 8px; max-height: max(96px, 100dvh - 180px); overflow-y: auto; padding-block: 2px; }
-  .app-shell.phone .notification-stack .player-error > span { flex: 1 1 100px; min-width: 0; }
-  .app-shell.phone .notification-stack .player-error-actions { flex: none; flex-wrap: nowrap; }
-  .app-shell.phone .notification-stack .player-error-details[open] { flex: 1 0 100%; }
+  .app-shell.phone .notification-stack .player-error > span { flex: 1 0 100%; min-width: 0; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; line-clamp: 2; overflow: hidden; padding-top: 6px; }
+  .app-shell.phone .notification-stack .player-error-actions { flex: none; flex-wrap: nowrap; order: 2; margin-inline-start: auto; }
+  .app-shell.phone .notification-stack .player-error-details { order: 1; }
+  .app-shell.phone .notification-stack .player-error-details[open] { flex: 1 0 100%; order: 3; }
 }
 /* The pinned filter row is part of the page: the page's own background, with no lighter band at its edges. */
 .app-shell.phone > main .sticky-toolbar { background: var(--base); }

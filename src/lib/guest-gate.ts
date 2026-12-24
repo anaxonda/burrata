@@ -35,6 +35,7 @@ export const GUEST_TOOL_LISTS = {
 /** Tools that need the guest to name the track itself, and the argument that names it. */
 export const NAMED_TRACK_TOOLS: Readonly<Record<string, string>> = {
   resolve_track_album: "track", get_cached_track_album: "track", get_lyrics: "visibleTrack", search_lyric_candidates: "visibleTrack",
+  select_lyric_candidate: "visibleTrack",
 };
 /** The library reads an explicit library share answers (guest_access.rs `explicit_library_gate`). */
 export const SHARED_LIBRARY_TOOLS: readonly string[] = [
