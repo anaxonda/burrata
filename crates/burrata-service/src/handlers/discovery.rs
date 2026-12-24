@@ -128,10 +128,12 @@ pub(super) fn call<'a>(
                     .into_iter()
                     .partition(|id| id == "beatport" || id == "traxsource");
                 let legacy_only = !legacy.is_empty() && ids.is_empty();
+                // A guest searches the shops alone, never the host's saved songs along with them.
+                let with_library = legacy_only && super::GUEST_CATALOG.try_with(|_| ()).is_err();
                 let (mut legacy_tracks, mut legacy_warnings) = (Vec::new(), Vec::new());
                 if !legacy.is_empty() {
                     (legacy_tracks, legacy_warnings) =
-                        legacy_catalog_search(ctx, &query, &legacy, legacy_only).await?;
+                        legacy_catalog_search(ctx, &query, &legacy, with_library).await?;
                 }
                 let discovery = DiscoveryService::new(
                     ctx.artists.clone(),
@@ -176,7 +178,9 @@ pub(super) fn call<'a>(
                         }
                     }
                 }
-                json!({"sources":source_statuses(&pages, &outcomes, &[]),"items":found.into_iter().map(|t| track_for(ctx.caller, t)).collect::<Vec<_>>(),"warnings":warnings,"pages":pages,"partial":pages.iter().any(|page|!page.complete)})
+                let mut raw_pages = json!(pages);
+                crate::tracks::strip_file_fields_for(ctx.caller, &mut raw_pages);
+                json!({"sources":source_statuses(&pages, &outcomes, &[]),"items":found.into_iter().map(|t| track_for(ctx.caller, t)).collect::<Vec<_>>(),"warnings":warnings,"pages":raw_pages,"partial":pages.iter().any(|page|!page.complete)})
             }
             _ => {
                 return Err(CommandError::new(

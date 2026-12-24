@@ -286,6 +286,13 @@ struct Pending {
 /// Any read tool not named here is allowed, so new read tools need a decision:
 /// the `guest_policy` test pins the resulting allowed set.
 pub const GUEST_DENIED_READ: &[&str] = &[
+    // They read or change saved songs by id, or search the host's own sources.
+    "discover_music",
+    "get_track_details",
+    "poll_music_search",
+    "prepare_bandcamp_playback_source",
+    "prepare_playback_catalog_identity",
+    "resolve_any",
     "get_waveform_analysis",
     "get_output_delay",
     "get_beat_correction",
@@ -978,7 +985,6 @@ mod tests {
         "browse_remote_artist_tracks",
         "browse_youtube_channel_videos",
         "count_assets",
-        "discover_music",
         "get_app_status",
         "get_my_permissions",
         "get_artist_artwork",
@@ -1020,7 +1026,6 @@ mod tests {
         "get_song_radio",
         "get_station_details",
         "get_track",
-        "get_track_details",
         "get_track_detections",
         "get_tracks",
         "get_youtube_transcript",
@@ -1047,16 +1052,12 @@ mod tests {
         "list_tracks",
         "list_tracks_page",
         "playback_state",
-        "poll_music_search",
         "poll_search_source",
-        "prepare_bandcamp_playback_source",
         "prepare_download_match_identity",
-        "prepare_playback_catalog_identity",
         "prepare_spotify_recording_crosswalk",
         "preview_artist_links",
         "public_spotify_duration_repair_running",
         "query_tracks",
-        "resolve_any",
         "resolve_portable_playback_candidate",
         "search_albums",
         "search_artists",
@@ -1138,7 +1139,7 @@ mod tests {
             "visibleTrack": {"trackName": "T", "artistName": "A", "durationSeconds": 1},
             "trackId": "youtube:x", "ids": ["youtube:x"], "collectionId": "p", "collectionIds": ["p"],
             "playlistId": "p", "view": "collection", "provider": "musicbrainz",
-            "sourceIds": ["youtube"], "query": "q"
+            "sourceIds": ["youtube"], "providers": ["youtube"], "query": "q"
         });
         let registry = burrata_service::catalog::registry();
         let mut unreachable = Vec::new();

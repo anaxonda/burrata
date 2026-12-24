@@ -52,3 +52,8 @@ export function writeLibraryFirstPage<T>(storage: CacheStorage | undefined, sign
     // A full or unavailable store only loses the head start.
   }
 }
+
+/** A guest's browser keeps nothing of the host's library. */
+export function forgetLibraryFirstPage(storage: CacheStorage | undefined): void {
+  try { storage?.removeItem(KEY); } catch { /* Unavailable storage holds nothing. */ }
+}

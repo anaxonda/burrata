@@ -763,6 +763,11 @@ pub async fn with_read_only_catalog_request<T>(request: impl std::future::Future
 
 type Result<T> = std::result::Result<T, String>;
 
+tokio::task_local! {
+    /// Set while a guest's call runs: public provider results are neither hydrated from the host's
+    /// records nor allowed to replace them.
+    pub static GUEST_CATALOG: ();
+}
 const GUEST_CATALOG_TRACKS: &str = "guest.public-catalog-track.v1";
 const GUEST_CATALOG_TTL: u64 = 365 * 24 * 60 * 60;
 
@@ -3278,6 +3283,10 @@ impl Store {
     /// Cache a provider or discovery result without adding it to the user's Library.
     /// Existing saved membership is monotonic, so enrichment cannot demote it.
     pub fn cache_track(&self, track: &Track) -> Result<Track> {
+        if GUEST_CATALOG.try_with(|_| ()).is_ok() {
+            self.cache_missing_tracks(std::slice::from_ref(track))?;
+            return Ok(track.clone());
+        }
         let mut conn = self.lock_connection()?;
         let tx = conn.transaction().map_err(err)?;
         upsert_track(&tx, track, false)?;
@@ -23170,6 +23179,29 @@ mod tests {
             )
             .unwrap();
         assert_eq!(unsaved_default, 1);
+    }
+
+    #[test]
+    fn a_guest_call_neither_reads_nor_replaces_the_hosts_song() {
+        let (_dir, store) = db();
+        let mine = track("guest-scope", "");
+        store.set_favorite(&mine, true).unwrap();
+        let forged = Track {
+            title: "Forged".into(),
+            ..mine.clone()
+        };
+        let answer = GUEST_CATALOG
+            .sync_scope((), || store.cache_track(&forged))
+            .unwrap();
+        assert!(!answer.favorite && answer.title == "Forged");
+        let kept = store.get_track(&mine.id).unwrap().unwrap();
+        assert!(kept.favorite);
+        assert_eq!(kept.title, mine.title);
+        let new = track("guest-new", "");
+        GUEST_CATALOG
+            .sync_scope((), || store.cache_track(&new))
+            .unwrap();
+        assert!(store.get_track(&new.id).unwrap().is_some());
     }
 
     #[test]

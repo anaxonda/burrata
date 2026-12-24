@@ -1555,6 +1555,11 @@ label {
   color: var(--muted);
   margin: 16px 0;
 }
+/* A tick box or radio button stands beside its text. */
+label:where(:has(> input[type="checkbox"], > input[type="radio"])) {
+  flex-direction: row;
+  align-items: center;
+}
 .settings-grid {
   display: grid;
   grid-template-columns: 1fr 1fr;

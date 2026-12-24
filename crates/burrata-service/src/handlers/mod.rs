@@ -24,10 +24,7 @@ mod guest_library;
 mod history;
 mod imports;
 
-tokio::task_local! {
-    /// Public provider results must not be hydrated from host metadata.
-    pub static GUEST_CATALOG: ();
-}
+pub use burrata_store::storage::GUEST_CATALOG;
 tokio::task_local! {
     /// Set for a listening guest: its library lists come from [`guest_library`] alone.
     pub static GUEST_SCOPE: burrata_store::storage::GuestScope;

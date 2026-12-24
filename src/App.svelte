@@ -9,7 +9,7 @@
   import { directStationLogo, radioCover, resolveStationLogo } from "./lib/radio-station-art";
   import { randomUuid } from "./lib/uuid";
   import { isGuestCollection } from "./lib/guest-collections";
-  import { librarySignature, readLibraryFirstPage, writeLibraryFirstPage } from "./lib/library-first-page-cache";
+  import { forgetLibraryFirstPage, librarySignature, readLibraryFirstPage, writeLibraryFirstPage } from "./lib/library-first-page-cache";
   import ListRow from "./ListRow.svelte";
   import StationLogo from "./StationLogo.svelte";
   import { radioSecondary } from "./lib/phone-list";
@@ -228,7 +228,7 @@ import { ObservedWaveformCache, prepareObservedWaveformBinding, type PreparedObs
   import { previousRadioDetections } from "./lib/radio-queue";
   import { sameTrackIdentity } from "./lib/track-identity";
   import { PendingSortAvailabilityRefresh, sortAvailabilityIsPending } from "./lib/pending-sort-availability";
-  import { applyLocalTrackPage, requestLocalTrackPage, PHONE_TRACK_PAGE_SIZE, type LocalTrackPage } from "./lib/local-track-page";
+  import { applyLocalTrackPage, requestLocalTrackPage, PHONE_TRACK_PAGE_SIZE, type LocalTrackPage, readPlaylistPages } from "./lib/local-track-page";
   import { trackFileGroupsByTrackId } from "./lib/track-file-groups";
   import { historyOccurrenceDateRange } from "./lib/history-occurrence-range";
   import { SOURCE_OPENER, sourcePositionUrl, type SourceOpener } from "./lib/source-opening";
@@ -272,7 +272,8 @@ import { ObservedWaveformCache, prepareObservedWaveformBinding, type PreparedObs
       else if (!page.library && libraryBrowser.entity) switchLibraryTab("tracks");
       tracks = [];
       localPageTotal = 0;
-      if (view === "library") void loadLocalPage();
+      forgetLibraryFirstPage(typeof localStorage === "undefined" ? undefined : localStorage);
+      if (view === "library" || view === "collections") void loadLocalPage();
     });
   });
   // A background read the host refused is not a failure the guest can act on.
@@ -4585,7 +4586,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
     localPageLoading = true;
     if (!append) localPageError = "";
     if (!append) { localSortAvailability = null; localSortAvailabilityPending = false; }
-    const firstPageSignature = !append && options.view === "library" ? librarySignature(options, requestContext) : "";
+    const firstPageSignature = !append && hostTools && options.view === "library" ? librarySignature(options, requestContext) : "";
     // Show the last Library page at once while the real one loads; the live result replaces it.
     if (firstPageSignature && tracks.length === 0) {
       const cached = readLibraryFirstPage<Track>(typeof localStorage === "undefined" ? undefined : localStorage, firstPageSignature);
@@ -9465,7 +9466,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
     // A local playlist download includes the entire stored order, beyond its visible page.
     // Imported snapshots retain their explicitly selected import version.
     const isDisplayedImport = Boolean(useDisplayed && activeBrowserImport?.collectionId === id);
-    const items = isDisplayedImport ? [...tracks] : await call<Track[]>("list_tracks", { view: "collections", collectionId: id });
+    const items = isDisplayedImport ? [...tracks] : await wholePlaylist(id);
     if(expectedRevision && localPlaylistSnapshot(items).revision!==expectedRevision)throw new Error("Playlist changed; reopen the exact local playlist before downloading");
     if (!onReceipt && downloadLink.profile.paired && items.length) {
       const receipt = await chooseLinked(items, "playlist", collections.find(c => c.id === id)?.name || "Playlist");
@@ -9515,7 +9516,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
       }
       // Small playlists keep their complete stored order, including duplicates
       // and one-shot shuffle. The visible page may be filtered or sorted.
-      const items = await call<Track[]>("list_tracks", { view: "collections", collectionId: id });
+      const items = await wholePlaylist(id);
       if (!isCurrent()) return;
       if (!Array.isArray(items)) throw new Error("The saved playlist could not be read.");
       if (!items.length) {
@@ -9539,12 +9540,16 @@ import { radioMarking } from "./lib/radio-marking.svelte";
       if (request === playlistPlaybackRequest) playlistPlaybackAction = null;
     }
   }
+  function wholePlaylist(id: string): Promise<Track[]> {
+    return hostTools ? call<Track[]>("list_tracks", { view: "collections", collectionId: id })
+      : readPlaylistPages<Track>(args => call<LocalTrackPage<Track>>("list_tracks_page", args), id);
+  }
   async function queueSavedPlaylist(id: string) {
     if (view === "collections" && collectionId === id) return playCurrentPlaylist("queue");
     try {
       const items = view === "charts" && activeBrowserImport?.collectionId === id
         ? [...tracks]
-        : await call<Track[]>("list_tracks", { view: "collections", collectionId: id });
+        : await wholePlaylist(id);
       if (!Array.isArray(items)) throw new Error("The saved playlist could not be read.");
       if (items.length) await nativeCommand({ action: "queue", tracks: items, mode: "append", origin: "userQueued" });
       else setNotice("This playlist has no saved tracks to queue.");

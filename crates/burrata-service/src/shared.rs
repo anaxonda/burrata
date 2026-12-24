@@ -51,7 +51,7 @@ pub async fn song_radio(
         result.tracks = result
             .tracks
             .iter()
-            .map(|track| store.cache_track(track))
+            .map(|track| catalog_result(store, track))
             .collect::<Result<Vec<_>, String>>()?;
     }
     Ok(result)

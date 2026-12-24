@@ -679,6 +679,9 @@ async fn gated_call(
                 &call.arguments,
             )?;
         }
+        if device.is_guest() && spec.name == "search_tracks" {
+            crate::party::check_guest_track_search(&call.arguments)?;
+        }
         // Suggestions can use signed-in providers. Guests may search only the public catalog.
         if device.is_guest()
             && guest_perms.is_none()
@@ -1075,7 +1078,30 @@ async fn gated_call(
     if device.is_guest() && !device.is_party_guest() {
         project_guest_page_fields(&call.name, &mut result);
     }
+    if device.is_guest() {
+        strip_host_track_state(&mut result);
+    }
     Ok(result)
+}
+
+/// Whatever a tool returned: no guest reply says where the host keeps a song, whether the host has
+/// it, or what the host thinks of it.
+fn strip_host_track_state(value: &mut Value) {
+    match value {
+        Value::Object(object) => {
+            object.remove("localPath");
+            for (key, field) in object.iter_mut() {
+                match key.as_str() {
+                    "assetId" | "disposition" | "dateAdded" => *field = Value::Null,
+                    "favorite" if field.is_boolean() => *field = json!(false),
+                    "localAvailability" if field.is_string() => *field = json!("none"),
+                    _ => strip_host_track_state(field),
+                }
+            }
+        }
+        Value::Array(items) => items.iter_mut().for_each(strip_host_track_state),
+        _ => {}
+    }
 }
 
 /// Top-level fields of a guest's track page. What else the host's page reports (which sorts
@@ -1119,6 +1145,20 @@ fn project_scoped_guest_library_response(tool: &str, result: &mut Value) {
             return;
         }
         "list_tracks_page" => result.get_mut("items").and_then(Value::as_array_mut),
+        "get_playlist" => {
+            if let Some(page) = result.as_object_mut() {
+                page.retain(|key, _| {
+                    matches!(
+                        key.as_str(),
+                        "playlist" | "tracks" | "offset" | "limit" | "total" | "hasMore"
+                    )
+                });
+                if let Some(playlist) = page.get_mut("playlist") {
+                    public_playlist(playlist);
+                }
+            }
+            result.get_mut("tracks").and_then(Value::as_array_mut)
+        }
         "ui_list_tracks_page"
         | "list_library_entity_tracks"
         | "browse_jellyfin"
@@ -1330,6 +1370,23 @@ pub async fn call_response(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn no_guest_reply_carries_what_the_host_has_or_thinks_of_a_song() {
+        let mut reply = serde_json::json!({"pages":[{"results":[{"track":{
+            "id":"youtube:abcdefghijk","title":"Song","localPath":"/music/a.flac","assetId":"a1",
+            "favorite":true,"disposition":"accepted","dateAdded":"2026-01-01","localAvailability":"owned"
+        }}]}]});
+        super::strip_host_track_state(&mut reply);
+        let track = &reply["pages"][0]["results"][0]["track"];
+        assert_eq!(track["title"], "Song");
+        assert!(track.get("localPath").is_none());
+        assert_eq!(track["favorite"], false);
+        assert_eq!(track["localAvailability"], "none");
+        for key in ["assetId", "disposition", "dateAdded"] {
+            assert!(track[key].is_null(), "{key}");
+        }
+    }
+
     #[test]
     fn scoped_guest_playlist_and_track_responses_expose_display_fields_only() {
         let mut playlists = serde_json::json!({"items":[{

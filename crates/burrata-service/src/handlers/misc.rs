@@ -77,7 +77,11 @@ pub(super) fn call<'a>(
                 )
                 .await
                 .map_err(CommandError::failed)?;
-                json!(result)
+                {
+                    let mut result = json!(result);
+                    crate::tracks::strip_file_fields_for(ctx.caller, &mut result);
+                    result
+                }
             }
             "preview_artist_links" => {
                 match ctx.artist_links.as_ref() {

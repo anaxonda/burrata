@@ -346,19 +346,13 @@ const CATALOG_MORE_TOOLS: &[&str] = &[
     "catalog_search_release_links",
     "resolve_bandcamp_artist_alias",
     "browse_youtube_channel_videos",
-    "discover_music",
     "get_station_details",
     "search_radio_stations",
     "get_youtube_transcript",
     "resolve_youtube_display_artist",
-    "get_track_details",
     "get_song_radio",
-    "poll_music_search",
     "poll_search_source",
-    "prepare_bandcamp_playback_source",
-    "prepare_playback_catalog_identity",
     "preview_artist_links",
-    "resolve_any",
     "search_albums",
     "search_artists",
     "search_tracks",
@@ -404,6 +398,12 @@ fn named_track<'a>(name: &str, args: &'a Value) -> Option<&'a Value> {
 /// the named track stands alone (no host `trackId`, local path or detection context).
 pub fn sanitize_named_track_args(name: &str, args: &Value) -> Value {
     let mut args = args.clone();
+    // The radio's first song is the one the guest names, never a record of the host's.
+    if name == "get_song_radio" {
+        if let Some(object) = args.as_object_mut() {
+            object.remove("trackId");
+        }
+    }
     if let Some((_, key)) = NAMED_TRACK_TOOLS.iter().find(|(tool, _)| *tool == name) {
         if let Some(object) = args.as_object_mut() {
             object.remove("trackId");
@@ -849,6 +849,9 @@ pub fn gate(
         };
     }
     if CATALOG_PAGE_TOOLS.contains(&name) || CATALOG_MORE_TOOLS.contains(&name) {
+        if name == "search_tracks" {
+            crate::party::check_guest_track_search(args)?;
+        }
         // Spotify pages use the host's sign-in: they need the host's Spotify choice, not just Search online.
         let spotify = args.to_string().to_ascii_lowercase().contains("spotify");
         return if spotify && perms.spotify >= SpotifyAccess::Search
@@ -950,6 +953,33 @@ pub fn may_stream(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_guest_searches_only_named_public_catalogs_and_names_the_radio_song() {
+        use serde_json::json;
+        let check = crate::party::check_guest_track_search;
+        for ids in [json!(["youtube"]), json!(["beatport", "traxsource"])] {
+            assert!(check(&json!({"query":"a","providers":ids})).is_ok());
+        }
+        for args in [
+            json!({"query":"a"}),
+            json!({"query":"a","providers":[]}),
+            json!({"query":"a","providers":["library"]}),
+            json!({"query":"a","providers":["beatport","library"]}),
+            json!({"query":"a","providers":["soulseek"]}),
+            json!({"query":"a","providers":["jellyfin"]}),
+        ] {
+            assert!(check(&args).is_err(), "{args}");
+        }
+        let args = super::sanitize_named_track_args(
+            "get_song_radio",
+            &json!({"trackId":"local:1","track":{"title":"T","artist":"A"}}),
+        );
+        assert!(args.get("trackId").is_none() && args["track"]["title"] == "T");
+        for tool in ["get_track_details", "discover_music", "resolve_any"] {
+            assert!(!super::CATALOG_MORE_TOOLS.contains(&tool), "{tool}");
+        }
+    }
+
     #[test]
     fn new_guest_default_shares_public_music_and_nothing_personal() {
         let p = GuestPermissions::new_guest_default();

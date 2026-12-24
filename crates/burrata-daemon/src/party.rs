@@ -152,6 +152,30 @@ pub fn check_guest_search_source(
     Ok(())
 }
 
+/// The argument rules for any guest's `search_tracks`: named, public catalogs only.
+pub fn check_guest_track_search(arguments: &Value) -> Result<(), CommandError> {
+    let public = arguments
+        .get("providers")
+        .and_then(Value::as_array)
+        .is_some_and(|ids| {
+            !ids.is_empty()
+                && ids.iter().all(|id| {
+                    id.as_str().is_some_and(|id| {
+                        matches!(id, "beatport" | "traxsource")
+                            || GUEST_SEARCH_SOURCES.contains(&id)
+                    })
+                })
+        });
+    if public {
+        Ok(())
+    } else {
+        Err(CommandError::new(
+            ErrorCode::TokenScopeDenied,
+            "Guests must name public sources to search",
+        ))
+    }
+}
+
 /// Whether a party guest may call `spec` at all (before the sharing check of
 /// [`check_library_access`]).
 pub fn party_guest_allows(spec: &burrata_service::CommandSpec) -> bool {
