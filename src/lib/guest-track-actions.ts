@@ -10,9 +10,11 @@ export function limitToGuest(handlers: ActionHandlers, allowed: Allowed): Action
   const listens = allowed.library !== "none" || allowed.search;
   const gates: Record<string, boolean> = {
     play: listens,
-    radio: allowed.fullControl,
-    artist: allowed.sharedLibrary,
-    album: allowed.sharedLibrary,
+    // Plays on the guest's own device; the recommendations come from the online search.
+    radio: allowed.search,
+    // From the shared library, or from the online catalog.
+    artist: allowed.sharedLibrary || allowed.search,
+    album: allowed.sharedLibrary || allowed.search,
     // Looks things up in host search tools.
     moreInfo: allowed.search,
     next: listens,

@@ -98,6 +98,12 @@ export function youtubeMusicArtist(track: Track): ArtistRef | null {
   return (credits.length === 1 ? credits[0]?.artist : matching.length === 1 ? matching[0]?.artist : null) ?? null;
 }
 
+/** The first credited artist when a YouTube Music track names several. */
+export function youtubeMusicLeadArtist(track: Track): { name: string; artist: ArtistRef } | null {
+  const lead = exactYouTubeMusicTrack(track) ? youtubeMusicCredits(record(track.provenance).artistCredits)[0] : undefined;
+  return lead ? { name: lead.name, artist: lead.artist } : null;
+}
+
 /** Preserve exact catalog release identities instead of starting a new search. */
 export function directCatalogAlbumTarget(track: Track): { release: ArtistReleaseRef; artist: ArtistRef } | null {
   const provenance = record(track.provenance);

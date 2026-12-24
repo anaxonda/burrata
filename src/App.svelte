@@ -205,7 +205,7 @@
   import { visibleLyricsTrack as makeVisibleLyricsTrack, lyricsTrackWithPlaybackDuration } from "./lib/lyrics-request";
   import { autoplayTrackWithLibraryMetadata, createAutoplayMetadataLookup } from "./lib/autoplay-track-metadata";
   import { showSpotifyLinkNote, soleExactArtistMatch } from "./lib/artist-fallback";
-  import { ALBUM_LOOKUP_PENDING, albumLookupTimeout, albumHint, albumLookupArtist, directCatalogAlbumTarget, freshSpotifyAlbumContext, normalizeArtistLookup, trackAlbumTarget, youtubeMusicArtist, exactYouTubeMusicTrack, type TrackAlbumTarget } from "./lib/album-navigation";
+  import { ALBUM_LOOKUP_PENDING, albumLookupTimeout, albumHint, albumLookupArtist, directCatalogAlbumTarget, freshSpotifyAlbumContext, normalizeArtistLookup, trackAlbumTarget, youtubeMusicArtist, exactYouTubeMusicTrack, type TrackAlbumTarget, youtubeMusicLeadArtist } from "./lib/album-navigation";
   import ArtistSourceOrder from "./ArtistSourceOrder.svelte";
   import { applyArtistSources, DEFAULT_BIOGRAPHY_ORDER, DEFAULT_IMAGE_ORDER, readArtistSourceChoice, releaseArtist } from "./lib/artist-sources";
   import { canonicalArtist, dropDuplicateArtistRoute, sameArtistPage } from "./lib/canonical-artist";
@@ -602,7 +602,7 @@ import { ObservedWaveformCache, prepareObservedWaveformBinding, type PreparedObs
   import { lyricsTiming } from "./lib/lyrics-timing.svelte";
   import type { CurrentTrackLyrics } from "./LyricsPanel.svelte";
   import { guestLyricsChoice, rememberGuestLyrics } from "./lib/guest-lyrics";
-  import { sameRecording } from "./lib/guest-radio";
+  import { leadArtistName, sameRecording, youtubeSeed } from "./lib/guest-radio";
   import { startAfterBackupHydration } from "./lib/backup-startup-gate";
   import { artistPlaybackTracks } from "./lib/artist-playback";
   import { bandcampReleaseArtist, nativeBandcampArtist, spotifyArtistReleaseCredits } from "./lib/artist-catalog";
@@ -7701,6 +7701,8 @@ import { radioMarking } from "./lib/radio-marking.svelte";
     if (kind === "artist") {
       const exact = youtubeMusicArtist(track) ?? singleCatalogCreditedArtist(track, availableSources);
       if (exact) { await discoverArtistRef(exact, "overview", [], track.artist); return true; }
+      const lead = youtubeMusicLeadArtist(track);
+      if (lead) { await discoverArtistRef(lead.artist, "overview", [], lead.name); return true; }
     } else if (online && directCatalogAlbumTarget(track)) return false;
     const owner = navigationRequest, request = ++artistLinkRequest;
     const current = () => owner === navigationRequest && request === artistLinkRequest;
@@ -7712,11 +7714,12 @@ import { radioMarking } from "./lib/radio-marking.svelte";
       return true;
     }
     if (online && trackAlbumTarget(track)) return false;
-    const wanted = normalizeArtistLookup(track.artist);
-    if (kind === "artist" && wanted) {
-      const found = await searchArtists(track.artist, 1).catch(() => null);
+    // The whole credit first ("Earth, Wind & Fire"), then the first of several artists.
+    if (kind === "artist") for (const name of new Set([track.artist.trim(), leadArtistName(track.artist)])) {
+      if (!name) continue;
+      const found = await searchArtists(name, 1).catch(() => null);
       if (!current()) return true;
-      const match = found?.results.find(result => normalizeArtistLookup(result.name) === wanted);
+      const match = found?.results.find(result => normalizeArtistLookup(result.name) === normalizeArtistLookup(name));
       if (match) { await discoverArtistRef(match.artist, "overview", [], match.name); return true; }
     }
     setNotice(page.library || kind === "artist" ? `Could not find this ${kind}.` : "The host has not shared its library.");
@@ -8976,11 +8979,12 @@ import { radioMarking } from "./lib/radio-marking.svelte";
   }
   // Guests have no source lookup; the online search they do have names the same recording.
   async function guestRadioSeed(track: Track): Promise<Candidate | undefined> {
+    const exact = youtubeSeed(track);
+    if (exact) return exact;
     const page = await call<{ results?: { track?: Track | null }[] }>("search_source", {
       query: `${track.title.trim()} ${track.artist.trim()}`, sourceIds: ["youtube-music"], kinds: ["track"], cursor: null,
     });
-    const match = sameRecording(track, (page.results ?? []).map(row => row.track));
-    return match ? linkedSearchCandidate(match) : undefined;
+    return youtubeSeed(sameRecording(track, (page.results ?? []).map(row => row.track)));
   }
   async function startSongRadio(track: Track) {
     const request = ++radioRequest;

@@ -27,3 +27,9 @@ it("keeps what the permissions allow", () => {
   expect(ids).toEqual(expect.arrayContaining(["play", "next", "queue", "playlist", "deviceDownload", "searchYouTube"]));
   for (const hidden of ["like", "note", "download", "share", "source"]) expect(ids).not.toContain(hidden);
 });
+it("offers the online artist, album and song radio with online search alone", () => {
+  const handlers = { ...all, album: () => {} };
+  const ids = (permissions: object) => Object.keys(limitToGuest(handlers, guest({ library: { mode: "none" }, ...permissions })));
+  expect(ids({ searchOnline: true })).toEqual(expect.arrayContaining(["artist", "album", "radio"]));
+  for (const hidden of ["artist", "album", "radio"]) expect(ids({})).not.toContain(hidden);
+});
