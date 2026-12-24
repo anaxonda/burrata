@@ -428,6 +428,18 @@ async fn a_party_runs_from_link_to_end_with_server_side_limits() {
         "guests never see the party code"
     );
 
+    // Without the shared library, a host track is refused like an unknown id.
+    for id in [ids[0].as_str(), "local:unknown"] {
+        let (_, refused) = net
+            .cookie_call(&ann, "party_add_to_queue", json!({ "trackId": id }))
+            .await;
+        assert_eq!(error_code(&refused), "NOT_FOUND", "{refused}");
+    }
+    let shared = net
+        .owner(&owner, "set_party_settings", json!({"shareLibrary": true}))
+        .await;
+    result(&shared);
+
     // Play next is off by default.
     let (_, denied) = net
         .cookie_call(

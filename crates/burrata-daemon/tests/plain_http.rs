@@ -314,11 +314,15 @@ async fn a_guest_joins_and_adds_a_track_over_plain_http_and_nothing_else_is_reac
     let (code_status, state) = guest.call(&cookie, "get_party_state", json!({})).await;
     assert_eq!(code_status, 200);
     assert_eq!(result(&state)["active"], true);
+    // The host shares its library while Ann adds one of its tracks, and stops again.
+    let share = |on: bool| json!({ "shareLibrary": on });
+    result(&call(&https, &host, &owner, "set_party_settings", share(true)).await);
     let (added, reply) = guest
         .call(&cookie, "party_add_to_queue", json!({"trackId": ids[0]}))
         .await;
     assert_eq!(added, 200, "{reply}");
     result(&reply);
+    result(&call(&https, &host, &owner, "set_party_settings", share(false)).await);
     // "Up next" counts what is still to come.
     let (_, state) = guest.call(&cookie, "get_party_state", json!({})).await;
     assert_eq!(result(&state)["queueTotal"], 1, "{state}");
@@ -673,8 +677,7 @@ async fn a_party_guest_signs_and_streams_only_queued_tracks() {
         assert_eq!(direct.status(), 403, "{base}");
     }
 
-    // A guest who knows the id of the host's file and queues it does not get the file:
-    // a song only guests queued plays from its public source, and this one has none.
+    // A guest who knows the id of the host's file can neither queue it nor get the file.
     let (added, reply) = guest
         .call(
             &plain_cookie,
@@ -683,6 +686,7 @@ async fn a_party_guest_signs_and_streams_only_queued_tracks() {
         )
         .await;
     assert_eq!(added, 200, "{reply}");
+    assert_eq!(error_code(&reply), "NOT_FOUND", "{reply}");
     let (status, _) = sign(
         &guest.http,
         plain.clone(),
