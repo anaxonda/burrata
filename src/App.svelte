@@ -584,6 +584,7 @@ import { ObservedWaveformCache, prepareObservedWaveformBinding, type PreparedObs
   const MAIN_PANE_KEEP_WIDTH = 420;
   import PhoneTabSettings from "./PhoneTabSettings.svelte";
   import RowGestureSettings from "./RowGestureSettings.svelte";
+  import ArtworkGestureSettings from "./ArtworkGestureSettings.svelte";
   import ActionSheet from "./ActionSheet.svelte";
   import { SET_TRACKS, NO_SET_ENTRIES, isSetLike, mergeSetEntries, type SetEntry, type SetTracksContext } from "./lib/set-tracks";
   import { dragToDismiss, pullToRefresh, swipeUp, touchGestures } from "./lib/touch-gestures";
@@ -12984,7 +12985,10 @@ import { radioMarking } from "./lib/radio-marking.svelte";
         {#if phone}
           <PhoneTabSettings tabs={phoneTabs} onChange={setPhoneTabs} open={phoneTabPage} onOpen={()=>phoneTabPage=true} onClose={()=>phoneTabPage=false} />
           <RowGestureSettings />
+          <ArtworkGestureSettings {phone} />
           {#if !phoneTabPage}<NarrowNavSettings />{/if}
+        {:else}
+          <ArtworkGestureSettings />
         {/if}
         <SettingsDisclosure headingId="appearance-settings-title" title="Appearance">
           <SettingRow label="Theme"><SettingChoice id="appearance-theme" label="Theme" value={settings.theme ?? "system"} options={[{value:"dark",label:"Dark"},{value:"light",label:"Light"},{value:"system",label:"System"}]} onchange={(value)=>{settings.theme=value as Settings["theme"];void saveSettingsFields(["theme"],"Appearance saved.");}} /></SettingRow>
@@ -14210,6 +14214,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
       titleMode={playbackDisplay.title} onTitleModeChange={showSetTitleChoice ? title => setPlaybackDisplay({ title }) : undefined}
       artworkUrl={radioStationCover ?? artworkDisplayUrls[artworkTrack.artworkUrl ?? ""]} fallbackArtworkUrl={playingFallbackCover} stationLogo={Boolean(radioStationCover)} sourceArtworkUrl={originalArtworkSource(artworkTrack.artworkUrl)} detectedArtworkUrl={segmentDisplayArtwork} artworkMode={playbackDisplay.artwork} onArtworkModeChange={artwork => setPlaybackDisplay({ artwork })} bottom={immersedNowPlaying || npGridMode ? 0 : playerHeight}
       immersive={immersedNowPlaying} onToggleImmersive={() => void toggleImmersiveNowPlaying()} onArtworkTap={phone && immersedNowPlaying ? () => void toggleImmersiveNowPlaying() : undefined}
+      artworkTransport={{ togglePlay: toggleCurrentPlayback, previous: () => void advanceQueue(-1), next: () => void advanceQueue(1), seek: (value) => void seekPlayer(value), position: () => heldSeekSeconds ?? playerPosition, duration: () => liveRadioPlayback ? 0 : playerDuration, canSeek: () => Boolean(nativeSnapshot?.canSeek), identity: () => seekIdentity }}
       panelOpen={showQueue || showPlayingInfo} nextTrack={queueTracks[queueIndex - queueOffset + 1] ?? (repeatMode === "all" && queueOffset === 0 ? queueTracks[0] : null) ?? null} context={playingRadioStationName || "Now playing"}
       loadRecording={recordingInformation.load} onChooseSource={(t: Track) => void openRegularYouTubeSearch(youtubeSearchText(t.title, t.artist, t.version))} onRecordingRelease={(release,artist) => void browseRecordingRelease(release,artist)} loadArtist={loadNowPlayingArtist} onArtistRef={(artist) => {showFullNowPlaying=false;void discoverArtistRef(artist);}} onArtistName={(name) => {showFullNowPlaying=false;void openSharedArtistByName(name);}} onClose={() => { if (immersedNowPlaying) void toggleImmersiveNowPlaying(); else showFullNowPlaying = false; }}
       onArtist={openPlayingArtist}

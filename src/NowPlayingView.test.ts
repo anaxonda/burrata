@@ -237,3 +237,25 @@ it("holds the ambient drift while paused", async () => {
   setup({ ambientBackground: true, playing: true }); await tick();
   expect(document.querySelector(".np-backdrop")?.classList.contains("drift-paused")).toBe(false);
 });
+
+it("double tap on the artwork uses the player's handlers, shows the skip, and holds back the single tap only while on", async () => {
+  const { artworkGesturePrefs } = await import("./lib/artwork-gesture-prefs.svelte");
+  const artworkTransport = { togglePlay: vi.fn(), previous: vi.fn(), next: vi.fn(), seek: vi.fn(), position: () => 50, duration: () => 200, canSeek: () => true, identity: () => "e1" };
+  const onArtworkTap = vi.fn();
+  setup({ artworkTransport, onArtworkTap }); await tick();
+  const stage = document.querySelector<HTMLElement>(".artwork-stage")!;
+  stage.getBoundingClientRect = () => ({ left: 0, width: 300 }) as DOMRect;
+  const tap = (x: number) => {
+    for (const type of ["pointerdown", "pointerup"]) stage.dispatchEvent(Object.assign(new MouseEvent(type, { bubbles: true, clientX: x, clientY: 9 }), { pointerId: 1, pointerType: "touch" }));
+    stage.click();
+  };
+  tap(280); tap(280); await tick();
+  expect(artworkTransport.seek).toHaveBeenCalledWith(60);
+  expect(document.querySelector(".skip-hint.right")?.textContent).toBe("+10 s");
+  expect(onArtworkTap).not.toHaveBeenCalled();
+  artworkGesturePrefs.set({ doubleTap: false }); await tick();
+  tap(150);
+  expect(onArtworkTap).toHaveBeenCalledOnce();
+  expect(stage.classList.contains("double-tap")).toBe(false);
+  artworkGesturePrefs.set({ doubleTap: true });
+});

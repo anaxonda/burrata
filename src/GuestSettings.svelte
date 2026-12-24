@@ -1,4 +1,5 @@
 <script lang="ts">
+  import ArtworkGestureSettings from "./ArtworkGestureSettings.svelte";
   /** A browser guest's settings: only what is stored in this browser. Nothing is sent to the host. */
   let { theme, onTheme }: { theme: string; onTheme: (value: "dark" | "light" | "system") => void } = $props();
   const nameKey = "burrata.guest.deviceName";
@@ -17,6 +18,7 @@
   <label>This device's name
     <input aria-label="Device name" bind:value={name} maxlength="60" onchange={saveName} />
   </label>
+  <ArtworkGestureSettings />
 </section>
 
 <style>

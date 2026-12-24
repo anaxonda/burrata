@@ -5,6 +5,7 @@
  * - long press (no movement for `longPressMs`) -> onLongPress
  * - horizontal swipe past `threshold` px -> onSwipeRight / onSwipeLeft
  * - while swiping, `--swipe-x` follows the finger so rows can reveal the action
+ * - double tap (opt-in) -> doubleTap.onDoubleTap with the third of the node that was tapped
  *
  * A gesture that fired suppresses the click that follows it.
  */
@@ -17,7 +18,25 @@ export type TouchGestureOptions = {
   accepts?: (target: EventTarget | null) => boolean;
   longPressMs?: number;
   threshold?: number;
+  doubleTap?: DoubleTapOptions;
 };
+
+export type TapZone = "left" | "middle" | "right";
+export type DoubleTapOptions = {
+  /** The second tap in one third calls this (`extra` false); every further quick tap there calls it with `extra` true. */
+  onDoubleTap: (zone: TapZone, extra: boolean) => void;
+  /** What a lone tap does. Only when set is a touch tap held back, until a second one can no longer come. */
+  onSingleTap?: () => void;
+};
+
+export const DOUBLE_TAP_MS = 300;
+/** Controls lying on a double-tap surface keep their own taps. */
+const OWN_TAPS = "button, a[href], input, select, textarea, label, summary, [role='button'], [role='slider'], [role='menu']";
+
+export function tapZone(x: number, rect: { left: number; width: number }): TapZone {
+  const third = rect.width / 3;
+  return x < rect.left + third ? "left" : x < rect.left + 2 * third ? "middle" : "right";
+}
 
 export const SWIPE_THRESHOLD = 72;
 export const LONG_PRESS_MS = 500;
@@ -38,8 +57,31 @@ export function touchGestures(node: HTMLElement, initial: TouchGestureOptions) {
   let mode: "idle" | "pending" | "swipe" | "scroll" = "idle";
   let timer: ReturnType<typeof setTimeout> | undefined;
   let consumed = false;
+  // Double tap: the run of quick taps in one third, and the press that may continue it.
+  let taps = 0;
+  let tapAt: TapZone = "middle";
+  let tapTimer: ReturnType<typeof setTimeout> | undefined;
+  let holdTimer: ReturnType<typeof setTimeout> | undefined;
+  let pressIsTap = false;
+  let swallowTap = false;
+
+  const endTaps = () => { clearTimeout(tapTimer); taps = 0; };
+
+  function tapped(zone: TapZone) {
+    const double = options.doubleTap!;
+    taps = taps && zone === tapAt ? taps + 1 : 1;
+    tapAt = zone;
+    swallowTap = Boolean(double.onSingleTap);
+    tapTimer = setTimeout(() => {
+      const single = taps === 1;
+      taps = 0;
+      if (single) options.doubleTap?.onSingleTap?.();
+    }, DOUBLE_TAP_MS);
+    if (taps >= 2) double.onDoubleTap(zone, taps > 2);
+  }
 
   const reset = () => {
+    clearTimeout(holdTimer);
     clearTimeout(timer);
     timer = undefined;
     mode = "idle";
@@ -49,13 +91,21 @@ export function touchGestures(node: HTMLElement, initial: TouchGestureOptions) {
   };
 
   function down(event: PointerEvent) {
-    if (event.pointerType !== "touch" || pointerId !== -1) return;
+    swallowTap = false;
+    if (event.pointerType !== "touch") return;
+    // A second finger makes this a pinch or a mistake, never a tap.
+    if (pointerId !== -1) { pressIsTap = false; endTaps(); return; }
     if (options.accepts && !options.accepts(event.target)) return;
     pointerId = event.pointerId;
     startX = event.clientX;
     startY = event.clientY;
     mode = "pending";
     consumed = false;
+    pressIsTap = Boolean(options.doubleTap) && !(event.target instanceof Element && event.target.closest(OWN_TAPS));
+    if (pressIsTap) {
+      clearTimeout(tapTimer); // wait with the single tap while the finger is down
+      holdTimer = setTimeout(() => { pressIsTap = false; endTaps(); }, options.longPressMs ?? LONG_PRESS_MS);
+    }
     if (options.onLongPress) {
       timer = setTimeout(() => {
         if (mode !== "pending") return;
@@ -104,6 +154,10 @@ export function touchGestures(node: HTMLElement, initial: TouchGestureOptions) {
     } else if (mode === "swipe") consumed = true;
     // A long press opens a menu under the finger; the release must not tap through to it.
     if (consumed && mode === "scroll" && options.onLongPress) swallowNextClick();
+    if (pressIsTap && options.doubleTap) {
+      if (mode === "pending" && Math.abs(dx) < SWIPE_START && Math.abs(dy) < SWIPE_START) tapped(tapZone(event.clientX, node.getBoundingClientRect()));
+      else endTaps();
+    }
     reset();
   }
 
@@ -112,9 +166,10 @@ export function touchGestures(node: HTMLElement, initial: TouchGestureOptions) {
     document.addEventListener("click", block, true);
     setTimeout(() => document.removeEventListener("click", block, true), 450);
   }
-  function cancel(event: PointerEvent) { if (event.pointerId === pointerId) reset(); }
+  function cancel(event: PointerEvent) { if (event.pointerId === pointerId) { if (pressIsTap) endTaps(); reset(); } }
   // A long press or swipe must not also fire the tap, nor the browser's own context menu.
-  function click(event: MouseEvent) { if (consumed) { event.preventDefault(); event.stopPropagation(); consumed = false; } }
+  // A counted tap's own click is held back too: the single tap fires from the timer above.
+  function click(event: MouseEvent) { if (consumed || swallowTap) { event.preventDefault(); event.stopPropagation(); consumed = false; swallowTap = false; } }
   function contextmenu(event: MouseEvent) { if (consumed && options.onLongPress) event.preventDefault(); }
 
   node.addEventListener("pointerdown", down);
@@ -124,8 +179,9 @@ export function touchGestures(node: HTMLElement, initial: TouchGestureOptions) {
   node.addEventListener("click", click, true);
   node.addEventListener("contextmenu", contextmenu, true);
   return {
-    update(next: TouchGestureOptions) { options = next; },
+    update(next: TouchGestureOptions) { options = next; if (!next.doubleTap) endTaps(); },
     destroy() {
+      endTaps();
       reset();
       node.removeEventListener("pointerdown", down);
       node.removeEventListener("pointermove", move);
