@@ -41,6 +41,10 @@ describe("guest library gate", () => {
     }
     expect(fetchMock).not.toHaveBeenCalled();
   });
+  it("opens pages that use the host's Spotify sign-in only when Spotify is shared", () => {
+    expect(refusedLocally("get_remote_artist", { artistId: "a" }, jellyfinOnly)).toBe(true);
+    expect(refusedLocally("get_remote_artist", { artistId: "a" }, { ...jellyfinOnly, spotify: "search" })).toBe(false);
+  });
   it("asks for beats only with the host's Beats and visualizations switch", () => {
     expect(refusedLocally("get_stream_beats", {}, jellyfinOnly)).toBe(true);
     expect(refusedLocally("get_stream_beats", {}, { ...jellyfinOnly, beats: true })).toBe(false);

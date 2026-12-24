@@ -273,6 +273,14 @@ impl GuestPermissions {
     }
 }
 
+/// Catalog pages that always use the host's Spotify sign-in.
+const SPOTIFY_ACCOUNT_TOOLS: &[&str] = &[
+    "browse_remote_artist_tracks",
+    "get_remote_album_tracks",
+    "get_remote_artist",
+    "get_remote_track",
+];
+
 /// Tools any permissioned guest needs to start (its own limited settings view).
 const BASELINE: &[&str] = &["get_settings", "get_my_permissions"];
 const SEARCH_TOOLS: &[&str] = &[
@@ -348,11 +356,8 @@ const CATALOG_MORE_TOOLS: &[&str] = &[
     "browse_youtube_channel_videos",
     "get_station_details",
     "search_radio_stations",
-    "get_youtube_transcript",
     "resolve_youtube_display_artist",
     "get_song_radio",
-    "poll_search_source",
-    "preview_artist_links",
     "search_albums",
     "search_artists",
     "search_tracks",
@@ -853,7 +858,9 @@ pub fn gate(
             crate::party::check_guest_track_search(args)?;
         }
         // Spotify pages use the host's sign-in: they need the host's Spotify choice, not just Search online.
-        let spotify = args.to_string().to_ascii_lowercase().contains("spotify");
+        // Some always use it without naming it in the arguments.
+        let spotify = SPOTIFY_ACCOUNT_TOOLS.contains(&name)
+            || args.to_string().to_ascii_lowercase().contains("spotify");
         return if spotify && perms.spotify >= SpotifyAccess::Search
             || !spotify && perms.search_online
         {
@@ -1589,7 +1596,16 @@ mod tests {
             );
         }
         p.search_online = true;
+        for name in SPOTIFY_ACCOUNT_TOOLS {
+            assert!(
+                !ok(&p, name, json!({"artistId":"r"})),
+                "{name} uses Spotify"
+            );
+        }
         for name in CATALOG_PAGE_TOOLS {
+            if SPOTIFY_ACCOUNT_TOOLS.contains(name) {
+                continue;
+            }
             assert!(
                 ok(
                     &p,
@@ -1607,6 +1623,9 @@ mod tests {
             assert!(!ok(&p, name, json!({})), "{name} stays private");
         }
         p.spotify = SpotifyAccess::Search;
+        for name in SPOTIFY_ACCOUNT_TOOLS {
+            assert!(ok(&p, name, json!({"artistId":"r"})), "{name} on");
+        }
         assert!(ok(
             &p,
             "get_release_tracks",
@@ -1812,7 +1831,6 @@ mod tests {
             ),
             ("get_artist_profile", json!({})),
             ("search_albums", json!({})),
-            ("get_remote_track", json!({})),
             ("get_capabilities", json!({})),
             ("get_track", json!({"trackId": "youtube:x"})),
             ("get_lyrics", lyrics.clone()),
@@ -1825,6 +1843,9 @@ mod tests {
         }
         for (name, args) in [
             ("get_waveform_analysis", json!({"assetId":"private"})),
+            ("get_remote_track", json!({})),
+            ("get_remote_artist", json!({"artistId": "r"})),
+            ("preview_artist_links", json!({})),
             ("get_lyrics", json!({})),
             (
                 "select_lyric_candidate",

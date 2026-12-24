@@ -1090,6 +1090,7 @@ fn strip_host_track_state(value: &mut Value) {
     match value {
         Value::Object(object) => {
             object.remove("localPath");
+            object.remove("accountId");
             for (key, field) in object.iter_mut() {
                 match key.as_str() {
                     "assetId" | "disposition" | "dateAdded" => *field = Value::Null,
@@ -1372,7 +1373,7 @@ pub async fn call_response(
 mod tests {
     #[test]
     fn no_guest_reply_carries_what_the_host_has_or_thinks_of_a_song() {
-        let mut reply = serde_json::json!({"pages":[{"results":[{"track":{
+        let mut reply = serde_json::json!({"accountId":"host","pages":[{"results":[{"track":{
             "id":"youtube:abcdefghijk","title":"Song","localPath":"/music/a.flac","assetId":"a1",
             "favorite":true,"disposition":"accepted","dateAdded":"2026-01-01","localAvailability":"owned"
         }}]}]});
@@ -1380,6 +1381,7 @@ mod tests {
         let track = &reply["pages"][0]["results"][0]["track"];
         assert_eq!(track["title"], "Song");
         assert!(track.get("localPath").is_none());
+        assert!(reply.get("accountId").is_none());
         assert_eq!(track["favorite"], false);
         assert_eq!(track["localAvailability"], "none");
         for key in ["assetId", "disposition", "dateAdded"] {

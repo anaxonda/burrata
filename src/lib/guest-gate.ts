@@ -14,12 +14,12 @@ export const GUEST_TOOL_LISTS = {
     "get_artist_profile", "get_artist_discography", "get_artist_releases", "get_artist_top_tracks", "get_artist_tracks",
     "get_artist_artwork", "get_artist_collaborations", "browse_remote_artist_tracks", "lookup_recording_artwork",
   ],
+  SPOTIFY_ACCOUNT_TOOLS: ["browse_remote_artist_tracks", "get_remote_album_tracks", "get_remote_artist", "get_remote_track"],
   CATALOG_MORE_TOOLS: [
     "resolve_classical_work_composer", "catalog_search_identity_links", "catalog_search_release_links",
     "resolve_bandcamp_artist_alias", "browse_youtube_channel_videos", "get_station_details",
-    "search_radio_stations", "get_youtube_transcript", "resolve_youtube_display_artist", 
-    "get_song_radio", "poll_search_source", 
-    "preview_artist_links", "search_albums", "search_artists",
+    "search_radio_stations", "resolve_youtube_display_artist",
+    "get_song_radio", "search_albums", "search_artists",
     "search_tracks", "youtube_upload_dates",
   ],
   QUEUE_TOOLS: ["queue_tracks", "play_tracks_queued"],
@@ -112,7 +112,7 @@ function mayCall(tool: string, args: Record<string, unknown>, perms: GuestSwitch
   if (listed("SERVER_DOWNLOAD_TOOLS")) return perms.downloadOnServer;
   if (Object.prototype.hasOwnProperty.call(NAMED_TRACK_TOOLS, tool)) return perms.searchOnline && Boolean(args[NAMED_TRACK_TOOLS[tool]!]);
   if (listed("CATALOG_PAGE_TOOLS") || listed("CATALOG_MORE_TOOLS")) {
-    return JSON.stringify(args).toLowerCase().includes("spotify") ? spotifySearch : perms.searchOnline;
+    return listed("SPOTIFY_ACCOUNT_TOOLS") || JSON.stringify(args).toLowerCase().includes("spotify") ? spotifySearch : perms.searchOnline;
   }
   return false;
 }
