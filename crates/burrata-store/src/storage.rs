@@ -32,6 +32,9 @@ mod download_operations;
 pub mod downloads_playlist;
 #[path = "storage_enrichment.rs"]
 pub mod enrichment;
+#[path = "storage_guest_scope.rs"]
+mod guest_scope;
+pub use guest_scope::{GuestQuery, GuestScope};
 #[path = "storage_guest_entries.rs"]
 mod guest_entries;
 #[path = "storage_library.rs"]

@@ -177,7 +177,7 @@ async fn guests_get_a_safe_settings_subset_and_no_server_private_tools() {
     let guest = net
         .daemon
         .devices
-        .create("guest-abc123", Tier::Read)
+        .create_expiring("guest-abc123", Tier::Read, None)
         .unwrap()
         .1;
     let reader = net.daemon.devices.create("kitchen", Tier::Read).unwrap().1;
@@ -231,9 +231,10 @@ async fn guests_get_a_safe_settings_subset_and_no_server_private_tools() {
         let allowed = net.call(&reader, tool).await;
         assert_ne!(error_code(&allowed), "TOKEN_SCOPE_DENIED", "{tool}");
     }
+    // This guest has no switch record, so nothing of the library is shared with it.
     assert_eq!(
-        net.call(&guest, "library_stats").await["isError"],
-        json!(false)
+        error_code(&net.call(&guest, "library_stats").await),
+        "TOKEN_SCOPE_DENIED"
     );
 
     // Listings and capabilities hide them.

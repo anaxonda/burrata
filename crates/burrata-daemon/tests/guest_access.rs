@@ -890,6 +890,47 @@ async fn scoped_guest_playlist_authorizes_only_its_members_and_revokes_signed_li
         .await;
     assert_eq!(result(&lists).as_array().unwrap().len(), 1);
     assert_eq!(result(&lists)[0]["id"], playlist);
+    // Sections and renamed titles of playlists that are not shared stay with the host.
+    let private = net
+        .owner(&owner, "create_playlist", json!({"name":"Kept back"}))
+        .await;
+    let private = result(&private)["playlistId"].as_str().unwrap();
+    let mut layout = json!({"sections":[{"id":"s1","name":"Open section"},
+        {"id":"s2","name":"Secret section"}],"assignments":{},"names":{}});
+    layout["assignments"][playlist] = json!("s1");
+    layout["assignments"][private] = json!("s2");
+    layout["names"][private] = json!("Secret title");
+    result(
+        &net.owner(&owner, "save_sidebar_layout", json!({ "layout": layout }))
+            .await,
+    );
+    let (_, seen) = net
+        .cookie_call(&cookie, "get_sidebar_layout", json!({}))
+        .await;
+    let seen = result(&seen).to_string();
+    assert!(seen.contains("Open section"), "{seen}");
+    assert!(
+        !seen.contains("Secret") && !seen.contains(private),
+        "{seen}"
+    );
+    let owned = net.owner(&owner, "get_sidebar_layout", json!({})).await;
+    assert!(result(&owned).to_string().contains("Secret title"));
+    let page = json!({"view":"collection","collectionId":playlist});
+    let (_, rows) = net
+        .cookie_call(&cookie, "ui_list_tracks_page", page.clone())
+        .await;
+    assert_eq!(result(&rows)["total"], 1);
+    assert!(result(&rows)["sortAvailability"].is_null());
+    for (key, value) in [
+        ("availability", "local"),
+        ("sortField", "bpm"),
+        ("provider", "local"),
+    ] {
+        let mut args = page.clone();
+        args[key] = json!(value);
+        let (status, body) = net.cookie_call(&cookie, "ui_list_tracks_page", args).await;
+        assert!(refused(status, &body), "{key}={value}");
+    }
     let (status, songs) = net
         .cookie_call(&cookie, "list_tracks_page", json!({"view":"library"}))
         .await;
@@ -1857,5 +1898,273 @@ async fn what_a_guest_adds_to_a_shared_playlist_is_not_shared_with_anyone() {
         // The host adding the same song themselves shares it, as before.
         result(&net.owner(&owner, tool, add).await);
         assert_eq!(sign(track).await.unwrap().status().as_u16(), 200, "{tool}");
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_guests_library_tracks_albums_and_artists_hold_only_what_is_shared() {
+    let dir = tempfile::tempdir().unwrap();
+    let source = host_services(&dir.path().join("src")).await;
+    let share_dir = dir.path().join("share");
+    let mut managed = config(&share_dir);
+    managed.remote_manage = true;
+    let host = start_embedded(source.service.ctx.clone(), source.bus.clone(), managed)
+        .await
+        .unwrap();
+    let net = Net {
+        host: &host,
+        http: client(&share_dir),
+    };
+    let owner = owner_token(&host, &net.http).await;
+    let store = &source.service.ctx.store;
+    // One album: a shared server track, and the host's own saved and liked track.
+    let shared = Track {
+        id: "jellyfin:account.one".into(),
+        provider: "jellyfin".into(),
+        provider_id: "account.one".into(),
+        title: "Server song".into(),
+        artist: "Fixture Artist".into(),
+        album: Some("Split album".into()),
+        ..Default::default()
+    };
+    store
+        .replace_server_library_catalog("jellyfin", "account", "r1", std::slice::from_ref(&shared))
+        .unwrap();
+    let own = seed(&source, dir.path(), "kept-back", false);
+    let mut own_track = store.get_track(&own).unwrap().unwrap();
+    own_track.album = Some("Split album".into());
+    store.save_track(&own_track).unwrap();
+    store.set_favorite(&own_track, true).unwrap();
+
+    let share = |permissions: Value| {
+        net.owner(
+            &owner,
+            "set_guest_access",
+            json!({ "permissions": permissions }),
+        )
+    };
+    result(&share(json!({"libraryAccess":{"jellyfin":true}})).await);
+    let join = |name: &'static str| {
+        let invite = host
+            .invite(InviteRequest {
+                role: Role::Guest,
+                ttl: None,
+                network_wide: None,
+            })
+            .unwrap();
+        let net = &net;
+        async move {
+            let (status, _, cookie) = net
+                .join(invite["code"].as_str().unwrap(), name, "web")
+                .await;
+            assert_eq!(status, 200);
+            cookie
+        }
+    };
+    let cookie = join("Server Guest").await;
+    let page = json!({"view":"library","limit":50,"offset":0});
+    let (_, tracks) = net
+        .cookie_call(&cookie, "ui_list_tracks_page", page.clone())
+        .await;
+    let (_, albums) = net
+        .cookie_call(
+            &cookie,
+            "ui_list_library_entities",
+            json!({"kind":"album","limit":50,"offset":0}),
+        )
+        .await;
+    let album = result(&albums)["items"][0]["id"].clone();
+    let (_, inside) = net
+        .cookie_call(
+            &cookie,
+            "list_library_entity_tracks",
+            json!({"id":album,"limit":50,"offset":0}),
+        )
+        .await;
+    let (_, entity) = net
+        .cookie_call(&cookie, "get_library_entity", json!({ "id": album }))
+        .await;
+    assert_eq!(result(&tracks)["total"], 1);
+    assert_eq!(result(&albums)["total"], 1);
+    assert_eq!(result(&albums)["items"][0]["trackCount"], 1);
+    assert_eq!(result(&inside)["total"], 1);
+    assert_eq!(result(&entity)["trackCount"], 1);
+    let allowed = [
+        "id",
+        "provider",
+        "providerId",
+        "title",
+        "artist",
+        "album",
+        "albumArtist",
+        "durationSeconds",
+        "version",
+        "trackNumber",
+        "discNumber",
+        "genre",
+        "releaseDate",
+        "rank",
+        "sourceUrl",
+        "favorite",
+        "provenance",
+    ];
+    for reply in [&tracks, &inside] {
+        for key in result(reply)["tracks"][0].as_object().unwrap().keys() {
+            assert!(allowed.contains(&key.as_str()), "{key}");
+        }
+    }
+    let seen = format!("{tracks}{albums}{inside}{entity}");
+    assert!(
+        !seen.contains("kept-back") && !seen.contains("Fixture kept"),
+        "{seen}"
+    );
+    for (tool, args) in [
+        (
+            "ui_list_library_entities",
+            json!({"kind":"album","sort":"dateAdded","limit":5,"offset":0}),
+        ),
+        (
+            "ui_list_library_entities",
+            json!({"kind":"album","addedFrom":"spotify","limit":5,"offset":0}),
+        ),
+        (
+            "list_library_entity_tracks",
+            json!({"id":album,"availability":"local","limit":5,"offset":0}),
+        ),
+        (
+            "get_library_entity",
+            json!({"id":album,"includeDerived":true}),
+        ),
+        ("list_favorite_track_ids", json!({})),
+    ] {
+        let (status, body) = net.cookie_call(&cookie, tool, args.clone()).await;
+        assert!(refused(status, &body), "{tool} {args}");
+    }
+    // Old-style switches map onto the same path: the saved library, no media server.
+    result(&share(json!({"library":{"mode":"all"}})).await);
+    let legacy = join("Old Guest").await;
+    let (_, rows) = net
+        .cookie_call(&legacy, "ui_list_tracks_page", page.clone())
+        .await;
+    let text = result(&rows).to_string();
+    assert!(
+        text.contains("Fixture kept-back") && !text.contains("Server song"),
+        "{text}"
+    );
+    // With nothing shared, the same calls are refused.
+    result(&share(json!({})).await);
+    let none = join("No Library").await;
+    for (tool, args) in [
+        ("ui_list_tracks_page", page.clone()),
+        (
+            "ui_list_library_entities",
+            json!({"kind":"artist","limit":5,"offset":0}),
+        ),
+        (
+            "list_library_entity_tracks",
+            json!({"id":album,"limit":5,"offset":0}),
+        ),
+        ("get_library_entity", json!({"id":album})),
+    ] {
+        let (status, body) = net.cookie_call(&none, tool, args).await;
+        assert!(refused(status, &body), "{tool}");
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_shared_playlist_view_says_no_more_than_its_rows() {
+    let dir = tempfile::tempdir().unwrap();
+    let source = host_services(&dir.path().join("src")).await;
+    let share_dir = dir.path().join("share");
+    let mut managed = config(&share_dir);
+    managed.remote_manage = true;
+    let host = start_embedded(source.service.ctx.clone(), source.bus.clone(), managed)
+        .await
+        .unwrap();
+    let net = Net {
+        host: &host,
+        http: client(&share_dir),
+    };
+    let owner = owner_token(&host, &net.http).await;
+    let store = &source.service.ctx.store;
+    let track = Track {
+        id: "jellyfin:account.one".into(),
+        provider: "jellyfin".into(),
+        provider_id: "account.one".into(),
+        title: "Server song".into(),
+        artist: "Fixture Artist".into(),
+        album: Some("Fixture Album".into()),
+        ..Default::default()
+    };
+    store
+        .replace_server_library_catalog("jellyfin", "account", "r1", std::slice::from_ref(&track))
+        .unwrap();
+    let list = store.create_collection("Shared mix").unwrap().id;
+    store
+        .append_playlist_entries(&list, std::slice::from_ref(&track))
+        .unwrap();
+    result(
+        &net.owner(
+            &owner,
+            "set_guest_access",
+            json!({"permissions":{"libraryAccess":{"playlists":{"mode":"all"}}}}),
+        )
+        .await,
+    );
+    let invite = host
+        .invite(InviteRequest {
+            role: Role::Guest,
+            ttl: None,
+            network_wide: None,
+        })
+        .unwrap();
+    let (status, _, cookie) = net
+        .join(invite["code"].as_str().unwrap(), "Reader", "web")
+        .await;
+    assert_eq!(status, 200);
+    let probe = |extra: Value| {
+        let mut args = json!({"view":"collection","collectionId":list,"limit":50,"offset":0});
+        for (key, value) in extra.as_object().unwrap() {
+            args[key] = value.clone();
+        }
+        let net = &net;
+        let cookie = &cookie;
+        async move { net.cookie_call(cookie, "ui_list_tracks_page", args).await }
+    };
+    let variants = [
+        json!({}),
+        json!({"query":"Secretname"}),
+        json!({"query":"wav"}),
+        json!({"provider":"local"}),
+        json!({"provider":"jellyfin"}),
+    ];
+    let mut before = Vec::new();
+    for variant in &variants {
+        let (_, reply) = probe(variant.clone()).await;
+        // A refused variant says nothing; what matters is that no answer moves.
+        before.push((
+            reply["isError"].clone(),
+            reply["structuredContent"]["result"]["total"].clone(),
+        ));
+    }
+    assert_eq!(before[0], (json!(false), json!(1)), "plain view");
+    // The host's own edits and listening.
+    let mut edited = store.get_track(&track.id).unwrap().unwrap();
+    edited.remixers = Some(vec!["Secretname".into()]);
+    edited.label = Some("Secretname Records".into());
+    store.update_track(&edited).unwrap();
+    store.set_favorite(&edited, true).unwrap();
+    for (variant, (failed, total)) in variants.iter().zip(before) {
+        let (_, reply) = probe(variant.clone()).await;
+        assert_eq!(reply["isError"], failed, "{variant}: {reply}");
+        assert_eq!(
+            reply["structuredContent"]["result"]["total"], total,
+            "{variant}: {reply}"
+        );
+        let text = reply["structuredContent"]["result"].to_string();
+        assert!(
+            !text.contains("Secretname") && !text.contains(".wav"),
+            "{text}"
+        );
     }
 }

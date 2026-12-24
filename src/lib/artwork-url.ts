@@ -1,6 +1,8 @@
 /** Accept only small, credential-free HTTPS artwork URLs from normalized provider DTOs. */
 export function safeArtworkUrl(value: unknown): string | null {
   if (typeof value !== "string" || value.length === 0 || value.length > 2048) return null;
+  // The server's own cover route for one track (a web guest's only source of covers).
+  if (value.startsWith("/v1/assets/artwork/track?track=")) return value;
   try {
     const url = new URL(value);
     if (url.protocol !== "https:" || !url.hostname || url.username || url.password) return null;

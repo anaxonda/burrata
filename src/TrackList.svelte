@@ -52,7 +52,7 @@
 
   type ClassicalCredit = NonNullable<ReturnType<typeof classicalTrackDisplay>>["credits"][number];
   let {
-    tracks, orderedRows, videoDescription, classicalHeading = "work", onPlay, onPlayWork, onDownload, onFavorite: favoriteAction, onNext, onQueue, onSwipeRemove, removeContext, onRemoveRow, onPlaylist, onArtist, onAlbum, onInfo, queueOnly = false, showLibraryStatus = false, libraryMembership, showProviderCounts = false, showPlayCounts = false, showUpcomingAvailability = false,
+    tracks, orderedRows, videoDescription, classicalHeading = "work", onPlay, onPlayWork, onDownload: downloadAction, onFavorite: favoriteAction, onNext, onQueue, onSwipeRemove, removeContext, onRemoveRow, onPlaylist, onArtist, onAlbum, onInfo, queueOnly = false, showLibraryStatus = false, libraryMembership, showProviderCounts = false, showPlayCounts = false, showUpcomingAvailability = false,
     hideSelectStart = false, hideNeedsSource = false, selectRequest = 0, onContext, onContextRow, onSelect, onRowSelect, onAddSelectedToPlaylist, onQueueSelected, onRemoveSelected, onSelectionAction, onCancelSelection, onSelectAllSelection, selectionPicked, selectionRemoveLabel, canMerge = false, onInvertSelection, selectionContext, selectionKeys, rowKeys, selectionTracks, selectionTrackKeys, selectedTrackIds = [], selectedTrackId, focusedRowKey, selectionLabel, trackTitle, selectionMode: controlledSelectionMode, position, meta, metaTail, timestamp, playingTrack, bufferingTrack, isCurrentRow, playingTrackId = "", bufferingTrackId = "", playingFromStream, paused = false, playbackFailed = false, listLabel = "Tracks", logicalRowCount, initialScroll, onScroll, scrollContainer, virtualizationThreshold = 200, fixedRowHeight, presentation = "default", reorderable = false, reorderHandles = false, reorderCount, onReorder, notesPlaylistId = null, showNotes = true,
   }: {
     tracks: Track[];
@@ -162,6 +162,8 @@
   } = $props();
   // Liked Songs live on the host, which refuses guests: no heart for them.
   const onFavorite = $derived(webDevice.active?.guest ? undefined : favoriteAction);
+  // A guest's download arrow saves to its device or asks the host; with neither allowed there is none.
+  const onDownload = $derived(webDevice.active?.guest && !webDevice.allowed.downloadOnServer && !webDevice.allowed.saveToDevice ? undefined : downloadAction);
   const ownership = createOwnershipCache(call);
   let ownedIds = $state(new Set<string>());
   let libraryStatusRevision = $state(0);

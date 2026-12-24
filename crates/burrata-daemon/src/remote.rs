@@ -1091,7 +1091,6 @@ mod tests {
         "assess_download_source",
         "count_assets",
         "get_chart_memberships",
-        "get_library_entity",
         "get_library_track_membership",
         "get_loudness_analysis_status",
         "get_loudness_settings",
@@ -1110,7 +1109,6 @@ mod tests {
         "list_favorite_track_ids",
         "list_library_albums_for_track",
         "list_library_entities",
-        "list_library_entity_tracks",
         "list_radio_playlist_targets",
         "list_tracks",
         "prepare_download_match_identity",
@@ -1120,7 +1118,6 @@ mod tests {
         "resolve_portable_playback_candidate",
         "search_audio_sources",
         "search_library",
-        "ui_list_library_entities",
     ];
 
     /// Every tool in `GUEST_ALLOWED` is reachable by some permission or listed as intentionally
@@ -1154,6 +1151,16 @@ mod tests {
                 .any(|provider| {
                     let mut args = args.clone();
                     args["provider"] = json!(provider);
+                    // Track lists refuse any argument they do not know.
+                    if matches!(*name, "list_tracks_page" | "ui_list_tracks_page") {
+                        args = json!({"view": "collection", "collectionId": "p"});
+                    }
+                    if matches!(*name, "get_library_entity" | "list_library_entity_tracks") {
+                        args = json!({"id": "guest-album:x"});
+                    }
+                    if *name == "ui_list_library_entities" {
+                        args = json!({"kind": "album"});
+                    }
                     gate(&everything, spec, &args).is_ok()
                 });
             let listed = INTENTIONALLY_DENIED.contains(name);

@@ -20,12 +20,17 @@ mod discovery;
 mod downloads;
 mod enrichment;
 mod extras;
+mod guest_library;
 mod history;
 mod imports;
 
 tokio::task_local! {
     /// Public provider results must not be hydrated from host metadata.
     pub static GUEST_CATALOG: ();
+}
+tokio::task_local! {
+    /// Set for a listening guest: its library lists come from [`guest_library`] alone.
+    pub static GUEST_SCOPE: burrata_store::storage::GuestScope;
 }
 tokio::task_local! {
     /// A restricted caller's playlist IDs, applied before listing or pagination.
@@ -93,6 +98,7 @@ fn guest_page(
         Some("title") => rows.sort_by_cached_key(|t| t.title.to_lowercase()),
         Some("artist") => rows.sort_by_cached_key(|t| t.artist.to_lowercase()),
         Some("album") => rows.sort_by_cached_key(|t| t.album.as_deref().map(str::to_lowercase)),
+        Some("releaseDate") => rows.sort_by_cached_key(|t| t.release_date.clone()),
         Some("duration") => rows.sort_by(|a, b| {
             a.duration_seconds
                 .partial_cmp(&b.duration_seconds)
@@ -112,6 +118,22 @@ fn visible_playlist(id: &str) -> bool {
         .try_with(|ids| ids.iter().any(|visible| visible == id))
         .or_else(|_| VISIBLE_PLAYLIST_IDS.try_with(|ids| ids.iter().any(|visible| visible == id)))
         .unwrap_or(true)
+}
+
+/// A guest learns only about playlists shared with it: no other playlist's section or renamed
+/// title, and no section that holds none of the shared ones.
+fn retain_visible_sections(layout: &mut burrata_providers::sidebar_layout::SidebarLayout) {
+    if VISIBLE_SHARED_PLAYLIST_IDS.try_with(|_| ()).is_err()
+        && VISIBLE_PLAYLIST_IDS.try_with(|_| ()).is_err()
+    {
+        return;
+    }
+    layout.assignments.retain(|id, _| visible_playlist(id));
+    layout.names.retain(|id, _| visible_playlist(id));
+    layout
+        .sections
+        .retain(|section| layout.assignments.values().any(|id| *id == section.id));
+    layout.show_account_playlists = Default::default();
 }
 
 /// `sortField: "lastPlayed"` for a playlist listing: by the newest play of any of its songs,
@@ -280,6 +302,16 @@ async fn run_off_workers(
     name: &str,
     arguments: Value,
 ) -> Result<Value, CommandError> {
+    // A guest's library lists never reach the host's own handlers.
+    if let Some(scope) = guest_library::scope().filter(|_| guest_library::serves(name, &arguments))
+    {
+        let (ctx, name) = (ctx.clone(), name.to_owned());
+        return tokio::task::spawn_blocking(move || {
+            guest_library::run(&ctx, scope, &name, &arguments)
+        })
+        .await
+        .map_err(|_| CommandError::failed("The shared library could not be loaded"))?;
+    }
     let Ok(handle) = tokio::runtime::Handle::try_current() else {
         return call(ctx, name, arguments).await;
     };

@@ -1,0 +1,67 @@
+/**
+ * What a library page offers its reader, in one object. The normal pages ask this instead of asking
+ * who is reading: what is not granted is absent. The owner and paired devices get everything; a
+ * guest gets what its switches allow (the server enforces them; this only hides what it refuses).
+ * A party guest's page will use the same object.
+ */
+import type { SectionId } from "./nav-sections";
+import type { MyPermissions } from "./my-permissions";
+
+export interface PageCapabilities {
+  /** The host's own app or a paired device: every tool the app has. */
+  hostTools: boolean;
+  /** The library views offered; null means all of them. */
+  views: readonly SectionId[] | null;
+  /** Track and album/artist sorts offered; null means all. */
+  trackSorts: readonly string[] | null;
+  entitySorts: readonly string[] | null;
+  /** Some music of the host's (saved or a media server) is listed. */
+  library: boolean;
+  /** Playlists of the host's this reader can open. */
+  hostPlaylists: boolean;
+  /** Playlists kept in this browser. */
+  browserPlaylists: boolean;
+  /** Export a host playlist as a file. */
+  exportPlaylists: boolean;
+  /** Copy a browser playlist to the host. */
+  saveToHost: boolean;
+  /** Whether tracks may be added to, or moved within, this host playlist. */
+  editsPlaylist(id: string): boolean;
+}
+
+/** The public orders the server accepts from a guest. */
+export const GUEST_TRACK_SORTS = ["rank", "sourceOrder", "title", "artist", "album", "durationSeconds", "releaseDate"] as const;
+export const GUEST_ENTITY_SORTS = ["name", "artist", "year", "tracks", "source"] as const;
+
+const EVERYTHING: PageCapabilities = {
+  hostTools: true, views: null, trackSorts: null, entitySorts: null, library: true, hostPlaylists: true,
+  browserPlaylists: false, exportPlaylists: true, saveToHost: false, editsPlaylist: () => true,
+};
+
+export function pageCapabilities(guest: boolean, me: MyPermissions | null | undefined): PageCapabilities {
+  if (!guest) return EVERYTHING;
+  // Unknown permissions grant nothing until they load.
+  const switches = me?.kind === "guest" ? me.permissions : null;
+  // The old single switch means the same as on the server: saved music, or the chosen playlists.
+  const legacy = switches?.library;
+  const access = switches?.libraryAccess ?? (legacy && { savedLibrary: legacy.mode === "all", jellyfin: false, subsonic: false, playlists: legacy });
+  const library = Boolean(access?.savedLibrary || access?.jellyfin || access?.subsonic);
+  const hostPlaylists = Boolean(access?.playlists && access.playlists.mode !== "none");
+  const browserPlaylists = Boolean(switches?.browserPlaylists);
+  const edit = switches?.editPlaylists;
+  return {
+    hostTools: false,
+    views: [
+      ...(library ? ["tracks", "artists", "albums"] as const : []),
+      ...(hostPlaylists || browserPlaylists ? ["playlists"] as const : []),
+    ],
+    trackSorts: GUEST_TRACK_SORTS,
+    entitySorts: GUEST_ENTITY_SORTS,
+    library,
+    hostPlaylists,
+    browserPlaylists,
+    exportPlaylists: Boolean(switches?.exportPlaylists),
+    saveToHost: Boolean(switches?.savePlaylistsOnServer),
+    editsPlaylist: (id) => edit?.mode === "all" || (edit?.mode === "selected" && Boolean(edit.playlists?.includes(id))),
+  };
+}

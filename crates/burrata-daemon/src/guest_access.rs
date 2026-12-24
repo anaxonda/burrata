@@ -185,6 +185,21 @@ impl GuestPermissions {
         }
     }
 
+    /// Old-style switches in the current form. It only narrows: an old "all" is the saved
+    /// library and every playlist, never a media server.
+    pub fn mapped(mut self) -> Self {
+        if self.library_access.is_none() {
+            let playlists = std::mem::take(&mut self.library);
+            self.library_access = Some(GuestLibraryAccess {
+                saved_library: playlists.mode == Reach::All,
+                jellyfin: false,
+                subsonic: false,
+                playlists,
+            });
+        }
+        self
+    }
+
     pub fn has_explicit_library_access(&self) -> bool {
         self.library_access.is_some()
     }
@@ -255,14 +270,6 @@ impl GuestPermissions {
 
 /// Tools any permissioned guest needs to start (its own limited settings view).
 const BASELINE: &[&str] = &["get_settings", "get_my_permissions"];
-/// Library tools that stay open with a selected-playlists library: the playlist views, checked by id.
-const SELECTED_LIBRARY_TOOLS: &[&str] = &[
-    "list_playlists",
-    "list_collections",
-    "get_playlist",
-    "get_playlist_artwork",
-    "list_tracks_page",
-];
 const SEARCH_TOOLS: &[&str] = &[
     "list_search_sources",
     "search_source",
@@ -486,6 +493,9 @@ fn explicit_library_gate(
     args: &Value,
 ) -> Result<(), CommandError> {
     let playlists = perms.playlists_access();
+    let shares_library = perms.shares_saved_library()
+        || perms.shares_media_server("jellyfin")
+        || perms.shares_media_server("subsonic");
     let permitted = match name {
         "list_playlists" | "list_collections" => playlists.mode != Reach::None,
         // The handler limits these to shared playlists; each track id is authorized by the transport.
@@ -502,20 +512,15 @@ fn explicit_library_gate(
         "get_track" | "get_tracks" => {
             perms.search_online || perms.shares_saved_library() || playlists.mode != Reach::None
         }
-        "list_tracks_page" | "ui_list_tracks_page" => {
-            let private_filter = args["hasNote"].as_bool() == Some(true)
-                || args.get("addedFrom").is_some_and(|v| !v.is_null())
-                || matches!(args["sortField"].as_str(), Some("plays" | "views"));
-            !private_filter
-                && match args["view"].as_str() {
-                    Some("library") => {
-                        perms.shares_saved_library() && args["collectionId"].is_null()
-                    }
-                    Some("collection" | "collections") => args["collectionId"]
-                        .as_str()
-                        .is_some_and(|id| !id.is_empty() && playlists.covers(id)),
-                    _ => false,
-                }
+        "list_tracks_page" | "ui_list_tracks_page" => match args["view"].as_str() {
+            Some("library") => shares_library && args["collectionId"].is_null(),
+            Some("collection" | "collections") => args["collectionId"]
+                .as_str()
+                .is_some_and(|id| !id.is_empty() && playlists.covers(id)),
+            _ => false,
+        },
+        "ui_list_library_entities" | "list_library_entity_tracks" | "get_library_entity" => {
+            shares_library
         }
         _ => false,
     };
@@ -559,6 +564,78 @@ pub(crate) fn refuse_listening_sort(args: &Value) -> Result<(), CommandError> {
     }
 }
 
+/// The arguments a listening guest may give a track list, by name and value. Anything else could
+/// filter or order by something private: listening history, when tracks were added, the host's
+/// files, notes or tempo edits, likes. Unknown names are refused.
+pub(crate) fn refuse_private_page_arguments(name: &str, args: &Value) -> Result<(), CommandError> {
+    let entities = matches!(
+        name,
+        "ui_list_library_entities" | "list_library_entity_tracks" | "get_library_entity"
+    );
+    if !entities && !matches!(name, "list_tracks_page" | "ui_list_tracks_page") {
+        return Ok(());
+    }
+    let one_of = |value: &Value, allowed: &[&str]| {
+        value.is_null() || value.as_str().is_some_and(|v| allowed.contains(&v))
+    };
+    let track_sorts = [
+        "sourceOrder",
+        "title",
+        "artist",
+        "album",
+        "duration",
+        "durationSeconds",
+        "releaseDate",
+        "rank",
+    ];
+    let allowed = args.as_object().is_some_and(|args| {
+        args.iter().all(|(key, value)| match key.as_str() {
+            // Albums and artists, and the tracks of one.
+            "kind" if entities => one_of(value, &["album", "artist"]),
+            "id" | "artistId" | "descending" | "minDuration" | "maxDuration" | "savedOnly"
+                if entities =>
+            {
+                true
+            }
+            // Says how to group artists; the guest's lists group by the track's own artist.
+            "artistGrouping" if entities => true,
+            "source" if entities => public_source(value),
+            "sort" if name == "ui_list_library_entities" => {
+                one_of(value, &["name", "artist", "year", "tracks", "source"])
+            }
+            "sort" if entities => one_of(value, &track_sorts),
+            "year" | "familyListingId" if entities => value.is_null(),
+            "includeDerived" if entities => value.is_null() || value == &Value::Bool(false),
+            "collectionId" | "limit" | "offset" | "query" | "direction" | "minDurationSeconds"
+            | "maxDurationSeconds" => true,
+            "view" => one_of(value, &["library", "collection", "collections"]),
+            // "rank" is the list's own order.
+            "sortField" => one_of(value, &track_sorts),
+            "availability" => one_of(value, &["all"]),
+            "provider" => public_source(value),
+            "hasNote" => value.is_null() || value == &Value::Bool(false),
+            "addedFrom" => value.is_null(),
+            _ => false,
+        })
+    });
+    if allowed {
+        Ok(())
+    } else {
+        Err(denied("The host has not shared this with guests"))
+    }
+}
+
+/// Library sources, alone or combined. "local" would filter by the host's files.
+fn public_source(value: &Value) -> bool {
+    value.is_null()
+        || value.as_str().is_some_and(|value| {
+            matches!(value, "" | "all" | "none" | "personal")
+                || value
+                    .split(',')
+                    .all(|part| matches!(part, "saved" | "__saved__" | "jellyfin" | "subsonic"))
+        })
+}
+
 /// Whether a guest with `perms` may call `spec` with `args`. Deny by default.
 pub fn gate(
     perms: &GuestPermissions,
@@ -566,7 +643,9 @@ pub fn gate(
     args: &Value,
 ) -> Result<(), CommandError> {
     let name = spec.name.as_str();
+    let perms = &perms.clone().mapped();
     refuse_listening_sort(args)?;
+    refuse_private_page_arguments(name, args)?;
     if BASELINE.contains(&name) {
         return Ok(());
     }
@@ -650,31 +729,7 @@ pub fn gate(
         return Err(not_shared(name));
     }
     if crate::party::is_library_read_tool(name) {
-        if perms.has_explicit_library_access() {
-            return explicit_library_gate(perms, name, args);
-        }
-        return match perms.library.mode {
-            Reach::None => Err(denied("The host has not shared their library with guests")),
-            Reach::All => Ok(()),
-            Reach::Selected if SELECTED_LIBRARY_TOOLS.contains(&name) => {
-                let ids = arg_ids(args, &["playlistId", "collectionIds", "collectionId"]);
-                let playlist_page = name != "list_tracks_page"
-                    || (matches!(args["view"].as_str(), Some("collection" | "collections"))
-                        && !args["hasNote"].as_bool().unwrap_or_default());
-                if matches!(name, "list_playlists" | "list_collections")
-                    || (playlist_page
-                        && !ids.is_empty()
-                        && ids.iter().all(|id| perms.library.covers(id)))
-                {
-                    Ok(())
-                } else {
-                    Err(denied("That playlist is not shared with guests"))
-                }
-            }
-            Reach::Selected => Err(denied(
-                "The host shared only selected playlists with guests",
-            )),
-        };
+        return explicit_library_gate(perms, name, args);
     }
     if SEARCH_TOOLS.contains(&name) {
         if name == "search_source" {
@@ -1132,6 +1187,69 @@ mod tests {
     }
 
     #[test]
+    fn guests_may_only_filter_and_sort_track_lists_by_public_fields() {
+        let shared = GuestPermissions {
+            library_access: Some(GuestLibraryAccess {
+                saved_library: true,
+                playlists: PlaylistAccess::all(),
+                ..Default::default()
+            }),
+            ..GuestPermissions::default()
+        };
+        let library = json!({"view":"library"});
+        let playlist = json!({"view":"collections","collectionId":"p1"});
+        for tool in ["list_tracks_page", "ui_list_tracks_page"] {
+            for view in [&library, &playlist] {
+                let with = |key: &str, value: Value| {
+                    let mut args = view.clone();
+                    args[key] = value;
+                    ok(&shared, tool, args)
+                };
+                // What the guest page sends, and the public orders.
+                assert!(with("query", json!("a")) && with("offset", json!(100)));
+                assert!(with("limit", json!(100)) && with("availability", json!("all")));
+                assert!(with("availability", Value::Null) && with("provider", json!("all")));
+                assert!(with("provider", json!("saved,jellyfin")));
+                assert!(!with("provider", json!("saved,local")));
+                for sort in [
+                    "sourceOrder",
+                    "title",
+                    "artist",
+                    "album",
+                    "duration",
+                    "durationSeconds",
+                    "releaseDate",
+                    "rank",
+                ] {
+                    assert!(with("sortField", json!(sort)), "{tool} {sort}");
+                }
+                for sort in [
+                    "dateAdded",
+                    "bpm",
+                    "key",
+                    "plays",
+                    "views",
+                    "lastPlayed",
+                    "myPlays",
+                ] {
+                    assert!(!with("sortField", json!(sort)), "{tool} {sort}");
+                }
+                for availability in ["local", "not-local", "missing", ""] {
+                    assert!(
+                        !with("availability", json!(availability)),
+                        "{tool} {availability}"
+                    );
+                }
+                assert!(!with("provider", json!("local")), "{tool}");
+                assert!(!with("hasNote", json!(true)));
+                assert!(!with("addedFrom", json!("youtube")));
+                assert!(!with("favoritesOnly", json!(true)));
+                assert!(!with("sort", json!("title")));
+            }
+        }
+    }
+
+    #[test]
     fn library_switch_none_selected_all() {
         let mut p = GuestPermissions::default();
         p.library = PlaylistAccess {
@@ -1160,17 +1278,18 @@ mod tests {
             "search_library",
             "list_library_entities",
             "query_tracks",
-            "get_track",
         ] {
             assert!(
                 !ok(&p, whole, json!({})),
                 "{whole} exposes the whole library"
             );
         }
+        // An old "all" is now the saved library and every playlist, through the listed reads only.
         p.library = PlaylistAccess::all();
-        assert!(
-            ok(&p, "list_tracks", json!({})) && ok(&p, "get_playlist", json!({"playlistId":"p9"}))
-        );
+        assert!(!ok(&p, "list_tracks", json!({})));
+        assert!(ok(&p, "get_playlist", json!({"playlistId":"p9"})));
+        assert!(ok(&p, "list_tracks_page", json!({"view":"library"})));
+        assert!(ok(&p, "ui_list_library_entities", json!({"kind":"album"})));
     }
 
     #[test]
@@ -1190,8 +1309,9 @@ mod tests {
             json!({"query":"x","kinds":["track"],"sourceIds":["youtube"],"searchId":"s"})
         ));
         assert!(!ok(&p, "list_tracks", json!({})));
+        // As for every guest with switches, search does not reach into the library.
         p.library = PlaylistAccess::all();
-        assert!(ok(&p, "search_source", q(json!(["library"]))));
+        assert!(!ok(&p, "search_source", q(json!(["library"]))));
         p.search_online = false;
         assert!(!ok(&p, "search_source", q(json!(["youtube"]))));
     }
@@ -1287,7 +1407,7 @@ mod tests {
         assert!(ok(
             &p,
             "append_playlist_entries",
-            json!({"playlistId":"p2"})
+            json!({"playlistId":"p2","trackIds":["a"]})
         ));
         for destructive in [
             "remove_playlist_entries",
@@ -1438,7 +1558,7 @@ mod tests {
                 "{name} spotify needs its own switch"
             );
         }
-        for name in ["get_notes", "list_playback_history", "get_track"] {
+        for name in ["get_notes", "list_playback_history"] {
             assert!(!ok(&p, name, json!({})), "{name} stays private");
         }
         p.spotify = SpotifyAccess::Search;

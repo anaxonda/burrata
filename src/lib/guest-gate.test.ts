@@ -16,7 +16,10 @@ describe("guest library gate", () => {
   it("refuses saved-library, playlist and collection reads the host did not share", () => {
     expect(refusedLocally("list_playlists", {}, jellyfinOnly)).toBe(true);
     expect(refusedLocally("list_collections", {}, jellyfinOnly)).toBe(true);
-    expect(refusedLocally("list_tracks_page", { view: "library" }, jellyfinOnly)).toBe(true);
+    // The library view holds whatever is shared, a media server included.
+    expect(refusedLocally("list_tracks_page", { view: "library" }, jellyfinOnly)).toBe(false);
+    const nothing = { ...jellyfinOnly, libraryAccess: { ...jellyfinOnly.libraryAccess, jellyfin: false } };
+    expect(refusedLocally("list_tracks_page", { view: "library" }, nothing)).toBe(true);
     expect(refusedLocally("ui_list_tracks_page", { view: "collection", collectionId: "c1" }, jellyfinOnly)).toBe(true);
     expect(refusedLocally("browse_jellyfin", {}, jellyfinOnly)).toBe(false);
   });
@@ -31,7 +34,7 @@ describe("guest library gate", () => {
     const fetchMock = vi.fn();
     const http = new HttpTransport({ fetch: fetchMock, guest: true });
     http.setGuestPermissions(jellyfinOnly);
-    for (const [tool, args] of [["list_playlists", {}], ["list_tracks_page", { view: "library", limit: 1, offset: 0 }]] as const) {
+    for (const [tool, args] of [["list_playlists", {}], ["list_tracks_page", { view: "collection", collectionId: "c1", limit: 1, offset: 0 }]] as const) {
       const failure = (await http.callTool(tool, args as Record<string, unknown>).catch(error => error)) as Error;
       expect(isSilentRefusal(String(failure))).toBe(true);
       expect(failure.message).toBe(NOT_SHARED_BACKGROUND);

@@ -68,7 +68,7 @@ async fn net() -> Net {
         .create("ctl-device", Tier::Control)
         .unwrap()
         .1;
-    // An older guest (read-only guest rule); permissioned guests are minted per test.
+    // A guest without a switch record: nothing is shared. Guests with switches are minted per test.
     let guest = daemon
         .devices
         .create_guest("guest-legacy", Tier::Read, None, None)
@@ -179,13 +179,13 @@ const NETWORK_ROUTES: &[Row] = &[
         "GET",
         "/v1/stream/{id}",
         "/v1/stream/local:none",
-        [401, 404, 404],
+        [401, 403, 404],
     ),
     (
         "GET",
         "/v1/stream/{id}/download",
         "/v1/stream/local:none/download",
-        [401, 404, 404],
+        [401, 403, 404],
     ),
     ("GET", "/v1/web/status", "/v1/web/status", [200, 200, 200]),
     ("GET", "/v1/web/session", "/v1/web/session", [401, 401, 401]),
@@ -203,19 +203,19 @@ const NETWORK_ROUTES: &[Row] = &[
         "GET",
         "/v1/assets/artwork",
         "/v1/assets/artwork?key=asset:a:b",
-        [401, 404, 404],
+        [401, 403, 404],
     ),
     (
         "GET",
         "/v1/assets/artwork/track",
         "/v1/assets/artwork/track?track=local:none",
-        [401, 404, 404],
+        [401, 403, 404],
     ),
     (
         "POST",
         "/v1/assets/artwork/sign",
         "/v1/assets/artwork/sign",
-        [401, 400, 400],
+        [401, 403, 400],
     ),
     (
         "POST",
@@ -470,8 +470,8 @@ fn policy_denied(status: u16, body: &Value) -> bool {
 
 static GUESTS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
 
-/// A fresh guest (its own request budget): `permissioned` = explicit minimal switches, else the
-/// older read-only guest rule.
+/// A fresh guest (its own request budget): `permissioned` = explicit minimal switches, else no
+/// switch record at all, which shares nothing.
 fn mint_guest(net: &Net, permissioned: bool) -> String {
     let n = GUESTS.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
     net.daemon
@@ -516,11 +516,16 @@ async fn guest_dispatch_refuses_every_command_outside_the_guest_allowlist() {
                 "guest budget interfered with {name}"
             );
             if guest_allows(spec) {
-                // Allowed by policy: the legacy guest must get past the permission gate (the tool may
-                // still fail for its own reasons); a permissioned guest may be held to its switches.
+                // Allowed by policy: the guest is still held to its switches.
                 allowed += 1;
-                if !permissioned && policy_denied(status, &body) {
-                    leaks.push(format!("allowlisted but denied: {name}: {status} {body}"));
+                let library = matches!(
+                    name.as_str(),
+                    "list_tracks_page" | "search_library" | "list_playlists"
+                );
+                if library && !policy_denied(status, &body) {
+                    leaks.push(format!(
+                        "nothing is shared, yet reached {name}: {status} {body}"
+                    ));
                 }
             } else {
                 refused += 1;

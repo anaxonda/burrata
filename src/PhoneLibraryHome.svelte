@@ -2,9 +2,11 @@
   /** The phone Library tab's first page: the shared section list (lib/nav-sections.ts) as one tappable row each. */
   import { NAV_SECTIONS, type SectionId } from "./lib/nav-sections";
   import NavIcon from "./NavIcon.svelte";
-  let { lastOpened, onOpen, runningDownloads = 0, failedDownloads = 0 }: {
+  let { views = null, lastOpened, onOpen, runningDownloads = 0, failedDownloads = 0 }: {
     lastOpened: SectionId;
     onOpen: (id: SectionId) => void;
+    /** The sections offered; null means all. */
+    views?: readonly SectionId[] | null;
     runningDownloads?: number;
     failedDownloads?: number;
   } = $props();
@@ -12,7 +14,7 @@
 </script>
 
 <nav class="phone-library-home" aria-label="Library sections">
-  {#each NAV_SECTIONS as section (section.id)}
+  {#each NAV_SECTIONS.filter(section => views?.includes(section.id) ?? true) as section (section.id)}
     <button type="button" class:last-opened={section.id === lastOpened} onclick={() => onOpen(section.id)}>
       <span class="phone-home-icon" aria-hidden="true"><NavIcon id={section.id} size={22} /></span>
       <span class="phone-home-name">{section.label}{#if section.id === "downloaded" && downloadNote}<small>{downloadNote}</small>{/if}</span>

@@ -5,7 +5,9 @@ plain switches, and the server enforces every one. A guest starts with nothing.
 
 | Switch (plain label) | Values | What it allows |
 |---|---|---|
-| Your library | None, Selected playlists, All | Browse and play the host's library; Selected shows only the chosen playlists and the tracks in them |
+| Saved music | on/off | Browse and play the tracks the host saved, as Tracks, Albums and Artists |
+| Jellyfin, Subsonic | on/off each | The same views over that server's catalogue |
+| Playlists | None, Selected, All | The host's playlists and the tracks in them |
 | Search online | on/off | Search YouTube, SoundCloud, Bandcamp through the host's matching (never the host's own accounts); works with the library hidden |
 | Your playback | Listen on their own device | Ordinary guests cannot control host playback or add to the host queue, even with a saved playback grant. Party guests use the existing Party routes for host queue interactions. |
 | Playlists in their browser | on/off | The guest keeps playlists in their own browser (no server effect) |
@@ -28,7 +30,10 @@ bookmarks, other guests, device pairing, sharing, and anything that needs a conf
   switch, arguments checked (playlist ids, search sources, provider). `filter_result` trims `list_playlists`;
   `may_stream` decides streams and the download route.
 * The switches live on the guest's token record (additive field). The host's default for new guests is stored in the
-  token file (`guestPolicy`); with no policy set, new guests keep the older read-only guest behaviour.
+  token file (`guestPolicy`). With no policy set, a new guest gets `new_guest_default()`, which is what the settings
+  page shows: search online, connected Jellyfin and Subsonic libraries, playlists in the browser, for today.
+* A guest record without switches shares nothing. Older switches (`library`) are mapped to the current ones and never
+  reach a media server. Names starting with `guest-` are reserved: `token create` and `POST /v1/tokens` refuse them.
 * Tools (manage scope, one path for desktop, web and Android): `get_guest_access`, `set_guest_access` (one guest, or
   the default for new guests; `permissions: null` clears the default), `give_guest_lasting_access` (a guest becomes a
   paired device under Your devices). Removing a guest uses `revoke_paired_device`.
@@ -36,6 +41,18 @@ bookmarks, other guests, device pairing, sharing, and anything that needs a conf
   tool list until the party moves onto the permission records.
 * Tests: `guest_access.rs` unit tests (per switch) and `tests/guest_access.rs` (end to end: hidden playlists, owner
   routes, streams, download, per-guest updates, lasting access).
+
+## What a guest's library lists may say
+
+- Rows, counts, totals and order come only from listings the switches permit
+  (`crates/burrata-store/src/storage_guest_scope.rs`). The owner's entity tables, local file matching, play history,
+  notes and tempo edits are not read. The host's own metadata edits apply to saved music only.
+- A list's own order is artist, album, disc, track, title (an album: disc and track), never the order or time of saving.
+- Track-list arguments are an allow-list by name and value (`refuse_private_page_arguments`): no sort by date added,
+  tempo, key or plays, and no filter by the host's files, notes or import source.
+- Albums and artists are grouped from each track's own fields and carry no artwork address; covers come from the guest
+  artwork route by track id.
+- A shared playlist view searches and filters only what its rows show.
 
 ## Slice 2: what the guest browser knows and keeps
 

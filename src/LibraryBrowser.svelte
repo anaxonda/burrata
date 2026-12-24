@@ -43,8 +43,12 @@
   import { serverLibraryEntityId, subsonicArtworkDataUrl, subsonicTrackArtworkKey } from './lib/subsonic';
   import { groupLibraryEntities, initialLibraryBrowserState, LIBRARY_ORIGIN_OPTIONS, libraryOriginLabel, saveLibraryArtistGrouping, saveLibraryEntityLayouts, type LibraryArtistGrouping, type LibraryBrowserState, type LibraryEntity, type LibraryEntityGroup, type LibraryEntityPage } from './lib/library';
   import type { Track } from './lib/types';
+  import type { PageCapabilities } from './lib/page-capabilities';
+  import { transport } from './lib/transport';
   import type { LoudnessResourceIdentity } from './lib/loudness-normalization';
-  let { browserState, mobileListActions, mobileBack, libraryServers = { jellyfin: false, subsonic: false }, showCatalogProviderFilter = false, call, onNavigate, onStateChange, onBrowse, onPlay, onQueue, onDownload, onFavorite, onPlaylist, onArtist, onAlbum, onContext, onAddSelectedToPlaylist, onDownloadAlbum, onSearchAlbumSoulseek, onSearchAlbumYouTube, soulseekSearchAvailable = false, onAddAlbumToPlaylist, playingTrack, bufferingTrack, bufferingTrackId = '', playbackFailed = false, paused = false, showProviderCounts = true, onPlayBookmark, onSaveBookmark, onOpenComposerArtist, onOpenAlbumArtist, listeningSorts = false }: {
+  let { browserState, mobileListActions, mobileBack, libraryServers = { jellyfin: false, subsonic: false }, showCatalogProviderFilter = false, call, onNavigate, onStateChange, onBrowse, onPlay, onQueue, onDownload, onFavorite, onPlaylist, onArtist, onAlbum, onContext, onAddSelectedToPlaylist, onDownloadAlbum, onSearchAlbumSoulseek, onSearchAlbumYouTube, soulseekSearchAvailable = false, onAddAlbumToPlaylist, playingTrack, bufferingTrack, bufferingTrackId = '', playbackFailed = false, paused = false, showProviderCounts = true, onPlayBookmark, onSaveBookmark, onOpenComposerArtist, onOpenAlbumArtist, listeningSorts = false, page }: {
+    /** What a guest is offered; absent means everything. */
+    page?: PageCapabilities;
     /** Offer "Last played" and "My plays": the host's own views only, never a guest. */
     listeningSorts?: boolean;
     mobileListActions?: Snippet;
@@ -350,9 +354,9 @@
           ...(kind === 'artist' ? { artistGrouping: snapshot.artistGrouping } : {}),
         });
       };
-      const take = (page: { items?: LibraryEntity[]; tracks?: Track[]; total: number }) => {
-        if (page.items) nextItems.push(...page.items); else nextTracks.push(...(page.tracks ?? []));
-        nextTotal = Number.isFinite(page.total) ? page.total : nextItems.length + nextTracks.length;
+      const take = (result: { items?: LibraryEntity[]; tracks?: Track[]; total: number }) => {
+        if (result.items) nextItems.push(...result.items.map(withGuestCover)); else nextTracks.push(...(result.tracks ?? []));
+        nextTotal = Number.isFinite(result.total) ? result.total : nextItems.length + nextTracks.length;
       };
       // The first page tells the total; when a longer list is being restored, the pages after it are
       // requested side by side (each sequential page is a full round trip on a slow link).
@@ -460,13 +464,17 @@
   // Sort & filter panel state. The page keeps its own variables (browserState); the panel reads and writes them here.
   const TRACK_SORTS = [{ id: 'sourceOrder', label: 'Disc / track order' }, { id: 'title' }, { id: 'artist' }, { id: 'album' }, { id: 'releaseDate', label: 'Release date' }, { id: 'duration' }];
   const playSorts = $derived(listeningSorts ? LISTENING_SORTS : []);
-  const trackSpec: ListFilterSpec = $derived(trackListSpec({ id: 'library-saved-tracks', sorts: [...TRACK_SORTS.map(sort => ({ id: sort.id, label: sort.label ?? sort.id[0]!.toUpperCase() + sort.id.slice(1) })), ...playSorts.map(sort => ({ id: sort.id, label: sort.label! }))], downloads: true, length: true, defaultSort: 'sourceOrder' }));
+  const host = $derived(page?.hostTools ?? true);
+  // A guest's entries have no stored artwork: the cover is that of one shared track, by its id.
+  const withGuestCover = (entry: LibraryEntity): LibraryEntity => !host && /^guest-(album|artist):/.test(entry.id)
+    ? { ...entry, artworkUrl: transport().assetUrl(`track-artwork:${entry.id.slice(entry.id.indexOf(':') + 1)}`) } : entry;
+  const trackSpec: ListFilterSpec = $derived(trackListSpec({ id: 'library-saved-tracks', sorts: [...TRACK_SORTS.filter(sort => page?.trackSorts?.includes(sort.id === 'duration' ? 'durationSeconds' : sort.id) ?? true).map(sort => ({ id: sort.id, label: sort.label ?? sort.id[0]!.toUpperCase() + sort.id.slice(1) })), ...playSorts.map(sort => ({ id: sort.id, label: sort.label! }))], downloads: host, length: true, defaultSort: 'sourceOrder' }));
   const ENTITY_SORT_LABELS: Record<string, string> = { name: 'Name', artist: 'Artist', year: 'Year', source: 'Source', tracks: 'Saved tracks', dateAdded: 'Date added', lastPlayed: 'Last played', myPlays: 'My plays' };
   const entitySpec: ListFilterSpec = $derived({
     id: artistListView ? 'library-artists' : 'library-albums',
-    sorts: [...(artistListView ? ['name', 'source', 'tracks'] : ['name', 'artist', 'year', 'source', 'tracks']), 'dateAdded', ...playSorts.map(sort => sort.id)].map(id => ({ id, label: ENTITY_SORT_LABELS[id] })),
+    sorts: [...(artistListView ? ['name', 'source', 'tracks'] : ['name', 'artist', 'year', 'source', 'tracks']), 'dateAdded', ...playSorts.map(sort => sort.id)].filter(id => page?.entitySorts?.includes(id) ?? true).map(id => ({ id, label: ENTITY_SORT_LABELS[id] })),
     defaultSort: 'name', defaultDir: 'asc', views: phone ? ['grid', 'list'] as const : undefined, defaultView: 'grid', gridCards: true,
-    extras: [
+    extras: !host ? [] : [
       ...(artistListView ? [] : [{ id: 'year', label: 'Year', section: 'show' as const, input: 'number' as const, maxLength: 4, placeholder: 'YYYY', ariaLabel: 'Filter albums by year', transient: true, choices: [] }]),
       ...(artistListView ? [{ id: 'grouping', label: 'Artists', section: 'type' as const, none: 'individual', choices: [{ id: 'individual', label: 'Individual artists' }, { id: 'credited', label: 'Credited combinations' }] }] : []),
       ...(showCatalogProviderFilter ? [{ id: 'addedFrom', label: 'Added from', section: 'source' as const, none: '', choices: [{ id: '', label: 'All origins' }, ...LIBRARY_ORIGIN_OPTIONS.map(origin => ({ id: origin.id, label: origin.label }))] }] : []),
@@ -564,16 +572,16 @@
     {@const entry = browserState.entity}
     <ArtistBanner class="entity-header" name={entry.name} label={isCombination ? 'Credited combination' : 'Library artist'} artworkUrl={entry.artworkUrl} artworkLookup={entityArtworkLookup(entry)} back={mobileBack}>
       {#snippet actions()}
-        {#if !isCombination}<button onclick={() => onBrowse(browserState.entity!)}>Browse catalog</button>{/if}
+        {#if !isCombination && host}<button onclick={() => onBrowse(browserState.entity!)}>Browse catalog</button>{/if}
         {#if browserState.entity?.explicitlySaved}<button class="danger" onclick={() => void removeSave()}>Remove artist save</button>{/if}
       {/snippet}
     </ArtistBanner>
   {/if}
-  {#snippet entitySourceControls()}
+  {#snippet entitySourceControls()}{#if host}
     {#if !trackView}
       <LibrarySourcePicker inline entity value={browserState.entitySource} servers={libraryServers} onchange={entitySource => change({ entitySource })} />
     {/if}
-  {/snippet}
+  {/if}{/snippet}
   {#snippet rowTrailing()}{@render mobileListActions?.()}{#if !phone && !trackView}<ListGridToggle value={entityLayout} itemLabel={layoutLabel} groupLabel="Library layout" onchange={setEntityLayout} />{/if}{/snippet}
   {#if !albumDetailView}
     <div class="library-filter-bar sticky-bar" use:heroRow={Boolean(mobileBack) && browserState.entity?.kind === 'artist'}>
@@ -628,7 +636,7 @@
       minDuration={browserState.minDuration} maxDuration={browserState.maxDuration} onDurationChange={(minDuration, maxDuration) => change({ minDuration, maxDuration })}
       trackListProps={{ tracks, position: (_, index) => index + 1, onPlay, onDownload, onFavorite, onPlaylist, onArtist, onAlbum, onContext, onAddSelectedToPlaylist, onQueue: track => onQueue([track], 'append'), onQueueSelected: items => onQueue(items, 'append'), onNext: track => onQueue([track], 'next'), playingTrack, bufferingTrack, bufferingTrackId, playbackFailed, paused, listLabel: 'Saved album tracks', selectionContext: `library:${album.id}` }}
     >
-      {#snippet headerActions()}<span class="album-header-links">{#if !serverAlbum}<button onclick={() => onBrowse(album, familyProvider)}>{inferredSpotifyFamily && !hasSpotifyAlbumId ? 'Find complete album' : 'Browse catalog'}</button>{/if}{#if localAlbumIds.length}<button onclick={() => showLocalMatch = true}>Match local files</button>{/if}</span>{/snippet}
+      {#snippet headerActions()}<span class="album-header-links">{#if !serverAlbum && host}<button onclick={() => onBrowse(album, familyProvider)}>{inferredSpotifyFamily && !hasSpotifyAlbumId ? 'Find complete album' : 'Browse catalog'}</button>{/if}{#if localAlbumIds.length}<button onclick={() => showLocalMatch = true}>Match local files</button>{/if}</span>{/snippet}
       {#snippet scopeHelp()}
         <InfoPopover label="About saved album tracks">
           <p>Album actions include all saved tracks in disc and track order, even when the list is filtered.</p>

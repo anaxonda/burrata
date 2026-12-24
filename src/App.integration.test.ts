@@ -8670,8 +8670,8 @@ describe("saved recording navigation", () => {
       const instance = mount(App, { target: document.body });
       unmountApp = () => { void unmount(instance); };
       await settle();
-      expect(document.querySelector('[aria-label="Guest library sources"], .guest-library')).not.toBeNull();
-      expect(document.querySelector(".library-view-tabs")).toBeNull();
+      const tabs = [...document.querySelectorAll(".library-view-tabs [role=tab]")].map(tab => tab.textContent?.trim());
+      expect(tabs).toEqual(["Tracks", "Artists", "Albums"]);
     } finally {
       mocks.http = undefined;
       webDevice.active = null;
