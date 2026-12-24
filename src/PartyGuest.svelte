@@ -1,4 +1,6 @@
 <script lang="ts">
+  import { tick } from "svelte";
+  import { pageScrollOn, pageScrollTo, pageTop } from "./lib/page-scroll";
   import TransportIcon from "./TransportIcon.svelte";
   import "./guest-tokens.css";
   import { playable } from "./lib/api";
@@ -38,6 +40,16 @@
   let busy = $state(false);
   type GuestTab = "search" | "queue" | "now";
   let tab = $state<GuestTab>("search");
+  let bottomHeight = $state(0);
+  // In page-scroll mode the tabs share the document's one position: each keeps its own.
+  const tabTops: Partial<Record<GuestTab, number>> = {};
+  function showTab(next: GuestTab): void {
+    if (!pageScrollOn()) { tab = next; return; }
+    if (next === tab) { pageScrollTo(0); return; }
+    tabTops[tab] = pageTop();
+    tab = next;
+    void tick().then(() => pageScrollTo(tabTops[next] ?? 0));
+  }
 
   const you = $derived(view?.you);
   /** Seconds left of the add rate limit, counted down locally between polls. */
@@ -213,7 +225,7 @@
   {#if can.skip === "vote" && skip}<p class="muted votes" data-testid="party-votes">{skipText(skip)}</p>{/if}
 {/snippet}
 
-<main class="party-guest" data-testid="party-guest" data-tab={tab}>
+<main class="party-guest" data-testid="party-guest" data-tab={tab} style:--party-bottom="{bottomHeight}px">
   <header>
     <h1 data-testid="party-guest-title">{view?.settings?.hostName || "Party"}</h1>
     {#if you && !renaming && view?.active !== false}<span class="limits" data-testid="party-queued">{limitText(you)}</span>{/if}
@@ -242,7 +254,7 @@
     </section>
 
     <section class="pane" aria-label="Queue" hidden={tab !== "queue"}>
-      <h2>Up next{#if view?.queueTotal} <small data-testid="party-up-next-count">({view.queueTotal})</small>{/if}</h2>
+      <h2>Up next{#if view?.queueTotal}{" "}<small data-testid="party-up-next-count">({view.queueTotal})</small>{/if}</h2>
       <ul class="queue" data-testid="party-queue">
         {#each view?.queue ?? [] as item (item.entryId)}
           <QueueRow track={item.track} addedBy={item.addedBy} own={Boolean(you?.name) && item.addedBy === you?.name} />
@@ -267,13 +279,14 @@
   </div>
   {/if}
 
+  <div class="bottom" bind:clientHeight={bottomHeight}>
   {#if notice}<p class="notice" role="status" data-testid="party-notice">{notice}</p>{/if}
 
   {#if view?.active !== false}
   {#if item && tab !== "now"}
     <div class="mini" data-testid="party-mini" aria-label="Now playing">
       <span class="mini-progress" aria-hidden="true"><span style:transform={`scaleX(${duration > 0 ? position / duration : 0})`}></span></span>
-      <button type="button" class="mini-open" onclick={() => (tab = "now")}>
+      <button type="button" class="mini-open" onclick={() => showTab("now")}>
         <span class="mini-art">{#if art}<ArtworkImage urls={[art]} />{:else}<span aria-hidden="true">♫</span>{/if}</span>
         <span class="mini-copy"><strong class="line">{item.track.title}</strong><small class="line">{item.track.artist ?? ""}</small></span>
       </button>
@@ -283,10 +296,11 @@
 
   <nav class="tabs" aria-label="Party tabs">
     {#each [["search", "Search"], ["queue", "Queue"], ["now", "Now Playing"]] as [id, label] (id)}
-      <button type="button" class:active={tab === id} aria-current={tab === id ? "page" : undefined} onclick={() => (tab = id as GuestTab)}>{label}</button>
+      <button type="button" class:active={tab === id} aria-current={tab === id ? "page" : undefined} onclick={() => showTab(id as GuestTab)}>{label}</button>
     {/each}
   </nav>
   {/if}
+  </div>
 </main>
 
 <style>
@@ -296,6 +310,7 @@
   h2 { margin: 0 0 0.4rem; font-size: 1rem; }
   .muted { opacity: 0.65; font-size: 0.85rem; }
   .limits { font-size: 0.8rem; opacity: 0.75; white-space: nowrap; }
+  .bottom { display: contents; }
   .panes { flex: 1; min-height: 0; display: flex; flex-direction: column; }
   .pane { flex: 1; min-height: 0; overflow-y: auto; overscroll-behavior: contain; padding: 0 1rem 1rem; }
   .pane[hidden] { display: none; }
