@@ -121,8 +121,9 @@ fn classify(method: &Method, path: &str) -> Access {
         {
             Access::PartyGuest
         }
-        // Signed artwork links and streams of queued items.
-        (true, "/v1/assets/artwork") => Access::PartyGuest,
+        // Signed artwork links, covers of listings (the handler applies the
+        // per-track rules of streaming) and streams of queued items.
+        (true, "/v1/assets/artwork" | "/v1/assets/artwork/track") => Access::PartyGuest,
         (true, p) if p.starts_with("/v1/stream/") && p.ends_with("/download") => {
             Access::GuestDownload
         }
@@ -507,6 +508,7 @@ mod tests {
             (&post, "/v1/assets/artwork/sign"),
             (&post, "/v1/stream/sign"),
             (&get, "/v1/assets/artwork"),
+            (&get, "/v1/assets/artwork/track"),
             (&get, "/v1/stream/track"),
         ] {
             assert_eq!(
