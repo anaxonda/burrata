@@ -65,7 +65,7 @@
       <fieldset><legend>Fields to apply</legend>
         {#each review.fields as field (field.key)}
           <label class="field-choice"><input type="checkbox" checked={checked.includes(field.key)} onchange={(event) => toggle(field.key, event.currentTarget.checked)} />
-            <span><strong>{field.key}: {field.value ?? "(empty)"}</strong><small><a href={field.sourceUrl} target="_blank" rel="noreferrer">{field.source} source ↗</a>{#if field.note} · {field.note}{/if}</small></span>
+            <span><strong>{field.key}: {field.value ?? "(empty)"}</strong><small><a href={field.sourceUrl} target="_blank" rel="noreferrer">{field.source} source ↗︎</a>{#if field.note} · {field.note}{/if}</small></span>
           </label>
         {/each}
       </fieldset>

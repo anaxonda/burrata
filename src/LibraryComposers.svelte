@@ -361,7 +361,7 @@ import { compareTrackText } from "./lib/track-sort";
               note: { kind: "work_recording" as const, label: `${work.title}: ${label}`, args: { workKey: work.key, recordingKey: recording.key, label: `${work.title}: ${label}` } } }}
             <li class="recording-row" class:complete={recording.complete}>
               <button type="button" class="icon-action play" aria-label={`Play recording: ${label}`} title="Play recording" onclick={() => void play(recording.tracks)}
-                oncontextmenu={event => showActions(event, action)} onkeydown={event => showActions(event, action)}>▶</button>
+                oncontextmenu={event => showActions(event, action)} onkeydown={event => showActions(event, action)}>▶︎</button>
               <details>
                 <summary oncontextmenu={event => showActions(event, action)} onkeydown={event => showActions(event, action)}>
                   <strong title={performersLabel(recording)}>{performersLabel(recording)}</strong>

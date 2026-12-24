@@ -21,7 +21,7 @@
   <button class="source-link" class:compact title={failure || `Open ${track.title} on ${source.label}`}
     aria-label={`Open ${track.title} on ${source.label}`} onclick={open}>
     {@render leadingIcon?.()}
-    {#if !compact}Open on {source.label}{/if}{#if trailingArrow} ↗{/if}
+    {#if !compact}Open on {source.label}{/if}{#if trailingArrow} ↗︎{/if}
   </button>
   {#if failure && !compact}<small role="alert">{failure}</small>{/if}
 {/if}

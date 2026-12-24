@@ -23,7 +23,7 @@ export function notSharedMessage(tool: string): string {
 export function cleanErrorText(text: string): string {
   // The Android shell's Java side failed: the exception text means nothing to the person.
   if (/Java exception was thrown/i.test(text)) return "Android could not do that. Restart Burrata and try again.";
-  return plainToolError(text.replace(/(?:^|(?<=\s))(?:Web[A-Za-z]*Error|TypeError|Error)\s*:\s*/g, "").trim());
+  return plainToolError(text.replace(/(^|\s)(?:(?:Web[A-Za-z]*Error|TypeError|Error)\s*:\s*)+/g, "$1").trim());
 }
 
 /** True when the message is a silent background refusal and should not be toasted. */

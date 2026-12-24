@@ -71,5 +71,6 @@ export default defineConfig({
     ...(runtimeEnv?.BURRATA_PROTECTED_FRONTEND === "1" ? { watch: null, hmr: false } : {}),
   },
   envPrefix: ["VITE_", "TAURI_ENV_*"],
-  build: { target: "es2021" },
+  // Older iOS cannot read the `width<=…` form the minifier would otherwise write.
+  build: { target: "es2021", cssTarget: "safari15" },
 });

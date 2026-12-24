@@ -66,9 +66,9 @@ describe("PlayingInfo metadata source", () => {
     });
     await settle();
     const link = metadataRow(target).querySelector("a")!;
-    expect(link.textContent).toBe("Traxsource ↗");
+    expect(link.textContent).toBe("Traxsource ↗︎");
     expect(link.getAttribute("href")).toBe(listing);
-    expect(target.querySelector(`a[href="${audioUrl}"]`)?.textContent).toBe("Resolved audio ↗");
+    expect(target.querySelector(`a[href="${audioUrl}"]`)?.textContent).toBe("Resolved audio ↗︎");
     expect(summaries(target)).not.toContain("Imported source information");
     expect(summaries(target)).not.toContain("Possible catalog recordings (1)");
     expect(target.querySelector('button[aria-label^="Ask AI"]')).not.toBeNull();
@@ -96,7 +96,7 @@ describe("PlayingInfo internet-radio links", () => {
     const target = render(radioTrack); await settle();
     const sourceRow = Array.from(target.querySelectorAll("dl > div")).find(row => row.querySelector("dt")?.textContent === "Source")!;
     const sourceLink = sourceRow.querySelector<HTMLAnchorElement>("a")!;
-    expect(sourceLink.textContent).toBe("Custom Jazz ↗");
+    expect(sourceLink.textContent).toBe("Custom Jazz ↗︎");
     expect(sourceLink.getAttribute("href")).toBe("https://station.example/about");
     expect(sourceLink.getAttribute("rel")).toBe("noopener noreferrer");
     expect(target.querySelector(".station-info")).toBeNull();
@@ -107,7 +107,7 @@ describe("PlayingInfo internet-radio links", () => {
 
   it("prefers the supplied station URL, then provenance, then the track source", async () => {
     const cases = [
-      { props: { stationUrl: "https://supplied.example/home", stationName: "Provided Station" }, provenance: {}, expected: "https://supplied.example/home", label: "Provided Station ↗" },
+      { props: { stationUrl: "https://supplied.example/home", stationName: "Provided Station" }, provenance: {}, expected: "https://supplied.example/home", label: "Provided Station ↗︎" },
       { props: { stationUrl: "javascript:alert(1)" }, provenance: { radioStationUrl: "https://provenance.example/home" }, expected: "https://provenance.example/home" },
       { props: {}, provenance: {}, expected: "https://station.example/about" },
     ];
@@ -708,6 +708,13 @@ describe("PlayingInfo cached asset artwork recovery", () => {
     const row = [...target.querySelectorAll("dl > div")].find(item => item.textContent?.includes("Live key"));
     expect(row?.textContent).toContain("No confident key estimate yet");
     expect(row?.textContent).not.toContain("Estimating BPM");
+  });
+
+  it("does not send someone without playback settings there to switch live BPM on", async () => {
+    const without = render(radioTrack, { liveBpmStatus: "disabled", playbackSettings: false }); await settle();
+    expect(without.textContent).not.toContain("enable in Settings");
+    const owner = render(radioTrack, { liveBpmStatus: "disabled" }); await settle();
+    expect(owner.textContent).toContain("enable in Settings");
   });
 
   it("hides disabled live-key status and rejects a stale key from another track", async () => {

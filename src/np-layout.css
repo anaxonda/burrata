@@ -71,6 +71,10 @@
 .app-shell.cover-tint :is(footer.player, .player-panel-host, .now-playing-view, .lyrics-panel) { --accent: var(--cover-accent); --accent-ink: var(--cover-accent-ink); accent-color: var(--cover-accent); }
 .app-shell.cover-tint .player-panel-host { --surface: transparent; --raised: var(--cover-raised); background: var(--cover-glass); -webkit-backdrop-filter: blur(18px) saturate(1.15); backdrop-filter: blur(18px) saturate(1.15); }
 .app-shell.cover-tint .player-panel-host :is(.playing-info, .playing-info-backdrop, .playback-queue-panel) { background: transparent; }
+/* Only the panel is glass. A sheet or menu opened from it (Queue, Lyrics, Track info) lies over its rows and needs a
+   real background: take the theme colours from the shell, where --surface is not yet transparent. */
+.app-shell.cover-tint { --solid-surface: var(--surface); --solid-raised: var(--raised); }
+.app-shell.cover-tint .player-panel-host :is(dialog, [popover], .dropdown-menu, [role="menu"]) { --surface: var(--solid-surface); --raised: var(--solid-raised); }
 .app-shell.cover-tint:not(.np-open) footer.player { background: color-mix(in srgb, var(--cover-glass) 70%, var(--base)); }
 /* Destructive actions stay neutral danger, never the cover accent. */
 .app-shell.cover-tint :is(.danger, .clear-queue.danger) { --accent: var(--danger); }

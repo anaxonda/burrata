@@ -1050,6 +1050,21 @@ async fn scoped_guest_playlist_authorizes_only_its_members_and_revokes_signed_li
     let signed_url = signed["url"].as_str().unwrap();
     let response = net.http.head(net.url(signed_url)).send().await.unwrap();
     assert!(response.status().is_success(), "{}", response.status());
+    // The converted file Safari gets is behind the same checks.
+    let safari = |url: String| {
+        net.http
+            .get(net.url(&url))
+            .header("origin", base(&host))
+            .header("cookie", &cookie)
+            .header("range", "bytes=0-1")
+            .send()
+    };
+    let converted = format!("{signed_url}&format=safari");
+    assert_eq!(safari(converted.clone()).await.unwrap().status(), 206);
+    let denied = safari(format!("/v1/stream/{hidden}?format=safari"))
+        .await
+        .unwrap();
+    assert_eq!(denied.status(), 403);
     let (status, body) = net.cookie_call(&cookie, "browse_jellyfin", json!({})).await;
     assert!(refused(status, &body));
     let artwork_sign = net
@@ -1101,6 +1116,8 @@ async fn scoped_guest_playlist_authorizes_only_its_members_and_revokes_signed_li
             .as_u16(),
         403
     );
+    // The cached conversion is no way around the revocation.
+    assert_eq!(safari(converted).await.unwrap().status(), 403);
     assert_eq!(sign(&shared).await.unwrap().status().as_u16(), 403);
 }
 

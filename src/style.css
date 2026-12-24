@@ -1056,6 +1056,20 @@ input[type="range"] {
   border: 0;
   cursor: pointer;
 }
+/* A sheet or dialog that takes focus when it opens is not a control: no ring around it (its buttons keep theirs). */
+dialog:focus,
+dialog:focus-visible { outline: none; }
+
+/* iOS Safari zooms the page in when a focused field's text is under 16px, and stays zoomed. Only there
+   (the @supports test matches no other engine): 16px fields, and no double-tap zoom. Pinch zoom stays. The
+   pairing code and name fields are already larger. */
+@supports (-webkit-touch-callout: none) {
+  html { touch-action: manipulation; }
+  html :is(input:not([type="checkbox"], [type="radio"], [type="range"], [type="color"], [type="file"],
+    .pair-code-field input), select, textarea, [contenteditable]:not([contenteditable="false"])) {
+    font-size: max(16px, 1rem) !important;
+  }
+}
 /* iOS WebKit (iPad/iPhone Safari) ignores accent-color on sliders, so only there draw the same thin track and round thumb. */
 @supports (-webkit-touch-callout: none) {
 :where(input[type="range"]:not(.waveform-range, .waveform-disabled-range)) {

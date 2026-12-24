@@ -12817,7 +12817,7 @@ describe("native playback frontend", () => {
     const panelInfo=document.querySelector('[aria-label="Playing track information"]')!;
     const sourceRow=Array.from(panelInfo.querySelectorAll("dl > div")).find(row=>row.querySelector("dt")?.textContent==="Source")!;
     const stationLink=sourceRow.querySelector<HTMLAnchorElement>("a")!;
-    expect(stationLink.textContent).toBe("Main Mix ↗");
+    expect(stationLink.textContent).toBe("Main Mix ↗︎");
     expect(stationLink.getAttribute("href")).toBe("https://radio.example/");
     expect(panelInfo.querySelector(".station-info")).toBeNull();
     stationLink.dispatchEvent(new MouseEvent("click",{bubbles:true,cancelable:true}));await settle();
@@ -15149,7 +15149,7 @@ describe("narrow phone navigation", () => {
     await mountPhone();
     await openHome("Playlists");
     await settle();
-    expect([...document.querySelectorAll(".phone-page-list .phone-playlist-art .fallback")].map(node => node.textContent)).toContain("♥");
+    expect([...document.querySelectorAll(".phone-page-list .phone-playlist-art .fallback")].map(node => node.textContent)).toContain("♥︎");
     const rows = [...document.querySelectorAll(".phone-page-list .phone-playlist-row")];
     expect(rows.length).toBeGreaterThan(1);
     // Every saved playlist with tracks shows its collage, not a bare text row.

@@ -21,7 +21,7 @@ import org.json.JSONObject
  * The provider sign-in window: a plain WebView limited to the provider's sign-in hosts. The user
  * signs in and taps Done; the cookies of the allow-listed origins are read from the WebView's cookie jar
  * (HttpOnly ones included) and handed to Rust through [ProviderLogin]. The jar is cleared before the
- * window opens and again after the capture, so nothing stays in the WebView.
+ * window opens and again after the capture, so nothing of the provider stays in the WebView.
  */
 class ProviderLoginActivity : Activity() {
   private var requestId = ""
@@ -33,6 +33,21 @@ class ProviderLoginActivity : Activity() {
 
   companion object {
     @Volatile private var current: ProviderLoginActivity? = null
+    // The app's own page on this device; cookies do not depend on the port.
+    private const val APP_ORIGIN = "http://127.0.0.1/"
+
+    /**
+     * Empties the cookie jar except for the app's own local session. Every WebView of the app shares
+     * the jar: without this the main page was signed out of its own server whenever the window opened or closed.
+     */
+    private fun clearProviderCookies() {
+      val jar = CookieManager.getInstance()
+      val own = jar.getCookie(APP_ORIGIN).orEmpty().split(";").map { it.trim() }.filter { it.contains("=") }
+      jar.removeAllCookies(null)
+      own.forEach { jar.setCookie(APP_ORIGIN, "$it; Path=/; HttpOnly; SameSite=Strict") }
+      jar.flush()
+    }
+
     fun closeIfRequest(id: String) { current?.takeIf { it.requestId == id }?.let { it.runOnUiThread { it.finishAndClear() } } }
   }
 
@@ -50,7 +65,8 @@ class ProviderLoginActivity : Activity() {
       finish(); return
     }
     current = this
-    CookieManager.getInstance().apply { removeAllCookies(null); flush(); setAcceptCookie(true) }
+    clearProviderCookies()
+    CookieManager.getInstance().setAcceptCookie(true)
 
     val view = WebView(this)
     web = view
@@ -143,7 +159,7 @@ class ProviderLoginActivity : Activity() {
   private fun finishAndClear() {
     if (finished) return
     finished = true
-    CookieManager.getInstance().apply { removeAllCookies(null); flush() }
+    clearProviderCookies()
     web?.apply { stopLoading(); loadUrl("about:blank"); destroy() }
     web = null
     finish()
@@ -153,7 +169,7 @@ class ProviderLoginActivity : Activity() {
     if (current === this) current = null
     // A closed window (Back, system) is a cancel, never a silent success.
     ProviderLogin.finish(requestId, """{"error":"cancelled"}""")
-    if (!finished) { finished = true; CookieManager.getInstance().apply { removeAllCookies(null); flush() }; web?.destroy() }
+    if (!finished) { finished = true; clearProviderCookies(); web?.destroy() }
     super.onDestroy()
   }
 

@@ -226,7 +226,7 @@
       {#if downloadMessage && downloadState?.canEdit}<p role="status">{downloadMessage}</p>{/if}
     </section>
     </details>
-    <button onclick={() => void guide("https://github.com/slskd/slskd#quick-start")}>slskd setup guide ↗</button>
+    <button onclick={() => void guide("https://github.com/slskd/slskd#quick-start")}>slskd setup guide ↗︎</button>
   </details>
   <details id="discogs-connection">
     <summary>Discogs · {credentialLabel(status?.discogsCredential)}</summary>
@@ -235,7 +235,7 @@
     <SettingRow label="Use Discogs metadata"><input type="checkbox" class="setting-switch" role="switch" bind:checked={config.discogsEnabled} /></SettingRow>
     <label>Personal token<input aria-label="Discogs token" type="password" autocomplete="off" bind:value={discogsToken} placeholder={status?.discogsCredential.present ? "Leave blank to keep saved token" : "Discogs personal access token"} /></label>
     <label class="check"><input type="checkbox" bind:checked={clear.discogs} /> Remove saved Discogs token</label>
-    <button onclick={() => void guide("https://www.discogs.com/settings/developers")}>Get a Discogs token ↗</button>
+    <button onclick={() => void guide("https://www.discogs.com/settings/developers")}>Get a Discogs token ↗︎</button>
   </details>
   <details id="lastfm-connection">
     <summary>Last.fm · {credentialLabel(status?.lastfmCredential)}</summary>
@@ -243,14 +243,14 @@
     <SettingRow label="Use Last.fm top tracks"><input type="checkbox" class="setting-switch" role="switch" bind:checked={config.lastfmEnabled} /></SettingRow>
     <label>API key<input aria-label="Last.fm API key" type="password" autocomplete="off" bind:value={lastfmKey} placeholder={status?.lastfmCredential.present ? "Leave blank to keep saved key" : "Last.fm API key"} /></label>
     <label class="check"><input type="checkbox" bind:checked={clear.lastfm} /> Remove saved Last.fm key</label>
-    <button onclick={() => void guide("https://www.last.fm/api/account/create")}>Get a Last.fm API key ↗</button>
+    <button onclick={() => void guide("https://www.last.fm/api/account/create")}>Get a Last.fm API key ↗︎</button>
   </details>
   <details id="acoustid-connection"><summary>AcoustID{status ? ` · ${status.acoustidBuiltinKeyAvailable && !status.acoustidCredential?.present ? "Built-in application key" : credentialLabel(status.acoustidCredential)}` : ""}</summary>
     <div class="connection-intro"><p>Identify new downloads by audio fingerprint.</p><InfoPopover label="About AcoustID">Burrata generates fingerprints locally and looks them up online. {#if status} {status.acoustidBuiltinKeyAvailable ? "This build includes an application key. You can use your own instead." : "Enter an AcoustID application key to enable lookups."}{/if}</InfoPopover></div>
     <SettingRow label="Use AcoustID recognition"><input type="checkbox" class="setting-switch" role="switch" bind:checked={config.acoustidEnabled} /></SettingRow>
     <label>Application key<input aria-label="AcoustID application key" type="password" autocomplete="off" bind:value={acoustidKey} placeholder={status?.acoustidCredential?.present ? "Leave blank to keep saved key" : status?.acoustidBuiltinKeyAvailable ? "Leave blank to use the built-in key" : "AcoustID application key"} /></label>
     {#if status?.acoustidCredential?.present}<label class="check"><input type="checkbox" bind:checked={clear.acoustid} /> Remove saved AcoustID key</label>{/if}
-    <button onclick={()=>void guide("https://acoustid.org/webservice")}>Get your own AcoustID key ↗</button>
+    <button onclick={()=>void guide("https://acoustid.org/webservice")}>Get your own AcoustID key ↗︎</button>
   </details>
   <SettingRow id="credential-session-setting" label="Keep new keys for this session only" infoLabel="About credential storage" info="Keys normally use your operating system’s secure store. Turn this on if it is unavailable. Keys are never saved in the library database.">
     <input type="checkbox" class="setting-switch" role="switch" bind:checked={sessionOnly} />

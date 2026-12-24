@@ -180,7 +180,7 @@ const CATALOGUE_LABELS: Record<string, string> = {
 };
 const CATALOGUE_ORDER = ["bwv", "buxwv", "hwv", "rv", "twv", "swv", "hob", "k", "d", "mwv", "l", "op", "woo"];
 
-const CATALOGUE_PATTERN = new RegExp(String.raw`(?<![\p{L}\p{N}])(?:(hob)\.? *([ivxl]+[a-z]?) *[:/.]? *(\d{1,3}[a-z]?)|(mwv) *([a-z]) *(\d{1,3})|(buxwv|bwv +anh|bwv|hwv|twv|swv|woo|rv|k\. ?v|kv|k|d|l\.|opus|op)\.? *(\d{1,4}[a-z]?)(?: *\/ *(\d{1,3}))?(?:[-–](\d{1,4}))?)(?![\p{L}\p{N}])`, "giu");
+const CATALOGUE_PATTERN = new RegExp(String.raw`(^|[^\p{L}\p{N}])(?:(hob)\.? *([ivxl]+[a-z]?) *[:/.]? *(\d{1,3}[a-z]?)|(mwv) *([a-z]) *(\d{1,3})|(buxwv|bwv +anh|bwv|hwv|twv|swv|woo|rv|k\. ?v|kv|k|d|l\.|opus|op)\.? *(\d{1,4}[a-z]?)(?: *\/ *(\d{1,3}))?(?:[-–](\d{1,4}))?)(?![\p{L}\p{N}])`, "giu");
 
 export interface CatalogueNumber {
   prefix: string;
@@ -203,19 +203,22 @@ export function catalogueNumbers(title: string): CatalogueNumber[] {
   if (title.length > 1024 || /[\u0000-\u001f\u007f]/.test(title)) return [];
   const numbers: CatalogueNumber[] = [];
   for (const match of title.matchAll(CATALOGUE_PATTERN)) {
-    const index = match.index ?? 0, end = index + match[0].length;
+    // The first group is the character before the number: a lookbehind would stop the whole app loading
+    // on iOS older than 16.4.
+    const index = (match.index ?? 0) + match[1]!.length, end = (match.index ?? 0) + match[0].length;
+    const part = match.slice(1);
     let prefix: string | null, number: string, sub: string | null = null;
-    if (match[1]) {
-      prefix = "hob"; number = `${match[2]!.toLowerCase()} ${match[3]!.toLowerCase()}`;
-    } else if (match[4]) {
-      prefix = "mwv"; number = `${match[5]!.toLowerCase()}${match[6]}`;
+    if (part[1]) {
+      prefix = "hob"; number = `${part[2]!.toLowerCase()} ${part[3]!.toLowerCase()}`;
+    } else if (part[4]) {
+      prefix = "mwv"; number = `${part[5]!.toLowerCase()}${part[6]}`;
     } else {
-      prefix = canonicalPrefix(match[7] ?? "");
+      prefix = canonicalPrefix(part[7] ?? "");
       if (!prefix) continue;
       // "in D 960" names a key, not a Deutsch number.
       if (prefix === "d" && /(?:^|\s)in\s*$/i.test(title.slice(0, index))) continue;
-      number = (/anh/i.test(match[7] ?? "") ? "anh " : "") + match[8]!.toLowerCase() + (match[10] ? `-${match[10]}` : "");
-      sub = match[9] ?? null;
+      number = (/anh/i.test(part[7] ?? "") ? "anh " : "") + part[8]!.toLowerCase() + (part[10] ? `-${part[10]}` : "");
+      sub = part[9] ?? null;
     }
     numbers.push({ prefix, number, sub, index, end, composer: CATALOGUE_COMPOSERS[prefix] ?? null });
   }

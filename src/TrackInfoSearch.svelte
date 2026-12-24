@@ -29,9 +29,9 @@
     {#if candidate?.provider}<p class="source-label">Audio source: {candidate.provider}{candidate.uploader ? ` · ${candidate.uploader}` : ""}</p>{/if}
     <form onsubmit={(event) => { event.preventDefault(); submitCatalog(); }}>
       <label for="info-query">Search query</label><input id="info-query" bind:value={query} autocomplete="off" />
-      <div class="actions"><button class="primary" type="submit" disabled={!query.trim()}>Search catalogs</button><button type="button" disabled={!query.trim()} onclick={submitWeb}>Search the web ↗</button></div>
+      <div class="actions"><button class="primary" type="submit" disabled={!query.trim()}>Search catalogs</button><button type="button" disabled={!query.trim()} onclick={submitWeb}>Search the web ↗︎</button></div>
     </form>
-    {#if sourceUrl && /^https?:\/\//i.test(sourceUrl)}<button class="source" onclick={() => onOpenSource(sourceUrl)}>Open audio source ↗</button>{/if}
+    {#if sourceUrl && /^https?:\/\//i.test(sourceUrl)}<button class="source" onclick={() => onOpenSource(sourceUrl)}>Open audio source ↗︎</button>{/if}
     <p class="note">Search results are for reference. They do not change this track’s tags or catalog identity.</p>
   </dialog>
 

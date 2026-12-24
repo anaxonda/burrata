@@ -57,3 +57,11 @@ describe("GuestStore", () => {
     expect(save).toHaveBeenCalledTimes(1);
   });
 });
+
+it("asks for a file Safari's own apps can play", async () => {
+  const saved: string[] = [];
+  const sign = async () => ({ downloadUrl: "/v1/stream/a/download?sig=s" });
+  await downloadToThisDevice("a", { sign, save: (url) => saved.push(url), safari: true });
+  await downloadToThisDevice("a", { sign, save: (url) => saved.push(url) });
+  expect(saved).toEqual(["/v1/stream/a/download?sig=s&format=safari", "/v1/stream/a/download?sig=s"]);
+});

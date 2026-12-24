@@ -5,7 +5,7 @@ import type { ClientSession, SavedClientSession } from "./playback-backend";
 import { OutputController } from "./speaker-output";
 import type { Track } from "./types";
 import { randomUuid } from "./uuid";
-import { WebPlaybackBackend, wantsAac } from "./web-playback";
+import { WebPlaybackBackend, playsOpus, wantsAac } from "./web-playback";
 
 const DEVICE_KEY = "burrata.web.deviceId";
 const GUEST_SESSION_KEY = "burrata.guest.session.v1";
@@ -33,6 +33,8 @@ export interface WebPlayer {
   /** The output selector's model; null for guests (they never use the server speakers). */
   output: OutputController | null;
   deviceId: string;
+  /** This browser is Safari, which plays and saves AAC rather than WebM. */
+  safari?: boolean;
   /** The most recent session saved by another of the owner's devices. */
   otherSession(): Promise<SavedClientSession | null>;
   disconnect(): void;
@@ -58,6 +60,7 @@ export async function installWebPlayer(
   const deviceId = browserDeviceId(storage);
   const deviceName = options.deviceName ?? browserDeviceName();
   const guestStore = new GuestStore(storage);
+  const safari = options.preferAac ?? wantsAac();
   let timer: ReturnType<typeof setTimeout> | null = null;
   let latest: { session: ClientSession; entryId: string } | null = null;
   let restoring = true;
@@ -87,7 +90,8 @@ export async function installWebPlayer(
     streamBeats: request => http.call<import("./web-playback").BeatReply>("get_stream_beats", request),
     signStream: (trackId, probe) => http.signStream(trackId, probe),
     artworkUrl: (track: Track) => (track.artworkUrl ? http.signArtwork(track.artworkUrl) : null),
-    preferAac: options.preferAac ?? wantsAac(),
+    preferAac: safari,
+    nativeOpus: safari && playsOpus(typeof Audio === "function" ? new Audio() : null),
     ...(options.createAudio ? { createAudio: options.createAudio } : {}),
     ...(options.fetch ? { fetch: options.fetch } : {}),
     onPlayed: (track) => {
@@ -151,6 +155,7 @@ export async function installWebPlayer(
     backend,
     output,
     deviceId,
+    safari,
     disconnect() {
       window.removeEventListener("pagehide", closeOffer);
       window.removeEventListener("pageshow", resume);

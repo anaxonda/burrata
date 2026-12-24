@@ -709,7 +709,7 @@ describe("TrackList", () => {
     expect(status.querySelector(".buffering-spinner")).not.toBeNull();
     expect(bufferingTarget.querySelector<HTMLButtonElement>(".icon-action.play")?.getAttribute("aria-busy")).toBe("true");
     expect(bufferingTarget.querySelectorAll(".buffering-spinner")).toHaveLength(1);
-    expect(bufferingTarget.querySelector<HTMLButtonElement>(".icon-action.play")?.textContent?.trim()).toBe("▶");
+    expect(bufferingTarget.querySelector<HTMLButtonElement>(".icon-action.play")?.textContent?.trim()).toBe("▶︎");
     expect(bufferingTarget.querySelector<HTMLButtonElement>('.track-title[aria-label="Play Song Title"]')).toBeTruthy();
   });
 

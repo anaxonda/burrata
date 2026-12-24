@@ -179,10 +179,13 @@ class WebDevice {
     const active = this.active;
     if (!active) return;
     this.error = "";
-    this.downloadHint = insecureDownloadHint();
+    const safari = active.player?.safari === true;
+    // Safari shows nothing until the server has the file, which can mean converting it first.
+    this.downloadHint = [safari ? "Preparing the download; it can take a few seconds to start." : "", insecureDownloadHint()].filter(Boolean).join(" ");
     try {
-      await downloadToThisDevice(trackId, { sign: (id) => active.http.signStream(id) });
+      await downloadToThisDevice(trackId, { sign: (id) => active.http.signStream(id), safari });
     } catch (failure) {
+      this.downloadHint = "";
       this.error = failure instanceof Error ? failure.message : String(failure);
     }
   }
