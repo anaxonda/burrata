@@ -314,6 +314,13 @@ fn bridge(beats: &[u32]) -> Vec<u32> {
     out
 }
 
+/// The model and its waiting counters are one per process: tests take turns.
+#[cfg(test)]
+fn test_turn() -> std::sync::MutexGuard<'static, ()> {
+    static TURN: Mutex<()> = Mutex::new(());
+    TURN.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -328,6 +335,7 @@ mod tests {
     }
     #[test]
     fn torchaudio_reference() {
+        let _turn = crate::test_turn();
         let m = log_mel(&clicks(), 0..601, &|| true);
         for (i, v) in [
             2.6114888, 3.5122554, 3.4593894, 3.4697847, 4.83417, 4.2279973, 4.2071733, 5.5851154,
@@ -340,6 +348,7 @@ mod tests {
     }
     #[test]
     fn onnxruntime_reference() {
+        let _turn = crate::test_turn();
         let expected: Vec<_> = (0..24)
             .map(|i| 260 + i * 500 + if i == 1 || i == 3 { 20 } else { 0 })
             .collect();
@@ -369,6 +378,7 @@ mod tests {
     }
     #[test]
     fn gate() {
+        let _turn = crate::test_turn();
         assert!(!passes(vec![]));
         assert!(passes(vec![1., 2.]));
         assert!(!passes(vec![1., 1.99]));
@@ -381,12 +391,14 @@ mod tests {
     }
     #[test]
     fn breaks() {
+        let _turn = crate::test_turn();
         let b = bridge(&[0, 500, 1000, 1500, 16000]);
         assert_eq!(&b[b.len() - 2..], &[9500, 16000]);
         assert_eq!(bridge(&[1000, 16000]), [1000, 16000]);
     }
     #[test]
     fn borders_and_cancel() {
+        let _turn = crate::test_turn();
         for frames in [600, 1000, 1500] {
             let step = frames - 12;
             for n in [400, step, step + 1, step * 2, step * 2 + 25] {
@@ -410,6 +422,7 @@ mod priority_tests {
 
     #[test]
     fn background_holders_are_asked_to_stop_and_never_queue() {
+        let _turn = crate::test_turn();
         let (held, is_held) = std::sync::mpsc::channel();
         let background = std::thread::spawn(move || {
             in_background(|| {
