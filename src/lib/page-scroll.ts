@@ -72,11 +72,14 @@ export function coveredBottom(element: Element): number {
   return flowsInPage(element) ? parseFloat(getComputedStyle(root()).scrollPaddingBottom) || 0 : 0;
 }
 
+export const shown = (element: Element): boolean => element.checkVisibility?.({ visibilityProperty: true }) ?? true;
+
 /** Svelte action: the document scrolled (or the window changed) while this container flows in the page. Its own
     `onscroll` covers the rest. */
 export function onPageScroll(node: HTMLElement, handler: (top: number) => void) {
   let current = handler;
-  const listen = () => { if (lockedY === null && flowsInPage(node)) current(window.scrollY); };
+  // A view kept mounted but hidden must not take another page's position as its own.
+  const listen = () => { if (lockedY === null && flowsInPage(node) && shown(node)) current(window.scrollY); };
   window.addEventListener("scroll", listen, { passive: true });
   window.addEventListener("resize", listen);
   return {

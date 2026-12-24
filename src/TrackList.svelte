@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { flowsInPage, getScrollTop, offsetWithin, setOffsetWithin, setScrollTop, viewportHeightOf, viewportTopOf } from "./lib/page-scroll";
+  import { flowsInPage, getScrollTop, offsetWithin, setOffsetWithin, setScrollTop, shown, viewportHeightOf, viewportTopOf } from "./lib/page-scroll";
   import { webDevice } from "./lib/web-device.svelte";
   import { readableTitle } from "./lib/track-title-display";
   import MenuIcon from "./MenuIcon.svelte";
@@ -497,7 +497,7 @@
   $effect(() => {
     const list = scrollElement;
     if (!list || scrollContainer) return;
-    const follow = () => { if (flowsInPage(list)) { updateViewportDimensions(); onScroll?.(getScrollTop(list)); } };
+    const follow = () => { if (flowsInPage(list) && shown(list)) { updateViewportDimensions(); onScroll?.(getScrollTop(list)); } };
     window.addEventListener("scroll", follow, { passive: true });
     return () => window.removeEventListener("scroll", follow);
   });

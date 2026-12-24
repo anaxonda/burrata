@@ -82,6 +82,19 @@ describe("the scroll helper", () => {
   });
 });
 
+describe("a hidden view", () => {
+  it("does not take another page's position", () => {
+    html.classList.add("page-scroll");
+    const element = list("visible");
+    element.checkVisibility = () => false;
+    const handler = vi.fn();
+    const action = onPageScroll(element, handler);
+    window.dispatchEvent(new Event("scroll"));
+    expect(handler).not.toHaveBeenCalled();
+    action.destroy();
+  });
+});
+
 describe("locking the page behind an overlay", () => {
   it("holds the position and gives it back exactly", () => {
     html.classList.add("page-scroll");

@@ -1,7 +1,7 @@
 <script lang="ts" generics="T">
   import { onMount, onDestroy, tick } from "svelte";
   import type { Snippet } from "svelte";
-  import { getScrollTop, setScrollTop, viewportHeightOf, viewportTopOf } from "./lib/page-scroll";
+  import { flowsInPage, getScrollTop, pageScrollOn, setScrollTop, viewportHeightOf, viewportTopOf } from "./lib/page-scroll";
   import { acquireVirtualScrollRoot, activateVirtualScroll, afterVirtualTick, getSavedVirtualHeights, prefixHeights, releaseVirtualScrollRoot, scrollAnchorDelta, setSavedVirtualHeights, virtualWindow } from "./lib/virtual-results";
   import type { VirtualScrollRootLease } from "./lib/virtual-results";
 
@@ -149,7 +149,8 @@
 
   function cleanup() {
     if (listeningPanel) {
-      if (scrollRootLease) releaseVirtualScrollRoot(scrollRootLease, activeScrollKey, getScrollTop(listeningPanel));
+      if (scrollRootLease) // In page-scroll mode the document may already show the next page: keep the position last seen here.
+      releaseVirtualScrollRoot(scrollRootLease, activeScrollKey, pageScrollOn() && flowsInPage(listeningPanel) ? scrollTop : listeningPanel.scrollTop);
       scrollRootLease = null;
       if (measuredWidth) setSavedVirtualHeights(scrollKey, regionKey, measuredWidth, cacheSizes);
       listeningPanel.removeEventListener("scroll", onScroll);

@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { getScrollTop, onPageScroll, setScrollTop } from "./lib/page-scroll";
+  import { getScrollTop, onPageScroll, pageScrollOn, setScrollTop } from "./lib/page-scroll";
   import { durationRange } from "./lib/list-filters";
   import { autoPage } from "./lib/auto-page";
   import { currentAlbumIndex } from "./lib/album-playback-edition";
@@ -304,7 +304,9 @@
     const id = artistId, snapshotKey = navigationSnapshotKey, albumTarget = initialAlbumId;
     untrack(() => { if (id && (id !== initializedArtistId || snapshotKey !== initializedSnapshotKey || albumTarget !== initializedAlbumTarget)) void restoreAlbum(id, snapshotKey); });
   });
-  onMount(() => () => onScroll(scrollElement ? getScrollTop(scrollElement) : scrollTop));
+  onMount(() => () =>
+    // In page-scroll mode the document has already moved on to the next page: use the position last seen here.
+    onScroll(scrollElement && !pageScrollOn() ? scrollElement.scrollTop : scrollTop));
   onDestroy(() => {
     if (initializedArtistId && accountScope) saveAlbumSnapshot(initializedArtistId);
     generation++; restoreGeneration++; providerReads.cancelAll(); cancelAlbumActions();
