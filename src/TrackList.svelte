@@ -374,9 +374,9 @@
     else if (onQueue) actions.queue = done(() => eachSelected(onQueue));
     if (onAddSelectedToPlaylist) actions.playlist = done(() => { const sel = picked(); if (sel.length) return onAddSelectedToPlaylist(sel); });
     else if (onSelectionAction) actions.playlist = done(() => onSelectionAction("playlist", picked()));
-    if (onSelectionAction) actions.like = done(() => onSelectionAction("like", picked()));
+    if (onSelectionAction && !webDevice.active?.guest) actions.like = done(() => onSelectionAction("like", picked()));
     else if (onFavorite) actions.like = done(() => eachSelected(onFavorite, picked().filter(track => !(favoriteMembership?.(track) ?? track.favorite))));
-    if (onSelectionAction) actions.download = done(() => onSelectionAction("download", picked()));
+    if (onSelectionAction && onDownload) actions.download = done(() => onSelectionAction("download", picked()));
     else if (onDownload) actions.download = done(() => eachSelected(onDownload));
     actions.selectAll = () => selectAllPlaylistRows();
     actions.invert = () => { if (onInvertSelection) onInvertSelection(selectionScopeKeys, selectionScopeTracks); else selectedForPlaylist = invertSelection(selectionScopeKeys, selectedForPlaylist); };
@@ -561,8 +561,8 @@
       if (onNext) actions.next = run("next");
       if (onQueue || onQueueSelected) actions.queue = onQueueSelected ? () => { const sel = picked(); if (sel.length) return onQueueSelected(sel); } : run("queue");
       actions.playlist = run("playlist");
-      actions.like = run("like");
-      actions.download = run("download");
+      if (!webDevice.active?.guest) actions.like = run("like");
+      if (onDownload) actions.download = run("download");
       if (onSwipeRemove || onRemoveSelected) actions.remove = onRemoveSelected ? () => { const sel = picked(); if (sel.length) return onRemoveSelected(sel); } : run("remove");
       if (canMerge && picked().length > 1) actions.merge = run("merge");
     } else {

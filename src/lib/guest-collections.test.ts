@@ -71,3 +71,12 @@ describe("browser playlists as ordinary collections", () => {
     expect(fetchMock).not.toHaveBeenCalled();
   });
 });
+
+it("removes exactly the named copy of a repeated recording, as the normal playlist page asks", async () => {
+  const c = new GuestCollections(new GuestPlaylists(new MemoryBackend()));
+  const made = (await c.handle("create_collection", { name: "Repeats" })).value as { id: string };
+  await c.handle("append_playlist_entries", { collectionId: made.id, trackIds: ["1", "2", "1"], tracks: [track("1"), track("2")] });
+  expect((await c.handle("remove_playlist_entries", { playlistId: made.id, entries: [{ trackId: "1", ordinal: 1 }] })).value).toEqual({ playlistId: made.id, removed: [2] });
+  const after = (await c.handle("list_tracks_page", { view: "collection", collectionId: made.id })).value as { tracks: Track[] };
+  expect(after.tracks.map(item => item.id)).toEqual(["1", "2"]);
+});

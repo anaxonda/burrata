@@ -11,6 +11,10 @@ export function limitToGuest(handlers: ActionHandlers, allowed: Allowed): Action
   const gates: Record<string, boolean> = {
     play: listens,
     radio: allowed.fullControl,
+    artist: allowed.sharedLibrary,
+    album: allowed.sharedLibrary,
+    // Looks things up in host search tools.
+    moreInfo: allowed.search,
     next: listens,
     queue: listens,
     // Any destination the guest may write to: their browser, or a host playlist they may edit.

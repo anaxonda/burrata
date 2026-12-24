@@ -245,6 +245,8 @@ import { ObservedWaveformCache, prepareObservedWaveformBinding, type PreparedObs
   import WebOfferBanner from "./WebOfferBanner.svelte";
   import { webDevice } from "./lib/web-device.svelte";
   import { pageCapabilities } from "./lib/page-capabilities";
+  import { exportGuestPlaylist, importGuestPlaylist, saveGuestPlaylistToHost } from "./lib/guest-playlist-files";
+  import { ADDRESS_CHANGE_NOTE, getGuestPlaylistStore } from "./lib/guest-playlists";
   import { trackArtworkSources } from "./lib/catalog-artwork";
   import GuestSettings from "./GuestSettings.svelte";
   // A guest keeps its theme in this browser; the host never stores it.
@@ -2227,6 +2229,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
   }
   async function openTrackAlbum(track: Track, { allowExternal = true, preferLocal = true } = {}) {
     leaveNowPlaying();
+    if (!hostTools) return openGuestEntity(track, "album");
     if (track.provider === "subsonic" || track.provider === "jellyfin") return openSubsonicTrackScope(track, "album");
     cancelAlbumLookup();
     const request = ++trackAlbumLookupRequest, ownerNavigation = navigationRequest, ownerRoute = routeRestorationEpoch;
@@ -4115,6 +4118,8 @@ import { radioMarking } from "./lib/radio-marking.svelte";
         const revision = localPrefixRefreshRevision;
         localPrefixRefreshHandled = revision;
         const options = localPageOptions();
+        // A web guest has no prefix read: reload the page, or a removed row stays on screen.
+        if (!hostTools && options.view === "collections") { localPageRequest++; await loadLocalPage(false, options); continue; }
         if (!desktop() || !["library", "favorites", "collections"].includes(options.view)) continue;
         const signature = JSON.stringify(options), context = activeContext, pageRequest = localPageRequest;
         const count = tracks.length;
@@ -4742,7 +4747,12 @@ import { radioMarking } from "./lib/radio-marking.svelte";
     void (async () => {
       const next: Record<string, string[]> = {};
       try {
-        for (let offset = 0; offset < ids.length; offset += 200) {
+        if (!hostTools) {
+          for (const id of ids) {
+            const first = await call<LocalTrackPage<Track>>("list_tracks_page", { view: "collections", collectionId: id, limit: 16, offset: 0 });
+            next[id] = safeArtworkUrls([...new Set(first.tracks.flatMap(trackArtworkSources))], 4);
+          }
+        } else for (let offset = 0; offset < ids.length; offset += 200) {
           const part = ids.slice(offset, offset + 200);
           const result = await call<Record<string, string[]>>("get_playlist_artwork", { collectionIds: part });
           for (const id of part) if (Array.isArray(result?.[id])) next[id] = result[id];
@@ -7041,6 +7051,9 @@ import { radioMarking } from "./lib/radio-marking.svelte";
   async function appendPlaylistItems(args: { collectionId: string; tracks: Track[] }) {
     const target = args.collectionId;
     const unique = target === "favorites" || target === "history" || target === DOWNLOADS_PLAYLIST_ID || target === playlistPreferences.favoritesPlaylistId;
+    // The host takes a guest's additions as track ids only.
+    const http = !hostTools && !isGuestCollection(target) ? webDevice.active?.http : undefined;
+    if (http) { await http.callTool("add_tracks_to_playlist", { playlistId: target, trackIds: args.tracks.map(track => track.id) }); return; }
     await call(unique ? "add_to_collection" : "append_playlist_entries", args);
   }
   async function invokePlaylistShortcut(slot:number) {
@@ -7642,8 +7655,19 @@ import { radioMarking } from "./lib/radio-marking.svelte";
       spotifyTrackArtistChoices = detailed;
     }
   }
+  // A web guest's artist and album pages are those of the library shared with it.
+  async function openGuestEntity(track: Track, kind: "artist" | "album") {
+    if (!page.library) { setNotice("The host has not shared its library."); return; }
+    const owner = navigationRequest, request = ++artistLinkRequest;
+    const entity = await call<LibraryEntity | null>("get_library_entity", { id: `guest-${kind}:${track.id}` }).catch(() => null);
+    if (owner !== navigationRequest || request !== artistLinkRequest) return;
+    if (!entity) { setNotice(`This ${kind} is not in the shared library.`); return; }
+    navigateLibraryBrowser({ ...initialLibraryBrowserState(), tab: kind === "artist" ? "artists" : "albums", entity });
+    if (view !== "library") await navigate("library", false);
+  }
   async function discoverArtist(track: Track, { resolveFromRecording = false } = {}) {
     leaveNowPlaying();
+    if (!hostTools) return openGuestEntity(track, "artist");
     if (track.provider === "subsonic" || track.provider === "jellyfin") return openSubsonicTrackScope(track, "artist");
     const nativeArtist = youtubeMusicArtist(track);
     if (nativeArtist) return discoverArtistRef(nativeArtist);
@@ -9679,6 +9703,8 @@ import { radioMarking } from "./lib/radio-marking.svelte";
   const displayedWorkspaceTabs = $derived(workspaceTabs.map(tab => tab.id === activeWorkspaceTab
     ? { ...tab, label: activeWorkspaceLabel } : tab));
 
+  const mayRemoveHere = $derived(hostTools || (view === "collections" && page.browserPlaylists && isGuestCollection(collectionId ?? "")));
+  const mayReorderHere = $derived(mayRemoveHere || (view === "collections" && page.editsPlaylist(collectionId ?? "")));
   const playlistDestinationName = $derived(playlistDestinationQuery.trim());
   const playlistDestinationSearch = $derived(searchFold(playlistDestinationName));
   // A guest may add to its own browser playlists and to host playlists it is allowed to edit.
@@ -9732,7 +9758,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
       if(target.kind==="radio")radioStations=await call<RadioStation[]>("rename_radio_station",{stationId:target.id,name});
       else {
         if(collections.some(item=>item.id===target.id))await call("rename_collection",{collectionId:target.id,name});
-        sidebarLayout=await call<typeof sidebarLayout>("save_sidebar_layout",{layout:{...sidebarLayout,names:{...sidebarLayout.names,[target.id]:name}}});
+        if(hostTools)sidebarLayout=await call<typeof sidebarLayout>("save_sidebar_layout",{layout:{...sidebarLayout,names:{...sidebarLayout.names,[target.id]:name}}});
         collections=await call<Collection[]>("list_collections");
       }
       renameTarget=null;
@@ -10598,6 +10624,33 @@ import { radioMarking } from "./lib/radio-marking.svelte";
     if (!collection) return;
     const rect = (event.currentTarget as HTMLElement).getBoundingClientRect();
     playlistActions = { collection, anchor: { x: rect.right - 260, y: rect.bottom + 4 } };
+  }
+  // A web guest's playlist actions: its own browser playlists, or a shared one of the host's.
+  let guestImportInput = $state<HTMLInputElement>();
+  const ownsPlaylist = (id: string) => page.browserPlaylists && isGuestCollection(id);
+  async function exportForGuest(collection: Collection) {
+    if (isGuestCollection(collection.id)) { setNotice(await exportGuestPlaylist(getGuestPlaylistStore(), collection.id, collection.name)); return; }
+    try { await call("export_portable_playlist", { collectionId: collection.id }); setNotice("Playlist exported."); }
+    catch { setNotice("Could not export the host playlist."); }
+  }
+  async function importForGuest(file: File | undefined) {
+    if (!file) return;
+    setNotice(await importGuestPlaylist(call, file));
+    await refreshCollections();
+  }
+  async function saveForGuest(collection: Collection) {
+    const http = webDevice.active?.http;
+    if (!http) return;
+    const result = await saveGuestPlaylistToHost(getGuestPlaylistStore(), (tool, args) => http.callTool(tool, args as Record<string, unknown>), collection.id, collection.name);
+    setNotice(result.message);
+    if (result.saved) { await webDevice.refreshGuestPermissions(); await refreshCollections(); }
+  }
+  async function deleteForGuest(collection: Collection) {
+    await run(async () => {
+      await call("delete_collection", { collectionId: collection.id });
+      await refreshCollections();
+      if (view === "collections" && collectionId === collection.id) await openSection("playlists", false);
+    });
   }
   function playlistMirrorCollections(): Collection[] {
     const byId = new Map(collections.map((collection) => [collection.id, collection]));
@@ -12767,7 +12820,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
     {#if webDevice.active?.guest && webDevice.ended}<p class="banner error" role="alert" data-testid="guest-ended">{webDevice.ended}</p>
     {:else if webDevice.active?.guest && webDevice.sharingClosed}<p class="banner error" role="status" data-testid="guest-sharing-closed">{SHARING_CLOSED_TEXT}</p>{/if}
     {#if phoneHomeShown}
-      <PhoneLibraryHome views={page.views} lastOpened={phoneSection} onOpen={id => void openHomeSection(id)} {runningDownloads} failedDownloads={failedDownloads.length} />
+      <PhoneLibraryHome views={page.views} empty={hostTools ? "" : webDevice.me ? "The host has not shared any music with you." : "Checking shared library access…"} lastOpened={phoneSection} onOpen={id => void openHomeSection(id)} {runningDownloads} failedDownloads={failedDownloads.length} />
     {/if}
     {#if !showFullNowPlaying}{@render notifications(false)}{/if}
     {#if backupHydrationReady && soulseekConfigured}<SoulseekWishlist startupStorage={backupStartupPersistence} visible={showSavedSoulseekSearches} onClose={()=>showSavedSoulseekSearches=false} onReview={async(value)=>{showSavedSoulseekSearches=false;await navigate("search");query=value;catalogSearchSource="soulseek";catalogSearchKind="tracks";catalogSearchRequest++;}} />{/if}
@@ -12852,7 +12905,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
     {/if}
     {#if autotagReviewId && currentTagJob && currentTagAsset}<section class="autotag-page"><button onclick={()=>{autotagReviewId=null;autotagReviewAsset=null;}}>← Back</button><AutotagReview job={currentTagJob} asset={currentTagAsset} onReview={(assetId,providerId)=>call<AutotagJob>("review_autotag_candidate",{assetId,providerId})} onApply={async(assetId,fieldKeys)=>{await call("apply_autotag_review",{assetId,fieldKeys});autotagReviewAsset=await call<LocalAsset|null>("get_asset_by_id",{assetId});await loadAutotagState();}} onApplyRecognition={async(assetId,fieldKeys)=>{await call("apply_recognition_review",{assetId,fieldKeys});autotagReviewAsset=await call<LocalAsset|null>("get_asset_by_id",{assetId});await loadAutotagState();}} onRepairSource={desktop()?recoverDownloadSourceTags:undefined} onRetry={async(assetId)=>{await call("retry_autotag",{assetId});await loadAutotagState();}} /></section>
     {:else if view === "library" && !hostTools && !pageViews.length}
-      <p role="status">{webDevice.me ? "The host has not shared any music with you." : "Checking shared library access…"}</p>
+      <p class="playlists-page-empty guest-nothing" role="status">{webDevice.me ? "The host has not shared any music with you." : "Checking shared library access…"}</p>
     {:else if playlistsPageShown}
       {@const needle = phonePlaylistFilter.trim().toLowerCase()}
       {@const shows = (name: string) => !needle || name.toLowerCase().includes(needle)}
@@ -12894,21 +12947,35 @@ import { radioMarking } from "./lib/radio-marking.svelte";
           {#if chromePrefs.forward}<button type="button" class="icon-button" aria-label="Go forward" use:navHistoryTrigger={openNavHistory("forward")} disabled={restoringRoute || !forwardRoutes.length} onclick={() => void stepRoute("forward")}>→</button>{/if}
           <ListHeader bind:value={phonePlaylistFilter} ariaLabel="Filter playlists" listName="playlists" spec={hostTools ? playlistSortSpec : undefined} bind:filter={playlistSort} />
           {#if hostTools || page.browserPlaylists}<button type="button" class="icon-button new-playlist-row" aria-label="New playlist" title="New playlist" onclick={() => void createNewPlaylist()}>＋</button>{/if}
-          <button type="button" class="icon-button" aria-label="Playlists actions" title="Playlists actions" aria-haspopup="menu" onclick={event => openPlaylistFoldMenu(event.currentTarget.getBoundingClientRect())}>⋯</button>
+          {#if hostTools || page.browserPlaylists}<button type="button" class="icon-button" aria-label="Playlists actions" title="Playlists actions" aria-haspopup="menu" onclick={event => openPlaylistFoldMenu(event.currentTarget.getBoundingClientRect())}>⋯</button>{/if}
         </header>
         {/if}
         {#if playlistFoldMenu}
           <ActionMenu label="Playlists actions" role="menu" anchorRect={playlistFoldMenu} onClose={() => playlistFoldMenu = null}>
+            {#if hostTools}
             <button type="button" role="menuitem" onclick={() => { setAllFolds(playlistsPageEl, false); playlistFoldMenu = null; }}>Collapse all</button>
             <button type="button" role="menuitem" onclick={() => { setAllFolds(playlistsPageEl, true); playlistFoldMenu = null; }}>Expand all</button>
+            {:else}
+            <button type="button" role="menuitem" onclick={() => { playlistFoldMenu = null; guestImportInput?.click(); }}><MenuIcon name="download" /><span>Import</span></button>
+            {/if}
           </ActionMenu>
         {/if}
         {#if !hostTools}
-          {#if page.browserPlaylists && !phone}<button type="button" class="guest-new-playlist" onclick={() => void createNewPlaylist()}>＋ New playlist</button>{/if}
+          {@const shared = collections.filter(item => !isGuestCollection(item.id))}
+          {@const own = page.browserPlaylists ? collections.filter(item => isGuestCollection(item.id)) : []}
+          {#if page.browserPlaylists && !phone}<div class="guest-playlist-tools"><button type="button" class="guest-new-playlist" onclick={() => void createNewPlaylist()}>＋ New playlist</button><button type="button" class="icon-button" aria-label="Playlists actions" title="Playlists actions" aria-haspopup="menu" onclick={event => openPlaylistFoldMenu(event.currentTarget.getBoundingClientRect())}><MenuIcon name="more" /></button></div>{/if}
           <div class="playlist-page-rows">
-            {#each collections.filter(item => shows(item.name)) as item (item.id)}{@render playlistRow(item.id, item.name, item.trackCount)}{/each}
+            {#if shared.length && page.browserPlaylists}<h3 class="guest-playlist-group">Shared by the host</h3>{/if}
+            {#each shared.filter(item => shows(item.name)) as item (item.id)}{@render playlistRow(item.id, item.name, item.trackCount)}{/each}
+            {#if page.browserPlaylists}
+              <h3 class="guest-playlist-group">Yours</h3>
+              <p class="guest-playlist-note">Kept in this browser. {ADDRESS_CHANGE_NOTE}</p>
+              {#each own.filter(item => shows(item.name)) as item (item.id)}{@render playlistRow(item.id, item.name, item.trackCount)}{/each}
+              {#if !own.length}<p class="playlists-page-empty">No playlists of your own yet.</p>{/if}
+            {/if}
           </div>
-          {#if !collections.length}<p class="playlists-page-empty" role="status">No playlists yet.</p>{:else if !collections.some(item => shows(item.name))}<p class="playlists-page-empty" role="status">No playlists match this filter.</p>{/if}
+          {#if !collections.length && !page.browserPlaylists}<p class="playlists-page-empty" role="status">No playlists yet.</p>{:else if needle && !collections.some(item => shows(item.name))}<p class="playlists-page-empty" role="status">No playlists match this filter.</p>{/if}
+          {#if page.browserPlaylists}<input bind:this={guestImportInput} data-testid="guest-import" type="file" accept="application/json,.json" hidden onchange={event => { void importForGuest(event.currentTarget.files?.[0]); event.currentTarget.value = ""; }} />{/if}
         {:else}
         <div class="playlist-page-rows">
           {#if shows(sidebarLayout.names?.history ?? "History")}{@render playlistRow("history", sidebarLayout.names?.history ?? "History", null)}{/if}
@@ -13599,7 +13666,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
           <CollectionActions name={pageHeading} disabled={savedCount === 0 || playlistPlaybackAction !== null} busy={playlistPlaybackAction === "play"}
             playTitle={`Play all ${savedCount} saved tracks in playlist order, ignoring filters`}
             onPlay={() => void playCurrentPlaylist("play")} onShuffle={() => void playCurrentPlaylist("shuffle")}>
-            <button type="button" class="collection-more more-trigger" aria-label={`More playlist actions for ${pageHeading}`} aria-haspopup="dialog" aria-expanded={playlistMenuOpen} onclick={event => { const box = event.currentTarget.getBoundingClientRect(); playlistMenuAnchor = { left: box.left, top: box.top, right: box.right, bottom: box.bottom }; playlistMenuOpen = true; }}><MenuIcon name="more" /></button>
+            <button type="button" class="collection-more more-trigger" aria-label={`More playlist actions for ${pageHeading}`} aria-haspopup="dialog" aria-expanded={playlistMenuOpen} onclick={event => { if (!hostTools) { openCurrentPlaylistMenu(event); return; } const box = event.currentTarget.getBoundingClientRect(); playlistMenuAnchor = { left: box.left, top: box.top, right: box.right, bottom: box.bottom }; playlistMenuOpen = true; }}><MenuIcon name="more" /></button>
           </CollectionActions>
         {/if}
         {#if view === "collections" && collectionId}<NoteCard kind="playlist" label={pageHeading} args={{ playlistId: collectionId }} heading="About this playlist" addLabel="Add playlist note" showWhenEmpty={false} showEdit={false} />{/if}
@@ -13670,7 +13737,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
             <!-- The phone Library home covers this list: leave it unrendered (it was ~4000 hidden nodes re-laid-out on every navigation). -->
             {#if !phoneHomeShown}
             {#if virtualized && startRow > 0}<div class="track-list-virtual-spacer" aria-hidden="true" style={`height:${startRow * rowHeight}px`}></div>{/if}
-            <TrackList hideSelectStart={phone} onSelectionAction={handleSelectionAction} onCancelSelection={cancelListSelection} onSelectAllSelection={() => { if (view === "collections") selectedLocalOccurrences = localOccurrenceRows.map(row => row.key); else checked = sorted.map(track => track.id); }} selectionRemoveLabel={view === "collections" ? "Remove from playlist" : "Remove"} canMerge={view !== "collections"} selectRequest={playlistSelectRequest} {playbackFailed} {playingFromStream} onNext={(track) => queueArtistTracks([track], "next")} onQueue={(track) => queueArtistTracks([track], "append")} onSwipeRemove={view === "collections" && collectionId ? (track, index) => void removePlaylistEntryAt(track, (virtualized ? startRow : 0) + index) : undefined} removeContext={view === "collections" && collectionId ? "playlist" : undefined} onRemoveRow={(track,index) => removePlaylistEntryAt(track,(virtualized ? startRow : 0) + index)} notesPlaylistId={view === "collections" ? collectionId : null} reorderable={view === "collections" && sort === "rank" && !descending && !filter.trim() && localFilter === "all" && !durationMinimum && !durationMaximum && !notedOnly && !playlistReordering && !localPageLoading} reorderCount={view === "collections" ? playlistMoveLimit : undefined} onReorder={movePlaylistEntry} onInvertSelection={() => {if(view === "collections") selectedLocalOccurrences = invertSelection(localOccurrenceRows.map(row=>row.key),selectedLocalOccurrences); else {checked=invertSelection(sorted.map(track=>track.id),checked);mergeConfirmed=false;}}} onAlbum={(track) => void openTrackAlbum(track)} tracks={virtualized ? visibleTracks : sorted} logicalRowCount={sorted.length} fixedRowHeight={virtualized ? rowHeight : undefined} rowKeys={(virtualized ? visibleTracks : sorted).map((track,index) => `${track.id}:${(virtualized ? startRow : 0) + index}`)} focusedRowKey={view === "collections" ? focusedPlaylistRowKey : null} showLibraryStatus={view === "collections"} listLabel="Recordings" presentation="playlist" playingTrack={playingTrack} bufferingTrack={loadingPlaybackTrack} {paused} selectionMode={view === "collections" ? localPlaylistSelectionMode : batchSelectionMode} selectedTrackId={selected?.id} selectedTrackIds={view === "collections" ? selectedLocalOccurrences : checked} selectionPicked={selectionPickedTracks} selectionKeys={view === "collections" ? localOccurrenceRows.slice(virtualized ? startRow : 0, virtualized ? endRow : sorted.length).map(row => row.key) : undefined} selectionLabel={(track, index) => view === "collections" ? `Select occurrence ${(virtualized ? startRow : 0) + index + 1}: ${track.title} for playlist` : `Select ${track.title}`} trackTitle={(track) => [track.title, bpmAnnotation(track), analysisAnnotation(track, "key")].filter(Boolean).join("\n")} position={(_, index) => (virtualized ? startRow : 0) + index + 1} meta={(track) => [listBpmLabel(track), track.key ? `${analysisAnnotation(track, "key") ? "≈" : ""}${track.key}` : "", !track.album && track.label ? track.label : "", track.disposition === "shortlist" ? "Shortlisted" : "", rowDownloadFeedback[track.id] ?? ""].filter(Boolean).join(" · ")} onPlay={(track, _window, index) => select(track, "click", (virtualized ? startRow : 0) + index)} onRowSelect={(track, event, index) => selectTrackRow(track, event, index)} onFavorite={favorite} onDownload={(track) => void openDownloadChooser(track, undefined, undefined, currentSavedPlaylistContext())} onArtist={(track) => void discoverArtist(track)} onContextRow={(track, rowIndex) => { actionRow = { track, index: (virtualized ? startRow : 0) + rowIndex }; }} onContext={(track, event) => { actionTrack = track; const rect = event.type === "contextmenu" ? null : (event.currentTarget as HTMLElement).getBoundingClientRect(); actionAnchor = rect ? { x: rect.right, y: rect.bottom } : { x: event.clientX, y: event.clientY }; }} onSelect={(track, event, index) => { const checkedNow = (event.currentTarget as HTMLInputElement).checked; if (view === "collections") toggleLocalOccurrence((virtualized ? startRow : 0) + index, checkedNow); else { checked = checkedNow ? [...new Set([...checked, track.id])] : checked.filter(id => id !== track.id); mergeConfirmed = false; } }} virtualizationThreshold={100000} />
+            <TrackList hideSelectStart={phone} onSelectionAction={handleSelectionAction} onCancelSelection={cancelListSelection} onSelectAllSelection={() => { if (view === "collections") selectedLocalOccurrences = localOccurrenceRows.map(row => row.key); else checked = sorted.map(track => track.id); }} selectionRemoveLabel={view === "collections" ? "Remove from playlist" : "Remove"} canMerge={hostTools && view !== "collections"} selectRequest={playlistSelectRequest} {playbackFailed} {playingFromStream} onNext={(track) => queueArtistTracks([track], "next")} onQueue={(track) => queueArtistTracks([track], "append")} onSwipeRemove={view === "collections" && collectionId && mayRemoveHere ? (track, index) => void removePlaylistEntryAt(track, (virtualized ? startRow : 0) + index) : undefined} removeContext={view === "collections" && collectionId && mayRemoveHere ? "playlist" : undefined} onRemoveRow={mayRemoveHere ? (track,index) => removePlaylistEntryAt(track,(virtualized ? startRow : 0) + index) : undefined} notesPlaylistId={view === "collections" ? collectionId : null} reorderable={mayReorderHere && view === "collections" && sort === "rank" && !descending && !filter.trim() && localFilter === "all" && !durationMinimum && !durationMaximum && !notedOnly && !playlistReordering && !localPageLoading} reorderCount={view === "collections" ? playlistMoveLimit : undefined} onReorder={movePlaylistEntry} onInvertSelection={() => {if(view === "collections") selectedLocalOccurrences = invertSelection(localOccurrenceRows.map(row=>row.key),selectedLocalOccurrences); else {checked=invertSelection(sorted.map(track=>track.id),checked);mergeConfirmed=false;}}} onAlbum={(track) => void openTrackAlbum(track)} tracks={virtualized ? visibleTracks : sorted} logicalRowCount={sorted.length} fixedRowHeight={virtualized ? rowHeight : undefined} rowKeys={(virtualized ? visibleTracks : sorted).map((track,index) => `${track.id}:${(virtualized ? startRow : 0) + index}`)} focusedRowKey={view === "collections" ? focusedPlaylistRowKey : null} showLibraryStatus={view === "collections"} listLabel="Recordings" presentation="playlist" playingTrack={playingTrack} bufferingTrack={loadingPlaybackTrack} {paused} selectionMode={view === "collections" ? localPlaylistSelectionMode : batchSelectionMode} selectedTrackId={selected?.id} selectedTrackIds={view === "collections" ? selectedLocalOccurrences : checked} selectionPicked={selectionPickedTracks} selectionKeys={view === "collections" ? localOccurrenceRows.slice(virtualized ? startRow : 0, virtualized ? endRow : sorted.length).map(row => row.key) : undefined} selectionLabel={(track, index) => view === "collections" ? `Select occurrence ${(virtualized ? startRow : 0) + index + 1}: ${track.title} for playlist` : `Select ${track.title}`} trackTitle={(track) => [track.title, bpmAnnotation(track), analysisAnnotation(track, "key")].filter(Boolean).join("\n")} position={(_, index) => (virtualized ? startRow : 0) + index + 1} meta={(track) => [listBpmLabel(track), track.key ? `${analysisAnnotation(track, "key") ? "≈" : ""}${track.key}` : "", !track.album && track.label ? track.label : "", track.disposition === "shortlist" ? "Shortlisted" : "", rowDownloadFeedback[track.id] ?? ""].filter(Boolean).join(" · ")} onPlay={(track, _window, index) => select(track, "click", (virtualized ? startRow : 0) + index)} onRowSelect={(track, event, index) => selectTrackRow(track, event, index)} onFavorite={favorite} onDownload={(track) => void openDownloadChooser(track, undefined, undefined, currentSavedPlaylistContext())} onArtist={(track) => void discoverArtist(track)} onContextRow={(track, rowIndex) => { actionRow = { track, index: (virtualized ? startRow : 0) + rowIndex }; }} onContext={(track, event) => { actionTrack = track; const rect = event.type === "contextmenu" ? null : (event.currentTarget as HTMLElement).getBoundingClientRect(); actionAnchor = rect ? { x: rect.right, y: rect.bottom } : { x: event.clientX, y: event.clientY }; }} onSelect={(track, event, index) => { const checkedNow = (event.currentTarget as HTMLInputElement).checked; if (view === "collections") toggleLocalOccurrence((virtualized ? startRow : 0) + index, checkedNow); else { checked = checkedNow ? [...new Set([...checked, track.id])] : checked.filter(id => id !== track.id); mergeConfirmed = false; } }} virtualizationThreshold={100000} />
             {#if virtualized && endRow < sorted.length}<div class="track-list-virtual-spacer" aria-hidden="true" style={`height:${(sorted.length - endRow) * rowHeight}px`}></div>{/if}
             {/if}
             {#if !sorted.length && !phoneHomeShown && ["library","favorites","collections"].includes(view) && (localPageLoading || (view === "library" && hostTools && !localPageAnswered)) && !localPageError}<EmptyState icon="none" role="status"><span class="empty-title">Loading…</span></EmptyState>
@@ -14176,7 +14243,14 @@ import { radioMarking } from "./lib/radio-marking.svelte";
   {#if renameTarget}<Dialog class="playlist-picker-dialog" size="sm" label={`Rename ${renameTarget.kind}`} title={`Rename ${renameTarget.kind==="radio"?"station":"playlist"}`} onClose={()=>renameTarget=null}><form id="sidebar-rename-form" onsubmit={(event)=>{event.preventDefault();void saveSidebarRename();}}><label>Name<input aria-label="New name" maxlength="160" bind:value={sidebarRenameValue}/></label></form>{#snippet footer()}<button type="button" onclick={()=>renameTarget=null}>Cancel</button><button class="primary" form="sidebar-rename-form" disabled={!sidebarRenameValue.trim()}>Save</button>{/snippet}</Dialog>{/if}
   <ConfirmHost />
   {#if radioActions}{@const menu=radioActions}<PlaylistMenu onDelete={()=>void removeSidebarStation(menu.station)} kind="radio station" name={menu.station.name} anchor={menu.anchor} {playerHeight} onRename={()=>startSidebarRename("radio",menu.station.id,menu.station.name)} onOpen={()=>openRadioStation(menu.station)} onQueue={()=>queueArtistTracks([radioStationTrack(menu.station)],"append")} onOpenSource={()=>void openSourceToRefresh(menu.station.homepageUrl??menu.station.sourceUrl)} onClose={()=>radioActions=null}/>{/if}
-  {#if playlistActions}{@const menu = playlistActions}<PlaylistMenu onQueue={menu.collection.trackCount > 0 && collections.some(item=>item.id===menu.collection.id)?()=>void queueSavedPlaylist(menu.collection.id):undefined} onRefresh={remotePlaylistBindings.some(binding=>binding.collectionId===menu.collection.id||binding.sourceCollectionId===menu.collection.id)?()=>void refreshLinkedPlaylist(menu.collection.id):undefined} onExport={collections.some(item=>item.id===menu.collection.id)||menu.collection.id==="favorites"?()=>{portablePlaylistInitialMode="export";if(menu.collection.id==="favorites")portablePlaylistTarget={id:"favorites",name:menu.collection.name,trackCount:favoriteTrackIds.length};else portablePlaylistTarget=menu.collection;}:menu.collection.id==="history"?()=>showPortableHistory=true:undefined} onMoveToFolder={collections.some(item=>item.id===menu.collection.id)||menu.collection.id==="favorites"?()=>{portablePlaylistInitialMode="folder";if(menu.collection.id==="favorites")portablePlaylistTarget={id:"favorites",name:menu.collection.name,trackCount:favoriteTrackIds.length};else portablePlaylistTarget=menu.collection;}:undefined} onCopy={menu.collection.id==="favorites"||menu.collection.id===playlistPreferences.favoritesPlaylistId?()=>void copyFavoritesPlaylist():activeBrowserImport?.collectionId===menu.collection.id?()=>void run(copyCurrentImport):undefined} onRename={()=>startSidebarRename("playlist",menu.collection.id,menu.collection.name)} onDownload={!capabilities().web && collections.some(item=>item.id===menu.collection.id)?()=>void downloadPlaylist(menu.collection.id, view === "charts" && activeBrowserImport?.collectionId === menu.collection.id):undefined} onDownloadServer={destinationAvailability().server && collections.some(item=>item.id===menu.collection.id)?()=>void downloadPlaylistToServer(menu.collection.id, menu.collection.name):undefined} onOpenSource={(sourceUrlForCollection(menu.collection.id) || (menu.collection.id===chart?.id?currentChartSourceUrl:null)) ? () => void openSourceToRefresh((sourceUrlForCollection(menu.collection.id) || currentChartSourceUrl)!) : undefined} name={menu.collection.name} anchor={menu.anchor} {playerHeight} onClose={() => (playlistActions = null)} onOpen={view === "charts" && menu.collection.id === chart?.id && !activeBrowserImport ? undefined : () => void openPlaylist(menu.collection.id)} onMirrorSettings={collections.some(item=>item.id===menu.collection.id)||menu.collection.id==="favorites"||menu.collection.id==="history"?() => playlistMirrorSettingsTarget = { collectionId: menu.collection.id, name: menu.collection.name }:undefined} onDelete={menu.collection.id!==DOWNLOADS_PLAYLIST_ID && collections.some(item=>item.id===menu.collection.id)?()=>void deletePlaylist(menu.collection):undefined} />{/if}
+  {#if playlistActions && !hostTools}{@const menu = playlistActions}{@const own = ownsPlaylist(menu.collection.id)}<PlaylistMenu name={menu.collection.name} anchor={menu.anchor} {playerHeight} onClose={() => (playlistActions = null)}
+    onOpen={view === "collections" && collectionId === menu.collection.id ? undefined : () => void openPlaylist(menu.collection.id)}
+    onQueue={menu.collection.trackCount > 0 ? () => void queueSavedPlaylist(menu.collection.id) : undefined}
+    onSaveToHost={own && page.saveToHost && menu.collection.trackCount > 0 ? () => void saveForGuest(menu.collection) : undefined}
+    onRename={own ? () => startSidebarRename("playlist", menu.collection.id, menu.collection.name) : undefined}
+    onExport={own || (!isGuestCollection(menu.collection.id) && page.exportPlaylists) ? () => void exportForGuest(menu.collection) : undefined}
+    onDelete={own ? () => void deleteForGuest(menu.collection) : undefined} deleteConfirm="It is kept only in this browser, so it cannot be restored." />{/if}
+  {#if playlistActions && hostTools}{@const menu = playlistActions}<PlaylistMenu onQueue={menu.collection.trackCount > 0 && collections.some(item=>item.id===menu.collection.id)?()=>void queueSavedPlaylist(menu.collection.id):undefined} onRefresh={remotePlaylistBindings.some(binding=>binding.collectionId===menu.collection.id||binding.sourceCollectionId===menu.collection.id)?()=>void refreshLinkedPlaylist(menu.collection.id):undefined} onExport={collections.some(item=>item.id===menu.collection.id)||menu.collection.id==="favorites"?()=>{portablePlaylistInitialMode="export";if(menu.collection.id==="favorites")portablePlaylistTarget={id:"favorites",name:menu.collection.name,trackCount:favoriteTrackIds.length};else portablePlaylistTarget=menu.collection;}:menu.collection.id==="history"?()=>showPortableHistory=true:undefined} onMoveToFolder={collections.some(item=>item.id===menu.collection.id)||menu.collection.id==="favorites"?()=>{portablePlaylistInitialMode="folder";if(menu.collection.id==="favorites")portablePlaylistTarget={id:"favorites",name:menu.collection.name,trackCount:favoriteTrackIds.length};else portablePlaylistTarget=menu.collection;}:undefined} onCopy={menu.collection.id==="favorites"||menu.collection.id===playlistPreferences.favoritesPlaylistId?()=>void copyFavoritesPlaylist():activeBrowserImport?.collectionId===menu.collection.id?()=>void run(copyCurrentImport):undefined} onRename={()=>startSidebarRename("playlist",menu.collection.id,menu.collection.name)} onDownload={!capabilities().web && collections.some(item=>item.id===menu.collection.id)?()=>void downloadPlaylist(menu.collection.id, view === "charts" && activeBrowserImport?.collectionId === menu.collection.id):undefined} onDownloadServer={destinationAvailability().server && collections.some(item=>item.id===menu.collection.id)?()=>void downloadPlaylistToServer(menu.collection.id, menu.collection.name):undefined} onOpenSource={(sourceUrlForCollection(menu.collection.id) || (menu.collection.id===chart?.id?currentChartSourceUrl:null)) ? () => void openSourceToRefresh((sourceUrlForCollection(menu.collection.id) || currentChartSourceUrl)!) : undefined} name={menu.collection.name} anchor={menu.anchor} {playerHeight} onClose={() => (playlistActions = null)} onOpen={view === "charts" && menu.collection.id === chart?.id && !activeBrowserImport ? undefined : () => void openPlaylist(menu.collection.id)} onMirrorSettings={collections.some(item=>item.id===menu.collection.id)||menu.collection.id==="favorites"||menu.collection.id==="history"?() => playlistMirrorSettingsTarget = { collectionId: menu.collection.id, name: menu.collection.name }:undefined} onDelete={menu.collection.id!==DOWNLOADS_PLAYLIST_ID && collections.some(item=>item.id===menu.collection.id)?()=>void deletePlaylist(menu.collection):undefined} />{/if}
   {#if playlistMenuOpen && view === "collections" && collectionId}
     <ActionSheet class="playlist-menu" label={`Actions for ${pageHeading}`} title={pageHeading} closeLabel="Close playlist actions" anchorRect={playlistMenuAnchor} groups={[]} onClose={() => playlistMenuOpen = false}>
       {#snippet extra()}
@@ -14184,7 +14258,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
       {/snippet}
     </ActionSheet>
   {/if}
-  {#if actionTrack}{@const menuTrack = actionTrack}{@const searchActions = view === "search" && searchTrackMenu?.trackId === menuTrack.id ? searchTrackMenu.actions : undefined}{@const albumTarget = trackAlbumTarget(menuTrack)}<TrackMenu track={menuTrack} onPlay={view === "collections" ? () => { const exact = actionRow?.track === menuTrack ? actionRow.index : -1; const at = exact >= 0 ? exact : sorted.findIndex(item => item.id === menuTrack.id); void startPreview(menuTrack, false, false, sorted, at < 0 ? undefined : at); } : undefined} onSearchYouTube={() => void openRegularYouTubeSearch(youtubeSearchText(menuTrack.title, menuTrack.artist, menuTrack.version))} onRadio={() => void startSongRadio(menuTrack)} radioBusy={radioBusy === menuTrack.id} anchor={actionAnchor} {playerHeight} onRemoveFromHistory={view === "history" && capabilities().tauri && actionRow?.track === menuTrack ? () => void removeHistoryEntry(actionRow!.index) : undefined} onRemoveFromPlaylist={view === "collections" && collectionId !== DOWNLOADS_PLAYLIST_ID && actionRow?.track === menuTrack ? () => void removePlaylistEntryAt(menuTrack, actionRow!.index) : undefined} downloadedList={view === "collections" && collectionId === DOWNLOADS_PLAYLIST_ID} onRemove={view === "collections" ? () => void removePlaylistRecordingOccurrences(menuTrack) : undefined} onClose={() => { actionTrack = null; actionRow = null; searchTrackMenu = null; }} onNext={() => queueArtistTracks([searchActions?.trackForQueue() ?? menuTrack], "next")} onQueue={() => queueArtistTracks([searchActions?.trackForQueue() ?? menuTrack], "append")} onCheckChapters={searchActions?.checkChapters} onShowRecordingCredits={searchActions?.showRecordingCredits} catalogAlternatives={searchActions?.catalogAlternatives} onPlaylist={() => void addArtistTrack(menuTrack)} albumActionLabel={albumTarget?.kind === "search" ? "Find album" : "Go to album"} onGoToAlbum={albumTarget ? () => void openTrackAlbum(menuTrack) : undefined} onGoToAlbumUnavailable={!albumTarget} onFavorite={() => void favorite(menuTrack)} onDownload={() => void openDownloadChooser(menuTrack, undefined, undefined, currentSavedPlaylistContext())} onLocate={menuTrack.localAvailability === "missing" ? () => openPlayerPanel("info", menuTrack) : undefined} onRemoveFileRecord={menuTrack.localAvailability === "missing" ? () => void removeMissingFileRecords(menuTrack) : undefined} onUpgrade={()=>void openDownloadChooser(menuTrack)} onMoreInfo={() => searchMoreInfo(menuTrack,importedAudioCandidate(menuTrack))} onArtist={() => void discoverArtist(menuTrack)} onOpenMpv={mpvAvailable?()=>void openTrackInMpv(menuTrack):undefined} onDetails={() => openPlayerPanel("info", menuTrack)} onAddNote={() => { const entry = view === "collections" && collectionId ? playlistPosition(menuTrack) : null; openNoteEditor({ track: menuTrack, playlistId: entry === null ? null : collectionId, position: entry === null ? null : entry - 1 }); }} onSelect={searchActions ? searchActions.startSelection : () => { if (view === "collections") { localPlaylistSelectionMode = true; const exact = actionRow?.track === menuTrack ? actionRow.index : -1; const at = exact >= 0 ? exact : localOccurrenceRows.findIndex(row => row.track.id === menuTrack.id); if (at >= 0) { toggleLocalOccurrence(at, true); localOccurrenceAnchor = at; } return; } batchSelectionMode = true; if (!checked.includes(menuTrack.id)) checked = [...checked, menuTrack.id]; }} />{/if}
+  {#if actionTrack}{@const menuTrack = actionTrack}{@const searchActions = view === "search" && searchTrackMenu?.trackId === menuTrack.id ? searchTrackMenu.actions : undefined}{@const albumTarget = hostTools ? trackAlbumTarget(menuTrack) : menuTrack.album?.trim() ? { kind: "server" as const } : null}<TrackMenu track={menuTrack} onPlay={view === "collections" ? () => { const exact = actionRow?.track === menuTrack ? actionRow.index : -1; const at = exact >= 0 ? exact : sorted.findIndex(item => item.id === menuTrack.id); void startPreview(menuTrack, false, false, sorted, at < 0 ? undefined : at); } : undefined} onSearchYouTube={() => void openRegularYouTubeSearch(youtubeSearchText(menuTrack.title, menuTrack.artist, menuTrack.version))} onRadio={() => void startSongRadio(menuTrack)} radioBusy={radioBusy === menuTrack.id} anchor={actionAnchor} {playerHeight} onRemoveFromHistory={view === "history" && capabilities().tauri && actionRow?.track === menuTrack ? () => void removeHistoryEntry(actionRow!.index) : undefined} onRemoveFromPlaylist={mayRemoveHere && view === "collections" && collectionId !== DOWNLOADS_PLAYLIST_ID && actionRow?.track === menuTrack ? () => void removePlaylistEntryAt(menuTrack, actionRow!.index) : undefined} downloadedList={view === "collections" && collectionId === DOWNLOADS_PLAYLIST_ID} onRemove={mayRemoveHere && view === "collections" ? () => void removePlaylistRecordingOccurrences(menuTrack) : undefined} onClose={() => { actionTrack = null; actionRow = null; searchTrackMenu = null; }} onNext={() => queueArtistTracks([searchActions?.trackForQueue() ?? menuTrack], "next")} onQueue={() => queueArtistTracks([searchActions?.trackForQueue() ?? menuTrack], "append")} onCheckChapters={searchActions?.checkChapters} onShowRecordingCredits={searchActions?.showRecordingCredits} catalogAlternatives={searchActions?.catalogAlternatives} onPlaylist={() => void addArtistTrack(menuTrack)} albumActionLabel={albumTarget?.kind === "search" ? "Find album" : "Go to album"} onGoToAlbum={albumTarget ? () => void openTrackAlbum(menuTrack) : undefined} onGoToAlbumUnavailable={hostTools && !albumTarget} onFavorite={() => void favorite(menuTrack)} onDownload={() => void openDownloadChooser(menuTrack, undefined, undefined, currentSavedPlaylistContext())} onLocate={menuTrack.localAvailability === "missing" ? () => openPlayerPanel("info", menuTrack) : undefined} onRemoveFileRecord={menuTrack.localAvailability === "missing" ? () => void removeMissingFileRecords(menuTrack) : undefined} onUpgrade={()=>void openDownloadChooser(menuTrack)} onMoreInfo={() => searchMoreInfo(menuTrack,importedAudioCandidate(menuTrack))} onArtist={() => void discoverArtist(menuTrack)} onOpenMpv={mpvAvailable?()=>void openTrackInMpv(menuTrack):undefined} onDetails={() => openPlayerPanel("info", menuTrack)} onAddNote={() => { const entry = view === "collections" && collectionId ? playlistPosition(menuTrack) : null; openNoteEditor({ track: menuTrack, playlistId: entry === null ? null : collectionId, position: entry === null ? null : entry - 1 }); }} onSelect={searchActions ? searchActions.startSelection : () => { if (view === "collections") { localPlaylistSelectionMode = true; const exact = actionRow?.track === menuTrack ? actionRow.index : -1; const at = exact >= 0 ? exact : localOccurrenceRows.findIndex(row => row.track.id === menuTrack.id); if (at >= 0) { toggleLocalOccurrence(at, true); localOccurrenceAnchor = at; } return; } batchSelectionMode = true; if (!checked.includes(menuTrack.id)) checked = [...checked, menuTrack.id]; }} />{/if}
   <NoteEditorHost />
   {#if bookmarksDialogTrack}<TrackBookmarksDialog track={bookmarksDialogTrack} {call} onPlay={bookmark => playTrackBookmark(bookmark)} onSave={savePlayingBookmark} onDelete={deletePlayingBookmark} onClose={() => bookmarksDialogTrack = null} />{/if}
   {#if bookmarkNoteEditor}<BookmarkEditDialog bookmark={bookmarkNoteEditor} focus="note" noteOnly onSave={savePlayingBookmark} onClose={() => bookmarkNoteEditor = null} />{/if}
@@ -14242,10 +14316,10 @@ import { radioMarking } from "./lib/radio-marking.svelte";
   {/if}
   {#if phoneNowPlaying && !phonePanel}<div class="phone-sheet-handle phone-np-handle" inert={npControlsHidden} use:dragToDismiss={{ onDismiss: closePhonePlayer, sheetSelector: ".now-playing-view", onTap: closePhonePlayer }}><button type="button" aria-label="Close Now Playing" onclick={closePhonePlayer}><svg aria-hidden="true" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m6 9 6 6 6-6"/></svg></button></div>{/if}
   {#if phone && pinPage}
-    {@const page = pinPage}
+    {@const pinned = pinPage}
     {@const libraryPage = view === "library" && phoneRoot === "tracks"}
     {@const listPage = view === "collections" || view === "favorites" || libraryPage}
-    <PhoneSheet label="Page options" title={page.label} onClose={() => pinPage = null}>
+    <PhoneSheet label="Page options" title={pinned.label} onClose={() => pinPage = null}>
       {#if webFullscreen.kind !== "none"}
         <div class="sheet-group"><button type="button" class="sheet-row" onclick={runWebFullscreen}><span aria-hidden="true">⤢</span><span>{documentFullscreen ? "Exit full screen" : "Full screen"}</span></button></div>
       {/if}
@@ -14268,7 +14342,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
           {#if view === "radio" || phoneRoot === "radio"}<button type="button" class="sheet-row" onclick={() => { pinPage = null; showAddRadio = true; }}><MenuIcon name="plus" /><span>Add radio station</span></button>{/if}
           {#if view === "collections" && collectionId === DOWNLOADS_PLAYLIST_ID}<button type="button" class="sheet-row" onclick={() => { pinPage = null; openPlayerPanel("downloads"); void refreshJobs(); }}><MenuIcon name="download" /><span>Download activity</span></button>{/if}
           {#if view === "collections" || view === "favorites"}<button type="button" class="sheet-row" onclick={() => { pinPage = null; if (view === "collections") localPlaylistSelectionMode = true; else batchSelectionMode = true; }}><MenuIcon name="select" /><span>Select tracks</span></button>{/if}
-          {#if view !== "directory-browser" && view !== "artist" && view !== "settings" && !searchRelease && view !== "radio" && phoneRoot !== "radio"}<button type="button" class="sheet-row" onclick={() => { pinPage = null; void createNewPlaylist(); }}><MenuIcon name="plus" /><span>New playlist</span></button>{/if}
+          {#if (hostTools || page.browserPlaylists) && view !== "directory-browser" && view !== "artist" && view !== "settings" && !searchRelease && view !== "radio" && phoneRoot !== "radio"}<button type="button" class="sheet-row" onclick={() => { pinPage = null; void createNewPlaylist(); }}><MenuIcon name="plus" /><span>New playlist</span></button>{/if}
           {#if libraryPage}
             {#if hostTools}
             <button type="button" class="sheet-row" onclick={() => { pinPage = null; openPlaylistImport(); }}><MenuIcon name="download" /><span>Import charts or playlists</span></button>
@@ -14513,4 +14587,9 @@ import { radioMarking } from "./lib/radio-marking.svelte";
   @keyframes np-slim-in { from { opacity: 0; } to { opacity: 1; } }
   :global(.app-shell.np-idle:not(.phone)) footer.player:not(:focus-within), :global(.app-shell.np-idle.phone) footer.player, :global(.app-shell.np-idle .phone-np-handle), :global(.app-shell.np-idle .phone-player-tabs) { opacity: 0; transform: translateY(8px); pointer-events: none; }
   footer.player, :global(.phone-np-handle), :global(.phone-player-tabs) { transition: opacity .3s ease, transform .3s ease; }
+  .guest-nothing { padding: 16px; }
+  .playlist-page-rows > .guest-playlist-group, .playlist-page-rows > .guest-playlist-note, .playlist-page-rows > .playlists-page-empty { grid-column: 1 / -1; }
+  .guest-playlist-tools { display: flex; gap: 8px; align-items: center; justify-content: flex-start; padding: 8px 12px; }
+  .guest-playlist-group { margin: 12px 12px 0; font-size: 12px; text-transform: uppercase; letter-spacing: .04em; color: var(--muted); }
+  .guest-playlist-note { margin: 2px 12px 4px; font-size: 12px; color: var(--muted); }
 </style>

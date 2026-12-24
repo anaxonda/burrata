@@ -322,31 +322,6 @@
   ]
  },
  {
-  "name": "guest",
-  "url": "/src/__desk-harness__/guest.html",
-  "steps": [
-   {
-    "wait": 2000
-   }
-  ]
- },
- {
-  "name": "guest-playlists",
-  "url": "/src/__desk-harness__/guest.html",
-  "steps": [
-   {
-    "wait": 1500
-   },
-   {
-    "clickText": [
-     "button,[role=tab]",
-     "Playlists"
-    ],
-    "wait": 1500
-   }
-  ]
- },
- {
   "name": "tracks-select",
   "steps": [
    {

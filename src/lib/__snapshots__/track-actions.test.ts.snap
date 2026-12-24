@@ -202,6 +202,7 @@ exports[`buildActionGroups > snapshot of the full playlist menu 1`] = `
   {
     "entries": [
       "Make editable copy [copy]",
+      "Save to host [plus]",
       "Rename [edit]",
       "Move to folder… [folder]",
     ],

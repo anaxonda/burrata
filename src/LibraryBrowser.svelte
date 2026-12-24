@@ -113,9 +113,12 @@
   }
 
   function showsServerAlbum(entry: LibraryEntity) {
-    return (entry.provider === 'subsonic' || entry.provider === 'jellyfin') && browserState.entitySource !== '__saved__';
+    // A web guest's albums are made of the shared tracks themselves: there is no separate server view to read.
+    return (page?.hostTools ?? true) && (entry.provider === 'subsonic' || entry.provider === 'jellyfin') && browserState.entitySource !== '__saved__';
   }
 
+  // A guest sees a shared library, not copies saved from a catalog.
+  const savedNoun = $derived((page?.hostTools ?? true) ? 'saved track' : 'track');
   function knownSavedCount(entry: LibraryEntity) {
     return listedSavedCounts[entry.id] ?? (
       showsServerAlbum(entry) ? null : entry.trackCount
@@ -130,6 +133,7 @@
 
   function listedAlbumCount(entry: LibraryEntity) {
     const saved = knownSavedCount(entry);
+    if (!(page?.hostTools ?? true)) return countLabel(saved ?? entry.trackCount, 'track');
     if (saved === null) return countLabel(entry.trackCount, 'server track');
     if (entry.totalTracks != null && entry.totalTracks > saved) {
       return `${saved} of ${countLabel(entry.totalTracks, 'track')} saved`;
@@ -620,7 +624,7 @@
     <AlbumDetailView
       {mobileListActions} {mobileBack}
       moreActions={album.explicitlySaved ? removeAlbumAction : undefined}
-      metadata={{ title: album.name, artist: album.artist, year: releaseYear(album.releaseDate), artworkUrl: album.artworkUrl, sourceLabel: providerLabel, sourceUrl: album.sourceUrl, scopeLabel: serverAlbum ? null : album.explicitlySaved ? 'Saved album' : inferredSpotifyFamily && !hasSpotifyAlbumId ? 'Saved tracks · Spotify album identity not linked' : 'Saved tracks from catalog album', trackCountLabel: `${countLabel(album.trackCount, serverAlbum ? 'track' : 'saved track')}${tracks.length < total ? ` · ${tracks.length} of ${total} ${total !== album.trackCount ? 'matching ' : ''}tracks loaded` : albumFilterActive && total !== album.trackCount ? ` · ${total} matching` : ''}${album.totalTracks != null && album.trackCount < album.totalTracks ? ` · ${album.trackCount} of ${countLabel(album.totalTracks, 'catalog track')} saved` : ''}` }}
+      metadata={{ title: album.name, artist: album.artist, year: releaseYear(album.releaseDate), artworkUrl: album.artworkUrl, sourceLabel: providerLabel, sourceUrl: album.sourceUrl, scopeLabel: serverAlbum || !(page?.hostTools ?? true) ? null : album.explicitlySaved ? 'Saved album' : inferredSpotifyFamily && !hasSpotifyAlbumId ? 'Saved tracks · Spotify album identity not linked' : 'Saved tracks from catalog album', trackCountLabel: `${countLabel(album.trackCount, serverAlbum ? 'track' : savedNoun)}${tracks.length < total ? ` · ${tracks.length} of ${total} ${total !== album.trackCount ? 'matching ' : ''}tracks loaded` : albumFilterActive && total !== album.trackCount ? ` · ${total} matching` : ''}${(page?.hostTools ?? true) && album.totalTracks != null && album.trackCount < album.totalTracks ? ` · ${album.trackCount} of ${countLabel(album.totalTracks, 'catalog track')} saved` : ''}` }}
       artworkLookup={serverAlbumArtwork}
       onArtistClick={serverAlbum
         ? albumArtistTrack ? () => onArtist(albumArtistTrack) : undefined
@@ -730,7 +734,7 @@
           <div class="family-versions">
             {#each group.entries as profile (profile.id)}
               {@const label = artistSourceLabel(profile.provider)}
-              {@const trackCount = countLabel(profile.trackCount, profile.provider === 'subsonic' || profile.provider === 'jellyfin' ? 'track' : 'saved track')}
+              {@const trackCount = countLabel(profile.trackCount, profile.provider === 'subsonic' || profile.provider === 'jellyfin' ? 'track' : savedNoun)}
               {@const albumCount = countLabel(profile.albumCount, 'album')}
               <button class="version-choice" aria-label={`Open ${profile.name}, ${label}, ${trackCount}, ${albumCount}`} onclick={() => open(profile)}>
                 <strong>{label}{profile.providerId === '0' ? ' · identity unresolved' : ''}</strong>
@@ -746,7 +750,7 @@
       </div>
     {:else}
       <EntityCard layout={entityLayout} round title={entry.name}
-        meta={`${countLabel(entry.trackCount, entry.provider === 'subsonic' || entry.provider === 'jellyfin' ? 'track' : 'saved track')} · ${countLabel(entry.albumCount, 'album')}`}
+        meta={`${countLabel(entry.trackCount, entry.provider === 'subsonic' || entry.provider === 'jellyfin' ? 'track' : savedNoun)} · ${countLabel(entry.albumCount, 'album')}`}
         detail={[entry.explicitlySaved ? 'Saved artist' : '', artistSourceLabel(entry.provider)].filter(Boolean).join(' · ')}
         sourceBadge={entry.provider && entry.provider !== 'local' ? artistSourceLabel(entry.provider) : ''} onOpen={() => open(entry)}>
         {#snippet art()}<ArtworkImage artworkLookup={entityArtworkLookup(entry)} urls={[entry.artworkUrl]} />{/snippet}

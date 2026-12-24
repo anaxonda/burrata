@@ -40,6 +40,8 @@ export interface GuestSwitches {
 /** The switches a page gates on. Owners and paired devices are not restricted here. */
 export interface Allowed {
   library: Reach;
+  /** The host shares a library (its own or a media server), so there are artist and album pages. */
+  sharedLibrary: boolean;
   search: boolean;
   queue: boolean;
   fullControl: boolean;
@@ -55,6 +57,7 @@ export interface Allowed {
 
 const everything: Allowed = {
   library: "all",
+  sharedLibrary: true,
   search: true,
   queue: true,
   fullControl: true,
@@ -73,12 +76,18 @@ const NOTHING: GuestSwitches = {
   exportPlaylists: false, editPlaylists: { mode: "none" }, saveToDevice: false, downloadOnServer: false,
 };
 
+function libraryReach(access: GuestLibraryAccess): Reach {
+  return access.savedLibrary || access.jellyfin || access.subsonic ? "all" : access.playlists?.mode ?? "none";
+}
+
 export function allowedFrom(me: MyPermissions | null | undefined): Allowed {
   if (!me || me.kind !== "guest") return everything;
   // A guest whose permissions are unknown gets nothing until they load: fail closed.
   const p = me.permissions ?? NOTHING;
   return {
-    library: p.library?.mode ?? "none",
+    // Guests with separate library sources carry their grant there; the old switch is then empty.
+    library: p.libraryAccess ? libraryReach(p.libraryAccess) : p.library?.mode ?? "none",
+    sharedLibrary: p.libraryAccess ? Boolean(p.libraryAccess.savedLibrary || p.libraryAccess.jellyfin || p.libraryAccess.subsonic) : p.library?.mode === "all",
     search: Boolean(p.searchOnline),
     queue: p.playback === "queue" || p.playback === "full",
     fullControl: p.playback === "full",
