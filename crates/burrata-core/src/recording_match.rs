@@ -3755,6 +3755,12 @@ fn prepare_with_primary_credit_override_and_mode(
     lexical_credit_override: bool,
 ) -> PreparedMatchInput {
     let track = &crate::matching::chart_playback_identity(track);
+    let single_title =
+        crate::classical_movement_title::without_repeated_work(&track.title).map(|title| Track {
+            title: title.to_owned(),
+            ..Track::clone(track)
+        });
+    let track = single_title.as_ref().unwrap_or(track);
     crate::match_observation::observe_match(crate::match_observation::MatchPhase::Prepare, || {
         let captured_edition = captured_traxsource_collaboration_edition(track);
         let (request, candidate_evidence) =
@@ -6795,6 +6801,48 @@ pub fn assess_with_scoped_artist_credit_set_variant_and_options(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_work_repeated_before_the_composer_matches_like_the_single_title() {
+        use super::*;
+        let single = "Beethoven: Symphony No. 5 in C Minor, Op. 67: I. Allegro con brio";
+        let track = |title: String| Track {
+            title,
+            artist: "Berliner Philharmoniker".into(),
+            duration_seconds: Some(432.),
+            ..Default::default()
+        };
+        let doubled = format!("Symphony No. 5 in C Minor, Op. 67 : {single}");
+        let action = |track: &Track, title: &str| {
+            let candidate = Candidate {
+                id: "youtube:6cbFlkRu54I".into(),
+                provider: "youtube".into(),
+                title: title.into(),
+                uploader: Some("Berliner Philharmoniker - Topic".into()),
+                duration_seconds: Some(434.),
+                source_metadata: Some(serde_json::json!({
+                    "provider":"youtube", "track":title, "channel":"Berliner Philharmoniker - Topic",
+                    "artists":["Berliner Philharmoniker"], "artistCount":1
+                })),
+                ..Default::default()
+            };
+            assess(
+                track,
+                &candidate,
+                MatchLevel::Balanced,
+                MatchStage::Resolved,
+            )
+            .action
+        };
+        assert_eq!(action(&track(doubled.clone()), single), MatchAction::Accept);
+        for other in [
+            "Beethoven: Symphony No. 5 in C Minor, Op. 67: II. Andante con moto",
+            "Beethoven: Symphony No. 7 in A Major, Op. 92: I. Allegro con brio",
+        ] {
+            assert_ne!(action(&track(doubled.clone()), other), MatchAction::Accept);
+            assert_ne!(action(&track(single.into()), other), MatchAction::Accept);
+        }
+    }
+
     #[test]
     fn captured_nipsey_feature_group_requires_each_actual_performer() {
         use super::*;

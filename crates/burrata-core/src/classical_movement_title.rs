@@ -1403,6 +1403,17 @@ pub fn classical_titles_equivalent_with_composers(
         )
 }
 
+/// Deezer names some classical tracks "Work : Composer: Work: Movement". The
+/// part after the separator is the whole title; the part before only repeats
+/// its work. Anything not repeated word for word is left alone.
+pub fn without_repeated_work(title: &str) -> Option<&str> {
+    let (work, full) = title.split_once(" : ")?;
+    let (composer, rest) = full.split_once(": ")?;
+    let work = work.trim();
+    let movement = rest.strip_prefix(work)?.strip_prefix(": ")?;
+    (!work.is_empty() && !composer.trim().is_empty() && !movement.trim().is_empty()).then_some(full)
+}
+
 /// A trailing "(From …)" / "[from the …]" parent-work annotation.
 static PARENT_WORK: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"(?i)\s*[(\[]\s*from\s+(?:the\s+)?(?<work>[^()\[\]]{1,120})[)\]]\s*$")
@@ -2630,6 +2641,23 @@ mod bwv_movement_title_tests {
     const REQUEST: &str = "J.S. Bach: Brandenburg Concerto No.3 in G, BWV 1048 - 1. (Allegro)";
     const OBSERVED: &str =
         "J.S. Bach: Brandenburg Concerto No. 3 in G Major, BWV 1048: I. [Allegro]";
+
+    #[test]
+    fn drops_only_a_work_repeated_word_for_word() {
+        assert_eq!(
+            without_repeated_work("Symphony No. 5 in C Minor, Op. 67 : Beethoven: Symphony No. 5 in C Minor, Op. 67: I. Allegro con brio"),
+            Some("Beethoven: Symphony No. 5 in C Minor, Op. 67: I. Allegro con brio")
+        );
+        for title in [
+            "Beethoven: Symphony No. 5 in C Minor, Op. 67: I. Allegro con brio",
+            "Symphony No. 6 : Beethoven: Symphony No. 5: I. Allegro con brio",
+            "Symphony No. 5 : Beethoven: Symphony No. 5",
+            "Symphony No. 5 : Symphony No. 5: I. Allegro con brio",
+            "Song : Remix: Other",
+        ] {
+            assert_eq!(without_repeated_work(title), None, "{title}");
+        }
+    }
 
     #[test]
     fn normalizes_only_caption_format_of_the_same_numbered_bwv_movement() {
