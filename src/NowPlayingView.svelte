@@ -34,7 +34,9 @@
   import { LivePhaseClock } from "./lib/tempo-lock";
   import { correctSpin, spinTarget, stepsPerTurn, SPIN_UPDATE_MS, type SpinLock, type SpinState } from "./lib/spin-lock";
   import { touchGestures, type TouchGestureOptions } from "./lib/touch-gestures";
-  let { sample, onOpenDisplay, ambientBackground = true, artworkStyle = "square", playing = false, spinSeconds = 1.8, spinLock = null, backgroundMovement = "drift", sideBySide = false, onNoLyrics, outputDelayMs = 0, playbackIdentity = "", beat = null, recordLabel = "none", onChooseSource, artworkGestures, notesPlaylistId = null, notesPosition = null, notesOccurrenceId = null, musicVideoVersion, fallbackArtworkUrl = null, showFullArtwork = false, stationLogo = false, onShowFullArtworkChange, track, setTrack = track, artworkTrack = setTrack, lyricsTrack = track, contextLookupConfigured = false, contextLookupRevision = 0, absolutePosition = 0, loadLyrics, findLyrics, chooseLyrics, saveLyrics, exportLyrics, translationLanguage, changeTranslationLanguage, syncLyrics, syncScope, translationEnabled = false, translationCredentialPresent = false, translateLyrics, onSeek, nextTrack = null, title, displayArtist, titleMode = "full", onTitleModeChange, artworkUrl, sourceArtworkUrl, detectedArtworkUrl = null, artworkMode = "set", onArtworkModeChange, bottom = 100, context = "Now playing", loadArtist, loadRecording, onRecordingRelease, onClose, onArtist, onArtistRef, onArtistName, onAlbum, onQueue, panelOpen = false, immersive = false, onToggleImmersive, onArtworkTap, onFavorite }: {
+  import { artworkGesturePrefs } from "./lib/artwork-gesture-prefs.svelte";
+  import { createArtworkDoubleTap, type ArtworkTransport, type SkipHint } from "./lib/artwork-double-tap";
+  let { sample, onOpenDisplay, ambientBackground = true, artworkStyle = "square", playing = false, spinSeconds = 1.8, spinLock = null, backgroundMovement = "drift", sideBySide = false, onNoLyrics, outputDelayMs = 0, playbackIdentity = "", beat = null, recordLabel = "none", onChooseSource, artworkGestures, artworkTransport, notesPlaylistId = null, notesPosition = null, notesOccurrenceId = null, musicVideoVersion, fallbackArtworkUrl = null, showFullArtwork = false, stationLogo = false, onShowFullArtworkChange, track, setTrack = track, artworkTrack = setTrack, lyricsTrack = track, contextLookupConfigured = false, contextLookupRevision = 0, absolutePosition = 0, loadLyrics, findLyrics, chooseLyrics, saveLyrics, exportLyrics, translationLanguage, changeTranslationLanguage, syncLyrics, syncScope, translationEnabled = false, translationCredentialPresent = false, translateLyrics, onSeek, nextTrack = null, title, displayArtist, titleMode = "full", onTitleModeChange, artworkUrl, sourceArtworkUrl, detectedArtworkUrl = null, artworkMode = "set", onArtworkModeChange, bottom = 100, context = "Now playing", loadArtist, loadRecording, onRecordingRelease, onClose, onArtist, onArtistRef, onArtistName, onAlbum, onQueue, panelOpen = false, immersive = false, onToggleImmersive, onArtworkTap, onFavorite }: {
     musicVideoVersion?: string;
     /** Blurred cover behind the whole view (false: plain colour). */ ambientBackground?: boolean;
     /** The artwork is a radio station logo (shown on a backdrop sized by its shape). */ stationLogo?: boolean;
@@ -60,6 +62,7 @@
     onChooseSource?: (track: Track) => void;
     onRecordingRelease?: (release:RecordingReleaseInfo, artist:ArtistRef|null) => void; onClose: () => void; onArtist: () => void; onArtistRef?: (artist: ArtistRef) => void; onArtistName?: (name: string) => void;
     artworkGestures?: TouchGestureOptions;
+    /** The player's own transport handlers, for double tap on the artwork. */ artworkTransport?: ArtworkTransport;
     onAlbum?: () => void; onQueue: () => void; panelOpen?: boolean; immersive?: boolean; onToggleImmersive?: () => void; onArtworkTap?: () => void; onFavorite?: () => void;
     /** Saved playlist being viewed and the playing entry's 0-based position in it, when the playing track belongs to it. */
     notesPlaylistId?: string | null; notesPosition?: number | null; notesOccurrenceId?: string | null;
@@ -226,6 +229,23 @@
     };
   });
   let artworkMenu = $state<HTMLDetailsElement>();
+  const doubleTapAction = createArtworkDoubleTap(() => artworkTransport!, () => artworkGesturePrefs);
+  let skipHint = $state<SkipHint | null>(null);
+  let skipHintTimer: ReturnType<typeof setTimeout> | undefined;
+  const doubleTapOn = $derived(Boolean(artworkTransport) && artworkGesturePrefs.doubleTap);
+  const stageGestures = $derived<TouchGestureOptions>({
+    ...artworkGestures,
+    doubleTap: doubleTapOn ? {
+      onSingleTap: onArtworkTap,
+      onDoubleTap: (zone, extra) => {
+        const hint = doubleTapAction(zone, extra);
+        if (!hint) return;
+        skipHint = hint;
+        clearTimeout(skipHintTimer);
+        skipHintTimer = setTimeout(() => skipHint = null, 800);
+      },
+    } : undefined,
+  });
   const playerInset = $derived(Math.max(0, Number.isFinite(bottom) ? bottom : 0));
   const showSetArtwork = $derived(artworkMode !== "detected" || !detectedArtworkUrl);
   const artistText = $derived(displayArtist ?? track.artist);
@@ -244,7 +264,7 @@
     const previous = document.activeElement;
     view.scrollTop = 0;
     view.focus({ preventScroll: true });
-    return () => { if (previous instanceof HTMLElement && previous.isConnected) previous.focus(); };
+    return () => { clearTimeout(skipHintTimer); if (previous instanceof HTMLElement && previous.isConnected) previous.focus(); };
   });
 </script>
 <svelte:window onkeydown={(event) => { if (event.key === "Escape" && !panelOpen && !event.defaultPrevented) { event.preventDefault(); onClose(); } }} />
@@ -262,7 +282,7 @@
     </div>
   {/if}
   {#if ambientBackground}<div class="np-backdrop" aria-hidden="true" use:portal style:--np-drift={`${driftCycle}s`} style:--np-light-op={lightBackdropOpacity(backdropLuma)} style:--np-drift-steps={Math.max(1, Math.round(driftCycle * 8))} class:drifting={driftCycle > 0 && Boolean(backdropBlur)} class:drift-paused={pageHidden || !playing}>{#if backdropUrl}<span class="np-backdrop-crop">{#if backdropBlur}{#if softCover}<i class="np-backdrop-tiny" style:--np-soft={`url(${softCover.dark})`} style:--np-soft-light={`url(${softCover.light})`}></i>{/if}{:else}<img src={backdropUrl} alt="" decoding="async" />{/if}</span>{/if}</div>{/if}
-  <div class="artwork-stage" role="presentation" onclick={() => onArtworkTap?.()} use:touchGestures={artworkGestures ?? { accepts: () => false }}>
+  <div class="artwork-stage" class:double-tap={doubleTapOn} role="presentation" onclick={() => onArtworkTap?.()} use:touchGestures={stageGestures}>
     {#if artworkMode !== "set" && detectedArtworkUrl}
       <img class="artwork-ambient detected-ambient" src={detectedArtworkUrl} alt="" aria-hidden="true" loading="lazy" decoding="async" />
     {/if}
@@ -280,6 +300,7 @@
     </div>
     {#if artworkStyle === "record"}<div class="record-sheen" aria-hidden="true"></div>{/if}
     <div class="np-overlay-slot" data-np-overlay>{#if beat && (beat.pulse !== "off" || beat.ring !== "off")}<BeatViews {sample} {playbackIdentity} {phaseClock} track={beatTrack} positionSec={absolutePosition} {playing} pulse={beat.pulse} ring={beat.ring} latencyMs={beat.latencyMs} live={beat.live} liveAtMs={beat.liveAtMs} coverUrl={backdropUrl} circular={artworkStyle === "record"} reducedMotion={reducedMotion} {pageHidden} />{/if}</div>
+    {#if skipHint}<div class="skip-hint {skipHint.side}" class:still={reducedMotion} role="status">{skipHint.text}</div>{/if}
   </div>
   <div class="content">
     {#if context !== "Now playing" || onTitleModeChange || (detectedArtworkUrl && onArtworkModeChange)}
@@ -434,6 +455,14 @@
     box-shadow: inset 0 0 0 1px rgba(255,255,255,.08); }
   .hero-art.record > :global(.image-frame), .hero-art.record > img.detected-artwork { box-shadow: 0 0 0 2px rgba(0,0,0,.65), 0 0 18px 3px rgba(0,0,0,.75); }
   .np-overlay-slot { position: absolute; inset: 0; z-index: 2; pointer-events: none; }
+  /* Double tap on the artwork: no browser zoom or selection under the two taps. */
+  .artwork-stage.double-tap { touch-action: manipulation; user-select: none; -webkit-user-select: none; -webkit-touch-callout: none; }
+  /* Its hint sits over the tapped third without taking room; its own dark pill reads over any cover. */
+  .skip-hint { position: absolute; top: 50%; z-index: 3; translate: -50% -50%; padding: 10px 16px; border-radius: 999px; background: rgba(8,8,12,.78); box-shadow: 0 0 0 1px rgba(255,255,255,.35); color: #fff; font-size: 17px; font-weight: 650; font-variant-numeric: tabular-nums; white-space: nowrap; pointer-events: none; animation: skip-hint-in .12s ease-out; }
+  .skip-hint.left { left: 16.667%; }
+  .skip-hint.right { left: 83.333%; }
+  .skip-hint.still { animation: none; }
+  @keyframes skip-hint-in { from { opacity: 0; scale: .85; } }
   /* Artwork and lyrics side by side (desktop option): the stage fills the left half, the right half holds the title and the lyrics. */
   @media (min-width: 1100px) {
     .now-playing-view.side-by-side .artwork-stage { position: fixed; left: 0; top: 0; width: 50%; height: var(--stage-height); }
