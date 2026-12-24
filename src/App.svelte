@@ -602,6 +602,7 @@ import { ObservedWaveformCache, prepareObservedWaveformBinding, type PreparedObs
   import { lyricsTiming } from "./lib/lyrics-timing.svelte";
   import type { CurrentTrackLyrics } from "./LyricsPanel.svelte";
   import { guestLyricsChoice, rememberGuestLyrics } from "./lib/guest-lyrics";
+  import { sameRecording } from "./lib/guest-radio";
   import { startAfterBackupHydration } from "./lib/backup-startup-gate";
   import { artistPlaybackTracks } from "./lib/artist-playback";
   import { bandcampReleaseArtist, nativeBandcampArtist, spotifyArtistReleaseCredits } from "./lib/artist-catalog";
@@ -8978,9 +8979,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
     const page = await call<{ results?: { track?: Track | null }[] }>("search_source", {
       query: `${track.title.trim()} ${track.artist.trim()}`, sourceIds: ["youtube-music"], kinds: ["track"], cursor: null,
     });
-    const same = (left: string, right: string) => normalizeArtistLookup(left) === normalizeArtistLookup(right);
-    const match = (page.results ?? []).map(row => row.track).find(found => found && same(found.title, track.title) && same(found.artist, track.artist)
-      && (!track.durationSeconds || !found.durationSeconds || Math.abs(found.durationSeconds - track.durationSeconds) <= 5));
+    const match = sameRecording(track, (page.results ?? []).map(row => row.track));
     return match ? linkedSearchCandidate(match) : undefined;
   }
   async function startSongRadio(track: Track) {
