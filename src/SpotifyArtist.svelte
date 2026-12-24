@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { getScrollTop, onPageScroll, pageScrollOn, setScrollTop } from "./lib/page-scroll";
   import { durationRange } from "./lib/list-filters";
   import { autoPage } from "./lib/auto-page";
   import { currentAlbumIndex } from "./lib/album-playback-edition";
@@ -303,14 +304,16 @@
     const id = artistId, snapshotKey = navigationSnapshotKey, albumTarget = initialAlbumId;
     untrack(() => { if (id && (id !== initializedArtistId || snapshotKey !== initializedSnapshotKey || albumTarget !== initializedAlbumTarget)) void restoreAlbum(id, snapshotKey); });
   });
-  onMount(() => () => onScroll(scrollElement?.scrollTop ?? scrollTop));
+  onMount(() => () =>
+    // In page-scroll mode the document has already moved on to the next page: use the position last seen here.
+    onScroll(scrollElement && !pageScrollOn() ? scrollElement.scrollTop : scrollTop));
   onDestroy(() => {
     if (initializedArtistId && accountScope) saveAlbumSnapshot(initializedArtistId);
     generation++; restoreGeneration++; providerReads.cancelAll(); cancelAlbumActions();
   });
 
   function saveAlbumSnapshot(id: string, key = `album:${id}`) {
-    const snapshot: AlbumSnapshot = { albumPage, albumId: albumPage?.album.id ?? null, tracks, trackCursor, seenTrackCursors: [...seenTrackCursors], sort, sortDirection, minDuration, maxDuration, scroll: scrollElement?.scrollTop ?? scrollTop, loadedTrackCount: tracks.length, needsRefetch: false };
+    const snapshot: AlbumSnapshot = { albumPage, albumId: albumPage?.album.id ?? null, tracks, trackCursor, seenTrackCursors: [...seenTrackCursors], sort, sortDirection, minDuration, maxDuration, scroll: scrollElement ? getScrollTop(scrollElement) : scrollTop, loadedTrackCount: tracks.length, needsRefetch: false };
     if (accountScope) providerNavigationSnapshots.put({ kind: "spotify-artist", key, accountScope, snapshot, rows: tracks.length, stripRows: value => ({ ...value, albumPage: null, tracks: [], trackCursor: null, seenTrackCursors: [], needsRefetch: true }) });
   }
 
@@ -355,12 +358,12 @@
       await openAlbum({ id: albumTarget, title: "", url: `https://open.spotify.com/album/${albumTarget}`, artists: [] }, request);
     }
     if (!isCurrent()) return;
-    await tick(); if (isCurrent() && scrollElement) scrollElement.scrollTop = scrollTop;
+    await tick(); if (isCurrent() && scrollElement) setScrollTop(scrollElement, scrollTop);
   }
   function cancelRestore() { restoreGeneration += 1; generation += 1; providerReads.cancelAll(); busy = false; }
 </script>
 
-<section class="spotify-artist" class:album-view={Boolean(albumPage)} aria-label="Spotify album" bind:this={scrollElement} onscroll={(event) => { scrollTop = (event.currentTarget as HTMLElement).scrollTop; onScroll(scrollTop); }}>
+<section class="spotify-artist" class:album-view={Boolean(albumPage)} aria-label="Spotify album" bind:this={scrollElement} use:onPageScroll={(top) => { scrollTop = top; onScroll(top); }} onscroll={(event) => { scrollTop = (event.currentTarget as HTMLElement).scrollTop; onScroll(scrollTop); }}>
   {#if mobileBack && !albumPage}<div class="mobile-list-prelude">{@render mobileBack()}</div>{/if}
   {#if error}<p class="error" role="alert">{error}</p>{/if}
   {#if albumPage}

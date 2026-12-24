@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { coveredBottom, getScrollTop, flowsInPage, offsetWithin, onPageScroll, pageScrollOn, pageScrollTo, setOffsetWithin, setScrollTop, viewportHeightOf, viewportTopOf } from "./lib/page-scroll";
   import { releaseYear } from "./lib/release-year";
   import EmptyState from "./EmptyState.svelte";
   import PageError from "./PageError.svelte";
@@ -4838,7 +4839,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
       ? `music video version · ${time(seconds)}` : undefined;
   });
   function captureRoute(): Route {
-    return { phoneHome: phone ? phoneHome : undefined, phoneListing: phone ? phoneListing : undefined, radioStationId: view === "radio" ? selectedRadioStationId : undefined, settingsCategory: view === "settings" ? settingsCategory : undefined, settingsHome: view === "settings" ? settingsHome : undefined, libraryBrowser: { ...libraryBrowser }, searchReleaseSnapshotKey:view === "search" && searchRelease ? captureSearchRelease() : null, searchNavigationSnapshotKey:view === "search" && !searchRelease ? searchComponent?.captureNavigationSnapshot(`route-search:${++navigationSnapshotSequence}`) : null, nativeArtistSnapshotKey:view === "artist" && !spotifyArtistId && !spotifyAlbumId ? nativeArtistComponent?.captureNavigationSnapshot(`route-catalog:${++navigationSnapshotSequence}`) : null, spotifyNavigationSnapshotKey:view === "artist" && (spotifyArtistId || spotifyAlbumId) ? spotifyArtistComponent?.captureNavigationSnapshot(`route-artist:${++navigationSnapshotSequence}`) : null, directorySnapshot:view === "directory-browser" ? directoryBrowser?.getSnapshot() : undefined, directoryLocation:directoryLocation ? {...directoryLocation}:null, view, collectionId, provider, genreUrl, query, filter, localFilter, sort, descending, librarySource, searchCategory, searchMode, importId: view === "charts" ? activeBrowserImport?.id : undefined, artistName: activeArtistName, artistRef: activeArtistRef, linkedArtistRefs, artistProviderOnly, artistTrack: activeArtistTrack, artistSection, artistScroll, loadedTrackCount:tracks.length,durationMinimum,durationMaximum,spotifyArtistId, spotifyAlbumId, spotifyArtistSearchFallback, remoteOwner, remotePlaylistUrl, chartId: view === "charts" ? chart?.id : undefined, historyQuery, historyProvider, historyStationId, historyFrom, historyTo, historyOrder, historySortField, historySortDirection, historyMinDuration, historyMaxDuration, historyDownloadAvailability, historyLoadedCount: view === "history" ? historyItems.length : undefined, historyScroll: view === "history" ? historyScroll : undefined, historyFocusedSessionId, focusedPlaylistRowKey, selected, scroll: table?.scrollTop ?? 0 };
+    return { phoneHome: phone ? phoneHome : undefined, phoneListing: phone ? phoneListing : undefined, radioStationId: view === "radio" ? selectedRadioStationId : undefined, settingsCategory: view === "settings" ? settingsCategory : undefined, settingsHome: view === "settings" ? settingsHome : undefined, libraryBrowser: { ...libraryBrowser }, searchReleaseSnapshotKey:view === "search" && searchRelease ? captureSearchRelease() : null, searchNavigationSnapshotKey:view === "search" && !searchRelease ? searchComponent?.captureNavigationSnapshot(`route-search:${++navigationSnapshotSequence}`) : null, nativeArtistSnapshotKey:view === "artist" && !spotifyArtistId && !spotifyAlbumId ? nativeArtistComponent?.captureNavigationSnapshot(`route-catalog:${++navigationSnapshotSequence}`) : null, spotifyNavigationSnapshotKey:view === "artist" && (spotifyArtistId || spotifyAlbumId) ? spotifyArtistComponent?.captureNavigationSnapshot(`route-artist:${++navigationSnapshotSequence}`) : null, directorySnapshot:view === "directory-browser" ? directoryBrowser?.getSnapshot() : undefined, directoryLocation:directoryLocation ? {...directoryLocation}:null, view, collectionId, provider, genreUrl, query, filter, localFilter, sort, descending, librarySource, searchCategory, searchMode, importId: view === "charts" ? activeBrowserImport?.id : undefined, artistName: activeArtistName, artistRef: activeArtistRef, linkedArtistRefs, artistProviderOnly, artistTrack: activeArtistTrack, artistSection, artistScroll, loadedTrackCount:tracks.length,durationMinimum,durationMaximum,spotifyArtistId, spotifyAlbumId, spotifyArtistSearchFallback, remoteOwner, remotePlaylistUrl, chartId: view === "charts" ? chart?.id : undefined, historyQuery, historyProvider, historyStationId, historyFrom, historyTo, historyOrder, historySortField, historySortDirection, historyMinDuration, historyMaxDuration, historyDownloadAvailability, historyLoadedCount: view === "history" ? historyItems.length : undefined, historyScroll: view === "history" ? historyScroll : undefined, historyFocusedSessionId, focusedPlaylistRowKey, selected, scroll: table ? getScrollTop(table) : 0 };
   }
   function rememberRoute(overrides: Partial<Route> = {}) {
     routeRestorationEpoch++; restoringRoute = false; restoringNativeArtistSnapshot = false;
@@ -5047,7 +5048,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
         const target=route.loadedTrackCount??200;
         while(restoreIsCurrent()&&tracks.length<target&&tracks.length<localPageTotal){const before=tracks.length;await loadLocalPage(true);if(!restoreIsCurrent()||tracks.length<=before)break;}
       }
-      requestAnimationFrame(() => { if (restoreIsCurrent() && table) table.scrollTop = route.scroll; });
+      requestAnimationFrame(() => { if (restoreIsCurrent() && table) setScrollTop(table, route.scroll); });
       return true;
     } finally {
       if (restorationEpoch === routeRestorationEpoch) {
@@ -6264,7 +6265,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
   const contextKey = () =>
     `${activeWorkspaceTab}:${view}:${view === "collections" ? collectionId : ""}`;
   function saveViewContext() {
-    contexts.set(activeContext, { tracks, selected, filter, sort, descending, scroll: table?.scrollTop ?? 0 });
+    contexts.set(activeContext, { tracks, selected, filter, sort, descending, scroll: table ? getScrollTop(table) : 0 });
   }
   async function navigate(next: View, recordRoute = true, cacheCurrent = true,
     { waitForSearchSources = true, localRoute }: { waitForSearchSources?: boolean; localRoute?: Route } = {},
@@ -6323,7 +6324,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
     if (next === "settings")
       void refreshToolDependencies();
     requestAnimationFrame(() => {
-      if (request === navigationRequest && view === next && table) table.scrollTop = cached?.scroll ?? 0;
+      if (request === navigationRequest && view === next && table) setScrollTop(table, cached?.scroll ?? 0);
     });
   }
   async function refreshToolDependencies() {
@@ -6387,7 +6388,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
       selectionRequest++;
       clearTimeout(autoTimer);
       scrollTop = 0;
-      if (table) table.scrollTop = 0;
+      if (table) setScrollTop(table, 0);
     });
   }
   async function loadMemberships(t: Track, request: number) {
@@ -6972,9 +6973,9 @@ import { radioMarking } from "./lib/radio-marking.svelte";
     if (!virtualized) {
       const row = table.querySelector<HTMLElement>(".shared-track-list li.selected");
       if (!row) return;
-      const top = table.getBoundingClientRect().top + (playlistHeroVisible ? playlistSearchHeight : 0);
+      const top = viewportTopOf(table) + (playlistHeroVisible ? playlistSearchHeight : 0);
       if (row.getBoundingClientRect().top < top) {
-        table.scrollTop += row.getBoundingClientRect().top - top;
+        setScrollTop(table, getScrollTop(table) + row.getBoundingClientRect().top - top);
       } else {
         row.scrollIntoView({ block: "nearest" });
       }
@@ -6984,10 +6985,10 @@ import { radioMarking } from "./lib/radio-marking.svelte";
     if (index < 0) return;
     const stickyHeight = playlistHeroVisible ? playlistSearchHeight : 0;
     const top = index * rowHeight + (playlistHeroVisible ? playlistIntroHeight + playlistSearchHeight : 0);
-    if (top < table.scrollTop + stickyHeight) table.scrollTop = top - stickyHeight;
-    else if (top + rowHeight > table.scrollTop + table.clientHeight)
-      table.scrollTop = top + rowHeight - table.clientHeight;
-    scrollTop = table.scrollTop;
+    const seen = offsetWithin(table), height = viewportHeightOf(table) - coveredBottom(table);
+    if (top < seen + stickyHeight) setOffsetWithin(table, top - stickyHeight);
+    else if (top + rowHeight > seen + height) setOffsetWithin(table, top + rowHeight - height);
+    scrollTop = offsetWithin(table);
   }
   async function refreshCollections() { collections = await call<Collection[]>("list_collections"); }
   async function refreshPlaylistOrganization() {
@@ -10574,7 +10575,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
       filter,
       sort,
       descending,
-      scroll: table?.scrollTop ?? 0,
+      scroll: table ? getScrollTop(table) : 0,
     });
     selectionRequest++; clearTimeout(autoTimer);
     view = "charts"; activeContext = contextKey(); chart = loaded; tracks = loaded.tracks; selected = null;
@@ -12232,6 +12233,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
       phoneHome = true;
     }
     if (mainElement) mainElement.scrollTop = 0;
+    if (pageScrollOn()) pageScrollTo(0);
   }
   async function selectPhoneTab(tab: string) {
     if (tab === "library") { openPhoneLibraryHome(); return; }
@@ -12412,6 +12414,11 @@ import { radioMarking } from "./lib/radio-marking.svelte";
     if (mainElement.scrollTop !== 0) mainElement.scrollTop = 0;
   });
   const remotePlaylistOpen = $derived(view === "source-browser" && Boolean(remotePlaylistUrl));
+  // Page-scroll mode has one scroll position for every page: a new page starts at its top, and a page that restores a
+  // position (Back, a tab's stack) does so after this.
+  const pageIdentity = $derived(JSON.stringify([view, collectionId, phoneHome, phoneListing, settingsHome, settingsCategory, spotifyArtistId, spotifyAlbumId,
+    view === "artist" ? activeArtistName : "", Boolean(searchRelease), remotePlaylistUrl, directoryLocation?.relativePath, libraryBrowser.tab, libraryBrowser.entity]));
+  $effect.pre(() => { pageIdentity; untrack(() => { if (pageScrollOn()) pageScrollTo(0); }); });
   /** A sub-page with no history behind it (pasted link, restored session): Back goes to its tab's first page, never nowhere. */
   const orphanSubPage = $derived(phone && backRoutes.length === 0 && (Boolean(searchRelease) || view === "artist"));
   const canPageBack = $derived(backRoutes.length > 0 || remotePlaylistOpen || orphanSubPage ||
@@ -13715,7 +13722,8 @@ import { radioMarking } from "./lib/radio-marking.svelte";
           <div
             class="track-scroll desktop-track-list"
             bind:this={table}
-            bind:clientHeight={viewportHeight}
+            bind:clientHeight={() => viewportHeight, (height) => { viewportHeight = table && flowsInPage(table) ? window.innerHeight : height; }}
+            use:onPageScroll={() => { if (table) { scrollTop = offsetWithin(table); viewportHeight = window.innerHeight; } }}
             onscroll={(e) => (scrollTop = e.currentTarget.scrollTop)}
           >
             {#if playlistHeroVisible && phone}

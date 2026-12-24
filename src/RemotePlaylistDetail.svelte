@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { getScrollTop, onPageScroll, setScrollTop } from "./lib/page-scroll";
   import { durationRange } from "./lib/list-filters";
   import ListHeader from "./ListHeader.svelte";
   import { heroRow } from "./lib/hero-row";
@@ -145,7 +146,7 @@
   });
 
   function saveSnapshot(key: string) {
-    const snapshot: DetailSnapshot = { page, tracks, cursor, seenCursors: [...seenCursors], filter, sort, sortDirection, minDuration, maxDuration, scroll: scrollElement?.scrollTop ?? scrollTop, loadedCount: tracks.length, needsRefetch: false };
+    const snapshot: DetailSnapshot = { page, tracks, cursor, seenCursors: [...seenCursors], filter, sort, sortDirection, minDuration, maxDuration, scroll: scrollElement ? getScrollTop(scrollElement) : scrollTop, loadedCount: tracks.length, needsRefetch: false };
     if (accountScope) providerNavigationSnapshots.put({ kind: "playlist-detail", key, accountScope, snapshot, rows: tracks.length, stripRows: value => ({ ...value, page: null, tracks: [], cursor: null, seenCursors: [], needsRefetch: true }) });
   }
 
@@ -178,7 +179,7 @@
       if (!isCurrent()) return;
       await tick();
       if (!isCurrent()) return;
-      requestAnimationFrame(() => { if (isCurrent() && scrollElement) scrollElement.scrollTop = scrollTop; });
+      requestAnimationFrame(() => { if (isCurrent() && scrollElement) setScrollTop(scrollElement, scrollTop); });
       return;
     }
     page = null; tracks = []; cursor = null; loading = false; loadingMore = false;
@@ -345,7 +346,7 @@
   }
 </script>
 
-<section class="remote-playlist-detail" aria-labelledby="remote-playlist-detail-title" bind:this={scrollElement} onscroll={(event) => { scrollTop = (event.currentTarget as HTMLElement).scrollTop; }}>
+<section class="remote-playlist-detail" aria-labelledby="remote-playlist-detail-title" bind:this={scrollElement} use:onPageScroll={(top) => { scrollTop = top; }} onscroll={(event) => { scrollTop = (event.currentTarget as HTMLElement).scrollTop; }}>
   <header class="remote-detail-header playlist-header">
     {#if mobileBack}<div class="hero-back">{@render mobileBack()}</div>{/if}
     {#if showBack}<button class="remote-detail-back" onclick={() => { cancelRestore(); onBack(); }}>← Back to playlists</button>{/if}

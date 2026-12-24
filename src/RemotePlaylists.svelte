@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { getScrollTop, onPageScroll, setScrollTop } from "./lib/page-scroll";
   import Tabs from "./Tabs.svelte";
   import { onDestroy, onMount, tick } from "svelte";
   import { ProviderReadCancellation } from "./lib/provider-read-cancellation";
@@ -128,13 +129,13 @@
   onMount(() => { provider = initialProvider; void restoreOrBrowse(); });
   onDestroy(() => {
     destroyed = true; profileSearchRequest += 1; providerReads.cancelAll(); finishPollWait?.();
-    const snapshot: PlaylistsSnapshot = { provider, sourceMode, profileUrl, directUrl, playlistUrls, query, searchKind, items, cursor, selected, seenCursors: [...seenBrowseCursors], currentBrowseComplete, pageNote, snapshotConsistency, scroll: scrollElement?.scrollTop ?? scrollTop, loadedCount: items.length, needsRefetch: false, channelTab };
+    const snapshot: PlaylistsSnapshot = { provider, sourceMode, profileUrl, directUrl, playlistUrls, query, searchKind, items, cursor, selected, seenCursors: [...seenBrowseCursors], currentBrowseComplete, pageNote, snapshotConsistency, scroll: scrollElement ? getScrollTop(scrollElement) : scrollTop, loadedCount: items.length, needsRefetch: false, channelTab };
     if (accountScope) providerNavigationSnapshots.put({ kind: "playlists", key: playlistSnapshotKey(snapshot), accountScope, snapshot, rows: items.length, stripRows: value => ({ ...value, items: [], cursor: null, selected: [], needsRefetch: true }) });
     const owner = initialProvider === "youtube" ? youtubeChannelOwner(initialOwner) : null;
     if (owner && youtubeChannelOwner(profileUrl) === owner && channelPage) {
       const snapshot: ChannelSnapshot = {
         page: channelPage, tab: channelTab, cursor: channelCursor, seenCursors: [...channelSeenCursors],
-        scroll: scrollElement?.scrollTop ?? scrollTop,
+        scroll: scrollElement ? getScrollTop(scrollElement) : scrollTop,
         needsRefetch: !channelPage.complete && !channelCursor,
       };
       providerNavigationSnapshots.put({
@@ -201,7 +202,7 @@
       if (!restoreStillCurrent()) return;
       await tick();
       if (!restoreStillCurrent()) return;
-      requestAnimationFrame(() => { if (restoreStillCurrent() && scrollElement) scrollElement.scrollTop = scrollTop; });
+      requestAnimationFrame(() => { if (restoreStillCurrent() && scrollElement) setScrollTop(scrollElement, scrollTop); });
       return;
     }
     if (initialOwner.trim()) {
@@ -641,7 +642,7 @@
   }
 </script>
 
-<section class="remote-playlists" aria-label={provider === "youtube" && initialOwner.trim() ? "YouTube channel" : provider === "spotify" ? "Spotify playlists" : "YouTube playlists"} bind:this={scrollElement} onscroll={(event) => { scrollTop = (event.currentTarget as HTMLElement).scrollTop; }}>
+<section class="remote-playlists" aria-label={provider === "youtube" && initialOwner.trim() ? "YouTube channel" : provider === "spotify" ? "Spotify playlists" : "YouTube playlists"} bind:this={scrollElement} use:onPageScroll={(top) => { scrollTop = top; }} onscroll={(event) => { scrollTop = (event.currentTarget as HTMLElement).scrollTop; }}>
   {#if pinnedProfile}
     {@const channelUrl = provider === "youtube" ? safeYoutubeChannelUrl(profileUrl) : null}
     <header class="remote-profile-heading"><div><span>{provider === "youtube" ? "YouTube channel" : "Public playlists by"}</span><strong title={profileUrl}>{provider === "youtube" ? channelPage?.title || profileUrl : profileUrl}</strong></div>{#if channelUrl}<a class="remote-open-channel" href={channelUrl} target="_blank" rel="noreferrer">Open channel in YouTube ↗︎</a>{/if}<button disabled={loading || channelLoading || selectingAll || importing} onclick={() => channelTab === "videos" && provider === "youtube" ? void browseYoutubeChannelVideos(true) : void browse()}>{channelTab === "videos" && provider === "youtube" ? "Refresh videos" : "Refresh"}</button></header>

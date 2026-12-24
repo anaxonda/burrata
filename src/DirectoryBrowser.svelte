@@ -8,6 +8,7 @@
 </script>
 
 <script lang="ts">
+  import { getScrollTop, setScrollTop } from "./lib/page-scroll";
   import { durationRange } from "./lib/list-filters";
   import CollectionActions from "./CollectionActions.svelte";
   import ListStatusLine from "./ListStatusLine.svelte";
@@ -150,8 +151,13 @@
       location: selectedRootId ? { rootId: selectedRootId, relativePath: selectedRelativePath } : null,
       query, sortField, sortDirection, durationMinimum, durationMaximum,
       loadedCount: pendingFilter ? 0 : page?.files.length ?? 0,
-      scrollTop: pendingFilter ? 0 : document.querySelector<HTMLElement>(".directory-browser .phone-folder-scroll, .directory-browser .track-list-viewport")?.scrollTop ?? 0,
+      scrollTop: pendingFilter ? 0 : currentScrollTop(),
     };
+  }
+
+  function currentScrollTop() {
+    const viewport = document.querySelector<HTMLElement>(".directory-browser .phone-folder-scroll, .directory-browser .track-list-viewport");
+    return viewport ? getScrollTop(viewport) : 0;
   }
 
   export async function restoreSnapshot(snapshot: DirectoryBrowserSnapshot) {
@@ -181,7 +187,7 @@
     requestAnimationFrame(() => {
       if (!isCurrent()) return;
       const viewport = document.querySelector<HTMLElement>(".directory-browser .phone-folder-scroll, .directory-browser .track-list-viewport");
-      if (viewport) viewport.scrollTop = snapshot.scrollTop;
+      if (viewport) setScrollTop(viewport, snapshot.scrollTop);
     });
   }
 

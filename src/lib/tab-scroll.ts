@@ -1,3 +1,5 @@
+import { pageScrollOn, pageScrollTo, pageTop } from "./page-scroll";
+
 /** Track scroll owners, not every row in a page. Capture also sees non-bubbling
  * nested scroll events. Weak references never keep an unmounted page alive. */
 export function trackTabScroll(root: HTMLElement) {
@@ -32,7 +34,10 @@ export function trackTabScroll(root: HTMLElement) {
       const candidates = [root, ...Array.from(owners, reference => reference.deref()).filter((element): element is HTMLElement => Boolean(element))];
       const scrolled = candidates.filter(element => element.scrollTop > 0 && element.scrollHeight > element.clientHeight);
       for (const element of scrolled) element.scrollTo({ top: 0, behavior: "smooth" });
-      return scrolled.length > 0;
+      // In page-scroll mode the page itself is what has scrolled.
+      const page = pageScrollOn() && pageTop() > 0;
+      if (page) pageScrollTo(0, window.matchMedia?.("(prefers-reduced-motion: reduce)").matches ? "instant" : "smooth");
+      return page || scrolled.length > 0;
     },
     destroy() {
       root.removeEventListener("scroll", onScroll, true);

@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { setScrollTop } from "./lib/page-scroll";
   import { isPhone } from "./lib/phone.svelte";
   const phone = $derived(isPhone());
   let toolsOpen = $state(false);
@@ -16,7 +17,7 @@
     toolsOpen = !toolsOpen;
     if (!toolsOpen) return;
     const album = (event.currentTarget as HTMLElement).closest(".album-detail");
-    if (album?.classList.contains("owns-scroll")) album.scrollTop = 0;
+    if (album?.classList.contains("owns-scroll")) setScrollTop(album as HTMLElement, 0);
     else album?.scrollIntoView({ block: "start" });
   }
   import type { ArtistReleaseRef } from "./lib/artist-types";

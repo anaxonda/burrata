@@ -1,4 +1,6 @@
 import { keepDocumentAtTop } from "./lib/viewport-reset";
+import { installPageScroll } from "./lib/page-scroll";
+import { inAndroidApp } from "./lib/android-app";
 import { mount } from "svelte";
 import { call, capabilities, desktop } from "./lib/api";
 
@@ -20,6 +22,7 @@ import "./player.css";
 import "./dropdown.css";
 import "./phone-layout.css";
 import "./np-layout.css";
+import "./page-scroll.css";
 startupMark("main.start");
 // Chrome fires its install event early; hold it until the person opens Settings (browser mode only shows it).
 sharedInstallPrompt();
@@ -35,6 +38,9 @@ const PAIRED_HINT_KEY = "burrata.web.paired";
 let appModule: Promise<typeof import("./App.svelte")> | undefined;
 /** One shared import of the app shell, so an early prefetch and the real start use the same request. */
 const loadApp = () => (appModule ??= import("./App.svelte"));
+
+/** A web browser on a phone scrolls the page itself; the desktop and Android apps never do. */
+const startPageScroll = () => { if (!tauriApp() && !inAndroidApp()) installPageScroll(); };
 
 /** Browser mode: HTTP transport, pairing screen until the cookie session exists. */
 async function startWeb(): Promise<boolean> {
@@ -91,6 +97,7 @@ async function startWeb(): Promise<boolean> {
     // A party guest sees the party view (search, queue, add, vote), not the full app.
     http.setGuest(true);
     const { default: PartyGuest } = await import("./PartyGuest.svelte");
+    startPageScroll();
     mount(PartyGuest, { target, props: { name: session.displayName ?? "" } });
     return false;
   }
@@ -203,6 +210,7 @@ async function start() {
     }
   }
   installNativeDropdowns(document.body);
+  startPageScroll();
   keepDocumentAtTop();
   startupMark("app.mount.begin");
   mount(App, { target, props: { startupWarning, startupBackupReads } });

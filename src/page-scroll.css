@@ -1,0 +1,92 @@
+/*
+ * Page scrolling (phone layout in a web browser only; lib/page-scroll.ts puts `page-scroll` on <html>). The document
+ * scrolls, so Safari can put its bars away: page containers become ordinary blocks, the tab bar and mini player stay
+ * fixed at the bottom, and overlays keep their own scrolling while the page behind them is locked.
+ * The desktop layout, the desktop app and the Android app never have the class.
+ */
+html.page-scroll {
+  --page-bottom: calc(56px + var(--sai-bottom) + 56px);
+  height: auto;
+  min-height: 100%;
+  overflow-x: clip;
+  overflow-y: visible;
+  overscroll-behavior-y: none;
+  scroll-padding-block: calc(var(--sai-top) + 56px) var(--page-bottom);
+}
+html.page-scroll body { height: auto; min-height: 100%; overflow: visible; overscroll-behavior-y: none; }
+html.page-scroll #app { height: auto; min-height: 100dvh; overflow: visible; }
+/* An overlay is open: the page stays where it was (the offset is set inline) and cannot move behind it. */
+html.page-scroll.page-locked body { position: fixed; left: 0; right: 0; width: 100%; overflow: hidden; }
+html.page-scroll :is(dialog, dialog *) { overscroll-behavior: contain; }
+
+/* ---- The app shell grows with its page ------------------------------------------------------------------------- */
+html.page-scroll .app-shell.phone {
+  position: relative; inset: auto; display: flex; flex-direction: column;
+  height: auto; min-height: 100dvh; min-width: 0;
+  padding-bottom: var(--page-bottom);
+  /* A clipping or bounce-containing box here would swallow the swipe that should scroll the page. */
+  overflow: visible; overscroll-behavior: auto;
+}
+/* `clip`, not `hidden`: it cuts a too-wide line without becoming a scroll container (sticky bars and swipes still work). */
+html.page-scroll .app-shell.phone > main { flex: 1 0 auto; min-height: 0; overflow-x: clip; overflow-y: visible; }
+html.page-scroll .app-shell.phone > .phone-tabs {
+  position: fixed; left: 0; right: 0; bottom: 0;
+  padding-left: var(--sai-left); padding-right: var(--sai-right);
+}
+html.page-scroll .app-shell.phone:not(.phone-np) > footer.player {
+  position: fixed; left: 0; right: 0; bottom: var(--phone-tabs-height);
+  padding-left: calc(4px + var(--sai-left)); padding-right: calc(8px + var(--sai-right));
+  background: var(--surface);
+}
+/* Content scrolls under the status bar (installed or in landscape): keep it covered. */
+html.page-scroll .app-shell.phone:not(.phone-np)::before {
+  content: ""; position: fixed; z-index: 40; top: 0; left: 0; right: 0; height: var(--sai-top); background: var(--base);
+}
+
+/* Short landscape: the tab bar is a rail on the left (phone-layout.css), so only the mini player covers the bottom. */
+@media (orientation: landscape) and (max-height: PHONE_SHORT_MAX_HEIGHT) {
+  html.page-scroll { --page-bottom: calc(48px + var(--sai-bottom)); }
+  html.page-scroll .app-shell.phone:not(.phone-np) { padding-left: calc(64px + var(--sai-left)); }
+  html.page-scroll .app-shell.phone:not(.phone-np) > .phone-tabs {
+    top: 0; bottom: 0; right: auto; width: calc(64px + var(--sai-left)); padding: var(--sai-top) 0 var(--sai-bottom) var(--sai-left);
+    overscroll-behavior: contain;
+  }
+  html.page-scroll .app-shell.phone:not(.phone-np) > footer.player {
+    bottom: 0; left: calc(64px + var(--sai-left)); box-sizing: content-box; padding-left: 4px; padding-bottom: var(--sai-bottom);
+  }
+  html.page-scroll .app-shell.phone:not(.phone-np) .player-panel-host { bottom: calc(48px + var(--sai-bottom)); }
+}
+
+/* ---- Page containers stop scrolling by themselves -------------------------------------------------------------- */
+html.page-scroll .app-shell.phone > main :is(
+  .track-scroll, .library-browser, .artist-page-host, .artist-page, .search-panel, .search-content, .remote-playlists,
+  .remote-playlist-detail, .spotify-artist, .radio-page, .history-page, .album-search, .release-view, .settings,
+  .settings-layout, .track-area, .phone-page-list, .phone-library-home, .phone-folder-scroll, .directory-browser,
+  .directory-browser .track-list-viewport, div:has(> .directory-browser)) {
+  flex: 0 0 auto; height: auto; max-height: none; min-height: 0; overflow: visible; overscroll-behavior: auto;
+}
+html.page-scroll .app-shell.phone > main:has(> .history-page) { overflow-x: clip; overflow-y: visible; }
+
+/* ---- Sticky bars stop below the status bar ---------------------------------------------------------------------- */
+html.page-scroll .app-shell.phone > main :is(.sticky-bar, .sticky-toolbar) { top: calc(var(--sai-top) - var(--sticky-bleed, 0px)); }
+html.page-scroll .app-shell.phone > main .search-content .results-text-filter.sticky-toolbar { top: calc(var(--sai-top) + var(--search-form-height, 0px)); }
+
+html.page-scroll .app-shell.phone > main :is(.list-header:not(.compact, .docked), .phone-letter-head) { top: var(--sai-top); }
+/* Bars that stick to the bottom of a list stop above the fixed mini player and tab bar. */
+html.page-scroll .app-shell.phone > main :is(.playlist-selection-actions, .selection-host:has(> .compact), .phone-selection-bar, .remote-import-footer, .party-panel .actions) {
+  bottom: var(--page-bottom);
+}
+
+/* ---- The party guest page's lists ------------------------------------------------------------------------------- */
+html.page-scroll .party-guest:not([data-tab="now"]) {
+  position: relative; inset: auto; min-height: 100dvh; padding-bottom: var(--party-bottom, 120px);
+}
+html.page-scroll .party-guest:not([data-tab="now"]) .panes { flex: 1 0 auto; }
+html.page-scroll .party-guest:not([data-tab="now"]) .pane { flex: 0 0 auto; overflow: visible; }
+html.page-scroll .party-guest:not([data-tab="now"]) :is(.search-panel, .search-content) { flex: 0 0 auto; height: auto; min-height: 0; overflow: visible; }
+html.page-scroll .party-guest:not([data-tab="now"]) .bottom {
+  display: block; position: fixed; z-index: 56; left: 0; right: 0; bottom: 0; max-width: 32rem; margin: 0 auto; background: var(--base);
+}
+@media (max-height: 500px) {
+  html.page-scroll .party-guest:not([data-tab="now"]) .bottom { max-width: 56rem; }
+}

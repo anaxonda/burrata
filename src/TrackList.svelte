@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { flowsInPage, getScrollTop, offsetWithin, setOffsetWithin, setScrollTop, shown, viewportHeightOf, viewportTopOf } from "./lib/page-scroll";
   import { webDevice } from "./lib/web-device.svelte";
   import { readableTitle } from "./lib/track-title-display";
   import MenuIcon from "./MenuIcon.svelte";
@@ -411,26 +412,25 @@
   function listContentTop(container: HTMLElement) {
     if (!scrollElement) return 0;
     const listRect = scrollElement.getBoundingClientRect();
-    const containerRect = container.getBoundingClientRect();
-    return listRect.top - containerRect.top + container.scrollTop;
+    return listRect.top - viewportTopOf(container) + getScrollTop(container);
   }
   function updateViewport(event: Event) {
     updateViewportDimensions();
     if (scrollContainer) return;
     const viewport = event.currentTarget as HTMLDivElement;
-    onScroll?.(viewport.scrollTop);
+    onScroll?.(getScrollTop(viewport));
   }
   function updateViewportDimensions() {
     if (!scrollElement) return;
     const toolbarHeight = 0; // the selection bar floats at the bottom of the list, below the rows
     if (scrollContainer) {
-      const listScrollTop = Math.max(0, scrollContainer.scrollTop - listContentTop(scrollContainer));
+      const listScrollTop = Math.max(0, getScrollTop(scrollContainer) - listContentTop(scrollContainer));
       scrollTop = Math.max(0, listScrollTop - toolbarHeight);
-      viewportHeight = Math.max(1, (scrollContainer.clientHeight || 560) - toolbarHeight);
+      viewportHeight = Math.max(1, (viewportHeightOf(scrollContainer) || 560) - toolbarHeight);
       return;
     }
-    scrollTop = Math.max(0, scrollElement.scrollTop - toolbarHeight);
-    viewportHeight = Math.max(1, (scrollElement.clientHeight || 560) - toolbarHeight);
+    scrollTop = Math.max(0, offsetWithin(scrollElement) - toolbarHeight);
+    viewportHeight = Math.max(1, (viewportHeightOf(scrollElement) || 560) - toolbarHeight);
   }
   // On a phone the whole row is one play target: the artist and album names are plain text (Open artist and
   // Go to album live in the row's actions menu), so a tap beside the title can never open another page.
@@ -476,11 +476,12 @@
     if (!container) return;
     const onExternalScroll = () => {
       updateViewportDimensions();
-      onScroll?.(container.scrollTop);
+      onScroll?.(getScrollTop(container));
     };
     container.addEventListener("scroll", onExternalScroll, { passive: true });
+    window.addEventListener("scroll", onExternalScroll, { passive: true });
     updateViewportDimensions();
-    return () => container.removeEventListener("scroll", onExternalScroll);
+    return () => { container.removeEventListener("scroll", onExternalScroll); window.removeEventListener("scroll", onExternalScroll); };
   });
   $effect(() => {
     if (!scrollElement) return;
@@ -492,18 +493,26 @@
     if (scrollContainer) observer.observe(scrollContainer);
     return () => observer.disconnect();
   });
+  // In page-scroll mode a list without an outer scroller is moved by the document: follow it.
+  $effect(() => {
+    const list = scrollElement;
+    if (!list || scrollContainer) return;
+    const follow = () => { if (flowsInPage(list) && shown(list)) { updateViewportDimensions(); onScroll?.(getScrollTop(list)); } };
+    window.addEventListener("scroll", follow, { passive: true });
+    return () => window.removeEventListener("scroll", follow);
+  });
   $effect(() => {
     if (initialScroll === undefined) return;
     const target = initialScroll;
     if (scrollContainer) {
-      if (scrollContainer.scrollTop !== target) {
-        scrollContainer.scrollTop = target;
+      if (getScrollTop(scrollContainer) !== target) {
+        setScrollTop(scrollContainer, target);
         updateViewportDimensions();
       }
       return;
     }
-    if (scrollElement && scrollElement.scrollTop !== target) {
-      scrollElement.scrollTop = target;
+    if (scrollElement && getScrollTop(scrollElement) !== target) {
+      setScrollTop(scrollElement, target);
       updateViewportDimensions();
     }
   });
@@ -516,8 +525,8 @@
       const target = Math.max(0, (selectionToolbar?.offsetHeight ?? 0) + index * rowHeight - rowHeight * 2);
       if (scrollContainer) {
         const next = listContentTop(scrollContainer) + target;
-        if (scrollContainer.scrollTop !== next) scrollContainer.scrollTop = next;
-      } else if (scrollElement.scrollTop !== target) scrollElement.scrollTop = target;
+        if (getScrollTop(scrollContainer) !== next) setScrollTop(scrollContainer, next);
+      } else if (offsetWithin(scrollElement) !== target) setOffsetWithin(scrollElement, target);
       updateViewportDimensions();
     }
     requestAnimationFrame(() => {

@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { onPageScroll, setOffsetWithin, setScrollTop } from "./lib/page-scroll";
   import { heroRow } from './lib/hero-row';
   import { releaseYear } from "./lib/release-year";
   import EmptyState from "./EmptyState.svelte";
@@ -245,7 +246,7 @@
   const letterList = $derived(letterSections.map(section => section.letter));
   function jumpToLetter(letter: string) {
     const target = [...(scrollElement?.querySelectorAll<HTMLElement>('[data-letter]') ?? [])].find(el => el.dataset.letter === letter);
-    if (target && scrollElement) scrollElement.scrollTop = target.offsetTop - scrollElement.offsetTop;
+    if (target && scrollElement) setOffsetWithin(scrollElement, target.offsetTop - scrollElement.offsetTop);
   }
   const albumSecondary = (edition: LibraryEntity) => phone && entityLayout === 'list' ? [edition.artist, releaseYear(edition.releaseDate)].filter(Boolean).join(' · ') : edition.artist;
   function entityArtworkLookup(entry: LibraryEntity): ArtworkLookup | undefined {
@@ -376,7 +377,7 @@
       if (!isCurrent()) return;
       items = nextItems; tracks = nextTracks; total = nextTotal;
       await tick();
-      if (!append && isCurrent() && scrollElement) scrollElement.scrollTop = snapshot.scroll;
+      if (!append && isCurrent() && scrollElement) setScrollTop(scrollElement, snapshot.scroll);
     } catch (reason) { if (isCurrent()) error = reason instanceof Error ? reason.message : String(reason); }
     finally { if (isCurrent()) loading = false; }
   }
@@ -525,7 +526,7 @@
         const snapshot = { ...browserState };
         const typed = lastLoadedQuery !== null && snapshot.query !== lastLoadedQuery && snapshot.query.trim() !== '';
         lastLoadedQuery = snapshot.query;
-        if (snapshot.scroll === 0 && scrollElement) scrollElement.scrollTop = 0;
+        if (snapshot.scroll === 0 && scrollElement) setScrollTop(scrollElement, 0);
         if (typed && import.meta.env.MODE !== 'test') {
           items = []; tracks = []; total = 0; loading = true; error = '';
           timer = setTimeout(() => {
@@ -559,7 +560,7 @@
   }
 </script>
 
-<section class="library-browser" aria-label="Saved library" bind:this={scrollElement} onscroll={() => onStateChange({ ...browserState, scroll: scrollElement.scrollTop })}>
+<section class="library-browser" aria-label="Saved library" bind:this={scrollElement} use:onPageScroll={(top) => onStateChange({ ...browserState, scroll: top })} onscroll={() => onStateChange({ ...browserState, scroll: scrollElement.scrollTop })}>
   {#if notesView}
     <LibraryNotes query={browserState.query} onQuery={query => change({ query })} {mobileListActions} />
   {:else if bookmarksView}
@@ -567,7 +568,7 @@
   {:else if worksView}
     <LibraryComposers {call} {browserState} {libraryServers} {showCatalogProviderFilter} {onOpenComposerArtist} {mobileListActions} {mobileBack} onStateChange={onStateChange}
       onQueueRecordings={onQueue} onDownloadTracks={items => onDownloadAlbum?.(items)}
-      onNavigate={next => { scrollElement.scrollTop = 0; onNavigate(next); }}
+      onNavigate={next => { setScrollTop(scrollElement, 0); onNavigate(next); }}
       trackActions={{ onPlay, onDownload, onFavorite, onPlaylist, onArtist, onAlbum, onContext, onAddSelectedToPlaylist, onQueue: track => onQueue([track], 'append'),
         onNext: track => onQueue([track], 'next'), playingTrack, bufferingTrack, bufferingTrackId, playbackFailed, paused, showProviderCounts }} />
   {:else}
