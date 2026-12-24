@@ -475,8 +475,9 @@ async fn guests_read_but_cannot_change_the_server() {
         .unwrap();
     assert_eq!(session["role"], "guest");
 
-    let (_, ok) = w.call(&cookie, "library_stats", json!({})).await;
-    assert_eq!(ok["isError"], false);
+    // Nothing is shared yet: the host's own counts are not a guest's to read.
+    let (_, refused) = w.call(&cookie, "library_stats", json!({})).await;
+    assert_eq!(refused["isError"], true);
     for (tool, arguments) in [
         ("create_playlist", json!({"name":"x"})),
         ("play_tracks", json!({"trackIds":["a"]})),
@@ -647,7 +648,7 @@ async fn guest_cli_opens_keeps_and_explicitly_closes_the_network_wide_window() {
 #[tokio::test(flavor = "multi_thread")]
 async fn artwork_route_serves_only_cached_files_to_readers() {
     let w = web(true, false).await;
-    let cookie = w.pair("guest", json!({})).await;
+    let cookie = w.pair("owner", json!({"tier": "read"})).await;
     let key = "https://img.example/cover.jpg";
     let bytes = b"\x89PNG\r\n\x1a\nfake".to_vec();
     let hash: String = Sha256::digest(&bytes)
@@ -722,17 +723,26 @@ async fn artwork_route_serves_only_cached_files_to_readers() {
             .unwrap();
         assert_eq!(response.status(), 404, "{key}");
     }
-    // A guest (read tier) cannot make the daemon fetch a URL; the same key is
-    // simply "not cached", also through a signed link.
+    // A read-tier device cannot make the daemon fetch a URL; the same key is
+    // simply "not cached". A guest may not ask by key at all, cached or not.
     let guest = w.pair("guest", json!({})).await;
     let uncached = "http://127.0.0.1:9/never.png";
     let response = w
         .req(Method::GET, &url(uncached))
-        .header(header::COOKIE, &guest)
+        .header(header::COOKIE, &cookie)
         .send()
         .await
         .unwrap();
     assert_eq!(response.status(), 404);
+    for key in [uncached, key] {
+        let response = w
+            .req(Method::GET, &url(key))
+            .header(header::COOKIE, &guest)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(response.status(), 403, "{key}");
+    }
     // Loopback discovery tokens work as readers too.
     let by_token = w
         .req(Method::GET, &url(key))
@@ -747,7 +757,7 @@ async fn artwork_route_serves_only_cached_files_to_readers() {
 #[tokio::test]
 async fn signed_artwork_urls_work_without_headers_and_cannot_be_tampered_with() {
     let w = web(true, false).await;
-    let cookie = w.pair("guest", json!({})).await;
+    let cookie = w.pair("owner", json!({"tier": "read"})).await;
     let key = "https://img.example/cover.jpg";
     let bytes = b"\x89PNG\r\n\x1a\nfake".to_vec();
     let hex = |data: &[u8]| -> String {
@@ -1080,13 +1090,13 @@ async fn cookie_sessions_stream_and_signed_stream_urls_need_no_headers() {
     let bytes = fake_flac(2000);
     seed_flac(&w, "c1", &bytes);
     seed_flac(&w, "c2", &fake_flac(500));
-    let guest = w.pair("guest", json!({})).await;
+    let device = w.pair("owner", json!({"tier": "read"})).await;
 
     // A cookie session streams with a plain GET (no custom header: an <audio>
     // element cannot send one), but never from another origin.
     let ok = w
         .req(Method::GET, "/v1/stream/local:c1")
-        .header(header::COOKIE, &guest)
+        .header(header::COOKIE, &device)
         .send()
         .await
         .unwrap();
@@ -1094,7 +1104,7 @@ async fn cookie_sessions_stream_and_signed_stream_urls_need_no_headers() {
     assert_eq!(ok.bytes().await.unwrap().to_vec(), bytes);
     let foreign = w
         .req(Method::GET, "/v1/stream/local:c1")
-        .header(header::COOKIE, &guest)
+        .header(header::COOKIE, &device)
         .header(header::ORIGIN, "https://evil.example")
         .send()
         .await
@@ -1118,21 +1128,21 @@ async fn cookie_sessions_stream_and_signed_stream_urls_need_no_headers() {
     assert_eq!(no_credential.status(), 401);
     let no_csrf = w
         .req(Method::POST, "/v1/stream/sign")
-        .header(header::COOKIE, &guest)
+        .header(header::COOKIE, &device)
         .json(&sign)
         .send()
         .await
         .unwrap();
     assert_eq!(no_csrf.status(), 403);
     let bad = w
-        .browser_post("/v1/stream/sign", Some(&guest))
+        .browser_post("/v1/stream/sign", Some(&device))
         .json(&json!({"trackId": ""}))
         .send()
         .await
         .unwrap();
     assert_eq!(bad.status(), 400);
     let minted: Value = w
-        .browser_post("/v1/stream/sign", Some(&guest))
+        .browser_post("/v1/stream/sign", Some(&device))
         .json(&sign)
         .send()
         .await
@@ -1142,7 +1152,7 @@ async fn cookie_sessions_stream_and_signed_stream_urls_need_no_headers() {
         .unwrap();
     assert!(minted.get("info").is_none(), "no probe unless asked");
     let probed: Value = w
-        .browser_post("/v1/stream/sign", Some(&guest))
+        .browser_post("/v1/stream/sign", Some(&device))
         .json(&json!({"trackId": "local:c1", "probe": true}))
         .send()
         .await
