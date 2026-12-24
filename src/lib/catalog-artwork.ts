@@ -1,6 +1,7 @@
 import type { Track } from "./types";
 import { call } from "./api";
 import { transport } from "./transport";
+import { webDevice } from "./web-device.svelte";
 import { subsonicArtworkDataUrl, subsonicTrackArtworkKey } from "./subsonic";
 import type { ArtworkLookup } from "./visible-artwork";
 
@@ -17,6 +18,8 @@ export function musicBrainzCover(sourceUrl: unknown): string | null {
 }
 
 export function trackArtworkSources(track: Track): (string | null | undefined)[] {
+  // A guest has one cover route, by track id; it checks the track is shared.
+  if (webDevice.active?.guest && transport().capabilities().web) return [track.artworkUrl, transport().assetUrl(`track-artwork:${track.id}`)];
   const provenance = track.provenance as Record<string, unknown> | null | undefined;
   const group = (track.provider === "musicbrainz" || provenance?.catalogProvider === "musicbrainz")
     && typeof provenance?.releaseGroupId === "string" && mbid.test(provenance.releaseGroupId)
@@ -28,6 +31,7 @@ export function trackArtworkSources(track: Track): (string | null | undefined)[]
 
 /** How a track row loads artwork it does not carry as a URL (server libraries, Last.fm top tracks). */
 export function trackArtworkLookup(track: Track): ArtworkLookup | undefined {
+  if (webDevice.active?.guest && transport().capabilities().web) return undefined;
   if (track.provider === "subsonic" || track.provider === "jellyfin") {
     return {
       key: subsonicTrackArtworkKey(track),
