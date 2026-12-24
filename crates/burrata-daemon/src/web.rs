@@ -1152,19 +1152,14 @@ impl Web {
                 } else {
                     GUEST_PREFIX
                 };
-                // With a guest policy set, a plain guest starts with those switches and its
-                // own lifetime; a party guest and an unset policy keep the older behaviour.
-                let policy = (role == Role::Guest)
-                    .then(|| self.devices.guest_policy())
-                    .flatten();
-                let policy =
-                    if guest_entry {
-                        Some(policy.unwrap_or_else(
-                            crate::guest_access::GuestPermissions::new_guest_default,
-                        ))
-                    } else {
-                        policy
-                    };
+                // A plain guest starts with the host's policy, or with the default the settings
+                // page shows while none is saved, and that policy's lifetime; a party guest
+                // carries no switches.
+                let policy = (role == Role::Guest).then(|| {
+                    self.devices
+                        .guest_policy()
+                        .unwrap_or_else(crate::guest_access::GuestPermissions::new_guest_default)
+                });
                 let (expires, max_age) = match &policy {
                     Some(policy) => guest_lifetime(policy.duration),
                     None => (Some(expires), GUEST_SESSION.as_secs()),
@@ -3147,6 +3142,18 @@ mod tests {
     }
 
     #[test]
+    fn a_guest_without_a_saved_policy_gets_what_the_settings_page_shows() {
+        let dir = tempfile::tempdir().unwrap();
+        let devices = Arc::new(TokenStore::open(dir.path()).unwrap());
+        let web = Web::new(None, dir.path().to_owned(), devices.clone(), false);
+        let (guest, _, _) = web.mint_session(Role::Guest, "Ann").unwrap();
+        assert_eq!(
+            devices.guest_permissions(&guest.id),
+            Some(crate::guest_access::GuestPermissions::new_guest_default())
+        );
+    }
+
+    #[test]
     fn lan_guest_sessions_are_transport_bound_reusable_and_keep_permissions() {
         let dir = tempfile::tempdir().unwrap();
         let devices = Arc::new(TokenStore::open(dir.path()).unwrap());
@@ -3177,7 +3184,7 @@ mod tests {
             .into_iter()
             .find(|info| info.id == first.id)
             .unwrap();
-        assert_eq!(stored.guest_permissions, Some(policy.clone()));
+        assert_eq!(stored.guest_permissions, Some(policy.mapped()));
 
         // A guest entry session is cut to the remaining admission deadline.
         let (entry, _, entry_age) = web

@@ -101,7 +101,7 @@ struct Record {
     /// The device asked for sync access and the owner has not answered yet.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     sync_requested: bool,
-    /// The switches of a permissioned guest (see `crate::guest_access`); absent for older guests and devices.
+    /// The switches of a permissioned guest (see `crate::guest_access`); absent for devices; a guest without them shares nothing.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     guest: Option<GuestPermissions>,
     /// How this device paired (app, browser or server). Absent on older records: see [`Record::kind`].
@@ -136,7 +136,7 @@ impl Record {
 struct File_ {
     version: u32,
     tokens: Vec<Record>,
-    /// What new guest sessions start with. Absent: the older read-only guests.
+    /// What new guest sessions start with. Absent: the defaults of a new guest.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     guest_policy: Option<GuestPermissions>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -207,6 +207,16 @@ pub struct Device {
     pub permissions: Option<DevicePermissions>,
 }
 
+/// What a session's switches are. A browser guest's record without any shares nothing; party
+/// guests and paired devices have none.
+fn switches(record: &Record) -> Option<GuestPermissions> {
+    if guest_name(&record.name) && !record.name.starts_with(PARTY_GUEST_PREFIX) {
+        Some(record.guest.clone().unwrap_or_default().mapped())
+    } else {
+        record.guest.clone().map(GuestPermissions::mapped)
+    }
+}
+
 pub(crate) fn guest_name(name: &str) -> bool {
     name.starts_with(GUEST_PREFIX)
 }
@@ -255,7 +265,7 @@ impl From<&Record> for TokenInfo {
             expires_at: record.expires_at,
             sync_allowed: record.sync_allowed,
             sync_requested: record.sync_requested,
-            guest_permissions: record.guest.clone(),
+            guest_permissions: switches(record),
             device_type: record.kind(),
             permissions: record.switches(),
         }
@@ -440,6 +450,12 @@ impl TokenStore {
 
     /// Mint a token; returns its info and the clear token (shown once).
     pub fn create(&self, name: &str, tier: Tier) -> Result<(TokenInfo, String), String> {
+        // Only the guest doors mint guest sessions.
+        if guest_name(name.trim()) {
+            return Err(format!(
+                "names starting with {GUEST_PREFIX:?} are reserved for guest sessions"
+            ));
+        }
         self.create_expiring(name, tier, None)
     }
 
@@ -728,7 +744,7 @@ impl TokenStore {
         })
     }
 
-    /// What new guest sessions start with (absent: the older read-only guests).
+    /// What new guest sessions start with (absent: the defaults of a new guest).
     pub fn guest_policy(&self) -> Option<GuestPermissions> {
         self.state.lock().ok()?.file.guest_policy.clone()
     }
@@ -804,7 +820,7 @@ impl TokenStore {
         {
             return None;
         }
-        Some(record.guest.clone().map(GuestPermissions::mapped))
+        Some(switches(record))
     }
 
     /// The switches of a live permissioned guest session.
@@ -814,7 +830,7 @@ impl TokenStore {
         if record.expires_at.is_some_and(|at| at <= Utc::now()) {
             return None;
         }
-        record.guest.clone().map(GuestPermissions::mapped)
+        switches(record)
     }
 
     /// Replace one guest's switches. Only browser guests (not party guests, not devices) carry them.
@@ -855,7 +871,7 @@ impl TokenStore {
                 && !record.name.starts_with(PARTY_GUEST_PREFIX)
                 && record.expires_at.is_none_or(|at| at > Utc::now())
                 && !record.paused
-                && record.guest.clone().map(GuestPermissions::mapped).as_ref() == Some(expected)
+                && switches(record).as_ref() == Some(expected)
         })?;
         Some(state)
     }
@@ -1082,8 +1098,12 @@ mod tests {
     fn guest_pause_preserves_transport_and_party_lifetime_but_not_removed_tokens() {
         let dir = tempfile::tempdir().unwrap();
         let store = TokenStore::open(dir.path()).unwrap();
-        let (guest, token) = store.create("guest-lan-x", Tier::Read).unwrap();
-        let (_, party) = store.create("guest-party-x", Tier::Read).unwrap();
+        let (guest, token) = store
+            .create_expiring("guest-lan-x", Tier::Read, None)
+            .unwrap();
+        let (_, party) = store
+            .create_expiring("guest-party-x", Tier::Read, None)
+            .unwrap();
         drop(store);
         let store = TokenStore::open(dir.path()).unwrap();
         assert!(store.closed_token(&token, true));
@@ -1112,10 +1132,13 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let tokens = TokenStore::open(dir.path()).unwrap();
         let (legacy, _) = tokens
-            .create(&format!("{GUEST_PREFIX}legacy"), Tier::Read)
+            .create_expiring(&format!("{GUEST_PREFIX}legacy"), Tier::Read, None)
             .unwrap();
         let (owner, _) = tokens.create("owner", Tier::Manage).unwrap();
-        assert_eq!(tokens.listening_guest_permissions(&legacy.id), Some(None));
+        assert_eq!(
+            tokens.listening_guest_permissions(&legacy.id),
+            Some(Some(GuestPermissions::default().mapped()))
+        );
         assert_eq!(tokens.listening_guest_permissions(&owner.id), None);
         tokens.revoke(&legacy.id).unwrap();
         assert_eq!(tokens.listening_guest_permissions(&legacy.id), None);
@@ -1147,7 +1170,7 @@ mod tests {
         let (tablet, _) = store.create("Tablet", Tier::Read).unwrap();
         let (manager, _) = store.create("Manager", Tier::Manage).unwrap();
         let (guest, _) = store
-            .create(&format!("{GUEST_PREFIX}abc"), Tier::Read)
+            .create_expiring(&format!("{GUEST_PREFIX}abc"), Tier::Read, None)
             .unwrap();
         let renamed = store
             .update(&phone.id, Some("  Kitchen phone "), None)
@@ -1183,7 +1206,7 @@ mod tests {
         let (dl, _) = store.create("Desktop downloads", Tier::Downloads).unwrap();
         let (read, _) = store.create("Viewer", Tier::Read).unwrap();
         let (guest, _) = store
-            .create(&format!("{GUEST_PREFIX}abc"), Tier::Read)
+            .create_expiring(&format!("{GUEST_PREFIX}abc"), Tier::Read, None)
             .unwrap();
 
         // A request alone grants nothing; declining keeps the control tier.
@@ -1221,6 +1244,43 @@ mod tests {
             Tier::Control,
             &format!("{PARTY_GUEST_PREFIX}1")
         ));
+    }
+
+    #[test]
+    fn the_reserved_guest_prefix_cannot_be_asked_for() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = TokenStore::open(dir.path()).unwrap();
+        for name in ["guest-mine", " guest-party-mine", "guest-lan-mine"] {
+            let error = store.create(name, Tier::Manage).unwrap_err();
+            assert!(error.contains("reserved"), "{error}");
+        }
+        // Internal minting of guest sessions keeps working.
+        store
+            .create_expiring("guest-inside", Tier::Read, None)
+            .unwrap();
+    }
+
+    #[test]
+    fn a_guest_record_without_switches_shares_nothing() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = TokenStore::open(dir.path()).unwrap();
+        let (guest, _) = store
+            .create_expiring("guest-old", Tier::Read, None)
+            .unwrap();
+        let nothing = GuestPermissions::default().mapped();
+        assert_eq!(
+            store.listening_guest_permissions(&guest.id),
+            Some(Some(nothing.clone()))
+        );
+        assert_eq!(store.guest_permissions(&guest.id), Some(nothing.clone()));
+        assert!(store.guest_commit_guard(&guest.id, &nothing).is_some());
+        // Party guests and paired devices carry no switches, as before.
+        let (party, _) = store
+            .create_expiring("guest-party-old", Tier::Read, None)
+            .unwrap();
+        let (owner, _) = store.create("Phone", Tier::Read).unwrap();
+        assert_eq!(store.guest_permissions(&party.id), None);
+        assert_eq!(store.guest_permissions(&owner.id), None);
     }
 
     #[test]

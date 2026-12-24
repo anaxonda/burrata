@@ -485,9 +485,10 @@ async fn check_guest_playlist_edit(
     Ok(())
 }
 
-/// A playlist read by a guest: what to show for the rows of a playlist that
-/// holds entries added by guests. Such an entry shows the host's row only when
-/// the host shares that listing some other way, else the public result.
+/// A playlist read by a guest: the rows the guest may be shown. Filtering and
+/// sorting then run over these rows alone, never over stored details they do not
+/// carry. An entry added by a guest shows the host's row only when the host
+/// shares that listing some other way, else the public result.
 async fn guest_playlist_view(
     state: &RemoteState,
     perms: &crate::guest_access::GuestPermissions,
@@ -514,19 +515,12 @@ async fn guest_playlist_view(
     let key = id.clone();
     let (marked, tracks) = tokio::task::spawn_blocking(move || {
         let marked = store.guest_playlist_entry_ids(&key)?;
-        let tracks = if marked.is_empty() {
-            Vec::new()
-        } else {
-            store.list_tracks("collection", Some(&key))?
-        };
+        let tracks = store.list_tracks("collection", Some(&key))?;
         Ok::<_, String>((marked, tracks))
     })
     .await
     .map_err(|_| failed())?
     .map_err(|_| failed())?;
-    if marked.is_empty() {
-        return Ok(view);
-    }
     let mut rows = Vec::with_capacity(tracks.len());
     for track in tracks {
         if !marked.contains(&track.id)
@@ -612,13 +606,12 @@ async fn gated_call(
             ),
         ));
     }
-    // Guests of every kind, including party and older read-only ones.
+    // Guests of every kind, including party guests.
     if device.is_guest() || device.is_party_guest() {
         crate::guest_access::refuse_listening_sort(&call.arguments)?;
     }
     let mut preview_needed = false;
-    // A guest with permission switches is held to exactly those (deny by default); an older
-    // guest keeps the read-only guest rule.
+    // A browser guest is held to exactly its switches (deny by default).
     let guest_perms = if device.is_guest() && !device.is_party_guest() {
         state
             .devices
@@ -629,16 +622,6 @@ async fn gated_call(
     } else {
         None
     };
-    // Older read-only guests have no switches; the same track-list arguments apply to them.
-    if device.is_guest()
-        && !device.is_party_guest()
-        && matches!(
-            call.name.as_str(),
-            "list_tracks_page" | "ui_list_tracks_page"
-        )
-    {
-        crate::guest_access::refuse_private_page_arguments(&call.name, &call.arguments)?;
-    }
     let reservation = guest_perms
         .as_ref()
         .filter(|_| call.name == "add_tracks_to_playlist")

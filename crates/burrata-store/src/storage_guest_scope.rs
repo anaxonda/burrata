@@ -71,22 +71,11 @@ impl GuestScope {
         };
         let permitted = permitted.join(" OR ");
         Ok(format!(
-            "allowed AS (SELECT * FROM (SELECT l.rowid AS ordinal,l.in_library AS in_library,l.id AS id,l.provider AS provider,{manual} AS m,
+            "allowed AS (SELECT * FROM (SELECT l.id AS id,l.provider AS provider,{manual} AS m,
                 ROW_NUMBER() OVER (PARTITION BY l.recording_id ORDER BY l.id<>l.recording_id,l.id) AS copy
               FROM catalog_listings l JOIN recordings r ON r.id=l.recording_id
               WHERE ({permitted}) AND ({chosen})) WHERE copy=1)"
         ))
-    }
-
-    /// Catalog order when only servers are shared: nothing then follows what the host saved or
-    /// when. With the saved library it is newest first, as the host's own list.
-    fn source_order(self, descending: bool) -> String {
-        if self.saved {
-            let direction = if descending { "ASC" } else { "DESC" };
-            return format!("in_library {direction},ordinal {direction}");
-        }
-        let direction = if descending { "DESC" } else { "ASC" };
-        format!("{} {direction}", catalog_order(&format!(" {direction},")))
     }
 }
 
@@ -103,13 +92,25 @@ fn catalog_order(separator: &str) -> String {
     .join(separator)
 }
 
-fn track_order(scope: GuestScope, request: &GuestQuery, natural: Option<&str>) -> Result<String> {
+/// The list's own order is the catalog order for every scope: the order in which the host saved
+/// tracks is as private as when.
+fn track_order(request: &GuestQuery, one_album: bool) -> Result<String> {
     let direction = if request.descending { "DESC" } else { "ASC" };
     Ok(match request.sort.as_deref() {
-        None | Some("sourceOrder" | "rank") => match natural {
-            Some(order) => order.to_owned(),
-            None => scope.source_order(request.descending),
-        },
+        // An album plays in disc and track order, whoever each track is by.
+        None | Some("sourceOrder" | "rank") if one_album => {
+            [
+                "COALESCE(json_extract(m,'$.discNumber'),1)".to_owned(),
+                "json_extract(m,'$.trackNumber')".into(),
+                format!("{} COLLATE TRACK_TEXT", json("title")),
+                "id".into(),
+            ]
+            .join(&format!(" {direction},"))
+                + &format!(" {direction}")
+        }
+        None | Some("sourceOrder" | "rank") => {
+            format!("{} {direction}", catalog_order(&format!(" {direction},")))
+        }
         Some(field @ ("title" | "artist" | "album" | "duration" | "releaseDate")) => {
             let expression =
                 crate::track_sort_sql::expression(field, "m").ok_or("Unsupported sort")?;
@@ -194,8 +195,6 @@ impl Store {
              AND (?2 IS NULL OR CAST(({duration}) AS INTEGER)>=?2)
              AND (?3 IS NULL OR CAST(({duration}) AS INTEGER)<=?3)"
         );
-        // An album plays in disc and track order.
-        let natural = group.as_ref().map(|(_, _, _)| catalog_order(","));
         let member = group.as_ref().map(|(_, _, member)| (*member).to_owned());
         if let Some((key, _, _)) = &group {
             filter.push_str(&format!(
@@ -204,7 +203,8 @@ impl Store {
         } else {
             filter.push_str(" AND ?4 IS NULL");
         }
-        let order = track_order(scope, request, natural.as_deref())?;
+        let one_album = group.as_ref().is_some_and(|(_, kind, _)| *kind == "album");
+        let order = track_order(request, one_album)?;
         let conn = self.lock_read_connection()?;
         let bounds = (request.min_duration_seconds, request.max_duration_seconds);
         let mut statement = conn
@@ -596,6 +596,28 @@ mod tests {
                 .1,
             0
         );
+    }
+
+    #[test]
+    fn the_lists_own_order_does_not_follow_when_the_host_saved() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = open(dir.path());
+        let scope = GuestScope {
+            saved: true,
+            ..SERVER_ONLY
+        };
+        for (id, artist) in [("b", "Beta"), ("c", "Gamma"), ("a", "Alpha")] {
+            store
+                .save_track(&track("local", id, id, artist, "Album"))
+                .unwrap();
+        }
+        for (descending, expected) in [(false, ["a", "b", "c"]), (true, ["c", "b", "a"])] {
+            let titles: Vec<String> = page(&store, scope, "sourceOrder", descending)
+                .into_iter()
+                .map(|track| track.title)
+                .collect();
+            assert_eq!(titles, expected);
+        }
     }
 
     #[test]

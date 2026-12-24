@@ -2053,3 +2053,101 @@ async fn a_guests_library_tracks_albums_and_artists_hold_only_what_is_shared() {
         assert!(refused(status, &body), "{tool}");
     }
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_shared_playlist_view_says_no_more_than_its_rows() {
+    let dir = tempfile::tempdir().unwrap();
+    let source = host_services(&dir.path().join("src")).await;
+    let share_dir = dir.path().join("share");
+    let mut managed = config(&share_dir);
+    managed.remote_manage = true;
+    let host = start_embedded(source.service.ctx.clone(), source.bus.clone(), managed)
+        .await
+        .unwrap();
+    let net = Net {
+        host: &host,
+        http: client(&share_dir),
+    };
+    let owner = owner_token(&host, &net.http).await;
+    let store = &source.service.ctx.store;
+    let track = Track {
+        id: "jellyfin:account.one".into(),
+        provider: "jellyfin".into(),
+        provider_id: "account.one".into(),
+        title: "Server song".into(),
+        artist: "Fixture Artist".into(),
+        album: Some("Fixture Album".into()),
+        ..Default::default()
+    };
+    store
+        .replace_server_library_catalog("jellyfin", "account", "r1", std::slice::from_ref(&track))
+        .unwrap();
+    let list = store.create_collection("Shared mix").unwrap().id;
+    store
+        .append_playlist_entries(&list, std::slice::from_ref(&track))
+        .unwrap();
+    result(
+        &net.owner(
+            &owner,
+            "set_guest_access",
+            json!({"permissions":{"libraryAccess":{"playlists":{"mode":"all"}}}}),
+        )
+        .await,
+    );
+    let invite = host
+        .invite(InviteRequest {
+            role: Role::Guest,
+            ttl: None,
+            network_wide: None,
+        })
+        .unwrap();
+    let (status, _, cookie) = net
+        .join(invite["code"].as_str().unwrap(), "Reader", "web")
+        .await;
+    assert_eq!(status, 200);
+    let probe = |extra: Value| {
+        let mut args = json!({"view":"collection","collectionId":list,"limit":50,"offset":0});
+        for (key, value) in extra.as_object().unwrap() {
+            args[key] = value.clone();
+        }
+        let net = &net;
+        let cookie = &cookie;
+        async move { net.cookie_call(cookie, "ui_list_tracks_page", args).await }
+    };
+    let variants = [
+        json!({}),
+        json!({"query":"Secretname"}),
+        json!({"query":"wav"}),
+        json!({"provider":"local"}),
+        json!({"provider":"jellyfin"}),
+    ];
+    let mut before = Vec::new();
+    for variant in &variants {
+        let (_, reply) = probe(variant.clone()).await;
+        // A refused variant says nothing; what matters is that no answer moves.
+        before.push((
+            reply["isError"].clone(),
+            reply["structuredContent"]["result"]["total"].clone(),
+        ));
+    }
+    assert_eq!(before[0], (json!(false), json!(1)), "plain view");
+    // The host's own edits and listening.
+    let mut edited = store.get_track(&track.id).unwrap().unwrap();
+    edited.remixers = Some(vec!["Secretname".into()]);
+    edited.label = Some("Secretname Records".into());
+    store.update_track(&edited).unwrap();
+    store.set_favorite(&edited, true).unwrap();
+    for (variant, (failed, total)) in variants.iter().zip(before) {
+        let (_, reply) = probe(variant.clone()).await;
+        assert_eq!(reply["isError"], failed, "{variant}: {reply}");
+        assert_eq!(
+            reply["structuredContent"]["result"]["total"], total,
+            "{variant}: {reply}"
+        );
+        let text = reply["structuredContent"]["result"].to_string();
+        assert!(
+            !text.contains("Secretname") && !text.contains(".wav"),
+            "{text}"
+        );
+    }
+}

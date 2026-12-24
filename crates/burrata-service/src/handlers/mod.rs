@@ -98,6 +98,7 @@ fn guest_page(
         Some("title") => rows.sort_by_cached_key(|t| t.title.to_lowercase()),
         Some("artist") => rows.sort_by_cached_key(|t| t.artist.to_lowercase()),
         Some("album") => rows.sort_by_cached_key(|t| t.album.as_deref().map(str::to_lowercase)),
+        Some("releaseDate") => rows.sort_by_cached_key(|t| t.release_date.clone()),
         Some("duration") => rows.sort_by(|a, b| {
             a.duration_seconds
                 .partial_cmp(&b.duration_seconds)
