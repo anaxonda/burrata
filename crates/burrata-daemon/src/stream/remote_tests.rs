@@ -1967,3 +1967,63 @@ fn stream_analysis_owner_only_and_distinct_transcodes() {
     p.range = Some((1., 10.));
     assert!(p.analysis_id(false, false, "audio/flac").is_none());
 }
+
+/// A video site crawls when asked for everything at once: a whole song is read in
+/// pieces, and only as long as every piece belongs to the same object.
+#[tokio::test]
+async fn a_song_for_analysis_is_read_in_small_pieces() {
+    const MIB: usize = 1024 * 1024;
+    let data: Vec<u8> = (0..MIB * 5 / 2).map(|i| (i / 7) as u8).collect();
+    for changes in [false, true] {
+        let body = data.clone();
+        let app = Router::new().route(
+            "/",
+            get(move |headers: HeaderMap| {
+                let range = headers.get("range").map(|v| v.to_str().unwrap().to_owned());
+                let (from, last) = range
+                    .as_deref()
+                    .and_then(|v| v.strip_prefix("bytes=")?.split_once('-'))
+                    .map(|(a, b)| (a.parse::<usize>().unwrap(), b.parse::<usize>().unwrap()))
+                    .expect("asked for the whole song at once");
+                assert!(last - from < MIB, "{from}-{last}");
+                let last = last.min(body.len() - 1);
+                let tag = if changes && from > 0 {
+                    "\"b\""
+                } else {
+                    "\"a\""
+                };
+                let answer = (
+                    StatusCode::PARTIAL_CONTENT,
+                    [
+                        (
+                            "content-range",
+                            format!("bytes {from}-{last}/{}", body.len()),
+                        ),
+                        ("etag", tag.to_owned()),
+                    ],
+                    body[from..=last].to_vec(),
+                );
+                std::future::ready(answer)
+            }),
+        );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let mut song = station(format!("http://{}/", listener.local_addr().unwrap()));
+        if let Remote::Web { radio, .. } = &mut song {
+            *radio = false;
+        }
+        let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        let dir = tempfile::tempdir().unwrap();
+        let limit = input::SpoolLimit {
+            dir: dir.path().to_owned(),
+            cap: 4 * MIB as u64,
+            budget: Arc::new(tokio::sync::Semaphore::new(8 * 1024)),
+        };
+        let spooled = song.spool(&limit).await;
+        if changes {
+            assert!(spooled.is_none());
+        } else {
+            assert_eq!(std::fs::read(spooled.unwrap().path()).unwrap(), data);
+        }
+        server.abort();
+    }
+}

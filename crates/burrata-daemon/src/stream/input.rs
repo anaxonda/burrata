@@ -210,10 +210,15 @@ impl Remote {
     /// The whole finite object in a temporary file, for an analysis that must
     /// not wait for the pace at which a browser reads its copy.
     pub(super) async fn spool(&self, limit: &SpoolLimit) -> Option<Spooled> {
-        let response = tokio::time::timeout(super::FIRST_BYTE_TIMEOUT, self.get(None))
+        // Video sites send one long answer at a crawl; pieces arrive at full speed.
+        let first = matches!(self, Self::Web { .. }).then(|| piece(0));
+        let response = tokio::time::timeout(super::FIRST_BYTE_TIMEOUT, self.get(first.as_deref()))
             .await
             .ok()?
             .ok()?;
+        if response.status() == StatusCode::PARTIAL_CONTENT && first.is_some() {
+            return self.spool_pieces(response, limit).await;
+        }
         if response.status() != StatusCode::OK {
             return None;
         }
@@ -221,6 +226,61 @@ impl Remote {
         spool_input(response, bytes::Bytes::new(), len, limit)
             .await
             .ok()
+    }
+
+    async fn spool_pieces(&self, mut response: Response, limit: &SpoolLimit) -> Option<Spooled> {
+        let (_, _, len) = bounds(&response).ok()?;
+        if len > limit.cap {
+            return None;
+        }
+        let identity = Identity::of(&response, Some(len));
+        let budget = limit
+            .budget
+            .clone()
+            .try_acquire_many_owned((len / 1024 + 1) as u32)
+            .ok()?;
+        let _ = tokio::fs::create_dir_all(&limit.dir).await;
+        let path = TempFile::create(&limit.dir, "in-", "").ok()?;
+        let mut file = tokio::fs::File::create(&*path).await.ok()?;
+        let mut head = Vec::new();
+        let mut count = 0u64;
+        loop {
+            let (from, last, total) = bounds(&response).ok()?;
+            if from != count || Identity::of(&response, Some(total)) != identity {
+                return None;
+            }
+            while let Some(bytes) = chunk(&mut response).await.ok()? {
+                count += bytes.len() as u64;
+                if count > last + 1 {
+                    return None;
+                }
+                if head.len() < HEAD {
+                    head.extend_from_slice(&bytes[..bytes.len().min(HEAD - head.len())]);
+                }
+                file.write_all(&bytes).await.ok()?;
+            }
+            if count != last + 1 {
+                return None;
+            }
+            if count == len {
+                break;
+            }
+            response = tokio::time::timeout(
+                super::FIRST_BYTE_TIMEOUT,
+                self.get(Some(piece(count).as_str())),
+            )
+            .await
+            .ok()?
+            .ok()?;
+            if response.status() != StatusCode::PARTIAL_CONTENT {
+                return None;
+            }
+        }
+        file.flush().await.ok()?;
+        (!playlist_like(&head)).then_some(Spooled {
+            path,
+            _budget: budget,
+        })
     }
 
     async fn related(&self, target: &Url, range: Option<&str>) -> Result<Response, ()> {
@@ -364,6 +424,12 @@ pub(super) fn mp4_index_not_first(head: &[u8]) -> bool {
     }
     // Undecided within the peeked bytes: assume the index is not first.
     true
+}
+
+/// The `Range` of the piece that starts at `from`.
+fn piece(from: u64) -> String {
+    const PIECE: u64 = 1024 * 1024;
+    format!("bytes={from}-{}", from + PIECE - 1)
 }
 
 async fn chunk(response: &mut Response) -> Result<Option<bytes::Bytes>, ()> {
