@@ -2428,8 +2428,11 @@ async fn sign_stream(
                     "duration": info.duration,
                     "mimeType": info.mime_type,
                 });
-                if let (Some(device), Some(song)) = (beat_device(&state, &headers), info.beats) {
-                    if let Some(key) = state.remote.service().stream.beats.offer(device, song) {
+                if let (Some((device, guest)), Some(song)) =
+                    (beat_device(&state, &headers), info.beats)
+                {
+                    let beats = &state.remote.service().stream.beats;
+                    if let Some(key) = beats.offer(device, song, guest) {
                         answer["info"]["beatKey"] = json!(key);
                     }
                 }
@@ -3537,16 +3540,36 @@ fn lan_first(urls: Vec<String>) -> Option<String> {
         .cloned()
 }
 
-// Only issue a beat ticket to a caller allowed to use the control command.
-fn beat_device(state: &WebState, headers: &HeaderMap) -> Option<String> {
+// Only issue a beat ticket to a caller allowed to use the control command. A
+// listening guest's ticket carries the check that its switches still stand.
+fn beat_device(
+    state: &WebState,
+    headers: &HeaderMap,
+) -> Option<(String, Option<crate::stream::web_beats::Guard>)> {
     if state
         .loopback
         .as_ref()
         .is_some_and(|t| auth::authorized(headers, &t.full, false))
     {
-        return Some(crate::stream::LOOPBACK_DEVICE.into());
+        return Some((crate::stream::LOOPBACK_DEVICE.into(), None));
     }
-    session_device(state, headers)
-        .filter(crate::stream::web_beats::allowed)
-        .map(|d| d.id)
+    let device = session_device(state, headers)?;
+    if crate::stream::web_beats::allowed(&device) {
+        return Some((device.id, None));
+    }
+    if !device.is_guest() || device.is_party_guest() {
+        return None;
+    }
+    let devices = state.web.devices.clone();
+    let id = device.id.clone();
+    let revision = devices.transfer_revision(&id)?;
+    // Any change to this guest (switches, shared scope, revocation) ends the ticket.
+    let guard: crate::stream::web_beats::Guard = Arc::new(move || {
+        devices.transfer_revision(&id) == Some(revision)
+            && devices
+                .listening_guest_permissions(&id)
+                .flatten()
+                .is_some_and(|p| p.beats)
+    });
+    guard().then_some((device.id, Some(guard)))
 }

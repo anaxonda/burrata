@@ -1,5 +1,7 @@
 //! Beat This! small0. Mono 22,050 Hz PCM in, gated beat positions in milliseconds out.
 use rustfft::{num_complex::Complex, FftPlanner};
+use std::cell::Cell;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering::SeqCst};
 use std::sync::{Arc, Mutex, TryLockError};
 use tract_onnx::prelude::*;
 
@@ -88,14 +90,58 @@ fn log_mel(x: &[f32], frames: std::ops::Range<usize>, active: &dyn Fn() -> bool)
 const BORDER: usize = 6;
 static BUSY: Mutex<()> = Mutex::new(());
 
+static BACKGROUND_HOLDS: AtomicBool = AtomicBool::new(false);
+static FOREGROUND_WAITING: AtomicUsize = AtomicUsize::new(0);
+thread_local!(static BACKGROUND: Cell<bool> = const { Cell::new(false) });
+
+/// Run work that must give the model up to any other caller (guest songs).
+pub fn in_background<T>(work: impl FnOnce() -> T) -> T {
+    let before = BACKGROUND.replace(true);
+    let result = work();
+    BACKGROUND.set(before);
+    result
+}
+
+/// Someone is waiting for the model a background caller holds: stop now.
+pub fn foreground_waiting() -> bool {
+    FOREGROUND_WAITING.load(SeqCst) > 0
+}
+
+struct Permit {
+    _model: std::sync::MutexGuard<'static, ()>,
+    background: bool,
+}
+impl Drop for Permit {
+    fn drop(&mut self) {
+        if self.background {
+            BACKGROUND_HOLDS.store(false, SeqCst);
+        }
+    }
+}
+
 // This lock protects no data. A failed inference should not prevent
 // later tracks from trying again.
-fn admit() -> Option<std::sync::MutexGuard<'static, ()>> {
-    match BUSY.try_lock() {
-        Ok(g) => Some(g),
-        Err(TryLockError::WouldBlock) => None,
-        Err(TryLockError::Poisoned(e)) => Some(e.into_inner()),
+fn admit() -> Option<Permit> {
+    let background = BACKGROUND.get();
+    let model = match BUSY.try_lock() {
+        Ok(g) => g,
+        Err(TryLockError::Poisoned(e)) => e.into_inner(),
+        // A background holder stops at its next check: wait for it.
+        Err(TryLockError::WouldBlock) if !background && BACKGROUND_HOLDS.load(SeqCst) => {
+            FOREGROUND_WAITING.fetch_add(1, SeqCst);
+            let g = BUSY.lock().unwrap_or_else(|e| e.into_inner());
+            FOREGROUND_WAITING.fetch_sub(1, SeqCst);
+            g
+        }
+        Err(TryLockError::WouldBlock) => return None,
+    };
+    if background {
+        BACKGROUND_HOLDS.store(true, SeqCst);
     }
+    Some(Permit {
+        _model: model,
+        background,
+    })
 }
 
 fn load(frames: usize) -> TractResult<Arc<TypedRunnableModel>> {
@@ -355,5 +401,34 @@ mod tests {
             }
         }
         assert!(song(&clicks(), 1500, &|| false).is_none());
+    }
+}
+
+#[cfg(test)]
+mod priority_tests {
+    use super::*;
+
+    #[test]
+    fn background_holders_are_asked_to_stop_and_never_queue() {
+        let (held, is_held) = std::sync::mpsc::channel();
+        let background = std::thread::spawn(move || {
+            in_background(|| {
+                let _permit = loop {
+                    if let Some(permit) = admit() {
+                        break permit;
+                    }
+                };
+                // A second background caller is refused, not queued.
+                assert!(admit().is_none());
+                held.send(()).unwrap();
+                while !foreground_waiting() {
+                    std::thread::sleep(std::time::Duration::from_millis(5));
+                }
+            })
+        });
+        is_held.recv().unwrap();
+        assert!(admit().is_some());
+        background.join().unwrap();
+        assert!(!foreground_waiting());
     }
 }

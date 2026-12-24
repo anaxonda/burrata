@@ -135,6 +135,7 @@ mod tests {
 }
 
 use burrata_core::analysis_model::BeatGridMeasurement;
+use std::sync::atomic::{AtomicUsize, Ordering::SeqCst};
 use std::sync::{Arc, Mutex};
 
 // Reserve space for playback, decoded PCM and allocator overhead. 20 s of
@@ -160,18 +161,51 @@ pub fn sufficient(g: &BeatGridMeasurement, limit: usize) -> bool {
 /// same process. Only background workers may wait here. A cancelled view
 /// drops out before allocating PCM or starting the next inference.
 pub fn song_slot(active: &dyn Fn() -> bool) -> Option<std::sync::MutexGuard<'static, ()>> {
-    static SLOT: Mutex<()> = Mutex::new(());
+    let mut waiting = None;
     while active() {
-        match SLOT.try_lock() {
+        match SONG_SLOT.try_lock() {
             Ok(guard) => return Some(guard),
             Err(std::sync::TryLockError::Poisoned(e)) => return Some(e.into_inner()),
             Err(std::sync::TryLockError::WouldBlock) => {
+                waiting.get_or_insert_with(Waiting::new);
                 std::thread::sleep(std::time::Duration::from_millis(100))
             }
         }
     }
     None
 }
+
+static SONG_SLOT: Mutex<()> = Mutex::new(());
+static SONG_WAITING: AtomicUsize = AtomicUsize::new(0);
+struct Waiting;
+impl Waiting {
+    fn new() -> Self {
+        SONG_WAITING.fetch_add(1, SeqCst);
+        Self
+    }
+}
+impl Drop for Waiting {
+    fn drop(&mut self) {
+        SONG_WAITING.fetch_sub(1, SeqCst);
+    }
+}
+
+/// The song slot for work that must yield (guest songs): only when it is free
+/// now. The holder stops as soon as [`host_waiting`] says so.
+pub fn idle_slot() -> Option<std::sync::MutexGuard<'static, ()>> {
+    match SONG_SLOT.try_lock() {
+        Ok(guard) => Some(guard),
+        Err(std::sync::TryLockError::Poisoned(e)) => Some(e.into_inner()),
+        Err(std::sync::TryLockError::WouldBlock) => None,
+    }
+}
+
+/// The host's own analysis is waiting for the slot or the model.
+pub fn host_waiting() -> bool {
+    SONG_WAITING.load(SeqCst) > 0 || burrata_beats::foreground_waiting()
+}
+
+pub use burrata_beats::in_background;
 
 /// `limit` is the context chosen in the settings; free memory can lower it.
 pub fn whole_grid(

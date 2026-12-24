@@ -262,7 +262,7 @@ describe("Devices and Sharing", () => {
     expect(opened.querySelector("a")?.textContent).toBe("https://burrata.example/#guest");
     expect(opened.querySelector("details")).toBeNull();
     expect(calls.filter(({ command }) => command === "set_guest_access")).toEqual([
-      { command: "set_guest_access", args: { permissions: { ...savedPolicy, playback: "none", canStartParty: false }, admission: "start" } },
+      { command: "set_guest_access", args: { permissions: { ...savedPolicy, playback: "none", canStartParty: false, beats: false }, admission: "start" } },
     ]);
     expect(calls.filter(({ command }) => command === "set_guest_access")).toHaveLength(1);
     expect(calls.findIndex(({ command }) => command === "set_guest_access")).toBeGreaterThan(calls.findIndex(({ command }) => command === "get_guest_access"));

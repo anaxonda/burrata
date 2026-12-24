@@ -18,6 +18,7 @@ plain switches, and the server enforces every one. A guest starts with nothing.
 | Download on your server | on/off | Ask the host's server to download |
 | Spotify sign-in | Off, Matching and metadata, + Spotify search, + my Spotify playlists | The host makes the calls; the guest never receives the credential |
 | YouTube sign-in | Off, + my YouTube playlists | YouTube search needs no sign-in and stays under Search online |
+| Beats and visualizations | on/off (off for new and older records) | Beat views (grid, pulse, ring, beat-timed spin) and BPM for songs the guest plays in its own browser. See "Beats and visualizations" |
 | Time limit | 1 hour, Today, Until stopped | Session lifetime |
 | Require a code | on/off | A guest can join only with the typed or followed code (default: off, the open link works). Enforced by the host; see "Admission and the code" |
 
@@ -84,6 +85,32 @@ One normative description of how a guest gets in (the code behaviour is enforced
 * Tests: `crates/burrata-daemon/tests/guest_access.rs` (permanent entry and stopping admission, restart preference and
   explicit closure, admission changes with attempt auditing, and the required-code refusal) and `tests/web.rs`
   (`INVALID_CODE` for a wrong code).
+
+## Beats and visualizations
+
+One switch, `beats`, changeable while the guest's page is open. The page is the normal one with a permission
+check (`pageCapabilities().beats`); party guests never have it.
+
+* **With it on**, a listening guest gets the full Display menu and the beat views through the paired devices' path
+  (`stream/sign` returns a `beatKey`, `get_stream_beats` polls it). Presets and display choices are kept in the
+  guest's browser only. Radio has no beat analysis. No key is computed, and taps and corrections stay host-only.
+* **With it off** (or unknown), the Display menu holds only the choices that need no analysis (background, tint,
+  square or record at a still or 33⅓ rpm turn, layout). No beat control is shown and no `beatKey` is issued.
+* **Same authorisation as the stream**: a ticket is issued only from a signed, probed link the guest was allowed,
+  and any change to that guest (switches, scope, pause, removal) ends the ticket. A change made during a song
+  applies to its beats from the next song loaded.
+* **Nothing of the host's is read or written.** A guest's analysis is computed from the audio it is served (the
+  captured response for a stream, the served file for a shared file): no saved analysis, correction, tempo edit or
+  cache. A public-source play therefore answers the same whether or not the host has the song. Answers are not
+  cached between plays.
+* **Bounded**: one guest analysis at a time for all guests; at most 4 songs waiting (longest waiting first); 12 new
+  songs per guest in 10 minutes; 60 polls a minute; 4 tickets per guest and 32 for all guests (never taken from the
+  host's); captured audio up to 64 MiB, separate from the host's; songs of 8 s to 15 min; the longest model
+  context is never used (at most Balanced); skipped under 512 MiB free memory.
+* **It gives way**: lowest thread priority, never queued ahead of a paired device, and dropped as soon as the host's
+  analysis wants the song slot or the model (it starts again later). Skipping, leaving (8 s lease) or switching the
+  switch off cancels the job.
+* Refusals are silent in the page: no beats are drawn.
 
 ## Guest playlists screen
 

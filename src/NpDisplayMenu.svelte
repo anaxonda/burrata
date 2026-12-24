@@ -10,9 +10,10 @@
   import { stepSpinMultiplier, spinMultiplierLabel, SPIN_MULTIPLIERS } from "./lib/np-appearance";
   import type { BackgroundMovement, BeatStrength, GridPlacement, GridVertical } from "./lib/np-appearance";
 
-  let { config, presets, activeId = null, canSideBySide = true, beatOff = false, anchorRect = null, showFullArtwork = false, onShowFullArtworkChange, spinMultiplier = 1, onSpinMultiplier, coverTint = "fullscreen", onCoverTint, hideControls = true, onHideControls, onChange, onApplyPreset, onSavePreset, onRenamePreset, onDeletePreset, onClose }: {
+  let { config, presets, activeId = null, canSideBySide = true, beatOff = false, beats = true, anchorRect = null, showFullArtwork = false, onShowFullArtworkChange, spinMultiplier = 1, onSpinMultiplier, coverTint = "fullscreen", onCoverTint, hideControls = true, onHideControls, onChange, onApplyPreset, onSavePreset, onRenamePreset, onDeletePreset, onClose }: {
     config: NpDisplayConfig; presets: NpPreset[]; activeId?: string | null; canSideBySide?: boolean; anchorRect?: MenuAnchorRect | null;
     /** "Beat detection" is off in Settings: say why the effects may stay still. */ beatOff?: boolean;
+    /** False for a guest the host gives no beats: only the choices that need no analysis. */ beats?: boolean;
     /** Show the whole cover instead of filling the view. */ showFullArtwork?: boolean; onShowFullArtworkChange?: (show: boolean) => void;
     /** Tint the player chrome with the cover colours (a device setting, not part of presets). */ coverTint?: CoverTintMode; onCoverTint?: (value: CoverTintMode) => void;
     /** Auto-hide of the playback controls in the artwork view (a separate stored setting). */ hideControls?: boolean; onHideControls?: (value: boolean) => void;
@@ -48,6 +49,9 @@
     { value: "still", label: "Still", name: "Still" }, { value: "record", label: "33⅓ rpm", name: "33⅓ rpm" },
     { value: "bars2", label: "Every 2 bars", name: "One turn every two bars" }, { value: "bar", label: "Every bar", name: "One turn per bar" }, { value: "beat", label: "Every beat", name: "One turn per beat" },
   ];
+  /** Without beats a record turns at its own speed, whatever was saved. */
+  const spinChoices = $derived(beats ? spins : spins.filter(option => option.value === "still" || option.value === "record"));
+  const spinShown = $derived(beats || config.spinSpeed === "still" ? config.spinSpeed : "record");
   const movements: { value: BackgroundMovement; label: string }[] = [{ value: "still", label: "Still" }, { value: "drift", label: "Slow drift" }, { value: "lively", label: "Lively" }];
   const placements: { value: GridPlacement; label: string }[] = [{ value: "bar", label: "In bar" }, { value: "across", label: "Across artwork" }, { value: "full", label: "Full width" }];
   const verticals: { value: GridVertical; label: string }[] = [{ value: "top", label: "Top" }, { value: "centre", label: "Centre" }, { value: "bottom", label: "Bottom" }];
@@ -63,6 +67,7 @@
 <ActionSheet label="Display" title="Display" closeLabel="Close display options" {anchorRect} groups={[]} {onClose} class="np-display-menu">
   {#snippet extra()}
     <div class="dm">
+      {#if beats}
       <section aria-label="Presets">
         <h3>Presets</h3>
         {#if naming}
@@ -82,6 +87,7 @@
           </div>
         {/if}
       </section>
+      {/if}
 
       <section aria-label="Background">
         {@render seg("Background", [{ value: "ambient", label: "Ambient" }, { value: "black", label: "Black" }], config.background, (value) => onChange({ background: value }))}
@@ -101,13 +107,14 @@
               </span>
             </span>
             <span class="dm-seg" role="radiogroup" aria-label="Spin speed">
-              {#each spins as option (option.value)}<button type="button" role="radio" tabindex={config.spinSpeed === option.value ? 0 : -1} onkeydown={navigateRadio} aria-checked={config.spinSpeed === option.value} aria-label={option.name} title={option.name} class:on={config.spinSpeed === option.value} onclick={() => onChange({ spinSpeed: option.value })}>{option.label}</button>{/each}
+              {#each spinChoices as option (option.value)}<button type="button" role="radio" tabindex={spinShown === option.value ? 0 : -1} onkeydown={navigateRadio} aria-checked={spinShown === option.value} aria-label={option.name} title={option.name} class:on={spinShown === option.value} onclick={() => onChange({ spinSpeed: option.value })}>{option.label}</button>{/each}
             </span>
           </div>
         {/if}
         {#if config.style === "record"}{@render seg("Record label", [{ value: "none", label: "None" }, { value: "cover", label: "Cover" }], config.recordLabel, (value) => onChange({ recordLabel: value }))}{/if}
       </section>
 
+      {#if beats}
       <section aria-label="Beat">
         {@render seg("Beat grid", [{ value: "off", label: "Off" }, { value: "on", label: "On" }], config.grid ? "on" : "off", (value) => onChange({ grid: value === "on" }))}
         {#if config.grid}
@@ -118,6 +125,7 @@
         {@render seg("Ring", strengths, config.ring, (value) => onChange({ ring: value }))}
         {#if beatOff}<p class="dm-note">Beat detection is off in Settings. Only songs with a saved beat grid have a beat.</p>{/if}
       </section>
+      {/if}
 
       <section aria-label="Layout" class="dm-checks">
         {#if canSideBySide}

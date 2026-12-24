@@ -132,6 +132,9 @@ pub struct GuestPermissions {
     pub duration: GuestDuration,
     /// The guest link needs the typed code (default: open).
     pub require_code: bool,
+    /// Beat views and BPM for the songs the guest plays in its browser. The
+    /// host analyses the audio it serves; its saved analysis is never used.
+    pub beats: bool,
 }
 
 fn deserialize_library_access<'de, D: serde::Deserializer<'de>>(
@@ -648,6 +651,14 @@ pub fn gate(
     refuse_private_page_arguments(name, args)?;
     if BASELINE.contains(&name) {
         return Ok(());
+    }
+    // The ticket in the arguments is bound to this guest and one song it may play.
+    if name == "get_stream_beats" {
+        return if perms.beats {
+            Ok(())
+        } else {
+            Err(not_shared(name))
+        };
     }
     if let Some(provider) = catalog_browse_provider(name) {
         return if perms.shares_media_server(provider) {
@@ -1696,6 +1707,33 @@ mod tests {
             "list_tracks_page",
             json!({"view":"collections","collectionId":"p1","hasNote":true})
         ));
+    }
+
+    #[test]
+    fn beats_is_its_own_switch_off_by_default_and_for_older_records() {
+        let older: GuestPermissions =
+            serde_json::from_value(json!({"searchOnline": true, "browserPlaylists": true}))
+                .unwrap();
+        for perms in [
+            GuestPermissions::default(),
+            GuestPermissions::new_guest_default(),
+            GuestPermissions::party_preset(true),
+            older,
+        ] {
+            assert!(!perms.beats);
+            assert!(!ok(&perms, "get_stream_beats", json!({})));
+        }
+        let on: GuestPermissions = serde_json::from_value(json!({"beats": true})).unwrap();
+        assert!(ok(&on, "get_stream_beats", json!({})));
+        // It opens nothing else.
+        for tool in [
+            "get_beat_correction",
+            "set_beat_correction",
+            "get_live_playback_estimates",
+            "set_waveform_demand",
+        ] {
+            assert!(!ok(&on, tool, json!({})), "{tool}");
+        }
     }
 
     #[test]

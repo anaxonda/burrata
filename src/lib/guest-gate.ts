@@ -82,6 +82,7 @@ function mayCall(tool: string, args: Record<string, unknown>, perms: GuestSwitch
   const spotifySearch = spotify === "search" || spotify === "playlists";
 
   if (listed("BASELINE") || listed("OPEN_TOOLS")) return true;
+  if (tool === "get_stream_beats") return perms.beats === true;
   if (tool === "browse_jellyfin" || tool === "get_jellyfin_track_artwork") return Boolean(perms.libraryAccess);
   if (tool === "browse_subsonic" || tool === "get_subsonic_track_artwork") return Boolean(perms.libraryAccess);
   if (tool === "party_start") return Boolean(perms.canStartParty);

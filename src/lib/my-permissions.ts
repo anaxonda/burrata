@@ -33,6 +33,8 @@ export interface GuestSwitches {
   saveToDevice: boolean;
   downloadOnServer: boolean;
   canStartParty?: boolean;
+  /** Beats and visualizations for the songs this guest plays. */
+  beats?: boolean;
   spotify?: "off" | "matching" | "search" | "playlists";
   youtube?: "off" | "playlists";
 }
@@ -53,6 +55,7 @@ export interface Allowed {
   downloadOnServer: boolean;
   spotify: "off" | "matching" | "search" | "playlists";
   youtube: "off" | "playlists";
+  beats: boolean;
 }
 
 const everything: Allowed = {
@@ -69,6 +72,7 @@ const everything: Allowed = {
   downloadOnServer: true,
   spotify: "playlists",
   youtube: "playlists",
+  beats: true,
 };
 
 const NOTHING: GuestSwitches = {
@@ -99,6 +103,7 @@ export function allowedFrom(me: MyPermissions | null | undefined): Allowed {
     downloadOnServer: Boolean(p.downloadOnServer),
     spotify: p.spotify ?? "off",
     youtube: p.youtube ?? "off",
+    beats: p.beats === true,
   };
 }
 
