@@ -27,7 +27,7 @@
   .sheet-content :global(.permission-group[open] > summary::after) { transform: rotate(90deg); }
   .sheet-content :global(.permission-group[open] > summary) { color: var(--accent); }
   .sheet-content :global(.permission-group > summary small) { display: block; font-size: 0.8rem; margin-top: 0.2rem; font-weight: 400; color: var(--muted); }
-  .sheet-content :global(.permission-group > label) { display: flex; align-items: center; justify-content: space-between; gap: 0.6rem; padding: 0.6rem 0.7rem; min-height: 44px; margin: 0; font-size: 0.85rem; background: var(--raised); border-radius: 8px; margin-bottom: 0.35rem; }
+  .sheet-content :global(.permission-group > label) { display: flex; flex-direction: row; text-align: left; align-items: center; justify-content: space-between; gap: 0.6rem; padding: 0.6rem 0.7rem; min-height: 44px; margin: 0; font-size: 0.85rem; background: var(--raised); border-radius: 8px; margin-bottom: 0.35rem; }
   .sheet-content :global(.permission-group > label select), .sheet-content :global(.permission-group > label input[type="text"]) { min-width: 0; max-width: 58%; }
   .sheet-content :global(.permission-group input[type="checkbox"]) { flex: none; accent-color: var(--accent); }
   h3 { margin: 0; min-width: 0; font-size: 18px; line-height: 1.25; }
