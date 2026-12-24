@@ -1828,7 +1828,8 @@ async fn web_beats_use_signed_song_without_a_playback_device() {
     assert!(key.is_string(), "{signed}");
     let req = json!({"key":key,"clientId":uuid::Uuid::new_v4(),"mode":"light"});
     let (_, refused) = w.call(&guest, "get_stream_beats", req.clone()).await;
-    assert_eq!(error_code(&refused), "TOKEN_SCOPE_DENIED", "{refused}");
+    // Beats are on for new guests, but the owner's song is not theirs to analyse.
+    assert_eq!(error_code(&refused), "NOT_FOUND", "{refused}");
     let mut result = Value::Null;
     for _ in 0..30 {
         let (_, body) = w.call(&owner, "get_stream_beats", req.clone()).await;

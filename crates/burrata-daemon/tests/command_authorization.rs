@@ -175,8 +175,10 @@ fn denied(status: u16, body: &Value) -> bool {
         || matches!(code, Some("TOKEN_SCOPE_DENIED" | "REMOTE_FORBIDDEN"))
 }
 
-/// Control and manage tools a browser guest (default permissions) may still reach: none.
-const GUEST_MAY_CALL_ABOVE_READ: &[&str] = &[];
+/// Control and manage tools a browser guest (default permissions) may still reach. Beats are on for
+/// new guests: the tool analyses only the song that guest is playing, one guest song at a time, and
+/// changes nothing on the host.
+const GUEST_MAY_CALL_ABOVE_READ: &[&str] = &["get_stream_beats"];
 
 #[tokio::test(flavor = "multi_thread")]
 async fn a_read_scope_token_is_refused_every_control_and_manage_tool() {
