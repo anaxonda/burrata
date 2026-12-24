@@ -3187,7 +3187,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
   const beatView = $derived.by(() => beatDetectionOn && Boolean(playingTrack) && (showFullNowPlaying &&
     (npGridMode || npBeatPulse !== "off" || npBeatRing !== "off" || npArtworkStyle === "record" && (npSpinSpeed === "bars2" || npSpinSpeed === "bar" || npSpinSpeed === "beat"))
     // A guest has no saved BPM: Track info of the playing song asks for it.
-    || capabilities().guest && showPlayingInfo && (!infoTrack || infoTrack.id === playingTrack?.id)));
+    || capabilities().guest === true && showPlayingInfo && (!infoTrack || infoTrack.id === playingTrack?.id)));
   const beatDemand = $derived(beatView && (!npBeatGrid.origin || beatModel && !selectedModel));
   const liveAnalysisWanted = $derived.by(() => settings.liveBpmEnabled === true || settings.liveKeyEnabled === true || beatDemand);
   const liveBpmCanPoll = $derived(liveAnalysisWanted && nativeSnapshot?.engine === "native" && nativeSnapshot.status === "playing" && !paused && Boolean(liveBpmTrackId));

@@ -318,8 +318,10 @@
           <option value="off">Off</option><option value="playlists">Also my YouTube playlists</option>
         </select></label>
     </details>
-    {@render flag("Beats and visualizations", "beats")}
-    <p class="settings-group-hint">Beat effects and BPM for songs they play in their browser. Your server analyses one guest song at a time.</p>
+    <div class="permission-group beats-row">
+      {@render flag("Beats and visualizations", "beats")}
+      <p class="settings-group-hint">Beat effects and BPM for songs they play in their browser. Your server analyses one guest song at a time.</p>
+    </div>
   </fieldset>
 {/snippet}
 <div class="sharing-title">
@@ -472,6 +474,7 @@
 
 <style>
   fieldset { border: 0; margin: 0; padding: 0; min-width: 0; }
+  .beats-row > label { margin-top: 0.6rem; }
   .guest-link { display: flex; flex-direction: column; align-items: center; gap: 0.7rem; text-align: center; }
   .guest-qr { width: min(56vmin, 300px); background: white; border-radius: 12px; overflow: hidden; }
   .guest-qr :global(svg) { width: 100%; height: auto; display: block; }
