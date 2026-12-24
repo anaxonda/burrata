@@ -50,6 +50,11 @@ const base = {
   you: { name: "Ann", queued: 2, limit: 3, nextAddInSeconds: 0, canAdd: true, reason: null, votedToSkip: false },
 };
 
+/** Open a bottom tab (0 Search, 1 Queue, 2 Now Playing). */
+async function openTab(target: HTMLElement, at: number) { target.querySelectorAll<HTMLButtonElement>(".tabs button")[at]!.click(); await settle(); }
+const NOW = 2;
+const by = (target: HTMLElement, id: string) => target.querySelector<HTMLElement>(`[data-testid=${id}]`);
+
 const row = (id: string, title: string, sourceId: string) => ({ id: `${sourceId}:${id}`, kind: "track", sourceId, title, track: { id, title, artist: "Band", provider: sourceId, providerId: id, durationSeconds: 200 } });
 /** Type a query into the shared search and submit it. */
 async function search(target: HTMLElement, text: string) {
@@ -86,7 +91,8 @@ describe("PartyGuest", () => {
     handlers = { get_party_state: () => base };
     const target = render({ name: "Ann" });
     await settle();
-    expect(target.querySelector("[data-testid=party-now-title]")!.textContent).toBe("Now Song");
+    await openTab(target, NOW);
+    expect(target.querySelector(".now-playing-view h1")!.textContent).toBe("Now Song");
     expect(target.querySelector("[data-testid=party-queued]")!.textContent).toBe("2 of 3 queued");
     expect(target.querySelector("[data-testid=party-added-by]")!.textContent).toBe("added by Ann");
     expect(target.querySelector("[data-testid=party-votes]")!.textContent).toBe("1 of 3 want to skip");
@@ -127,6 +133,7 @@ describe("PartyGuest", () => {
     };
     const target = render();
     await settle();
+    await openTab(target, NOW);
     target.querySelector<HTMLButtonElement>("[data-testid=party-skip]")!.click();
     await settle();
     expect(calls.some((c) => c.command === "party_vote_skip")).toBe(true);
@@ -146,6 +153,7 @@ describe("PartyGuest", () => {
     handlers.get_party_state = () => state;
     const second = render();
     await settle();
+    await openTab(second, NOW);
     const button = second.querySelector<HTMLButtonElement>("[data-testid=party-pause]")!;
     expect(button.textContent?.trim()).toBe("Pause");
     button.click();
@@ -162,6 +170,7 @@ describe("PartyGuest", () => {
     handlers = { get_party_state: () => ({ ...base, skip: { mode: "off", votes: 0, needed: 2 } }) };
     const target = render();
     await settle();
+    await openTab(target, NOW);
     expect(target.querySelector("[data-testid=party-skip]")).toBeNull();
   });
 
@@ -347,4 +356,112 @@ describe("PartyGuest", () => {
     await wait(600);
   });
 
+
+  const playing = { ...base, nowPlaying: { ...base.nowPlaying, position: 30, duration: 200 } };
+  it("shows the shared Now Playing view with artwork, title, artist and progress, and nothing of the host's own tools", async () => {
+    handlers = { get_party_state: () => playing };
+    const target = render({ name: "Ann" });
+    await settle();
+    expect(target.querySelector(".now-playing-view")).toBeNull(); // only while its tab is open
+    await openTab(target, NOW);
+    const view = target.querySelector(".now-playing-view")!;
+    expect(view.querySelector("h1")!.textContent).toBe("Now Song");
+    expect(view.textContent).toContain("Band");
+    expect(view.textContent).toContain("added by Bob");
+    expect(by(target, "party-progress")!.textContent).toContain("3:20");
+    for (const gone of [".cards", ".favorite", ".lyrics-card", ".artist-link", ".album-link", ".artwork-menu", ".fullscreen-corner", "[data-np-overlay] *"]) {
+      expect(view.querySelector(gone), gone).toBeNull();
+    }
+    expect(calls.map((c) => c.command).filter((c) => c !== "get_party_state")).toEqual([]);
+  });
+
+  it.each([
+    ["host", "off", false, false], ["everyone", "off", true, false], ["host", "vote", false, true],
+    ["host", "direct", false, true], ["everyone", "direct", true, true],
+  ] as const)("pause %s and skip %s decide the buttons on Now Playing and the mini player", async (pauseControl, mode, pause, skip) => {
+    handlers = { get_party_state: () => ({ ...playing, settings: { ...base.settings, pauseControl, skipMode: mode }, skip: { mode, votes: 0, needed: 3 } }) };
+    const target = render();
+    await settle();
+    expect(Boolean(by(target, "party-mini-pause"))).toBe(pause);
+    expect(Boolean(by(target, "party-mini-skip"))).toBe(skip);
+    await openTab(target, NOW);
+    expect(by(target, "party-mini")).toBeNull();
+    expect(Boolean(by(target, "party-pause"))).toBe(pause);
+    expect(Boolean(by(target, "party-skip"))).toBe(skip);
+    expect(Boolean(by(target, "party-votes"))).toBe(mode === "vote");
+  });
+
+  it("follows the host's settings while the page is open", async () => {
+    vi.useFakeTimers();
+    try {
+      let state: Record<string, unknown> = { ...playing, settings: { ...base.settings, pauseControl: "host" }, skip: { mode: "off", votes: 0, needed: 3 } };
+      handlers = { get_party_state: () => state };
+      const target = render({ intervalMs: 1000 });
+      await vi.advanceTimersByTimeAsync(10);
+      expect(by(target, "party-mini-pause")).toBeNull();
+      state = { ...playing, settings: { ...base.settings, pauseControl: "everyone", shareLibrary: true } };
+      await vi.advanceTimersByTimeAsync(1100);
+      expect(by(target, "party-mini-pause")).not.toBeNull();
+      expect(by(target, "party-online-only")).toBeNull();
+    } finally { vi.useRealTimers(); }
+  });
+
+  const tap = async (stage: Element, x: number) => {
+    for (const type of ["pointerdown", "pointerup", "pointerdown", "pointerup"]) {
+      stage.dispatchEvent(Object.assign(new MouseEvent(type, { bubbles: true, clientX: x, clientY: 100, button: 0 }), { pointerType: "touch", pointerId: 1, isPrimary: true }));
+    }
+    await settle();
+  };
+  it.each([
+    ["host", "vote", [] as string[]], ["everyone", "off", ["party_set_paused"]], ["host", "direct", ["party_vote_skip"]],
+  ] as const)("a double tap on the artwork does only what the buttons may (pause %s, skip %s)", async (pauseControl, mode, expected) => {
+    handlers = {
+      get_party_state: () => ({ ...playing, settings: { ...base.settings, pauseControl }, skip: { mode, votes: 0, needed: 3 } }),
+      party_set_paused: () => ({}), party_vote_skip: () => ({ skipped: true }),
+    };
+    const target = render();
+    await settle();
+    await openTab(target, NOW);
+    const stage = target.querySelector<HTMLElement>(".artwork-stage")!;
+    stage.getBoundingClientRect = () => ({ left: 0, width: 300, top: 0, height: 300, right: 300, bottom: 300, x: 0, y: 0, toJSON: () => ({}) });
+    await tap(stage, 20); // left: no previous, no seeking
+    await new Promise((r) => setTimeout(r, 350));
+    await tap(stage, 150); // middle: pause
+    await new Promise((r) => setTimeout(r, 350));
+    await tap(stage, 280); // right: next
+    expect(calls.map((c) => c.command).filter((c) => c !== "get_party_state")).toEqual(expected);
+  });
+
+  it("shows a host-private song by name only: no artwork address is used", async () => {
+    const hidden = { id: "p", title: "Unknown track", artist: "" };
+    handlers = { get_party_state: () => ({ ...playing, nowPlaying: { entryId: "e0", track: hidden, addedBy: "Host", position: 1, duration: 100 }, queue: [{ entryId: "e1", track: hidden, addedBy: "Host" }] }) };
+    const target = render();
+    await settle();
+    expect(by(target, "party-mini")!.querySelector("img")).toBeNull();
+    expect(by(target, "party-queue")!.querySelector("img")).toBeNull();
+    await openTab(target, NOW);
+    for (const img of target.querySelectorAll("img")) expect(img.getAttribute("src")).toMatch(/^data:/); // the drawn cover only
+  });
+
+  it("says the party has ended and offers nothing more", async () => {
+    handlers = { get_party_state: () => ({ active: false }) };
+    const target = render();
+    await settle();
+    expect(by(target, "party-ended")!.textContent).toBe("The party has ended.");
+    expect(target.querySelector(".tabs, .now-playing-view, [data-testid=party-search-panel], [data-testid=party-queue]")).toBeNull();
+  });
+
+  it("drops the lost-contact notice once the host answers again", async () => {
+    vi.useFakeTimers();
+    try {
+      let down = true;
+      handlers = { get_party_state: () => { if (down) throw new Error("Failed to fetch"); return playing; } };
+      const target = render({ intervalMs: 1000 });
+      await vi.advanceTimersByTimeAsync(10);
+      expect(by(target, "party-notice")!.textContent).toBe("Failed to fetch");
+      down = false;
+      await vi.advanceTimersByTimeAsync(1100);
+      expect(by(target, "party-notice")).toBeNull();
+    } finally { vi.useRealTimers(); }
+  });
 });

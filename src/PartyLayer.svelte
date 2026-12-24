@@ -5,6 +5,7 @@
    * with the big "Add the first song" QR. The layer polls the party while it is visible and closes itself when the party ends.
    */
   import { onDestroy } from "svelte";
+  import QueueRow from "./QueueRow.svelte";
   import { call, capabilities } from "./lib/api";
   import { inAndroidApp, remoteConnectAvailable } from "./lib/android-app";
   import { partyTool, skipText, trackLine, type PartyHostState } from "./lib/party";
@@ -269,17 +270,11 @@
             <h3>Up next · {queueCount}</h3>
           {/if}
           {#if !sheet || nextOpen}
-            <ol class="pl-next-list" data-testid="kiosk-next-list">
+            <ul class="pl-next-list" data-testid="kiosk-next-list">
               {#each queue as item (item.entryId)}
-                <li>
-                  {#if canJump}
-                    <button type="button" class="pl-row" data-testid="kiosk-next-item" aria-label={`Play ${trackLine(item.track)} now`} onclick={() => jump(item.entryId)}><span class="pl-next-title">{trackLine(item.track)}</span>{#if item.addedBy} <small>added by {item.addedBy}</small>{/if}</button>
-                  {:else}
-                    <div class="pl-row"><span class="pl-next-title">{trackLine(item.track)}</span>{#if item.addedBy} <small>added by {item.addedBy}</small>{/if}</div>
-                  {/if}
-                </li>
+                <QueueRow track={item.track} addedBy={item.addedBy} selectTestId="kiosk-next-item" selectLabel={`Play ${trackLine(item.track)} now`} onSelect={canJump ? () => jump(item.entryId) : undefined} />
               {/each}
-            </ol>
+            </ul>
           {/if}
           {#if skipVotes}<p class="pl-votes" data-testid="kiosk-votes">{skipVotes}</p>{/if}
         </div>
@@ -326,9 +321,11 @@
   /* Wide: Up next on the left, the join card on the right, both vertically centred beside the cover. */
   .pl-next { position: absolute; left: max(2.4vw, var(--sai-left)); top: 50%; transform: translateY(-50%); width: clamp(10rem, 20vw, 24rem); max-height: 60vh; overflow: hidden; }
   .pl-next h3 { margin: 0 0 .4em; font-size: clamp(.8rem, 1vw, 1.1rem); text-transform: uppercase; letter-spacing: .12em; opacity: .7; }
-  .pl-next ol { margin: 0; padding: 0; list-style: none; font-size: clamp(.9rem, 1.3vw, 1.5rem); }
-  .pl-next li { padding: .3em 0; opacity: .92; overflow-wrap: anywhere; }
-  .pl-next small { display: block; color: var(--accent); font-size: .7em; }
+  .pl-next ul { margin: 0; padding: 0; list-style: none; font-size: clamp(.9rem, 1.3vw, 1.5rem); --party: var(--accent); }
+  .pl-next :global(.queue-row small) { font-size: .75em; }
+  /* Nobody can hover a party screen for the rest of a cut line: rows wrap, except titles in the narrow wide-screen side column. */
+  .pl-next :global(.queue-row .line) { white-space: normal; overflow-wrap: anywhere; -webkit-mask-image: none; mask-image: none; }
+  .pl[data-layout="wide"] .pl-next :global(.queue-row strong.line) { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
   .pl-votes { margin: .6em 0 0; color: var(--accent); font-size: .9rem; }
   .pl-join { position: absolute; right: max(2.4vw, var(--sai-right)); top: 50%; transform: translateY(-50%); display: grid; justify-items: center; gap: .6rem; width: clamp(8rem, 13vw, 16rem); text-align: center; }
   .pl-qr { background: #fff; border-radius: 1.2vmin; overflow: hidden; width: 100%; aspect-ratio: 1; padding: 1vmin; box-sizing: border-box; box-shadow: 0 .8vmin 3vmin rgba(0,0,0,.45); }
@@ -346,17 +343,12 @@
   /* Narrow windows and phones: one compact strip under the name (QR left, link and guests right, Up next below it). */
   .pl[data-layout="stacked"] .pl-next, .pl[data-layout="phone"] .pl-next { top: auto; bottom: max(1.4vmin, var(--sai-bottom)); left: 50%; transform: translateX(-50%); width: min(92vw, 34rem); text-align: center; }
   .pl[data-layout="stacked"] .pl-next h3, .pl[data-layout="phone"] .pl-next h3 { display: none; }
-  .pl[data-layout="phone"] .pl-next ol { font-size: .85rem; }
-  .pl[data-layout="phone"] .pl-next li { padding: .1em 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-  .pl[data-layout="phone"] .pl-next small, .pl[data-layout="stacked"] .pl-next small { display: inline; margin-left: .4em; }
   .pl[data-layout="stacked"] .pl-join, .pl[data-layout="phone"] .pl-join { top: calc(max(1.6vmin, var(--sai-top)) + 52px); right: max(2.4vw, var(--sai-right)); transform: none; grid-template-columns: auto auto; width: auto; max-width: 70vw; text-align: left; align-items: center; gap: .6rem; padding: .4rem .6rem; border-radius: 1rem; background: rgba(10,10,16,.55); backdrop-filter: blur(8px); }
   .pl[data-layout="stacked"] .pl-join .pl-qr, .pl[data-layout="phone"] .pl-join .pl-qr { width: clamp(4.2rem, 16vw, 7rem); padding: 5px; }
   .pl[data-layout="phone"] .pl-scan { font-size: .8rem; } .pl[data-layout="phone"] .pl-link { font-size: .72rem; }
   /* Phone landscape: the cover is centred, so Up next takes the free left side and the name leaves room for the collapse chevron. */
   .pl[data-phone-landscape="true"] .pl-top { left: calc(52px + var(--sai-left)); }
   .pl[data-phone-landscape="true"] .pl-next { top: 50%; bottom: auto; left: max(2.4vw, var(--sai-left)); transform: translateY(-50%); width: min(30vw, 16rem); text-align: left; }
-  .pl[data-phone-landscape="true"] .pl-next li { white-space: normal; }
-  .pl[data-phone-landscape="true"] .pl-next small { display: block; margin-left: 0; }
   .pl .pl-join.qr-hidden { grid-template-columns: minmax(0, 1fr); }
   /* Wide with the QR hidden: the guest count moves next to the party name instead of floating alone at the right edge. */
   .pl[data-layout="wide"] .pl-join.qr-hidden { display: none; }
@@ -381,19 +373,12 @@
   .pl-next { overflow: visible; max-height: none; display: flex; flex-direction: column; min-height: 0; }
   .pl-next-list { overflow-y: auto; max-height: 56vh; overscroll-behavior: contain; scrollbar-width: thin; scrollbar-color: rgba(255,255,255,.35) transparent; padding-right: 4px; }
   .pl-next-list::-webkit-scrollbar { width: 6px; } .pl-next-list::-webkit-scrollbar-thumb { background: rgba(255,255,255,.3); border-radius: 3px; } .pl-next-list::-webkit-scrollbar-track { background: transparent; }
-  .pl-row { display: block; width: 100%; box-sizing: border-box; min-height: 44px; padding: .45em .6em; text-align: left; white-space: normal; color: inherit; font: inherit; background: transparent; border: 0; border-radius: 10px; text-shadow: inherit; }
-  button.pl-row { cursor: pointer; }
-  button.pl-row:hover, button.pl-row:focus-visible { background: color-mix(in srgb, currentColor 14%, transparent); outline: none; }
-  .pl-next li { padding: 0; }
-  /* The side column is narrow on small wide windows: one line per track, cut with an ellipsis. */
-  .pl[data-layout="wide"] .pl-next-title { display: block; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+  .pl[data-layout="phone"] .pl-next ul { font-size: .85rem; }
   .pl-next-head { display: flex; align-items: center; justify-content: center; gap: .5rem; width: 100%; min-height: 44px; padding: 0 16px; border-radius: 14px 14px 0 0; border: 0; background: rgba(10,10,16,.72); backdrop-filter: blur(8px); color: #fff; font: inherit; font-weight: 600; text-shadow: none; cursor: pointer; }
   .pl-next.sheet { left: 0; right: 0; bottom: 0; top: auto; transform: none; width: auto; max-width: none; margin: 0 auto; text-align: left; }
   .pl[data-layout="stacked"] .pl-next.sheet, .pl[data-layout="phone"] .pl-next.sheet { left: 50%; transform: translateX(-50%); width: min(100vw, 34rem); bottom: 0; }
   .pl-next.sheet.open .pl-next-list { max-height: 42vh; background: rgba(10,10,16,.78); backdrop-filter: blur(8px); margin: 0; padding: 4px 8px calc(8px + var(--sai-bottom)); }
   .pl[data-layout="stacked"] .pl-next h3, .pl[data-layout="phone"] .pl-next h3 { display: block; }
-  .pl[data-layout="phone"] .pl-next li { white-space: normal; }
-  .pl[data-layout="phone"] .pl-next small, .pl[data-layout="stacked"] .pl-next small { display: block; margin-left: 0; }
   /* --- Join: a corner chip on narrow screens, expanding on tap; always below the header row --- */
   .pl-join.chip { top: calc(max(1.6vmin, var(--sai-top)) + 52px); right: max(2.4vw, var(--sai-right)); transform: none; display: grid; justify-items: end; gap: .5rem; width: auto; max-width: 80vw; padding: 0; }
   .pl-chip { min-height: 36px; padding: 0 12px; border-radius: 999px; border: 1px solid rgba(255,255,255,.28); background: rgba(10,10,16,.6); color: #fff; font: inherit; font-size: 12.5px; text-shadow: none; backdrop-filter: blur(6px); cursor: pointer; }

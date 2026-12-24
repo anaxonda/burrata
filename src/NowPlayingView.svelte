@@ -9,7 +9,7 @@
   import { reducedMotionPref } from "./lib/reduced-motion.svelte";
   import HeartIcon from "./HeartIcon.svelte";
   import { dismissDetails } from "./lib/dismiss";
-  import { onMount } from "svelte";
+  import { onMount, type Snippet } from "svelte";
   import ArtworkImage from "./ArtworkImage.svelte";
   import BeatViews from "./BeatViews.svelte";
   import type { BeatStrength } from "./lib/np-appearance";
@@ -34,9 +34,9 @@
   import { LivePhaseClock } from "./lib/tempo-lock";
   import { correctSpin, spinTarget, stepsPerTurn, SPIN_UPDATE_MS, type SpinLock, type SpinState } from "./lib/spin-lock";
   import { touchGestures, type TouchGestureOptions } from "./lib/touch-gestures";
-  import { artworkGesturePrefs } from "./lib/artwork-gesture-prefs.svelte";
+  import { artworkGesturePrefs, type SideTapAction } from "./lib/artwork-gesture-prefs.svelte";
   import { createArtworkDoubleTap, type ArtworkTransport, type SkipHint } from "./lib/artwork-double-tap";
-  let { sample, onOpenDisplay, ambientBackground = true, artworkStyle = "square", playing = false, spinSeconds = 1.8, spinLock = null, backgroundMovement = "drift", sideBySide = false, onNoLyrics, outputDelayMs = 0, playbackIdentity = "", beat = null, recordLabel = "none", onChooseSource, artworkGestures, artworkTransport, notesPlaylistId = null, notesPosition = null, notesOccurrenceId = null, musicVideoVersion, fallbackArtworkUrl = null, showFullArtwork = false, stationLogo = false, onShowFullArtworkChange, track, setTrack = track, artworkTrack = setTrack, lyricsTrack = track, contextLookupConfigured = false, contextLookupRevision = 0, absolutePosition = 0, loadLyrics, findLyrics, chooseLyrics, saveLyrics, exportLyrics, translationLanguage, changeTranslationLanguage, syncLyrics, syncScope, translationEnabled = false, translationCredentialPresent = false, translateLyrics, onSeek, nextTrack = null, title, displayArtist, titleMode = "full", onTitleModeChange, artworkUrl, sourceArtworkUrl, detectedArtworkUrl = null, artworkMode = "set", onArtworkModeChange, bottom = 100, context = "Now playing", loadArtist, loadRecording, onRecordingRelease, onClose, onArtist, onArtistRef, onArtistName, onAlbum, onQueue, panelOpen = false, immersive = false, onToggleImmersive, onArtworkTap, onFavorite }: {
+  let { sample, onOpenDisplay, ambientBackground = true, artworkStyle = "square", playing = false, spinSeconds = 1.8, spinLock = null, backgroundMovement = "drift", sideBySide = false, onNoLyrics, outputDelayMs = 0, playbackIdentity = "", beat = null, recordLabel = "none", onChooseSource, artworkGestures, artworkTransport, notesPlaylistId = null, notesPosition = null, notesOccurrenceId = null, musicVideoVersion, fallbackArtworkUrl = null, showFullArtwork = false, stationLogo = false, onShowFullArtworkChange, track, setTrack = track, artworkTrack = setTrack, lyricsTrack = track, contextLookupConfigured = false, contextLookupRevision = 0, absolutePosition = 0, loadLyrics, findLyrics, chooseLyrics, saveLyrics, exportLyrics, translationLanguage, changeTranslationLanguage, syncLyrics, syncScope, translationEnabled = false, translationCredentialPresent = false, translateLyrics, onSeek, nextTrack = null, title, displayArtist, titleMode = "full", onTitleModeChange, artworkUrl, sourceArtworkUrl, detectedArtworkUrl = null, artworkMode = "set", onArtworkModeChange, bottom = 100, context = "Now playing", loadArtist, loadRecording, onRecordingRelease, onClose, onArtist, onArtistRef, onArtistName, onAlbum, onQueue, panelOpen = false, immersive = false, onToggleImmersive, onArtworkTap, onFavorite, embedded = false, details = true, extra, doubleTapSides }: {
     musicVideoVersion?: string;
     /** Blurred cover behind the whole view (false: plain colour). */ ambientBackground?: boolean;
     /** The artwork is a radio station logo (shown on a backdrop sized by its shape). */ stationLogo?: boolean;
@@ -57,15 +57,23 @@
     saveLyrics?: (sourceHash: string) => Promise<unknown>; exportLyrics?: (sourceHash: string,text:string) => Promise<{cancelled?:boolean}>; translationLanguage?:string; changeTranslationLanguage?: (language:string)=>Promise<unknown>;
     lyricsTrack?: Track; absolutePosition?: number; loadLyrics?: () => Promise<CurrentTrackLyrics>; findLyrics?: () => Promise<LyricCandidates>; chooseLyrics?: (scopeId: string, id: string) => Promise<CurrentTrackLyrics>; syncLyrics?: () => Promise<LyricsSyncResult | null>; syncScope?: string;
     translationEnabled?: boolean; translationCredentialPresent?: boolean; translateLyrics?: null | ((sourceHash: string, lines: {id:string;timeSeconds:number|null;text:string}[]) => Promise<import("./lib/lyrics-translation").LyricsTranslationResult>);
-    loadArtist: (track: Track) => Promise<ArtistProfile | null>;
+    loadArtist?: (track: Track) => Promise<ArtistProfile | null>;
     loadRecording?: (track: Track) => Promise<RecordingInformationResult>;
     onChooseSource?: (track: Track) => void;
-    onRecordingRelease?: (release:RecordingReleaseInfo, artist:ArtistRef|null) => void; onClose: () => void; onArtist: () => void; onArtistRef?: (artist: ArtistRef) => void; onArtistName?: (name: string) => void;
+    onRecordingRelease?: (release:RecordingReleaseInfo, artist:ArtistRef|null) => void; onClose?: () => void; onArtist?: () => void; onArtistRef?: (artist: ArtistRef) => void; onArtistName?: (name: string) => void;
     artworkGestures?: TouchGestureOptions;
     /** The player's own transport handlers, for double tap on the artwork. */ artworkTransport?: ArtworkTransport;
-    onAlbum?: () => void; onQueue: () => void; panelOpen?: boolean; immersive?: boolean; onToggleImmersive?: () => void; onArtworkTap?: () => void; onFavorite?: () => void;
+    onAlbum?: () => void; onQueue?: () => void; panelOpen?: boolean; immersive?: boolean; onToggleImmersive?: () => void; onArtworkTap?: () => void; onFavorite?: () => void;
     /** Saved playlist being viewed and the playing entry's 0-based position in it, when the playing track belongs to it. */
     notesPlaylistId?: string | null; notesPosition?: number | null; notesOccurrenceId?: string | null;
+    /** Sits in its parent instead of covering the screen (the party guest's page). */
+    embedded?: boolean;
+    /** False: artwork and title only, no artist, recording, notes, credits, queue or lyrics cards. */
+    details?: boolean;
+    /** Shown under the title (the party guest's controls). */
+    extra?: Snippet;
+    /** Fixes what a double tap at the sides does, over this device's choice (a party guest cannot seek). */
+    doubleTapSides?: SideTapAction;
   } = $props();
   function contextTrackIdentity(value: Track): string { const range=value.playbackRange; return JSON.stringify([value.id,value.provider,value.title,value.artist,value.album ?? "",value.version ?? "",value.recordingDate ?? "",range ? [range.parentTrackId,range.chapterId,range.startTime,range.endTime] : null]); }
   const contextTargets = $derived.by(() => contextTrackIdentity(lyricsTrack) !== contextTrackIdentity(setTrack)
@@ -139,7 +147,7 @@
   /** Light theme: pastel strength of the backdrop; near-black covers fade to a faint tint instead of a grey slab. */
   const lightBackdropOpacity = (luma: number) => (0.16 + Math.min(Math.max(luma, 0), 0.5) * 0.84).toFixed(2);
   /** The backdrop lives beside the app shell content, not inside the (sometimes half-width) view, so it spans the whole screen. */
-  function portal(node: HTMLElement) { (node.closest(".app-shell") ?? document.body).appendChild(node); return { destroy() { node.remove(); } }; }
+  function portal(node: HTMLElement) { (node.closest(".app-shell, .party-guest") ?? document.body).appendChild(node); return { destroy() { node.remove(); } }; }
   const reducedMotion = $derived(reducedMotionPref.value);
   const driftCycle = $derived(driftSeconds(backgroundMovement, reducedMotion));
   let discEl = $state<HTMLElement>();
@@ -229,7 +237,7 @@
     };
   });
   let artworkMenu = $state<HTMLDetailsElement>();
-  const doubleTapAction = createArtworkDoubleTap(() => artworkTransport!, () => artworkGesturePrefs);
+  const doubleTapAction = createArtworkDoubleTap(() => artworkTransport!, () => ({ sides: doubleTapSides ?? artworkGesturePrefs.sides, skipSeconds: artworkGesturePrefs.skipSeconds }));
   let skipHint = $state<SkipHint | null>(null);
   let skipHintTimer: ReturnType<typeof setTimeout> | undefined;
   const doubleTapOn = $derived(Boolean(artworkTransport) && artworkGesturePrefs.doubleTap);
@@ -267,8 +275,8 @@
     return () => { clearTimeout(skipHintTimer); if (previous instanceof HTMLElement && previous.isConnected) previous.focus(); };
   });
 </script>
-<svelte:window onkeydown={(event) => { if (event.key === "Escape" && !panelOpen && !event.defaultPrevented) { event.preventDefault(); onClose(); } }} />
-<section bind:this={view} class="now-playing-view" class:ambient={ambientBackground} class:side-by-side={sideBySide && Boolean(loadLyrics) && !noLyrics} style:bottom={`${playerInset}px`} style:--player-inset={`${playerInset}px`} aria-label="Expanded Now Playing" tabindex="-1">
+<svelte:window onkeydown={(event) => { if (event.key === "Escape" && onClose && !panelOpen && !event.defaultPrevented) { event.preventDefault(); onClose(); } }} />
+<section bind:this={view} class="now-playing-view" class:ambient={ambientBackground} class:embedded class:side-by-side={sideBySide && Boolean(loadLyrics) && !noLyrics} style:bottom={`${playerInset}px`} style:--player-inset={`${playerInset}px`} aria-label="Expanded Now Playing" tabindex="-1">
   {#if onToggleImmersive || onOpenDisplay}
     <div class="fullscreen-corner">
       {#if onOpenDisplay}<button type="button" class="true-fullscreen-button display-button" aria-label="Display" title="Display" aria-haspopup="dialog" onclick={(event) => onOpenDisplay?.(event.currentTarget.getBoundingClientRect())}>
@@ -321,21 +329,24 @@
     <div class="recording">
       <h1>{title}</h1>
       {#if musicVideoVersion}<p class="album-caption">{musicVideoVersion}</p>{/if}
-      {#if artistText.trim()}{@const shownArtist = shortArtistCredit(artistText)}<button class="artist-link entity-link" title={shownArtist.truncated ? shownArtist.full : undefined} onclick={onArtist}>{shownArtist.text}</button>
-      {:else if featuredArtist}<button class="artist-link entity-link" title="Featured artist from the video title" onclick={onArtist}>{featuredArtist}</button>
+      {#if artistText.trim()}{@const shownArtist = shortArtistCredit(artistText)}{#if onArtist}<button class="artist-link entity-link" title={shownArtist.truncated ? shownArtist.full : undefined} onclick={onArtist}>{shownArtist.text}</button>{:else}<p class="artist-caption">{shownArtist.text}</p>{/if}
+      {:else if featuredArtist}{#if onArtist}<button class="artist-link entity-link" title="Featured artist from the video title" onclick={onArtist}>{featuredArtist}</button>{:else}<p class="artist-caption">{featuredArtist}</p>{/if}
       {:else}<p class="artist-caption">Artist unknown</p>{/if}
       {#if showAlbum}
         {#if onAlbum}<button class="album-link entity-link" onclick={onAlbum}>{track.album}</button>
         {:else}<p class="album-caption">{track.album}</p>{/if}
       {/if}
       {#if onFavorite}<button class="favorite" onclick={onFavorite} aria-label={track.favorite ? "Remove from favorites" : "Add to favorites"} aria-pressed={track.favorite}><HeartIcon filled={track.favorite} /></button>{/if}
+      {@render extra?.()}
     </div>
+    {#if details && loadArtist && onArtist && onQueue}
     <div class="cards">
       <article class="artist-card"><ArtistInformation {track} {loadArtist} {onArtist} {onArtistRef} {onArtistName} />{#if loadRecording}<RecordingInformation {onChooseSource} catalogEnrichment {track} {loadRecording} {contextLookupConfigured} {contextLookupRevision} {contextTargets} onRelease={onRecordingRelease} onArtist={onArtistRef} />{/if}</article>
       <div class="right-cards"><NowPlayingNotes {track} playlistId={notesPlaylistId} position={notesPosition} occurrenceId={notesOccurrenceId} currentPosition={absolutePosition} {onSeek} /><article><h2>Credits</h2>{#if credits.length}{#each credits as credit}<p class="credit-name">{credit.name}</p><small>{credit.role}</small>{/each}{:else if featuredArtist}<p class="credit-name">{featuredArtist}</p><small>Featured artist from the video title</small>{:else}<p class="credit-name">{track.artist || "Artist unknown"}</p><small>Credited performers</small>{/if}{#if track.remixers?.length}<p class="credit-name">{track.remixers.join(", ")}</p><small>Remix</small>{/if}{#if track.label}<p class="credit-name">{track.label}</p><small>Label</small>{/if}</article>
       <article><div class="card-heading"><h2>Next in queue</h2><button class="subtle" onclick={onQueue}>Open queue</button></div>{#if nextTrack}<div class="next-track"><div class="next-art"><ArtworkImage urls={[nextTrack.artworkUrl]} /></div><div><strong>{nextTrack.title}</strong><p>{nextTrack.artist}</p></div></div>{:else}<p>No more tracks queued.</p>{/if}</article></div>
       {#if loadLyrics}<article class="lyrics-card"><LyricsPanel {sample} {outputDelayMs} {playing} {playbackIdentity} track={lyricsTrack} transcriptTrack={setTrack} absolutePosition={absolutePosition + (setTrack?.playbackRange?.startTime ?? 0)} bottomInset={bottom} {onSeek} {loadLyrics} {findLyrics} {chooseLyrics} {saveLyrics} {exportLyrics} {translationLanguage} {changeTranslationLanguage} {syncLyrics} {syncScope} {translationEnabled} {translationCredentialPresent} {translateLyrics} onNoLyrics={none => { noLyrics = none; onNoLyrics?.(none); }} /></article>{/if}
     </div>
+    {/if}
   </div>
 </section>
 <style>
@@ -473,6 +484,31 @@
     .now-playing-view.side-by-side .lyrics-card { flex: 1 1 0; min-height: 0; align-self: stretch; overflow-y: auto; background: transparent; padding: 8px 0; scroll-behavior: smooth; }
   }
   .now-playing-view.ambient { background: transparent; }
+  /* Embedded in a page: the artwork takes what the title and controls leave, so nothing is below the fold on a usual screen. */
+  .now-playing-view.embedded { position: relative; inset: auto; z-index: 55; flex: 1; min-height: 0; display: flex; flex-direction: column; --cover-gutter: 12px; }
+  .embedded .artwork-stage { flex: 1 1 0; height: auto; min-height: 112px; --cover-height: calc(100dvh - 23rem); overflow: visible; /* the cover's shadow and beat rings must not end in a hard edge */ }
+  .embedded .content { flex: none; width: auto; margin: 0; padding: 0 16px 10px; }
+  .embedded .recording { margin: 0 auto; padding-right: 0; text-align: center; }
+  .embedded .recording h1 { font-size: clamp(18px, 5vw, 26px); margin-bottom: 4px; }
+  .embedded .artist-caption, .embedded .album-caption { margin: 0; }
+  @supports (width: 1cqh) {
+    .embedded .artwork-stage { container-type: size; }
+    .embedded .hero-art, .embedded .record-sheen, .embedded .record-shadow { width: min(100cqw, 100cqh, 1000px); }
+  }
+  /* A turning record's corners must not become something to scroll to. */
+  .embedded .artwork-stage:has(.record) { overflow: hidden; }
+  /* The cover's blurred glow would end in a hard edge at the stage beside the controls. */
+  .embedded .artwork-stage :global(.artwork-ambient) { display: none; }
+  /* Short screens: artwork beside the title and controls. */
+  @media (max-height: 500px) {
+    .now-playing-view.embedded { flex-direction: row; }
+    .embedded .artwork-stage { flex: 0 0 42%; min-height: 0; }
+    .embedded .content { flex: 1; min-width: 0; display: flex; flex-direction: column; justify-content: safe center; padding: 4px 8px; overflow-y: auto; }
+    .embedded .recording { margin: auto; }
+    .embedded .recording h1 { font-size: 18px; }
+  }
+  /* The smallest phones: the album line gives way, so the controls fit without scrolling. */
+  @media (max-height: 500px) and (max-width: 360px) { .embedded .album-caption { display: none; } }
   .np-backdrop { contain: strict; }
   .artwork-stage { background: transparent; }
   /* Spinning record: the cover is the label of a vinyl disc that turns while playing (GPU rotate; paused keeps the angle). */

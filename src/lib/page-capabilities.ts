@@ -65,3 +65,32 @@ export function pageCapabilities(guest: boolean, me: MyPermissions | null | unde
     editsPlaylist: (id) => edit?.mode === "all" || (edit?.mode === "selected" && Boolean(edit.playlists?.includes(id))),
   };
 }
+
+/**
+ * A party guest's buttons, from the host's party settings (`get_party_state`). The same object as
+ * above, with the party's controls added: what is not granted is absent. The server enforces all of it.
+ */
+export interface PartyCapabilities extends PageCapabilities {
+  /** Pause and resume for everyone. */
+  pause: boolean;
+  /** "direct" skips, "vote" counts a vote. */
+  skip: "off" | "vote" | "direct";
+  playNext: boolean;
+  /** Beat effects need the track's beats: not sent to party guests yet (a later host switch). */
+  beats: boolean;
+}
+
+export function partyCapabilities(
+  settings: { pauseControl?: string; allowPlayNext?: boolean; shareLibrary?: boolean } | null | undefined,
+  skipMode: "off" | "vote" | "direct" | null | undefined,
+): PartyCapabilities {
+  return {
+    hostTools: false, views: [], trackSorts: GUEST_TRACK_SORTS, entitySorts: GUEST_ENTITY_SORTS,
+    library: settings?.shareLibrary === true,
+    hostPlaylists: false, browserPlaylists: false, exportPlaylists: false, saveToHost: false, editsPlaylist: () => false,
+    pause: settings?.pauseControl === "everyone",
+    skip: skipMode ?? "off",
+    playNext: settings?.allowPlayNext === true,
+    beats: false,
+  };
+}
