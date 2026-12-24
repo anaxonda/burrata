@@ -140,6 +140,7 @@ const PLAYLIST: readonly ActionDef[] = [
   d("next", "Play next", "next", "queue"),
   d("queue", "Add to queue", "queue", "queue"),
   d("copy", "Make editable copy", "copy", "library"),
+  d("saveHost", "Save to host", "plus", "library"),
   d("rename", "Rename", "edit", "library"),
   d("move", "Move to folder…", "folder", "library"),
   d("open", "Open playlist", "folder-open", "goto"),
