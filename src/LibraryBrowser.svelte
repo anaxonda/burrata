@@ -113,7 +113,8 @@
   }
 
   function showsServerAlbum(entry: LibraryEntity) {
-    return (entry.provider === 'subsonic' || entry.provider === 'jellyfin') && browserState.entitySource !== '__saved__';
+    // A web guest's albums are made of the shared tracks themselves: there is no separate server view to read.
+    return (page?.hostTools ?? true) && (entry.provider === 'subsonic' || entry.provider === 'jellyfin') && browserState.entitySource !== '__saved__';
   }
 
   // A guest sees a shared library, not copies saved from a catalog.

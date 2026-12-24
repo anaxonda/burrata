@@ -2,7 +2,9 @@
   /** The phone Library tab's first page: the shared section list (lib/nav-sections.ts) as one tappable row each. */
   import { NAV_SECTIONS, type SectionId } from "./lib/nav-sections";
   import NavIcon from "./NavIcon.svelte";
-  let { views = null, lastOpened, onOpen, runningDownloads = 0, failedDownloads = 0 }: {
+  let { views = null, lastOpened, onOpen, runningDownloads = 0, failedDownloads = 0, empty = "" }: {
+    /** What to say when no section is offered. */
+    empty?: string;
     lastOpened: SectionId;
     onOpen: (id: SectionId) => void;
     /** The sections offered; null means all. */
@@ -21,4 +23,9 @@
       <span class="phone-home-chevron" aria-hidden="true">›</span>
     </button>
   {/each}
+  {#if views && !views.length && empty}<p class="phone-home-empty" role="status">{empty}</p>{/if}
 </nav>
+
+<style>
+  .phone-home-empty { margin: 16px; color: var(--muted); }
+</style>
