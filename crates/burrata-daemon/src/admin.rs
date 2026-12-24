@@ -324,8 +324,9 @@ pair          print a QR code and a short code (single use, 5 minutes by default
               that pairs a browser as the owner. Open the printed address and
               scan or type the code. The daemon must be running.
 guest create  print a share code/link for guests (reusable until it expires,
-              1 hour by default). Guests browse and play the shared library;
-              they cannot change anything on the server. --network-wide also
+              1 hour by default). Guests play what you share with them
+              (Devices & Sharing, or the set_guest_access tool) and cannot change
+              anything on the server. --network-wide also
               lets anyone who can reach the daemon join as a guest, without a
               code, for the same period. --close-network-wide closes that open
               window now (a plain create leaves it as it is).

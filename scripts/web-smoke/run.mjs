@@ -174,7 +174,17 @@ try {
   await serverDownloadCase({ B: A, check, say, sleep, W, shot: (n) => A.shot("web-" + n), daemon: path.join(T, "burrata-daemon"), base: BASE });
 
   // ============ guest
-  const G = await browser("guest");
+  let G = await browser("guest");
+  await G.goto(`${BASE}/#pair=${pairCode(["guest", "create"])}`);
+  await G.waitFor("!!window.__burrataWebPlayer", "guest player");
+  // Nothing of the host's library is shared until the host says so.
+  const listed = async () => { const r = await G.call("ui_list_tracks_page", { view: "library", limit: 5, offset: 0 }); return r.isError ? 0 : r.structuredContent.result.total; };
+  check("guest sees nothing before the host shares", (await listed()) === 0);
+  const token = JSON.parse(fs.readFileSync(path.join(W, "data", "automation.json"), "utf8")).token;
+  const shared = await (await fetch(BASE + "/v1/call", { method: "POST", headers: { authorization: `Bearer ${token}`, "content-type": "application/json" }, body: JSON.stringify({ name: "set_guest_access", arguments: { permissions: { libraryAccess: { savedLibrary: true } } } }) })).json();
+  if (shared.isError !== false) throw new Error("sharing failed: " + JSON.stringify(shared).slice(0, 400));
+  // The defaults are for new guests: a second browser joins with them.
+  G = await browser("guest-shared");
   await G.goto(`${BASE}/#pair=${pairCode(["guest", "create"])}`);
   await G.waitFor("!!window.__burrataWebPlayer", "guest player");
   await G.waitFor(playButton("First Tone"), "guest library", 20000);

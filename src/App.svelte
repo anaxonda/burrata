@@ -13780,7 +13780,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
                           ? "This playlist is empty"
                           : "Choose a playlist"
                         : view === "library"
-                          ? "No saved recordings yet"
+                          ? hostTools ? "No saved recordings yet" : "The host has not shared any music here"
                           : view === "favorites"
                             ? "No favorites yet"
                             : "Nothing here yet"}
@@ -13798,7 +13798,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
                           ? "Add recordings from Charts or Search to this playlist."
                           : "Choose a saved playlist above, or create one to collect recordings."
                         : view === "library"
-                          ? "Import a playlist, album, or chart to start your library. Completed downloads appear with their local audio files."
+                          ? (hostTools ? "Import a playlist, album, or chart to start your library. Completed downloads appear with their local audio files." : "")
                           : view === "favorites"
                             ? "Use the heart on a recording to save it to your Favorites playlist."
                       : "Save recordings or import local files to build your library."}
