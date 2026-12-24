@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { getScrollTop, setScrollTop } from "./lib/page-scroll";
   import EmptyState from "./EmptyState.svelte";
   import { pushLayer } from "./lib/back-stack";
   import Notice from "./Notice.svelte";
@@ -497,7 +498,7 @@
       expandedGroups:{...expandedGroups},expanded:{...expanded},collapsedSources:{...collapsedSources},chapterExpanded:{...chapterExpanded},chaptersByRow:Object.fromEntries(Object.entries(chaptersByRow).filter(([,value])=>value!=="loading")),
       selectedTrackRows:[...selectedTrackRows],searchSelectionMode,collectionProgress,navigationNotice,
       accountScopes:{...navigationAccountScopes},loadedCount:Object.values(rowsBySource).reduce((n,rows)=>n+rows.length,0),
-      scroll:searchElement?.scrollTop??0,chapterMetadataEvicted:false,needsRefetch:false };
+      scroll:searchElement?getScrollTop(searchElement):0,chapterMetadataEvicted:false,needsRefetch:false };
   }
   type SearchNavigationSnapshot = ReturnType<typeof searchNavigationSnapshot>;
   function stripSearchNavigationRows(saved: SearchNavigationSnapshot): SearchNavigationSnapshot {
@@ -581,7 +582,7 @@
       }
       for(const id of Object.keys(rowsBySource))scheduleInitialMusicBrainzArtwork(id,lazyArtworkScope);
       await tick();if(!current())return;
-      requestAnimationFrame(()=>{if(current()&&searchElement)searchElement.scrollTop=saved.scroll;});
+      requestAnimationFrame(()=>{if(current()&&searchElement)setScrollTop(searchElement,saved.scroll);});
     } finally {if(epoch===navigationRestoreEpoch){navigationRestorePending=false;navigationReady=true;}}
   }
 

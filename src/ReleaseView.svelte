@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { getScrollTop, setScrollTop } from "./lib/page-scroll";
   import { durationRange } from "./lib/list-filters";
   import { releaseYear } from "./lib/release-year";
   import { territoryLabel } from "./lib/territory-label";
@@ -33,11 +34,11 @@
   } = $props();
 
   let releaseElement: HTMLElement | null = null;
-  export function captureNavigationState() { return {filter,sort,sortDirection,minDuration,maxDuration,scroll:releaseElement?.scrollTop??0}; }
+  export function captureNavigationState() { return {filter,sort,sortDirection,minDuration,maxDuration,scroll:releaseElement?getScrollTop(releaseElement):0}; }
   export async function restoreNavigationState(state:ReturnType<typeof captureNavigationState>) {
     ({filter,sort,sortDirection,minDuration,maxDuration}=state);
     await tick();
-    if(releaseElement)releaseElement.scrollTop=state.scroll;
+    if(releaseElement)setScrollTop(releaseElement,state.scroll);
   }
   let filter = $state("");
   let sort = $state<TrackSortField>("sourceOrder");

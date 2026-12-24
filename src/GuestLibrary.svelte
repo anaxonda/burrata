@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { setScrollTop } from "./lib/page-scroll";
   import type { Snippet } from "svelte";
   import Tabs from "./Tabs.svelte";
   import ListHeader from "./ListHeader.svelte";
@@ -244,7 +245,7 @@
 
   function moveTo(start: number) {
     offset = start;
-    if (scrollElement) scrollElement.scrollTop = 0;
+    if (scrollElement) setScrollTop(scrollElement, 0);
   }
 
   $effect(() => {

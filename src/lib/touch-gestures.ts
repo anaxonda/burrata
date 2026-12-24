@@ -1,3 +1,4 @@
+import { pageScrollOn, pageTop } from "./page-scroll";
 /**
  * Touch gestures for the phone layout, as a Svelte action. Pointer-based, touch
  * only (mouse and pen keep their desktop behaviour).
@@ -313,6 +314,7 @@ export function pullToRefresh(node: HTMLElement, options: { onRefresh: () => voi
     if (event.touches.length !== 1) return;
     const parent = scrollParent(event.target);
     if (parent && parent.scrollTop > 0) return;
+    if (!parent && pageScrollOn() && pageTop() > 0) return;
     startY = event.touches[0]!.clientY; startX = event.touches[0]!.clientX;
     active = true;
   };

@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { getScrollTop, onPageScroll, setScrollTop } from "./lib/page-scroll";
   import { releaseYear } from "./lib/release-year";
   import { gridCardPrefs } from "./lib/grid-card-prefs.svelte";
   import Notice from "./Notice.svelte";
@@ -718,7 +719,7 @@ import { compareTrackText } from "./lib/track-sort";
       localArtistTracks,localArtistTotal,localArtistSortAvailability,releaseTrackCache:{...releaseTrackCache},releaseEditionPages:{...releaseEditionPages},linkedReleasePages:{...linkedReleasePages},releaseIdentityLinks:{...releaseIdentityLinks},
       loadedEditionPageTargets:Object.entries(releaseEditionPages).map(([sourceUrl,page])=>({sourceUrl,loadedPages:page.loadedPages})),
       loadedReleases:releases?.items.length??0,loadedTracks:tracks?.items.length??0,loadedCollaborations:collaborations?.items.length??0,loadedLocal:localArtistTracks.length,loadedSearch:results.length,
-      scroll:pageElement?.scrollTop??0,needsRefetch:false };
+      scroll:pageElement?getScrollTop(pageElement):0,needsRefetch:false };
   }
   /**
    * Apply Discography filters as if the controls were used. Rejects when a value
@@ -807,7 +808,7 @@ import { compareTrackText } from "./lib/track-sort";
       localArtistTracks=saved.localArtistTracks;localArtistTotal=saved.localArtistTotal;localArtistSortAvailability=saved.localArtistSortAvailability;releaseTrackCache={...saved.releaseTrackCache};releaseEditionPages={...saved.releaseEditionPages};linkedReleasePages={...saved.linkedReleasePages};releaseIdentityLinks={...saved.releaseIdentityLinks};
       for (const key of Object.keys(releaseIdentityLinks)) checkedReleaseIdentities.add(key);
     }
-    if(!isCurrent())return;scrollRestorePending=false;await tick();if(isCurrent()&&pageElement)pageElement.scrollTop=saved.scroll;
+    if(!isCurrent())return;scrollRestorePending=false;await tick();if(isCurrent()&&pageElement)setScrollTop(pageElement,saved.scroll);
   }
 
   $effect(() => {
@@ -860,7 +861,7 @@ import { compareTrackText } from "./lib/track-sort";
       scrollRestorePending = true;
     }
     if (scrollRestorePending && pageElement && !busy && (!selectedArtist || profile)) {
-      pageElement.scrollTop = Math.max(0, scrollRestore?.top ?? 0);
+      setScrollTop(pageElement, Math.max(0, scrollRestore?.top ?? 0));
       scrollRestorePending = false;
     }
   });
@@ -1017,7 +1018,7 @@ import { compareTrackText } from "./lib/track-sort";
     return () => void tick().then(() => {
       if (generation !== requestGeneration || !scroller.isConnected) return;
       const replacement = anchor && findCard(anchor);
-      if (replacement && offset !== undefined) scroller.scrollTop += replacement.getBoundingClientRect().top - offset;
+      if (replacement && offset !== undefined) setScrollTop(scroller, getScrollTop(scroller) + replacement.getBoundingClientRect().top - offset);
       if (activeEditions && focused && !focused.isConnected && document.activeElement === document.body) {
         const card = findCard(activeEditions);
         const controls = [...(card?.querySelectorAll<HTMLElement>("button, select, a") ?? [])];
@@ -2283,7 +2284,7 @@ import { compareTrackText } from "./lib/track-sort";
   }
 </script>
 
-<section bind:this={pageElement} class="artist-page" aria-label="Artist discovery" onscroll={(event) => onScroll?.(event.currentTarget.scrollTop)}>
+<section bind:this={pageElement} class="artist-page" aria-label="Artist discovery" use:onPageScroll={(top) => onScroll?.(top)} onscroll={(event) => onScroll?.(event.currentTarget.scrollTop)}>
   <!-- One Back and one ⋯ per page: once the hero is showing, a phone has Back inside it (and ⋯ in its action row). -->
   {#if !selectedArtist}{@render mobilePrelude?.()}{:else if mobileBack && initialArtistRef && artistCatalogKey(initialArtistRef) !== lastInitialArtistKey}<div class="mobile-list-prelude">{@render mobileBack()}</div>{:else if !mobileBack}{@render mobilePrelude?.()}{/if}
   {#if !selectedArtist}

@@ -1,6 +1,7 @@
 <script lang="ts" generics="T">
   import { onMount, onDestroy, tick } from "svelte";
   import type { Snippet } from "svelte";
+  import { getScrollTop, setScrollTop, viewportHeightOf, viewportTopOf } from "./lib/page-scroll";
   import { acquireVirtualScrollRoot, activateVirtualScroll, afterVirtualTick, getSavedVirtualHeights, prefixHeights, releaseVirtualScrollRoot, scrollAnchorDelta, setSavedVirtualHeights, virtualWindow } from "./lib/virtual-results";
   import type { VirtualScrollRootLease } from "./lib/virtual-results";
 
@@ -63,7 +64,7 @@
         changed = true;
       }
     }
-    if (scrollDelta && panel) panel.scrollTop += scrollDelta;
+    if (scrollDelta && panel) setScrollTop(panel, getScrollTop(panel) + scrollDelta);
     if (changed) {
       measurementRevision++;
       if (measuredWidth) setSavedVirtualHeights(scrollKey, regionKey, measuredWidth, cacheSizes);
@@ -78,16 +79,15 @@
 
   function localOffset(): number {
     if (!panel || !host) return 0;
-    const panelRect = panel.getBoundingClientRect();
     const hostRect = host.getBoundingClientRect();
-    const contentOffset = hostRect.top - panelRect.top + panel.scrollTop;
+    const contentOffset = hostRect.top - viewportTopOf(panel) + getScrollTop(panel);
     return Math.max(0, scrollTop - contentOffset);
   }
   function scheduleUpdate() {
     if (raf && typeof cancelAnimationFrame === "function") cancelAnimationFrame(raf);
     const update = () => {
       raf = 0;
-      if (panel) { scrollTop = panel.scrollTop; viewportHeight = panel.clientHeight || 720; }
+      if (panel) { scrollTop = getScrollTop(panel); viewportHeight = viewportHeightOf(panel) || 720; }
     };
     if (typeof requestAnimationFrame === "function") raf = requestAnimationFrame(update);
     else update();
@@ -95,12 +95,11 @@
   function onScroll() { scheduleUpdate(); }
   function focusItem(index: number, last: boolean) {
     if (!panel) return;
-    const panelRect = panel.getBoundingClientRect();
     const hostRect = host.getBoundingClientRect();
-    const contentOffset = hostRect.top - panelRect.top + panel.scrollTop;
-    panel.scrollTop = Math.max(0, contentOffset + prefix[index]!);
-    scrollTop = panel.scrollTop;
-    viewportHeight = panel.clientHeight || 720;
+    const contentOffset = hostRect.top - viewportTopOf(panel) + getScrollTop(panel);
+    setScrollTop(panel, Math.max(0, contentOffset + prefix[index]!));
+    scrollTop = getScrollTop(panel);
+    viewportHeight = viewportHeightOf(panel) || 720;
     panel.dispatchEvent(new Event("scroll"));
     void tick().then(() => {
       const item = host.querySelector<HTMLElement>(`[data-virtual-index="${index}"]`);
@@ -137,23 +136,25 @@
     const nextKey = scrollKey;
     if (!panel || !activeScrollKey || nextKey === activeScrollKey) return;
     if (measuredWidth) setSavedVirtualHeights(activeScrollKey, regionKey, measuredWidth, cacheSizes);
-    const nextPosition = activateVirtualScroll(panel, nextKey, panel.scrollTop);
+    const nextPosition = activateVirtualScroll(panel, nextKey, getScrollTop(panel));
     activeScrollKey = nextKey;
     sizes = getSavedVirtualHeights(nextKey, regionKey, measuredWidth);
     cacheSizes = new Map(sizes);
     measurementRevision++;
     if (nextPosition !== null) {
-      panel.scrollTop = nextPosition;
+      setScrollTop(panel, nextPosition);
       scheduleUpdate();
     }
   });
 
   function cleanup() {
     if (listeningPanel) {
-      if (scrollRootLease) releaseVirtualScrollRoot(scrollRootLease, activeScrollKey, listeningPanel.scrollTop);
+      if (scrollRootLease) releaseVirtualScrollRoot(scrollRootLease, activeScrollKey, getScrollTop(listeningPanel));
       scrollRootLease = null;
       if (measuredWidth) setSavedVirtualHeights(scrollKey, regionKey, measuredWidth, cacheSizes);
       listeningPanel.removeEventListener("scroll", onScroll);
+      window.removeEventListener("scroll", onScroll);
+      window.removeEventListener("resize", onScroll);
       listeningPanel.removeEventListener("keydown", onKeydown);
       listeningPanel = null;
     }
@@ -174,12 +175,15 @@
       setSavedVirtualHeights(scrollKey, regionKey, measuredWidth, cacheSizes);
       activeScrollKey = scrollKey;
       scrollRootLease = acquireVirtualScrollRoot(mountedPanel);
-      const restored = activateVirtualScroll(mountedPanel, activeScrollKey, mountedPanel.scrollTop);
-      if (restored !== null) mountedPanel.scrollTop = restored;
-      scrollTop = mountedPanel.scrollTop;
-      viewportHeight = mountedPanel.clientHeight || 720;
+      const restored = activateVirtualScroll(mountedPanel, activeScrollKey, getScrollTop(mountedPanel));
+      if (restored !== null) setScrollTop(mountedPanel, restored);
+      scrollTop = getScrollTop(mountedPanel);
+      viewportHeight = viewportHeightOf(mountedPanel) || 720;
       listeningPanel = mountedPanel;
       mountedPanel.addEventListener("scroll", onScroll, { passive: true });
+      // In page-scroll mode the panel flows in the page and the document scrolls it.
+      window.addEventListener("scroll", onScroll, { passive: true });
+      window.addEventListener("resize", onScroll);
       mountedPanel.addEventListener("keydown", onKeydown);
       resizeObserver?.observe(host);
       resizeObserver?.observe(mountedPanel);
