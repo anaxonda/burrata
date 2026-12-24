@@ -41,6 +41,10 @@ describe("guest library gate", () => {
     }
     expect(fetchMock).not.toHaveBeenCalled();
   });
+  it("asks for beats only with the host's Beats and visualizations switch", () => {
+    expect(refusedLocally("get_stream_beats", {}, jellyfinOnly)).toBe(true);
+    expect(refusedLocally("get_stream_beats", {}, { ...jellyfinOnly, beats: true })).toBe(false);
+  });
   it("turns a server refusal into friendly text for a guest, never the raw message", async () => {
     const fetchMock = vi.fn().mockResolvedValue(new Response(JSON.stringify({ isError: true, structuredContent: { error: { code: "TOKEN_SCOPE_DENIED", message: "The host has not shared that library view with guests" } } }), { status: 403 }));
     const http = new HttpTransport({ fetch: fetchMock, guest: true });

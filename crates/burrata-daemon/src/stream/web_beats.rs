@@ -1,5 +1,11 @@
 //! Browser beat views lease a single background worker. Tickets refer only
 //! to signed playback plans. This module has no resolver or network client.
+//!
+//! A listening guest with "Beats and visualizations" uses the same tickets and
+//! polls, but its analysis is always computed from the audio it is served: the
+//! guest path has no store, so nothing the host has saved (analysis, tapped
+//! beats, tempo edits, cache) can show in an answer or its timing. All guests
+//! together run one analysis at a time, which gives way to the host's.
 use super::{direct_for_format, Format, Origin, Plan, Remote};
 use axum::{
     body::Body,
@@ -25,6 +31,19 @@ use uuid::Uuid;
 const LEASE: Duration = Duration::from_secs(8);
 use burrata_core::analysis_model::{AnalysisResource as Source, MAX_TRACK_SECONDS};
 const CACHE: &str = "web-beats-v1";
+
+/// Offers kept: for the host's devices, for all guests, for one guest.
+const HOST_OFFERS: usize = 64;
+const GUEST_OFFERS: usize = 32;
+const OFFERS_PER_GUEST: usize = 4;
+/// Guests with a song ready to analyse, the one being analysed included.
+const GUEST_QUEUE: usize = 4;
+/// New songs analysed for one guest per window.
+const GUEST_SONGS: u32 = 12;
+const GUEST_SONG_WINDOW: Duration = Duration::from_secs(10 * 60);
+
+/// Whether the guest a ticket was issued to may still have its answer.
+pub(crate) type Guard = Arc<dyn Fn() -> bool + Send + Sync>;
 
 /// Legacy owner sessions have a tier only. For devices with granular
 /// switches insist on the full preset (the separate delete switch is immaterial).
@@ -54,12 +73,14 @@ pub(crate) struct Song {
     ffmpeg: PathBuf,
     duration: f64,
     aac: bool,
+    /// The served file, for a guest's own analysis (devices use the saved one).
+    file: Option<PathBuf>,
 }
 impl Song {
-    pub(super) fn from_plan(plan: &Plan, format: Format, guest: bool) -> Option<Self> {
+    /// Whether the caller may analyse it is decided by whoever issues the ticket.
+    pub(super) fn from_plan(plan: &Plan, format: Format) -> Option<Self> {
         let duration = plan.duration?;
-        if guest
-            || plan.range.is_some()
+        if plan.range.is_some()
             || !(8.0..=MAX_TRACK_SECONDS).contains(&duration)
             || matches!(
                 plan.origin,
@@ -84,6 +105,10 @@ impl Song {
             ffmpeg: plan.ffmpeg.clone(),
             duration,
             aac,
+            file: match &plan.origin {
+                Origin::File(path) => Some(path.clone()),
+                Origin::Http(_) => None,
+            },
         })
     }
 }
@@ -102,19 +127,45 @@ struct Offer {
     audio: Option<Arc<Audio>>,
     checked: Option<Mode>,
     ready: Option<(Uuid, Mode, Option<Grid>)>,
+    guest: Option<Guard>,
+    /// Already charged to the guest's song quota.
+    counted: bool,
+}
+impl Offer {
+    fn input_ready(&self) -> bool {
+        self.audio.is_some()
+            || match self.guest {
+                Some(_) => self.song.file.is_some(),
+                None => matches!(self.song.source, Source::RegisteredAsset { .. }),
+            }
+    }
 }
 struct Lease {
     ticket: Uuid,
     client: Uuid,
     mode: Mode,
     at: Instant,
+    since: Instant,
 }
+type Rates = HashMap<String, (Instant, u32)>;
 #[derive(Default)]
 struct State {
     offers: HashMap<Uuid, Offer>,
     views: HashMap<String, Lease>,
-    rates: HashMap<String, (Instant, u32)>,
+    rates: Rates,
+    guest_rates: Rates,
+    guest_songs: Rates,
     running: bool,
+    guest_running: bool,
+}
+fn count(rates: &mut Rates, device: &str, window: Duration, max: u32, entries: usize) -> bool {
+    rates.retain(|_, (start, _)| start.elapsed() < window);
+    if rates.len() >= entries && !rates.contains_key(device) {
+        return false;
+    }
+    let (_, n) = rates.entry(device.into()).or_insert((Instant::now(), 0));
+    *n = n.saturating_add(1);
+    *n <= max
 }
 impl State {
     fn active(&self, device: &str, req: &Request) -> bool {
@@ -125,29 +176,36 @@ impl State {
                 && v.at.elapsed() < LEASE
         })
     }
-    fn admit(&mut self, device: &str) -> bool {
-        self.rates
-            .retain(|_, (start, _)| start.elapsed() < Duration::from_secs(60));
-        if self.rates.len() >= 128 && !self.rates.contains_key(device) {
-            return false;
-        }
-        let (_, n) = self
-            .rates
-            .entry(device.into())
-            .or_insert((Instant::now(), 0));
-        *n = n.saturating_add(1);
-        *n <= 60
+    fn admit(&mut self, device: &str, guest: bool) -> bool {
+        let rates = if guest {
+            &mut self.guest_rates
+        } else {
+            &mut self.rates
+        };
+        count(rates, device, Duration::from_secs(60), 60, 128)
+    }
+    /// The live views whose song could be analysed now, of guests or of devices.
+    fn pending(&self, guest: bool) -> impl Iterator<Item = (&String, &Lease)> {
+        self.views.iter().filter(move |(_, v)| {
+            v.at.elapsed() < LEASE
+                && self.offers.get(&v.ticket).is_some_and(|o| {
+                    o.guest.is_some() == guest && o.ready.is_none() && o.input_ready()
+                })
+        })
     }
 }
 pub(crate) struct Jobs {
     state: Mutex<State>,
     budget: Arc<tokio::sync::Semaphore>,
+    /// Guests never take the memory the host's own captures need.
+    guest_budget: Arc<tokio::sync::Semaphore>,
 }
 impl Default for Jobs {
     fn default() -> Self {
         Self {
             state: Default::default(),
             budget: Arc::new(tokio::sync::Semaphore::new(64 * 1024 * 1024)),
+            guest_budget: Arc::new(tokio::sync::Semaphore::new(64 * 1024 * 1024)),
         }
     }
 }
@@ -156,23 +214,27 @@ struct Audio {
     permits: tokio::sync::OwnedSemaphorePermit,
 }
 impl Jobs {
-    pub(crate) fn offer(&self, device: String, song: Song) -> Option<Uuid> {
+    pub(crate) fn offer(&self, device: String, song: Song, guest: Option<Guard>) -> Option<Uuid> {
         let mut s = self.state.lock().ok()?;
         s.offers
             .retain(|_, o| o.created.elapsed() < super::SIGNED_TTL);
-        if s.offers.len() >= 64 {
-            let oldest = s
-                .offers
-                .iter()
-                .filter(|(id, _)| {
-                    !s.views
-                        .values()
-                        .any(|v| v.ticket == **id && v.at.elapsed() < LEASE)
-                })
-                .min_by_key(|(_, o)| o.created)?
-                .0
-                .to_owned();
-            s.offers.remove(&oldest);
+        // Make room among offers of the same kind only, oldest unwatched first.
+        let own = guest.is_some();
+        if own
+            && s.offers.values().filter(|o| o.device == device).count() >= OFFERS_PER_GUEST
+            && !evict(&mut s, |o| o.device == device)
+        {
+            return None;
+        }
+        let max = if own { GUEST_OFFERS } else { HOST_OFFERS };
+        if s.offers
+            .values()
+            .filter(|o| o.guest.is_some() == own)
+            .count()
+            >= max
+            && !evict(&mut s, |o| o.guest.is_some() == own)
+        {
+            return None;
         }
         let key = Uuid::new_v4();
         s.offers.insert(
@@ -184,6 +246,8 @@ impl Jobs {
                 audio: None,
                 ready: None,
                 checked: None,
+                guest,
+                counted: false,
             },
         );
         Some(key)
@@ -221,12 +285,21 @@ impl Jobs {
                 .iter()
                 .filter(|(_, o)| o.device == device && o.song.key == song.key && o.audio.is_none())
                 .max_by_key(|(_, o)| o.created)
-                .map(|(id, _)| *id)
+                .map(|(id, o)| (*id, o.guest.clone()))
         });
-        let Some(ticket) = ticket else {
+        let Some((ticket, guest)) = ticket else {
             return response;
         };
-        let Ok(permits) = self.budget.clone().try_acquire_owned() else {
+        if guest.as_ref().is_some_and(|allowed| !allowed()) {
+            return response;
+        }
+        let budget = if guest.is_some() {
+            &self.guest_budget
+        } else {
+            &self.budget
+        }
+        .clone();
+        let Ok(permits) = budget.clone().try_acquire_owned() else {
             return response;
         };
         let expected = headers
@@ -242,6 +315,7 @@ impl Jobs {
             (body.into_data_stream(), audio, 0usize),
             move |(mut body, mut audio, mut received)| {
                 let jobs = jobs.clone();
+                let budget = budget.clone();
                 async move {
                     let Some(next) = body.next().await else {
                         if expected.is_none() {
@@ -253,7 +327,7 @@ impl Jobs {
                         let chunk = next.as_ref().ok()?;
                         let size = u32::try_from(chunk.len().checked_add(64)?).ok()?;
                         a.permits
-                            .merge(jobs.budget.clone().try_acquire_many_owned(size).ok()?);
+                            .merge(budget.clone().try_acquire_many_owned(size).ok()?);
                         received += chunk.len();
                         a.chunks.push(chunk.clone());
                         Some(a)
@@ -314,6 +388,8 @@ impl Jobs {
         // credential. Only the discovery listener lacks a paired device.
         let device = match crate::party::CALLER.try_with(Clone::clone) {
             Ok(d) if allowed(&d) => d.id,
+            // The guest gate checked the switch; the ticket checks it again.
+            Ok(d) if d.is_guest() && !d.is_party_guest() => d.id,
             Err(_) if principal == Principal::Full => super::LOOPBACK_DEVICE.to_owned(),
             _ => {
                 return Err(CommandError::new(
@@ -356,13 +432,21 @@ impl Jobs {
             }
             return Ok(json!({"done":true}));
         }
-        if !s.admit(&device) {
+        let guest = s
+            .offers
+            .get(&req.key)
+            .is_some_and(|o| o.guest.is_some() && o.device == device);
+        if !s.admit(&device, guest) {
             return Err(StatusCode::TOO_MANY_REQUESTS);
         }
         let offer = s
             .offers
             .get(&req.key)
-            .filter(|o| o.device == device && o.created.elapsed() < super::SIGNED_TTL)
+            .filter(|o| {
+                o.device == device
+                    && o.created.elapsed() < super::SIGNED_TTL
+                    && o.guest.as_ref().is_none_or(|allowed| allowed())
+            })
             .ok_or(StatusCode::NOT_FOUND)?;
         if let Some((client, mode, grid)) = &offer.ready {
             // Return a fallback for the lifetime of this view. A later play
@@ -386,15 +470,38 @@ impl Jobs {
         }
         let song = offer.song.clone();
         let audio = offer.audio.clone();
-        let waiting = matches!(song.source, Source::Stream { .. })
-            && audio.is_none()
-            && offer.checked == Some(req.mode);
+        let guard = offer.guest.clone();
+        let (ready_input, counted) = (offer.input_ready(), offer.counted);
+        // A guest job needs audio: there is no saved answer to look up.
+        let waiting = match &guard {
+            Some(_) => !ready_input,
+            None => {
+                matches!(song.source, Source::Stream { .. })
+                    && audio.is_none()
+                    && offer.checked == Some(req.mode)
+            }
+        };
         // A second tab waits for the first one instead of cancelling its analysis.
         if s.views
             .get(&device)
             .is_some_and(|v| v.client != req.client_id)
         {
             return Ok(json!({"done":false}));
+        }
+        let since = s
+            .views
+            .get(&device)
+            .filter(|v| v.ticket == req.key)
+            .map_or_else(Instant::now, |v| v.since);
+        if guard.is_some()
+            && ready_input
+            && s.pending(true)
+                .filter(|(d, v)| **d != device && v.since < since)
+                .count()
+                >= GUEST_QUEUE
+        {
+            s.views.remove(&device);
+            return Err(StatusCode::TOO_MANY_REQUESTS);
         }
         s.views.insert(
             device.clone(),
@@ -403,9 +510,42 @@ impl Jobs {
                 client: req.client_id,
                 mode: req.mode,
                 at: Instant::now(),
+                since,
             },
         );
         if s.running || waiting {
+            return Ok(json!({"done":false}));
+        }
+        if let Some(allowed) = guard {
+            // One guest song at a time, the longest waiting first, and none while
+            // a device of the host's is waiting.
+            if s.guest_running
+                || s.pending(false).next().is_some()
+                || s.pending(true)
+                    .any(|(d, v)| *d != device && v.since < since)
+            {
+                return Ok(json!({"done":false}));
+            }
+            if !counted {
+                if !count(
+                    &mut s.guest_songs,
+                    &device,
+                    GUEST_SONG_WINDOW,
+                    GUEST_SONGS,
+                    256,
+                ) {
+                    s.views.remove(&device);
+                    return Err(StatusCode::TOO_MANY_REQUESTS);
+                }
+                if let Some(o) = s.offers.get_mut(&req.key) {
+                    o.counted = true;
+                }
+            }
+            s.guest_running = true;
+            if self.start_guest(device, req, song, audio, allowed).is_err() {
+                s.guest_running = false;
+                return Err(StatusCode::SERVICE_UNAVAILABLE);
+            }
             return Ok(json!({"done":false}));
         }
         s.running = true;
@@ -447,6 +587,104 @@ impl Jobs {
         }
         Ok(json!({"done":false}))
     }
+}
+
+impl Jobs {
+    fn start_guest(
+        self: &Arc<Self>,
+        device: String,
+        req: Request,
+        song: Song,
+        audio: Option<Arc<Audio>>,
+        allowed: Guard,
+    ) -> std::io::Result<()> {
+        let jobs = self.clone();
+        std::thread::Builder::new()
+            .name("guest-beats".into())
+            .stack_size(8 * 1024 * 1024)
+            .spawn(move || {
+                // Set once the job was told to stop: skipped, left, switched off
+                // or the host needs the analyser. A later poll may start again.
+                let stopped = std::cell::Cell::new(false);
+                let active = || {
+                    let go = !stopped.get()
+                        && !beat_detection::host_waiting()
+                        && allowed()
+                        && jobs.state.lock().is_ok_and(|s| s.active(&device, &req));
+                    stopped.set(!go);
+                    go
+                };
+                let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                    if !burrata_engine::stream_ahead::lower_priority() || !active() {
+                        return None;
+                    }
+                    let Some(_slot) = beat_detection::idle_slot() else {
+                        stopped.set(true);
+                        return None;
+                    };
+                    beat_detection::in_background(|| {
+                        analyze_guest(&song, audio.as_deref(), req.mode, &active)
+                    })
+                }))
+                .ok()
+                .flatten();
+                active();
+                if let Ok(mut s) = jobs.state.lock() {
+                    s.guest_running = false;
+                    if !stopped.get() {
+                        if let Some(o) = s.offers.get_mut(&req.key) {
+                            o.ready = Some((req.client_id, req.mode, result));
+                            o.audio = None;
+                        }
+                    }
+                }
+            })
+            .map(drop)
+    }
+}
+
+/// Make room by dropping the oldest offer of a kind that no view is watching.
+fn evict(s: &mut State, kind: impl Fn(&Offer) -> bool) -> bool {
+    let oldest = s
+        .offers
+        .iter()
+        .filter(|(id, o)| {
+            kind(o)
+                && !s
+                    .views
+                    .values()
+                    .any(|v| v.ticket == **id && v.at.elapsed() < LEASE)
+        })
+        .min_by_key(|(_, o)| o.created)
+        .map(|(id, _)| *id);
+    oldest.and_then(|id| s.offers.remove(&id)).is_some()
+}
+
+/// A guest's beats: from the served audio only, with no store to read or write.
+fn analyze_guest(
+    song: &Song,
+    audio: Option<&Audio>,
+    mode: Mode,
+    active: &dyn Fn() -> bool,
+) -> Option<Grid> {
+    if stream_analysis::available_mib().is_some_and(|n| n < 512) {
+        return None;
+    }
+    let pcm = match &song.file {
+        Some(path) => decode(song, Input::File(path), active)?,
+        None => decode(song, Input::Served(audio?), active)?,
+    };
+    // Guests never get the longest model context.
+    let mut grid = match mode.model_context().zip(Mode::Balanced.model_context()) {
+        Some((limit, cap)) => beat_detection::whole_grid(&pcm, limit.min(cap), active),
+        None => burrata_providers::media::beat_grid_while(&pcm, active),
+    }?;
+    // A converted file starts later by the encoder's priming, as for devices.
+    if song.aac && song.file.is_some() {
+        shift(&mut grid, 1024. * 1000. / 48000.)
+    }
+    grid.validate(song.duration).ok()?;
+    active().then_some(grid)
 }
 
 fn analyze(
@@ -507,7 +745,7 @@ fn analyze(
     if stream_analysis::available_mib().is_some_and(|n| n < 384) {
         return best;
     }
-    let pcm = decode(song, audio, active)?;
+    let pcm = decode(song, Input::Served(audio), active)?;
     let grid = if let Some(limit) = model {
         beat_detection::whole_grid(&pcm, limit, active)
     } else {
@@ -539,19 +777,32 @@ fn shift(grid: &mut Grid, ms: f64) {
 
 // Decode exactly the served rendition, including WebM pre-skip or fMP4
 // priming. The subprocess inherits the worker's priority on Linux.
-fn decode(song: &Song, audio: &Audio, active: &dyn Fn() -> bool) -> Option<Vec<f32>> {
+enum Input<'a> {
+    Served(&'a Audio),
+    File(&'a std::path::Path),
+}
+
+fn decode(song: &Song, input: Input, active: &dyn Fn() -> bool) -> Option<Vec<f32>> {
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
         .ok()?;
-    runtime.block_on(decode_async(song, audio, active))
+    runtime.block_on(decode_async(song, input, active))
 }
 
-async fn decode_async(song: &Song, audio: &Audio, active: &dyn Fn() -> bool) -> Option<Vec<f32>> {
+async fn decode_async(
+    song: &Song,
+    source: Input<'_>,
+    active: &dyn Fn() -> bool,
+) -> Option<Vec<f32>> {
     use std::process::Stdio;
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
     let mut command = tokio::process::Command::new(&song.ffmpeg);
     burrata_providers::tools::configure_no_console_tokio(&mut command);
+    let (protocol, from) = match &source {
+        Input::Served(_) => ("pipe", std::ffi::OsStr::new("pipe:0")),
+        Input::File(path) => ("file,pipe", path.as_os_str()),
+    };
     let mut child = command
         .args([
             "-nostdin",
@@ -560,18 +811,11 @@ async fn decode_async(song: &Song, audio: &Audio, active: &dyn Fn() -> bool) -> 
             "-threads",
             "1",
             "-protocol_whitelist",
-            "pipe",
+            protocol,
             "-i",
-            "pipe:0",
-            "-vn",
-            "-ac",
-            "1",
-            "-ar",
-            "22050",
-            "-f",
-            "f32le",
-            "pipe:1",
         ])
+        .arg(from)
+        .args(["-vn", "-ac", "1", "-ar", "22050", "-f", "f32le", "pipe:1"])
         .kill_on_drop(true)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
@@ -581,8 +825,10 @@ async fn decode_async(song: &Song, audio: &Audio, active: &dyn Fn() -> bool) -> 
     let mut input = child.stdin.take()?;
     let mut output = child.stdout.take()?;
     let write = async move {
-        for chunk in &audio.chunks {
-            input.write_all(chunk).await?;
+        if let Input::Served(audio) = source {
+            for chunk in &audio.chunks {
+                input.write_all(chunk).await?;
+            }
         }
         input.shutdown().await
     };
@@ -629,6 +875,7 @@ mod tests {
     use super::super::{ffmpeg_args, Container, Target};
     use super::*;
     use std::process::Command;
+    use std::sync::atomic::{AtomicBool, Ordering::SeqCst};
 
     fn fixture() -> Plan {
         Plan {
@@ -658,8 +905,8 @@ mod tests {
         )
         .unwrap();
         let plan = fixture();
-        let original = Song::from_plan(&plan, Format::Auto, false).unwrap();
-        let aac = Song::from_plan(&plan, Format::Aac, false).unwrap();
+        let original = Song::from_plan(&plan, Format::Auto).unwrap();
+        let aac = Song::from_plan(&plan, Format::Aac).unwrap();
         let mut grid = Grid {
             method: Some(Grid::MODEL.into()),
             version: 4,
@@ -715,8 +962,7 @@ mod tests {
     #[test]
     fn only_finite_songs_and_distinct_renditions() {
         let mut plan = fixture();
-        let get = |p: &Plan, fmt| Song::from_plan(p, fmt, false).map(|s| s.key);
-        assert!(Song::from_plan(&plan, Format::Auto, true).is_none());
+        let get = |p: &Plan, fmt| Song::from_plan(p, fmt).map(|s| s.key);
         assert_ne!(get(&plan, Format::Auto), get(&plan, Format::Opus));
         assert_ne!(get(&plan, Format::Aac), get(&plan, Format::Opus));
         for duration in [None, Some(f64::NAN), Some(7.), Some(901.)] {
@@ -742,7 +988,8 @@ mod tests {
         let key = jobs
             .offer(
                 "owner".into(),
-                Song::from_plan(&fixture(), Format::Auto, false).unwrap(),
+                Song::from_plan(&fixture(), Format::Auto).unwrap(),
+                None,
             )
             .unwrap();
         let id = Uuid::new_v4();
@@ -807,8 +1054,8 @@ mod tests {
     #[tokio::test]
     async fn tee_keeps_only_complete_owner_responses() {
         let jobs = Arc::new(Jobs::default());
-        let song = Song::from_plan(&fixture(), Format::Auto, false).unwrap();
-        let key = jobs.offer("owner".into(), song.clone()).unwrap();
+        let song = Song::from_plan(&fixture(), Format::Auto).unwrap();
+        let key = jobs.offer("owner".into(), song.clone(), None).unwrap();
         for (device, range, kept) in [
             ("other", "bytes 0-2/3", false),
             ("owner", "bytes 1-3/4", false),
@@ -830,6 +1077,284 @@ mod tests {
                 kept
             );
         }
+    }
+
+    fn test_store() -> (tempfile::TempDir, Arc<Store>) {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open(
+            &dir.path().join("catalog.sqlite"),
+            crate::hooks::store_hooks(),
+        )
+        .unwrap();
+        (dir, Arc::new(store))
+    }
+
+    /// A guest ticket for a song served from `file` (or from a stream).
+    fn guest_offer(jobs: &Jobs, device: &str, file: Option<PathBuf>, on: &Arc<AtomicBool>) -> Uuid {
+        let mut song = Song::from_plan(&fixture(), Format::Auto).unwrap();
+        song.file = file;
+        let on = on.clone();
+        jobs.offer(device.into(), song, Some(Arc::new(move || on.load(SeqCst))))
+            .unwrap()
+    }
+
+    fn ask(
+        jobs: &Arc<Jobs>,
+        store: &Arc<Store>,
+        device: &str,
+        key: Uuid,
+        mode: Mode,
+    ) -> Result<Value, StatusCode> {
+        // One view per ticket, as the page does.
+        let request = Request {
+            key,
+            client_id: key,
+            mode,
+        };
+        jobs.poll(device.into(), request, store.clone())
+    }
+
+    fn wait_idle(jobs: &Jobs) {
+        for _ in 0..600 {
+            if !jobs.state.lock().unwrap().guest_running {
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        panic!("the guest job did not stop");
+    }
+
+    fn clicks(dir: &std::path::Path) -> Option<PathBuf> {
+        let path = dir.join("click.flac");
+        let status = Command::new("ffmpeg")
+            .args(["-nostdin", "-v", "error", "-f", "lavfi", "-i"])
+            .arg(r"aevalsrc=if(lt(mod(t+0.25\,0.5)\,0.02)\,sin(2*PI*1000*t)\,0):s=44100:d=12")
+            .arg(&path)
+            .status()
+            .ok()?;
+        status.success().then_some(path)
+    }
+
+    #[tokio::test]
+    async fn a_guest_never_sees_the_hosts_saved_analysis() {
+        let (dir, store) = test_store();
+        let Some(path) = clicks(dir.path()) else {
+            return;
+        };
+        let audio = bytes::Bytes::from(std::fs::read(&path).unwrap());
+        // What the host saved for this very audio: a tempo the clicks do not have.
+        let planted = Grid {
+            method: Some(Grid::MODEL.into()),
+            version: 4,
+            first_beat_ms: 100.,
+            beats_per_bar: 4,
+            downbeat_offset_ms: None,
+            downbeat_confidence: 0.,
+            beat_count: 3,
+            sections: vec![],
+            beat_deltas_ms: vec![900, 900],
+        };
+        // Served from a stream: the guest has only what it was sent.
+        let mut song = Song::from_plan(&fixture(), Format::Auto).unwrap();
+        song.file = None;
+        store
+            .write_analysis_cache_record(CACHE, &song.key, &json!(planted), None)
+            .unwrap();
+        let on = Arc::new(AtomicBool::new(true));
+        let mut answers = vec![];
+        for (device, guest) in [("owner", None), ("guest", Some(on.clone()))] {
+            let jobs = Arc::new(Jobs::default());
+            let guard = guest.map(|on| -> Guard { Arc::new(move || on.load(SeqCst)) });
+            let key = jobs.offer(device.into(), song.clone(), guard).unwrap();
+            let body = Response::new(Body::from(audio.clone()));
+            let response = jobs.capture(device, &song, body);
+            axum::body::to_bytes(response.into_body(), audio.len())
+                .await
+                .unwrap();
+            let mut answer = Value::Null;
+            for _ in 0..600 {
+                answer = ask(&jobs, &store, device, key, Mode::Light).unwrap();
+                if answer["done"] == true {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(50)).await;
+            }
+            answers.push(answer);
+        }
+        assert_eq!(answers[0]["beatGrid"], json!(planted));
+        let fresh: Grid = serde_json::from_value(answers[1]["beatGrid"].clone()).unwrap();
+        assert!(
+            (fresh.beat_deltas_ms[0] as i64 - 500).abs() < 40,
+            "{fresh:?}"
+        );
+        // The guest wrote nothing either.
+        assert_eq!(
+            store.read_analysis_cache_record(CACHE, &song.key).unwrap(),
+            Some(json!(planted))
+        );
+    }
+
+    #[test]
+    fn guest_work_is_queued_charged_and_gives_way_to_the_host() {
+        let (_dir, store) = test_store();
+        let jobs = Arc::new(Jobs::default());
+        let on = Arc::new(AtomicBool::new(true));
+        let file = Some(PathBuf::from("no-such-file.flac"));
+        let keys: Vec<_> = (0..=GUEST_QUEUE)
+            .map(|n| {
+                (
+                    format!("g{n}"),
+                    guest_offer(&jobs, &format!("g{n}"), file.clone(), &on),
+                )
+            })
+            .collect();
+        jobs.state.lock().unwrap().guest_running = true;
+        for (device, key) in &keys[..GUEST_QUEUE] {
+            let answer = ask(&jobs, &store, device, *key, Mode::Light);
+            assert_eq!(answer.unwrap(), json!({"done":false}));
+        }
+        let (device, key) = &keys[GUEST_QUEUE];
+        assert_eq!(
+            ask(&jobs, &store, device, *key, Mode::Light),
+            Err(StatusCode::TOO_MANY_REQUESTS)
+        );
+        // The longest waiting guest is next; a later one is not started first.
+        jobs.state.lock().unwrap().guest_running = false;
+        ask(&jobs, &store, &keys[1].0, keys[1].1, Mode::Light).unwrap();
+        assert!(!jobs.state.lock().unwrap().guest_running);
+        // A waiting device of the host's goes before every guest.
+        let host = jobs
+            .offer(
+                "owner".into(),
+                Song::from_plan(&fixture(), Format::Auto).unwrap(),
+                None,
+            )
+            .unwrap();
+        jobs.state
+            .lock()
+            .unwrap()
+            .offers
+            .get_mut(&host)
+            .unwrap()
+            .song
+            .source = Source::RegisteredAsset {
+            asset_id: "a".into(),
+            recording_id: "r".into(),
+            file_hash: "h".into(),
+        };
+        jobs.state.lock().unwrap().running = true;
+        ask(&jobs, &store, "owner", host, Mode::Light).unwrap();
+        ask(&jobs, &store, &keys[0].0, keys[0].1, Mode::Light).unwrap();
+        assert!(!jobs.state.lock().unwrap().guest_running);
+        ask(&jobs, &store, "owner", host, Mode::Off).unwrap();
+        jobs.state.lock().unwrap().running = false;
+        // A guest over its song quota is refused; the host has none.
+        jobs.state
+            .lock()
+            .unwrap()
+            .guest_songs
+            .insert(keys[0].0.clone(), (Instant::now(), GUEST_SONGS));
+        assert_eq!(
+            ask(&jobs, &store, &keys[0].0, keys[0].1, Mode::Light),
+            Err(StatusCode::TOO_MANY_REQUESTS)
+        );
+        // Offers: a few per guest, and guests never push out the host's.
+        for _ in 0..100 {
+            guest_offer(&jobs, "greedy", None, &on);
+        }
+        let s = jobs.state.lock().unwrap();
+        assert_eq!(
+            s.offers.values().filter(|o| o.device == "greedy").count(),
+            OFFERS_PER_GUEST
+        );
+        assert!(s.offers.contains_key(&host));
+        drop(s);
+        for n in 0..100 {
+            guest_offer(&jobs, &format!("x{n}"), None, &on);
+        }
+        let s = jobs.state.lock().unwrap();
+        assert!(s.offers.values().filter(|o| o.guest.is_some()).count() <= GUEST_OFFERS);
+        assert!(s.offers.contains_key(&host));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_guest_job_ends_on_skip_switch_off_or_host_need() {
+        let (dir, store) = test_store();
+        // A file that never delivers keeps the decoder busy until cancelled.
+        let fifo = dir.path().join("never.flac");
+        assert!(Command::new("mkfifo")
+            .arg(&fifo)
+            .status()
+            .unwrap()
+            .success());
+        let _writer = std::fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .open(&fifo)
+            .unwrap();
+        let jobs = Arc::new(Jobs::default());
+        let on = Arc::new(AtomicBool::new(true));
+        let start = |device: &str| {
+            let key = guest_offer(&jobs, device, Some(fifo.clone()), &on);
+            for _ in 0..600 {
+                ask(&jobs, &store, device, key, Mode::Light).unwrap();
+                if jobs.state.lock().unwrap().guest_running {
+                    return key;
+                }
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            panic!("the guest job did not start");
+        };
+        let unfinished = |key| {
+            let s = jobs.state.lock().unwrap();
+            assert!(s.offers[&key].ready.is_none());
+        };
+        // Skipped or left: the view says off.
+        let key = start("skip");
+        ask(&jobs, &store, "skip", key, Mode::Off).unwrap();
+        wait_idle(&jobs);
+        unfinished(key);
+        // Switched off while it runs.
+        let key = start("switch");
+        on.store(false, SeqCst);
+        wait_idle(&jobs);
+        unfinished(key);
+        assert_eq!(
+            ask(&jobs, &store, "switch", key, Mode::Light),
+            Err(StatusCode::NOT_FOUND)
+        );
+        on.store(true, SeqCst);
+        ask(&jobs, &store, "switch", key, Mode::Off).unwrap();
+        // The host's analysis wants the slot: the guest lets go at once.
+        let key = start("yield");
+        let host = beat_detection::song_slot(&|| true);
+        assert!(host.is_some());
+        wait_idle(&jobs);
+        unfinished(key);
+        ask(&jobs, &store, "yield", key, Mode::Off).unwrap();
+    }
+
+    #[tokio::test]
+    async fn party_guests_are_refused() {
+        let (_dir, store) = test_store();
+        let jobs = Arc::new(Jobs::default());
+        let party = crate::tokens::Device {
+            id: "p".into(),
+            name: format!("{}Pat", crate::tokens::PARTY_GUEST_PREFIX),
+            tier: crate::tokens::Tier::Read,
+            sync_allowed: false,
+            device_type: crate::device_access::DeviceType::Browser,
+            permissions: None,
+        };
+        let args = json!({"key":Uuid::new_v4(),"clientId":Uuid::new_v4(),"mode":"light"});
+        let refused = crate::party::CALLER
+            .scope(party, async {
+                jobs.command(args, burrata_service::Principal::Full, store)
+            })
+            .await
+            .unwrap_err();
+        assert_eq!(refused.code, burrata_service::ErrorCode::TokenScopeDenied);
     }
 
     #[test]
@@ -860,7 +1385,7 @@ mod tests {
             (Format::Aac, 0.),
             (Format::Aac, 3.125),
         ] {
-            let mut song = Song::from_plan(&plan, format, false).unwrap();
+            let mut song = Song::from_plan(&plan, format).unwrap();
             song.duration -= start;
             let data = if format == Format::Auto {
                 std::fs::read(&path).unwrap()
@@ -881,7 +1406,7 @@ mod tests {
                     .try_acquire_owned()
                     .unwrap(),
             };
-            let pcm = decode(&song, &audio, &|| true).unwrap();
+            let pcm = decode(&song, Input::Served(&audio), &|| true).unwrap();
             let expected = start.floor() + 0.25 + if song.aac { 1024. / 48000. } else { 0. };
             let first = pcm.iter().position(|x| x.abs() > 0.25).unwrap() as f64 / 22050. + start;
             assert!(

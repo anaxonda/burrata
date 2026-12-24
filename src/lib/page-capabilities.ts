@@ -27,6 +27,8 @@ export interface PageCapabilities {
   saveToHost: boolean;
   /** Whether tracks may be added to, or moved within, this host playlist. */
   editsPlaylist(id: string): boolean;
+  /** Beat views and BPM, which need the song's audio analysed. */
+  beats: boolean;
 }
 
 /** The public orders the server accepts from a guest. */
@@ -36,6 +38,7 @@ export const GUEST_ENTITY_SORTS = ["name", "artist", "year", "tracks", "source"]
 const EVERYTHING: PageCapabilities = {
   hostTools: true, views: null, trackSorts: null, entitySorts: null, library: true, hostPlaylists: true,
   browserPlaylists: false, exportPlaylists: true, saveToHost: false, editsPlaylist: () => true,
+  beats: true,
 };
 
 export function pageCapabilities(guest: boolean, me: MyPermissions | null | undefined): PageCapabilities {
@@ -63,6 +66,7 @@ export function pageCapabilities(guest: boolean, me: MyPermissions | null | unde
     exportPlaylists: Boolean(switches?.exportPlaylists),
     saveToHost: Boolean(switches?.savePlaylistsOnServer),
     editsPlaylist: (id) => edit?.mode === "all" || (edit?.mode === "selected" && Boolean(edit.playlists?.includes(id))),
+    beats: switches?.beats === true,
   };
 }
 
@@ -76,8 +80,6 @@ export interface PartyCapabilities extends PageCapabilities {
   /** "direct" skips, "vote" counts a vote. */
   skip: "off" | "vote" | "direct";
   playNext: boolean;
-  /** Beat effects need the track's beats: not sent to party guests yet (a later host switch). */
-  beats: boolean;
 }
 
 export function partyCapabilities(

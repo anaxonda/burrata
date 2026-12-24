@@ -1014,7 +1014,7 @@ pub async fn probe(
         (None, _) => (true, true, "audio/webm"),
     };
     Ok(StreamProbe {
-        beats: web_beats::Song::from_plan(&plan, format, guest),
+        beats: web_beats::Song::from_plan(&plan, format),
         analysis_source_id: plan.analysis_id(guest, converted, mime_type),
         transcoded,
         duration: plan.duration,
@@ -1675,13 +1675,7 @@ async fn serve_authorized(
     });
     let capture =
         (!download && !head_only && start == 0. && matches!(plan.origin, Origin::Http(_)))
-            .then(|| {
-                web_beats::Song::from_plan(
-                    &plan,
-                    format,
-                    caller.device.as_ref().is_some_and(Device::is_guest),
-                )
-            })
+            .then(|| web_beats::Song::from_plan(&plan, format))
             .flatten();
     // A source that ignores `Range` cannot be passed through to Safari.
     let mut ignored_range = false;

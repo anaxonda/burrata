@@ -1841,3 +1841,98 @@ async fn web_beats_use_signed_song_without_a_playback_device() {
     assert_eq!(json!(cached), result["beatGrid"]);
     w.daemon.shutdown().await;
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn guest_beats_follow_the_switch_and_the_shared_songs() {
+    let Ok(clicks) = std::process::Command::new("ffmpeg")
+        .args([
+            "-nostdin",
+            "-v",
+            "error",
+            "-f",
+            "lavfi",
+            "-i",
+            r"aevalsrc=if(lt(mod(t+0.25\,0.5)\,0.02)\,sin(2*PI*1000*t)\,0):s=44100:d=30",
+            "-f",
+            "flac",
+            "pipe:1",
+        ])
+        .output()
+    else {
+        return;
+    };
+    assert!(clicks.status.success());
+    let w = web(true, false).await;
+    seed_flac_duration(&w, "clicks", &clicks.stdout, 30.);
+    let guest = w.pair("guest", json!({})).await;
+    let id = w
+        .daemon
+        .devices
+        .list()
+        .unwrap()
+        .into_iter()
+        .find(|d| d.name.starts_with("guest-"))
+        .unwrap()
+        .id;
+    let set = |value: Value| {
+        w.daemon
+            .devices
+            .set_guest_permissions(&id, serde_json::from_value(value).unwrap())
+            .unwrap();
+    };
+    let sign = || async {
+        let response = w
+            .browser_post("/v1/stream/sign", Some(&guest))
+            .json(&json!({"trackId":"local:clicks","probe":true}))
+            .send()
+            .await
+            .unwrap();
+        let status = response.status();
+        (status, response.json::<Value>().await.unwrap())
+    };
+    let request = |key: &Value| json!({"key":key,"clientId":uuid::Uuid::new_v4(),"mode":"light"});
+    let library = json!({"savedLibrary": true});
+    // Shared, but without the switch (an older record has no such field).
+    set(json!({"libraryAccess": library}));
+    let (status, signed) = sign().await;
+    assert_eq!(status, StatusCode::OK, "{signed}");
+    assert!(signed["info"].get("beatKey").is_none(), "{signed}");
+    let (_, refused) = w
+        .call(
+            &guest,
+            "get_stream_beats",
+            request(&json!(uuid::Uuid::new_v4())),
+        )
+        .await;
+    assert_eq!(error_code(&refused), "TOKEN_SCOPE_DENIED", "{refused}");
+    // The switch, but not this song: no link and so no ticket.
+    set(json!({"beats": true}));
+    let (status, _) = sign().await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    // Both.
+    set(json!({"libraryAccess": library, "beats": true}));
+    let (_, signed) = sign().await;
+    let key = &signed["info"]["beatKey"];
+    assert!(key.is_string(), "{signed}");
+    let req = request(key);
+    let mut result = Value::Null;
+    for _ in 0..60 {
+        let (_, body) = w.call(&guest, "get_stream_beats", req.clone()).await;
+        assert_eq!(body["isError"], false, "{body}");
+        result = body["structuredContent"]["result"].clone();
+        if result["done"] == true {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(500)).await;
+    }
+    assert_eq!(result["beatGrid"]["version"], 1, "{result}");
+    // Off again while the page is open: the old ticket is dead at once, and
+    // stays dead when the switch returns.
+    set(json!({"libraryAccess": library}));
+    let (_, body) = w.call(&guest, "get_stream_beats", req.clone()).await;
+    assert_eq!(error_code(&body), "TOKEN_SCOPE_DENIED", "{body}");
+    set(json!({"libraryAccess": library, "beats": true}));
+    let (_, body) = w.call(&guest, "get_stream_beats", req).await;
+    assert_eq!(error_code(&body), "NOT_FOUND", "{body}");
+    w.daemon.shutdown().await;
+}

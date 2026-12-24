@@ -18,7 +18,7 @@
     browserPlaylists: boolean; savePlaylistsOnServer: boolean; exportPlaylists: boolean;
     editPlaylists: Reach; saveToDevice: boolean; downloadOnServer: boolean;
     spotify: "off" | "matching" | "search" | "playlists"; youtube: "off" | "playlists";
-    duration: "oneHour" | "today" | "untilStopped"; requireCode: boolean; canStartParty: boolean;
+    duration: "oneHour" | "today" | "untilStopped"; requireCode: boolean; canStartParty: boolean; beats: boolean;
   };
   type Guest = { id: string; name: string; expiresAt?: number | null; lastUsedAt?: number | null; permissions: Perms | null; localOnly?: boolean };
 
@@ -26,7 +26,7 @@
     library: { mode: "none", playlists: [] }, searchOnline: false, playback: "none",
     browserPlaylists: false, savePlaylistsOnServer: false, exportPlaylists: false,
     editPlaylists: { mode: "none", playlists: [] }, saveToDevice: false, downloadOnServer: false,
-    spotify: "off", youtube: "off", duration: "today", requireCode: false, canStartParty: false,
+    spotify: "off", youtube: "off", duration: "today", requireCode: false, canStartParty: false, beats: false,
   });
 
   /** What a new guest gets before the host saves a policy (the server applies the same default). */
@@ -318,6 +318,8 @@
           <option value="off">Off</option><option value="playlists">Also my YouTube playlists</option>
         </select></label>
     </details>
+    {@render flag("Beats and visualizations", "beats")}
+    <p class="settings-group-hint">Beat effects and BPM for songs they play in their browser. Your server analyses one guest song at a time.</p>
   </fieldset>
 {/snippet}
 <div class="sharing-title">

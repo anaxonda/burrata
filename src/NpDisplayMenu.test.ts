@@ -135,3 +135,14 @@ it("labels each group once: no section heading repeats a row label, and sub-opti
   for (const name of ["Spin speed", "Record label", "Grid placement", "Grid position"]) expect(document.querySelector(`[aria-label="${name}"]`)).toBeNull();
   for (const name of ["Background", "Cover", "Beat", "Layout"]) expect(q(`section[aria-label="${name}"]`)).toBeTruthy();
 });
+
+it("shows a guest without beats only the choices that need no analysis", async () => {
+  setup({ beats: false, beatOff: true, config: { ...DEFAULT_NP_DISPLAY, style: "record", spinSpeed: "beat", grid: true } }); await tick();
+  for (const name of ["Background", "Cover", "Layout"]) expect(q(`section[aria-label="${name}"]`)).toBeTruthy();
+  for (const gone of ["Presets", "Beat"]) expect(document.querySelector(`section[aria-label="${gone}"]`)).toBeNull();
+  const spins = [...group("Spin speed").querySelectorAll("button")].map(b => b.textContent?.trim());
+  expect(spins).toEqual(["Still", "33⅓ rpm"]);
+  expect(byText("33⅓ rpm", group("Spin speed")).getAttribute("aria-checked")).toBe("true");
+  // Never a pointer to settings this reader does not have.
+  expect(document.body.textContent).not.toContain("Settings");
+});

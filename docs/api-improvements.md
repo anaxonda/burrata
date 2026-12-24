@@ -558,3 +558,9 @@ The API lacks a reason for an unsupported route or a size limit. It also cannot 
 - [api] `get_party_state` carries no beat data and party settings have no switch for it; the guest page passes beats as off (`partyCapabilities().beats`).
 - [api] A guest is not told the host's party-screen look (cover style, background), so the page uses the guest browser's stored look (the default for a new guest).
 - [api] A party guest has no tool to remove a song they added (`party_remove_queue_item` is the host's).
+
+## Guest beats (claude-guest-beats, 2026-12-23)
+
+- [api] `set_guest_access` requires `permissions` even for an admission-only change (`admission: "stop"`) → make it optional when `admission` is given.
+- [api] `get_stream_beats` returns no key, so browser clients (paired devices and guests) show a key only when the listing already carries one → add an optional whole-song key to the reply.
+- [api] A beat ticket is only issued with `stream/sign`, so switching beats on during a song takes effect from the next load → let a client ask for the ticket of the song it is playing.

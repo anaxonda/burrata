@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { pageCapabilities } from "./page-capabilities";
+import { pageCapabilities, partyCapabilities } from "./page-capabilities";
 import type { MyPermissions } from "./my-permissions";
 
 const guest = (permissions: object) => ({ kind: "guest", permissions }) as unknown as MyPermissions;
@@ -28,5 +28,12 @@ describe("pageCapabilities", () => {
     expect(lists.views).toEqual(["playlists"]);
     expect(lists.editsPlaylist("a")).toBe(true);
     expect(lists.editsPlaylist("b")).toBe(false);
+  });
+  it("gives beats to a guest only with the host's switch, and never to a party guest", () => {
+    expect(pageCapabilities(false, null).beats).toBe(true);
+    expect(pageCapabilities(true, null).beats).toBe(false);
+    expect(pageCapabilities(true, guest({ searchOnline: true })).beats).toBe(false);
+    expect(pageCapabilities(true, guest({ beats: true })).beats).toBe(true);
+    expect(partyCapabilities({ shareLibrary: true }, "direct").beats).toBe(false);
   });
 });
