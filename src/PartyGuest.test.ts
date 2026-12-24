@@ -455,10 +455,10 @@ describe("PartyGuest", () => {
     vi.useFakeTimers();
     try {
       let down = true;
-      handlers = { get_party_state: () => { if (down) throw new Error("Lost contact with the party."); return playing; } };
+      handlers = { get_party_state: () => { if (down) throw new Error("Failed to fetch"); return playing; } };
       const target = render({ intervalMs: 1000 });
       await vi.advanceTimersByTimeAsync(10);
-      expect(by(target, "party-notice")!.textContent).toBe("Lost contact with the party.");
+      expect(by(target, "party-notice")!.textContent).toBe("Failed to fetch");
       down = false;
       await vi.advanceTimersByTimeAsync(1100);
       expect(by(target, "party-notice")).toBeNull();

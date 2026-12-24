@@ -47,16 +47,19 @@
   /** Every button on this page comes from here: what the host does not grant is absent. */
   const can = $derived(partyCapabilities(view?.settings, view?.skip?.mode));
 
-  const LOST = "Lost contact with the party.";
+  /** The notice of a failed poll: gone again once the host answers. */
+  let lost = "";
   async function refresh(): Promise<void> {
     try {
       view = await partyTool<PartyGuestState>("get_party_state");
-      if (notice === LOST) notice = "";
+      if (lost && notice === lost) notice = "";
+      lost = "";
       fetchedAt = Date.now();
       now = fetchedAt;
       rememberParty(view?.partyName || view?.settings?.hostName || "Party", view?.history);
     } catch (failure) {
-      fail(errorText(failure, LOST));
+      lost = errorText(failure, "Lost contact with the party.");
+      fail(lost);
     }
   }
 
