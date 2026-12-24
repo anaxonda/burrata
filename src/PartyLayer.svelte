@@ -323,6 +323,9 @@
   .pl-next h3 { margin: 0 0 .4em; font-size: clamp(.8rem, 1vw, 1.1rem); text-transform: uppercase; letter-spacing: .12em; opacity: .7; }
   .pl-next ul { margin: 0; padding: 0; list-style: none; font-size: clamp(.9rem, 1.3vw, 1.5rem); --party: var(--accent); }
   .pl-next :global(.queue-row small) { font-size: .75em; }
+  /* Nobody can hover a party screen for the rest of a cut line: rows wrap, except titles in the narrow wide-screen side column. */
+  .pl-next :global(.queue-row .line) { white-space: normal; overflow-wrap: anywhere; -webkit-mask-image: none; mask-image: none; }
+  .pl[data-layout="wide"] .pl-next :global(.queue-row strong.line) { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
   .pl-votes { margin: .6em 0 0; color: var(--accent); font-size: .9rem; }
   .pl-join { position: absolute; right: max(2.4vw, var(--sai-right)); top: 50%; transform: translateY(-50%); display: grid; justify-items: center; gap: .6rem; width: clamp(8rem, 13vw, 16rem); text-align: center; }
   .pl-qr { background: #fff; border-radius: 1.2vmin; overflow: hidden; width: 100%; aspect-ratio: 1; padding: 1vmin; box-sizing: border-box; box-shadow: 0 .8vmin 3vmin rgba(0,0,0,.45); }

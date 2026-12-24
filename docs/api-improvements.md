@@ -551,3 +551,10 @@ The API lacks a reason for an unsupported route or a size limit. It also cannot 
 - [api] Sorted listings do not return the values they sort by (newest play, own play count, date added of an album or artist).
 - [api] No time is recorded when a song is liked, so there is no "Date liked" sort.
 - [ui] `ui_navigate` and UI automation cannot choose a list's sort or direction.
+
+## Party guest page (claude-party-page, 2026-12-23)
+
+- [api] `get_party_state` sends no artwork address for the host's local files (and no guest artwork route serves it), so guests see the drawn cover for them.
+- [api] `get_party_state` carries no beat data and party settings have no switch for it; the guest page passes beats as off (`partyCapabilities().beats`).
+- [api] A guest is not told the host's party-screen look (cover style, background), so the page uses the guest browser's stored look (the default for a new guest).
+- [api] A party guest has no tool to remove a song they added (`party_remove_queue_item` is the host's).

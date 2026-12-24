@@ -294,6 +294,7 @@ describe("PartyLayer", () => {
     expect(q(target, "kiosk-name")!.textContent).toBe("Lena's party");
     expect(q(target, "kiosk-next")!.textContent).toContain("Next Song");
     expect(q(target, "kiosk-next")!.textContent).toContain("added by Maria");
+    expect(q(target, "kiosk-next")!.querySelector("li.queue-row [data-testid=party-added-by]")).not.toBeNull(); // the shared queue row
     expect(q(target, "kiosk-votes")!.textContent).toBe("1 of 3 want to skip");
     expect(target.textContent).toContain("Scan to add songs");
     expect(q(target, "kiosk-link")!.textContent).toBe("h/#party=A");
