@@ -1091,6 +1091,14 @@ fn strip_host_track_state(value: &mut Value) {
         Value::Object(object) => {
             object.remove("localPath");
             object.remove("accountId");
+            // An imported playlist link is the host's own address and may hold a password or key.
+            let imported = object
+                .get_mut("provenance")
+                .and_then(Value::as_object_mut)
+                .is_some_and(|provenance| provenance.remove("playlistEntry").is_some());
+            if imported {
+                object.insert("sourceUrl".into(), json!(""));
+            }
             for (key, field) in object.iter_mut() {
                 match key.as_str() {
                     "assetId" | "disposition" | "dateAdded" => *field = Value::Null,
@@ -1101,8 +1109,20 @@ fn strip_host_track_state(value: &mut Value) {
             }
         }
         Value::Array(items) => items.iter_mut().for_each(strip_host_track_state),
+        Value::String(text) if url_has_sign_in(text) => text.clear(),
         _ => {}
     }
+}
+
+/// `https://name:password@host/…`
+fn url_has_sign_in(text: &str) -> bool {
+    text.split_once("://").is_some_and(|(scheme, rest)| {
+        matches!(scheme, "http" | "https")
+            && rest
+                .split(['/', '?', '#'])
+                .next()
+                .is_some_and(|host| host.contains('@'))
+    })
 }
 
 /// Top-level fields of a guest's track page. What else the host's page reports (which sorts
@@ -1387,6 +1407,17 @@ mod tests {
         for key in ["assetId", "disposition", "dateAdded"] {
             assert!(track[key].is_null(), "{key}");
         }
+        let mut imported = serde_json::json!({"tracks":[
+            {"sourceUrl":"https://a.test/x?key=s","provenance":{"playlistEntry":"https://a.test/x?key=s"}},
+            {"sourceUrl":"https://me:pw@a.test/x"},
+            {"sourceUrl":"https://www.youtube.com/@name"}
+        ]});
+        super::strip_host_track_state(&mut imported);
+        let rows = &imported["tracks"];
+        assert_eq!(rows[0]["sourceUrl"], "");
+        assert!(rows[0]["provenance"].get("playlistEntry").is_none());
+        assert_eq!(rows[1]["sourceUrl"], "");
+        assert_eq!(rows[2]["sourceUrl"], "https://www.youtube.com/@name");
     }
 
     #[test]

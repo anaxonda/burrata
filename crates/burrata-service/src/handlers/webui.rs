@@ -1010,6 +1010,13 @@ pub(super) fn call<'a>(
                 let artists = ctx.artists.clone();
                 let remote = ctx.remote_playlists.clone();
                 let own_credentials = credentials.clone();
+                // A guest reaches the host's Spotify sign-in only through a request that names
+                // Spotify, which the permission check has seen.
+                let spotify_closed = super::GUEST_CATALOG.try_with(|_| ()).is_ok()
+                    && artist.provider != "spotify"
+                    && origin
+                        .as_ref()
+                        .is_none_or(|origin| origin.provider != "spotify");
                 let image_for = move |target: ArtistRef| -> futures_util::future::BoxFuture<
                     'static,
                     Result<Option<String>, String>,
@@ -1019,6 +1026,9 @@ pub(super) fn call<'a>(
                     let credentials = own_credentials.clone();
                     Box::pin(async move {
                         if target.provider == "spotify" {
+                            if spotify_closed {
+                                return Err("Spotify is not shared".into());
+                            }
                             return match remote {
                                 Some(remote) => remote.spotify_artist_artwork(&target.id).await,
                                 None => Err("Spotify artwork is unavailable on this host".into()),
