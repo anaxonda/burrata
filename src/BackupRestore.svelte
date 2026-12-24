@@ -630,6 +630,10 @@
     return mediaRoots.filter(root => root.destinationToken)
       .map(root => ({ rootKey: root.rootKey, destinationToken: root.destinationToken! }));
   }
+  /** Progress and results sit below every section: bring them into view when they appear. */
+  function reveal(node: HTMLElement) {
+    node.scrollIntoView?.({ block: "nearest" });
+  }
 </script>
 
 <section class="backup-restore" aria-labelledby="backup-restore-title">
@@ -743,7 +747,7 @@
   {/if}
 
   {#if automaticJob}<div class="progress automatic-progress" aria-label="Automatic backup progress" role="status" aria-live="polite"><span>{automaticJob.message || automaticJob.phase || (automaticJob.state === "complete" ? "Automatic backup complete." : automaticJob.state === "failed" ? "Automatic backup failed." : automaticJob.state === "canceled" ? "Automatic backup canceled." : "Automatic backup running…")}</span>{#if automaticJob.total != null}<progress max={Math.max(1, automaticJob.total)} value={Math.min(automaticJob.completed ?? 0, automaticJob.total)}></progress>{/if}{#if automaticJob.state === "running" || automaticJob.state === "queued"}{#if cancelJob && automaticJob.jobId}<button type="button" disabled={automaticCancelRequested} onclick={() => void cancelAutomaticBackup()}>{automaticCancelRequested ? "Cancellation requested…" : "Cancel automatic backup"}</button>{/if}{/if}</div>{/if}
-  {#if busy && progress}<div class="progress" role="status" aria-live="polite"><span>{progress.message || progress.phase || (progress.state === "running" ? "Working…" : "Preparing…")}</span>{#if progress.total != null}<progress max={Math.max(1, progress.total)} value={Math.min(progress.completed ?? 0, progress.total)}></progress>{/if}{#if cancelJob && jobId}<button type="button" onclick={() => void cancel()}>Cancel operation</button>{/if}</div>{/if}
+  {#if busy && progress}<div class="progress" use:reveal role="status" aria-live="polite"><span>{progress.message || progress.phase || (progress.state === "running" ? "Working…" : "Preparing…")}</span>{#if progress.total != null}<progress max={Math.max(1, progress.total)} value={Math.min(progress.completed ?? 0, progress.total)}></progress>{/if}{#if cancelJob && jobId}<button type="button" onclick={() => void cancel()}>Cancel operation</button>{/if}</div>{/if}
   {#if resetSettings || factoryReset}
     <section class="backup-card" aria-labelledby="reset-title">
       <h3 id="reset-title">Reset Burrata</h3>
@@ -778,8 +782,8 @@
       </div>
     </dialog>
   {/if}
-  {#if error}<p class="error" role="alert">{error}</p>{/if}
-  {#if notice}<Notice>{notice}</Notice>{/if}
+  {#if error}{#key error}<p class="error" use:reveal role="alert">{error}</p>{/key}{/if}
+  {#if notice}{#key notice}<div use:reveal><Notice>{notice}</Notice></div>{/key}{/if}
 </section>
 
 <style>
@@ -789,7 +793,7 @@
   .backup-card{display:grid;gap:10px;padding:16px;min-width:0;box-sizing:border-box;border:1px solid var(--line);border-radius:10px;background:var(--surface)}
   button{justify-self:start}
   .option{display:flex;align-items:flex-start;gap:9px;color:var(--text);font-size:.88rem;line-height:1.4}
-  .option input{margin-top:3px;accent-color:var(--accent)}.option span{display:grid;gap:2px}.option small{color:var(--muted);font-size:.8rem}.unavailable{opacity:.65}
+  .option{flex-direction:row;margin:0}.option input{flex:none;margin-top:3px;accent-color:var(--accent)}.option span{display:grid;gap:2px}.option small{color:var(--muted);font-size:.8rem}.unavailable{opacity:.65}
   .preview{display:grid;gap:12px;margin-top:5px;padding-top:13px;border-top:1px solid var(--line)}
   .restore-summary,.settings-preview{display:grid;gap:8px;padding:10px;border:1px solid var(--line);border-radius:8px;font-size:.84rem}.restore-summary>div{display:flex;flex-wrap:wrap;gap:6px}.restore-summary span{padding:3px 7px;border-radius:999px;background:var(--surface-2)}.restore-summary small,.settings-preview p{color:var(--muted);font-size:.8rem;line-height:1.4}.settings-actions{justify-content:flex-start}.settings-preview .option{padding:4px 0}
   .preview-heading{display:flex;justify-content:space-between;gap:12px;flex-wrap:wrap}.preview-heading span,.preview>p,.media-summary{color:var(--muted);font-size:.82rem}
@@ -810,4 +814,5 @@
   .error{margin:0;padding:10px 12px;border-radius:7px;font-size:.86rem;line-height:1.45}.error{color:var(--danger,#e48585);background:color-mix(in srgb,var(--danger,#e48585) 10%,transparent)}
   @media(max-width:520px){.mode-choice{grid-template-columns:1fr}.mode-choice legend{grid-column:auto}.actions{flex-wrap:wrap}.actions button{flex:1}}
   :global(.app-shell.phone) header p,:global(.app-shell.phone) .backup-card>p{font-size:var(--settings-hint-size,.75rem)}
+  .progress,.error,.backup-restore>div{scroll-margin-block:170px}
 </style>
