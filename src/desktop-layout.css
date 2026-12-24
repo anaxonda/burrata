@@ -355,6 +355,7 @@
 .playlist-scroll-header .playlist-hero-name, .remote-detail-header.playlist-header h2 { font-size:clamp(24px,3vw,42px); line-height:1.08; text-wrap:balance; }
 .playlist-summary { margin:10px 0 0; color:var(--muted); font-size:12px; }
 .toolbar.playlist-toolbar { padding-block-start:16px; }
+.toolbar:not(:has(*)) { display:none; }
 @container main-pane (max-width:600px) {
  .playlist-scroll-header, .remote-detail-header.playlist-header { padding:14px 12px; gap:10px; }
  .playlist-header .playlist-identity { gap:12px; flex-basis:calc(100% - 90px); }

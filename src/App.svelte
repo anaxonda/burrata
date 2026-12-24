@@ -13548,7 +13548,6 @@ import { radioMarking } from "./lib/radio-marking.svelte";
     {:else}
       {#snippet mainTrackActions()}
       <div class="toolbar" class:playlist-toolbar={view === "collections"} class:chart-toolbar={view === "charts"} class:library-toolbar={view === "library"} class:empty-library-toolbar={view === "library" && !showCreatePlaylist}>
-        {#if playlistHeroVisible}<button onclick={() => void createNewPlaylist()}>＋ New playlist</button>{/if}
         {#if view === "charts" && !activeBrowserImport}<select
             aria-label="Chart provider"
             bind:value={provider}
