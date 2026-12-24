@@ -146,7 +146,7 @@
   @media (max-height: PHONE_SHORT_MAX_HEIGHT) {
     .settings-search { margin-bottom: 6px; max-width: none; }
     .settings-search input, .clear-search { min-height: 34px; }
-    .settings-home { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+    .settings-home { grid-template-columns: repeat(auto-fit, minmax(max(180px, calc(50% - 2px)), 1fr)); }
     .settings-home-row { min-height: 52px; }
   }
 </style>
