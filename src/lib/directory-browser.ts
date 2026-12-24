@@ -20,7 +20,9 @@ export interface DirectoryChild {
 
 /** A filesystem occurrence. Multiple files may point at the same recording. */
 export interface DirectoryAudioFile {
+  /** Host path; "" for a granted Android folder. */
   path: string;
+  relativePath?: string;
   name: string;
   assetId?: string | null;
   track?: Track | null;

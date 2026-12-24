@@ -101,8 +101,8 @@
   const orderedRows = $derived.by(() => {
     let trackIndex = 0;
     return displayedFiles.map(file => file.track
-      ? { kind: "track" as const, key: file.path, trackIndex: trackIndex++ }
-      : { kind: "status" as const, key: file.path, title: file.name, detail: "Metadata unavailable · Scan this folder to index" });
+      ? { kind: "track" as const, key: occurrenceKey(file), trackIndex: trackIndex++ }
+      : { kind: "status" as const, key: occurrenceKey(file), title: file.name, detail: "Metadata unavailable · Scan this folder to index" });
   });
 
   function directoryFileDetail(track: Track, index: number) {
@@ -278,7 +278,9 @@
       const result = await call<{ items: FolderIndexStatus[] }>("get_folder_index_status", { rootId });
       if (destroyed || indexRoot !== rootId) return;
       indexStatus = result.items?.[0] ?? null;
-      if (indexStatus?.state === "indexing") indexTimer = setTimeout(() => void pollIndex(rootId), 1500);
+      if (indexStatus?.state === "indexing") { indexTimer = setTimeout(() => void pollIndex(rootId), 1500); return; }
+      // Rows shown before the pass read their files still say so: load them again, once, now that it ended.
+      if (rootId === selectedRootId && scan?.state !== "running" && !loadingPage && page?.files.some((file) => !file.track)) void browseDirectory(selectedRelativePath, false);
     } catch { indexStatus = null; }
   }
   function followIndex(rootId: string) {
@@ -504,7 +506,8 @@
     const occurrence = indexedOccurrences[index];
     if (occurrence) onPlayFile(occurrence.file, occurrence.track);
   }
-  function occurrenceKey(file: DirectoryAudioFile) { return file.path; }
+  /** A granted Android folder has no host path (`path` is ""): its files are told apart by their relative path. */
+  function occurrenceKey(file: DirectoryAudioFile) { return file.path || file.relativePath || file.name; }
   const folderTracks = $derived(indexedOccurrences.map(row => row.track));
   function menuAction(run: () => void) { folderMenuOpen = false; run(); }
   /** Up one folder; from a root's top level go to the roots list when there are several. */

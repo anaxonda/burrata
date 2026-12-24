@@ -139,7 +139,7 @@ export const COMMAND_TOOLS: Readonly<Record<string, ToolMapping>> = Object.freez
   // The server never returns host paths: a file is identified by its root-relative path, which the list keys on.
   browse_directory_browser: { tool: "browse_directory", shape: "adapted", result: (r) => {
     const page = r as { files?: { relativePath?: string; path?: string }[] } | null;
-    return page && Array.isArray(page.files) ? { ...page, files: page.files.map((file) => ({ ...file, path: file.path ?? file.relativePath ?? "" })) } : r;
+    return page && Array.isArray(page.files) ? { ...page, files: page.files.map((file) => ({ ...file, path: file.path || file.relativePath || "" })) } : r;
   } },
   list_library_entities: exact("ui_list_library_entities"),
   // The notes tools take the UI's `{args}` wrapper (or the arguments flat).

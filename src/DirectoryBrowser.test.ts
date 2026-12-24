@@ -68,6 +68,46 @@ describe("DirectoryBrowser", () => {
     expect(call).not.toHaveBeenCalledWith("preview_local_folder_import", expect.anything());
   });
 
+  it.each([false, true])("shows a granted folder's songs as soon as they are indexed (phone: %s)", async (phone) => {
+    // A granted Android folder has no host path: every file arrives with path "" and only a relative path.
+    const isPhone = vi.spyOn(layout, "isPhone").mockReturnValue(phone);
+    let indexed = false;
+    const files = () => ["one.flac", "two.flac"].map((name) => ({ name, path: "", relativePath: name, assetId: indexed ? name : null, track: indexed ? { ...track, id: name, title: `Zz ${name.slice(0, 3)}` } : null })) as unknown as DirectoryAudioFile[];
+    const call = vi.fn(async (command: string) => {
+      if (command === "list_directory_browser_roots") return [root];
+      if (command === "browse_directory_browser") return browse({ files: files(), total: 2 });
+      if (command === "index_folder") return { started: true };
+      if (command === "get_folder_index_status") { indexed = true; return { items: [{ rootId: root.id, state: "done", total: 2, done: 2, added: 2, failed: 0, missing: 0 }] }; }
+      throw Error(command);
+    });
+    const { target } = render(call);
+    await settle(); await settle(); await settle();
+    isPhone.mockRestore();
+    expect(target.textContent).not.toContain("Metadata unavailable");
+    expect(target.textContent).toContain("Zz one");
+    expect(target.textContent).toContain("Zz two");
+  });
+
+  it("shows a granted folder's only song after a scan on the phone", async () => {
+    const isPhone = vi.spyOn(layout, "isPhone").mockReturnValue(true);
+    let indexed = false;
+    const call = vi.fn(async (command: string) => {
+      if (command === "list_directory_browser_roots") return [root];
+      if (command === "browse_directory_browser") return browse({ files: [{ name: "one.flac", path: "", relativePath: "one.flac", assetId: null, track: indexed ? { ...track, title: "Zz one" } : null }] as unknown as DirectoryAudioFile[] });
+      if (command === "start_directory_browser_scan") { indexed = true; return { jobId: "j", rootId: root.id, state: "completed", total: 1, completed: 1, inspected: 1, indexed: 1, reused: 0, failed: 0 }; }
+      throw Error(command);
+    });
+    const { target } = render(call);
+    await settle(); await settle();
+    expect(target.textContent).toContain("Metadata unavailable");
+    target.querySelector<HTMLButtonElement>('button[aria-label="Folder actions"]')!.click(); await settle();
+    [...document.querySelectorAll<HTMLButtonElement>("button")].find((b) => b.textContent === "Scan folder")!.click();
+    await settle(); await settle();
+    isPhone.mockRestore();
+    expect(call).toHaveBeenCalledWith("start_directory_browser_scan", { rootId: root.id });
+    expect(target.textContent).toContain("Zz one");
+  });
+
   it("says how many files could not be read once indexing ends", async () => {
     const call = vi.fn(async (command: string) => {
       if (command === "list_directory_browser_roots") return [root];
