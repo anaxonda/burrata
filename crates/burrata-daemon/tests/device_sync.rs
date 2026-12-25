@@ -3890,3 +3890,132 @@ async fn rr6_recreated_note_and_edited_overflow_reach_late_peer() {
         );
     }
 }
+
+/// A port nothing listens on: the address a paired device left behind.
+fn vacated_address() -> String {
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    format!("https://{}", listener.local_addr().unwrap())
+}
+
+/// Answers locate probes for `certificate`, saying it listens where `at` does.
+fn announcer(certificate: &Node, at: &Node) -> burrata_remote::discover::Responder {
+    let fingerprint =
+        burrata_remote::Fingerprint::parse(certificate.daemon.tls_fingerprint.as_deref().unwrap())
+            .unwrap();
+    let port = at.daemon.network_addr.unwrap().port();
+    burrata_remote::discover::Responder::spawn("127.0.0.1:0".parse().unwrap(), move || {
+        Some(burrata_remote::discover::Offer {
+            codes: vec![],
+            port,
+            fingerprint,
+        })
+    })
+    .unwrap()
+}
+
+/// A linked pair whose initiator now holds a stale address for the other device.
+async fn moved() -> (Node, Node, String, String) {
+    let (desktop, phone) = (node("Desktop", false).await, node("Phone", false).await);
+    let dir = desktop.pair_to(&phone, Tier::Manage);
+    join(&desktop, &phone, all()).await;
+    let stale = vacated_address();
+    StoredPeerDirectory::new(desktop.dir.path(), desktop.keyring.clone())
+        .set_address(&dir, &stale)
+        .unwrap();
+    (desktop, phone, dir, stale)
+}
+
+fn saved_address(node: &Node, dir: &str) -> String {
+    StoredPeerDirectory::new(node.dir.path(), node.keyring.clone())
+        .connection(dir)
+        .unwrap()
+        .address
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_paired_device_that_changed_address_is_found_again() {
+    let (desktop, phone, dir, _) = moved().await;
+    let found = announcer(&phone, &phone);
+    desktop
+        .sync()
+        .set_discovery_targets(vec![found.local_addr()]);
+    let report = desktop.sync().sync_now(None).await.unwrap();
+    assert_eq!(report["peers"][0]["ok"], true, "{report}");
+    assert_eq!(
+        saved_address(&desktop, &dir),
+        format!(
+            "https://127.0.0.1:{}",
+            phone.daemon.network_addr.unwrap().port()
+        )
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn another_device_at_the_found_address_is_never_used() {
+    let (desktop, phone, dir, stale) = moved().await;
+    let stranger = node("Stranger", false).await;
+    // Someone who has seen the phone's certificate points the search at their own server.
+    let impostor = announcer(&phone, &stranger);
+    desktop
+        .sync()
+        .set_discovery_targets(vec![impostor.local_addr()]);
+    let report = desktop.sync().sync_now(None).await.unwrap();
+    assert_eq!(report["peers"][0]["ok"], false, "{report}");
+    assert_eq!(saved_address(&desktop, &dir), stale);
+
+    // The old address now belongs to someone else: the pin fails there and the search
+    // still finds the phone.
+    StoredPeerDirectory::new(desktop.dir.path(), desktop.keyring.clone())
+        .set_address(
+            &dir,
+            &format!(
+                "https://127.0.0.1:{}",
+                stranger.daemon.network_addr.unwrap().port()
+            ),
+        )
+        .unwrap();
+    let found = announcer(&phone, &phone);
+    desktop
+        .sync()
+        .set_discovery_targets(vec![found.local_addr()]);
+    let report = desktop.sync().sync_now(None).await.unwrap();
+    assert_eq!(report["peers"][0]["ok"], true, "{report}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_search_that_finds_nothing_keeps_the_address_and_backs_off() {
+    let (desktop, _phone, dir, stale) = moved().await;
+    let silent = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
+    silent.set_nonblocking(true).unwrap();
+    desktop
+        .sync()
+        .set_discovery_targets(vec![silent.local_addr().unwrap()]);
+    let report = desktop.sync().sync_now(None).await.unwrap();
+    assert_eq!(report["peers"][0]["ok"], false, "{report}");
+    assert_eq!(saved_address(&desktop, &dir), stale);
+    let mut buffer = [0u8; 128];
+    let mut probes = 0;
+    while silent.recv(&mut buffer).is_ok() {
+        probes += 1;
+    }
+    assert_eq!(probes, 2, "one probe and one repeat");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_tailscale_only_link_never_searches_the_local_network() {
+    let (desktop, phone, dir, stale) = moved().await;
+    desktop
+        .store()
+        .sync_set_meta(&format!("sync-network:{dir}"), "\"tailscale\"")
+        .unwrap();
+    let watch = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
+    watch.set_nonblocking(true).unwrap();
+    desktop
+        .sync()
+        .set_discovery_targets(vec![watch.local_addr().unwrap()]);
+    let report = desktop.sync().sync_now(None).await.unwrap();
+    assert_eq!(report["peers"][0]["ok"], false, "{report}");
+    assert_eq!(saved_address(&desktop, &dir), stale);
+    assert!(watch.recv(&mut [0u8; 128]).is_err());
+    drop(phone);
+}

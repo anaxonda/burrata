@@ -132,6 +132,8 @@ pub trait PeerDirectory: Send + Sync {
         fingerprint: Option<&str>,
         token: &str,
     ) -> Result<String, String>;
+    /// Keep the new address of a device that proved it is the paired one.
+    fn set_address(&self, id: &str, address: &str) -> Result<(), String>;
     /// Forget a device (a grant that did not check out).
     fn remove(&self, id: &str);
 }
@@ -227,6 +229,9 @@ struct Outgoing {
 #[derive(Default)]
 struct Inner {
     route_learning: routes::RouteLearning,
+    relocation: routes::Relocation,
+    /// Tests only: where to search instead of the local network.
+    discovery_targets: Option<Vec<std::net::SocketAddr>>,
     incoming: BTreeMap<String, Incoming>,
     outgoing: BTreeMap<String, Outgoing>,
     /// provider -> outcome, never any secret.
@@ -2641,7 +2646,7 @@ impl DeviceSyncService {
             }
             // For a stopped link the other end must still hold it: its "exchange" answers
             // "link is not active" when it does not.
-            let result = self.exchange_with(&link, probe).await;
+            let result = self.exchange_with(&link, probe, origin == "explicit").await;
             if let Some(origin) = probe {
                 eprintln!(
                     "[sync-fixture] origin={origin} exchange_end ok={}",
@@ -2703,17 +2708,40 @@ impl DeviceSyncService {
         &self,
         link: &SyncPeer,
         probe: Option<&'static str>,
+        asked: bool,
     ) -> Result<(), CommandError> {
         let dir_id = self
             .store
             .sync_meta(&format!("peer_ref:{}", link.peer_id))
             .map_err(fail)?
             .ok_or_else(|| fail("no connection for this peer"))?;
-        let (client, primary) = self.dial_sync(&link.peer_id, &dir_id).await?;
+        let dialed = self.exchange_at(link, &dir_id, probe).await;
+        match dialed {
+            // It answered: should it move later, the search starts without a long wait.
+            Ok(()) => {
+                self.reset_relocation(&dir_id);
+                Ok(())
+            }
+            // The device may have a new address. Exchanges resume from their receipts, so
+            // trying again at the verified address is what the next tick would do.
+            Err(_) if self.relocate(&link.peer_id, &dir_id, asked).await => {
+                self.exchange_at(link, &dir_id, probe).await
+            }
+            result => result,
+        }
+    }
+
+    async fn exchange_at(
+        &self,
+        link: &SyncPeer,
+        dir_id: &str,
+        probe: Option<&'static str>,
+    ) -> Result<(), CommandError> {
+        let (client, primary) = self.dial_sync(&link.peer_id, dir_id).await?;
         let me = self.device_id()?;
         self.exchange_rounds(link, &client, me, probe).await?;
         if let Some(primary) = primary {
-            self.learn_after_exchange(&dir_id, primary, &client).await;
+            self.learn_after_exchange(dir_id, primary, &client).await;
         }
         Ok(())
     }

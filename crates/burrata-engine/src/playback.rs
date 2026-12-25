@@ -6710,6 +6710,7 @@ impl PlaybackService {
             // generation's operation or first-audio boundary.
             s.native_decoder_diagnostic = None;
             s.last_buffering = None;
+            let reads_radio_delay = reads_radio_delay(resume, &s.session, &s.status);
             s.status = "resolving".into();
             s.natural_queue_end = false;
             s.message = "Finding audio…".into();
@@ -6753,8 +6754,10 @@ impl PlaybackService {
                 s.radio_occurrence_id = None;
                 s.radio_metadata_identity = None;
             }
-            if !resume || s.session.is_empty() {
+            if reads_radio_delay {
                 s.radio_delay_seconds = configured_delay;
+            }
+            if !resume || s.session.is_empty() {
                 s.decoder_diagnostics = None;
                 s.recovery_deadline = None;
                 s.recovered_audio_since = None;
@@ -11171,6 +11174,24 @@ fn queue_next(
 /// play; resolving it only produces "Audio stream ended before the recording
 /// finished".
 const RESTORED_END_TOLERANCE_SECONDS: f64 = 0.5;
+
+/// The radio delay applies from the next station start. Pressing play after Stop
+/// (or after a failure) is one, although it keeps the listening session. A
+/// reconnect or seek within running playback keeps the delay it started with.
+fn reads_radio_delay(resume: bool, session: &str, status: &str) -> bool {
+    !resume || session.is_empty() || matches!(status, "idle" | "failed")
+}
+
+#[test]
+fn play_after_stop_takes_the_radio_delay_now_set() {
+    assert!(reads_radio_delay(false, "s", "playing"));
+    assert!(reads_radio_delay(true, "", "paused"));
+    assert!(reads_radio_delay(true, "s", "idle"));
+    assert!(reads_radio_delay(true, "s", "failed"));
+    for running in ["playing", "buffering", "resolving", "paused"] {
+        assert!(!reads_radio_delay(true, "s", running), "{running}");
+    }
+}
 
 fn defer_paused_radio_restore(state: &mut State, paused: bool) -> bool {
     if !paused || !state.track().is_some_and(|track| track.provider == "radio") {

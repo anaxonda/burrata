@@ -309,6 +309,51 @@ mod radio_delay_tests {
         }
     }
 
+    /// A station that sends `burst` seconds on connecting and then in real time, on
+    /// a simulated clock in tenths of a second: when the first sound is released,
+    /// and how far ahead of the listener the analysis can then read.
+    fn simulated_station(delay: u8, burst: usize) -> (f64, f64) {
+        const RATE: usize = 8000;
+        let slots = Slots::default();
+        slots.configure(1, delay);
+        let played = Arc::new(AtomicU64::new(0));
+        let d = slots.start(1, RATE as u32, 2, 0., played.clone()).unwrap();
+        let tenth = RATE / 10 * 2;
+        let mut released = d.push(vec![0.; burst * 10 * tenth]).map_or(0, |b| b.len());
+        let mut tenths = 0;
+        while released == 0 {
+            tenths += 1;
+            released += d.push(vec![0.; tenth]).map_or(0, |b| b.len());
+        }
+        // Three seconds of listening later.
+        let mut heard = 0;
+        for _ in 0..30 {
+            released += d.push(vec![0.; tenth]).map_or(0, |b| b.len());
+            heard = (heard + tenth).min(released);
+            played.store(heard as u64, Ordering::Release);
+        }
+        let window = d.read(12);
+        let lead = (window.end_frame - window.audible_frame) as f64 / RATE as f64;
+        (tenths as f64 / 10., lead)
+    }
+
+    #[test]
+    fn a_burst_fills_the_delay_at_once_and_a_real_time_station_is_waited_for() {
+        // (delay, burst, seconds until sound): the delay plus the 1.5 s reserve, less the burst.
+        for (delay, burst, wait) in [
+            (10, 0, 11.6),
+            (10, 7, 4.6),
+            (10, 12, 0.),
+            (5, 0, 6.6),
+            (5, 7, 0.),
+        ] {
+            let (waited, lead) = simulated_station(delay, burst);
+            assert_eq!(waited, wait, "delay {delay}, burst {burst}");
+            // Either way the analysis reads the full delay ahead of what is heard.
+            assert_eq!(lead, f64::from(delay), "delay {delay}, burst {burst}");
+        }
+    }
+
     #[test]
     fn switch_while_filling_and_reopen_isolate_producers() {
         let slots = Slots::default();
