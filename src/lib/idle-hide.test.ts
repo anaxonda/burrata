@@ -30,3 +30,16 @@ describe("artwork view idle hide", () => {
   });
   it("defaults to on", () => { expect(parseHideControls(null)).toBe(true); expect(parseHideControls("0")).toBe(false); });
 });
+
+it("hides at once on request, even where it would not hide by itself, and the next activity reveals", () => {
+  vi.useFakeTimers();
+  const onChange = vi.fn();
+  const idle = createIdleHide({ delayMs: 100, blocked: () => true, onChange });
+  idle.hide();
+  expect(onChange).toHaveBeenLastCalledWith(true);
+  vi.advanceTimersByTime(500);
+  idle.poke();
+  expect(onChange).toHaveBeenLastCalledWith(false);
+  idle.stop();
+  vi.useRealTimers();
+});
