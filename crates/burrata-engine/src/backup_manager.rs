@@ -39,6 +39,8 @@ use uuid::Uuid;
 
 const SCHEDULE_KEY: &str = "backupSchedule.v1";
 const OWNED_ARCHIVES_KEY: &str = "backupOwnedArchives.v1";
+const RESTORE_SNAPSHOT_ATTEMPTS: u32 = 4;
+const RESTORE_PERMIT_WAIT: std::time::Duration = std::time::Duration::from_secs(10);
 const PENDING_RESTORE_FILE: &str = ".burrata-pending-restore.json";
 const PROFILE_LOCK_FILE: &str = ".burrata-profile.lock";
 const MAX_ARCHIVE_FILE_NAME: usize = 128;
@@ -333,8 +335,6 @@ enum RestoreRootIdentity {
 struct ManagedPreparedBackup {
     prepared: backup_state::PreparedBackup,
     source_library_snapshot: PathBuf,
-    library_change_count: u64,
-    history_change_count: u64,
     _stage: ProfileStage,
 }
 
@@ -505,13 +505,36 @@ impl BackupManager {
         options: BackupStateOptions,
         expected_native_checkpoint: Option<&PlaybackBackupCheckpoint>,
     ) -> Result<ManagedPreparedBackup, String> {
+        self.prepare_coordinated_backup_then(
+            snapshot_id,
+            options,
+            expected_native_checkpoint,
+            |_, _| Ok(()),
+        )
+    }
+
+    /// `after_snapshot` runs with both change counts as soon as the raw snapshots exist, before the
+    /// slow projection. A restore freezes the live databases there. When a write slipped in between
+    /// it returns an error and the snapshots are taken again, a few times at most.
+    fn prepare_coordinated_backup_then(
+        &self,
+        snapshot_id: Uuid,
+        options: BackupStateOptions,
+        expected_native_checkpoint: Option<&PlaybackBackupCheckpoint>,
+        mut after_snapshot: impl FnMut(u64, u64) -> Result<(), String>,
+    ) -> Result<ManagedPreparedBackup, String> {
         let stage = self
             .staging
             .create_profile_stage("sqlite-snapshot")
             .map_err(|e| e.to_string())?;
         let library = stage.path().join("library.sqlite");
         let history = stage.path().join("history.sqlite");
-        let (library_change_count, history_change_count) =
+        let snapshot = || {
+            for path in [&library, &history] {
+                if path.exists() {
+                    fs::remove_file(path).map_err(|e| e.to_string())?;
+                }
+            }
             self.store.with_backup_connection(|library_connection| {
                 let library_before = sqlite_total_changes(library_connection)?;
                 self.history.with_backup_connection(|history_connection| {
@@ -527,7 +550,17 @@ impl BackupManager {
                     }
                     Ok((library_after, history_after))
                 })
-            })?;
+            })
+        };
+        let mut attempt = 1;
+        loop {
+            let (library_change_count, history_change_count) = snapshot()?;
+            match after_snapshot(library_change_count, history_change_count) {
+                Ok(()) => break,
+                Err(_) if attempt < RESTORE_SNAPSHOT_ATTEMPTS => attempt += 1,
+                Err(error) => return Err(error),
+            }
+        }
         if let Some(checkpoint) = expected_native_checkpoint {
             validate_native_checkpoint_snapshot(&library, checkpoint)?;
         }
@@ -542,8 +575,6 @@ impl BackupManager {
         Ok(ManagedPreparedBackup {
             prepared,
             source_library_snapshot: library,
-            library_change_count,
-            history_change_count,
             _stage: stage,
         })
     }
@@ -3394,6 +3425,24 @@ impl BackupManager {
         self.data_dir.join(PENDING_RESTORE_FILE).is_file()
     }
 
+    /// Short library writes (a sync page, a tag update) end within moments; a download does not.
+    fn wait_for_restore_permit(
+        &self,
+        cancel: &AtomicBool,
+    ) -> Result<burrata_store::storage::RestorePermit, String> {
+        let deadline = std::time::Instant::now() + RESTORE_PERMIT_WAIT;
+        loop {
+            match self.store.try_restore_permit() {
+                Ok(permit) => return Ok(permit),
+                Err(error) if std::time::Instant::now() >= deadline => return Err(error),
+                Err(_) if cancel.load(std::sync::atomic::Ordering::Relaxed) => {
+                    return Err("Backup canceled".into())
+                }
+                Err(_) => std::thread::sleep(std::time::Duration::from_millis(100)),
+            }
+        }
+    }
+
     fn prepare_restore(
         &self,
         app: &dyn EventSink,
@@ -3422,11 +3471,27 @@ impl BackupManager {
         let recovery_snapshot_id = Uuid::new_v4();
         let (state_options, native_checkpoint) =
             self.capture_backup_checkpoint(app, Some(&job.cancel), true, true)?;
-        let current = self.prepare_coordinated_backup(
+        // Exclude leased writers, take the snapshots and freeze both live connections at once.
+        // Projecting and packing them takes minutes on a phone, and any write in that time
+        // (a device sync status is enough) would make the recovery archive stale.
+        let restore_permit = self.wait_for_restore_permit(&job.cancel)?;
+        let mut freezes = None;
+        let current = self.prepare_coordinated_backup_then(
             recovery_snapshot_id,
             state_options,
             native_checkpoint.as_ref(),
+            |library_count, history_count| {
+                freezes = Some((
+                    self.store
+                        .freeze_for_restore(&restore_permit, library_count)?,
+                    self.history
+                        .freeze_for_restore(&restore_permit, history_count)?,
+                ));
+                Ok(())
+            },
         )?;
+        let (mut library_freeze, mut history_freeze) =
+            freezes.ok_or("The library could not be locked for the restore")?;
         let recovery_path = self
             .data_dir
             .join("backup-recovery")
@@ -3474,16 +3539,6 @@ impl BackupManager {
             current._stage.path(),
         )
         .map_err(|e| e.to_string())?;
-        // The recovery archive is complete. Exclude leased writers, freeze
-        // both live connections, and reject any DB edits made since the
-        // snapshot used to build that recovery archive.
-        let restore_permit = self.store.try_restore_permit()?;
-        let mut library_freeze = self
-            .store
-            .freeze_for_restore(&restore_permit, current.library_change_count)?;
-        let mut history_freeze = self
-            .history
-            .freeze_for_restore(&restore_permit, current.history_change_count)?;
         self.update(
             app,
             job,
@@ -5925,6 +5980,86 @@ mod tests {
         assert!(result.unwrap_err().contains("restore is in progress"));
         assert_eq!(manager.store.settings().unwrap().theme, "dark");
         drop(restore_permit);
+    }
+
+    #[test]
+    fn a_restore_locks_the_library_before_the_slow_part_and_retakes_a_stale_snapshot() {
+        let data = tempfile::tempdir().unwrap();
+        let manager = create_manager(data.path());
+        let write = |value: u32| {
+            manager
+                .store
+                .set_json_preference("restoreRace.v1", &serde_json::json!(value))
+        };
+        write(0).unwrap();
+        let permit = manager
+            .wait_for_restore_permit(&AtomicBool::new(false))
+            .unwrap();
+        let mut freezes = None;
+        let mut calls = 0;
+        let prepared = manager
+            .prepare_coordinated_backup_then(
+                Uuid::new_v4(),
+                BackupStateOptions::default(),
+                None,
+                |library, history| {
+                    calls += 1;
+                    if calls == 1 {
+                        // A sync status written between the snapshot and the lock.
+                        write(1).unwrap();
+                    }
+                    freezes = Some((
+                        manager.store.freeze_for_restore(&permit, library)?,
+                        manager.history.freeze_for_restore(&permit, history)?,
+                    ));
+                    // From here on the slow projection runs with both databases locked.
+                    assert!(write(2).is_err());
+                    Ok(())
+                },
+            )
+            .unwrap();
+        assert_eq!(calls, 2);
+        let stored: String = rusqlite::Connection::open(&prepared.source_library_snapshot)
+            .unwrap()
+            .query_row(
+                "SELECT value FROM settings WHERE key='restoreRace.v1'",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(stored, "1");
+        assert!(write(3).is_err());
+        // An abandoned restore gives the library back.
+        drop(freezes);
+        drop(permit);
+        write(4).unwrap();
+    }
+
+    #[test]
+    fn a_library_that_never_settles_fails_the_restore_and_stays_writable() {
+        let data = tempfile::tempdir().unwrap();
+        let manager = create_manager(data.path());
+        let permit = manager.store.try_restore_permit().unwrap();
+        let mut calls = 0;
+        let result = manager.prepare_coordinated_backup_then(
+            Uuid::new_v4(),
+            BackupStateOptions::default(),
+            None,
+            |library, _| {
+                calls += 1;
+                manager
+                    .store
+                    .set_json_preference("restoreRace.v1", &serde_json::json!(calls))
+                    .unwrap();
+                manager.store.freeze_for_restore(&permit, library).map(drop)
+            },
+        );
+        assert!(result.err().unwrap().contains("Library changed"));
+        assert_eq!(calls, RESTORE_SNAPSHOT_ATTEMPTS);
+        manager
+            .store
+            .set_json_preference("restoreRace.v1", &serde_json::json!(99))
+            .unwrap();
     }
 
     #[test]
