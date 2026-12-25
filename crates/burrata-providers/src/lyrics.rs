@@ -507,8 +507,12 @@ async fn get_radio_track_lyrics(request: LyricsRequest) -> LyricsResponse {
 
 fn radio_record_matches(request: &LyricsRequest, record: &ApiRecord) -> bool {
     !record.instrumental
-        && normalized(&request.track_name) == normalized(&record.track_name)
-        && complete_artist_credit_matches(&request.artist_name, &record.artist_name)
+        && title_matches(&request.track_name, &record.track_name)
+        && any_spelling(
+            &request.artist_name,
+            &record.artist_name,
+            complete_artist_credit_matches,
+        )
         && record.duration.is_finite()
         && record.duration > 0.
         && record.duration <= 3600.
@@ -746,10 +750,7 @@ pub async fn get_current_track_lyrics_with_catalog(
     }
 }
 
-fn has_native_script(name: &str) -> bool {
-    name.chars()
-        .any(|c| c.is_alphabetic() && !c.is_ascii() && !('\u{c0}'..='\u{24f}').contains(&c))
-}
+use crate::search_names::{has_native_script, spellings};
 
 /// A record whose title differs from the request's, from a verified native-script artist name:
 /// the artist is exactly one of `native_artists`, the runtime is within 2 s and every such
@@ -1158,6 +1159,35 @@ async fn lookup_with_search(
     }
 }
 
+/// The full title with and without the artist; then, for names carrying two scripts, each
+/// title spelling with each artist spelling. At most six searches (two for a plain request).
+fn search_queries(request: &LyricsRequest) -> Vec<(String, Option<String>)> {
+    let mut queries = vec![
+        (
+            request.track_name.clone(),
+            Some(request.artist_name.clone()),
+        ),
+        (request.track_name.clone(), None),
+    ];
+    let pick = |text: &str| {
+        let mut all = spellings(text);
+        if all.len() > 1 {
+            all.remove(0);
+        }
+        all
+    };
+    let titles = pick(&request.track_name);
+    for title in &titles {
+        for artist in pick(&request.artist_name) {
+            let query = (title.clone(), Some(artist));
+            if !queries.contains(&query) {
+                queries.push(query);
+            }
+        }
+    }
+    queries
+}
+
 async fn search_fallback(
     client: &reqwest::Client,
     endpoint: &Url,
@@ -1165,13 +1195,13 @@ async fn search_fallback(
 ) -> LyricsResponse {
     let mut reachable = false;
     let mut has_results = false;
-    for qualified in [true, false] {
+    for (title, artist) in search_queries(request) {
         let mut url = endpoint.clone();
         url.query_pairs_mut()
-            .append_pair("track_name", request.track_name.trim());
-        if qualified {
+            .append_pair("track_name", title.trim());
+        if let Some(artist) = artist {
             url.query_pairs_mut()
-                .append_pair("artist_name", request.artist_name.trim());
+                .append_pair("artist_name", artist.trim());
         }
         let Ok(mut reply) = client.get(url).send().await else {
             continue;
@@ -1321,18 +1351,39 @@ fn artist_matches(request_artist: &str, record_artist: &str) -> bool {
             .is_some_and(|component| normalized(component) == returned)
 }
 
+/// Titles are equal when any spelling of one equals any spelling of the other (a name carrying
+/// two scripts, such as "고추잠자리 (Red Dragonfly)", has two).
+fn title_matches(request_title: &str, record_title: &str) -> bool {
+    let returned = spellings(record_title);
+    spellings(request_title).iter().any(|wanted| {
+        returned
+            .iter()
+            .any(|title| normalized(wanted) == normalized(title))
+    })
+}
+
+fn any_spelling(request: &str, record: &str, same: fn(&str, &str) -> bool) -> bool {
+    let returned = spellings(record);
+    spellings(request)
+        .iter()
+        .any(|wanted| returned.iter().any(|name| same(wanted, name)))
+}
+
 pub fn record_matches(request: &LyricsRequest, record: &ApiRecord) -> bool {
     record.duration.is_finite()
         && (record.duration - request.duration_seconds).abs() <= 2.0
-        && normalized(&record.track_name) == normalized(&request.track_name)
-        && artist_matches(&request.artist_name, &record.artist_name)
-        && (complete_artist_credit_matches(&request.artist_name, &record.artist_name)
-            || request.album_name.as_deref().is_none_or(|album| {
-                record
-                    .album_name
-                    .as_deref()
-                    .is_none_or(|returned| normalized(returned) == normalized(album))
-            }))
+        && title_matches(&request.track_name, &record.track_name)
+        && any_spelling(&request.artist_name, &record.artist_name, artist_matches)
+        && (any_spelling(
+            &request.artist_name,
+            &record.artist_name,
+            complete_artist_credit_matches,
+        ) || request.album_name.as_deref().is_none_or(|album| {
+            record
+                .album_name
+                .as_deref()
+                .is_none_or(|returned| normalized(returned) == normalized(album))
+        }))
 }
 
 /// Same song and full performer credit can supply text when a nearby version
@@ -1342,8 +1393,12 @@ pub fn plain_text_record_matches(request: &LyricsRequest, record: &ApiRecord) ->
         && record.duration.is_finite()
         && (record.duration - request.duration_seconds).abs() <= 8.
         && (record.duration - request.duration_seconds).abs() / request.duration_seconds <= 0.06
-        && normalized(&record.track_name) == normalized(&request.track_name)
-        && complete_artist_credit_matches(&request.artist_name, &record.artist_name)
+        && title_matches(&request.track_name, &record.track_name)
+        && any_spelling(
+            &request.artist_name,
+            &record.artist_name,
+            complete_artist_credit_matches,
+        )
         && !record.instrumental
 }
 
@@ -2672,6 +2727,79 @@ mod tests {
         records.truncate(1);
         records[0].artist_name = "赵容弼 & Friends".into();
         assert!(native_title_match(&dragonfly(327.0), &names, &records).is_none());
+    }
+
+    fn entry(title: &str, artist: &str, duration: f64) -> ApiRecord {
+        ApiRecord {
+            track_name: title.into(),
+            artist_name: artist.into(),
+            album_name: None,
+            duration,
+            instrumental: false,
+            synced_lyrics: Some("[00:01.00] line".into()),
+            plain_lyrics: Some("line".into()),
+        }
+    }
+
+    fn wanted(title: &str, artist: &str) -> LyricsRequest {
+        LyricsRequest {
+            track_name: title.into(),
+            artist_name: artist.into(),
+            album_name: None,
+            duration_seconds: 200.0,
+        }
+    }
+
+    #[test]
+    fn two_script_requests_match_either_spelling_with_the_same_gates() {
+        let request = wanted("고추잠자리 (Red Dragonfly)", "조용필 (CHO YONG PIL)");
+        for (title, artist) in [
+            ("고추잠자리", "조용필"),
+            ("Red Dragonfly", "Cho Yong Pil"),
+            ("고추잠자리", "Cho Yong Pil"),
+        ] {
+            assert!(record_matches(&request, &entry(title, artist, 201.5)));
+        }
+        // The other direction: the record carries both spellings.
+        assert!(record_matches(
+            &wanted("O Horos Tis Alikis", "Aliki Vougiouklaki"),
+            &entry(
+                "Ο Χορός Της Αλίκης (O Horos Tis Alikis)",
+                "Aliki Vougiouklaki",
+                200.0
+            )
+        ));
+        for record in [
+            entry("고추잠자리", "조용필", 202.5),
+            entry("고추잠자리 (Live)", "조용필", 200.0),
+            entry("허공", "조용필", 200.0),
+            entry("고추잠자리", "조용팔", 200.0),
+        ] {
+            assert!(!record_matches(&request, &record), "{record:?}");
+        }
+        assert!(!record_matches(
+            &wanted("고추잠자리 (Live)", "조용필"),
+            &entry("고추잠자리", "조용필", 200.0)
+        ));
+        // A longer gap gives text without timing only.
+        let longer = entry("고추잠자리", "조용필", 206.0);
+        assert!(!record_matches(&request, &longer));
+        assert!(plain_text_record_matches(&request, &longer));
+    }
+
+    #[test]
+    fn two_script_searches_are_bounded() {
+        assert_eq!(search_queries(&wanted("허공", "조용필")).len(), 2);
+        assert_eq!(
+            search_queries(&wanted("고추잠자리 (Red Dragonfly)", "조용필")).len(),
+            4
+        );
+        let both = search_queries(&wanted(
+            "고추잠자리 (Red Dragonfly)",
+            "조용필 (CHO YONG PIL)",
+        ));
+        assert_eq!(both.len(), 6);
+        assert!(both.contains(&("Red Dragonfly".into(), Some("CHO YONG PIL".into()))));
     }
 
     #[test]
