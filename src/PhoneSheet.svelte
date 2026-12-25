@@ -44,8 +44,9 @@
   .sheet-handle { flex: none; align-self: center; width: 100%; height: 24px; margin: 0; padding: 0; background: transparent; border: 0; touch-action: none; position: relative; }
   .sheet-handle::after { content: ""; position: absolute; left: 50%; top: 9px; width: 40px; height: 5px; margin-left: -20px; border-radius: 3px; background: var(--muted); opacity: .6; }
   .phone-sheet-title { display: flex; align-items: center; gap: 8px; margin-bottom: 4px; }
-  .phone-sheet-title h2 { flex: 1; min-width: 0; margin: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-  .phone-sheet-title h2 small { display: block; overflow: hidden; text-overflow: ellipsis; color: var(--muted); font-size: 13px; font-weight: 400; }
+  /* The whole title, on as many lines as it needs: list rows cut it off, and this is where a phone user reads it. */
+  .phone-sheet-title h2 { flex: 1; min-width: 0; max-height: 30dvh; margin: 0; overflow: auto; overflow-wrap: anywhere; }
+  .phone-sheet-title h2 small { display: block; color: var(--muted); font-size: 13px; font-weight: 400; }
   .phone-sheet-title button { width: 44px; margin: 0; background: transparent; border: 0; font-size: 24px; }
   .phone-sheet[open] { display: flex; flex-direction: column; overflow: hidden; }
   .phone-sheet[open] { padding-bottom: max(12px, var(--sai-bottom)); box-sizing: border-box; }

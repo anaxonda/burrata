@@ -1,6 +1,6 @@
 <script lang="ts">
-  // The one sort control for every list: an icon button (highlighted when the order is not the default, with a small
-  // direction arrow) that opens a compact dropdown (a bottom sheet on a phone). Direction is a segmented control at the
+  // The one sort control for every list: an icon button (highlighted when the order is not the default; of its two
+  // arrows the strong one is the direction in use) that opens a compact dropdown (a bottom sheet on a phone). Direction is a segmented control at the
   // top, fields below in groups. Tapping the active field flips the direction. Used by ListHeader (via the filter spec)
   // and the queue's "Sort upcoming".
   import { isPhone } from "./lib/phone.svelte";
@@ -100,8 +100,7 @@
 
 <span class="sort-menu">
   <button type="button" class="icon-button sort-menu-button" class:active={changed} aria-label={summary} title={summary} aria-haspopup="dialog" aria-expanded={open} bind:this={trigger} onkeydown={triggerKey} onclick={() => open = !open}>
-    <svg aria-hidden="true" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M4 7h10M4 12h7M4 17h4" /><path d="M18 5v14M15 16l3 3 3-3" class:flip={dir === "asc"} /></svg>
-    {#if !current?.fixed}<span class="sm-arrow" aria-hidden="true">{dir === "asc" ? "↑" : "↓"}</span>{/if}
+    <svg aria-hidden="true" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M8 19V5M4 9l4-4 4 4" class:quiet={!oneWay && dir === "desc"} /><path d="M16 5v14M12 15l4 4 4-4" class:quiet={!oneWay && dir === "asc"} /></svg>
   </button>
   {#if !phone}
     <div class="sm-popover" class:floating bind:this={menu} popover={canPopover ? "manual" : undefined} role="dialog" aria-label={label} hidden={!open}
@@ -114,8 +113,7 @@
   .sort-menu { position: relative; flex: none; display: inline-flex; }
   .sort-menu-button { position: relative; --btn-height: 44px; height: 44px; }
   .sort-menu-button.active { color: var(--accent); border-color: var(--accent); }
-  .sm-arrow { position: absolute; right: 3px; bottom: 2px; font-size: .65rem; line-height: 1; color: var(--accent); }
-  .flip { transform-origin: 18px 12px; transform: scaleY(-1); }
+  .sort-menu-button .quiet { opacity: .3; } /* the other direction: the strong arrow is the one in use */
   .sm-popover[hidden] { display: none; }
   .sm-popover { position: absolute; z-index: 30; top: 100%; right: 0; margin-top: 6px; display: flex; flex-direction: column; gap: 8px; width: min(26rem, calc(100vw - 16px)); box-sizing: border-box; max-height: calc(100dvh - 16px); overflow: auto; padding: 10px; background: var(--panel, #1b1d20); color: var(--text); border: 1px solid var(--border, #383d43); border-radius: 8px; }
   .sm-popover.floating { position: fixed; inset: auto; margin: 0; }
