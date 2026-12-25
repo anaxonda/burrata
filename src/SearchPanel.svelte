@@ -56,6 +56,7 @@
   import { captureSearchUiControlSnapshot, extendSearchUiControlSnapshot, searchUiControlExpired } from "./lib/search-ui-control-revision";
   import { addSearchHistoryEntry, readSearchHistory, removeSearchHistoryEntry, writeSearchHistory, type SearchHistoryEntry } from "./lib/search-history";
   import { parseSpotifyLink, type SpotifyLink } from "./lib/spotify-link";
+  import { parseYoutubePlaylistLink } from "./lib/youtube-playlist-link";
   import { classicalTrackDisplay, displayAlbum, isUpcomingYouTubeUpload } from "./lib/track-display";
   import { searchResultsToPrepare } from "./lib/search-result-preparation";
   import type { AutomationSearchErrorCode, AutomationSearchKind, AutomationSearchReport, AutomationSearchRequest, AutomationSearchSourceId } from "./lib/search-ui-automation";
@@ -87,7 +88,7 @@
   ];
   let {
     query: initialQuery = "", navigationSnapshotKey = null, initialSources, availableSources, sourceCapabilities = {}, searchSource, enrichSource, enrichTrack, searchPreset, startupReadStorage,
-    onRemoteResult = () => {}, onAddRemotePlaylist, onOpenBandcampPlaylist, onOpenSpotifyLink, onPlaylistTracks, onQueueTracks, onDownloadTracks, onArtist = () => {}, loadArtistProfile, searchArtists, federatedArtistSuggestions, searchSuggestionsEnabled = true, onArtistTrack = () => {}, onAlbum = () => {}, onSearchAlbumYouTube, onDownloadAlbum, onSearchAlbumSoulseek, onTrackAlbum, onQueryChange = () => {}, onPlay = () => {}, onDownload = () => {}, onFavorite, onNext, onQueue, onContext,
+    onRemoteResult = () => {}, onAddRemotePlaylist, onOpenBandcampPlaylist, onOpenSpotifyLink, onOpenYoutubePlaylist, onPlaylistTracks, onQueueTracks, onDownloadTracks, onArtist = () => {}, loadArtistProfile, searchArtists, federatedArtistSuggestions, searchSuggestionsEnabled = true, onArtistTrack = () => {}, onAlbum = () => {}, onSearchAlbumYouTube, onDownloadAlbum, onSearchAlbumSoulseek, onTrackAlbum, onQueryChange = () => {}, onPlay = () => {}, onDownload = () => {}, onFavorite, onNext, onQueue, onContext,
     onPlayChapter = () => {}, onQueueChapter = () => {}, onDownloadChapter = () => {}, onInfoChapter = () => {}, onInspectedChapters,
     guest = false,
     hideLibrary = false,
@@ -105,6 +106,7 @@
     onRemoteResult?: (row: SearchRow) => void;
     onOpenBandcampPlaylist?: (url: string) => void;
     onOpenSpotifyLink?: (link: SpotifyLink) => void;
+    onOpenYoutubePlaylist?: (url: string) => void;
     onAddRemotePlaylist?: (row: SearchRow, options: { signal: AbortSignal; onProgress: (message: string) => void }) => Promise<{ partial?: boolean; cancelled?: boolean } | void> | void;
     onPlaylistTracks?: (tracks: Track[]) => Promise<void> | void;
     onDownloadTracks?: (tracks: Track[]) => Promise<void> | void;
@@ -444,6 +446,7 @@
     searchInputElement?.blur();
     if (spotifyLink) onOpenSpotifyLink?.(spotifyLink);
     else if (bandcampPlaylistLink) onOpenBandcampPlaylist?.(bandcampPlaylistLink);
+    else if (youtubePlaylistLink) onOpenYoutubePlaylist?.(youtubePlaylistLink);
     else if (text.trim() && selectedSourceIds.length) void runSearch();
   }
   function handleSearchInputKeys(event: KeyboardEvent) {
@@ -1987,6 +1990,8 @@
     }
   });
   const spotifyLink = $derived(onOpenSpotifyLink ? parseSpotifyLink(text) : null);
+  const youtubePlaylistLink = $derived(onOpenYoutubePlaylist ? parseYoutubePlaylistLink(text) : null);
+  const pastedLink = $derived(Boolean(spotifyLink || bandcampPlaylistLink || youtubePlaylistLink));
   /** An address typed into the open tab names a search: run it, as a fresh page load of that address would. */
   export function searchAddress(value: string) {
     if (!value.trim() || value.trim() === submitted) return;
@@ -2002,6 +2007,7 @@
     cancelArtistSuggestions();
     if (spotifyLink) onOpenSpotifyLink?.(spotifyLink);
     else if (bandcampPlaylistLink) onOpenBandcampPlaylist?.(bandcampPlaylistLink);
+    else if (youtubePlaylistLink) onOpenYoutubePlaylist?.(youtubePlaylistLink);
     else if (selectedSourceIds.length) void runSearch();
   }
   function soulseekFolder(row: SearchRow): SoulseekFolder | null {
@@ -2333,7 +2339,7 @@
         {#each searchHistory as entry, index (entry.query.toLocaleLowerCase())}<div class="search-history-row" role="option" aria-selected={searchHistoryIndex === index}><button id={`search-history-item-${index}`} class="history-query" type="button" tabindex="-1" onclick={() => restoreSearchHistory(entry)}>{entry.query}<small>{entry.mode === "library" ? "My library" : entry.sourceChoice === "merged" ? "Merged catalogs" : entry.sourceChoice === "custom" ? "Selected sources" : entry.sourceChoice === "all" ? "All online sources" : sources.find(source => source.id === entry.sourceChoice)?.name ?? "Online"} · {kinds.find(option => option.id === entry.kind)?.label ?? "All"}</small></button><button class="remove-search-history" type="button" aria-label={`Remove ${entry.query} from search history`} title="Remove recent search" onclick={() => removeHistoryEntry(entry)}>×</button></div>{/each}
       </div>{/if}
     </div>
-    <button class="primary" type="submit" class:icon-submit={phone && !spotifyLink && !bandcampPlaylistLink} aria-label={phone && !spotifyLink && !bandcampPlaylistLink ? "Search" : undefined} disabled={!spotifyLink && !bandcampPlaylistLink && (!text.trim() || !activeSourceIds().length)}>{#if phone && !spotifyLink && !bandcampPlaylistLink}<svg aria-hidden="true" width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="11" cy="11" r="6.5" /><path d="m16 16 4.5 4.5" /></svg>{:else}{spotifyLink ? `Open Spotify ${spotifyLink.kind}` : bandcampPlaylistLink ? "Open Bandcamp playlist" : "Search"}{/if}</button>
+    <button class="primary" type="submit" class:icon-submit={phone && !pastedLink} aria-label={phone && !pastedLink ? "Search" : undefined} disabled={!pastedLink && (!text.trim() || !activeSourceIds().length)}>{#if phone && !pastedLink}<svg aria-hidden="true" width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="11" cy="11" r="6.5" /><path d="m16 16 4.5 4.5" /></svg>{:else}{spotifyLink ? `Open Spotify ${spotifyLink.kind}` : bandcampPlaylistLink ? "Open Bandcamp playlist" : youtubePlaylistLink ? "Open YouTube playlist" : "Search"}{/if}</button>
     {#if Object.values(statuses).some(status => status === "Searching…" || status === "Loading more…" || status.endsWith("…"))}<button type="button" class="phone-cancel" onclick={cancel}>Cancel</button>{/if}
     <button type="button" class="phone-filters-open" class:filters-active={hasActiveSearchFilters} aria-haspopup="dialog" aria-expanded={filtersOpen} aria-label={hasActiveSearchFilters ? "Search options, changed" : "Search options"} onclick={() => filtersOpen = true}><svg aria-hidden="true" width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M4 7h10M18 7h2M4 17h2M10 17h10" /><circle cx="16" cy="7" r="2" /><circle cx="8" cy="17" r="2" /></svg></button>
   </form>
