@@ -944,6 +944,10 @@ html:has(.app-shell.phone) { -webkit-text-size-adjust: 100%; text-size-adjust: 1
 /* An album caption without a link is plain text: as a flex container it clipped mid-word, as a block it ends in an ellipsis. */
 .app-shell.phone .track-list-viewport li .track-subtitle > .album:not(:has(> .album-link)) { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .app-shell.phone .shared-track-list .track-subtitle > .album { display: block; }
+/* Parts that do not fit are dropped whole (lib/fit-subtitle), and the artist takes the room they leave. */
+.app-shell.phone .shared-track-list li .track-subtitle[data-drop~="album"] > .album,
+.app-shell.phone .shared-track-list li .track-subtitle[data-drop~="source"] > .row-meta { display: none; }
+.app-shell.phone .shared-track-list .track-subtitle[data-drop] > .row-artist { flex: 0 1 auto; max-width: none; min-width: 0; }
 /* With nothing after it, the album is the last span: it must still give way, or the row edge cuts it mid-letter. */
 .app-shell.phone .shared-track-list .track-subtitle > span.album:last-of-type { flex: 0 1 auto; max-width: none; }
 /* A classical row has many short parts; shrinking each one left only initials. One line, cut once at the end. */
