@@ -592,7 +592,7 @@ html:has(.app-shell.phone) { -webkit-text-size-adjust: 100%; text-size-adjust: 1
 .app-shell.phone .library-browser { padding-block-start: 0; }
 /* The sticky filter row takes the page colour: the desktop panel colour reads as a white band in the light theme. */
 .app-shell.phone .sticky-bar,
-.app-shell.phone .library-browser > :is(.library-composers, .library-notes, .library-bookmarks) > .controls:has(> .list-header) { background: var(--base); }
+.app-shell.phone .library-browser > :is(.library-composers, .library-notes, .library-bookmarks) > .controls:has(> .list-header) { background: var(--list-bar-bg, var(--base)); }
 .app-shell.phone .phone-playlists-header > button { flex: none; width: 44px; min-height: 44px; font-size: 22px; }
 .app-shell.phone .phone-playlists-header .new-playlist-row { color: var(--accent); }
 .app-shell.phone .phone-list-filter-with-actions { display: flex; align-items: center; gap: 8px; padding: 0 8px; background: var(--base); }
@@ -944,6 +944,10 @@ html:has(.app-shell.phone) { -webkit-text-size-adjust: 100%; text-size-adjust: 1
 /* An album caption without a link is plain text: as a flex container it clipped mid-word, as a block it ends in an ellipsis. */
 .app-shell.phone .track-list-viewport li .track-subtitle > .album:not(:has(> .album-link)) { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .app-shell.phone .shared-track-list .track-subtitle > .album { display: block; }
+/* Parts that do not fit are dropped whole (lib/fit-subtitle), and the artist takes the room they leave. */
+.app-shell.phone .shared-track-list li .track-subtitle[data-drop~="album"] > .album,
+.app-shell.phone .shared-track-list li .track-subtitle[data-drop~="source"] > .row-meta { display: none; }
+.app-shell.phone .shared-track-list .track-subtitle[data-drop] > .row-artist { flex: 0 1 auto; max-width: none; min-width: 0; }
 /* With nothing after it, the album is the last span: it must still give way, or the row edge cuts it mid-letter. */
 .app-shell.phone .shared-track-list .track-subtitle > span.album:last-of-type { flex: 0 1 auto; max-width: none; }
 /* A classical row has many short parts; shrinking each one left only initials. One line, cut once at the end. */
@@ -1358,5 +1362,5 @@ html:has(.app-shell.phone) { -webkit-text-size-adjust: 100%; text-size-adjust: 1
   .app-shell.phone .notification-stack .player-error-details { order: 1; }
   .app-shell.phone .notification-stack .player-error-details[open] { flex: 1 0 100%; order: 3; }
 }
-/* The pinned filter row is part of the page: the page's own background, with no lighter band at its edges. */
-.app-shell.phone > main .sticky-toolbar { background: var(--base); }
+/* The pinned filter row is part of what it sits on (the page, or a card naming its own colour), with no band around it. */
+.app-shell.phone > main .sticky-toolbar { background: var(--list-bar-bg, var(--base)); }

@@ -106,7 +106,8 @@
   ul{list-style:none;margin:0;padding:0;display:flex;flex-direction:column}
   li{padding:.5rem .4rem;border-bottom:1px solid var(--line)}
   li:hover{background:color-mix(in srgb,var(--raised) 72%,transparent)}
-  header{display:flex;align-items:baseline;gap:.6rem;min-width:0;margin-bottom:.2rem;font-size:13px}
+  /* padding: the app-wide page-header rule must not indent a note's heading away from its text. */
+  header{display:flex;align-items:baseline;gap:.6rem;min-width:0;margin-bottom:.2rem;padding:0;font-size:13px}
   header strong{min-width:0;flex:1 1 auto;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
   .kind{flex:none;padding:0 6px;border:1px solid var(--line);border-radius:999px;font-size:11px;color:var(--muted)}
   .kind-track { color: var(--warning); }

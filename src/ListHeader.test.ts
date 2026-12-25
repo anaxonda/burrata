@@ -160,6 +160,26 @@ describe("playlist search scroll origin", () => {
     document.body.innerHTML = "";
   });
 
+  it("shortens a placeholder that does not fit the bar, keeping the full text as the field's name", async () => {
+    vi.spyOn(phoneLayout, "isPhone").mockReturnValue(true);
+    let width = 90;
+    let resize = () => {};
+    vi.stubGlobal("ResizeObserver", class { constructor(run: () => void) { resize = run; } observe() {} disconnect() {} });
+    vi.spyOn(HTMLInputElement.prototype, "clientWidth", "get").mockImplementation(() => width);
+    vi.spyOn(HTMLCanvasElement.prototype, "getContext").mockReturnValue({ font: "", measureText: (text: string) => ({ width: text.length * 7 }) } as never);
+    const instance = mount(ListHeader, { target: document.body, props: { listName: "Results", resultCount: 115, noun: "result" } });
+    await tick();
+    const input = document.querySelector<HTMLInputElement>("input")!;
+    expect(input.placeholder).toBe("Filter…");
+    expect(input.getAttribute("aria-label")).toBe("Filter 115 results");
+    width = 300; resize(); await tick();
+    expect(input.placeholder).toBe("Filter 115 results…");
+    expect(input.getAttribute("aria-label")).toBe("Filter Results");
+    void unmount(instance);
+    vi.unstubAllGlobals();
+    vi.restoreAllMocks();
+  });
+
   it("on a phone always shows the filter field in the toolbar row and filters as you type", async () => {
     vi.spyOn(phoneLayout, "isPhone").mockReturnValue(true);
     let typed = "";
@@ -184,9 +204,17 @@ describe("ListHeader in its surroundings", () => {
     expect(read("src/style.css")).toMatch(/\.artist-page,[^{]*dialog \{ --list-bar-bg: var\(--panel/);
     expect(read("src/style.css")).not.toContain(".app-shell.light .list-header");
   });
+  it("paints a phone's pinned row in the same colour as the bar inside it", () => {
+    expect(read("src/phone-layout.css")).toContain(".app-shell.phone > main .sticky-toolbar { background: var(--list-bar-bg, var(--base)); }");
+  });
   it("pins the History filter flush and moves it into the top bar like other lists", () => {
     expect(read("src/App.svelte")).toContain("<ListHeader dock bind:value={historyQuery}");
     expect(read("src/player.css")).toContain(".history-page { --sticky-inset: 20px; padding-block-start: 0; }");
+  });
+  it("docks the Subsonic filter, insets the phone folder browser and pads the pinned search form", () => {
+    expect(read("src/SubsonicLibrary.svelte")).toContain("<ListHeader dock bind:value={filter}");
+    expect(read("src/DirectoryBrowser.svelte")).toContain(".directory-browser.phone { padding:0 8px; gap:4px; }");
+    expect(read("src/SearchPanel.svelte")).toContain("align-items:center; padding-block:3px; }");
   });
   it("Escape that clears the filter does not also close the dialog around it", async () => {
     const instance = mount(ListHeader, { target: document.body, props: { listName: "playlists", value: "road" } });
