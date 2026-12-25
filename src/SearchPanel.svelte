@@ -607,8 +607,6 @@
   }
   const enabledOnlineSources = $derived(sources.filter(source => ONLINE_SOURCE_IDS.includes(source.id) && sourceEnabled(source.id)));
   const selectedSource = $derived(searchMode === "library" || sourceChoice === "all" || configuredSourceMode(sourceChoice) ? null : enabledOnlineSources.find(source => source.id === sourceChoice) ?? null);
-  const youtubeCollectionSearchUnavailable = $derived(selectedSource?.id === "youtube"
-    && (!sourceSupportsKind("youtube", "playlists") || !sourceSupportsKind("youtube", "channels")));
   const visibleKinds = $derived(guest ? kinds.filter(item => item.id === "tracks") : searchMode === "library" ? kinds.filter(item => item.id === "all" || item.id === "tracks") : selectedSource ? kinds.filter(item => item.id === kind || sourceSupportsKind(selectedSource.id, item.id)) : kinds);
   const selectedSourceUnsupportedKinds = $derived(searchMode === "online" && sourceChoice !== "all" && !configuredSourceMode(sourceChoice) && selectedSource
     ? visibleKinds.filter(item => item.id === kind && !sourceSupportsKind(selectedSource.id, item.id))
@@ -2431,8 +2429,6 @@
   </div>
   {#if searchMode === "online" && !selectedSourceIds.length && enabledOnlineSources.length}
     <p class="scope-hint" role="status">Choose at least one source to search.</p>
-  {:else if youtubeCollectionSearchUnavailable}
-    <p id="unsupported-result-kinds" class="scope-hint" role="note">To search YouTube playlists and channels, connect YouTube in Settings or enable Browser-assisted access in the Burrata extension.</p>
   {:else if selectedSourceUnsupportedKinds.length}<p id="unsupported-result-kinds" class="scope-hint" role="note">{selectedSource?.name} does not support {selectedSourceUnsupportedKinds.map(item => item.label.toLowerCase()).join(", ")} result types.{#if selectedSource?.id === "bandcamp" && onOpenBandcampPlaylist} Paste a public Bandcamp playlist link to preview it.{/if}</p>{/if}
   </div>
   {#if submitted}
@@ -2449,7 +2445,7 @@
     {/if}
   {/if}
   {#if collectingSearch || collectionProgress}<div class="collection-status" role="status">{collectionProgress}{#if collectingSearch}<button type="button" onclick={cancelCollection}>Cancel collection</button>{/if}</div>{/if}
-  {#if selectedSourceUnsupported && !(youtubeCollectionSearchUnavailable && (kind === "playlists" || kind === "channels"))}<p class="scope-hint" role="status">{selectedSourceUnsupported.name} does not support {kinds.find(item => item.id === kind)?.label.toLocaleLowerCase()}. Choose another source or change the result type.</p>{/if}
+  {#if selectedSourceUnsupported}<p class="scope-hint" role="status">{selectedSourceUnsupported.name} does not support {kinds.find(item => item.id === kind)?.label.toLocaleLowerCase()}. Choose another source or change the result type.</p>{/if}
 
   <div class="source-results" aria-live="polite">
     {#if searchMode === "online" && (kind === "tracks" || kind === "all") && ownedLocalCopies.length}
