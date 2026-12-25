@@ -883,10 +883,11 @@ async fn gated_call(
     }
     let request = |dry_run: bool| Request {
         name: call.name.clone(),
-        arguments: if guest_perms.is_some() {
-            crate::guest_access::sanitize_named_track_args(&call.name, &call.arguments)
-        } else {
-            call.arguments.clone()
+        arguments: match &guest_perms {
+            Some(perms) => {
+                crate::guest_access::sanitize_guest_args(perms, &call.name, &call.arguments)
+            }
+            None => call.arguments.clone(),
         },
         principal: match (&guest_perms, spec) {
             (Some(_), Some(spec)) if crate::guest_access::needs_full_principal(spec) => {
@@ -1057,6 +1058,12 @@ async fn gated_call(
     }
     if call.name == "get_capabilities" {
         narrow_capabilities(state, device, local, loopback, &mut result);
+    }
+    if let (Some(perms), Some(search)) = (
+        guest_perms.as_ref(),
+        catalog::registry().lookup("search_source"),
+    ) {
+        crate::guest_access::project_guest_sources(perms, search, &call.name, &mut result);
     }
     if device.is_guest() && call.name == "catalog_artist_suggestions" {
         if let Some(rows) = result.as_array_mut() {

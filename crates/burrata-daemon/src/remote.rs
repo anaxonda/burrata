@@ -410,7 +410,6 @@ pub const GUEST_DENIED_READ: &[&str] = &[
     "resolve_recording_metadata",
     "cached_spotify_artist_ref",
     "catalog_artist_corroborate",
-    "catalog_artist_crosswalk",
     "resolve_artist_biography_entities",
     // Web gap tools: local matching reveals what the host owns; the rest touch server state or the host's accounts.
     "match_artist_playback_sources",
@@ -981,6 +980,7 @@ mod tests {
         "lookup_recording_artwork",
         "resolve_classical_work_composer",
         "catalog_artist_suggestions",
+        "catalog_artist_crosswalk",
         "catalog_search_identity_links",
         "catalog_search_release_links",
         "resolve_bandcamp_artist_alias",
