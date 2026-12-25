@@ -213,7 +213,7 @@
     </span>
     <input class="list-header-search" type="search" bind:this={inputEl} bind:value placeholder={placeholder} aria-label={shownAria ?? label} autocomplete="off" oninput={() => oninput?.()}
       onfocus={() => { focused = true; }} onblur={() => { focused = false; }}
-      onkeydown={event => { if (event.key === "Escape" && value) { value = ""; event.stopPropagation(); oninput?.(); } }} />
+      onkeydown={event => { if (event.key === "Escape" && value) { event.preventDefault(); value = ""; event.stopPropagation(); oninput?.(); } }} />
     {#if active}<span class="filter-count" aria-live="polite">{countLabel}{#if countLabel}<span class="filter-count-sep" aria-hidden="true">·</span>{/if}<button type="button" class="filter-clear" aria-label="Clear filter" onmousedown={event => event.preventDefault()} onclick={() => { value = ""; oninput?.(); inputEl?.focus(); }}>✕</button></span>{/if}
   </div>{/if}
   {@render actions?.()}
@@ -246,7 +246,7 @@
 {#if open && phone && hasOptions}<PhoneSheet label={panelName} title={spec && filter ? "Filter" : "Sort & filter"} onClose={close} closeLabel="Done" closeX footer={!spec} expandable={Boolean(spec)} onClear={spec ? undefined : onClear}>{@render filterControls()}</PhoneSheet>{/if}
 
 <style>
-  .list-header { position: sticky; top: 0; z-index: 4; background: var(--panel, var(--surface)); display: flex; align-items: center; gap: 6px; width: 100%; min-width: 0; box-sizing: border-box; }
+  .list-header { position: sticky; top: 0; z-index: 4; background: var(--list-bar-bg, var(--base, var(--surface))); display: flex; align-items: center; gap: 6px; width: 100%; min-width: 0; box-sizing: border-box; }
   .list-header-spacer { position: static; flex: none; }
   .list-header.compact { position: static; width: auto; flex: none; justify-content: flex-end; background: none; }
   .list-header.docked { position: static; z-index: auto; flex: 1 1 auto; background: none; }

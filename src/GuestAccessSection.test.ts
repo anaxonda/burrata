@@ -17,6 +17,7 @@ let admission: { expiresAt: number | null; code: string | null } | null = null;
 let resumeAfterRestart: boolean | undefined;
 let denial: { code: string; message: string } | null = null;
 let slowFirstRead = false;
+let collections: { id: string; name: string }[] = [{ id: "p1", name: "Road" }];
 vi.mock("./lib/api", () => ({
   capabilities: () => ({ tauri: true }),
   call: async (command: string, args?: Record<string, unknown>) => {
@@ -30,14 +31,14 @@ vi.mock("./lib/api", () => ({
       if (args?.admission === "start") admission = { expiresAt: null, code: null };
       if (args?.admission === "stop") admission = null;
     }
-    if (command === "list_collections") return [{ id: "p1", name: "Road" }];
+    if (command === "list_collections") return collections;
     return {};
   },
 }));
 import GuestAccessSection from "./GuestAccessSection.svelte";
 
 let instance: unknown;
-afterEach(() => { if (instance) unmount(instance); instance = undefined; document.body.innerHTML = ""; calls.length = 0; libraryAccessVersion = undefined; policy = null; guestPermissions = null; admission = null; resumeAfterRestart = undefined; available = true; lanGuestLink = null; denial = null; slowFirstRead = false; });
+afterEach(() => { if (instance) unmount(instance); instance = undefined; document.body.innerHTML = ""; calls.length = 0; libraryAccessVersion = undefined; policy = null; guestPermissions = null; admission = null; resumeAfterRestart = undefined; available = true; lanGuestLink = null; denial = null; slowFirstRead = false; collections = [{ id: "p1", name: "Road" }]; });
 async function settle() { for (let i = 0; i < 8; i++) await Promise.resolve(); await new Promise((r) => setTimeout(r, 0)); await tick(); }
 async function render(props: Record<string, unknown>) {
   const target = document.createElement("div");
@@ -88,6 +89,10 @@ describe("GuestAccessSection", () => {
     .find(group => group.querySelector("summary")?.textContent?.includes("Library and search"))!;
   const source = (label: string, parent?: string) => [...libraryGroup(parent).querySelectorAll("label")]
     .find(row => row.textContent?.trim() === label)!.querySelector("input")!;
+  const choose = async (parent?: string) => {
+    libraryGroup(parent).querySelector<HTMLButtonElement>('[aria-label="Choose playlists: Share playlists"]')!.click();
+    await settle();
+  };
   const writes = () => calls.filter(call => call.command === "set_guest_access").map(call => call.args);
   const none = { mode: "none", playlists: [] };
 
@@ -122,6 +127,41 @@ describe("GuestAccessSection", () => {
     expect(writes()[0]?.permissions).not.toHaveProperty("libraryAccess");
   });
 
+  it("summarises hundreds of playlists and shares only what is ticked in the searchable picker", async () => {
+    libraryAccessVersion = 1;
+    collections = Array.from({ length: 120 }, (_, i) => ({ id: `p${i}`, name: `Playlist ${i}` }));
+    policy = { library: { mode: "none", playlists: [] }, libraryAccess: { savedLibrary: false, jellyfin: false, subsonic: false, playlists: { mode: "selected", playlists: ["p7", "gone"] } } };
+    await render({ running: true });
+    byId("guest-permissions")!.click();
+    await settle();
+    expect(libraryGroup().textContent).toContain("1 of 120 shared");
+    expect(libraryGroup().querySelectorAll('input[type="checkbox"]')).toHaveLength(4);
+    await choose();
+    const picker = () => libraryGroup().querySelector<HTMLElement>('[data-testid="playlist-picker"]')!;
+    const chips = () => [...picker().querySelectorAll<HTMLButtonElement>(".playlist-chosen button")];
+    expect(chips().map((chip) => chip.getAttribute("aria-label"))).toEqual(["Remove Playlist 7", "Remove Deleted playlist"]);
+    const search = picker().querySelector<HTMLInputElement>('input[type="search"]')!;
+    search.value = "playlist 11";
+    search.dispatchEvent(new Event("input", { bubbles: true }));
+    await settle();
+    const rows = () => [...picker().querySelectorAll<HTMLInputElement>(".playlist-options input")];
+    expect(rows()).toHaveLength(11);
+    expect(rows().some((row) => row.checked)).toBe(false);
+    const escape = new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true });
+    search.dispatchEvent(escape);
+    await settle();
+    expect(escape.defaultPrevented).toBe(true);
+    expect(rows()).toHaveLength(120);
+    rows()[3].click();
+    await settle();
+    chips()[0].click();
+    await settle();
+    expect(writes()).toEqual([]);
+    byId("guest-defaults-save")!.click();
+    await settle();
+    expect(writes()).toMatchObject([{ permissions: { libraryAccess: { playlists: { mode: "selected", playlists: ["gone", "p3"] } } } }]);
+  });
+
   it("starts with media servers on and combines one media server with selected playlists independently", async () => {
     libraryAccessVersion = 1;
     await render({ running: true });
@@ -136,6 +176,7 @@ describe("GuestAccessSection", () => {
     select.value = "selected";
     select.dispatchEvent(new Event("change", { bubbles: true }));
     await settle();
+    await choose();
     source("Road").click();
     await settle();
     expect(libraryGroup().querySelector("summary")?.textContent).toContain("Jellyfin · Subsonic · Road");
@@ -164,6 +205,7 @@ describe("GuestAccessSection", () => {
     byId("guest-edit")!.click();
     await settle();
     expect(source("Saved music", "guest-list").checked).toBe(false);
+    await choose("guest-list");
     expect(source("Road", "guest-list").checked).toBe(true);
     expect(writes()).toEqual([]);
     source("Subsonic", "guest-list").click();

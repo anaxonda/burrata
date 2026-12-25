@@ -13564,7 +13564,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
           {#snippet historyOptions()}
             <label>From<input type="date" aria-label="History from date" bind:value={historyFrom} onchange={() => void loadHistory()} /></label><label>To<input type="date" aria-label="History to date" bind:value={historyTo} onchange={() => void loadHistory()} /></label>
           {/snippet}
-          <ListHeader bind:value={historyQuery} ariaLabel="Search playback history" listName="history" spec={historySpec} bind:filter={() => historyView, setHistoryView} sourceControls={historyOptions}
+          <ListHeader dock bind:value={historyQuery} ariaLabel="Search playback history" listName="history" spec={historySpec} bind:filter={() => historyView, setHistoryView} sourceControls={historyOptions}
             resultCount={displayedHistoryItems.length} totalCount={historyItems.length} noun="play" trailing={phone ? mobileListOptions : undefined}
             activeCount={Number(Boolean(historyFrom || historyTo))} oninput={historyTyped} onClear={() => { historyFrom = ""; historyTo = ""; void loadHistory(); }} />
         </form>

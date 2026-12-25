@@ -451,7 +451,7 @@ section .sticky-toolbar.compact-track-filter-bar > select { flex: 0 1 128px; min
 
 /* Library → Playlists: the phone's playlists page, laid out in columns for the width of the main pane. */
 .app-shell:not(.phone) .desktop-playlists-page { flex: 1; min-height: 0; overflow-y: auto; overflow-x: hidden; padding: 0 clamp(12px, 2vw, 26px) 16px; }
-.app-shell:not(.phone) .desktop-playlists-page > .playlists-page-filter:not(:has(> .list-header-spacer)) { position: sticky; top: 0; z-index: 4; background: var(--panel, var(--surface)); }
+.app-shell:not(.phone) .desktop-playlists-page > .playlists-page-filter:not(:has(> .list-header-spacer)) { position: sticky; top: 0; z-index: 4; background: var(--list-bar-bg, var(--base)); }
 .app-shell:not(.phone) .desktop-playlists-page :is(.playlist-page-rows, .playlist-sections .section-content) { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(280px, 100%), 1fr)); gap: 0 24px; align-content: start; }
 .app-shell:not(.phone) .desktop-playlists-page .phone-playlist-art { display: block; width: 100%; height: 100%; }
 .app-shell:not(.phone) .desktop-playlists-page .playlists-page-empty { margin: 12px 0; color: var(--muted); }
