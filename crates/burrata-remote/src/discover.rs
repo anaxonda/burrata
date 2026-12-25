@@ -45,6 +45,19 @@ const REPLY_MAGIC: &[u8; 4] = b"BPA2";
 const PAKE_LEN: usize = 33;
 const PROBE_LEN: usize = 4 + PAKE_LEN;
 const REPLY_LEN: usize = 4 + PAKE_LEN + 2 + 32 + 32;
+// Finding an already paired device again after its address changed. The probe names the
+// certificate only as a hash salted with a fresh nonce, so a device stays silent to anyone
+// who does not already know its certificate. A reply is a hint and proves nothing: the
+// caller must still connect with the pinned certificate before it sends any credential.
+const LOCATE_MAGIC: &[u8; 4] = b"BPL1";
+const LOCATED_MAGIC: &[u8; 4] = b"BPF1";
+const NONCE_LEN: usize = 16;
+const LOCATE_LEN: usize = 4 + NONCE_LEN + 32;
+const LOCATED_LEN: usize = 4 + 2 + 32;
+/// How long the replies to one locate probe are collected.
+pub const LOCATE_TIMEOUT: Duration = Duration::from_millis(2000);
+/// Addresses one locate returns at most.
+pub const LOCATE_MAX: usize = 4;
 const ID_CLIENT: &[u8] = b"burrata/pair/client/v2";
 const ID_HOST: &[u8] = b"burrata/pair/host/v2";
 const CONFIRM_LABEL: &[u8] = b"burrata/pair/confirm/v2\0";
@@ -204,6 +217,117 @@ pub fn verify_reply(packet: &[u8], digits: &str, seed: [u8; 64]) -> Option<(u16,
         .verify_slice(mac)
         .ok()?;
     (port != 0).then_some((port, fingerprint))
+}
+
+fn locate_tag(label: &[u8], nonce: &[u8], fingerprint: &Fingerprint, port: u16) -> [u8; 32] {
+    use sha2::Digest;
+    let mut hash = sha2::Sha256::new();
+    hash.update(label);
+    hash.update(nonce);
+    hash.update(fingerprint.0);
+    hash.update(port.to_be_bytes());
+    hash.finalize().into()
+}
+
+fn locate_packet(nonce: &[u8; NONCE_LEN], fingerprint: &Fingerprint) -> Vec<u8> {
+    let tag = locate_tag(b"burrata/locate/probe\0", nonce, fingerprint, 0);
+    [&LOCATE_MAGIC[..], nonce, &tag].concat()
+}
+
+/// The host's side: a reply only to a probe that names this host's own certificate.
+fn answer_locate(packet: &[u8], port: u16, fingerprint: &Fingerprint) -> Option<Vec<u8>> {
+    if packet.len() != LOCATE_LEN || &packet[..4] != LOCATE_MAGIC {
+        return None;
+    }
+    let nonce = &packet[4..4 + NONCE_LEN];
+    if packet[4 + NONCE_LEN..] != locate_tag(b"burrata/locate/probe\0", nonce, fingerprint, 0) {
+        return None;
+    }
+    let tag = locate_tag(b"burrata/locate/reply\0", nonce, fingerprint, port);
+    Some([&LOCATED_MAGIC[..], &port.to_be_bytes(), &tag].concat())
+}
+
+/// Only devices on a private network (or this machine, or a tailnet) are answered.
+fn nearby(ip: IpAddr) -> bool {
+    match ip {
+        IpAddr::V4(ip) => {
+            ip.is_private()
+                || ip.is_loopback()
+                || ip.is_link_local()
+                || (ip.octets()[0] == 100 && (64..128).contains(&ip.octets()[1]))
+        }
+        IpAddr::V6(ip) => ip.is_loopback() || ip.is_unique_local(),
+    }
+}
+
+/// Where the host with this certificate may be now: at most [`LOCATE_MAX`] addresses, none
+/// of them verified. One probe, repeated once. Blocking; call from a worker thread.
+pub fn locate_at(
+    fingerprint: &Fingerprint,
+    targets: &[SocketAddr],
+    timeout: Duration,
+) -> Vec<SocketAddr> {
+    let mut nonce = [0u8; NONCE_LEN];
+    nonce.copy_from_slice(uuid::Uuid::new_v4().as_bytes());
+    let packet = locate_packet(&nonce, fingerprint);
+    let mut found: Vec<SocketAddr> = Vec::new();
+    let Ok(socket) = UdpSocket::bind("0.0.0.0:0") else {
+        return found;
+    };
+    let _ = socket.set_broadcast(true);
+    let send = || {
+        for target in targets {
+            let _ = socket.send_to(&packet, target);
+        }
+    };
+    send();
+    let started = Instant::now();
+    let mut resent = false;
+    let mut buffer = [0u8; 64];
+    while found.len() < LOCATE_MAX {
+        let elapsed = started.elapsed();
+        if elapsed >= timeout {
+            break;
+        }
+        if !resent && elapsed >= timeout / 2 {
+            if !found.is_empty() {
+                break;
+            }
+            send();
+            resent = true;
+        }
+        let wait = (timeout - elapsed).min(Duration::from_millis(100));
+        if socket
+            .set_read_timeout(Some(wait.max(Duration::from_millis(1))))
+            .is_err()
+        {
+            break;
+        }
+        // A timeout, or an unreachable target's error, only ends this wait.
+        let Ok((length, from)) = socket.recv_from(&mut buffer) else {
+            continue;
+        };
+        if length != LOCATED_LEN || &buffer[..4] != LOCATED_MAGIC {
+            continue;
+        }
+        let port = u16::from_be_bytes([buffer[4], buffer[5]]);
+        let tag = locate_tag(b"burrata/locate/reply\0", &nonce, fingerprint, port);
+        let address = SocketAddr::new(from.ip(), port);
+        if port != 0 && buffer[6..length] == tag && !found.contains(&address) {
+            found.push(address);
+        }
+    }
+    found
+}
+
+/// [`locate_at`] on the local network only, off the async runtime.
+pub async fn locate(fingerprint: Fingerprint, targets: Option<Vec<SocketAddr>>) -> Vec<SocketAddr> {
+    tokio::task::spawn_blocking(move || {
+        let targets = targets.unwrap_or_else(default_targets);
+        locate_at(&fingerprint, &targets, LOCATE_TIMEOUT)
+    })
+    .await
+    .unwrap_or_default()
 }
 
 /// A host found for a typed code: where it is and the certificate to pin.
@@ -387,7 +511,8 @@ pub async fn find_with_hosts(code: String, hosts: Vec<IpAddr>) -> Result<Found, 
 
 /// What a host is offering right now.
 pub struct Offer {
-    /// The owner codes that can still be redeemed.
+    /// The owner codes that can still be redeemed (often none: the host then only answers
+    /// devices that are locating it again).
     pub codes: Vec<String>,
     pub port: u16,
     pub fingerprint: Fingerprint,
@@ -480,11 +605,25 @@ impl Responder {
                         continue;
                     };
                     let packet = &buffer[..length];
+                    if packet.starts_with(LOCATE_MAGIC) {
+                        if !nearby(from.ip()) {
+                            continue;
+                        }
+                        let reply = offer().and_then(|offer| {
+                            answer_locate(packet, offer.port, &offer.fingerprint)
+                        });
+                        if let Some(reply) = reply {
+                            let _ = socket.send_to(&reply, from);
+                        }
+                        continue;
+                    }
                     let Some(a) = parse_probe(packet) else {
                         continue;
                     };
                     // Nothing on offer: say nothing and spend nothing.
-                    let Some(offer) = offer() else { continue };
+                    let Some(offer) = offer().filter(|offer| !offer.codes.is_empty()) else {
+                        continue;
+                    };
                     if !budget.allow(from.ip(), a, Instant::now()) {
                         continue;
                     }
@@ -710,6 +849,35 @@ mod tests {
             Duration::from_millis(1200)
         )
         .is_err());
+    }
+
+    #[test]
+    fn a_host_is_located_only_by_its_own_certificate() {
+        let responder = Responder::spawn("127.0.0.1:0".parse().unwrap(), || {
+            Some(Offer {
+                codes: vec![],
+                port: PORT,
+                fingerprint: fingerprint(),
+            })
+        })
+        .unwrap();
+        let target = [responder.local_addr()];
+        let wait = Duration::from_millis(600);
+        assert_eq!(
+            locate_at(&fingerprint(), &target, wait),
+            vec![SocketAddr::from((Ipv4Addr::LOCALHOST, PORT))]
+        );
+        assert!(locate_at(&Fingerprint([7; 32]), &target, wait).is_empty());
+        // With no code on offer a pairing search still gets nothing.
+        assert!(find_at("12345678", &target, wait).is_err());
+    }
+
+    #[test]
+    fn only_nearby_sources_are_answered() {
+        for yes in ["192.168.1.4", "10.0.0.2", "100.74.1.1", "127.0.0.1"] {
+            assert!(nearby(yes.parse().unwrap()), "{yes}");
+        }
+        assert!(!nearby("203.0.113.9".parse().unwrap()));
     }
 
     #[test]

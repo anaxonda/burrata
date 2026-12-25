@@ -80,6 +80,21 @@ impl PeerDirectory for StoredPeerDirectory {
         let _ = self.creds.delete(&format!("sync-peer:{id}"));
     }
 
+    fn set_address(&self, id: &str, address: &str) -> Result<(), String> {
+        let _guard = self.write.lock().map_err(|_| "busy".to_string())?;
+        let mut entries = self.entries();
+        // Only an existing entry changes: an unlinked device is not brought back.
+        let Some(entry) = entries.iter_mut().find(|e| e.id == id) else {
+            return Err("that device is not paired with this one".into());
+        };
+        entry.address = address.into();
+        std::fs::write(
+            self.data_dir.join("sync-peers.json"),
+            serde_json::to_vec(&entries).map_err(|e| e.to_string())?,
+        )
+        .map_err(|e| e.to_string())
+    }
+
     fn list(&self) -> Vec<DirPeer> {
         self.entries()
             .iter()
