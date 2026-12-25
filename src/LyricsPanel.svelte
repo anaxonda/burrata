@@ -7,6 +7,7 @@
   import { sortLyricCandidates, lyricRuntime, lyricDurationDifference, type LyricResultSort } from "./lib/lyric-candidates";
   import LanguagePicker from "./LanguagePicker.svelte";
   import { lyricsTiming } from "./lib/lyrics-timing.svelte";
+  import { lyricsTranslationChoice } from "./lib/lyrics-translation-choice.svelte";
   import type { Track } from "./lib/types";
   import { call } from "./lib/api";
   import { lyricsPlaybackPosition } from "./lib/lyrics-request";
@@ -30,7 +31,7 @@
   type Loader = () => Promise<CurrentTrackLyrics>;
   type TranslationLine = { id: string; timeSeconds: number | null; text: string };
   type Translator = (sourceHash: string, lines: TranslationLine[], progress?: (result: LyricsTranslationResult)=>void, signal?:AbortSignal, options?:{useFallback?:boolean}) => Promise<LyricsTranslationResult>;
-  let { sample, inlineRequested = false, fullscreenRequested = false, onFullscreenClose, track, transcriptTrack, absolutePosition, loadLyrics, findLyrics, chooseLyrics, syncLyrics, syncScope = "", saveLyrics, exportLyrics, translationLanguage = "en", changeTranslationLanguage, translationEnabled = false, translationCredentialPresent = false, translateLyrics, bottomInset = 0, outputDelayMs = 0, playing = false, playbackIdentity = "", onSeek, onNoLyrics, playbackControlsId = "burrata-playback-controls" }: { sample?: PositionSample; inlineRequested?: boolean; fullscreenRequested?: boolean; onFullscreenClose?: () => void; track: Track; transcriptTrack?: Track; absolutePosition: number; loadLyrics: Loader; findLyrics?: () => Promise<LyricCandidates>; chooseLyrics?: (scopeId: string, candidateId: string) => Promise<CurrentTrackLyrics>; syncLyrics?: () => Promise<LyricsSyncResult | null>; syncScope?: string; saveLyrics?: (sourceHash: string) => Promise<unknown>; exportLyrics?: (sourceHash: string, text: string) => Promise<{cancelled?: boolean}>; translationLanguage?: string; changeTranslationLanguage?: (language: string) => Promise<unknown>; translationEnabled?: boolean; translationCredentialPresent?: boolean; translateLyrics?: Translator | null; bottomInset?: number; outputDelayMs?: number; playing?: boolean; playbackIdentity?: string; onSeek?: (seconds:number) => void; /** Told whether the opened panel found that this track has nothing to read. */ onNoLyrics?: (none: boolean) => void; playbackControlsId?:string } = $props();
+  let { sample, inlineRequested = false, fullscreenRequested = false, onFullscreenClose, track, transcriptTrack, absolutePosition, loadLyrics, findLyrics, chooseLyrics, syncLyrics, syncScope = "", saveLyrics, exportLyrics, translationLanguage = "en", changeTranslationLanguage, translationEnabled = false, translationCredentialPresent = false, translateLyrics, bottomInset = 0, outputDelayMs = 0, playing = false, playbackIdentity = "", onSeek, onNoLyrics, playbackControlsId = "burrata-playback-controls", pinned = false }: { sample?: PositionSample; inlineRequested?: boolean; fullscreenRequested?: boolean; onFullscreenClose?: () => void; track: Track; transcriptTrack?: Track; absolutePosition: number; loadLyrics: Loader; findLyrics?: () => Promise<LyricCandidates>; chooseLyrics?: (scopeId: string, candidateId: string) => Promise<CurrentTrackLyrics>; syncLyrics?: () => Promise<LyricsSyncResult | null>; syncScope?: string; saveLyrics?: (sourceHash: string) => Promise<unknown>; exportLyrics?: (sourceHash: string, text: string) => Promise<{cancelled?: boolean}>; translationLanguage?: string; changeTranslationLanguage?: (language: string) => Promise<unknown>; translationEnabled?: boolean; translationCredentialPresent?: boolean; translateLyrics?: Translator | null; bottomInset?: number; outputDelayMs?: number; playing?: boolean; playbackIdentity?: string; onSeek?: (seconds:number) => void; /** Told whether the opened panel found that this track has nothing to read. */ onNoLyrics?: (none: boolean) => void; playbackControlsId?:string; /** Lyrics beside the artwork: open for every song until the layout is switched off. */ pinned?: boolean } = $props();
 
   let open = $state(false);
   let fullscreen = $state(false);
@@ -110,6 +111,7 @@
   $effect(() => {
     if (!open) onNoLyrics?.(false);
     else if (!loading && lyrics) onNoLyrics?.(lyrics.status === "notFound" || lyrics.status === "instrumental");
+    else if (!loading && failure) onNoLyrics?.(false); // the error and its Retry belong in the lyrics column
   });
   const displayedCandidates = $derived(sortLyricCandidates(candidatePage?.candidates ?? lyrics?.candidates ?? [], track.durationSeconds, candidateSort));
 
@@ -308,13 +310,14 @@
     const sameRecording = requestedRecordingScope === recordingScope;
     const wasOpen = untrack(() => open);
     const keepOpen = wasOpen && sameRecording;
-    const reload = keepOpen || wasOpen && ["radio", "radioparadise", "internet-radio"].includes(track.provider);
+    const stays = untrack(() => pinned);
+    const reload = !stays && (keepOpen || wasOpen && ["radio", "radioparadise", "internet-radio"].includes(track.provider));
     requestedScope = currentScope;
     requestedRecordingScope = recordingScope;
     requestEpoch++;
-    open = keepOpen;
+    open = keepOpen || stays;
     lyricsSearchOpen=false;lyricsSearchQuery="";lyricsSearchIndex=0;lyricsSearchNodes=[];
-    fullscreen = keepOpen && untrack(() => fullscreen);
+    fullscreen = (keepOpen || stays) && untrack(() => fullscreen);
     temporaryTimingOffset = 0;
     timingFromLine = false; timingNotice = "";
     loading = false;
@@ -439,8 +442,8 @@
   }
   function closeFullscreen() { fullscreen = false; onFullscreenClose?.(); }
   $effect(() => {
-    const requested = fullscreenRequested || inlineRequested, currentScope = scope;
-    if (requested && currentScope) untrack(() => { void showLyrics(); fullscreen = fullscreenRequested; });
+    const requested = fullscreenRequested || inlineRequested, currentScope = scope, stays = pinned;
+    if ((requested || stays) && currentScope) untrack(() => { void showLyrics(); if (requested) fullscreen = fullscreenRequested; });
   });
   function hideLyrics() { closeFullscreen(); open = false; }
   function retry() { candidatePage = null; candidatesOpen = false; candidateMessage = ""; songLyrics = null; translationAbort?.abort(); translationEpoch++; translation = null; translating = false; translationMessage = ""; failure = ""; void showLyrics(); }
@@ -489,9 +492,23 @@
     clearTimeout(timingNoticeTimer);timingNoticeTimer=setTimeout(()=>timingNotice="",3500);
   }
   function resetTiming() { anchorOffset = null;setTimingOffset(0);syncMessage = ""; timingFromLine=false;timingNotice="";clearTimeout(timingNoticeTimer); }
+  // Translation left on carries to every following song until it is switched off. It calls the service only then.
+  let translationAppliedTo = "";
+  $effect(() => {
+    const current = lyrics, key = `${scope}\0${current?.sourceHash ?? ""}`;
+    if (!lyricsTranslationChoice.on || transcriptOpen || !translateLyrics || !translationEnabled || !translationCredentialPresent) { translationAppliedTo = ""; return; }
+    if (!current?.sourceHash || (current.status !== "synced" && current.status !== "unsynced") || translationAppliedTo === key) return;
+    translationAppliedTo = key;
+    untrack(() => {
+      showTranslation = true;
+      if (!translation && !(current.status === "unsynced" && pairAlternatingLines && sourceTranslationEnabled)) void translateLoadedLyrics();
+    });
+  });
   /** The translation toggle: header button here, and "Translate lyrics" in the Now Playing menu (window event). */
   function toggleTranslation() {
     showTranslation = !showTranslation;
+    lyricsTranslationChoice.set(showTranslation);
+    translationAppliedTo = `${scope}\0${lyrics?.sourceHash ?? ""}`;
     if (showTranslation && !translation && !(lyrics?.status === "unsynced" && pairAlternatingLines && sourceTranslationEnabled)) void translateLoadedLyrics();
   }
   onMount(() => {
@@ -542,7 +559,7 @@
 <svelte:window onkeydowncapture={fullscreenEscape} onkeydown={trapFullscreenTab} />
 <!-- svelte-ignore a11y_no_noninteractive_tabindex a11y_no_noninteractive_element_interactions -->
 <article class="lyrics-panel" class:fullscreen bind:this={panel} style:bottom={fullscreen ? `${Math.max(0,Number.isFinite(bottomInset)?bottomInset:0)}px` : undefined} tabindex={fullscreen ? -1 : undefined} role={fullscreen ? "dialog" : undefined} aria-modal={fullscreen ? "true" : undefined} aria-owns={fullscreen ? playbackControlsId : undefined} aria-label={fullscreen ? "Fullscreen lyrics" : "Lyrics"} onkeydown={lyricsKeys}>
-  <div class="lyrics-heading">{#if !inlineRequested || transcriptOpen}<h2 title={lyrics?.provider === "shazam" ? "Lyrics from Shazam identification" : undefined}>{transcriptOpen ? "YouTube transcript" : "Lyrics"}</h2>{/if}<div class="lyrics-actions">
+  <div class="lyrics-heading">{#if !inlineRequested && !pinned || transcriptOpen}<h2 title={lyrics?.provider === "shazam" ? "Lyrics from Shazam identification" : undefined}>{transcriptOpen ? "YouTube transcript" : "Lyrics"}</h2>{/if}<div class="lyrics-actions">
     {#if open}
       {#if lyricsSearchItems.length}<button type="button" aria-label="Search lyrics" aria-expanded={lyricsSearchOpen} title="Search lyrics" onclick={()=>void toggleLyricsSearch()}>⌕</button>{/if}
       {#if translateLyrics !== null && !transcriptOpen && (lyrics?.status === "synced" || lyrics?.status === "unsynced")}
@@ -557,7 +574,7 @@
     {#if candidatesOpen}<small class="lyrics-external-source">Other transcriptions: <a href={`https://www.google.com/search?q=${encodeURIComponent(`site:lyricstranslate.com ${track.title} lyrics`)}`} target="_blank" rel="noreferrer">Search LyricsTranslate ↗︎</a>. Performances and repetitions may differ.</small>{/if}
         {#if lyrics?.status === "unsynced" && !translation}<button class="lyrics-pair-lines dropdown-option" type="button" aria-pressed={pairAlternatingLines} onclick={() => {pairAlternatingLines = !pairAlternatingLines; sourceTranslationEnabled = ["en","english"].includes(translationLanguage.toLowerCase()); showTranslation = pairAlternatingLines && sourceTranslationEnabled;}}>Source has alternating bilingual lines</button>{/if}
         {#if translationMessage && (translation || !showTranslation)}<p class="lyrics-status" role="status">{translationMessage}</p>{/if}
-        {#if translateLyrics && translationEnabled}<button type="button" class="dropdown-option" disabled={translating} title="Use the configured fallback provider and API key for this translation" onclick={()=>{showTranslation=true;void translateLoadedLyrics(true);}}>Retry with fallback</button>{/if}
+        {#if translateLyrics && translationEnabled}<button type="button" class="dropdown-option" disabled={translating} title="Use the configured fallback provider and API key for this translation" onclick={()=>{showTranslation=true;lyricsTranslationChoice.set(true);translationAppliedTo=`${scope}\0${lyrics?.sourceHash ?? ""}`;void translateLoadedLyrics(true);}}>Retry with fallback</button>{/if}
         {#if !translation && showTranslation && !(lyrics?.status === "unsynced" && pairAlternatingLines && sourceTranslationEnabled)}<button type="button" class="dropdown-option" onclick={() => void translateLoadedLyrics()} disabled={translating}>Retry translation</button>{/if}
         {#if saveLyrics && lyrics?.sourceHash}<button type="button" class="dropdown-option" disabled={savingLyrics || !track.localPath} title={!track.localPath ? "Download this song first" : "Embed original source lyrics in this downloaded audio file"} onclick={async () => {savingLyrics = true; saveMessage = ""; try {await saveLyrics!(lyrics!.sourceHash!); saveMessage = "Lyrics saved to audio file.";} catch(error) {saveMessage = String(error);} finally {savingLyrics = false;}}}>{savingLyrics ? "Saving…" : "Embed lyrics in audio file"}</button>{/if}
         {#if lyrics?.sourceHash}
@@ -587,9 +604,9 @@
       </div></details>
       {#if !inlineRequested}
       <button bind:this={expandButton} type="button" aria-label={fullscreen ? "Exit fullscreen lyrics" : "Maximize lyrics"} title={fullscreen ? "Exit fullscreen (Escape)" : "Maximize lyrics"} onclick={() => { if (fullscreen) closeFullscreen(); else fullscreen = true; }}>{fullscreen ? "⤢" : "⛶"}</button>
-      <button type="button" aria-label="Hide lyrics" title="Hide lyrics" onclick={hideLyrics}>×</button>
+      {#if !pinned}<button type="button" aria-label="Hide lyrics" title="Hide lyrics" onclick={hideLyrics}>×</button>{/if}
       {/if}
-    {:else}<button type="button" class="lyrics-open" aria-expanded={open} onclick={() => void showLyrics()}>Show lyrics</button>{/if}
+    {:else if !pinned}<button type="button" class="lyrics-open" aria-expanded={open} onclick={() => void showLyrics()}>Show lyrics</button>{/if}
   </div></div>
   {#if open}
     {#if transcriptBusy}<p class="lyrics-status" role="status">Loading YouTube transcript…</p>{/if}
