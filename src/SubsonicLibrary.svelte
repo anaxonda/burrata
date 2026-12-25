@@ -182,7 +182,7 @@
     {@render mobileListActions?.()}
   {/snippet}
   <div class="catalog-tools sticky-bar">
-    <ListHeader bind:value={filter} ariaLabel={`Filter ${sourceLabel} tracks`} listName={`${sourceLabel} tracks`} oninput={() => offset = 0} trailing={catalogActions} />
+    <ListHeader dock bind:value={filter} ariaLabel={`Filter ${sourceLabel} tracks`} listName={`${sourceLabel} tracks`} oninput={() => offset = 0} trailing={catalogActions} />
   </div>
   {#if error}<p role="alert">{error}</p>{/if}
   {#if visibleTracks.length}
