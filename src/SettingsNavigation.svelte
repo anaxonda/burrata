@@ -131,6 +131,9 @@
     overflow-wrap: anywhere;
     border-color: transparent;
   }
+  /* With results open the column can be taller than a short window: let it scroll with the page, so the categories
+     below the results can be reached instead of staying pinned under the player. */
+  :global(.settings-side:has(.settings-search-results)) { position: static; }
   /* The phone page scrolls as one: no second scroll box inside it. */
   :global(.app-shell.phone) .settings-search-results { max-height: none; }
   .settings-search-results small, .settings-search-empty { color: var(--muted); }
