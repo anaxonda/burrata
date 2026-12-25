@@ -755,13 +755,15 @@ use crate::search_names::{has_native_script, spellings};
 /// A record whose title differs from the request's, from a verified native-script artist name:
 /// the artist is exactly one of `native_artists`, the runtime is within 2 s and every such
 /// record in the search results carries the same title. Two different songs within the window
-/// make the answer ambiguous and nothing is returned.
+/// make the answer ambiguous and nothing is returned. Only a native-script title can stand for
+/// a Latin one; a record with another title in the request's own script is another song.
 pub fn native_title_match(
     request: &LyricsRequest,
     native_artists: &[String],
     records: &[ApiRecord],
 ) -> Option<(LyricsRequest, ApiRecord)> {
     let mut found: Option<(String, &ApiRecord)> = None;
+    let mut found_other = false;
     for record in records.iter().take(100) {
         if record.instrumental
             || !record.duration.is_finite()
@@ -781,13 +783,20 @@ pub fn native_title_match(
             continue;
         }
         let key = normalized(&record.track_name);
+        if key != normalized(&request.track_name)
+            && (has_native_script(&request.track_name) || !has_native_script(&record.track_name))
+        {
+            // Still counted below: it makes a native title at this runtime ambiguous.
+            found_other = true;
+            continue;
+        }
         match &found {
             Some((existing, _)) if *existing != key => return None,
             Some(_) => {}
             None => found = Some((key, record)),
         }
     }
-    let (_, best) = found?;
+    let (_, best) = found.filter(|_| !found_other)?;
     let best = records
         .iter()
         .filter(|r| normalized(&r.track_name) == normalized(&best.track_name))
@@ -812,20 +821,33 @@ pub fn native_title_match(
     Some((variant, best.clone()))
 }
 
+/// Native-script spellings of the verified artist names, at most four.
+fn native_artist_names(request: &LyricsRequest, artists: &[String]) -> Vec<String> {
+    let mut native: Vec<String> = Vec::new();
+    for name in artists.iter().flat_map(|name| spellings(name)) {
+        // A name carrying both scripts is searched by its native spelling alone.
+        if native.len() < 4
+            && crate::search_names::script_spellings(&name).is_none()
+            && has_native_script(&name)
+            && normalized(&name) != normalized(&request.artist_name)
+            && !native
+                .iter()
+                .any(|old| normalized(old) == normalized(&name))
+        {
+            native.push(name);
+        }
+    }
+    native
+}
+
 /// When no title variant matched, look the verified native-script artist names up in LRCLIB and
-/// accept the one song with this runtime ("Red Dragonfly" -> "고추잠자리"). At most two requests.
+/// accept the one song with this runtime ("Red Dragonfly" -> "고추잠자리"). At most four requests:
+/// a catalog may list the artist under any one of them.
 async fn discover_native_title(
     request: &LyricsRequest,
     artists: &[String],
 ) -> Option<LyricsResponse> {
-    let native: Vec<String> = artists
-        .iter()
-        .filter(|name| {
-            normalized(name) != normalized(&request.artist_name) && has_native_script(name)
-        })
-        .take(4)
-        .cloned()
-        .collect();
+    let native = native_artist_names(request, artists);
     if native.is_empty() {
         return None;
     }
@@ -854,7 +876,7 @@ async fn discover_native_title(
         .build()
         .ok()?;
     let mut records: Vec<ApiRecord> = Vec::new();
-    for name in native.iter().take(2) {
+    for name in &native {
         tokio::time::sleep(Duration::from_millis(250)).await;
         let mut url = Url::parse(SEARCH_ENDPOINT).expect("static LRCLIB search endpoint");
         url.query_pairs_mut().append_pair("q", name);
@@ -2800,6 +2822,32 @@ mod tests {
         ));
         assert_eq!(both.len(), 6);
         assert!(both.contains(&("Red Dragonfly".into(), Some("CHO YONG PIL".into()))));
+    }
+
+    #[test]
+    fn native_artist_names_reach_every_script_and_refuse_latin_titles() {
+        let names = [
+            "Yong Pil Cho",
+            "조용필",
+            "Cho Yong Pil",
+            "チョー・ヨンピル",
+            "赵容弼",
+            "趙容弼",
+        ]
+        .map(str::to_owned);
+        assert_eq!(
+            native_artist_names(&dragonfly(327.0), &names),
+            ["조용필", "チョー・ヨンピル", "赵容弼", "趙容弼"]
+        );
+        assert_eq!(
+            native_artist_names(&dragonfly(327.0), &["조용필 (CHO YONG PIL)".to_owned()]),
+            ["조용필"]
+        );
+        // Another Latin title at this runtime is another song, not a native title.
+        let mut records = native_fixture();
+        records.truncate(1);
+        records[0].track_name = "Short Hair".into();
+        assert!(native_title_match(&dragonfly(327.0), &["赵容弼".to_owned()], &records).is_none());
     }
 
     #[test]
