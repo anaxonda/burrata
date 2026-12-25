@@ -112,6 +112,11 @@ textarea:focus-visible {
   outline: 2px solid var(--accent);
   outline-offset: 2px;
 }
+/* Menus and dialogs move focus by script (opening, closing), which browsers ring even after a mouse or touch press. No ring
+   until the keyboard is used (lib/restore-focus.ts). Text fields keep theirs. */
+html[data-input="pointer"] :is(button, summary, a, [tabindex], [role="button"], input[type="checkbox"], input[type="radio"], input[type="range"]):focus-visible {
+  outline: none !important;
+}
 .skip-navigation {
   position: fixed;
   z-index: 100;
@@ -1197,7 +1202,7 @@ dialog:modal { top: var(--sai-top); }
   cursor: pointer;
 }
 .import-dialog > .import-dialog-close:hover,
-.import-dialog > .import-dialog-close:focus-visible { border-color: var(--accent); color: var(--accent); }
+html:not([data-input="pointer"]) .import-dialog > .import-dialog-close:focus-visible { border-color: var(--accent); color: var(--accent); }
 .import-dialog .import-panel {
   min-width: 0;
   margin: 0;
