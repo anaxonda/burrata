@@ -24,6 +24,16 @@ describe("library availability & origin helpers", () => {
     expect(trackAvailabilityLabel({ ...baseTrack, localAvailability: "none" }, false)).toBeNull();
   });
 
+  it("trusts the reported presence of a record that came without its path", () => {
+    const record = (id: string, presence?: string) => ({
+      id, recordingId: "local:1", hash: "same", finalCodec: "mp3", processing: "existing-local-file", track: baseTrack, presence,
+    }) as unknown as LocalAsset;
+    expect(filePresence(record("a", "missing"))).toBe("missing");
+    expect(filePresence(record("b", "present"))).toBe("present");
+    expect(filePresence(record("c"))).toBe("unverified");
+    expect(deduplicateTrackFiles([record("a", "missing"), record("b", "present")])).toHaveLength(2);
+  });
+
   it("deduplicates same-hash copies across OS filename suffixes while keeping distinct hashes or folders", () => {
     const first: LocalAsset & { presence: "present" | "missing" | "unverified" } = {
       id: "a1",
