@@ -1,4 +1,5 @@
 // @vitest-environment jsdom
+// @ts-expect-error Node types are not part of the app config.
 import { readFileSync } from "node:fs";
 // @ts-expect-error Exercise Svelte's browser runtime in jsdom.
 import { mount, unmount } from "../node_modules/svelte/src/index-client.js";
