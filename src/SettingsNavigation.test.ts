@@ -1,8 +1,9 @@
 // @vitest-environment jsdom
+import { readFileSync } from "node:fs";
 // @ts-expect-error Exercise Svelte's browser runtime in jsdom.
 import { mount, unmount } from "../node_modules/svelte/src/index-client.js";
 import { createRawSnippet } from "svelte";
-import { beforeEach, expect, it, vi } from "vitest";
+import { beforeEach, describe, expect, it, vi } from "vitest";
 // @ts-expect-error Match the browser runtime used by the direct import above.
 vi.mock("svelte", async () => await import("../node_modules/svelte/src/index-client.js"));
 import SettingsDisclosure from "./SettingsDisclosure.svelte";
@@ -101,4 +102,17 @@ it("names the audio quality levels and has no separate hi-res limit setting", as
   void settingsSearchTargets;
   const { findSettings } = await import("./lib/settings-search");
   expect(findSettings("hi-res limit", true).some(setting => setting.target === "hi-res-cap-setting")).toBe(false);
+});
+
+describe("settings search results layout", () => {
+  // jsdom does no layout, so the rules that keep long results in view are checked in the source.
+  const style = readFileSync("src/SettingsNavigation.svelte", "utf8").split("<style>")[1];
+  it("keeps one column no wider than the list and lets long labels wrap", () => {
+    expect(style).toContain("grid-template-columns: minmax(0, 1fr);");
+    expect(style).toMatch(/\.settings-search-results button \{[^}]*height: auto;[^}]*white-space: normal;/);
+  });
+  it("sizes the list by the window, and lets the phone page scroll instead", () => {
+    expect(style).toContain("100dvh");
+    expect(style).toContain(":global(.app-shell.phone) .settings-search-results { max-height: none; }");
+  });
 });
