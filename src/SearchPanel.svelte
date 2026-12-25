@@ -2357,7 +2357,7 @@
   {/snippet}
   {#snippet sourceCoverage()}
           {#if submitted && displayedSources.length}
-            <details class="catalog-coverage">
+            <details class="catalog-coverage" class:calm={!displayedSources.some(({ id }) => errors[id] || statuses[id]?.endsWith("…"))}>
               <summary>Source status{Object.values(statuses).some(status => status.includes("Searching") || status === "Loading more…") ? " · searching" : ""}{displayedSources.some(provider => Boolean(errors[provider.id])) ? " · some sources unavailable" : ""}</summary>
               <ul>
                 {#each displayedSources as provider (provider.id)}
@@ -2725,6 +2725,13 @@
   .queue-search-results{flex:none;min-height:36px;padding:.3rem .7rem;font-size:.8rem;white-space:nowrap}
   .queue-search-results.icon-button{width:44px;height:44px;padding:0}
   .result-row:has(.compact-track){padding:0 .15rem}
+  /* A short phone (an SE with Safari's bars): results come before the page's own heading and the
+     status of sources that have nothing to report. */
+  @media (max-height: 600px) {
+    :global(.app-shell.phone) .search-panel { padding-block: .35rem; }
+    :global(.app-shell.phone) .phone-results-heading { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+    :global(.app-shell.phone) .source-results > .catalog-coverage.calm { order: 1; }
+  }
   @media(max-width:640px){.search-panel{--search-inline-inset:.7rem;padding-block:.7rem}.search-form{flex-wrap:wrap}.search-form .search-input-wrap{flex:1 1 100%}.search-form input{flex-basis:100%}.scope-controls{grid-template-columns:auto minmax(0,1fr)}:global(.search-mode){grid-column:1/-1;justify-self:start}.library-helper{grid-column:1/-1}:global(.search-mode button){padding:.4rem .5rem}.chapter-row{flex-wrap:wrap}.chapter-row span{flex-basis:100%}}
   @container search-pane (max-width:640px){.search-form{align-items:flex-start;flex-wrap:wrap}.search-form input{flex:1 1 100%}.scope-controls{grid-template-columns:minmax(0,1fr) minmax(0,2fr)}:global(.search-mode){grid-column:1/-1;justify-self:start}.library-helper{grid-column:1/-1}.source-group>header{align-items:flex-start;flex-wrap:wrap}.result-title{align-items:flex-start}.chapter-row span{flex-basis:100%}}
   @media(min-width:641px){.search-panel{--search-inline-inset:.75rem;gap:.45rem;padding-block:.75rem}.scope-controls{display:flex;justify-content:flex-start;gap:.45rem;min-width:0;flex-wrap:wrap}.library-helper{margin:0}:global(.filters){gap:.3rem}:global(.filters button){padding:.32rem .55rem;font-size:.78rem}.collection-status{flex-wrap:wrap}}
