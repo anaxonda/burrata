@@ -69,8 +69,7 @@
   .playlist-reach small { color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .playlist-reach button { flex: none; }
   .playlist-picker { display: grid; grid-template-columns: minmax(0, 1fr); gap: 0.6rem; min-width: 0; }
-  /* In a sheet the filter field sits on the sheet itself, not on a page-coloured band. */
-  .playlist-picker :global(.list-header.list-header) { position: static; background: none; }
+  .playlist-picker :global(.list-header.list-header) { position: static; }
   .playlist-picker p { margin: 0; }
   .playlist-picker-count { font-weight: 600; font-size: 0.85rem; }
   .playlist-chosen { display: flex; flex-wrap: wrap; gap: 0.35rem; list-style: none; margin: 0; padding: 0; max-height: min(9.5rem, 20dvh); min-height: 0; overflow-y: auto; }

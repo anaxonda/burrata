@@ -195,10 +195,9 @@ textarea:focus-visible {
   --button-edge: #98a993;
   color-scheme: light;
 }
-/* Light: the phone header, list header and mini-player share the page tint instead of reading as pure-white bands. */
+/* Light: the phone header, playlists header and mini-player share the page tint instead of reading as pure-white bands. */
 .app-shell.light.phone > main > header,
 .app-shell.light.phone > footer.player:not(.phone-np),
-.app-shell.light .list-header,
 .app-shell.light .phone-playlists-header { background: var(--base); }
 /* Light: filled accent buttons always carry the dark-enough accent with white text, wherever a card restyles them. */
 .app-shell.light .primary, .app-shell.light button.primary { background: var(--accent); color: var(--accent-ink); }
@@ -650,8 +649,11 @@ h3 {
   margin-inline: calc(-1 * var(--sticky-inset, 0px));
   padding-inline: var(--sticky-inset, 0px);
   padding-block: calc(var(--sticky-pad, 0px) + var(--sticky-bleed, 0px)) var(--sticky-pad, 0px);
-  background: var(--panel, var(--surface, var(--base)));
+  background: var(--list-bar-bg, var(--base, var(--surface)));
 }
+/* A list's sticky bar takes the colour of what it sits on: the page by default, a card or sheet where it is inside one.
+   Anything else reads as a separate band (or box) behind the filter. */
+.album-detail.owns-scroll, .artist-page, .search-panel, .player-panel-host, .queue-panel, .playing-info, .phone-sheet, dialog { --list-bar-bg: var(--panel, var(--surface)); }
 .sticky-toolbar { --sticky-pad: .4rem; margin-inline: 0; padding-inline: 0; }
 .sticky-bar > :is(.list-header, .list-header.docked) { position: static; }
 table {
@@ -2805,7 +2807,8 @@ body .shared-track-list .more-menu a:focus-visible {
 /* Keep the library navigation visibly distinct from the main content area. */
 .app-shell > .library-sidebar.library-sidebar,
 .app-shell > .sidebar {
-  background: color-mix(in srgb, var(--surface) 94%, var(--accent) 6%);
+  --list-bar-bg: color-mix(in srgb, var(--surface) 94%, var(--accent) 6%);
+  background: var(--list-bar-bg);
   border-right-color: color-mix(in srgb, var(--line) 72%, var(--accent) 28%);
   box-shadow:
     inset -2px 0 0 color-mix(in srgb, var(--line) 42%, var(--accent) 58%),

@@ -74,6 +74,7 @@
 .app-shell.phone > .library-sidebar .sidebar-scrim,
 .app-shell.phone > .library-sidebar .sidebar-resize { display: none; }
 .app-shell.phone .library-sidebar.library-sidebar.drawer-open .library-scroll {
+  --list-bar-bg: var(--surface);
   display: block; position: fixed; z-index: 56; inset: 0 0 var(--phone-tabs-height) 0; width: auto; max-height: none;
   box-sizing: border-box; padding: 0 14px 16px;
   overflow-y: auto; overscroll-behavior: contain; border: 0; box-shadow: none;

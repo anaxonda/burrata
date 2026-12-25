@@ -1,5 +1,7 @@
 // @vitest-environment jsdom
 import { afterEach, describe, expect, it, vi } from "vitest";
+// @ts-expect-error Node types are not part of the app config.
+import { readFileSync } from "node:fs";
 // @ts-expect-error Exercise Svelte's browser runtime in jsdom.
 import { mount, tick, unmount, createRawSnippet } from "../node_modules/svelte/src/index-client.js";
 import ListHeader from "./ListHeader.svelte";
@@ -169,6 +171,33 @@ describe("playlist search scroll origin", () => {
     input.value = "abc"; input.dispatchEvent(new Event("input", { bubbles: true }));
     await tick();
     expect(typed).toBe("x");
+    void unmount(instance);
+    document.body.innerHTML = "";
+  });
+});
+
+describe("ListHeader in its surroundings", () => {
+  // jsdom does no layout or cascade, so the colour and pinning rules are checked in the source.
+  const read = (path: string) => readFileSync(path, "utf8");
+  it("takes the colour of what it sits on, with cards and sheets naming their own", () => {
+    expect(read("src/ListHeader.svelte")).toContain("background: var(--list-bar-bg, var(--base, var(--surface)));");
+    expect(read("src/style.css")).toMatch(/\.artist-page,[^{]*dialog \{ --list-bar-bg: var\(--panel/);
+    expect(read("src/style.css")).not.toContain(".app-shell.light .list-header");
+  });
+  it("pins the History filter flush and moves it into the top bar like other lists", () => {
+    expect(read("src/App.svelte")).toContain("<ListHeader dock bind:value={historyQuery}");
+    expect(read("src/player.css")).toContain(".history-page { --sticky-inset: 20px; padding-block-start: 0; }");
+  });
+  it("Escape that clears the filter does not also close the dialog around it", async () => {
+    const instance = mount(ListHeader, { target: document.body, props: { listName: "playlists", value: "road" } });
+    const input = document.querySelector<HTMLInputElement>('input[type="search"]')!;
+    const first = new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true });
+    input.dispatchEvent(first);
+    await tick();
+    expect(first.defaultPrevented).toBe(true);
+    const second = new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true });
+    input.dispatchEvent(second);
+    expect(second.defaultPrevented).toBe(false);
     void unmount(instance);
     document.body.innerHTML = "";
   });
