@@ -204,6 +204,9 @@ describe("ListHeader in its surroundings", () => {
     expect(read("src/style.css")).toMatch(/\.artist-page,[^{]*dialog \{ --list-bar-bg: var\(--panel/);
     expect(read("src/style.css")).not.toContain(".app-shell.light .list-header");
   });
+  it("paints a phone's pinned row in the same colour as the bar inside it", () => {
+    expect(read("src/phone-layout.css")).toContain(".app-shell.phone > main .sticky-toolbar { background: var(--list-bar-bg, var(--base)); }");
+  });
   it("pins the History filter flush and moves it into the top bar like other lists", () => {
     expect(read("src/App.svelte")).toContain("<ListHeader dock bind:value={historyQuery}");
     expect(read("src/player.css")).toContain(".history-page { --sticky-inset: 20px; padding-block-start: 0; }");

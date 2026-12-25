@@ -592,7 +592,7 @@ html:has(.app-shell.phone) { -webkit-text-size-adjust: 100%; text-size-adjust: 1
 .app-shell.phone .library-browser { padding-block-start: 0; }
 /* The sticky filter row takes the page colour: the desktop panel colour reads as a white band in the light theme. */
 .app-shell.phone .sticky-bar,
-.app-shell.phone .library-browser > :is(.library-composers, .library-notes, .library-bookmarks) > .controls:has(> .list-header) { background: var(--base); }
+.app-shell.phone .library-browser > :is(.library-composers, .library-notes, .library-bookmarks) > .controls:has(> .list-header) { background: var(--list-bar-bg, var(--base)); }
 .app-shell.phone .phone-playlists-header > button { flex: none; width: 44px; min-height: 44px; font-size: 22px; }
 .app-shell.phone .phone-playlists-header .new-playlist-row { color: var(--accent); }
 .app-shell.phone .phone-list-filter-with-actions { display: flex; align-items: center; gap: 8px; padding: 0 8px; background: var(--base); }
@@ -1362,5 +1362,5 @@ html:has(.app-shell.phone) { -webkit-text-size-adjust: 100%; text-size-adjust: 1
   .app-shell.phone .notification-stack .player-error-details { order: 1; }
   .app-shell.phone .notification-stack .player-error-details[open] { flex: 1 0 100%; order: 3; }
 }
-/* The pinned filter row is part of the page: the page's own background, with no lighter band at its edges. */
-.app-shell.phone > main .sticky-toolbar { background: var(--base); }
+/* The pinned filter row is part of what it sits on (the page, or a card naming its own colour), with no band around it. */
+.app-shell.phone > main .sticky-toolbar { background: var(--list-bar-bg, var(--base)); }
