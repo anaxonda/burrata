@@ -169,6 +169,24 @@ pub fn strip_host_track_state(value: &mut Value) {
     }
 }
 
+/// Empty every song row's provenance: for a guest's playback and queue rows, where it holds
+/// the host's ratings, tags, comments and file identities and the guest page reads none of it.
+pub fn clear_provenance(value: &mut Value) {
+    match value {
+        Value::Object(object) => {
+            for (key, field) in object.iter_mut() {
+                if key == "provenance" {
+                    *field = json!({});
+                } else {
+                    clear_provenance(field);
+                }
+            }
+        }
+        Value::Array(items) => items.iter_mut().for_each(clear_provenance),
+        _ => {}
+    }
+}
+
 /// `https://name:password@host/…`
 fn url_has_sign_in(text: &str) -> bool {
     text.split_once("://").is_some_and(|(scheme, rest)| {

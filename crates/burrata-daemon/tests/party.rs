@@ -1169,7 +1169,9 @@ async fn a_party_guest_learns_nothing_private_about_the_host() {
             artist: "Fixture".into(),
             artwork_url: Some("https://files.example.test/a.jpg?key=hiddenart".into()),
             provenance: json!({"unverifiedPlaylistPath": "../hiddenm3u/a.flac",
-                "acquisition": {"source": {"username": "hiddenpeer", "filename": "hiddenfile.flac"}}}),
+                "acquisition": {"source": {"username": "hiddenpeer", "filename": "hiddenfile.flac"}},
+                "rating": 5, "tags": ["hiddentag"],
+                "portableIdentity": {"title": "hiddenidentity"}}),
             ..Default::default()
         })
         .unwrap();
@@ -1263,9 +1265,24 @@ async fn a_party_guest_learns_nothing_private_about_the_host() {
         }
     }
 
+    result(
+        &net.owner(
+            &owner,
+            "queue_tracks",
+            json!({"trackIds": ["local:imported0"]}),
+        )
+        .await,
+    );
     let (_, snapshot) = net
         .cookie_call(&ann, "get_playback_snapshot", json!({}))
         .await;
+    let text = snapshot.to_string();
+    assert!(text.contains("local:imported0"), "{text}");
+    for secret in ["hiddentag", "hiddenidentity", "hiddenpeer", "hiddenm3u"] {
+        if text.contains(secret) {
+            leaks.push(format!("snapshot rows: {secret}"));
+        }
+    }
     let extra: Vec<&String> = result(&snapshot)
         .as_object()
         .unwrap()

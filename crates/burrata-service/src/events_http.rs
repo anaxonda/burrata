@@ -107,6 +107,7 @@ impl EventScope {
             // The rows inside are cleaned as a call's are.
             crate::tracks::strip_file_fields(payload);
             crate::tracks::strip_host_track_state(payload);
+            crate::tracks::clear_provenance(payload);
         }
         json
     }
@@ -600,7 +601,8 @@ mod tests {
         let row = json!({"id":"local:hash","provider":"local","providerId":"/private/a.flac",
             "sourceUrl":"https://a.test/x?key=s","favorite":true,"assetId":"a1",
             "disposition":"accepted","dateAdded":"2026-01-01","localAvailability":"owned",
-            "provenance":{"playlistEntry":"/private/a.flac",
+            "provenance":{"playlistEntry":"/private/a.flac","rating":5,"tags":["hiddentag"],
+                "portableIdentity":{"title":"hiddenidentity"},
                 "acquisition":{"source":{"username":"peer"}}}});
         let wire = scope.narrow(synthetic(
             "native-playback-state",
@@ -618,8 +620,11 @@ mod tests {
         ] {
             assert!(!text.contains(secret), "{secret}: {text}");
         }
+        assert!(!text.contains("hidden"), "{text}");
+        assert_eq!(wire["payload"]["queue"][0]["provenance"], json!({}));
         let mut reply = wire["payload"].clone();
         crate::tracks::strip_host_track_state(&mut reply);
+        crate::tracks::clear_provenance(&mut reply);
         assert_eq!(reply, wire["payload"]);
         assert_eq!(wire["payload"]["queue"][0]["id"], "local:hash");
         assert_eq!(wire["payload"]["queue"][0]["favorite"], false);
