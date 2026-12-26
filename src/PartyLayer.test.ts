@@ -43,13 +43,13 @@ import PartyLayer from "./PartyLayer.svelte";
 let destroy: (() => void) | undefined;
 afterEach(() => { destroy?.(); destroy = undefined; Reflect.deleteProperty(document, "visibilityState"); document.body.innerHTML = ""; h.caps = { tauri: true }; h.calls = []; h.lyrics = { status: "notFound" }; h.nativeFullscreen = false; h.nativeFullscreenGate = null; vi.unstubAllGlobals(); vi.useRealTimers(); });
 async function settle() { for (let i = 0; i < 8; i++) await Promise.resolve(); if (!vi.isFakeTimers()) await new Promise((r) => setTimeout(r, 0)); await tick(); }
-async function open(state: Record<string, unknown>, size?: [number, number], intervalMs = 60_000) {
+async function open(state: Record<string, unknown>, size?: [number, number], intervalMs = 60_000, props: Record<string, unknown> = {}) {
   h.state = state;
   if (size) { Object.assign(window, { innerWidth: size[0], innerHeight: size[1] }); }
   const target = document.createElement("div");
   document.body.append(target);
   const onclose = vi.fn();
-  const instance = mount(PartyLayer, { target, props: { onclose, intervalMs } });
+  const instance = mount(PartyLayer, { target, props: { onclose, intervalMs, ...props } });
   destroy = () => unmount(instance);
   await settle();
   return { target, onclose };
@@ -57,6 +57,29 @@ async function open(state: Record<string, unknown>, size?: [number, number], int
 const q = (target: HTMLElement, id: string) => target.querySelector(`[data-testid=${id}]`);
 
 describe("PartyLayer", () => {
+  it("draws the party's song itself when no Now Playing is behind the layer", async () => {
+    const { target } = await open(partyState(), [1920, 1080], 60_000, { standalone: true });
+    const now = q(target, "party-now")!;
+    expect(now.querySelector("h1")!.textContent).toBe("Big Song");
+    expect(now.querySelector(".artist-caption")!.textContent).toBe("Band");
+    expect(now.querySelector<HTMLImageElement>(".hero-art img")!.src).toContain("cover.png");
+    // Artwork and title only: no second player, lyrics or cards.
+    expect(now.querySelector("button, audio, .cards")).toBeNull();
+    expect(q(target, "kiosk-empty")).toBeNull();
+    expect(q(target, "kiosk-join")).toBeTruthy();
+    // Over Now Playing the song is already there.
+    destroy!(); destroy = undefined; document.body.innerHTML = "";
+    expect(q((await open(partyState(), [1920, 1080])).target, "party-now")).toBeNull();
+  });
+
+  it("shows no song area between two songs or before the first one", async () => {
+    expect(q((await open({ ...partyState(), nowPlaying: null }, [1920, 1080], 60_000, { standalone: true })).target, "party-now")).toBeNull();
+    destroy!(); destroy = undefined; document.body.innerHTML = "";
+    const { target } = await open({ ...partyState(), nowPlaying: null, queue: [] }, [1920, 1080], 60_000, { standalone: true });
+    expect(q(target, "party-now")).toBeNull();
+    expect(q(target, "kiosk-empty")!.textContent).toContain("Add the first song");
+  });
+
   it("says who paused the party while it stays paused", async () => {
     const state = partyState() as { nowPlaying: Record<string, unknown> };
     const { target } = await open({ ...state, nowPlaying: { ...state.nowPlaying, paused: true, pausedBy: "Ann" } }, [1920, 1080]);

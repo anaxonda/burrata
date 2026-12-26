@@ -1393,7 +1393,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
     untrack(() => {
       partyPrevConfig = npConfig;
       applyNpConfig(loadPartyDisplay(localStorage));
-      if (playingTrack) { openPlayerPanel(null); showFullNowPlaying = true; }
+      if (playingTrack && !partyElsewhere) { openPlayerPanel(null); showFullNowPlaying = true; }
     });
   });
   // An empty party screen opens before anything plays: when the first track starts, bring Now Playing up under the party layer.
@@ -1401,7 +1401,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
   $effect(() => {
     const has = Boolean(playingTrack), was = kioskHadTrack;
     kioskHadTrack = has;
-    if (!kioskOpen || !has || was) return;
+    if (!kioskOpen || !has || was || untrack(() => partyElsewhere)) return;
     untrack(() => { if (!showFullNowPlaying) { openPlayerPanel(null); showFullNowPlaying = true; } });
   });
   $effect(() => { const config = npConfig; if (kioskOpen && partyPrevConfig) savePartyDisplay(localStorage, config); });
@@ -12621,6 +12621,8 @@ import { radioMarking } from "./lib/radio-marking.svelte";
     });
   }
   /** Party "Up next" click (host): jump playback to that queue entry; party entry ids are the playback queue's entry ids. */
+  /** This browser has a player of its own: the party's song, pause state and queue are the host's, not the ones of this page. */
+  const partyElsewhere = $derived.by(() => { void kioskOpen; void playingTrack; return Boolean(capabilities().browserAudio); });
   function partyJump(entryId: string) {
     const ids = nativeSnapshot?.queueEntryIds;
     const index = Array.isArray(ids) ? ids.indexOf(entryId) : -1;
@@ -14225,7 +14227,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
   </main>
   {#if tapSession}{@const song = tapSession.mode === "beat"}<TapDelayOverlay title={song ? "Tap to the beat" : "Tap to clicks"} hint={song ? "Tap, or press Space, on every beat of the song." : "Music is paused. Count ONE, two, three, four with the clicks and tap, or press Space, only on the high ONE."} count={tapSession.count} wanted={song ? TAPS_WANTED : CLICK_ACCENTS} waiting={tapSession.waiting || song && tapSongWaiting} error={tapSession.error} onTap={onTapPressed} onCancel={() => endTap()} />{/if}
   {#if kioskOpen && (capabilities().tauri || (capabilities().web && !capabilities().guest))}
-    <PartyLayer onclose={closeKiosk} onJump={partyJump} {paused} standalone={!playingTrack} onOpenDisplay={playingTrack ? rect => openDisplayMenu(rect) : undefined} onOpenSettings={() => { closeKiosk(); openShareSettings(); }} />
+    <PartyLayer onclose={closeKiosk} onJump={partyElsewhere ? undefined : partyJump} paused={partyElsewhere ? undefined : paused} standalone={partyElsewhere || !playingTrack} onOpenDisplay={playingTrack && !partyElsewhere ? rect => openDisplayMenu(rect) : undefined} onOpenSettings={() => { closeKiosk(); openShareSettings(); }} />
   {/if}
   {#if playlistTrack}<div class="download-backdrop">
     <dialog class="download-dialog playlist-picker-dialog" use:activateDownloadDialog={closePlaylistPicker} aria-labelledby="playlist-picker-title" tabindex="-1">

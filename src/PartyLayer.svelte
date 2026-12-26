@@ -1,21 +1,23 @@
 <script lang="ts">
   /**
    * The party layer drawn over Now Playing: the join QR and link, a few "Up next" songs, the guest count, who paused. The song, artwork,
-   * lyrics and visuals are Now Playing itself (its Display menu: host only). `standalone` (nothing playing yet) draws its own backdrop
-   * with the big "Add the first song" QR. The layer polls the party while it is visible and closes itself when the party ends.
+   * lyrics and visuals are Now Playing itself (its Display menu: host only). `standalone` (no Now Playing of the party's player on
+   * this screen) draws its own backdrop with the party's current song, or the big "Add the first song" QR while there is none. The layer polls the party while it is visible and closes itself when the party ends.
    */
   import { onDestroy } from "svelte";
+  import NowPlayingView from "./NowPlayingView.svelte";
   import QueueRow from "./QueueRow.svelte";
-  import { call, capabilities } from "./lib/api";
+  import { call, capabilities, playable } from "./lib/api";
   import { inAndroidApp, remoteConnectAvailable } from "./lib/android-app";
   import { partyTool, skipText, trackLine, type PartyHostState } from "./lib/party";
+  import type { Track } from "./lib/types";
   import { canControlParty, keepScreenAwake, partyIsEmpty, plainLink, screenLayout } from "./lib/party-screen";
 
   let { onclose, intervalMs = 2000, standalone = false, paused, onOpenDisplay, onOpenSettings, onJump }: {
     /** Host only: opens Party settings (Devices & Sharing). */
     onOpenSettings?: () => void;
     onclose: () => void; intervalMs?: number;
-    /** No Now Playing behind the layer (nothing is playing): it draws its own backdrop. */
+    /** The party's song is not in a Now Playing behind the layer (nothing plays, or the host plays it elsewhere): the layer draws it. */
     standalone?: boolean; paused?: boolean;
     /** Host only: opens the Display menu (visuals). Guests never get the party screen. */
     onOpenDisplay?: (anchor: DOMRect) => void;
@@ -213,6 +215,9 @@
   const playing = $derived(party?.nowPlaying ?? null);
   const queue = $derived(party?.queue ?? []);
   const empty = $derived(partyIsEmpty(playing, queue));
+  // Only the song itself, so that a new reading of the same song does not load its artwork again.
+  const songKey = $derived(playing ? JSON.stringify([playing.entryId, playing.track]) : "");
+  const song = $derived(standalone && songKey ? (JSON.parse(songKey) as [string, Track])[1] : null);
   const name = $derived(party?.partyName || party?.settings?.hostName || "");
   const link = $derived(plainLink(party?.link?.link));
   const queueCount = $derived(party?.queueTotal ?? queue.length);
@@ -261,6 +266,12 @@
         {/if}
       </section>
     {:else}
+      {#if song}
+        <div class="pl-now" data-testid="party-now">
+          <NowPlayingView embedded details={false} bottom={0} track={song} artworkTrack={song} title={song.title} artworkUrl={song.artworkUrl ? playable(song.artworkUrl) : null}
+            ambientBackground={false} playing={!isPaused} playbackIdentity={playing?.entryId ?? ""} absolutePosition={playing?.position ?? 0} />
+        </div>
+      {/if}
       {#if isPaused && playing?.pausedBy}<p class="pl-paused" data-testid="kiosk-paused-by">Paused by {playing.pausedBy}</p>{/if}
       {#if queue.length}
         <div class="pl-next" class:sheet class:open={!sheet || nextOpen} data-testid="kiosk-next">
@@ -318,6 +329,19 @@
   .pl[data-layout="phone"] .pl-top { right: max(2.4vw, var(--sai-right)); flex-wrap: nowrap; }
   .pl[data-layout="phone"] .pl-name { flex: 1 1 auto; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 1rem; }
   .pl[data-layout="phone"] [data-testid="kiosk-fullscreen"], .pl[data-layout="phone"] [data-testid="kiosk-qr-toggle"] { display: none; }
+  /* The party's song when no Now Playing is behind the layer: the free space between Up next and the join card (wide, phone
+     landscape) or between the join chip and the Up next sheet (portrait). */
+  .pl-now { --base: #0b0b10; --text: #fff; --muted: rgba(255,255,255,.72); position: absolute; display: flex; inset: calc(max(1.6vmin, var(--sai-top)) + 52px) calc(max(2.4vw, var(--sai-left), var(--sai-right)) + clamp(10rem, 20vw, 24rem) + 2vw) max(2.2vmin, var(--sai-bottom)); pointer-events: none; }
+  .pl[data-layout="stacked"] .pl-now, .pl[data-layout="phone"] .pl-now { inset: calc(max(1.6vmin, var(--sai-top)) + 96px) max(2.4vw, var(--sai-right)) calc(52px + var(--sai-bottom)) max(2.4vw, var(--sai-left)); }
+  .pl[data-phone-landscape="true"] .pl-now { inset: calc(max(1.6vmin, var(--sai-top)) + 44px) max(2.4vw, var(--sai-right)) max(8px, var(--sai-bottom)) calc(max(2.4vw, var(--sai-left)) + min(30vw, 16rem) + 12px); }
+  /* Portrait: the cover is as high as it is wide, and the title follows right below it. */
+  @media (orientation: portrait) and (min-height: 501px) {
+    .pl-now :global(.now-playing-view) { justify-content: center; }
+    .pl-now :global(.artwork-stage) { flex: 0 1 auto; aspect-ratio: 1; }
+  }
+  .pl-now :global(.recording h1) { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; line-clamp: 2; overflow: hidden; }
+  .pl[data-layout="wide"] .pl-now :global(.recording h1) { font-size: clamp(1.5rem, 2.6vw, 3.5rem); }
+  .pl[data-layout="wide"] .pl-now :global(:is(.artist-caption, .album-caption)) { font-size: clamp(1rem, 1.5vw, 2rem); }
   /* Wide: Up next on the left, the join card on the right, both vertically centred beside the cover. */
   .pl-next { position: absolute; left: max(2.4vw, var(--sai-left)); top: 50%; transform: translateY(-50%); width: clamp(10rem, 20vw, 24rem); max-height: 60vh; overflow: hidden; }
   .pl-next h3 { margin: 0 0 .4em; font-size: clamp(.8rem, 1vw, 1.1rem); text-transform: uppercase; letter-spacing: .12em; opacity: .7; }
