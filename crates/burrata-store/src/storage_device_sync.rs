@@ -531,62 +531,172 @@ fn digit_value(byte: u8) -> usize {
     DIGITS.iter().position(|d| *d == byte).unwrap_or(0)
 }
 
-fn mid_key(a: &[u8], b: Option<&[u8]>) -> Vec<u8> {
-    if let Some(b) = b {
-        let mut n = 0;
-        while n < b.len() && a.get(n).copied().unwrap_or(DIGITS[0]) == b[n] {
-            n += 1;
+/// Longest key this build makes. Longer ones an older build stored stay valid.
+const MAX_POSITION_LEN: usize = 4096;
+
+/// `key` as a base-62 fraction cut to `width` digits.
+fn leading_digits(key: &[u8], width: usize) -> u128 {
+    (0..width).fold(0, |value, at| {
+        value * 62 + key.get(at).map_or(0, |d| digit_value(*d)) as u128
+    })
+}
+
+/// `count` increasing keys strictly between `a` and `b` (`None` = open end), short
+/// and made in one pass. `None` when there is no room between those two keys.
+fn keys_between(a: Option<&str>, b: Option<&str>, count: usize) -> Option<Vec<String>> {
+    // At an open end the next song usually lands there too: count on in steps of
+    // one, four digits at a time, instead of halving what is left every time.
+    let (append, prepend) = (a.is_some() && b.is_none(), a.is_none() && b.is_some());
+    let need = count as u128;
+    let mut low = a.unwrap_or_default().as_bytes();
+    let mut high = b.map(str::as_bytes);
+    let mut prefix: Vec<u8> = Vec::new();
+    let (width, first, room) = loop {
+        let digit = low.first().copied().unwrap_or(DIGITS[0]);
+        if let Some(bound) = high {
+            let top = *bound.first()?;
+            if digit == top {
+                prefix.push(top);
+                low = low.get(1..).unwrap_or_default();
+                high = Some(&bound[1..]);
+                continue;
+            }
         }
-        if n > 0 {
-            let mut out = b[..n].to_vec();
-            out.extend(mid_key(a.get(n..).unwrap_or(&[]), Some(&b[n..])));
-            return out;
+        if high.is_some() || digit != DIGITS[61] {
+            // 62^20 fits in 128 bits.
+            let step = if append || prepend { 4 } else { 1 };
+            let found = (step..=20).step_by(step).find_map(|width| {
+                let floor = leading_digits(low, width);
+                let end = match high {
+                    None => 62u128.pow(width as u32),
+                    Some(bound) => {
+                        let rest = bound.get(width..).unwrap_or_default();
+                        leading_digits(bound, width)
+                            + u128::from(rest.iter().any(|d| *d != DIGITS[0]))
+                    }
+                };
+                let room = end.saturating_sub(floor + 1);
+                (room >= need).then_some((width, floor, room))
+            });
+            if let Some(found) = found {
+                break found;
+            }
         }
+        // Everything that starts with this digit and is above `low` still fits.
+        prefix.push(digit);
+        low = low.get(1..).unwrap_or_default();
+        high = None;
+    };
+    if prefix.len() + width > MAX_POSITION_LEN {
+        return None;
     }
-    let da = a.first().map(|d| digit_value(*d)).unwrap_or(0);
-    let db = b
-        .and_then(|b| b.first())
-        .map(|d| digit_value(*d))
-        .unwrap_or(62);
-    if db - da > 1 {
-        return vec![DIGITS[(da + db) / 2]];
-    }
-    if let Some(b) = b {
-        if b.len() > 1 {
-            return vec![b[0]];
-        }
-    }
-    let mut out = vec![DIGITS[da]];
-    out.extend(mid_key(a.get(1..).unwrap_or(&[]), None));
-    out
+    let keys: Vec<String> = (1..=need)
+        .map(|nth| {
+            let mut value = first
+                + if append {
+                    nth
+                } else if prepend {
+                    room - need + nth
+                } else {
+                    // Divide first: `room` can use nearly all 128 bits.
+                    let gaps = need + 1;
+                    (room + 1) / gaps * nth + (room + 1) % gaps * nth / gaps
+                };
+            let mut digits = vec![DIGITS[0]; width];
+            for digit in digits.iter_mut().rev() {
+                *digit = DIGITS[(value % 62) as usize];
+                value /= 62;
+            }
+            while digits.last() == Some(&DIGITS[0]) {
+                digits.pop();
+            }
+            let mut key = prefix.clone();
+            key.extend(digits);
+            String::from_utf8(key).ok()
+        })
+        .collect::<Option<_>>()?;
+    // A peer can send a key with other characters or a trailing zero.
+    let fits = keys
+        .first()
+        .is_none_or(|key| a.is_none_or(|a| a < key.as_str()))
+        && keys
+            .last()
+            .is_none_or(|key| b.is_none_or(|b| key.as_str() < b));
+    fits.then_some(keys)
 }
 
 /// A key strictly between `a` and `b` (`None` = unbounded). Requires `a < b`.
 pub fn position_between(a: Option<&str>, b: Option<&str>) -> String {
-    String::from_utf8(mid_key(a.unwrap_or("").as_bytes(), b.map(str::as_bytes))).unwrap_or_default()
+    keys_between(a, b, 1)
+        .and_then(|mut keys| keys.pop())
+        .unwrap_or_else(|| format!("{}V", a.unwrap_or_default()))
 }
 
-/// Position keys for an ordered list of entries. Entries whose stored key is
-/// still increasing keep it; the rest get a fresh key between their neighbours.
+/// Position keys for an ordered list of entries. The largest set of entries whose
+/// stored keys are already in order keeps them; the rest get fresh keys between
+/// their neighbours.
 pub fn assign_positions(stored: &[Option<String>]) -> Vec<String> {
-    let mut out: Vec<String> = Vec::with_capacity(stored.len());
-    for (index, current) in stored.iter().enumerate() {
-        let prev = out.last().map(String::as_str);
-        let keep = current
-            .as_deref()
-            .filter(|k| !k.is_empty() && prev.map_or(true, |p| *k > p));
-        if let Some(k) = keep {
-            out.push(k.to_owned());
+    let entries: Vec<_> = stored.iter().map(|key| (key.as_deref(), "")).collect();
+    assign_entry_positions(&entries)
+}
+
+/// [`assign_positions`] for `(stored key, entry id)`: equal keys are in order when
+/// their entry ids are, as in every rebuild.
+fn assign_entry_positions(entries: &[(Option<&str>, &str)]) -> Vec<String> {
+    // Longest increasing run, searched from the end: `tails[n]` starts the best
+    // run of n + 1 entries, `after` links each entry to the next one it keeps.
+    let mut tails: Vec<usize> = Vec::new();
+    let mut after: Vec<Option<usize>> = vec![None; entries.len()];
+    for (index, entry) in entries.iter().enumerate().rev() {
+        if entry.0.is_none_or(str::is_empty) {
             continue;
         }
-        let next = stored[index + 1..]
-            .iter()
-            .flatten()
-            .map(String::as_str)
-            .find(|k| !k.is_empty() && prev.map_or(true, |p| *k > p));
-        out.push(position_between(prev, next));
+        let at = tails.partition_point(|tail| entries[*tail] > *entry);
+        after[index] = at.checked_sub(1).map(|n| tails[n]);
+        if at == tails.len() {
+            tails.push(index);
+        } else {
+            tails[at] = index;
+        }
     }
-    out
+    let mut out = vec![String::new(); entries.len()];
+    let mut kept = Vec::new();
+    let mut next = tails.last().copied();
+    while let Some(index) = next {
+        out[index] = entries[index].0.unwrap_or_default().to_owned();
+        kept.push(index);
+        next = after[index];
+    }
+    let mut left: Vec<usize> = Vec::new();
+    let mut right = kept.into_iter().peekable();
+    loop {
+        // Fill the gap before the next kept entry. Without room there (equal, foreign
+        // or overlong keys), give up the neighbour with the longer key and retry.
+        loop {
+            let start = left.last().map_or(0, |index| index + 1);
+            let end = right.peek().copied().unwrap_or(entries.len());
+            if start == end {
+                break;
+            }
+            let below = left.last().map(|index| out[*index].as_str());
+            let above = right.peek().map(|index| out[*index].as_str());
+            if let Some(keys) = keys_between(below, above, end - start) {
+                for (slot, key) in out[start..end].iter_mut().zip(keys) {
+                    *slot = key;
+                }
+                break;
+            }
+            if above.is_none_or(|above| below.is_some_and(|below| below.len() > above.len())) {
+                left.pop();
+            } else {
+                right.next();
+            }
+        }
+        match right.next() {
+            Some(index) => left.push(index),
+            None => return out,
+        }
+    }
 }
 
 // ------------------------------------------------------------- canonical json
@@ -1305,6 +1415,12 @@ impl Store {
             if k.0 == KIND_SETTING && k.1 == FAVORITES_KEY && existing.contains_key(k) {
                 continue;
             }
+            // A play never changes after it was recorded and the live history keeps
+            // its first copy. Publishing a copy that differs from the shared record
+            // would make the devices answer each other for ever.
+            if k.0 == KIND_HISTORY && existing.contains_key(k) {
+                continue;
+            }
             if existing
                 .get(k)
                 .is_some_and(|(old, dead)| !dead && *old == fp)
@@ -1378,7 +1494,7 @@ impl Store {
                     )
                     .optional()
                     .map_err(err)?;
-                if k.0 == KIND_HISTORY && current.as_ref().is_some_and(|(_, dead, _)| *dead) {
+                if k.0 == KIND_HISTORY && current.is_some() {
                     continue;
                 }
                 if k.0 == KIND_SETTING && k.1 == FAVORITES_KEY && current.is_some() {
@@ -2850,6 +2966,39 @@ impl Store {
         tx.commit().map_err(err)
     }
 
+    /// Drop everything kept for a device's former keys, before other keys are pinned
+    /// for the same id: trust, hub grants, its token binding and delivery receipts.
+    /// Library data stays; the next exchange compares everything again.
+    pub fn sync_retire_identity(&self, peer_id: &str) -> Result<()> {
+        let mut conn = self.lock_connection()?;
+        let tx = conn.transaction().map_err(err)?;
+        for name in [
+            "member",
+            "approved",
+            "seq",
+            "hubgrant",
+            "introduced",
+            "link",
+            "admit",
+            "admit-redeemed",
+            "stop-notice",
+        ] {
+            tx.execute(
+                "DELETE FROM sync_meta WHERE key=?1",
+                [format!("{name}:{peer_id}")],
+            )
+            .map_err(err)?;
+        }
+        for sql in [
+            "DELETE FROM sync_receipts WHERE sender=?1",
+            "DELETE FROM sync_rejections WHERE sender=?1",
+            "UPDATE sync_peers SET state='stopped',vv='{}' WHERE peer_id=?1",
+        ] {
+            tx.execute(sql, [peer_id]).map_err(err)?;
+        }
+        tx.commit().map_err(err)
+    }
+
     pub fn sync_peer_stop(&self, peer_id: &str) -> Result<bool> {
         Ok(self
             .lock_connection()?
@@ -3927,9 +4076,9 @@ impl Store {
     ) {
         let stored: Vec<_> = pending
             .iter()
-            .map(|(_, _, position)| position.clone())
+            .map(|(entry, _, position)| (position.as_deref(), entry.as_str()))
             .collect();
-        let positions = assign_positions(&stored);
+        let positions = assign_entry_positions(&stored);
         for ((entry_id, track_id, _), pos) in pending.drain(..).zip(positions) {
             let mut payload = json!({"trackId":track_id,"track":metadata[&track_id],"pos":pos});
             if let Some(guest) = marks.get(&(playlist.to_owned(), track_id)) {
@@ -7204,6 +7353,177 @@ mod tests {
         assert!(fresh.windows(2).all(|w| w[0] < w[1]));
     }
 
+    /// Audit 6: only the moved entry may get a new record.
+    #[test]
+    fn moving_one_entry_rewrites_one_key_and_never_revives_a_concurrent_deletion() {
+        // Who exchanges first, and whose edit carries the later clock.
+        for (move_last, a_first) in [(false, false), (false, true), (true, false), (true, true)] {
+            let (_da, a) = open();
+            let (_db, b) = open();
+            let pid = playlist_with(&a, &["A", "B", "C", "D"]);
+            settle(&a, &b);
+            assert_eq!(a.sync_collect().unwrap(), 0);
+            let list = |ids: &[&str]| ids.iter().map(|i| track(i)).collect::<Vec<_>>();
+            let move_d = || {
+                a.replace_playlist_entries(&pid, &list(&["D", "A", "B", "C"]))
+                    .unwrap();
+                assert_eq!(a.sync_collect().unwrap(), 1, "one record for one move");
+            };
+            let delete_b = || {
+                b.replace_playlist_entries(&pid, &list(&["A", "C", "D"]))
+                    .unwrap();
+                assert_eq!(b.sync_collect().unwrap(), 1, "one record for one deletion");
+            };
+            if move_last {
+                delete_b();
+                move_d();
+            } else {
+                move_d();
+                delete_b();
+            }
+            if a_first {
+                settle(&a, &b);
+            } else {
+                settle(&b, &a);
+            }
+            for store in [&a, &b] {
+                assert_eq!(
+                    entry_titles(store, &pid),
+                    ["fixture:D", "fixture:A", "fixture:C"]
+                );
+                assert_eq!(store.sync_collect().unwrap(), 0);
+            }
+        }
+    }
+
+    /// Keys real databases already hold: long tails, equal keys, foreign characters.
+    #[test]
+    fn existing_keys_stay_valid_and_only_a_full_gap_touches_neighbours() {
+        let own = |keys: &[&str]| -> Vec<Option<String>> {
+            keys.iter()
+                .map(|k| (!k.is_empty()).then(|| (*k).to_owned()))
+                .collect()
+        };
+        let changed = |stored: &[Option<String>]| {
+            let keys = assign_positions(stored);
+            assert!(keys.windows(2).all(|w| w[0] < w[1]), "{keys:?}");
+            let kept = |(old, new): (&Option<String>, &String)| old.as_ref() == Some(new);
+            stored.iter().zip(&keys).filter(|p| !kept(*p)).count()
+        };
+        // The chain an older build made by appending, then one more song.
+        let mut old: Vec<Option<String>> = Vec::new();
+        for z in 0..500 {
+            for digit in ["V", "k", "s", "w", "y"] {
+                old.push(Some(format!("{}{digit}", "z".repeat(z))));
+            }
+        }
+        assert_eq!(changed(&old), 0);
+        old.push(None);
+        assert_eq!(changed(&old), 1);
+        // A move over any distance rewrites one key.
+        let moved = old.remove(1_000);
+        old.insert(3, moved);
+        assert_eq!(changed(&old), 2);
+        // Only keys past the limit are rebalanced.
+        let long = |n: usize| Some(format!("{}V", "z".repeat(n)));
+        assert_eq!(changed(&[long(10), long(4_090), long(5_000), None]), 2);
+        // No key fits between a key and itself plus a zero.
+        assert_eq!(changed(&own(&["A", "", "A0", "C"])), 2);
+        assert_eq!(changed(&own(&["~", "", "a"])), 3);
+        // Equal keys with something new between them.
+        let tied = [
+            (Some("V"), "a"),
+            (None, "new"),
+            (Some("V"), "b"),
+            (Some("k"), "c"),
+        ];
+        let keys = assign_entry_positions(&tied);
+        assert!(keys.windows(2).all(|w| w[0] < w[1]), "{keys:?}");
+        assert_eq!((keys[0].as_str(), keys[3].as_str()), ("V", "k"));
+        assert_eq!(
+            assign_entry_positions(&[(Some("V"), "a"), (Some("V"), "b")]),
+            ["V", "V"]
+        );
+    }
+
+    #[test]
+    fn random_moves_rewrite_one_key_each() {
+        let mut keys: Vec<Option<String>> = assign_positions(&vec![None; 300])
+            .into_iter()
+            .map(Some)
+            .collect();
+        let mut seed = 11u64;
+        let mut random = |below: usize| {
+            seed = seed
+                .wrapping_mul(6364136223846793005)
+                .wrapping_add(1442695040888963407);
+            (seed >> 33) as usize % below
+        };
+        for _ in 0..2_000 {
+            let moved = keys.remove(random(300));
+            keys.insert(random(300), moved);
+            let next = assign_positions(&keys);
+            assert!(next.windows(2).all(|w| w[0] < w[1]));
+            let rewritten = keys
+                .iter()
+                .zip(&next)
+                .filter(|(old, new)| old.as_ref() != Some(*new))
+                .count();
+            assert!(rewritten <= 1, "{rewritten}");
+            keys = next.into_iter().map(Some).collect();
+        }
+    }
+
+    /// Two devices can choose the same key for different entries. The entry id
+    /// orders them, so nothing has to be rewritten.
+    #[test]
+    fn equal_position_keys_are_not_rewritten_on_every_device() {
+        let (_da, a) = open();
+        let (_db, b) = open();
+        let pid = playlist_with(&a, &["1", "2"]);
+        settle(&a, &b);
+        let list = |ids: &[&str]| ids.iter().map(|i| track(i)).collect::<Vec<_>>();
+        a.replace_playlist_entries(&pid, &list(&["1", "A", "2"]))
+            .unwrap();
+        b.replace_playlist_entries(&pid, &list(&["1", "B", "2"]))
+            .unwrap();
+        a.sync_collect().unwrap();
+        b.sync_collect().unwrap();
+        push(&a, &b);
+        push(&b, &a);
+        assert_eq!(a.sync_collect().unwrap(), 0);
+        assert_eq!(b.sync_collect().unwrap(), 0);
+        assert_eq!(entry_titles(&a, &pid), entry_titles(&b, &pid));
+    }
+
+    /// Audit 10: a new long playlist needs short keys and one pass.
+    #[test]
+    fn a_new_long_playlist_gets_short_keys_in_one_pass() {
+        for count in [1_000usize, 10_000, 100_000] {
+            let started = std::time::Instant::now();
+            let keys = assign_positions(&vec![None; count]);
+            assert!(keys.windows(2).all(|w| w[0] < w[1]));
+            let longest = keys.iter().map(String::len).max().unwrap();
+            assert!(longest <= 4, "{count} entries: longest key {longest}");
+            assert!(started.elapsed() < std::time::Duration::from_secs(5));
+        }
+    }
+
+    #[test]
+    fn adding_songs_one_at_a_time_keeps_keys_short() {
+        let mut last = position_between(None, None);
+        let mut first = last.clone();
+        for _ in 0..10_000 {
+            let next = position_between(Some(&last), None);
+            assert!(last < next);
+            last = next;
+            let before = position_between(None, Some(&first));
+            assert!(before < first && !before.is_empty());
+            first = before;
+        }
+        assert!(last.len() <= 8 && first.len() <= 8, "{last} {first}");
+    }
+
     #[test]
     fn bookmarks_and_notes_sync_both_ways_and_deletes_become_tombstones() {
         let (_da, a) = open();
@@ -9918,6 +10238,72 @@ mod tests {
             }
             Ok(())
         }
+    }
+
+    /// Audit 7: the live history keeps the first copy of a play, whatever a
+    /// peer sends. The different copy must not be published again and again.
+    #[test]
+    fn different_copies_of_one_play_do_not_echo() {
+        struct Plays(std::sync::Mutex<BTreeMap<String, Value>>);
+        impl SyncDomain for Plays {
+            fn kind(&self) -> &'static str {
+                KIND_HISTORY
+            }
+            fn category(&self) -> &'static str {
+                CATEGORY_HISTORY
+            }
+            fn snapshot(&self) -> std::result::Result<Vec<(String, Value)>, String> {
+                Ok(self.0.lock().unwrap().clone().into_iter().collect())
+            }
+            fn apply(&self, key: &str, dead: bool, p: &Value) -> std::result::Result<(), String> {
+                let mut rows = self.0.lock().unwrap();
+                if dead {
+                    rows.remove(key);
+                } else {
+                    rows.entry(key.into()).or_insert_with(|| p.clone());
+                }
+                Ok(())
+            }
+        }
+        let (_da, a) = open();
+        let (_db, b) = open();
+        let full = json!({"playedAt":"x","provider":"local","track":{"id":"t","path":"/music/t"}});
+        let sanitized = json!({"playedAt":"x","provider":"local","track":{"id":"t"}});
+        let rows = |v: &Value| (0..50).map(|i| (format!("play{i}"), v.clone())).collect();
+        let pa = Arc::new(Plays(std::sync::Mutex::new(rows(&full))));
+        let pb = Arc::new(Plays(std::sync::Mutex::new(rows(&sanitized))));
+        a.register_sync_domain(pa.clone()).unwrap();
+        b.register_sync_domain(pb.clone()).unwrap();
+        settle(&a, &b);
+        let newest = |s: &Store| -> (String, i64) {
+            s.lock_connection()
+                .unwrap()
+                .query_row(
+                    "SELECT (SELECT max(hlc) FROM sync_records WHERE kind=?1),(SELECT max(seq) FROM sync_outbox)",
+                    [KIND_HISTORY],
+                    |r| Ok((r.get(0)?, r.get(1)?)),
+                )
+                .unwrap()
+        };
+        let before = (newest(&a), newest(&b));
+        for _ in 0..20 {
+            assert_eq!(a.sync_collect().unwrap(), 0);
+            push(&a, &b);
+            assert_eq!(b.sync_collect().unwrap(), 0);
+            push(&b, &a);
+        }
+        assert_eq!(
+            before,
+            (newest(&a), newest(&b)),
+            "idle exchanges write nothing"
+        );
+        // Each device keeps its own copy, and a deletion still reaches both.
+        assert_eq!(pa.0.lock().unwrap()["play0"], full);
+        assert_eq!(pb.0.lock().unwrap()["play0"], sanitized);
+        pa.0.lock().unwrap().remove("play0");
+        settle(&a, &b);
+        assert!(!pb.0.lock().unwrap().contains_key("play0"));
+        assert_eq!(a.sync_collect().unwrap() + b.sync_collect().unwrap(), 0);
     }
 
     #[test]
