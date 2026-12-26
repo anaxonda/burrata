@@ -47,8 +47,8 @@
   .phone-sheet-title { display: flex; align-items: center; gap: 8px; margin-bottom: 4px; }
   /* The whole title, on as many lines as it needs: list rows cut it off, and this is where a phone user reads it. */
   /* The font's own line height: scripts with deep strokes (Nastaliq) must not run into the line below. */
-  .phone-sheet-title h2 { flex: 1; min-width: 0; margin: 0; overflow-wrap: anywhere; line-height: normal; }
-  :global(.app-shell.phone .phone-actions) .phone-sheet-title h2.long { max-height: 40dvh; overflow: auto; font-size: 16px; }
+  .phone-sheet-title h2 { flex: 1; min-width: 0; margin: 0; overflow-wrap: anywhere; line-height: normal; max-height: 40dvh; overflow: auto; }
+  :global(.app-shell.phone .phone-actions) .phone-sheet-title h2.long { font-size: 16px; }
   .phone-sheet-title h2 small { display: block; color: var(--muted); font-size: 13px; font-weight: 400; }
   .phone-sheet-title button { width: 44px; margin: 0; background: transparent; border: 0; font-size: 24px; }
   .phone-sheet[open] { display: flex; flex-direction: column; overflow: hidden; }
@@ -74,6 +74,8 @@
     display: flex; align-items: center; gap: 14px; width: 100%; min-height: 48px; margin: 0; padding: 0 4px; box-sizing: border-box;
     background: transparent; border: 0; border-radius: 10px; box-shadow: none; color: var(--text); font: inherit; text-align: left; text-decoration: none;
   }
+  /* A label takes the lines it needs (pages may keep their own buttons on one line). */
+  .phone-sheet-list :global(.sheet-row > span:not(.sheet-chevron)) { min-width: 0; white-space: normal; overflow-wrap: anywhere; }
   .phone-sheet-list :global(.sheet-row:active) { background: color-mix(in srgb, var(--text) 10%, transparent); }
   .phone-sheet-list :global(.sheet-row:disabled) { opacity: .5; }
   /* One fixed 28px icon column for every row (outline icons, the filled heart and artwork alike). */

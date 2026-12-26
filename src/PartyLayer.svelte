@@ -431,6 +431,8 @@
   /* Phone landscape: cover and title share a row, so the error goes below the title. */
   :global(.app-shell.app-shell.app-shell:has(.pl[data-phone-landscape="true"]) .notification-stack) { inset-block: auto max(8px, var(--sai-bottom)); inset-inline: calc(max(2.4vw, var(--sai-left)) + min(30vw, 16rem) + 12px) max(2.4vw, var(--sai-right)); }
   :global(.app-shell:has([data-testid="party-layer"]) .notification-stack .banner.notice) { display: none; }
+  /* With a song that plays elsewhere on the screen, a failure of this device's own player has no place there; it is back after leaving. */
+  :global(.app-shell:has([data-testid="party-now"]) .notification-stack .player-error) { display: none; }
   :global(.app-shell:has([data-testid="party-layer"]) .now-playing-view) { scrollbar-width: none; }
   :global(.app-shell:has([data-testid="party-layer"]) .now-playing-view::-webkit-scrollbar) { display: none; }
 </style>
