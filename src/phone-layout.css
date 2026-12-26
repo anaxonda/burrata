@@ -1452,3 +1452,18 @@ html:has(.app-shell.phone) { -webkit-text-size-adjust: 100%; text-size-adjust: 1
 .app-shell.phone.phone-small nav.tabs.section-switcher { padding-block: 0; }
 .app-shell.phone.phone-small nav.tabs.section-switcher > * { min-height: 36px !important; padding-block: 0; } /* !important: beats the 44px button rule */
 .app-shell.phone.phone-small .artist-page:has(> .one-row) { gap: 8px; padding-inline: 10px; }
+
+/* "Server not reachable": above the mini player and tab bar (the shared rule is in style.css). Now Playing has no tab
+   bar and no free row, so the strip stays away there. */
+.app-shell.phone > .server-offline-notice { bottom: calc(var(--phone-tabs-height) + var(--player-height, var(--phone-mini-height))); }
+.app-shell.phone.phone-np > .server-offline-notice { display: none; }
+.app-shell.phone.phone-np.server-offline > :is(main, .sidebar, .library-sidebar, .player-panel-host) { margin-bottom: 0; }
+.app-shell.phone.tabs-away:not(.phone-np) > .server-offline-notice { translate: 0 var(--tabs-shift); }
+html:not(.page-scroll) .app-shell.phone.server-offline.tabs-away:not(.phone-np) > main { margin-bottom: calc(var(--offline-height) - 56px); }
+html.page-scroll .app-shell.phone.server-offline:not(.phone-np) { padding-bottom: calc(var(--page-bottom) + var(--offline-height)); }
+html.page-scroll .app-shell.phone.server-offline > main { margin-bottom: 0; }
+/* Short landscape: the tab bar is a rail on the left; with the keyboard open there is no player either. */
+@media (orientation: landscape) and (max-height: PHONE_SHORT_MAX_HEIGHT) {
+  .app-shell.phone > .server-offline-notice { left: calc(64px + var(--sai-left)); bottom: var(--player-height, var(--phone-mini-height)); }
+  .app-shell.phone:not(.phone-np):has(main input:focus) > .server-offline-notice { left: 0; bottom: 0; }
+}

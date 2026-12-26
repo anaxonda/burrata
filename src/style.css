@@ -2933,3 +2933,18 @@ button.entity-link:focus-visible, a.entity-link:focus-visible { outline: 2px sol
    the equaliser icons in the list behind the full-screen Now Playing view are held as well. */
 html.page-hidden *, html.page-hidden *::before, html.page-hidden *::after { animation-play-state: paused !important; }
 .app-shell.np-open #main-content .playback-eq .eq-bar { animation-play-state: paused !important; }
+
+/* The "server not reachable" strip sits above the player (and, on phones, the tab bar). The page keeps that much
+   room free below itself, so the strip covers no header, field, row or button. */
+.app-shell.server-offline { --offline-height: 32px; }
+.server-offline-notice {
+  position: fixed; z-index: 60; left: 0; right: 0; bottom: var(--player-height, 84px);
+  height: var(--offline-height); box-sizing: border-box; display: flex; justify-content: center; align-items: center;
+  padding: 0 12px; font-size: 13px; white-space: nowrap;
+  background: var(--raised); color: var(--text); border-block: 1px solid var(--line);
+}
+/* A long host name is shortened; what is happening always stays readable. */
+.server-offline-notice > span:first-child { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.server-offline-notice > span:last-child { flex: none; }
+.app-shell.server-offline > :is(main, .sidebar, .library-sidebar, .player-panel-host:not(.fullscreen-panel)) { margin-bottom: var(--offline-height); }
+.app-shell.server-offline .notification-stack:not(.fullscreen) { margin-bottom: var(--offline-height); }
