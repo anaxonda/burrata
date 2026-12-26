@@ -1479,3 +1479,7 @@ html.page-scroll .app-shell.phone.server-offline > main { margin-bottom: 0; }
 .app-shell.phone .settings .tool-links a { display: inline-flex; align-items: center; min-height: 40px; }
 /* Track info: each track-detection switch row is one label; give it the same finger height. */
 .app-shell.phone .detected-tracks :is(.detection-toggle, .detection-queue-toggle, .detection-markers-toggle) { min-height: 40px; }
+/* The loading ring goes round the pause bars instead of through them. */
+.app-shell.phone footer.player .play-button-loading-ring { width: 36px; height: 36px; margin: -18px 0 0 -18px; }
+/* A message with buttons under its text (Undo, Add note): room above the text and below the buttons. */
+.app-shell.phone .notification-stack .banner:not(.player-error):has(> button:not(.notification-close)) { padding-block: 6px; }
