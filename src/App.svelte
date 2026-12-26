@@ -290,7 +290,7 @@ import { ObservedWaveformCache, prepareObservedWaveformBinding, type PreparedObs
   const guestCanStartParty = $derived(webDevice.active?.guest === true && webDevice.me?.kind === "guest"
     && webDevice.me.partyAvailable === true && webDevice.me.permissions?.canStartParty === true);
   const guestSearchesLibrary = $derived(!webDevice.me?.permissions?.libraryAccess && webDevice.allowed.library === "all");
-  import { miniProgress, playbarTier, playbarInline, phoneNowPlayingInline } from "./lib/playbar-layout";
+  import { miniProgressTransform, playbarTier, playbarInline, phoneNowPlayingInline } from "./lib/playbar-layout";
   import LoudnessSettings from "./LoudnessSettings.svelte";
   import LinkedDownloads from "./LinkedDownloads.svelte";
   import { DOWNLOAD_SOURCES, downloadLink, linkCall, preferredDestination, preferredSource as preferredLinkedSource, rememberDestination, rememberSource, type Destination, type DownloadSourceChoice } from "./lib/download-link.svelte";
@@ -14576,7 +14576,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
           {/if}
         </button>
     {/snippet}
-    <div class="mini-progress" aria-hidden="true"><span style:transform={`scaleX(${miniProgress(playerPosition, playerDuration) / 100})`}></span></div>
+    <div class="mini-progress" aria-hidden="true"><span style:transform={miniProgressTransform(playerPosition, playerDuration)}></span></div>
     <div class="now-playing">
       {#if phoneNowPlaying && phonePanel}
         <button class="np-return" aria-label="Return to Now Playing" onclick={() => selectPhonePanel(null)}

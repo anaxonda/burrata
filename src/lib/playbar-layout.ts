@@ -30,3 +30,12 @@ export function miniProgress(position: number, duration: number) {
   if (!Number.isFinite(position) || !Number.isFinite(duration) || duration <= 0) return 0;
   return Math.min(100, Math.max(0, position / duration * 100));
 }
+
+/** The mini bar's transform. It moves in whole device pixels, so a report that moves it less than one draws nothing;
+ * a CSS transition would be restarted by every report and redraw 60 times a second. The bar is at most as wide as the window. */
+export function miniProgressTransform(position: number, duration: number,
+  pixels = (globalThis.innerWidth || 0) * (globalThis.devicePixelRatio || 1)) {
+  const played = miniProgress(position, duration) / 100;
+  const steps = Math.max(1, Math.round(pixels) || 1000);
+  return `scaleX(${Math.round(played * steps) / steps})`;
+}
