@@ -443,15 +443,7 @@ impl Client {
             .unwrap_or_default()
             .trim()
             .to_ascii_lowercase();
-        if !(content_type.starts_with("audio/")
-            || matches!(
-                content_type.as_str(),
-                "application/octet-stream"
-                    | "binary/octet-stream"
-                    | "application/ogg"
-                    | "video/mp4"
-            ))
-        {
+        if !crate::jellyfin_client::is_audio_content_type(&content_type) {
             return Err("The Subsonic server did not return audio.".into());
         }
         Ok(response)
