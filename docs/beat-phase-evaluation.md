@@ -1017,8 +1017,9 @@ delayed method stays.
   other tempo.
 - Nothing is analysed unless a beat view of this stream is visible, it plays,
   and the setting is Balanced or Accurate. One analysis runs at a time, for at
-  most a third of the time. If one takes over 5 seconds its answer is dropped
-  and the next try is 120 seconds later. There is no rule for heat. Below the
+  most a third of the time, for every window length and across song changes.
+  If one takes over 5 seconds its answer is dropped and the next try is 120
+  seconds later. There is no rule for heat. Below the
   memory limit for the model there is only the light method.
 
 ### Gate
