@@ -7,6 +7,12 @@ describe("room for text and actions on small screens", () => {
   it("caps the heading of every sheet, so long credits under a short title leave room for the actions", () => {
     expect(read("PhoneSheet.svelte")).toMatch(/h2 \{[^}]*max-height: 40dvh; overflow: auto;/);
   });
+  it("gives sheets on the party guest page, which stands without the app shell, the same rules", () => {
+    const rules = [read("phone-layout.css"), read("PhoneSheet.svelte")].join("\n").split("\n").filter(line => line.includes(".phone-actions") && /\.phone \.phone-actions/.test(line));
+    expect(rules.length).toBeGreaterThan(10);
+    expect(rules.filter(line => !line.includes(":is(.app-shell, .party-guest).phone .phone-actions"))).toEqual([]);
+    expect(read("PartyGuest.svelte")).toContain('<main class="party-guest" class:phone={isPhone()}');
+  });
   it("lets the label of a sheet row wrap", () => {
     expect(read("PhoneSheet.svelte")).toMatch(/\.sheet-row > span:not\(\.sheet-chevron\)\) \{ min-width: 0; white-space: normal;/);
   });
