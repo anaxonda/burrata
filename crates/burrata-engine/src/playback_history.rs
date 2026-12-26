@@ -2,7 +2,10 @@ use burrata_core::models::Track;
 use burrata_providers::radio::{RadioStation, RadioTrackMetadata};
 use burrata_store::storage::{PlayStat, PlayStatsSource, Store};
 use chrono::{DateTime, Days, NaiveDate, SecondsFormat, Utc};
-use rusqlite::{params, params_from_iter, types::Value as SqlValue, Connection, OptionalExtension};
+use rusqlite::{
+    params, params_from_iter, types::Value as SqlValue, Connection, OptionalExtension, Transaction,
+    TransactionBehavior,
+};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
@@ -225,9 +228,21 @@ fn track_stats_complete(connection: &Connection) -> Result<bool, String> {
         .map_err(|e| e.to_string())
 }
 
+#[cfg(test)]
+thread_local! {
+    static BACKFILL_CURSOR_READ: std::cell::RefCell<Option<Box<dyn FnOnce()>>> = const { std::cell::RefCell::new(None) };
+}
+
 /// Adds the next `batch` plays and records how far it got, atomically. True once complete.
 fn backfill_track_stats(connection: &Connection, batch: usize) -> Result<bool, String> {
-    let state: Option<(Option<String>, bool)> = connection
+    if track_stats_complete(connection)? {
+        return Ok(true);
+    }
+    // The cursor is read under the write lock: another handle on this file must not
+    // summarize the same batch.
+    let transaction = Transaction::new_unchecked(connection, TransactionBehavior::Immediate)
+        .map_err(|e| e.to_string())?;
+    let state: Option<(Option<String>, bool)> = transaction
         .query_row(
             "SELECT done,complete FROM playback_track_stats_state WHERE id=1",
             [],
@@ -240,9 +255,10 @@ fn backfill_track_stats(connection: &Connection, batch: usize) -> Result<bool, S
         // A missing row is rebuilt at the next open.
         _ => return Ok(true),
     };
-    let transaction = connection
-        .unchecked_transaction()
-        .map_err(|e| e.to_string())?;
+    #[cfg(test)]
+    if let Some(interrupt) = BACKFILL_CURSOR_READ.take() {
+        interrupt();
+    }
     // Every session id sorts at or after ''.
     let (after, from) = match done {
         Some(done) => (">", done),
@@ -365,6 +381,9 @@ impl PlaybackHistory {
                track_json TEXT NOT NULL,
                chapter_json TEXT
              );
+             CREATE TABLE IF NOT EXISTS playback_history_deletions (
+               session_id TEXT PRIMARY KEY NOT NULL
+             ) WITHOUT ROWID;
              CREATE INDEX IF NOT EXISTS playback_history_played_at ON playback_history(played_at DESC);
              CREATE INDEX IF NOT EXISTS playback_history_track_id ON playback_history(json_extract(track_json,'$.id'),played_at DESC);",
         ).map_err(|e| e.to_string())?;
@@ -516,6 +535,39 @@ impl PlaybackHistory {
             .map_err(|e| e.to_string())
     }
 
+    /// Whether the owner deleted or cleared this play here, on this history file.
+    fn deletion_recorded(&self, session_id: &str) -> Result<bool, String> {
+        self.lock_connection()?
+            .query_row(
+                "SELECT EXISTS(SELECT 1 FROM playback_history_deletions WHERE session_id=?1)",
+                [session_id],
+                |row| row.get(0),
+            )
+            .map_err(|e| e.to_string())
+    }
+
+    /// Delete the plays `filter` selects and record that the owner did.
+    fn delete_recorded(&self, filter: &str, session_id: Option<&str>) -> Result<usize, String> {
+        let connection = self.lock_connection()?;
+        let transaction = connection
+            .unchecked_transaction()
+            .map_err(|e| e.to_string())?;
+        transaction
+            .execute(
+                &format!("INSERT OR IGNORE INTO playback_history_deletions SELECT session_id FROM playback_history{filter}"),
+                params_from_iter(session_id),
+            )
+            .map_err(|e| e.to_string())?;
+        let removed = transaction
+            .execute(
+                &format!("DELETE FROM playback_history{filter}"),
+                params_from_iter(session_id),
+            )
+            .map_err(|e| e.to_string())?;
+        transaction.commit().map_err(|e| e.to_string())?;
+        Ok(removed)
+    }
+
     /// Insert or remove one synced play. Existing sessions are left as they are.
     pub fn sync_apply(
         &self,
@@ -523,16 +575,27 @@ impl PlaybackHistory {
         deleted: bool,
         payload: &Value,
     ) -> Result<(), String> {
-        let connection = self.lock_connection()?;
         if deleted {
-            connection
-                .execute(
-                    "DELETE FROM playback_history WHERE session_id = ?1",
-                    [session_id],
-                )
-                .map_err(|e| e.to_string())?;
+            // Only a deletion the owner made removes a play (see `explicit_deletion`). The
+            // row may be gone already: still record it, so that a Merge leaves it out.
+            if *payload == burrata_store::storage::device_sync::explicit_deletion() {
+                let connection = self.lock_connection()?;
+                connection
+                    .execute(
+                        "INSERT OR IGNORE INTO playback_history_deletions VALUES(?1)",
+                        [session_id],
+                    )
+                    .map_err(|e| e.to_string())?;
+                connection
+                    .execute(
+                        "DELETE FROM playback_history WHERE session_id = ?1",
+                        [session_id],
+                    )
+                    .map_err(|e| e.to_string())?;
+            }
             return Ok(());
         }
+        let connection = self.lock_connection()?;
         // Not applied: reporting success would make the next collection read the
         // missing play as a deletion and send it to every device.
         if !payload["track"].is_object() {
@@ -1133,20 +1196,11 @@ impl PlaybackHistory {
     /// Delete one recorded play by its session id. Returns whether a row existed,
     /// so repeating a removal is harmless.
     pub fn remove_entry(&self, session_id: &str) -> Result<bool, String> {
-        let removed = self
-            .lock_connection()?
-            .execute(
-                "DELETE FROM playback_history WHERE session_id = ?1",
-                [session_id],
-            )
-            .map_err(|e| e.to_string())?;
-        Ok(removed > 0)
+        Ok(self.delete_recorded(" WHERE session_id = ?1", Some(session_id))? > 0)
     }
 
     pub fn clear(&self) -> Result<(), String> {
-        self.lock_connection()?
-            .execute("DELETE FROM playback_history", [])
-            .map_err(|e| e.to_string())?;
+        self.delete_recorded("", None)?;
         Ok(())
     }
 
@@ -2687,6 +2741,9 @@ impl burrata_store::storage::device_sync::SyncDomain for HistorySync {
     }
     fn revision(&self) -> Option<(u64, i64)> {
         self.0.mirror_revision().ok()
+    }
+    fn deletion_recorded(&self, key: &str) -> Result<Option<bool>, String> {
+        self.0.deletion_recorded(key).map(Some)
     }
     fn apply(&self, key: &str, deleted: bool, payload: &Value) -> Result<(), String> {
         self.0.sync_apply(key, deleted, payload)

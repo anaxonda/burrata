@@ -563,6 +563,9 @@ const MERGE_KEPT_PREFERENCES: &[&str] = &[
     "sidebarLayout.v1",
     "radioStations.v1",
     "remotePlaylists.v1",
+    // Not in an archive, but this device's: its name, and which backups it already merged.
+    "deviceName",
+    "backupRestore.appliedSnapshots.v1",
 ];
 
 // Durable, user-authored settings. Unknown settings are excluded by design.
@@ -4196,9 +4199,8 @@ fn merge_history(
             "chapter_json",
         ],
     )?;
-    // Deleting a play is permanent on every synced device. One that was deleted here but not yet recorded for
-    // the others is a shared play missing from this history, provided the history still holds shared plays: a
-    // lost history file looks the same otherwise, and that is what a backup is for.
+    // Deleting a play is permanent on every synced device. Only a recorded deletion counts, here or in the
+    // change log: a play that is merely missing was lost, and that is what a backup is for.
     let present = tx
         .prepare("SELECT session_id FROM playback_history")
         .map_err(err)?
@@ -4206,26 +4208,22 @@ fn merge_history(
         .map_err(err)?
         .collect::<rusqlite::Result<HashSet<_>>>()
         .map_err(err)?;
-    let mut continuous = false;
-    for session in &present {
-        if shared_play(session)? == Some(false) {
-            continuous = true;
-            break;
-        }
-    }
+    let deleted_here = if table_exists(&tx, "playback_history_deletions")? {
+        tx.prepare("SELECT session_id FROM playback_history_deletions")
+            .map_err(err)?
+            .query_map([], |row| row.get::<_, String>(0))
+            .map_err(err)?
+            .collect::<rusqlite::Result<HashSet<_>>>()
+            .map_err(err)?
+    } else {
+        HashSet::new()
+    };
     let mut deleted = 0usize;
     for row in rows {
         if let Some(session) = text(&row, "session_id").filter(|id| !present.contains(*id)) {
-            match shared_play(session)? {
-                Some(true) => {
-                    deleted += 1;
-                    continue;
-                }
-                Some(false) if continuous => {
-                    deleted += 1;
-                    continue;
-                }
-                _ => {}
+            if deleted_here.contains(session) || shared_play(session)? == Some(true) {
+                deleted += 1;
+                continue;
             }
         }
         let track = parse_bounded_json(
