@@ -48,6 +48,48 @@ impl OpenedFormat {
     pub fn lossless(&self) -> bool {
         is_lossless(&self.codec)
     }
+    /// Certainly lossy; an unknown codec is not.
+    pub(crate) fn lossy(&self) -> bool {
+        matches!(
+            CodecFamily::from_codec(&self.codec),
+            CodecFamily::Opus | CodecFamily::Vorbis | CodecFamily::Aac | CodecFamily::Mp3
+        ) || matches!(self.codec.as_str(), "ac3" | "eac3")
+    }
+}
+
+/// Playbacks that may only start when the decoder finds a lossless format ("Skip lower quality"),
+/// by generation: the current song and the prepared next one.
+#[derive(Default)]
+pub(crate) struct LosslessOnly(Mutex<Vec<u64>>);
+
+impl LosslessOnly {
+    pub(crate) fn set(&self, generation: u64, required: bool) {
+        let mut generations = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        generations.retain(|other| *other != generation);
+        if required {
+            if generations.len() >= 4 {
+                generations.remove(0);
+            }
+            generations.push(generation);
+        }
+    }
+    pub(crate) fn applies(&self, generation: u64) -> bool {
+        self.0
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .contains(&generation)
+    }
+}
+
+/// The source says it is lossless.
+pub(crate) fn promised_lossless(quality: &Value) -> bool {
+    quality["lossless"].as_bool() == Some(true)
+        || quality["codec"]
+            .as_str()
+            .is_some_and(|codec| CodecFamily::from_codec(codec) == CodecFamily::Lossless)
+        || quality["quality"]
+            .as_str()
+            .is_some_and(|value| value.to_ascii_lowercase().contains("lossless"))
 }
 
 fn is_lossless(codec: &str) -> bool {
@@ -108,13 +150,7 @@ pub(crate) fn apply(
 
     let lossless = opened.lossless();
     let claimed_codec = quality["codec"].as_str().map(str::to_owned);
-    let promised_lossless = quality["lossless"].as_bool() == Some(true)
-        || claimed_codec
-            .as_deref()
-            .is_some_and(|codec| CodecFamily::from_codec(codec) == CodecFamily::Lossless)
-        || quality["quality"]
-            .as_str()
-            .is_some_and(|value| value.to_ascii_lowercase().contains("lossless"));
+    let promised_lossless = promised_lossless(quality);
     // The source's spelling of the same codec (`mp4a.40.2`) is kept: other code compares it.
     let confirmed = claimed_codec
         .as_deref()

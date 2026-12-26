@@ -885,8 +885,20 @@ pub struct DecoderSession {
     // A queued decoder may fail before its occurrence becomes active. The
     // output worker, never the mixer callback, delivers this retained failure.
     retained_failure: std::sync::Mutex<Option<String>>,
+    /// See `opened_format::LosslessOnly`.
+    lossless_only: AtomicBool,
 }
 impl DecoderSession {
+    /// Why this playback may not start with what the decoder opened.
+    fn refused_format(&self, opened: Option<&OpenedFormat>) -> Option<String> {
+        if !self.lossless_only.load(Ordering::Acquire) {
+            return None;
+        }
+        opened
+            .filter(|format| format.lossy())
+            .map(|format| burrata_providers::playback_sources::lower_quality_refusal(&format.codec))
+    }
+
     fn schedule_ahead(&self, start: Option<Box<dyn FnOnce() + Send>>) {
         let ready = self
             .ahead_activation
@@ -2577,6 +2589,9 @@ fn start_playback_with_reserve_policy_and_gain(
     let source_channels = Arc::new(std::sync::atomic::AtomicU32::new(output_channels as u32));
     let cancel = Arc::new(AtomicBool::new(false));
     decoder_session.bind(&cancel);
+    decoder_session
+        .lossless_only
+        .store(tap.lossless_only.applies(generation), Ordering::Release);
     let worker_session = decoder_session.clone();
     let (activation_tx, activation_rx) = std_mpsc::channel();
     let buffering = Arc::new(AtomicBool::new(false));
@@ -2855,6 +2870,9 @@ fn append_source(
         .lock()
         .unwrap_or_else(|e| e.into_inner()) = ahead;
     decoder_session.bind(&cancel);
+    decoder_session
+        .lossless_only
+        .store(tap.lossless_only.applies(generation), Ordering::Release);
     let worker_session = decoder_session.clone();
     let queue_source = source.clone();
     let failed = decode_failed.clone();
@@ -4205,6 +4223,10 @@ pub fn decode_with_session_and_diagnostics(
     let duration = decoder.total_duration().map(|v| v.as_secs_f64());
     // Always finished, so the bytes kept while opening are freed.
     let opened = head.and_then(|(head, byte_len)| head.finish(byte_len, duration));
+    if let Some(refusal) = session.refused_format(opened.as_ref()) {
+        *cached = None;
+        return Err(refusal);
+    }
     if let Some(diagnostics_out) = diagnostics_out.as_ref() {
         let decoder_kind = match decoder {
             NativeDecoder::Rodio(_) => "rodio",
@@ -5013,6 +5035,31 @@ fn prepare_ffmpeg_fallback_diagnostics(
     diagnostics.bytes_received = 0;
 }
 
+/// The same check for FFmpeg, once its first samples are there. It describes its input before that, but another
+/// thread reads the description.
+fn refused_ffmpeg_format(
+    session: &DecoderSession,
+    diagnostics_out: Option<&Arc<std::sync::Mutex<Option<DecoderDiagnostics>>>>,
+    cancelled: &AtomicBool,
+) -> Option<String> {
+    if !session.lossless_only.load(Ordering::Acquire) {
+        return None;
+    }
+    let diagnostics_out = diagnostics_out?;
+    let deadline = Instant::now() + Duration::from_millis(500);
+    loop {
+        let opened = diagnostics_out
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .as_ref()
+            .and_then(|diagnostics| diagnostics.opened.clone());
+        if opened.is_some() || cancelled.load(Ordering::Relaxed) || Instant::now() >= deadline {
+            return session.refused_format(opened.as_ref());
+        }
+        thread::sleep(Duration::from_millis(5));
+    }
+}
+
 fn decode_ffmpeg_with_diagnostics(
     source: AudioSource,
     position: f64,
@@ -5259,6 +5306,7 @@ fn decode_ffmpeg_with_diagnostics(
     let mut bytes = [0u8; 16 * 1024];
     let mut carry = Vec::<u8>::new();
     let mut block = Vec::with_capacity(4096);
+    let mut format_checked = false;
     loop {
         if cancelled.load(Ordering::Relaxed) {
             if let Ok(mut child) = child.lock() {
@@ -5280,6 +5328,20 @@ fn decode_ffmpeg_with_diagnostics(
                 return Err(format!("could not read ffmpeg audio: {error}"));
             }
         };
+        if !std::mem::replace(&mut format_checked, true) {
+            if let Some(refusal) =
+                refused_ffmpeg_format(session, diagnostics_out.as_ref(), &cancelled)
+            {
+                if let Ok(mut child) = child.lock() {
+                    let _ = child.kill();
+                }
+                watcher_done.store(true, Ordering::Relaxed);
+                if let Some(watcher) = watcher {
+                    let _ = watcher.join();
+                }
+                return Err(refusal);
+            }
+        }
         carry.extend_from_slice(&bytes[..count]);
         let aligned = carry.len() / 4 * 4;
         for sample_bytes in carry[..aligned].chunks_exact(4) {

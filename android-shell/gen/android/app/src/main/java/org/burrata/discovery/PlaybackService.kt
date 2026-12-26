@@ -61,6 +61,7 @@ class PlaybackService : Service() {
   private var started = false
   private var lastActive = System.currentTimeMillis()
   private val wakeLease = WakeLease(LOADING_WAKE_MS)
+  private val gate = PlaybackGate(LOADING_GIVE_UP_MS)
   private var lastSessionState: Pair<Int, Long>? = null
   private var busy = false
   @Volatile private var foregroundTypes = 0
@@ -227,7 +228,15 @@ class PlaybackService : Service() {
     val status = snap.optString("status")
     val trackId = snap.optString("trackId", "")
     lastEntryId = snap.optString("entryId", "").ifEmpty { null }
-    val playing = PlaybackIntent.wanted(status, snap.optBoolean("playWhenReady", false))
+    val wanted = PlaybackIntent.wanted(status, snap.optBoolean("playWhenReady", false))
+    // The clock also counts sleep, so a doze does not extend the loading time.
+    val playing = gate.allows(wanted, status, android.os.SystemClock.elapsedRealtime()) { requestFocus(); hasFocus }
+    if (wanted && !playing) {
+      // No audio focus, or loading that never ends: a pause, which the user can resume. The next poll sees it.
+      try {
+        if (call("playback_command", JSONObject().put("command", JSONObject().put("action", "pause"))) != null) gate.reset()
+      } catch (_: Exception) {}
+    }
     paused = !playing
     hasTrack = track != null
     title = track?.optString("title", "") ?: ""
@@ -276,7 +285,6 @@ class PlaybackService : Service() {
       lastSessionState = sessionState
     }
     if (playing) {
-      requestFocus()
       // Lease only, see [WakeLease]. The clock also counts sleep, so a doze does not extend the loading time.
       if (wakeLease.renew(true, status, positionMs, android.os.SystemClock.elapsedRealtime())) wakeLock?.acquire(WAKE_LEASE_MS)
     } else {
@@ -405,6 +413,7 @@ class PlaybackService : Service() {
     const val NOTIFICATION_ID = 7438
     const val WAKE_LEASE_MS = 2 * 60 * 1000L
     const val LOADING_WAKE_MS = 3 * 60 * 1000L
+    const val LOADING_GIVE_UP_MS = 10 * 60 * 1000L
     const val ACTION_PLAY_PAUSE = "org.burrata.discovery.PLAY_PAUSE"
     const val ACTION_NEXT = "org.burrata.discovery.NEXT"
     const val ACTION_PREVIOUS = "org.burrata.discovery.PREVIOUS"

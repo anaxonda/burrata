@@ -2056,11 +2056,8 @@ fn refuse_lower_quality(
     resolved: &ResolvedSource,
     target: burrata_core::audio_quality::QualityTarget,
 ) -> Result<(), String> {
-    use burrata_core::{audio_format_rank::CodecFamily, audio_quality::QualityFallback};
-    let online = resolved.station.is_none()
-        && resolved.origin != ResolvedSourceOrigin::MediaServer
-        && resolved.source.is_http();
-    if !online || target.fallback != QualityFallback::Skip || !target.wants_lossless() {
+    use burrata_core::audio_format_rank::CodecFamily;
+    if !skips_lower_quality(resolved, target) {
         return Ok(());
     }
     let quality = &resolved.quality;
@@ -2072,10 +2069,34 @@ fn refuse_lower_quality(
     {
         return Ok(());
     }
-    Err(format!(
-        "Lossless is not available from any source, and Audio quality is set to skip lower quality (best found: {})",
+    Err(lower_quality_refusal(codec))
+}
+
+/// An online source that must be lossless. The owner's files, media servers and radio always play.
+pub fn skips_lower_quality(
+    resolved: &ResolvedSource,
+    target: burrata_core::audio_quality::QualityTarget,
+) -> bool {
+    resolved.station.is_none()
+        && resolved.origin != ResolvedSourceOrigin::MediaServer
+        && resolved.source.is_http()
+        && target.fallback == burrata_core::audio_quality::QualityFallback::Skip
+        && target.wants_lossless()
+}
+
+const LOWER_QUALITY_REFUSED: &str =
+    "Lossless is not available from any source, and Audio quality is set to skip lower quality";
+
+pub fn lower_quality_refusal(codec: &str) -> String {
+    format!(
+        "{LOWER_QUALITY_REFUSED} (best found: {})",
         codec.to_ascii_uppercase()
-    ))
+    )
+}
+
+/// The refusal inside a decoder's error text.
+pub fn find_lower_quality_refusal(message: &str) -> Option<&str> {
+    message.find(LOWER_QUALITY_REFUSED).map(|at| &message[at..])
 }
 
 async fn resolve_with_trace_context_excluding_until_attempt_limit_with_handoff(

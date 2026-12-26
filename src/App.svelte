@@ -1558,6 +1558,8 @@ import { radioMarking } from "./lib/radio-marking.svelte";
   const beatOnRadio = $derived.by(() => Boolean(liveRadioPlayback || playingRadioStation));
   const beatLiveKey = $derived.by(() => beatOnRadio
     ? JSON.stringify([beatSongKey, nativeSnapshot?.generation ?? null, radioSessionId, radioOccurrenceId, radioBeatEpoch]) : beatSongKey);
+  /** This listening only: taps from another place in the queue, or from before a seek, do not belong together. */
+  const tapOwner = $derived.by(() => JSON.stringify([beatLiveKey, lyricsClockIdentity]));
   /** `bpm`: the uncorrected tempo it was last applied to. */
   let liveBeatFix: { key: string; fix: LiveFix; bpm: number; model: boolean } | null = null;
   let npFixedLock = $state.raw<{ key: string; estimate: LiveBpmEstimate; atMs: number } | null>(null);
@@ -1600,7 +1602,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
     const raw = npBeatGrid.origin ? parseBeatGrid(npBeatGrid.raw?.provenance)?.bpm : npLocked?.estimate.bpm;
     return shown && raw && Math.abs(shown / raw - 1) > 0.2 ? shown : null;
   });
-  type TapSession = { mode: "beat" | "clicks"; count: number; waiting: boolean; error: string; /** The song being tapped to (null: clicks). */ song: string | null };
+  type TapSession = { mode: "beat" | "clicks"; count: number; waiting: boolean; error: string; /** `tapOwner` of the song being tapped to (null: clicks). */ song: string | null };
   let tapSession = $state<TapSession | null>(null);
   let tapTimes: number[] = [], tapStopClicks: (() => void) | null = null, tapResume = false, tapFirstAt = 0, tapDeviceKey = "", tapRun = 0;
   let tapUndo = $state.raw<(() => Promise<void>) | null>(null);
@@ -1627,7 +1629,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
     endTap(); outputDelayPending = pending;
   }
   async function finishSongTaps(session: TapSession) {
-    if (session.song !== beatLiveKey) { tapSongChanged(); return; }
+    if (session.song !== tapOwner) { tapSongChanged(); return; }
     const beats = tapBeats(), key = beatSongKey;
     const fit = fitTaps(tapTimes, visualDelayMs);
     const decision = fit.ok && beats ? decideCorrection(beats.shown, beats.raw, fit.correction) : null;
@@ -1678,7 +1680,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
     await undo?.();
   }
   $effect(() => {
-    if (tapSession?.mode !== "beat" || tapSession.song === beatLiveKey) return;
+    if (tapSession?.mode !== "beat" || tapSession.song === tapOwner) return;
     untrack(tapSongChanged);
   });
   function onTapPressed() {
@@ -1695,8 +1697,8 @@ import { radioMarking } from "./lib/radio-marking.svelte";
     // Inside the click, so the browser lets the clicks sound later.
     void webAudioContext()?.resume().catch(() => {});
     outputDelayError = ""; outputDelayPending = null;
-    const song = beatLiveKey;
-    if (!(await refreshOutputDelay(true)) || song !== beatLiveKey) return;
+    const song = tapOwner;
+    if (!(await refreshOutputDelay(true)) || song !== tapOwner) return;
     // Always along with the playing song. Without a known delay the correction may contain some of it, so it is not saved then.
     tapRun++; tapTimes = []; tapResume = false;
     tapSession = { mode: "beat", count: 0, waiting: false, error: "", song };
@@ -1710,7 +1712,8 @@ import { radioMarking } from "./lib/radio-marking.svelte";
     const run = ++tapRun;
     // Music that is still loading would start in the middle of the clicks.
     if (!paused || playbackLoading) {
-      tapResume = true;
+      // A Play still looking up its song is dropped, so there is nothing of it to resume.
+      tapResume = !paused || nativePlaybackStatus === "resolving" || nativePlaybackStatus === "buffering";
       if (!(await nativeCommand({ action: "pause" }))) {
         if (run === tapRun) { tapResume = false; outputDelayError = "Could not pause the music — try again"; }
         return;
@@ -2959,7 +2962,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
       const current=track.id===playingTrack?.id && Boolean(preview?.canSeek);
       await call("open_in_mpv",{source,startSeconds:current?(localSource?playerPosition:position):localSource?null:track.playbackRange?.startTime??null,endSeconds:localSource?null:track.playbackRange?.endTime??null,video:true});
       if(resolvingPlayback)await closePreview();
-      else await nativeBridge.command({action:"pause"});
+      else { claimPlayback(); await nativeBridge.command({action:"pause"}); }
 
       paused=true;bufferingAudio=false;
       setNotice("Opened in mpv");
@@ -3064,7 +3067,9 @@ import { radioMarking } from "./lib/radio-marking.svelte";
         ((nativePlaybackStatus!=="ended"||!nativeNaturalQueueEnd))||
         generation!==nativePlaybackGeneration||runGeneration!==playbackRunGeneration||queueGeneration!==playbackQueueGeneration||queueKey!==radioQueueKey)return false;
       if(queueTotal>queueTracks.length){
+        const intent=playbackIntent;
         await nativeCommand({action:"queue",tracks:more,mode:"append"});
+        if(intent!==playbackIntent)return false;
         await nativeCommand({action:"next"});
       }else{
         const index=queueTracks.length,list=[...queueTracks,...more];
@@ -3951,16 +3956,28 @@ import { radioMarking } from "./lib/radio-marking.svelte";
   // A radio-identified song has no catalog credits; the shared service step resolves it to its catalog recording
   // before it is queued or played (cached per song, so repeated taps are instant).
   const withCatalogRadioSongs = createRadioSongResolver(track => call<{ status: string; track?: Track }>("resolve_radio_song", { track }));
+  /** Whose turn it is: a Play still looking up its radio song is dropped by any later transport command. */
+  let playbackIntent = 0, dropWaitingPlay: (() => void) | null = null;
+  function claimPlayback() {
+    dropWaitingPlay?.(); dropWaitingPlay = null;
+    return ++playbackIntent;
+  }
   async function nativeCommand(command: Parameters<NativePlaybackBridge["command"]>[0]) {
-    if ((command.action === "play" || command.action === "queue") && Array.isArray((command as { tracks?: Track[] }).tracks)) {
-      command = { ...command, tracks: await withCatalogRadioSongs((command as { tracks: Track[] }).tracks, command.action === "play" ? command.index : 0) } as typeof command;
-    }
     const restoresReplacement = command.action === "restore_queue" && nativeSnapshot?.queueUndo?.token === command.token
       && Boolean(nativeSnapshot?.queueUndo?.droppedCount);
-    if (["play", "select", "pause", "resume", "stop", "next", "previous", "seek", "restore"].includes(command.action)
+    const claims = ["play", "select", "pause", "resume", "stop", "next", "previous", "restore"].includes(command.action)
       || restoresReplacement
-      || (command.action === "queue" && command.mode === "replace")) {
-      cancelPendingArtistPlayback();
+      || (command.action === "queue" && command.mode === "replace");
+    if (claims || command.action === "seek") cancelPendingArtistPlayback();
+    const intent = claims ? claimPlayback() : playbackIntent;
+    if (command.action === "play" && Array.isArray(command.tracks)) {
+      // Only the chosen song is waited for. The engine looks up the later ones itself when it prepares them.
+      const dropped = new Promise<null>(done => { dropWaitingPlay = () => done(null); });
+      const tracks = await Promise.race([withCatalogRadioSongs(command.tracks, command.index, false), dropped]);
+      if (!tracks || intent !== playbackIntent) return false;
+      command = { ...command, tracks };
+    } else if (command.action === "queue" && command.mode !== "replace" && Array.isArray(command.tracks)) {
+      command = { ...command, tracks: await withCatalogRadioSongs(command.tracks) };
     }
     try {
       await nativeBridge.command(command);
@@ -9983,6 +10000,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
     const deadline = Date.now() + Math.max(250, Math.min(request.deadlineMs, 7_500));
     const wait = (ms: number) => new Promise(resolve => setTimeout(resolve, ms));
 
+      claimPlayback();
       await nativeBridge.command({ action: "pause" });
       let previous: { position: number; revision: number | undefined; entryIds: string[] } | null = null;
       while (Date.now() < deadline) {
@@ -10648,6 +10666,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
       await nativeCommand({action: nativeSnapshot?.status === "paused" ? "resume" : "pause"});
       return;
     }
+    claimPlayback();
     await run(() => nativeBridge.command({action:"play",tracks:[track],index:0,candidate,candidateOnly:true,...playbackOperationTrace()}));
   }
   async function closePreview(preserveQueuedOwner=false) {

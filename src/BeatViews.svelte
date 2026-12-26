@@ -7,7 +7,7 @@
   import { LivePhaseClock } from "./lib/tempo-lock";
   import { onMount, untrack } from "svelte";
   import type { Track, LiveBpmEstimate } from "./lib/types";
-  import { BeatHandover } from "./lib/beat-handover";
+  import { BeatHandover, beatOwner } from "./lib/beat-handover";
   import { PULSE_ATTACK_MS, beatEnvelope, effectiveStrength, liveBeatFrom, phraseSwell, PositionClock, pulseWeight, resolveBeatModel, shouldPulse } from "./lib/beat-source";
   import { cometAlpha, COMET_TAIL_DEG, ringPoint } from "./lib/beat-ring-geometry";
   import { pulseLimits, type BeatStrength } from "./lib/np-appearance";
@@ -31,6 +31,7 @@
   const pulsePhase = $derived.by(() => { void phaseOwner; return new LivePhaseClock(); });
   // The pulse reads slightly ahead, so it changes source on its own.
   const pulseHandover = new BeatHandover();
+  const handoverOwner = $derived(beatOwner(track.id, playbackIdentity));
   const model = $derived(resolveBeatModel({ provenance: track.provenance, live: liveBeatFrom(live, liveAtMs, 4, true) }));
   const anyOn = $derived(Boolean(model) && !reducedMotion && (pulse !== "off" || ring !== "off"));
   const running = $derived(anyOn && playing && !pageHidden);
@@ -103,13 +104,13 @@
     const dt = lastTick ? Math.min(100, now - lastTick) : 16; lastTick = now;
     const fixed = freeze();
     const pos = fixed ?? clock.at(presentation);
-    const src = handover.at(model, track.id, { positionSec: pos, nowMs: now }, latencyMs, phaseClock);
+    const src = handover.at(model, handoverOwner, { positionSec: pos, nowMs: now }, latencyMs, phaseClock);
     const settled = fixed != null || !running;
     // Pulse: soft scale of the cover plus a halo around it.
     if (showPulse) {
       // The attack belongs to the upcoming beat (including its accent).
       const pulseSource = fixed == null && running
-        ? pulseHandover.at(model, track.id, { positionSec: pos + PULSE_ATTACK_MS / 1000, nowMs: presentation + PULSE_ATTACK_MS }, latencyMs, pulsePhase)
+        ? pulseHandover.at(model, handoverOwner, { positionSec: pos + PULSE_ATTACK_MS / 1000, nowMs: presentation + PULSE_ATTACK_MS }, latencyMs, pulsePhase)
         : src;
       const ps = effectiveStrength(pulse, pulseSource.confidence);
       const env = settled && fixed == null ? 0 : ps !== "off" && shouldPulse(pulseSource, ps) ? beatEnvelope(pulseSource.msSinceBeat, pulseSource.periodMs) * pulseWeight(pulseSource.downbeat) : 0;

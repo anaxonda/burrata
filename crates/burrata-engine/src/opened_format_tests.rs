@@ -44,13 +44,28 @@ fn generate(directory: &std::path::Path, fixture: &Fixture) -> AudioSource {
 
 /// Decode to a 48 kHz mono device, so a source value can not be the output's.
 fn open(source: AudioSource, force_ffmpeg: bool) -> DecoderDiagnostics {
+    let (result, samples, diagnostics) = decode(source, force_ffmpeg, false);
+    result.expect("fixture decodes");
+    assert!(samples > 40_000);
+    diagnostics.unwrap()
+}
+
+/// The decoder's result, how many samples it handed out, and what it says it opened.
+fn decode(
+    source: AudioSource,
+    force_ffmpeg: bool,
+    lossless_only: bool,
+) -> (Result<(), String>, usize, Option<DecoderDiagnostics>) {
     let (tx, rx) = std_mpsc::sync_channel(4096);
     let out = Arc::new(std::sync::Mutex::new(None));
     let (rate, channels) = (Arc::new(AtomicU32::new(0)), Arc::new(AtomicU32::new(0)));
     let duration = Arc::new(AtomicU64::new(f64::NAN.to_bits()));
     let cancelled = Arc::new(AtomicBool::new(false));
     let session = Arc::new(DecoderSession::default());
-    if force_ffmpeg {
+    session
+        .lossless_only
+        .store(lossless_only, Ordering::Release);
+    let result = if force_ffmpeg {
         prepare_ffmpeg_fallback_diagnostics(Some(&out), &source, 48_000, 1, None);
         decode_ffmpeg_with_diagnostics(
             source,
@@ -83,11 +98,10 @@ fn open(source: AudioSource, force_ffmpeg: bool) -> DecoderDiagnostics {
             cancelled,
             session,
         )
-    }
-    .expect("fixture decodes");
-    assert!(rx.into_iter().flatten().count() > 40_000);
-    let diagnostics = out.lock().unwrap().clone().unwrap();
-    diagnostics
+    };
+    let samples = rx.into_iter().flatten().count();
+    let diagnostics = out.lock().unwrap().clone();
+    (result, samples, diagnostics)
 }
 
 fn quality(mut claims: serde_json::Value, opened: &DecoderDiagnostics) -> serde_json::Value {
@@ -296,4 +310,45 @@ fn ffmpeg_information_lines_never_reach_the_failure_text() {
             (Some(48_000), Some(6))
         );
     }
+}
+
+#[test]
+fn skip_lower_quality_refuses_what_the_decoder_finds_before_any_sound() {
+    let directory = tempfile::tempdir().unwrap();
+    for (fixture, lossy) in [(FLAC_16, false), (AAC, true), (MP3, true)] {
+        let source = generate(directory.path(), &fixture);
+        for force_ffmpeg in [false, true] {
+            let case = format!("{} ffmpeg={force_ffmpeg}", fixture.0);
+            let (result, samples, _) = decode(source.clone(), force_ffmpeg, true);
+            if lossy {
+                let error = result.expect_err(&case);
+                assert!(
+                    burrata_providers::playback_sources::find_lower_quality_refusal(&error)
+                        .is_some(),
+                    "{case}: {error}"
+                );
+                assert_eq!(samples, 0, "{case}");
+            } else {
+                assert!(result.is_ok() && samples > 40_000, "{case}: {result:?}");
+            }
+            // Lower quality allowed, or not an automatic online source.
+            let (result, samples, _) = decode(source.clone(), force_ffmpeg, false);
+            assert!(result.is_ok() && samples > 40_000, "{case}: {result:?}");
+        }
+    }
+}
+
+#[test]
+fn the_lossless_requirement_belongs_to_one_playback_until_it_is_heard() {
+    let required = crate::opened_format::LosslessOnly::default();
+    required.set(1, true);
+    required.set(2, true);
+    required.set(3, false);
+    assert!(required.applies(1) && required.applies(2) && !required.applies(3));
+    required.set(1, false);
+    assert!(!required.applies(1) && required.applies(2));
+    for generation in 10..100 {
+        required.set(generation, true);
+    }
+    assert!(!required.applies(2) && required.applies(99));
 }

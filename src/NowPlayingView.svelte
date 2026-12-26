@@ -31,7 +31,7 @@
   import { fullscreenArtworkUpgradeCandidates, verifiedReleaseCoverUrls } from "./lib/fullscreen-artwork";
   import type { ArtistProfile, ArtistRef } from "./lib/artist-types";
   import { recordPlayState, driftSeconds, type BackgroundMovement } from "./lib/np-appearance";
-  import { BeatHandover } from "./lib/beat-handover";
+  import { BeatHandover, beatOwner } from "./lib/beat-handover";
   import { effectiveStrength, liveBeatFrom, PositionClock, resolveBeatModel } from "./lib/beat-source";
   import { LivePhaseClock } from "./lib/tempo-lock";
   import { correctSpin, spinTarget, stepsPerTurn, SPIN_UPDATE_MS, type SpinLock, type SpinState } from "./lib/spin-lock";
@@ -201,6 +201,7 @@
   const liveOwner = $derived(JSON.stringify([beatTrack.id, beat?.live?.generation, beat?.live?.seekSerial]));
   const phaseClock = $derived.by(() => { void liveOwner; return new LivePhaseClock(); });
   const beatHandover = new BeatHandover();
+  const handoverOwner = $derived(beatOwner(beatTrack.id, playbackIdentity));
   const spinModel = $derived(spinLock && beat && artworkStyle === "record" ? resolveBeatModel({ provenance: beatTrack.provenance, live: liveBeatFrom(beat.live, beat.liveAtMs, 4, true) }) : null);
   const spinClock = new PositionClock();
   $effect(() => { spinClock.update(absolutePosition, sample?.at ?? performance.now(), playing, sample, playbackIdentity); });
@@ -224,7 +225,7 @@
       const driven = beat.pulse !== "off" || beat.ring !== "off";
       const shared = phaseClock;
       const reader = { at: (songMs: number, anchorMs: number, bpm: number) => (driven ? shared.peek(songMs) : null) ?? shared.at(songMs, anchorMs, bpm) } as LivePhaseClock;
-      const src = beatHandover.at(model, beatTrack.id, { positionSec: spinClock.at(now), nowMs: now }, beat.latencyMs, reader);
+      const src = beatHandover.at(model, handoverOwner, { positionSec: spinClock.at(now), nowMs: now }, beat.latencyMs, reader);
       // No usable beat: keep turning evenly at the last speed.
       if (effectiveStrength("strong", src.confidence) === "off") { if (lockedKey === spinKey) setRate(lockedRate); return; }
       const target = spinTarget(spinLock, src);

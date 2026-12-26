@@ -52,6 +52,53 @@ class RecoveryRulesTest {
     assertFalse(lease.renew(false, "failed", 20, 3))
   }
 
+  @Test fun playbackWithoutAudioFocusIsRefusedAndAskedForOncePerStart() {
+    for (status in listOf("resolving", "playing")) {
+      val gate = PlaybackGate(loadingLimitMs = 1000)
+      var asked = 0
+      var granted = false
+      val focus = { asked++; granted }
+      assertFalse(status, gate.allows(true, status, 0, focus))
+      // The pause has not arrived yet, or could not be sent: still refused, not asked again.
+      assertFalse(status, gate.allows(true, "playing", 1, focus))
+      assertFalse(status, gate.allows(true, "playing", 2, focus))
+      assertEquals(1, asked)
+      // Paused, then started again by the user.
+      assertFalse(status, gate.allows(false, "paused", 3, focus))
+      assertEquals(1, asked)
+      granted = true
+      assertTrue(status, gate.allows(true, status, 4, focus))
+      assertEquals(2, asked)
+      // Started again before a poll saw the pause.
+      granted = false
+      assertFalse(status, gate.allows(true, status, 5, focus))
+      gate.reset()
+      granted = true
+      assertTrue(status, gate.allows(true, status, 6, focus))
+    }
+  }
+
+  @Test fun loadingWithoutSoundIsGivenUp() {
+    val gate = PlaybackGate(loadingLimitMs = 1000)
+    var held = false
+    val focus = { held = true; true }
+    // Other songs and connections in between do not start the time over.
+    assertTrue(gate.allows(true, "resolving", 100, focus))
+    assertTrue(gate.allows(true, "buffering", 600, focus))
+    assertTrue(gate.allows(true, "resolving", 1099, focus))
+    held = false
+    assertFalse(gate.allows(true, "buffering", 1100, focus))
+    assertFalse(gate.allows(true, "resolving", 9000, focus))
+    assertFalse("focus is not taken again", held)
+    // The user's next Play gets the whole time again; sound does too.
+    assertFalse(gate.allows(false, "paused", 9100, focus))
+    assertTrue(gate.allows(true, "buffering", 9200, focus))
+    assertTrue(gate.allows(true, "playing", 10_100, focus))
+    assertTrue(gate.allows(true, "buffering", 10_300, focus))
+    assertTrue(gate.allows(true, "buffering", 11_200, focus))
+    assertFalse(gate.allows(true, "buffering", 11_300, focus))
+  }
+
   @Test fun restartsAreLimitedPerWindow() {
     val budget = RestartBudget(limit = 2, windowMs = 1000)
     assertTrue(budget.allow(0))
