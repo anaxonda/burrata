@@ -19,7 +19,8 @@
 .phone-swipe-hint { display: none; }
 
 .app-shell.phone {
-  --phone-tabs-height: calc(56px + var(--sai-bottom));
+  --phone-bar-height: 56px;
+  --phone-tabs-height: calc(var(--phone-bar-height) + var(--sai-bottom));
   --phone-mini-height: 56px;
   --sheet-radius: 18px;
   grid-template-columns: minmax(0, 1fr);
@@ -66,15 +67,15 @@
 .app-shell.phone.phone-np > .phone-tabs { display: none; }
 
 /* Small phones: the tab bar slides out while the page scrolls down (lib/scroll-away) and the mini player takes its place.
-   Only the 56px of the bar move; the safe-area strip below stays covered. Nothing in the list moves. */
+   Only the bar itself moves; the safe-area strip below stays covered. Nothing in the list moves. */
 .app-shell.phone { --tabs-shift: 0px; }
-.app-shell.phone.tabs-away:not(.phone-np) { --tabs-shift: 56px; }
+.app-shell.phone.tabs-away:not(.phone-np) { --tabs-shift: var(--phone-bar-height); }
 .app-shell.phone.phone-small:not(.phone-np) > :is(.phone-tabs, footer.player) { translate: 0 var(--tabs-shift); transition: translate .2s ease-out; }
 .app-shell.phone.phone-small .phone-tab > * { transition: opacity .2s; }
 .app-shell.phone.tabs-away .phone-tab > * { opacity: 0; }
 /* Where the list scrolls by itself it gets the room at once, and gives it back when the bar has arrived. */
 html:not(.page-scroll) .app-shell.phone.phone-small > main { transition: margin-bottom 0s .2s; }
-html:not(.page-scroll) .app-shell.phone.tabs-away:not(.phone-np) > main { margin-bottom: -56px; transition: none; }
+html:not(.page-scroll) .app-shell.phone.tabs-away:not(.phone-np) > main { margin-bottom: calc(-1 * var(--phone-bar-height)); transition: none; }
 .app-shell.phone.tabs-away :is(.notification-stack:not(.fullscreen), .phone-notice) { translate: 0 var(--tabs-shift); }
 html.page-scroll .app-shell.phone.tabs-away > main :is(.playlist-selection-actions, .selection-host:has(> .compact), .phone-selection-bar, .remote-import-footer) { translate: 0 var(--tabs-shift); }
 @media (prefers-reduced-motion: reduce) {
@@ -1484,7 +1485,7 @@ html:has(.app-shell.phone) { -webkit-text-size-adjust: 100%; text-size-adjust: 1
 .app-shell.phone.phone-np > .server-offline-notice { display: none; }
 .app-shell.phone.phone-np.server-offline > :is(main, .sidebar, .library-sidebar, .player-panel-host) { margin-bottom: 0; }
 .app-shell.phone.tabs-away:not(.phone-np) > .server-offline-notice { translate: 0 var(--tabs-shift); }
-html:not(.page-scroll) .app-shell.phone.server-offline.tabs-away:not(.phone-np) > main { margin-bottom: calc(var(--offline-height) - 56px); }
+html:not(.page-scroll) .app-shell.phone.server-offline.tabs-away:not(.phone-np) > main { margin-bottom: calc(var(--offline-height) - var(--phone-bar-height)); }
 html.page-scroll .app-shell.phone.server-offline:not(.phone-np) { padding-bottom: calc(var(--page-bottom) + var(--offline-height)); }
 html.page-scroll .app-shell.phone.server-offline > main { margin-bottom: 0; }
 /* Short landscape: the tab bar is a rail on the left; with the keyboard open there is no player either. */
@@ -1512,3 +1513,25 @@ html.page-scroll .app-shell.phone.server-offline > main { margin-bottom: 0; }
 .app-shell.phone footer.player .play-button-loading-ring { width: 36px; height: 36px; margin: -18px 0 0 -18px; }
 /* A message with buttons under its text (Undo, Add note): room above the text and below the buttons. */
 .app-shell.phone .notification-stack .banner:not(.player-error):has(> button:not(.notification-close)) { padding-block: 6px; }
+
+/* ---- Small phones: more room for songs (lower bars, one-row playlist header) -------------------------------------- */
+/* Portrait only: the short landscape layout has its own mini player and tab rail, and Now Playing has no tab bar. */
+.app-shell.phone.phone-small:not(.phone-landscape):not(.phone-np) { --phone-bar-height: 44px; --phone-mini-height: 46px; }
+.app-shell.phone.phone-small:not(.phone-landscape) > .phone-tabs .phone-tab { min-height: 0; gap: 1px; padding-block: 3px 2px; font-size: 10px; line-height: 1.2; }
+.app-shell.phone.phone-small:not(.phone-landscape) > .phone-tabs .phone-tab svg { width: 20px; height: 20px; }
+.app-shell.phone.phone-small:not(.phone-landscape) > .phone-tabs .phone-tab-badge { top: 4px; }
+.app-shell.phone.phone-small:not(.phone-landscape):not(.phone-np) > footer.player .player-transport .play-button { width: 40px; height: 40px; min-width: 40px; min-height: 40px; }
+/* Playlists (local, Liked Songs, remote): back, small cover, name, Play and more in one row, like the artist page.
+   A playlist note goes on a line of its own under it. */
+.app-shell.phone.phone-small .playlist-header.one-row { display: flex; flex-flow: row wrap; align-items: center; align-content: flex-start; gap: 0 8px; padding: 4px 4px 4px 0; }
+.app-shell.phone.phone-small .playlist-header.one-row > .hero-back { position: static; flex: none; }
+.app-shell.phone.phone-small .playlist-header.one-row .playlist-identity { display: flex; flex: 1 1 0; align-items: center; gap: 8px; min-width: 0; }
+.app-shell.phone.phone-small .playlist-header.one-row .playlist-hero-cover { flex: 0 0 44px; width: 44px; height: 44px; box-shadow: none; }
+.app-shell.phone.phone-small .playlist-header.one-row .playlist-title-copy { display: flex; flex: 1 1 0; align-items: center; gap: 6px; min-width: 0; }
+.app-shell.phone.phone-small .playlist-header.one-row :is(h1, h2).playlist-hero-name,
+.app-shell.phone.phone-small .playlist-header.one-row h2 { display: block; flex: 1 1 0; min-width: 0; margin: 0; padding: 0; font-size: 16px; line-height: 1.25; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.app-shell.phone.phone-small .playlist-header.one-row .collection-actions { flex: none; margin: 0; }
+.app-shell.phone.phone-small .playlist-header.one-row .collection-actions :is(.collection-play, .collection-more) { width: 44px; height: 44px; min-width: 44px; min-height: 44px; }
+.app-shell.phone.phone-small .playlist-header.one-row > .note-card { flex: 1 0 100%; margin: 4px 0 0 8px; }
+.app-shell.phone.phone-small.phone [data-hero-row][data-hero-row]:is(.playlist-scroll-search, .remote-detail-tools) { padding-block: 0; }
+.app-shell.phone.phone-small .remote-playlist-detail:has(> .one-row) { gap: 0; }

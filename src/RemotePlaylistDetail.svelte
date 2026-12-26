@@ -14,6 +14,7 @@
   import { onDestroy, tick, untrack, type Snippet } from "svelte";
   import TrackList from "./TrackList.svelte";
   import PlaylistArtwork from "./PlaylistArtwork.svelte";
+  import { isPhoneLandscape, isSmallPhone } from "./lib/phone.svelte";
   import { safeArtworkUrls } from "./lib/artwork-url";
   import ListStatusLine from "./ListStatusLine.svelte";
   import { listCountLabel } from "./lib/list-count";
@@ -121,6 +122,9 @@
     ? (hasMoreRemoteTracks ? "matching loaded tracks" : "matching tracks")
     : (hasMoreRemoteTracks ? "loaded tracks" : "all tracks"));
   const loadedScopeLabel = $derived(listCountLabel(tracks.length, "track", page?.total != null && page.total > tracks.length ? page.total : undefined));
+  const summaryLine = $derived(tracks.length || page?.complete === true ? `${loadedScopeLabel}${page?.visibility ? ` · ${page.visibility}` : ""}${page?.complete === false ? " · Snapshot incomplete" : page && page.complete !== true ? " · Completeness unknown" : ""}` : "");
+  // A small phone: the header is one row; Shuffle, Add to library, the creator and the track count are in its menu.
+  const oneRow = $derived(Boolean(mobileBack) && isSmallPhone() && !isPhoneLandscape());
   const playlistCoverUrl = $derived(safeArtworkUrls([page?.artworkUrl, page?.imageUrl], 1)[0] ?? null);
   const playlistArtworkUrls = $derived(safeArtworkUrls([...new Set(tracks.slice(0, 16).map(track => track.artworkUrl))], 4));
   const playlistBackdrop = $derived(playlistCoverUrl ?? playlistArtworkUrls[0] ?? "");
@@ -351,26 +355,31 @@
 </script>
 
 <section class="remote-playlist-detail" aria-labelledby="remote-playlist-detail-title" bind:this={scrollElement} use:onPageScroll={(top) => { scrollTop = top; }} onscroll={(event) => { scrollTop = (event.currentTarget as HTMLElement).scrollTop; }}>
-  <header class="remote-detail-header playlist-header">
+  <header class="remote-detail-header playlist-header" class:one-row={oneRow}>
     {#if mobileBack}<div class="hero-back">{@render mobileBack()}</div>{/if}
     {#if showBack}<button class="remote-detail-back" onclick={() => { cancelRestore(); onBack(); }}>← Back to playlists</button>{/if}
     <div class="playlist-identity">
       <div class="playlist-hero-cover" aria-hidden="true"><PlaylistArtwork coverUrl={playlistCoverUrl} urls={playlistArtworkUrls} fallback="♫" /></div>
       <div class="playlist-title-copy">
-        <span class="playlist-kind">{provider === "spotify" ? "Spotify playlist" : "YouTube playlist"}</span>
+        {#if !oneRow}<span class="playlist-kind">{provider === "spotify" ? "Spotify playlist" : "YouTube playlist"}</span>{/if}
         <h2 id="remote-playlist-detail-title" title={page?.title || knownTitle}>{page?.title || knownTitle || "Remote playlist"}</h2>
-        {#if ownerUrl()}<p class="playlist-creator">By <button class="creator-profile-link remote-detail-owner" aria-label={provider === "spotify" && onBrowseOwner ? `Browse ${page?.ownerName || "creator"} playlists` : `Open ${page?.ownerName || "creator"} profile in browser`} title={provider === "spotify" && onBrowseOwner ? `Browse ${page?.ownerName || "creator"} playlists` : `Open ${page?.ownerName || "creator"} profile in browser`} onclick={openOwner}>{page?.ownerName || "Open creator profile"}</button></p>{:else if page?.ownerName}<p class="playlist-creator">By {page.ownerName}</p>{/if}
+        {#if oneRow}{:else if ownerUrl()}<p class="playlist-creator">By <button class="creator-profile-link remote-detail-owner" aria-label={provider === "spotify" && onBrowseOwner ? `Browse ${page?.ownerName || "creator"} playlists` : `Open ${page?.ownerName || "creator"} profile in browser`} title={provider === "spotify" && onBrowseOwner ? `Browse ${page?.ownerName || "creator"} playlists` : `Open ${page?.ownerName || "creator"} profile in browser`} onclick={openOwner}>{page?.ownerName || "Open creator profile"}</button></p>{:else if page?.ownerName}<p class="playlist-creator">By {page.ownerName}</p>{/if}
         <!-- No "0 tracks" while nothing has been loaded. -->
-        {#if tracks.length || page?.complete === true}<p class="playlist-summary">{loadedScopeLabel}{page?.visibility ? ` · ${page.visibility}` : ""}{page?.complete === false ? " · Snapshot incomplete" : page && page.complete !== true ? " · Completeness unknown" : ""}</p>{/if}
+        {#if !oneRow && summaryLine}<p class="playlist-summary">{summaryLine}</p>{/if}
       </div>
     </div>
-    <CollectionActions class="remote-detail-actions header-actions" name={page?.title || "playlist"} disabled={!visibleTracks.length} playTitle={`Play ${actionScope}`} onPlay={playAll} onShuffle={shuffleAll}
-      save={webDevice.active?.guest ? undefined : { saved: false, label: "Add to library", disabled: adding || !page, onToggle: () => void addToLibrary() }}
-      onMore={tracks.length ? button => { button.focus(); queueAnchor = button.getBoundingClientRect(); } : undefined} moreLabel="More playlist actions" />
+    <CollectionActions class="remote-detail-actions header-actions" name={page?.title || "playlist"} disabled={!visibleTracks.length} playTitle={`Play ${actionScope}`} onPlay={playAll} onShuffle={oneRow ? undefined : shuffleAll}
+      save={oneRow || webDevice.active?.guest ? undefined : { saved: false, label: "Add to library", disabled: adding || !page, onToggle: () => void addToLibrary() }}
+      onMore={tracks.length || oneRow && page ? button => { button.focus(); queueAnchor = button.getBoundingClientRect(); } : undefined} moreLabel="More playlist actions" />
     {#if playlistBackdrop}<img class="playlist-ambient" src={playlistBackdrop} alt="" aria-hidden="true" />{/if}
   </header>
   {#if queueAnchor}
-    <ActionMenu label="Playlist actions" anchorRect={queueAnchor} onClose={() => queueAnchor = null}>
+    <ActionMenu label="Playlist actions" title={oneRow ? page?.title || knownTitle || "Remote playlist" : undefined} subtitle={oneRow ? [summaryLine, page?.ownerName ? `By ${page.ownerName}` : ""].filter(Boolean).join(" · ") : undefined} anchorRect={queueAnchor} onClose={() => queueAnchor = null}>
+      {#if oneRow}
+        <button disabled={!visibleTracks.length} onclick={() => { queueAnchor = null; shuffleAll(); }}><MenuIcon name="shuffle" /><span>Shuffle {actionScope}</span></button>
+        {#if !webDevice.active?.guest}<button disabled={adding || !page} onclick={() => { queueAnchor = null; void addToLibrary(); }}><MenuIcon name="plus" /><span>Add to library</span></button>{/if}
+        {#if ownerUrl()}<button onclick={() => { queueAnchor = null; openOwner(); }}><MenuIcon name="user" /><span>{provider === "spotify" && onBrowseOwner ? `Browse ${page?.ownerName || "creator"} playlists` : `Open ${page?.ownerName || "creator"} profile in browser`}</span></button>{/if}
+      {/if}
       <button disabled={!visibleTracks.length} onclick={() => queueAll("next")}><MenuIcon name="play" /><span>Play {actionScope} next</span></button>
       <button disabled={!visibleTracks.length} onclick={() => queueAll("append")}><MenuIcon name="queue" /><span>Queue {actionScope}</span></button>
       {#if mobileListActions}<button onclick={() => { queueAnchor = null; requestPageOptions(); }}><MenuIcon name="more" /><span>Page options…</span></button>{/if}

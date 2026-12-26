@@ -15809,6 +15809,22 @@ describe("narrow phone navigation", () => {
     expect(sheet.querySelector('[aria-label="Sort by"]')).toBeNull();
   });
 
+  it.each([true, false])("on a phone (small: %s) has the playlist's Shuffle once, in the header or in its menu", async (small) => {
+    vi.spyOn(phoneLayout, "isSmallPhone").mockReturnValue(small);
+    await mountPhone();
+    await openHome("Playlists");
+    [...document.querySelectorAll<HTMLButtonElement>("main .phone-row-main")].find(row => row.textContent?.includes("Empty Collection"))!.click();
+    await settle(); await settle();
+    const header = document.querySelector<HTMLElement>(".playlist-header")!;
+    expect(header.classList.contains("one-row")).toBe(small);
+    expect(header.querySelector(".collection-shuffle") === null).toBe(small);
+    expect(header.querySelector(".playlist-summary") === null).toBe(small);
+    header.querySelector<HTMLButtonElement>(".collection-more")!.click(); await settle();
+    const menu = document.querySelector<HTMLElement>('dialog[aria-label^="Actions for "]')!;
+    expect([...menu.querySelectorAll("button")].filter(button => button.textContent?.trim() === "Shuffle")).toHaveLength(small ? 1 : 0);
+    expect(menu.textContent?.includes("0 tracks")).toBe(small);
+  });
+
   it("keeps the tab bar on a phone held sideways, also after a turn while it is away", async () => {
     const sideways = writable(false);
     const landscape = fromStore(sideways);
