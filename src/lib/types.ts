@@ -156,7 +156,9 @@ export interface NativePlaybackSnapshot {
   /** A recent context replacement that dropped several upcoming tracks. */
   queueUndo?: { token: string; droppedCount?: number; addedCount?: number; contextName?: string | null } | null;
   currentIndex: number;
+  /** Also true while loading; `playWhenReady` tells that from a pause. */
   paused: boolean;
+  playWhenReady?: boolean;
   position: number;
   duration: number;
   volume: number;

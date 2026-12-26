@@ -1843,6 +1843,15 @@ impl State {
             !finished,
         )
     }
+    /// The user wants sound: it plays, or it will as soon as loading ends.
+    /// `paused` also covers loading, which hosts must not take for a pause.
+    fn play_when_ready(&self) -> bool {
+        match self.status.as_str() {
+            "playing" => true,
+            "resolving" | "buffering" => !self.pause_when_ready,
+            _ => false,
+        }
+    }
     fn track(&self) -> Option<&Track> {
         self.queue.get(self.index)
     }
@@ -1883,7 +1892,7 @@ impl State {
         .into_iter()
         .flatten()
         .collect::<Vec<_>>();
-        let mut value = json!({"engine":if native{"native"}else{"webview"},"revision":self.revision,"queueRevision":self.queue_revision,"queuedOperationId":self.queued_operation_id,"generation":self.generation,"status":self.status,"trackId":self.track().map(|t|&t.id),"track":self.track().map(|row|self.display_track(row)),"entryId":self.entries.get(self.index),"candidate":self.candidate,"currentIndex":if self.queue.is_empty(){-1}else{self.index as i64},"position":self.position,"duration":self.duration,"volume":self.volume,"repeat":self.repeat,"shuffle":self.shuffle,"paused":self.status!="playing","canSeek":self.station.is_none()&&self.duration>0.,"canVolume":true,"playerMessage":self.message,"quality":self.quality,"loudnessNormalization":self.loudness_status,"chapter":self.chapter(),"radioNowPlaying":self.radio_now,"radioHistory":self.radio_history,"radioQueueHistory":self.radio_queue_history,"radioSessionId":if self.station.is_some(){Some(self.session.as_str())}else{None},"radioOccurrenceId":self.radio_occurrence_id,"seekSerial":self.seek_serial,"previewKind":"native","diagnostics":{"firstAudioMs":self.first_audio_ms,"sourceReadyMs":self.source_ready_ms,"seekFirstAudioMs":self.seek_first_audio_ms,"operationId":self.operation_id,"operationKind":self.operation_kind,"operationTrace":operation_trace,"clientStartedAtMs":self.operation_client_started_at_ms,"clickToIpcMs":self.operation_click_to_ipc_ms,"commandSerializedBytes":self.operation_command_bytes,"seekOperationId":self.seek_operation_id,"seekTrace":seek_trace,"seekClientStartedAtMs":self.seek_client_started_at_ms,"seekClickToIpcMs":self.seek_click_to_ipc_ms,"seekCommandSerializedBytes":self.seek_command_bytes,"seekOperationFirstAudioMs":self.seek_operation_first_audio_ms,"recoveryCount":self.recovery,"bufferingCount":self.buffering_count,"decoder":self.decoder_diagnostics,"lastBuffering":self.last_buffering,"lastRecovery":self.last_recovery,"lastLocalStorageFailure":self.last_local_storage_failure,"lastSourceFailure":self.last_source_failure,"lastSkippedTrackFailure":self.last_skipped_track_failure,"output":crate::output_buffer::status()}});
+        let mut value = json!({"engine":if native{"native"}else{"webview"},"revision":self.revision,"queueRevision":self.queue_revision,"queuedOperationId":self.queued_operation_id,"generation":self.generation,"status":self.status,"trackId":self.track().map(|t|&t.id),"track":self.track().map(|row|self.display_track(row)),"entryId":self.entries.get(self.index),"candidate":self.candidate,"currentIndex":if self.queue.is_empty(){-1}else{self.index as i64},"position":self.position,"duration":self.duration,"volume":self.volume,"repeat":self.repeat,"shuffle":self.shuffle,"paused":self.status!="playing","playWhenReady":self.play_when_ready(),"canSeek":self.station.is_none()&&self.duration>0.,"canVolume":true,"playerMessage":self.message,"quality":self.quality,"loudnessNormalization":self.loudness_status,"chapter":self.chapter(),"radioNowPlaying":self.radio_now,"radioHistory":self.radio_history,"radioQueueHistory":self.radio_queue_history,"radioSessionId":if self.station.is_some(){Some(self.session.as_str())}else{None},"radioOccurrenceId":self.radio_occurrence_id,"seekSerial":self.seek_serial,"previewKind":"native","diagnostics":{"firstAudioMs":self.first_audio_ms,"sourceReadyMs":self.source_ready_ms,"seekFirstAudioMs":self.seek_first_audio_ms,"operationId":self.operation_id,"operationKind":self.operation_kind,"operationTrace":operation_trace,"clientStartedAtMs":self.operation_client_started_at_ms,"clickToIpcMs":self.operation_click_to_ipc_ms,"commandSerializedBytes":self.operation_command_bytes,"seekOperationId":self.seek_operation_id,"seekTrace":seek_trace,"seekClientStartedAtMs":self.seek_client_started_at_ms,"seekClickToIpcMs":self.seek_click_to_ipc_ms,"seekCommandSerializedBytes":self.seek_command_bytes,"seekOperationFirstAudioMs":self.seek_operation_first_audio_ms,"recoveryCount":self.recovery,"bufferingCount":self.buffering_count,"decoder":self.decoder_diagnostics,"lastBuffering":self.last_buffering,"lastRecovery":self.last_recovery,"lastLocalStorageFailure":self.last_local_storage_failure,"lastSourceFailure":self.last_source_failure,"lastSkippedTrackFailure":self.last_skipped_track_failure,"output":crate::output_buffer::status()}});
         if let Some(generation) = self.startup_rescue_generation {
             value["diagnostics"]["startupRescueGeneration"] = json!(generation);
         }
@@ -20680,6 +20689,30 @@ mod reliability_policy_tests {
                 .unwrap_err(),
             "Playback startup timed out"
         );
+    }
+
+    #[test]
+    fn loading_is_told_apart_from_a_pause() {
+        let mut state = State::default();
+        for (status, pause_when_ready, wanted) in [
+            ("playing", false, true),
+            ("resolving", false, true),
+            ("buffering", false, true),
+            // A seek or a source change while paused loads, but stays paused.
+            ("resolving", true, false),
+            ("buffering", true, false),
+            ("paused", false, false),
+            ("stopped", false, false),
+            ("idle", false, false),
+            ("ended", false, false),
+            ("failed", false, false),
+        ] {
+            state.status = status.into();
+            state.pause_when_ready = pause_when_ready;
+            let snapshot = state.snapshot(true, false);
+            assert_eq!(snapshot["playWhenReady"], json!(wanted), "{status}");
+            assert_eq!(snapshot["paused"], json!(status != "playing"), "{status}");
+        }
     }
 
     #[test]
