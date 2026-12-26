@@ -3,17 +3,7 @@
 //! embedded listener's.
 use super::*;
 
-/// Token ids still to be revoked (a JSON list in the store).
-const PENDING: &str = "revoke_pending";
-
 impl DeviceSyncService {
-    fn pending_revocations(&self) -> Result<Vec<String>, CommandError> {
-        match self.store.sync_meta(PENDING).map_err(fail)? {
-            Some(text) => serde_json::from_str(&text).map_err(|e| fail(e.to_string())),
-            None => Ok(Vec::new()),
-        }
-    }
-
     /// The store that holds this device's tokens, when one is reachable.
     pub(super) fn revoker(&self) -> Option<Arc<dyn TokenMinter>> {
         self.minter.get().cloned().or_else(|| {
@@ -25,35 +15,29 @@ impl DeviceSyncService {
     }
 
     /// Note that a token must go. It stays noted until a revoke worked, also
-    /// across restarts and while the listener is off.
+    /// across restarts, restores and while the listener is off.
     pub(super) fn queue_revocation(&self, token_id: &str) -> Result<(), CommandError> {
-        let _guard = self.revocations.lock().map_err(|_| fail("busy"))?;
-        let mut pending = self.pending_revocations()?;
-        if !pending.iter().any(|id| id == token_id) {
-            pending.push(token_id.to_owned());
-            self.store
-                .sync_set_meta(PENDING, &json!(pending).to_string())
-                .map_err(fail)?;
-        }
-        Ok(())
+        self.peers
+            .update_revocations(&|pending| {
+                if !pending.iter().any(|id| id == token_id) {
+                    pending.push(token_id.to_owned());
+                }
+            })
+            .map_err(fail)
     }
 
     pub(super) fn flush_revocations(&self) {
         let Some(revoker) = self.revoker() else {
             return;
         };
-        let Ok(_guard) = self.revocations.lock() else {
+        let Ok(mut done) = self.peers.revocations() else {
             return;
         };
-        let Ok(mut pending) = self.pending_revocations() else {
-            return;
-        };
-        let before = pending.len();
-        pending.retain(|id| revoker.revoke(id).is_err());
-        if pending.len() != before {
+        done.retain(|id| revoker.revoke(id).is_ok());
+        if !done.is_empty() {
             let _ = self
-                .store
-                .sync_set_meta(PENDING, &json!(pending).to_string());
+                .peers
+                .update_revocations(&|pending| pending.retain(|id| !done.contains(id)));
         }
     }
 }
@@ -62,7 +46,8 @@ impl DeviceSyncService {
 mod tests {
     use super::*;
 
-    struct NoPeers;
+    #[derive(Default)]
+    struct NoPeers(Mutex<Vec<String>>);
     impl PeerDirectory for NoPeers {
         fn list(&self) -> Vec<DirPeer> {
             Vec::new()
@@ -79,6 +64,13 @@ mod tests {
         fn remove(&self, _: &str) -> Result<(), String> {
             Ok(())
         }
+        fn revocations(&self) -> Result<Vec<String>, String> {
+            Ok(self.0.lock().unwrap().clone())
+        }
+        fn update_revocations(&self, change: &dyn Fn(&mut Vec<String>)) -> Result<(), String> {
+            change(&mut self.0.lock().unwrap());
+            Ok(())
+        }
     }
 
     #[derive(Default)]
@@ -93,37 +85,43 @@ mod tests {
         }
     }
 
-    #[test]
-    fn replacing_an_identity_revokes_in_the_embedded_store_even_if_it_starts_later() {
-        let dir = tempfile::tempdir().unwrap();
-        let store = Arc::new(
-            Store::open(
-                &dir.path().join("library.db"),
-                Arc::new(burrata_store::hooks::NoopStoreHooks),
-            )
-            .unwrap(),
-        );
-        let service = DeviceSyncService::new(
-            store.clone(),
-            Arc::new(NoPeers),
+    fn service(library: &std::path::Path, peers: Arc<NoPeers>) -> Arc<DeviceSyncService> {
+        let store =
+            Arc::new(Store::open(library, Arc::new(burrata_store::hooks::NoopStoreHooks)).unwrap());
+        DeviceSyncService::new(
+            store,
+            peers,
             Arc::new(MemorySecrets::default()),
             Arc::new(connections::NoConnections),
             "Desktop",
             false,
-        );
-        store.sync_set_meta("link:phone", "old-link").unwrap();
-        store.sync_set_meta("admit:phone", "old-grant|1").unwrap();
-        // The listener is off: the replacement goes ahead and remembers.
-        service.retire_identity("phone", Some("new-token")).unwrap();
-        assert_eq!(
-            service.pending_revocations().unwrap(),
-            ["old-link", "old-grant"]
-        );
+        )
+    }
 
+    #[test]
+    fn a_queued_revocation_outlives_the_library_and_waits_for_the_listener() {
+        let dir = tempfile::tempdir().unwrap();
+        let peers = Arc::new(NoPeers::default());
+        let before = service(&dir.path().join("library.db"), peers.clone());
+        before
+            .store
+            .sync_set_meta("link:phone", "old-link")
+            .unwrap();
+        before
+            .store
+            .sync_set_meta("admit:phone", "old-grant|1")
+            .unwrap();
+        // The listener is off: the replacement goes ahead and remembers.
+        before.retire_identity("phone", Some("new-token")).unwrap();
+        drop(before);
+
+        // As after a Replace restore: another library, the same device files.
+        let after = service(&dir.path().join("restored.db"), peers.clone());
+        assert_eq!(peers.revocations().unwrap(), ["old-link", "old-grant"]);
         let tokens = Arc::new(Tokens::default());
         let listener: Arc<dyn TokenMinter> = tokens.clone();
-        service.set_embedded_permissions(&listener);
+        after.set_embedded_permissions(&listener);
         assert_eq!(*tokens.0.lock().unwrap(), ["old-link", "old-grant"]);
-        assert!(service.pending_revocations().unwrap().is_empty());
+        assert!(peers.revocations().unwrap().is_empty());
     }
 }

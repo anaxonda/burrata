@@ -13,6 +13,9 @@ use std::{
 };
 
 const FILE: &str = "sync-peers.json";
+/// Token ids still to be revoked here. A file beside the pairings, which no
+/// backup carries and no restore replaces.
+const REVOCATIONS: &str = "pending-revocations.json";
 /// Held across processes (desktop and daemon) while the list is rewritten.
 const LOCK_FILE: &str = "sync-peers.lock";
 
@@ -103,6 +106,15 @@ impl StoredPeerDirectory {
         }
     }
 
+    fn pending(&self) -> Result<Vec<String>, String> {
+        match std::fs::read(self.data_dir.join(REVOCATIONS)) {
+            Ok(bytes) => serde_json::from_slice(&bytes)
+                .map_err(|_| format!("{REVOCATIONS} is damaged and was left as it is")),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(Vec::new()),
+            Err(error) => Err(format!("Cannot read {REVOCATIONS}: {error}")),
+        }
+    }
+
     fn save(&self, entries: &[Entry]) -> Result<(), String> {
         let bytes = serde_json::to_vec(entries).map_err(|e| e.to_string())?;
         crate::tokens::write_atomic(&self.data_dir.join(FILE), &bytes)
@@ -160,6 +172,22 @@ impl PeerDirectory for StoredPeerDirectory {
         };
         entry.address = address.into();
         self.save(&entries)
+    }
+
+    fn revocations(&self) -> Result<Vec<String>, String> {
+        self.pending()
+    }
+
+    fn update_revocations(&self, change: &dyn Fn(&mut Vec<String>)) -> Result<(), String> {
+        let _guard = self.writing()?;
+        let mut pending = self.pending()?;
+        let before = pending.clone();
+        change(&mut pending);
+        if pending == before {
+            return Ok(());
+        }
+        let bytes = serde_json::to_vec(&pending).map_err(|e| e.to_string())?;
+        crate::tokens::write_atomic(&self.data_dir.join(REVOCATIONS), &bytes)
     }
 
     fn list(&self) -> Vec<DirPeer> {
