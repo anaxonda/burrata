@@ -484,25 +484,30 @@ pub(super) fn call<'a>(
                 // Android: copy the managed playlist files into the chosen granted folder, one way.
                 if !folder_id.is_empty() {
                     if let (Some(host), Some(dir)) = (crate::saf_library::host(), mirrors) {
+                        let store = ctx.store.clone();
                         let copied = blocking(move || {
                             crate::saf_library::copy_playlist_files(
+                                &store,
                                 host.as_ref(),
                                 &folder_id,
                                 std::path::Path::new(&dir),
                             )
                         })
                         .await;
-                        match copied {
-                            Ok(count) => value["playlistFolderCopied"] = json!(count),
-                            Err(error) => {
-                                let warning = format!(
-                                    "Could not copy playlist files to the playlist folder: {error}"
-                                );
-                                if let Some(list) = value["warnings"].as_array_mut() {
-                                    list.push(json!(warning));
-                                } else {
-                                    value["warnings"] = json!([warning]);
-                                }
+                        let warnings = match copied {
+                            Ok(copy) => {
+                                value["playlistFolderCopied"] = json!(copy.written);
+                                copy.warnings
+                            }
+                            Err(error) => vec![format!(
+                                "Could not copy playlist files to the playlist folder: {error}"
+                            )],
+                        };
+                        if !warnings.is_empty() {
+                            if let Some(list) = value["warnings"].as_array_mut() {
+                                list.extend(warnings.into_iter().map(Value::from));
+                            } else {
+                                value["warnings"] = json!(warnings);
                             }
                         }
                     }

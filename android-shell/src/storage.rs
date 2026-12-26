@@ -142,16 +142,34 @@ impl burrata_service::saf_library::SafLibraryHost for SafLibraryBridge {
         }
     }
 
-    fn write(&self, folder_id: &str, relative_path: &str, source: &std::path::Path) -> Result<(), String> {
-        let source = source.to_string_lossy();
+    fn digest(&self, folder_id: &str, relative_path: &str) -> Result<Option<String>, String> {
         let out = saf(
-            "writeFile",
-            "(Landroid/content/Context;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;)Ljava/lang/String;",
-            &[folder_id, relative_path, &source],
+            "fileDigest",
+            "(Landroid/content/Context;Ljava/lang/String;Ljava/lang/String;)Ljava/lang/String;",
+            &[folder_id, relative_path],
         )?;
         match out.strip_prefix("ERR: ") {
             Some(reason) => Err(reason.to_string()),
-            None => Ok(()),
+            None => Ok((out != "NONE").then_some(out)),
+        }
+    }
+
+    fn write(
+        &self,
+        folder_id: &str,
+        relative_path: &str,
+        source: &std::path::Path,
+        expected: Option<&str>,
+    ) -> Result<Option<String>, String> {
+        let source = source.to_string_lossy();
+        let out = saf(
+            "writeFile",
+            "(Landroid/content/Context;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;)Ljava/lang/String;",
+            &[folder_id, relative_path, &source, expected.unwrap_or("")],
+        )?;
+        match out.strip_prefix("ERR: ") {
+            Some(reason) => Err(reason.to_string()),
+            None => Ok((out != "CONFLICT").then_some(out)),
         }
     }
 
