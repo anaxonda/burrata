@@ -41,7 +41,7 @@
   let {
     provider, playlistUrl, call, mobileListActions, mobileBack, showBack = true, onBack = () => {}, onImported = () => {}, onBrowseOwner,
     onPlay, onQueue, onNext, onDownload, onFavorite, onPlaylist, onAddSelectedToPlaylist, onArtist, onAlbum, onInfo, onContext,
-    onQueueTracks, playingTrack, bufferingTrack, playingTrackId = "", bufferingTrackId = "", paused = false,
+    onQueueTracks, playingTrack, bufferingTrack, playingTrackId = "", bufferingTrackId = "", paused = false, knownTitle,
   }: {
     provider: Provider; playlistUrl: string;
     call: <T = unknown>(command: string, args?: Record<string, unknown>) => Promise<T>;
@@ -58,6 +58,8 @@
     onQueueTracks?: (tracks: Track[], mode: "append" | "next") => void | Promise<void>;
     playingTrack?: Track | null; bufferingTrack?: Track | null;
     playingTrackId?: string; bufferingTrackId?: string; paused?: boolean;
+    /** The name the opener already showed, for the heading until (or unless) the playlist loads. */
+    knownTitle?: string;
   } = $props();
   const providerReads = new ProviderReadCancellation((command, args) => call(command, args ?? {}));
 
@@ -129,7 +131,7 @@
     }
     if (page?.complete === false) return "The playlist snapshot is incomplete; no tracks have loaded yet.";
     if (page?.complete === true) return "The provider marked this playlist complete but returned no tracks.";
-    return "";
+    return page ? "The provider returned no tracks and did not say why." : "";
   });
 
   $effect(() => {
@@ -355,13 +357,14 @@
       <div class="playlist-hero-cover" aria-hidden="true"><PlaylistArtwork coverUrl={playlistCoverUrl} urls={playlistArtworkUrls} fallback="♫" /></div>
       <div class="playlist-title-copy">
         <span class="playlist-kind">{provider === "spotify" ? "Spotify playlist" : "YouTube playlist"}</span>
-        <h2 id="remote-playlist-detail-title" title={page?.title || undefined}>{page?.title || "Remote playlist"}</h2>
+        <h2 id="remote-playlist-detail-title" title={page?.title || knownTitle}>{page?.title || knownTitle || "Remote playlist"}</h2>
         {#if ownerUrl()}<p class="playlist-creator">By <button class="creator-profile-link remote-detail-owner" aria-label={provider === "spotify" && onBrowseOwner ? `Browse ${page?.ownerName || "creator"} playlists` : `Open ${page?.ownerName || "creator"} profile in browser`} title={provider === "spotify" && onBrowseOwner ? `Browse ${page?.ownerName || "creator"} playlists` : `Open ${page?.ownerName || "creator"} profile in browser`} onclick={openOwner}>{page?.ownerName || "Open creator profile"}</button></p>{:else if page?.ownerName}<p class="playlist-creator">By {page.ownerName}</p>{/if}
-        <p class="playlist-summary">{loadedScopeLabel}{page?.visibility ? ` · ${page.visibility}` : ""}{page?.complete === false ? " · Snapshot incomplete" : page && page.complete !== true ? " · Completeness unknown" : ""}</p>
+        <!-- No "0 tracks" while nothing has been loaded. -->
+        {#if tracks.length || page?.complete === true}<p class="playlist-summary">{loadedScopeLabel}{page?.visibility ? ` · ${page.visibility}` : ""}{page?.complete === false ? " · Snapshot incomplete" : page && page.complete !== true ? " · Completeness unknown" : ""}</p>{/if}
       </div>
     </div>
     <CollectionActions class="remote-detail-actions header-actions" name={page?.title || "playlist"} disabled={!visibleTracks.length} playTitle={`Play ${actionScope}`} onPlay={playAll} onShuffle={shuffleAll}
-      save={webDevice.active?.guest ? undefined : { saved: false, label: "Add to library", disabled: adding, onToggle: () => void addToLibrary() }}
+      save={webDevice.active?.guest ? undefined : { saved: false, label: "Add to library", disabled: adding || !page, onToggle: () => void addToLibrary() }}
       onMore={tracks.length ? button => { button.focus(); queueAnchor = button.getBoundingClientRect(); } : undefined} moreLabel="More playlist actions" />
     {#if playlistBackdrop}<img class="playlist-ambient" src={playlistBackdrop} alt="" aria-hidden="true" />{/if}
   </header>
@@ -372,10 +375,13 @@
       {#if mobileListActions}<button onclick={() => { queueAnchor = null; requestPageOptions(); }}><MenuIcon name="more" /><span>Page options…</span></button>{/if}
     </ActionMenu>
   {/if}
-  <div class="remote-detail-tools sticky-toolbar compact-track-filter-bar" use:heroRow={Boolean(mobileBack)}>
-    <ListHeader dock bind:value={filter} ariaLabel="Filter playlist tracks" listName={page?.title || "this playlist"} oninput={cancelRestore} spec={filterSpec} bind:filter={() => filterView, setFilterView} resultCount={visibleTracks.length} totalCount={!filter.trim() && page?.total != null && page.total > visibleTracks.length ? page.total : undefined} trailing={mobileListActions} />
-  </div>
-  <ListStatusLine spec={filterSpec} filter={filterView} shown={visibleTracks.length} onReset={setFilterView} />
+  <!-- Nothing to filter once a load has ended with no tracks. -->
+  {#if tracks.length || loading || filter}
+    <div class="remote-detail-tools sticky-toolbar compact-track-filter-bar" use:heroRow={Boolean(mobileBack)}>
+      <ListHeader dock bind:value={filter} ariaLabel="Filter playlist tracks" listName={page?.title || "this playlist"} oninput={cancelRestore} spec={filterSpec} bind:filter={() => filterView, setFilterView} resultCount={visibleTracks.length} totalCount={!filter.trim() && page?.total != null && page.total > visibleTracks.length ? page.total : undefined} trailing={mobileListActions} />
+    </div>
+    <ListStatusLine spec={filterSpec} filter={filterView} shown={visibleTracks.length} onReset={setFilterView} />
+  {/if}
   {#if loading}<p class="remote-detail-status" role="status">Loading playlist…</p>{/if}
   {#if error}<p class="remote-detail-error" role="alert">{error}</p>{/if}
   {#if notice}<p class="remote-detail-notice" role="status">{notice}</p>{/if}
