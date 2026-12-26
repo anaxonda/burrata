@@ -203,12 +203,35 @@ pub fn blank_song_addresses(value: &mut Value) {
             for (key, field) in object.iter_mut() {
                 if matches!(key.as_str(), "sourceUrl" | "previewUrl") && field.is_string() {
                     *field = json!("");
-                } else {
-                    blank_song_addresses(field);
+                    continue;
                 }
+                if key == "provenance" {
+                    blank_private_links(field);
+                }
+                blank_song_addresses(field);
             }
         }
         Value::Array(items) => items.iter_mut().for_each(blank_song_addresses),
+        _ => {}
+    }
+}
+
+/// An import keeps further addresses under names of its own: only plainly public ones stay.
+fn blank_private_links(value: &mut Value) {
+    match value {
+        Value::String(text) => {
+            let is_link = text.split_once("://").is_some_and(|(scheme, _)| {
+                matches!(
+                    scheme.trim().to_ascii_lowercase().as_str(),
+                    "http" | "https"
+                )
+            });
+            if is_link && burrata_core::public_url::shareable_link(text).is_none() {
+                text.clear();
+            }
+        }
+        Value::Array(items) => items.iter_mut().for_each(blank_private_links),
+        Value::Object(object) => object.values_mut().for_each(blank_private_links),
         _ => {}
     }
 }
@@ -479,4 +502,26 @@ fn is_private_or_signed_url(value: &str) -> bool {
                 | "pot"
         )
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_saved_song_keeps_only_public_links_in_its_provenance() {
+        let mut row = json!({"streamUrl": "https://host.example/v1/stream/a?sig=1", "provenance": {
+            "additionalSourceUrl": "https://files.example/a?key=hidden",
+            "importMetadata": {"sourceURL": " HTTPS://files.example/b?key=hidden", "note": "a://b is text"},
+            "links": ["https://files.example/c?key=hidden", "https://www.youtube.com/watch?v=abcdefghijk"]
+        }});
+        blank_song_addresses(&mut row);
+        assert!(!row.to_string().contains("hidden"), "{row}");
+        assert_eq!(row["streamUrl"], "https://host.example/v1/stream/a?sig=1");
+        assert_eq!(row["provenance"]["importMetadata"]["note"], "a://b is text");
+        assert_eq!(
+            row["provenance"]["links"][1],
+            "https://www.youtube.com/watch?v=abcdefghijk"
+        );
+    }
 }
