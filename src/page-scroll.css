@@ -19,6 +19,9 @@ html.page-scroll #app { height: auto; min-height: 100dvh; overflow: visible; }
 html.page-scroll.page-locked body { position: fixed; left: 0; right: 0; width: 100%; overflow: hidden; }
 html.page-scroll :is(dialog, dialog *) { overscroll-behavior: contain; }
 
+/* A small phone's bars are lower (phone-layout.css). */
+html.page-scroll:has(.app-shell.phone.phone-small:not(.phone-landscape)) { --page-bottom: calc(44px + var(--sai-bottom) + 46px); }
+
 /* ---- The app shell grows with its page ------------------------------------------------------------------------- */
 html.page-scroll .app-shell.phone {
   position: relative; inset: auto; display: flex; flex-direction: column;

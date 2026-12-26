@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 // @ts-expect-error Exercise Svelte's browser runtime in jsdom.
-import { mount, tick, unmount } from "../node_modules/svelte/src/index-client.js";
+import { createRawSnippet, mount, tick, unmount } from "../node_modules/svelte/src/index-client.js";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 // @ts-expect-error Use Svelte's reactive props object to simulate a parent prop update.
 import { proxy } from "../node_modules/svelte/src/internal/client/proxy.js";
@@ -23,7 +23,7 @@ beforeEach(() => {
 afterEach(() => {
   if (originalShowModal) Object.defineProperty(HTMLDialogElement.prototype, "showModal", originalShowModal);
   else Reflect.deleteProperty(HTMLDialogElement.prototype, "showModal");
-  vi.useRealTimers(); vi.unstubAllGlobals(); unmountCurrent(); document.body.innerHTML = ""; });
+  vi.useRealTimers(); vi.restoreAllMocks(); vi.unstubAllGlobals(); unmountCurrent(); document.body.innerHTML = ""; });
 async function settle() { for (let i = 0; i < 10; i++) await Promise.resolve(); await tick(); }
 async function openPlaylistActions(target: HTMLElement) {
   target.querySelector<HTMLButtonElement>('[aria-label="More playlist actions"]')!.click();
@@ -423,6 +423,23 @@ describe("RemotePlaylistDetail", () => {
     const restored = render(restoredCall, { playlistUrl: "https://open.spotify.com/playlist/route-b" }); await settle();
     expect(restored.textContent).toContain("Route B");
     expect(restoredCall).not.toHaveBeenCalledWith("browse_remote_playlist", expect.anything());
+  });
+
+  it("keeps Play and more in a small phone's header and moves Shuffle, Add to library and the facts into the menu", async () => {
+    vi.spyOn(phoneLayout, "isSmallPhone").mockReturnValue(true);
+    const call = vi.fn(async () => ({ provider: "spotify", playlistId: "remote-id", title: "Remote mix", ownerName: "Ann", tracks: [track("track-1")], total: 1, complete: true }));
+    const target = render(call, { mobileBack: createRawSnippet(() => ({ render: () => "<button>Back</button>" })) }); await settle();
+    const header = target.querySelector<HTMLElement>(".playlist-header")!;
+    expect(header.classList.contains("one-row")).toBe(true);
+    expect([...header.querySelectorAll<HTMLButtonElement>(".remote-detail-actions button")].map(button => button.title)).toEqual(["Play all tracks", "More playlist actions"]);
+    expect(header.querySelector(".playlist-summary, .playlist-creator, .playlist-kind")).toBeNull();
+    await openPlaylistActions(target);
+    const menu = document.querySelector<HTMLElement>('[aria-label="Playlist actions"]')!;
+    expect(menu.textContent).toContain("1 track");
+    expect(menu.textContent).toContain("By Ann");
+    const labels = [...menu.querySelectorAll("button")].map(button => button.textContent?.trim());
+    expect(labels.filter(label => label === "Shuffle all tracks")).toHaveLength(1);
+    expect(labels).toContain("Add to library");
   });
 
   it("filters tracks, loads more, and only imports on Add to library", async () => {
