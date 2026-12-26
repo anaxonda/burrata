@@ -128,4 +128,6 @@
   form button { flex:none; }
   .error { color:var(--danger,#d66); }
   @media(max-width:600px) { .slots { grid-template-columns:repeat(2,minmax(0,1fr)); } }
+  /* Two cards leave no room for the playlist name on a phone. */
+  @media(max-width:480px) { .slots { grid-template-columns:minmax(0,1fr); } }
 </style>

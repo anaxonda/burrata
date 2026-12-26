@@ -8785,6 +8785,7 @@ describe("saved recording navigation", () => {
       [...document.querySelectorAll<HTMLButtonElement>(".library-tools button")].find(item => item.textContent?.trim() === "Sync M3U files")!.click();
       await settle();
       expect(syncs()).toBe(1);
+      await vi.waitFor(() => expect(document.body.textContent).toContain("Playlist files synced."));
     });
 
     it("a guest starts no playlist file sync and has no button for it", async () => {

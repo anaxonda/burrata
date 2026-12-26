@@ -666,6 +666,8 @@ html:has(.app-shell.phone) { -webkit-text-size-adjust: 100%; text-size-adjust: 1
 .app-shell.phone.phone-np > .phone-offer { z-index: 60; top: calc(4px + var(--sai-top)); bottom: auto; }
 .app-shell.phone.phone-np:has(.continue-chip) .phone-np-handle { justify-content: flex-start; }
 .app-shell.phone.phone-more > .phone-offer { display: none; }
+/* A message takes this place; the offer comes back when it is gone. */
+.app-shell.phone:not(.phone-np):has(.notification-stack:not(.fullscreen) .banner) > .phone-offer { display: none; }
 .app-shell.phone > main > header:not(.playlist-header) .header-actions { flex: none; flex-wrap: nowrap; }
 .app-shell.phone .table-tools.phone-sheet-open button { min-width: 44px; }
 .app-shell.phone:not(.phone-np) > footer.player {

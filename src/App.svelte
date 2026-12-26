@@ -5413,13 +5413,13 @@ import { radioMarking } from "./lib/radio-marking.svelte";
     await navigate("library", false);
   }
   /** `automatic`: not asked for. A server writes no playlist files on its own unless a playlist folder was chosen. */
-  async function syncMirrors(automatic = false) {
-    if (!hostTools || !desktop() && !untrack(() => settings.playlistFolderId)) return;
-    if (automatic && !supports("playlist_watcher_running") && !untrack(() => settings.playlistFolderId)) return;
+  async function syncMirrors(automatic = false): Promise<boolean> {
+    if (!hostTools || !desktop() && !untrack(() => settings.playlistFolderId)) return false;
+    if (automatic && !supports("playlist_watcher_running") && !untrack(() => settings.playlistFolderId)) return false;
     try {
       const result = await call<{ synchronized: number; repairedTrackMetadata?: number; warnings: string[]; mirrorsDirectory?: string; pausedMirrors?: string[]; sources?: {collectionId?: string | null}[] }>("sync_playlists");
       mirrorStatus = result.warnings?.join(" · ") ?? "";
-      if (untrack(() => settings.playlistMirroringEnabled === false)) return;
+      if (untrack(() => settings.playlistMirroringEnabled === false)) return false;
       pausedMirrors = result.pausedMirrors ?? []; localPlaylistIds = result.sources?.map((source) => source.collectionId).filter((id): id is string => Boolean(id)) ?? [];
       collections = await call<Collection[]>("list_collections");
       if ((result.repairedTrackMetadata ?? 0) > 0) requestLocalPrefixRefresh(undefined, true);
@@ -5430,7 +5430,14 @@ import { radioMarking } from "./lib/radio-marking.svelte";
         if (selected) selected=byId.get(selected.id) ?? selected;
         queueTracks=queueTracks.map(track=>byId.get(track.id) ?? track);
       }
-    } catch (failure) { mirrorStatus = String(failure); }
+      return true;
+    } catch (failure) { mirrorStatus = String(failure); return true; }
+  }
+  /** Asked for from a menu: say how it went, also on pages without the playlist file status. */
+  async function syncMirrorsNow() {
+    mirrorStatus = "";
+    if (!await syncMirrors()) { setNotice("Choose a playlist folder in Settings → Library first."); return; }
+    setNotice(mirrorStatus ? `Playlist file sync: ${mirrorStatus}` : "Playlist files synced.");
   }
   function refreshQueue() {
 
@@ -13005,7 +13012,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
             {#if settings.playlistMirroringEnabled === false}
               <button onclick={() => { settingsCategory = "library"; settingsHome = false; void navigate("settings"); }}>M3U mirroring is off · Settings</button>
             {:else}
-              <button onclick={() => void syncMirrors()}>Sync M3U files</button>
+              <button onclick={() => void syncMirrorsNow()}>Sync M3U files</button>
             {/if}
             <button onclick={() => void run(async () => { deletedCollections = await call<Collection[]>("list_deleted_collections"); })}>Deleted playlists</button>
             {#if assetTotal > 0}<button disabled={analysisBusy || (!checked.length && !selected && !playingTrack)} title="Analyze selected local recordings, review the results, then choose which fields to apply" onclick={() => void analyzeLibraryAssets()}>{analysisBusy ? "Analyzing…" : "Analyze selected BPM / key"}</button>{/if}
@@ -14545,7 +14552,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
             <button type="button" class="sheet-row" onclick={() => { pinPage = null; openPlaylistImport(); }}><MenuIcon name="download" /><span>Import charts or playlists</span></button>
             <button type="button" class="sheet-row" onclick={() => { pinPage = null; showEnrichmentReview = true; }}><MenuIcon name="edit" /><span>Review suggestions</span></button>
             <button type="button" class="sheet-row" onclick={() => { pinPage = null; showLibraryCleanup = true; }}><MenuIcon name="list-check" /><span>Review unsorted entries</span></button>
-            {#if settings.playlistMirroringEnabled !== false}<button type="button" class="sheet-row" onclick={() => { pinPage = null; void syncMirrors(); }}><MenuIcon name="refresh" /><span>Sync M3U files</span></button>{/if}
+            {#if settings.playlistMirroringEnabled !== false}<button type="button" class="sheet-row" onclick={() => { pinPage = null; void syncMirrorsNow(); }}><MenuIcon name="refresh" /><span>Sync M3U files</span></button>{/if}
             <button type="button" class="sheet-row" onclick={() => { pinPage = null; void run(async () => { deletedCollections = await call<Collection[]>("list_deleted_collections"); }); }}><MenuIcon name="folder-open" /><span>Deleted playlists</span></button>
             {/if}
           {/if}
