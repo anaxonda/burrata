@@ -451,9 +451,6 @@ pub async fn browse_youtube_channel_videos(
 const ACCOUNT_SHELVES: [&str; 4] = ["LL", "WL", "LM", "SE"];
 const PLAYLIST_PAGE_SIZE: usize = 50;
 
-/// One page of a **public** playlist (or an unlisted one, by its link), read by yt-dlp with no cookies,
-/// configuration or account (`base_args`). A private playlist is not readable this way, so this is what a
-/// web guest without the host's YouTube grant gets.
 /// A guest asking for the same page again within a minute gets it without another yt-dlp run.
 static GUEST_PAGES: std::sync::Mutex<Vec<(String, std::time::Instant, RemotePlaylistBrowsePage)>> =
     std::sync::Mutex::new(Vec::new());
@@ -482,6 +479,9 @@ fn keep_guest_page(key: String, page: &RemotePlaylistBrowsePage) {
     }
 }
 
+/// One page of a **public** playlist (or an unlisted one, by its link), read by yt-dlp with no cookies,
+/// configuration or account (`base_args`). A private playlist is not readable this way, so this is what a
+/// web guest without the host's YouTube grant gets.
 pub async fn browse_public_youtube_playlist(
     reference: &str,
     cursor: Option<&str>,

@@ -833,7 +833,6 @@ impl TokenStore {
         switches(record)
     }
 
-    /// Replace one guest's switches. Only browser guests (not party guests, not devices) carry them.
     /// Ends what party guests have open (streams, signed links' bodies); their sessions stay.
     pub(crate) fn bump_party_guests(&self) {
         let Ok(mut state) = self.lock() else { return };
@@ -846,6 +845,7 @@ impl TokenStore {
         let _ = self.persist(&mut state);
     }
 
+    /// Replace one guest's switches. Only browser guests (not party guests, not devices) carry them.
     pub fn set_guest_permissions(
         &self,
         id: &str,

@@ -1869,7 +1869,12 @@ async fn pair_inner(
     } else {
         let label = body.name.as_deref().unwrap_or("");
         let lan_guest = state.listener.lan_guest();
-        if matches!(role, Role::Guest | Role::Party) && !state.web.invites.admit_join(peer.0, now) {
+        if matches!(role, Role::Guest | Role::Party)
+            && !state
+                .web
+                .invites
+                .admit_join(peer.filter(|ip| !ip.is_loopback()), now)
+        {
             return error_response(
                 StatusCode::TOO_MANY_REQUESTS,
                 "PAIRING_LOCKED",
@@ -3615,7 +3620,7 @@ mod guest_limit_tests {
 
     #[test]
     fn a_party_behind_one_address_fits_and_a_flood_does_not() {
-        let invites = Invites::default();
+        let invites = Invitations::default();
         let peer = Some("192.168.1.9".parse().unwrap());
         let now = Instant::now();
         assert!((0..JOINS_PER_PEER).all(|_| invites.admit_join(peer, now)));

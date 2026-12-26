@@ -179,12 +179,46 @@ pub fn check_guest_track_search(arguments: &Value) -> Result<(), CommandError> {
 /// [`check_library_access`]).
 pub fn party_guest_allows(spec: &burrata_service::CommandSpec) -> bool {
     PARTY_GUEST_TOOLS.contains(&spec.name.as_str())
-        || (is_library_read_tool(&spec.name) && crate::remote::guest_allows(spec))
+        || (PARTY_LIBRARY_TOOLS.contains(&spec.name.as_str()) && crate::remote::guest_allows(spec))
 }
 
-/// Library reads a party guest may make while the host shares something. Each one runs as a
-/// listening guest's would, under [`crate::guest_access::GuestPermissions::party_preset`].
+/// Read tools that expose the host's own library (tracks, albums, artists in
+/// it, playlists, favourites). A party guest may call them only while the host
+/// shares the library (`shareLibrary`); by default guests search online only.
 pub const LIBRARY_READ_TOOLS: &[&str] = &[
+    "count_assets",
+    "get_asset_by_id",
+    "get_library_entity",
+    "get_playlist",
+    "get_playlist_artwork",
+    "get_playlist_enrichment_status",
+    "get_playlist_hierarchy",
+    "get_playlist_preferences",
+    "get_track",
+    "get_track_library_summary",
+    "get_tracks",
+    "library_stats",
+    "list_assets",
+    "list_assets_by_ids",
+    "list_collections",
+    "list_deleted_collections",
+    "list_favorite_track_ids",
+    "list_library_albums_for_track",
+    "list_library_entities",
+    "list_library_entity_tracks",
+    "list_playlists",
+    "list_tracks",
+    "list_tracks_page",
+    "query_tracks",
+    "search_library",
+    "ui_list_library_entities",
+    "ui_list_tracks_page",
+];
+
+/// The library reads a party guest may make while the host shares something. Each one runs as a
+/// listening guest's would, under [`crate::guest_access::GuestPermissions::party_preset`]; the rest
+/// of [`LIBRARY_READ_TOOLS`] (counts, stats, history, deleted and file views) is never a party's.
+pub const PARTY_LIBRARY_TOOLS: &[&str] = &[
     "get_library_entity",
     "get_playlist",
     "get_playlist_artwork",
@@ -2526,6 +2560,17 @@ mod tests {
             .tool(ctx, "set_party_settings", &json!({"shareLibrary": true}))
             .await
             .unwrap();
+        // Sharing saved music reaches the host's copy of a saved song, not every cached one.
+        assert!(party.guest_only(ctx, "deezer:222"));
+        ctx.store
+            .save_track(&Track {
+                id: "deezer:222".into(),
+                provider: "deezer".into(),
+                provider_id: "222".into(),
+                title: "Saved".into(),
+                ..Default::default()
+            })
+            .unwrap();
         assert!(!party.guest_only(ctx, "deezer:222"));
         host.shutdown().await;
     }
@@ -2577,7 +2622,7 @@ mod tests {
         s.apply(json!({"pauseControl": "everyone"}).as_object().unwrap())
             .unwrap();
         assert_eq!(s.pause_control, PauseControl::Everyone);
-        assert_eq!(s.guest_view(2, "x")["pauseControl"], "everyone");
+        assert_eq!(s.guest_view(2, "x", json!({}))["pauseControl"], "everyone");
         assert!(s
             .apply(json!({"pauseControl": "nobody"}).as_object().unwrap())
             .is_err());
@@ -2738,7 +2783,10 @@ mod tests {
         let patch = json!({"hostName": "  Lena's party "});
         s.apply(patch.as_object().unwrap()).unwrap();
         assert_eq!(s.display_name("Studio"), "Lena's party");
-        assert_eq!(s.guest_view(2, "Studio")["hostName"], "Lena's party");
+        assert_eq!(
+            s.guest_view(2, "Studio", json!({}))["hostName"],
+            "Lena's party"
+        );
         let long = json!({"hostName": "x".repeat(41)});
         assert!(s.apply(long.as_object().unwrap()).is_err());
         let bad = json!({"hostName": 5});

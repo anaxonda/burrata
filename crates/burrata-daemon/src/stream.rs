@@ -35,7 +35,8 @@
 //! * Chapters: a track with a playback range is served as that range only
 //!   (ffmpeg `-ss`/`-t`), unless the resolved source is already a saved
 //!   excerpt file of exactly that chapter.
-//! * Limits: at most [`MAX_TRANSCODES`] concurrent ffmpeg children (a `safari`
+//! * Limits: at most [`MAX_TRANSCODES`] concurrent ffmpeg children for the host and
+//!   [`GUEST_TRANSCODES`] more for guests, one each (a `safari`
 //!   conversion and a download wait up to 20 s for one, a live pipe gets 503 +
 //!   `Retry-After` beyond that), a per-caller request window (429), ffmpeg is
 //!   killed when the client disconnects, download temp files live in
@@ -94,8 +95,10 @@ use tokio::{
 };
 use tokio_util::io::ReaderStream;
 
-/// Converters at once. Guests share all but one, one each, so the host's devices always have one.
-pub const MAX_TRANSCODES: usize = 3;
+/// Converters at once for the host and its devices.
+pub const MAX_TRANSCODES: usize = 2;
+/// Converters at once for guests, apart from the host's and one each.
+pub const GUEST_TRANSCODES: usize = 2;
 /// Stream and download requests per caller per [`WINDOW`].
 pub const REQUESTS_PER_WINDOW: u32 = 240;
 pub const WINDOW: Duration = Duration::from_secs(60);
@@ -132,17 +135,16 @@ impl StreamLimits {
                 .clone()
         });
         let take = async {
-            let guest = match each {
-                Some(each) => Some([
-                    each.acquire_owned().await.ok()?,
-                    self.guest_transcodes.clone().acquire_owned().await.ok()?,
-                ]),
-                None => None,
+            let (pool, one) = match each {
+                Some(each) => (
+                    &self.guest_transcodes,
+                    Some(each.acquire_owned().await.ok()?),
+                ),
+                None => (&self.transcodes, None),
             };
-            let slot = self.transcodes.clone().acquire_owned().await.ok()?;
             Some(Slot {
-                _slot: slot,
-                _guest: guest,
+                _slot: pool.clone().acquire_owned().await.ok()?,
+                _each: one,
             })
         };
         let limit = if wait {
@@ -207,7 +209,7 @@ impl StreamLimits {
         let _ = std::fs::remove_dir_all(&tmp_dir);
         Self {
             transcodes: Arc::new(Semaphore::new(transcodes)),
-            guest_transcodes: Arc::new(Semaphore::new(transcodes.saturating_sub(1).max(1))),
+            guest_transcodes: Arc::new(Semaphore::new(GUEST_TRANSCODES)),
             guest_each: Mutex::default(),
             guest_output: Arc::new(Semaphore::new((DOWNLOAD_BUDGET / 2 / 1024) as usize)),
             per_window,
@@ -2023,10 +2025,10 @@ struct Held(
     Option<OwnedSemaphorePermit>,
 );
 
-/// A converter slot; a guest's also counts against the guests' share.
+/// A converter slot, from the host's pool or the guests'.
 struct Slot {
     _slot: OwnedSemaphorePermit,
-    _guest: Option<[OwnedSemaphorePermit; 2]>,
+    _each: Option<OwnedSemaphorePermit>,
 }
 
 impl<S: Stream + Unpin> Stream for Guarded<S> {
@@ -2586,7 +2588,11 @@ async fn transcode(
             .body(Body::empty())
             .expect("head");
     }
-    if limits.transcodes.available_permits() == 0 {
+    let pool = match guest {
+        Some(_) => &limits.guest_transcodes,
+        None => &limits.transcodes,
+    };
+    if pool.available_permits() == 0 {
         limits.converted.drop_abandoned();
     }
     // A download is a plain link: the browser cannot retry a busy answer, so
@@ -3243,7 +3249,7 @@ mod guest_slot_tests {
     use super::*;
 
     #[tokio::test]
-    async fn guests_hold_one_converter_each_and_never_the_last_one() {
+    async fn guests_hold_one_converter_each_and_never_the_hosts() {
         let dir = tempfile::tempdir().unwrap();
         let limits = StreamLimits::new(dir.path());
         let first = limits.converter(Some("ann"), false).await;
@@ -3252,6 +3258,9 @@ mod guest_slot_tests {
         let second = limits.converter(Some("ben"), false).await;
         assert!(second.is_some());
         assert!(limits.converter(Some("cat"), false).await.is_none());
-        assert!(limits.converter(None, false).await.is_some());
+        let host = limits.converter(None, false).await;
+        let other = limits.converter(None, false).await;
+        assert!(host.is_some() && other.is_some());
+        assert!(limits.converter(None, false).await.is_none());
     }
 }

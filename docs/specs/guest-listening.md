@@ -78,7 +78,7 @@ Subsonic are not part of a party. The party page reaches what is shared through 
   the Discogs token and Last.fm key (so guests may get fewer Discogs results and no Last.fm extras).
 * Never notes (also not through search), radio history or the host's saved stations (station details: built-in
   stations only), and only the listed playback fields, from calls and events.
-* One converter per guest with one always left for the host; guests' converted files use at most half the disk
+* Guests have two converters of their own, one each, apart from the host's two; guests' converted files use at most half the disk
   budget; two yt-dlp listings at a time; server downloads: shared or public songs, 100 a call, two running.
 * 200 live guests and 200 party guests (a full server refuses, nobody is signed out); 60 joins from one address in
   ten minutes.

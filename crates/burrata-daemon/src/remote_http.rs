@@ -614,7 +614,8 @@ async fn gated_call(
     }
     let mut preview_needed = false;
     // A party guest's library reads are a listening guest's, under the record the party shares.
-    let party_reads = device.is_party_guest() && crate::party::is_library_read_tool(&call.name);
+    let party_reads =
+        device.is_party_guest() && crate::party::PARTY_LIBRARY_TOOLS.contains(&call.name.as_str());
     if party_reads {
         crate::party::check_library_access(
             &crate::party::current_settings(&state.service.ctx),

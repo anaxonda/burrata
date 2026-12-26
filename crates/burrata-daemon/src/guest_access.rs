@@ -1866,10 +1866,10 @@ mod tests {
 
     #[test]
     fn the_party_preset_is_the_same_switches() {
-        let party = party(false);
-        assert!(party.search_online && party.playback == PlaybackAccess::Queue);
-        assert_eq!(party.playlists_access().mode, Reach::None);
-        assert!(!party.shares_saved_library());
+        let preset = party(false);
+        assert!(preset.search_online && preset.playback == PlaybackAccess::Queue);
+        assert_eq!(preset.playlists_access().mode, Reach::None);
+        assert!(!preset.shares_saved_library());
         assert_eq!(party(true).playlists_access().mode, Reach::All);
     }
 
