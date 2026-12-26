@@ -278,6 +278,9 @@ fn file_record(
 }
 
 fn original_is_gone(path: &str) -> Result<(), CommandError> {
+    if is_document_name(path) {
+        return Ok(());
+    }
     match std::fs::metadata(path) {
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
         Ok(_) => Err(CommandError::failed(
@@ -351,8 +354,17 @@ fn unchecked(reason: impl std::fmt::Display) -> String {
     format!("Burrata cannot check the file it would delete, so nothing was deleted: {reason}")
 }
 
+/// A granted folder's document name is never a file. Asking the file system about it says "not found" on
+/// Unix, but "invalid name" on Windows.
+fn is_document_name(path: &str) -> bool {
+    burrata_core::local_source::is_saf(Path::new(path))
+}
+
 /// The identity of a file, `None` when it is not there.
 fn probe_file(path: &str) -> Result<Option<Value>, String> {
+    if is_document_name(path) {
+        return Ok(None);
+    }
     match std::fs::symlink_metadata(path) {
         Ok(metadata) => Ok(Some(file_identity(&metadata))),
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),

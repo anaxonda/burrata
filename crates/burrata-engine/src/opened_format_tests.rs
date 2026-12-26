@@ -217,7 +217,8 @@ fn other_containers_and_leading_artwork_are_recognized() {
         ),
         (Fixture("a.aac", "44100", &["-c:a", "aac"]), "aac", None),
         (
-            Fixture("v.ogg", "44100", &["-c:a", "libvorbis"]),
+            // FFmpeg's own encoder: not every Windows build has libvorbis.
+            Fixture("v.ogg", "44100", &["-c:a", "vorbis", "-strict", "-2"]),
             "vorbis",
             None,
         ),

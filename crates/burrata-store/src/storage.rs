@@ -10225,6 +10225,10 @@ impl Store {
             |row| row.get(0),
         ).optional().map_err(err)?.ok_or("This file record no longer belongs to the track")?;
         let asset: LocalAsset = decode(raw)?;
+        // A granted folder's name is no path here: Windows calls it invalid, not absent. Callers ask the host first.
+        if burrata_core::local_source::is_saf(Path::new(&asset.path)) {
+            return Ok(asset);
+        }
         match std::fs::metadata(&asset.path) {
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(asset),
             Ok(_) => Err("The original path is present again. Refresh Track Info.".into()),
