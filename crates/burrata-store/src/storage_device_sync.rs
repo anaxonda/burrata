@@ -8877,6 +8877,57 @@ mod tests {
         }
     }
 
+    /// A file only this device has: it keeps the song here and nothing about it syncs back.
+    fn hold_by_local_file(store: &Store) {
+        store
+            .lock_connection()
+            .unwrap()
+            .execute(
+                "INSERT INTO local_assets(id,recording_id,path,hash,payload)
+                 VALUES('held-file','fixture:held','/music/held.flac','fixture-hash','{}')",
+                [],
+            )
+            .unwrap();
+    }
+
+    fn release_local_file(store: &Store) {
+        store
+            .lock_connection()
+            .unwrap()
+            .execute("DELETE FROM local_assets WHERE id='held-file'", [])
+            .unwrap();
+    }
+
+    /// (deleted, fingerprint) of the song's record.
+    fn held_record(store: &Store) -> (bool, String) {
+        store
+            .lock_connection()
+            .unwrap()
+            .query_row(
+                "SELECT deleted<>0,fp FROM sync_records WHERE kind='saved_track' AND key='fixture:held'",
+                [],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .unwrap()
+    }
+
+    /// The removal arrived and is waiting for the last use to end.
+    fn assert_held(store: &Store) {
+        let (deleted, fp) = held_record(store);
+        assert!(deleted && fp != "compacted");
+        let waiting: bool = store
+            .lock_connection()
+            .unwrap()
+            .query_row(
+                "SELECT EXISTS(SELECT 1 FROM sync_projection
+                 WHERE kind='saved_track' AND key='fixture:held' AND fp<>'')",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert!(waiting);
+    }
+
     #[test]
     fn an_expired_held_removal_cannot_be_restored_but_still_applies() {
         let (_da, a) = open();
@@ -8884,9 +8935,7 @@ mod tests {
         let has = |s: &Store| s.recording_is_in_library("fixture:held").unwrap();
         a.save_library_tracks(&[track("held")]).unwrap();
         settle(&a, &b);
-        let local = b.create_collection("Local").unwrap().id;
-        b.replace_playlist_entries(&local, &[track("held")])
-            .unwrap();
+        hold_by_local_file(&b);
         a.lock_connection()
             .unwrap()
             .execute(
@@ -8896,6 +8945,7 @@ mod tests {
             .unwrap();
         settle(&a, &b);
         assert!(has(&b));
+        assert_held(&b);
         assert_eq!(b.sync_trash().unwrap().len(), 1);
         // Age the tombstone. A new clock drops the projection, so put that back.
         b.lock_connection()
@@ -8909,7 +8959,7 @@ mod tests {
             .unwrap();
         assert!(b.sync_trash().unwrap().is_empty());
         assert!(b.sync_restore(KIND_SAVED_TRACK, "fixture:held").is_err());
-        b.replace_playlist_entries(&local, &[]).unwrap();
+        release_local_file(&b);
         b.sync_collect().unwrap();
         assert!(!has(&b));
     }
@@ -8921,9 +8971,7 @@ mod tests {
         let has = |s: &Store| s.recording_is_in_library("fixture:held").unwrap();
         a.save_library_tracks(&[track("held")]).unwrap();
         settle(&a, &b);
-        let local = b.create_collection("Local").unwrap().id;
-        b.replace_playlist_entries(&local, &[track("held")])
-            .unwrap();
+        hold_by_local_file(&b);
         a.lock_connection()
             .unwrap()
             .execute(
@@ -8934,17 +8982,18 @@ mod tests {
         b.sync_peer_activate("a", "A", &all(), "initiator").unwrap();
         settle(&a, &b);
         assert!(has(&b));
+        assert_held(&b);
+        // A has acknowledged the deletion: only the hold keeps it from compaction.
         b.sync_peer_progress("a", Some(&a.sync_vv().unwrap()), 0, None)
             .unwrap();
         b.sync_compact_at(i64::MAX).unwrap();
-        b.replace_playlist_entries(&local, &[]).unwrap();
+        assert_held(&b);
+        release_local_file(&b);
         b.sync_collect().unwrap();
         assert!(!has(&b));
-        // No longer held: the next pass may compact it.
-        settle(&a, &b);
-        b.sync_peer_progress("a", Some(&a.sync_vv().unwrap()), 0, None)
-            .unwrap();
+        // No longer held: the same acknowledgement now lets it be compacted.
         assert!(b.sync_compact_at(i64::MAX).unwrap() >= 1);
+        assert_eq!(held_record(&b).1, "compacted");
     }
 
     #[test]
