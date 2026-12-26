@@ -40,20 +40,31 @@ pub(super) fn issue(tool: &str) -> String {
     token
 }
 
+/// A token good only for what its preview showed: `binding` describes it.
+pub(super) fn issue_for(tool: &str, binding: &str) -> String {
+    issue(&format!("{tool}\n{binding}"))
+}
+
 /// Spends the token (it works once, for the tool that issued it).
 pub(super) fn consume(tool: &str, a: &Value) -> Result<(), CommandError> {
+    spend(tool, tool, a)
+}
+
+/// Spends a token of [`issue_for`]. If what it was issued for has changed or
+/// is something else, the token is gone and nothing is confirmed.
+pub(super) fn consume_for(tool: &str, binding: &str, a: &Value) -> Result<(), CommandError> {
+    spend(tool, &format!("{tool}\n{binding}"), a)
+}
+
+fn spend(tool: &str, expected: &str, a: &Value) -> Result<(), CommandError> {
     let given = a.get("confirmationToken").and_then(Value::as_str);
     let valid = given.is_some_and(|given| {
         TOKENS.lock().is_ok_and(|mut tokens| {
             tokens.retain(|(_, _, at)| at.elapsed() < TOKEN_TTL);
-            match tokens
-                .iter()
-                .position(|(token, owner, _)| token == given && owner == tool)
-            {
-                Some(index) => {
-                    tokens.remove(index);
-                    true
-                }
+            match tokens.iter().position(|(token, owner, _)| {
+                token == given && owner.split('\n').next() == Some(tool)
+            }) {
+                Some(index) => tokens.remove(index).1 == expected,
                 None => false,
             }
         })

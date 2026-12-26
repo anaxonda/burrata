@@ -329,6 +329,62 @@ fn deletable_locator(
     )
 }
 
+/// Size, modification time and (where there is one) inode of what a delete
+/// would remove.
+fn file_identity(metadata: std::io::Result<std::fs::Metadata>) -> Value {
+    let Ok(metadata) = metadata else {
+        return Value::Null;
+    };
+    let modified = metadata
+        .modified()
+        .ok()
+        .and_then(|at| at.duration_since(std::time::UNIX_EPOCH).ok())
+        .map(|since| since.as_nanos().to_string());
+    #[cfg(unix)]
+    let inode = {
+        use std::os::unix::fs::MetadataExt;
+        Some((metadata.dev(), metadata.ino()))
+    };
+    #[cfg(not(unix))]
+    let inode: Option<(u64, u64)> = None;
+    json!([metadata.len(), modified, inode])
+}
+
+/// Everything a delete preview vouches for: the record, where its file is and
+/// which file is there now.
+async fn delete_binding(
+    track_id: &str,
+    asset: &burrata_core::models::LocalAsset,
+    locator: Option<&burrata_store::storage::locators::AssetLocator>,
+) -> Result<String, CommandError> {
+    let path = asset.path.clone();
+    let document = locator
+        .filter(|l| l.kind == "saf" && burrata_core::local_source::is_saf(Path::new(&path)))
+        .map(|l| l.locator.clone());
+    let identity = blocking(move || {
+        Ok(match document {
+            Some(document) => file_identity(match crate::saf_library::host() {
+                Some(host) => host
+                    .open(&document)
+                    .map_err(std::io::Error::other)
+                    .and_then(|file| file.metadata()),
+                None => Err(std::io::ErrorKind::NotFound.into()),
+            }),
+            None => file_identity(std::fs::symlink_metadata(&path)),
+        })
+    })
+    .await?;
+    Ok(json!([
+        track_id,
+        asset.id,
+        asset.path,
+        asset.hash,
+        locator.map(|l| (&l.kind, &l.locator)),
+        identity,
+    ])
+    .to_string())
+}
+
 fn path_arg(a: &Value, key: &str) -> Result<String, CommandError> {
     let value = str_arg(a, key, 4096)?;
     if value.trim().is_empty() {
@@ -472,6 +528,7 @@ pub(super) fn call<'a>(
                     .map_err(CommandError::failed)?;
                 let locator = deletable_locator(&asset, locator)?;
                 if dry_run_requested(&a)? {
+                    let binding = delete_binding(&track_id, &asset, locator.as_ref()).await?;
                     return Ok(planned_change(
                         "delete_track_file",
                         json!({
@@ -480,11 +537,10 @@ pub(super) fn call<'a>(
                             "deletesFile": true,
                             "storage": locator.as_ref().map(|l| l.kind.clone()).unwrap_or_else(|| "filesystem".into()),
                             "label": locator.as_ref().map(|l| l.label.clone()),
-                            "confirmationToken": super::destructive::issue("delete_track_file"),
+                            "confirmationToken": super::destructive::issue_for("delete_track_file", &binding),
                         }),
                     ));
                 }
-                super::destructive::consume("delete_track_file", &a)?;
                 let _guard = ctx.mutations.lock().await;
                 // Read again now that nothing else can move the file.
                 let asset = file_record(ctx, &track_id, &asset_id)?;
@@ -494,6 +550,8 @@ pub(super) fn call<'a>(
                         .get_asset_locator(&asset_id)
                         .map_err(CommandError::failed)?,
                 )?;
+                let binding = delete_binding(&track_id, &asset, locator.as_ref()).await?;
+                super::destructive::consume_for("delete_track_file", &binding, &a)?;
                 let store = ctx.store.clone();
                 let (t, s2, path) = (track_id.clone(), asset_id.clone(), asset.path.clone());
                 blocking(move || -> Result<(), String> {
