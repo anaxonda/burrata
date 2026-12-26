@@ -1566,3 +1566,35 @@ html.page-scroll .app-shell.phone.server-offline > main { margin-bottom: 0; }
 .app-shell.phone.phone-small .playlist-header.one-row > .note-card { flex: 1 0 100%; margin: 4px 0 0 8px; }
 .app-shell.phone.phone-small.phone [data-hero-row][data-hero-row]:is(.playlist-scroll-search, .remote-detail-tools) { padding-block: 0; }
 .app-shell.phone.phone-small .remote-playlist-detail:has(> .one-row) { gap: 0; }
+
+/* ---- Now Playing with a panel open, held upright: the player bar lies over the end of the panel ----------------------
+   and slides away while a finger scrolls down (lib/scroll-away). Only the bar moves: the scrolling box, its padding and
+   the text in it stay as they are. A thin progress line remains. */
+@media not ((orientation: landscape) and (max-height: PHONE_SHORT_MAX_HEIGHT)) {
+  .app-shell.phone.phone-np.np-expanded .phone-player-tabs { height: auto; bottom: 0; }
+  .app-shell.phone.phone-np.np-expanded .phone-player-tabs :is([role="tabpanel"], .playback-queue-panel, .playing-info) { scroll-padding-bottom: var(--np-bar); }
+  .app-shell.phone.phone-np.np-expanded .phone-player-tabs :is(.playback-queue-panel, .lyrics-panel) { padding-bottom: calc(4px + var(--np-bar)); }
+  .app-shell.phone.phone-np.np-expanded .phone-player-tabs .playing-info { padding-bottom: calc(18px + var(--np-bar)); }
+  .app-shell.phone.phone-np.np-expanded .phone-player-tabs .lyrics-menu-content { max-height: calc(var(--np-tabs) - 104px); }
+  .app-shell.phone.phone-np.np-expanded > footer.player { background: none !important; /* over the !important gradient of NowPlayingView */ }
+  .app-shell.phone.phone-np.np-expanded > footer.player::before {
+    content: ""; display: block; position: absolute; z-index: -1; inset: 0; width: auto; height: auto; transform: none; animation: none; opacity: 1; background: var(--surface);
+  }
+  .app-shell.phone.phone-np.np-expanded > footer.player::before,
+  .app-shell.phone.phone-np.np-expanded > footer.player :is(.player-scrubber, .player-live-pill, .player-transport, .device-chip, .player-overflow),
+  .app-shell.phone.phone-np.np-expanded .phone-player-tabs .selection-host { translate: none; transition: translate .2s ease-out; }
+  .app-shell.phone.phone-np.np-expanded.np-bar-away > footer.player { pointer-events: none; }
+  .app-shell.phone.phone-np.np-expanded.np-bar-away > footer.player::before,
+  .app-shell.phone.phone-np.np-expanded.np-bar-away > footer.player :is(.player-scrubber, .player-live-pill, .player-transport, .device-chip, .player-overflow),
+  .app-shell.phone.phone-np.np-expanded.np-bar-away .phone-player-tabs .selection-host { translate: 0 var(--np-bar); }
+  .app-shell.phone.phone-np.np-expanded.np-bar-away > footer.player > .now-playing { pointer-events: auto; }
+  .app-shell.phone.phone-np.np-expanded > footer.player > .mini-progress {
+    display: block; position: absolute; inset: auto 0 0; height: 3px; background: var(--line); pointer-events: none; opacity: 0; transition: opacity .2s;
+  }
+  .app-shell.phone.phone-np.np-expanded.np-bar-away > footer.player > .mini-progress { opacity: 1; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .app-shell.phone.phone-np.np-expanded > footer.player::before,
+  .app-shell.phone.phone-np.np-expanded > footer.player :is(.mini-progress, .player-scrubber, .player-live-pill, .player-transport, .device-chip, .player-overflow),
+  .app-shell.phone.phone-np.np-expanded .phone-player-tabs .selection-host { transition: none; }
+}

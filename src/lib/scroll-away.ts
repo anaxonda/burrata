@@ -34,9 +34,32 @@ export function scrollAway(state: ScrollAway, rawTop: number, rawMax: number, vi
   return room && top - anchor >= HIDE_AFTER ? { away: true, anchor: top, top, max } : { away: false, anchor, top, max };
 }
 
-/** Follow every scroll of `main` (or of the document, where the page itself scrolls). Returns the stop function. */
-export function watchScrollAway(main: HTMLElement, page: { on: () => boolean; top: () => number }, onChange: (away: boolean) => void) {
+/** The box the app itself is scrolling, until a finger moves again. */
+let appScrolled: EventTarget | null = null;
+/** Scroll without counting as the person's own scrolling (lyrics that follow the song). */
+export function scrollByApp(element: HTMLElement, options: ScrollToOptions): void {
+  appScrolled = element;
+  element.scrollTo?.(options);
+}
+/** After the finger has left, scrolling runs on; a pause this long ends it. */
+const RUN_ON_MS = 200;
+
+/** Follow every scroll of `main` (or of the document, where the page itself scrolls). Returns the stop function.
+ *  With `fingerOnly` only scrolling that a finger on `main` started counts, not the app's own. */
+export function watchScrollAway(main: HTMLElement, page: { on: () => boolean; top: () => number }, onChange: (away: boolean) => void, { fingerOnly = false } = {}) {
   let state = scrollAwayStart();
+  let touching = false, byFinger = false;
+  let rest: ReturnType<typeof setTimeout> | undefined;
+  const runOn = () => { clearTimeout(rest); if (!touching) rest = setTimeout(() => { byFinger = false; }, RUN_ON_MS); };
+  const onTouch = (event: TouchEvent) => {
+    touching = event.touches.length > 0;
+    if (event.type === "touchmove") {
+      // Another finger on a control outside (the player bar) keeps everything as it is.
+      byFinger = [...event.touches].every(touch => touch.target instanceof Node && main.contains(touch.target));
+      appScrolled = null;
+    }
+    runOn();
+  };
   let scroller: EventTarget | null = null;
   const onScroll = (event: Event) => {
     const target = event.target;
@@ -51,6 +74,10 @@ export function watchScrollAway(main: HTMLElement, page: { on: () => boolean; to
       top = target.scrollTop; viewport = target.clientHeight; max = target.scrollHeight - viewport;
     }
     if (target !== scroller) { scroller = target; state = { ...state, anchor: top, top, max }; }
+    if (fingerOnly) {
+      runOn();
+      if (!byFinger || appScrolled === target) { state = { ...state, anchor: top, top, max }; return; }
+    }
     const next = scrollAway(state, top, max, viewport);
     const changed = next.away !== state.away;
     // First the state: the owner may answer with show().
@@ -58,8 +85,14 @@ export function watchScrollAway(main: HTMLElement, page: { on: () => boolean; to
     if (changed) onChange(next.away);
   };
   document.addEventListener("scroll", onScroll, { capture: true, passive: true });
+  const touches = fingerOnly ? ["touchstart", "touchmove", "touchend", "touchcancel"] as const : [];
+  for (const type of touches) document.addEventListener(type, onTouch, { capture: true, passive: true });
   return {
     show() { if (state.away) onChange(false); state = { ...state, away: false, anchor: state.top }; },
-    stop() { document.removeEventListener("scroll", onScroll, { capture: true }); },
+    stop() {
+      clearTimeout(rest);
+      document.removeEventListener("scroll", onScroll, { capture: true });
+      for (const type of touches) document.removeEventListener(type, onTouch, { capture: true });
+    },
   };
 }

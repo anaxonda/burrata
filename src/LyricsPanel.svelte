@@ -3,6 +3,7 @@
   import MenuIcon from "./MenuIcon.svelte";
   import { topModal } from "./lib/modal-stack";
   import { dismissDetails, escapeLayerInside } from "./lib/dismiss";
+  import { scrollByApp } from "./lib/scroll-away";
   import SortMenu from "./SortMenu.svelte";
   import { tick, untrack, onDestroy, onMount } from "svelte";
   import { sortLyricCandidates, lyricRuntime, lyricDurationDifference, type LyricResultSort } from "./lib/lyric-candidates";
@@ -357,7 +358,9 @@
       const tab = inTab && container.closest<HTMLElement>('[role="tabpanel"]');
       if (tab) {
         const top = tab.scrollTop + line.getBoundingClientRect().top - tab.getBoundingClientRect().top;
-        tab.scrollTo?.({ top: Math.max(0, top - tab.clientHeight * 0.4), behavior: "smooth" });
+        // Bars lie over the ends of the tab (its scroll padding): the line goes into the part between them.
+        const style = getComputedStyle(tab), above = parseFloat(style.scrollPaddingTop) || 0, below = parseFloat(style.scrollPaddingBottom) || 0;
+        scrollByApp(tab, { top: Math.max(0, top - above - (tab.clientHeight - above - below) * 0.4), behavior: "smooth" });
         return;
       }
       if (typeof container.scrollTo === "function") container.scrollTo({ top: Math.max(0, line.offsetTop - container.offsetTop - container.clientHeight * 0.4), behavior: "smooth" });
