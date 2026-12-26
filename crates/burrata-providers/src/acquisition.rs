@@ -1939,8 +1939,21 @@ pub async fn run_owned_tool<F: FnMut(&str)>(
         return Err(TOOL_CANCELLED.into());
     }
     let yt_dlp = yt_dlp_executable(settings);
+    let launch = crate::android_ytdlp::wrap(&yt_dlp);
+    // Android: the first call after an install may arrive before Python is unpacked.
+    if let Some(launch) = launch {
+        tokio::select! {
+            ready = launch.python_ready() => ready?,
+            _ = tokio::time::sleep_until(deadline) => return Err(TOOL_DEADLINE.into()),
+            _ = async {
+                if cancel.wait_for(|cancelled| *cancelled).await.is_err() {
+                    std::future::pending::<()>().await;
+                }
+            } => return Err(TOOL_CANCELLED.into()),
+        }
+    }
     let temp_dir = owned_helper_temp_dir(managed_root)?;
-    let mut command = match crate::android_ytdlp::wrap(&yt_dlp) {
+    let mut command = match launch {
         // Android: the managed yt-dlp is a Python zipapp run by the shipped launcher.
         Some(launch) => {
             let mut command = Command::new(&launch.launcher);

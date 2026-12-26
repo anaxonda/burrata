@@ -457,6 +457,10 @@ pub async fn run_all() -> Value {
     let _ = std::fs::remove_file(files_dir().join("a1b.log"));
     let t = Instant::now();
     log("A1b start");
+    // The launcher checks below need the unpacked helper.
+    if let Err(e) = burrata_providers::android_ytdlp::python_ready(&files_dir()).await {
+        log(&e);
+    }
     let net = net_check().await;
     log(&format!("net {net}"));
     let direct = direct_check().await;

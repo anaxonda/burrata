@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { browserDeviceId, browserDeviceName, installWebPlayer } from "./web-player";
+import { browserDeviceId, browserDeviceName, installWebPlayer, SAVE_TIMEOUT_MS } from "./web-player";
 
 class MemoryStorage {
   map = new Map<string, string>();
@@ -215,6 +215,70 @@ describe("saving the queue for resume", () => {
   it("keeps sending whole sessions to a server without position updates", async () => {
     const run = await playFor(10, 4, { positionUpdates: false });
     expect(run.queues).toBe(4);
+    run.player.disconnect();
+  });
+
+  /** The server above, but each request arrives when the test delivers it. */
+  async function held() {
+    vi.stubGlobal("Audio", FakeAudio);
+    vi.useFakeTimers();
+    const http = fakeHttp();
+    const server = { ref: undefined as unknown, queue: [] as { id: string }[] };
+    const inFlight: (() => void)[] = [];
+    http.callTool.mockImplementation((tool: string, args: Record<string, unknown>) => {
+      if (tool !== "session_save") return Promise.resolve(null as never);
+      const session = args.session as { queue?: { id: string }[]; queueRef?: unknown };
+      return new Promise<never>((answer) => inFlight.push(() => {
+        if (session.queue) { server.ref = session.queueRef; server.queue = session.queue; answer({ positionUpdates: true } as never); }
+        else answer((session.queueRef === server.ref ? {} : { needQueue: true }) as never);
+      }));
+    });
+    const player = await installWebPlayer(http as never, { guest: false, storage: new MemoryStorage() as never });
+    const adopt = async (id: string) => {
+      await player.backend.adopt({ queue: [{ ...track, id }] as never, index: 0, position: 0, repeat: "off", shuffle: false, volume: 1 }, false);
+      await vi.advanceTimersByTimeAsync(2000);
+    };
+    const deliver = async (at: number) => { inFlight.splice(at, 1)[0](); await vi.advanceTimersByTimeAsync(0); };
+    return { player, server, inFlight, adopt, deliver };
+  }
+
+  it("never lets a late needQueue answer put an older queue over a newer one", async () => {
+    const run = await held();
+    await run.adopt("a");
+    await run.deliver(0);
+    await run.player.backend.command({ action: "seek", position: 5 });
+    await vi.advanceTimersByTimeAsync(2000);
+    // The position save for A is delayed; B replaces the queue meanwhile.
+    await run.adopt("b");
+    expect(run.inFlight).toHaveLength(1);
+    // Something else replaced the stored session, so the delayed save is answered needQueue.
+    run.server.ref = "other";
+    while (run.inFlight.length) await run.deliver(run.inFlight.length - 1);
+    expect(run.server.queue.map((t) => t.id)).toEqual(["b"]);
+    run.player.disconnect();
+  });
+
+  it("is not held back for good by a save that gets no answer", async () => {
+    const run = await held();
+    await run.adopt("a");
+    await run.adopt("b");
+    expect(run.inFlight).toHaveLength(1);
+    await vi.advanceTimersByTimeAsync(SAVE_TIMEOUT_MS);
+    expect(run.inFlight).toHaveLength(2);
+    await run.deliver(1);
+    expect(run.server.queue.map((t) => t.id)).toEqual(["b"]);
+    run.player.disconnect();
+  });
+
+  it("sends the waiting session at once when the page closes", async () => {
+    const run = await held();
+    await run.adopt("a");
+    await run.adopt("b");
+    window.dispatchEvent(new Event("pagehide"));
+    // The save in flight, the offer withdrawal and B itself.
+    expect(run.inFlight).toHaveLength(3);
+    while (run.inFlight.length) await run.deliver(0);
+    expect(run.server.queue.map((t) => t.id)).toEqual(["b"]);
     run.player.disconnect();
   });
 });

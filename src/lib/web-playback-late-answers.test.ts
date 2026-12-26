@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { playbackToggleAction } from "./playback-controls";
 import type { NativePlaybackSnapshot, Track } from "./types";
-import { BUSY_RETRY_MS, HOST_BUSY_TEXT, WebPlaybackBackend, watchWebBeats, webBeatKey, type SignedStream, type WebPlaybackDeps } from "./web-playback";
+import { BUSY_RETRY_MS, HOST_BUSY_TEXT, SIGN_TIMEOUT_MS, WebPlaybackBackend, watchWebBeats, webBeatKey, type SignedStream, type WebPlaybackDeps } from "./web-playback";
 
 /** An element that, like a real one, knows its length only after `metadata()`. */
 class FakeAudio extends EventTarget {
@@ -453,3 +453,75 @@ it.each([false, true])("repeat one starts the song again after the browser pause
   expect(audios[0].currentTime).toBe(0);
   expect(backend.snapshot()).toMatchObject({ trackId: "a", status: "playing", paused: false });
 });
+
+describe("link expiry", () => {
+  it("counts from the signing request and renews a ranged link in time, keeping the position", async () => {
+    const t = setup({ hold: true });
+    const playing = t.backend.command({ action: "play", tracks: [track("a"), track("b")], index: 0 });
+    await flush();
+    // The server signs at once; its probe then outlasts the renewal margin.
+    await vi.advanceTimersByTimeAsync(40_000);
+    t.pending[0].resolve();
+    await playing;
+    t.current().metadata();
+    t.current().currentTime = 40;
+    await t.backend.command({ action: "pause" });
+    // Past the server's hour, not yet an hour after the answer.
+    await vi.advanceTimersByTimeAsync(HOUR - 35_000);
+    void t.backend.command({ action: "resume" });
+    await flush();
+    expect(t.signStream).toHaveBeenCalledTimes(3); // a, its preload of b, and a again
+    t.pending[t.pending.length - 1].resolve();
+    await flush();
+    t.current().metadata();
+    expect(t.backend.snapshot().currentIndex).toBe(0);
+    expect(t.current().currentTime).toBe(40);
+  });
+});
+
+describe("signing and HEAD that never answer", () => {
+  /** Requests that settle only when aborted; `signals` shows which are still wanted. */
+  function silent(signals: AbortSignal[]) {
+    return (signal: AbortSignal) => {
+      signals.push(signal);
+      return new Promise<never>((_, reject) => signal.addEventListener("abort", () => reject(new DOMException("aborted", "AbortError"))));
+    };
+  }
+  const phases = {
+    "signing": (signals: AbortSignal[]) => ({ deps: { signStream: (_id: string, _options: unknown, signal?: AbortSignal) => silent(signals)(signal!) } as Partial<WebPlaybackDeps> }),
+    "HEAD": (signals: AbortSignal[]) => ({
+      deps: { signStream: async (id: string) => ({ url: `/s/${id}`, downloadUrl: "/d", expiresInSeconds: 3600 }) } as Partial<WebPlaybackDeps>,
+      fetch: ((_url: string, init?: RequestInit) => silent(signals)(init!.signal!)) as unknown as typeof fetch,
+    }),
+  };
+
+  describe.each(Object.entries(phases))("%s", (_, options) => {
+    it("fails on the current song after a limit and can be tried again", async () => {
+      const signals: AbortSignal[] = [];
+      const t = setup(options(signals));
+      void t.backend.command({ action: "play", tracks: [track("a"), track("b")], index: 0 });
+      await vi.advanceTimersByTimeAsync(SIGN_TIMEOUT_MS);
+      expect(signals[0].aborted).toBe(true);
+      expect(t.backend.snapshot()).toMatchObject({ status: "failed", currentIndex: 0, playerMessage: HOST_BUSY_TEXT });
+      void t.backend.command({ action: "resume" });
+      await flush();
+      expect(signals).toHaveLength(2);
+      expect(signals[1].aborted).toBe(false);
+    });
+
+    it.each([
+      ["skip", (backend: WebPlaybackBackend) => backend.command({ action: "next" })],
+      ["removal", (backend: WebPlaybackBackend) => backend.command({ action: "remove", index: 0 })],
+      ["disposal", async (backend: WebPlaybackBackend) => backend.dispose()],
+    ])("is dropped at once on %s", async (_name, end) => {
+      const signals: AbortSignal[] = [];
+      const t = setup(options(signals));
+      void t.backend.command({ action: "play", tracks: [track("a"), track("b")], index: 0 });
+      await flush();
+      void end(t.backend);
+      await flush();
+      expect(signals[0].aborted).toBe(true);
+    });
+  });
+});
+

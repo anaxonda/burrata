@@ -109,7 +109,7 @@ describe("WebPlaybackBackend", () => {
     });
     await backend.command({ action: "play", tracks: [track("a")], index: 0 });
     expect(fetchCalls).toEqual([]);
-    expect(signStream).toHaveBeenCalledWith("a", { probe: true });
+    expect(signStream).toHaveBeenCalledWith("a", { probe: true }, expect.any(AbortSignal));
     expect(audios[0].src).toBe("/v1/stream/a?sig=s");
     expect(backend.snapshot().duration).toBe(90);
   });
@@ -339,7 +339,7 @@ describe("WebPlaybackBackend", () => {
     const { backend, audios, signStream } = setup({ preferAac: true, nativeOpus: true, mimeType: "audio/webm", getStatus: 502 });
     await backend.command({ action: "play", tracks: [track("a"), track("b")], index: 0 });
     expect(audios[0].src).toContain("format=safari-opus");
-    expect(signStream).toHaveBeenCalledWith("a", { probe: true, format: "safari-opus" });
+    expect(signStream).toHaveBeenCalledWith("a", { probe: true, format: "safari-opus" }, expect.any(AbortSignal));
     audios[0].fire("error");
     await settle();
     expect(backend.snapshot()).toMatchObject({ trackId: "a", status: "playing" });

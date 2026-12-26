@@ -20,6 +20,7 @@ class MainActivity : TauriActivity() {
     @Volatile var alive = false
     /** True once an activity of this process has started the native event loop. */
     @Volatile var started = false
+    private var pythonPreparing = false
     private const val NOTIFICATION_REQUEST = 1
     /** Outlives activity re-creation, so repeated renderer exits are counted. */
     private val pageRestarts = RestartBudget(limit = 3, windowMs = 60_000)
@@ -609,7 +610,8 @@ class MainActivity : TauriActivity() {
     java.io.File(filesDir, "remote-origin").delete() // a remote session never survives a restart
     val reattach = started
     started = true
-    extractPythonBundle()
+    // Returns at once. Before super.onCreate, which starts the Rust side.
+    preparePython()
     super.onCreate(savedInstanceState)
     if (reattach) showReattachedUi()
     // Added after the framework's own callbacks so it runs first.
@@ -658,17 +660,24 @@ class MainActivity : TauriActivity() {
     }
   }
 
-  /** Unpack assets/pybundle.zip (trimmed CPython stdlib + extension modules) once per bundle content. */
-  private fun extractPythonBundle() {
-    val names = assets.list("") ?: return
-    if (!names.contains("pybundle.zip")) return
-    // The package update time only where the APK cannot be read: it repeats the unpack after every update.
-    val version = PyBundle.version(File(applicationInfo.sourceDir), "assets/pybundle.zip")
-      ?: packageManager.getPackageInfo(packageName, 0).lastUpdateTime.toString()
-    try {
-      PyBundle.install(filesDir, version) { assets.open("pybundle.zip") }
-    } catch (e: java.io.IOException) {
-      android.util.Log.w("burrata", "python helper not unpacked: ${e.javaClass.simpleName}")
-    }
+  /**
+   * Unpack assets/pybundle.zip (trimmed CPython stdlib + extension modules) once per bundle content, off the
+   * main thread and once per process. What runs Python waits for the outcome in `py.status`.
+   */
+  private fun preparePython() {
+    if (pythonPreparing) return
+    pythonPreparing = true
+    val app = applicationContext
+    PyBundle.installInBackground(
+      app.filesDir,
+      version = {
+        // The package update time only where the APK cannot be read: it repeats the unpack after every update.
+        PyBundle.version(File(app.applicationInfo.sourceDir), "assets/pybundle.zip")
+          ?: app.packageManager.getPackageInfo(app.packageName, 0).lastUpdateTime.toString()
+      },
+      // A build without the bundle fails here too, and what needs Python says so.
+      open = { app.assets.open("pybundle.zip") },
+      onError = { e -> android.util.Log.w("burrata", "python helper not unpacked: ${e.javaClass.simpleName}") },
+    )
   }
 }
