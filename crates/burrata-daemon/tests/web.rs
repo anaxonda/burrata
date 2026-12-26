@@ -1844,7 +1844,6 @@ async fn web_beats_use_signed_song_without_a_playback_device() {
     let cached = burrata_engine::stream_analysis::registered_grid(
         &w.daemon.service.ctx.store,
         "asset-clicks",
-        "local:clicks",
         None,
         &|| true,
     )

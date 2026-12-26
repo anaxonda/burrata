@@ -35,7 +35,7 @@ use uuid::Uuid;
 
 const LEASE: Duration = Duration::from_secs(8);
 use burrata_core::analysis_model::{AnalysisResource as Source, MAX_TRACK_SECONDS};
-const CACHE: &str = "web-beats-v1";
+const CACHE: &str = "web-beats-v2";
 /// A browser reads a long song about as fast as it plays it, and Safari in
 /// pieces. A view that still waits after this gets the source read for it.
 const FETCH_AFTER: Duration = Duration::from_secs(2);
@@ -847,13 +847,13 @@ fn analyze(
     let identity = match &song.source {
         Source::RegisteredAsset {
             asset_id: id,
-            recording_id: track,
             file_hash,
+            ..
         } => {
             if &store.get_asset_by_id(id).ok()??.hash != file_hash {
                 return None;
             }
-            let mut grid = stream_analysis::registered_grid(store, id, track, model, active)?;
+            let mut grid = stream_analysis::registered_grid(store, id, model, active)?;
             if song.aac {
                 shift(&mut grid, 1024. * 1000. / 48000.)
             }

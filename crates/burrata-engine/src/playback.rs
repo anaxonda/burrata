@@ -4808,21 +4808,21 @@ impl PlaybackService {
     fn local_grid(
         &self,
         generation: u64,
-        track_id: String,
         asset: String,
     ) -> Option<burrata_core::analysis_model::BeatGridMeasurement> {
         let mut slot = self.inner.local_beats.lock().ok()?;
         if slot.running {
             return None;
         }
-        if slot.generation == generation && slot.asset == asset {
-            if slot.grid.is_some()
-                || slot
-                    .retry_after
-                    .is_some_and(|at| at > std::time::Instant::now())
-            {
-                return slot.grid.clone();
-            }
+        // A seek starts a new generation of the same file: keep its beats.
+        if slot.asset == asset
+            && (slot.grid.is_some()
+                || slot.generation == generation
+                    && slot
+                        .retry_after
+                        .is_some_and(|at| at > std::time::Instant::now()))
+        {
+            return slot.grid.clone();
         }
         if !crate::stream_ahead::beat_visible(generation) {
             return None;
@@ -4866,7 +4866,6 @@ impl PlaybackService {
                     crate::stream_analysis::registered_grid(
                         &inner.store,
                         &asset,
-                        &track_id,
                         Some(inner.observed_analysis.model_context()?),
                         &active,
                     )
@@ -4922,7 +4921,7 @@ impl PlaybackService {
         };
         let beat_grid = asset
             .filter(|_| demand.uses_model())
-            .and_then(|id| self.local_grid(generation, track_id.clone(), id));
+            .and_then(|id| self.local_grid(generation, id));
         let tap = self.inner.output.tap();
         let delay = tap.radio_delay.get(generation);
         let delay_id = delay.as_ref().map(|d| d.id);
