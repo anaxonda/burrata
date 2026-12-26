@@ -120,6 +120,8 @@ const BEAT_QUICK_POLLS = 15;
 const BEAT_POLL_MS = 2_000;
 /** Still inside the server's 8 second view lease. */
 const BEAT_SLOW_POLL_MS = 6_000;
+/** About nine minutes: a server that could not read the song answers "not done" for ever. */
+export const BEAT_MAX_POLLS = 100;
 /** This many tracks failing in a row stops the queue instead of racing through it. */
 const MAX_CONSECUTIVE_FAILURES = 3;
 export const HOST_BUSY_TEXT = "The host is busy. Try again in a moment.";
@@ -156,6 +158,33 @@ export function watchWebBeats(key: string, mode: "light" | "balanced" | "accurat
   let done = false;
   let failures = 0;
   let pending = 0;
+  let gaveUp = false;
+  // Asking again is worth it only after a seek, or once the browser holds the whole song.
+  const backend = activeBackend!;
+  const audio = backend.currentAudioElement();
+  const whole = () => {
+    const loaded = audio?.buffered;
+    return !!audio && !!loaded && loaded.length === 1 && loaded.start(0) < 1 && loaded.end(0) >= audio.duration - 1;
+  };
+  let captured = whole();
+  function restart() {
+    if (!gaveUp) return;
+    gaveUp = false;
+    failures = 0;
+    pending = 0;
+    clearTimeout(timer);
+    clientId = "";
+    visibility();
+  }
+  function progress() {
+    if (captured || !whole()) return;
+    captured = true;
+    restart();
+  }
+  function giveUp() {
+    gaveUp = true;
+    stop();
+  }
   function stop() {
     clearTimeout(timer);
     if (clientId && !done) void send!({ key, clientId, mode: "off" }).catch(() => {});
@@ -179,19 +208,29 @@ export function watchWebBeats(key: string, mode: "light" | "balanced" | "accurat
       }
     }
     failures = result ? 0 : failures + 1;
-    if (failures >= 5) return;
+    if (failures >= 5) { gaveUp = true; return; }
     if (result?.done) {
       done = true;
       receive(result);
-    } else timer = setTimeout(() => void poll(id), !result ? 5000 : ++pending < BEAT_QUICK_POLLS ? BEAT_POLL_MS : BEAT_SLOW_POLL_MS);
+    } else if (result && pending >= BEAT_MAX_POLLS - 1) giveUp();
+    else timer = setTimeout(() => void poll(id), !result ? 5000 : ++pending < BEAT_QUICK_POLLS ? BEAT_POLL_MS : BEAT_SLOW_POLL_MS);
   }
   function visibility() {
     if (document.hidden) stop();
-    else if (!clientId && !done) { pending = 0; void poll(clientId = randomUuid()); }
+    else if (!clientId && !done && !gaveUp) { pending = 0; void poll(clientId = randomUuid()); }
   }
   document.addEventListener("visibilitychange", visibility);
+  backend.onSeek = restart;
+  audio?.addEventListener("progress", progress);
+  audio?.addEventListener("suspend", progress);
   visibility();
-  return () => { document.removeEventListener("visibilitychange", visibility); stop(); };
+  return () => {
+    document.removeEventListener("visibilitychange", visibility);
+    if (backend.onSeek === restart) backend.onSeek = null;
+    audio?.removeEventListener?.("progress", progress);
+    audio?.removeEventListener?.("suspend", progress);
+    stop();
+  };
 }
 
 /** The browser audio element that is playing, if this client plays in the browser. */
@@ -264,6 +303,9 @@ export class WebPlaybackBackend implements PlaybackBackend {
   }
 
   beatSender() { return this.deps.streamBeats; }
+
+  /** Set while beats are watched: a seek is a reason to ask for them again. */
+  onSeek: (() => void) | null = null;
 
   currentAudioElement(): HTMLAudioElement | null {
     return this.current.entryId ? this.current.audio : null;
@@ -1236,6 +1278,7 @@ export class WebPlaybackBackend implements PlaybackBackend {
     const target = Math.max(0, duration > 0 ? Math.min(position, Math.max(0, duration - 0.05)) : position);
     const slot = this.current;
     this.seekSerial++;
+    this.onSeek?.();
     this.lastPosition = target;
     if (!slot.claim || this.preparing(slot)) {
       if (slot.claim) slot.startAt = target;
