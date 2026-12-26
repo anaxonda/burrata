@@ -158,6 +158,8 @@
   let discEl = $state<HTMLElement>();
   let discAnim: Animation | null = null;
   let shownRate = 0;
+  /** "Both artworks" shows two covers side by side, so it is never drawn as one disc. */
+  const record = $derived(artworkStyle === "record" && !(artworkMode === "both" && Boolean(detectedArtworkUrl)));
   /** The disc's animation turns once in this many ms at playbackRate 1. */
   const DISC_MS = 1800;
   let discSteps = 54, easing = false;
@@ -176,7 +178,7 @@
     const el = discEl; const seconds = spinSeconds; const key = spinKey;
     const still = discState !== "running" || reducedMotion;
     const hidden = pageHidden;
-    if (artworkStyle !== "record" || !el || typeof el.animate !== "function") { discAnim?.cancel(); discAnim = null; shownRate = 0; return; }
+    if (!record || !el || typeof el.animate !== "function") { discAnim?.cancel(); discAnim = null; shownRate = 0; return; }
     if (!discAnim) { discSteps = 54; discAnim = el.animate([{ transform: "rotate(0deg)" }, { transform: "rotate(360deg)" }], { duration: DISC_MS, iterations: Infinity, easing: "steps(54, end)" /* 30 steps a second at base speed: half the compositing cost of a 60 fps rotation, 6.7° per step is not visible as judder */ }); discAnim.pause(); }
     const anim = discAnim, held = spinLock && lockedKey === key ? lockedRate : 0;
     // Hidden: stop at once. No frames run there, so an eased stop would never finish.
@@ -204,7 +206,7 @@
   const phaseClock = $derived.by(() => { void liveOwner; return new LivePhaseClock(); });
   const beatHandover = new BeatHandover();
   const handoverOwner = $derived(beatOwner(beatTrack.id, playbackIdentity));
-  const spinModel = $derived(spinLock && beat && artworkStyle === "record" ? resolveBeatModel({ provenance: beatTrack.provenance, live: liveBeatFrom(beat.live, beat.liveAtMs, 4, true) }) : null);
+  const spinModel = $derived(spinLock && beat && record ? resolveBeatModel({ provenance: beatTrack.provenance, live: liveBeatFrom(beat.live, beat.liveAtMs, 4, true) }) : null);
   const spinClock = new PositionClock();
   $effect(() => { spinClock.update(absolutePosition, sample?.at ?? performance.now(), playing, sample, playbackIdentity); });
   const spinLocking = $derived(Boolean(spinModel) && discState === "running" && !reducedMotion);
@@ -303,19 +305,19 @@
       <img class="artwork-ambient detected-ambient" src={detectedArtworkUrl} alt="" aria-hidden="true" loading="lazy" decoding="async" />
     {/if}
     <!-- The record's drop shadow is its own still layer: on the disc it would turn with it. -->
-    {#if artworkStyle === "record" && !(artworkMode === "both" && detectedArtworkUrl)}<div class="record-shadow" aria-hidden="true"></div>{/if}
-    <div class="hero-art" bind:this={discEl} class:record={artworkStyle === "record"} class:both-art={artworkMode === "both" && Boolean(detectedArtworkUrl)} class:full-artwork={showFullArtwork} class:label-cover={artworkStyle === "record" && recordLabel === "cover"} class:soft-face={Boolean(softCover)}>
+    {#if record}<div class="record-shadow" aria-hidden="true"></div>{/if}
+    <div class="hero-art" bind:this={discEl} class:record={record} class:both-art={artworkMode === "both" && Boolean(detectedArtworkUrl)} class:full-artwork={showFullArtwork} class:label-cover={record && recordLabel === "cover"} class:soft-face={Boolean(softCover)}>
       {#if showSetArtwork}
-        <ArtworkImage urls={highResArtworkSources([verifiedReleaseCover, artworkUrl, artworkTrack.artworkUrl, fallbackArtworkUrl])} upgradeCandidates={verifiedReleaseCover ? [] : fullscreenArtworkUpgradeCandidates(sourceArtworkUrl ? {...artworkTrack, artworkUrl:sourceArtworkUrl} : artworkTrack)} ambient rejectPlaceholder fillFrame fit={showFullArtwork ? "contain" : "cover"} generated={artworkTrack.provider === "radio" ? { title: artworkTrack.title, album: artworkTrack.title } : artworkTrack} logo={stationLogo} generatedText={false} label={artworkStyle === "record"} />
+        <ArtworkImage urls={highResArtworkSources([verifiedReleaseCover, artworkUrl, artworkTrack.artworkUrl, fallbackArtworkUrl])} upgradeCandidates={verifiedReleaseCover ? [] : fullscreenArtworkUpgradeCandidates(sourceArtworkUrl ? {...artworkTrack, artworkUrl:sourceArtworkUrl} : artworkTrack)} ambient rejectPlaceholder fillFrame fit={showFullArtwork ? "contain" : "cover"} generated={artworkTrack.provider === "radio" ? { title: artworkTrack.title, album: artworkTrack.title } : artworkTrack} logo={stationLogo} generatedText={false} label={record} />
       {/if}
       {#if (artworkMode === "detected" || artworkMode === "both") && detectedArtworkUrl}
         <img class="detected-artwork" src={detectedArtworkUrl} alt="Detected track artwork" />
       {/if}
-      {#if artworkStyle === "record" && recordLabel === "cover" && softCover}<i class="record-face" style:background-image={`url(${softCover.record})`} aria-hidden="true"></i>{/if}
-      {#if artworkStyle === "record" && recordLabel === "cover" && backdropUrl}<i class="record-label" style:background-image={`url("${backdropUrl}")`} aria-hidden="true"></i>{/if}
+      {#if record && recordLabel === "cover" && softCover}<i class="record-face" style:background-image={`url(${softCover.record})`} aria-hidden="true"></i>{/if}
+      {#if record && recordLabel === "cover" && backdropUrl}<i class="record-label" style:background-image={`url("${backdropUrl}")`} aria-hidden="true"></i>{/if}
     </div>
-    {#if artworkStyle === "record"}<div class="record-sheen" aria-hidden="true"></div>{/if}
-    <div class="np-overlay-slot" data-np-overlay>{#if beat && (beat.pulse !== "off" || beat.ring !== "off")}<BeatViews {sample} {playbackIdentity} {phaseClock} handover={beatHandover} track={beatTrack} positionSec={absolutePosition} {playing} pulse={beat.pulse} ring={beat.ring} latencyMs={beat.latencyMs} live={beat.live} liveAtMs={beat.liveAtMs} coverUrl={backdropUrl} circular={artworkStyle === "record"} reducedMotion={reducedMotion} {pageHidden} />{/if}</div>
+    {#if record}<div class="record-sheen" aria-hidden="true"></div>{/if}
+    <div class="np-overlay-slot" data-np-overlay>{#if beat && (beat.pulse !== "off" || beat.ring !== "off")}<BeatViews {sample} {playbackIdentity} {phaseClock} handover={beatHandover} track={beatTrack} positionSec={absolutePosition} {playing} pulse={beat.pulse} ring={beat.ring} latencyMs={beat.latencyMs} live={beat.live} liveAtMs={beat.liveAtMs} coverUrl={backdropUrl} circular={record} reducedMotion={reducedMotion} {pageHidden} />{/if}</div>
     {#if skipHint}<div class="skip-hint {skipHint.side}" class:still={reducedMotion} role="status">{skipHint.text}</div>{/if}
   </div>
   <div class="content">
@@ -535,7 +537,6 @@
   .record-label { position: absolute; left: 50%; top: 50%; width: 42%; height: 42%; transform: translate(-50%, -50%); border-radius: 50%; background-size: cover; background-position: 50% 50%; box-shadow: 0 0 0 2px rgba(0,0,0,.7), 0 0 0 5px rgba(255,255,255,.08); }
   /* No spindle hole over a station logo or generated label text. */
   .hero-art.record:has(:global(.logo-frame))::after, .hero-art.record:has(:global(img.generated-cover))::after { display: none; }
-  .hero-art.record.both-art { display: block; }
   .content {
     container-type: inline-size;
     width: min(calc(100% - 64px), 1300px);

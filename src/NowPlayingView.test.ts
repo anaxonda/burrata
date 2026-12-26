@@ -283,3 +283,15 @@ it("passes the translation setting on to its lyrics card, and offers none withou
   await cleanup?.(); cleanup=undefined; document.body.innerHTML="";
  }
 });
+it("draws both artworks as two covers, not as one record",async()=>{
+ setup({artworkStyle:"record",recordLabel:"cover",detectedArtworkUrl:"https://example.test/detected.jpg",artworkMode:"both"});await tick();
+ const art=document.querySelector(".hero-art")!;
+ expect(art.classList.contains("both-art")).toBe(true);
+ expect(art.classList.contains("record")).toBe(false);
+ expect(document.querySelector(".record-sheen, .record-shadow")).toBeNull();
+});
+it("keeps two covers inside the cover's place on a short phone",async()=>{
+ // @ts-expect-error Node types are not part of the app config.
+ const {readFileSync}=await import("node:fs");
+ expect(readFileSync("src/phone-layout.css","utf8")).toContain(".hero-art.both-art { width: var(--np-art); gap: 6px; }");
+});
