@@ -27,7 +27,7 @@
 <svelte:window onclick={dismissMenus} onkeydown={(event)=>{if(event.key==="Escape")closeMenus();}} />
 {#if active.length || message}
 <section bind:this={root} class="download-watches" aria-label="Waiting downloads and lossless checks">
-  <header><h2>Waiting and upgrades <small>{active.length}</small></h2><InfoPopover label="About waiting downloads and lossless checks">These requests check Soulseek periodically while Burrata is open. Waiting does not use a transfer slot. Lossless checks keep your existing download playable. A source must meet the original recording and quality rules; uncertain results need review. Pausing or cancelling a check keeps any downloaded copy.</InfoPopover>
+  <header><h2>Waiting and upgrades {#if active.length || !message}<small>{active.length}</small>{/if}</h2><InfoPopover label="About waiting downloads and lossless checks">These requests check Soulseek periodically while Burrata is open. Waiting does not use a transfer slot. Lossless checks keep your existing download playable. A source must meet the original recording and quality rules; uncertain results need review. Pausing or cancelling a check keeps any downloaded copy.</InfoPopover>
     <span class="watch-filter"><ListHeader compact listName="waiting downloads" ariaLabel="Filter waiting downloads" spec={filterSpec} resultCount={visible.length} noun="request"
       bind:filter={()=>({sort:"",dir:"asc" as const,show:[],sources:[],types:[],length:"" as const,view:"",group:"",extras:{state:filter}}), next=>{filter=next.extras.state??"all";}} /></span>
   </header>
@@ -42,7 +42,7 @@
       </div></details>
     </article>
   {/each}
-  {#if !visible.length}<p>No requests match this filter.</p>{/if}
+  {#if !visible.length && (active.length || !message)}<p>No requests match this filter.</p>{/if}
 </section>
 {/if}
 <style>

@@ -260,7 +260,7 @@
         </div>
       {/each}
     </div>
-  {:else if treeOpen && !errors.roots}
+  {:else if treeOpen && !errors.roots && !rootLoading}
     <p class="folder-tree-empty">No folders registered</p>
   {/if}
 </section>

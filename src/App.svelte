@@ -2596,7 +2596,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
   let librarySource = $state("all"), libraryAddedFrom = $state(""), searchCategory = $state("tracks"), showQueue = $state(false);
   const sidebarLayoutWidth = $derived(sidebarCompact ? 64 :
     Math.min(sidebarWidth, Math.max(160, screenWidth - ((showPlayingInfo || showQueue) ? 280 : 0) - 320)));
-  let historyQuery = $state(""), historyProvider = $state(""), historyStationId = $state(""), historyFrom = $state(""), historyTo = $state(""), historyOrder = $state("newest"), historyBusy = $state(false), historyHasMore = $state(false), historyTotal = $state(0);
+  let historyQuery = $state(""), historyProvider = $state(""), historyStationId = $state(""), historyFrom = $state(""), historyTo = $state(""), historyOrder = $state("newest"), historyBusy = $state(false), historyError = $state(""), historyHasMore = $state(false), historyTotal = $state(0);
   let historyAppliedOptions = $state("");
   let historyRequest = 0;
   let includeRadioHistory = $state(true), currentRadioSong = $state<Track|null>(null);
@@ -7148,7 +7148,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
   }
   const historyOptionsPending = $derived(historyAppliedOptions !== JSON.stringify(historySearchOptions()));
   async function loadHistory(append=false) {
-    const request=++historyRequest; historyBusy=true;
+    const request=++historyRequest; historyBusy=true; historyError="";
     if (!append) historyScroll=0;
     try {
       const searchOptions = historySearchOptions();
@@ -7157,7 +7157,10 @@ import { radioMarking } from "./lib/radio-marking.svelte";
       const page=await call<{items:typeof historyItems;total:number;hasMore:boolean}>("search_playback_history",{options:{...searchOptions,limit:200,offset:shouldAppend?historyItems.length:0}});
       if(request!==historyRequest)return;
       historyItems=shouldAppend?[...historyItems,...page.items]:page.items;historyAppliedOptions=searchSignature;historyTotal=page.total;historyHasMore=page.hasMore;
-    } catch(failure) { if(request===historyRequest)error=String(failure); }
+    } catch(failure) {
+      // With nothing to show, the page itself says so and offers Retry; over an existing list it is a passing message.
+      if(request===historyRequest){ if(historyItems.length)error=String(failure); else historyError=String(failure); }
+    }
     finally {if(request===historyRequest)historyBusy=false;}
   }
   // Apply the History filter while typing, like the library filter: after a short pause, at once when cleared.
@@ -12180,7 +12183,10 @@ import { radioMarking } from "./lib/radio-marking.svelte";
     if (id === "downloaded" && (webDownloads || phone)) { openPlayerPanel("downloads"); void refreshJobs(); return; }
     const home = captureRoute();
     const before = backRoutes;
-    await openSection(id, true);
+    const opening = openSection(id, true);
+    // History and Folders are on screen before they have loaded: Back must work from then on.
+    if (id === "history" || id === "folders") { backRoutes = [...before.slice(-99), home]; forwardRoutes = []; }
+    await opening;
     backRoutes = [...before.slice(-99), home]; forwardRoutes = [];
   }
   /** The page the header's ⋯ sheet belongs to (null where there is none). */
@@ -12244,13 +12250,15 @@ import { radioMarking } from "./lib/radio-marking.svelte";
       phoneSection = id;
       savePreference(sectionKey, id);
     }
-    if (id === "folders") {
-      directoryBrowserVisited = true;
-      await navigate("directory-browser");
+    if (id === "folders" || id === "history") {
+      if (id === "folders") directoryBrowserVisited = true;
+      // The phone leaves its Library home at once: the page itself says it is loading, or what went wrong.
+      const opening = navigate(id === "folders" ? "directory-browser" : "history");
+      if (phone) phoneHome = false;
+      await opening;
     } else if (id === "downloaded") {
       await openPlaylist(DOWNLOADS_PLAYLIST_ID);
-    } else if (id === "history") await navigate("history");
-    else {
+    } else {
       if (view !== "library" || librarySource !== "all") await chooseLibrarySource("all");
       // The desktop Library has a Playlists tab; on a phone the page is a listing over the Tracks route.
       const tab = (id === "playlists" && phone) || id === "radio" ? "tracks" : id;
@@ -12284,6 +12292,12 @@ import { radioMarking } from "./lib/radio-marking.svelte";
     if (!(caps.tauri || inAndroidApp() || (caps.web && !caps.guest))) return;
     if (phone) void phoneSettings("connections", "devices-sharing-title");
     else void navigate("settings").then(() => openSettingsCategory("connections", "devices-sharing-title"));
+  }
+  function openTranslationSettings() {
+    showFullscreenLyrics = false;
+    if (showFullNowPlaying) closePhonePlayer();
+    if (phone) void phoneSettings("connections", "ai-connection");
+    else void navigate("settings").then(() => openSettingsCategory("connections", "ai-connection"));
   }
   const sidebarAccountPlaylists = $derived(webDevice.active?.guest
     ? { spotify: webDevice.me?.permissions?.spotify === "playlists", youtube: webDevice.me?.permissions?.youtube === "playlists" }
@@ -13596,19 +13610,21 @@ import { radioMarking } from "./lib/radio-marking.svelte";
             <label>From<input type="date" aria-label="History from date" bind:value={historyFrom} onchange={() => void loadHistory()} /></label><label>To<input type="date" aria-label="History to date" bind:value={historyTo} onchange={() => void loadHistory()} /></label>
           {/snippet}
           <ListHeader dock bind:value={historyQuery} ariaLabel="Search playback history" listName="history" spec={historySpec} bind:filter={() => historyView, setHistoryView} sourceControls={historyOptions}
-            resultCount={displayedHistoryItems.length} totalCount={historyItems.length} noun="play" trailing={phone ? mobileListOptions : undefined}
+            resultCount={historyItems.length || !(historyBusy || historyError) ? displayedHistoryItems.length : undefined} totalCount={historyItems.length} noun="play" trailing={phone ? mobileListOptions : undefined}
             activeCount={Number(Boolean(historyFrom || historyTo))} oninput={historyTyped} onClear={() => { historyFrom = ""; historyTo = ""; void loadHistory(); }} />
         </form>
         {#if !phone}<div class="detail-actions"><CollectionActions name="listening history" disabled={!displayedHistoryItems.length} playTitle="Play listening history"
             onPlay={() => playHistoryList(false)}
             onShuffle={() => playHistoryList(true)}
-            moreLabel="More history actions" onMore={button => { const r = button.getBoundingClientRect(); historyMenuAnchor = { left: r.left, right: r.right, top: r.top, bottom: r.bottom }; }} /><small class="history-count">{historyTotal.toLocaleString("en-US")} {historyTotal === 1 ? "play" : "plays"}</small></div>{/if}
+            moreLabel="More history actions" onMore={button => { const r = button.getBoundingClientRect(); historyMenuAnchor = { left: r.left, right: r.right, top: r.top, bottom: r.bottom }; }} />{#if historyItems.length || !(historyBusy || historyError)}<small class="history-count">{historyTotal.toLocaleString("en-US")} {historyTotal === 1 ? "play" : "plays"}</small>{/if}</div>{/if}
         {#if historyMenuAnchor}<ActionSheet label="History actions" title="Listening history" anchorRect={historyMenuAnchor} onClose={() => historyMenuAnchor = null} groups={[
           { id: "download", title: "Download and share", entries: [{ id: "export-history", label: "Export history…", icon: "download", destructive: false, primary: false, disabled: false, run: () => { showPortableHistory = true; } }] },
           { id: "remove", title: "Remove", entries: [{ id: "clear-history", label: "Clear history", icon: "remove", destructive: true, primary: false, disabled: !historyItems.length || !supports("clear_playback_history"), run: clearListeningHistory }] },
         ]} />{/if}
         {#if displayedHistoryItems.length}<TrackList {playbackFailed} {playingFromStream} onAlbum={(track) => void openTrackAlbum(track)} virtualizationThreshold={50} orderedRows={displayedHistoryItems.map((item,index)=>({kind:"track" as const,key:item.sessionId,trackIndex:index}))} focusedRowKey={historyFocusedSessionId} tracks={displayedHistoryItems.map(item=>item.track)} listLabel="Playback history tracks" presentation="playlist" playingTrack={playingTrack} bufferingTrack={loadingPlaybackTrack} playingTrackId={playingTrack?.id??""} bufferingTrackId={loadingPlaybackTrack?.id ?? ""} {paused} position={(_,index)=>index+1} meta={historySource} timestamp={(_,index)=>({label:new Date(displayedHistoryItems[index].playedAt).toLocaleString(undefined,{dateStyle:"medium",timeStyle:"short"}),full:new Date(displayedHistoryItems[index].playedAt).toString()})} onPlay={async (track,list,index)=>{ await startPreview(track,false,false,list,index); }} onDownload={(track)=>openDownloadChooser(track)} onFavorite={favorite} onArtist={(track)=>discoverArtist(track)} onNext={(track)=>queueArtistTracks([track],"next")} onQueue={(track)=>queueArtistTracks([track],"append")} onPlaylist={addArtistTrack} onInfo={(track)=>openPlayerPanel("info",track)} onContextRow={(track,rowIndex)=>{actionRow={track,index:rowIndex};}} onContext={(track,event)=>{actionTrack=track;actionAnchor={x:event.clientX,y:event.clientY};}} removeContext={capabilities().tauri ? "history" : undefined} onRemoveRow={(_track,index)=>removeHistoryEntry(index)} initialScroll={historyScroll} scrollContainer={phone ? mainElement : historyPage} onScroll={(value)=>historyScroll=value}/>
-        {:else}<EmptyState title={historyBusy?"Loading history…":historyQuery||historyProvider||historyFrom||historyTo?"No matching plays":"Nothing played yet"} hint="Songs appear here when audio starts." />{/if}
+        {:else if historyBusy}<EmptyState icon="none" role="status"><span class="empty-title">Loading history…</span></EmptyState>
+        {:else if historyError}<PageError message="Could not load your history." detail={historyError} onRetry={() => void loadHistory()} />
+        {:else}<EmptyState title={historyQuery||historyProvider||historyFrom||historyTo?"No matching plays":"Nothing played yet"} hint="Songs appear here when audio starts." />{/if}
         {#if historyHasMore}<button disabled={historyBusy} onclick={()=>void loadHistory(!historyOptionsPending)}>{historyOptionsPending ? "Apply filters and reload" : "Show earlier plays"}</button>{/if}
       </section>
     {:else if view === "downloads"}
@@ -14423,7 +14439,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
   {#if playingTrack}
     <LyricsPanel outputDelayMs={visualDelayMs} sample={visualSample} playing={!paused && !bufferingAudio} playbackIdentity={lyricsClockIdentity} transcriptTrack={playingTrack} bottomInset={playerHeight} onSeek={seekChapter} track={currentLyricsTrack ?? playingTrack} absolutePosition={chapterAbsolutePosition(playingTrack, position)} fullscreenRequested={!inline} inlineRequested={inline} onFullscreenClose={()=>{showFullscreenLyrics=false;void tick().then(()=>lyricsButton?.focus());}}
       loadLyrics={loadCurrentLyrics} findLyrics={hostTools || webDevice.allowed.search ? ()=>call("search_current_track_lyric_candidates",{visibleTrack:currentVisibleLyricsTrack()}) : undefined} chooseLyrics={hostTools || webDevice.allowed.search ? chooseCurrentLyrics : undefined} saveLyrics={hostTools ? async(sourceHash)=>{const result=await call("save_current_track_lyrics_to_file",{visibleTrack:currentVisibleLyricsTrack(),sourceHash});await refreshCurrentAssetFiles();return result;} : undefined} exportLyrics={(sourceHash,text)=>call("export_current_track_lyrics_text",{visibleTrack:currentVisibleLyricsTrack(),sourceHash,text})} translationLanguage={lyricsTranslationLanguage} changeTranslationLanguage={hostTools ? changeLyricsTranslationLanguage : undefined}
-      translationEnabled={lyricsTranslationEnabled} translationCredentialPresent={lyricsTranslationCredentialPresent} translateLyrics={hostTools ? translateCurrentTrackLyrics : null} />
+      translationEnabled={lyricsTranslationEnabled} translationCredentialPresent={lyricsTranslationCredentialPresent} translateLyrics={hostTools ? translateCurrentTrackLyrics : null} openTranslationSettings={hostTools ? openTranslationSettings : undefined} />
   {/if}
   {/snippet}
   {#if showFullscreenLyrics}{@render playerLyrics(false)}{/if}

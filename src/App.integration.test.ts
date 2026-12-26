@@ -7102,6 +7102,26 @@ describe("saved recording navigation", () => {
     expect(advanced.hidden).toBe(true);
   });
 
+  it("says History could not be loaded, with Retry, instead of claiming nothing was played", async () => {
+    const original = mocks.call.getMockImplementation()!;
+    let down = true;
+    mocks.call.mockImplementation((command: string, ...rest: unknown[]) => down && command === "search_playback_history"
+      ? Promise.reject(new Error("Server not reachable.")) : original(command, ...rest));
+    const instance = mount(App, { target: document.body });
+    unmountApp = () => { void unmount(instance); };
+    await settle();
+    [...document.querySelectorAll<HTMLButtonElement>(".playlist-card")].find(button => button.textContent?.includes("History"))!.click();
+    await settle();
+    const page = () => document.querySelector<HTMLElement>(".history-page")!;
+    expect(page().querySelector('[role="alert"]')?.textContent).toContain("Could not load your history.");
+    expect(page().textContent).not.toContain("Nothing played yet");
+    expect(page().textContent).not.toContain("0 plays");
+    down = false;
+    page().querySelector<HTMLButtonElement>(".page-error-retry")!.click();
+    await settle();
+    expect(page().querySelector(".page-error")).toBeNull();
+  });
+
   it("searches history across the full result set before displaying its page", async () => {
     historyEntries = Array.from({ length: 105 }, (_, index) => {
       const track = { ...savedTrack, id: `history-track-${index}`, title: index === 0 ? "Lágrimas Negras" : `Unrelated recording ${index}` };

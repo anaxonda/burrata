@@ -591,14 +591,14 @@
     <div class="library-filter-bar sticky-bar" use:heroRow={Boolean(mobileBack) && browserState.entity?.kind === 'artist'}>
       <ListHeader dock bind:value={() => browserState.query, value => change({ query: value })} listName={headerListName} ariaLabel={trackView ? 'Filter saved tracks' : browserState.entity ? 'Filter saved albums' : browserState.tab === 'artists' ? 'Filter saved artists' : 'Filter saved albums'}
         spec={panelSpec} bind:filter={() => panelView, setPanelView} sourceControls={host && !trackView ? entitySourceControls : undefined} trailing={rowTrailing}
-        resultCount={total} noun={trackView ? 'track' : artistListView ? 'artist' : 'album'}
+        resultCount={error && !total ? undefined : total} noun={trackView ? 'track' : artistListView ? 'artist' : 'album'}
         activeCount={Number(!trackView && Boolean(browserState.entitySource))} onClear={() => change({ entitySource: '', entityYear: '' })} />
     </div>
     <ListStatusLine spec={panelSpec} filter={panelView} shown={trackView ? tracks.length : entityGroups.length} onReset={setPanelView} hideCount />
     {#if browserState.entity?.kind === 'artist'}
     <Tabs label="Library artist sections" value={browserState.section} items={[{ id: 'albums', label: 'Albums' }, { id: 'tracks', label: 'All tracks' }]} onchange={section => change({ section: section as 'albums' | 'tracks' })} />
     {/if}
-    {#if !loading || items.length || tracks.length}<ListCount shown={trackView ? tracks.length : items.length} total={total} noun={trackView ? 'track' : artistListView ? 'artist' : 'album'} />{/if}
+    {#if (!loading && !error) || items.length || tracks.length}<ListCount shown={trackView ? tracks.length : items.length} total={total} noun={trackView ? 'track' : artistListView ? 'artist' : 'album'} />{/if}
   {/if}
   {#if !albumDetailView}
     {#if notice}<p role="status">{notice}</p>{/if}
@@ -662,7 +662,7 @@
     <TrackList showProviderCounts={showProviderCounts && browserState.entity?.kind === "artist"} presentation="playlist" position={(_, index) => index + 1} {tracks} {onPlay} {onDownload} {onFavorite} {onPlaylist} {onArtist} {onAlbum} {onContext} {onAddSelectedToPlaylist} onQueue={track => onQueue([track], 'append')} onQueueSelected={items => onQueue(items, 'append')} onNext={track => onQueue([track], 'next')} {playingTrack} {bufferingTrack} {bufferingTrackId} {playbackFailed} {paused} listLabel="Saved tracks" selectionContext={`library:${browserState.entity?.id}`} />
   {:else}
     <!-- TODO(W7): this count moves into the Sort & filter status line; kept for screen readers only. -->
-    <small class="sr-only">{items.length} of {total} {combinationListView ? 'credited combinations' : artistListView ? 'artists' : 'albums'} · {countLabel(entityGroups.length, 'card')}</small>
+    {#if items.length || !(loading || error)}<small class="sr-only">{items.length} of {total} {combinationListView ? 'credited combinations' : artistListView ? 'artists' : 'albums'} · {countLabel(entityGroups.length, 'card')}</small>{/if}
     <div class="entity-grid" style:--grid-card-min={`${gridCardPrefs.minWidth}px`} class:album-grid={!artistListView && entityLayout === 'grid'} class:entity-list={entityLayout === 'list'}>{#each entityGroups as group (group.key)}
       {@const entry = group.entries[0]}
       {#if letterStarts.get(group.key)}<h3 class="phone-letter-head" data-letter={letterStarts.get(group.key)}>{letterStarts.get(group.key)}</h3>{/if}

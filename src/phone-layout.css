@@ -1471,3 +1471,8 @@ html.page-scroll .app-shell.phone.server-offline > main { margin-bottom: 0; }
   .app-shell.phone > .server-offline-notice { left: calc(64px + var(--sai-left)); bottom: var(--player-height, var(--phone-mini-height)); }
   .app-shell.phone:not(.phone-np):has(main input:focus) > .server-offline-notice { left: 0; bottom: 0; }
 }
+/* Mini player: the cover sits in the middle of the bar (under the progress line, also in the 48px landscape bar), and
+   its button is a full 40px target. */
+.app-shell.phone:not(.phone-np) > footer.player > .now-playing { display: flex; align-items: center; }
+.app-shell.phone:not(.phone-np) > footer.player > .now-playing > .now-playing-open { height: auto; margin-block: 0; align-self: center; }
+.app-shell.phone:not(.phone-np) > footer.player .now-playing-open .np-info-open { align-items: center; justify-content: center; min-width: 40px; min-height: 40px; }

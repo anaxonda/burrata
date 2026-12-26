@@ -42,3 +42,17 @@ it("lists notes with their level, filters through the backend, edits and confirm
   remove.click(); await settle();
   expect(callMock).toHaveBeenCalledWith("notes_delete", { args: { kind: "track", targetKey: "key-n1" } });
 });
+
+it("shows no count and no empty state while notes load or when loading fails", async () => {
+  let fail!: (reason: Error) => void;
+  callMock.mockImplementation(() => new Promise((_, reject) => { fail = reject; }));
+  instance = mount(LibraryNotes, { target: document.body, props: { query: "", onQuery: vi.fn() } });
+  await settle();
+  expect(document.body.textContent).not.toContain("0 of 0");
+  expect(document.body.textContent).not.toContain("No notes yet");
+  fail(new Error("Server not reachable."));
+  await settle();
+  expect(document.querySelector('[role="alert"]')?.textContent).toContain("Server not reachable.");
+  expect(document.body.textContent).not.toContain("0 of 0");
+  expect(document.body.textContent).not.toContain("No notes yet");
+});
