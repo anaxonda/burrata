@@ -174,6 +174,10 @@ pub struct Preview {
 pub(crate) struct Job {
     remote_started: AtomicBool,
     unavailable: AtomicBool,
+    /// A worker for this song exists. It may be waiting for a view.
+    working: AtomicBool,
+    /// The song came with stored beats.
+    saved_beats: bool,
     wake: OnceLock<Weak<Demand>>,
     source_id: String,
     generation: AtomicU64,
@@ -243,6 +247,8 @@ impl Slots {
         slots.push(Arc::new(Job {
             remote_started: AtomicBool::new(false),
             unavailable: AtomicBool::new(false),
+            working: AtomicBool::new(false),
+            saved_beats: cached.is_some_and(|r| r.beat_grid.is_some()),
             wake: Default::default(),
             source_id: source_id.to_owned(),
             generation: AtomicU64::new(generation),
@@ -305,12 +311,31 @@ impl Slots {
 
     /// Whole-song beats of this generation are there or on their way.
     pub fn covers(&self, generation: u64) -> bool {
-        self.0.lock().is_ok_and(|slots| {
-            slots.iter().any(|job| {
-                job.generation.load(Ordering::Relaxed) == generation
-                    && !job.unavailable.load(Ordering::Acquire)
-            })
-        })
+        self.covers_for(generation, demand())
+    }
+
+    fn covers_for(&self, generation: u64, views: &Demand) -> bool {
+        let job = self.0.lock().ok().and_then(|slots| {
+            let mut jobs = slots.iter();
+            jobs.find(|job| job.generation.load(Ordering::Relaxed) == generation)
+                .cloned()
+        });
+        let Some(job) = job else { return false };
+        // Before the preview: a worker leaves its result there and then ends.
+        let working = job.working.load(Ordering::Acquire);
+        let (complete, beats) = job.preview.lock().map_or((false, false), |preview| {
+            preview
+                .as_ref()
+                .filter(|p| p.complete)
+                .map_or((false, false), |p| (true, p.beat_grid.is_some()))
+        });
+        if beats || job.saved_beats {
+            return true;
+        }
+        // After a pass without beats, only a view that asks for more starts another.
+        let more =
+            !complete || views.beat_level(generation) > Some(job.attempted.load(Ordering::Relaxed));
+        working && more && job.manager.upgrade().is_none_or(|m| m.ahead_enabled())
     }
 
     pub fn pending(&self, generation: u64) -> Option<Weak<Job>> {
@@ -852,6 +877,24 @@ pub fn lower_priority() -> bool {
     lowered
 }
 
+/// Marks the song as being worked on until its worker ends, however it ends.
+struct Working(Weak<Job>);
+impl Working {
+    fn new(job: &Weak<Job>) -> Self {
+        if let Some(job) = job.upgrade() {
+            job.working.store(true, Ordering::Release);
+        }
+        Self(job.clone())
+    }
+}
+impl Drop for Working {
+    fn drop(&mut self) {
+        if let Some(job) = self.0.upgrade() {
+            job.working.store(false, Ordering::Release);
+        }
+    }
+}
+
 fn worker(
     job: Weak<Job>,
     cancel: Arc<AtomicBool>,
@@ -868,10 +911,12 @@ fn worker(
         gate: Default::default(),
         demand,
     };
+    let working = Working::new(&owner.job);
     thread::Builder::new()
         .name("burrata-stream-ahead".into())
         .stack_size(8 << 20)
         .spawn(move || {
+            let _working = working;
             let lowered = lower_priority();
             // Serialize the two PCM lanes even when tracks are rapidly skipped.
             static WORKER: Mutex<()> = Mutex::new(());
@@ -2107,6 +2152,96 @@ mod tests {
         settings.analyze_streams_ahead = true;
         store.save_settings(&settings).unwrap();
         assert!(slots.pending(7).is_some());
+    }
+
+    /// Beats of what is playing now are analysed only for a song that is not covered.
+    #[test]
+    fn only_beats_that_exist_or_still_come_cover_a_song() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Arc::new(crate::open_test_store(&dir.path().join("library.sqlite")).unwrap());
+        let manager = ObservedAnalysis::new(store.clone());
+        let enable = |on| {
+            let mut settings = store.settings().unwrap();
+            settings.analyze_streams_ahead = on;
+            store.save_settings(&settings).unwrap();
+        };
+        let slots = Slots::default();
+        let views = Arc::new(Demand::default());
+        let register = || {
+            let manager = Arc::downgrade(&manager);
+            slots.register(7, "fixture", resource(), 32., manager, None);
+        };
+        let covered = || slots.covers_for(7, &views);
+        assert!(!covered(), "not registered");
+
+        // Registered with the setting off: nothing ever starts.
+        enable(false);
+        register();
+        views.set("beats-7-balanced-view", true, Instant::now());
+        assert!(slots.pending(7).is_none() && !covered());
+
+        // On: from the start of the worker. Switching it off later counts too.
+        enable(true);
+        assert!(!covered(), "no worker yet");
+        let (end, ended) = std::sync::mpsc::channel::<()>();
+        let working = worker(
+            slots.pending(7).unwrap(),
+            Arc::default(),
+            Arc::new(|| (500, 0, 0)),
+            views.clone(),
+            move |_, _| {
+                let _ = ended.recv();
+                None
+            },
+        )
+        .unwrap();
+        assert!(covered());
+        enable(false);
+        assert!(!covered());
+        enable(true);
+        assert!(covered());
+        // The pass fails.
+        end.send(()).unwrap();
+        working.join().unwrap();
+        assert!(!covered());
+
+        // A finished pass, with its worker waiting for a view that wants more.
+        register();
+        let job = slots.pending(7).unwrap();
+        let _working = Working::new(&job);
+        let finish = |beat_grid| {
+            *job.upgrade().unwrap().preview.lock().unwrap() = Some(Preview {
+                bins: vec![],
+                beat_grid,
+                complete: true,
+            });
+        };
+        finish(None);
+        assert!(covered(), "the open view has not been tried");
+        let attempted = beat_level("beats-7-balanced-view", 7).unwrap();
+        job.upgrade()
+            .unwrap()
+            .attempted
+            .store(attempted, Ordering::Relaxed);
+        assert!(!covered(), "waveform only");
+        views.set("beats-7-accurate-view", true, Instant::now());
+        assert!(covered(), "a better pass comes");
+        views.set("beats-7-accurate-view", false, Instant::now());
+        assert!(!covered());
+        finish(Some(BeatGridMeasurement {
+            method: None,
+            version: 1,
+            first_beat_ms: 0.,
+            beats_per_bar: 4,
+            downbeat_offset_ms: None,
+            downbeat_confidence: 0.,
+            beat_count: 3,
+            sections: vec![],
+            beat_deltas_ms: vec![500, 500],
+        }));
+        assert!(covered());
+        enable(false);
+        assert!(covered(), "beats that exist stay");
     }
 
     /// A phone allows 64 MiB. Measured there: a 4:33 song got its whole
