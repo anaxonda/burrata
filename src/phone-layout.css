@@ -658,7 +658,7 @@ html:has(.app-shell.phone) { -webkit-text-size-adjust: 100%; text-size-adjust: 1
 /* Portrait: the heart sits on the title's first line instead of floating between the title and the artist. */
 @media (orientation: portrait) { .app-shell.phone.phone-np:not(.np-expanded) > footer.player > .now-playing { align-items: flex-start; } .app-shell.phone.phone-np:not(.np-expanded) > footer.player > .now-playing .player-heart { margin-top: -11px; } }
 .app-shell.phone > .phone-offer, .app-shell.phone > .phone-notice {
-  position: fixed; right: 10px; bottom: calc(var(--phone-tabs-height) + var(--player-height) + 6px); z-index: 58;
+  position: fixed; right: 10px; bottom: calc(var(--phone-tabs-height) + var(--player-height, var(--phone-mini-height))); z-index: 58;
 }
 .app-shell.phone > .phone-notice { min-height: 44px; background: var(--raised); }
 .app-shell.phone:has(.phone-notice) > .phone-offer { margin-bottom: 44px; }
@@ -878,7 +878,7 @@ html:has(.app-shell.phone) { -webkit-text-size-adjust: 100%; text-size-adjust: 1
 :is(.app-shell, .party-guest).phone .phone-actions.phone-sheet .controls { display: grid; gap: 10px; }
 :is(.app-shell, .party-guest).phone .phone-actions.phone-sheet .controls > * { width: 100%; max-width: none; margin: 0; }
 .app-shell.phone .phone-recent-empty { margin: 0; padding: 16px 12px; color: var(--muted); font-size: 14px; }
-.app-shell.phone > .phone-notice.failed-notice { display: flex; align-items: center; left: 10px; right: 10px; padding: 0; overflow: hidden; }
+.app-shell.phone > .phone-notice.failed-notice { display: flex; align-items: center; left: 0; right: 0; padding: 0; overflow: hidden; }
 .app-shell.phone > .phone-notice.failed-notice .failed-notice-open { flex: 1; min-height: 44px; background: none; border: 0; color: inherit; text-align: left; padding: 0 14px; }
 .app-shell.phone > .phone-notice.failed-notice .failed-notice-close { min-width: 44px; min-height: 44px; background: none; border: 0; color: inherit; }
 
@@ -1488,6 +1488,10 @@ html.page-scroll .app-shell.phone.server-offline > main { margin-bottom: 0; }
 /* Short landscape: the tab bar is a rail on the left; with the keyboard open there is no player either. */
 @media (orientation: landscape) and (max-height: PHONE_SHORT_MAX_HEIGHT) {
   .app-shell.phone > .server-offline-notice { left: calc(64px + var(--sai-left)); bottom: var(--player-height, var(--phone-mini-height)); }
+  /* The tabs are a rail on the left here: no room for them below. */
+  .app-shell.phone > :is(.phone-offer, .phone-notice) { bottom: var(--player-height, var(--phone-mini-height)); }
+  .app-shell.phone > .phone-notice.failed-notice { left: calc(64px + var(--sai-left)); right: 0; }
+  .app-shell.phone:not(.phone-np) .notification-stack:not(.fullscreen) { inset-block: auto calc(var(--player-height, var(--phone-mini-height)) + 8px); inset-inline: calc(72px + var(--sai-left)) 8px; }
   .app-shell.phone:not(.phone-np):has(main input:focus) > .server-offline-notice { left: 0; bottom: 0; }
 }
 /* Mini player: the cover sits in the middle of the bar (under the progress line, also in the 48px landscape bar), and
