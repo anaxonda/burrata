@@ -179,11 +179,23 @@ describe("LiveGridLock", () => {
     expect(resumed.feed(grid(30000), 30000)?.bpm).toBe(120);
   });
 
-  it("releases on repeated offbeats instead of changing phase", () => {
+  it("keeps the confirmed beat while windows disagree, then switches once to the beat that is confirmed next", () => {
     const lock = steady();
     expect(lock.feed(grid(21000, 120, 250), 21000)?.anchorMs).toBe(21000);
-    expect(lock.feed(grid(24000, 120, 250), 24000)).toBeNull();
-    expect(lock.feed(grid(27000, 120, 250), 27000)).toBeNull();
+    // Doubt: the old beat goes on, unmeasured, instead of disappearing.
+    expect(lock.feed(grid(24000, 90, 100), 24000)?.anchorMs).toBe(24000);
+    expect(lock.measured).toBe(false);
+    expect(lock.feed(grid(27000, 120, 250), 27000)?.anchorMs).toBe(26750);
+    expect(lock.measured).toBe(true);
+    expect(lock.feed(null, 30000)?.anchorMs).toBe(29750);
+  });
+
+  it("does not carry a doubted beat beyond fifteen seconds without a new one", () => {
+    const lock = steady();
+    lock.feed(grid(21000, 90, 100), 21000);
+    expect(lock.feed(grid(24000, 70, 300), 24000)?.bpm).toBe(120);
+    expect(lock.feed(null, 30000)?.bpm).toBe(120);
+    expect(lock.feed(null, 33000)).toBeNull();
   });
 
   it("clears both candidates and locks across playback boundaries", () => {

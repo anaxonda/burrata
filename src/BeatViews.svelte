@@ -7,18 +7,20 @@
   import { LivePhaseClock } from "./lib/tempo-lock";
   import { onMount, untrack } from "svelte";
   import type { Track, LiveBpmEstimate } from "./lib/types";
-  import { PULSE_ATTACK_MS, beatEnvelope, beatSource, effectiveStrength, liveBeatFrom, phraseSwell, PositionClock, pulseWeight, resolveBeatModel, shouldPulse } from "./lib/beat-source";
+  import { BeatHandover } from "./lib/beat-handover";
+  import { PULSE_ATTACK_MS, beatEnvelope, effectiveStrength, liveBeatFrom, phraseSwell, PositionClock, pulseWeight, resolveBeatModel, shouldPulse } from "./lib/beat-source";
   import { cometAlpha, COMET_TAIL_DEG, ringPoint } from "./lib/beat-ring-geometry";
   import { pulseLimits, type BeatStrength } from "./lib/np-appearance";
   import { FALLBACK_PALETTE, loadCoverPalette, type CoverPalette } from "./lib/cover-palette";
 
-  let { sample, playbackIdentity, track, positionSec = 0, playing = false, pulse = "off", ring = "off", latencyMs = 0, live = null, liveAtMs = 0, coverUrl = null, circular = false, reducedMotion = false, pageHidden = false, phaseClock: sharedPhaseClock }: {
+  let { sample, playbackIdentity, track, positionSec = 0, playing = false, pulse = "off", ring = "off", latencyMs = 0, live = null, liveAtMs = 0, coverUrl = null, circular = false, reducedMotion = false, pageHidden = false, phaseClock: sharedPhaseClock, handover = new BeatHandover() }: {
     sample?: PositionSample; playbackIdentity?: string;
     track: Track; positionSec?: number; playing?: boolean;
     pulse?: BeatStrength; ring?: BeatStrength; latencyMs?: number;
     live?: LiveBpmEstimate | null; liveAtMs?: number; coverUrl?: string | null;
     circular?: boolean; reducedMotion?: boolean; pageHidden?: boolean;
     /** Live beat count shared with the spinning record, so both agree on which beat is the one. */ phaseClock?: LivePhaseClock;
+    /** Moves from one beat source to the next, shared with the record for the same reason. */ handover?: BeatHandover;
   } = $props();
 
   const phaseOwner = $derived(JSON.stringify([track.id, live?.generation, live?.seekSerial]));
@@ -27,6 +29,8 @@
     return sharedPhaseClock ?? new LivePhaseClock();
   });
   const pulsePhase = $derived.by(() => { void phaseOwner; return new LivePhaseClock(); });
+  // The pulse reads slightly ahead, so it changes source on its own.
+  const pulseHandover = new BeatHandover();
   const model = $derived(resolveBeatModel({ provenance: track.provenance, live: liveBeatFrom(live, liveAtMs, 4, true) }));
   const anyOn = $derived(Boolean(model) && !reducedMotion && (pulse !== "off" || ring !== "off"));
   const running = $derived(anyOn && playing && !pageHidden);
@@ -99,13 +103,13 @@
     const dt = lastTick ? Math.min(100, now - lastTick) : 16; lastTick = now;
     const fixed = freeze();
     const pos = fixed ?? clock.at(presentation);
-    const src = beatSource(model, { positionSec: pos, nowMs: now }, latencyMs, phaseClock);
+    const src = handover.at(model, track.id, { positionSec: pos, nowMs: now }, latencyMs, phaseClock);
     const settled = fixed != null || !running;
     // Pulse: soft scale of the cover plus a halo around it.
     if (showPulse) {
       // The attack belongs to the upcoming beat (including its accent).
       const pulseSource = fixed == null && running
-        ? beatSource(model, { positionSec: pos + PULSE_ATTACK_MS / 1000, nowMs: presentation + PULSE_ATTACK_MS }, latencyMs, pulsePhase)
+        ? pulseHandover.at(model, track.id, { positionSec: pos + PULSE_ATTACK_MS / 1000, nowMs: presentation + PULSE_ATTACK_MS }, latencyMs, pulsePhase)
         : src;
       const ps = effectiveStrength(pulse, pulseSource.confidence);
       const env = settled && fixed == null ? 0 : ps !== "off" && shouldPulse(pulseSource, ps) ? beatEnvelope(pulseSource.msSinceBeat, pulseSource.periodMs) * pulseWeight(pulseSource.downbeat) : 0;

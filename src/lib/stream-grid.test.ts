@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { beatSource, gridBeatTimeMs, parseBeatGrid, resolveBeatModel } from "./beat-source";
-import { preferAhead, streamGridForPlayback, trackWithStreamGrid } from "./stream-grid";
+import { keepShownGrid, preferAhead, streamGridForPlayback, trackWithStreamGrid } from "./stream-grid";
 import type { Track } from "./types";
 
 const track = { id: "t", title: "x", artist: "y", provenance: {} } as unknown as Track;
@@ -66,4 +66,23 @@ describe("Beat This! cached grids", () => {
     expect(result.origin).toBe("stream");
     expect(parseBeatGrid(result.track.provenance)).toBeNull();
   });
+});
+
+it("keeps the song's grid while a seek reads it again, and never swaps it for a rougher one", () => {
+  const model = trackWithStreamGrid(track, { beatGrid: { ...grid, version: 3, method: "beat-this-small0", beatCount: 4, beatDeltasMs: [500, 500, 500] } });
+  const light = trackWithStreamGrid(track, analysis), none = trackWithStreamGrid(track, null);
+  const held = { key: "song", chosen: model };
+  expect(keepShownGrid(held, "song", none)).toBe(model);
+  expect(keepShownGrid(held, "song", light)).toBe(model);
+  expect(keepShownGrid(held, "other", none)).toBe(none);
+  expect(keepShownGrid({ key: "song", chosen: light }, "song", model)).toBe(model);
+  const silent = trackWithStreamGrid(track, { beatGrid: { ...grid, version: 3, method: "beat-this-small0", beatCount: 0 } });
+  expect(keepShownGrid({ key: "song", chosen: silent }, "song", light)).toBe(silent);
+});
+
+it("keeps the model's beats when the separate tempo analysis withheld its BPM", () => {
+  const beatGrid = { version: 3, method: "beat-this-small0", firstBeatMs: 200, beatsPerBar: 4, beatDeltasMs: Array(40).fill(600) };
+  const { track, origin } = trackWithStreamGrid({ provenance: {} } as Track, { bpm: null, beatGrid });
+  expect(origin).toBe("stream");
+  expect(parseBeatGrid(track.provenance)?.sections[0].bpm).toBeCloseTo(100);
 });

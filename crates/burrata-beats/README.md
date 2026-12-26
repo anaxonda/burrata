@@ -29,3 +29,6 @@ versus 4.5 at 1500. Only the reference has full whole-song gate validation.
 The worker keeps one plan per analysis. Tract orders operators for memory
 use and frees spent intermediates. Mel extraction retains only the current
 chunk. The engine asks glibc to trim free pages after the plan drops.
+
+`song` returns one steady tempo level (`level.rs`). `Beats::Unsure` means the
+grid may be at double tempo and nothing tells which half to keep.

@@ -277,9 +277,10 @@ export function effectiveStrength(strength: BeatStrength, confidence: number): B
 }
 
 /** Every-other-beat rule: Subtle above ~180 BPM pulses only on even beats of the bar, Strong follows every beat. */
-export function shouldPulse(src: Pick<BeatSource, "beatInBar" | "bpm">, strength: BeatStrength): boolean {
+export function shouldPulse(src: Pick<BeatSource, "beat" | "beatInBar" | "bar" | "bpm">, strength: BeatStrength): boolean {
   if (strength === "off") return false;
-  return src.beatInBar % pulseEveryBeats(strength, src.bpm) === 0;
+  // Without known bars the beat number decides, so the pulse stays on one half of the beats.
+  return mod(src.bar == null ? src.beat : src.beatInBar, pulseEveryBeats(strength, src.bpm)) === 0;
 }
 
 export const PULSE_ATTACK_MS = 30;

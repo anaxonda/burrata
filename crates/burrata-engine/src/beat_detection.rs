@@ -224,7 +224,7 @@ pub fn whole_grid(
 fn select_grid(
     frames: Option<usize>,
     active: &dyn Fn() -> bool,
-    model: impl FnOnce(usize) -> Option<Vec<u32>>,
+    model: impl FnOnce(usize) -> Option<burrata_beats::Beats>,
     light: impl FnOnce() -> Option<BeatGridMeasurement>,
 ) -> Option<BeatGridMeasurement> {
     if !active() {
@@ -241,8 +241,26 @@ fn select_grid(
         return None;
     }
     // An empty vector is a successful silence decision.
-    let Some(beats) = result.ok().flatten() else {
-        return light();
+    let beats = match result.ok().flatten() {
+        None => return light(),
+        Some(burrata_beats::Beats::Sure(beats)) => beats,
+        // Nothing in the model's beats tells whether the song runs at half their tempo: ask the light method.
+        // Its answer is stored as this analysis' own, so the song is not analysed again on every play.
+        Some(burrata_beats::Beats::Unsure(all)) => {
+            let other = light().filter(|g| g.beat_deltas_ms.len() > 3);
+            if !active() {
+                return None;
+            }
+            other.map_or(all, |g| {
+                let mut at = g.first_beat_ms as u32;
+                std::iter::once(at)
+                    .chain(g.beat_deltas_ms.into_iter().map(|d| {
+                        at += d;
+                        at
+                    }))
+                    .collect()
+            })
+        }
     };
     Some(BeatGridMeasurement {
         version: match frames {
@@ -392,6 +410,7 @@ fn fit(beats: &[u32], t: f64) -> Option<LiveBpmEstimate> {
 #[cfg(test)]
 mod model_tests {
     use super::*;
+    use burrata_beats::Beats;
     #[test]
     fn stale_window_falls_back_but_rejection_is_final() {
         let state = RadioState::default();
@@ -419,19 +438,45 @@ mod model_tests {
             calls.set(calls.get() + 1);
             None
         };
-        let run = |frames, model: &dyn Fn(usize) -> Option<Vec<u32>>| {
+        let run = |frames, model: &dyn Fn(usize) -> Option<Beats>| {
             select_grid(frames, &|| active.get(), model, light)
         };
         run(None, &|_| unreachable!());
         run(Some(1000), &|_| None);
         run(Some(1000), &|_| panic!("failed inference"));
-        assert_eq!(run(Some(1000), &|_| Some(vec![])).unwrap().beat_count, 0);
+        let silence = run(Some(1000), &|_| Some(Beats::Sure(vec![])));
+        assert_eq!(silence.unwrap().beat_count, 0);
         run(Some(1000), &|_| {
             active.set(false);
             None
         });
         run(None, &|_| unreachable!());
         assert_eq!(calls.get(), 3);
+    }
+    #[test]
+    fn an_undecided_tempo_level_takes_the_light_method_or_keeps_every_beat() {
+        let fast: Vec<u32> = (0..100).map(|n| n * 300).collect();
+        let run = |light: Option<BeatGridMeasurement>| {
+            let model = |_| Some(Beats::Unsure(fast.clone()));
+            select_grid(Some(1000), &|| true, model, || light).unwrap()
+        };
+        let slow = BeatGridMeasurement {
+            method: None,
+            version: 1,
+            first_beat_ms: 300.,
+            beat_count: 50,
+            beat_deltas_ms: vec![600; 49],
+            beats_per_bar: 4,
+            downbeat_offset_ms: None,
+            downbeat_confidence: 0.,
+            sections: vec![],
+        };
+        let chosen = run(Some(slow));
+        assert_eq!((chosen.first_beat_ms, chosen.beat_count), (300., 50));
+        assert_eq!(chosen.beat_deltas_ms, vec![600; 49]);
+        // A final answer: the next play reads it instead of analysing again.
+        assert_eq!(chosen.model_frames(), Some(1000));
+        assert_eq!(run(None).beat_count, 100);
     }
     #[test]
     fn method_and_version_are_required_and_long_gaps_survive() {
