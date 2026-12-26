@@ -1725,7 +1725,7 @@ impl Store {
         }
         // The comparison has used these moves, also one that ended where it began. A move
         // made since has a row id of its own and stays.
-        if !moves.is_empty() {
+        if !moves.is_empty() && snapshot.kinds.contains(KIND_ENTRY) {
             self.lock_connection()?
                 .execute(
                     "DELETE FROM sync_moved_entries WHERE rowid IN (SELECT value FROM json_each(?1))",
