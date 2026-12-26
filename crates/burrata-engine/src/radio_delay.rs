@@ -1,5 +1,6 @@
 //! Per-output radio FIFO. Only the decoder and analysis worker touch the ring.
 //! The mixer consumes ordinary blocks and advances its existing sample counter.
+use crate::live_beats::LiveBeats;
 use std::{
     collections::VecDeque,
     sync::{
@@ -19,16 +20,33 @@ struct Slot {
 }
 
 #[derive(Default)]
-pub(crate) struct Slots(Mutex<Slot>);
+pub(crate) struct Slots(Mutex<Slot>, Mutex<(u64, Arc<LiveBeats>)>);
 
 impl Slots {
     pub fn configure(&self, generation: u64, seconds: u8, live: bool) {
+        // Whoever analysed the sound before this has nothing left to do.
+        *self.1.lock().unwrap() = Default::default();
         *self.0.lock().unwrap() = Slot {
             generation,
             seconds,
             live,
             delay: None,
         };
+    }
+
+    /// Beat analysis of a stream that plays without a delay.
+    pub fn live_beats(&self, generation: u64) -> Arc<LiveBeats> {
+        let mut beats = self.1.lock().unwrap();
+        if beats.0 != generation {
+            *beats = (generation, Default::default());
+        }
+        beats.1.clone()
+    }
+
+    /// A station that plays as it comes in.
+    pub fn undelayed_station(&self, generation: u64) -> bool {
+        let slot = self.0.lock().unwrap();
+        slot.generation == generation && slot.live && slot.seconds == 0
     }
 
     /// Where a new connection to the same source starts decoding. A live one
@@ -216,6 +234,9 @@ pub(crate) struct Change {
     serial: u64,
 }
 impl Change {
+    pub fn serial(&self) -> u64 {
+        self.serial
+    }
     pub fn observe(&mut self, now: f64, bpm: f64, strong: bool) -> u64 {
         if !strong {
             self.candidate = None;

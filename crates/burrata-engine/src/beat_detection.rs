@@ -153,6 +153,10 @@ fn context(mib: Option<usize>) -> Option<usize> {
 fn preferred(limit: usize) -> Option<usize> {
     context(crate::stream_analysis::available_mib()).map(|n| n.min(limit))
 }
+/// There is memory for the short windows of live analysis.
+pub(crate) fn live_model_fits() -> bool {
+    preferred(600).is_some()
+}
 pub fn sufficient(g: &BeatGridMeasurement, limit: usize) -> bool {
     preferred(limit).is_none_or(|wanted| g.model_frames().is_some_and(|n| n >= wanted))
 }

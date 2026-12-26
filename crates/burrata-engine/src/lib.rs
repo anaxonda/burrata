@@ -23,6 +23,7 @@ pub mod failure_text;
 pub mod host;
 pub mod key_analyzer;
 pub mod live_analysis_gate;
+mod live_beats;
 pub mod live_bpm;
 pub mod live_key;
 pub mod loudness;

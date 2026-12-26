@@ -4974,6 +4974,7 @@ impl PlaybackService {
             .flatten();
             (state.generation, state.seek_serial, track.id.clone(), asset)
         };
+        let whole_file = asset.is_some();
         let LocalGrid {
             grid: beat_grid,
             pending: beat_grid_pending,
@@ -4987,7 +4988,15 @@ impl PlaybackService {
         let tap = self.inner.output.tap();
         let delay = tap.radio_delay.get(generation);
         let delay_id = delay.as_ref().map(|d| d.id);
-        if delay.is_none() && tap.available_seconds(generation) < 8.0 {
+        // Radio without a delay, and any stream that gets no whole-song beats.
+        let live = (delay.is_none()
+            && demand.uses_model()
+            && !whole_file
+            && tap.radio_delay.seconds(generation) == 0
+            && (tap.radio_delay.undelayed_station(generation) || !tap.ahead.covers(generation)))
+        .then(|| tap.radio_delay.live_beats(generation));
+        let least = if live.is_some() { 6.0 } else { 8.0 };
+        if delay.is_none() && tap.available_seconds(generation) < least {
             return Ok(beat_grid.map(|grid| LivePlaybackEstimates {
                 beat_grid: Some(grid),
                 beat_grid_for,
@@ -5073,9 +5082,11 @@ impl PlaybackService {
                 .available_seconds(generation)
                 .min(crate::live_bpm::LIVE_BPM_WINDOW_SECONDS as f64)
                 .floor();
-            if seconds < 8.0 {
+            if seconds < least {
                 return None;
             }
+            // The light method and the key need more.
+            let enough = seconds >= 8.0;
             let crate::pcm_tap::CaptureSnapshot {
                 sample_rate,
                 channels,
@@ -5094,23 +5105,33 @@ impl PlaybackService {
                     rate: sample_rate,
                     channels,
                 };
-                let mut history = tap.rolling_bpm.lock().unwrap_or_else(|e| e.into_inner());
-                crate::beat_detection::detect_live_tempo(
-                    mode,
-                    None,
-                    &mut history,
-                    owner,
-                    received,
-                    &samples,
-                )
+                let light = if enough {
+                    let mut history = tap.rolling_bpm.lock().unwrap_or_else(|e| e.into_inner());
+                    crate::beat_detection::detect_live_tempo(
+                        mode,
+                        None,
+                        &mut history,
+                        owner.clone(),
+                        received,
+                        &samples,
+                    )
+                } else {
+                    Default::default()
+                };
+                let fitted = light.estimate.as_ref().filter(|_| light.fitted);
+                live.and_then(|beats| beats.hear(&owner, received, &samples, fitted))
+                    .map_or(light, |estimate| crate::beat_detection::Detection {
+                        estimate: Some(estimate),
+                        fitted: true,
+                        model: true,
+                    })
             });
             let crate::beat_detection::Detection {
                 estimate: bpm,
                 fitted: trailing_grid,
                 model,
             } = tempo.unwrap_or_default();
-            let key = demand
-                .key
+            let key = (demand.key && enough)
                 .then(|| crate::live_key::estimate_interleaved_pcm(&samples, sample_rate, channels))
                 .flatten();
             Some((bpm, key, window_end_seconds, trailing_grid, None, model))
@@ -9593,8 +9614,11 @@ impl PlaybackService {
                 .as_ref()
                 .is_some_and(|m| !same_radio_song(&s.radio_now, m))
         {
-            if let Some(delay) = self.inner.output.tap().radio_delay.get(generation) {
+            let slots = &self.inner.output.tap().radio_delay;
+            if let Some(delay) = slots.get(generation) {
                 delay.change.lock().unwrap().title_at = Some(s.position);
+            } else if slots.undelayed_station(generation) {
+                slots.live_beats(generation).title_changed();
             }
         }
         update_radio_display(
