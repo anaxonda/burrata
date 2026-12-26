@@ -287,27 +287,29 @@ async fn expand_service_view(ctx: &ServiceCtx, command: &mut Value) -> Result<()
         };
         arguments["limit"] = json!(200);
         arguments["offset"] = json!(seen);
-        let page = crate::handlers::call(ctx, tool, arguments).await?;
-        let page_rows = page
-            .get(if kind == "history" { "items" } else { "files" })
-            .and_then(Value::as_array)
-            .cloned()
-            .unwrap_or_default();
+        let mut page = crate::handlers::call(ctx, tool, arguments).await?;
+        let page_rows = match page
+            .get_mut(if kind == "history" { "items" } else { "files" })
+            .map(Value::take)
+        {
+            Some(Value::Array(rows)) => rows,
+            _ => Vec::new(),
+        };
         let empty = page_rows.is_empty();
         seen += page_rows.len();
-        for row in page_rows {
+        for mut row in page_rows {
             let id = row
                 .get(if kind == "history" { "sessionId" } else { "id" })
                 .and_then(Value::as_str)
                 .map(str::to_owned);
             // A folder file without track metadata keeps its place in the paging count only.
-            if let Some(track) = row.get("track").filter(|track| track.is_object()) {
+            if let Some(track) = row.get_mut("track").filter(|track| track.is_object()) {
                 if rows.len() >= MAX_VIEW_IDENTITIES {
                     return Err(CommandError::failed(
                         "This playback view is too large to capture completely.",
                     ));
                 }
-                rows.push((id, track.clone()));
+                rows.push((id, track.take()));
             }
         }
         let total = page.get("total").and_then(Value::as_u64).unwrap_or(0) as usize;
@@ -470,12 +472,9 @@ pub async fn expand_for_play(
         *command = expanded;
         return Ok(Some(lease));
     }
-    let radio: Vec<(usize, Track)> = tracks
-        .iter()
-        .enumerate()
-        .filter(|(_, track)| track.get("provider").and_then(Value::as_str) == Some("radio_song"))
-        .filter_map(|(at, track)| Some((at, serde_json::from_value(track.clone()).ok()?)))
-        .collect();
+    let only = (kind.as_deref() == Some("history"))
+        .then(|| command["index"].as_u64().unwrap_or(0) as usize);
+    let radio = radio_songs(tracks, only);
     let resolved = futures_util::future::join_all(radio.iter().map(|(at, track)| async move {
         let resolution = crate::radio_song::resolve(
             &ctx.store,
@@ -496,9 +495,49 @@ pub async fn expand_for_play(
     Ok(manifest_lease)
 }
 
+/// The radio songs to look up in the catalog before playback starts, with their queue positions.
+///
+/// `only` limits this to the chosen row. History holds every song ever heard on the radio, and
+/// MusicBrainz answers one lookup a second, so looking all of them up kept Play waiting for most of a
+/// minute. The other rows keep their place in the queue as History shows them; the engine looks each
+/// one up when it is prepared or started, as it does for queues that are too large for this step.
+fn radio_songs(tracks: &[Value], only: Option<usize>) -> Vec<(usize, Track)> {
+    tracks
+        .iter()
+        .enumerate()
+        .filter(|(at, _)| only.is_none_or(|only| only == *at))
+        .filter(|(_, track)| track.get("provider").and_then(Value::as_str) == Some("radio_song"))
+        .filter_map(|(at, track)| Some((at, serde_json::from_value(track.clone()).ok()?)))
+        .collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_history_play_looks_up_only_the_chosen_radio_song() {
+        let rows: Vec<Value> = (0..1000)
+            .map(|n| {
+                let provider = if n % 2 == 0 { "radio_song" } else { "catalog" };
+                serde_json::to_value(Track {
+                    id: format!("{provider}:{n}"),
+                    provider: provider.into(),
+                    ..Track::default()
+                })
+                .unwrap()
+            })
+            .collect();
+        let positions = |only| {
+            radio_songs(&rows, only)
+                .into_iter()
+                .map(|(at, _)| at)
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(positions(Some(400)), [400]);
+        assert!(positions(Some(401)).is_empty());
+        assert_eq!(positions(None).len(), 500, "other lists are unchanged");
+    }
 
     fn store_with(count: usize) -> (Store, std::path::PathBuf) {
         let dir = std::env::temp_dir().join(format!("burrata-play-view-{}", uuid::Uuid::new_v4()));
