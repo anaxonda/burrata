@@ -88,6 +88,10 @@ pub const PROVENANCE_OPERATION: &str = "downloadOperationId";
 const MAX_TRACKS: usize = 500;
 const MAX_OPERATIONS: usize = 50;
 const MAX_RUNNING: usize = 8;
+/// Operations still matching, downloading or waiting for a source. They are
+/// never evicted, so new ones are refused beyond this; restored ones are all
+/// kept.
+const MAX_UNFINISHED: usize = 200;
 const NOTIFIED_MEMORY: usize = 4096;
 /// Extra matching passes for tracks skipped because slskd was off the Soulseek
 /// server, and the pause before each (3 x 5 min covers a 15 minute outage).
@@ -317,6 +321,40 @@ struct OpInner {
     /// Since when an album has finished tracks while others still wait (the
     /// clock for asking whether to import what is ready).
     ready_since: Option<std::time::Instant>,
+}
+
+/// Whether an operation still has work to do, which keeps it in the list.
+fn unfinished(op: &Arc<Operation>) -> bool {
+    // A poisoned operation is kept, never treated as finished.
+    op.inner.lock().map_or(true, |i| {
+        i.matching
+            || i.tracks.iter().any(|t| {
+                matches!(
+                    t.state,
+                    track_state::QUEUED
+                        | track_state::WATCHING
+                        | track_state::PENDING
+                        | track_state::MATCHING
+                )
+            })
+    })
+}
+
+fn unfinished_count(operations: &VecDeque<Arc<Operation>>) -> usize {
+    operations.iter().filter(|op| unfinished(op)).count()
+}
+
+fn admit_unfinished(operations: &VecDeque<Arc<Operation>>) -> Result<(), CommandError> {
+    if unfinished_count(operations) < MAX_UNFINISHED {
+        return Ok(());
+    }
+    Err(CommandError::new(
+        ErrorCode::Busy,
+        format!(
+            "{MAX_UNFINISHED} downloads are still in progress or waiting for a source; \
+             cancel some or wait for them to finish before starting another"
+        ),
+    ))
 }
 
 /// Request parameters shared by every track of an operation.
@@ -757,6 +795,13 @@ impl DownloadService {
                 "operationId was already used for a different download request",
             ));
         }
+        if unfinished_count(&operations) >= MAX_UNFINISHED {
+            // A watch can finish with no monitor left to record it.
+            for op in operations.iter().filter(|op| unfinished(op)) {
+                reconcile(ctx, op);
+            }
+        }
+        admit_unfinished(&operations)?;
         let running = operations
             .iter()
             .filter(|op| op.inner.lock().map(|i| i.matching).unwrap_or(false))
@@ -802,21 +847,9 @@ impl DownloadService {
         operations.push_back(op.clone());
         // Forget the oldest finished operations beyond the cap.
         while operations.len() > MAX_OPERATIONS {
-            let drop_at = operations.iter().position(|o| {
-                Arc::strong_count(o) == 1
-                    && o.inner.lock().is_ok_and(|i| {
-                        !i.matching
-                            && i.tracks.iter().all(|t| {
-                                !matches!(
-                                    t.state,
-                                    track_state::QUEUED
-                                        | track_state::WATCHING
-                                        | track_state::PENDING
-                                        | track_state::MATCHING
-                                )
-                            })
-                    })
-            });
+            let drop_at = operations
+                .iter()
+                .position(|o| Arc::strong_count(o) == 1 && !unfinished(o));
             match drop_at {
                 Some(index) => {
                     if let Some(old) = operations.remove(index) {
@@ -3307,6 +3340,50 @@ mod operation_state_tests {
         let tick = observe_jobs(&reads, &op);
         assert!(tick.active);
         assert_eq!(tick.downloading, ["j1"]);
+    }
+
+    fn operation(state: &'static str) -> Arc<Operation> {
+        Arc::new(Operation {
+            id: "o".into(),
+            seq: 0,
+            kind: "track",
+            name: String::new(),
+            destination: DESTINATION_SERVER,
+            created_at: String::new(),
+            signature: String::new(),
+            params: OperationParams {
+                output_profile: "source".into(),
+                playlist_context: None,
+                source_provider: None,
+                auto: true,
+            },
+            inner: Mutex::new(inner(vec![op_track(state, None, Some("w1"))])),
+        })
+    }
+
+    #[test]
+    fn unfinished_operations_are_admitted_only_up_to_the_limit() {
+        let mut operations: VecDeque<_> = (0..MAX_OPERATIONS)
+            .map(|_| operation(track_state::COMPLETED))
+            .collect();
+        let mut refused = None;
+        for _ in 0..MAX_UNFINISHED + 100 {
+            match admit_unfinished(&operations) {
+                Ok(()) => operations.push_back(operation(track_state::WATCHING)),
+                Err(error) => refused = Some(error),
+            }
+        }
+        // Finished operations do not count; waiting ones are bounded and kept.
+        assert_eq!(unfinished_count(&operations), MAX_UNFINISHED);
+        assert_eq!(operations.len(), MAX_OPERATIONS + MAX_UNFINISHED);
+        let message = format!("{:?}", refused.expect("the limit refuses"));
+        assert!(
+            message.contains("still in progress or waiting"),
+            "{message}"
+        );
+        // A finished one frees a place.
+        operations.pop_back();
+        assert!(admit_unfinished(&operations).is_ok());
     }
 
     #[test]
