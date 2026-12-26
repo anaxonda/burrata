@@ -44,6 +44,32 @@ fn read_id(a: &Value) -> Result<String, CommandError> {
     Ok(optional_str_arg(a, "requestId", 64)?.unwrap_or_else(|| uuid::Uuid::new_v4().to_string()))
 }
 
+/// A public playlist read with no account at all; its songs are cached the way search results are.
+async fn public_youtube_playlist(
+    ctx: &ServiceCtx,
+    a: &Value,
+    playlist_id: &str,
+    cursor: Option<&str>,
+) -> Result<Value, CommandError> {
+    let settings = ctx.store.settings().map_err(CommandError::failed)?;
+    let read = || {
+        burrata_providers::youtube_channel::browse_public_youtube_playlist(
+            playlist_id,
+            cursor,
+            &settings,
+        )
+    };
+    let mut page = match &ctx.provider_reads {
+        Some(reads) => reads.run(Some(read_id(a)?), read).await,
+        None => read().await,
+    }
+    .map_err(CommandError::failed)?;
+    for track in &mut page.tracks {
+        *track = crate::shared::catalog_result(&ctx.store, track).map_err(CommandError::failed)?;
+    }
+    serde_json::to_value(page).map_err(|e| CommandError::failed(e.to_string()))
+}
+
 fn remote_service(
     ctx: &ServiceCtx,
 ) -> Result<Arc<burrata_providers::remote_playlists::RemotePlaylistService>, CommandError> {
@@ -401,28 +427,36 @@ pub(super) fn call<'a>(
                 serde_json::to_value(page).map_err(|e| CommandError::failed(e.to_string()))?
             }
             "get_remote_playlist" => {
-                let service = remote_service(ctx)?;
                 let provider = str_arg(&a, "provider", 32)?;
                 let playlist_id = str_arg(&a, "playlistId", 2048)?;
                 let cursor = optional_str_arg(&a, "cursor", 2048)?;
-                let page = match &ctx.provider_reads {
-                    Some(reads) => {
-                        reads
-                            .run(Some(read_id(&a)?), || async {
-                                service
-                                    .browse_playlist(&provider, &playlist_id, cursor.as_deref())
-                                    .await
-                            })
-                            .await
+                // The daemon forces this for a guest without the host's account grant.
+                if a["publicOnly"] == json!(true) {
+                    if provider != "youtube" {
+                        return Err(CommandError::invalid_argument(
+                            "Only YouTube playlists can be read without an account",
+                        ));
                     }
-                    None => {
-                        service
-                            .browse_playlist(&provider, &playlist_id, cursor.as_deref())
-                            .await
-                    }
+                    return public_youtube_playlist(ctx, &a, &playlist_id, cursor.as_deref()).await;
                 }
-                .map_err(CommandError::failed)?;
-                serde_json::to_value(page).map_err(|e| CommandError::failed(e.to_string()))?
+                let service = remote_service(ctx)?;
+                let browse = || service.browse_playlist(&provider, &playlist_id, cursor.as_deref());
+                let page = match &ctx.provider_reads {
+                    Some(reads) => reads.run(Some(read_id(&a)?), browse).await,
+                    None => browse().await,
+                };
+                match page {
+                    Ok(page) => serde_json::to_value(page)
+                        .map_err(|e| CommandError::failed(e.to_string()))?,
+                    // A public YouTube playlist opens with no sign-in; anything else keeps the
+                    // account's own error.
+                    Err(error) if provider == "youtube" => {
+                        public_youtube_playlist(ctx, &a, &playlist_id, cursor.as_deref())
+                            .await
+                            .map_err(|_| CommandError::failed(error))?
+                    }
+                    Err(error) => return Err(CommandError::failed(error)),
+                }
             }
             "choose_play_anyway_source" => {
                 let track_id = str_arg(&a, "trackId", 300)?;

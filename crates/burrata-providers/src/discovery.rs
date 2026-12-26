@@ -1752,6 +1752,29 @@ impl DiscoveryService {
                 }
             }
             "youtube" | "soundcloud" => {
+                // A pasted playlist address lists that playlist's songs, read with no account. This is
+                // also how a party guest, who has search and nothing else, opens one.
+                if source_id == "youtube"
+                    && (kind_ok(&request, "track") || kind_ok(&request, "video"))
+                    && crate::youtube_channel::is_youtube_playlist_link(q)
+                {
+                    let settings = self.store.settings().map_err(|e| e.to_string())?;
+                    let listing = crate::youtube_channel::browse_public_youtube_playlist(
+                        q,
+                        request.cursor.as_deref(),
+                        &settings,
+                    )
+                    .await?;
+                    out.results.extend(
+                        listing
+                            .tracks
+                            .into_iter()
+                            .map(|track| track_result(source_id, track)),
+                    );
+                    out.next_cursor = listing.next_cursor;
+                    out.complete = listing.complete;
+                    return Ok(out);
+                }
                 if source_id == "youtube"
                     && request
                         .kinds

@@ -11917,13 +11917,15 @@ import { radioMarking } from "./lib/radio-marking.svelte";
     playingTrack, bufferingTrack: loadingPlaybackTrack,
     playingTrackId: playingTrack?.id ?? "", bufferingTrackId: loadingPlaybackTrack?.id ?? "",
     paused, onRemoteResult: (row: SearchRow) => void openRemoteSearchResult(row),
-    onAddRemotePlaylist: addRemoteSearchPlaylist,
+    onAddRemotePlaylist: hostTools ? addRemoteSearchPlaylist : undefined,
     onOpenBandcampPlaylist: (url: string) => void openBandcampPlaylist(url),
     onOpenSpotifyLink: (link: SpotifyLink) => void openSpotifyLink(link),
+    onOpenYoutubePlaylist: (url: string) => void openRemotePlaylist("youtube", url),
     onPlaylistTracks: addTracksToPlaylist, onQueueTracks: queueArtistTracks,
     onFavorite: (track: Track) => void favorite(track), availableSources, query,
     searchPreset: catalogSearchRequest ? { sourceId: catalogSearchSource, kind: catalogSearchKind, requestId: catalogSearchRequest } : undefined,
-    onQueryChange: (value: string) => query = value, sourceCapabilities,
+    // A guest cannot read the host's connection settings; the server's source list is already cut to what it may search.
+    onQueryChange: (value: string) => query = value, sourceCapabilities: hostTools ? sourceCapabilities : {},
     onArtist: (artist: ArtistRef, name?: string, linked?: readonly ArtistRef[], artworkUrl?: string | null) => void discoverArtistRef(artist, "overview", linked, name, false, artworkUrl),
     onArtistTrack: (track: Track) => void discoverArtist(track),
     onSearchAlbumYouTube: (title: string, artist?: string | null) => void openRegularYouTubeSearch(youtubeSearchText(title, artist)),
@@ -14453,7 +14455,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
   {/if}
   <PhoneTabs tabs={hostTools ? phoneTabs : phoneTabs.filter(tab => tab.id === "search" ? webDevice.allowed.search : !sectionIds.includes(tab.id as Section) || page.views!.includes(tab.id as Section))} active={phoneTab} badge={ytSupportBadge} onSelect={(tab) => void selectPhoneTab(tab)} />
   <footer use:touchGestures={{ accepts: () => phone && !showFullNowPlaying && Boolean(playingTrack),
-    onSwipeLeft: () => void advanceQueue(1), onSwipeRight: () => void advanceQueue(-1), threshold: 56 }} use:swipeUp={{ enabled: phone && !showFullNowPlaying && Boolean(playingTrack), onSwipeUp: openPhonePlayer }} id="burrata-playback-controls" inert={npControlsInert} class:immersive-hidden={immersedNowPlaying && !playerRevealed && !showQueue && !showPlayingInfo} aria-label="Playback controls" class="player" class:has-offer={!phone && Boolean(webDevice.other)} class:has-share-indicator={!phone && (capabilities().tauri || (capabilities().web && !capabilities().guest))} class:share-party={sharing === "party"} class:compact={settings.compactPlaybackBar !== false} class:radio-live={liveRadioPlayback} data-tier={playbarLayout} bind:offsetHeight={playerHeight} bind:clientWidth={playerWidth}>
+    onSwipeLeft: () => void advanceQueue(1), onSwipeRight: () => void advanceQueue(-1), threshold: 56 }} use:swipeUp={{ enabled: phone && !showFullNowPlaying && Boolean(playingTrack), onSwipeUp: openPhonePlayer }} id="burrata-playback-controls" inert={npControlsInert} class:immersive-hidden={immersedNowPlaying && !playerRevealed && !showQueue && !showPlayingInfo} aria-label="Playback controls" class="player" class:player-idle={!playingTrack && !preview && !loadingPlaybackTrack && !queueTracks.length} class:has-offer={!phone && Boolean(webDevice.other)} class:has-share-indicator={!phone && (capabilities().tauri || (capabilities().web && !capabilities().guest))} class:share-party={sharing === "party"} class:compact={settings.compactPlaybackBar !== false} class:radio-live={liveRadioPlayback} data-tier={playbarLayout} bind:offsetHeight={playerHeight} bind:clientWidth={playerWidth}>
     {#if !phone}<WebOfferBanner />{/if}
     {#snippet playbackShareIndicator()}
       {#if capabilities().tauri || inAndroidApp() || (capabilities().web && !capabilities().guest)}<ShareIndicator here={view === "settings" && settingsCategory === "connections" && sharingSettingsOpen && !showFullNowPlaying} onMode={mode => sharing = mode} onOpen={() => { if (sharing === "party") window.dispatchEvent(new CustomEvent("burrata:open-kiosk")); else openShareSettings(); }} />{/if}

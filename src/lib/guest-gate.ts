@@ -16,7 +16,7 @@ export const GUEST_TOOL_LISTS = {
   ],
   SPOTIFY_ACCOUNT_TOOLS: ["browse_remote_artist_tracks", "get_remote_album_tracks", "get_remote_artist", "get_remote_track"],
   CATALOG_MORE_TOOLS: [
-    "resolve_classical_work_composer", "catalog_search_identity_links", "catalog_search_release_links",
+    "catalog_artist_crosswalk", "resolve_classical_work_composer", "catalog_search_identity_links", "catalog_search_release_links",
     "resolve_bandcamp_artist_alias", "browse_youtube_channel_videos", "get_station_details",
     "search_radio_stations", "resolve_youtube_display_artist",
     "get_song_radio", "search_albums", "search_artists",
@@ -87,6 +87,8 @@ function mayCall(tool: string, args: Record<string, unknown>, perms: GuestSwitch
   if (tool === "browse_jellyfin" || tool === "get_jellyfin_track_artwork") return Boolean(perms.libraryAccess);
   if (tool === "browse_subsonic" || tool === "get_subsonic_track_artwork") return Boolean(perms.libraryAccess);
   if (tool === "party_start") return Boolean(perms.canStartParty);
+  // One public YouTube playlist needs only Search online; the server then reads it with no account.
+  if (tool === "get_remote_playlist" && args.provider === "youtube" && perms.searchOnline) return true;
   if (listed("ACCOUNT_PLAYLIST_TOOLS")) return args.provider === "spotify" ? spotify !== "off" : args.provider === "youtube" && (perms.youtube ?? "off") !== "off";
   if (tool === "catalog_artist_suggestions") return args.provider === "spotify" ? spotify !== "off" : args.provider === "musicbrainz" && perms.searchOnline;
   if (LIBRARY_READ_TOOLS.includes(tool)) {

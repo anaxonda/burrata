@@ -1364,3 +1364,8 @@ html:has(.app-shell.phone) { -webkit-text-size-adjust: 100%; text-size-adjust: 1
 }
 /* The pinned filter row is part of what it sits on (the page, or a card naming its own colour), with no band around it. */
 .app-shell.phone > main .sticky-toolbar { background: var(--list-bar-bg, var(--base)); }
+
+/* A short phone with nothing to play: the empty player gives its row back to the list. */
+@media (max-height: 600px) {
+  .app-shell.phone:not(.phone-np):not(.phone-landscape) > footer.player.player-idle { display: none; }
+}

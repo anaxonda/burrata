@@ -846,3 +846,15 @@ describe("RemotePlaylistDetail", () => {
     expect(heading.textContent).toBe(title);
   });
 });
+
+it("opens a public YouTube playlist with no YouTube sign-in, for a guest or the owner", async () => {
+  const call = vi.fn(async (command: string) => {
+    if (command === "browse_remote_playlist") return { provider: "youtube", playlistId: "PLfixturePublic1", title: "Open mix", url: "https://www.youtube.com/playlist?list=PLfixturePublic1", tracks: [{ ...track("abcdefghijk", "Listed song"), provider: "youtube" }], nextCursor: null, complete: true, canEdit: false };
+    throw new Error("The host has not shared that account with guests");
+  });
+  const target = render(call, { provider: "youtube", playlistUrl: "https://www.youtube.com/playlist?list=PLfixturePublic1" });
+  await settle(); await settle();
+  expect(target.textContent).toContain("Open mix");
+  expect(target.textContent).toContain("Listed song");
+  expect(target.querySelector(".remote-detail-error")).toBeNull();
+});
