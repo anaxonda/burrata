@@ -143,8 +143,10 @@
           return;
         }
         const clock = time.getBoundingClientRect();
-        node.style.left = `${Math.round(row.left - bar.left + row.width / 2 - node.offsetWidth / 2)}px`;
-        node.style.top = `${Math.round(clampShareIndicatorCenter(clock.top - bar.top + clock.height / 2, node.offsetHeight, bar.height))}px`;
+        // On a short phone the title row beside the cover is the positioned ancestor, not the bar.
+        const origin = node.offsetParent?.getBoundingClientRect() ?? bar;
+        node.style.left = `${Math.round(row.left - origin.left + row.width / 2 - node.offsetWidth / 2)}px`;
+        node.style.top = `${Math.round(bar.top - origin.top + clampShareIndicatorCenter(clock.top - bar.top + clock.height / 2, node.offsetHeight, bar.height))}px`;
         node.style.transform = "translateY(-50%)";
       }
       node.style.right = "auto";
