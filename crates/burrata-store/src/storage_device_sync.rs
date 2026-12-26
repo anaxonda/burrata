@@ -1542,14 +1542,29 @@ impl Store {
             }
         }
         let mut explicit_history = false;
+        // Lost plays go back a batch at a time, so only one batch of them is held.
         let mut lost: Vec<(String, Value)> = Vec::new();
+        let mut recovery_failed = false;
+        let mut unreadable = 0;
         let mut deletions = Vec::with_capacity(removals.len());
         for k in removals {
             if let Some(domain) = history.as_ref().filter(|_| k.0 == KIND_HISTORY) {
                 match domain.deletion_recorded(&k.1)? {
                     Some(false) => {
-                        if let Some((_, payload)) = self.sync_record(KIND_HISTORY, &k.1)? {
-                            lost.push((k.1.clone(), payload));
+                        // After a failure nothing more is loaded: the next pass starts over.
+                        if !recovery_failed {
+                            if let Some((_, payload)) = self.sync_record(KIND_HISTORY, &k.1)? {
+                                lost.push((k.1.clone(), payload));
+                                #[cfg(test)]
+                                RECOVERY.with(|held| {
+                                    let (loaded, peak) = held.get();
+                                    held.set((loaded + 1, peak.max(lost.len())));
+                                });
+                            }
+                            if lost.len() == COLLECT_CHUNK {
+                                recovery_failed =
+                                    !restore_lost(domain.as_ref(), &mut lost, &mut unreadable);
+                            }
                         }
                         continue;
                     }
@@ -1559,23 +1574,12 @@ impl Store {
             }
             deletions.push(k);
         }
-        let mut recovery_failed = false;
-        if let Some(domain) = &history {
-            let mut unreadable = 0;
-            for chunk in lost.chunks(COLLECT_CHUNK) {
-                match domain.restore(chunk) {
-                    Ok(skipped) => unreadable += skipped,
-                    Err(error) => {
-                        eprintln!("play history recovery will be retried: {error}");
-                        recovery_failed = true;
-                        break;
-                    }
-                }
-            }
-            // They stay in the replica and are tried again only when the history changes.
-            if unreadable > 0 {
-                eprintln!("{unreadable} plays in the sync replica cannot be read");
-            }
+        if let Some(domain) = history.as_ref().filter(|_| !lost.is_empty()) {
+            recovery_failed = !restore_lost(domain.as_ref(), &mut lost, &mut unreadable);
+        }
+        // They stay in the replica and are tried again only when the history changes.
+        if unreadable > 0 {
+            eprintln!("{unreadable} plays in the sync replica cannot be read");
         }
         let limit_keys = (!oversized.is_empty())
             .then(|| serde_json::to_string(&oversized))
@@ -3269,6 +3273,26 @@ impl Store {
 
 #[cfg(test)]
 thread_local! {static PRECOLLECTIONS:std::cell::Cell<usize>=const {std::cell::Cell::new(0)};}
+
+/// Put one batch of lost plays back. False means the failure is worth retrying.
+fn restore_lost(
+    domain: &dyn SyncDomain,
+    lost: &mut Vec<(String, Value)>,
+    unreadable: &mut usize,
+) -> bool {
+    let result = domain.restore(lost);
+    lost.clear();
+    match result {
+        Ok(skipped) => {
+            *unreadable += skipped;
+            true
+        }
+        Err(error) => {
+            eprintln!("play history recovery will be retried: {error}");
+            false
+        }
+    }
+}
 
 /// (entry id, track id, occurrence id) of a playlist's local rows in order.
 fn local_entry_list(conn: &Connection, pid: &str) -> Result<Vec<(String, String, String)>> {
@@ -6141,6 +6165,8 @@ thread_local! {
     static AFTER_SNAPSHOT: std::cell::RefCell<Option<Box<dyn FnOnce()>>> = const { std::cell::RefCell::new(None) };
     static TRACK_READS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     static ENTITY_READS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    /// Lost plays loaded for recovery, and the most held at once.
+    static RECOVERY: std::cell::Cell<(usize, usize)> = const { std::cell::Cell::new((0, 0)) };
 }
 
 #[cfg(test)]
@@ -10468,6 +10494,64 @@ mod tests {
         let domain = Arc::new(Words(Default::default()));
         store.register_sync_domain(domain.clone()).unwrap();
         domain
+    }
+
+    #[test]
+    fn lost_plays_are_recovered_in_bounded_batches() {
+        #[derive(Default)]
+        struct Plays {
+            rows: std::sync::Mutex<BTreeMap<String, Value>>,
+            failing: std::sync::atomic::AtomicBool,
+        }
+        use std::sync::atomic::Ordering::SeqCst;
+        impl SyncDomain for Plays {
+            fn kind(&self) -> &'static str {
+                KIND_HISTORY
+            }
+            fn category(&self) -> &'static str {
+                CATEGORY_HISTORY
+            }
+            fn snapshot(&self) -> std::result::Result<Vec<(String, Value)>, String> {
+                Ok(self.rows.lock().unwrap().clone().into_iter().collect())
+            }
+            fn deletion_recorded(&self, _: &str) -> std::result::Result<Option<bool>, String> {
+                Ok(Some(false))
+            }
+            fn apply(&self, key: &str, _: bool, p: &Value) -> std::result::Result<(), String> {
+                if self.failing.load(SeqCst) {
+                    return Err("busy".into());
+                }
+                self.rows.lock().unwrap().insert(key.into(), p.clone());
+                Ok(())
+            }
+            fn restore(&self, records: &[(String, Value)]) -> std::result::Result<usize, String> {
+                for (key, payload) in records {
+                    self.apply(key, false, payload)?;
+                }
+                Ok(0)
+            }
+        }
+        let (_dir, store) = open();
+        let plays = Arc::new(Plays::default());
+        store.register_sync_domain(plays.clone()).unwrap();
+        for i in 0..250 {
+            plays
+                .rows
+                .lock()
+                .unwrap()
+                .insert(format!("play{i:03}"), json!({"playedAt":"x"}));
+        }
+        store.sync_collect().unwrap();
+        plays.rows.lock().unwrap().clear();
+        plays.failing.store(true, SeqCst);
+        RECOVERY.set((0, 0));
+        store.sync_collect().unwrap();
+        assert_eq!(RECOVERY.get(), (100, 100));
+        plays.failing.store(false, SeqCst);
+        RECOVERY.set((0, 0));
+        store.sync_collect().unwrap();
+        assert_eq!(RECOVERY.get(), (250, 100));
+        assert_eq!(plays.rows.lock().unwrap().len(), 250);
     }
 
     #[test]
