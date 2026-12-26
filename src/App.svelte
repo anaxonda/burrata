@@ -11119,10 +11119,10 @@ import { radioMarking } from "./lib/radio-marking.svelte";
     const syncTimer = setInterval(() => {
       if (desktop() && supports("playlist_watcher_running")) void runPeriodicPlaylistSyncFallback(
         () => call<boolean>("playlist_watcher_running"),
-        syncMirrors,
+        async () => { await syncMirrors(); },
       );
     }, 60000);
-    if (desktop()) { if (supports("playlist_watcher_running")) deferred(() => void runPeriodicPlaylistSyncFallback(() => call<boolean>("playlist_watcher_running"), syncMirrors)); if (view !== "library") void navigate("library", false); }
+    if (desktop()) { if (supports("playlist_watcher_running")) deferred(() => void runPeriodicPlaylistSyncFallback(() => call<boolean>("playlist_watcher_running"), async () => { await syncMirrors(); })); if (view !== "library") void navigate("library", false); }
     let unlisten: (() => void) | undefined;
     let unlistenWarning: (() => void) | undefined;
     const refreshOpenSearchSources = () => {
@@ -11729,7 +11729,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
         if(!stations.some(station=>station.id===selectedRadioStationId))selectedRadioStationId=stations[0]?.id??"";
       });
       register<unknown>("automation-ui-control", () => setNotice("An agent is controlling the app"));
-      register<unknown>("automation-library-changed", () => { void refreshPlaylistOrganization(); void refreshRemotePlaylistBindings(); void call<typeof browserImports>("list_browser_imports").then(value => browserImports = value).catch(() => {}); void refreshFavorites().catch(()=>{}); void runPeriodicPlaylistSyncFallback(() => call<boolean>("playlist_watcher_running"), syncMirrors); requestLocalPrefixRefresh(undefined, true); });
+      register<unknown>("automation-library-changed", () => { void refreshPlaylistOrganization(); void refreshRemotePlaylistBindings(); void call<typeof browserImports>("list_browser_imports").then(value => browserImports = value).catch(() => {}); void refreshFavorites().catch(()=>{}); void runPeriodicPlaylistSyncFallback(() => call<boolean>("playlist_watcher_running"), async () => { await syncMirrors(); }); requestLocalPrefixRefresh(undefined, true); });
       deferred(() => void (supports("get_automation_status") ? call<{permissions: {control: boolean; manage: boolean; uiControl?: boolean}}>("get_automation_status").then((status) => { if (status?.permissions) automationPermissions = { ...automationPermissions, ...status.permissions }; }).catch(() => {}) : undefined));
 
       register<{ assetId: string; inputHash?: string; version?: number; status: string; bpm?: number | null; key?: string | null; error?: string; payload?: Record<string, unknown> | null }>("analysis-progress", (status) => {
