@@ -358,6 +358,37 @@ fn admit_unfinished(operations: &VecDeque<Arc<Operation>>) -> Result<(), Command
     ))
 }
 
+/// Whether a worker may start matching, for a new operation (`op` is `None`)
+/// or a retried one. Call with the operations lock held until the operation is
+/// marked as matching. `settle` records what finished unobserved.
+fn admit_worker(
+    operations: &VecDeque<Arc<Operation>>,
+    op: Option<&Arc<Operation>>,
+    settle: impl Fn(&Arc<Operation>),
+) -> Result<(), CommandError> {
+    if unfinished_count(operations) >= MAX_UNFINISHED {
+        // A watch can finish with no monitor left to record it.
+        for op in operations.iter().filter(|op| unfinished(op)) {
+            settle(op);
+        }
+    }
+    // One that is still unfinished already has its place.
+    if op.is_none_or(|op| !unfinished(op)) {
+        admit_unfinished(operations)?;
+    }
+    let running = operations
+        .iter()
+        .filter(|op| op.inner.lock().map(|i| i.matching).unwrap_or(false))
+        .count();
+    if running >= MAX_RUNNING {
+        return Err(CommandError::new(
+            ErrorCode::Busy,
+            "Too many downloads are being matched; wait for one to finish",
+        ));
+    }
+    Ok(())
+}
+
 /// Request parameters shared by every track of an operation.
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -796,23 +827,7 @@ impl DownloadService {
                 "operationId was already used for a different download request",
             ));
         }
-        if unfinished_count(&operations) >= MAX_UNFINISHED {
-            // A watch can finish with no monitor left to record it.
-            for op in operations.iter().filter(|op| unfinished(op)) {
-                reconcile(ctx, op);
-            }
-        }
-        admit_unfinished(&operations)?;
-        let running = operations
-            .iter()
-            .filter(|op| op.inner.lock().map(|i| i.matching).unwrap_or(false))
-            .count();
-        if running >= MAX_RUNNING {
-            return Err(CommandError::new(
-                ErrorCode::Busy,
-                "Too many downloads are being matched; wait for one to finish",
-            ));
-        }
+        admit_worker(&operations, None, |op| reconcile(ctx, op))?;
         let indices: Vec<usize> = (0..new.tracks.len()).collect();
         let op = Arc::new(Operation {
             id: id.clone(),
@@ -1664,6 +1679,12 @@ impl DownloadService {
             ));
         }
         {
+            // Held until the operation is marked, so racing calls keep the limits.
+            let operations = self
+                .operations
+                .lock()
+                .map_err(|_| CommandError::failed("Download operations are unavailable"))?;
+            admit_worker(&operations, Some(&op), |op| reconcile(ctx, op))?;
             let mut inner = op
                 .inner
                 .lock()
@@ -3385,6 +3406,23 @@ mod operation_state_tests {
         // A finished one frees a place.
         operations.pop_back();
         assert!(admit_unfinished(&operations).is_ok());
+    }
+
+    #[test]
+    fn a_retry_is_admitted_like_a_new_download() {
+        let mut operations: VecDeque<_> = (0..MAX_UNFINISHED)
+            .map(|_| operation(track_state::WATCHING))
+            .collect();
+        let failed = operation(track_state::FAILED);
+        operations.push_back(failed.clone());
+        assert!(admit_worker(&operations, Some(&failed), |_| ()).is_err());
+        // Retrying one that still holds its place is allowed.
+        let waiting = operations[0].clone();
+        assert!(admit_worker(&operations, Some(&waiting), |_| ()).is_ok());
+        for op in operations.iter().take(MAX_RUNNING) {
+            op.inner.lock().unwrap().matching = true;
+        }
+        assert!(admit_worker(&operations, Some(&operations[MAX_RUNNING]), |_| ()).is_err());
     }
 
     #[test]
