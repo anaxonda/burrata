@@ -41,7 +41,7 @@ function render(extra: Record<string, unknown> = {}, activeState?: { readonly cu
 
 describe('saved library views', () => {
   it('scrolls a long artist song list with its page on phones, not in a box without room under the header', async () => {
-    const many = Array.from({ length: 120 }, (_, index) => ({ ...saved, id: `fixture:${index}`, providerId: String(index), title: `Song ${index}` }));
+    const many = Array.from({ length: 300 }, (_, index) => ({ ...saved, id: `fixture:${index}`, providerId: String(index), title: `Song ${index}` }));
     const call = vi.fn(async () => ({ tracks: many, total: many.length }));
     for (const phone of [true, false]) {
       viewport.phone = phone;
