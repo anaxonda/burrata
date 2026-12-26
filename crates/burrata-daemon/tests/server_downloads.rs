@@ -2778,3 +2778,90 @@ async fn the_downloads_list_filters_by_status_and_clears_unavailable_records_wit
     assert!(present.is_file(), "files are never deleted");
     h.finish().await;
 }
+
+/// A guest may download on the server only songs it was shared, by id, a few at a time, and
+/// learns only that the download started.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_guests_server_download_is_limited_to_shared_songs_and_two_at_a_time() {
+    use burrata_daemon::guest_access::{GuestLibraryAccess, GuestPermissions};
+    let h = Harness::start().await;
+    let tracks = h.album();
+    h.slskd.mode.store(HOLD, Ordering::SeqCst);
+    let private = Track {
+        id: "local:private".into(),
+        provider: "local".into(),
+        provider_id: "private".into(),
+        title: "Private".into(),
+        artist: "Fixture Artist".into(),
+        ..Default::default()
+    };
+    h.store()
+        .cache_missing_tracks(std::slice::from_ref(&private))
+        .unwrap();
+    let (_, token) = h
+        .daemon
+        .devices
+        .create_guest(
+            "guest-downloads",
+            burrata_daemon::tokens::Tier::Read,
+            None,
+            Some(GuestPermissions {
+                download_on_server: true,
+                library_access: Some(GuestLibraryAccess {
+                    saved_library: true,
+                    ..Default::default()
+                }),
+                ..Default::default()
+            }),
+        )
+        .unwrap();
+    let ask = |arguments: Value| {
+        h.call_with(
+            &token,
+            json!({"name":"download_on_server","arguments":arguments}),
+        )
+    };
+    let one = |id: &str| json!({"kind":"track","trackId":id});
+
+    let private = ask(one("local:private")).await.unwrap_err();
+    let unknown = ask(one("local:unknown")).await.unwrap_err();
+    assert_eq!(private, "NOT_FOUND");
+    assert_eq!(
+        private, unknown,
+        "a private song answers like an unknown one"
+    );
+
+    let many = vec![tracks[0].id.clone(); 101];
+    let refused = ask(json!({"kind":"playlist","name":"Many","trackIds":many,"dryRun":true}))
+        .await
+        .unwrap_err();
+    assert_eq!(refused, "INVALID_ARGUMENT");
+
+    // Rows would be downloaded instead of the ids that were checked.
+    for extra in [json!({}), json!({"trackId": tracks[0].id})] {
+        let mut arguments = json!({"kind":"track","dryRun":true,
+            "tracks":[{"artist":"Anyone","title":"Anything at all"}]});
+        for (key, value) in extra.as_object().unwrap() {
+            arguments[key] = value.clone();
+        }
+        assert_eq!(ask(arguments).await.unwrap_err(), "INVALID_ARGUMENT");
+    }
+
+    for track in &tracks[..2] {
+        let started = ask(one(&track.id)).await.unwrap();
+        assert!(started["operationId"].is_string(), "{started}");
+        let extra: Vec<&String> = started
+            .as_object()
+            .unwrap()
+            .keys()
+            .filter(|key| !["operationId", "state", "counts", "reused"].contains(&key.as_str()))
+            .collect();
+        assert!(extra.is_empty(), "{started}");
+    }
+    assert_eq!(ask(one(&tracks[2].id)).await.unwrap_err(), "BUSY");
+    // The limit is the guest's own: the host can still start one.
+    h.full("download_on_server", one(&tracks[2].id))
+        .await
+        .unwrap();
+    h.finish().await;
+}
