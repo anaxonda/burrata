@@ -12676,8 +12676,8 @@ import { radioMarking } from "./lib/radio-marking.svelte";
     return () => { bar.stop(); tabBar = undefined; tabsAway = false; };
   });
   $effect(() => { pageIdentity; phoneNowPlaying; untrack(() => tabBar?.show()); });
-  /** Now Playing held upright with Queue, Lyrics or Track info open: the player bar makes room while a finger scrolls the
-      panel down. Another tab, closing the panel, the keyboard and its focus bring it back. */
+  /** Now Playing held upright with Queue, Lyrics or Track info open: the player bar and the title row make room while a
+      finger scrolls the panel down. Another tab, closing the panel, the keyboard and its focus bring it back. */
   let npBarAway = $state(false);
   $effect(() => {
     if (!phoneNowPlaying || !phonePanel || isPhoneLandscape()) return;
@@ -14675,7 +14675,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
         </button>
     {/snippet}
     <div class="mini-progress" aria-hidden="true"><span style:transform={miniProgressTransform(playerPosition, playerDuration)}></span></div>
-    <div class="now-playing">
+    <div class="now-playing" inert={npBarAway}>
       {#if phoneNowPlaying && phonePanel}
         <button class="np-return" aria-label="Return to Now Playing" onclick={() => selectPhonePanel(null)}
           use:touchGestures={{ onSwipeDown: () => selectPhonePanel(null), threshold: 48 }}>

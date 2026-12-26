@@ -16208,7 +16208,7 @@ describe("narrow phone navigation", () => {
       if (finger) touch(list, "touchend", []);
       await tick();
     };
-    const controls = () => [...document.querySelectorAll<HTMLElement>("footer.player .player-center, footer.player .player-right")].map(part => part.inert);
+    const controls = () => [...document.querySelectorAll<HTMLElement>("footer.player .now-playing, footer.player .player-center, footer.player .player-right")].map(part => part.inert);
     let list!: HTMLElement;
     for (const id of ["queue", "lyrics", "info"]) {
       list = await open(id);
@@ -16216,19 +16216,20 @@ describe("narrow phone navigation", () => {
       expect(away(), id).toBe(false);
       await move(list, [130, 160, 220]);
       expect(away(), id).toBe(true);
-      expect(controls()).toEqual([true, true]);
+      expect(controls()).toEqual([true, true, true]);
+      expect(document.querySelector('[role="tablist"]')!.closest("[inert]")).toBeNull();
       // The swipe has run out: what moves now is not the person.
       await new Promise(resolve => setTimeout(resolve, 230));
       await move(list, [180], false);
       expect(away(), id).toBe(true);
       await move(list, [216, 210]);
       expect(away(), id).toBe(false);
-      expect(controls()).toEqual([false, false]);
+      expect(controls()).toEqual([false, false, false]);
       await move(list, [220, 260, 300]);
       expect(away(), id).toBe(true);
     }
     // The next tab brought it back each time; so do a key and closing the panel.
-    document.dispatchEvent(new KeyboardEvent("keydown", { key: "Tab", bubbles: true })); await tick();
+    document.body.dispatchEvent(new KeyboardEvent("keydown", { key: "Tab", bubbles: true })); await tick();
     expect(away()).toBe(false);
     // The focus on one of its controls keeps it.
     const play = document.querySelector<HTMLButtonElement>("footer.player .play-button")!;

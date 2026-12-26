@@ -1567,6 +1567,33 @@ html.page-scroll .app-shell.phone.server-offline > main { margin-bottom: 0; }
 .app-shell.phone.phone-small.phone [data-hero-row][data-hero-row]:is(.playlist-scroll-search, .remote-detail-tools) { padding-block: 0; }
 .app-shell.phone.phone-small .remote-playlist-detail:has(> .one-row) { gap: 0; }
 
+/* ---- Now Playing with a panel open, held upright: the title row and the tabs lie over the start of the panel. The title
+   row slides away together with the player bar (next block); the tabs and the panel's own sticky bar move up into its place. */
+@media not ((orientation: landscape) and (max-height: PHONE_SHORT_MAX_HEIGHT)) {
+  .app-shell.phone.phone-np.np-expanded {
+    --np-title: 60px;
+    --np-head: calc(var(--np-stage) + 48px);
+  }
+  .app-shell.phone.phone-np.np-expanded .phone-player-tabs { top: 0; }
+  .app-shell.phone.phone-np.np-expanded .phone-player-tabs [role="tablist"] { position: absolute; z-index: 5; inset: var(--np-stage) 0 auto; background: var(--surface); }
+  .app-shell.phone.phone-np.np-expanded .phone-player-tabs :is([role="tabpanel"], .playback-queue-panel, .playing-info) { scroll-padding-top: var(--np-head); }
+  .app-shell.phone.phone-np.np-expanded .phone-player-tabs :is(.lyrics-panel, .playing-info) { padding-top: calc(4px + var(--np-head)); }
+  .app-shell.phone.phone-np.np-expanded .phone-player-tabs .playback-queue-panel { padding-top: var(--np-head); }
+  .app-shell.phone.phone-np.np-expanded :is(footer.player > .now-playing, .phone-player-tabs [role="tablist"]) { translate: none; transition: translate .2s ease-out; }
+  .app-shell.phone.phone-np.np-expanded.np-bar-away > footer.player > .now-playing { translate: 0 calc(-100% - 24px); /* with the shadow of the cover */ }
+  .app-shell.phone.phone-np.np-expanded.np-bar-away .phone-player-tabs [role="tablist"] { translate: 0 calc(-1 * var(--np-title)); }
+  /* What is above the tabs, up to and under the status bar, is theirs: the panel never shows there. */
+  .app-shell.phone.phone-np.np-expanded .phone-player-tabs [role="tablist"]::before { content: ""; position: absolute; inset: auto 0 100%; height: var(--np-stage); background: var(--surface); }
+  /* The queue's own padding already keeps its bar below the tabs; the lyrics scroll in a box without padding. */
+  .app-shell.phone.phone-np.np-expanded .phone-player-tabs .playback-queue-panel > .list-header { --np-pin: 0px; }
+  .app-shell.phone.phone-np.np-expanded .phone-player-tabs .lyrics-panel:not(.fullscreen) .lyrics-heading { --np-pin: var(--np-head); }
+  .app-shell.phone.phone-np.np-expanded .phone-player-tabs :is(.playback-queue-panel > .list-header, .lyrics-panel:not(.fullscreen) .lyrics-heading) { top: var(--np-pin); transition: top .2s ease-out; }
+  .app-shell.phone.phone-np.np-expanded.np-bar-away .phone-player-tabs :is(.playback-queue-panel > .list-header, .lyrics-panel:not(.fullscreen) .lyrics-heading) { top: calc(var(--np-pin) - var(--np-title)); }
+}
+@media (prefers-reduced-motion: reduce) {
+  .app-shell.phone.phone-np.np-expanded :is(footer.player > .now-playing, .phone-player-tabs [role="tablist"]), .app-shell.phone.phone-np.np-expanded .phone-player-tabs :is(.playback-queue-panel > .list-header, .lyrics-panel:not(.fullscreen) .lyrics-heading) { transition: none; }
+}
+
 /* ---- Now Playing with a panel open, held upright: the player bar lies over the end of the panel ----------------------
    and slides away while a finger scrolls down (lib/scroll-away). Only the bar moves: the scrolling box, its padding and
    the text in it stay as they are. A thin progress line remains. */
@@ -1587,7 +1614,6 @@ html.page-scroll .app-shell.phone.server-offline > main { margin-bottom: 0; }
   .app-shell.phone.phone-np.np-expanded.np-bar-away > footer.player::before,
   .app-shell.phone.phone-np.np-expanded.np-bar-away > footer.player :is(.player-scrubber, .player-live-pill, .player-transport, .device-chip, .player-overflow),
   .app-shell.phone.phone-np.np-expanded.np-bar-away .phone-player-tabs .selection-host { translate: 0 var(--np-bar); }
-  .app-shell.phone.phone-np.np-expanded.np-bar-away > footer.player > .now-playing { pointer-events: auto; }
   .app-shell.phone.phone-np.np-expanded > footer.player > .mini-progress {
     display: block; position: absolute; inset: auto 0 0; height: 3px; background: var(--line); pointer-events: none; opacity: 0; transition: opacity .2s;
   }
