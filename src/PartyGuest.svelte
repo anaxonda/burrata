@@ -26,13 +26,13 @@
   let fetchedAt = $state(Date.now());
   let now = $state(Date.now());
   let notice = $state("");
-  /** Confirmations ("Added ...") fade after a few seconds; errors stay until the next action. */
+  /** Confirmations ("Added ...") and errors fade after a few seconds; lost contact stays until the host answers. */
   const NOTICE_SECONDS = 4;
   let noticeTimer: ReturnType<typeof setTimeout> | undefined;
-  /** An error stays until the next action: a pending "Added" timer must not wipe it. */
+  /** A pending "Added" timer must not cut an error short. */
   function fail(text: string): void {
-    clearTimeout(noticeTimer);
-    notice = text;
+    if (text === lost) { clearTimeout(noticeTimer); notice = text; }
+    else flash(text);
   }
   function flash(text: string): void {
     notice = text;
@@ -46,6 +46,8 @@
   // In page-scroll mode the tabs share the document's one position: each keeps its own.
   const tabTops: Partial<Record<GuestTab, number>> = {};
   function showTab(next: GuestTab): void {
+    // A message about one tab's action does not follow to another.
+    if (next !== tab && notice !== lost) notice = "";
     if (!pageScrollOn()) { tab = next; return; }
     if (next === tab) { pageScrollTo(0); return; }
     tabTops[tab] = pageTop();
@@ -104,7 +106,7 @@
       await partyTool("party_add_to_queue", { trackId: track.id, ...(playNext ? { playNext: true } : {}) });
       flash(`Added ${track.title ?? "track"}`);
     } catch (failure) {
-      fail(errorText(failure, "Could not add that track."));
+      fail(`${track.title ?? "Track"}: ${errorText(failure, "Could not add that track.")}`);
     } finally {
       busy = false;
       await refresh();

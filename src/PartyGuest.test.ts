@@ -281,6 +281,41 @@ describe("PartyGuest", () => {
     }
   });
 
+  it("an add error names the song, fades after a few seconds and does not follow to another tab", async () => {
+    vi.useFakeTimers();
+    try {
+      handlers = {
+        get_party_state: () => base,
+        search_source: (args) => ({ complete: true, results: (args!.sourceIds as string[])[0] === "deezer" ? [row("a", "Found", "deezer")] : [] }),
+        party_add_to_queue: () => { throw new Error("That track is not available"); },
+      };
+      const target = render();
+      await vi.advanceTimersByTimeAsync(10);
+      const input = target.querySelector<HTMLInputElement>('input[aria-label="Search music"]')!;
+      input.value = "found";
+      input.dispatchEvent(new Event("input", { bubbles: true }));
+      target.querySelector("form.search-form")!.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
+      await vi.advanceTimersByTimeAsync(50);
+      const add = async () => {
+        document.querySelector<HTMLButtonElement>('button[aria-label="Actions for Found"]')!.click();
+        await vi.advanceTimersByTimeAsync(10);
+        [...document.querySelectorAll<HTMLButtonElement>(".track-menu button")].find((b) => b.textContent?.includes("Add to queue"))!.click();
+        await vi.advanceTimersByTimeAsync(10);
+      };
+      const notice = () => target.querySelector("[data-testid=party-notice]")?.textContent;
+      await add();
+      expect(notice()).toBe("Found: That track is not available");
+      await vi.advanceTimersByTimeAsync(5000);
+      expect(notice()).toBeUndefined();
+      await add();
+      target.querySelectorAll<HTMLButtonElement>(".tabs button")[1]!.click();
+      await vi.advanceTimersByTimeAsync(10);
+      expect(notice()).toBeUndefined();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("hides the library source unless the host shares it", async () => {
     handlers = {
       get_party_state: () => ({ ...base, settings: { ...base.settings, shareLibrary: false } }),
