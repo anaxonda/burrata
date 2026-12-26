@@ -73,6 +73,19 @@ it("keeps exact-upload playback preferences separate from absent imported metada
  expect(document.body.textContent).toContain("Applies next time you play");
 });
 
+it("shows a failed preference change without the error class",async()=>{
+  apiCall.mockRejectedValue(new Error("The preference was not saved"));
+  const target=document.createElement("div");document.body.append(target);
+  const track={id:"youtube:abc",provider:"youtube",providerId:"abc",sourceUrl:"",title:"Song",artist:"Artist",favorite:false,provenance:{}};
+  const instance=mount(RecordingInformation,{target,props:{track,loadRecording:async()=>({resolution:"unresolved",recording:null,candidates:[]})}});
+  try {
+    await tick();
+    const select=target.querySelector<HTMLSelectElement>('select[aria-label="Playback source preference"]')!;
+    select.value="lookup";select.dispatchEvent(new Event("change",{bubbles:true}));
+    await vi.waitFor(()=>expect(target.textContent).toContain("The preference was not saved"));
+    expect(target.textContent).not.toContain("Error:");
+  } finally {await unmount(instance);target.remove();apiCall.mockReset();}
+});
 it("does not call the configured AI lookup on mount and hides it without configuration",async()=>{
  apiCall.mockReset();
  instance=mount(RecordingInformation,{target:document.body,props:{track,contextLookupConfigured:false,loadRecording:async()=>({resolution:"unresolved",recording:null,candidates:[]})}});

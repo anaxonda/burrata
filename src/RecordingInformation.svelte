@@ -6,6 +6,7 @@
   import { untrack } from "svelte";
   import { call } from "./lib/api";
   import { webDevice } from "./lib/web-device.svelte";
+  import { cleanErrorText } from "./lib/not-shared";
   import YoutubeEnrichment from "./YoutubeEnrichment.svelte";
   import { plainTextMarkdown } from "./lib/plain-text-markdown";
   import { chapterContextTrack, chapterContextDetails } from "./lib/chapters";
@@ -38,14 +39,14 @@
   const pageLinks = $derived([...[{label:"Album page",url:imported.albumUrl},{label:"Artist page",url:imported.artistUrl},{label:"Channel page",url:imported.channelUrl}],...(Array.isArray(imported.artistUrls)?imported.artistUrls.map(url=>({label:"Artist page",url})):[])].filter((item,index,items)=>typeof item.url==="string" && /^https:\/\//.test(item.url) && items.findIndex(other=>other.url===item.url)===index));
   async function openSourcePage(event: MouseEvent, url: string) {
     event.preventDefault();
-    try {await call("open_external_url",{url});} catch(error) {importStatus=String(error);}
+    try {await call("open_external_url",{url});} catch(error) {importStatus=cleanErrorText(String(error));}
   }
   async function enrichImport() {
     importStatus="Reading Bandcamp information…";
-    try {const value=await call<{metadata:Record<string,unknown>}>("enrich_import_track",{trackId:track.id});importedOverride=value.metadata;importStatus="Missing information updated.";}catch(error){importStatus=String(error);}
+    try {const value=await call<{metadata:Record<string,unknown>}>("enrich_import_track",{trackId:track.id});importedOverride=value.metadata;importStatus="Missing information updated.";}catch(error){importStatus=cleanErrorText(String(error));}
   }
   async function changePlaybackMode(mode:string) {
-    try {await call("set_import_playback_mode",{trackId:track.id,mode});playbackOverride=mode;importStatus="Playback preference saved for the next play.";}catch(error){importStatus=String(error);}
+    try {await call("set_import_playback_mode",{trackId:track.id,mode});playbackOverride=mode;importStatus="Playback preference saved for the next play.";}catch(error){importStatus=cleanErrorText(String(error));}
   }
   const identity = $derived(`${track.id}\n${track.artist}\n${track.title}\n${track.isrc ?? ""}`);
   function trackTargetKey(value: Track, targetKind: ContextTarget["targetKind"]): string {
