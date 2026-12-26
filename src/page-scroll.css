@@ -11,7 +11,6 @@ html.page-scroll {
   overflow-x: clip;
   overflow-y: visible;
   overscroll-behavior-y: none;
-  overflow-anchor: none; /* the lists swap their rows themselves; the browser's own correction would run away on a fast jump */
   scroll-padding-block: calc(var(--sai-top) + 56px) var(--page-bottom);
 }
 html.page-scroll body { height: auto; min-height: 100%; overflow: visible; overscroll-behavior-y: none; }
@@ -98,3 +97,6 @@ html.page-scroll .party-guest:not([data-tab="now"]) .bottom {
 @media (max-height: 500px) {
   html.page-scroll .party-guest:not([data-tab="now"]) .bottom { max-width: 56rem; }
 }
+/* Long lists swap their rows themselves: the browser's scroll anchoring would run away on a fast jump.
+   Only there: elsewhere it keeps the row being read in place while results arrive above it. */
+html.page-scroll .track-list-viewport.virtualized { overflow-anchor: none; }
