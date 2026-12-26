@@ -641,13 +641,13 @@
   {#if phone && rootsLevel}{@render rootList()}
   {:else if selectedRoot}
     {#if page && !loadingPage && folderTracks.length && onPlayAll}<CollectionActions class="directory-collection-actions" name={page.breadcrumbs?.[page.breadcrumbs.length - 1]?.name ?? selectedRoot.name} playTitle="Play all files in this folder" onPlay={() => onPlayAll?.(folderTracks, false, folderPlayView())} onShuffle={() => onPlayAll?.(folderTracks, true, folderPlayView())} />{/if}
-    {#if !phone || !folderHasNoFiles}<ListHeader dock bind:value={query} ariaLabel="Filter directory tracks" listName="this folder" resultCount={displayedFiles.length} totalCount={page ? Math.max(page.total, displayedFiles.length) : undefined} noun="track" oninput={filterChanged} spec={filterSpec} bind:filter={() => filterView, setFilterView} />{/if}
+    {#if !folderHasNoFiles}<ListHeader dock bind:value={query} ariaLabel="Filter directory tracks" listName="this folder" resultCount={displayedFiles.length} totalCount={page ? Math.max(page.total, displayedFiles.length) : undefined} noun="track" oninput={filterChanged} spec={filterSpec} bind:filter={() => filterView, setFilterView} />{/if}
     <ListStatusLine spec={filterSpec} filter={filterView} shown={0} onReset={setFilterView} hideCount />
     {#if availabilityState === "pending"}<p class="directory-sort-availability" role="status">Checking sort fields across this folder…</p>{:else if availabilityError}<p class="directory-sort-availability" role="status">{availabilityError}</p>{/if}
     {#if loadingPage}<p class="directory-loading" role="status">Loading folder…</p>
     {:else if page}
       {#if phone}{@render phoneBody()}{:else}
-      {#if page.directories.length}<nav class="directory-subfolders" aria-label="Folders">
+      {#if page.directories.length}<nav class="directory-subfolders" class:alone={!orderedRows.length} aria-label="Folders">
         {@render subfolderSearch()}
         {#each visibleSubfolders as dir (dir.relativePath)}
           <ListRow class="directory-subfolder-row" art={folderArt} title={dir.name} meta="›" onclick={() => void selectLocation({ rootId: selectedRootId, relativePath: dir.relativePath }, true)} />
@@ -713,6 +713,8 @@
   .directory-browser :global(.playlist-selection-actions button) { box-sizing:border-box; height:34px; min-height:34px; padding:6px 8px; font-size:12px; }
   .directory-load-more { display:flex; justify-content:center; padding:8px; }
   .directory-subfolders { display:flex; flex-direction:column; flex:0 0 auto; max-height:40%; overflow-y:auto; border-bottom:1px solid var(--line, rgba(255,255,255,.1)); }
+  /* No file list below: the folders use the free height. */
+  .directory-subfolders.alone { flex:0 1 auto; min-height:0; max-height:none; }
   .directory-empty,.directory-empty-state,.directory-loading,.directory-error,.directory-scan-note { margin:4px 0; color:var(--muted); }
   .directory-empty-state { display:flex; flex-direction:column; align-items:center; justify-content:center; gap:12px; padding:28px 12px; text-align:center; }
   .directory-add-path { display:flex; flex-wrap:wrap; align-items:center; justify-content:center; gap:8px; max-width:100%; }
