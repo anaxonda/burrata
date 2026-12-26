@@ -1184,6 +1184,7 @@ async fn a_party_guest_learns_nothing_private_about_the_host() {
             provider_id: "monochrome:4242".into(),
             title: "Importedrow".into(),
             artist: "Catalog".into(),
+            artwork_url: Some("https://covers.example.test/public.jpg".into()),
             ..Default::default()
         })
         .unwrap();
@@ -1220,6 +1221,7 @@ async fn a_party_guest_learns_nothing_private_about_the_host() {
     assert!(before.provider_id.contains("hidden") && before.source_url.contains("hidden"));
     assert!(found.contains("local:imported0"), "{found}");
     assert!(!found.contains("hidden"), "{found}");
+    assert!(found.contains("covers.example.test/public.jpg"), "{found}");
     assert!(found.contains("catalog:monochrome:4242"), "{found}");
     assert!(source
         .service
