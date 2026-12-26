@@ -1512,3 +1512,23 @@ html.page-scroll .app-shell.phone.server-offline > main { margin-bottom: 0; }
 .app-shell.phone footer.player .play-button-loading-ring { width: 36px; height: 36px; margin: -18px 0 0 -18px; }
 /* A message with buttons under its text (Undo, Add note): room above the text and below the buttons. */
 .app-shell.phone .notification-stack .banner:not(.player-error):has(> button:not(.notification-close)) { padding-block: 6px; }
+/* "From: <playlist>" under the artist and album. */
+.app-shell.phone.phone-np > footer.player .np-origin { min-width: 0; }
+.app-shell.phone.phone-np > footer.player .np-origin .playlist-origin { min-height: 32px; }
+/* Short portrait, controls shown: across the full width, in the free band between the cover row and the seek bar.
+   Out of the flow, so nothing else moves. */
+@media (orientation: portrait) and (max-height: 480px) {
+  .app-shell.phone.phone-np:not(.np-expanded, .np-gridbar:not(.np-reveal)) > footer.player .np-origin { position: absolute; top: 100%; left: calc(-1 * (var(--np-art) + 14px)); right: 0; }
+}
+/* Taller portrait: the line is in the flow, and a height-limited cover gives up its height, so seek and buttons stay put. */
+@media (orientation: portrait) and (min-height: 481px) {
+  .app-shell.phone.phone-np:has(.np-origin):not(.np-expanded, .np-idle, .np-immersed, .np-gridbar) { --np-art: max(48px, min(calc(100vw - 40px), 46dvh, 100dvh - 414px)); }
+}
+/* Controls hidden or slim: no room. */
+@media (orientation: portrait) {
+  .app-shell.phone.phone-np:is(.np-idle, .np-immersed, .np-gridbar:not(.np-reveal)):not(.np-expanded) > footer.player .np-origin { display: none; }
+}
+/* Short landscape has no free band: Track info shows it there. */
+@media (orientation: landscape) and (max-height: 500px) {
+  .app-shell.phone.phone-np:not(.np-expanded) > footer.player .np-origin { display: none; }
+}

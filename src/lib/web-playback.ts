@@ -246,6 +246,8 @@ export class WebPlaybackBackend implements PlaybackBackend {
   private userQueued = new Set<string>();
   private index = -1;
   private contextName: string | null = null;
+  /** Playlist each entry was played from; this page only, like the entry ids. */
+  private sources = new Map<string, string>();
   private status: NativePlaybackSnapshot["status"] = "idle";
   private paused = true;
   private message = "";
@@ -348,7 +350,7 @@ export class WebPlaybackBackend implements PlaybackBackend {
       queueEntryIds: [...this.entryIds],
       queueUserQueuedEntryIds: this.entryIds.filter((id) => this.userQueued.has(id)),
       queueContextName: this.contextName,
-      queueSource: null,
+      queueSource: entryId && this.sources.has(entryId) ? { playlistId: this.sources.get(entryId)!, occurrenceId: "" } : null,
       queueUndo: null,
       currentIndex: Math.max(0, this.index),
       paused: this.paused,
@@ -443,6 +445,9 @@ export class WebPlaybackBackend implements PlaybackBackend {
         this.entryIds = tracks.map(randomUuid);
         this.userQueued.clear();
         this.contextName = command.contextName ?? null;
+        const source = command.queueSource;
+        this.sources = new Map(source?.positions.length === tracks.length
+          ? this.entryIds.flatMap((id, at) => source.positions[at] === null ? [] : [[id, source.playlistId] as const]) : []);
         this.queueRevision++;
         this.resetOrder();
         const index = Math.min(Math.max(0, command.index ?? 0), tracks.length - 1);

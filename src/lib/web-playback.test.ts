@@ -57,6 +57,24 @@ describe("WebPlaybackBackend", () => {
     expect(backend.snapshot().quality.codec).toBe(codec);
   });
 
+  it("keeps each entry's playlist: songs added later do not claim it", async () => {
+    const { backend } = setup();
+    await backend.command({ action: "play", tracks: [track("a"), track("b")], index: 0, queueSource: { playlistId: "p1", positions: [0, null] } });
+    await settle();
+    expect(backend.snapshot().queueSource).toEqual({ playlistId: "p1", occurrenceId: "" });
+    await backend.command({ action: "queue", mode: "next", tracks: [track("c")] });
+    await backend.command({ action: "next" });
+    await settle();
+    expect(backend.snapshot().trackId).toBe("c");
+    expect(backend.snapshot().queueSource).toBeNull();
+    await backend.command({ action: "previous" });
+    await settle();
+    expect(backend.snapshot().queueSource?.playlistId).toBe("p1");
+    await backend.command({ action: "play", tracks: [track("a")], index: 0 });
+    await settle();
+    expect(backend.snapshot().queueSource).toBeNull();
+  });
+
   it("follows station songs without changing the queue and ignores late metadata after leaving", async () => {
     vi.useFakeTimers();
     const station = track("radio:main", { provider: "radio", providerId: "main", title: "Main Mix", provenance: { sourceKind: "radio" } });

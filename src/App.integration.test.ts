@@ -4941,6 +4941,85 @@ describe("saved recording navigation", () => {
     expect(mocks.call.mock.calls.some(([command]) => ["play_tracks", "resolve_preview", "resolve_audio"].includes(String(command)))).toBe(false);
   });
 
+  it("shows which playlist the playing entry came from and opens it, only for a playlist this device can see", async () => {
+    const originalCall = mocks.call.getMockImplementation()!;
+    mocks.call.mockImplementation(async (command: string, args?: Record<string, unknown>) => command === "list_collections"
+      ? [{ id: "christmas", name: "Yust Go Nuts at Christmas", trackCount: 1, sourceProvider: "youtube" }]
+      : originalCall(command, args));
+    const playing = (revision: number, playlistId: string | null) => makeNativeSnapshot({ revision, status: "playing", track: savedTrack, trackId: savedTrack.id,
+      queue: [savedTrack], queueEntryIds: ["entry-0"], entryId: "entry-0", currentIndex: 0, paused: false, queueContextName: "Some album",
+      queueSource: playlistId ? { playlistId, occurrenceId: "occurrence-0" } : null });
+    nativePlaybackSnapshot = playing(1, "christmas");
+    const instance = mount(App, { target: document.body });
+    unmountApp = () => { void unmount(instance); };
+    await settle();
+    document.querySelector<HTMLButtonElement>('[aria-label="Show playing track information"]')!.click();
+    await settle();
+    const line = () => document.querySelector<HTMLElement>(".playing-info .playlist-origin");
+    expect(line()?.textContent?.replace(/\s+/g, " ")).toBe("From: Yust Go Nuts at Christmas · YouTube");
+    expect(line()?.title).toBe("From: Yust Go Nuts at Christmas · YouTube");
+
+    // Not started from a playlist, or from one that is not shared with this device: no line, and not the context name.
+    for (const [revision, playlistId] of [[2, null], [3, "private-playlist"]] as const) {
+      nativePlaybackSnapshot = playing(revision, playlistId);
+      eventHandlers.get("native-playback-state")?.({ event: "native-playback-state", id: revision, payload: nativePlaybackSnapshot });
+      await settle();
+      expect(line()).toBeNull();
+    }
+
+    nativePlaybackSnapshot = playing(4, "christmas");
+    eventHandlers.get("native-playback-state")?.({ event: "native-playback-state", id: 4, payload: nativePlaybackSnapshot });
+    await settle();
+    line()!.click();
+    await settle();
+    await settle();
+    expect(document.querySelector("main h1")?.textContent).toBe("Yust Go Nuts at Christmas");
+    expect(document.querySelector(".playing-info")).toBeNull();
+  });
+
+  it("puts the playlist line under the artist and album on the phone's Now Playing", async () => {
+    mocks.webPhone = true;
+    vi.spyOn(phoneLayout, "isPhone").mockReturnValue(true);
+    vi.stubGlobal("innerWidth", 320);
+    const originalCall = mocks.call.getMockImplementation()!;
+    mocks.call.mockImplementation(async (command: string, args?: Record<string, unknown>) => command === "list_collections"
+      ? [{ id: "christmas", name: "Yust Go Nuts at Christmas", trackCount: 1, sourceProvider: "youtube" }]
+      : originalCall(command, args));
+    nativePlaybackSnapshot = makeNativeSnapshot({ status: "playing", track: savedTrack, trackId: savedTrack.id, queue: [savedTrack], currentIndex: 0, paused: false,
+      queueSource: { playlistId: "christmas", occurrenceId: "occurrence-0" } });
+    const instance = mount(App, { target: document.body });
+    unmountApp = () => { void unmount(instance); };
+    await settle();
+    document.querySelector<HTMLButtonElement>("footer .now-playing-open")!.click();
+    await settle();
+    expect(document.querySelector("footer .np-origin .playlist-origin")?.textContent?.replace(/\s+/g, " ")).toBe("From: Yust Go Nuts at Christmas · YouTube");
+  });
+
+  it("names a browsed provider playlist only for songs played from it", async () => {
+    const originalCall = mocks.call.getMockImplementation()!;
+    const playlistUrl = "https://open.spotify.com/playlist/99887766554433221100bb";
+    const playlistTrack = { ...savedTrack, id: "sidebar-remote-track", provider: "spotify", providerId: "sidebar-remote-track", title: "Sidebar remote track", provenance: { remoteEntryId: "row-1" } };
+    mocks.call.mockImplementation(async (command: string, args?: Record<string, unknown>) => {
+      if (command === "get_sidebar_layout") return { sections: [], assignments: {}, showAccountPlaylists: { spotify: true } };
+      if (command === "get_managed_provider_session_status") return { spotifyAccountId: "sidebar-account", accountRevisions: { spotify: 1 } };
+      if (command === "list_remote_playlists" && args?.provider === "spotify") return { items: [{ id: "sidebar-list-item", title: "Sidebar remote mix", url: playlistUrl }], nextCursor: null };
+      if (command === "browse_remote_playlist") return { provider: "spotify", playlistId: "sidebar-remote-mix", title: "Sidebar remote mix", tracks: [playlistTrack], nextCursor: null, total: 1, complete: true };
+      return originalCall(command, args);
+    });
+    const instance = mount(App, { target: document.body });
+    unmountApp = () => { void unmount(instance); };
+    await settle();
+    sourceGroup("spotify").open = true;
+    await settle();
+    document.querySelector<HTMLButtonElement>('[aria-label="Spotify playlists"] .playlist-title')!.click();
+    await settle();
+    document.querySelector<HTMLButtonElement>(`.remote-playlist-detail [aria-label="Play ${playlistTrack.title}"]`)!.click();
+    await settle();
+    document.querySelector<HTMLButtonElement>('[aria-label="Show playing track information"]')!.click();
+    await settle();
+    expect(document.querySelector(".playing-info .playlist-origin")?.textContent?.replace(/\s+/g, " ")).toBe("From: Sidebar remote mix · Spotify");
+  });
+
   it("routes provider playlist browsing from the sidebar into the matching main Search scope and kind", async () => {
     const originalCall = mocks.call.getMockImplementation()!;
     mocks.call.mockImplementation(async (command: string, args?: Record<string, unknown>) => {
