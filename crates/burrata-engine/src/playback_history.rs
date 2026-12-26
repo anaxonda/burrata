@@ -391,8 +391,10 @@ impl PlaybackHistory {
                 .map_err(|e| e.to_string())?;
             return Ok(());
         }
-        if payload["track"].is_null() {
-            return Ok(());
+        // Not applied: reporting success would make the next collection read the
+        // missing play as a deletion and send it to every device.
+        if !payload["track"].is_object() {
+            return Err("The play has no readable track".into());
         }
         connection
             .execute(
@@ -1384,6 +1386,57 @@ mod tests {
         quiet();
         history.clear().unwrap();
         assert_eq!(store.sync_collect().unwrap(), 2);
+    }
+
+    /// A play whose song data is damaged on one device must not come back to it as a deletion.
+    #[test]
+    fn device_sync_never_deletes_a_play_the_other_device_could_not_read() {
+        use burrata_store::storage::device_sync::{CATEGORY_HISTORY, KIND_HISTORY};
+        let directory = tempdir().unwrap();
+        let open = |name: &str| {
+            let store = crate::open_test_store(&directory.path().join(format!("{name}.sqlite")));
+            let path = directory.path().join(format!("{name}-history.sqlite"));
+            let history = Arc::new(PlaybackHistory::open(&path).unwrap());
+            let store = store.unwrap();
+            store
+                .register_sync_domain(Arc::new(HistorySync(history.clone())))
+                .unwrap();
+            (store, history)
+        };
+        let (sender, plays) = open("sender");
+        let (receiver, received) = open("receiver");
+        for session in ["damaged", "good"] {
+            plays.record(session, "catalog", &track(), None).unwrap();
+        }
+        plays
+            .lock_connection()
+            .unwrap()
+            .execute(
+                "UPDATE playback_history SET track_json='{' WHERE session_id='damaged'",
+                [],
+            )
+            .unwrap();
+        let categories = [CATEGORY_HISTORY.to_string()];
+        let seen = std::collections::BTreeMap::new();
+        sender.sync_collect().unwrap();
+        let (ops, _) = sender.sync_ops_for(&seen, &categories, 100).unwrap();
+        receiver.sync_apply(&ops, &categories).unwrap();
+        for _ in 0..3 {
+            receiver.sync_collect().unwrap();
+        }
+        let keys = |history: &PlaybackHistory| {
+            let rows = history.sync_export().unwrap();
+            let mut keys: Vec<_> = rows.into_iter().map(|(key, _)| key).collect();
+            keys.sort();
+            keys
+        };
+        assert_eq!(keys(&received), ["good"]);
+        let kept = receiver.sync_record(KIND_HISTORY, "damaged").unwrap();
+        assert!(kept.is_some());
+        let (back, _) = receiver.sync_ops_for(&seen, &categories, 100).unwrap();
+        assert!(back.iter().all(|op| !op.deleted));
+        sender.sync_apply(&back, &categories).unwrap();
+        assert_eq!(keys(&plays), ["damaged", "good"]);
     }
 
     #[test]
