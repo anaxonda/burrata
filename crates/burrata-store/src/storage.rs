@@ -7723,6 +7723,38 @@ impl Store {
         tx.commit().map_err(err)
     }
 
+    /// Whether an automatic merge may move this listing: it is alone in its own recording and carries no
+    /// details the user entered. A merge keeps the survivor's details, so those corrections would vanish,
+    /// and undo restores only the one listing.
+    pub fn may_merge_automatically(&self, listing: &str) -> Result<bool> {
+        let conn = self.lock_connection()?;
+        Self::may_merge_automatically_in(&conn, listing)
+    }
+
+    fn may_merge_automatically_in(conn: &Connection, listing: &str) -> Result<bool> {
+        conn.query_row(
+            "SELECT l.recording_id=l.id AND r.manual_metadata='{}'
+                AND (SELECT COUNT(*) FROM catalog_listings o WHERE o.recording_id=r.id)=1
+             FROM catalog_listings l JOIN recordings r ON r.id=l.recording_id WHERE l.id=?1",
+            [listing],
+            |r| r.get(0),
+        )
+        .map_err(err)
+    }
+
+    /// A merge nobody confirmed. The check and the merge are one transaction.
+    pub fn merge_recording_automatically(&self, primary_id: &str, other_id: &str) -> Result<()> {
+        let mut conn = self.lock_connection()?;
+        let tx = conn.transaction().map_err(err)?;
+        if !Self::may_merge_automatically_in(&tx, other_id)? {
+            return Err(
+                "This song was edited or merged by hand; it is not merged automatically".into(),
+            );
+        }
+        Self::merge_recordings_in(&tx, primary_id, std::slice::from_ref(&other_id.to_owned()))?;
+        tx.commit().map_err(err)
+    }
+
     fn merge_recordings_in(tx: &Connection, primary_id: &str, other_ids: &[String]) -> Result<()> {
         let primary: String = tx
             .query_row(

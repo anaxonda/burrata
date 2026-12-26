@@ -47,6 +47,20 @@ fn remember_failure(store: &Store, radio: &Track, reason: &str) {
     );
 }
 
+/// How many logged merges were undone so far. An undo while a run waits for a catalog ends that run:
+/// otherwise it would go on merging right after the user took it back.
+fn undone_merges(store: &Store) -> usize {
+    store
+        .get_json_preference(MIGRATION_LOG)
+        .ok()
+        .flatten()
+        .and_then(|log| {
+            log.as_array()
+                .map(|rows| rows.iter().filter(|row| row["state"] == "undone").count())
+        })
+        .unwrap_or(0)
+}
+
 /// Saved radio songs that still lack a confident catalog recording (library and favorites).
 pub fn saved_unresolved(store: &Store) -> Vec<Track> {
     let mut seen = std::collections::HashSet::new();
@@ -69,6 +83,7 @@ pub fn saved_unresolved(store: &Store) -> Vec<Track> {
 /// skips songs that are already merged and songs that failed lately. `dry_run` looks every song up and
 /// reports without changing the library. `mutations` is held only around each merge, never during a
 /// lookup, so the song is read again under it: one that was removed or changed meanwhile is left alone.
+/// Songs with details the user entered, or that the user merged with others, are never moved.
 pub async fn migrate_with<F, Fut>(
     store: &Store,
     mutations: &tokio::sync::Mutex<()>,
@@ -80,8 +95,13 @@ where
     Fut: std::future::Future<Output = Resolution>,
 {
     let (mut migrated, mut would, mut needs_source) = (Vec::new(), Vec::new(), Vec::new());
+    let undone = undone_merges(store);
     for radio in saved_unresolved(store) {
         let label = format!("{} - {}", radio.artist, radio.title);
+        if !store.may_merge_automatically(&radio.id).unwrap_or(false) {
+            needs_source.push(json!({"trackId": radio.id, "title": label, "reason": "You edited or merged this song; it stays as it is"}));
+            continue;
+        }
         if !dry_run {
             if let Ok(Some(reason)) = store.get_provider_cache(FAILED, &lookup_key(&radio)) {
                 needs_source.push(json!({"trackId": radio.id, "title": label, "reason": reason}));
@@ -101,6 +121,9 @@ where
         };
         // No await until the merge is logged and done.
         let _guard = mutations.lock().await;
+        if undone_merges(store) != undone {
+            break;
+        }
         let unchanged = store
             .get_track(&radio.id)
             .ok()
@@ -123,7 +146,7 @@ where
         // Still its own recording, and still saved or liked: otherwise the merge would bring back
         // a song the user removed, or move one that was already merged elsewhere.
         let other = &snapshot["other"];
-        if other["recording"] != json!(radio.id)
+        if !store.may_merge_automatically(&radio.id).unwrap_or(false)
             || (other["inLibrary"] != true && other["favorite"] != true)
         {
             continue;
@@ -142,7 +165,7 @@ where
             continue;
         }
         let done = store
-            .merge_recordings(&catalog.id, std::slice::from_ref(&radio.id))
+            .merge_recording_automatically(&catalog.id, &radio.id)
             .is_ok();
         if let Some(row) = log.as_array_mut().and_then(|rows| rows.last_mut()) {
             row["state"] = json!(if done { "merged" } else { "failed" });
@@ -567,6 +590,8 @@ mod tests {
         assert_eq!(result["migrated"].as_array().unwrap().len(), 1);
         assert_eq!(log[0]["state"], "merged");
         for sql in [
+            "UPDATE recordings SET manual_metadata='{\"bpm\":98}' WHERE id=?1",
+            "INSERT INTO catalog_listings(id,provider,provider_id,recording_id,source_url,metadata,updated_at,in_library) SELECT id||':twin',provider,provider_id||':twin',recording_id,source_url,metadata,updated_at,0 FROM catalog_listings WHERE id=?1",
             "UPDATE catalog_listings SET in_library=0 WHERE id=?1",
             "UPDATE catalog_listings SET metadata=json_set(metadata,'$.title','Another Song') WHERE id=?1",
         ] {
@@ -574,5 +599,58 @@ mod tests {
             assert!(result["migrated"].as_array().unwrap().is_empty(), "{sql}");
             assert!(log.is_null(), "nothing was logged or merged: {sql}");
         }
+    }
+
+    #[tokio::test]
+    async fn an_edited_song_keeps_its_corrections_and_an_undo_ends_a_running_migration() {
+        let (edited, first, second) = (
+            saved_radio("Edited Song", "Nobody"),
+            saved_radio("First Song", "Somebody"),
+            saved_radio("Second Song", "Somebody"),
+        );
+        let (_dir, store) = store_with(&[&edited, &first, &second]);
+        store
+            .lock_connection()
+            .unwrap()
+            .execute(
+                "UPDATE recordings SET manual_metadata='{\"bpm\":98}' WHERE id=?1",
+                [&edited.id],
+            )
+            .unwrap();
+        let lock = tokio::sync::Mutex::new(());
+        let lookups = std::sync::atomic::AtomicUsize::new(0);
+        let resolver = |track: Track| {
+            assert_ne!(track.id, edited.id, "an edited song is not even looked up");
+            if lookups.fetch_add(1, std::sync::atomic::Ordering::SeqCst) == 1 {
+                // The first song is merged; the user takes it back while the second is looked up.
+                assert_eq!(undo_migration(&store).unwrap(), 1);
+            }
+            let found = recording(
+                &format!("r-{}", track.title),
+                &track.title,
+                &track.artist,
+                "Album",
+                250.0,
+            );
+            store.cache_track(&found).unwrap();
+            let linked = link_back(&track, found);
+            async move { Resolution::Resolved(Box::new(linked)) }
+        };
+        let result = migrate_with(&store, &lock, false, &resolver).await;
+        assert_eq!(lookups.load(std::sync::atomic::Ordering::SeqCst), 2);
+        assert_eq!(
+            result["migrated"].as_array().unwrap().len(),
+            1,
+            "nothing is merged after the undo"
+        );
+        let mut left: Vec<String> = saved_unresolved(&store).into_iter().map(|t| t.id).collect();
+        left.sort();
+        let mut all = vec![edited.id.clone(), first.id.clone(), second.id.clone()];
+        all.sort();
+        assert_eq!(left, all, "every song is its own recording again");
+        assert_eq!(
+            store.get_track(&edited.id).unwrap().unwrap().bpm,
+            Some(98.0)
+        );
     }
 }

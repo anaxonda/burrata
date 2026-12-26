@@ -172,6 +172,7 @@ pub(crate) async fn resolve_with_discovery(
         return Resolution::Unresolved("The station gave no artist or title".into());
     }
     let mut last = String::from(NO_MATCH);
+    let mut unreachable = false;
     for (source, query) in [
         (
             "musicbrainz",
@@ -206,7 +207,7 @@ pub(crate) async fn resolve_with_discovery(
             .flat_map(|p| p.results.iter().filter_map(|r| r.track.clone()))
             .collect();
         if rows.is_empty() && pages.iter().any(|p| !p.warnings.is_empty()) {
-            last = "The catalog could not be reached".into();
+            unreachable = true;
             continue;
         }
         match pick_from(radio, &rows, source) {
@@ -219,6 +220,10 @@ pub(crate) async fn resolve_with_discovery(
             }
             Err(reason) => last = reason,
         }
+    }
+    // "No match" is only an answer once every catalog was asked.
+    if unreachable && last == NO_MATCH {
+        last = "The catalog could not be reached".into();
     }
     Resolution::Unresolved(last)
 }
