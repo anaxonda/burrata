@@ -6,7 +6,6 @@
    * this screen) draws its own backdrop with the party's current song, or the big "Add the first song" QR while there is none. The layer polls the party while it is visible and closes itself when the party ends.
    */
   import { onDestroy } from "svelte";
-  import NowPlayingView from "./NowPlayingView.svelte";
   import QueueRow from "./QueueRow.svelte";
   import { call, capabilities, playable } from "./lib/api";
   import { inAndroidApp, remoteConnectAvailable } from "./lib/android-app";
@@ -269,8 +268,11 @@
     {:else}
       {#if song}
         <div class="pl-now" data-testid="party-now">
+          <!-- Loaded when it is needed: the app start stays free of Now Playing. -->
+          {#await import("./NowPlayingView.svelte") then { default: NowPlayingView }}
           <NowPlayingView embedded details={false} bottom={0} track={song} artworkTrack={song} title={song.title} artworkUrl={song.artworkUrl ? playable(song.artworkUrl) : null}
             ambientBackground={false} playing={!isPaused} playbackIdentity={playing?.entryId ?? ""} absolutePosition={playing?.position ?? 0} />
+          {/await}
         </div>
       {/if}
       {#if isPaused && playing?.pausedBy}<p class="pl-paused" data-testid="kiosk-paused-by">Paused by {playing.pausedBy}</p>{/if}
