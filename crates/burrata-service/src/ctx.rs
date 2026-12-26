@@ -70,6 +70,15 @@ pub struct ServiceCtx {
 }
 
 impl ServiceCtx {
+    /// This context for a guest's work, tasks it starts included: downloads and lookups go
+    /// without the host's Spotify and YouTube sign-ins.
+    pub fn without_host_accounts(&self) -> Self {
+        Self {
+            acquisition: std::sync::Arc::new(self.acquisition.without_host_accounts()),
+            ..self.clone()
+        }
+    }
+
     /// Stop every background worker the service layer owns (download
     /// operations and acquisition jobs together) and wait for them, leaving unfinished
     /// jobs `interrupted`. Hosts call this once on exit or when handing the

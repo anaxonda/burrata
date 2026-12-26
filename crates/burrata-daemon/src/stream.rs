@@ -1012,6 +1012,7 @@ async fn plan_for(
             owner,
             entitled_track,
             public_only,
+            guest,
         ))
         .await
     });
@@ -1126,6 +1127,7 @@ async fn plan_uncached(
     owner: bool,
     entitled_track: Option<Track>,
     public_only: bool,
+    guest: bool,
 ) -> Result<(Track, Plan), PlanError> {
     let ctx = &service.ctx;
     let store = ctx.store.clone();
@@ -1179,9 +1181,12 @@ async fn plan_uncached(
     } else {
         None
     };
-    let (resolver_store, acquisition) = match &isolated {
-        Some(public) => (public.store.as_ref(), &public.acquisition),
-        None => (ctx.store.as_ref(), ctx.acquisition.as_ref()),
+    // A song the host shared is found for a guest without the host's Spotify sign-in.
+    let shared = guest.then(|| ctx.acquisition.without_host_accounts());
+    let (resolver_store, acquisition) = match (&isolated, &shared) {
+        (Some(public), _) => (public.store.as_ref(), &public.acquisition),
+        (None, Some(shared)) => (ctx.store.as_ref(), shared),
+        (None, None) => (ctx.store.as_ref(), ctx.acquisition.as_ref()),
     };
     #[cfg(test)]
     if public_only {
@@ -2379,7 +2384,7 @@ pub(crate) async fn capture_slice(
     let Some(_permit) = limits.converter(guest, false).await else {
         return Err("Too many audio conversions are running; detection will try again".into());
     };
-    let (_track, plan) = Box::pin(plan_for(service, id, false, None, false, false))
+    let (_track, plan) = Box::pin(plan_for(service, id, false, None, false, guest.is_some()))
         .await
         .map_err(|_| "No playable source is available for this recording".to_string())?;
     if plan.range.is_some_and(|(from, to)| start >= to - from) {
@@ -3016,7 +3021,14 @@ mod tests {
             std::mem::size_of::<F>()
         }
         fn plan<F>(
-            _: impl FnOnce(&'static Arc<DaemonService>, &'static str, bool, Option<Track>, bool) -> F,
+            _: impl FnOnce(
+                &'static Arc<DaemonService>,
+                &'static str,
+                bool,
+                Option<Track>,
+                bool,
+                bool,
+            ) -> F,
         ) -> usize {
             std::mem::size_of::<F>()
         }

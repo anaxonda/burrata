@@ -133,7 +133,11 @@ pub async fn lookup(
         );
         return Ok(());
     }
-    let key = lookup_flight_key(&store, track, &hash, trace);
+    let mut key = lookup_flight_key(&store, track, &hash, trace);
+    // A lookup without the host's sign-ins finds less; the owner never waits for that one.
+    if acquisition.withholds_host_accounts() {
+        key.push_str(":guest");
+    }
     let acquisition = acquisition.clone();
     let track = track.clone();
     let worker_trace = trace.to_handle();

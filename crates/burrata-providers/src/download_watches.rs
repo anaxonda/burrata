@@ -371,6 +371,10 @@ impl AcquisitionManager {
             }
         }));
     }
+    async fn stop_requested(&self) {
+        let mut stop = self.inner.stop_watches.subscribe();
+        let _ = stop.wait_for(|stopped| *stopped).await;
+    }
     async fn check_next_download_watch(&self) -> Result<u64, String> {
         let now = Utc::now().timestamp();
         let item = {
@@ -433,7 +437,12 @@ impl AcquisitionManager {
         self.inner
             .watch_search_not_before
             .store(now.max(0) as u64 + 60, Ordering::Release);
-        let result = self.search_download_watch(&item).await;
+        let result = tokio::select! {
+            result = self.search_download_watch(&item) => result,
+            // A search can take minutes: stopping does not wait for it. The request stays "checking"
+            // and goes back to waiting at the next start.
+            _ = self.stop_requested() => return Ok(HOUR as u64),
+        };
         let _gate = self.inner.watch_gate.lock().await;
         let mut items = self.list_download_watches()?;
         let Some(current) = items
