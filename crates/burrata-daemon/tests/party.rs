@@ -1200,6 +1200,11 @@ async fn a_party_guest_learns_nothing_private_about_the_host() {
         .to_owned();
     let (status, _, ann) = net.join(&code, "Ann", "client-ann-0000001").await;
     assert_eq!(status, 200);
+    let hosts_row = || {
+        let track = source.service.ctx.store.get_track("local:imported0");
+        track.unwrap().unwrap()
+    };
+    let before = hosts_row();
     let (_, found) = net
         .cookie_call(
             &ann,
@@ -1208,6 +1213,11 @@ async fn a_party_guest_learns_nothing_private_about_the_host() {
         )
         .await;
     let found = found.to_string();
+    let after = hosts_row();
+    assert_eq!(after.source_url, before.source_url);
+    assert_eq!(after.provider_id, before.provider_id);
+    assert_eq!(after.provenance, before.provenance);
+    assert!(before.provider_id.contains("hidden") && before.source_url.contains("hidden"));
     assert!(found.contains("local:imported0"), "{found}");
     assert!(!found.contains("hidden"), "{found}");
     assert!(found.contains("catalog:monochrome:4242"), "{found}");
