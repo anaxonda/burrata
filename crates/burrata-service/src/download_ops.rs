@@ -326,18 +326,19 @@ struct OpInner {
 /// Whether an operation still has work to do, which keeps it in the list.
 fn unfinished(op: &Arc<Operation>) -> bool {
     // A poisoned operation is kept, never treated as finished.
-    op.inner.lock().map_or(true, |i| {
-        i.matching
-            || i.tracks.iter().any(|t| {
-                matches!(
-                    t.state,
-                    track_state::QUEUED
-                        | track_state::WATCHING
-                        | track_state::PENDING
-                        | track_state::MATCHING
-                )
-            })
-    })
+    let Ok(inner) = op.inner.lock() else {
+        return true;
+    };
+    inner.matching
+        || inner.tracks.iter().any(|t| {
+            matches!(
+                t.state,
+                track_state::QUEUED
+                    | track_state::WATCHING
+                    | track_state::PENDING
+                    | track_state::MATCHING
+            )
+        })
 }
 
 fn unfinished_count(operations: &VecDeque<Arc<Operation>>) -> usize {
