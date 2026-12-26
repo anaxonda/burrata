@@ -2680,6 +2680,8 @@ import { radioMarking } from "./lib/radio-marking.svelte";
   }
   function drainSavedDetectionRequests(): void {
     if (savedDetectionDisposed) return;
+    // The host's detected songs are not for guests; the server refuses them.
+    if (!hostTools) { savedDetectionPending.clear(); return; }
     while (savedDetectionInFlight.size < 2) {
       const next = [...savedDetectionPending.entries()].find(([id]) => !savedDetectionInFlight.has(id));
       if (!next) return;
@@ -2807,7 +2809,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
       playingTrackDetectionNeedsRead=Boolean(owner);
       playingTrackDetectionReads=0;
     }
-    if(owner&&desktop()&&playingTrackDetectionNeedsRead) {
+    if(owner&&desktop()&&hostTools&&playingTrackDetectionNeedsRead) {
       // A source without a stable identity (a restored, paused queue has none yet) refuses this read
       // until playback changes: after a few tries ask again on such a change, or every five seconds while playing.
       const source=JSON.stringify([nativeSnapshot?.status,nativeSnapshot?.candidate?.provider,nativeSnapshot?.candidate?.id,nativeSnapshot?.quality?.sourceKind,nativeSnapshot?.quality?.assetId]);

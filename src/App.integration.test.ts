@@ -12029,6 +12029,21 @@ describe("native playback frontend", () => {
     expect(reads()).toBe(tried+1);
   });
 
+  it.each([true, false])("asks for detected songs only outside guest pages (guest: %s)", async (guest) => {
+    vi.useFakeTimers();
+    vi.setSystemTime(1_000_000);
+    const { webDevice } = await import("./lib/web-device.svelte");
+    if (guest) webDevice.active = { player: {} as never, http: {} as never, guest: true };
+    try {
+      mountNative(makeNativeSnapshot({revision:61,generation:14,seekSerial:3,status:"playing",trackId:savedTrack.id,
+        track:savedTrack,candidate:youtubeCandidate(savedTrack),queue:[savedTrack],currentIndex:0,paused:false,duration:240}));
+      await settle();
+      await vi.advanceTimersByTimeAsync(12_000);
+      const asked = mocks.call.mock.calls.some(([command]) => /track_detections$/.test(command));
+      expect(asked).toBe(!guest);
+    } finally { webDevice.active = null; }
+  });
+
   it("cancels detection at the old seek position and resumes without accepting its stale result", async () => {
     vi.useFakeTimers();
     vi.setSystemTime(1_000_000);
