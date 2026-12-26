@@ -499,7 +499,7 @@ import { ObservedWaveformCache, prepareObservedWaveformBinding, type PreparedObs
   import { gridTempo, listTempo, loadPlayerTempos, rememberPlayerTempo } from "./lib/preferred-tempo";
   import { liveBeatFrom, parseBeatGrid, PositionClock, type BeatCorrection, type BeatGrid } from "./lib/beat-source";
   import { decideCorrection, delayConfirmed, fitTaps, followLive, liveFix, liveGrid, retimedBpm, type LiveFix } from "./lib/beat-correction";
-  import { preferAhead, streamGridForPlayback, trackWithBeatCorrection, trackWithStreamGrid } from "./lib/stream-grid";
+  import { preferAhead, streamGridForPlayback, trackWithBeatCorrection, trackWithStreamGrid, keepShownGrid, type ChosenGrid } from "./lib/stream-grid";
   import { LiveGridLock, lockedAsEstimate } from "./lib/tempo-lock";
   import { installWakeTap } from "./lib/wake-tap";
   import { measureIdleGroup, type IdleLayout } from "./lib/np-idle-center";
@@ -1779,13 +1779,17 @@ import { radioMarking } from "./lib/radio-marking.svelte";
     const cached = cachedStreamAnalysisOwnerKey === cachedStreamAnalysisCurrentOwnerKey ? cachedStreamAnalysis?.beatGrid : null;
     return [servedBeats?.beatGrid, local, cached, currentAhead?.beatGrid].find(g => g && "method" in g && g.method === "beat-this-small0" && [2, 3, 4].includes(g.version ?? 0));
   });
+  let shownBeatGrid = $state.raw<{ key: string; chosen: ChosenGrid } | null>(null);
+  const beatAudioKey = $derived.by(() => { const source = activeAnalysisSource(); return JSON.stringify([beatSongKey, beatDetectionMode, nativeSnapshot?.quality?.assetId ?? null, source?.provider ?? null, source?.id ?? null]); });
+  $effect(() => { if (npBeatGrid.origin && shownBeatGrid?.chosen.track !== npBeatGrid.raw) shownBeatGrid = { key: beatAudioKey, chosen: { track: npBeatGrid.raw!, origin: npBeatGrid.origin } }; });
   const npBeatGrid = $derived.by(() => {
     if (!playingTrack || !beatDetectionOn) return { track: null as Track | null, raw: null as Track | null, origin: null as "library" | "stream" | null };
     const analysis = cachedStreamAnalysis && cachedStreamAnalysisOwnerKey === cachedStreamAnalysisCurrentOwnerKey ? cachedStreamAnalysis : null;
-    const chosen = servedBeats?.beatGrid
+    const found = servedBeats?.beatGrid
       ? trackWithStreamGrid(expandedPlayingTrack ?? playingTrack, servedBeats, true)
       : trackWithStreamGrid(expandedPlayingTrack ?? playingTrack, streamGridForPlayback(
       selectedModel ? { beatGrid: selectedModel } : null, analysis, currentPlaybackAnalysisEstimate?.resource.kind === "stream" ? currentPlaybackAnalysisEstimate : null, currentAhead));
+    const chosen = liveRadioPlayback ? found : keepShownGrid(shownBeatGrid, beatAudioKey, found);
     return { track: trackWithBeatCorrection(chosen.track, beatFix?.key === beatSongKey ? beatFix.correction : null), raw: chosen.track, origin: chosen.origin };
   });
   const npBeatInfo = $derived.by((): { kind: "grid" | "live" | "tempo" | "analyzing" | "none" | "off"; bpm?: number | null; origin?: "library" | "stream" } | null => {
