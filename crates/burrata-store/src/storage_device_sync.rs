@@ -2390,7 +2390,9 @@ impl Store {
                     .execute(
                         "UPDATE sync_records SET fp='compacted',
                          payload=CASE WHEN kind=?4 AND payload=?5 THEN payload ELSE 'null' END
-                         WHERE kind=?1 AND key=?2 AND deleted=1 AND hlc=?3 AND fp<>'compacted'",
+                         WHERE kind=?1 AND key=?2 AND deleted=1 AND hlc=?3 AND fp<>'compacted'
+                         AND NOT (kind='saved_track' AND EXISTS(SELECT 1 FROM sync_projection p
+                             WHERE p.kind='saved_track' AND p.key=sync_records.key AND p.fp<>''))",
                         params![
                             kind,
                             key,
@@ -8703,6 +8705,39 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn a_held_removal_survives_compaction() {
+        let (_da, a) = open();
+        let (_db, b) = open();
+        let has = |s: &Store| s.recording_is_in_library("fixture:held").unwrap();
+        a.save_library_tracks(&[track("held")]).unwrap();
+        settle(&a, &b);
+        let local = b.create_collection("Local").unwrap().id;
+        b.replace_playlist_entries(&local, &[track("held")])
+            .unwrap();
+        a.lock_connection()
+            .unwrap()
+            .execute(
+                "UPDATE catalog_listings SET in_library=0 WHERE id='fixture:held'",
+                [],
+            )
+            .unwrap();
+        b.sync_peer_activate("a", "A", &all(), "initiator").unwrap();
+        settle(&a, &b);
+        assert!(has(&b));
+        b.sync_peer_progress("a", Some(&a.sync_vv().unwrap()), 0, None)
+            .unwrap();
+        b.sync_compact_at(i64::MAX).unwrap();
+        b.replace_playlist_entries(&local, &[]).unwrap();
+        b.sync_collect().unwrap();
+        assert!(!has(&b));
+        // No longer held: the next pass may compact it.
+        settle(&a, &b);
+        b.sync_peer_progress("a", Some(&a.sync_vv().unwrap()), 0, None)
+            .unwrap();
+        assert!(b.sync_compact_at(i64::MAX).unwrap() >= 1);
     }
 
     #[test]
