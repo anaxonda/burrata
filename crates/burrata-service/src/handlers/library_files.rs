@@ -472,23 +472,29 @@ pub(super) fn call<'a>(
                         json!({"trackId": track_id, "assetId": asset_id, "fileMissing": true}),
                     ));
                 }
-                let asset = file_record(ctx, &track_id, &asset_id)?;
                 let _guard = ctx.mutations.lock().await;
+                // Read under the lock: a folder scan may just have reconnected it.
+                let asset = file_record(ctx, &track_id, &asset_id)?;
+                let locator = ctx
+                    .store
+                    .get_asset_locator(&asset_id)
+                    .map_err(CommandError::failed)?;
                 let store = ctx.store.clone();
                 let (t, s) = (track_id.clone(), asset_id.clone());
                 blocking(move || {
                     // The store checks the filesystem, which never sees a
                     // granted-folder file: ask the host before forgetting one.
                     let path = std::path::Path::new(&asset.path);
-                    if burrata_core::local_source::is_saf(path)
-                        && burrata_core::local_source::is_file(path)
+                    if document_is_present(&asset, locator.as_ref())
+                        || (burrata_core::local_source::is_saf(path)
+                            && burrata_core::local_source::is_file(path))
                     {
                         return Err(
                             "The original path is present again. Refresh Track Info.".to_owned()
                         );
                     }
                     store
-                        .remove_missing_track_file_record(&t, &s)
+                        .remove_checked_missing_track_file_record(&t, &s, &asset.path)
                         .map_err(|e| e.to_string())
                 })
                 .await?;

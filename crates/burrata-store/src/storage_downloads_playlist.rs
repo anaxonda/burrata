@@ -385,18 +385,6 @@ mod tests {
         }
     }
 
-    /// Opens one granted-folder path; every other one is unreachable.
-    struct OneDocument(std::path::PathBuf);
-    impl burrata_core::local_source::LocalSourceOpener for OneDocument {
-        fn open(&self, path: &str) -> std::io::Result<std::fs::File> {
-            if path == "saf://s7/song.flac" {
-                std::fs::File::open(&self.0)
-            } else {
-                Err(std::io::ErrorKind::NotFound.into())
-            }
-        }
-    }
-
     #[test]
     fn a_record_that_moved_after_its_check_is_not_removed() {
         let directory = tempfile::tempdir().unwrap();
