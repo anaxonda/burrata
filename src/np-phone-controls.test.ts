@@ -17,6 +17,6 @@ describe("phone Now Playing controls", () => {
   });
   it("hides the phone bar even when a tapped button kept focus, and keeps the radio title line", () => {
     expect(app).toContain(":global(.app-shell.np-idle.phone) footer.player,");
-    expect(app).toContain("(phone || !liveRadioPlayback && playerDuration > 0)");
+    expect(app).toContain("(phone || npLoading || !liveRadioPlayback && playerDuration > 0)");
   });
 });

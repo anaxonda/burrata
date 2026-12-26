@@ -3,8 +3,8 @@
   import { onMount } from "svelte";
   import { pageVisibility } from "./lib/page-visibility.svelte";
   import { FALLBACK_PALETTE, loadCoverPalette, type CoverPalette } from "./lib/cover-palette";
-  let { playing = false, rate = 1, positionSec = 0, duration = 0, bookmarks = [], canSeek = true, accent: accentProp = "", tint: tintProp = "", coverUrl = null, onSeek }: {
-    playing?: boolean; rate?: number; positionSec?: number; duration?: number; bookmarks?: number[]; canSeek?: boolean; accent?: string; tint?: string; coverUrl?: string | null; onSeek?: (seconds: number) => void;
+  let { playing = false, rate = 1, positionSec = 0, duration = 0, bookmarks = [], canSeek = true, accent: accentProp = "", tint: tintProp = "", coverUrl = null, loading = false, onSeek }: {
+    playing?: boolean; rate?: number; positionSec?: number; duration?: number; bookmarks?: number[]; canSeek?: boolean; accent?: string; tint?: string; coverUrl?: string | null; /** Being prepared or buffering: a segment runs along the line until the sound starts. */ loading?: boolean; onSeek?: (seconds: number) => void;
   } = $props();
   let palette = $state<CoverPalette>(FALLBACK_PALETTE);
   $effect(() => { if (accentProp || !coverUrl) return; const url = coverUrl; let on = true; void loadCoverPalette(url).then(p => { if (on) palette = p; }); return () => { on = false; }; });
@@ -47,8 +47,8 @@
 </script>
 
 <div class="slim" bind:this={box} bind:clientWidth={width} onpointerdown={jump} role="presentation" style:--sl-accent={accent} style:--sl-tint={tint}>
-  <div class="track"><div class="fill" bind:this={fill} style:transform={`scaleX(${f.toFixed(4)})`}></div>{#each bookmarks as t (t)}<i class="bm" style:left={`${duration > 0 ? t / duration * 100 : 0}%`}></i>{/each}</div>
-  <i class="knob" style:left={`${(f * 100).toFixed(2)}%`}></i>
+  <div class="track"><div class="fill" bind:this={fill} style:transform={`scaleX(${f.toFixed(4)})`}></div>{#each bookmarks as t (t)}<i class="bm" style:left={`${duration > 0 ? t / duration * 100 : 0}%`}></i>{/each}{#if loading}<span class="load"><i></i></span>{/if}</div>
+  {#if duration > 0}<i class="knob" style:left={`${(f * 100).toFixed(2)}%`}></i>{/if}
 </div>
 
 <style>
@@ -58,4 +58,10 @@
   .knob { position: absolute; top: 50%; width: 10px; height: 10px; margin: -5px 0 0 -5px; border-radius: 50%; background: #fff; box-shadow: 0 0 0 3px color-mix(in srgb, var(--sl-accent) 35%, transparent), 0 1px 4px rgba(0,0,0,.4); opacity: 0; transition: opacity .15s; pointer-events: none; }
   .slim:hover .knob { opacity: 1; }
   .bm { position: absolute; top: 50%; width: 7px; height: 7px; margin: -3.5px 0 0 -3.5px; border-radius: 50%; background: var(--sl-accent); box-shadow: 0 0 0 1.5px rgba(255,255,255,.85); }
+  .load { position: absolute; inset: 0; overflow: hidden; border-radius: 2px; pointer-events: none; animation: slim-load-in .2s ease .15s backwards; }
+  .load i { position: absolute; inset: 0 auto 0 0; width: 32%; border-radius: 2px; background: currentColor; animation: slim-load 1.4s ease-in-out infinite; }
+  @keyframes slim-load-in { from { opacity: 0; } }
+  @keyframes slim-load { from { transform: translateX(-100%); } to { transform: translateX(313%); } }
+  @keyframes slim-load-calm { from { opacity: .35; } to { opacity: .9; } }
+  @media (prefers-reduced-motion: reduce) { .load i { width: 100%; opacity: .7; animation: slim-load-calm 1.6s ease-in-out infinite alternate; } }
 </style>

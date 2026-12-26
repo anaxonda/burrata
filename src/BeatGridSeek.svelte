@@ -27,13 +27,13 @@
   import { formatSeekTime } from "./lib/seek-preview";
   import { cycleZoom, scrubTime, snapToBeat, stepZoom, toggleWhole, wholeTrackLines, wholeTrackTime, windowSeconds, windowTrackTime, type GridZoom } from "./lib/beat-grid-seek";
 
-  let { sample, playbackIdentity, track, positionSec = 0, duration = 0, playing = false, canSeek = true, isLive = false, live = null, liveAtMs = 0, beatOff = false, showLiveBpm = true, latencyMs = 0, seekTarget = null, waveform = null, coverUrl = null, bookmarks = [], noteAnchors = [], detections = [], detectionSourceOffset = 0, onBookmarkRequest, zoom = 12, onZoomChange, showTitle = false, placement = "bar", gridVertical = "bottom", album = "", onArtist, onAlbum, slim = true, snap = false, revealed = false, pageHidden = false, reducedMotion = false, onSeek, onReveal }: {
+  let { sample, playbackIdentity, track, positionSec = 0, duration = 0, playing = false, canSeek = true, loading = false, loadingSlow = false, isLive = false, live = null, liveAtMs = 0, beatOff = false, showLiveBpm = true, latencyMs = 0, seekTarget = null, waveform = null, coverUrl = null, bookmarks = [], noteAnchors = [], detections = [], detectionSourceOffset = 0, onBookmarkRequest, zoom = 12, onZoomChange, showTitle = false, placement = "bar", gridVertical = "bottom", album = "", onArtist, onAlbum, slim = true, snap = false, revealed = false, pageHidden = false, reducedMotion = false, onSeek, onReveal }: {
     sample?: PositionSample; playbackIdentity?: string;
     track: Track; positionSec?: number; duration?: number; playing?: boolean; canSeek?: boolean; isLive?: boolean;
     live?: LiveBpmEstimate | null; liveAtMs?: number; /** Beat detection is off: ignore saved grids too. */ beatOff?: boolean; /** "Show live BPM": whether a live tempo may be printed. */ showLiveBpm?: boolean; latencyMs?: number; seekTarget?: number | null; waveform?: WaveformSnapshot | null; coverUrl?: string | null;
     bookmarks?: SeekBookmarkMarker[]; noteAnchors?: NoteAnchor[]; detections?: DetectedTrackObservation[]; detectionSourceOffset?: number; onBookmarkRequest?: (request: SeekBookmarkRequest) => void; showTitle?: boolean; placement?: "bar" | "across" | "full"; gridVertical?: "top" | "centre" | "bottom"; album?: string; onArtist?: () => void; onAlbum?: () => void; zoom?: GridZoom; onZoomChange?: (zoom: GridZoom) => void; slim?: boolean; snap?: boolean;
     /** The normal playback bar is showing: the grid fades out. */ revealed?: boolean;
-    pageHidden?: boolean; reducedMotion?: boolean; onSeek?: (seconds: number) => void; onReveal?: () => void;
+    /** The song is being prepared or buffering: the slim line, or its place, shows it. */ loading?: boolean; /** Long enough to say so in words. */ loadingSlow?: boolean; pageHidden?: boolean; reducedMotion?: boolean; onSeek?: (seconds: number) => void; onReveal?: () => void;
   } = $props();
 
   const phaseOwner = $derived(JSON.stringify([track.id, live?.generation, live?.seekSerial]));
@@ -278,6 +278,7 @@
     else if (e.key === "+" || e.key === "=") { e.preventDefault(); setZoom(stepZoom(effZoom, -1)); }
     else if (e.key === "-") { e.preventDefault(); setZoom(stepZoom(effZoom, 1)); }
   }
+  const slimGap = $derived(slim && whole && !docked);
   const infoText = $derived([isLive ? "LIVE" : "", beatOff && !model ? "Beat detection off" : "", bpmLabel, !isLive && keyLabel ? keyLabel : "", barText ? barText.replace(" · ", ".") : ""].filter(Boolean).join(" · "));
   const receivedPosition = $derived(sample ? projectSample(positionSec, sample, playing, sample.received) : positionSec);
   const pos0 = $derived(heardPosition(receivedPosition, latencyMs, seekTarget));
@@ -304,10 +305,11 @@
     {/if}
     <div class="g-tip" bind:this={tipEl}>{tipText}</div>
   </div>
-  {#if showSlim}<div class="g-slimwrap"><SlimSeekLine playing={playing && pos0 <= receivedPosition - latencyMs / 1000} rate={sample?.rate} positionSec={pos0} {duration} bookmarks={bookmarkSecs} canSeek={seekable} accent={colors.accent} tint={colors.tint} onSeek={jump} /></div>{:else if slim && whole && !docked}<div class="g-slimwrap g-slimgap" aria-hidden="true"></div>{/if}
+  {#if showSlim}<div class="g-slimwrap"><SlimSeekLine playing={playing && pos0 <= receivedPosition - latencyMs / 1000} rate={sample?.rate} positionSec={pos0} {duration} bookmarks={bookmarkSecs} canSeek={seekable} accent={colors.accent} tint={colors.tint} {loading} onSeek={jump} /></div>{:else if slimGap}<div class="g-slimwrap g-slimgap" aria-hidden="true">{#if loading}<SlimSeekLine loading canSeek={false} accent={colors.accent} tint={colors.tint} />{/if}</div>{/if}
   <div class="g-times">
+    {#if loading && !showSlim && !slimGap}<div class="g-loadline"><SlimSeekLine loading canSeek={false} accent={colors.accent} tint={colors.tint} /></div>{/if}
     <button type="button" class="g-cur" onclick={() => onReveal?.()} aria-label="Show playback controls" title="Show playback controls">{curText}</button>
-    <span class="g-info">{infoText}</span>
+    <span class="g-info">{loading && loadingSlow ? "Loading…" : infoText}</span>
     <span class="g-right">{#if !isLive && duration > 0}<button type="button" class="g-zoom" title="Zoom" aria-label={`Zoom: ${zoomLabel}. Tap to change`} onclick={() => setZoom(cycleZoom(effZoom))}><svg viewBox="0 0 16 16" width="11" height="11" aria-hidden="true"><circle cx="6.5" cy="6.5" r="4.3" fill="none" stroke="currentColor" stroke-width="1.5"/><path d="M10 10l4 4" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></svg>{whole ? "Whole" : `${effZoom} s`}</button>{/if}<button type="button" class="g-dur" onclick={() => remaining = !remaining} aria-label="Toggle remaining time">{isLive ? "" : remaining ? "−" + formatSeekTime(Math.max(0, duration - curSec)) : formatSeekTime(duration)}</button></span>
   </div>
 </div>
@@ -386,7 +388,8 @@
   .g-slimwrap { margin-top: 6px; }
   /* The whole-track view needs no slim line; its place stays, so the zoom button does not move under the pointer. */
   .g-slimgap { height: 16px; }
-  .g-times { display: grid; grid-template-columns: 1fr auto 1fr; align-items: center; margin-top: 2px; padding: 0 4px; font-size: 11.5px; color: var(--bg-soft); }
+  .g-loadline { position: absolute; inset: -7px 0 auto; color: var(--bg-ink); pointer-events: none; }
+  .g-times { position: relative; display: grid; grid-template-columns: 1fr auto 1fr; align-items: center; margin-top: 2px; padding: 0 4px; font-size: 11.5px; color: var(--bg-soft); }
   .g-cur, .g-dur { background: transparent; border: 0; padding: 4px 6px; margin: -4px -6px; color: var(--bg-ink); font: inherit; cursor: pointer; border-radius: 6px; }
   .g-cur:hover, .g-dur:hover { background: color-mix(in srgb, var(--bg-ink) 10%, transparent); }
   .g-cur { justify-self: start; } .g-right { justify-self: end; display: inline-flex; align-items: center; gap: 14px; }

@@ -41,7 +41,7 @@
   import PlaylistOriginLine from "./PlaylistOriginLine.svelte";
   import type { PlaylistOrigin, PlaylistOriginTarget } from "./lib/playlist-origin";
   import { createArtworkDoubleTap, type ArtworkTransport, type SkipHint } from "./lib/artwork-double-tap";
-  let { sample, onOpenDisplay, ambientBackground = true, artworkStyle = "square", playing = false, spinSeconds = 1.8, spinLock = null, backgroundMovement = "drift", sideBySide = false, onNoLyrics, outputDelayMs = 0, playbackIdentity = "", beat = null, recordLabel = "none", onChooseSource, artworkGestures, artworkTransport, notesPlaylistId = null, notesPosition = null, notesOccurrenceId = null, musicVideoVersion, fallbackArtworkUrl = null, showFullArtwork = false, stationLogo = false, onShowFullArtworkChange, track, setTrack = track, artworkTrack = setTrack, lyricsTrack = track, contextLookupConfigured = false, contextLookupRevision = 0, absolutePosition = 0, loadLyrics, findLyrics, chooseLyrics, saveLyrics, exportLyrics, translationLanguage, changeTranslationLanguage, syncLyrics, syncScope, translationEnabled = false, translationCredentialPresent = false, openTranslationSettings, translateLyrics, onSeek, nextTrack = null, title, displayArtist, titleMode = "full", onTitleModeChange, artworkUrl, sourceArtworkUrl, detectedArtworkUrl = null, artworkMode = "set", onArtworkModeChange, bottom = 100, loadArtist, loadRecording, onRecordingRelease, onClose, onArtist, onArtistRef, onArtistName, onAlbum, onQueue, panelOpen = false, immersive = false, onToggleImmersive, onArtworkTap, artworkClickTaps = false, onFavorite, embedded = false, details = true, extra, doubleTapSides, playlistOrigin = null, onOpenPlaylistOrigin }: {
+  let { sample, onOpenDisplay, ambientBackground = true, artworkStyle = "square", playing = false, spinSeconds = 1.8, spinLock = null, backgroundMovement = "drift", sideBySide = false, onNoLyrics, outputDelayMs = 0, playbackIdentity = "", beat = null, recordLabel = "none", onChooseSource, artworkGestures, artworkTransport, notesPlaylistId = null, notesPosition = null, notesOccurrenceId = null, musicVideoVersion, fallbackArtworkUrl = null, showFullArtwork = false, stationLogo = false, onShowFullArtworkChange, track, setTrack = track, artworkTrack = setTrack, lyricsTrack = track, contextLookupConfigured = false, contextLookupRevision = 0, absolutePosition = 0, loadLyrics, findLyrics, chooseLyrics, saveLyrics, exportLyrics, translationLanguage, changeTranslationLanguage, syncLyrics, syncScope, translationEnabled = false, translationCredentialPresent = false, openTranslationSettings, translateLyrics, onSeek, nextTrack = null, title, displayArtist, titleMode = "full", onTitleModeChange, artworkUrl, sourceArtworkUrl, detectedArtworkUrl = null, artworkMode = "set", onArtworkModeChange, bottom = 100, loadArtist, loadRecording, onRecordingRelease, onClose, onArtist, onArtistRef, onArtistName, onAlbum, onQueue, panelOpen = false, immersive = false, onToggleImmersive, onArtworkTap, onArtworkTouchSettled, artworkClickTaps = false, onFavorite, embedded = false, details = true, extra, doubleTapSides, playlistOrigin = null, onOpenPlaylistOrigin }: {
     musicVideoVersion?: string;
     /** The playlist the playing entry was started from. */ playlistOrigin?: PlaylistOrigin | null; onOpenPlaylistOrigin?: (target: PlaylistOriginTarget) => void;
     /** Blurred cover behind the whole view (false: plain colour). */ ambientBackground?: boolean;
@@ -70,7 +70,7 @@
     onRecordingRelease?: (release:RecordingReleaseInfo, artist:ArtistRef|null) => void; onClose?: () => void; onArtist?: () => void; onArtistRef?: (artist: ArtistRef) => void; onArtistName?: (name: string) => void;
     artworkGestures?: TouchGestureOptions;
     /** The player's own transport handlers, for double tap on the artwork. */ artworkTransport?: ArtworkTransport;
-    onAlbum?: () => void; onQueue?: () => void; panelOpen?: boolean; immersive?: boolean; onToggleImmersive?: () => void; onArtworkTap?: () => void; /** A mouse click taps too; otherwise only a finger does. */ artworkClickTaps?: boolean; onFavorite?: () => void;
+    onAlbum?: () => void; onQueue?: () => void; panelOpen?: boolean; immersive?: boolean; onToggleImmersive?: () => void; onArtworkTap?: () => void; /** See `DoubleTapOptions.onSettled`. */ onArtworkTouchSettled?: (taps: number) => void; /** A mouse click taps too; otherwise only a finger does. */ artworkClickTaps?: boolean; onFavorite?: () => void;
     /** Saved playlist being viewed and the playing entry's 0-based position in it, when the playing track belongs to it. */
     notesPlaylistId?: string | null; notesPosition?: number | null; notesOccurrenceId?: string | null;
     /** Sits in its parent instead of covering the screen (the party guest's page). */
@@ -258,6 +258,7 @@
     ...artworkGestures,
     doubleTap: doubleTapOn ? {
       onSingleTap: onArtworkTap,
+      onSettled: onArtworkTouchSettled,
       onDoubleTap: (zone, extra) => {
         const hint = doubleTapAction(zone, extra);
         if (!hint) return;

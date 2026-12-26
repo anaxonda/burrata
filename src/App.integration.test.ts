@@ -51,6 +51,7 @@ import { claimPlaybackTakeover } from "./lib/playback-claim";
 import * as downloads from "./lib/server-downloads";
 // @ts-expect-error Match Svelte's browser runtime for the reactive breakpoint.
 import { writable, fromStore } from "../node_modules/svelte/src/store/index-client.js";
+import { artworkGesturePrefs } from "./lib/artwork-gesture-prefs.svelte";
 import * as phoneLayout from "./lib/phone.svelte";
 import { BUILTIN_PRESETS, type NpDisplayConfig } from "./lib/np-display";
 import { artworkStyleKey, gridPlacementKey, gridVerticalKey } from "./lib/np-appearance";
@@ -10362,9 +10363,138 @@ describe("native playback frontend", () => {
         expect(pauses()).toBe(before);
         await idle();
         expect(footer().inert).toBe(true);
+        // On the artwork the controls wait until no second tap can follow.
         tap(document.querySelector(".artwork-stage")!);
-        await settle();
+        await vi.advanceTimersByTimeAsync(300); await settle();
         expect(footer().inert).toBe(false);
+      } finally { vi.useRealTimers(); }
+    }, 20000);
+
+    const stage = () => document.querySelector<HTMLElement>(".artwork-stage")!;
+    const playbackCommands = () => mocks.call.mock.calls.filter(([command]) => command === "playback_command")
+      .map(([, args]) => (args as { command: { action: string; position?: number } }).command);
+    const actions = () => playbackCommands().map(command => command.action).filter(action => ["pause", "resume", "seek", "next", "previous", "select"].includes(action));
+    /** One finger tap with its real events; each goes to what lies under the finger then: the shown player bar covers the lower artwork. */
+    const fingerTap = async (x = 150) => {
+      const under = () => footer().inert ? stage() : footer();
+      for (const type of ["pointerdown", "touchstart", "pointerup", "click"]) {
+        under().dispatchEvent(Object.assign(new MouseEvent(type, { bubbles: true, cancelable: true, clientX: x, clientY: 300 }), { pointerId: 7, pointerType: "touch" }));
+        await vi.advanceTimersByTimeAsync(20); await settle();
+      }
+    };
+    async function hiddenControls(config: { grid?: boolean } = {}) {
+      localStorage.setItem(gridBarKey, config.grid ? "1" : "0");
+      localStorage.setItem("burrata.np-slim-keep.v1", "1");
+      artworkGesturePrefs.set({ doubleTap: true, sides: "skip", skipSeconds: 10 });
+      vi.useFakeTimers({ shouldAdvanceTime: true });
+      await openPhoneNowPlaying();
+      Object.defineProperty(stage(), "getBoundingClientRect", { configurable: true, value: () => ({ left: 0, width: 300, top: 0, height: 300 }) });
+      await idle();
+      expect(footer().inert).toBe(true);
+    }
+    it.each([false, true])("a double tap on the artwork with hidden controls pauses, and leaves them hidden (beat grid %s)", async grid => {
+      try {
+        await hiddenControls({ grid });
+        await fingerTap(); await fingerTap();
+        expect(actions()).toEqual(["pause"]);
+        await vi.advanceTimersByTimeAsync(400); await settle();
+        expect(footer().inert).toBe(true);
+        // Sides: the chosen action, adding up with further taps.
+        await fingerTap(280); await fingerTap(280); await fingerTap(280);
+        expect(actions()).toEqual(["pause", "seek", "seek"]);
+        await vi.advanceTimersByTimeAsync(400); await settle();
+        expect(footer().inert).toBe(true);
+      } finally { vi.useRealTimers(); }
+    }, 20000);
+    it("a lone tap, a long press and a swipe on the artwork bring hidden controls back and press nothing", async () => {
+      try {
+        await hiddenControls();
+        await fingerTap();
+        expect(footer().inert).toBe(true);
+        await vi.advanceTimersByTimeAsync(300); await settle();
+        expect(footer().inert).toBe(false);
+        await vi.advanceTimersByTimeAsync(1000); await settle();
+        expect(footer().inert).toBe(false);
+        const send = (type: string, x: number) => stage().dispatchEvent(Object.assign(new MouseEvent(type, { bubbles: true, cancelable: true, clientX: x, clientY: 300 }), { pointerId: 7, pointerType: "touch" }));
+        await idle();
+        send("pointerdown", 150); await vi.advanceTimersByTimeAsync(600); await settle();
+        expect(footer().inert).toBe(false);
+        send("pointerup", 150); await settle();
+        await idle(); expect(footer().inert).toBe(true);
+        send("pointerdown", 200); send("pointermove", 160); await settle();
+        expect(footer().inert).toBe(false);
+        send("pointerup", 160);
+        expect(actions()).toEqual([]);
+      } finally { vi.useRealTimers(); }
+    }, 20000);
+    it("with double tap off, the first tap on the artwork brings the controls back at once", async () => {
+      try {
+        await hiddenControls();
+        artworkGesturePrefs.set({ doubleTap: false }); await settle();
+        stage().dispatchEvent(Object.assign(new MouseEvent("pointerdown", { bubbles: true, clientX: 150 }), { pointerId: 7, pointerType: "touch" })); await settle();
+        expect(footer().inert).toBe(false);
+      } finally { artworkGesturePrefs.set({ doubleTap: true }); vi.useRealTimers(); }
+    }, 20000);
+
+    const slim = () => document.querySelector(".np-slim-keep");
+    const spoken = () => document.querySelector('[data-testid="np-loading-status"]')?.textContent;
+    let revision = 10;
+    const emit = async (overrides: Partial<NativePlaybackSnapshot>) => {
+      emitNative(makeNativeSnapshot({ revision: ++revision, generation: revision, track: savedTrack, trackId: savedTrack.id, queue: [savedTrack], currentIndex: 0, duration: 200, canSeek: true, ...overrides }));
+      await settle();
+    };
+    it("shows loading in the slim line at once, in words after 3 s, and nothing once it plays, is paused or changes", async () => {
+      try {
+        await hiddenControls();
+        expect(slim()!.querySelector(".load")).toBeNull();
+        // The native player reports paused while it loads; no length is known yet.
+        await emit({ status: "resolving", paused: true, playWhenReady: true, duration: 0 });
+        expect(footer().inert).toBe(true);
+        expect(slim()!.querySelector(".load")).not.toBeNull();
+        expect(slim()!.textContent).not.toContain("Loading");
+        await vi.advanceTimersByTimeAsync(3100); await settle();
+        expect(slim()!.textContent).toContain("Loading…");
+        expect(spoken()).toBe("Loading…");
+        await emit({ status: "resolving", paused: true, playWhenReady: true, track: secondTrack, trackId: secondTrack.id, queue: [secondTrack] });
+        expect(slim()!.querySelector(".load")).not.toBeNull();
+        expect(slim()!.textContent).not.toContain("Loading");
+        await emit({ status: "playing", paused: false });
+        expect(slim()!.querySelector(".load")).toBeNull();
+        expect(spoken()).toBe("");
+        await emit({ status: "buffering", paused: true, playWhenReady: true });
+        expect(slim()!.querySelector(".load")).not.toBeNull();
+        await emit({ status: "buffering", paused: true, playWhenReady: false });
+        expect(slim()!.querySelector(".load")).toBeNull();
+        await vi.advanceTimersByTimeAsync(3500); await settle();
+        expect(slim()!.textContent).not.toContain("Loading");
+      } finally { vi.useRealTimers(); }
+    }, 20000);
+    it("shows loading in the immersive view too, and leaves that view when the song fails", async () => {
+      const original = mocks.call.getMockImplementation()!;
+      mocks.call.mockImplementation(async (command, args) => command === "set_now_playing_fullscreen" ? false : original(command, args));
+      try {
+        await hiddenControls();
+        document.querySelector<HTMLButtonElement>('[aria-label="Enter true fullscreen"]')!.click(); await settle();
+        window.dispatchEvent(new MouseEvent("pointermove")); await settle(); // the controls no longer count as faded, yet the view has no bar
+        expect(slim()).toBeNull();
+        expect(document.querySelector(".np-immersed")).not.toBeNull();
+        await emit({ status: "resolving", paused: true, playWhenReady: true });
+        expect(slim()?.querySelector(".load")).not.toBeNull();
+        await emit({ status: "failed", paused: true, playerMessage: "Playback failed." });
+        expect(document.querySelector(".np-immersed")).toBeNull();
+        expect(footer().inert).toBe(false);
+      } finally { vi.useRealTimers(); }
+    }, 20000);
+    it.each([false, true])("brings the controls back with the message when the song fails (beat grid %s)", async grid => {
+      try {
+        await hiddenControls({ grid });
+        await emit({ status: "resolving", paused: true, playWhenReady: true });
+        if (grid) expect(document.querySelector(".bgs .load")).not.toBeNull();
+        await emit({ status: "failed", paused: false, playerMessage: "Playback failed." });
+        expect(document.querySelector(".player-error")).not.toBeNull();
+        expect(footer().inert).toBe(false);
+        expect(document.querySelector(".load")).toBeNull();
+        if (!grid) { await idle(); expect(footer().inert).toBe(false); }
       } finally { vi.useRealTimers(); }
     }, 20000);
 
