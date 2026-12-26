@@ -259,18 +259,16 @@ fn require_root(browser: &DirectoryBrowser, id: &str) -> Result<(), CommandError
     }
 }
 
-/// Look up a track's file record (read only) for the previews of the
-/// missing-file tools.
+/// Look up a file record the track owns, for the tools that remove or repoint
+/// files. A file only matched for playback belongs to another recording.
 fn file_record(
     ctx: &ServiceCtx,
     track_id: &str,
     asset_id: &str,
 ) -> Result<burrata_core::models::LocalAsset, CommandError> {
     ctx.store
-        .list_track_files(track_id)
+        .owned_track_file(track_id, asset_id)
         .map_err(CommandError::failed)?
-        .into_iter()
-        .find(|asset| asset.id == asset_id)
         .ok_or_else(|| {
             CommandError::new(
                 ErrorCode::NotFound,
@@ -384,9 +382,7 @@ pub(super) fn call<'a>(
                         library_files::validate_relocated_audio_file(Path::new(&path))?;
                     if dry {
                         let asset = store
-                            .list_track_files(&t)?
-                            .into_iter()
-                            .find(|asset| asset.id == s)
+                            .owned_track_file(&t, &s)?
                             .ok_or("This file record no longer belongs to the track")?;
                         if std::fs::metadata(&asset.path).is_ok() {
                             return Err("The original path is present again. Refresh Track Info."

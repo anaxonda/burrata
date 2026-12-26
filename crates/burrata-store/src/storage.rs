@@ -10154,6 +10154,24 @@ impl Store {
         Ok(files)
     }
 
+    /// A file registered to this track's own recording, never a playback match
+    /// borrowed from another one (see `list_track_files`). Anything that
+    /// removes or repoints a file must look it up here.
+    pub fn owned_track_file(&self, track_id: &str, asset_id: &str) -> Result<Option<LocalAsset>> {
+        let conn = self.lock_connection()?;
+        let raw: Option<String> = conn
+            .query_row(
+                "SELECT a.payload FROM local_assets a JOIN catalog_listings l ON l.recording_id=a.recording_id
+                 WHERE l.id=?1 AND a.id=?2",
+                params![track_id, asset_id],
+                |row| row.get(0),
+            )
+            .optional()
+            .map_err(err)?;
+        raw.map(|raw| hydrate_asset(self.hooks.as_ref(), &conn, decode(raw)?))
+            .transpose()
+    }
+
     /// Confirm a Track Info edit still refers to a missing, registered copy.
     fn missing_track_file(conn: &Connection, track_id: &str, asset_id: &str) -> Result<LocalAsset> {
         let raw: String = conn.query_row(
