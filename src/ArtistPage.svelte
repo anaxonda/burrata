@@ -454,6 +454,8 @@ import { compareTrackText } from "./lib/track-sort";
   let artistOverrides = $state<{ key: string; items: ArtistOverrides } | null>(null);
   let overrideBusy = $state(false);
   let overrideError = $state("");
+  /** A failed save from the small phone's menu, which has closed by then. */
+  let saveError = $state<{ artist: string; message: string } | null>(null);
   const currentOverrides = $derived(
     selectedArtist && artistOverrides?.key === artistCatalogKey(selectedArtist.artist)
       ? artistOverrides.items : null,
@@ -2325,6 +2327,7 @@ import { compareTrackText } from "./lib/track-sort";
   {#if profile && profileTrackMatchFailed && section === "overview"}
     {#if !localMatchNoticeDismissed}<Notice>Local playback matches are unavailable.{#snippet action()}<button class="quiet" type="button" aria-label="Dismiss notice" onclick={() => { localMatchNoticeDismissed = true; }}>Dismiss</button>{/snippet}</Notice>{/if}
   {/if}
+  {#if saveError && selectedArtist && saveError.artist === artistCatalogKey(selectedArtist.artist)}<Notice kind="error">{saveError.message}</Notice>{/if}
   {#if overrideError && hostFeatures}<p role="status">Artist source changes are unavailable.</p>{/if}
   {#if bandcampTrackOrigin?.label}
     <a class="secondary" href={bandcampTrackOrigin.url} target="_blank" rel="noreferrer">
@@ -2375,9 +2378,9 @@ import { compareTrackText } from "./lib/track-sort";
           </div>
         {/if}
     {/snippet}
-    {#snippet saveArtist()}
+    {#snippet saveArtist(onError?: (message: string) => void)}
           {#if !bandcampLabel && selectedArtist && (selectedArtist.artist.provider !== "bandcamp" || profile)}
-            <SaveArtistButton name={selectedArtist.name} provider={selectedArtist.artist.provider} providerId={selectedArtist.artist.id} sourceUrl={selectedArtist.sourceUrl} artworkUrl={shownProfile?.imageUrl} />
+            <SaveArtistButton name={selectedArtist.name} provider={selectedArtist.artist.provider} providerId={selectedArtist.artist.id} sourceUrl={selectedArtist.sourceUrl} artworkUrl={shownProfile?.imageUrl} {onError} />
           {/if}
     {/snippet}
     <ArtistBanner class={`artist-heading ${oneRow ? "one-row" : ""}`} back={mobileBack} originalName={display.original} name={display.name || (busy ? "Loading artist…" : "Artist")} label={bandcampLabel ? "Bandcamp label" : undefined} artworkUrl={shownProfile?.imageUrl} portraitTools={oneRow ? undefined : photoSource} details={oneRow ? undefined : artistFacts}>
@@ -2393,7 +2396,7 @@ import { compareTrackText } from "./lib/track-sort";
               <p class="provider-menu-heading artist-menu-name">{display.name}{#if display.original}<small> {display.original}</small>{/if}{#if bandcampLabel}<small> Bandcamp label</small>{/if}</p>
               {@render artistFacts()}
               {#if !bandcampLabel && onPlayTrack}<button type="button" disabled={busy || loadingArtistPlayback || (!artistPlayback.length && (section === "local" || Boolean(tracks)))} onclick={() => void playArtist(true)}>Shuffle</button>{/if}
-              {@render saveArtist()}
+              {@render saveArtist(message => { saveError = message ? { artist: artistCatalogKey(selectedArtist!.artist), message } : null; })}
               {@render photoSource()}
               <hr class="provider-menu-divider" />
             {/if}

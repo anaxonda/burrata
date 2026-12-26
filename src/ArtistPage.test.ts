@@ -2973,3 +2973,27 @@ describe("ArtistPage provider-only page", () => {
     expect(onBrowseArtistProvider).toHaveBeenCalledWith("Solo Spotify", "musicbrainz");
   });
 });
+
+it("shows a failed save outside the menu that closed, on a small phone", async () => {
+  vi.spyOn(phoneLayout, "isPhone").mockReturnValue(true);
+  vi.spyOn(phoneLayout, "isSmallPhone").mockReturnValue(true);
+  let refuse!: (reason: Error) => void;
+  vi.mocked(call).mockImplementation((async (command: string) =>
+    command === "save_library_artist" ? new Promise((_, reject) => { refuse = reject; }) : undefined) as never);
+  try {
+    const target = render({ initialArtistRef: artist("vale", "Aurora Vale").artist,
+      mobileBack: createRawSnippet(() => ({ render: () => `<button class="mobile-list-back">←</button>` })) });
+    await settle();
+    const menu = target.querySelector<HTMLDetailsElement>(".artist-provider-menu")!;
+    menu.open = true;
+    menu.querySelector<HTMLButtonElement>(".save-artist")!.click(); await settle();
+    expect(menu.open).toBe(false);
+    refuse(new Error("The library is read-only.")); await settle();
+    const alerts = [...target.querySelectorAll('[role="alert"]')].filter(node => node.textContent?.includes("The library is read-only."));
+    expect(alerts).toHaveLength(1);
+    expect(alerts[0].closest("details")).toBeNull();
+    menu.open = true;
+    menu.querySelector<HTMLButtonElement>(".save-artist")!.click(); await settle();
+    expect(target.querySelector('[role="alert"]')).toBeNull();
+  } finally { vi.mocked(call).mockImplementation(async () => undefined as never); vi.restoreAllMocks(); }
+});

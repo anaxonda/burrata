@@ -52,8 +52,10 @@ export function watchScrollAway(main: HTMLElement, page: { on: () => boolean; to
     }
     if (target !== scroller) { scroller = target; state = { ...state, anchor: top, top, max }; }
     const next = scrollAway(state, top, max, viewport);
-    if (next.away !== state.away) onChange(next.away);
+    const changed = next.away !== state.away;
+    // First the state: the owner may answer with show().
     state = next;
+    if (changed) onChange(next.away);
   };
   document.addEventListener("scroll", onScroll, { capture: true, passive: true });
   return {

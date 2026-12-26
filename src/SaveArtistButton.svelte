@@ -3,8 +3,10 @@
   import { call as invoke } from './lib/api';
   import { webDevice } from './lib/web-device.svelte';
   import type { LibraryEntity } from './lib/library';
-  let { name, provider, providerId, sourceUrl, artworkUrl, call = invoke }: {
+  let { name, provider, providerId, sourceUrl, artworkUrl, onError, call = invoke }: {
     name: string; provider: string; providerId: string; sourceUrl?: string | null; artworkUrl?: string | null;
+    /** Where the page shows a failure itself, because this button sits in a menu that closes. Empty: no failure. */
+    onError?: (message: string) => void;
     call?: <T = unknown>(command: string, args?: Record<string, unknown>) => Promise<T>;
   } = $props();
   let saved = $state(false), busy = $state(false), error = $state('');
@@ -23,7 +25,7 @@
   async function toggle() {
     actionGeneration++;
     const current = id, wasSaved = saved;
-    busy = true; error = '';
+    busy = true; error = ''; onError?.('');
     try {
       if (wasSaved) await call('remove_library_entity_save', { id: current });
       else {
@@ -32,7 +34,7 @@
       }
       if (current === id) saved = !wasSaved;
       window.dispatchEvent(new Event('library-changed'));
-    } catch (reason) { if (current === id) error = String(reason instanceof Error ? reason.message : reason); }
+    } catch (reason) { if (current === id) { error = String(reason instanceof Error ? reason.message : reason); onError?.(error); } }
     finally { if (current === id) busy = false; }
   }
 </script>
@@ -42,7 +44,7 @@
   <span class="save-icon" aria-hidden="true"><HeartIcon filled={saved} /></span><span class="save-label">{busy ? 'Saving…' : saved ? 'Remove artist save' : 'Save artist'}</span>
 </button>
 {#if saved}<small class="save-note">Saved to Library</small>{/if}
-{#if error}<p role="alert">{error}</p>{/if}
+{#if error && !onError}<p role="alert">{error}</p>{/if}
 {/if}
 
 <style>
