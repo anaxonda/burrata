@@ -2,6 +2,7 @@
 //! version-vector exchange over owner-paired connections, hub relay and
 //! end-to-end sealed connection secrets.
 pub mod connections;
+mod revocation;
 mod routes;
 pub mod seal;
 pub mod session_sign_ins;
@@ -349,6 +350,8 @@ pub struct DeviceSyncService {
     embedded_permissions: Mutex<Option<std::sync::Weak<dyn TokenMinter>>>,
     events: std::sync::OnceLock<Arc<dyn burrata_core::event_sink::EventSink>>,
     key_lock: Mutex<()>,
+    /// Guards the stored list of tokens still to be revoked.
+    revocations: Mutex<()>,
     inner: Mutex<Inner>,
     progress: Mutex<BTreeMap<String, Progress>>,
     /// How long confirming a link waits for its first sync (milliseconds).
@@ -716,6 +719,7 @@ impl DeviceSyncService {
             embedded_permissions: Mutex::new(None),
             events: std::sync::OnceLock::new(),
             key_lock: Mutex::new(()),
+            revocations: Mutex::new(()),
             inner: Mutex::new(Inner::default()),
             progress: Mutex::new(BTreeMap::new()),
             wake: tokio::sync::Notify::new(),
@@ -741,6 +745,7 @@ impl DeviceSyncService {
     /// Let this device vouch new members into the group (headless servers).
     pub fn set_token_minter(&self, minter: Arc<dyn TokenMinter>) {
         let _ = self.minter.set(minter);
+        self.flush_revocations();
     }
 
     /// Use the active embedded listener's token store for permission checks
@@ -750,6 +755,7 @@ impl DeviceSyncService {
             *slot = Some(Arc::downgrade(permissions));
             self.wake.notify_one();
         }
+        self.flush_revocations();
     }
 
     /// Run only for a person at this device (its own UI, or an admin token
@@ -801,17 +807,16 @@ impl DeviceSyncService {
     /// back what was sealed for its keys and forget its link before new keys are pinned.
     /// `token` is the one the device uses now.
     fn retire_identity(&self, id: &str, token: Option<&str>) -> Result<(), CommandError> {
-        if let Some(minter) = self.minter.get() {
-            for key in [format!("link:{id}"), format!("admit:{id}")] {
-                let Some(bound) = self.store.sync_meta(&key).map_err(fail)? else {
-                    continue;
-                };
-                let old = bound.split('|').next().unwrap_or_default();
-                if !old.is_empty() && token != Some(old) {
-                    minter.revoke(old).map_err(fail)?;
-                }
+        for key in [format!("link:{id}"), format!("admit:{id}")] {
+            let Some(bound) = self.store.sync_meta(&key).map_err(fail)? else {
+                continue;
+            };
+            let old = bound.split('|').next().unwrap_or_default();
+            if !old.is_empty() && token != Some(old) {
+                self.queue_revocation(old)?;
             }
         }
+        self.flush_revocations();
         let me = self.device_id()?;
         for (key, _, payload) in self.store.sync_records_of_kind(KIND_SEALED).map_err(fail)? {
             if key.ends_with(&format!("/{id}")) && payload["from"].as_str() == Some(me.as_str()) {
@@ -1387,6 +1392,7 @@ impl DeviceSyncService {
     /// A removal counts only with a certificate signed by this device or by a
     /// trusted device that is not a hub. Returns the number of tokens revoked.
     fn apply_removals(&self) -> usize {
+        self.flush_revocations();
         let mut revoked = 0;
         let (Ok(me), Ok(certs), Ok(trusted)) = (
             self.device_id(),
@@ -1453,7 +1459,7 @@ impl DeviceSyncService {
                     }
                 }
             }
-            let Some(minter) = self.minter.get() else {
+            let Some(minter) = self.revoker() else {
                 continue;
             };
             if let Ok(Some(token)) = self.store.sync_meta(&format!("link:{id}")) {
