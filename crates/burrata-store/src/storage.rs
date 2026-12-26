@@ -6587,6 +6587,43 @@ impl Store {
         .map_err(err)?;
         tx.commit().map_err(err)
     }
+    /// Make `tracks` the favorites, all or nothing. With `keep_others` earlier favorites stay favorites.
+    pub fn replace_favorites(&self, tracks: &[Track], keep_others: bool) -> Result<()> {
+        let mut conn = self.lock_connection()?;
+        let tx = conn.transaction().map_err(err)?;
+        let mut wanted = std::collections::HashSet::new();
+        for track in tracks {
+            ensure_track(&tx, track)?;
+            promote_track(&tx, &track.id)?;
+            let recording: String = tx
+                .query_row(
+                    "SELECT recording_id FROM catalog_listings WHERE id=?1",
+                    [&track.id],
+                    |row| row.get(0),
+                )
+                .map_err(err)?;
+            tx.execute(
+                "UPDATE recordings SET favorite=1 WHERE id=?1 AND favorite!=1",
+                [&recording],
+            )
+            .map_err(err)?;
+            wanted.insert(recording);
+        }
+        if !keep_others {
+            let favorites = tx
+                .prepare("SELECT id FROM recordings WHERE favorite=1")
+                .map_err(err)?
+                .query_map([], |row| row.get::<_, String>(0))
+                .map_err(err)?
+                .collect::<rusqlite::Result<Vec<_>>>()
+                .map_err(err)?;
+            for recording in favorites.iter().filter(|id| !wanted.contains(*id)) {
+                tx.execute("UPDATE recordings SET favorite=0 WHERE id=?1", [recording])
+                    .map_err(err)?;
+            }
+        }
+        tx.commit().map_err(err)
+    }
     pub fn set_disposition(&self, track: &Track, value: Option<&str>) -> Result<()> {
         if !matches!(value, None | Some("shortlist") | Some("reject")) {
             return Err("Disposition must be shortlist, reject, or empty".into());
