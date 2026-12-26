@@ -7256,6 +7256,17 @@ impl Store {
             return Err("Playlist position is out of range".into());
         }
         let moved = rows.remove(from);
+        if from != to {
+            // Device sync must give this entry the new position, not the ones it passed.
+            tx.execute(
+                "INSERT OR REPLACE INTO sync_moved_entries
+                 SELECT ?1,?2,json_extract(fp,'$.pos') FROM sync_records
+                 WHERE kind='playlist_entry' AND deleted=0 AND json_extract(fp,'$.pos') IS NOT NULL
+                 AND key=?1||'/'||COALESCE((SELECT entry_id FROM sync_entry_ids WHERE playlist_id=?1 AND occurrence_id=?2),?2)",
+                params![collection_id, moved.occurrence_id],
+            )
+            .map_err(err)?;
+        }
         rows.insert(to, moved);
         tx.execute(
             "DELETE FROM playlist_ordered_entries WHERE collection_id=?1",

@@ -366,6 +366,9 @@ pub(super) fn initialize(conn: &Connection) -> Result<()> {
          CREATE TABLE IF NOT EXISTS sync_entry_ids(
             playlist_id TEXT NOT NULL,occurrence_id TEXT NOT NULL,entry_id TEXT NOT NULL,
             PRIMARY KEY(playlist_id,occurrence_id));
+         CREATE TABLE IF NOT EXISTS sync_moved_entries(
+            playlist_id TEXT NOT NULL,occurrence_id TEXT NOT NULL,old_pos TEXT NOT NULL,
+            PRIMARY KEY(playlist_id,occurrence_id));
          CREATE TABLE IF NOT EXISTS sync_text_versions(
             domain TEXT NOT NULL,local_key TEXT NOT NULL,content TEXT NOT NULL,
             PRIMARY KEY(domain,local_key,content)) WITHOUT ROWID;
@@ -1632,6 +1635,18 @@ impl Store {
         }
         if history_stamp.is_some() && !skip_history && self.sync_history_stamp()? == history_stamp {
             *self.sync_history_clean.lock().map_err(err)? = history_stamp;
+        }
+        if !skip_playlist_entries {
+            // A move is remembered only until the entry has its new position.
+            self.lock_connection()?
+                .execute(
+                    "DELETE FROM sync_moved_entries WHERE NOT EXISTS(SELECT 1 FROM sync_records s WHERE s.kind=?1 AND s.deleted=0
+                     AND s.key=(sync_moved_entries.playlist_id || '/' || COALESCE((SELECT entry_id FROM sync_entry_ids m
+                        WHERE m.playlist_id=sync_moved_entries.playlist_id AND m.occurrence_id=sync_moved_entries.occurrence_id),sync_moved_entries.occurrence_id))
+                     AND json_extract(s.fp,'$.pos')=sync_moved_entries.old_pos)",
+                    [KIND_ENTRY],
+                )
+                .map_err(err)?;
         }
         if let Some(stamp) = playlist_entry_stamp.filter(|_| !skip_playlist_entries) {
             if self.sync_playlist_entry_stamp().ok() == Some(stamp) {
@@ -4125,7 +4140,7 @@ impl Store {
         let marks = guest_entry_marks(&conn)?;
         let mut entries = conn.prepare(
             "SELECT e.collection_id,COALESCE(m.entry_id,e.occurrence_id),l.id,
-                    json_extract(s.fp,'$.pos')
+                    CASE WHEN EXISTS(SELECT 1 FROM sync_moved_entries mv WHERE mv.playlist_id=e.collection_id AND mv.occurrence_id=e.occurrence_id AND mv.old_pos=json_extract(s.fp,'$.pos')) THEN NULL ELSE json_extract(s.fp,'$.pos') END
              FROM playlist_ordered_entries e
              JOIN collections c ON c.id=e.collection_id
              JOIN catalog_listings l ON l.id=e.listing_id
@@ -4430,7 +4445,7 @@ impl Store {
             let mut stmt = tx
                 .prepare(
                     "SELECT COALESCE(m.entry_id,e.occurrence_id),l.id,
-                            json_extract(s.fp,'$.pos'),l.metadata,r.favorite,r.disposition,r.manual_metadata
+                            CASE WHEN EXISTS(SELECT 1 FROM sync_moved_entries mv WHERE mv.playlist_id=e.collection_id AND mv.occurrence_id=e.occurrence_id AND mv.old_pos=json_extract(s.fp,'$.pos')) THEN NULL ELSE json_extract(s.fp,'$.pos') END,l.metadata,r.favorite,r.disposition,r.manual_metadata
                      FROM playlist_ordered_entries e
                      JOIN catalog_listings l ON l.id=e.listing_id
                      JOIN recordings r ON r.id=l.recording_id
@@ -8546,6 +8561,55 @@ mod tests {
             .unwrap()
             .unwrap();
         assert_eq!(saved["track"]["title"], track("a").title);
+    }
+
+    #[test]
+    fn a_move_never_revives_a_concurrently_deleted_entry() {
+        let ids = ["A", "B", "C"];
+        for from in 0..3 {
+            for to in (0..3).filter(|to| *to != from) {
+                for gone in (0..3).filter(|gone| *gone != from) {
+                    for move_last in [false, true] {
+                        let (_da, a) = open();
+                        let (_db, b) = open();
+                        let pid = playlist_with(&a, &ids);
+                        settle(&a, &b);
+                        let remove = || {
+                            let entry = b.list_playlist_occurrences(&pid).unwrap()[gone]
+                                .occurrence_id
+                                .clone();
+                            b.remove_playlist_occurrences(&pid, &[entry]).unwrap();
+                            b.sync_collect().unwrap();
+                        };
+                        let shift = || {
+                            a.move_playlist_occurrence(&pid, from, to).unwrap();
+                            assert_eq!(a.sync_collect().unwrap(), 1);
+                        };
+                        if move_last {
+                            remove();
+                            shift();
+                        } else {
+                            shift();
+                            remove();
+                        }
+                        settle(&a, &b);
+                        let mut expected = ids.to_vec();
+                        let moved = expected.remove(from);
+                        expected.insert(to, moved);
+                        expected.retain(|id| *id != ids[gone]);
+                        let expected: Vec<_> =
+                            expected.iter().map(|id| format!("fixture:{id}")).collect();
+                        for store in [&a, &b] {
+                            assert_eq!(
+                                entry_titles(store, &pid),
+                                expected,
+                                "{from}->{to} without {gone}, move last {move_last}"
+                            );
+                        }
+                    }
+                }
+            }
+        }
     }
 
     fn warm_playlist_entry_collection(store: &Store) -> PlaylistEntryStamp {
