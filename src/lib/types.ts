@@ -205,6 +205,8 @@ export interface LiveKeyEstimate {
 }
 export interface LivePlaybackEstimates {
   beatGrid?: import("./stream-grid").StreamGridAnalysis["beatGrid"];
+  /** The detection mode `beatGrid` is final for; absent while a better one is on its way. */
+  beatGridFor?: "off" | "light" | "balanced" | "accurate";
   beatSilent?: boolean;
   bpm?: LiveBpmEstimate | null;
   key?: LiveKeyEstimate | null;

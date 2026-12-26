@@ -1761,7 +1761,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
   type AheadPreview = Pick<WholeTrackAnalysisDto, "beatGrid"> & { bins: WaveformSnapshot["bins"]; complete: boolean };
   let aheadPreview = $state.raw<{ owner: string; data: AheadPreview } | null>(null);
   const currentAhead = $derived.by(() => aheadPreview?.owner === cachedStreamAnalysisCurrentOwnerKey ? aheadPreview.data : null);
-  let localModel = $state.raw<{ owner: string; grid: NonNullable<LivePlaybackEstimates["beatGrid"]> } | null>(null);
+  let localModel = $state.raw<{ owner: string; grid: NonNullable<LivePlaybackEstimates["beatGrid"]>; finalFor: LivePlaybackEstimates["beatGridFor"] } | null>(null);
   let browserBeats = $state.raw<{ key: string; data: BeatReply } | null>(null);
   const servedBeats = $derived.by(() => browserBeats && browserBeats.key === browserBeatKey ? browserBeats.data : null);
   const selectedModel = $derived.by(() => {
@@ -3215,7 +3215,11 @@ import { radioMarking } from "./lib/radio-marking.svelte";
     (npGridMode || npBeatPulse !== "off" || npBeatRing !== "off" || npArtworkStyle === "record" && (npSpinSpeed === "bars2" || npSpinSpeed === "bar" || npSpinSpeed === "beat"))
     // A guest has no saved BPM: Track info of the playing song asks for it.
     || capabilities().guest === true && showPlayingInfo && (!infoTrack || infoTrack.id === playingTrack?.id)));
-  const beatDemand = $derived(beatView && (!npBeatGrid.origin || beatModel && !selectedModel));
+  /** A file's beats came from the shorter context (version 2), and the engine has not said that Accurate gets no more here. */
+  const localBeatsUpgrade = $derived.by(() => beatDetectionMode === "accurate" && selectedModel?.version === 2
+    && nativeSnapshot?.quality?.sourceKind === "localAsset" && !playingTrack?.playbackRange
+    && !(localModel?.owner === cachedStreamAnalysisCurrentOwnerKey && localModel.finalFor === "accurate"));
+  const beatDemand = $derived(beatView && (!npBeatGrid.origin || beatModel && !selectedModel || localBeatsUpgrade));
   const liveAnalysisWanted = $derived.by(() => settings.liveBpmEnabled === true || settings.liveKeyEnabled === true || beatDemand);
   const liveBpmCanPoll = $derived(liveAnalysisWanted && nativeSnapshot?.engine === "native" && nativeSnapshot.status === "playing" && !paused && Boolean(liveBpmTrackId));
   /** The locked tempo the beat views may follow; none while beat detection is off. */
@@ -3433,7 +3437,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
         const validBpm = isCurrentLiveBpmEstimate(bpm, latestOwner) ? bpm : null;
         const validKey = isCurrentLiveKeyEstimate(key, latestOwner) ? key : null;
         liveBpmReceivedAt = performance.now();
-        if (beats && estimates?.beatGrid) localModel = { owner: cachedStreamAnalysisCurrentOwnerKey, grid: estimates.beatGrid };
+        if (beats && estimates?.beatGrid) localModel = { owner: cachedStreamAnalysisCurrentOwnerKey, grid: estimates.beatGrid, finalFor: estimates.beatGridFor };
         if (beats && estimates?.beatSilent) {
           npTempoLock.reset(); npLocked = null; npLockBase = null; liveBpmEstimate = null;
         } else feedTempoLock(validBpm);

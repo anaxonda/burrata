@@ -13654,6 +13654,31 @@ describe("native playback frontend", () => {
       expect(sent("set_output_delay")).toEqual([]);
     });
 
+    it("asks for better beats of a local file after switching to Accurate, until the engine has none", async () => {
+      localStorage.setItem("burrata.np-beat-pulse.v1", "subtle");
+      onTestFinished(() => localStorage.removeItem("burrata.np-beat-pulse.v1"));
+      const beatGrid = (version: number) => ({ method: "beat-this-small0", version, firstBeatMs: 0, beatsPerBar: 4, downbeatOffsetMs: null, downbeatConfidence: 0, beatCount: 400, sections: [{ startMs: 0, bpm: 120 }], beatDeltasMs: Array(399).fill(500) });
+      const local: Track = { ...savedTrack, assetId: "asset-1", durationSeconds: 240 };
+      let answer: Record<string, unknown> = { beatGrid: beatGrid(2), beatGridFor: "balanced", bpm: null, key: null };
+      const snapshot = await openTiming(local, 200, command => command === "get_live_playback_estimates" ? answer : undefined);
+      emitNative({ ...snapshot, revision: ++revision, quality: { sourceKind: "localAsset", assetId: "asset-1" } });
+      const polls = () => sent("get_live_playback_estimates").filter(args => args.beats === true).length;
+      await waitFor(() => expect(polls()).toBeGreaterThan(0)); await settle();
+      const start = polls();
+      await waitFor(() => expect(polls()).toBeGreaterThan(start), { timeout: 8000 });
+      // A better grid is being made: the old one comes without a mode.
+      answer = { beatGrid: beatGrid(2), bpm: null, key: null };
+      const pending = polls();
+      await waitFor(() => expect(polls()).toBeGreaterThan(pending + 1), { timeout: 10_000 });
+      // No room for more context here: the same beats are final, and the asking ends.
+      answer = { beatGrid: beatGrid(2), beatGridFor: "accurate", bpm: null, key: null };
+      const last = polls();
+      await waitFor(() => expect(polls()).toBeGreaterThan(last), { timeout: 8000 }); await settle();
+      const done = polls();
+      await new Promise(resolve => setTimeout(resolve, 4000));
+      expect(polls()).toBe(done);
+    }, 40_000);
+
     it("measures the delay with steady clicks and pauses only for those", async () => {
       let ended: (() => void) | undefined;
       const node = () => ({ frequency: { value: 0 }, gain: { setValueAtTime() {}, exponentialRampToValueAtTime() {} }, connect() {}, start() {}, stop() {}, set onended(f: () => void) { ended = f; } });
