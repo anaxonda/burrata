@@ -20,8 +20,8 @@ use axum::{
     Json, Router,
 };
 use burrata_service::{
-    catalog, envelope, envelope::ToolCall, events::EventBus, events_http, CommandError, ErrorCode,
-    Principal, Request,
+    catalog, envelope, envelope::ToolCall, events::EventBus, events_http,
+    tracks::strip_host_track_state, CommandError, ErrorCode, Principal, Request,
 };
 use serde_json::{json, Value};
 use std::sync::Arc;
@@ -1302,45 +1302,6 @@ fn remove_keys(value: &mut Value, keys: &[&str]) {
 
 /// Whatever a tool returned: no guest reply says where the host keeps a song, whether the host has
 /// it, or what the host thinks of it.
-fn strip_host_track_state(value: &mut Value) {
-    match value {
-        Value::Object(object) => {
-            object.remove("localPath");
-            object.remove("accountId");
-            // An imported playlist link is the host's own address and may hold a password or key.
-            let imported = object
-                .get_mut("provenance")
-                .and_then(Value::as_object_mut)
-                .is_some_and(|provenance| provenance.remove("playlistEntry").is_some());
-            if imported {
-                object.insert("sourceUrl".into(), json!(""));
-            }
-            for (key, field) in object.iter_mut() {
-                match key.as_str() {
-                    "assetId" | "disposition" | "dateAdded" => *field = Value::Null,
-                    "favorite" if field.is_boolean() => *field = json!(false),
-                    "localAvailability" if field.is_string() => *field = json!("none"),
-                    _ => strip_host_track_state(field),
-                }
-            }
-        }
-        Value::Array(items) => items.iter_mut().for_each(strip_host_track_state),
-        Value::String(text) if url_has_sign_in(text) => text.clear(),
-        _ => {}
-    }
-}
-
-/// `https://name:password@host/…`
-fn url_has_sign_in(text: &str) -> bool {
-    text.split_once("://").is_some_and(|(scheme, rest)| {
-        matches!(scheme, "http" | "https")
-            && rest
-                .split(['/', '?', '#'])
-                .next()
-                .is_some_and(|host| host.contains('@'))
-    })
-}
-
 /// Top-level fields of a guest's track page. What else the host's page reports (which sorts
 /// have data, for one) describes the host's library.
 fn project_guest_page_fields(tool: &str, result: &mut Value) {
@@ -1607,6 +1568,19 @@ pub async fn call_response(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_local_song_reaches_a_guest_without_its_path_or_its_origin() {
+        let mut reply = serde_json::json!({"queue":[{
+            "id":"local:hash","provider":"local","providerId":"/music/private/a.flac",
+            "provenance":{"acquisition":{"source":{"username":"peer","filename":"a.flac"}},
+                          "unverifiedPlaylistPath":"../private/a.flac"}
+        },{"id":"youtube:abcdefghijk","provider":"youtube","providerId":"abcdefghijk"}]});
+        super::strip_host_track_state(&mut reply);
+        assert_eq!(reply["queue"][0]["providerId"], "");
+        assert_eq!(reply["queue"][0]["provenance"], serde_json::json!({}));
+        assert_eq!(reply["queue"][1]["providerId"], "abcdefghijk");
+    }
+
     #[test]
     fn no_guest_reply_carries_what_the_host_has_or_thinks_of_a_song() {
         let mut reply = serde_json::json!({"accountId":"host","pages":[{"results":[{"track":{

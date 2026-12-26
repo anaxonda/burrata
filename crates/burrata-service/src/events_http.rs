@@ -100,10 +100,13 @@ impl EventScope {
         let playback = json["name"]
             .as_str()
             .is_some_and(|name| name.starts_with("native-playback-"));
-        if let (true, Some(fields)) = (playback, self.playback_fields) {
-            if let Some(payload) = json.get_mut("payload").and_then(|p| p.as_object_mut()) {
-                payload.retain(|key, _| fields.contains(&key.as_str()));
+        if let (true, Some(payload)) = (playback, json.get_mut("payload")) {
+            if let (Some(fields), Some(object)) = (self.playback_fields, payload.as_object_mut()) {
+                object.retain(|key, _| fields.contains(&key.as_str()));
             }
+            // The rows inside are cleaned as a call's are.
+            crate::tracks::strip_file_fields(payload);
+            crate::tracks::strip_host_track_state(payload);
         }
         json
     }
@@ -584,6 +587,42 @@ mod tests {
         bus.emit_json("allowed-event", json!({"n": 1}));
         let seen = read_until(&mut stream, "allowed-event").await;
         assert!(!seen.contains("host-only"), "{seen}");
+    }
+
+    #[test]
+    fn a_scoped_client_gets_song_rows_cleaned_as_a_call_gives_them() {
+        let scope = EventScope {
+            playback_fields: Some(&["status", "queue", "track"]),
+            allow: Arc::new(|_| true),
+            poll: None,
+            ended: json!({}),
+        };
+        let row = json!({"id":"local:hash","provider":"local","providerId":"/private/a.flac",
+            "sourceUrl":"https://a.test/x?key=s","favorite":true,"assetId":"a1",
+            "disposition":"accepted","dateAdded":"2026-01-01","localAvailability":"owned",
+            "provenance":{"playlistEntry":"/private/a.flac",
+                "acquisition":{"source":{"username":"peer"}}}});
+        let wire = scope.narrow(synthetic(
+            "native-playback-state",
+            json!({"status":"playing","track":row,"queue":[row],"radioHistory":["x"]}),
+        ));
+        let text = wire.to_string();
+        for secret in [
+            "/private",
+            "key=s",
+            "peer",
+            "a1",
+            "accepted",
+            "2026-01-01",
+            "radioHistory",
+        ] {
+            assert!(!text.contains(secret), "{secret}: {text}");
+        }
+        let mut reply = wire["payload"].clone();
+        crate::tracks::strip_host_track_state(&mut reply);
+        assert_eq!(reply, wire["payload"]);
+        assert_eq!(wire["payload"]["queue"][0]["id"], "local:hash");
+        assert_eq!(wire["payload"]["queue"][0]["favorite"], false);
     }
 
     #[tokio::test]

@@ -130,6 +130,56 @@ pub fn strip_file_fields(value: &mut Value) {
     }
 }
 
+/// What a guest never learns from a song row, in a call's reply or an event: where the host
+/// keeps it, where it came from and what the host thinks of it.
+pub fn strip_host_track_state(value: &mut Value) {
+    match value {
+        Value::Object(object) => {
+            object.remove("localPath");
+            object.remove("accountId");
+            // A local file's provider id is its path on the host.
+            if object.get("provider").and_then(Value::as_str) == Some("local")
+                && object.contains_key("providerId")
+            {
+                object.insert("providerId".into(), json!(""));
+            }
+            // An imported playlist link is the host's own address and may hold a password or key.
+            let mut imported = false;
+            if let Some(provenance) = object.get_mut("provenance").and_then(Value::as_object_mut) {
+                imported = provenance.remove("playlistEntry").is_some();
+                // Names another computer's user and file.
+                provenance.remove("acquisition");
+                provenance.remove("unverifiedPlaylistPath");
+            }
+            if imported {
+                object.insert("sourceUrl".into(), json!(""));
+            }
+            for (key, field) in object.iter_mut() {
+                match key.as_str() {
+                    "assetId" | "disposition" | "dateAdded" => *field = Value::Null,
+                    "favorite" if field.is_boolean() => *field = json!(false),
+                    "localAvailability" if field.is_string() => *field = json!("none"),
+                    _ => strip_host_track_state(field),
+                }
+            }
+        }
+        Value::Array(items) => items.iter_mut().for_each(strip_host_track_state),
+        Value::String(text) if url_has_sign_in(text) => text.clear(),
+        _ => {}
+    }
+}
+
+/// `https://name:password@host/…`
+fn url_has_sign_in(text: &str) -> bool {
+    text.split_once("://").is_some_and(|(scheme, rest)| {
+        matches!(scheme, "http" | "https")
+            && rest
+                .split(['/', '?', '#'])
+                .next()
+                .is_some_and(|host| host.contains('@'))
+    })
+}
+
 pub fn is_local_resource_url(value: &str) -> bool {
     url::Url::parse(value)
         .ok()
