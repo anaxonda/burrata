@@ -50,16 +50,40 @@ interface StreamInfo {
   mimeType: string | null;
 }
 
+/**
+ * One use of a slot by one queue entry. Everything that answers later (signing, probing, retries,
+ * `play()`) keeps the claim it started with and may only act while `owns(claim)` holds.
+ * `release()` is the one place that ends a claim, and every new generation releases the current slot.
+ */
+interface Claim {
+  slot: Slot;
+  entryId: string;
+  /** Aborted when the claim ends, to cancel requests made for it. */
+  abort: AbortController;
+}
+
 interface Slot {
+  claim: Claim | null;
   /** The stream format asked for this song (`safari` or `safari-opus`). */
   format?: string;
   audio: HTMLAudioElement;
   entryId: string | null;
   baseUrl: string;
+  /** When `baseUrl` stops working. */
+  expiresAt: number;
   info: StreamInfo | null;
   /** Seconds the stream starts at (transcodes restarted with `?start=`). */
   offset: number;
-  loading: Promise<boolean> | null;
+  /** Where to start, until the element can be told: the last seek wins. */
+  startAt: number | null;
+}
+
+/** The server refused the stream; the status says whether another song would fare better. */
+class StreamRefusal extends Error {
+  constructor(readonly status: number) {
+    super(status === 503 ? HOST_BUSY_TEXT
+      : status === 404 ? "This track has no playable source." : `The server could not stream this track (HTTP ${status}).`);
+  }
 }
 
 const SIGN_REFRESH_MARGIN_MS = 5 * 60_000;
@@ -69,6 +93,8 @@ const SESSION_POSITION_INTERVAL_MS = 5_000;
 /** The server runs few conversions at once: a play that finds none free waits this often, then says so. */
 export const BUSY_RETRY_MS = 2_000;
 const BUSY_RETRIES = 4;
+/** How long to wait for a server to say why a stream failed. */
+export const STATUS_TIMEOUT_MS = 10_000;
 /** This many tracks failing in a row stops the queue instead of racing through it. */
 const MAX_CONSECUTIVE_FAILURES = 3;
 export const HOST_BUSY_TEXT = "The host is busy. Try again in a moment.";
@@ -156,6 +182,8 @@ export class WebPlaybackBackend implements PlaybackBackend {
   private plannedNext: string | null = null;
   private busyRetries = 0;
   private recovering = "";
+  /** The entry whose link was renewed after an error: a second refusal in a row is a real one. */
+  private renewedEntry: string | null = null;
   private consecutiveFailures = 0;
   /** Songs whose unconverted Opus did not start: they are asked for as AAC. */
   private readonly needsAac = new Set<string>();
@@ -291,11 +319,9 @@ export class WebPlaybackBackend implements PlaybackBackend {
     if (!play) {
       // Restore paused without preparing audio: resolving a provider here would block startup (and
       // could skip through the queue). The resume path loads the unloaded slot on demand.
-      this.release(this.current);
-      this.release(this.standby);
+      this.stopAudio();
       const entryId = this.entryIds[this.index];
       this.played.add(entryId);
-      this.generation++;
       this.seekSerial = 0;
       this.naturalQueueEnd = false;
       this.message = "";
@@ -401,6 +427,9 @@ export class WebPlaybackBackend implements PlaybackBackend {
         this.resetOrder();
         if (!this.queue.length) {
           this.index = -1;
+          this.stopAudio();
+          this.status = "idle";
+          this.paused = true;
           this.publish();
           return;
         }
@@ -413,7 +442,7 @@ export class WebPlaybackBackend implements PlaybackBackend {
   dispose(): void {
     this.disposed = true;
     this.stopRadioPoll?.();
-    for (const slot of [this.current, this.standby]) this.release(slot);
+    this.stopAudio();
     this.listeners.clear();
     const session = this.mediaSession();
     if (session) {
@@ -427,6 +456,7 @@ export class WebPlaybackBackend implements PlaybackBackend {
   // ------------------------------------------------------------ state helpers
 
   private position(): number {
+    if (this.current.startAt !== null) return this.current.startAt;
     const audio = this.current.audio;
     const raw = this.current.entryId && Number.isFinite(audio.currentTime) ? this.current.offset + audio.currentTime : this.lastPosition;
     return Math.max(0, raw);
@@ -658,13 +688,19 @@ export class WebPlaybackBackend implements PlaybackBackend {
   private makeSlot(): Slot {
     const audio = this.deps.createAudio?.() ?? new Audio();
     audio.preload = "auto";
-    const slot: Slot = { audio, entryId: null, baseUrl: "", info: null, offset: 0, loading: null };
-    audio.addEventListener("timeupdate", () => { if (slot === this.current) this.onTimeUpdate(); });
+    const slot: Slot = { audio, claim: null, entryId: null, baseUrl: "", expiresAt: 0, info: null, offset: 0, startAt: null };
+    audio.addEventListener("loadedmetadata", () => {
+      if (slot.startAt === null || !audio.src) return;
+      audio.currentTime = slot.startAt;
+      slot.startAt = null;
+    });
+    audio.addEventListener("timeupdate", () => { if (slot === this.current && slot.entryId) this.onTimeUpdate(); });
     audio.addEventListener("ended", () => { if (slot === this.current && slot.entryId) void this.onEnded(); });
     audio.addEventListener("waiting", () => { if (slot === this.current && slot.entryId && !this.paused) this.setStatus("buffering"); });
     audio.addEventListener("playing", () => {
-      if (slot !== this.current || !slot.entryId) return;
+      if (slot !== this.current || !slot.entryId || audio.paused) return;
       this.consecutiveFailures = 0;
+      this.renewedEntry = null;
       this.paused = false;
       this.setStatus("playing");
       if (this.busyRetries) { this.busyRetries = 0; this.planNext(); }
@@ -684,12 +720,35 @@ export class WebPlaybackBackend implements PlaybackBackend {
     this.publish(false);
   }
 
+  /** Hand the slot to `entryId`, ending whatever used it before. */
+  private claim(slot: Slot, entryId: string): Claim {
+    this.release(slot);
+    slot.entryId = entryId;
+    return (slot.claim = { slot, entryId, abort: new AbortController() });
+  }
+
+  private owns(claim: Claim | null): claim is Claim {
+    return !this.disposed && claim !== null && claim.slot.claim === claim;
+  }
+
+  /** Still being signed or probed: the element has nothing to play yet. */
+  private preparing(slot: Slot): boolean {
+    return slot.claim !== null && !slot.audio.src;
+  }
+
+  private linkExpired(slot: Slot): boolean {
+    return slot.claim !== null && Boolean(slot.audio.src) && slot.expiresAt <= this.now();
+  }
+
   private release(slot: Slot): void {
+    slot.claim?.abort.abort();
+    slot.claim = null;
     slot.entryId = null;
     slot.info = null;
-    slot.loading = null;
     slot.baseUrl = "";
+    slot.expiresAt = 0;
     slot.offset = 0;
+    slot.startAt = null;
     try {
       slot.audio.pause();
       slot.audio.removeAttribute("src");
@@ -697,12 +756,14 @@ export class WebPlaybackBackend implements PlaybackBackend {
     } catch { /* detached element */ }
   }
 
+  /** End playback and everything still loading for it. */
   private stopAudio(): void {
+    this.generation++;
     this.release(this.current);
     this.release(this.standby);
   }
 
-  private async urlsFor(track: Track): Promise<SignedStream> {
+  private async urlsFor(track: Track): Promise<SignedStream & { expiresAt: number }> {
     const cached = this.signed.get(track.id);
     if (cached && cached.expiresAt - this.now() > SIGN_REFRESH_MARGIN_MS) return cached;
     const format = this.formatFor(track.id);
@@ -734,16 +795,9 @@ export class WebPlaybackBackend implements PlaybackBackend {
     return `${base}${base.includes("?") ? "&" : "?"}${extra.join("&")}`;
   }
 
-  private refusalMessage(status: number): string {
-    if (status === 503) return HOST_BUSY_TEXT;
-    return status === 404 ? "This track has no playable source." : `The server could not stream this track (HTTP ${status}).`;
-  }
-
-  private async probe(base: string, format?: string): Promise<StreamInfo> {
-    const response = await this.fetchImpl(this.streamUrl(base, 0, format), { method: "HEAD" });
-    if (!response.ok) {
-      throw new Error(this.refusalMessage(response.status));
-    }
+  private async probe(base: string, format: string | undefined, signal: AbortSignal): Promise<StreamInfo> {
+    const response = await this.fetchImpl(this.streamUrl(base, 0, format), { method: "HEAD", signal });
+    if (!response.ok) throw new StreamRefusal(response.status);
     const duration = Number(response.headers.get("x-burrata-duration"));
     return {
       analysisSourceId: response.headers.get("x-burrata-analysis-id") ?? undefined,
@@ -753,110 +807,124 @@ export class WebPlaybackBackend implements PlaybackBackend {
     };
   }
 
-  /** Resolve a slot for `entryId`: signed URL, then a HEAD for range support and duration. */
-  private prepare(slot: Slot, index: number): Promise<boolean> {
-    const entryId = this.entryIds[index];
-    const track = this.queue[index];
-    slot.entryId = entryId;
-    slot.info = null;
-    slot.offset = 0;
-    const loading = (async () => {
-      try {
-        slot.format = this.formatFor(track.id);
-        let urls = await this.urlsFor(track);
-        if (slot.entryId !== entryId) return false;
-        for (let tries = 0; urls.probeError?.status === 503 && tries < BUSY_RETRIES; tries++) {
-          await new Promise((resolve) => setTimeout(resolve, BUSY_RETRY_MS));
-          if (slot.entryId !== entryId || this.disposed) return false;
-          urls = await this.urlsFor(track);
-          if (slot.entryId !== entryId) return false;
-        }
-        if (urls.probeError) throw new Error(this.refusalMessage(urls.probeError.status));
-        slot.baseUrl = urls.url;
-        slot.info = urls.info
-          ? { beatKey: urls.info.beatKey, analysisSourceId: urls.info.analysisSourceId, transcoded: urls.info.transcoded, duration: urls.info.duration, mimeType: urls.info.mimeType }
-          : await this.probe(urls.url, slot.format);
-        return slot.entryId === entryId;
-      } catch (failure) {
-        if (slot.entryId === entryId) slot.loading = null;
-        throw failure;
-      }
-    })();
-    slot.loading = loading;
-    return loading;
+  /** Resolve the claimed slot: signed URL, then a HEAD for range support and duration. False when the claim ended. */
+  private async prepare(claim: Claim, track: Track): Promise<boolean> {
+    const { slot } = claim;
+    slot.format = this.formatFor(track.id);
+    let urls = await this.urlsFor(track);
+    for (let tries = 0; this.owns(claim) && urls.probeError?.status === 503 && tries < BUSY_RETRIES; tries++) {
+      await new Promise((resolve) => setTimeout(resolve, BUSY_RETRY_MS));
+      if (!this.owns(claim)) return false;
+      urls = await this.urlsFor(track);
+    }
+    if (!this.owns(claim)) return false;
+    if (urls.probeError) throw new StreamRefusal(urls.probeError.status);
+    const info = urls.info
+      ? { beatKey: urls.info.beatKey, analysisSourceId: urls.info.analysisSourceId, transcoded: urls.info.transcoded, duration: urls.info.duration, mimeType: urls.info.mimeType }
+      : await this.probe(urls.url, slot.format, claim.abort.signal);
+    if (!this.owns(claim)) return false;
+    slot.baseUrl = urls.url;
+    slot.expiresAt = urls.expiresAt;
+    slot.info = info;
+    return true;
   }
 
   private async preloadNext(): Promise<void> {
     // A preload would compete for the conversion the current track is waiting for.
     if (this.disposed || this.busyRetries) return;
     const planned = this.plannedNext;
-    if (!planned || planned === this.entryIds[this.index] || this.standby.entryId === planned) return;
+    if (!planned || planned === this.entryIds[this.index]) return;
+    if (this.standby.entryId === planned && !this.linkExpired(this.standby)) return;
     const index = this.entryIds.indexOf(planned);
     if (index < 0) return;
     const slot = this.standby;
+    const claim = this.claim(slot, planned);
     try {
-      if (!(await this.prepare(slot, index)) || slot.entryId !== planned) return;
+      if (!(await this.prepare(claim, this.queue[index]))) return;
       slot.audio.src = this.streamUrl(slot.baseUrl, 0, slot.format);
       slot.audio.load();
     } catch {
       // Preload is best effort: the handover loads it again and reports then.
-      if (slot.entryId === planned) this.release(slot);
+      if (this.owns(claim)) this.release(slot);
     }
   }
 
-  private async load(index: number, options: { position: number; autoplay: boolean; remember?: boolean }): Promise<void> {
+  private async load(index: number, options: { position: number; autoplay: boolean; remember?: boolean; renew?: boolean }): Promise<void> {
     if (index < 0 || index >= this.queue.length) return;
     if (options.remember && this.index >= 0 && this.index !== index) this.history.push(this.entryIds[this.index]);
     this.index = index;
     const entryId = this.entryIds[index];
+    const track = this.queue[index];
+    // Live radio has no past to return to.
+    const position = isStationPlaybackTrack(track) ? 0 : options.position;
     this.played.add(entryId);
+    // A renewed link continues the same play: it is not recorded twice.
+    if (options.renew && this.recordedGeneration === this.generation) this.recordedGeneration++;
     this.generation++;
-    this.seekSerial = 0;
+    if (!options.renew) {
+      this.seekSerial = 0;
+      this.renewedEntry = null;
+    }
     this.naturalQueueEnd = false;
     this.message = "";
     this.busyRetries = 0;
-    this.lastPosition = options.position;
-    this.status = "resolving";
+    this.lastPosition = position;
     this.paused = !options.autoplay;
-    const generation = this.generation;
-    let slot: Slot;
-    if (this.standby.entryId === entryId && this.standby.info && options.position <= 0) {
+    // Loading is only shown (and paused by the play button) when it will lead to sound.
+    this.status = this.paused ? "paused" : "resolving";
+    let claim: Claim;
+    if (this.standby.entryId === entryId && this.standby.claim && this.standby.audio.src && !this.linkExpired(this.standby) && position <= 0) {
       // The preloaded element becomes current: no gap.
+      claim = this.standby.claim;
       [this.current, this.standby] = [this.standby, this.current];
       this.release(this.standby);
-      slot = this.current;
     } else {
-      this.release(this.current);
+      const slot = this.current;
+      claim = this.claim(slot, entryId);
+      slot.startAt = position;
       if (this.standby.entryId === entryId) this.release(this.standby);
-      slot = this.current;
       this.publish();
       try {
-        await this.prepare(slot, index);
+        if (!(await this.prepare(claim, track))) return;
       } catch (failure) {
-        if (generation === this.generation) await this.onFailure(failure instanceof Error ? failure.message : String(failure));
+        if (!this.owns(claim)) return;
+        if ((failure as { status?: number } | null)?.status === 503) {
+          this.onHostBusy(slot);
+          return;
+        }
+        this.lastPosition = this.position();
+        this.release(slot);
+        await this.onFailure(failure instanceof Error ? failure.message : String(failure));
         return;
       }
-      if (generation !== this.generation || this.disposed) return;
-      const start = slot.info?.transcoded ? options.position : 0;
-      slot.offset = start;
-      slot.audio.src = this.streamUrl(slot.baseUrl, start, slot.format);
-      if (!slot.info?.transcoded && options.position > 0) {
-        slot.audio.addEventListener("loadedmetadata", () => { slot.audio.currentTime = options.position; }, { once: true });
-      }
+      // Seeking may have moved the start while the track was resolving.
+      const start = slot.startAt ?? 0;
+      const restarts = slot.info?.transcoded === true;
+      slot.offset = restarts ? start : 0;
+      slot.startAt = !restarts && start > 0 ? start : null; // applied once the length is known
+      slot.audio.src = this.streamUrl(slot.baseUrl, slot.offset, slot.format);
     }
     this.applyVolume();
     // Pause may have been pressed while the track was resolving.
     this.status = this.paused ? "paused" : "buffering";
     this.publish();
-    if (!this.paused) await this.play(slot, generation);
-    this.planNext();
+    if (!this.paused) await this.play(claim);
+    if (this.owns(claim)) this.planNext();
   }
 
-  private async play(slot: Slot, generation: number): Promise<void> {
+  /** Load the current track again at `position` with a new link. */
+  private async renew(position: number): Promise<void> {
+    const track = this.queue[this.index];
+    if (track) this.signed.delete(track.id);
+    await this.load(this.index, { position, autoplay: !this.paused, renew: true });
+  }
+
+  private async play(claim: Claim): Promise<void> {
+    const { slot } = claim;
     try {
       await slot.audio.play();
     } catch (failure) {
-      if (generation !== this.generation) return;
+      if (!this.owns(claim)) return;
       const blocked = failure instanceof DOMException && failure.name === "NotAllowedError";
       if (blocked) {
         this.paused = true;
@@ -875,13 +943,20 @@ export class WebPlaybackBackend implements PlaybackBackend {
    * started: a server with no free conversion (503) is worth a short wait, not a skipped track.
    */
   private async onAudioError(slot: Slot): Promise<void> {
-    const src = slot.audio.src, entryId = slot.entryId, generation = this.generation;
-    const attempt = `${generation} ${src}`;
+    const src = slot.audio.src, claim = slot.claim;
+    if (!this.owns(claim)) return;
+    const attempt = `${this.generation} ${src}`;
     // The element's error event and the rejected play() report the same failure.
     if (this.recovering === attempt) return;
     this.recovering = attempt;
-    const stale = () => this.disposed || generation !== this.generation || slot !== this.current || slot.entryId !== entryId || slot.audio.src !== src;
+    const stale = () => !this.owns(claim) || slot.audio.src !== src;
+    const renewable = this.renewedEntry !== claim.entryId;
     try {
+      if (renewable && this.linkExpired(slot)) {
+        this.renewedEntry = claim.entryId;
+        await this.renew(this.position());
+        return;
+      }
       // canPlayType can promise too much: ask once for this song as AAC before counting a failure.
       const track = this.queue[this.index];
       if (track && slot.format === "safari-opus" && !(slot.audio.currentTime > 0) && /webm|ogg/.test(slot.info?.mimeType ?? "")) {
@@ -892,44 +967,60 @@ export class WebPlaybackBackend implements PlaybackBackend {
       }
       // Safari's converted files are ranged (not `transcoded`) but can meet a busy server too.
       const converts = slot.info?.transcoded || this.deps.preferAac;
-      const status = converts && !(slot.audio.currentTime > 0) ? await this.streamStatus(src) : 0;
+      const status = converts && !(slot.audio.currentTime > 0) ? await this.streamStatus(src, claim.abort.signal) : 0;
       if (stale()) return;
+      if (status === 403 && renewable) {
+        this.renewedEntry = claim.entryId;
+        await this.renew(this.position());
+        return;
+      }
       const busy = status === 503;
-      // A conversion may have come free between the failure and the question: one more try.
-      if (busy ? this.busyRetries < BUSY_RETRIES : status === 200 && !this.busyRetries) {
+      // A conversion may have come free between the failure and the question, or the server gave no answer: one more try.
+      if (busy ? this.busyRetries < BUSY_RETRIES : (status === 200 || status === "timeout") && !this.busyRetries) {
         this.busyRetries++;
         if (!this.paused) this.setStatus("buffering");
         await new Promise((resolve) => setTimeout(resolve, BUSY_RETRY_MS));
         if (stale()) return;
         this.recovering = "";
         slot.audio.src = src;
-        if (!this.paused) await this.play(slot, generation);
+        if (!this.paused) await this.play(claim);
         return;
       }
       if (!busy) {
         await this.onFailure("The audio could not be played.");
         return;
       }
-      // Every other track would meet the same server: stay here, and ask afresh on the next play.
-      this.lastPosition = this.position();
-      this.release(slot);
-      this.message = HOST_BUSY_TEXT;
-      this.paused = true;
-      this.status = "failed";
-      this.publish();
+      this.onHostBusy(slot);
     } finally {
       if (this.recovering === attempt) this.recovering = "";
     }
   }
 
-  private async streamStatus(url: string): Promise<number> {
+  /** Every other track would meet the same server: stay here, and ask afresh on the next play. */
+  private onHostBusy(slot: Slot): void {
+    this.lastPosition = this.position();
+    this.release(slot);
+    this.message = HOST_BUSY_TEXT;
+    this.paused = true;
+    this.status = "failed";
+    this.publish();
+  }
+
+  /** The HTTP status of a stream, 0 when it cannot be reached; `ended` cancels the question. */
+  private async streamStatus(url: string, ended: AbortSignal): Promise<number | "timeout"> {
     const abort = new AbortController();
+    const cancel = () => abort.abort();
+    let late = false;
+    const timer = setTimeout(() => { late = true; cancel(); }, STATUS_TIMEOUT_MS);
+    ended.addEventListener("abort", cancel);
     try {
       return (await this.fetchImpl(url, { signal: abort.signal })).status;
     } catch {
-      return 0;
+      return late ? "timeout" : 0;
     } finally {
-      abort.abort(); // only the status matters
+      clearTimeout(timer);
+      ended.removeEventListener("abort", cancel);
+      cancel(); // only the status matters
     }
   }
 
@@ -990,8 +1081,11 @@ export class WebPlaybackBackend implements PlaybackBackend {
       return;
     }
     if (next === this.index) {
-      await this.seek(0);
-      if (this.paused) await this.resume();
+      // Decided before waiting: a pause pressed meanwhile stays a pause.
+      const start = this.paused;
+      const seeking = this.seek(0);
+      if (start) await this.resume();
+      await seeking;
       return;
     }
     this.history.push(this.entryIds[this.index]);
@@ -1017,7 +1111,7 @@ export class WebPlaybackBackend implements PlaybackBackend {
   private pause(): void {
     this.current.audio.pause();
     this.paused = true;
-    if (this.status === "playing" || this.status === "buffering") this.status = "paused";
+    if (this.status === "playing" || this.status === "buffering" || this.status === "resolving") this.status = "paused";
     this.lastPosition = this.position();
     this.publish();
   }
@@ -1025,20 +1119,31 @@ export class WebPlaybackBackend implements PlaybackBackend {
   private async resume(): Promise<void> {
     if (this.index < 0) return;
     const slot = this.current;
-    if (!slot.entryId || !slot.audio.src || this.status === "failed") {
+    if (this.preparing(slot)) {
+      // Paused while resolving: the load under way plays when it is ready.
+      this.paused = false;
+      this.message = "";
+      this.status = "resolving";
+      this.publish();
+      return;
+    }
+    if (!slot.claim || !slot.audio.src || this.status === "failed") {
       // Restored, ended or failed: load the current track at the saved position.
       await this.load(this.index, { position: this.status === "ended" ? 0 : this.lastPosition, autoplay: true });
       return;
     }
     this.paused = false;
+    if (this.linkExpired(slot)) {
+      await this.renew(this.status === "ended" ? 0 : this.position());
+      return;
+    }
     this.message = "";
     this.status = slot.audio.readyState >= 3 ? "playing" : "buffering";
     this.publish();
-    await this.play(slot, this.generation);
+    await this.play(slot.claim);
   }
 
   private stop(): void {
-    this.generation++; // a track still resolving must not start afterwards
     this.stopAudio();
     this.paused = true;
     this.status = "idle";
@@ -1052,23 +1157,28 @@ export class WebPlaybackBackend implements PlaybackBackend {
     const target = Math.max(0, duration > 0 ? Math.min(position, Math.max(0, duration - 0.05)) : position);
     const slot = this.current;
     this.seekSerial++;
-    if (!slot.entryId || !slot.audio.src) {
-      this.lastPosition = target;
+    this.lastPosition = target;
+    if (!slot.claim || this.preparing(slot)) {
+      if (slot.claim) slot.startAt = target;
       this.publish();
+      return;
+    }
+    if (this.linkExpired(slot)) {
+      await this.renew(target);
       return;
     }
     if (slot.info?.transcoded) {
       // No byte ranges on a transcode: restart the stream at the new offset.
       slot.offset = target;
       slot.audio.src = this.streamUrl(slot.baseUrl, target, slot.format);
-      this.lastPosition = target;
       if (!this.paused) {
         this.status = "buffering";
-        await this.play(slot, this.generation);
+        await this.play(slot.claim);
       }
+    } else if (slot.startAt !== null || slot.audio.readyState < 1) {
+      slot.startAt = target; // the length is not known yet: the metadata listener applies it
     } else {
       slot.audio.currentTime = target;
-      this.lastPosition = target;
     }
     this.publish();
   }
