@@ -127,6 +127,10 @@ fn normalise(value: &mut Value) {
                     map.insert(key.into(), json!("<generated>"));
                 }
             }
+            // A time in seconds, counted from when each side was asked.
+            if map.get("nextCheck").is_some_and(Value::is_number) {
+                map.insert("nextCheck".into(), json!("<time>"));
+            }
             map.values_mut().for_each(normalise);
         }
         Value::Array(items) => items.iter_mut().for_each(normalise),
