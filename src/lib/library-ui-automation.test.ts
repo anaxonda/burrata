@@ -53,6 +53,10 @@ describe("settings-search automation targets", () => {
   it("hides layout-specific settings on a phone and indexes the Now Playing display controls", () => {
     expect(findSettings("compact playback bar", false, false)).toContainEqual(expect.objectContaining({ target: "compact-playback-setting" }));
     expect(findSettings("compact playback bar", false, true)).toHaveLength(0);
+    for (const appOnly of ["dj xml", "enrich playlist tracks", "browser companion", "assistant permissions"]) {
+      expect(findSettings(appOnly, true)).toHaveLength(1);
+      expect(findSettings(appOnly, true, false, true, false)).toHaveLength(0);
+    }
     expect(findSettings("artwork background", false, true)).toContainEqual(expect.objectContaining({ target: "np-background-setting" }));
     expect(findSettings("hide controls", false, true)).toContainEqual(expect.objectContaining({ target: "np-hide-controls-setting" }));
     expect(findSettings("side by side", false, true)).toHaveLength(0);

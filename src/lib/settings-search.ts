@@ -24,6 +24,8 @@ type Setting = {
   wideOnly?: boolean;
   /** Only drawn where the native engine plays (not for guests or the browser player). */
   nativeOnly?: boolean;
+  /** Only drawn in the desktop app itself: a server cannot do it for a browser or the phone app. */
+  appOnly?: boolean;
 };
 
 const settings: Setting[] = [
@@ -70,9 +72,9 @@ const settings: Setting[] = [
   { category: "library", label: "Group editions when a source doesn't specify the release type", target: "group-unspecified-release-types-setting", keywords: "discography album ep single unknown unspecified merge editions grouping" },
   { category: "library", label: "Show catalog provider filter", target: "library-catalog-filter-setting", keywords: "advanced artists albums catalog source spotify musicbrainz discogs" },
   { category: "library", label: "Playlist shortcuts", target: "playlist-shortcuts-settings", keywords: "advanced keyboard keys slots" },
-  { category: "library", label: "DJ XML options", target: "dj-xml-settings", keywords: "advanced itunes rekordbox music folder exports" },
+  { category: "library", label: "DJ XML options", target: "dj-xml-settings", keywords: "advanced itunes rekordbox music folder exports", appOnly: true },
   { category: "library", label: "Listening history copy", target: "history-mirror-settings-title", keywords: "advanced listening history mirror playlist export copies", desktopOnly: true },
-  { category: "library", label: "Enrich playlist tracks", target: "playlist-enrichment-setting", keywords: "advanced playlist enrichment missing details metadata catalog matches fill", desktopOnly: true },
+  { category: "library", label: "Enrich playlist tracks", target: "playlist-enrichment-setting", keywords: "advanced playlist enrichment missing details metadata catalog matches fill", desktopOnly: true, appOnly: true },
   { category: "library", label: "Playlist folders", target: "playlist-folders-title", keywords: "advanced local files m3u path directory" },
   { category: "library", label: "Backup & restore", target: "backup-settings", keywords: "automatic schedule archive import export reset factory settings recovery", desktopOnly: true },
   { category: "downloads", label: "Music folder", target: "music-directory-setting", keywords: "download destination path location directory save" },
@@ -96,9 +98,9 @@ const settings: Setting[] = [
   { category: "connections", label: "AcoustID", target: "acoustid-connection", keywords: "api application key fingerprint recognition" },
   { category: "connections", label: "Keep new keys for this session only", target: "credential-session-setting", keywords: "credentials secure store keyring session" },
   { category: "connections", label: "Other connection options", target: "connections-advanced", keywords: "advanced pairing spotify durations repair diagnostics" },
-  { category: "connections", label: "Browser companion", target: "browser-companion-title", keywords: "extension firefox chrome chromium import charts" },
-  { category: "connections", label: "AI assistants (MCP)", target: "assistant-settings-title", keywords: "mcp assistant command automation" },
-  { category: "connections", label: "Assistant permissions", target: "assistant-permissions-settings", keywords: "mcp assistant automation playback downloads allow" },
+  { category: "connections", label: "Browser companion", target: "browser-companion-title", keywords: "extension firefox chrome chromium import charts", appOnly: true },
+  { category: "connections", label: "AI assistants (MCP)", target: "assistant-settings-title", keywords: "mcp assistant command automation", appOnly: true },
+  { category: "connections", label: "Assistant permissions", target: "assistant-permissions-settings", keywords: "mcp assistant automation playback downloads allow", appOnly: true },
   { category: "advanced", label: "YouTube playback (yt-dlp)", target: "release-setup-title", keywords: "youtube support unavailable denied audio playback diagnostics 403 update nightly" },
   { category: "advanced", label: "Playback reports", target: "playback-diagnostics-settings", keywords: "diagnostics debug export log errors trace" },
   { category: "advanced", label: "Bundled audio tools", target: "tool-setup-title", keywords: "included tools ffmpeg ffprobe yt-dlp ytdlp javascript runtime deno node dependency custom path" },
@@ -108,7 +110,7 @@ function words(value: string): string[] {
   return value.toLowerCase().match(/[\p{L}\p{N}]+/gu) ?? [];
 }
 
-export function findSettings(query: string, desktop: boolean, phone = false, native = true): Setting[] {
+export function findSettings(query: string, desktop: boolean, phone = false, native = true, app = true): Setting[] {
   const terms = words(query);
   if (!terms.length) return [];
 
@@ -117,6 +119,7 @@ export function findSettings(query: string, desktop: boolean, phone = false, nat
     if (setting.desktopOnly && !desktop) continue;
     if (setting.wideOnly && phone) continue;
     if (setting.nativeOnly && !native) continue;
+    if (setting.appOnly && !app) continue;
     const label = words(setting.label);
     const searchable = [...label, ...words(setting.keywords ?? "")];
     const matchesTerms = (tokens: string[]) => terms.every(term => tokens.some(token => token.startsWith(term)));
