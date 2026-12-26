@@ -95,6 +95,23 @@
   const placeholder = $derived(listSize > 0 ? `Filter ${formatCount(listSize, noun)}…` : `Filter ${shownName}…`);
   let focused = $state(false);
   let inputEl = $state<HTMLInputElement>();
+  // A bar too narrow for the whole placeholder says "Filter…" instead of cutting it mid-word; the full text then names the field.
+  let narrow = $state(false);
+  $effect(() => {
+    const input = inputEl, text = placeholder;
+    if (!input || typeof ResizeObserver === "undefined") return;
+    const measure = () => {
+      const context = input.clientWidth ? document.createElement("canvas").getContext("2d") : null;
+      if (!context) return;
+      const style = getComputedStyle(input);
+      context.font = `${style.fontWeight} ${style.fontSize} ${style.fontFamily}`;
+      narrow = context.measureText(text).width > input.clientWidth;
+    };
+    measure();
+    const observer = new ResizeObserver(measure);
+    observer.observe(input);
+    return () => observer.disconnect();
+  });
   // On a phone the field is always a visible compact field in the toolbar row; focusing it takes the full row.
   const active = $derived(Boolean(value));
   const countLabel = $derived(typeof shownCount === "number" ? (typeof totalCount === "number" ? `${shownCount} of ${totalCount}` : `${shownCount} found`) : "");
@@ -211,9 +228,9 @@
     <span class="filter-funnel" aria-hidden="true">
       <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round" stroke-linecap="round"><path d="M3 5h18l-7 8v6l-4-2v-4z" /></svg>
     </span>
-    <input class="list-header-search" type="search" bind:this={inputEl} bind:value placeholder={placeholder} aria-label={shownAria ?? label} autocomplete="off" oninput={() => oninput?.()}
+    <input class="list-header-search" type="search" bind:this={inputEl} bind:value placeholder={narrow ? "Filter…" : placeholder} aria-label={shownAria ?? (narrow ? placeholder.slice(0, -1) : label)} autocomplete="off" oninput={() => oninput?.()}
       onfocus={() => { focused = true; }} onblur={() => { focused = false; }}
-      onkeydown={event => { if (event.key === "Escape" && value) { value = ""; event.stopPropagation(); oninput?.(); } }} />
+      onkeydown={event => { if (event.key === "Escape" && value) { event.preventDefault(); value = ""; event.stopPropagation(); oninput?.(); } }} />
     {#if active}<span class="filter-count" aria-live="polite">{countLabel}{#if countLabel}<span class="filter-count-sep" aria-hidden="true">·</span>{/if}<button type="button" class="filter-clear" aria-label="Clear filter" onmousedown={event => event.preventDefault()} onclick={() => { value = ""; oninput?.(); inputEl?.focus(); }}>✕</button></span>{/if}
   </div>{/if}
   {@render actions?.()}
@@ -246,7 +263,7 @@
 {#if open && phone && hasOptions}<PhoneSheet label={panelName} title={spec && filter ? "Filter" : "Sort & filter"} onClose={close} closeLabel="Done" closeX footer={!spec} expandable={Boolean(spec)} onClear={spec ? undefined : onClear}>{@render filterControls()}</PhoneSheet>{/if}
 
 <style>
-  .list-header { position: sticky; top: 0; z-index: 4; background: var(--panel, var(--surface)); display: flex; align-items: center; gap: 6px; width: 100%; min-width: 0; box-sizing: border-box; }
+  .list-header { position: sticky; top: 0; z-index: 4; background: var(--list-bar-bg, var(--base, var(--surface))); display: flex; align-items: center; gap: 6px; width: 100%; min-width: 0; box-sizing: border-box; }
   .list-header-spacer { position: static; flex: none; }
   .list-header.compact { position: static; width: auto; flex: none; justify-content: flex-end; background: none; }
   .list-header.docked { position: static; z-index: auto; flex: 1 1 auto; background: none; }

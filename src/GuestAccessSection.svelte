@@ -1,6 +1,7 @@
 <script lang="ts">
   import { copyText } from "./lib/copy-text";
   import SharingSheet from "./SharingSheet.svelte";
+  import GuestPlaylistPicker from "./GuestPlaylistPicker.svelte";
   import { call } from "./lib/api";
   import { confirmDialog } from "./lib/confirm.svelte";
   import { tick } from "svelte";
@@ -48,6 +49,7 @@
   let policy = $state<Perms | null>(null);
   let guests = $state<Guest[]>([]);
   let playlists = $state<{ id: string; name: string }[]>([]);
+  let playlistsLoaded = $state(false);
   let open = $state<string | null>(null);
   let error = $state("");
   let loaded = $state(false);
@@ -158,7 +160,9 @@
     if (!active || !loaded || (!permissionsOpen && !selectedScope)) return;
     let cancelled = false;
     void call<{ id: string; name: string; kind?: string }[]>("list_collections", {}).then((all) => {
-      if (!cancelled && Array.isArray(all)) playlists = all.filter((c) => !c.kind || c.kind === "playlist");
+      if (cancelled || !Array.isArray(all)) return;
+      playlists = all.filter((c) => !c.kind || c.kind === "playlist");
+      playlistsLoaded = true;
     }).catch(() => {});
     return () => { cancelled = true; };
   });
@@ -256,9 +260,8 @@
         <option value="none">None</option><option value="selected">Selected playlists</option><option value="all">All</option>
       </select></label>
     {#if scope.mode === "selected"}
-      <div class="guest-pick">{#each playlists as list (list.id)}
-        <label><input type="checkbox" checked={scope.playlists.includes(list.id)} onchange={() => update({ mode: "selected", playlists: toggle(scope.playlists, list.id) })} /> {list.name}</label>
-      {/each}{#if !playlists.length}<span class="settings-group-hint">No playlists yet.</span>{/if}</div>
+      <GuestPlaylistPicker {label} verb={label.startsWith("Edit") ? "editable" : "shared"} {playlists} loaded={playlistsLoaded} selected={scope.playlists}
+        onToggle={(id) => update({ mode: "selected", playlists: toggle(scope.playlists, id) })} />
     {/if}
   {/snippet}
   {#snippet source(label: string, key: "savedLibrary" | "jellyfin" | "subsonic")}
@@ -486,6 +489,4 @@
   .guest-access { display: flex; flex-direction: column; gap: 0.4rem; }
   .guest-list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 0.4rem; }
   .guest-actions { display: inline-flex; flex-wrap: wrap; gap: 0.4rem; justify-content: flex-end; }
-  .guest-pick label { display: flex; align-items: center; gap: 0.5rem; min-height: 44px; }
-  .guest-pick { display: flex; flex-direction: column; gap: 0.2rem; padding-left: 1rem; }
 </style>

@@ -6,11 +6,24 @@
 type Modality = "pointer" | "keyboard";
 let last: Modality = "pointer";
 let installed = false;
+const NAVIGATION = new Set(["ArrowUp", "ArrowDown", "ArrowLeft", "ArrowRight", "Home", "End", "PageUp", "PageDown"]);
 function install() {
   if (installed || typeof document === "undefined") return;
   installed = true;
-  document.addEventListener("pointerdown", () => { last = "pointer"; }, true);
-  document.addEventListener("keydown", () => { last = "keyboard"; }, true);
+  // `html[data-input]` decides whether focus rings are drawn (style.css). Stricter than `last`: only Tab, or a navigation key
+  // that really moved focus, counts as keyboard use, so a shortcut (space, arrows to seek) does not light up a clicked button.
+  const rings = (modality: Modality) => { document.documentElement.dataset.input = modality; };
+  let navigating = false;
+  rings("pointer");
+  document.addEventListener("pointerdown", () => { last = "pointer"; navigating = false; rings("pointer"); }, true);
+  document.addEventListener("keydown", event => {
+    last = "keyboard";
+    const key = (event as KeyboardEvent).key;
+    navigating = NAVIGATION.has(key);
+    if (key === "Tab") rings("keyboard");
+  }, true);
+  document.addEventListener("keyup", () => { navigating = false; }, true);
+  document.addEventListener("focusin", () => { if (navigating) rings("keyboard"); }, true);
 }
 install();
 export const lastInputModality = (): Modality => last;

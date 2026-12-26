@@ -32,6 +32,6 @@
   h2,p{margin:0}h2{font-size:1.25rem}header p{margin-top:4px;color:var(--muted);font-size:.88rem}
   .choices{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,260px),1fr));gap:9px;min-width:0}
   .choice{display:flex;align-items:center;justify-content:space-between;gap:12px;min-height:76px;padding:12px;border:1px solid var(--line);border-radius:9px;background:var(--surface);color:var(--text);text-align:left;font:inherit;cursor:pointer}
-  .choice:hover:not(:disabled),.choice:focus-visible{border-color:var(--accent);background:var(--surface-2)}.choice:disabled{opacity:.55;cursor:default}
+  .choice:hover:not(:disabled),:global(html:not([data-input="pointer"])) .choice:focus-visible{border-color:var(--accent);background:var(--surface-2)}.choice:disabled{opacity:.55;cursor:default}
   .choice-copy{display:grid;gap:5px;min-width:0;overflow-wrap:anywhere}.choice-copy strong{font-size:.9rem}.choice-copy small{color:var(--muted);font-size:.79rem;line-height:1.4}.arrow{flex:0 0 auto;color:var(--accent);font-size:1.5rem}
 </style>

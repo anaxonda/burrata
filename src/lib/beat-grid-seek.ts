@@ -88,6 +88,10 @@ export function createReveal(options: { delayMs?: number; blocked: () => boolean
 /** Pointer near the bottom edge (mouse only) reveals the bar. */
 export const nearBottomEdge = (clientY: number, viewportHeight: number, thresholdPx = 70): boolean => viewportHeight - clientY <= thresholdPx && clientY <= viewportHeight;
 
+/** Whether the mouse asks for the hidden player bar. The grid's own row (times, zoom) lies inside the bottom strip, so over the
+ *  grid only the very edge counts: otherwise the bar would slide over the zoom button before it can be clicked. */
+export const asksForPlayer = (clientY: number, viewportHeight: number, overGrid: boolean): boolean => nearBottomEdge(clientY, viewportHeight, overGrid ? 8 : 70);
+
 /** Tap on the zoom pill: 8 -> 12 -> 16 -> Whole -> 8. */
 export function cycleZoom(current: GridZoom): GridZoom {
   const i = GRID_ZOOM_STEPS.indexOf(current);

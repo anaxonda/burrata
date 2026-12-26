@@ -1,0 +1,197 @@
+//! "Title Performer" uploads with no separator, whose complete roster is named
+//! by the description. Data is from the Discogs album release 4523042.
+use super::*;
+use serde_json::json;
+
+const TITLE: &str = "I Yust Go Nuts At Christmas";
+const ARTIST: &str = "Stan Boreson And Doug Setterberg";
+const ROSTER_LINE: &str = "Stan Boreson and Doug Setterberg";
+
+fn request(title: &str, artist: &str) -> Track {
+    Track {
+        provider: "discogs".into(),
+        title: title.into(),
+        artist: artist.into(),
+        album: Some("Stan And Doug Yust Go Nuts At Christmas".into()),
+        duration_seconds: Some(182.0),
+        ..Track::default()
+    }
+}
+
+fn upload(caption: &str, duration: f64, lines: &[&str]) -> Candidate {
+    Candidate {
+        provider: "youtube".into(),
+        id: "youtube:9SFdCowl75k".into(),
+        url: "https://www.youtube.com/watch?v=9SFdCowl75k".into(),
+        title: caption.into(),
+        uploader: Some("deanage1969".into()),
+        duration_seconds: Some(duration),
+        source_metadata: Some(json!({
+            "provider":"youtube",
+            "sourceMetadataOrigin":"ytDlpFullInfo",
+            "resolvedProviderId":"9SFdCowl75k",
+            "duration":duration,
+            "youtubeDescriptionRosterLines":lines,
+        })),
+        ..Candidate::default()
+    }
+}
+
+fn resolved(track: &Track, candidate: &Candidate) -> MatchAssessment {
+    assess(track, candidate, MatchLevel::Flexible, MatchStage::Resolved)
+}
+
+fn refused(track: &Track, candidate: Candidate) {
+    for stage in [MatchStage::Search, MatchStage::Resolved] {
+        let a = assess(track, &candidate, MatchLevel::Flexible, stage);
+        assert_ne!(a.action, MatchAction::Accept, "{}: {a:?}", candidate.title);
+    }
+}
+
+fn caption(title: &str) -> String {
+    format!("{title} Stan Boreson")
+}
+
+#[test]
+fn appended_performer_with_full_roster_line_is_accepted() {
+    for title in [TITLE, "The Christmas Party", "Christmas Medley"] {
+        let a = resolved(
+            &request(title, ARTIST),
+            &upload(&caption(title), 184.0, &[ROSTER_LINE]),
+        );
+        assert_eq!(a.action, MatchAction::Accept, "{title}: {a:?}");
+        assert_eq!(a.dimensions.title, Comparison::Agree, "{a:?}");
+        assert_eq!(a.dimensions.artists, Comparison::Agree, "{a:?}");
+    }
+    // The other performer, and the complete roster.
+    let track = request(TITLE, ARTIST);
+    for text in [
+        format!("{TITLE} Doug Setterberg"),
+        format!("{TITLE} {ROSTER_LINE}"),
+        format!("{TITLE} Stan Boreson (Official Audio)"),
+    ] {
+        let a = resolved(&track, &upload(&text, 184.0, &[ROSTER_LINE]));
+        assert_eq!(a.action, MatchAction::Accept, "{text}: {a:?}");
+    }
+}
+
+#[test]
+fn another_performer_version_or_length_is_refused() {
+    let track = request(TITLE, ARTIST);
+    let lines = [ROSTER_LINE];
+    refused(
+        &track,
+        upload(&format!("{TITLE} Yogi Yorgesson"), 195.0, &[]),
+    );
+    refused(
+        &track,
+        upload(&format!("{TITLE} Yogi Yorgesson"), 182.0, &lines),
+    );
+    for suffix in [
+        " (Karaoke)",
+        " Karaoke",
+        " (Live)",
+        " Live",
+        " Cover",
+        " Tribute",
+        " (Instrumental)",
+        " Remix",
+    ] {
+        refused(
+            &track,
+            upload(&format!("{}{suffix}", caption(TITLE)), 184.0, &lines),
+        );
+    }
+    refused(
+        &track,
+        upload(
+            &format!("{TITLE} Originally Performed By Stan Boreson"),
+            184.0,
+            &lines,
+        ),
+    );
+    refused(
+        &track,
+        upload(&format!("Medley Of {}", caption(TITLE)), 184.0, &lines),
+    );
+    refused(&track, upload(&caption(TITLE), 202.0, &lines));
+    let mut unknown = upload(&caption(TITLE), 184.0, &lines);
+    unknown.duration_seconds = None;
+    unknown.source_metadata.as_mut().unwrap()["duration"] = Value::Null;
+    refused(&track, unknown);
+    for (field, value) in [
+        ("performanceVersion", json!("Live")),
+        ("youtubeDescriptionNamesOtherPerformance", json!(true)),
+        ("artist", json!("Yogi Yorgesson")),
+        ("artists", json!(["Yogi Yorgesson"])),
+        ("identityMetadataUncertain", json!(true)),
+        ("resolvedProviderId", json!("abcdefghijk")),
+    ] {
+        let mut candidate = upload(&caption(TITLE), 184.0, &lines);
+        candidate.source_metadata.as_mut().unwrap()[field] = value;
+        refused(&track, candidate);
+    }
+}
+
+#[test]
+fn description_must_name_exactly_the_complete_roster_on_its_own_line() {
+    let track = request(TITLE, ARTIST);
+    for lines in [
+        &[][..],
+        &["Stan Boreson"],
+        &["Doug Setterberg"],
+        &["Stan Boreson, Doug Setterberg and Yogi Yorgesson"],
+        &["Songs by Stan Boreson and Doug Setterberg"],
+        &["Stan Boreson and Doug Setterberg sing for you"],
+    ] {
+        refused(&track, upload(&caption(TITLE), 184.0, lines));
+    }
+}
+
+#[test]
+fn ambiguous_splits_and_single_performers_are_refused() {
+    for (title, artist, text) in [
+        ("Christmas", ARTIST, "Christmas Stan Boreson"),
+        (TITLE, "Stan And Doug", "I Yust Go Nuts At Christmas Stan"),
+        (
+            "A Visit From Stan Boreson",
+            ARTIST,
+            "A Visit From Stan Boreson",
+        ),
+        (
+            "A Visit From Stan Boreson",
+            ARTIST,
+            "A Visit From Stan Boreson Stan Boreson",
+        ),
+        // A title that lost or gained words is not the requested title.
+        (TITLE, ARTIST, "I Yust Go Nuts Stan Boreson"),
+        (
+            "Uncle Sven Is Coming To Town (Santa Claus Is Coming To Town)",
+            ARTIST,
+            "Uncle Sven Is Coming To Town Stan Boreson",
+        ),
+    ] {
+        let lines: &[&str] = if artist == ARTIST {
+            &[ROSTER_LINE]
+        } else {
+            &["Stan and Doug"]
+        };
+        refused(&request(title, artist), upload(text, 184.0, lines));
+    }
+    let single = request(TITLE, "Stan Boreson");
+    refused(&single, upload(&caption(TITLE), 184.0, &["Stan Boreson"]));
+    let mut own = upload(&caption(TITLE), 184.0, &[]);
+    own.uploader = Some("Stan Boreson".into());
+    assert_eq!(resolved(&single, &own).action, MatchAction::Accept);
+}
+
+#[test]
+fn a_search_row_is_only_an_inspection_lead() {
+    let track = request(TITLE, ARTIST);
+    let mut row = upload(&caption(TITLE), 184.0, &[ROSTER_LINE]);
+    row.source_metadata.as_mut().unwrap()["sourceMetadataOrigin"] = json!("ytDlpCandidateMetadata");
+    refused(&track, row.clone());
+    assert!(youtube_title_performer_inspection_hint(&track, &row));
+    row.duration_seconds = Some(195.0);
+    assert!(!youtube_title_performer_inspection_hint(&track, &row));
+}

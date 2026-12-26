@@ -14,6 +14,39 @@ use std::{
 
 const CHECK_TIMEOUT: Duration = Duration::from_secs(3);
 const RETRY_AFTER: Duration = Duration::from_secs(60);
+const SEARCH_AGAIN_MAX: Duration = Duration::from_secs(30 * 60);
+
+/// When each link may next search for a moved device: 1 minute, doubling to 30.
+#[derive(Default)]
+pub(super) struct Relocation {
+    next: std::collections::BTreeMap<String, (Instant, Duration)>,
+}
+
+impl Relocation {
+    /// `asked`: a person asked to sync now, which does not wait.
+    fn begin(&mut self, dir: &str, now: Instant, asked: bool) -> bool {
+        let last = self.next.get(dir).copied();
+        if !asked && last.is_some_and(|(at, _)| now < at) {
+            return false;
+        }
+        let delay = last.map_or(RETRY_AFTER, |(_, d)| (d * 2).min(SEARCH_AGAIN_MAX));
+        self.next.insert(dir.to_owned(), (now + delay, delay));
+        true
+    }
+
+    fn found(&mut self, dir: &str) {
+        self.next.remove(dir);
+    }
+}
+
+/// Whether the address may have been left behind: nothing answered, or some other
+/// device now has it. Any answer from the paired device means it has not moved.
+fn gone<T>(check: &Result<T, RemoteError>) -> bool {
+    matches!(
+        check,
+        Err(RemoteError::Unreachable(_) | RemoteError::PinMismatch)
+    )
+}
 
 /// Only a successful primary exchange can trigger a visibility read. A transient
 /// failure leaves a cooldown for the next natural exchange, never a wakeup.
@@ -344,6 +377,108 @@ impl DeviceSyncService {
         Ok((client, learn.then_some(primary)))
     }
 
+    /// Search `targets` instead of the local network and let loopback stand in for it.
+    #[doc(hidden)]
+    pub fn set_discovery_targets(&self, targets: Vec<SocketAddr>) {
+        if let Ok(mut inner) = self.inner.lock() {
+            inner.discovery_targets = Some(targets);
+        }
+    }
+
+    pub(super) fn reset_relocation(&self, dir: &str) {
+        if let Ok(mut inner) = self.inner.lock() {
+            inner.relocation.found(dir);
+        }
+    }
+
+    /// After a failed exchange: if no saved address answers, find the paired device on the
+    /// local network again. A found address is kept only once the device there has the
+    /// pinned certificate (checked in the TLS handshake, before the credential is sent) and
+    /// signs a fresh challenge with the pinned sync key. Returns whether an address changed.
+    pub(super) async fn relocate(&self, peer: &str, dir: &str, asked: bool) -> bool {
+        let Some(connection) = self.peers.connection(dir) else {
+            return false;
+        };
+        let (Some(fingerprint), Ok(saved)) = (connection.fingerprint, self.read_routes(dir)) else {
+            return false;
+        };
+        // Discovery is local network only; a Tailscale-only choice rules it out.
+        if saved.preference == Network::Tailscale {
+            return false;
+        }
+        let targets = match self.inner.lock() {
+            Ok(inner) => inner.discovery_targets.clone(),
+            Err(_) => return false,
+        };
+        let local = |socket: &SocketAddr| {
+            network(socket.ip()) == Some(Network::LocalNetwork)
+                || (targets.is_some() && socket.ip().is_loopback())
+        };
+        let Some(primary) = connection
+            .address
+            .strip_prefix("https://")
+            .and_then(|a| a.parse::<SocketAddr>().ok())
+        else {
+            return false;
+        };
+        let primary_is_local = local(&primary);
+        let Some(old) = Some(primary)
+            .filter(|_| primary_is_local)
+            .or_else(|| saved.alternate.filter(local))
+        else {
+            return false;
+        };
+        if !self
+            .inner
+            .lock()
+            .is_ok_and(|mut inner| inner.relocation.begin(dir, Instant::now(), asked))
+        {
+            return false;
+        }
+        let mut current = saved.ordered(primary);
+        if current.is_empty() {
+            current.push(old);
+        }
+        for address in current {
+            if !gone(&self.verify_route(peer, &connection, address).await) {
+                return false;
+            }
+        }
+        let found = burrata_remote::discover::locate(fingerprint, targets.clone()).await;
+        for address in found.into_iter().filter(|a| *a != old && local(a)) {
+            if self.verify_route(peer, &connection, address).await.is_err() {
+                continue;
+            }
+            // Read again: the choice may have changed while searching.
+            let Ok(mut routes) = self.read_routes(dir) else {
+                return false;
+            };
+            if routes.preference == Network::Tailscale {
+                return false;
+            }
+            if primary_is_local {
+                if self
+                    .peers
+                    .set_address(dir, &format!("https://{address}"))
+                    .is_err()
+                {
+                    return false;
+                }
+                routes.prefer_alternate = false;
+            } else {
+                routes.alternate = Some(address);
+                routes.alternate_verified = true;
+                routes.prefer_alternate = true;
+            }
+            if let Ok(value) = serde_json::to_string(&routes) {
+                let _ = self.store.sync_set_meta(&format!("routes:{dir}"), &value);
+            }
+            self.reset_relocation(dir);
+            return true;
+        }
+        false
+    }
+
     pub(super) async fn learn_after_exchange(
         &self,
         dir: &str,
@@ -493,6 +628,24 @@ mod tests {
                 assert_eq!(tried, vec![lan]);
             }
         }
+    }
+
+    #[test]
+    fn searching_for_a_moved_device_backs_off_and_a_person_may_ask_at_once() {
+        let mut search = Relocation::default();
+        let mut now = Instant::now();
+        assert!(search.begin("phone", now, false));
+        assert!(!search.begin("phone", now + Duration::from_secs(59), false));
+        assert!(search.begin("phone", now + Duration::from_secs(1), true));
+        now += SEARCH_AGAIN_MAX;
+        for _ in 0..10 {
+            assert!(search.begin("phone", now, false));
+            now += SEARCH_AGAIN_MAX;
+        }
+        assert_eq!(search.next["phone"].1, SEARCH_AGAIN_MAX);
+        search.found("phone");
+        assert!(search.begin("phone", now, false));
+        assert_eq!(search.next["phone"].1, RETRY_AFTER);
     }
 
     #[test]

@@ -2653,7 +2653,8 @@
   .phone-results-heading { font-size:1rem; margin:0; padding:0.35rem 12px 0; }
   .phone-results-more { align-self:center; min-height:44px; }
   .phone-filters-open.filters-active { color:var(--accent); }
-  .search-content > .search-form { flex-wrap:nowrap; align-items:center; }
+  /* The padding keeps the field's focus ring whole, and rows off it, while the form is pinned. */
+  .search-content > .search-form { flex-wrap:nowrap; align-items:center; padding-block:3px; }
   .search-content > .search-form .search-input-wrap { flex:1 1 0; min-width:0; }
   .search-content > .search-form > button { flex:none; white-space:nowrap; }
   .source-field{display:inline-flex;align-items:center;gap:6px;min-width:0;max-width:100%;justify-self:start}

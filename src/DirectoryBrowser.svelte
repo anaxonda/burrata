@@ -673,7 +673,8 @@
 <style>
   :global(.app-shell > main > div[aria-hidden="false"]:has(> .directory-browser)) { flex:1 1 0; min-height:0; display:flex; overflow:hidden; }
   .directory-browser { container:folder-pane / inline-size; min-width:0; min-height:0; flex:1 1 auto; display:flex; flex-direction:column; gap:6px; padding:8px 10px; }
-  .directory-browser.phone { padding:0; gap:0; }
+  /* The same side inset as other phone lists, so the filter pills do not run into the screen edges or each other. */
+  .directory-browser.phone { padding:0 8px; gap:4px; }
   .phone-folder-bar { display:flex; align-items:center; gap:2px; padding:2px 4px; border-bottom:1px solid var(--border, rgba(255,255,255,.08)); flex:none; }
   .phone-folder-bar button { min-width:44px; min-height:44px; }
   .phone-folder-path { flex:1 1 0; min-width:0; display:flex; align-items:center; gap:6px; overflow-x:auto; white-space:nowrap; scrollbar-width:none; font-size:.92rem; }

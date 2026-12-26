@@ -203,11 +203,26 @@ it("routes horizontal artwork swipes and dismisses on a downward swipe", async (
   for (const handler of Object.values(artworkGestures)) expect(handler).toHaveBeenCalledOnce();
 });
 
-it("a tap on the artwork stage calls onArtworkTap (phone full-screen artwork exit)", async () => {
+it("a finger tap on the artwork calls onArtworkTap; a mouse click only where clicks tap too", async () => {
   const onArtworkTap = vi.fn();
   setup({ onArtworkTap }); await tick();
-  document.querySelector<HTMLElement>(".artwork-stage")!.click();
+  const stage = document.querySelector<HTMLElement>(".artwork-stage")!;
+  const press = (pointerType: string) => { stage.dispatchEvent(Object.assign(new MouseEvent("pointerdown", { bubbles: true }), { pointerType })); stage.click(); };
+  press("mouse");
+  expect(onArtworkTap).not.toHaveBeenCalled();
+  press("touch");
   expect(onArtworkTap).toHaveBeenCalledTimes(1);
+  await cleanup?.(); document.body.innerHTML = "";
+  setup({ onArtworkTap, artworkClickTaps: true }); await tick();
+  document.querySelector<HTMLElement>(".artwork-stage")!.click();
+  expect(onArtworkTap).toHaveBeenCalledTimes(2);
+});
+it("leaves 'playing from' out of true full screen only", async () => {
+  setup({ context: "Radio Paradise" }); await tick();
+  expect(document.body.textContent).toContain("PLAYING FROM");
+  await cleanup?.(); document.body.innerHTML = "";
+  setup({ context: "Radio Paradise", immersive: true, onToggleImmersive: vi.fn() }); await tick();
+  expect(document.body.textContent).not.toContain("PLAYING FROM");
 });
 it("drops the album line when it only repeats the artist (internet radio station as artist and album)", async () => {
   setup({ track: { ...track, artist: "Radio Paradise", album: "Radio Paradise", title: "Radio Paradise · Mellow Mix" }, title: "Radio Paradise · Mellow Mix" }); await tick();

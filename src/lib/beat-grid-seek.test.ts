@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { createReveal, cycleZoom, DEFAULT_GRID_ZOOM, gridBarKey, legacyStripKey, migrateGridBar, nearBottomEdge, parseBoolSetting, parseGridZoom, scrubTime, snapToBeat, stepZoom, toggleWhole, wholeTrackLines, wholeTrackTime, windowSeconds } from "./beat-grid-seek";
+import { asksForPlayer, createReveal, cycleZoom, DEFAULT_GRID_ZOOM, gridBarKey, legacyStripKey, migrateGridBar, nearBottomEdge, parseBoolSetting, parseGridZoom, scrubTime, snapToBeat, stepZoom, toggleWhole, wholeTrackLines, wholeTrackTime, windowSeconds } from "./beat-grid-seek";
 import { parseBeatGrid } from "./beat-source";
 
 const grid = parseBeatGrid({ bpmAnalysis: { bpm: 120, confidence: 0.9, beatGrid: { firstBeatMs: 500, beatsPerBar: 4, downbeatOffsetMs: 500, sections: [{ startMs: 500, bpm: 120 }] } } })!;
@@ -73,6 +73,9 @@ describe("reveal timer", () => {
     r.poke(); r.hide(); expect(changes).toEqual([true, false, true, false]);
   });
   it("detects the bottom edge zone", () => { expect(nearBottomEdge(840, 900)).toBe(true); expect(nearBottomEdge(800, 900)).toBe(false); expect(nearBottomEdge(900, 900)).toBe(true); });
+  it("leaves the player hidden while the mouse is on the grid's own times and zoom row", () => {
+    expect(asksForPlayer(863, 900, true)).toBe(false); expect(asksForPlayer(863, 900, false)).toBe(true); expect(asksForPlayer(895, 900, true)).toBe(true);
+  });
   it("zoom pill cycles 8, 12, 16, whole and back", () => {
     expect(cycleZoom(8)).toBe(12); expect(cycleZoom(16)).toBe("whole"); expect(cycleZoom("whole")).toBe(8);
   });

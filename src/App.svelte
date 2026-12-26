@@ -494,7 +494,7 @@ import { ObservedWaveformCache, prepareObservedWaveformBinding, type PreparedObs
   import BeatGridSeek from "./BeatGridSeek.svelte";
   import { reducedMotionPref } from "./lib/reduced-motion.svelte";
   import SlimSeekLine from "./SlimSeekLine.svelte";
-  import { createReveal, gridBarKey, gridZoomKey, migrateGridBar, nearBottomEdge, parseBoolSetting, parseGridZoom, slimSeekKey, snapBeatKey, type GridZoom, type Reveal } from "./lib/beat-grid-seek";
+  import { createReveal, gridBarKey, gridZoomKey, migrateGridBar, asksForPlayer, parseBoolSetting, parseGridZoom, slimSeekKey, snapBeatKey, type GridZoom, type Reveal } from "./lib/beat-grid-seek";
   import { plainToolError, toolErrorSummary } from "./lib/tool-errors";
   import { gridTempo, listTempo, loadPlayerTempos, rememberPlayerTempo } from "./lib/preferred-tempo";
   import { liveBeatFrom, parseBeatGrid, PositionClock, type BeatCorrection, type BeatGrid } from "./lib/beat-source";
@@ -509,7 +509,7 @@ import { ObservedWaveformCache, prepareObservedWaveformBinding, type PreparedObs
   import { activeWebAudio, webBeatKey, watchWebBeats, type BeatReply } from "./lib/web-playback";
   import { setAndroidDisplay } from "./lib/android-bridge";
   import { androidOutputRoute, ensureAndroidMic } from "./lib/android-output";
-  import { estimateClickDelay, playClickTrack, TAPS_WANTED, type MeasureMethod } from "./lib/tap-delay";
+  import { CLICK_ACCENTS, estimateClickDelay, playClickTrack, TAPS_WANTED, type MeasureMethod } from "./lib/tap-delay";
   import TapDelayOverlay from "./TapDelayOverlay.svelte";
   import OutputDelayControl from "./OutputDelayControl.svelte";
   import { loadNpAppearance, artworkBackgroundKey, artworkStyleKey, spinSpeedKey, parseSpinSpeed, backgroundMovementKey, parseBackgroundMovement, sideBySideKey, parseSideBySide, sideBySideActive, type BackgroundMovement, spinRpm, spinSecondsWith, spinMultiplierKey, parseSpinMultiplier, trackTempo, type SpinSpeed, beatEffectKey, parseBeatStrength, type BeatStrength, beatLatencyKey, parseBeatLatency, BEAT_LATENCY_LIMIT_MS, parseGridPlacement, parseGridVertical, gridVerticalKey, type GridPlacement, type GridVertical } from "./lib/np-appearance";
@@ -1413,7 +1413,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
     };
     const reveal = createReveal({ blocked, onChange: value => { npRevealed = value; } });
     npReveal = reveal;
-    const move = (e: PointerEvent) => { if (e.pointerType !== "mouse") return; if (nearBottomEdge(e.clientY, innerHeight) || (npRevealed && innerHeight - e.clientY < 220)) reveal.poke(); };
+    const move = (e: PointerEvent) => { if (e.pointerType !== "mouse") return; if (asksForPlayer(e.clientY, innerHeight, e.target instanceof Element && Boolean(e.target.closest(".bgs"))) || (npRevealed && innerHeight - e.clientY < 220)) reveal.poke(); };
     const focus = (e: FocusEvent) => { if (e.target instanceof Element && e.target.closest("footer.player")) reveal.poke(); };
     const touch = (e: Event) => { if (npRevealed && e.target instanceof Element && e.target.closest("footer.player, .phone-player-tabs")) reveal.poke(); };
     // Hidden controls cannot take focus, so the keyboard brings them back with Tab.
@@ -1581,9 +1581,9 @@ import { radioMarking } from "./lib/radio-marking.svelte";
     const raw = npBeatGrid.origin ? parseBeatGrid(npBeatGrid.raw?.provenance)?.bpm : npLocked?.estimate.bpm;
     return shown && raw && Math.abs(shown / raw - 1) > 0.2 ? shown : null;
   });
-  type TapSession = { mode: "beat" | "clicks"; count: number; waiting: boolean; error: string; /** The song to tap to after the clicks, if any. */ song: string | null; twoSteps: boolean };
+  type TapSession = { mode: "beat" | "clicks"; count: number; waiting: boolean; error: string; /** The song being tapped to (null: clicks). */ song: string | null };
   let tapSession = $state<TapSession | null>(null);
-  let tapTimes: number[] = [], tapStopClicks: (() => void) | null = null, tapResume = false, tapFirstAt = 0, tapDeviceKey = "", tapRun = 0, tapDelayNote = "";
+  let tapTimes: number[] = [], tapStopClicks: (() => void) | null = null, tapResume = false, tapFirstAt = 0, tapDeviceKey = "", tapRun = 0;
   let tapUndo = $state.raw<(() => Promise<void>) | null>(null);
   function tapNow() { return tapSession?.mode === "beat" ? tapClock.at(performance.now()) * 1000 : performance.now(); }
   /** No tap counts before the song can be heard and there is something to fix. */
@@ -1601,20 +1601,10 @@ import { radioMarking } from "./lib/radio-marking.svelte";
     const session = tapSession;
     if (!session) return;
     if (session.mode === "beat") { await finishSongTaps(session); return; }
-    const result = estimateClickDelay(tapTimes, tapFirstAt);
+    const result = estimateClickDelay(tapTimes, tapFirstAt, outputDelay?.kind === "local" ? recordDeviceDelayMs(outputDelay) : null);
     if (!result.ok) { endTap(); tapFailed(result.message); return; }
     const pending = { deviceKey: tapDeviceKey, delayMs: result.delayMs, spreadMs: result.spreadMs, method: "tap-clicks" as const };
-    if (!session.song) { endTap(); outputDelayPending = pending; return; }
-    const run = tapRun;
-    tapStopClicks = null; tapTimes = [];
-    tapSession = { ...session, mode: "beat", count: 0, waiting: true, error: "" };
-    outputDelayPending = pending;
-    await acceptOutputDelay();
-    if (run !== tapRun) return;
-    if (outputDelayError) { const message = outputDelayError; endTap(); tapFailed(message); return; }
-    tapDelayNote = `Delay ${formatSeconds(result.delayMs)}. `;
-    if (tapResume) { tapResume = false; await nativeCommand({ action: "resume" }); }
-    if (run === tapRun && tapSession) tapSession = { ...tapSession, waiting: false };
+    endTap(); outputDelayPending = pending;
   }
   async function finishSongTaps(session: TapSession) {
     const beats = tapBeats(), key = session.song;
@@ -1626,11 +1616,12 @@ import { radioMarking } from "./lib/radio-marking.svelte";
       tapSession = { ...session, count: 0, error: !fit.ok ? fit.message : decision?.message ?? "No beat found for this song" };
       return;
     }
-    const note = tapDelayNote, track = beatAudioTrack;
+    const track = beatAudioTrack;
+    const delayKnown = delayConfirmed(outputDelay) || outputDelay?.systemDelayMs != null || outputDelay?.kind === "local";
     endTap();
     // The sheet is modal: close it, so the message's Undo can be reached and the beat views are seen.
     showTimingMenu = false;
-    if (decision.kind === "fits") { setNotice(note + decision.message); return; }
+    if (decision.kind === "fits") { setNotice(decision.message); return; }
     const correction = fit.correction;
     if (beats.live) {
       const fix = liveFix({ bpm: npLocked!.estimate.bpm, atMs: npLocked!.atMs }, correction)!;
@@ -1638,11 +1629,11 @@ import { radioMarking } from "./lib/radio-marking.svelte";
       liveBeatFix = { key, fix }; applyLiveBeatFix();
       tapUndo = async () => { liveBeatFix = previous; applyLiveBeatFix(); };
     } else {
-      const previous = beatFix?.key === key ? beatFix.correction : null, sessionOnly = beatSessionOnly();
+      const previous = beatFix?.key === key ? beatFix.correction : null, sessionOnly = beatSessionOnly() || !delayKnown;
       if (!(await storeBeatCorrection(track, key, correction, sessionOnly))) return;
       tapUndo = async () => { await storeBeatCorrection(track, key, previous, sessionOnly); };
     }
-    setNotice(note + decision.message, "transient", "beatCorrection");
+    setNotice(decision.message, "transient", "beatCorrection");
   }
   /** Save (null: remove) a track's correction, or only hold it for this session. False when it could not be saved. */
   async function storeBeatCorrection(track: Track | null, key: string, correction: BeatCorrection | null, sessionOnly: boolean) {
@@ -1679,18 +1670,17 @@ import { radioMarking } from "./lib/radio-marking.svelte";
     if (tapBeatNote) return;
     // Inside the click, so the browser lets the clicks sound later.
     void webAudioContext()?.resume().catch(() => {});
-    outputDelayError = ""; outputDelayPending = null; tapDelayNote = "";
+    outputDelayError = ""; outputDelayPending = null;
     const song = beatSongKey;
     if (!(await refreshOutputDelay(true)) || song !== beatSongKey) return;
-    if (delayConfirmed(outputDelay)) {
-      tapRun++; tapTimes = []; tapResume = false;
-      tapSession = { mode: "beat", count: 0, waiting: false, error: "", song, twoSteps: false };
-    } else await startTapClicks(song);
+    // Always along with the playing song. Without a known delay the correction may contain some of it, so it is not saved then.
+    tapRun++; tapTimes = []; tapResume = false;
+    tapSession = { mode: "beat", count: 0, waiting: false, error: "", song };
   }
-  async function startTapClicks(song: string | null = null) {
+  async function startTapClicks() {
     const ctx = webAudioContext();
     if (!ctx) { outputDelayError = "This browser cannot play the clicks — use the slider"; return; }
-    outputDelayError = ""; outputDelayPending = null; tapDelayNote = ""; tapTimes = []; tapDeviceKey = outputDelay?.deviceKey ?? "";
+    outputDelayError = ""; outputDelayPending = null; tapTimes = []; tapDeviceKey = outputDelay?.deviceKey ?? "";
     const run = ++tapRun;
     tapResume = !paused;
     if (tapResume) await nativeCommand({ action: "pause" });
@@ -1700,7 +1690,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
     // The saved delay may be wrong or missing, so nothing here depends on it.
     tapFirstAt = clicks.startMs;
     tapStopClicks = clicks.stop;
-    tapSession = { mode: "clicks", count: 0, waiting: true, error: "", song, twoSteps: song !== null };
+    tapSession = { mode: "clicks", count: 0, waiting: true, error: "", song: null };
     setTimeout(() => { if (run === tapRun && tapSession?.mode === "clicks") tapSession = { ...tapSession, waiting: false }; }, Math.max(0, clicks.startMs - 400 - performance.now()));
     void clicks.done.then(() => setTimeout(() => { if (run === tapRun && tapSession?.mode === "clicks") void finishTap(); }, 3300));
   }
@@ -1719,10 +1709,12 @@ import { radioMarking } from "./lib/radio-marking.svelte";
   let npPointerDown = false;
   let npIdleHide: IdleHide | null = null;
   $effect(() => {
-    if (!showFullNowPlaying || !npHideControls || npGridMode) { npControlsHidden = false; return; }
+    if (!showFullNowPlaying || npGridMode) { npControlsHidden = false; return; }
+    // With the setting off nothing hides by itself; a tap on the artwork still does.
+    const automatic = npHideControls;
     const blocked = () => {
       const active = document.activeElement;
-      return paused || npPointerDown || showQueue || showPlayingInfo || inlineLyrics || phoneMoreOpen
+      return !automatic || paused || npPointerDown || showQueue || showPlayingInfo || inlineLyrics || phoneMoreOpen
         || (active instanceof HTMLElement && /^(INPUT|TEXTAREA|SELECT)$/.test(active.tagName))
         || Boolean(document.querySelector('dialog[open], [role="menu"], .player-overflow-menu, .phone-sheet, .phone-actions'));
     };
@@ -2464,6 +2456,13 @@ import { radioMarking } from "./lib/radio-marking.svelte";
   $effect(() => {
     if (!showFullNowPlaying && immersedNowPlaying) void toggleImmersiveNowPlaying();
   });
+  /** The press that only brought faded controls back does not fade them again. Set before any other listener wakes them. */
+  let artworkPressWoke = false;
+  /** A tap on the artwork hides the controls at once (cover, title and slim seek bar); the next tap brings them back. */
+  function tapArtwork() {
+    if (immersedNowPlaying) { void toggleImmersiveNowPlaying(); return; }
+    if (!artworkPressWoke && !showQueue && !showPlayingInfo && !inlineLyrics) npIdleHide?.hide();
+  }
   function revealImmersivePlayer(event: PointerEvent) {
     if (immersedNowPlaying) playerRevealed = event.clientY >= window.innerHeight - Math.max(24, playerHeight);
   }
@@ -12691,7 +12690,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
   $effect(() => { void view; untrack(() => { phoneMoreOpen = false; phoneToolsOpen = false; }); });
 </script>
 
-<svelte:window onmousedown={sideButton} onmouseup={sideButton} onauxclick={sideButton} onpointermove={revealImmersivePlayer} onkeydown={keyboard} onpointerdown={dismissHistoryFiltersOutside} ondragover={preventFileDropNavigation} ondrop={preventFileDropNavigation} bind:innerWidth={screenWidth} />
+<svelte:window onpointerdowncapture={() => { artworkPressWoke = npControlsHidden; }} onmousedown={sideButton} onmouseup={sideButton} onauxclick={sideButton} onpointermove={revealImmersivePlayer} onkeydown={keyboard} onpointerdown={dismissHistoryFiltersOutside} ondragover={preventFileDropNavigation} ondrop={preventFileDropNavigation} bind:innerWidth={screenWidth} />
 {#if serverUnreachable}
   <div class="server-offline-notice" role="status" style="position:fixed;top:0;left:0;right:0;z-index:2000;padding:6px 12px;text-align:center;font-size:0.85rem;background:var(--surface-raised, #2b2b2b);color:var(--text, #fff);border-bottom:1px solid var(--border, #555)">{location.host} not reachable — retrying…</div>
 {/if}
@@ -12803,7 +12802,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
   {/if}
 {/snippet}
 <!-- Keep the compact rail and 280px pane minimums in sync with the 624px docking rule in desktop-layout.css. -->
-<div class:light={settings.theme === "light" || settings.theme === "system" && systemLight} class:has-player-panel={showPlayingInfo || showQueue} class:phone class:phone-np={phoneNowPlaying} class:np-idle={npControlsHidden} class:np-immersed={immersedNowPlaying && !playerRevealed && !showQueue && !showPlayingInfo} style:--np-idle-shift={npIdleLayout ? `${npIdleLayout.shift}px` : null} class:np-open={showFullNowPlaying} class:np-menu={(showDisplayMenu || showTimingMenu) && showFullNowPlaying && !phone} class:np-gridbar={npGridMode} class:np-across={npGridMode && npGridPlacement === "across"} class:np-side={npGridMode && !npNoLyrics && sideBySideActive(npSideLyrics, phone, screenWidth)} class:np-gbar={npGridMode && npGridPlacement === "bar"} class:np-gvtop={npGridMode && npGridPlacement === "full" && npGridVertical === "top"} class:np-gflow={npGridMode && (npGridPlacement === "bar" || (npGridPlacement === "full" && npGridVertical === "bottom"))} class:np-reveal={npRevealed} class:phone-art-full={phone && immersedNowPlaying} class:phone-landscape={phone && isPhoneLandscape()} class:seek-top={phone && landscapeSeek === "top"} class:seek-full={phone && landscapeSeekFull} class:np-expanded={phoneNowPlaying && Boolean(phonePanel)} class:phone-more={phone && phoneMoreOpen} class="app-shell" inert={startupPending} aria-busy={startupPending} style={`--player-height: ${playerHeight}px; --library-sidebar-width:${sidebarLayoutWidth}px; --info-panel-width:clamp(280px, calc(${screenWidth - MAIN_PANE_KEEP_WIDTH}px - var(--library-sidebar-width)), ${infoPanelWidth}px)`}>
+<div class:light={settings.theme === "light" || settings.theme === "system" && systemLight} class:has-player-panel={showPlayingInfo || showQueue} class:phone class:phone-np={phoneNowPlaying} class:np-idle={npControlsHidden} class:np-immersed={immersedNowPlaying && !playerRevealed && !showQueue && !showPlayingInfo} style:--np-idle-shift={npIdleLayout ? `${npIdleLayout.shift}px` : null} class:np-open={showFullNowPlaying} class:np-gridbar={npGridMode} class:np-across={npGridMode && npGridPlacement === "across"} class:np-side={npGridMode && !npNoLyrics && sideBySideActive(npSideLyrics, phone, screenWidth)} class:np-gbar={npGridMode && npGridPlacement === "bar"} class:np-gvtop={npGridMode && npGridPlacement === "full" && npGridVertical === "top"} class:np-gflow={npGridMode && (npGridPlacement === "bar" || (npGridPlacement === "full" && npGridVertical === "bottom"))} class:np-reveal={npRevealed} class:phone-art-full={phone && immersedNowPlaying} class:phone-landscape={phone && isPhoneLandscape()} class:seek-top={phone && landscapeSeek === "top"} class:seek-full={phone && landscapeSeekFull} class:np-expanded={phoneNowPlaying && Boolean(phonePanel)} class:phone-more={phone && phoneMoreOpen} class="app-shell" inert={startupPending} aria-busy={startupPending} style={`--player-height: ${playerHeight}px; --library-sidebar-width:${sidebarLayoutWidth}px; --info-panel-width:clamp(280px, calc(${screenWidth - MAIN_PANE_KEEP_WIDTH}px - var(--library-sidebar-width)), ${infoPanelWidth}px)`}>
   {#if !showFullNowPlaying}<a class="skip-navigation" href="#main-content" onclick={() => { mainElement?.setAttribute("data-skipped", ""); }}>Skip to main content</a>{/if}
   <LibrarySidebar bind:drawerRequested={phoneMoreOpen} sheetMode={phoneSheetMode} restrictedLibrary={!hostTools} hideSearch={Boolean(webDevice.active?.guest) && !webDevice.allowed.search} onSettingsCategory={(category) => void phoneSettings(category)} inert={showFullNowPlaying} call={!hostTools || (startupPending && !startupError) ? undefined : call} signedInSources={signedInSidebarSources} showAccountPlaylists={sidebarAccountPlaylists} onRemotePlaylist={(source,url) => void openRemotePlaylist(source,url)} compact={sidebarCompact} drawerMode={sidebarNarrow} onToggleCollapsed={toggleSidebarCollapsed} favoritesPlaylistId={playlistPreferences.favoritesPlaylistId} playlistNames={sidebarLayout.names??{}} onRadioContext={(station,event)=>radioActions={station,anchor:{x:event.clientX,y:event.clientY}}} {radioStations} activeRadioStationId={selectedRadioStationId} {playingRadioStationId} radioPaused={paused} onRadioStation={selectRadioStation} onAddRadio={()=>{showAddRadio=true;}} width={sidebarWidth} onWidthChange={(width)=>saveLayoutWidth("sidebar",width)} {view} collections={namedCollections} organization={playlistOrganization} browserImports={sidebarImports} {localPlaylistIds} activeSource="all" activeCollectionId={view === "collections" || view === "charts" ? collectionId : ""}
     onDirectoryBrowser={() => { directoryBrowserVisited = true; if (view !== "directory-browser") void navigate("directory-browser"); }}
@@ -13557,7 +13556,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
           {#snippet historyOptions()}
             <label>From<input type="date" aria-label="History from date" bind:value={historyFrom} onchange={() => void loadHistory()} /></label><label>To<input type="date" aria-label="History to date" bind:value={historyTo} onchange={() => void loadHistory()} /></label>
           {/snippet}
-          <ListHeader bind:value={historyQuery} ariaLabel="Search playback history" listName="history" spec={historySpec} bind:filter={() => historyView, setHistoryView} sourceControls={historyOptions}
+          <ListHeader dock bind:value={historyQuery} ariaLabel="Search playback history" listName="history" spec={historySpec} bind:filter={() => historyView, setHistoryView} sourceControls={historyOptions}
             resultCount={displayedHistoryItems.length} totalCount={historyItems.length} noun="play" trailing={phone ? mobileListOptions : undefined}
             activeCount={Number(Boolean(historyFrom || historyTo))} oninput={historyTyped} onClear={() => { historyFrom = ""; historyTo = ""; void loadHistory(); }} />
         </form>
@@ -14123,7 +14122,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
   {#if showPortableHistory}<PortableHistory {call} includeYtdlpSearchDefault={includeYtdlpSearchDefault} onClose={()=>showPortableHistory=false} />{/if}
     {/key}
   </main>
-  {#if tapSession}{@const song = tapSession.mode === "beat"}<TapDelayOverlay title={tapSession.twoSteps ? song ? "Step 2 of 2: the song" : "Step 1 of 2: clicks" : song ? "Tap to the beat" : "Tap along with the clicks you hear"} hint={song ? "Tap, or press Space, on every beat of the song." : tapSession.twoSteps ? "Tap, or press Space, with every click." : "Music is paused. Tap, click or press Space with every click you hear from the speaker."} count={tapSession.count} wanted={song ? TAPS_WANTED : 16} waiting={tapSession.waiting || song && tapSongWaiting} error={tapSession.error} onTap={onTapPressed} onCancel={() => endTap()} />{/if}
+  {#if tapSession}{@const song = tapSession.mode === "beat"}<TapDelayOverlay title={song ? "Tap to the beat" : "Tap to clicks"} hint={song ? "Tap, or press Space, on every beat of the song." : "Music is paused. Count ONE, two, three, four with the clicks and tap, or press Space, only on the high ONE."} count={tapSession.count} wanted={song ? TAPS_WANTED : CLICK_ACCENTS} waiting={tapSession.waiting || song && tapSongWaiting} error={tapSession.error} onTap={onTapPressed} onCancel={() => endTap()} />{/if}
   {#if kioskOpen && (capabilities().tauri || (capabilities().web && !capabilities().guest))}
     <PartyLayer onclose={closeKiosk} onJump={partyJump} {paused} standalone={!playingTrack} onOpenDisplay={playingTrack ? rect => openDisplayMenu(rect) : undefined} onOpenSettings={() => { closeKiosk(); openShareSettings(); }} />
   {/if}
@@ -14370,7 +14369,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
     <NowPlayingView outputDelayMs={visualDelayMs} playbackIdentity={lyricsClockIdentity} sample={visualSample} onOpenDisplay={(rect) => openDisplayMenu(rect)} beat={{ track: npBeatGrid.track, pulse: beatDetectionOn ? npBeatPulse : "off", ring: beatDetectionOn ? npBeatRing : "off", latencyMs: visualDelayMs, live: npBeatLive?.estimate ?? null, liveAtMs: npBeatLive?.atMs ?? 0 }} ambientBackground={npBackground === "ambient"} artworkStyle={npArtworkStyle} recordLabel={npRecordLabel} spinSeconds={npSpinSeconds} spinLock={spinLockFor(npSpinSpeed, npSpinMultiplier)} backgroundMovement={npMovement} sideBySide={sideBySideActive(npSideLyrics, phone, screenWidth)} onNoLyrics={none => npNoLyrics = none} playing={!paused && !bufferingAudio} artworkGestures={phone ? { onSwipeLeft: () => void advanceQueue(1), onSwipeRight: () => void advanceQueue(-1), onSwipeDown: closePhonePlayer, threshold: 64 } : undefined} notesPlaylistId={nowPlayingNotesSource.playlistId} notesPosition={nowPlayingNotesSource.position} notesOccurrenceId={nowPlayingNotesSource.occurrenceId} {artworkTrack} {musicVideoVersion} {showFullArtwork} onShowFullArtworkChange={changeFullscreenArtworkFit} contextLookupConfigured={contextLookupConfigured} contextLookupRevision={contextLookupRevision} setTrack={nowPlayingTrack} onSeek={seekChapter} track={expandedPlayingTrack ?? nowPlayingTrack} lyricsTrack={currentLyricsTrack ?? nowPlayingTrack} absolutePosition={position} loadLyrics={loadCurrentLyrics} findLyrics={hostTools || webDevice.allowed.search ? ()=>call("search_current_track_lyric_candidates",{visibleTrack:currentVisibleLyricsTrack()}) : undefined} chooseLyrics={hostTools || webDevice.allowed.search ? chooseCurrentLyrics : undefined} saveLyrics={hostTools ? async(sourceHash)=>{const result=await call("save_current_track_lyrics_to_file",{visibleTrack:currentVisibleLyricsTrack(),sourceHash});await refreshCurrentAssetFiles();return result;} : undefined} exportLyrics={(sourceHash,text)=>call("export_current_track_lyrics_text",{visibleTrack:currentVisibleLyricsTrack(),sourceHash,text})} translationLanguage={lyricsTranslationLanguage} changeTranslationLanguage={hostTools ? changeLyricsTranslationLanguage : undefined} translationEnabled={lyricsTranslationEnabled} translationCredentialPresent={lyricsTranslationCredentialPresent} translateLyrics={hostTools ? translateCurrentTrackLyrics : null} syncLyrics={hostTools ? (playingTrack && currentLyricsTrack?.id === playingTrack.id && nativeSnapshot?.status === "playing" && !paused && !playingRadioStation && !playingTrack.playbackRange && !nativeSnapshot?.chapter ? () => syncLyricsWithAudio(playingTrack!.id) : undefined) : undefined} syncScope={JSON.stringify([playingTrack?.id??null,nativeSnapshot?.generation??null,seekSerial,nativeSnapshot?.entryId??null])} title={playerDisplayText.title} displayArtist={showSetTitleChoice ? playerDisplayText.artist : undefined}
       titleMode={playbackDisplay.title} onTitleModeChange={showSetTitleChoice ? title => setPlaybackDisplay({ title }) : undefined}
       artworkUrl={radioStationCover ?? artworkDisplayUrls[artworkTrack.artworkUrl ?? ""]} fallbackArtworkUrl={playingFallbackCover} stationLogo={Boolean(radioStationCover)} sourceArtworkUrl={originalArtworkSource(artworkTrack.artworkUrl)} detectedArtworkUrl={segmentDisplayArtwork} artworkMode={playbackDisplay.artwork} onArtworkModeChange={artwork => setPlaybackDisplay({ artwork })} bottom={immersedNowPlaying || npGridMode ? 0 : playerHeight}
-      immersive={immersedNowPlaying} onToggleImmersive={() => void toggleImmersiveNowPlaying()} onArtworkTap={phone && immersedNowPlaying ? () => void toggleImmersiveNowPlaying() : undefined}
+      immersive={immersedNowPlaying} onToggleImmersive={() => void toggleImmersiveNowPlaying()} onArtworkTap={tapArtwork} artworkClickTaps={phone && immersedNowPlaying}
       artworkTransport={{ togglePlay: toggleCurrentPlayback, previous: () => void advanceQueue(-1), next: () => void advanceQueue(1), seek: (value) => void seekPlayer(value), position: () => heldSeekSeconds ?? playerPosition, duration: () => liveRadioPlayback ? 0 : playerDuration, canSeek: () => Boolean(nativeSnapshot?.canSeek), identity: () => seekIdentity }}
       panelOpen={showQueue || showPlayingInfo} nextTrack={queueTracks[queueIndex - queueOffset + 1] ?? (repeatMode === "all" && queueOffset === 0 ? queueTracks[0] : null) ?? null} context={playingRadioStationName || "Now playing"}
       loadRecording={recordingInformation.load} onChooseSource={(t: Track) => void openRegularYouTubeSearch(youtubeSearchText(t.title, t.artist, t.version))} onRecordingRelease={(release,artist) => void browseRecordingRelease(release,artist)} loadArtist={loadNowPlayingArtist} onArtistRef={(artist) => {showFullNowPlaying=false;void discoverArtistRef(artist);}} onArtistName={(name) => {showFullNowPlaying=false;void openSharedArtistByName(name);}} onClose={() => { if (immersedNowPlaying) void toggleImmersiveNowPlaying(); else showFullNowPlaying = false; }}

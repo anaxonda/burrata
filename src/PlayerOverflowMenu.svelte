@@ -1,5 +1,6 @@
 <script lang="ts">
   import MenuIcon from "./MenuIcon.svelte";
+  import { restoreFocusTo } from "./lib/restore-focus";
   import type { Snippet } from "svelte";
   import ActionSheet from "./ActionSheet.svelte";
   import type { ActionEntry, ActionGroup } from "./lib/track-actions";
@@ -32,7 +33,7 @@
       pressed: item.pressed, filled: item.id === "heart" ? item.pressed : undefined, keepOpen: item.keepOpen, className: "player-overflow-item", run: item.onSelect,
     })),
   }]);
-  function close() { open = false; trigger?.focus(); }
+  function close() { open = false; restoreFocusTo(trigger); }
   function toggle() {
     if (open) { close(); return; }
     anchorRect = trigger?.getBoundingClientRect() ?? null;

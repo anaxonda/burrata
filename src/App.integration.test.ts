@@ -13644,25 +13644,31 @@ describe("native playback frontend", () => {
       expect(button("Remove beat correction")).toBeUndefined();
     });
 
-    it("plays the clicks first when the delay of this output is not known, then continues with the song", async () => {
+    it("taps along with the playing song even when the delay of this output is not known: no clicks, no pause", async () => {
+      const snapshot = await openTiming(gridTrack, null);
+      button("Tap to the beat")!.click(); await settle();
+      expect(overlay()).toContain("on every beat of the song");
+      expect(mocks.call).not.toHaveBeenCalledWith("playback_command", { command: { action: "pause" } });
+      await tapSong(snapshot);
+      expect(document.body.textContent).toContain("Beat moved by");
+      expect(sent("set_output_delay")).toEqual([]);
+    });
+
+    it("measures the delay with steady clicks and pauses only for those", async () => {
       let ended: (() => void) | undefined;
       const node = () => ({ frequency: { value: 0 }, gain: { setValueAtTime() {}, exponentialRampToValueAtTime() {} }, connect() {}, start() {}, stop() {}, set onended(f: () => void) { ended = f; } });
       vi.stubGlobal("AudioContext", class { currentTime = 0; destination = {}; resume = async () => {}; createOscillator = node; createGain = node; });
       onTestFinished(() => { vi.unstubAllGlobals(); });
-      const snapshot = await openTiming(gridTrack, null);
-      button("Tap to the beat")!.click(); await settle();
+      await openTiming(gridTrack, null);
+      button("Tap to clicks")!.click(); await settle();
       expect(mocks.call).toHaveBeenCalledWith("playback_command", { command: { action: "pause" } });
-      expect(overlay()).toContain("Step 1 of 2: clicks");
-      emitNative({ ...snapshot, revision: ++revision, status: "paused", paused: true });
+      expect(overlay()).toContain("only on the high ONE");
       await new Promise(resolve => setTimeout(resolve, 1200));
-      const { CLICK_OFFSETS_MS } = await import("./lib/tap-delay");
-      for (const offset of CLICK_OFFSETS_MS) { now = 2500 + offset + 200 - 25; press(); }
+      const { CLICK_OFFSETS_MS, CLICKS_PER_ACCENT } = await import("./lib/tap-delay");
+      for (const [i, offset] of CLICK_OFFSETS_MS.entries()) if (i % CLICKS_PER_ACCENT === 0) { now = 2500 + offset + 200 - 25; press(); }
       ended!();
-      await waitFor(() => expect(overlay()).toContain("Step 2 of 2: the song"));
-      expect(sent("set_output_delay")).toEqual([{ deviceKey: "speakers", measuredDelayMs: 200, method: "tap-clicks" }]);
-      expect(mocks.call).toHaveBeenCalledWith("playback_command", { command: { action: "resume" } });
-      await tapSong(snapshot);
-      expect(document.body.textContent).toContain("Delay +0.20 s. Beat moved by 0.12 s");
+      await waitFor(() => expect(mocks.call).toHaveBeenCalledWith("playback_command", { command: { action: "resume" } }), { timeout: 5000 });
+      expect(document.body.textContent).toContain("0.20 s");
     });
   });
 });

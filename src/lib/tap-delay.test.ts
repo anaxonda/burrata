@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { CLICK_OFFSETS_MS, estimateClickDelay, estimateTapDelay, periodicBeats, TAP_ANTICIPATION_MS, TAP_UNEVEN_MESSAGE } from "./tap-delay";
+import { CLICK_OFFSETS_MS, CLICKS_PER_ACCENT, estimateClickDelay, estimateTapDelay, periodicBeats, TAP_ANTICIPATION_MS, TAP_HIGH_CLICKS_MESSAGE, TAP_UNEVEN_MESSAGE } from "./tap-delay";
 
 function lcg(seed: number) { let s = seed >>> 0; return () => { s = (Math.imul(s, 1664525) + 1013904223) >>> 0; return s / 2 ** 32 - 0.5; }; }
 /** Taps for a listener who hears the beat `delay` ms late and taps `early` ms before what they hear. */
@@ -35,26 +35,33 @@ describe("estimateTapDelay", () => {
 });
 
 describe("estimateClickDelay", () => {
-  const heard = (delay: number, jitter: number, seed: number, from = 0, to = CLICK_OFFSETS_MS.length) => {
+  const heard = (delay: number, jitter: number, seed: number, every = CLICKS_PER_ACCENT) => {
     const rnd = lcg(seed);
-    return CLICK_OFFSETS_MS.slice(from, to).map((at) => 9000 + at + delay - TAP_ANTICIPATION_MS + rnd() * 2 * jitter);
+    return CLICK_OFFSETS_MS.filter((_, i) => i % every === 0).map((at) => 9000 + at + delay - TAP_ANTICIPATION_MS + rnd() * 2 * jitter);
   };
-  it.each([0, 40, 150, 780, 1000, 1560, 2000, 2340, 2950])("finds a %i ms delay without knowing anything about the output", (delay) => {
+  it("keeps one steady speed", () => {
+    expect(new Set(CLICK_OFFSETS_MS.slice(1).map((at, i) => at - CLICK_OFFSETS_MS[i]!)).size).toBe(1);
+  });
+  it.each([0, 40, 150, 700, 1400, 2000, 2340, 2550])("finds a %i ms delay without knowing anything about the output", (delay) => {
     for (let seed = 1; seed <= 20; seed++) {
       const r = estimateClickDelay(heard(delay, 35, seed), 9000);
-      expect(r.ok && Math.abs(r.delayMs - delay) < 25).toBe(true);
+      expect(r.ok && Math.abs(r.delayMs - delay) < 30).toBe(true);
     }
   });
-  it("survives late starts, missed taps and a late change of speed", () => {
-    const t = heard(2011, 20, 5);
-    t[9]! += 120; t[10]! += 60;
-    const r = estimateClickDelay(t.filter((_, i) => ![0, 1, 2, 6, 13].includes(i)), 9000);
-    expect(r.ok && Math.abs(r.delayMs - 2011) < 25).toBe(true);
+  it("survives a missed first click and a slip", () => {
+    const t = heard(2011, 20, 5).slice(1);
+    t[3]! += 180;
+    const r = estimateClickDelay(t, 9000);
+    expect(r.ok && Math.abs(r.delayMs - 2011) < 30).toBe(true);
   });
-  it("never picks a wrong delay when only one of the two speeds was tapped", () => {
-    for (const [from, to] of [[0, 9], [9, 18]] as const) for (const delay of [0, 700, 2000]) {
-      const r = estimateClickDelay(heard(delay, 15, 2, from, to), 9000);
-      expect(!r.ok || Math.abs(r.delayMs - delay) < 25).toBe(true);
-    }
+  it("accepts taps on every click on a wired output, and asks for the high clicks where the delay is unknown", () => {
+    const every = heard(60, 20, 4, 1);
+    const wired = estimateClickDelay(every, 9000, 0);
+    expect(wired.ok && Math.abs(wired.delayMs - 60) < 30).toBe(true);
+    expect(estimateClickDelay(every, 9000)).toMatchObject({ ok: false, message: TAP_HIGH_CLICKS_MESSAGE });
+  });
+  it("refuses uneven and too few taps", () => {
+    expect(estimateClickDelay(heard(200, 260, 7), 9000)).toMatchObject({ ok: false, message: TAP_UNEVEN_MESSAGE });
+    expect(estimateClickDelay(heard(200, 5, 7).slice(0, 4), 9000)).toMatchObject({ ok: false });
   });
 });

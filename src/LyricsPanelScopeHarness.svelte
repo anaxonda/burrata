@@ -2,7 +2,7 @@
   import { untrack } from "svelte";
   import LyricsPanel, { type CurrentTrackLyrics } from "./LyricsPanel.svelte";
   import type { Track } from "./lib/types";
-  let { initialTrack, loadLyrics, initialPosition = 0, initialPlaying = false, outputDelayMs = 0, onSeek }: { initialTrack: Track; loadLyrics: () => Promise<CurrentTrackLyrics>; initialPosition?:number; initialPlaying?:boolean; outputDelayMs?:number; onSeek?:(seconds:number)=>void } = $props();
+  let { initialTrack, loadLyrics, initialPosition = 0, initialPlaying = false, outputDelayMs = 0, onSeek, pinned = false }: { initialTrack: Track; loadLyrics: () => Promise<CurrentTrackLyrics>; initialPosition?:number; initialPlaying?:boolean; outputDelayMs?:number; onSeek?:(seconds:number)=>void; pinned?:boolean } = $props();
   let track = $state(untrack(()=>initialTrack));
   let position = $state(untrack(()=>initialPosition));
   let playing = $state(untrack(()=>initialPlaying));
@@ -12,4 +12,4 @@
   export function replaceTrack(next: Track) { track = next; }
   export function replacePosition(next:number) { position=next; }
 </script>
-<LyricsPanel {track} absolutePosition={position} {loadLyrics} {playing} {playbackIdentity} {outputDelayMs} {onSeek} />
+<LyricsPanel {track} absolutePosition={position} {loadLyrics} {playing} {playbackIdentity} {outputDelayMs} {onSeek} {pinned} />

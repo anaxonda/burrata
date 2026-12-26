@@ -20,7 +20,7 @@ scanner (`BurrataAndroid.scanQr`, Google's code scanner, no camera permission).
 
 A host that is sharing (desktop "Share on network", the Android app's share, a networked `burrata-daemon`) listens on
 UDP port `47870`. It answers a search only while an owner code is outstanding (created by Settings, Devices and Sharing, Add a device,
-Pair, or `burrata-daemon pair`). Guest and party codes are never offered. Nothing on offer: no reply, no work.
+Pair, or `burrata-daemon pair`). Guest and party codes are never offered. Nothing on offer: no reply to a pairing search.
 
 ## Wire format (version 2): SPAKE2 keyed by the number
 
@@ -42,6 +42,24 @@ the right code verifies. The reply is unicast to the sender, so its source addre
 announces no address of its own. The client accepts a reply only when the MAC verifies under the key derived from the
 number it typed and the probe it sent. It then pairs over HTTPS **pinned to the fingerprint in that reply**, the same
 pinning the link path uses; the number goes only over that pinned connection.
+
+## Locating a paired device again
+
+Device sync uses the same port when a paired device's saved address stops answering (its address changed, or another
+device now has it). A sharing host answers this at any time, but only to a private, loopback or tailnet source that
+already knows its certificate:
+
+```
+probe = "BPL1" | nonce(16) | SHA-256("burrata/locate/probe\0" | nonce | fingerprint | 0(2))   (52 bytes)
+reply = "BPF1" | port(2) | SHA-256("burrata/locate/reply\0" | nonce | fingerprint | port(2))  (38 bytes)
+```
+
+A reply is only a hint: a certificate is public, so these hashes authenticate nothing. The searching device keeps an
+address only after the TLS handshake there matches the pinned certificate (before the device token is sent) and the
+device signs a fresh challenge with its pinned sync key. It never accepts another fingerprint. It searches only after a
+failed sync, only the local network, never for a link set to Tailscale only, at most four addresses per search, and
+waits 1 minute, doubling to 30, between searches (a sync asked for by a person searches at once). Both devices need a
+build with this search.
 
 ## Security
 

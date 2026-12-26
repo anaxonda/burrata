@@ -16,6 +16,7 @@ import { installNativeDropdowns } from "./lib/native-dropdown";
 import { sharedInstallPrompt } from "./lib/install-app";
 import { startupMark, timeStartupStep } from "./lib/startup-timing";
 import "./lib/old-safari";
+import "./lib/restore-focus"; // tracks pointer or keyboard from the first input (focus rings)
 import "./style.css";
 import "./desktop-layout.css";
 import "./player.css";

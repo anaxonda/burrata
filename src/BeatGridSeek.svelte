@@ -304,7 +304,7 @@
     {/if}
     <div class="g-tip" bind:this={tipEl}>{tipText}</div>
   </div>
-  {#if showSlim}<div class="g-slimwrap"><SlimSeekLine playing={playing && pos0 <= receivedPosition - latencyMs / 1000} rate={sample?.rate} positionSec={pos0} {duration} bookmarks={bookmarkSecs} canSeek={seekable} accent={colors.accent} tint={colors.tint} onSeek={jump} /></div>{/if}
+  {#if showSlim}<div class="g-slimwrap"><SlimSeekLine playing={playing && pos0 <= receivedPosition - latencyMs / 1000} rate={sample?.rate} positionSec={pos0} {duration} bookmarks={bookmarkSecs} canSeek={seekable} accent={colors.accent} tint={colors.tint} onSeek={jump} /></div>{:else if slim && whole && !docked}<div class="g-slimwrap g-slimgap" aria-hidden="true"></div>{/if}
   <div class="g-times">
     <button type="button" class="g-cur" onclick={() => onReveal?.()} aria-label="Show playback controls" title="Show playback controls">{curText}</button>
     <span class="g-info">{infoText}</span>
@@ -384,6 +384,8 @@
   .bgs.full:not(.over) .bgs-grid::before, .bgs.full:not(.over) .bgs-grid::after { display: none; }
   .bgs.full .g-slimwrap, .bgs.full .g-times { margin-left: max(16px, var(--sai-left)); margin-right: max(16px, var(--sai-right)); }
   .g-slimwrap { margin-top: 6px; }
+  /* The whole-track view needs no slim line; its place stays, so the zoom button does not move under the pointer. */
+  .g-slimgap { height: 16px; }
   .g-times { display: grid; grid-template-columns: 1fr auto 1fr; align-items: center; margin-top: 2px; padding: 0 4px; font-size: 11.5px; color: var(--bg-soft); }
   .g-cur, .g-dur { background: transparent; border: 0; padding: 4px 6px; margin: -4px -6px; color: var(--bg-ink); font: inherit; cursor: pointer; border-radius: 6px; }
   .g-cur:hover, .g-dur:hover { background: color-mix(in srgb, var(--bg-ink) 10%, transparent); }

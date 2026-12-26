@@ -24,3 +24,17 @@ it("keyboard path: focus returns to the opener so the ring and visible controls 
 it("ignores a removed opener", () => {
   const b = button(); b.remove(); expect(() => restoreFocusTo(b)).not.toThrow();
 });
+it("draws focus rings only after the keyboard moved focus: Tab or a navigation key, not a shortcut", () => {
+  const key = (type: string, name: string) => document.dispatchEvent(new KeyboardEvent(type, { key: name }));
+  const rings = () => document.documentElement.dataset.input;
+  const b = button();
+  document.dispatchEvent(new Event("pointerdown"));
+  key("keydown", " "); key("keyup", " ");
+  key("keydown", "ArrowRight"); key("keyup", "ArrowRight"); // seeking: focus stays put
+  expect(rings()).toBe("pointer");
+  key("keydown", "ArrowDown"); b.focus(); key("keyup", "ArrowDown");
+  expect(rings()).toBe("keyboard");
+  document.dispatchEvent(new Event("pointerdown"));
+  key("keydown", "Tab");
+  expect(rings()).toBe("keyboard");
+});

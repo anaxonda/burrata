@@ -36,7 +36,7 @@
   import { touchGestures, type TouchGestureOptions } from "./lib/touch-gestures";
   import { artworkGesturePrefs, type SideTapAction } from "./lib/artwork-gesture-prefs.svelte";
   import { createArtworkDoubleTap, type ArtworkTransport, type SkipHint } from "./lib/artwork-double-tap";
-  let { sample, onOpenDisplay, ambientBackground = true, artworkStyle = "square", playing = false, spinSeconds = 1.8, spinLock = null, backgroundMovement = "drift", sideBySide = false, onNoLyrics, outputDelayMs = 0, playbackIdentity = "", beat = null, recordLabel = "none", onChooseSource, artworkGestures, artworkTransport, notesPlaylistId = null, notesPosition = null, notesOccurrenceId = null, musicVideoVersion, fallbackArtworkUrl = null, showFullArtwork = false, stationLogo = false, onShowFullArtworkChange, track, setTrack = track, artworkTrack = setTrack, lyricsTrack = track, contextLookupConfigured = false, contextLookupRevision = 0, absolutePosition = 0, loadLyrics, findLyrics, chooseLyrics, saveLyrics, exportLyrics, translationLanguage, changeTranslationLanguage, syncLyrics, syncScope, translationEnabled = false, translationCredentialPresent = false, translateLyrics, onSeek, nextTrack = null, title, displayArtist, titleMode = "full", onTitleModeChange, artworkUrl, sourceArtworkUrl, detectedArtworkUrl = null, artworkMode = "set", onArtworkModeChange, bottom = 100, context = "Now playing", loadArtist, loadRecording, onRecordingRelease, onClose, onArtist, onArtistRef, onArtistName, onAlbum, onQueue, panelOpen = false, immersive = false, onToggleImmersive, onArtworkTap, onFavorite, embedded = false, details = true, extra, doubleTapSides }: {
+  let { sample, onOpenDisplay, ambientBackground = true, artworkStyle = "square", playing = false, spinSeconds = 1.8, spinLock = null, backgroundMovement = "drift", sideBySide = false, onNoLyrics, outputDelayMs = 0, playbackIdentity = "", beat = null, recordLabel = "none", onChooseSource, artworkGestures, artworkTransport, notesPlaylistId = null, notesPosition = null, notesOccurrenceId = null, musicVideoVersion, fallbackArtworkUrl = null, showFullArtwork = false, stationLogo = false, onShowFullArtworkChange, track, setTrack = track, artworkTrack = setTrack, lyricsTrack = track, contextLookupConfigured = false, contextLookupRevision = 0, absolutePosition = 0, loadLyrics, findLyrics, chooseLyrics, saveLyrics, exportLyrics, translationLanguage, changeTranslationLanguage, syncLyrics, syncScope, translationEnabled = false, translationCredentialPresent = false, translateLyrics, onSeek, nextTrack = null, title, displayArtist, titleMode = "full", onTitleModeChange, artworkUrl, sourceArtworkUrl, detectedArtworkUrl = null, artworkMode = "set", onArtworkModeChange, bottom = 100, context = "Now playing", loadArtist, loadRecording, onRecordingRelease, onClose, onArtist, onArtistRef, onArtistName, onAlbum, onQueue, panelOpen = false, immersive = false, onToggleImmersive, onArtworkTap, artworkClickTaps = false, onFavorite, embedded = false, details = true, extra, doubleTapSides }: {
     musicVideoVersion?: string;
     /** Blurred cover behind the whole view (false: plain colour). */ ambientBackground?: boolean;
     /** The artwork is a radio station logo (shown on a backdrop sized by its shape). */ stationLogo?: boolean;
@@ -63,7 +63,7 @@
     onRecordingRelease?: (release:RecordingReleaseInfo, artist:ArtistRef|null) => void; onClose?: () => void; onArtist?: () => void; onArtistRef?: (artist: ArtistRef) => void; onArtistName?: (name: string) => void;
     artworkGestures?: TouchGestureOptions;
     /** The player's own transport handlers, for double tap on the artwork. */ artworkTransport?: ArtworkTransport;
-    onAlbum?: () => void; onQueue?: () => void; panelOpen?: boolean; immersive?: boolean; onToggleImmersive?: () => void; onArtworkTap?: () => void; onFavorite?: () => void;
+    onAlbum?: () => void; onQueue?: () => void; panelOpen?: boolean; immersive?: boolean; onToggleImmersive?: () => void; onArtworkTap?: () => void; /** A mouse click taps too; otherwise only a finger does. */ artworkClickTaps?: boolean; onFavorite?: () => void;
     /** Saved playlist being viewed and the playing entry's 0-based position in it, when the playing track belongs to it. */
     notesPlaylistId?: string | null; notesPosition?: number | null; notesOccurrenceId?: string | null;
     /** Sits in its parent instead of covering the screen (the party guest's page). */
@@ -238,6 +238,7 @@
   });
   let artworkMenu = $state<HTMLDetailsElement>();
   const doubleTapAction = createArtworkDoubleTap(() => artworkTransport!, () => ({ sides: doubleTapSides ?? artworkGesturePrefs.sides, skipSeconds: artworkGesturePrefs.skipSeconds }));
+  let pressedBy = "";
   let skipHint = $state<SkipHint | null>(null);
   let skipHintTimer: ReturnType<typeof setTimeout> | undefined;
   const doubleTapOn = $derived(Boolean(artworkTransport) && artworkGesturePrefs.doubleTap);
@@ -290,7 +291,7 @@
     </div>
   {/if}
   {#if ambientBackground}<div class="np-backdrop" aria-hidden="true" use:portal style:--np-drift={`${driftCycle}s`} style:--np-light-op={lightBackdropOpacity(backdropLuma)} style:--np-drift-steps={Math.max(1, Math.round(driftCycle * 8))} class:drifting={driftCycle > 0 && Boolean(backdropBlur)} class:drift-paused={pageHidden || !playing}>{#if backdropUrl}<span class="np-backdrop-crop">{#if backdropBlur}{#if softCover}<i class="np-backdrop-tiny" style:--np-soft={`url(${softCover.dark})`} style:--np-soft-light={`url(${softCover.light})`}></i>{/if}{:else}<img src={backdropUrl} alt="" decoding="async" />{/if}</span>{/if}</div>{/if}
-  <div class="artwork-stage" class:double-tap={doubleTapOn} role="presentation" onclick={() => onArtworkTap?.()} use:touchGestures={stageGestures}>
+  <div class="artwork-stage" class:double-tap={doubleTapOn} role="presentation" onpointerdown={(event) => { pressedBy = event.pointerType; }} onclick={() => { if (artworkClickTaps || pressedBy === "touch") onArtworkTap?.(); }} use:touchGestures={stageGestures}>
     {#if artworkMode !== "set" && detectedArtworkUrl}
       <img class="artwork-ambient detected-ambient" src={detectedArtworkUrl} alt="" aria-hidden="true" loading="lazy" decoding="async" />
     {/if}
@@ -311,9 +312,9 @@
     {#if skipHint}<div class="skip-hint {skipHint.side}" class:still={reducedMotion} role="status">{skipHint.text}</div>{/if}
   </div>
   <div class="content">
-    {#if context !== "Now playing" || onTitleModeChange || (detectedArtworkUrl && onArtworkModeChange)}
+    {#if context !== "Now playing" && !immersive || onTitleModeChange || (detectedArtworkUrl && onArtworkModeChange)}
       <header>
-        {#if context !== "Now playing"}<div><small>PLAYING FROM</small><strong>{context}</strong></div>{/if}
+        {#if context !== "Now playing" && !immersive}<div><small>PLAYING FROM</small><strong>{context}</strong></div>{/if}
         {#if onTitleModeChange || (detectedArtworkUrl && onArtworkModeChange)}
           <details use:dismissDetails class="artwork-menu" bind:this={artworkMenu}>
             <summary class="dropdown-trigger" aria-label="Fullscreen display options" title="Title and artwork display"><MenuIcon name="more" /></summary>
@@ -344,7 +345,7 @@
       <article class="artist-card"><ArtistInformation {track} {loadArtist} {onArtist} {onArtistRef} {onArtistName} />{#if loadRecording}<RecordingInformation {onChooseSource} catalogEnrichment {track} {loadRecording} {contextLookupConfigured} {contextLookupRevision} {contextTargets} onRelease={onRecordingRelease} onArtist={onArtistRef} />{/if}</article>
       <div class="right-cards"><NowPlayingNotes {track} playlistId={notesPlaylistId} position={notesPosition} occurrenceId={notesOccurrenceId} currentPosition={absolutePosition} {onSeek} /><article><h2>Credits</h2>{#if credits.length}{#each credits as credit}<p class="credit-name">{credit.name}</p><small>{credit.role}</small>{/each}{:else if featuredArtist}<p class="credit-name">{featuredArtist}</p><small>Featured artist from the video title</small>{:else}<p class="credit-name">{track.artist || "Artist unknown"}</p><small>Credited performers</small>{/if}{#if track.remixers?.length}<p class="credit-name">{track.remixers.join(", ")}</p><small>Remix</small>{/if}{#if track.label}<p class="credit-name">{track.label}</p><small>Label</small>{/if}</article>
       <article><div class="card-heading"><h2>Next in queue</h2><button class="subtle" onclick={onQueue}>Open queue</button></div>{#if nextTrack}<div class="next-track"><div class="next-art"><ArtworkImage urls={[nextTrack.artworkUrl]} /></div><div><strong>{nextTrack.title}</strong><p>{nextTrack.artist}</p></div></div>{:else}<p>No more tracks queued.</p>{/if}</article></div>
-      {#if loadLyrics}<article class="lyrics-card"><LyricsPanel {sample} {outputDelayMs} {playing} {playbackIdentity} track={lyricsTrack} transcriptTrack={setTrack} absolutePosition={absolutePosition + (setTrack?.playbackRange?.startTime ?? 0)} bottomInset={bottom} {onSeek} {loadLyrics} {findLyrics} {chooseLyrics} {saveLyrics} {exportLyrics} {translationLanguage} {changeTranslationLanguage} {syncLyrics} {syncScope} {translationEnabled} {translationCredentialPresent} {translateLyrics} onNoLyrics={none => { noLyrics = none; onNoLyrics?.(none); }} /></article>{/if}
+      {#if loadLyrics}<article class="lyrics-card"><LyricsPanel {sample} {outputDelayMs} {playing} {playbackIdentity} track={lyricsTrack} transcriptTrack={setTrack} absolutePosition={absolutePosition + (setTrack?.playbackRange?.startTime ?? 0)} bottomInset={bottom} {onSeek} {loadLyrics} {findLyrics} {chooseLyrics} {saveLyrics} {exportLyrics} {translationLanguage} {changeTranslationLanguage} {syncLyrics} {syncScope} {translationEnabled} {translationCredentialPresent} {translateLyrics} pinned={sideBySide} onNoLyrics={none => { noLyrics = none; onNoLyrics?.(none); }} /></article>{/if}
     </div>
     {/if}
   </div>
@@ -432,11 +433,6 @@
     :global(.app-shell:not(.phone):not(.np-gridbar)) .now-playing-view:not(.side-by-side) { --stage-height: min(max(0px, calc(100dvh - var(--player-inset))), calc(100vw - 24px)); --cover-height: max(0px, calc(var(--stage-height) - 56px - var(--cover-gutter))); }
     :global(.app-shell:not(.phone):not(.np-gridbar)) .now-playing-view:not(.side-by-side) .artwork-stage { padding-block-start: 56px; }
   }
-  /* Display / Timing popover open on a narrow desktop window: the cover makes room beside it instead of sitting underneath it (the cover is what is being tuned). */
-  .artwork-stage { transition: transform .3s ease, padding .2s ease; }
-  @media (min-width: DESKTOP_MIN_WIDTH) and (max-width: 1250px) {
-    :global(.app-shell.np-menu:not(.phone):not(.np-gridbar)) .now-playing-view:not(.side-by-side) .artwork-stage { padding-inline-end: 384px; }
-  }
   @media (prefers-reduced-motion: reduce) { .artwork-stage { transition: none; } }
   /* Pulse glow and Beat ring extend ~50 px beyond the cover: keep room on the sides and below so the view never clips them and the ring never touches the title. */
   .artwork-stage:has(:global(.bv-glow)), .artwork-stage:has(:global(.bv-ring)) { padding-inline: max(var(--cover-gutter), 52px); padding-block-end: max(var(--cover-gutter), 44px); }
@@ -482,6 +478,14 @@
     .now-playing-view.side-by-side .cards { display: flex; align-items: stretch; flex: 1 1 0; min-height: 0; margin-top: 0; }
     .now-playing-view.side-by-side .cards > :not(.lyrics-card) { display: none; }
     .now-playing-view.side-by-side .lyrics-card { flex: 1 1 0; min-height: 0; align-self: stretch; overflow-y: auto; background: transparent; padding: 8px 0; scroll-behavior: smooth; }
+    /* The lyrics take all the height under the title; the toolbar is plain (no frosted bar over a transparent column). */
+    .now-playing-view.side-by-side .lyrics-card :global(.lyrics-panel:not(.fullscreen)) { height: 100%; display: flex; flex-direction: column; }
+    .now-playing-view.side-by-side .lyrics-card :global(.lyrics-panel:not(.fullscreen) > *) { flex-shrink: 0; }
+    /* The options menu ends where the column does, and scrolls inside. */
+    .now-playing-view.side-by-side .lyrics-card :global(.lyrics-panel:not(.fullscreen) .lyrics-menu-content) { max-height: max(160px, calc(var(--stage-height) - var(--np-side-gutter) - 240px)); }
+    .now-playing-view.side-by-side .lyrics-card :global(.lyrics-panel:not(.fullscreen) > :is(.lyrics-scroll, .lyrics-unsynced)) { flex: 1 1 0; min-height: 0; max-height: none; }
+    .now-playing-view.side-by-side .lyrics-card :global(.lyrics-panel:not(.fullscreen) > .lyrics-column-headings) { padding-bottom: 8px; }
+    .now-playing-view.side-by-side .lyrics-card :global(.lyrics-panel:not(.fullscreen) .lyrics-heading) { position: static; justify-content: flex-end; background: none; backdrop-filter: none; -webkit-backdrop-filter: none; }
   }
   .now-playing-view.ambient { background: transparent; }
   /* Embedded in a page: the artwork takes what the title and controls leave, so nothing is below the fold on a usual screen. */

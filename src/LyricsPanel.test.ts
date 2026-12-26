@@ -9,10 +9,11 @@ import LyricsPanelScopeHarness from "./LyricsPanelScopeHarness.svelte";
 import { chooseSort } from "./test-list-controls";
 import LyricsPanel, { type CurrentTrackLyrics } from "./LyricsPanel.svelte";
 import {lyricsTiming} from "./lib/lyrics-timing.svelte";
+import {lyricsTranslationChoice} from "./lib/lyrics-translation-choice.svelte";
 
 let destroy: (() => void) | undefined;
 let savedStorageDescriptor:PropertyDescriptor|undefined;
-afterEach(() => { destroy?.(); destroy = undefined; document.body.innerHTML = ""; lyricsTiming.clear();if(savedStorageDescriptor){Object.defineProperty(window,"localStorage",savedStorageDescriptor);savedStorageDescriptor=undefined;}vi.restoreAllMocks(); });
+afterEach(() => { destroy?.(); destroy = undefined; document.body.innerHTML = ""; lyricsTiming.clear();lyricsTranslationChoice.set(false);if(savedStorageDescriptor){Object.defineProperty(window,"localStorage",savedStorageDescriptor);savedStorageDescriptor=undefined;}vi.restoreAllMocks(); });
 async function settle() { for (let i = 0; i < 8; i++) await Promise.resolve(); await tick(); await new Promise(resolve => setTimeout(resolve, 0)); await tick(); }
 const track = { id: "synthetic-song", provider: "youtube", providerId: "synthetic", sourceUrl: "https://youtube.test/watch?v=synthetic", title: "Synthetic Song", artist: "Synthetic Artist", album: "Synthetic Album", durationSeconds: 180, favorite: false, provenance: {} };
 function render(result: CurrentTrackLyrics, absolutePosition = 0, extra: Record<string, unknown> = {}, trackValue: typeof track & {localPath?:string} = track) {
@@ -688,4 +689,42 @@ it("ignores the menu toggle while no lyrics are loaded",async()=>{
   const {target}=render({status:"notFound"} as CurrentTrackLyrics);
   await settle();window.dispatchEvent(new CustomEvent("burrata:toggle-lyrics-translation"));await settle();
   expect(target.querySelector('[aria-label="Show translation"]')).toBeNull();
+});
+
+const timed = (hash: string, text: string): CurrentTrackLyrics => ({ status: "synced", provider: "lrclib", sourceHash: hash, lines: [{ id: "a", timeSeconds: 1, text }] });
+const translator = () => vi.fn(async (hash: string) => ({ sourceHash: hash, targetLanguage: "en", lines: [{ id: "a", text: `Translated ${hash}` }], provider: "google" }));
+const translating = (translateLyrics: unknown) => ({ pinned: true, translationEnabled: true, translationCredentialPresent: true, translateLyrics, translationLanguage: "en" });
+it("beside the artwork: lyrics open by themselves, with no Show or Hide button, and follow the next song", async () => {
+  const target = document.createElement("div"); document.body.append(target);
+  const loadLyrics = vi.fn().mockResolvedValueOnce(timed("one", "First song")).mockResolvedValueOnce(timed("two", "Second song"));
+  const instance = mount(LyricsPanelScopeHarness, { target, props: { initialTrack: track, loadLyrics, pinned: true } as never });
+  destroy = () => unmount(instance);
+  await settle();
+  expect(target.textContent).toContain("First song");
+  expect(target.querySelector(".lyrics-open")).toBeNull();
+  expect(target.querySelector('[aria-label="Hide lyrics"]')).toBeNull();
+  (instance as unknown as { replaceTrack: (next: unknown) => void }).replaceTrack({ ...track, id: "next", providerId: "next", title: "Next Song" });
+  await settle();
+  expect(loadLyrics).toHaveBeenCalledTimes(2);
+  expect(target.textContent).toContain("Second song");
+});
+it("translates a new song only after the person switched translation on, until it is switched off", async () => {
+  lyricsTranslationChoice.set(false);
+  const translateLyrics = translator();
+  const show = async (hash: string) => {
+    destroy?.(); document.body.innerHTML = "";
+    const view = render(timed(hash, `Original ${hash}`), 0, translating(translateLyrics)); await settle();
+    return view.target;
+  };
+  let target = await show("one");
+  expect(translateLyrics).not.toHaveBeenCalled();
+  target.querySelector<HTMLButtonElement>('[aria-label="Show translation"]')!.click(); await settle();
+  expect(translateLyrics).toHaveBeenCalledTimes(1);
+  target = await show("two");
+  expect(translateLyrics).toHaveBeenCalledTimes(2);
+  expect(target.textContent).toContain("Translated two");
+  target.querySelector<HTMLButtonElement>('[aria-label="Show translation"]')!.click(); await settle();
+  target = await show("three");
+  expect(translateLyrics).toHaveBeenCalledTimes(2);
+  expect(target.textContent).not.toContain("Translated three");
 });

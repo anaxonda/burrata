@@ -400,7 +400,7 @@
   .phone-filter-input { width: 100%; min-height: 44px; box-sizing: border-box; }
   .album-detail { --album-padding-inline: 1rem; }
   .album-detail.owns-scroll { --album-top-inset: 1rem; --album-filter-inset: var(--album-padding-inline); padding-block-start: 0; }
-  .album-detail:not(.owns-scroll) { --album-filter-inset: var(--library-inline-inset, var(--album-padding-inline)); padding: 0; }
+  .album-detail:not(.owns-scroll) { --album-filter-inset: var(--library-inline-inset, var(--album-padding-inline)); padding: 0; background: transparent; }
   .album-detail { --sticky-inset: var(--album-filter-inset); }
   :global(.app-shell.phone) .album-detail { --album-padding-inline: 8px; }
   :global(.app-shell.phone) .album-detail:not(.owns-scroll) { padding-inline: 0; }

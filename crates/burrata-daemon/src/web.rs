@@ -805,7 +805,8 @@ impl Web {
     }
 
     /// Answer devices on this network that search for an owner code someone
-    /// typed (`burrata_remote::discover`). Dropping the result stops it. `port`
+    /// typed, or that paired earlier and are locating this one again after its
+    /// address changed (`burrata_remote::discover`). Dropping the result stops it. `port`
     /// is the HTTPS port they should pair on.
     pub fn announce_pairing(
         self: &Arc<Self>,
@@ -814,9 +815,6 @@ impl Web {
         let web = self.clone();
         let offer = move || {
             let codes = web.invites.owner_codes();
-            if codes.is_empty() {
-                return None;
-            }
             let fingerprint = burrata_remote::Fingerprint::parse(web.fingerprint()?).ok()?;
             Some(burrata_remote::discover::Offer {
                 codes,

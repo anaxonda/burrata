@@ -104,9 +104,12 @@
   .clear-search { min-height: 38px; }
   .settings-search-results {
     display: grid;
+    /* One column no wider than the list, so long labels wrap instead of running out of view. */
+    grid-template-columns: minmax(0, 1fr);
     gap: 2px;
     max-width: 34rem;
-    max-height: 14rem;
+    /* As tall as the window allows above the player, and never shorter than a few results. */
+    max-height: max(8rem, min(28rem, calc(100dvh - 20rem)));
     overflow: auto;
     list-style: none;
     margin: -4px 0 12px;
@@ -122,9 +125,17 @@
     justify-content: space-between;
     gap: 4px 12px;
     width: 100%;
+    height: auto;
     text-align: left;
+    white-space: normal;
+    overflow-wrap: anywhere;
     border-color: transparent;
   }
+  /* With results open the column can be taller than a short window: let it scroll with the page, so the categories
+     below the results can be reached instead of staying pinned under the player. */
+  :global(.settings-side:has(.settings-search-results)) { position: static; }
+  /* The phone page scrolls as one: no second scroll box inside it. */
+  :global(.app-shell.phone) .settings-search-results { max-height: none; }
   .settings-search-results small, .settings-search-empty { color: var(--muted); }
   .settings-nav { display: grid; gap: 2px; align-content: start; }
   .settings-nav > button { display: flex; align-items: center; gap: 10px; justify-content: flex-start; text-align: left; width: 100%; background: transparent; color: var(--muted); font-size: 13px; }
