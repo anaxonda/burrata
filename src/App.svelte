@@ -5868,6 +5868,8 @@ import { radioMarking } from "./lib/radio-marking.svelte";
       playbackWaveformReason = "";
       return;
     }
+    // A hidden page asks for nothing; showing it again reruns this effect and samples at once.
+    if (pageHidden) return;
     let active = true;
     let inFlight = false;
     const poll = async () => {
@@ -12428,6 +12430,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
     lease.set(true);
     return () => lease.dispose();
   });
+  let pageHidden = $state(document.hidden);
   const waveformDemand = createWaveformDemand({ clientId: randomUuid(), send: (active, clientId) => call("set_waveform_demand", { active, clientId }) });
   $effect(() => { waveformDemand.set(waveformDemandWanted); });
   onDestroy(() => waveformDemand.dispose());
@@ -12728,6 +12731,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
   $effect(() => { void view; untrack(() => { phoneMoreOpen = false; phoneToolsOpen = false; }); });
 </script>
 
+<svelte:document onvisibilitychange={() => { pageHidden = document.hidden; }} />
 <svelte:window onpointerdowncapture={() => { artworkPressWoke = npControlsHidden; }} onmousedown={sideButton} onmouseup={sideButton} onauxclick={sideButton} onpointermove={revealImmersivePlayer} onkeydown={keyboard} onpointerdown={dismissHistoryFiltersOutside} ondragover={preventFileDropNavigation} ondrop={preventFileDropNavigation} bind:innerWidth={screenWidth} />
 {#if serverUnreachable}
   <div class="server-offline-notice" role="status" style="position:fixed;top:0;left:0;right:0;z-index:2000;padding:6px 12px;text-align:center;font-size:0.85rem;background:var(--surface-raised, #2b2b2b);color:var(--text, #fff);border-bottom:1px solid var(--border, #555)">{location.host} not reachable — retrying…</div>
