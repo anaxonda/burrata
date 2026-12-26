@@ -558,6 +558,7 @@ import { ObservedWaveformCache, prepareObservedWaveformBinding, type PreparedObs
   import PhonePlayerTabs from "./PhonePlayerTabs.svelte";
   import PlaybackQueuePanel from "./PlaybackQueuePanel.svelte";
   import CoverTintHost from "./CoverTintHost.svelte";
+  import { cachedPageTheme, setPageControls, setPageTheme, systemPrefersLight } from "./lib/page-tone";
   import { highResArtworkSources } from "./lib/artwork-url";
   import { createWaveformDemand } from "./lib/waveform-demand";
   import { coverTintKey, loadCoverTintMode, parseCoverTintMode, type CoverTintMode } from "./lib/cover-tint";
@@ -1071,7 +1072,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
     previewDelayMs: 250,
     playbackStartupTimeoutSeconds: 30,
     matchingLevel: "balanced",
-    theme: "dark",
+    theme: cachedPageTheme() ?? "dark",
     showProviderCounts: true,
     searchSuggestionsEnabled: true,
     preferredDownloadSource: "youtube",
@@ -1146,7 +1147,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
     const visibleTrack=currentVisibleLyricsTrack();
     return translateLyricsInChunks(sourceHash,lines,(lineStart,lineEnd)=>call<LyricsTranslationResult>("translate_current_track_lyrics",{sourceHash,visibleTrack,lines,lineStart,lineEnd,useFallback:options?.useFallback}),progress,signal);
   }
-  let systemLight = $state(false);
+  let systemLight = $state(systemPrefersLight());
   // Follow the downloads running on the server (web UI and remote mode) so their import status is not missed while no panel is open.
   // Phone: fetch the other pages' code while idle, so the first visit to Search, Library or Radio does not wait on a chunk.
   onMount(() => {
@@ -1169,6 +1170,8 @@ import { radioMarking } from "./lib/radio-marking.svelte";
   }
   onMount(()=>{if(typeof window.matchMedia!=="function")return;const query=window.matchMedia("(prefers-color-scheme: light)");const update=()=>systemLight=query.matches;update();query.addEventListener("change",update);return()=>query.removeEventListener("change",update);});
   $effect(() => { const light = settings.theme === "light" || settings.theme === "system" && systemLight; setAndroidDisplay("setBarsLight", light); });
+  $effect(() => { setPageTheme(settings.theme ?? "dark", systemLight); });
+  $effect(() => { setPageControls(!npControlsHidden); });
   function handleDesktopExternalAnchor(event: MouseEvent) {
     if (!desktop() || event.defaultPrevented) return;
     if (event.type === "click" && event.button !== 0) return;
