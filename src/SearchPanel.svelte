@@ -2408,9 +2408,10 @@
   {#if phone && !coverageNeedsAttention}{@render sourceCoverage()}{/if}
   <div class="primary-controls-toolbar">
   <div class="scope-controls">
-    <Tabs class="search-mode" label="Search scope" value={searchMode}
-      items={[{ id: "online", label: "Online", disabled: !enabledOnlineSources.length }, ...(!guest && !hideLibrary || sourceEnabled("library") ? [{ id: "library", label: "My library", disabled: !sourceEnabled("library") }] : [])]}
-      onchange={id => changeMode(id as "online" | "library")} />
+    <!-- A lone "Online" chooses nothing (a party guest without the host's library). -->
+    {#if !guest && !hideLibrary || sourceEnabled("library")}<Tabs class="search-mode" label="Search scope" value={searchMode}
+      items={[{ id: "online", label: "Online", disabled: !enabledOnlineSources.length }, { id: "library", label: "My library", disabled: !sourceEnabled("library") }]}
+      onchange={id => changeMode(id as "online" | "library")} />{/if}
     {#if searchMode === "library"}
       <p class="library-helper">Saved tracks, imports and downloads</p>
     {:else}
