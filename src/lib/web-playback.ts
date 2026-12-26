@@ -110,6 +110,11 @@ const BUSY_RETRIES = 4;
 export const STATUS_TIMEOUT_MS = 10_000;
 /** A fresh beat ticket that is refused too was not just expired: do not ask in a loop. */
 const BEAT_REFRESH_INTERVAL_MS = 60_000;
+/** Beats are usually ready within this many quick polls; a longer wait is polled slowly. */
+const BEAT_QUICK_POLLS = 15;
+const BEAT_POLL_MS = 2_000;
+/** Still inside the server's 8 second view lease. */
+const BEAT_SLOW_POLL_MS = 6_000;
 /** This many tracks failing in a row stops the queue instead of racing through it. */
 const MAX_CONSECUTIVE_FAILURES = 3;
 export const HOST_BUSY_TEXT = "The host is busy. Try again in a moment.";
@@ -145,6 +150,7 @@ export function watchWebBeats(key: string, mode: "light" | "balanced" | "accurat
   let clientId = "";
   let done = false;
   let failures = 0;
+  let pending = 0;
   function stop() {
     clearTimeout(timer);
     if (clientId && !done) void send!({ key, clientId, mode: "off" }).catch(() => {});
@@ -172,11 +178,11 @@ export function watchWebBeats(key: string, mode: "light" | "balanced" | "accurat
     if (result?.done) {
       done = true;
       receive(result);
-    } else timer = setTimeout(() => void poll(id), result ? 2000 : 5000);
+    } else timer = setTimeout(() => void poll(id), !result ? 5000 : ++pending < BEAT_QUICK_POLLS ? BEAT_POLL_MS : BEAT_SLOW_POLL_MS);
   }
   function visibility() {
     if (document.hidden) stop();
-    else if (!clientId && !done) void poll(clientId = randomUuid());
+    else if (!clientId && !done) { pending = 0; void poll(clientId = randomUuid()); }
   }
   document.addEventListener("visibilitychange", visibility);
   visibility();

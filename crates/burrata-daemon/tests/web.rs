@@ -1316,6 +1316,78 @@ async fn owner_sessions_save_and_hand_over_between_devices() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn position_saves_name_the_stored_queue_and_old_sessions_are_still_read() {
+    let w = web(true, false).await;
+    let owner = w.pair("owner", json!({})).await;
+    let store = burrata_store::storage::Store::open(
+        &w._dir.path().join("burrata.sqlite"),
+        burrata_daemon::hooks::store_hooks(),
+    )
+    .unwrap();
+    let queue: Vec<Value> = (0..400)
+        .map(|n| json!({"id":format!("local:{n}"),"title":"x".repeat(200),"artist":"B"}))
+        .collect();
+    let old = json!([{"deviceId":"dev-old","deviceName":"Old","updatedAt":"2026-01-01T00:00:00.000Z",
+        "session":{"queue":[{"id":"local:o","title":"O","artist":"B"}],"index":0,"position":3.0}}]);
+    store
+        .set_json_preference("clientSessions.v1", &old)
+        .unwrap();
+    let get = |id: &str| json!({ "deviceId": id });
+    let (_, found) = w.call(&owner, "session_get", get("dev-old")).await;
+    assert_eq!(
+        found["structuredContent"]["result"]["session"]["queue"][0]["id"],
+        "local:o"
+    );
+
+    let update = |name: &str, position: f64| json!({"deviceId":"dev-a","session":{"queueRef":name,"index":1,"position":position,"volume":1}});
+    let (_, unknown) = w.call(&owner, "session_save", update("q1", 1.0)).await;
+    assert_eq!(unknown["structuredContent"]["result"]["needQueue"], true);
+    let (_, saved) = w
+        .call(
+            &owner,
+            "session_save",
+            json!({"deviceId":"dev-a","session":{"queue":queue,"queueRef":"q1","index":0,"position":0.0,"volume":1,"gone":true}}),
+        )
+        .await;
+    assert_eq!(
+        saved["structuredContent"]["result"]["positionUpdates"], true,
+        "{saved}"
+    );
+    let (_, moved) = w.call(&owner, "session_save", update("q1", 42.0)).await;
+    assert!(
+        moved["structuredContent"]["result"]["needQueue"].is_null(),
+        "{moved}"
+    );
+    // Another device resumes it whole.
+    let (_, other) = w
+        .call(&owner, "session_get", json!({"excludeDeviceId":"dev-b"}))
+        .await;
+    let session = &other["structuredContent"]["result"]["session"];
+    assert_eq!(session["position"], 42.0);
+    assert_eq!(session["volume"], 1);
+    assert_eq!(session["queue"].as_array().unwrap().len(), 400);
+    assert!(session["gone"].is_null(), "a left-out field stays");
+    // What a position save rewrites holds no queue, and the old record is untouched.
+    let index = store
+        .get_json_preference("clientSessions.v2")
+        .unwrap()
+        .unwrap();
+    assert!(index.to_string().len() < 1_000, "{index}");
+    assert_eq!(
+        store.get_json_preference("clientSessions.v1").unwrap(),
+        Some(old)
+    );
+    let (_, found) = w.call(&owner, "session_get", get("dev-old")).await;
+    assert_eq!(
+        found["structuredContent"]["result"]["session"]["queue"][0]["id"],
+        "local:o"
+    );
+    let (_, stale) = w.call(&owner, "session_save", update("q0", 1.0)).await;
+    assert_eq!(stale["structuredContent"]["result"]["needQueue"], true);
+    w.daemon.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn sessions_are_last_writer_wins_per_device_and_bounded() {
     let w = web(true, false).await;
     let owner = w.pair("owner", json!({})).await;

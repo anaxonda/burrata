@@ -175,6 +175,8 @@ export class ServerDownloadTracker {
   private reports = new Map<string, ImportReport>();
   /** The full detail of finished operations, reused while their summary is unchanged (one request per operation per refresh otherwise). */
   private details = new Map<string, { signature: string; full: OperationFull }>();
+  /** Jobs with a new import verdict since the last refresh. */
+  private changedJobs = new Set<string>();
   private stops: (() => void)[] = [];
   private timer: ReturnType<typeof setTimeout> | null = null;
   private poll: ReturnType<typeof setInterval> | null = null;
@@ -208,6 +210,7 @@ export class ServerDownloadTracker {
     if (this.poll) clearInterval(this.poll);
     this.timer = this.poll = null;
     this.reports.clear();
+    this.changedJobs.clear();
   }
 
   private noteStatus(payload: unknown): void {
@@ -218,7 +221,7 @@ export class ServerDownloadTracker {
       // Bounded: only recent jobs need a live report; older ones are in the persisted job state.
       while (this.reports.size > MAX_REPORTS) this.reports.delete(this.reports.keys().next().value as string);
       // An import verdict can change what a finished operation's tracks show.
-      this.details.clear();
+      this.changedJobs.add(jobId);
     }
   }
 
@@ -243,6 +246,7 @@ export class ServerDownloadTracker {
         http.callTool<{ items: ServerJob[] }>("download_jobs", { limit: 100 }),
         http.callTool<{ items: OperationSummary[] }>("list_download_operations"),
       ]);
+      this.dropChangedDetails(jobs.items);
       const full = await Promise.all(operations.items.map((op) => this.operationDetail(http, op)));
       const listed = new Set(operations.items.map((op) => op.operationId));
       for (const id of this.details.keys()) if (!listed.has(id)) this.details.delete(id);
@@ -260,6 +264,23 @@ export class ServerDownloadTracker {
     } catch (failure) {
       this.error = failure instanceof Error ? failure.message : String(failure);
     }
+  }
+
+  /** Forget the cached detail of the finished operations a changed job belongs to, and no others. */
+  private dropChangedDetails(jobs: ServerJob[]): void {
+    for (const jobId of this.changedJobs) {
+      let found = false;
+      for (const [id, { full }] of this.details) {
+        if (full.tracks?.some((track) => track.jobId === jobId)) { this.details.delete(id); found = true; }
+      }
+      if (found) continue;
+      const job = jobs.find((entry) => entry.id === jobId);
+      const operationId = (job?.track.provenance as Record<string, unknown> | null | undefined)?.downloadOperationId;
+      if (typeof operationId === "string") this.details.delete(operationId);
+      // A job nothing here knows about could belong to any of them.
+      else if (!job) this.details.clear();
+    }
+    this.changedJobs.clear();
   }
 
   private async operationDetail(http: NonNullable<ReturnType<typeof serverClient>>, op: OperationSummary): Promise<OperationFull> {

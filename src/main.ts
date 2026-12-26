@@ -8,9 +8,8 @@ import { call, capabilities, desktop } from "./lib/api";
 const tauriApp = () => capabilities().tauri;
 import { fetchSession, HttpTransport, SHARING_CLOSED, SHARING_CLOSED_TEXT, SHARING_RETRY_MS } from "./lib/http-transport";
 import { partyCodeFromHash } from "./lib/party";
-import { installWebPlayer } from "./lib/web-player";
 import { webDevice } from "./lib/web-device.svelte";
-import { startRemoteDesktop, type RemoteStatus } from "./lib/remote-server";
+import type { RemoteStatus } from "./lib/remote-server";
 import { setTransport } from "./lib/transport";
 import { beginBackupStartupReads } from "./lib/backup-startup-reads";
 import { followSystemPageTone, resetPageTone } from "./lib/page-tone";
@@ -39,6 +38,10 @@ let appModule: Promise<typeof import("./App.svelte")> | undefined;
 /** One shared import of the app shell, so an early prefetch and the real start use the same request. */
 const loadApp = () => (appModule ??= import("./App.svelte"));
 
+/** The browser player, needed only by the full app: pairing and party pages never load it. */
+let playerModule: Promise<typeof import("./lib/web-player")> | undefined;
+const loadPlayer = () => (playerModule ??= import("./lib/web-player"));
+
 /** A web browser on a phone scrolls the page itself; the desktop and Android apps never do. */
 const startPageScroll = () => { if (!tauriApp() && !inAndroidApp()) installPageScroll(); };
 
@@ -65,7 +68,7 @@ async function startWeb(): Promise<boolean> {
   });
   setTransport(http);
   // A browser that was paired before will almost surely open the app: fetch its code while the session check runs.
-  try { if (localStorage.getItem(PAIRED_HINT_KEY) === "1") void loadApp().catch(() => {}); } catch { /* no storage */ }
+  try { if (localStorage.getItem(PAIRED_HINT_KEY) === "1") { void loadApp().catch(() => {}); void loadPlayer().catch(() => {}); } } catch { /* no storage */ }
   let session;
   try {
     session = await fetchSession();
@@ -112,6 +115,7 @@ async function startWeb(): Promise<boolean> {
   http.setEmbedded(session.embedded === true);
   try { localStorage.setItem(PAIRED_HINT_KEY, "1"); } catch { /* storage unavailable: no prefetch next time */ }
   const owner = session.role === "owner";
+  const playerReady = loadPlayer();
   // Independent startup reads run side by side: every sequential hop costs a full round trip on a slow link.
   const learnTools = owner
     ? http.callTool<{
@@ -135,7 +139,7 @@ async function startWeb(): Promise<boolean> {
     }).catch(() => { /* an older server has no such tool: the name stays */ });
   }
   // Audio plays in this browser; the queue is synced to the daemon (owner) or kept here (guest).
-  const [player] = await Promise.all([installWebPlayer(http, { guest: session.role === "guest" }), learnTools]);
+  const [player] = await Promise.all([playerReady.then(({ installWebPlayer }) => installWebPlayer(http, { guest: session.role === "guest" })), learnTools]);
   webDevice.attach(player, http, session.role === "guest");
   if ((globalThis as { __BURRATA_NATIVE_OUTPUT__?: boolean }).__BURRATA_NATIVE_OUTPUT__ === true) {
     const { installAndroidShare } = await import("./lib/android-share");
@@ -165,6 +169,7 @@ async function startRemote(): Promise<"local" | "remote" | "blocked"> {
     listen: <T>(event: string, handler: (event: { payload: T }) => void) => tauri.event.listen<T>(event, handler),
   };
   try {
+    const { startRemoteDesktop } = await import("./lib/remote-server");
     const remote = await startRemoteDesktop(bridge, () => {
       void bridge.invoke("remote_set_enabled", { enabled: false }).finally(() => location.reload());
     });
