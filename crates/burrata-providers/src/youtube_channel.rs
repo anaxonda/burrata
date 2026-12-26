@@ -2,7 +2,7 @@
 //! The flat listing contains direct-upload identities; channel/uploader labels
 //! are deliberately kept in provenance and never promoted to recording artist.
 
-use crate::{acquisition, models::Track};
+use crate::{acquisition, models::Track, remote_playlists::RemotePlaylistBrowsePage};
 use base64::Engine as _;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -406,6 +406,7 @@ pub async fn browse_youtube_channel_videos(
     limit: Option<usize>,
     settings: &crate::models::Settings,
 ) -> Result<YoutubeChannelVideosPage, String> {
+    let _slot = acquisition::guest_listing_slot().await;
     let limit = limit.unwrap_or(DEFAULT_PAGE_SIZE);
     if !(1..=MAX_PAGE_SIZE).contains(&limit) {
         return Err("YouTube channel page size must be between 1 and 50".into());
@@ -443,6 +444,195 @@ pub async fn browse_youtube_channel_videos(
         .await
         .map_err(|_| "Public YouTube channel listing failed or timed out".to_owned())?;
     parse_root(&raw, &owner, bound_channel_id, offset, limit)
+}
+
+/// Lists YouTube's own shelves (Liked, Watch later, Music likes, Episodes): they only mean something to
+/// the signed-in account, so the public reader never asks for them.
+const ACCOUNT_SHELVES: [&str; 4] = ["LL", "WL", "LM", "SE"];
+const PLAYLIST_PAGE_SIZE: usize = 50;
+
+/// A guest asking for the same page again within a minute gets it without another yt-dlp run.
+static GUEST_PAGES: std::sync::Mutex<Vec<(String, std::time::Instant, RemotePlaylistBrowsePage)>> =
+    std::sync::Mutex::new(Vec::new());
+
+fn cached_guest_page(key: &str) -> Option<RemotePlaylistBrowsePage> {
+    if !burrata_store::storage::is_guest_call() {
+        return None;
+    }
+    let pages = GUEST_PAGES.lock().ok()?;
+    pages
+        .iter()
+        .find(|(at, since, _)| at == key && since.elapsed().as_secs() < 60)
+        .map(|(_, _, page)| page.clone())
+}
+
+fn keep_guest_page(key: String, page: &RemotePlaylistBrowsePage) {
+    if !burrata_store::storage::is_guest_call() {
+        return;
+    }
+    if let Ok(mut pages) = GUEST_PAGES.lock() {
+        pages.retain(|(at, since, _)| *at != key && since.elapsed().as_secs() < 60);
+        if pages.len() >= 16 {
+            pages.remove(0);
+        }
+        pages.push((key, std::time::Instant::now(), page.clone()));
+    }
+}
+
+/// One page of a **public** playlist (or an unlisted one, by its link), read by yt-dlp with no cookies,
+/// configuration or account (`base_args`). A private playlist is not readable this way, so this is what a
+/// web guest without the host's YouTube grant gets.
+pub async fn browse_public_youtube_playlist(
+    reference: &str,
+    cursor: Option<&str>,
+    settings: &crate::models::Settings,
+) -> Result<RemotePlaylistBrowsePage, String> {
+    let (playlist_id, offset) = public_playlist_request(reference, cursor)?;
+    let key = format!("{playlist_id}:{offset}");
+    if let Some(page) = cached_guest_page(&key) {
+        return Ok(page);
+    }
+    let _slot = acquisition::guest_listing_slot().await;
+    let mut args = acquisition::base_args(settings);
+    args.extend([
+        "--no-warnings".into(),
+        "--no-progress".into(),
+        "--skip-download".into(),
+        "--flat-playlist".into(),
+        "--dump-single-json".into(),
+        "--playlist-start".into(),
+        (offset + 1).to_string(),
+        "--playlist-end".into(),
+        (offset + PLAYLIST_PAGE_SIZE + 1).to_string(),
+        "--".into(),
+        format!("https://www.youtube.com/playlist?list={playlist_id}"),
+    ]);
+    let raw = acquisition::fetch_public_youtube_listing(settings, args, Duration::from_secs(35))
+        .await
+        .map_err(|_| "This YouTube playlist is not public or could not be read".to_owned())?;
+    let page = parse_public_playlist(&raw, &playlist_id, offset)?;
+    keep_guest_page(key, &page);
+    Ok(page)
+}
+
+/// A pasted playlist page address (not a video inside a playlist).
+pub(crate) fn is_youtube_playlist_link(value: &str) -> bool {
+    url::Url::parse(value.trim()).is_ok_and(|url| {
+        url.scheme() == "https"
+            && url.path() == "/playlist"
+            && public_playlist_request(value.trim(), None).is_ok()
+    })
+}
+
+fn public_playlist_request(
+    reference: &str,
+    cursor: Option<&str>,
+) -> Result<(String, usize), String> {
+    let id = crate::remote_playlists::normalize_playlist_reference("youtube", reference)?;
+    if !(10..=80).contains(&id.len()) || ACCOUNT_SHELVES.contains(&id.as_str()) {
+        return Err("This is not a public YouTube playlist".into());
+    }
+    let offset = match cursor.filter(|cursor| !cursor.is_empty()) {
+        None => 0,
+        Some(cursor) => cursor
+            .strip_prefix("public:")
+            .and_then(|value| value.parse::<usize>().ok())
+            .filter(|offset| *offset <= MAX_OFFSET)
+            .ok_or("Invalid playlist cursor")?,
+    };
+    Ok((id, offset))
+}
+
+fn parse_public_playlist(
+    raw: &str,
+    playlist_id: &str,
+    offset: usize,
+) -> Result<RemotePlaylistBrowsePage, String> {
+    if raw.len() > 8 * 1024 * 1024 {
+        return Err("YouTube playlist listing exceeded the response limit".into());
+    }
+    let root: Value =
+        serde_json::from_str(raw).map_err(|_| "yt-dlp returned malformed playlist data")?;
+    if root["id"].as_str() != Some(playlist_id) {
+        return Err("YouTube returned a different playlist".into());
+    }
+    let visibility = match root["availability"].as_str() {
+        None => None,
+        Some(value @ ("public" | "unlisted")) => Some(value.to_owned()),
+        Some(_) => return Err("This YouTube playlist is not public".into()),
+    };
+    let entries = root["entries"]
+        .as_array()
+        .ok_or("yt-dlp returned no playlist entries")?;
+    let text = |value: &Value| {
+        value
+            .as_str()
+            .map(str::trim)
+            .filter(|text| !text.is_empty() && !text.chars().any(char::is_control))
+            .map(|text| text.chars().take(512).collect::<String>())
+    };
+    let tracks = entries
+        .iter()
+        .take(PLAYLIST_PAGE_SIZE)
+        .enumerate()
+        .filter_map(|(index, entry)| {
+            let id = entry["id"].as_str().filter(|id| {
+                id.len() == 11
+                    && id
+                        .bytes()
+                        .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
+            })?;
+            let title = text(&entry["title"])
+                .filter(|title| title != "[Private video]" && title != "[Deleted video]")?;
+            let artist = text(&entry["channel"])
+                .or_else(|| text(&entry["uploader"]))
+                .map(|name| name.strip_suffix(" - Topic").unwrap_or(&name).to_owned())
+                .unwrap_or_default();
+            let position = offset + index + 1;
+            let url = format!("https://www.youtube.com/watch?v={id}");
+            Some(Track {
+                id: format!("youtube:{id}"),
+                provider: "youtube".into(),
+                provider_id: id.to_owned(),
+                source_url: url.clone(),
+                artist,
+                title,
+                duration_seconds: entry["duration"].as_f64().filter(|seconds| {
+                    seconds.is_finite() && *seconds > 0.0 && *seconds <= 86_400.0
+                }),
+                artwork_url: Some(format!("https://i.ytimg.com/vi/{id}/hqdefault.jpg")),
+                provenance: json!({
+                    "sourceKind": "youtubePublicPlaylist",
+                    "playbackMode": "source",
+                    "remoteEntryId": format!("{playlist_id}_{position}"),
+                    "position": position,
+                    "positionScope": "playlist",
+                    "remoteUrl": url,
+                }),
+                ..Track::default()
+            })
+        })
+        .collect::<Vec<_>>();
+    let next_cursor = (entries.len() > PLAYLIST_PAGE_SIZE
+        && offset + PLAYLIST_PAGE_SIZE <= MAX_OFFSET)
+        .then(|| format!("public:{}", offset + PLAYLIST_PAGE_SIZE));
+    Ok(RemotePlaylistBrowsePage {
+        write_capabilities: None,
+        provider: "youtube".into(),
+        playlist_id: playlist_id.to_owned(),
+        url: format!("https://www.youtube.com/playlist?list={playlist_id}"),
+        title: text(&root["title"]),
+        owner_id: None,
+        owner_name: text(&root["channel"]).or_else(|| text(&root["uploader"])),
+        owner_url: None,
+        visibility,
+        account_id: None,
+        can_edit: false,
+        total: None,
+        complete: next_cursor.is_none(),
+        next_cursor,
+        tracks,
+    })
 }
 
 #[cfg(test)]
@@ -775,5 +965,60 @@ mod tests {
         );
         assert!(decode_cursor(Some(&next), Some("UCBJycsmduvYEL83R_U4JriQ"), 2).is_err());
         assert!(decode_cursor(Some(&next), Some("UC8TZwtZ17WKFJSmwTZQpBTA"), 3).is_err());
+    }
+
+    #[test]
+    fn the_public_playlist_reader_takes_only_public_playlists() {
+        let id = "PLfixturePublic1";
+        for reference in [
+            id,
+            "https://music.youtube.com/playlist?list=PLfixturePublic1",
+        ] {
+            assert_eq!(public_playlist_request(reference, None), Ok((id.into(), 0)));
+        }
+        assert_eq!(
+            public_playlist_request(id, Some("public:50")),
+            Ok((id.into(), 50))
+        );
+        for (reference, cursor) in [
+            ("LL", None),
+            ("WL", None),
+            ("https://www.youtube.com/playlist?list=LM", None),
+            ("https://evil.example/playlist?list=PLfixturePublic1", None),
+            (id, Some("yt-playlist-v2:abc")),
+            (id, Some("public:999999")),
+        ] {
+            assert!(
+                public_playlist_request(reference, cursor).is_err(),
+                "{reference}"
+            );
+        }
+        assert!(is_youtube_playlist_link(
+            "https://www.youtube.com/playlist?list=PLfixturePublic1"
+        ));
+        for value in [
+            "PLfixturePublic1",
+            "boards of canada",
+            "https://www.youtube.com/watch?v=abcdefghijk&list=PLfixturePublic1",
+            "https://www.youtube.com/playlist?list=LL",
+        ] {
+            assert!(!is_youtube_playlist_link(value), "{value}");
+        }
+        let listing = |availability: &str| {
+            json!({"id": id, "title": "Mix", "availability": availability, "channel": "Someone",
+            "entries": [
+                {"id": "abcdefghijk", "title": "Song", "channel": "Band - Topic", "duration": 61},
+                {"id": "abcdefghijl", "title": "[Private video]"},
+            ]})
+            .to_string()
+        };
+        let page = parse_public_playlist(&listing("public"), id, 0).unwrap();
+        assert_eq!(page.tracks.len(), 1);
+        assert_eq!(page.tracks[0].id, "youtube:abcdefghijk");
+        assert_eq!(page.tracks[0].artist, "Band");
+        assert!(page.complete && !page.can_edit && page.account_id.is_none());
+        assert!(parse_public_playlist(&listing("private"), id, 0).is_err());
+        assert!(parse_public_playlist(&listing("needs_auth"), id, 0).is_err());
+        assert!(parse_public_playlist(&listing("public"), "PLsomethingElse", 0).is_err());
     }
 }

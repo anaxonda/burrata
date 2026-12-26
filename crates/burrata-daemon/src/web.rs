@@ -133,7 +133,12 @@ pub const DEFAULT_GUEST_TTL: Duration = Duration::from_secs(60 * 60);
 pub const MAX_INVITE_TTL: Duration = Duration::from_secs(7 * 24 * 60 * 60);
 pub const GUEST_SESSION: Duration = Duration::from_secs(12 * 60 * 60);
 const OWNER_SESSION: Duration = Duration::from_secs(30 * 24 * 60 * 60);
+/// Live sessions of each kind (guests, party guests). A full server refuses the next one
+/// instead of signing someone out; owner sessions are not counted.
 const MAX_GUEST_SESSIONS: usize = 200;
+/// Joins from one address: a party of phones behind one address fits comfortably.
+const JOINS_PER_PEER: usize = 60;
+const JOIN_WINDOW: Duration = Duration::from_secs(10 * 60);
 use crate::tokens::{GUEST_PREFIX, PARTY_GUEST_PREFIX};
 const CODE_LEN: usize = 8;
 /// No I, L, O, 0 or 1: codes are typed from a screen.
@@ -223,6 +228,8 @@ impl Budget {
 
 #[derive(Default)]
 struct InviteState {
+    /// Recent guest joins by address.
+    joins: HashMap<IpAddr, Vec<Instant>>,
     invites: Vec<Invite>,
     limits: [Limits; 3],
     open_guest_until: Option<Instant>,
@@ -592,6 +599,26 @@ impl Invitations {
             Budget::Web
         };
         self.redeem_budget(budget, peer, text, now, allowed)
+    }
+
+    /// Count one guest join from `peer`; false once that address joined too often. The
+    /// host's own machine (`None`) is not limited.
+    pub fn admit_join(&self, peer: Option<IpAddr>, now: Instant) -> bool {
+        let Some(peer) = peer else { return true };
+        let mut state = self.lock();
+        state.joins.retain(|_, at| {
+            at.retain(|at| now.duration_since(*at) < JOIN_WINDOW);
+            !at.is_empty()
+        });
+        if state.joins.len() >= MAX_TRACKED_PEERS && !state.joins.contains_key(&peer) {
+            return false;
+        }
+        let joins = state.joins.entry(peer).or_default();
+        if joins.len() >= JOINS_PER_PEER {
+            return false;
+        }
+        joins.push(now);
+        true
     }
 
     /// Seconds until `peer` may try again on `budget` (0 when not locked).
@@ -1128,18 +1155,20 @@ impl Web {
                 ))
             }
             Role::Guest | Role::Party => {
-                // Bound the store: drop the oldest guests beyond the cap.
-                let mut guests: Vec<_> = self
-                    .devices
-                    .list()?
-                    .into_iter()
-                    .filter(|info| info.name.starts_with(GUEST_PREFIX))
-                    .collect();
-                if guests.len() >= MAX_GUEST_SESSIONS {
-                    guests.sort_by_key(|info| info.created_at);
-                    for old in guests.iter().take(guests.len() + 1 - MAX_GUEST_SESSIONS) {
-                        let _ = self.devices.revoke(&old.id);
+                let now = Utc::now();
+                let mut live = 0;
+                for info in self.devices.list()? {
+                    if !info.name.starts_with(GUEST_PREFIX) {
+                        continue;
                     }
+                    if info.expires_at.is_some_and(|at| at <= now) {
+                        let _ = self.devices.revoke(&info.id);
+                    } else if info.name.starts_with(PARTY_GUEST_PREFIX) == (role == Role::Party) {
+                        live += 1;
+                    }
+                }
+                if live >= MAX_GUEST_SESSIONS {
+                    return Err("Too many guests are connected".into());
                 }
                 let expires =
                     Utc::now() + chrono::Duration::seconds(GUEST_SESSION.as_secs() as i64);
@@ -1840,6 +1869,18 @@ async fn pair_inner(
     } else {
         let label = body.name.as_deref().unwrap_or("");
         let lan_guest = state.listener.lan_guest();
+        if matches!(role, Role::Guest | Role::Party)
+            && !state
+                .web
+                .invites
+                .admit_join(peer.filter(|ip| !ip.is_loopback()), now)
+        {
+            return error_response(
+                StatusCode::TOO_MANY_REQUESTS,
+                "PAIRING_LOCKED",
+                "Too many joins from this address; try again in a few minutes",
+            );
+        }
         let session = if body.guest_entry {
             state
                 .web
@@ -2241,7 +2282,8 @@ fn reader_for_post(state: &WebState, headers: &HeaderMap) -> Result<(), Response
 // use track-scoped artwork so possession of an unrelated cache key cannot widen their grant.
 fn check_unscoped_artwork(state: &WebState, headers: &HeaderMap) -> Result<(), Response> {
     if session_device(state, headers).is_some_and(|device| {
-        device.is_guest() && state.web.devices.guest_permissions(&device.id).is_some()
+        // Party guests too: an arbitrary key would tell what the host has cached.
+        device.is_guest()
     }) {
         return Err(error_response(
             StatusCode::FORBIDDEN,
@@ -3570,4 +3612,21 @@ fn beat_device(
                 .is_some_and(|p| p.beats)
     });
     guard().then_some((device.id, Some(guard)))
+}
+
+#[cfg(test)]
+mod guest_limit_tests {
+    use super::*;
+
+    #[test]
+    fn a_party_behind_one_address_fits_and_a_flood_does_not() {
+        let invites = Invitations::default();
+        let peer = Some("192.168.1.9".parse().unwrap());
+        let now = Instant::now();
+        assert!((0..JOINS_PER_PEER).all(|_| invites.admit_join(peer, now)));
+        assert!(!invites.admit_join(peer, now));
+        assert!(invites.admit_join(Some("192.168.1.10".parse().unwrap()), now));
+        assert!(invites.admit_join(None, now));
+        assert!(invites.admit_join(peer, now + JOIN_WINDOW));
+    }
 }

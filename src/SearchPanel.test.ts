@@ -2374,7 +2374,7 @@ describe("SearchPanel", () => {
       searchSource,
     });
     await settle();
-    expect(target.querySelector("#unsupported-result-kinds")?.textContent).toContain("enable Browser-assisted access");
+    expect(target.querySelector("#unsupported-result-kinds")).toBeNull();
     const input = target.querySelector<HTMLInputElement>('[aria-label="Search music"]')!;
     input.value = "video search"; input.dispatchEvent(new Event("input", { bubbles: true }));
     target.querySelector(".search-form")!.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));

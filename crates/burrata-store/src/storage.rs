@@ -780,6 +780,29 @@ tokio::task_local! {
     /// records nor allowed to replace them.
     pub static GUEST_CATALOG: ();
 }
+
+/// What of the host's library a guest's search may find; the default is nothing.
+#[derive(Debug, Clone, Default)]
+pub struct GuestSearchScope {
+    pub saved: bool,
+    /// Ids of the shared playlists.
+    pub playlists: Vec<String>,
+}
+
+tokio::task_local! {
+    /// Set for every call a guest or party guest makes. Code that would use the host's own
+    /// accounts, keys, notes or station list reads it and does without.
+    pub static GUEST_CALLER: GuestSearchScope;
+}
+
+pub fn is_guest_call() -> bool {
+    GUEST_CALLER.try_with(|_| ()).is_ok()
+}
+
+/// The library scope of the guest making this call, if a guest is.
+pub fn guest_search_scope() -> Option<GuestSearchScope> {
+    GUEST_CALLER.try_with(Clone::clone).ok()
+}
 const GUEST_CATALOG_TRACKS: &str = "guest.public-catalog-track.v1";
 const GUEST_CATALOG_TTL: u64 = 365 * 24 * 60 * 60;
 
@@ -6299,6 +6322,18 @@ impl Store {
         limit: usize,
         offset: usize,
     ) -> Result<(Vec<Track>, usize)> {
+        self.search_library_scoped(terms, limit, offset, None)
+    }
+
+    /// As [`Self::search_library_tracks`]. With a `guest` scope only shared listings are
+    /// found, and notes are never searched.
+    pub fn search_library_scoped(
+        &self,
+        terms: &[String],
+        limit: usize,
+        offset: usize,
+        guest: Option<&GuestSearchScope>,
+    ) -> Result<(Vec<Track>, usize)> {
         // Scanning, ranking and paging run on a WAL reader so a long keyword
         // search never holds the writer mutex; only hydrating the returned
         // page takes it (the guard is dropped first, which also matters when
@@ -6309,7 +6344,7 @@ impl Store {
             // same snapshot, so a concurrent rename cannot return a title that
             // no longer matches the query it was ranked for.
             let snapshot = conn.unchecked_transaction().map_err(err)?;
-            self.search_library_page_rows(&snapshot, terms, limit, offset)?
+            self.search_library_page_rows(&snapshot, terms, limit, offset, guest)?
         };
         if tracks.is_empty() {
             return Ok((tracks, total));
@@ -6326,8 +6361,12 @@ impl Store {
         terms: &[String],
         limit: usize,
         offset: usize,
+        guest: Option<&GuestSearchScope>,
     ) -> Result<(Vec<Track>, usize)> {
-        let membership = if server_library::has_visible_catalog(conn)? {
+        // A guest's rows are picked one by one below, by the shared-listing rule.
+        let membership = if guest.is_some() {
+            "1".into()
+        } else if server_library::has_visible_catalog(conn)? {
             format!("(l.in_library=1 OR {})", server_library::VISIBLE_TRACK)
         } else {
             "l.in_library=1".into()
@@ -6363,7 +6402,7 @@ impl Store {
             (stored_filter.join(" AND "), fallback_filter.join(" AND "))
         };
         let sql = format!(
-            "SELECT l.rowid,CASE WHEN {current} THEN l.search_text END,CASE WHEN {current} THEN NULL ELSE {effective} END
+            "SELECT l.rowid,CASE WHEN {current} THEN l.search_text END,CASE WHEN {current} THEN NULL ELSE {effective} END,l.id,l.in_library
              FROM catalog_listings l
              WHERE l.id=l.recording_id AND {membership}
                AND CASE WHEN {current} THEN ({stored_filter}) ELSE ({fallback_filter}) END"
@@ -6393,13 +6432,22 @@ impl Store {
                     }
                 };
                 if let Some(rank) = library_search_rank(&text, &terms) {
+                    if let Some(scope) = guest {
+                        let id: String = row.get(3).map_err(err)?;
+                        let saved: bool = row.get(4).map_err(err)?;
+                        if !(scope.saved && saved)
+                            && !Self::shared_listing(conn, &id, Some(&scope.playlists))?
+                        {
+                            continue;
+                        }
+                    }
                     ranked.push((rank, rowid));
                 }
             }
         }
         // Track notes are searchable too: a library track whose note contains
         // every term is a result, ranked below metadata matches.
-        if !terms.is_empty() {
+        if !terms.is_empty() && guest.is_none() {
             let note_filter = terms
                 .iter()
                 .map(|_| "search_fold(n.body) LIKE ? ESCAPE '\\'")
@@ -14090,7 +14138,7 @@ mod tests {
             let store = store.clone();
             std::thread::spawn(move || {
                 let reader = store.lock_read_connection().unwrap();
-                let result = store.search_library_page_rows(&reader, &["bach".into()], 30, 0);
+                let result = store.search_library_page_rows(&reader, &["bach".into()], 30, 0, None);
                 send.send(result.map(|(rows, total)| (rows.len(), total)))
                     .ok();
             })

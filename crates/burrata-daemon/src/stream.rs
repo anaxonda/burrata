@@ -35,7 +35,8 @@
 //! * Chapters: a track with a playback range is served as that range only
 //!   (ffmpeg `-ss`/`-t`), unless the resolved source is already a saved
 //!   excerpt file of exactly that chapter.
-//! * Limits: at most [`MAX_TRANSCODES`] concurrent ffmpeg children (a `safari`
+//! * Limits: at most [`MAX_TRANSCODES`] concurrent ffmpeg children for the host and
+//!   [`GUEST_TRANSCODES`] more for guests, one each (a `safari`
 //!   conversion and a download wait up to 20 s for one, a live pipe gets 503 +
 //!   `Retry-After` beyond that), a per-caller request window (429), ffmpeg is
 //!   killed when the client disconnects, download temp files live in
@@ -94,7 +95,10 @@ use tokio::{
 };
 use tokio_util::io::ReaderStream;
 
+/// Converters at once for the host and its devices.
 pub const MAX_TRANSCODES: usize = 2;
+/// Converters at once for guests, apart from the host's and one each.
+pub const GUEST_TRANSCODES: usize = 2;
 /// Stream and download requests per caller per [`WINDOW`].
 pub const REQUESTS_PER_WINDOW: u32 = 240;
 pub const WINDOW: Duration = Duration::from_secs(60);
@@ -119,6 +123,39 @@ pub fn set_direct_youtube_streams(enabled: bool) {
     DIRECT_YOUTUBE_STREAMS.store(enabled, std::sync::atomic::Ordering::Relaxed);
 }
 
+impl StreamLimits {
+    /// A converter for `guest`, or for the host when `None`. A download waits its turn; a
+    /// live pipe answers at once (the player retries).
+    async fn converter(&self, guest: Option<&str>, wait: bool) -> Option<Slot> {
+        let each = guest.map(|id| {
+            let mut each = self.guest_each.lock().unwrap_or_else(|e| e.into_inner());
+            each.retain(|key, slot| key == id || Arc::strong_count(slot) > 1);
+            each.entry(id.to_owned())
+                .or_insert_with(|| Arc::new(Semaphore::new(1)))
+                .clone()
+        });
+        let take = async {
+            let (pool, one) = match each {
+                Some(each) => (
+                    &self.guest_transcodes,
+                    Some(each.acquire_owned().await.ok()?),
+                ),
+                None => (&self.transcodes, None),
+            };
+            Some(Slot {
+                _slot: pool.clone().acquire_owned().await.ok()?,
+                _each: one,
+            })
+        };
+        let limit = if wait {
+            converted::SLOT_WAIT
+        } else {
+            Duration::ZERO
+        };
+        tokio::time::timeout(limit, take).await.ok().flatten()
+    }
+}
+
 /// Budget permits (KiB, rounded up) for `bytes`.
 fn permits(bytes: u64) -> u32 {
     (bytes / 1024 + 1).min(u32::MAX as u64) as u32
@@ -139,6 +176,11 @@ pub type Authorizer = Arc<dyn Fn(&HeaderMap) -> Option<Caller> + Send + Sync>;
 pub struct StreamLimits {
     pub(crate) beats: Arc<web_beats::Jobs>,
     transcodes: Arc<Semaphore>,
+    guest_transcodes: Arc<Semaphore>,
+    /// One converter per guest.
+    guest_each: Mutex<HashMap<String, Arc<Semaphore>>>,
+    /// Guests' converted files together: half of the disk budget.
+    guest_output: Arc<Semaphore>,
     per_window: u32,
     windows: Mutex<HashMap<String, (Instant, u32)>>,
     tmp_dir: PathBuf,
@@ -167,6 +209,9 @@ impl StreamLimits {
         let _ = std::fs::remove_dir_all(&tmp_dir);
         Self {
             transcodes: Arc::new(Semaphore::new(transcodes)),
+            guest_transcodes: Arc::new(Semaphore::new(GUEST_TRANSCODES)),
+            guest_each: Mutex::default(),
+            guest_output: Arc::new(Semaphore::new((DOWNLOAD_BUDGET / 2 / 1024) as usize)),
             per_window,
             windows: Mutex::new(HashMap::new()),
             tmp_dir,
@@ -1240,9 +1285,20 @@ async fn plan_uncached(
         }
     }
 
+    // A guest hears no loudness the host measured for its own copy of a server's song.
+    let server_song = caller
+        .device
+        .as_ref()
+        .is_some_and(|device| device.is_guest())
+        && matches!(track.provider.as_str(), "jellyfin" | "subsonic");
+    if server_song {
+        gain_db = None;
+    }
+
     // A streamed (not locally stored) source: apply a stored passive
     // measurement or the provider's loudness hint, same policy as the engine.
     if !public_only
+        && !server_song
         && gain_db.is_none()
         && range.is_none()
         && asset_id.is_none()
@@ -1757,6 +1813,11 @@ async fn serve_authorized(
                 head_only,
                 meta,
                 &headers,
+                caller
+                    .device
+                    .as_ref()
+                    .filter(|device| device.is_guest())
+                    .map(|device| device.id.as_str()),
             ))
             .await
         }
@@ -1959,7 +2020,16 @@ type FileGuard = Arc<dyn std::any::Any + Send + Sync>;
 struct Held(
     #[allow(dead_code)] input::TempFile,
     #[allow(dead_code)] OwnedSemaphorePermit,
+    /// A guest's share of the disk budget, on top of the common one.
+    #[allow(dead_code)]
+    Option<OwnedSemaphorePermit>,
 );
+
+/// A converter slot, from the host's pool or the guests'.
+struct Slot {
+    _slot: OwnedSemaphorePermit,
+    _each: Option<OwnedSemaphorePermit>,
+}
 
 impl<S: Stream + Unpin> Stream for Guarded<S> {
     type Item = S::Item;
@@ -2116,7 +2186,7 @@ struct ChildStream {
     stdout: ReaderStream<ChildStdout>,
     child: ToolChild,
     pump: PumpGuard,
-    _permit: OwnedSemaphorePermit,
+    _permit: Slot,
 }
 
 impl ChildStream {
@@ -2279,7 +2349,9 @@ pub(crate) async fn capture_slice(
         return Err("The audio position is not valid".into());
     }
     let limits = &service.stream;
-    let Ok(_permit) = limits.transcodes.clone().try_acquire_owned() else {
+    // A guest's detection counts as that guest's conversion.
+    let guest = burrata_store::storage::is_guest_call().then_some("detection");
+    let Some(_permit) = limits.converter(guest, false).await else {
         return Err("Too many audio conversions are running; detection will try again".into());
     };
     let (_track, plan) = Box::pin(plan_for(service, id, false, None, false, false))
@@ -2491,6 +2563,7 @@ async fn transcode(
     head_only: bool,
     meta: Meta,
     headers: &HeaderMap,
+    guest: Option<&str>,
 ) -> Response<Body> {
     let (content_type, extension) = match (target, download) {
         (Target::Opus, false) => ("audio/webm", "webm"),
@@ -2515,20 +2588,16 @@ async fn transcode(
             .body(Body::empty())
             .expect("head");
     }
-    if limits.transcodes.available_permits() == 0 {
+    let pool = match guest {
+        Some(_) => &limits.guest_transcodes,
+        None => &limits.transcodes,
+    };
+    if pool.available_permits() == 0 {
         limits.converted.drop_abandoned();
     }
     // A download is a plain link: the browser cannot retry a busy answer, so
     // it waits its turn. A live pipe answers at once (the player retries).
-    let permit = if download {
-        let slot = limits.transcodes.clone().acquire_owned();
-        tokio::time::timeout(converted::SLOT_WAIT, slot)
-            .await
-            .ok()
-            .and_then(Result::ok)
-    } else {
-        limits.transcodes.clone().try_acquire_owned().ok()
-    };
+    let permit = limits.converter(guest, download).await;
     let Some(permit) = permit else {
         let mut response = error(
             StatusCode::SERVICE_UNAVAILABLE,
@@ -2622,6 +2691,33 @@ async fn transcode(
             (len * 2 + 1024 * 1024).min(limits.output_total)
         }
     };
+    // A guest's copy is smaller and comes out of the guests' half of the disk budget.
+    let limit = if guest.is_some() {
+        limit.min(limits.output_cap / 2)
+    } else {
+        limit
+    };
+    let mut guest_reservation = None;
+    if guest.is_some() {
+        match limits
+            .guest_output
+            .clone()
+            .try_acquire_many_owned(permits(limit))
+        {
+            Ok(held) => guest_reservation = Some(held),
+            Err(_) => {
+                let mut response = error(
+                    StatusCode::SERVICE_UNAVAILABLE,
+                    "BUSY",
+                    "Too many downloads are being delivered; try again shortly",
+                );
+                response
+                    .headers_mut()
+                    .insert(header::RETRY_AFTER, HeaderValue::from_static("5"));
+                return response;
+            }
+        }
+    }
     limits.converted.make_room(&limits.output, permits(limit));
     let Ok(mut reservation) = limits.output.clone().try_acquire_many_owned(permits(limit)) else {
         let mut response = error(
@@ -2719,6 +2815,10 @@ async fn transcode(
         return bad_gateway();
     };
     drop(reservation);
+    let guest_budget = guest_reservation
+        .as_mut()
+        .and_then(|held| held.split(permits(written).min(permits(limit)) as usize));
+    drop(guest_reservation);
     // The file is complete: the offset and duration describe the whole file.
     meta.start = 0.0;
     let range = headers
@@ -2733,7 +2833,7 @@ async fn transcode(
         range,
         false,
         meta,
-        Some(Arc::new(Held(temp, budget))),
+        Some(Arc::new(Held(temp, budget, guest_budget))),
         false,
     )
     .await
@@ -3141,5 +3241,26 @@ impl burrata_service::SourceSliceHost for SliceHost {
                 .ok_or("The audio source is not available")?;
             capture_slice(&service, track_id, start, seconds, output).await
         })
+    }
+}
+
+#[cfg(test)]
+mod guest_slot_tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn guests_hold_one_converter_each_and_never_the_hosts() {
+        let dir = tempfile::tempdir().unwrap();
+        let limits = StreamLimits::new(dir.path());
+        let first = limits.converter(Some("ann"), false).await;
+        assert!(first.is_some());
+        assert!(limits.converter(Some("ann"), false).await.is_none());
+        let second = limits.converter(Some("ben"), false).await;
+        assert!(second.is_some());
+        assert!(limits.converter(Some("cat"), false).await.is_none());
+        let host = limits.converter(None, false).await;
+        let other = limits.converter(None, false).await;
+        assert!(host.is_some() && other.is_some());
+        assert!(limits.converter(None, false).await.is_none());
     }
 }

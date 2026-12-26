@@ -320,6 +320,7 @@ async fn run_off_workers(
     // Preserve even an empty allowlist. Missing scope means unrestricted visibility.
     let visible = VISIBLE_PLAYLIST_IDS.try_with(Clone::clone).ok();
     let guest_catalog = GUEST_CATALOG.try_with(|_| ()).is_ok();
+    let guest_caller = burrata_store::storage::guest_search_scope();
     let shared = VISIBLE_SHARED_PLAYLIST_IDS.try_with(Clone::clone).ok();
     let guest_playlist_rows = GUEST_PLAYLIST_ROWS.try_with(Clone::clone).ok();
     let carried: Vec<(&'static TaskContext, Box<dyn std::any::Any + Send>)> = task_contexts()
@@ -330,6 +331,9 @@ async fn run_off_workers(
         let mut work: BoxFuture<'_, Result<Value, CommandError>> = call(&ctx, &name, arguments);
         if guest_catalog {
             work = Box::pin(GUEST_CATALOG.scope((), work));
+        }
+        if let Some(guest) = guest_caller {
+            work = Box::pin(burrata_store::storage::GUEST_CALLER.scope(guest, work));
         }
         if let Some(ids) = visible {
             work = Box::pin(VISIBLE_PLAYLIST_IDS.scope(ids, work));

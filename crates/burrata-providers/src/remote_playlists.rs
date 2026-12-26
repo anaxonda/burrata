@@ -6377,7 +6377,7 @@ fn valid_spotify_profile_id(value: &str) -> bool {
         && !value.contains('/')
         && !value.contains('\\')
 }
-fn normalize_playlist_reference(provider: &str, value: &str) -> Result<String> {
+pub(crate) fn normalize_playlist_reference(provider: &str, value: &str) -> Result<String> {
     if provider == "spotify"
         && (value == "tracks"
             || value.starts_with("spotify:collection:")

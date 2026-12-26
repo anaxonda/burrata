@@ -56,6 +56,7 @@
   import { captureSearchUiControlSnapshot, extendSearchUiControlSnapshot, searchUiControlExpired } from "./lib/search-ui-control-revision";
   import { addSearchHistoryEntry, readSearchHistory, removeSearchHistoryEntry, writeSearchHistory, type SearchHistoryEntry } from "./lib/search-history";
   import { parseSpotifyLink, type SpotifyLink } from "./lib/spotify-link";
+  import { parseYoutubePlaylistLink } from "./lib/youtube-playlist-link";
   import { classicalTrackDisplay, displayAlbum, isUpcomingYouTubeUpload } from "./lib/track-display";
   import { searchResultsToPrepare } from "./lib/search-result-preparation";
   import type { AutomationSearchErrorCode, AutomationSearchKind, AutomationSearchReport, AutomationSearchRequest, AutomationSearchSourceId } from "./lib/search-ui-automation";
@@ -87,7 +88,7 @@
   ];
   let {
     query: initialQuery = "", navigationSnapshotKey = null, initialSources, availableSources, sourceCapabilities = {}, searchSource, enrichSource, enrichTrack, searchPreset, startupReadStorage,
-    onRemoteResult = () => {}, onAddRemotePlaylist, onOpenBandcampPlaylist, onOpenSpotifyLink, onPlaylistTracks, onQueueTracks, onDownloadTracks, onArtist = () => {}, loadArtistProfile, searchArtists, federatedArtistSuggestions, searchSuggestionsEnabled = true, onArtistTrack = () => {}, onAlbum = () => {}, onSearchAlbumYouTube, onDownloadAlbum, onSearchAlbumSoulseek, onTrackAlbum, onQueryChange = () => {}, onPlay = () => {}, onDownload = () => {}, onFavorite, onNext, onQueue, onContext,
+    onRemoteResult = () => {}, onAddRemotePlaylist, onOpenBandcampPlaylist, onOpenSpotifyLink, onOpenYoutubePlaylist, onPlaylistTracks, onQueueTracks, onDownloadTracks, onArtist = () => {}, loadArtistProfile, searchArtists, federatedArtistSuggestions, searchSuggestionsEnabled = true, onArtistTrack = () => {}, onAlbum = () => {}, onSearchAlbumYouTube, onDownloadAlbum, onSearchAlbumSoulseek, onTrackAlbum, onQueryChange = () => {}, onPlay = () => {}, onDownload = () => {}, onFavorite, onNext, onQueue, onContext,
     onPlayChapter = () => {}, onQueueChapter = () => {}, onDownloadChapter = () => {}, onInfoChapter = () => {}, onInspectedChapters,
     guest = false,
     hideLibrary = false,
@@ -105,6 +106,7 @@
     onRemoteResult?: (row: SearchRow) => void;
     onOpenBandcampPlaylist?: (url: string) => void;
     onOpenSpotifyLink?: (link: SpotifyLink) => void;
+    onOpenYoutubePlaylist?: (url: string) => void;
     onAddRemotePlaylist?: (row: SearchRow, options: { signal: AbortSignal; onProgress: (message: string) => void }) => Promise<{ partial?: boolean; cancelled?: boolean } | void> | void;
     onPlaylistTracks?: (tracks: Track[]) => Promise<void> | void;
     onDownloadTracks?: (tracks: Track[]) => Promise<void> | void;
@@ -444,6 +446,7 @@
     searchInputElement?.blur();
     if (spotifyLink) onOpenSpotifyLink?.(spotifyLink);
     else if (bandcampPlaylistLink) onOpenBandcampPlaylist?.(bandcampPlaylistLink);
+    else if (youtubePlaylistLink) onOpenYoutubePlaylist?.(youtubePlaylistLink);
     else if (text.trim() && selectedSourceIds.length) void runSearch();
   }
   function handleSearchInputKeys(event: KeyboardEvent) {
@@ -604,8 +607,6 @@
   }
   const enabledOnlineSources = $derived(sources.filter(source => ONLINE_SOURCE_IDS.includes(source.id) && sourceEnabled(source.id)));
   const selectedSource = $derived(searchMode === "library" || sourceChoice === "all" || configuredSourceMode(sourceChoice) ? null : enabledOnlineSources.find(source => source.id === sourceChoice) ?? null);
-  const youtubeCollectionSearchUnavailable = $derived(selectedSource?.id === "youtube"
-    && (!sourceSupportsKind("youtube", "playlists") || !sourceSupportsKind("youtube", "channels")));
   const visibleKinds = $derived(guest ? kinds.filter(item => item.id === "tracks") : searchMode === "library" ? kinds.filter(item => item.id === "all" || item.id === "tracks") : selectedSource ? kinds.filter(item => item.id === kind || sourceSupportsKind(selectedSource.id, item.id)) : kinds);
   const selectedSourceUnsupportedKinds = $derived(searchMode === "online" && sourceChoice !== "all" && !configuredSourceMode(sourceChoice) && selectedSource
     ? visibleKinds.filter(item => item.id === kind && !sourceSupportsKind(selectedSource.id, item.id))
@@ -1987,6 +1988,8 @@
     }
   });
   const spotifyLink = $derived(onOpenSpotifyLink ? parseSpotifyLink(text) : null);
+  const youtubePlaylistLink = $derived(onOpenYoutubePlaylist ? parseYoutubePlaylistLink(text) : null);
+  const pastedLink = $derived(Boolean(spotifyLink || bandcampPlaylistLink || youtubePlaylistLink));
   /** An address typed into the open tab names a search: run it, as a fresh page load of that address would. */
   export function searchAddress(value: string) {
     if (!value.trim() || value.trim() === submitted) return;
@@ -2002,6 +2005,7 @@
     cancelArtistSuggestions();
     if (spotifyLink) onOpenSpotifyLink?.(spotifyLink);
     else if (bandcampPlaylistLink) onOpenBandcampPlaylist?.(bandcampPlaylistLink);
+    else if (youtubePlaylistLink) onOpenYoutubePlaylist?.(youtubePlaylistLink);
     else if (selectedSourceIds.length) void runSearch();
   }
   function soulseekFolder(row: SearchRow): SoulseekFolder | null {
@@ -2333,7 +2337,7 @@
         {#each searchHistory as entry, index (entry.query.toLocaleLowerCase())}<div class="search-history-row" role="option" aria-selected={searchHistoryIndex === index}><button id={`search-history-item-${index}`} class="history-query" type="button" tabindex="-1" onclick={() => restoreSearchHistory(entry)}>{entry.query}<small>{entry.mode === "library" ? "My library" : entry.sourceChoice === "merged" ? "Merged catalogs" : entry.sourceChoice === "custom" ? "Selected sources" : entry.sourceChoice === "all" ? "All online sources" : sources.find(source => source.id === entry.sourceChoice)?.name ?? "Online"} · {kinds.find(option => option.id === entry.kind)?.label ?? "All"}</small></button><button class="remove-search-history" type="button" aria-label={`Remove ${entry.query} from search history`} title="Remove recent search" onclick={() => removeHistoryEntry(entry)}>×</button></div>{/each}
       </div>{/if}
     </div>
-    <button class="primary" type="submit" class:icon-submit={phone && !spotifyLink && !bandcampPlaylistLink} aria-label={phone && !spotifyLink && !bandcampPlaylistLink ? "Search" : undefined} disabled={!spotifyLink && !bandcampPlaylistLink && (!text.trim() || !activeSourceIds().length)}>{#if phone && !spotifyLink && !bandcampPlaylistLink}<svg aria-hidden="true" width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="11" cy="11" r="6.5" /><path d="m16 16 4.5 4.5" /></svg>{:else}{spotifyLink ? `Open Spotify ${spotifyLink.kind}` : bandcampPlaylistLink ? "Open Bandcamp playlist" : "Search"}{/if}</button>
+    <button class="primary" type="submit" class:icon-submit={phone && !pastedLink} aria-label={phone && !pastedLink ? "Search" : undefined} disabled={!pastedLink && (!text.trim() || !activeSourceIds().length)}>{#if phone && !pastedLink}<svg aria-hidden="true" width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="11" cy="11" r="6.5" /><path d="m16 16 4.5 4.5" /></svg>{:else}{spotifyLink ? `Open Spotify ${spotifyLink.kind}` : bandcampPlaylistLink ? "Open Bandcamp playlist" : youtubePlaylistLink ? "Open YouTube playlist" : "Search"}{/if}</button>
     {#if Object.values(statuses).some(status => status === "Searching…" || status === "Loading more…" || status.endsWith("…"))}<button type="button" class="phone-cancel" onclick={cancel}>Cancel</button>{/if}
     <button type="button" class="phone-filters-open" class:filters-active={hasActiveSearchFilters} aria-haspopup="dialog" aria-expanded={filtersOpen} aria-label={hasActiveSearchFilters ? "Search options, changed" : "Search options"} onclick={() => filtersOpen = true}><svg aria-hidden="true" width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M4 7h10M18 7h2M4 17h2M10 17h10" /><circle cx="16" cy="7" r="2" /><circle cx="8" cy="17" r="2" /></svg></button>
   </form>
@@ -2351,7 +2355,7 @@
   {/snippet}
   {#snippet sourceCoverage()}
           {#if submitted && displayedSources.length}
-            <details class="catalog-coverage">
+            <details class="catalog-coverage" class:calm={!displayedSources.some(({ id }) => errors[id] || statuses[id]?.endsWith("…"))}>
               <summary>Source status{Object.values(statuses).some(status => status.includes("Searching") || status === "Loading more…") ? " · searching" : ""}{displayedSources.some(provider => Boolean(errors[provider.id])) ? " · some sources unavailable" : ""}</summary>
               <ul>
                 {#each displayedSources as provider (provider.id)}
@@ -2425,8 +2429,6 @@
   </div>
   {#if searchMode === "online" && !selectedSourceIds.length && enabledOnlineSources.length}
     <p class="scope-hint" role="status">Choose at least one source to search.</p>
-  {:else if youtubeCollectionSearchUnavailable}
-    <p id="unsupported-result-kinds" class="scope-hint" role="note">To search YouTube playlists and channels, connect YouTube in Settings or enable Browser-assisted access in the Burrata extension.</p>
   {:else if selectedSourceUnsupportedKinds.length}<p id="unsupported-result-kinds" class="scope-hint" role="note">{selectedSource?.name} does not support {selectedSourceUnsupportedKinds.map(item => item.label.toLowerCase()).join(", ")} result types.{#if selectedSource?.id === "bandcamp" && onOpenBandcampPlaylist} Paste a public Bandcamp playlist link to preview it.{/if}</p>{/if}
   </div>
   {#if submitted}
@@ -2443,7 +2445,7 @@
     {/if}
   {/if}
   {#if collectingSearch || collectionProgress}<div class="collection-status" role="status">{collectionProgress}{#if collectingSearch}<button type="button" onclick={cancelCollection}>Cancel collection</button>{/if}</div>{/if}
-  {#if selectedSourceUnsupported && !(youtubeCollectionSearchUnavailable && (kind === "playlists" || kind === "channels"))}<p class="scope-hint" role="status">{selectedSourceUnsupported.name} does not support {kinds.find(item => item.id === kind)?.label.toLocaleLowerCase()}. Choose another source or change the result type.</p>{/if}
+  {#if selectedSourceUnsupported}<p class="scope-hint" role="status">{selectedSourceUnsupported.name} does not support {kinds.find(item => item.id === kind)?.label.toLocaleLowerCase()}. Choose another source or change the result type.</p>{/if}
 
   <div class="source-results" aria-live="polite">
     {#if searchMode === "online" && (kind === "tracks" || kind === "all") && ownedLocalCopies.length}
@@ -2720,6 +2722,13 @@
   .queue-search-results{flex:none;min-height:36px;padding:.3rem .7rem;font-size:.8rem;white-space:nowrap}
   .queue-search-results.icon-button{width:44px;height:44px;padding:0}
   .result-row:has(.compact-track){padding:0 .15rem}
+  /* A short phone (an SE with Safari's bars): results come before the page's own heading and the
+     status of sources that have nothing to report. */
+  @media (max-height: 600px) {
+    :global(.app-shell.phone) .search-panel { padding-block: .35rem; }
+    :global(.app-shell.phone) .phone-results-heading { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+    :global(.app-shell.phone) .source-results > .catalog-coverage.calm { order: 1; }
+  }
   @media(max-width:640px){.search-panel{--search-inline-inset:.7rem;padding-block:.7rem}.search-form{flex-wrap:wrap}.search-form .search-input-wrap{flex:1 1 100%}.search-form input{flex-basis:100%}.scope-controls{grid-template-columns:auto minmax(0,1fr)}:global(.search-mode){grid-column:1/-1;justify-self:start}.library-helper{grid-column:1/-1}:global(.search-mode button){padding:.4rem .5rem}.chapter-row{flex-wrap:wrap}.chapter-row span{flex-basis:100%}}
   @container search-pane (max-width:640px){.search-form{align-items:flex-start;flex-wrap:wrap}.search-form input{flex:1 1 100%}.scope-controls{grid-template-columns:minmax(0,1fr) minmax(0,2fr)}:global(.search-mode){grid-column:1/-1;justify-self:start}.library-helper{grid-column:1/-1}.source-group>header{align-items:flex-start;flex-wrap:wrap}.result-title{align-items:flex-start}.chapter-row span{flex-basis:100%}}
   @media(min-width:641px){.search-panel{--search-inline-inset:.75rem;gap:.45rem;padding-block:.75rem}.scope-controls{display:flex;justify-content:flex-start;gap:.45rem;min-width:0;flex-wrap:wrap}.library-helper{margin:0}:global(.filters){gap:.3rem}:global(.filters button){padding:.32rem .55rem;font-size:.78rem}.collection-status{flex-wrap:wrap}}

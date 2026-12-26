@@ -681,6 +681,7 @@ fn library_search_page(
     query: &str,
     page: u32,
     limit: usize,
+    guest: Option<burrata_store::storage::GuestSearchScope>,
 ) -> Result<(Vec<Track>, Option<String>), String> {
     let limit = limit.clamp(1, MAX_PAGE);
     let page = page.clamp(1, 200);
@@ -689,7 +690,7 @@ fn library_search_page(
         .split_whitespace()
         .map(str::to_owned)
         .collect::<Vec<_>>();
-    let (rows, total) = store.search_library_tracks(&terms, limit, offset)?;
+    let (rows, total) = store.search_library_scoped(&terms, limit, offset, guest.as_ref())?;
     let next = (offset.saturating_add(limit) < total).then(|| (page + 1).to_string());
     Ok((rows, next))
 }
@@ -1580,8 +1581,9 @@ impl DiscoveryService {
                     // source deadline can still cancel this await.
                     let store = self.store.clone();
                     let query = q.to_owned();
+                    let guest = burrata_store::storage::guest_search_scope();
                     let (tracks, next) = tokio::task::spawn_blocking(move || {
-                        library_search_page(&store, &query, page, limit)
+                        library_search_page(&store, &query, page, limit, guest)
                     })
                     .await
                     .map_err(|error| format!("Library search stopped: {error}"))??;
@@ -1680,7 +1682,11 @@ impl DiscoveryService {
                     return Err("Enable Discogs in Connections before searching it".into());
                 }
                 let credentials = ArtistCredentials {
-                    discogs_token: self.connections.credential("discogs")?,
+                    discogs_token: if burrata_store::storage::is_guest_call() {
+                        None
+                    } else {
+                        self.connections.credential("discogs")?
+                    },
                     ..Default::default()
                 };
                 let artists = kind_ok(&request, "artist");
@@ -1752,6 +1758,29 @@ impl DiscoveryService {
                 }
             }
             "youtube" | "soundcloud" => {
+                // A pasted playlist address lists that playlist's songs, read with no account. This is
+                // also how a party guest, who has search and nothing else, opens one.
+                if source_id == "youtube"
+                    && (kind_ok(&request, "track") || kind_ok(&request, "video"))
+                    && crate::youtube_channel::is_youtube_playlist_link(q)
+                {
+                    let settings = self.store.settings().map_err(|e| e.to_string())?;
+                    let listing = crate::youtube_channel::browse_public_youtube_playlist(
+                        q,
+                        request.cursor.as_deref(),
+                        &settings,
+                    )
+                    .await?;
+                    out.results.extend(
+                        listing
+                            .tracks
+                            .into_iter()
+                            .map(|track| track_result(source_id, track)),
+                    );
+                    out.next_cursor = listing.next_cursor;
+                    out.complete = listing.complete;
+                    return Ok(out);
+                }
                 if source_id == "youtube"
                     && request
                         .kinds
@@ -1764,10 +1793,11 @@ impl DiscoveryService {
                         .filter(|kind| matches!(kind.as_str(), "playlist" | "channel"))
                         .cloned()
                         .collect();
-                    let catalog_result = match remote
-                        .as_ref()
-                        .filter(|service| service.provider_operations_ready("youtube"))
-                    {
+                    let catalog_result = match remote.as_ref().filter(|service| {
+                        // The host's YouTube sign-in is never used for a guest's search.
+                        !burrata_store::storage::is_guest_call()
+                            && service.provider_operations_ready("youtube")
+                    }) {
                         Some(service) => {
                             service
                                 .search_catalog("youtube", q, kinds, request.cursor.as_deref())
@@ -4570,15 +4600,15 @@ mod tests {
                 })
                 .unwrap();
         }
-        let (first, next) = library_search_page(&store, "kerri remix", 1, 3).unwrap();
+        let (first, next) = library_search_page(&store, "kerri remix", 1, 3, None).unwrap();
         assert_eq!(first.len(), 3);
         assert_eq!(next.as_deref(), Some("2"));
-        let (last, next) = library_search_page(&store, "kerri remix", 2, 3).unwrap();
+        let (last, next) = library_search_page(&store, "kerri remix", 2, 3, None).unwrap();
         assert_eq!(last.len(), 1);
         assert!(next.is_none());
         assert!(!first.iter().any(|track| track.id == last[0].id));
         assert_eq!(last[0].provider, "beatport");
-        assert!(library_search_page(&store, "missing artist", 1, 3)
+        assert!(library_search_page(&store, "missing artist", 1, 3, None)
             .unwrap()
             .0
             .is_empty());
@@ -4598,7 +4628,7 @@ mod tests {
                 })
                 .unwrap();
         }
-        let (page, next) = library_search_page(&store, "árni björk", 1, 1).unwrap();
+        let (page, next) = library_search_page(&store, "árni björk", 1, 1, None).unwrap();
         assert_eq!(page.len(), 1);
         assert_eq!(page[0].id, "fixture:first");
         assert!(next.is_none());

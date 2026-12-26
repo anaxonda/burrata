@@ -10,6 +10,10 @@ use std::sync::Arc;
 pub async fn artist_credentials(
     manager: Arc<burrata_providers::connections::ConnectionManager>,
 ) -> Result<burrata_providers::artists::ArtistCredentials, String> {
+    // A guest's catalog call never carries the host's Discogs token or Last.fm key.
+    if burrata_store::storage::is_guest_call() {
+        return Ok(Default::default());
+    }
     tokio::task::spawn_blocking(move || {
         let settings = manager.settings()?;
         Ok(collect_artist_credentials(

@@ -25,8 +25,8 @@ pub use radio_capture::{open_station_capture, StationCapture, StationTrust};
 mod radio_metadata;
 pub use radio_metadata::recognize_captured_sample_guarded;
 pub use radio_metadata::{
-    adopt_identification, get_station_details, identify_radio_station, poll_radio_station,
-    recognize_captured_sample_cancellable, recognize_captured_sample_uncached,
+    adopt_identification, get_public_station_details, get_station_details, identify_radio_station,
+    poll_radio_station, recognize_captured_sample_cancellable, recognize_captured_sample_uncached,
     recognize_captured_sample_with_offset_cancellable, recognize_played_sample,
     recognize_played_sample_with_capture, recognize_played_samples_progressively,
     recognize_played_samples_progressively_manual, reconcile_played_radio_metadata,

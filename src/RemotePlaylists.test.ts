@@ -38,6 +38,18 @@ describe("RemotePlaylists", () => {
     provenance: { sourceKind: "youtubeChannelUpload", playbackMode: "source", identity: "direct YouTube upload; recording artist unverified", uploaderChannelId: channelId, uploaderChannelTitle: "MAJ" },
   });
 
+  it("lists a channel's videos with no YouTube sign-in, for a guest or the owner", async () => {
+    // Every account command is refused: a guest's page refuses them, an owner's host has no session.
+    const call = vi.fn(async (command: string) => {
+      if (command === "browse_youtube_channel_videos") return { channelId, title: "MAJ", url: `https://www.youtube.com/channel/${channelId}`, tracks: [upload()], nextCursor: null, complete: true, warnings: [] };
+      throw new Error("The host has not shared that account with guests");
+    });
+    const target = render(call, { initialProvider: "youtube", initialOwner: `https://www.youtube.com/channel/${channelId}`, profileOnly: true });
+    await settle();
+    expect(target.querySelector('[aria-label="MAJ videos"]')).not.toBeNull();
+    expect(target.textContent).not.toContain("has not shared");
+  });
+
   it("opens a YouTube channel on Videos, pages exact source uploads, and shares TrackList Play", async () => {
     const first = upload();
     const second = upload("_QcW2UT2QKs", "My Autumn Soundtrack with John Henriksson (Piano Piano)");
