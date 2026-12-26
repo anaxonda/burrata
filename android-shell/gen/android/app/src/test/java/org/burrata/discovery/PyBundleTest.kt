@@ -96,4 +96,23 @@ class PyBundleTest {
       assertFalse("killedSwap=$killedSwap failing=$failing", kept.isEmpty())
     }
   }
+
+  @Test fun aCutOffArchiveReplacesNothing() {
+    val files = temp.root
+    PyBundle.install(files, "1", open = source(zip("lib/a.py" to "one")))
+    val whole = zip("lib/a.py" to "new", "lib/b.py" to "two", "lib/c.py" to "three")
+    fun at(signature: Int, nth: Int) = (0..whole.size - 4).filter {
+      whole[it] == 0x50.toByte() && whole[it + 1] == 0x4b.toByte() && whole[it + 2] == signature.toByte() && whole[it + 3] == (signature + 1).toByte()
+    }[nth]
+    // Between entries, before the index, inside the index, and one byte short.
+    for (length in listOf(at(3, 1), at(3, 2), at(1, 0), at(1, 1), whole.size - 1)) {
+      assertThrows("cut at $length", IOException::class.java) { PyBundle.install(files, "2", open = source(whole.copyOf(length))) }
+      assertEquals("one", files.module("a.py").readText())
+      assertEquals("1", File(files, "py.version").readText())
+    }
+    val damaged = whole.copyOf().also { it[at(3, 1) - 20] = (it[at(3, 1) - 20] + 1).toByte() }
+    assertThrows(IOException::class.java) { PyBundle.install(files, "2", open = source(damaged)) }
+    PyBundle.install(files, "2", open = source(whole))
+    assertEquals("three", files.module("c.py").readText())
+  }
 }

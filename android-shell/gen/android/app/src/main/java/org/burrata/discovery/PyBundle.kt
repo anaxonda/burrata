@@ -41,13 +41,32 @@ object PyBundle {
     old.deleteRecursively()
   }
 
+  /** Keeps the last bytes that went by: a zip ends with its own count of entries. */
+  private class Tail(source: InputStream) : java.io.FilterInputStream(source) {
+    private val end = ByteArray(22)
+    private var seen = 0L
+    private fun keep(b: Byte) { end[(seen++ % end.size).toInt()] = b }
+    override fun read(): Int = super.read().also { if (it >= 0) keep(it.toByte()) }
+    override fun read(b: ByteArray, off: Int, len: Int): Int =
+      super.read(b, off, len).also { n -> for (i in 0 until n) keep(b[off + i]) }
+    /** The entry count in the end-of-index record, or null when the archive does not end with one. */
+    fun entries(): Int? {
+      if (seen < end.size) return null
+      val last = ByteArray(end.size) { end[((seen + it) % end.size).toInt()] }
+      if (!last.copyOf(4).contentEquals(byteArrayOf(0x50, 0x4b, 5, 6))) return null
+      return (last[10].toInt() and 0xff) or ((last[11].toInt() and 0xff) shl 8)
+    }
+  }
+
   private fun unpack(open: () -> InputStream, into: File) {
     if (!into.mkdirs()) throw java.io.IOException("cannot create the helper folder")
     val root = into.canonicalPath + File.separator
-    var files = 0
-    ZipInputStream(open()).use { zin ->
+    var entries = 0
+    val source = Tail(open())
+    ZipInputStream(source).use { zin ->
       while (true) {
         val e = zin.nextEntry ?: break
+        entries++
         val out = File(into, e.name)
         if (!out.canonicalPath.startsWith(root)) continue
         if (e.isDirectory) out.mkdirs() else {
@@ -57,11 +76,12 @@ object PyBundle {
             // The marker outlives many updates now: the files must be on disk before it is written.
             it.fd.sync()
           }
-          files++
         }
       }
+      // The entry loop also ends quietly on a cut-off archive: read on to its end and compare.
+      val buffer = ByteArray(8192)
+      while (source.read(buffer) >= 0) Unit
     }
-    // A cut-off archive ends the entry loop without an error.
-    if (files == 0) throw java.io.IOException("the helper archive is empty")
+    if (entries == 0 || source.entries() != entries) throw java.io.IOException("the helper archive is incomplete")
   }
 }
