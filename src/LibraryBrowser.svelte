@@ -84,6 +84,9 @@
   let trackActionPending = $state(''), trackActionError = $state('');
   let scopeRevision = $state(0);
   let scrollElement: HTMLElement;
+  /** On phones a long song list scrolls with its page: a scroll box of its own has no room under the header there. */
+  let phoneScroller = $state<HTMLElement>();
+  $effect(() => { phoneScroller = phone ? scrollElement : undefined; });
   let generation = 0;
   let trackActionGeneration = 0;
   const actionTrackLimit = 10000;
@@ -646,7 +649,7 @@
       filterValue={browserState.query} onFilterChange={query => change({ query })} sortValue={browserState.sort} sortOptions={[{ value: 'sourceOrder', label: 'Disc / track order' }, { value: 'title', label: 'Title' }, { value: 'artist', label: 'Artist' }, { value: 'album', label: 'Album' }, { value: 'releaseDate', label: 'Release date' }, { value: 'duration', label: 'Duration' }, ...playSorts.map(sort => ({ value: sort.id, label: sort.label! }))]} onSortChange={sort => change({ sort, ...(isListeningSort(sort) ? { descending: true } : {}) })}
       sortDirection={browserState.descending ? 'desc' : 'asc'} onDirectionChange={direction => change({ descending: direction === 'desc' })} availabilityValue={browserState.availability} availabilityOptions={[{ value: 'all', label: 'All recordings' }, { value: 'local', label: 'On this device' }, { value: 'not-local', label: 'Not on this device' }]} onAvailabilityChange={availability => change({ availability })}
       minDuration={browserState.minDuration} maxDuration={browserState.maxDuration} onDurationChange={(minDuration, maxDuration) => change({ minDuration, maxDuration })}
-      trackListProps={{ tracks, position: (_, index) => index + 1, onPlay, onDownload, onFavorite, onPlaylist, onArtist, onAlbum, onContext, onAddSelectedToPlaylist, onQueue: track => onQueue([track], 'append'), onQueueSelected: items => onQueue(items, 'append'), onNext: track => onQueue([track], 'next'), playingTrack, bufferingTrack, bufferingTrackId, playbackFailed, paused, listLabel: 'Saved album tracks', selectionContext: `library:${album.id}` }}
+      trackListProps={{ tracks, scrollContainer: phoneScroller, position: (_, index) => index + 1, onPlay, onDownload, onFavorite, onPlaylist, onArtist, onAlbum, onContext, onAddSelectedToPlaylist, onQueue: track => onQueue([track], 'append'), onQueueSelected: items => onQueue(items, 'append'), onNext: track => onQueue([track], 'next'), playingTrack, bufferingTrack, bufferingTrackId, playbackFailed, paused, listLabel: 'Saved album tracks', selectionContext: `library:${album.id}` }}
     >
       {#snippet headerActions()}{#if !smallPhone}<span class="album-header-links">{#if canBrowse}<button onclick={() => onBrowse(album, familyProvider)}>{browseLabel}</button>{/if}{#if localAlbumIds.length}<button onclick={() => showLocalMatch = true}>Match local files</button>{/if}</span>{/if}{/snippet}
       {#snippet scopeHelp()}
@@ -659,7 +662,7 @@
     </AlbumDetailView>
   {:else if trackView}
     <div class="controls"><CollectionActions name={browserState.entity?.name ?? 'saved tracks'} playTitle="Play saved tracks" disabled={!total || Boolean(trackActionPending)} busy={trackActionPending === 'play'} onPlay={() => void runTrackAction('play')} onShuffle={() => void runTrackAction('shuffle')} /><button disabled={!total || Boolean(trackActionPending)} onclick={() => void runTrackAction('queue')}>Queue saved tracks</button><small>{tracks.length} of {total} saved tracks loaded</small></div>
-    <TrackList showProviderCounts={showProviderCounts && browserState.entity?.kind === "artist"} presentation="playlist" position={(_, index) => index + 1} {tracks} {onPlay} {onDownload} {onFavorite} {onPlaylist} {onArtist} {onAlbum} {onContext} {onAddSelectedToPlaylist} onQueue={track => onQueue([track], 'append')} onQueueSelected={items => onQueue(items, 'append')} onNext={track => onQueue([track], 'next')} {playingTrack} {bufferingTrack} {bufferingTrackId} {playbackFailed} {paused} listLabel="Saved tracks" selectionContext={`library:${browserState.entity?.id}`} />
+    <TrackList showProviderCounts={showProviderCounts && browserState.entity?.kind === "artist"} presentation="playlist" scrollContainer={phoneScroller} position={(_, index) => index + 1} {tracks} {onPlay} {onDownload} {onFavorite} {onPlaylist} {onArtist} {onAlbum} {onContext} {onAddSelectedToPlaylist} onQueue={track => onQueue([track], 'append')} onQueueSelected={items => onQueue(items, 'append')} onNext={track => onQueue([track], 'next')} {playingTrack} {bufferingTrack} {bufferingTrackId} {playbackFailed} {paused} listLabel="Saved tracks" selectionContext={`library:${browserState.entity?.id}`} />
   {:else}
     <!-- TODO(W7): this count moves into the Sort & filter status line; kept for screen readers only. -->
     {#if items.length || !(loading || error)}<small class="sr-only">{items.length} of {total} {combinationListView ? 'credited combinations' : artistListView ? 'artists' : 'albums'} · {countLabel(entityGroups.length, 'card')}</small>{/if}

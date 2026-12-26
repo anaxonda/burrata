@@ -40,6 +40,19 @@ function render(extra: Record<string, unknown> = {}, activeState?: { readonly cu
 }
 
 describe('saved library views', () => {
+  it('scrolls a long artist song list with its page on phones, not in a box without room under the header', async () => {
+    const many = Array.from({ length: 120 }, (_, index) => ({ ...saved, id: `fixture:${index}`, providerId: String(index), title: `Song ${index}` }));
+    const call = vi.fn(async () => ({ tracks: many, total: many.length }));
+    for (const phone of [true, false]) {
+      viewport.phone = phone;
+      const { target } = render({ browserState: { ...initialLibraryBrowserState(), tab: 'artists', entity: artist, section: 'tracks' }, call }); await settle();
+      const list = target.querySelector('.track-list-viewport.virtualized');
+      expect(list).not.toBeNull();
+      expect(list!.classList.contains('external-scroll')).toBe(phone);
+      clearRendered();
+    }
+  });
+
   it('shows the error with Retry, not a zero count or an empty library, when the list cannot be loaded', async () => {
     const { target } = render({ call: vi.fn(async () => { throw new Error('Server not reachable.'); }) });
     await settle();

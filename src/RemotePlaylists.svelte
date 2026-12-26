@@ -117,6 +117,9 @@
   let selectAllRequest = 0;
   let accountScope: string | null = null;
   let scrollElement: HTMLElement | null = null;
+  /** On phones the channel's videos scroll with the page instead of in a box of their own. */
+  let phoneScroller = $state<HTMLElement | null>(null);
+  $effect(() => { phoneScroller = isPhone() ? scrollElement : null; });
   let scrollTop = 0;
   let restoreGeneration = 0;
   let pollTimer: ReturnType<typeof setTimeout> | null = null;
@@ -663,7 +666,7 @@
         {#if channelLoading}<p class="remote-loading" role="status">Loading channel videos…</p>{/if}
         {#if channelError}<p class="remote-error" role="alert">{cleanErrorText(channelError)}</p>{/if}
         {#if channelNotice}<p class="remote-notice" role="status">{channelNotice}</p>{/if}
-        {#if channelTracks.length}<TrackList presentation="playlist" tracks={channelTracks} showUpcomingAvailability selectionContext={`youtube-channel:${channelPage?.channelId || profileUrl}`} listLabel={`${channelPage?.title || "YouTube channel"} videos`} meta={isPhone() ? undefined : (track) => {
+        {#if channelTracks.length}<TrackList presentation="playlist" tracks={channelTracks} scrollContainer={phoneScroller} showUpcomingAvailability selectionContext={`youtube-channel:${channelPage?.channelId || profileUrl}`} listLabel={`${channelPage?.title || "YouTube channel"} videos`} meta={isPhone() ? undefined : (track) => {
           const provenance = track.provenance && typeof track.provenance === "object" ? track.provenance as Record<string, unknown> : {};
           const uploader = typeof provenance.uploaderChannelTitle === "string" ? provenance.uploaderChannelTitle : "YouTube channel";
           return `Uploaded by ${uploader} · recording artist unverified`;
