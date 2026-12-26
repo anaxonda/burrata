@@ -275,7 +275,7 @@ let sidebarLayoutSaves: typeof sidebarLayoutState[] = [];
 type MockRadioStation = { codec?: string; id: string; name: string; streamUrl: string; sourceUrl: string; provider?: string; description?: string; homepageUrl?: string; faviconUrl?: string; isCustom?: boolean };
 let radioStationState: MockRadioStation[] = [];
 let radioNowPlayingState: { stationId: string; artist: string; title: string; album?: string | null; year?: string | null; sourceUrl: string; metadataConfidence: string; observedAt?: string | null; artworkUrl?: string | null } | null = null;
-let remoteBindingState: {bindingId: string; provider: string; collectionId: string; sourceCollectionId: string; url: string; canEdit: boolean; ownerName?: string; ownerId?: string}[] = [];
+let remoteBindingState: {bindingId: string; provider: string; collectionId: string; sourceCollectionId: string; url: string; canEdit: boolean; ownerName?: string; ownerId?: string; ownerUrl?: string}[] = [];
 let mpvStatusAvailable = false;
 let nativePlaybackSnapshot: NativePlaybackSnapshot | null = null;
 let explicitNativeFixture = false;
@@ -15917,6 +15917,21 @@ describe("narrow phone navigation", () => {
     const menu = document.querySelector<HTMLElement>('dialog[aria-label^="Actions for "]')!;
     expect([...menu.querySelectorAll("button")].filter(button => button.textContent?.trim() === "Shuffle")).toHaveLength(small ? 1 : 0);
     expect(menu.textContent?.includes("0 tracks")).toBe(small);
+  });
+
+  it.each([["collections", "Linked Spotify", "collection-empty"], ["charts", "Latest Saved Import", latestImport.collectionId]])("opens the creator's profile from a small phone's playlist menu (%s page)", async (_page, row, sourceCollectionId) => {
+    const ownerUrl = "https://www.youtube.com/@fixture-owner";
+    vi.spyOn(phoneLayout, "isSmallPhone").mockReturnValue(true);
+    remoteBindingState = [{ bindingId: "binding", provider: "youtube", collectionId: "linked-working", sourceCollectionId, url: "https://www.youtube.com/playlist?list=PLfixture", canEdit: false, ownerName: "DJ North", ownerUrl }];
+    await mountPhone();
+    await openHome("Playlists");
+    [...document.querySelectorAll<HTMLButtonElement>("main .phone-row-main")].find(item => item.textContent?.includes(row))!.click();
+    await settle(); await settle();
+    document.querySelector<HTMLButtonElement>(".playlist-header .collection-more")!.click(); await settle();
+    const creator = document.querySelector<HTMLButtonElement>('[data-testid="playlist-creator-action"]')!;
+    expect(creator.textContent?.trim()).toBe("Open DJ North profile in browser");
+    creator.click(); await settle();
+    expect(mocks.call).toHaveBeenCalledWith("open_external_url", { url: ownerUrl });
   });
 
   it("keeps the tab bar on a phone held sideways, also after a turn while it is away", async () => {
