@@ -11,7 +11,11 @@
   import { placePopover, popoverBottom } from "./lib/popover-place";
   import { sortLabel } from "./lib/list-filters";
   import { activeCount as specActiveCount, countLabel as formatCount, saveState, type ListFilterSpec, type ListFilterState } from "./lib/list-filters";
-  let { spec, filter = $bindable(), resultCount, noun = "track", onFilterChange, value = $bindable(""), listName, options, sourceControls, trailing, activeCount = 0, ariaLabel, oninput, onOptionsOpen, onClear, dock = false, totalCount, compact = false, sortName, actions }: {
+  let { spec, filter = $bindable(), resultCount, noun = "track", onFilterChange, value = $bindable(""), listName, options, sourceControls, trailing, activeCount = 0, ariaLabel, oninput, onOptionsOpen, onClear, dock = false, totalCount, compact = false, sortName, actions, lead, sortText = false }: {
+    /** Phone: this takes the place of the text field, which then opens with the filter options. */
+    lead?: Snippet;
+    /** Write the current order beside the sort icon. */
+    sortText?: boolean;
     /** Dialogs and small sections: only the sort and filter buttons, no text field. `ariaLabel` then names the filter button. */
     compact?: boolean;
     /** Accessible name of the sort button's menu when "Sort" alone is ambiguous. */
@@ -50,10 +54,11 @@
   const hasSort = $derived(Boolean(spec?.sorts?.length && filter));
   // With sort in its own toolbar control, the options button only stays when the panel has something else to show.
   const panelHasMore = $derived(Boolean(spec && (spec.show?.length || spec.sources?.length || spec.types?.length || spec.length || spec.views?.length || spec.groups?.length || spec.extras?.length || sourceControls || spec.gridCards)));
-  const hasOptions = $derived(Boolean(options || (spec && filter && (!hasSort || panelHasMore))));
+  const leading = $derived(Boolean(phone && lead && !compact));
+  const hasOptions = $derived(Boolean(leading || options || (spec && filter && (!hasSort || panelHasMore))));
   // With sort in its own control the panel only filters; page-supplied `options` may still hold both.
   const panelName = $derived(spec && filter ? "Filter" : "Sort and filter");
-  const badge = $derived(activeCount + (spec && filter ? specActiveCount(spec, filter) : 0));
+  const badge = $derived((leading && value.trim() ? 1 : 0) + activeCount + (spec && filter ? specActiveCount(spec, filter) : 0));
   function filterChanged(next: ListFilterState) { if (spec) saveState(spec, next); onFilterChange?.(next); }
   let open = $state(false);
   let trigger = $state<HTMLButtonElement>();
@@ -127,13 +132,13 @@
   // A bar that sits above its scroller (not inside it) leaves no gap when docked: the spacer only keeps the place of a bar that scrolls with the page.
   let scrollsWithPage = $state(true);
   let fixedScrollTop = 0;
+  // Below this the app header has no room for the bar beside its buttons; a second row there would push the list down.
+  const DOCK_MIN_WIDTH = 600;
   function scrollParent(node: HTMLElement): HTMLElement | null {
     for (let parent = node.parentElement; parent; parent = parent.parentElement) {
       if (/(auto|scroll|overlay)/.test(getComputedStyle(parent).overflowY)) return parent;
     }
     return null;
-  // Below this the app header has no room for the bar beside its buttons; a second row there would push the list down.
-  const DOCK_MIN_WIDTH = 600;
   }
   // The element that sticks (the bar, or a padded `.sticky-toolbar` wrapper around it) and where its top edge stops, in
   // px below the scroller's top edge. Pages wrap the bar differently, so this is read from the DOM, not assumed.
@@ -174,12 +179,12 @@
       } else {
         pinned = fixedScrollTop > 0;
       }
+      if ((anchor.closest("main")?.clientWidth || Infinity) <= DOCK_MIN_WIDTH) pinned = false;
       if (pinned && !scrolledAway) { barHeight = barEl?.offsetHeight ?? barHeight; scrolledAway = true; }
       else if (!pinned && scrolledAway) scrolledAway = false;
     };
     const schedule = () => { if (!frame) frame = requestAnimationFrame(evaluate); };
     const onAnyScroll = (event: Event) => {
-      if ((anchor.closest("main")?.clientWidth || Infinity) <= DOCK_MIN_WIDTH) pinned = false;
       const source = event.target;
       if (!(source instanceof HTMLElement) || source.contains(anchor)) return;
       const scope = anchor.closest("section, .track-area, .workspace, main");
@@ -217,17 +222,8 @@
   onkeydown={event => { if (!phone && open && event.key === "Escape" && !event.defaultPrevented) { event.preventDefault(); close(); } }}
   onpointerdown={event => { if (!phone && open && event.target instanceof Node && !popover?.contains(event.target) && !trigger?.contains(event.target)) open = false; }} />
 
-{#snippet filterControls()}
-  {#if spec && filter}
-    <div class="list-option-controls"><FilterPanel noDefaults={compact} {spec} {sourceControls} hideSort={hasSort} bind:filter={filter} count={shownCount} {noun} onchange={filterChanged} externalActive={activeCount > 0} onExternalReset={onClear} /></div>
-  {:else}
-    <div class="list-option-controls">{@render options?.()}</div>
-  {/if}
-{/snippet}
-
-{#snippet bar()}
-<div class="list-header" class:docked class:compact class:with-actions={Boolean(actions)} role={compact ? "group" : "search"} data-testid="list-header" bind:this={barEl}>
-{#if !compact}<div class="list-header-filter" class:active class:focused data-testid="list-filter">
+{#snippet field()}
+<div class="list-header-filter" class:active class:focused data-testid="list-filter">
     <span class="filter-funnel" aria-hidden="true">
       <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round" stroke-linecap="round"><path d="M3 5h18l-7 8v6l-4-2v-4z" /></svg>
     </span>
@@ -235,10 +231,24 @@
       onfocus={() => { focused = true; }} onblur={() => { focused = false; }}
       onkeydown={event => { if (event.key === "Escape" && value) { event.preventDefault(); value = ""; event.stopPropagation(); oninput?.(); } }} />
     {#if active}<span class="filter-count" aria-live="polite">{countLabel}{#if countLabel}<span class="filter-count-sep" aria-hidden="true">·</span>{/if}<button type="button" class="filter-clear" aria-label="Clear filter" onmousedown={event => event.preventDefault()} onclick={() => { value = ""; oninput?.(); inputEl?.focus(); }}>✕</button></span>{/if}
-  </div>{/if}
+  </div>
+{/snippet}
+
+{#snippet filterControls()}
+  {#if leading}<div class="list-header-sheet-field">{@render field()}</div>{/if}
+  {#if spec && filter}
+    <div class="list-option-controls"><FilterPanel noDefaults={compact} {spec} {sourceControls} hideSort={hasSort} bind:filter={filter} count={shownCount} {noun} onchange={filterChanged} externalActive={activeCount > 0} onExternalReset={onClear} /></div>
+  {:else if options}
+    <div class="list-option-controls">{@render options()}</div>
+  {/if}
+{/snippet}
+
+{#snippet bar()}
+<div class="list-header" class:docked class:compact class:with-actions={Boolean(actions)} role={compact ? "group" : "search"} data-testid="list-header" bind:this={barEl}>
+{#if leading}<div class="list-header-lead">{@render lead?.()}</div>{:else if !compact}{@render field()}{/if}
   {@render actions?.()}
   {#if hasSort && spec && filter}
-    <SortMenu label={sortName} options={spec.sorts!.map(sort => ({ id: sort.id, label: sort.label ?? sortLabel(spec, sort.id), disabled: sort.disabled, fixed: sort.fixed }))} field={filter.sort} dir={filter.dir} defaultField={spec.defaultSort ?? spec.sorts![0]?.id} defaultDir={spec.defaultDir ?? "asc"}
+    <SortMenu label={sortName} showOrder={sortText} options={spec.sorts!.map(sort => ({ id: sort.id, label: sort.label ?? sortLabel(spec, sort.id), disabled: sort.disabled, fixed: sort.fixed }))} field={filter.sort} dir={filter.dir} defaultField={spec.defaultSort ?? spec.sorts![0]?.id} defaultDir={spec.defaultDir ?? "asc"}
       onchange={(field, dir) => { filter = { ...filter!, sort: field, dir }; filterChanged(filter); }} />
   {/if}
   {#if hasOptions}
@@ -275,9 +285,11 @@
   .list-header > :global(.mobile-list-back) { order: -1; }
   /* The in-list filter is a quiet single line (funnel, no box, underline on focus), unlike the main search field. */
   .list-header-filter { flex: 1 1 auto; min-width: 0; display: flex; align-items: center; gap: 6px; min-height: 40px; box-sizing: border-box; padding-inline: 4px; border-bottom: 1px solid color-mix(in srgb, var(--muted) 35%, transparent); color: var(--muted); }
+  .list-header-sheet-field { padding-bottom: 12px; }
   .list-header-filter.focused { border-bottom-color: var(--accent); }
   .list-header-filter.active { border-bottom-color: var(--accent); background: color-mix(in srgb, var(--accent) 9%, transparent); color: var(--text); }
   .filter-funnel { flex: none; display: grid; place-items: center; width: 24px; height: 24px; min-height: 0; padding: 0; border: 0; background: transparent; color: inherit; pointer-events: none; }
+  .list-header-lead { flex: 1 1 auto; min-width: 0; }
   .list-header-search { flex: 1 1 auto; min-width: 0; min-height: 36px; box-sizing: border-box; border: 0; border-radius: 0; background: transparent; box-shadow: none; outline: none; padding: 0; font-size: .85rem; color: var(--text); -webkit-appearance: none; appearance: none; }
   .list-header-search::placeholder { color: var(--muted); opacity: .85; }
   .list-header-search::-webkit-search-cancel-button { display: none; }

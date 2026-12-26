@@ -36,6 +36,16 @@ describe("SortMenu", () => {
     });
   }
 
+  it("writes the current order beside the icon where the page asks for it", () => {
+    const show = (props: Record<string, unknown>) => mount(SortMenu, { target: document.body, props: { options, field: "recent", dir: "desc", defaultField: "title", onchange: () => {}, ...props } as never });
+    const plain = show({});
+    expect(document.querySelector(".sort-menu-order")).toBeNull();
+    void unmount(plain);
+    const named = show({ showOrder: true });
+    expect(document.querySelector(".sort-menu-button .sort-menu-order")?.textContent).toBe(options.find(option => option.id === "recent")!.label);
+    void unmount(named);
+  });
+
   it("ListHeader draws the sort icon in the toolbar and the filter panel no longer holds Sort", async () => {
     vi.spyOn(phoneLayout, "isPhone").mockReturnValue(true);
     const spec: ListFilterSpec = { id: "t-sortmenu", sorts: [{ id: "title" }, { id: "artist" }], show: ["liked"] };

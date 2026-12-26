@@ -1,7 +1,8 @@
 import type { Track } from "./types";
 
 export type SearchUiOccurrenceIdentity = {
-  sourceId: string;
+  /** Rows of one group only ever grow at the end, wherever the other groups' rows stand between them. */
+  groupId: string;
   rowId: string;
   rowKind: string;
   track: Pick<Track, "id" | "provider" | "providerId" | "sourceUrl" | "title" | "artist" | "version" | "isrc" | "durationSeconds" | "playbackRange">;
@@ -9,7 +10,8 @@ export type SearchUiOccurrenceIdentity = {
 
 type SearchUiControlSnapshot = {
   controls: string;
-  groups: Map<string, { start: number; occurrences: SearchUiControlOccurrence[] }>;
+  /** `positions`: where each occurrence stands in the whole list. */
+  groups: Map<string, { positions: number[]; occurrences: SearchUiControlOccurrence[] }>;
 };
 
 type SearchUiControlOccurrence = {
@@ -43,12 +45,13 @@ export function captureSearchUiControlSnapshot(input: {
     input.generation, input.collectionRequest, input.continueSearch, input.visibleSources,
   ]);
   const groups: SearchUiControlSnapshot["groups"] = new Map();
-  for (const [index, { sourceId, rowId, rowKind, track }] of input.occurrences.entries()) {
-    let group = groups.get(sourceId);
+  for (const [index, { groupId, rowId, rowKind, track }] of input.occurrences.entries()) {
+    let group = groups.get(groupId);
     if (!group) {
-      group = { start: index, occurrences: [] };
-      groups.set(sourceId, group);
+      group = { positions: [], occurrences: [] };
+      groups.set(groupId, group);
     }
+    group.positions.push(index);
     group.occurrences.push({
       identity: JSON.stringify([
         rowId, rowKind, track.id, track.provider, track.providerId,
@@ -63,12 +66,12 @@ export function captureSearchUiControlSnapshot(input: {
   return { controls, groups };
 }
 
-/** Keep provider-local positions and reconcile safe metadata refinements within the same revision. */
+/** Keep positions within a group and reconcile safe metadata refinements within the same revision. */
 export function extendSearchUiControlSnapshot(previous: SearchUiControlSnapshot, next: SearchUiControlSnapshot): SearchUiControlSnapshot | null {
   if (previous.controls !== next.controls) return null;
   const groups = new Map(next.groups);
-  for (const [sourceId, group] of previous.groups) {
-    const current = next.groups.get(sourceId);
+  for (const [groupId, group] of previous.groups) {
+    const current = next.groups.get(groupId);
     if (!current || current.occurrences.length < group.occurrences.length) return null;
     const occurrences = [...current.occurrences];
     for (const [index, before] of group.occurrences.entries()) {
@@ -82,7 +85,7 @@ export function extendSearchUiControlSnapshot(previous: SearchUiControlSnapshot,
       if (longest - shortest > 1) return null;
       occurrences[index] = { ...after, duration: [shortest, longest] };
     }
-    groups.set(sourceId, { ...current, occurrences });
+    groups.set(groupId, { ...current, occurrences });
   }
   return { ...next, groups };
 }

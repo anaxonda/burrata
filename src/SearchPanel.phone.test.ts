@@ -7,7 +7,7 @@ vi.mock("svelte", async () => await import("../node_modules/svelte/src/index-cli
 const apiCall = vi.hoisted(() => vi.fn());
 vi.mock("./lib/api", () => ({ call: apiCall, desktop: () => true }));
 const layout = vi.hoisted(() => ({ phone: true }));
-vi.mock("./lib/phone.svelte", () => ({ isPhone: () => layout.phone, PHONE_MAX_WIDTH: 699, PHONE_QUERY: "(max-width: 699px)" }));
+vi.mock("./lib/phone.svelte", () => ({ isPhone: () => layout.phone, isSmallPhone: () => false, PHONE_MAX_WIDTH: 699, PHONE_QUERY: "(max-width: 699px)" }));
 import SearchPanel from "./SearchPanel.svelte";
 import { chooseSort, setDirection, sortRow } from "./test-list-controls";
 
@@ -82,10 +82,12 @@ describe("SearchPanel on a phone", () => {
     input.dispatchEvent(new Event("input", { bubbles: true }));
     input.form!.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
     await settle();
-    const resultsFilter = target.querySelector(".phone-results-heading + .phone-results-filter .list-header");
-    expect(resultsFilter?.querySelector('[aria-label="Filter results"]')).not.toBeNull();
-    expect(target.querySelector(".source-results .phone-results-more")?.textContent).toBe("Load more results");
-    expect(toolbar.querySelector('[aria-label="Filter results"], .sort-menu, .filter-panel, .phone-results-more')).toBeNull();
+    const resultsFilter = target.querySelector(".phone-results-filter .list-header");
+    resultsFilter!.querySelector<HTMLButtonElement>(".list-header-options")!.click();
+    await settle();
+    expect(document.querySelector("[aria-label=\"Filter results\"]")).not.toBeNull();
+    expect(target.querySelector(".source-results .more-results")?.textContent).toBe("Load more results");
+    expect(toolbar.querySelector('[aria-label="Filter results"], .sort-menu, .filter-panel, .more-results')).toBeNull();
     expect(resultsFilter?.querySelector('.sort-menu')).not.toBeNull();
     expect(resultsFilter?.querySelector('[aria-label="Filter"]')).not.toBeNull();
   });
@@ -128,14 +130,14 @@ it("groups providers before previewing and sorts whole sections with undated row
   input.dispatchEvent(new Event("input", { bubbles: true }));
   target.querySelector("form")!.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
   await settle();
-  expect([...target.querySelectorAll(".source-group h3")].map(h => h.textContent)).toEqual(["Tracks", "Albums", "Artists", "Online"]);
+  expect([...target.querySelectorAll(".source-group h3")].map(h => h.textContent)).toEqual(["Tracks", "Albums", "Artists", "Videos"]);
   const titles = () => [...target.querySelectorAll(".track-title")].map(node => node.textContent?.trim());
   expect(titles()).toHaveLength(5);
   target.querySelector<HTMLButtonElement>(".phone-see-all")!.click();
   await settle();
   expect(titles()).toHaveLength(6);
-  expect(target.textContent).toContain("Uploaded 2020-05-03");
-  expect(target.textContent).toContain("Released 2022");
+  // The second line of a phone row is artist and length only.
+  expect(target.textContent).not.toMatch(/Uploaded|Released/);
   target.querySelector<HTMLButtonElement>(".sort-menu-button")!.click();
   await settle();
   await chooseSort(target, "releaseDate");
@@ -185,7 +187,7 @@ it.each([true, false])("uses provider order when switching from reversed All to 
   const titles = () => [...target.querySelectorAll(".result-title strong, .phone-row-title")].map(node => node.textContent);
   target.querySelector<HTMLButtonElement>(".sort-menu-button")?.click();
   await settle();
-  // "Source order" has no direction buttons: choosing it again reverses it.
+  // "Best match" has no direction buttons: choosing it again reverses it.
   sortRow(target, "sourceOrder")!.click();
   await settle();
   expect(titles()).toEqual(["artist3", "artist2", "artist1"]);
@@ -214,16 +216,33 @@ it("restores the expanded album group on Back after opening album eight", async 
   expect(back.target.querySelector(".phone-see-all")?.getAttribute("aria-expanded")).toBe("true");
 });
 
-it("shows Queue results as a named icon button in the phone results bar", async () => {
+it("queues the results from the menu, not from a button in the bar", async () => {
   const track = { id: "q", provider: "bandcamp", providerId: "q", sourceUrl: "", title: "Night", artist: "Artist", favorite: false, provenance: {} };
-  const { target } = render({ onQueueTracks: vi.fn(), query: "night", searchSource: async () => ({ complete: false, nextCursor: "next", results: [{ id: "q", sourceId: "bandcamp", kind: "track", title: "Night", track }] }) });
+  const onQueueTracks = vi.fn();
+  const { target } = render({ onQueueTracks, query: "night", searchSource: async () => ({ complete: false, nextCursor: "next", results: [{ id: "q", sourceId: "bandcamp", kind: "track", title: "Night", track }] }) });
   await settle();
-  const queue = target.querySelector<HTMLButtonElement>(".phone-results-filter .queue-search-results")!;
-  expect(queue.getAttribute("aria-label")).toBe("Queue results");
-  expect(queue.textContent?.trim()).toBe("");
+  expect(target.querySelector(".queue-search-results")).toBeNull();
   target.querySelector<HTMLButtonElement>(".search-more")!.click();
   await settle();
   // Phones load more from the end of the list, not from the menu.
   expect(document.body.textContent).toContain("Automatically queue newly loaded results");
   expect(document.body.textContent).not.toContain("Collect more tracks");
+  [...document.querySelectorAll<HTMLButtonElement>("button")].find(button => button.textContent?.includes("Queue results"))!.click();
+  expect(onQueueTracks).toHaveBeenCalledExactlyOnceWith([track], "append");
+});
+
+it("shows the result types as a row in the results bar and opens the text filter with the filter options", async () => {
+  const kinds = ["track", "album", "artist", "playlist", "video", "set", "channel", "profile"];
+  const { target } = render({ query: "night", availableSources: [{ id: "bandcamp", name: "Bandcamp", kinds }],
+    searchSource: async () => ({ complete: true, results: kinds.map(kind => ({ id: kind, sourceId: "bandcamp", kind, title: `a ${kind}`, ...(kind === "track" ? { track: { id: kind, provider: "bandcamp", providerId: kind, sourceUrl: "", title: "a track", artist: "Artist", favorite: false, provenance: {} } } : {}) })) }) });
+  await settle();
+  const bar = target.querySelector(".phone-results-filter")!;
+  expect([...bar.querySelectorAll(".filters [role=tab]")].map(tab => tab.textContent?.trim())).toEqual(["All", "Tracks", "Albums", "Artists", "Playlists", "Videos", "Channels"]);
+  expect(document.querySelector('[aria-label="Filter results"]')).toBeNull();
+  bar.querySelector<HTMLButtonElement>(".list-header-options")!.click();
+  await settle();
+  expect(document.querySelector('[aria-label="Filter results"]')).not.toBeNull();
+  const shown = target.querySelector(".source-results")!.textContent;
+  for (const kind of kinds) expect(shown).toContain(`a ${kind}`);
+  expect([...target.querySelectorAll(".source-group h3")].map(node => node.textContent)).toEqual(["Tracks", "Albums", "Artists", "Playlists", "Videos", "Channels"]);
 });

@@ -9,7 +9,7 @@
   import ListHeader from "./ListHeader.svelte";
   import SearchMoreMenu from "./SearchMoreMenu.svelte";
   import { fromLegacy, toLegacy, trackListSpec } from "./lib/list-filter-bridge";
-  import { durationRange, type ListFilterSpec, type ListFilterState } from "./lib/list-filters";
+  import { defaultState, durationRange, loadState, type ListFilterSpec, type ListFilterState } from "./lib/list-filters";
   import type { ActionEntry, ActionGroup } from "./lib/track-actions";
   import type { MenuIconName } from "./lib/menu-icon";
   import { observeHeight } from "./lib/observe-height";
@@ -30,7 +30,7 @@
   import { isPhone } from "./lib/phone.svelte";
   import ListRow from "./ListRow.svelte";
   import { UPLOADED_FILTERS, trackUploadDate, uploadedRequestValue, type UploadedFilter } from "./lib/youtube-upload";
-  import { groupPhoneResults, orderResults, searchDates } from "./lib/search-results";
+  import { RESULT_TYPES, currentKind, keepPlaces, orderResults, resultSections, resultType, searchDates, sourceKindsOf, type ResultType } from "./lib/search-results";
   import { filterTracks, normalizeTrackText, type SortDirection, type TrackSortField } from "./lib/track-sort";
   import { searchFold } from "./lib/search-fold";
   import { trackSortAvailabilityForSources, trackSortOptionLabelForSources } from "./lib/track-sort-availability";
@@ -61,7 +61,7 @@
   import { searchResultsToPrepare } from "./lib/search-result-preparation";
   import type { AutomationSearchErrorCode, AutomationSearchKind, AutomationSearchReport, AutomationSearchRequest, AutomationSearchSourceId } from "./lib/search-ui-automation";
 
-  export type SearchKind = "all" | "tracks" | "artists" | "albums" | "videos" | "playlists" | "profiles" | "channels";
+  export type SearchKind = "all" | ResultType;
   export type SearchRow = { id: string; kind: string; sourceId: string; title: string; subtitle?: string | null; url?: string | null; artworkUrl?: string | null; track?: Track | null; data?: unknown; identityLinks?: string[] };
   export type SearchPage = { sourceId?: string; results?: SearchRow[]; nextCursor?: string | null; complete?: boolean; progress?: string | null; warnings?: string[] };
   export type Source = { id: string; name: string; kinds?: string[]; enabled?: boolean; detail?: string };
@@ -83,9 +83,7 @@
   const OLD_PREF_KEY = "burrata.discovery.sources.v1";
   const CONTINUE_PREF_KEY = "burrata.discovery.continue-search.v1";
   const AUTO_QUEUE_PREF_KEY = "burrata.discovery.auto-queue-search-results.v1";
-  const kinds: { id: SearchKind; label: string }[] = [
-    { id: "all", label: "All" }, { id: "tracks", label: "Tracks" }, { id: "artists", label: "Artists" }, { id: "albums", label: "Albums" }, { id: "videos", label: "Videos / Sets" }, { id:"playlists",label:"Playlists" }, { id:"profiles",label:"Profiles" }, { id:"channels",label:"Channels" },
-  ];
+  const kinds: readonly { id: SearchKind; label: string }[] = [{ id: "all", label: "All" }, ...RESULT_TYPES];
   let {
     query: initialQuery = "", navigationSnapshotKey = null, initialSources, availableSources, sourceCapabilities = {}, searchSource, enrichSource, enrichTrack, searchPreset, startupReadStorage,
     onRemoteResult = () => {}, onAddRemotePlaylist, onOpenBandcampPlaylist, onOpenSpotifyLink, onOpenYoutubePlaylist, onPlaylistTracks, onQueueTracks, onDownloadTracks, onArtist = () => {}, loadArtistProfile, searchArtists, federatedArtistSuggestions, searchSuggestionsEnabled = true, onArtistTrack = () => {}, onAlbum = () => {}, onSearchAlbumYouTube, onDownloadAlbum, onSearchAlbumSoulseek, onTrackAlbum, onQueryChange = () => {}, onPlay = () => {}, onDownload = () => {}, onFavorite, onNext, onQueue, onContext,
@@ -174,7 +172,7 @@
   let searchHistoryOpen = $state(false);
   // Phone layout: the sheet holds search options. The local text filter stays with the results.
   let filtersOpen = $state(false);
-  const PHONE_PREVIEW_ROWS = 5;
+  const PREVIEW_ROWS = 5;
   let expandedGroups = $state<Record<string, boolean>>({});
   $effect(() => { if (!phone) filtersOpen = false; });
   // Android Back / swipe-back closes the filters sheet before it leaves the page.
@@ -262,7 +260,7 @@
   let minimumDuration = $state("");
   let uploadedFilter = $state<UploadedFilter>("any");
   let maximumDuration = $state("");
-  const trackControlsApplicable = $derived(!["artists", "albums", "playlists", "profiles", "channels"].includes(kind));
+  const trackControlsApplicable = $derived(["all", "tracks", "videos"].includes(kind));
   const effectiveSort = $derived(trackControlsApplicable ? collectedSort : "sourceOrder");
   const effectiveDirection = $derived(trackControlsApplicable ? collectedDirection : "asc");
   const uploadApplicable = $derived((kind === "videos" || kind === "tracks") && searchMode === "online" && activeSourceIds().includes("youtube"));
@@ -328,7 +326,7 @@
     presetRequestPending = true;
     if (preset.sourceId === "library") searchMode = "library";
     else { searchMode = "online"; sourceChoice = preset.sourceId; }
-    kind = preset.kind;
+    kind = currentKind(preset.kind);
     void tick().then(() => {
       if (lastPresetRequestId !== preset.requestId) return;
       submitted = "";
@@ -405,7 +403,7 @@
     searchHistoryIndex = -1;
     text = entry.query;
     onQueryChange(text);
-    if (kinds.some(option => option.id === entry.kind)) kind = entry.kind as SearchKind;
+    kind = currentKind(entry.kind);
     if (entry.mode === "library") {
       if (sourceEnabled("library")) searchMode = "library";
     } else {
@@ -498,14 +496,14 @@
       seenSearchRows:[...seenSearchRows],
       consumed:Object.fromEntries(Object.entries(consumedPageCursors).map(([id,values])=>[id,[...values]])),
       statuses:{...statuses},errors:{...errors},warnings:{...warnings},incompleteSources:{...incompleteSources},
-      expandedGroups:{...expandedGroups},expanded:{...expanded},collapsedSources:{...collapsedSources},chapterExpanded:{...chapterExpanded},chaptersByRow:Object.fromEntries(Object.entries(chaptersByRow).filter(([,value])=>value!=="loading")),
+      expandedGroups:{...expandedGroups},rowPlaces:[...rowPlaces],expanded:{...expanded},collapsedSources:{...collapsedSources},chapterExpanded:{...chapterExpanded},chaptersByRow:Object.fromEntries(Object.entries(chaptersByRow).filter(([,value])=>value!=="loading")),
       selectedTrackRows:[...selectedTrackRows],searchSelectionMode,collectionProgress,navigationNotice,
       accountScopes:{...navigationAccountScopes},loadedCount:Object.values(rowsBySource).reduce((n,rows)=>n+rows.length,0),
       scroll:searchElement?getScrollTop(searchElement):0,chapterMetadataEvicted:false,needsRefetch:false };
   }
   type SearchNavigationSnapshot = ReturnType<typeof searchNavigationSnapshot>;
   function stripSearchNavigationRows(saved: SearchNavigationSnapshot): SearchNavigationSnapshot {
-    return {...saved,rowsBySource:{},overflowRows:{},cursors:{},seenSearchRows:[],consumed:{},statuses:{},errors:{},warnings:{},incompleteSources:{},expandedGroups:{},expanded:{},collapsedSources:{},chapterExpanded:{},chaptersByRow:{},selectedTrackRows:[],searchSelectionMode:false,collectionProgress:"",needsRefetch:true};
+    return {...saved,rowsBySource:{},overflowRows:{},cursors:{},seenSearchRows:[],consumed:{},statuses:{},errors:{},warnings:{},incompleteSources:{},expandedGroups:{},rowPlaces:[],expanded:{},collapsedSources:{},chapterExpanded:{},chaptersByRow:{},selectedTrackRows:[],searchSelectionMode:false,collectionProgress:"",needsRefetch:true};
   }
   function retainedSearchNavigationRows(saved: SearchNavigationSnapshot): number {
     return Object.values(saved.rowsBySource).reduce((n,rows)=>n+rows.length,0)
@@ -550,7 +548,8 @@
       const ids=[...new Set([...Object.keys(saved.rowsBySource),...Object.keys(saved.overflowRows),...Object.keys(saved.cursors)])];
       const scopes=await searchNavigationScopes(call,ids);
       if(!current())return;
-      ({text,submitted,kind,searchMode,sourceChoice,collectedSort,collectedDirection,minimumDuration,maximumDuration,continueSearch}=saved.controls);
+      ({text,submitted,searchMode,sourceChoice,collectedSort,collectedDirection,minimumDuration,maximumDuration,continueSearch}=saved.controls);
+      kind = currentKind(saved.controls.kind);
       uploadedFilter = saved.controls.uploadedFilter ?? "any";
       mergeCatalogs = saved.controls.mergeCatalogs ?? saved.controls.sourceChoice === "merged";
       if (sourceChoice === "merged") sourceChoice = "custom";
@@ -561,6 +560,7 @@
       //Only a really changed account invalidates rows. A stopped session or unknown scope keeps the public catalog rows.
       const invalid=new Set(ids.filter(id=>searchScopeChanged(saved.accountScopes[id],scopes[id])));
       const retained=<T,>(values:Record<string,T>)=>Object.fromEntries(Object.entries(values).filter(([id])=>!invalid.has(id)));
+      rowPlaces=new Map(saved.rowPlaces);holdPlaces=rowPlaces.size>0;
       rowsBySource=retained(saved.rowsBySource);overflowRows=retained(saved.overflowRows);cursors=retained(saved.cursors);
       supplementalArtistLinks = {};
       supplementalReleaseLinks = {};
@@ -592,14 +592,9 @@
   function sourceEnabled(id: string) { if (id === "library" && hideLibrary) return false; const source = sources.find(item => item.id === id); return Boolean(source) && (id !== "spotify" || source?.enabled === true) && source?.enabled !== false && sourceCapabilities[id] !== false && sourceCapabilities[id] !== "disconnected"; }
   function configuredSourceMode(value: unknown): value is "custom" | "merged" { return value === "custom" || value === "merged"; }
   function validConfiguredSources(ids: unknown) { return Array.isArray(ids) ? [...new Set(ids.filter((id): id is string => typeof id === "string" && ONLINE_SOURCE_IDS.includes(id) && sourceEnabled(id)))] : []; }
-  function kindsForKind(value: SearchKind): string[] {
-    if (value === "all") return ["track", "artist", "album", "video", "set", "playlist", "profile", "channel"];
-    if (value === "videos") return ["video", "set"];
-    return [value.slice(0, -1)];
-  }
   function sourceSupportsKind(sourceId: string, value: SearchKind) {
     const supported = sources.find(item => item.id === sourceId)?.kinds;
-    return !supported?.length || kindsForKind(value).some(item => supported.includes(item));
+    return !supported?.length || sourceKindsOf(value).some(item => supported.includes(item));
   }
   function sourceSupports(id: string) {
     const supported = sources.find(item => item.id === id)?.kinds;
@@ -660,7 +655,7 @@
       finishAutomationSearch(automationReport(safeRequest, "failed", {}, "invalid_request"));
       return;
     }
-    text = query; submitted = query; kind = kindValue;
+    text = query; submitted = query; kind = currentKind(kindValue);
     if (sourceId === "library") searchMode = "library";
     else {
       searchMode = "online";
@@ -798,12 +793,7 @@
     if (submitted.trim()) await runSearch();
     else { generation++; collectionRequest++; collectingSearch = false; collectionProgress = ""; cancelSearchTrackSelection(); expandedGroups = {}; rowsBySource = {}; statuses = {}; errors = {}; cursors = {}; incompleteSources = {}; warnings = {}; overflowRows = {}; }
   }
-  function requestedKinds(): string[] {
-    if (guest) return ["track"];
-    if (kind === "all") return ["track", "artist", "album", "video", "set", "playlist", "profile", "channel"];
-    if (kind === "videos") return ["video", "set"];
-    return [kind.slice(0, -1)];
-  }
+  function requestedKinds(): string[] { return guest ? ["track"] : sourceKindsOf(kind); }
   function identity(row: SearchRow) { return `${row.sourceId}:${row.kind}:${row.id}`; }
   function toggleSelectedSearchTrack(row: SearchRow) {
     const group = mergedMode ? mergedGroupByRow.get(identity(row)) : undefined;
@@ -976,11 +966,14 @@
       supplementalReleaseLinks = {};
       catalogLinkRequests = new Set();
       expandedGroups = {};
+      rowPlaces = new Map(); holdPlaces = false;
       submitted = term;
       rowsBySource = {}; statuses = {}; errors = {}; cursors = {}; incompleteSources = {}; warnings = {}; overflowRows = {}; expanded = {}; collapsedSources = {}; chaptersByRow = {};
       loadingSourceRequests = {}; consumedPageCursors = {};
       enrichmentQueue = []; enrichmentStarted = new Set();
     }
+    // More rows of a list that is being read go to its end.
+    if (appendSource) holdPlaces = true;
     const request = generation;
     if (collection && appendSource === "soulseek") collectionSoulseekSource = "soulseek";
     const activeIds = activeSourceIds();
@@ -1136,19 +1129,21 @@
   // can finish loading without invalidating an already inspected occurrence.
   let searchControlRevision = randomUuid();
   let searchControlSnapshot: ReturnType<typeof captureSearchUiControlSnapshot> | undefined;
-  const searchControlRows = new Map<string, { sourceId: string; groupIndex: number }>();
+  const searchControlRows = new Map<string, { groupId: string; groupIndex: number }>();
   function automationSearchScope() {
     if (searchMode === "library") return "library";
     if (mergedMode) return "merged";
     return configuredSourceMode(sourceChoice) ? "all" : sourceChoice;
   }
+  // Within one type a source only adds rows after the ones it has.
+  function occurrenceGroup(item: { sourceId: string; row: SearchRow }) { return `${mergedMode ? "merged" : item.sourceId}:${resultType(item.row)}`; }
   function syncSearchControlRevision() {
     const snapshot = captureSearchUiControlSnapshot({
       text, submitted, mode: searchMode, source: automationSearchScope(), kind, sort: effectiveSort,
       direction: effectiveDirection, minimumDuration, maximumDuration, downloadAvailability, generation,
       collectionRequest, continueSearch,
-      visibleSources: displayedSources.filter(source => !collapsedSources[source.id]).map(source => source.id),
-      occurrences: playableOccurrences.map(item => ({ sourceId: mergedMode ? "merged" : item.sourceId, rowId: identity(item.row), rowKind: item.row.kind, track: item.track })),
+      visibleSources: [...displayedSources.map(source => source.id), ...(groupedBySource ? Object.keys(collapsedSources).filter(id => collapsedSources[id]) : [])],
+      occurrences: playableOccurrences.map(item => ({ groupId: occurrenceGroup(item), rowId: identity(item.row), rowKind: item.row.kind, track: item.track })),
     });
     if (searchControlSnapshot) {
       const extended = extendSearchUiControlSnapshot(searchControlSnapshot, snapshot);
@@ -1184,9 +1179,9 @@
     const end = Math.min(playableOccurrences.length, start + count);
     const rows = playableOccurrences.slice(start, end).map((item, index) => {
       const token = randomUuid();
-      const groupId = mergedMode ? "merged" : item.sourceId;
-      const groupIndex = start + index - snapshot.groups.get(groupId)!.start;
-      searchControlRows.set(token, { sourceId: groupId, groupIndex });
+      const groupId = occurrenceGroup(item);
+      const groupIndex = snapshot.groups.get(groupId)!.positions.indexOf(start + index);
+      searchControlRows.set(token, { groupId, groupIndex });
       return {
         occurrenceToken: token,
         sourceId: item.sourceId,
@@ -1230,10 +1225,9 @@
     if (revision !== expectedRevision) return { status: "stale", revision };
     const target = searchControlRows.get(occurrenceToken);
     if (!target) return { status: "stale", revision };
-    const group = snapshot.groups.get(target.sourceId);
-    if (!group || target.groupIndex >= group.occurrences.length) return { status: "stale", revision };
-    const item = playableOccurrences[group.start + target.groupIndex];
-    if (!item || (mergedMode ? "merged" : item.sourceId) !== target.sourceId) return { status: "stale", revision };
+    const position = snapshot.groups.get(target.groupId)?.positions[target.groupIndex];
+    const item = position === undefined ? undefined : playableOccurrences[position];
+    if (!item || occurrenceGroup(item) !== target.groupId) return { status: "stale", revision };
     const dispatchedAtMs = Date.now();
     if (searchUiControlExpired(expiresAtMs, dispatchedAtMs)) return { status: "expired" };
     // Reuse the exact UI handler so the existing continuation/snapshot rules
@@ -1257,17 +1251,16 @@
     rowsBySource[source.id]?.some(row => (row.track || row.data) && searchDates(row).date)));
   const releaseDateSortAvailable = $derived(hasResultDate || (loadedSortAvailability.releaseDate && !(kind === "videos" && loadedDatasetTracks.length)));
   const collectedTrackCount = $derived(displayedSources.reduce((total, source) => total + (rowsBySource[source.id] ?? []).filter(row => Boolean(row.track)).length, 0));
-  const displayedRowsBySource = $derived.by(() => Object.fromEntries(displayedSources.map(source => {
-    const rows = rowsBySource[source.id] ?? [];
-    const matching = rows.filter(matchesLoadedResult);
-    const visible = [...matching.filter(row => !row.track), ...matching.filter(row => row.track)];
-    return [source.id, phone || mergedMode ? visible : orderResults(visible, effectiveSort, effectiveDirection)];
-  })));
+  const displayedRowsBySource = $derived(Object.fromEntries(displayedSources.map(source =>
+    [source.id, (rowsBySource[source.id] ?? []).filter(matchesLoadedResult)])));
   const shownTrackCount = $derived(Object.values(displayedRowsBySource).reduce((total, rows) => total + rows.filter(row => Boolean(row.track)).length, 0));
+  const canQueueResults = $derived(Boolean(trackControlsApplicable && onQueueTracks && playableOccurrences.length));
+  function queueResults() { onQueueTracks?.(playableOccurrences.map(({ track, row }) => trackWithSearchChapters(track, row)), "append"); }
   // The ⋯ menu at the end of the results bar. Switches live in the menu component.
   const searchMoreGroups: ActionGroup[] = $derived.by(() => {
     const entries: ActionEntry[] = [];
     const entry = (id: string, label: string, icon: MenuIconName, disabled: boolean, run: () => void): ActionEntry => ({ id, label, icon, disabled, run, destructive: false, primary: false });
+    if (phone && canQueueResults) entries.push(entry("queue-results", "Queue results", "queue", false, queueResults));
     if (onPlaylistTracks && loadedSearchTrackRows.length && !searchSelectionMode) entries.push(entry("select-search-tracks", "Select tracks", "select", false, () => searchSelectionMode = true));
     if (!phone && (Object.values(cursors).some(Boolean) || Object.values(overflowRows).some(rows => rows.length > 0))) entries.push(entry("collect-more", "Collect more tracks", "plus", collectingSearch, () => void collectMoreSearchResults()));
     return entries.length ? [{ id: "info", title: "Results", entries }] : [];
@@ -1275,18 +1268,23 @@
   const searchMoreItems = $derived(trackControlsApplicable && (searchMoreGroups.length > 0 || !guest || Boolean(onQueueTracks)));
   // The shared Sort & filter controls, reading and writing the panel's own variables (navigation and automation use them).
   const SEARCH_SORTS = [["title", "Title"], ["artist", "Artist"], ["album", "Album"], ["duration", "Duration"], ["releaseDate", "Release date"], ["dateAdded", "Date added"], ["bpm", "BPM"], ["key", "Key"], ["plays", "Plays on service"], ["views", "Views"]] as const;
-  const searchSpec: ListFilterSpec = $derived({
+  const groupSpec: { groups?: ListFilterSpec["groups"] } = $derived(phone || guest || mergedMode || displayedSources.length < 2 ? {} : { groups: ["none", "source"] });
+  const searchSpec: ListFilterSpec = $derived(!trackControlsApplicable ? { id: "search", ...groupSpec } : {
+    ...groupSpec,
     ...trackListSpec({ id: "search", defaultSort: "sourceOrder", downloads: !guest, length: true,
-      sorts: [{ id: "sourceOrder", label: "Source order" }, ...SEARCH_SORTS.map(([id, label]) => id === "releaseDate"
+      sorts: [{ id: "sourceOrder", label: "Best match" }, ...SEARCH_SORTS.map(([id, label]) => id === "releaseDate"
         ? { id, label: hasResultDate && searchMode === "online" ? "Release / upload date" : trackSortOptionLabelForSources(loadedSortAvailability, id, label, loadedSortSources), disabled: !releaseDateSortAvailable }
         : { id, label: trackSortOptionLabelForSources(loadedSortAvailability, id, label, loadedSortSources), disabled: !loadedSortAvailability[id] })] }),
     ...(uploadApplicable ? { extras: [{ id: "uploaded", label: "Uploaded", section: "show" as const, none: "any", choices: UPLOADED_FILTERS.map(({ id, label }) => ({ id, label })) }] } : {}),
   });
-  const searchView: ListFilterState = $derived({
+  const searchView: ListFilterState = $derived(!trackControlsApplicable ? { ...defaultState(searchSpec), group: groupBySource ? "source" : "none" } : {
     ...fromLegacy(searchSpec, { sort: collectedSort, dir: collectedDirection, availability: downloadAvailability, minDuration: minimumDuration, maxDuration: maximumDuration }),
+    group: groupBySource ? "source" : "none",
     extras: (uploadApplicable ? { uploaded: uploadedFilter } : {}) as Record<string, string>,
   });
   function setSearchView(next: ListFilterState) {
+    if (searchSpec.groups) groupBySource = next.group === "source";
+    if (!trackControlsApplicable) return;
     const vars = toLegacy(next);
     collectedSort = vars.sort as TrackSortField; collectedDirection = vars.dir; downloadAvailability = vars.availability;
     minimumDuration = vars.minDuration; maximumDuration = vars.maxDuration;
@@ -1295,22 +1293,23 @@
     if (uploaded && uploaded !== uploadedFilter) { uploadedFilter = uploaded; if (submitted) void runSearch(); }
   }
   const mergedMode = $derived(!guest && searchMode === "online" && mergeCatalogs);
-  const mergedSource = { id: "merged", name: "Merged catalogs" };
   const searchPages = roundRobinPages();
   const automaticSearchPage = $derived.by(() => {
     const candidates = displayedSources.flatMap(({ id }) => {
       const overflow = overflowRows[id]?.length ?? 0;
-      if (id === "soulseek" || collapsedSources[id] || errors[id] || statuses[id] === "Cancelled"
+      if (id === "soulseek" || groupedBySource && collapsedSources[`${kind}:${id}`] || errors[id] || statuses[id] === "Cancelled"
         || (!cursors[id] && !overflow)) return [];
       return [{ id, progress: `${rowsBySource[id]?.length ?? 0}:${overflow}`, load: () => runSearch(id) }];
     });
     return searchPages(generation, candidates, Boolean(submitted) && navigationReady && !navigationRestorePending
+      // A block cut short at five rows does not grow, so the end of the page would stay in view and load without end.
+      && !sections.some(shortened)
       && !activeAutomationSearchId && automationGeneration !== generation && !collectingSearch
       && !Object.entries(loadingSourceRequests).some(([id, request]) => id !== "soulseek" && request === generation));
   });
-  const morePhoneResults = $derived(displayedSources.find(({ id }) => !collapsedSources[id] && !errors[id] && statuses[id] !== "Cancelled"
-    && (cursors[id] || overflowRows[id]?.length)));
-  const loadingPhoneResults = $derived(Object.values(loadingSourceRequests).includes(generation));
+  const sourcesWithMore = $derived(displayedSources.filter(({ id }) => !errors[id] && statuses[id] !== "Cancelled"
+    && !statuses[id]?.includes("Searching") && (cursors[id] || overflowRows[id]?.length)));
+  const loadingResults = $derived(Object.values(loadingSourceRequests).includes(generation));
 
   let supplementalArtistLinks = $state<Record<string, string[]>>({});
   let supplementalReleaseLinks = $state<Record<string, string[]>>({});
@@ -1620,16 +1619,40 @@
     return { ordered, leads };
   });
   const mergedRows = $derived(artistGrouping.ordered);
-  const phoneGroups = $derived.by(() => {
-    if (!phone) return [];
-    // Start in provider order so reversing a group never reverses its sources twice.
-    const rows = mergedMode ? mergedRows : displayedSources.flatMap(source =>
-      (rowsBySource[source.id] ?? []).filter(matchesLoadedResult));
-    return groupPhoneResults(rows, effectiveSort, effectiveDirection);
+  // "Group by source" in the Sort & filter panel; remembered with the other list settings of this device.
+  let groupBySource = $state(loadState({ id: "search", groups: ["none", "source"] }).group === "source");
+  const groupedBySource = $derived(groupBySource && Boolean(searchSpec.groups));
+  // Where every row stands (per type). Answers that come in while the person is in the list go after the rows it has.
+  let rowPlaces = new Map<string, number>();
+  let holdPlaces = $state(false);
+  const sections = $derived.by(() => {
+    if (mergedMode) return resultSections([{ id: "merged", name: "Merged catalogs", rows: mergedRows }],
+      phone ? { field: effectiveSort, direction: effectiveDirection } : {});
+    const places = rowPlaces, hold = holdPlaces;
+    return resultSections(displayedSources.map(source => ({ ...source, rows: rowsBySource[source.id] ?? [] })),
+      { shown: matchesLoadedResult, field: effectiveSort, direction: effectiveDirection, bySource: groupedBySource, arrange: rows => keepPlaces(rows, places, hold, identity) });
   });
-  const resultSections = $derived(phone ? phoneGroups : (mergedMode ? [mergedSource] : displayedSources)
-    .map(source => ({ ...source, rows: mergedMode ? mergedRows : displayedRowsBySource[source.id] ?? [] })));
-  const phoneRows = $derived(phoneGroups.flatMap(group => group.rows));
+  function holdRows() { if (!holdPlaces && sections.length) holdPlaces = true; }
+  const searching = $derived(Object.values(statuses).some(status => status.endsWith("…")));
+  /** Under "All" a block shows its first rows; a page with nothing but tracks shows them all. */
+  function previewed(section: { id: ResultType; rows: SearchRow[] }) {
+    return kind === "all" && section.rows.length > PREVIEW_ROWS && (sections.length > 1 || section.id !== "tracks" || searching && searchMode === "online");
+  }
+  function shortened(section: { id: ResultType; rows: SearchRow[] }) { return previewed(section) && !(phone && expandedGroups[section.id]); }
+  /** "See all" on a wide screen: the tab of that type, starting with the rows that are already here. */
+  function openType(type: ResultType) {
+    const known = Object.fromEntries(Object.entries(rowsBySource).map(([id, rows]) => [id, rows.filter(row => resultType(row) === type)]));
+    const places = rowPlaces;
+    chooseKind(type);
+    rowsBySource = known; rowPlaces = places; holdPlaces = true;
+    if (searchElement) setScrollTop(searchElement, 0);
+    void tick().then(() => searchElement?.querySelector<HTMLElement>(`.filters [data-tab-id="${type}"]`)?.focus({ preventScroll: true }));
+  }
+  function chooseKind(next: SearchKind) {
+    if (kind !== next) cancelSearchTrackSelection();
+    kind = next;
+    if (submitted) void runSearch();
+  }
   function isSearchTrackSelected(row: SearchRow) {
     if (selectedTrackRows.includes(row)) return true;
     if (!mergedMode) return false;
@@ -1696,8 +1719,8 @@
       window.removeEventListener("ownership-changed", refresh);
     };
   });
-  const orderedRows = $derived(phone ? phoneRows : mergedMode ? mergedRows : displayedSources.flatMap(source =>
-    collapsedSources[source.id] ? [] : displayedRowsBySource[source.id] ?? []));
+  const orderedRows = $derived(sections.flatMap(section => section.groups
+    ? section.groups.flatMap(group => collapsedSources[`${section.id}:${group.id}`] ? [] : group.rows) : section.rows));
   const playableOccurrences = $derived(orderedRows.map(row => mergedMode ? resolvePlaybackRow(row) : row)
     .flatMap(row => row.track && !upcomingOnlineResult(row.sourceId, row.track)
       ? [{ sourceId: row.sourceId, row, track: row.track }] : []));
@@ -1746,7 +1769,7 @@
       return { cardToken, sourceId: row.sourceId, kind: row.kind, title: boundedAutomationText(row.title) };
     });
     while (searchCardTokens.size > 1000) searchCardTokens.delete(searchCardTokens.keys().next().value!);
-    const groups = mergedMode ? mergedRows.slice(start, start + Math.min(40, count)).map(row => {
+    const groups = mergedMode ? orderedRows.slice(start, start + Math.min(40, count)).map(row => {
       const items = mergedGroupByRow.get(identity(row))?.items ?? [row];
       return {
         kind: row.kind,
@@ -1760,7 +1783,7 @@
       };
     }) : [];
     return { status: "ready", revision, observedAtMs, total: navigableSearchCards.length, offset: start, cards,
-      ...(mergedMode ? { groups, groupTotal: mergedRows.length } : {}) };
+      ...(mergedMode ? { groups, groupTotal: orderedRows.length } : {}) };
   }
 
   export function openAutomationSearchCard(expectedRevision: string, cardToken: string, expiresAtMs: number) {
@@ -1778,7 +1801,7 @@
     openNonTrackResult(row);
     return { status: "dispatched", revision, sourceId: row.sourceId, kind: row.kind, dispatchedAtMs };
   }
-  const loadedSearchTrackRows = $derived((phone ? phoneRows : mergedMode ? mergedRows : Object.values(displayedRowsBySource).flat()).filter(row => row.track));
+  const loadedSearchTrackRows = $derived(sections.flatMap(section => section.rows).filter(row => row.track));
   const selectedLoadedSearchRows = $derived(loadedSearchTrackRows.filter(isSearchTrackSelected));
   const selectedSearchTracks = $derived(selectedLoadedSearchRows
     .flatMap(row => row.track ? [row.track] : []));
@@ -2272,6 +2295,8 @@
       if (row.track && chapters.length) publishInspectedChapters(row, row.track, candidate);
     } catch { if (request === generation) chaptersByRow = { ...chaptersByRow, [id]: "unavailable" }; }
   }
+  // On a phone the result types stand in the results bar, where the text filter is on other pages. A party guest has one type.
+  const phoneTypes = $derived(Boolean(phone && submitted && visibleKinds.length > 1));
   const coverageNeedsAttention = $derived(displayedSources.some(({ id }) =>
     errors[id] || warnings[id]?.length || cursors[id] || overflowRows[id]?.length || statuses[id]?.endsWith("…")));
 </script>
@@ -2345,9 +2370,16 @@
   {#if filtersOpen}<button type="button" class="phone-sheet-scrim" aria-label="Close search options" onclick={() => filtersOpen = false}></button>{/if}
   {#if navigationNotice}<p role="status" class="navigation-notice">{navigationNotice}</p>{/if}
   {#snippet queueAction()}
-    {#if trackControlsApplicable && onQueueTracks && playableOccurrences.length}
-      <button type="button" class="queue-search-results" class:icon-button={phone} aria-label="Queue results" title="Append loaded tracks in the displayed order" onclick={() => onQueueTracks(playableOccurrences.map(({ track, row }) => trackWithSearchChapters(track, row)), "append")}>{#if phone}<MenuIcon name="queue" />{:else}Queue results{/if}</button>
+    {#if !phone && canQueueResults}
+      <button type="button" class="queue-search-results" aria-label="Queue results" title="Append loaded tracks in the displayed order" onclick={queueResults}>Queue results</button>
     {/if}
+  {/snippet}
+  {#snippet typeTabs()}
+    <Tabs class="filters" label="Result type" value={kind} onchange={id => chooseKind(id as SearchKind)}
+      items={visibleKinds.map(item => {
+        const unsupported = Boolean(selectedSource && searchMode === "online" && sourceChoice !== "all" && !configuredSourceMode(sourceChoice) && !sourceSupportsKind(selectedSource.id, item.id));
+        return { id: item.id, label: item.label, disabled: unsupported, describedby: unsupported ? "unsupported-result-kinds" : undefined, title: unsupported ? `${item.label} search is not supported by ${selectedSource?.name}` : undefined };
+      })} />
   {/snippet}
   {#snippet searchMore()}
     <SearchMoreMenu groups={searchMoreGroups} queueRest={guest ? undefined : continueSearch} onQueueRest={enabled => continueSearch = enabled}
@@ -2355,7 +2387,7 @@
   {/snippet}
   {#snippet sourceCoverage()}
           {#if submitted && displayedSources.length}
-            <details class="catalog-coverage" class:calm={!displayedSources.some(({ id }) => errors[id] || statuses[id]?.endsWith("…"))}>
+            <details class="catalog-coverage" open={!sections.length && displayedSources.some(({ id }) => Boolean(errors[id]))} class:calm={!displayedSources.some(({ id }) => errors[id] || statuses[id]?.endsWith("…"))}>
               <summary>Source status{Object.values(statuses).some(status => status.includes("Searching") || status === "Loading more…") ? " · searching" : ""}{displayedSources.some(provider => Boolean(errors[provider.id])) ? " · some sources unavailable" : ""}</summary>
               <ul>
                 {#each displayedSources as provider (provider.id)}
@@ -2421,22 +2453,17 @@
       {/if}
     {/if}
   </div>
-  <Tabs class="filters" label="Result type" value={kind} onchange={id => { if (kind !== id) cancelSearchTrackSelection(); kind = id as typeof kind; if (submitted) void runSearch(); }}
-      items={visibleKinds.map(item => {
-        const unsupported = Boolean(selectedSource && searchMode === "online" && sourceChoice !== "all" && !configuredSourceMode(sourceChoice) && !sourceSupportsKind(selectedSource.id, item.id));
-        return { id: item.id, label: item.label, disabled: unsupported, describedby: unsupported ? "unsupported-result-kinds" : undefined, title: unsupported ? `${item.label} search is not supported by ${selectedSource?.name}` : undefined };
-      })} />
+  {#if !phoneTypes}{@render typeTabs()}{/if}
   </div>
   {#if searchMode === "online" && !selectedSourceIds.length && enabledOnlineSources.length}
     <p class="scope-hint" role="status">Choose at least one source to search.</p>
   {:else if selectedSourceUnsupportedKinds.length}<p id="unsupported-result-kinds" class="scope-hint" role="note">{selectedSource?.name} does not support {selectedSourceUnsupportedKinds.map(item => item.label.toLowerCase()).join(", ")} result types.{#if selectedSource?.id === "bandcamp" && onOpenBandcampPlaylist} Paste a public Bandcamp playlist link to preview it.{/if}</p>{/if}
   </div>
   {#if submitted}
-    {#if phone}<h2 class="phone-results-heading">Results</h2>{/if}
     <div class="results-text-filter sticky-toolbar" class:phone-results-filter={phone}>
       <ListHeader dock bind:value={resultFilter} ariaLabel="Filter results" listName="results" resultCount={shownTrackCount} totalCount={collectedTrackCount} noun="result"
-        spec={trackControlsApplicable ? searchSpec : undefined} bind:filter={() => searchView, setSearchView}
-        actions={queueAction} trailing={searchMoreItems ? searchMore : undefined} />
+        spec={trackControlsApplicable || groupSpec.groups ? searchSpec : undefined} bind:filter={() => searchView, setSearchView}
+        lead={phoneTypes ? typeTabs : undefined} sortText={!phone} actions={phone ? undefined : queueAction} trailing={searchMoreItems ? searchMore : undefined} />
     </div>
     {#if trackControlsApplicable && searchSelectionMode && onPlaylistTracks && loadedSearchTrackRows.length}
       <div class="search-playlist-selection" role="group" aria-label="Search track selection">
@@ -2447,7 +2474,7 @@
   {#if collectingSearch || collectionProgress}<div class="collection-status" role="status">{collectionProgress}{#if collectingSearch}<button type="button" onclick={cancelCollection}>Cancel collection</button>{/if}</div>{/if}
   {#if selectedSourceUnsupported}<p class="scope-hint" role="status">{selectedSourceUnsupported.name} does not support {kinds.find(item => item.id === kind)?.label.toLocaleLowerCase()}. Choose another source or change the result type.</p>{/if}
 
-  <div class="source-results" aria-live="polite">
+  <div class="source-results" aria-live="polite" role="presentation" onpointermove={holdRows} onpointerdown={holdRows} onfocusin={holdRows} onwheel={holdRows}>
     {#if searchMode === "online" && (kind === "tracks" || kind === "all") && ownedLocalCopies.length}
     <section class="results-section" aria-label="Your local copies">
       <h3>Your local copies</h3>
@@ -2457,41 +2484,13 @@
         {playingTrack} {bufferingTrack} {playingTrackId} {bufferingTrackId} {paused} />
     </section>
   {/if}
-  {#if phone}
-    {#if coverageNeedsAttention}{@render sourceCoverage()}{/if}
-    {#if submitted && !phoneGroups.length && displayedSources.every(provider => statuses[provider.id] === "Complete")}
-      <EmptyState class="search-empty" icon="search" title="No results from the selected sources." />
-    {/if}
-  {/if}
-  {#each resultSections as source (source.id)}
-      {@const rows = source.rows}
-      {@const preview = phone && kind === "all" && rows.length > PHONE_PREVIEW_ROWS
-        && (phoneGroups.length > 1 || rows[0]?.kind !== "track")}
-      {@const groupId = `search-results-${source.id.replace(/[^a-zA-Z0-9_-]/g, "-")}`}
-      {@const sourceStatus = statuses[source.id] ?? "Ready"}
-      {@const searchingSoulseek = source.id === "soulseek" && (sourceStatus === "Searching…" || sourceStatus === "Searching Soulseek…")}
-      <section class="source-group" aria-label={`${source.name} results`}>
-        {#if phone}
-          <header><h3>{source.name}</h3><span class="source-count">{rows.length}</span></header>
-        {:else if mergedMode}
-          <header><h3>{displayedSources.length === 1 ? displayedSources[0].name : "Merged catalogs"}</h3>{#if rows.length}<span class="source-count">{rows.length}</span>{/if}</header>
-          {#if !phone}{@render sourceCoverage()}{/if}
-        {:else}
-        <header><h3><button type="button" class="source-toggle" aria-expanded={!collapsedSources[source.id]} aria-controls={groupId} aria-label={`${collapsedSources[source.id] ? "Expand" : "Collapse"} ${source.name} results`} onclick={() => collapsedSources = { ...collapsedSources, [source.id]: !collapsedSources[source.id] }}>{collapsedSources[source.id] ? "▸" : "▾"} {source.name}</button></h3>
-          <span class="source-status" role={source.id === "soulseek" ? "status" : undefined}>
-            {#if searchingSoulseek}<span class="source-search-spinner" aria-hidden="true"></span>Searching Soulseek…{:else}{sourceStatus}{/if}
-          </span>
-        </header>
-        {/if}
-        <div id={groupId} hidden={Boolean(collapsedSources[source.id])}>
-        {#if errors[source.id]}<Notice kind="error" role="none">{errors[source.id]} <button onclick={() => void runSearch(source.id)}>Retry</button></Notice>{/if}
-        {#each warnings[source.id] ?? [] as warning}<Notice role="none">{warning}</Notice>{/each}
-        {#if rows.length}
-          <VirtualResults items={preview && !expandedGroups[source.id] ? rows.slice(0, PHONE_PREVIEW_ROWS) : rows} itemKey={resultKey} estimateHeight={(row) => row.track ? searchTrackHeight + 1 : 76} scrollKey={`${searchMode}:${sourceChoice}:${kind}:${submitted}:${effectiveSort}:${effectiveDirection}:${minimumDuration}:${maximumDuration}:${downloadAvailability}`} regionKey={source.id} scrollRootSelector=".search-content">
-          {#snippet children(row, _index)}
+  {#snippet resultRows(rows: SearchRow[], shown: SearchRow[], region: string)}
+    <VirtualResults items={shown} itemKey={resultKey} estimateHeight={(row) => row.track ? searchTrackHeight + 1 : phone ? 62 : 54} scrollKey={`${searchMode}:${sourceChoice}:${kind}:${submitted}:${effectiveSort}:${effectiveDirection}:${minimumDuration}:${maximumDuration}:${downloadAvailability}`} regionKey={region} scrollRootSelector=".search-content">
+      {#snippet children(row, _index)}
             {@const track = row.track}
             {@const dateLabel = searchMode === "online" ? searchDates(row).label : ""}
             {@const providerName = sourceName(row.sourceId)}
+            {@const namesSource = !phone && !groupedBySource}
             {@const playbackRow = track ? resolvePlaybackRow(row) : row}
             {@const alternatives = mergedGroupByRow.get(identity(row))?.items ?? []}
             {@const lazyImage = row.sourceId === "musicbrainz" && row.kind === "artist" ? lazyArtistArtwork[rowArtist(row)?.id ?? ""] : null}
@@ -2507,21 +2506,21 @@
                 {#if mergedMode && artistGrouping.leads.has(identity(row))}<p class="possible-artist-label">Possibly the same artist</p>{/if}
                 {#if phoneRowKind}{@const release = row.kind === "album" ? rowAlbum(row) : null}
                   <ListRow title={row.title} round={["artist", "profile", "channel"].includes(row.kind)} offline={release ? albumOwnership.label(release.sourceUrl) ?? "" : ""} device={(row as { device?: string | null }).device ?? ""}
-                    subtitle={[release?.credits.length ? release.credits.map(credit => credit.name).join(", ") : row.subtitle, providerName, dateLabel].filter(Boolean).join(" · ")}
+                    subtitle={(release?.credits.length ? release.credits.map(credit => credit.name).join(", ") : row.subtitle) ?? ""}
                     label={nonTrackAction(row) ? `${nonTrackAction(row)}: ${row.title}` : row.title} onclick={() => openNonTrackResult(row)} oncontextmenu={event => { if (hasSourceMenu(row)) openAlbumSourceMenu(row, event as MouseEvent & { currentTarget: HTMLElement }); }}>
                     {#snippet art()}{#if artwork.length}<ArtworkImage urls={artwork} />{:else}{row.kind === "artist" ? "♪" : "▤"}{/if}{/snippet}
                     {#snippet trailing()}{#if hasSourceMenu(row)}<button type="button" class="phone-row-menu" aria-label={`More actions for ${row.title}`} onclick={(event) => openAlbumSourceMenu(row, event)}><MenuIcon name="more" /></button>{/if}{/snippet}
                   </ListRow>
-                {:else if !track}<div class="result-title">{#if artwork.length}<span class="search-result-art" class:portrait={["artist", "profile", "channel"].includes(row.kind)} aria-hidden="true"><ArtworkImage urls={artwork} /></span>{/if}<span class="kind-badge">{row.kind === "video" || row.kind === "set" ? "Video / set" : row.kind}</span>{#if nonTrackAction(row)}<button class="open-result" aria-label={`${nonTrackAction(row)}: ${row.title}`} title={row.title} aria-keyshortcuts={hasSourceMenu(row) ? "Shift+F10" : undefined} onkeydown={(event) => {
+                {:else if !track}<div class="result-title">{#if artwork.length}<span class="search-result-art" class:portrait={["artist", "profile", "channel"].includes(row.kind)} aria-hidden="true"><ArtworkImage urls={artwork} /></span>{/if}{#if nonTrackAction(row)}<button class="open-result" aria-label={`${nonTrackAction(row)}: ${row.title}`} title={row.title} aria-keyshortcuts={hasSourceMenu(row) ? "Shift+F10" : undefined} onkeydown={(event) => {
                   if (event.key === "ContextMenu" || (event.shiftKey && event.key === "F10")) openAlbumSourceMenu(row, event);
                 }} onclick={() => openNonTrackResult(row)}><strong>{row.title}</strong><span>{nonTrackAction(row)} →</span></button>{:else}<strong class="result-row-title" title={row.title}>{row.title}</strong>{/if}{#if hasSourceMenu(row)}<button type="button" aria-label={`More actions for ${row.title}`} onclick={(event) => openAlbumSourceMenu(row, event)}><MenuIcon name="more" /></button>{/if}</div>{/if}
                 {#if !phoneRowKind && row.kind === "album"}{@const release = rowAlbum(row)}{#if release && albumOwnership.label(release.sourceUrl)}<small>{albumOwnership.label(release.sourceUrl)}</small>{/if}{/if}
-                {#if !track && !phoneRowKind && (row.subtitle || mergedMode || phone)}<p class="subtitle">{#if row.kind === "album" && rowAlbum(row)?.credits.length}{#each rowAlbum(row)!.credits as credit, index}{#if index}, {/if}{#if credit.artist}<button class="artist-credit entity-link" onclick={() => onArtist(credit.artist!, credit.name)}>{credit.name}</button>{:else}<button class="artist-credit entity-link" onclick={() => void openArtistByName(credit.name)}>{credit.name}</button>{/if}{/each}{(mergedMode || phone) ? ` · ${providerName}` : ""}{:else if row.kind === "album" && row.subtitle}<button class="artist-credit entity-link" onclick={() => void openArtistByName(row.subtitle!)}>{row.subtitle}</button>{(mergedMode || phone) ? ` · ${providerName}` : ""}{:else}{#if mergedMode && row.kind === "artist" && alternatives.length > 1}{@const providers = [...new Set(alternatives.map(item => item.sourceId))]}{row.subtitle ? `${row.subtitle} · ` : ""}<span class="artist-source-icons">{#each providers as provider (provider)}<span title={sourceName(provider)}><ProviderLogo provider={provider === "youtube-music" ? "youtube" : provider} size={14} /></span>{/each}</span> {alternatives.length} sources{:else}{[row.subtitle, (mergedMode || phone) ? providerName : null].filter(Boolean).join(" · ")}{/if}{/if}</p>{/if}
-                {#if !track && !phoneRowKind && dateLabel}<p class="subtitle">{dateLabel}</p>{/if}
+                {#if !track && !phoneRowKind && (row.subtitle || namesSource)}<p class="subtitle">{#if row.kind === "album" && rowAlbum(row)?.credits.length}{#each rowAlbum(row)!.credits as credit, index}{#if index}, {/if}{#if credit.artist}<button class="artist-credit entity-link" onclick={() => onArtist(credit.artist!, credit.name)}>{credit.name}</button>{:else}<button class="artist-credit entity-link" onclick={() => void openArtistByName(credit.name)}>{credit.name}</button>{/if}{/each}{namesSource ? ` · ${providerName}` : ""}{:else if row.kind === "album" && row.subtitle}<button class="artist-credit entity-link" onclick={() => void openArtistByName(row.subtitle!)}>{row.subtitle}</button>{namesSource ? ` · ${providerName}` : ""}{:else}{#if mergedMode && row.kind === "artist" && alternatives.length > 1}{@const providers = [...new Set(alternatives.map(item => item.sourceId))]}{row.subtitle ? `${row.subtitle} · ` : ""}<span class="artist-source-icons">{#each providers as provider (provider)}<span title={sourceName(provider)}><ProviderLogo provider={provider === "youtube-music" ? "youtube" : provider} size={14} /></span>{/each}</span> {alternatives.length} sources{:else}{[row.subtitle, namesSource ? providerName : null].filter(Boolean).join(" · ")}{/if}{/if}</p>{/if}
+                {#if !track && !phone && dateLabel}<p class="subtitle">{dateLabel}</p>{/if}
                 {#if bandcampAliasUrl(row)}<a href={bandcampAliasUrl(row)} target="_blank" rel="noreferrer">Open Bandcamp source ↗︎</a>{/if}
                 {#if track}
                   {#if onPlaylistTracks && searchSelectionMode}<label class="search-track-select"><input type="checkbox" aria-label={`Select ${track.title} for playlist`} checked={isSearchTrackSelected(row)} onchange={() => toggleSelectedSearchTrack(row)} />Select</label>{/if}
-                  <div class="compact-track"><TrackList queueOnly={guest} showNotes={!guest} {showProviderCounts} showLibraryStatus libraryMembership={searchLibraryMembership} showUpcomingAvailability={searchMode === "online" && row.sourceId === "youtube"} tracks={[track]} videoDescription={row.sourceId === "youtube" && row.kind === "video" ? boundedDescription((row.data as { description?: unknown } | null)?.description) : null} presentation="playlist" fixedRowHeight={searchTrackHeight} position={() => rows.slice(0, _index + 1).filter(item => item.track).length} listLabel={`${providerName} track result`} onPlay={guest || isUndownloadedSoulseek(track, row.sourceId) ? undefined : () => playSearchResult(track, row.sourceId, row)} onDownload={guest ? undefined : onDownload} onFavorite={guest ? undefined : onFavorite} onNext={onNext ? (item) => onNext(queueSearchTrack(item, row)) : undefined} onQueue={onQueue ? (item) => onQueue(queueSearchTrack(item, row)) : undefined} onArtist={guest ? undefined : onArtistTrack} onAlbum={onTrackAlbum && !guest ? (item) => onTrackAlbum(item, searchMode === "library" && row.sourceId === "library") : undefined} onContext={onContext && !guest ? (item, event) => openResultActions(item, row, event) : undefined} onInfo={guest ? undefined : () => { expanded = { ...expanded, [identity(row)]: !expanded[identity(row)] }; }} meta={() => [providerName, playbackRow.sourceId !== row.sourceId ? `Play from ${sourceName(playbackRow.sourceId)}` : track.provider === "slskd" ? "Download to play" : null, searchMode === "online" ? dateLabel : track.releaseDate].filter(Boolean).join(" · ")} metaTail={() => track.durationSeconds ? `${Math.floor(track.durationSeconds / 60)}:${String(Math.floor(track.durationSeconds % 60)).padStart(2, "0")}` : null} playingTrack={playbackDisplayTrack(playingTrack, playingTrackId, track, alternatives)} bufferingTrack={playbackDisplayTrack(bufferingTrack, bufferingTrackId, track, alternatives)} {playingTrackId} {bufferingTrackId} {paused} /></div>
+                  <div class="compact-track"><TrackList queueOnly={guest} showNotes={!guest} {showProviderCounts} showLibraryStatus libraryMembership={searchLibraryMembership} showUpcomingAvailability={searchMode === "online" && row.sourceId === "youtube"} tracks={[track]} videoDescription={row.sourceId === "youtube" && row.kind === "video" ? boundedDescription((row.data as { description?: unknown } | null)?.description) : null} presentation="playlist" fixedRowHeight={searchTrackHeight} position={() => rows.slice(0, _index + 1).filter(item => item.track).length} listLabel={`${providerName} track result`} onPlay={guest || isUndownloadedSoulseek(track, row.sourceId) ? undefined : () => playSearchResult(track, row.sourceId, row)} onDownload={guest ? undefined : onDownload} onFavorite={guest ? undefined : onFavorite} onNext={onNext ? (item) => onNext(queueSearchTrack(item, row)) : undefined} onQueue={onQueue ? (item) => onQueue(queueSearchTrack(item, row)) : undefined} onArtist={guest ? undefined : onArtistTrack} onAlbum={onTrackAlbum && !guest ? (item) => onTrackAlbum(item, searchMode === "library" && row.sourceId === "library") : undefined} onContext={onContext && !guest ? (item, event) => openResultActions(item, row, event) : undefined} onInfo={guest ? undefined : () => { expanded = { ...expanded, [identity(row)]: !expanded[identity(row)] }; }} meta={() => phone ? track.provider === "slskd" ? "Download to play" : null : [groupedBySource ? null : providerName, playbackRow.sourceId !== row.sourceId ? `Play from ${sourceName(playbackRow.sourceId)}` : track.provider === "slskd" ? "Download to play" : null, searchMode === "online" ? dateLabel : track.releaseDate].filter(Boolean).join(" · ")} metaTail={() => track.durationSeconds ? `${Math.floor(track.durationSeconds / 60)}:${String(Math.floor(track.durationSeconds % 60)).padStart(2, "0")}` : null} playingTrack={playbackDisplayTrack(playingTrack, playingTrackId, track, alternatives)} bufferingTrack={playbackDisplayTrack(bufferingTrack, bufferingTrackId, track, alternatives)} {playingTrackId} {bufferingTrackId} {paused} /></div>
                   {@const cachedChapterState = chapterState(row)}
                   {@const pendingRecordingCredits = row.sourceId === "musicbrainz" ? recordingCredits[track.providerId] : undefined}
                   {#if expanded[identity(row)]}<p class="result-details">{detailLines(track).join(" · ")}</p>
@@ -2575,21 +2574,45 @@
 
               </div>
             </article>
-          {/snippet}
-          </VirtualResults>
-          {#if preview}
-            <button type="button" class="phone-see-all" aria-expanded={Boolean(expandedGroups[source.id])} onclick={() => expandedGroups = { ...expandedGroups, [source.id]: !expandedGroups[source.id] }}>{expandedGroups[source.id] ? "Show fewer" : `See all ${rows.length}`}</button>
-          {/if}
-        {:else if mergedMode && submitted && displayedSources.length && displayedSources.every(provider => statuses[provider.id] === "Complete")}<EmptyState class="search-empty" icon="search" title="No results from the selected sources." />
-        {:else if statuses[source.id] === "Complete"}<EmptyState class="search-empty" compact icon="none" title={`No results from ${source.name}.`} />
-        {:else if statuses[source.id] === "Not available for this result type"}<p class="search-empty">{source.name} does not support this result type. Choose another source or result type.</p>{/if}
-        </div>
-        {#if !phone && !searchingSoulseek && (cursors[source.id] || overflowRows[source.id]?.length)}<button class="load-more" disabled={statuses[source.id] === "Loading more…"} onclick={() => void runSearch(source.id)}>Load more</button>{/if}
-      </section>
-    {/each}
+      {/snippet}
+    </VirtualResults>
+  {/snippet}
+  {#if !phone || coverageNeedsAttention}{@render sourceCoverage()}{/if}
+  {#if submitted && !sections.length && !searching && displayedSources.some(provider => statuses[provider.id] === "Complete")}
+    <EmptyState class="search-empty" icon="search" title={displayedSources.length === 1 ? `No results from ${displayedSources[0]!.name}.` : "No results from the selected sources."} />
+  {/if}
+  {#each sections as section (section.id)}
+    {@const { rows } = section}
+    {@const groupId = `search-results-${section.id}`}
+    <section class="source-group" aria-label={`${section.name} results`}>
+      <header><h3>{section.name}</h3>
+        {#if !phone && previewed(section)}<button type="button" class="see-all-results" aria-label={`See all ${rows.length} ${section.name.toLowerCase()}`} onclick={() => openType(section.id)}>See all {rows.length}</button>{:else}<span class="source-count">{rows.length}</span>{/if}
+      </header>
+      <div id={groupId}>
+        {#if section.groups}
+          {#each section.groups as group (group.id)}
+            {@const collapsed = Boolean(collapsedSources[`${section.id}:${group.id}`])}
+            {@const groupRowsId = `${groupId}-${group.id.replace(/[^a-zA-Z0-9_-]/g, "-")}`}
+            <div class="source-subgroup" role="group" aria-label={`${group.name} ${section.name.toLowerCase()}`}>
+              <h4><button type="button" class="source-toggle" aria-expanded={!collapsed} aria-controls={groupRowsId} aria-label={`${collapsed ? "Expand" : "Collapse"} ${group.name} ${section.name.toLowerCase()}`} onclick={() => collapsedSources = { ...collapsedSources, [`${section.id}:${group.id}`]: !collapsed }}>{collapsed ? "▸" : "▾"} {group.name}</button><span class="source-count">{group.rows.length}</span></h4>
+              <div id={groupRowsId} hidden={collapsed}>
+                {@render resultRows(group.rows, previewed(section) ? group.rows.slice(0, PREVIEW_ROWS) : group.rows, `${section.id}:${group.id}`)}
+                {#if !previewed(section) && sourcesWithMore.some(source => source.id === group.id)}<button type="button" class="load-more" disabled={statuses[group.id] === "Loading more…"} onclick={() => void runSearch(group.id)}>Load more from {group.name}</button>{/if}
+              </div>
+            </div>
+          {/each}
+        {:else}
+          {@render resultRows(rows, shortened(section) ? rows.slice(0, PREVIEW_ROWS) : rows, section.id)}
+        {/if}
+        {#if phone && previewed(section)}
+          <button type="button" class="phone-see-all" aria-expanded={Boolean(expandedGroups[section.id])} onclick={() => expandedGroups = { ...expandedGroups, [section.id]: !expandedGroups[section.id] }}>{expandedGroups[section.id] ? "Show fewer" : `See all ${rows.length}`}</button>
+        {/if}
+      </div>
+    </section>
+  {/each}
     <div class="search-tail" aria-hidden="true" use:autoPage={automaticSearchPage}></div>
-    {#if phone && submitted && morePhoneResults}
-      <button type="button" class="load-more phone-results-more" disabled={loadingPhoneResults || collectingSearch} onclick={() => void runSearch(morePhoneResults!.id)}>Load more results</button>
+    {#if submitted && sourcesWithMore.length && !(groupedBySource && kind !== "all")}
+      <button type="button" class="load-more more-results" disabled={loadingResults || collectingSearch} onclick={() => { for (const { id } of sourcesWithMore) void runSearch(id); }}>Load more results</button>
     {/if}
   </div>
   </div>
@@ -2650,8 +2673,11 @@
   }
   :global(.app-shell.phone) .search-panel { --search-inline-inset:0px; }
   .phone-results-filter { padding-inline:12px; }
-  .phone-results-heading { font-size:1rem; margin:0; padding:0.35rem 12px 0; }
-  .phone-results-more { align-self:center; min-height:44px; }
+  .more-results { align-self:center; min-height:44px; }
+  .see-all-results { flex:none; min-height:0; margin:0; padding:.2rem .25rem; border:0; background:none; color:var(--accent,#9dbfff); font-size:.82rem; font-weight:600; }
+  .source-subgroup > h4 { display:flex; align-items:center; justify-content:space-between; gap:.75rem; margin:0; padding:.25rem .15rem; font-size:.85rem; }
+  .source-subgroup .source-count { color:var(--muted); font-size:.82rem; font-weight:400; }
+  .source-subgroup + .source-subgroup { margin-top:.35rem; }
   .phone-filters-open.filters-active { color:var(--accent); }
   /* The padding keeps the field's focus ring whole, and rows off it, while the form is pinned. */
   .search-content > .search-form { flex-wrap:nowrap; align-items:center; padding-block:3px; }
@@ -2707,26 +2733,20 @@
   @media(max-height:280px){.source-picker{display:block;overflow:auto}.source-picker-options{overflow:visible}}
   @container search-pane (max-width:640px){.source-field{grid-column:1/-1}}
 
-  .source-status{display:inline-flex;align-items:center;gap:.45rem}
-  .source-search-spinner{width:.9em;height:.9em;flex:none;border:2px solid var(--line);border-top-color:var(--accent);border-radius:50%;animation:source-search-spin .8s linear infinite}
-  @keyframes source-search-spin{to{transform:rotate(1turn)}}
-  @media(prefers-reduced-motion:reduce){.source-search-spinner{animation:none}}
   .source-toggle{border:0;padding:.15rem .25rem;background:transparent;color:inherit;font:inherit;font-weight:650;text-align:left;cursor:pointer}.source-toggle:focus-visible{outline:2px solid var(--accent,#9dbfff);outline-offset:2px}
   .search-panel{--search-inline-inset:1rem;--panel:var(--surface,#17191c);--border:var(--line,#454a50);display:flex;flex-direction:column;gap:.85rem;min-width:0;min-height:0;height:100%;overflow:hidden;padding-block:1rem;color:var(--text,#eee);background:var(--panel,#17191c);border-radius:12px;container-name:search-pane;container-type:inline-size}
   .search-form,.source-group>header{display:flex;align-items:center;justify-content:space-between;gap:.75rem;min-width:0}.search-input-wrap{position:relative;flex:1;min-width:0}.search-form .search-input-wrap input{box-sizing:border-box;width:100%;min-width:0}.search-history-menu{position:absolute;z-index:60;top:calc(100% + 4px);left:0;right:0;max-height:300px;overflow:auto;margin:0;padding:4px;border:1px solid var(--border,#454a50);border-radius:8px;background:var(--surface,#202328);box-shadow:0 8px 24px #0008}.search-history-menu button{display:flex;width:100%;flex-direction:column;align-items:flex-start;gap:2px;padding:8px;text-align:left;border:0;background:transparent}.search-history-menu button:hover,.search-history-row[aria-selected="true"] .history-query{background:var(--raised,#2a2e34)}.search-history-menu small{color:var(--muted,#a3a8ae);font-size:.75rem}.search-history-heading,.search-history-row{display:flex;align-items:center;gap:4px}.search-history-heading{justify-content:space-between;padding:4px 6px 6px;color:var(--muted,#a3a8ae);font-size:.78rem}.search-history-heading .clear-search-history{padding:3px 6px;border:0;background:transparent;color:var(--accent,#9dbfff);font-size:.74rem}.search-history-row{border-radius:6px}.search-history-row .history-query{flex:1;min-width:0}.search-history-row .remove-search-history{flex:none;width:30px;height:30px;justify-content:center;align-items:center;padding:0;border:0;background:transparent;color:var(--muted,#a3a8ae);font-size:18px}.search-history-row .remove-search-history:hover{color:var(--text,#eee)}.source-group>header h3,.source-group>header span{min-width:0;overflow-wrap:anywhere}.source-group>header span,.subtitle,.search-empty,.result-details{color:var(--muted,#a3a8ae);font-size:.82rem}.sr-only{position:absolute;width:1px;height:1px;padding:0;margin:-1px;overflow:hidden;clip:rect(0,0,0,0);white-space:nowrap;border:0}.collection-status{display:flex;align-items:center;gap:.5rem;font-size:.8rem;color:var(--muted,#a3a8ae)}
 
   input,select{font:inherit}input,select{color:inherit;background:var(--surface,#202328);border:1px solid var(--border,#454a50);border-radius:7px;padding:.5rem .65rem}select:disabled{opacity:.55;cursor:default}.search-form input{flex:1;min-width:0;height:36px;padding:.35rem .6rem}.search-form button{min-height:36px;padding:.35rem .6rem}:global(.filters){display:flex;gap:.4rem;flex-wrap:wrap}:global(.filters button){font-size:.84rem}
   .scope-controls{display:grid;grid-template-columns:auto minmax(0,1fr);align-items:center;gap:.55rem;min-width:0}:global(.search-mode){display:flex;min-width:0;padding:3px;gap:2px;border:1px solid var(--border,#454a50);border-radius:9px;background:var(--surface,#202328)}:global(.search-mode button){min-width:0;padding:.4rem .65rem;font-size:.82rem;white-space:nowrap}.library-helper{grid-column:2/-1;min-width:0;margin:0;color:var(--muted,#a3a8ae);font-size:.76rem;line-height:1.35}.scope-hint{margin:0;color:var(--muted,#a3a8ae);font-size:.8rem;line-height:1.4}
-  .source-results{display:flex;flex-direction:column;gap:.65rem;min-width:0}.source-group{min-width:0;max-width:100%;border:1px solid var(--border,#383d43);border-radius:10px;padding:.55rem}.source-group>header{padding:0 .15rem .35rem}.source-group h3{margin:0;font-size:.93rem}.result-row{min-width:0;border-top:1px solid var(--border,#30343a);padding:.5rem .15rem}.result-main{min-width:0;overflow-wrap:anywhere}.result-title{display:flex;align-items:center;gap:.5rem;min-width:0}.result-title strong{font-size:.92rem;min-width:0;overflow-wrap:anywhere}.result-row-title{flex:1 1 auto}.search-result-art{position:relative;display:grid;place-items:center;flex:0 0 32px;width:32px;height:32px;overflow:hidden;border-radius:4px;background:var(--surface,#202328);color:var(--muted,#a3a8ae)}.search-result-art.portrait{border-radius:50%}.kind-badge{display:inline-flex;flex:none;border-radius:999px;background:var(--surface,#202328);padding:.18rem .48rem;color:var(--muted,#a3a8ae);font-size:.69rem}.subtitle{margin:.2rem 0 0 .1rem;overflow-wrap:anywhere}.open-result{display:inline-flex;align-items:baseline;flex:1 1 auto;gap:.45rem;max-width:100%;min-width:0;border:0;padding:.2rem 0;background:none;text-align:left;color:inherit;font-weight:600;white-space:normal;overflow-wrap:anywhere}.open-result strong{flex:1 1 auto;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.open-result span{flex:none;color:var(--accent,#9dbfff);font-size:.76rem}.result-main>a{display:inline-block;margin-top:.35rem;color:var(--accent,#9dbfff);font-size:.78rem;overflow-wrap:anywhere}.details-toggle{margin-top:.4rem;padding:.3rem .45rem;font-size:.75rem}.result-details{margin:.35rem 0;overflow-wrap:anywhere}.chapter-details{margin-top:.4rem;max-width:100%}.chapter-badge{display:inline-flex;margin-top:.4rem;border-radius:999px;background:var(--surface,#202328);padding:.2rem .55rem;color:var(--muted,#a3a8ae);font-size:.72rem;white-space:normal;overflow-wrap:anywhere}.chapter-badge.available{color:var(--accent,#9dbfff);cursor:pointer}.chapter-check{margin:.25rem 0;padding:.2rem .4rem;font-size:.72rem;color:var(--muted,#a3a8ae)}.chapter-lookup-status{margin:.25rem;color:var(--muted,#a3a8ae);font-size:.72rem}.chapter-list{margin-top:.55rem;padding:.45rem;border-left:2px solid var(--accent,#9dbfff);min-width:0}.chapter-row{display:flex;align-items:center;gap:.3rem;margin-top:.35rem;min-width:0;flex-wrap:wrap}.chapter-row span{flex:1 1 10rem;min-width:0;font-size:.78rem;overflow-wrap:anywhere}.chapter-row button{font-size:.76rem;padding:.35rem .5rem}.error{color:var(--danger)}.load-more{margin:.4rem}.search-empty{padding:.25rem;overflow-wrap:anywhere}.source-group a{color:var(--accent,#9dbfff)}
+  .source-results{display:flex;flex-direction:column;gap:.65rem;min-width:0}.source-group{min-width:0;max-width:100%;border:1px solid var(--border,#383d43);border-radius:10px;padding:.55rem}.source-group>header{padding:0 .15rem .35rem}.source-group h3{margin:0;font-size:.93rem}.result-row{min-width:0;border-top:1px solid var(--border,#30343a);padding:.5rem .15rem}.result-main{min-width:0;overflow-wrap:anywhere}.result-title{display:flex;align-items:center;gap:.5rem;min-width:0}.result-title strong{font-size:.92rem;min-width:0;overflow-wrap:anywhere}.result-row-title{flex:1 1 auto;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.search-result-art{position:relative;display:grid;place-items:center;flex:0 0 32px;width:32px;height:32px;overflow:hidden;border-radius:4px;background:var(--surface,#202328);color:var(--muted,#a3a8ae)}.search-result-art.portrait{border-radius:50%}.subtitle{margin:.2rem 0 0 .1rem;overflow-wrap:anywhere}.open-result{display:inline-flex;align-items:baseline;flex:1 1 auto;gap:.45rem;max-width:100%;min-width:0;border:0;padding:.2rem 0;background:none;text-align:left;color:inherit;font-weight:600;white-space:normal;overflow-wrap:anywhere}.open-result strong{flex:1 1 auto;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.open-result span{flex:none;color:var(--accent,#9dbfff);font-size:.76rem}.result-main>a{display:inline-block;margin-top:.35rem;color:var(--accent,#9dbfff);font-size:.78rem;overflow-wrap:anywhere}.details-toggle{margin-top:.4rem;padding:.3rem .45rem;font-size:.75rem}.result-details{margin:.35rem 0;overflow-wrap:anywhere}.chapter-details{margin-top:.4rem;max-width:100%}.chapter-badge{display:inline-flex;margin-top:.4rem;border-radius:999px;background:var(--surface,#202328);padding:.2rem .55rem;color:var(--muted,#a3a8ae);font-size:.72rem;white-space:normal;overflow-wrap:anywhere}.chapter-badge.available{color:var(--accent,#9dbfff);cursor:pointer}.chapter-check{margin:.25rem 0;padding:.2rem .4rem;font-size:.72rem;color:var(--muted,#a3a8ae)}.chapter-lookup-status{margin:.25rem;color:var(--muted,#a3a8ae);font-size:.72rem}.chapter-list{margin-top:.55rem;padding:.45rem;border-left:2px solid var(--accent,#9dbfff);min-width:0}.chapter-row{display:flex;align-items:center;gap:.3rem;margin-top:.35rem;min-width:0;flex-wrap:wrap}.chapter-row span{flex:1 1 10rem;min-width:0;font-size:.78rem;overflow-wrap:anywhere}.chapter-row button{font-size:.76rem;padding:.35rem .5rem}.error{color:var(--danger)}.load-more{margin:.4rem}.search-empty{padding:.25rem;overflow-wrap:anywhere}.source-group a{color:var(--accent,#9dbfff)}
   .search-playlist-selection{display:flex;align-items:center;gap:.5rem;padding:.4rem .55rem;border:1px solid var(--border,#454a50);border-radius:8px;margin:.4rem 0}.search-playlist-selection span{margin-right:auto}.search-track-select{display:inline-flex;align-items:center;gap:.25rem;font-size:.75rem;color:var(--muted,#a3a8ae)}.add-playlist-result{margin:.4rem .45rem 0 0}
   .queue-search-results{flex:none;min-height:36px;padding:.3rem .7rem;font-size:.8rem;white-space:nowrap}
-  .queue-search-results.icon-button{width:44px;height:44px;padding:0}
   .result-row:has(.compact-track){padding:0 .15rem}
-  /* A short phone (an SE with Safari's bars): results come before the page's own heading and the
-     status of sources that have nothing to report. */
+  /* A short phone (an SE with Safari's bars): results come before the status of
+     sources that have nothing to report. */
   @media (max-height: 600px) {
     :global(.app-shell.phone) .search-panel { padding-block: .35rem; }
-    :global(.app-shell.phone) .phone-results-heading { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
     :global(.app-shell.phone) .source-results > .catalog-coverage.calm { order: 1; }
   }
   @media(max-width:640px){.search-panel{--search-inline-inset:.7rem;padding-block:.7rem}.search-form{flex-wrap:wrap}.search-form .search-input-wrap{flex:1 1 100%}.search-form input{flex-basis:100%}.scope-controls{grid-template-columns:auto minmax(0,1fr)}:global(.search-mode){grid-column:1/-1;justify-self:start}.library-helper{grid-column:1/-1}:global(.search-mode button){padding:.4rem .5rem}.chapter-row{flex-wrap:wrap}.chapter-row span{flex-basis:100%}}

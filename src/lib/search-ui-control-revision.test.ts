@@ -3,7 +3,7 @@ import { captureSearchUiControlSnapshot, extendSearchUiControlSnapshot, searchUi
 
 const track = { id:"chapter:parent:one", provider:"youtube", providerId:"source", sourceUrl:"https://example.test/source", title:"Mix", artist:"Artist", version:"", durationSeconds:30,
   playbackRange:{parentTrackId:"parent",chapterId:"one",sourceUrl:"https://example.test/source",startTime:10,endTime:40,parentTitle:"Mix",parentDurationSeconds:100} };
-const input = (value: SearchUiOccurrenceIdentity["track"]) => ({text:"mix",submitted:"mix",mode:"online",source:"youtube",kind:"tracks",sort:"sourceOrder",direction:"asc",minimumDuration:"",maximumDuration:"",generation:2,collectionRequest:3,continueSearch:true,visibleSources:["youtube"],occurrences:[{sourceId:"youtube",rowId:"chapter-one",rowKind:"track",track:value}]});
+const input = (value: SearchUiOccurrenceIdentity["track"]) => ({text:"mix",submitted:"mix",mode:"online",source:"youtube",kind:"tracks",sort:"sourceOrder",direction:"asc",minimumDuration:"",maximumDuration:"",generation:2,collectionRequest:3,continueSearch:true,visibleSources:["youtube"],occurrences:[{groupId:"youtube",rowId:"chapter-one",rowKind:"track",track:value}]});
 describe("search UI control snapshot identity",()=>{
   it("invalidates the revision identity when playback version or source range changes",()=>{
     const base = captureSearchUiControlSnapshot(input(track));
