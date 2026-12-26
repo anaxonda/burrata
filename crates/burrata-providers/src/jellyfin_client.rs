@@ -261,19 +261,27 @@ impl Client {
             .unwrap_or_default()
             .trim()
             .to_ascii_lowercase();
-        if !(mime.starts_with("audio/")
-            || matches!(
-                mime.as_str(),
-                "application/octet-stream"
-                    | "binary/octet-stream"
-                    | "application/ogg"
-                    | "video/mp4"
-            ))
-        {
+        if !is_audio_content_type(&mime) {
             return Err("The Jellyfin server did not return audio.".into());
         }
         Ok(response)
     }
+}
+
+/// The types a media server gives a song file. Servers name the container, so WMA files come as
+/// `video/x-ms-asf` or `video/x-ms-wma`; an error page (HTML, JSON) stays refused.
+pub(crate) fn is_audio_content_type(mime: &str) -> bool {
+    mime.starts_with("audio/")
+        || matches!(
+            mime,
+            "application/octet-stream"
+                | "binary/octet-stream"
+                | "application/ogg"
+                | "video/mp4"
+                | "video/x-ms-asf"
+                | "video/x-ms-wma"
+                | "application/vnd.ms-asf"
+        )
 }
 
 fn authorization(
@@ -828,5 +836,27 @@ mod tests {
         assert!(authorization("device", Some(TOKEN), "0.1.67")
             .unwrap()
             .is_sensitive());
+    }
+}
+
+#[cfg(test)]
+mod audio_content_type_tests {
+    use super::is_audio_content_type;
+
+    #[test]
+    fn wma_containers_are_audio_and_error_pages_are_not() {
+        for mime in [
+            "audio/x-ms-wma",
+            "video/x-ms-asf",
+            "video/x-ms-wma",
+            "application/vnd.ms-asf",
+            "video/mp4",
+            "audio/flac",
+        ] {
+            assert!(is_audio_content_type(mime), "{mime}");
+        }
+        for mime in ["", "text/html", "application/json", "video/webm"] {
+            assert!(!is_audio_content_type(mime), "{mime}");
+        }
     }
 }
