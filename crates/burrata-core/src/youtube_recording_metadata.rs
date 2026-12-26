@@ -668,7 +668,8 @@ pub fn catalog_identity_with_exact_release(
 
 /// Short description lines that could name a complete performer roster, and
 /// whether the description says this is some other rendition of the song.
-/// Request-independent; the matcher decides what a line proves.
+/// Request-independent; the matcher decides what a line proves. The second
+/// counts without any such line: a soloist's own upload can be a cover too.
 pub fn description_roster_evidence(info: &Value) -> Option<(Vec<String>, bool)> {
     let description = info["description"]
         .as_str()
@@ -688,9 +689,6 @@ pub fn description_roster_evidence(info: &Value) -> Option<(Vec<String>, bool)> 
         .take(8)
         .map(str::to_owned)
         .collect::<Vec<_>>();
-    if lines.is_empty() {
-        return None;
-    }
     let all = key(description);
     let all = format!(" {all} ");
     let other_performance = [
@@ -707,7 +705,7 @@ pub fn description_roster_evidence(info: &Value) -> Option<(Vec<String>, bool)> 
     ]
     .into_iter()
     .any(|phrase| all.contains(&format!(" {} ", key(phrase))));
-    Some((lines, other_performance))
+    (!lines.is_empty() || other_performance).then_some((lines, other_performance))
 }
 
 /// `is_live: false` describes livestream status, not the recorded performance.
