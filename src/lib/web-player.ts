@@ -14,6 +14,8 @@ const GUEST_SESSION_KEY = "burrata.guest.session.v1";
 const SAVE_DELAY_MS = 1500;
 const REVISION_KEY = "burrata.web.sessionRevision.v1";
 let lastRevision = 0;
+/** The number of this page's newest save; `lastRevision` may be higher, from what the server said. */
+let newestSave = 0;
 /**
  * The order of this browser's session saves: the server ignores one older than what it holds, however late
  * it arrives. The clock carries it over a cleared counter; the counter over a clock set back.
@@ -23,7 +25,7 @@ export function nextSessionRevision(storage: Pick<Storage, "getItem" | "setItem"
   try { used = Number(storage.getItem(REVISION_KEY)) || 0; } catch { /* storage unavailable */ }
   lastRevision = Math.max(Date.now(), used + 1, lastRevision + 1);
   try { storage.setItem(REVISION_KEY, String(lastRevision)); } catch { /* storage full: memory still orders this page */ }
-  return lastRevision;
+  return newestSave = lastRevision;
 }
 /** Later saves are numbered above `stored`, what the server holds: the counter may be lost and the clock set back. */
 function sawSessionRevision(stored: unknown): void {
@@ -115,7 +117,7 @@ export async function installWebPlayer(
    * overtaken by a newer save, here or in another tab (or by a change about to be saved), stays unsent.
    */
   const renumber = (session: Saved, stored: unknown, tries: number): boolean => {
-    const newest = session.revision === lastRevision && !latest;
+    const newest = session.revision === newestSave && !latest;
     sawSessionRevision(stored);
     if (!newest || typeof stored !== "number" || issuedByThisBrowser(storage, stored)) return false;
     if (tries < SAVE_RENUMBERS) { session.revision = nextSessionRevision(storage); return true; }

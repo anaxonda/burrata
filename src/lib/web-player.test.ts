@@ -482,6 +482,22 @@ describe("save order", () => {
     for (const player of [a, b, reloaded]) player.disconnect();
   });
 
+  it("still saves the waiting queue when the answer before it raised the number", async () => {
+    const run = tabs();
+    const player = await run.open();
+    // The session could not be read at the start, and the counter is far behind the server.
+    run.server.held = { queue: [{ ...track, id: "old" }], index: 0, position: 0, revision: Date.now() + 1e9 };
+    await run.play(player, "a");
+    await run.play(player, "b");
+    expect(run.inFlight).toHaveLength(1);
+    await run.drain();
+    player.disconnect();
+    const reloaded = await run.open();
+    expect(reloaded.backend.snapshot().trackId).toBe("b");
+    expect(run.errors).toEqual([]);
+    reloaded.disconnect();
+  });
+
   it("saves nothing else while the session is handed to the speakers", async () => {
     const run = await ordered();
     await run.adopt("a");
