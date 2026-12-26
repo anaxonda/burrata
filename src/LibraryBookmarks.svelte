@@ -179,11 +179,11 @@ import ListStatusLine from "./ListStatusLine.svelte";
   .note-toggle svg.open{transform:rotate(180deg)}
   /* Rows without a note keep the toggle's width so the times line up down the list. */
   .note-toggle-slot{flex:none;width:44px;height:44px}
-  .bookmark-item :global(.phone-row-title){white-space:normal;display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:2;line-clamp:2}
-  /* Phone: wrap names, notes and track labels instead of truncating them; keep the note toggle a real touch target. */
+  /* Phone: the title has the first line to itself, artist and count share the second. */
   @media (max-width: PHONE_MAX_WIDTH){
     .bookmark-group header{flex-wrap:wrap}
-    .bookmark-group header strong,.bookmark-group header span{white-space:normal;overflow-wrap:anywhere}
+    .bookmark-group header strong{flex:1 0 100%}
+    .bookmark-group header span{flex:1 1 0;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
   }
   .bookmark-note-full{margin:0;padding:0 .6rem .45rem 60px;color:var(--muted);font-size:12px;white-space:pre-wrap;overflow-wrap:anywhere}
 </style>

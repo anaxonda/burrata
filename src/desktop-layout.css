@@ -77,11 +77,11 @@
 .desktop-track-list:has(input[type=checkbox]) .track-options { width:136px; }
 .desktop-track-list .tag { font-size:9px;margin-left:7px;padding:1px 4px; }
 /* The main library is virtualized at a fixed 60px row height. Use a stable
-   two-line title box and reclaim secondary columns as the actual pane narrows. */
+   one-line title and reclaim secondary columns as the actual pane narrows. */
 @container (max-width: 760px) {
   .desktop-track-list .track-album,.desktop-track-list .track-tempo { display:none; }
   .desktop-track-list th,.desktop-track-list td { padding-top:4px;padding-bottom:4px; }
-  .desktop-track-list .track-title { display:-webkit-box;max-width:none;overflow:hidden;text-overflow:ellipsis;white-space:normal;overflow-wrap:anywhere;line-height:15px;max-height:30px;-webkit-box-orient:vertical;-webkit-line-clamp:2; }
+  .desktop-track-list .track-title { overflow:hidden;text-overflow:ellipsis;line-height:15px; }
   .desktop-track-list .track-subtitle { display:block;max-width:none;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;line-height:12px;margin-top:1px; }
   .desktop-track-list .track-options { width:108px; }
   .desktop-track-list:has(input[type=checkbox]) .track-options { width:124px; }
@@ -93,7 +93,7 @@
   .desktop-track-list:has(input[type=checkbox]) .track-options { width:120px; }
   .compact-track-actions { gap:0; }
   .compact-track-actions button { width:28px;height:28px;min-width:28px; }
-  .desktop-track-list .track-title { font-size:13px;line-height:14px;max-height:28px; }
+  .desktop-track-list .track-title { font-size:13px;line-height:14px; }
   .desktop-track-list .track-subtitle { font-size:11px; }
 }
 @container (max-width: 420px) {
@@ -439,11 +439,6 @@ section .sticky-toolbar.compact-track-filter-bar > select { flex: 0 1 128px; min
 .header-search-slot:has(> .list-header) { display: flex; flex: 1 1 280px; order: 1; min-width: min(260px, 100%); align-items: center; }
 .app-shell > main > header:has(.header-search-slot > .list-header) .header-actions { order: 2; flex: 0 0 auto; }
 .app-shell > main > header:has(.header-search-slot > .list-header) > div:nth-child(2):not(.header-search-slot) { flex: 0 1 auto; }
-@container main-pane (max-width: 600px) {
-  .app-shell > main > header:has(.header-search-slot > .list-header) { flex-wrap: wrap; }
-  .app-shell > main > header:has(.header-search-slot > .list-header) .header-actions { order: 1; flex: 1 1 auto; }
-  .header-search-slot:has(> .list-header) { order: 2; flex: 1 1 100%; }
-}
 /* A sticky bar whose search field moved to the header has nothing left in it. */
 .sticky-toolbar:not(:has(*)), .library-filter-bar:not(:has(*)) { display: none; }
 /* While a list's filter is docked in the app header its sticky wrapper keeps only a spacer: let it scroll away with the page instead of pinning an empty strip under the header. */

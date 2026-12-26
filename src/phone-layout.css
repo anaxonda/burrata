@@ -947,12 +947,15 @@ html:has(.app-shell.phone) { -webkit-text-size-adjust: 100%; text-size-adjust: 1
 /* Parts that do not fit are dropped whole (lib/fit-subtitle), and the artist takes the room they leave. */
 .app-shell.phone .shared-track-list li .track-subtitle[data-drop~="album"] > .album,
 .app-shell.phone .shared-track-list li .track-subtitle[data-drop~="source"] > .row-meta { display: none; }
-.app-shell.phone .shared-track-list .track-subtitle[data-drop] > .row-artist { flex: 0 1 auto; max-width: none; min-width: 0; }
+.app-shell.phone .shared-track-list .track-subtitle > span.row-artist { flex: 0 1 auto; max-width: none; min-width: 0; }
 /* With nothing after it, the album is the last span: it must still give way, or the row edge cuts it mid-letter. */
 .app-shell.phone .shared-track-list .track-subtitle > span.album:last-of-type { flex: 0 1 auto; max-width: none; }
 /* A classical row has many short parts; shrinking each one left only initials. One line, cut once at the end. */
 .app-shell.phone .track-list-viewport li .track-subtitle:has(> .classical-movement) { display: block; }
-.app-shell.phone .track-list-viewport li .track-subtitle:has(> .classical-movement) > :is(span, .artist-link) { display: inline; max-width: none; overflow: visible; }
+.app-shell.phone .shared-track-list .track-subtitle:has(> .classical-movement) > span { display: inline; max-width: none; overflow: visible; }
+.app-shell.phone .shared-track-list .track-subtitle > span.track-composer { display: inline-block; max-width: 65%; overflow: hidden; vertical-align: bottom; }
+/* "Downloaded" is in the row's menu; only a file that is missing still says so in the list. */
+.app-shell.phone .track-list-viewport li .track-subtitle > .local-asset-status:not(.local-asset-missing) { display: none; }
 .app-shell.phone .library-browser .phone-list-tools .list-filter { flex: 1 1 auto; }
 .app-shell.phone .library-browser .phone-list-tools .list-filter input { min-height: 44px; }
 .app-shell.phone .library-browser .phone-list-tools .list-filter-close,
