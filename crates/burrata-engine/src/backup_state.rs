@@ -566,6 +566,8 @@ const MERGE_KEPT_PREFERENCES: &[&str] = &[
     // Not in an archive, but this device's: its name, and which backups it already merged.
     "deviceName",
     "backupRestore.appliedSnapshots.v1",
+    // Which files in the chosen playlist folder this device wrote.
+    "playlistFolderCopies.v1",
 ];
 
 // Durable, user-authored settings. Unknown settings are excluded by design.

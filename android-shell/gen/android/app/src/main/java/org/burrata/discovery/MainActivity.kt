@@ -184,8 +184,8 @@ class MainActivity : TauriActivity() {
         sink.use { request.copyBackup(bytes.inputStream(), it) }
         out.put("label", documentColumn(uri, android.provider.OpenableColumns.DISPLAY_NAME) ?: name)
       } catch (_: Exception) {
-        // An existing document that was never opened for writing is still intact: keep it.
-        if (opened || documentColumn(uri, android.provider.OpenableColumns.SIZE) == "0") {
+        // A document that was never opened for writing is untouched and may be the person's own, even an empty one.
+        if (opened) {
           try { android.provider.DocumentsContract.deleteDocument(contentResolver, uri) } catch (_: Exception) {}
         }
         out.put("error", "The file could not be saved")

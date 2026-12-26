@@ -201,33 +201,119 @@ object SafLibrary {
     } catch (e: Exception) { "ERR: ${e.message}" }
   }
 
-  /** Child document of `parentDocId` with this display name, or null. */
+  /**
+   * Child document of `parentDocId` with this display name, or null when the folder does not have it. A folder
+   * that cannot be listed completely, or that has the name twice, is an error: it must never read as "no file".
+   */
   private fun findChild(resolver: android.content.ContentResolver, tree: android.net.Uri, parentDocId: String, name: String): String? {
     val children = DocumentsContract.buildChildDocumentsUriUsingTree(tree, parentDocId)
-    resolver.query(
+    val cursor = resolver.query(
       children,
       arrayOf(DocumentsContract.Document.COLUMN_DOCUMENT_ID, DocumentsContract.Document.COLUMN_DISPLAY_NAME),
       null, null, null,
-    )?.use { c ->
-      while (c.moveToNext()) if (c.getString(1) == name) return c.getString(0)
+    ) ?: throw java.io.IOException("the folder could not be listed")
+    return cursor.use { c ->
+      if (c.extras?.getBoolean(DocumentsContract.EXTRA_LOADING) == true || c.extras?.getString(DocumentsContract.EXTRA_ERROR) != null) {
+        throw java.io.IOException("the folder could not be listed completely")
+      }
+      var found: String? = null
+      while (c.moveToNext()) {
+        if (c.getString(1) != name) continue
+        if (found != null) throw java.io.IOException("the folder has more than one $name")
+        found = c.getString(0)
+      }
+      found
     }
-    return null
   }
 
-  /**
-   * Write (create or replace) a file at a `/`-separated relative path below a granted folder from a local file,
-   * creating missing sub-folders. `ok` or `ERR: ...`. Needs a write grant on the folder.
-   */
+  private fun hex(digest: java.security.MessageDigest) = digest.digest().joinToString("") { "%02x".format(it) }
+
+  private fun sha256(bytes: ByteArray) = hex(java.security.MessageDigest.getInstance("SHA-256").apply { update(bytes) })
+
+  private fun sha256(resolver: android.content.ContentResolver, uri: android.net.Uri): String {
+    val digest = java.security.MessageDigest.getInstance("SHA-256")
+    (resolver.openInputStream(uri) ?: throw java.io.IOException("the file could not be read")).use { input ->
+      val buffer = ByteArray(64 * 1024)
+      while (true) { val n = input.read(buffer); if (n < 0) break; digest.update(buffer, 0, n) }
+    }
+    return hex(digest)
+  }
+
+  private fun pathParts(relativePath: String): List<String>? =
+    relativePath.split('/').filter { it.isNotEmpty() }.takeIf { p -> p.isNotEmpty() && p.none { it == ".." || it == "." } }
+
+  /** SHA-256 of the file at a `/`-separated path below a granted folder, `NONE` when there is none, or `ERR: ...`. */
   @JvmStatic
-  fun writeFile(context: Context, id: String, relativePath: String, sourcePath: String): String {
+  fun fileDigest(context: Context, id: String, relativePath: String): String {
     val app = context.applicationContext
     val uriText = uriOf(app, id) ?: return "ERR: unknown folder"
     if (!granted(app, uriText)) return "ERR: access to the folder was lost; choose it again"
-    val parts = relativePath.split('/').filter { it.isNotEmpty() }
-    if (parts.isEmpty() || parts.any { it == ".." || it == "." }) return "ERR: invalid file name"
+    val parts = pathParts(relativePath) ?: return "ERR: invalid file name"
+    val tree = android.net.Uri.parse(uriText)
+    return try {
+      var document = DocumentsContract.getTreeDocumentId(tree)
+      for (part in parts) document = findChild(app.contentResolver, tree, document, part) ?: return "NONE"
+      sha256(app.contentResolver, DocumentsContract.buildDocumentUriUsingTree(tree, document))
+    } catch (e: Exception) { "ERR: ${e.message}" }
+  }
+
+  private fun column(resolver: android.content.ContentResolver, uri: android.net.Uri, name: String): String? =
+    resolver.query(uri, arrayOf(name), null, null, null)?.use { if (it.moveToFirst()) it.getString(0) else null }
+
+  /** Rename and return the document's new URI. The provider may have chosen another name: check with [named]. */
+  private fun rename(resolver: android.content.ContentResolver, uri: android.net.Uri, name: String): android.net.Uri =
+    DocumentsContract.renameDocument(resolver, uri, name) ?: throw java.io.IOException("the file could not be renamed")
+
+  private fun named(resolver: android.content.ContentResolver, uri: android.net.Uri, name: String): Boolean =
+    column(resolver, uri, DocumentsContract.Document.COLUMN_DISPLAY_NAME) == name
+
+  private fun discard(resolver: android.content.ContentResolver, uri: android.net.Uri) {
+    try { DocumentsContract.deleteDocument(resolver, uri) } catch (e: Exception) {
+      android.util.Log.w("BurrataSaf", "a temporary playlist file was left behind: ${e.message}")
+    }
+  }
+
+  private fun fill(resolver: android.content.ContentResolver, uri: android.net.Uri, bytes: ByteArray) {
+    (resolver.openOutputStream(uri, "wt") ?: throw java.io.IOException("the file could not be opened for writing"))
+      .use { it.write(bytes) }
+    if (sha256(resolver, uri) != sha256(bytes)) throw java.io.IOException("the file was not written completely")
+  }
+
+  /** Create a complete new file. Providers never replace a file on creation; on failure only our own file is removed. */
+  private fun createFilled(
+    resolver: android.content.ContentResolver, tree: android.net.Uri, parent: String, name: String, bytes: ByteArray,
+  ): android.net.Uri {
+    var made = DocumentsContract.createDocument(
+      resolver, DocumentsContract.buildDocumentUriUsingTree(tree, parent), "audio/x-mpegurl", name,
+    ) ?: throw java.io.IOException("could not create $name")
+    try {
+      // A provider may append an extension, or a number when a similar name (other case) is taken.
+      if (!named(resolver, made, name)) made = rename(resolver, made, name)
+      if (!named(resolver, made, name)) throw java.io.IOException("a file with a similar name as $name is already there")
+      fill(resolver, made, bytes)
+      return made
+    } catch (e: Exception) {
+      discard(resolver, made)
+      throw e
+    }
+  }
+
+  /**
+   * Write a file at a `/`-separated relative path below a granted folder from a local file, creating missing
+   * sub-folders. `expected` is the SHA-256 of the file that may be replaced, or empty when there must be none:
+   * anything else found there is left alone and answered with `CONFLICT`. Otherwise the SHA-256 of what was
+   * written, or `ERR: ...`; after an error the earlier file is still there. Needs a write grant on the folder.
+   */
+  @JvmStatic
+  fun writeFile(context: Context, id: String, relativePath: String, sourcePath: String, expected: String): String {
+    val app = context.applicationContext
+    val uriText = uriOf(app, id) ?: return "ERR: unknown folder"
+    if (!granted(app, uriText)) return "ERR: access to the folder was lost; choose it again"
+    val parts = pathParts(relativePath) ?: return "ERR: invalid file name"
     val resolver = app.contentResolver
     val tree = android.net.Uri.parse(uriText)
     return try {
+      val bytes = File(sourcePath).readBytes()
       var parent = DocumentsContract.getTreeDocumentId(tree)
       for (dir in parts.dropLast(1)) {
         val existing = findChild(resolver, tree, parent, dir)
@@ -239,18 +325,57 @@ object SafLibrary {
         }
       }
       val name = parts.last()
-      val existing = findChild(resolver, tree, parent, name)
-      val target = if (existing != null) DocumentsContract.buildDocumentUriUsingTree(tree, existing)
-      else DocumentsContract.createDocument(
-        resolver, DocumentsContract.buildDocumentUriUsingTree(tree, parent), "audio/x-mpegurl", name,
-      ) ?: return "ERR: could not create $name"
-      // "wt" truncates a replaced file; the stream is closed (and flushed) before returning.
-      resolver.openOutputStream(target, "wt")?.use { out -> File(sourcePath).inputStream().use { it.copyTo(out) } }
-        ?: return "ERR: could not open $name for writing"
-      "ok"
+      val old = findChild(resolver, tree, parent, name)?.let { DocumentsContract.buildDocumentUriUsingTree(tree, it) }
+      if ((if (old == null) "" else sha256(resolver, old)) != expected) return "CONFLICT"
+      if (old == null) {
+        createFilled(resolver, tree, parent, name, bytes)
+        return sha256(bytes)
+      }
+      val flags = column(resolver, old, DocumentsContract.Document.COLUMN_FLAGS)?.toIntOrNull() ?: 0
+      if (flags and DocumentsContract.Document.FLAG_SUPPORTS_RENAME != 0) {
+        if (!replaceStaged(resolver, tree, parent, name, old, bytes, expected)) return "CONFLICT"
+      } else {
+        // This provider cannot swap files: write in place and put the earlier text back when that fails.
+        val before = (resolver.openInputStream(old) ?: return "ERR: could not read $name").use { it.readBytes() }
+        if (sha256(before) != expected) return "CONFLICT"
+        try { fill(resolver, old, bytes) } catch (e: Exception) {
+          fill(resolver, old, before)
+          throw e
+        }
+      }
+      sha256(bytes)
     } catch (e: SecurityException) {
       "ERR: this folder was granted read-only; choose it again to allow writing"
     } catch (e: Exception) { "ERR: ${e.message}" }
+  }
+
+  /** Write the new file completely beside the old one, then swap their names. False when the old one changed meanwhile. */
+  private fun replaceStaged(
+    resolver: android.content.ContentResolver, tree: android.net.Uri, parent: String, name: String,
+    old: android.net.Uri, bytes: ByteArray, expected: String,
+  ): Boolean {
+    val token = java.util.UUID.randomUUID().toString().take(8)
+    var staged = createFilled(resolver, tree, parent, ".burrata-new-$token-$name", bytes)
+    val aside: android.net.Uri
+    try {
+      if (sha256(resolver, old) != expected) { discard(resolver, staged); return false }
+      aside = rename(resolver, old, ".burrata-old-$token-$name")
+    } catch (e: Exception) {
+      discard(resolver, staged)
+      throw e
+    }
+    try {
+      staged = rename(resolver, staged, name)
+      if (!named(resolver, staged, name)) throw java.io.IOException("a file with a similar name as $name is already there")
+    } catch (e: Exception) {
+      discard(resolver, staged)
+      try { rename(resolver, aside, name) } catch (_: Exception) {
+        throw java.io.IOException("${e.message}; the earlier file is kept as .burrata-old-$token-$name")
+      }
+      throw e
+    }
+    discard(resolver, aside)
+    return true
   }
 
   /** Release the grant and forget the folder. */
