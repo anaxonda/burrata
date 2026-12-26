@@ -64,7 +64,7 @@
   .original-name { color: var(--muted); }
   /* A very narrow or very short phone: the round Back button gets its own column instead of lying on the portrait. */
   @media (max-width: 340px), (max-height: 200px) {
-    :global(.app-shell.phone) .artist-banner:has(> .hero-back) { padding-left: 50px; }
+    :global(.app-shell.phone) .artist-banner:not(.one-row):has(> .hero-back) { padding-left: 50px; }
   }
   .artist-banner {
     position:relative; isolation:isolate; display:flex; align-items:flex-end;

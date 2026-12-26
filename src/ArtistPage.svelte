@@ -6,7 +6,7 @@
   import MenuIcon from "./MenuIcon.svelte";
   import ListCount from "./ListCount.svelte";
 import { compareTrackText } from "./lib/track-sort";
-  import { isPhone } from "./lib/phone.svelte";
+  import { isPhone, isSmallPhone } from "./lib/phone.svelte";
   import CollectionActions from "./CollectionActions.svelte";
   import { autoPage, roundRobinPages, type PageSource } from "./lib/auto-page";
   import { createOwnershipVisibility } from "./lib/ownership-visibility.svelte";
@@ -2340,13 +2340,14 @@ import { compareTrackText } from "./lib/track-sort";
   {:else}
     {#if showSearchResultsButton}<button class="back" onclick={backToResults}>← Search results</button>{/if}
     {@const display = artistDisplayName(selectedArtist, profile?.aliases, navigator.language)}
-    <ArtistBanner class="artist-heading" back={mobileBack} originalName={display.original} name={display.name || (busy ? "Loading artist…" : "Artist")} label={bandcampLabel ? "Bandcamp label" : undefined} artworkUrl={shownProfile?.imageUrl}>
-      {#snippet portraitTools()}
+    <!-- A small phone has room for one row: what does not fit there opens with ⋯. -->
+    {@const oneRow = Boolean(mobileBack) && isSmallPhone()}
+    {#snippet photoSource()}
         {#if !bandcampLabel && imageChoices.options.length > 1 && imageChoices.selected}
           <label class="photo-source">⋯ <span class="sr-only">Photo source</span><select class="quiet-source-select" aria-label="Photo source" value={imageChoices.selected.source} onchange={(event) => chooseSource("image", event.currentTarget.value)}>{#each imageChoices.options as option (option.source)}<option value={option.source}>{artistSourceLabel(option.source)}</option>{/each}</select></label>
         {/if}
-      {/snippet}
-      {#snippet details()}
+    {/snippet}
+    {#snippet artistFacts()}
         {#if artistSummary}<p class="artist-summary">{artistSummary}</p>{/if}
         {#if profile?.aliases.length && !shownProfile?.biography}<p class="artist-aka">Also known as {profile.aliases.slice(0, 4).join(" · ")}</p>{/if}
         {#if providerMenuRows.length}
@@ -2361,17 +2362,29 @@ import { compareTrackText } from "./lib/track-sort";
             {/each}
           </div>
         {/if}
-      {/snippet}
+    {/snippet}
+    {#snippet saveArtist()}
+          {#if !bandcampLabel && selectedArtist && (selectedArtist.artist.provider !== "bandcamp" || profile)}
+            <SaveArtistButton name={selectedArtist.name} provider={selectedArtist.artist.provider} providerId={selectedArtist.artist.id} sourceUrl={selectedArtist.sourceUrl} artworkUrl={shownProfile?.imageUrl} />
+          {/if}
+    {/snippet}
+    <ArtistBanner class={`artist-heading ${oneRow ? "one-row" : ""}`} back={mobileBack} originalName={display.original} name={display.name || (busy ? "Loading artist…" : "Artist")} label={bandcampLabel ? "Bandcamp label" : undefined} artworkUrl={shownProfile?.imageUrl} portraitTools={oneRow ? undefined : photoSource} details={oneRow ? undefined : artistFacts}>
       {#snippet actions()}
         {#if !bandcampLabel && onPlayTrack}
           {@const disabled = busy || loadingArtistPlayback || (!artistPlayback.length && (section === "local" || Boolean(tracks)))}
-          <CollectionActions name={display.name || "artist"} {disabled} onPlay={() => void playArtist(false)} onShuffle={() => void playArtist(true)} />
+          <CollectionActions name={display.name || "artist"} {disabled} onPlay={() => void playArtist(false)} onShuffle={oneRow ? undefined : () => void playArtist(true)} />
         {/if}
         {#if selectedArtist?.name}
-          {#if !bandcampLabel && (selectedArtist.artist.provider !== "bandcamp" || profile)}
-            <SaveArtistButton name={selectedArtist.name} provider={selectedArtist.artist.provider} providerId={selectedArtist.artist.id} sourceUrl={selectedArtist.sourceUrl} artworkUrl={shownProfile?.imageUrl} />
-          {/if}
+          {#if !oneRow}{@render saveArtist()}{/if}
           <details class="artist-provider-menu" use:dismissDetails><summary aria-label={`More actions for ${selectedArtist.name}`}><MenuIcon name="more" /></summary><div class="release-menu-content">
+            {#if oneRow}
+              <p class="provider-menu-heading artist-menu-name">{display.name}{#if display.original}<small> {display.original}</small>{/if}{#if bandcampLabel}<small> Bandcamp label</small>{/if}</p>
+              {@render artistFacts()}
+              {#if !bandcampLabel && onPlayTrack}<button type="button" disabled={busy || loadingArtistPlayback || (!artistPlayback.length && (section === "local" || Boolean(tracks)))} onclick={() => void playArtist(true)}>Shuffle</button>{/if}
+              {@render saveArtist()}
+              {@render photoSource()}
+              <hr class="provider-menu-divider" />
+            {/if}
             {#if bandcampTrackOrigin && !bandcampTrackOrigin.label}
               <p class="provider-menu-heading">Track source</p>
               <a class="provider-menu-main" href={bandcampTrackOrigin.url} target="_blank" rel="noreferrer">Bandcamp · {bandcampTrackOrigin.name} ↗︎</a>
@@ -2804,6 +2817,13 @@ import { compareTrackText } from "./lib/track-sort";
   button.rel-chip:hover .rel-name { text-decoration: underline; }
   .rel-avatar { display: grid; place-items: center; width: 24px; height: 24px; border-radius: 50%; background: var(--surface); font-size: .72rem; flex: none; }
   .alias-line { margin:0 0 .5rem; color:var(--muted); font-size:.82rem; }
+  /* In the one-row header these sit in the menu, with their words. */
+  .artist-menu-name { overflow-wrap:anywhere; }
+  .release-menu-content > .artist-summary { white-space:normal; padding:0 8px; }
+  .release-menu-content > .linked-provider-icons { padding:4px 8px; }
+  .release-menu-content > :global(.save-artist) { display:block; width:100%; height:auto; padding:0 10px; border:0; font-size:13px; border-radius:6px; background:transparent; box-shadow:none; font-weight:inherit; text-align:start; }
+  .release-menu-content > :global(.save-artist .save-icon) { display:none; }
+  .release-menu-content > :global(.save-artist .save-label) { position:static; width:auto; height:auto; clip-path:none; }
   .photo-source { display:inline-flex; align-items:center; background:color-mix(in srgb,var(--base) 70%,transparent); border-radius:6px; padding:0 .3em; font-size:.8rem; }
   .quiet-source-select { font:inherit; font-weight:400; font-size:.8em; color:var(--muted,inherit); background:transparent; border:0; padding:0 .2em; min-height:0; cursor:pointer; }
   .linked-provider-icons { display:flex; flex-wrap:wrap; gap:.35rem; margin-top:.35rem; }

@@ -966,7 +966,7 @@ html:has(.app-shell.phone) { -webkit-text-size-adjust: 100%; text-size-adjust: 1
 .app-shell.phone .shared-track-list .track-subtitle > span.row-artist { flex: 0 1 auto; max-width: none; min-width: 0; }
 /* With nothing after it, the album is the last span: it must still give way, or the row edge cuts it mid-letter. */
 .app-shell.phone .shared-track-list .track-subtitle > span.album:last-of-type { flex: 0 1 auto; max-width: none; }
-/* A classical row has many short parts; shrinking each one left only initials. One line, cut once at the end. */
+/* Classical: composer, movement, length, read as one line that is cut once at its end. A long name leaves room for the movement. */
 .app-shell.phone .track-list-viewport li .track-subtitle:has(> .classical-movement) { display: block; }
 .app-shell.phone .shared-track-list .track-subtitle:has(> .classical-movement) > span { display: inline; max-width: none; overflow: visible; }
 .app-shell.phone .shared-track-list .track-subtitle > span.track-composer { display: inline-block; max-width: 65%; overflow: hidden; vertical-align: bottom; }
@@ -1388,3 +1388,24 @@ html:has(.app-shell.phone) { -webkit-text-size-adjust: 100%; text-size-adjust: 1
 @media (max-height: 600px) {
   .app-shell.phone:not(.phone-np):not(.phone-landscape) > footer.player.player-idle { display: none; }
 }
+
+/* ---- Small phones (lib/phone.svelte isSmallPhone): one-row headers and tighter tabs ------------------------------ */
+/* Back, filter field, sort, filter and more share one row. The field says which list it is; the title stays for screen readers. */
+.app-shell.phone.phone-small :is(.phone-list-filter-with-actions, .list-header, .library-filter-bar, .album-filter-bar, .controls, .history-filters):has(> .mobile-list-title):has(> .mobile-list-back):has(input) { flex-wrap: nowrap; }
+.app-shell.phone.phone-small :is(.phone-list-filter-with-actions, .list-header, .library-filter-bar, .album-filter-bar, .controls, .history-filters):has(> .mobile-list-back):has(input) > .mobile-list-title { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+.app-shell.phone.phone-small :is(.phone-list-filter-with-actions, .library-filter-bar, .album-filter-bar, .controls, .history-filters):has(> .mobile-list-title) > :is(.list-header, .list-header-filter, .list-header-wrap) { flex: 1 1 0; min-width: 0; }
+/* Artist page: back, picture, name, Play and more in one row. */
+.app-shell.phone .artist-banner.artist-heading.one-row { gap: 8px; padding: 4px 4px 4px 0; }
+.app-shell.phone .artist-banner.one-row > .hero-back { position: static; flex: none; }
+.app-shell.phone .artist-banner.artist-heading.one-row .portrait { width: 48px; }
+.app-shell.phone .artist-banner.one-row .identity { display: flex; align-items: center; gap: 4px; }
+.app-shell.phone .artist-banner.one-row :is(.eyebrow, .original-name) { display: none; }
+.app-shell.phone .artist-banner.artist-heading.one-row .artist-name { flex: 1 1 0; min-width: 0; margin: 0; font-size: 17px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.app-shell.phone .artist-banner.one-row .artist-actions { flex: none; margin: 0; }
+.app-shell.phone .artist-banner.one-row .collection-play { width: 44px; height: 44px; min-width: 44px; }
+.app-shell.phone .list-header-lead .section-switcher { gap: 4px; padding-inline: 0; }
+.app-shell.phone.phone-small .list-header-lead .section-switcher { gap: 2px; }
+.app-shell.phone.phone-small .list-header-lead .section-switcher > * { padding-inline: 11px; }
+.app-shell.phone.phone-small nav.tabs.section-switcher { padding-block: 0; }
+.app-shell.phone.phone-small nav.tabs.section-switcher > * { min-height: 36px !important; padding-block: 0; } /* !important: beats the 44px button rule */
+.app-shell.phone.phone-small .artist-page:has(> .one-row) { gap: 8px; padding-inline: 10px; }
