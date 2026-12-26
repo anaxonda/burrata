@@ -366,6 +366,8 @@ pub(super) fn initialize(conn: &Connection) -> Result<()> {
          CREATE TABLE IF NOT EXISTS sync_entry_ids(
             playlist_id TEXT NOT NULL,occurrence_id TEXT NOT NULL,entry_id TEXT NOT NULL,
             PRIMARY KEY(playlist_id,occurrence_id));
+         CREATE INDEX IF NOT EXISTS sync_entry_ids_shared
+            ON sync_entry_ids(playlist_id,entry_id,occurrence_id);
          CREATE TABLE IF NOT EXISTS sync_moved_entries(
             playlist_id TEXT NOT NULL,occurrence_id TEXT NOT NULL,old_pos TEXT NOT NULL,
             PRIMARY KEY(playlist_id,occurrence_id));
@@ -3717,7 +3719,9 @@ fn still_present(
             // The entry id is the occurrence id unless a peer's was mapped.
             Ok(exists(
                 "SELECT EXISTS(SELECT 1 FROM playlist_ordered_entries e JOIN collections c ON c.id=e.collection_id
-                 WHERE e.occurrence_id=?2 AND e.collection_id=?1 AND e.listing_id=?3 AND c.deleted_at IS NULL)",
+                 WHERE e.occurrence_id=?2 AND e.collection_id=?1 AND e.listing_id=?3 AND c.deleted_at IS NULL
+                 AND NOT EXISTS(SELECT 1 FROM sync_entry_ids x
+                     WHERE x.playlist_id=?1 AND x.occurrence_id=?2 AND x.entry_id<>?2))",
                 &[playlist, entry, track],
             )? || exists(
                 "SELECT EXISTS(SELECT 1 FROM sync_entry_ids m JOIN playlist_ordered_entries e ON e.occurrence_id=m.occurrence_id
@@ -8700,6 +8704,27 @@ mod tests {
             .unwrap()
             .unwrap();
         assert_eq!(saved["track"]["title"], track("a").title);
+    }
+
+    #[test]
+    fn mapped_occurrences_are_found_by_index() {
+        let (_dir, store) = open();
+        let conn = store.lock_connection().unwrap();
+        let plan: Vec<String> = conn
+            .prepare(
+                "EXPLAIN QUERY PLAN SELECT occurrence_id FROM sync_entry_ids
+                 WHERE playlist_id=?1 AND entry_id=?2",
+            )
+            .unwrap()
+            .query_map(["p", "e"], |row| row.get(3))
+            .unwrap()
+            .map(Result::unwrap)
+            .collect();
+        assert!(
+            plan.iter()
+                .any(|step| step.contains("sync_entry_ids_shared")),
+            "{plan:?}"
+        );
     }
 
     #[test]
