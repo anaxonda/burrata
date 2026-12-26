@@ -1,6 +1,6 @@
 <script lang="ts">
   import { setScrollTop } from "./lib/page-scroll";
-  import { isPhone } from "./lib/phone.svelte";
+  import { isPhone, isPhoneLandscape, isSmallPhone } from "./lib/phone.svelte";
   const phone = $derived(isPhone());
   let toolsOpen = $state(false);
   /** Phone: one bottom sheet at a time ("tools" = sort and filter). The album actions are the shared ActionSheet. */
@@ -333,6 +333,8 @@
 
   const hasMoreActions = $derived(Boolean(metadata.sourceUrl || moreActions || onSearchAlbumYouTube || (onSearchAlbumSoulseek && soulseekSearchAvailable) || true));
   const albumGroups = $derived(buildActionGroups("album", {
+    // The one-row header of a small phone has no room for it.
+    shuffle: Boolean(mobileBack) && isSmallPhone() && !isPhoneLandscape() ? { run: () => void shuffleAlbum(), disabled: actionTrackCount < 1 || loading } : undefined,
     queue: { run: () => void queueAlbum(), label: queueAlbumLabel.replace(/^＋\s*/, "").replace("Queue album", "Add to queue"), disabled: actionTrackCount < 1 || loading },
     playlist: onAddAlbumToPlaylist ? { run: () => void runAlbumCallback("Could not add album to playlist", items => onAddAlbumToPlaylist?.(items, metadata.title)), disabled: actionTrackCount < 1 || loading } : undefined,
     save: saveAlbum ? { run: () => void runAlbumCallback("Could not save album", items => onSaveAlbum?.(items)), label: saveAlbumLabel === "Save album" ? "Save to Library" : saveAlbumLabel, disabled: actionTrackCount < 1 || loading || saving } : undefined,
@@ -379,13 +381,14 @@
     <ListHeader dock bind:value={() => filterValue, value => onFilterChange?.(value)} ariaLabel="Filter tracks" listName={metadata.title || "this album"} spec={albumSpec} bind:filter={() => albumFilter, setAlbumFilter} resultCount={visibleCount} totalCount={albumTracks.length} trailing={mobileListActions ?? mobileBack} />
   </StickyBar>
   <ListStatusLine spec={albumSpec} filter={albumFilter} shown={visibleCount} onReset={setAlbumFilter} />
-  <ListCount shown={visibleCount} spec={albumSpec} filter={albumFilter} />
+  {#if !metadata.trackCountLabel}<ListCount shown={visibleCount} spec={albumSpec} filter={albumFilter} />{/if}
   {#if hostTools && albumTracks[0]?.album}<NoteCard kind="album" label={metadata.title} args={{ trackId: albumTracks[0].id }} heading="Album note" showWhenEmpty={false} showEdit={false} />{/if}
   {@render notices?.()}
   {#if listProps.tracks.length}<TrackList {...listProps} isCurrentRow={listProps.isCurrentRow ?? (listProps.playingTrack ? track => track === currentTrack : undefined)} showLibraryStatus libraryMembership={ownership.ids(analysisIdentity)} orderedRows={workRows ?? listProps.orderedRows} onPlayWork={playWork} presentation="playlist" hideSelectStart={phone} {selectRequest} />{:else}<p class="empty-message" role={loading || (notedOnly && notedIds === null) ? "status" : undefined}>{loading ? loadingMessage : noteFiltered ? "No tracks on this album have a note." : emptyMessage}</p>{/if}
 </section>
 
 <style>
+  .empty-message { margin: 0; padding: 6px 8px; }
   .compact-track-filter-bar .notes-filter{display:inline-flex;flex-direction:row;align-self:center;align-items:center;gap:.3rem;font-size:.82rem;color:var(--muted,#a3a8ae);white-space:nowrap}.notes-filter input[type=checkbox]{flex:0 0 auto;width:16px;height:16px;min-width:0;padding:0;margin:0}
   .lidarr-badge{display:inline-block;padding:1px 9px;border:1px solid var(--line);border-radius:999px;font-size:11px;font-weight:650;color:var(--text,#eee)}.lidarr-badge[data-standing="wanted"]{border-color:color-mix(in srgb,#d9a21b 70%,var(--line));color:#d9a21b}.lidarr-badge[data-standing="inLidarr"]{border-color:color-mix(in srgb,#2e9e5b 70%,var(--line));color:#2e9e5b}
   .album-tracks-title { margin: 0; }

@@ -8,6 +8,7 @@
   import ArtistBanner from "./ArtistBanner.svelte";
   import CollectionActions from "./CollectionActions.svelte";
   import MenuIcon from "./MenuIcon.svelte";
+  import { isPhoneLandscape, isSmallPhone } from "./lib/phone.svelte";
   import type { ArtworkLookup } from "./lib/visible-artwork";
 
   let {
@@ -26,18 +27,20 @@
     /** Extra lines under the meta line (ownership, badges). */ extra?: Snippet;
     /** Content after the action row (status messages, scope). */ children?: Snippet;
   } = $props();
+  // Small phone, like the artist page: one row with Play and more; Shuffle and Save are in the menu.
+  const oneRow = $derived(Boolean(back) && isSmallPhone() && !isPhoneLandscape());
   const metaLine = $derived(meta.filter(Boolean).join(" · "));
 </script>
 
-<ArtistBanner class={`album-hero ${className}`} heading="h1" name={title} {artworkUrl} {artworkFallback} {artworkLookup} {ariaLabel} {oncontextmenu} {back}>
+<ArtistBanner class={`album-hero ${oneRow ? "one-row" : ""} ${className}`} heading="h1" name={title} {artworkUrl} {artworkFallback} {artworkLookup} {ariaLabel} {oncontextmenu} {back}>
   {#snippet details()}
-    {#if artists.length}<p class="artists">{#each artists as artist, index}<span>{#if index > 0}<span aria-hidden="true">, </span>{/if}{#if onArtist}<button type="button" class="artist-credit album-artist-link" onclick={() => onArtist?.(artist)}>{artist}</button>{:else}{artist}{/if}</span>{/each}</p>{/if}
+    {#if artists.length}<p class="artists">{#each artists as artist, index}<span>{#if index > 0}<span aria-hidden="true">{", "}</span>{/if}{#if onArtist}<button type="button" class="artist-credit album-artist-link" onclick={() => onArtist?.(artist)}>{artist}</button>{:else}{artist}{/if}</span>{/each}</p>{/if}
     {#if metaLine}<p class="album-meta release-meta">{metaLine}</p>{/if}
     {@render extra?.()}
   {/snippet}
   {#snippet actions()}
-    <CollectionActions class="album-header-actions" name={title} {disabled} {busy} {playTitle} {onPlay} {onShuffle}>
-      {#if onSave}<button type="button" class="collection-save" aria-label={saved ? "Saved to library" : saveLabel} aria-pressed={saved} title={saved ? "Saved to library" : (saveTitle ?? saveLabel)} disabled={disabled || saving} onclick={onSave}><MenuIcon name="heart" /></button>{/if}
+    <CollectionActions class="album-header-actions" name={title} {disabled} {busy} {playTitle} {onPlay} onShuffle={oneRow ? undefined : onShuffle}>
+      {#if onSave && !oneRow}<button type="button" class="collection-save" aria-label={saved ? "Saved to library" : saveLabel} aria-pressed={saved} title={saved ? "Saved to library" : (saveTitle ?? saveLabel)} disabled={disabled || saving} onclick={onSave}><MenuIcon name="heart" /></button>{/if}
       <button type="button" class="collection-more more-trigger" aria-label={moreLabel} aria-haspopup="dialog" aria-expanded={moreExpanded} onclick={event => onMore(event.currentTarget)}><MenuIcon name="more" /></button>
     </CollectionActions>
     {@render children?.()}

@@ -1432,6 +1432,16 @@ html:has(.app-shell.phone) { -webkit-text-size-adjust: 100%; text-size-adjust: 1
 .app-shell.phone .artist-banner.artist-heading.one-row .artist-name { flex: 1 1 0; min-width: 0; margin: 0; font-size: 17px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .app-shell.phone .artist-banner.one-row .artist-actions { flex: none; margin: 0; }
 .app-shell.phone .artist-banner.one-row .collection-play { width: 44px; height: 44px; min-width: 44px; }
+/* Album page: the same row; the title may take two lines, with the artist and the facts under it. */
+.app-shell.phone .artist-banner.album-hero.one-row { align-items: center; gap: 8px; padding: 4px 4px 4px 0; }
+.app-shell.phone .artist-banner.album-hero.one-row .portrait { width: 48px; align-self: center; }
+.app-shell.phone .artist-banner.album-hero.one-row .identity { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 0 4px; align-items: center; }
+.app-shell.phone .artist-banner.album-hero.one-row .identity > * { grid-column: 1; min-width: 0; }
+.app-shell.phone .artist-banner.album-hero.one-row .artist-name { margin: 0; font-size: 16px; line-height: 1.2; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; line-clamp: 2; overflow: hidden; }
+.app-shell.phone .artist-banner.album-hero.one-row .artist-actions { display: contents; }
+.app-shell.phone .artist-banner.album-hero.one-row .artist-actions > * { grid-column: 1 / -1; }
+.app-shell.phone .artist-banner.album-hero.one-row .artist-actions > .collection-actions { grid-column: 2; grid-row: 1 / span 3; gap: 4px; }
+.app-shell.phone .artist-banner.album-hero.one-row .artist-actions > .album-track-scope { grid-column: 1; }
 /* The longer menu ends above the player and scrolls by itself. */
 .app-shell.phone .artist-banner.one-row .artist-provider-menu > .release-menu-content { max-height: calc(100dvh - 64px - var(--phone-tabs-height) - var(--phone-mini-height)); overflow-y: auto; overscroll-behavior: contain; }
 .app-shell.phone .list-header-lead .section-switcher { gap: 4px; padding-inline: 0; }
