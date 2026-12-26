@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { cleanErrorText } from "./lib/not-shared";
   import { webDevice } from "./lib/web-device.svelte";
   import { getScrollTop, onPageScroll, setScrollTop } from "./lib/page-scroll";
   import Tabs from "./Tabs.svelte";
@@ -660,7 +661,7 @@
       <section class="remote-channel-videos" aria-label="YouTube channel videos">
         {#if channelPage}<p class="remote-profile-scope">Public uploads from {channelPage.title}. Uploader names are source context, not recording-artist credits.</p>{/if}
         {#if channelLoading}<p class="remote-loading" role="status">Loading channel videos…</p>{/if}
-        {#if channelError}<p class="remote-error" role="alert">{channelError}</p>{/if}
+        {#if channelError}<p class="remote-error" role="alert">{cleanErrorText(channelError)}</p>{/if}
         {#if channelNotice}<p class="remote-notice" role="status">{channelNotice}</p>{/if}
         {#if channelTracks.length}<TrackList presentation="playlist" tracks={channelTracks} showUpcomingAvailability selectionContext={`youtube-channel:${channelPage?.channelId || profileUrl}`} listLabel={`${channelPage?.title || "YouTube channel"} videos`} meta={isPhone() ? undefined : (track) => {
           const provenance = track.provenance && typeof track.provenance === "object" ? track.provenance as Record<string, unknown> : {};
@@ -708,7 +709,7 @@
       {/if}
 
       {#if loading}<p class="remote-loading" role="status">Loading playlists…</p>{/if}
-      {#if error}<p class="remote-error" role="alert">{error}</p>{/if}
+      {#if error}<p class="remote-error" role="alert">{cleanErrorText(error)}</p>{/if}
       {#if notice}<p class="remote-notice" role="status">{notice}</p>{/if}
       {#if pageNote}<p class="remote-notice" role="status">{pageNote}{#if sourceMode === "profile" && snapshotConsistency === "progressive"}{" "}Playlists load progressively; refresh to reflect changes.{/if}</p>
       {:else if sourceMode === "profile" && snapshotConsistency === "progressive"}<p class="remote-notice" role="status">Playlists load progressively; refresh to reflect changes.</p>{/if}

@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { cleanErrorText } from "./lib/not-shared";
   import { getScrollTop, onPageScroll, pageScrollOn, setScrollTop } from "./lib/page-scroll";
   import { durationRange } from "./lib/list-filters";
   import { autoPage } from "./lib/auto-page";
@@ -365,7 +366,7 @@
 
 <section class="spotify-artist" class:album-view={Boolean(albumPage)} aria-label="Spotify album" bind:this={scrollElement} use:onPageScroll={(top) => { scrollTop = top; onScroll(top); }} onscroll={(event) => { scrollTop = (event.currentTarget as HTMLElement).scrollTop; onScroll(scrollTop); }}>
   {#if mobileBack && !albumPage}<div class="mobile-list-prelude">{@render mobileBack()}</div>{/if}
-  {#if error}<p class="error" role="alert">{error}</p>{/if}
+  {#if error}<p class="error" role="alert">{cleanErrorText(error)}</p>{/if}
   {#if albumPage}
     {@const album = albumPage.album}
     {@const trackTotal = albumPage.total ?? tracks.length}

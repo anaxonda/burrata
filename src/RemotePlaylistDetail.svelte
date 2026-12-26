@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { cleanErrorText } from "./lib/not-shared";
   import { webDevice } from "./lib/web-device.svelte";
   import { getScrollTop, onPageScroll, setScrollTop } from "./lib/page-scroll";
   import { durationRange } from "./lib/list-filters";
@@ -383,7 +384,7 @@
     <ListStatusLine spec={filterSpec} filter={filterView} shown={visibleTracks.length} onReset={setFilterView} />
   {/if}
   {#if loading}<p class="remote-detail-status" role="status">Loading playlist…</p>{/if}
-  {#if error}<p class="remote-detail-error" role="alert">{error}</p>{/if}
+  {#if error}<p class="remote-detail-error" role="alert">{cleanErrorText(error)}</p>{/if}
   {#if notice}<p class="remote-detail-notice" role="status">{notice}</p>{/if}
   {#if adding && importProgress}<div class="remote-detail-progress" role="status"><span>Adding playlist · {progressCount()} of {importProgress.total ?? 1}</span><progress max={importProgress.total || 1} value={progressCount()}></progress><button onclick={() => void cancelImport()} disabled={cancelRequested}>{cancelRequested ? "Canceling…" : "Cancel import"}</button></div>{/if}
   {#if tracks.length}<TrackList presentation="playlist" scrollContainer={scrollElement} tracks={visibleTracks} selectionContext={`playlist:${provider}:${playlistUrl}`} selectionKeys={visibleOccurrences.map(row => String(row.sourceIndex))} selectionTracks={tracks} selectionTrackKeys={tracks.map((_, index) => String(index))} listLabel={`${page?.title || "Remote playlist"} tracks`} meta={trackMeta} onPlay={onPlay} onQueue={onQueue} onQueueSelected={onQueueTracks ? items => onQueueTracks(items, "append") : undefined} onNext={onNext} onDownload={onDownload} onFavorite={onFavorite} onPlaylist={onPlaylist} {onAddSelectedToPlaylist} onArtist={onArtist} onAlbum={onAlbum} onInfo={onInfo} onContext={onContext} {playingTrack} {bufferingTrack} {playingTrackId} {bufferingTrackId} {paused} />{:else if !loading && !error && page}<p class="remote-detail-status">{emptyStateMessage}</p>{/if}

@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { cleanErrorText } from "./lib/not-shared";
   import { heroRow } from "./lib/hero-row";
   import { releaseYear } from "./lib/release-year";
   import type { Snippet } from "svelte";
@@ -171,7 +172,7 @@
       trackListProps={{ tracks: filteredAlbumTracks, scrollContainer: scrollElement, listLabel: `${scope.label} tracks`, onPlay, onFavorite, onPlaylist, onArtist, onAddSelectedToPlaylist,
         onQueue: track => onQueue([track], "append"), onNext: track => onQueue([track], "next"),
         playingTrack, bufferingTrack, paused, playbackFailed }}>
-      {#snippet notices()}{#if error}<p role="alert">{error}</p>{/if}{/snippet}
+      {#snippet notices()}{#if error}<p role="alert">{cleanErrorText(error)}</p>{/if}{/snippet}
     </AlbumDetailView>
     {#if tracks.length < total}<button type="button" disabled={busy} onclick={() => { offset = tracks.length; }}>Load more album tracks</button>{/if}
   {:else}
@@ -186,7 +187,7 @@
   <div class="catalog-tools sticky-bar" use:heroRow={Boolean(scope && mobileBack)}>
     <ListHeader dock bind:value={filter} ariaLabel={`Filter ${sourceLabel} tracks`} listName={`${sourceLabel} tracks`} oninput={() => offset = 0} trailing={catalogActions} />
   </div>
-  {#if error}<p role="alert">{error}</p>{/if}
+  {#if error}<p role="alert">{cleanErrorText(error)}</p>{/if}
   {#if visibleTracks.length}
     <TrackList tracks={visibleTracks} scrollContainer={scrollElement} presentation="playlist" listLabel={`${sourceLabel} tracks`} position={(_, index) => offset + index + 1}
       {onPlay} {onFavorite} {onPlaylist} {onAddSelectedToPlaylist} {onArtist} {onAlbum} onQueue={track => onQueue([track], "append")} onNext={track => onQueue([track], "next")}

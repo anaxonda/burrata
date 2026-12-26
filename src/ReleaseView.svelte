@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { cleanErrorText } from "./lib/not-shared";
   import { getScrollTop, setScrollTop } from "./lib/page-scroll";
   import { durationRange } from "./lib/list-filters";
   import { releaseYear } from "./lib/release-year";
@@ -196,7 +197,7 @@
 
 <section bind:this={releaseElement} class="release-view" aria-label={`${release.title} release`}>
   {#snippet notices()}
-    {#if error}<p class="error" role="alert">{error}</p>{/if}
+    {#if error}<p class="error" role="alert">{cleanErrorText(error)}</p>{/if}
     {#if saveLibraryError}<p class="error" role="alert">{saveLibraryError}</p>{/if}
     {#if saveLibraryNotice}<p class="muted" role="status">{saveLibraryNotice}</p>{/if}
     {#if loading && !tracks.length}<p class="muted" role="status">Loading release tracks…</p>{/if}
