@@ -50,7 +50,7 @@ import { compareTrackText } from "./lib/track-sort";
   import { linkedAlbumEditionProofs, sharedAlbumArtwork, splitAlbumEdition } from "./lib/shared-discography";
   import { artistDisplayName, DISPLAY_LINKED_ARTIST_CREDIT } from "./lib/artist-display-name";
   import ProviderLogo from "./ProviderLogo.svelte";
-  import { dismissDetails } from "./lib/dismiss";
+  import { closeOnChoice, dismissDetails } from "./lib/dismiss";
 
   import { musicBrainzCover, trackArtworkSources } from "./lib/catalog-artwork";
   import { artistCatalogKey, artistCatalogUrl, linkedCatalogArtist } from "./lib/artist-catalog";
@@ -2376,7 +2376,7 @@ import { compareTrackText } from "./lib/track-sort";
         {/if}
         {#if selectedArtist?.name}
           {#if !oneRow}{@render saveArtist()}{/if}
-          <details class="artist-provider-menu" use:dismissDetails><summary aria-label={`More actions for ${selectedArtist.name}`}><MenuIcon name="more" /></summary><div class="release-menu-content">
+          <details class="artist-provider-menu" use:dismissDetails><summary aria-label={`More actions for ${selectedArtist.name}`}><MenuIcon name="more" /></summary><div class="release-menu-content" use:closeOnChoice>
             {#if oneRow}
               <p class="provider-menu-heading artist-menu-name">{display.name}{#if display.original}<small> {display.original}</small>{/if}{#if bandcampLabel}<small> Bandcamp label</small>{/if}</p>
               {@render artistFacts()}

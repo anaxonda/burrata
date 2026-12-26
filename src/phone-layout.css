@@ -127,7 +127,7 @@ html.page-scroll .app-shell.phone.tabs-away > main :is(.playlist-selection-actio
 .app-shell.phone > main > header h1 { font-size: 22px; }
 .app-shell.phone > main button:not(.track-title):not(.artist-link):not(.album-link):not(.station-link):not(.note-mark):not(:where(.ec-title, .album-title)),
 .app-shell.phone > main select,
-.app-shell.phone > main summary { min-height: 44px; }
+.app-shell.phone > main summary:not(.info-popover > summary) { min-height: 44px; }
 .app-shell.phone > main > header { display: flex; flex-wrap: nowrap; align-items: center; gap: 8px; }
 .app-shell.phone > main > header > div:nth-child(2) { flex: 1 1 0; min-width: 0; }
 .app-shell.phone > main > header h1 { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }

@@ -12,8 +12,8 @@ import { webDevice } from "./lib/web-device.svelte";
 import { startRemoteDesktop, type RemoteStatus } from "./lib/remote-server";
 import { setTransport } from "./lib/transport";
 import { beginBackupStartupReads } from "./lib/backup-startup-reads";
+import { followSystemPageTone, resetPageTone } from "./lib/page-tone";
 import { installNativeDropdowns } from "./lib/native-dropdown";
-import { sharedInstallPrompt } from "./lib/install-app";
 import { startupMark, timeStartupStep } from "./lib/startup-timing";
 import "./lib/old-safari";
 import "./lib/restore-focus"; // tracks pointer or keyboard from the first input (focus rings)
@@ -25,8 +25,6 @@ import "./phone-layout.css";
 import "./np-layout.css";
 import "./page-scroll.css";
 startupMark("main.start");
-// Chrome fires its install event early; hold it until the person opens Settings (browser mode only shows it).
-sharedInstallPrompt();
 const target = document.getElementById("app")!;
 
 function resetBurrataStorage(storage: Storage) {
@@ -56,6 +54,7 @@ async function startWeb(): Promise<boolean> {
     onVersion: (check) => {
       if (check.level === "error") {
         // The server and this page cannot work together: say so instead of failing call by call.
+        resetPageTone();
         target.replaceChildren(Object.assign(document.createElement("p"), { textContent: check.message, role: "alert" }));
       } else {
         console.warn(check.message);
@@ -71,6 +70,7 @@ async function startWeb(): Promise<boolean> {
     session = await fetchSession();
   } catch (failure) {
     if ((failure as { code?: string } | null)?.code === SHARING_CLOSED) {
+      resetPageTone();
       // The guest's access still stands: wait here and open the page once the host shares again.
       target.replaceChildren(Object.assign(document.createElement("p"), { textContent: SHARING_CLOSED_TEXT, role: "status", style: "padding: 16px" }));
       const again = () => void fetchSession().then(() => location.reload(), (next) => { if ((next as { code?: string } | null)?.code === SHARING_CLOSED) setTimeout(again, SHARING_RETRY_MS); else location.reload(); });
@@ -79,6 +79,7 @@ async function startWeb(): Promise<boolean> {
     }
     const message = document.createElement("p");
     message.setAttribute("role", "alert");
+    resetPageTone();
     message.textContent = "Could not check your browser session.";
     const retry = document.createElement("button");
     retry.textContent = "Retry";
@@ -88,6 +89,7 @@ async function startWeb(): Promise<boolean> {
   }
   if (!session || partyCodeFromHash(location.hash) || (location.hash === "#guest" && session.role === "owner")) {
     const { default: PairBrowser } = await import("./PairBrowser.svelte");
+    followSystemPageTone();
     mount(PairBrowser, {
       target,
       props: { existingSession: session, onPaired: () => location.reload() },
@@ -99,6 +101,7 @@ async function startWeb(): Promise<boolean> {
     http.setGuest(true);
     const { default: PartyGuest } = await import("./PartyGuest.svelte");
     startPageScroll();
+    followSystemPageTone();
     mount(PartyGuest, { target, props: { name: session.displayName ?? "" } });
     return false;
   }
@@ -167,6 +170,7 @@ async function startRemote(): Promise<"local" | "remote" | "blocked"> {
     return "remote";
   } catch (failure) {
     const { default: RemoteUnavailable } = await import("./RemoteUnavailable.svelte");
+    resetPageTone();
     mount(RemoteUnavailable, {
       target,
       props: { message: typeof failure === "string" ? failure : failure instanceof Error ? failure.message : "The server did not answer." },
@@ -193,6 +197,7 @@ async function start() {
     } catch {
       const message = document.createElement("p");
       message.setAttribute("role", "alert");
+      resetPageTone();
       message.textContent = "Could not verify Burrata’s startup state. Restart Burrata to retry.";
       target.replaceChildren(message);
       return;
@@ -222,6 +227,7 @@ function showStartupFailure(): void {
   // A failed lazy import or mount can leave the initially empty web root
   // blank. Never replace a root that already contains a running UI.
   if (target.childElementCount) return;
+  resetPageTone();
   const message = document.createElement("p");
   message.textContent = "Burrata could not finish opening. Please retry.";
   const retry = document.createElement("button");

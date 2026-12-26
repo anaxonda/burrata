@@ -9,6 +9,8 @@ export interface SoftCover {
   light: string;
   /** Face of the record with the cover label: dim, muted and blurred. */
   record: string;
+  /** Mean colour of the part of the backdrop that ends up at the bottom of the screen (the page behind it takes it, lib/page-tone.ts). */
+  floor: { dark: [number, number, number]; light: [number, number, number] };
 }
 
 export const SOFT_SIZE = 96;
@@ -52,6 +54,16 @@ export function toneAdjust(data: Uint8ClampedArray, saturate: number, brightness
 
 const cache = new Map<string, Promise<SoftCover | null>>();
 
+/** The strip of the (square, centred) backdrop that a portrait screen shows along its bottom edge. */
+export function floorColour(data: ArrayLike<number>, width: number, height: number): [number, number, number] {
+  const sum: [number, number, number] = [0, 0, 0];
+  let n = 0;
+  for (let y = Math.floor(height * 0.75); y < Math.ceil(height * 0.9); y++) for (let x = Math.floor(width * 0.3); x < Math.ceil(width * 0.7); x++, n++) {
+    for (let c = 0; c < 3; c++) sum[c] += data[(y * width + x) * 4 + c]!;
+  }
+  return sum.map(v => Math.round(v / n)) as [number, number, number];
+}
+
 /** `tiny` is the palette's small picture of the cover (a data URL). Null where no canvas is available. */
 export function loadSoftCover(tiny: string): Promise<SoftCover | null> {
   const hit = cache.get(tiny);
@@ -70,9 +82,10 @@ export function loadSoftCover(tiny: string): Promise<SoftCover | null> {
           const out = ctx.createImageData(SOFT_SIZE, SOFT_SIZE);
           out.data.set(toneAdjust(blurPixels(source.data, SOFT_SIZE, SOFT_SIZE, sigma), saturate, brightness));
           ctx.putImageData(out, 0, 0);
-          return canvas.toDataURL("image/png");
+          return { url: canvas.toDataURL("image/png"), floor: floorColour(out.data, SOFT_SIZE, SOFT_SIZE) };
         };
-        resolve({ dark: bake(BACKDROP_SIGMA, 1.2, 1), light: bake(BACKDROP_SIGMA, 1.05, 1.12), record: bake(RECORD_SIGMA, 0.6, 0.34) });
+        const dark = bake(BACKDROP_SIGMA, 1.2, 1), light = bake(BACKDROP_SIGMA, 1.05, 1.12);
+        resolve({ dark: dark.url, light: light.url, record: bake(RECORD_SIGMA, 0.6, 0.34).url, floor: { dark: dark.floor, light: light.floor } });
       } catch { resolve(null); }
     };
     img.onerror = () => resolve(null);
