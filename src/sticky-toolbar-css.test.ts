@@ -69,3 +69,14 @@ describe("main content focus frame", () => {
     expect(read("./App.svelte")).toContain('setAttribute("data-skipped"');
   });
 });
+
+describe("a filter bar whose toolbar does the sticking, or that does not stick at all", () => {
+  it("is never position: relative, which would move it down by the status bar height, over the count below it", () => {
+    expect(read("./page-scroll.css")).toMatch(/\.list-header:not\(\.compact, \.docked\)[^{]*\{ top: var\(--sai-top\); \}/);
+    for (const file of ["./ArtistPage.svelte", "./ArtistHistory.svelte", "./ListHeader.svelte", "./player.css", "./style.css", "./phone-layout.css", "./page-scroll.css"])
+      expect([...read(file).matchAll(/([^{}]*\.list-header\)?) *\{([^}]*)\}/g)].filter(rule => /position:\s*relative/.test(rule[2]!)).map(rule => rule[1]!.trim()), file).toEqual([]);
+  });
+  it("sticks below the status bar with its whole toolbar on artist, album and playlist pages", () => {
+    expect(read("./page-scroll.css")).toContain("html.page-scroll .app-shell.phone.phone > main [data-hero-row][data-hero-row] { top: var(--sai-top); }");
+  });
+});

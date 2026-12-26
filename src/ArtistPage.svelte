@@ -2856,7 +2856,8 @@ import { compareTrackText } from "./lib/track-sort";
     max-width:none;
     background:var(--panel,#17191c);
   }
-  .artist-list-controls > :global(.list-header) { position:relative; }
+  /* The toolbar around it sticks, or nothing does. Not `relative`: that would move the bar by the `top` that keeps sticky bars below the status bar. */
+  .artist-list-controls > :global(.list-header) { position:static; }
   /* The banner isolates its children, so lift the banner while its menu is open. */
   .artist-page > :global(.artist-heading:has(.artist-provider-menu[open])) { z-index:6; }
   .artist-page{overflow-anchor:none;display:flex;flex:1;flex-direction:column;gap:1rem;padding:1.25rem;color:var(--text,#eee);background:var(--panel,#17191c);border-radius:12px;min-width:0;min-height:0;height:100%;overflow:auto;overflow-x:hidden;container-name:artist-pane;container-type:inline-size}
