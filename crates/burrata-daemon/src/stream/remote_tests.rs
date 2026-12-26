@@ -2055,14 +2055,6 @@ async fn a_guests_safari_conversion_never_takes_the_hosts_slots() {
         })
         .unwrap();
     let saved = store.get_library_track(id).unwrap().unwrap();
-    let mut fake = plan(station(url.clone()));
-    fake.direct = None;
-    for public in ["false", "true"] {
-        daemon
-            .service
-            .stream
-            .remember_plan(&format!("{public}:{id}"), &saved, &fake);
-    }
     let app = router(
         daemon.service.clone(),
         device_authorizer(daemon.devices.clone()),
@@ -2095,14 +2087,30 @@ async fn a_guests_safari_conversion_never_takes_the_hosts_slots() {
         .clone()
         .try_acquire_many_owned(MAX_TRANSCODES as u32)
         .unwrap();
-    let response = reqwest::Client::new()
-        .get(format!("http://{address}/v1/stream/{id}?format=safari"))
-        .timeout(Duration::from_secs(15))
-        .bearer_auth(&guest)
-        .send()
-        .await
-        .unwrap();
-    assert_eq!(response.status(), StatusCode::OK);
+    // A station is converted as it plays, a song into one stored file.
+    for is_station in [true, false] {
+        let mut remote = station(url.clone());
+        if let Remote::Web { radio, .. } = &mut remote {
+            *radio = is_station;
+        }
+        let mut fake = plan(remote);
+        fake.duration = (!is_station).then_some(6.0);
+        for public in ["false", "true"] {
+            daemon
+                .service
+                .stream
+                .remember_plan(&format!("{public}:{id}"), &saved, &fake);
+        }
+        let response = reqwest::Client::new()
+            .get(format!("http://{address}/v1/stream/{id}?format=safari"))
+            .timeout(Duration::from_secs(15))
+            .bearer_auth(&guest)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::OK, "station: {is_station}");
+        response.bytes().await.unwrap();
+    }
     server.abort();
     upstream.abort();
     daemon.shutdown().await;
@@ -2140,7 +2148,7 @@ async fn a_guests_safari_conversion_stays_in_the_guests_disk_budget() {
         *radio = false;
     }
     let mut fake = plan(song);
-    fake.duration = Some(1.0);
+    fake.duration = Some(6.0);
     for public in ["false", "true"] {
         daemon
             .service
