@@ -2134,8 +2134,13 @@ async fn a_guests_safari_conversion_stays_in_the_guests_disk_budget() {
         })
         .unwrap();
     let saved = store.get_library_track(id).unwrap().unwrap();
-    let mut fake = plan(station(url.clone()));
-    fake.direct = None;
+    // A song of known length: a station is never kept as one converted file.
+    let mut song = station(url.clone());
+    if let Remote::Web { radio, .. } = &mut song {
+        *radio = false;
+    }
+    let mut fake = plan(song);
+    fake.duration = Some(1.0);
     for public in ["false", "true"] {
         daemon
             .service
