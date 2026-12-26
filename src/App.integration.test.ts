@@ -4052,6 +4052,11 @@ describe("saved recording navigation", () => {
     [...document.querySelectorAll<HTMLButtonElement>(".playlist-card")].find(button=>button.textContent?.includes("Liked Songs"))!.click();await settle();
     expect(document.querySelector("header.playlist-header .playlist-hero-name")?.textContent).toContain("Liked Songs");
     expect(document.querySelector("header.playlist-header .playlist-hero-cover")).not.toBeNull();
+    // No library sources to choose here, so no heading for them.
+    document.querySelector<HTMLButtonElement>('[aria-label="Filter"]')?.click();await settle();
+    const headings=[...document.querySelectorAll(".filter-panel h3")].map(node=>node.textContent);
+    expect(headings).toContain("Show");
+    expect(headings).not.toContain("Source");
   });
 
   it("plays and queues every saved playlist occurrence in stored order, independent of the visible filters", async () => {
