@@ -317,6 +317,43 @@ impl AcquisitionManager {
         self.inner.watch_notify.notify_one();
         Ok(())
     }
+    /// The request that queued a job, if a request did: `Some(None)` once that request has ended.
+    fn request_of(&self, job: &DownloadJob) -> Result<Option<Option<DownloadWatch>>, String> {
+        let Some(id) = job.track.provenance["soulseekDownloadWatchId"].as_str() else {
+            return Ok(None);
+        };
+        Ok(Some(
+            self.list_download_watches()?
+                .into_iter()
+                .find(|item| item.id == id && active(item)),
+        ))
+    }
+    /// Whether an interrupted job may go on after a restart. A request can lose its job when the server was not
+    /// reachable at an earlier start; what became of the request since then counts. The job of an ended request
+    /// ends too.
+    pub(crate) fn request_wants_job(&self, job: &DownloadJob) -> Result<bool, String> {
+        match self.request_of(job)? {
+            None => Ok(true),
+            Some(Some(item)) => {
+                Ok(item.state != "paused" && item.job_id.as_ref().is_none_or(|id| *id == job.id))
+            }
+            Some(None) => {
+                let mut job = job.clone();
+                job.state = "cancelled".into();
+                self.inner.store.save_job(&job)?;
+                Ok(false)
+            }
+        }
+    }
+    /// A job retried by hand after its request ended stands on its own.
+    pub(crate) fn detach_from_ended_request(&self, job: &mut DownloadJob) -> Result<(), String> {
+        if matches!(self.request_of(job)?, Some(None)) {
+            if let Some(provenance) = job.track.provenance.as_object_mut() {
+                provenance.remove("soulseekDownloadWatchId");
+            }
+        }
+        Ok(())
+    }
     /// A finished job is about to be removed from the Downloads list: settle the watch that queued it first,
     /// so a removed failed job sends its request back to searching instead of leaving it queued forever.
     pub async fn settle_watches_for_removed_job(&self, job: &DownloadJob) -> Result<(), String> {
@@ -831,6 +868,97 @@ mod tests {
         // Cancelling the request reaches the transfer.
         manager.control_download_watch(&id, "cancel").await.unwrap();
         assert!(*stopped.borrow());
+        manager.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn a_cancelled_request_does_not_come_back_when_its_old_job_is_resumed() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("watch.sqlite");
+        let settings = Settings {
+            music_directory: dir.path().display().to_string(),
+            soulseek_wait_for_source: true,
+            ..Default::default()
+        };
+        let open = || {
+            let store = Arc::new(crate::test_support::open_store(&path).unwrap());
+            let connections = Arc::new(ConnectionManager::new(store.clone()));
+            let mut enabled = connections.settings().unwrap();
+            enabled.slskd.enabled = true;
+            // Nothing listens there: the server cannot be reached.
+            enabled.slskd.base_url = "http://127.0.0.1:9".into();
+            connections
+                .update(crate::connections::ConnectionUpdate {
+                    settings: enabled,
+                    slskd_api_key: Some("fixture-key".into()),
+                    session_only: true,
+                    ..Default::default()
+                })
+                .unwrap();
+            let manager = AcquisitionManager::new_for_playback_test(store.clone(), connections);
+            (store, manager)
+        };
+        let (store, manager) = open();
+        let mut ids = Vec::new();
+        for name in ["cancelled", "waiting"] {
+            let mut track = Track {
+                id: format!("fixture:{name}"),
+                provider: "fixture".into(),
+                provider_id: name.into(),
+                title: name.into(),
+                artist: "Artist".into(),
+                ..Track::default()
+            };
+            let request = DownloadWatchRequest {
+                track: track.clone(),
+                output_profile: "source".into(),
+                requires_lossless: false,
+                playlist_context: None,
+            };
+            let id = manager
+                .queue_download_watch(request, &settings)
+                .await
+                .unwrap()
+                .id;
+            track.provenance = serde_json::json!({"soulseekDownloadWatchId":id});
+            let mut candidate = serde_json::to_value(Candidate::default()).unwrap();
+            candidate["provider"] = "slskd".into();
+            candidate["source"] = serde_json::json!({
+                "kind":"soulseek","username":"peer","filename":"song.flac","sizeBytes":1,"size_bytes":1});
+            let job: DownloadJob = serde_json::from_value(serde_json::json!({
+                "id":name,"state":"interrupted","progress":0.0,"createdAt":"",
+                "outputProfile":"source","track":track,"candidate":candidate
+            }))
+            .unwrap();
+            assert!(crate::acquisition::resumable_soulseek_job(&job));
+            store.save_job(&job).unwrap();
+            ids.push(id);
+        }
+        // The first restart could not reach the server; the requests went back to waiting without their jobs.
+        manager
+            .control_download_watch(&ids[0], "cancel")
+            .await
+            .unwrap();
+        manager.shutdown().await;
+        drop((manager, store));
+
+        let (store, manager) = open();
+        manager
+            .resume_interrupted_soulseek(settings.clone())
+            .await
+            .unwrap();
+        // The job of the cancelled request ends with it; the other one is tried and stays for the next start.
+        assert_eq!(store.get_job("cancelled").unwrap().state, "cancelled");
+        assert_eq!(store.get_job("waiting").unwrap().state, "interrupted");
+        // Retried by hand, the job no longer belongs to the request that ended.
+        for (name, detached) in [("cancelled", true), ("waiting", false)] {
+            let mut job = store.get_job(name).unwrap();
+            manager.detach_from_ended_request(&mut job).unwrap();
+            assert_eq!(
+                job.track.provenance["soulseekDownloadWatchId"].is_null(),
+                detached
+            );
+        }
         manager.shutdown().await;
     }
 
