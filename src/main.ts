@@ -139,7 +139,7 @@ async function startWeb(): Promise<boolean> {
     }).catch(() => { /* an older server has no such tool: the name stays */ });
   }
   // Audio plays in this browser; the queue is synced to the daemon (owner) or kept here (guest).
-  const [player] = await Promise.all([playerReady.then(({ installWebPlayer }) => installWebPlayer(http, { guest: session.role === "guest" })), learnTools]);
+  const [player] = await Promise.all([playerReady.then(({ installWebPlayer }) => installWebPlayer(http, { guest: session.role === "guest", onSaveError: (message) => { webDevice.error = message; } })), learnTools]);
   webDevice.attach(player, http, session.role === "guest");
   if ((globalThis as { __BURRATA_NATIVE_OUTPUT__?: boolean }).__BURRATA_NATIVE_OUTPUT__ === true) {
     const { installAndroidShare } = await import("./lib/android-share");

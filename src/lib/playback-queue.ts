@@ -264,6 +264,8 @@ export class PlaybackQueue {
 const STORAGE_KEY = "burrata.playback-queue.v1";
 
 /** Browser persistence is best-effort; private mode, quota, or disabled storage are harmless. */
+export const QUEUE_SAVE_ERROR = "Your playback queue couldn't be saved. You can continue listening, but changes may be lost after restarting Burrata.";
+
 export function savePlaybackQueue(queue: PlaybackQueue, storage?: Storage): boolean {
   try {
     const target = storage ?? (typeof localStorage === "undefined" ? undefined : localStorage);
