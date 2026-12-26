@@ -788,7 +788,91 @@ fn generated_import_is_unchanged(
         .eq(current_tracks.iter().map(|track| &track.id))
 }
 
-/// Recreate a deliberately deleted mirror from its current database contents and resume sync.
+/// Refuse to go on when one of these mirrors' files was edited or cannot be read. A missing file is fine.
+fn refuse_edited_files<'a>(
+    state: &SyncState,
+    keys: impl IntoIterator<Item = &'a String>,
+) -> Result<()> {
+    for key in keys {
+        let Some(path) = state.mirror_paths.get(key).map(Path::new) else {
+            continue;
+        };
+        let known = state
+            .mirror_hashes
+            .get(key)
+            .cloned()
+            .into_iter()
+            .collect::<Vec<_>>();
+        let changed = match file_at(path) {
+            FileAtPath::Missing => false,
+            FileAtPath::Text(text) => !known.contains(&digest(text.as_bytes())),
+            FileAtPath::Unreadable(_) => true,
+        };
+        if changed {
+            return Err(format!(
+                "{}: contains external edits; review or move it before restoring the mirror",
+                path.display()
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// Write the file of one section again after it was deleted or moved away.
+fn resume_section_mirror(
+    store: &Store,
+    state: &mut SyncState,
+    dir: &Path,
+    key: &str,
+    owner: &str,
+) -> Result<String> {
+    refuse_edited_files(state, [&key.to_owned()])?;
+    let (name, tracks) = if owner == "favorites" {
+        (
+            "Liked Songs".to_owned(),
+            store.list_tracks("favorites", None)?,
+        )
+    } else {
+        let collection = store
+            .list_collections()?
+            .into_iter()
+            .find(|item| item.id == owner)
+            .ok_or("Collection not found")?;
+        (
+            collection.name,
+            store.list_tracks("collection", Some(owner))?,
+        )
+    };
+    if state
+        .mirror_paths
+        .get(key)
+        .is_some_and(|path| matches!(file_at(Path::new(path)), FileAtPath::Missing))
+    {
+        state.mirror_paths.remove(key);
+        state.mirror_hashes.remove(key);
+    }
+    let playlist_dir = dir.join(mirror_relative_directory(store, state, owner, &tracks)?);
+    let mut warnings = Vec::new();
+    write_section_mirrors(
+        store,
+        state,
+        owner,
+        &name,
+        &tracks,
+        &playlist_dir,
+        dir,
+        &mut warnings,
+    )?;
+    persist_state(store, state)?;
+    match state.mirror_paths.get(key) {
+        Some(path) if !state.preserve_mirrors.contains(key) => Ok(path.clone()),
+        _ if warnings.is_empty() => Err("This section no longer exists".into()),
+        _ => Err(warnings.join("; ")),
+    }
+}
+
+/// Recreate a deliberately deleted mirror from its current database contents and resume sync. `id` is a playlist,
+/// `favorites`, or the `section:<playlist>:<section>` key a paused section is reported with.
 pub fn resume_playlist_mirror(store: &Store, settings: &Settings, id: &str) -> Result<String> {
     require_playlist_mirroring_enabled(settings)?;
     let _library_write = store.try_library_write()?;
@@ -800,6 +884,16 @@ pub fn resume_playlist_mirror(store: &Store, settings: &Settings, id: &str) -> R
     if state.writes_paused {
         return Err(restored_pause_message().into());
     }
+    if let Some((owner, _)) = parse_section_mirror_key(id) {
+        return resume_section_mirror(store, &mut state, &dir, id, owner);
+    }
+    let section_keys = state
+        .mirror_paths
+        .keys()
+        .filter(|key| key.starts_with(&format!("section:{id}:")))
+        .cloned()
+        .collect::<Vec<_>>();
+    refuse_edited_files(&state, &section_keys)?;
     let (path, name, tracks) = if id == "favorites" {
         let tracks = store.list_tracks("favorites", None)?;
         let relative_dir = mirror_relative_directory(store, &state, id, &tracks)?;
@@ -858,12 +952,6 @@ pub fn resume_playlist_mirror(store: &Store, settings: &Settings, id: &str) -> R
         }
     }
     atomic_write(&path, body.as_bytes())?;
-    let section_keys = state
-        .mirror_paths
-        .keys()
-        .filter(|key| key.starts_with(&format!("section:{id}:")))
-        .cloned()
-        .collect::<Vec<_>>();
     for key in section_keys {
         if let Some(section_path) = state.mirror_paths.get(&key).map(PathBuf::from) {
             if let Ok(contents) = fs::read_to_string(&section_path) {
@@ -1033,7 +1121,7 @@ pub fn migrate_playlist_mirror_v1(
     Ok(path.to_string_lossy().into_owned())
 }
 
-/// Explicitly recreate the one-way history mirror after a deletion or edit pause.
+/// Explicitly recreate the one-way history mirror after its file was deleted or moved away.
 pub fn resume_history_mirror(
     store: &Store,
     history: &crate::playback_history::PlaybackHistory,
@@ -1056,6 +1144,7 @@ pub fn resume_history_mirror(
         .filter(|key| *key == "history" || key.starts_with("history:"))
         .cloned()
         .collect::<Vec<_>>();
+    refuse_edited_files(&state, &old_keys)?;
     for key in old_keys {
         if let Some(path) = state.mirror_paths.get(&key).map(PathBuf::from) {
             if let Ok(contents) = fs::read_to_string(&path) {
@@ -1078,6 +1167,7 @@ pub fn resume_history_mirror(
     state.preserve_mirrors.remove("history");
     let mut warnings = Vec::new();
     write_history_mirror(store, history, &dir, &mut state, &mut warnings)?;
+    persist_state(store, &state)?;
     let path = state
         .mirror_paths
         .get("history")
@@ -1090,7 +1180,6 @@ pub fn resume_history_mirror(
         })
         .cloned()
         .ok_or_else(|| warnings.join("; ").trim().to_owned())?;
-    persist_state(store, &state)?;
     Ok(path)
 }
 
@@ -4962,8 +5051,18 @@ fn keep_file(
 ) {
     state.paused_mirrors.insert(key.to_owned());
     state.preserve_mirrors.insert(key.to_owned());
+    // Moving away a file Burrata wrote looks like deleting it, which waits for an explicit restore.
+    let next = if state
+        .mirror_paths
+        .get(key)
+        .is_some_and(|bound| Path::new(bound) == path)
+    {
+        "then choose Restore M3U"
+    } else {
+        "then sync again"
+    };
     warnings.push(format!(
-        "{}: {reason}; the file and playlist were kept for review. Move or rename the file to have it written again",
+        "{}: {reason}; the file and playlist were kept for review. To have it written again, move or rename the file, {next}",
         path.display()
     ));
 }
@@ -7622,6 +7721,41 @@ mod tests {
         sync_incremental(store, settings, None, true).unwrap()
     }
 
+    /// Give a playlist one section that holds all of its songs.
+    fn add_section(store: &Store, id: &str) -> String {
+        let section = uuid::Uuid::new_v4().to_string();
+        let hierarchy = crate::playlist_hierarchy::PlaylistHierarchy {
+            schema_version: 1,
+            folders: Vec::new(),
+            playlists: vec![crate::playlist_hierarchy::PlaylistPlacement {
+                collection_id: id.to_owned(),
+                sections: vec![crate::playlist_hierarchy::PlaylistSection {
+                    id: section.clone(),
+                    name: "Warm up".into(),
+                    position: 0,
+                }],
+                occurrences: store
+                    .list_playlist_occurrences(id)
+                    .unwrap()
+                    .iter()
+                    .map(|entry| crate::playlist_hierarchy::OccurrenceMetadata {
+                        id: entry.occurrence_id.clone(),
+                        section_id: Some(section.clone()),
+                        ..Default::default()
+                    })
+                    .collect(),
+                ..Default::default()
+            }],
+        };
+        store
+            .set_json_preference(
+                "playlistHierarchy.v1",
+                &serde_json::to_value(hierarchy).unwrap(),
+            )
+            .unwrap();
+        section
+    }
+
     /// Put `id` into a new folder of the playlist hierarchy, keeping its sections.
     fn move_to_folder(store: &Store, id: &str, name: &str) {
         let mut hierarchy = crate::playlist_hierarchy::load(store).unwrap();
@@ -7767,6 +7901,235 @@ mod tests {
         assert!(force_sync(&store, &settings).warnings.is_empty());
     }
 
+    /// Take the entries for which `drop` holds out of a playlist file, as a person does in an editor.
+    fn edit_file(
+        file: &Path,
+        drop: impl Fn(usize, &crate::portable_playlist::PortableEntry) -> bool,
+    ) {
+        let mut edited =
+            crate::portable_playlist::parse(&fs::read_to_string(file).unwrap()).unwrap();
+        let mut index = 0;
+        edited.entries.retain(|entry| {
+            index += 1;
+            !drop(index - 1, entry)
+        });
+        for entry in &mut edited.entries {
+            // The serializer writes only approved links; an editor leaves the lines as they are.
+            entry.resolved_resource = entry
+                .resource
+                .clone()
+                .filter(|link| link.starts_with("https://"));
+        }
+        let text = crate::portable_playlist::serialize(
+            &edited,
+            &crate::portable_playlist::PlaylistExportOptions {
+                purpose: crate::portable_playlist::PlaylistPurpose::LocalMirror,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        fs::write(file, text).unwrap();
+    }
+
+    #[test]
+    fn removing_one_of_two_songs_with_the_same_name_removes_that_one() {
+        type Mark = fn(&mut Track, usize);
+        let isrc: Mark = |track, n| track.isrc = Some(format!("USABC240000{n}"));
+        let reference: Mark = |track, n| {
+            track.provider_id = format!("4uLU6hMCjMI75M1A2tKUQ{n}");
+            track.id = format!("spotify:{}", track.provider_id);
+            track.source_url = format!("https://open.spotify.com/track/{}", track.provider_id);
+        };
+        let link: Mark = |track, n| {
+            track.provenance =
+                serde_json::json!({"candidateUrl":format!("https://example.invalid/{n}")});
+        };
+        let nothing: Mark = |_, _| {};
+        for (mark, known) in [
+            (isrc, true),
+            (reference, true),
+            (link, true),
+            (nothing, false),
+        ] {
+            for dropped in [0, 1] {
+                let (_dir, store, settings, playlists, _) = liked_fixture();
+                let twins = [1, 2].map(|number| {
+                    let mut track = streamed(number + 10);
+                    track.title = "Same name".into();
+                    mark(&mut track, number);
+                    track
+                });
+                let playlist = store.create_collection("Set").unwrap();
+                store
+                    .replace_playlist_entries(&playlist.id, &twins)
+                    .unwrap();
+                for twin in &twins {
+                    store.set_favorite(twin, true).unwrap();
+                }
+                force_sync(&store, &settings);
+                let set = PathBuf::from(&read_state(&store).unwrap().mirror_paths[&playlist.id]);
+                let liked = playlists.join("Liked Songs.m3u8");
+                let order = |view, id| {
+                    store
+                        .list_tracks(view, id)
+                        .unwrap()
+                        .into_iter()
+                        .filter(|track| track.title == "Same name")
+                        .map(|track| track.id)
+                        .collect::<Vec<_>>()
+                };
+                let before = [
+                    order("collection", Some(playlist.id.as_str())),
+                    order("favorites", None),
+                ];
+                assert!(before.iter().all(|ids| ids.len() == 2));
+
+                // Another edit beside them changes neither.
+                edit_file(&liked, |_, entry| entry.track.title == "Song 1");
+                let status = force_sync(&store, &settings);
+                assert!(status.warnings.is_empty(), "{:?}", status.warnings);
+                assert_eq!(order("favorites", None), before[1]);
+                assert_eq!(song_ids(&store, "favorites", None).len(), 4);
+
+                edit_file(&set, |index, _| index == dropped);
+                let seen = std::cell::Cell::new(0);
+                edit_file(&liked, |_, entry| {
+                    entry.track.title == "Same name" && seen.replace(seen.get() + 1) == dropped
+                });
+                let edited = [fs::read(&set).unwrap(), fs::read(&liked).unwrap()];
+                let status = force_sync(&store, &settings);
+                let after = [
+                    order("collection", Some(playlist.id.as_str())),
+                    order("favorites", None),
+                ];
+                if known {
+                    assert!(
+                        status.warnings.is_empty(),
+                        "{:?} {:?}",
+                        twins[0].id,
+                        status.warnings
+                    );
+                    for (before, after) in before.iter().zip(&after) {
+                        assert_eq!(after, &[before[1 - dropped].clone()]);
+                    }
+                } else {
+                    // Nothing in the file tells them apart: the edit waits for review.
+                    assert_eq!(after, before);
+                    assert_eq!(edited, [fs::read(&set).unwrap(), fs::read(&liked).unwrap()]);
+                    assert_eq!(status.paused_mirrors.len(), 2, "{:?}", status.warnings);
+                    assert!(status
+                        .warnings
+                        .iter()
+                        .all(|warning| warning.contains("could be more than one song")));
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn plain_files_tell_songs_apart_by_link_or_wait_for_review() {
+        let (dir, store, _, _, _) = liked_fixture();
+        let twin = |number: usize, link: Option<&str>| {
+            let mut track = streamed(number);
+            track.title = "Same name".into();
+            if let Some(link) = link {
+                track.provenance = serde_json::json!({"candidateUrl":link});
+            }
+            track
+        };
+        let resolve = |current: &[Track], kept: &[Track]| {
+            resolve_mirror_edit(
+                &store,
+                &render_named_m3u("Set", kept, ""),
+                dir.path(),
+                current,
+            )
+            .map(|(tracks, _, _)| tracks.into_iter().map(|track| track.id).collect::<Vec<_>>())
+        };
+        let linked = [
+            twin(11, Some("https://youtu.be/aaaaaaaaaaa")),
+            twin(12, Some("https://youtu.be/bbbbbbbbbbb")),
+        ];
+        assert_eq!(resolve(&linked, &linked[1..]).unwrap(), ["spotify:song-12"]);
+        assert_eq!(resolve(&linked, &linked[..1]).unwrap(), ["spotify:song-11"]);
+        let alike = [twin(11, None), twin(12, None)];
+        assert!(resolve(&alike, &alike[1..]).is_err());
+        assert_eq!(resolve(&alike, &alike).unwrap().len(), 2);
+    }
+
+    #[test]
+    fn a_conflicted_file_moved_away_is_written_again_the_way_the_warning_says() {
+        // Not Burrata's: moving it is enough.
+        let (_dir, store, settings, playlists, _) = liked_fixture();
+        let liked = playlists.join("Liked Songs.m3u8");
+        fs::write(&liked, "mine").unwrap();
+        let warnings = force_sync(&store, &settings).warnings;
+        assert!(
+            warnings
+                .iter()
+                .any(|warning| warning.ends_with("then sync again")),
+            "{warnings:?}"
+        );
+        fs::rename(&liked, playlists.join("mine.txt")).unwrap();
+        assert!(force_sync(&store, &settings).warnings.is_empty());
+        assert!(liked.is_file());
+
+        // Burrata's own, changed: it is restored by hand, a section by its own key.
+        let playlist = store.create_collection("Set").unwrap();
+        store
+            .append_playlist_entries(&playlist.id, &[streamed(1), streamed(2)])
+            .unwrap();
+        let section = add_section(&store, &playlist.id);
+        force_sync(&store, &settings);
+        let key = section_mirror_key(&playlist.id, &section);
+        let paths = read_state(&store).unwrap().mirror_paths;
+        for id in ["favorites", playlist.id.as_str(), key.as_str()] {
+            let file = Path::new(&paths[id]);
+            fs::write(file, b"caf\xe9").unwrap();
+            let status = force_sync(&store, &settings);
+            assert!(status.paused_mirrors.iter().any(|paused| paused == id));
+            assert!(status
+                .warnings
+                .iter()
+                .any(|warning| warning.ends_with("then choose Restore M3U")));
+            // Restoring the playlist does not remove an edited section file either.
+            for restore in [id, playlist.id.as_str()] {
+                if restore != id && id != key {
+                    continue;
+                }
+                assert!(resume_playlist_mirror(&store, &settings, restore).is_err());
+                assert_eq!(fs::read(file).unwrap(), b"caf\xe9");
+            }
+            fs::rename(file, file.with_extension("bak")).unwrap();
+            assert!(!force_sync(&store, &settings).warnings.is_empty());
+            assert!(!file.exists());
+            resume_playlist_mirror(&store, &settings, id).unwrap();
+            assert!(fs::read_to_string(file).unwrap().contains("Song 2"));
+            assert!(force_sync(&store, &settings).warnings.is_empty());
+        }
+    }
+
+    #[test]
+    fn restoring_the_history_refuses_an_edited_file_and_writes_a_moved_one() {
+        let temp = tempfile::tempdir().unwrap();
+        let (store, history, settings, path, body) = history_mirror_fixture(temp.path());
+        store.save_settings(&settings).unwrap();
+        force_sync_playlists_with_history(&store, &settings, &history).unwrap();
+        assert_eq!(fs::read_to_string(&path).unwrap(), body);
+        for edited in [&b"#EXTM3U\n# my note\n"[..], b"caf\xe9"] {
+            fs::write(&path, edited).unwrap();
+            let status = force_sync_playlists_with_history(&store, &settings, &history).unwrap();
+            assert!(status.paused_mirrors.contains(&"history".to_owned()));
+            assert!(resume_history_mirror(&store, &history, &settings)
+                .unwrap_err()
+                .contains("external edits"));
+            assert_eq!(fs::read(&path).unwrap(), edited);
+        }
+        fs::rename(&path, path.with_extension("bak")).unwrap();
+        resume_history_mirror(&store, &history, &settings).unwrap();
+        assert_eq!(fs::read_to_string(&path).unwrap(), body);
+    }
+
     #[test]
     fn a_playlist_file_burrata_did_not_write_is_not_taken_over() {
         let (_dir, store, settings, playlists, songs) = liked_fixture();
@@ -7820,36 +8183,7 @@ mod tests {
         let (_dir, store, settings, playlists, songs) = liked_fixture();
         let playlist = store.create_collection("Set").unwrap();
         store.append_playlist_entries(&playlist.id, &songs).unwrap();
-        let section = uuid::Uuid::new_v4().to_string();
-        let hierarchy = crate::playlist_hierarchy::PlaylistHierarchy {
-            schema_version: 1,
-            folders: Vec::new(),
-            playlists: vec![crate::playlist_hierarchy::PlaylistPlacement {
-                collection_id: playlist.id.clone(),
-                sections: vec![crate::playlist_hierarchy::PlaylistSection {
-                    id: section.clone(),
-                    name: "Warm up".into(),
-                    position: 0,
-                }],
-                occurrences: store
-                    .list_playlist_occurrences(&playlist.id)
-                    .unwrap()
-                    .iter()
-                    .map(|entry| crate::playlist_hierarchy::OccurrenceMetadata {
-                        id: entry.occurrence_id.clone(),
-                        section_id: Some(section.clone()),
-                        ..Default::default()
-                    })
-                    .collect(),
-                ..Default::default()
-            }],
-        };
-        store
-            .set_json_preference(
-                "playlistHierarchy.v1",
-                &serde_json::to_value(hierarchy).unwrap(),
-            )
-            .unwrap();
+        let section = add_section(&store, &playlist.id);
         force_sync(&store, &settings);
         let key = section_mirror_key(&playlist.id, &section);
         let old = PathBuf::from(&read_state(&store).unwrap().mirror_paths[&key]);
