@@ -72,6 +72,8 @@ html.page-scroll .app-shell.phone > main .directory-browser > :is(.list-header, 
 html.page-scroll .app-shell.phone > main:has(> .history-page) { overflow-x: clip; overflow-y: visible; }
 
 /* ---- Sticky bars stop below the status bar ---------------------------------------------------------------------- */
+/* A YouTube channel has no bar of its own to pin: its page header, with Back, stays. */
+html.page-scroll .app-shell.phone > main:has(.remote-channel-videos) > header { position: sticky; top: var(--sai-top); z-index: 6; background: var(--base); }
 html.page-scroll .app-shell.phone > main :is(.sticky-bar, .sticky-toolbar) { top: calc(var(--sai-top) - var(--sticky-bleed, 0px)); }
 html.page-scroll .app-shell.phone > main .search-content .results-text-filter.sticky-toolbar { top: calc(var(--sai-top) + var(--search-form-height, 0px)); }
 

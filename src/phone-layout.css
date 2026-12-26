@@ -419,6 +419,8 @@ html.page-scroll .app-shell.phone.tabs-away > main :is(.playlist-selection-actio
 
 /* ---- Search: one box at the top, a Filters sheet, recent searches as chips ----------------- */
 :is(.app-shell, .party-guest).phone .search-panel { padding: 0; gap: 0; }
+/* "Your local copies" has no card around it: its heading takes the rows' side padding. */
+.app-shell.phone .local-copies > h3 { padding-inline: 12px; }
 :is(.app-shell, .party-guest).phone .search-content > .search-form {
   display: flex; flex-wrap: wrap; align-items: center; box-sizing: border-box;
   gap: 4px; padding: 4px 12px;
@@ -1189,6 +1191,9 @@ html:has(.app-shell.phone) { -webkit-text-size-adjust: 100%; text-size-adjust: 1
 .app-shell.phone .phone-playlist-intro .playlist-scroll-header { padding: 8px 12px; gap: 10px; }
 .app-shell.phone .phone-playlist-intro .playlist-hero-cover { flex-basis: 88px; width: 88px; height: 88px; }
 .app-shell.phone .phone-playlist-intro .playlist-hero-name { font-size: 18px; line-height: 1.2; margin: 0; }
+/* A very long provider title is clamped, so that tracks show on the first screen. */
+.app-shell.phone .remote-detail-header.playlist-header h2 { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 3; line-clamp: 3; overflow: hidden; }
+.app-shell.phone.phone-small .remote-detail-header.playlist-header h2 { -webkit-line-clamp: 2; line-clamp: 2; }
 .app-shell.phone .playlist-scroll-header:has(> .note-card) { flex-wrap: wrap; }
 .app-shell.phone .playlist-scroll-header > .note-card { flex-basis: 100%; margin: 0; }
 .app-shell.phone .phone-playlist-intro .playlist-summary { margin: 0; font-size: 12px; }
