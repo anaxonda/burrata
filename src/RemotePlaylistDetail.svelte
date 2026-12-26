@@ -355,7 +355,7 @@
       <div class="playlist-hero-cover" aria-hidden="true"><PlaylistArtwork coverUrl={playlistCoverUrl} urls={playlistArtworkUrls} fallback="♫" /></div>
       <div class="playlist-title-copy">
         <span class="playlist-kind">{provider === "spotify" ? "Spotify playlist" : "YouTube playlist"}</span>
-        <h2 id="remote-playlist-detail-title">{page?.title || "Remote playlist"}</h2>
+        <h2 id="remote-playlist-detail-title" title={page?.title || undefined}>{page?.title || "Remote playlist"}</h2>
         {#if ownerUrl()}<p class="playlist-creator">By <button class="creator-profile-link remote-detail-owner" aria-label={provider === "spotify" && onBrowseOwner ? `Browse ${page?.ownerName || "creator"} playlists` : `Open ${page?.ownerName || "creator"} profile in browser`} title={provider === "spotify" && onBrowseOwner ? `Browse ${page?.ownerName || "creator"} playlists` : `Open ${page?.ownerName || "creator"} profile in browser`} onclick={openOwner}>{page?.ownerName || "Open creator profile"}</button></p>{:else if page?.ownerName}<p class="playlist-creator">By {page.ownerName}</p>{/if}
         <p class="playlist-summary">{loadedScopeLabel}{page?.visibility ? ` · ${page.visibility}` : ""}{page?.complete === false ? " · Snapshot incomplete" : page && page.complete !== true ? " · Completeness unknown" : ""}</p>
       </div>
