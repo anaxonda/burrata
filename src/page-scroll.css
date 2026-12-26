@@ -97,6 +97,6 @@ html.page-scroll .party-guest:not([data-tab="now"]) .bottom {
 @media (max-height: 500px) {
   html.page-scroll .party-guest:not([data-tab="now"]) .bottom { max-width: 56rem; }
 }
-/* Long lists swap their rows themselves: the browser's scroll anchoring would run away on a fast jump.
-   Only there: elsewhere it keeps the row being read in place while results arrive above it. */
-html.page-scroll .track-list-viewport.virtualized { overflow-anchor: none; }
+/* Long lists swap their rows themselves: the browser's scroll anchoring would run away on a fast jump, also when it
+   holds on to something below the list. Search keeps it: results arrive above the row being read. */
+html.page-scroll:has(.track-list-viewport.virtualized):not(:has(.search-panel)) { overflow-anchor: none; }
