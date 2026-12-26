@@ -221,7 +221,7 @@ impl PortableTrack {
                 .and_then(Value::as_u64)
                 .and_then(|value| u8::try_from(value).ok())
                 .filter(|value| *value <= 5),
-            catalog_references: public_catalog_references(track),
+            catalog_references: known_catalog_references(track),
             bpm,
             key,
             tags: track
@@ -1333,6 +1333,31 @@ fn history_value(
     serde_json::json!({"occurrenceId":occurrence_id, "playedAt":played_at})
 }
 
+/// The references of a track by its page and, for one that came from a playlist file, those the file gave it.
+fn known_catalog_references(track: &Track) -> Vec<CatalogReference> {
+    let mut references = public_catalog_references(track);
+    if track.provider == "import" {
+        let own = references.len();
+        let saved = track.provenance["catalogReferences"].as_array();
+        for value in saved.into_iter().flatten().take(32) {
+            let Ok(mut reference) = serde_json::from_value::<CatalogReference>(value.clone())
+            else {
+                continue;
+            };
+            reference.extensions.clear();
+            if public_reference(&reference)
+                && !references[..own]
+                    .iter()
+                    .any(|known| known.namespace == reference.namespace)
+            {
+                references.push(reference);
+            }
+        }
+        references.truncate(32);
+    }
+    references
+}
+
 fn public_catalog_references(track: &Track) -> Vec<CatalogReference> {
     let Some(url) = public_page_url(&track.source_url) else {
         return Vec::new();
@@ -1603,6 +1628,15 @@ fn safe_resource_line(value: &str) -> bool {
     !value.is_empty()
         && value.len() <= 16 * 1024
         && !value.chars().any(|character| character.is_control())
+}
+
+/// Whether a line of a playlist file is one of Burrata's own placeholders. They number the songs of one file and
+/// say nothing outside of it, so they must never be stored or looked up as an address.
+pub fn is_placeholder_link(value: &str) -> bool {
+    value
+        .trim()
+        .get(.."burrata://".len())
+        .is_some_and(|scheme| scheme.eq_ignore_ascii_case("burrata://"))
 }
 
 fn identity_placeholder(value: &str) -> Option<&str> {

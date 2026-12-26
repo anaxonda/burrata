@@ -408,6 +408,7 @@ pub fn preview_playlist_tracks(
     let mut tracks = Vec::new();
     let mut unmatched = 0;
     let mut metadata_only = 0;
+    let mut names = NewNames::default();
     let base = canonical_file
         .parent()
         .ok_or("Playlist has no parent directory")?;
@@ -419,7 +420,8 @@ pub fn preview_playlist_tracks(
             tracks.push(track.clone());
         } else {
             unmatched += 1;
-            if let Some(mut track) = if is_uri_entry(entry) && !is_extinf {
+            let is_uri_entry = is_uri_entry(entry) && !is_placeholder_link(entry);
+            if let Some(mut track) = if is_uri_entry && !is_extinf {
                 // URL identity is stable on the exact source URL. Playlist comments
                 // supply display metadata without changing that identity.
                 unverified_url_track(entry).map(|mut url_track| {
@@ -433,7 +435,7 @@ pub fn preview_playlist_tracks(
                     .or_else(|| filename_track(entry))
                     .or_else(|| unverified_url_track(entry))
             } {
-                if is_uri_entry(entry) {
+                if is_uri_entry {
                     track.source_url = entry.to_owned();
                     track.provenance["playlistEntry"] = serde_json::json!(entry);
                     attach_playlist_audio_candidate(&mut track, entry);
@@ -443,7 +445,7 @@ pub fn preview_playlist_tracks(
                     track.provenance["identity"] =
                         serde_json::json!("unverified filename metadata");
                 }
-                tracks.push(track);
+                tracks.push(names.imported(store, track)?);
                 metadata_only += 1;
             }
         }
@@ -471,6 +473,7 @@ fn preview_portable_playlist_tracks(
         .parent()
         .ok_or("Playlist has no parent directory")?;
     let rich = !playlist.id.is_empty();
+    let mut names = NewNames::default();
     let mut tracks = Vec::with_capacity(playlist.entries.len());
     let mut unmatched = 0;
     let mut metadata_only = 0;
@@ -493,7 +496,7 @@ fn preview_portable_playlist_tracks(
         unmatched += 1;
         let mut track = entry.track.to_track();
         if let Some(location) = location {
-            if is_uri_entry(location) && !location.starts_with("burrata://track/") && !rich {
+            if is_uri_entry(location) && !is_placeholder_link(location) && !rich {
                 track.source_url = location.to_owned();
                 track.provenance["playlistEntry"] = serde_json::json!(location);
                 attach_playlist_audio_candidate(&mut track, location);
@@ -503,7 +506,7 @@ fn preview_portable_playlist_tracks(
         }
         track.provenance["importFormat"] =
             serde_json::json!(if rich { "burrata-m3u-v1" } else { "m3u" });
-        tracks.push(track);
+        tracks.push(names.imported(store, track)?);
         metadata_only += 1;
     }
     Ok((tracks, unmatched, metadata_only))
@@ -915,6 +918,8 @@ fn filename_track(entry: &str) -> Option<Track> {
         .next()
 }
 
+use crate::playlist_sync::NewNames;
+use burrata_core::portable_playlist::is_placeholder_link;
 pub(crate) use burrata_providers::playlist_audio_candidate::attach_playlist_audio_candidate;
 use burrata_providers::playlist_audio_candidate::is_uri_entry;
 pub(crate) use burrata_providers::playlist_audio_candidate::unverified_url_track;
@@ -1463,6 +1468,68 @@ mod tests {
         assert_eq!(archive_copy.title, "Drive");
         assert_eq!(store.list_deleted_collections().unwrap()[0].track_count, 1);
         assert_eq!(store.list_collections().unwrap()[0].track_count, 2);
+    }
+
+    #[test]
+    fn placeholders_are_never_imported_as_addresses() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("playlists");
+        fs::create_dir_all(&root).unwrap();
+        let store = crate::storage_open::open_store(&dir.path().join("db.sqlite")).unwrap();
+        for (name, text) in [
+            ("One", "#EXTINF:201,Artist - One\nburrata://track/t1\n"),
+            ("Two", "# Artist - Two\nburrata://track/t1\n"),
+            (
+                "Three",
+                "# Artist - Three\nBurrata://track/t1\nburrata://track/t2\n",
+            ),
+        ] {
+            let file = root.join(format!("{name}.m3u"));
+            fs::write(&file, format!("#EXTM3U\n{text}")).unwrap();
+            let imported =
+                import_local_playlist(&settings(&root), &store, &file.to_string_lossy()).unwrap();
+            let tracks = store
+                .list_tracks("collection", Some(&imported.collection.id))
+                .unwrap();
+            assert_eq!(tracks.len(), 1, "{name}");
+            assert_eq!(tracks[0].title, name);
+            assert_eq!(tracks[0].source_url, "");
+        }
+    }
+
+    #[test]
+    fn imported_songs_of_one_name_and_different_identifiers_stay_apart() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("playlists");
+        fs::create_dir_all(&root).unwrap();
+        let store = crate::storage_open::open_store(&dir.path().join("db.sqlite")).unwrap();
+        let mut found = Vec::new();
+        for number in [1, 2, 1] {
+            let track = Track {
+                id: format!("spotify:4uLU6hMCjMI75M1A2tKUQ{number}"),
+                provider: "spotify".into(),
+                provider_id: format!("4uLU6hMCjMI75M1A2tKUQ{number}"),
+                source_url: format!("https://open.spotify.com/track/4uLU6hMCjMI75M1A2tKUQ{number}"),
+                artist: "Artist".into(),
+                title: "Same".into(),
+                ..Track::default()
+            };
+            let mut playlist =
+                crate::portable_playlist::PlaylistInput::from_tracks("Set", &[track]);
+            playlist.id = "p1".into();
+            let text = crate::portable_playlist::serialize(&playlist, &Default::default()).unwrap();
+            let file = root.join(format!("{}.m3u8", found.len()));
+            fs::write(&file, text).unwrap();
+            let imported =
+                import_local_playlist(&settings(&root), &store, &file.to_string_lossy()).unwrap();
+            let tracks = store
+                .list_tracks("collection", Some(&imported.collection.id))
+                .unwrap();
+            assert_eq!(tracks.len(), 1);
+            found.push(tracks[0].id.clone());
+        }
+        assert_ne!(found[0], found[1]);
+        assert_eq!(found[0], found[2]);
     }
 
     #[test]
