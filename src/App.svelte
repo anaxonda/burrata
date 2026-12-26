@@ -14670,7 +14670,6 @@ import { radioMarking } from "./lib/radio-marking.svelte";
             <small class="player-track-artist">{playerArtistLine.text}</small>
           </span>
         </button>
-        {@render playButton()}
       {:else if phoneNowPlaying}
         <div class="player-track-copy">
           <strong class="player-track-title">{playerDisplayText.title}</strong>
@@ -14720,7 +14719,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
         {#if barShows("shuffle")}<button class="icon-button transport-mode" title={shuffleEnabled ? "Shuffle: on. Turn off shuffle." : "Shuffle: off. Turn on shuffle."} aria-label="Shuffle" aria-pressed={shuffleEnabled} onclick={toggleShuffle}><TransportIcon name="shuffle" /></button>{/if}
         {#if barShows("autoplayRadio")}<button class="icon-button transport-mode" aria-label="Autoplay radio after queue" title={autoQueueRadio ? "Autoplay radio: on. Turn off related tracks after the queue." : "Autoplay radio: off. Turn on related tracks after the queue."} aria-pressed={autoQueueRadio} onclick={()=>autoQueueRadio=!autoQueueRadio}>∞ Radio</button>{/if}
         {#if barShows("previous")}<button class="icon-button" title="Previous recording" aria-label="Previous recording" onclick={() => { void advanceQueue(-1); }}><TransportIcon name="previous" /></button>{/if}
-        {#if !phoneNowPlaying || !phonePanel}{@render playButton()}{/if}
+        {@render playButton()}
         {#if barShows("next")}<button class="icon-button" title="Next recording" aria-label="Next recording" onclick={() => { void advanceQueue(1); }}><TransportIcon name="next" /></button>{/if}
         {#if barShows("repeat")}<button class="icon-button transport-mode" title={repeatMode === "off" ? "Repeat: off. Repeat the queue." : repeatMode === "all" ? "Repeat: queue. Switch to repeat one." : "Repeat: one. Turn off repeat."} aria-label={`Repeat: ${repeatMode}`} aria-pressed={repeatMode !== "off"} onclick={cycleRepeat}><span aria-hidden="true">↻</span>{#if repeatMode === "one"}<span class="repeat-one-badge" aria-hidden="true">1</span>{/if}</button>{/if}
       </div>

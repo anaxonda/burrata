@@ -16171,6 +16171,23 @@ describe("narrow phone navigation", () => {
     tab("info").click(); await settle();
     expect(document.querySelector('.phone-player-tabs [aria-selected="true"]')).toBeNull();
   });
+  it("keeps one play button between Previous and Next, whether or not a Now Playing panel is open", async () => {
+    nativePlaybackSnapshot = makeNativeSnapshot({ status: "paused", track: savedTrack, trackId: savedTrack.id, queue: [savedTrack], currentIndex: 0 });
+    await mountPhone();
+    document.querySelector<HTMLButtonElement>("footer.player .now-playing-open")!.click();
+    await settle();
+    const play = document.querySelector<HTMLButtonElement>("footer.player .play-button")!;
+    const place = () => {
+      expect([...document.querySelectorAll("footer.player .play-button")]).toEqual([play]);
+      expect(play.previousElementSibling?.getAttribute("aria-label")).toBe("Previous recording");
+      expect(play.nextElementSibling?.getAttribute("aria-label")).toBe("Next recording");
+    };
+    place();
+    for (const id of ["queue", "lyrics", "info"]) { document.getElementById(`np-${id}`)!.click(); await settle(); place(); }
+    document.getElementById("np-info")!.click(); await settle();
+    expect(document.querySelector(".np-expanded")).toBeNull();
+    place();
+  });
   it("keeps every key inside a modal menu over Now Playing, also with the focus on the body", async () => {
     nativePlaybackSnapshot = makeNativeSnapshot({ status: "paused", track: savedTrack, trackId: savedTrack.id, queue: [savedTrack], currentIndex: 0, position: 12.3, duration: 180 });
     await mountPhone();
