@@ -8718,7 +8718,7 @@ mod tests {
             .unwrap()
             .query_map(["p", "e"], |row| row.get(3))
             .unwrap()
-            .map(Result::unwrap)
+            .map(|row| row.unwrap())
             .collect();
         assert!(
             plan.iter()
