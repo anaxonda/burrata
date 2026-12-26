@@ -13816,7 +13816,7 @@ describe("native playback frontend", () => {
     const lookups = () => mocks.call.mock.calls.filter(([command]) => command === "resolve_radio_song").map(([, args]) => (args as { track: Track }).track.id);
     const release = new Map<string, () => void>();
     /** Every lookup is held until released; a paused song is loaded. */
-    async function openLibrary() {
+    async function openLibrary(loaded: Partial<Parameters<typeof makeNativeSnapshot>[0]> = {}) {
       release.clear();
       savedChartTracks = [radioSong("A"), radioSong("B"), radioSong("C"), local];
       const original = mocks.call.getMockImplementation()!;
@@ -13825,7 +13825,7 @@ describe("native playback frontend", () => {
         const track = args!.track as Track;
         return new Promise(done => release.set(track.providerId!, () => done({ status: "resolved", track: { ...track, id: `musicbrainz:${track.providerId}`, provider: "musicbrainz", provenance: { catalog: { verified: true } } } })));
       });
-      mountNative(makeNativeSnapshot({ status: "paused", paused: true, track: savedTrack, trackId: savedTrack.id, queue: [savedTrack], currentIndex: 0, duration: 200, canSeek: true }));
+      mountNative(makeNativeSnapshot({ status: "paused", paused: true, track: savedTrack, trackId: savedTrack.id, queue: [savedTrack], currentIndex: 0, duration: 200, canSeek: true, ...loaded }));
       await settle(); await settle();
     }
     const play = async (title: string) => { document.querySelector<HTMLButtonElement>(`[aria-label="Play ${title}"]`)!.click(); await settle(); };
@@ -13879,6 +13879,27 @@ describe("native playback frontend", () => {
       window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true })); await settle();
       expect(document.querySelector("[data-tap-delay]")).toBeNull();
       expect(sent("resume")).toEqual([]);
+    });
+
+    it.each([
+      ["a complete queue", {}, true], ["a paged queue", { queueOffset: 4, queueTotal: 5, currentIndex: 4, queueLimit: 1 }, true],
+      ["a complete queue whose radio is still loading", {}, false],
+    ] as const)("is not replaced by queue radio at the end of %s", async (_name, page, ready) => {
+      const seed: Track = { ...savedTrack, provenance: { sourceKind: "audioSearch", audioCandidate: youtubeCandidate(savedTrack) } };
+      songRadioTracks = [{ ...secondTrack, providerId: "2", sourceUrl: "https://example.test/track/2" }];
+      const playing = { status: "playing" as const, paused: false, revision: 50, generation: 9, trackId: seed.id, track: seed, candidate: youtubeCandidate(seed), queue: [seed], currentIndex: 0, ...page };
+      await openLibrary(playing);
+      holdSongRadio = !ready;
+      document.querySelector<HTMLButtonElement>('[aria-label="Autoplay radio after queue"]')!.click(); await settle();
+      expect(mocks.call.mock.calls.filter(([command]) => command === "get_song_radio")).toHaveLength(1);
+      const end = async () => { emitNative(makeNativeSnapshot({ duration: 200, ...playing, revision: 51, status: "ended", naturalQueueEnd: true, paused: true })); await settle(); await settle(); };
+      if (!ready) await end();
+      await play("Radio A");
+      if (ready) await end(); else { finishSongRadio!({ tracks: songRadioTracks, total: 1 }); await settle(); }
+      expect([sent("play"), sent("next"), sent("queue")]).toEqual([[], [], []]);
+      release.get("A")!(); await settle(); await settle();
+      expect(sent("play").map(command => command.tracks[command.index]!.id)).toEqual(["musicbrainz:A"]);
+      expect([sent("next"), sent("queue")]).toEqual([[], []]);
     });
 
     it("waits only for the chosen song of a list and leaves the later ones, in order, to the engine", async () => {
