@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
-import { describe, expect, it } from "vitest";
-import { scrollAway, scrollAwayStart, watchScrollAway, type ScrollAway } from "./scroll-away";
+import { describe, expect, it, vi } from "vitest";
+import { scrollAway, scrollAwayStart, scrollByApp, watchScrollAway, type ScrollAway } from "./scroll-away";
 
 const run = (tops: number[], max = 2000, start: ScrollAway = { ...scrollAwayStart(), max }) =>
   tops.reduce((state, top) => scrollAway(state, top, max, 400), start);
@@ -69,5 +69,56 @@ describe("watchScrollAway", () => {
     for (const top of [200, 300]) scroll(list, top);
     expect(seen).toEqual([true, false]);
     main.remove();
+  });
+
+  describe("following only the finger", () => {
+    const touch = (type: string, node: Element, on: Element[] = [node]) => {
+      const event = new Event(type, { bubbles: true });
+      Object.defineProperty(event, "touches", { value: on.map(target => ({ target })) });
+      node.dispatchEvent(event);
+    };
+    function panel() {
+      const main = box(400, 400), list = box(380, 3000), outside = box(50, 50);
+      main.append(list); document.body.append(main, outside);
+      const seen: boolean[] = [];
+      const bar = watchScrollAway(main, { on: () => false, top: () => 0 }, away => seen.push(away), { fingerOnly: true });
+      return { list, outside, seen, done: () => { bar.stop(); main.remove(); outside.remove(); } };
+    }
+    it("counts the swipe and the run after it, not the app's own scrolling, in either direction", () => {
+      vi.useFakeTimers();
+      const { list, seen, done } = panel();
+      for (const top of [0, 60, 120, 400]) scroll(list, top);
+      expect(seen).toEqual([]);
+      touch("touchstart", list); touch("touchmove", list);
+      for (const top of [410, 440]) scroll(list, top);
+      touch("touchend", list, []);
+      expect(seen).toEqual([true]);
+      vi.advanceTimersByTime(100); scroll(list, 460);
+      vi.advanceTimersByTime(1000);
+      for (const top of [440, 400, 300]) scroll(list, top);
+      expect(seen).toEqual([true]);
+      touch("touchstart", list); touch("touchmove", list);
+      for (const top of [298, 290]) scroll(list, top);
+      expect(seen).toEqual([true, false]);
+      done(); vi.useRealTimers();
+    });
+    it("does not count lyrics that move to the next line while the swipe still runs", () => {
+      const { list, seen, done } = panel();
+      touch("touchstart", list); touch("touchmove", list); scroll(list, 100); touch("touchend", list, []);
+      scrollByApp(list, { top: 300 });
+      for (const top of [120, 200, 300]) scroll(list, top);
+      expect(seen).toEqual([]);
+      touch("touchstart", list); touch("touchmove", list);
+      for (const top of [310, 340]) scroll(list, top);
+      expect(seen).toEqual([true]);
+      done();
+    });
+    it("changes nothing while another finger is on the bar", () => {
+      const { list, outside, seen, done } = panel();
+      touch("touchstart", outside); touch("touchstart", list, [outside, list]); touch("touchmove", list, [outside, list]);
+      for (const top of [100, 140, 200]) scroll(list, top);
+      expect(seen).toEqual([]);
+      done();
+    });
   });
 });

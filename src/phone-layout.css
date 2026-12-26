@@ -518,18 +518,21 @@ html:has(.app-shell.phone) { -webkit-text-size-adjust: 100%; text-size-adjust: 1
 
 .app-shell.phone.phone-np.np-expanded {
   --np-stage: calc(var(--sai-top) + 60px);
-  --np-tabs: calc(100dvh - var(--np-stage) - 96px - var(--sai-bottom));
+  /* The play button is 4px smaller than with the cover, which keeps it off the bottom edge; the seek bar has its times beside it. */
+  --np-play: clamp(48px, 100vw - 272px, 60px);
+  --np-bar: calc(44px + var(--np-play) + max(4px, var(--sai-bottom)));
+  --np-tabs: calc(100dvh - var(--np-stage) - var(--np-bar));
 }
 .app-shell.phone.phone-np.np-expanded .now-playing-view:where(:not(.embedded)) { visibility: hidden; }
 .app-shell.phone.phone-np.np-expanded > footer.player {
-  padding-block: 0 var(--sai-bottom); grid-template-rows: 0 auto 48px;
+  padding-block: 0 max(4px, var(--sai-bottom)); grid-template-rows: 0 44px var(--np-play);
 }
 .app-shell.phone.phone-np.np-expanded > footer.player > .now-playing {
   position: fixed; inset: 0 0 auto; height: var(--np-stage); box-sizing: border-box;
   padding: var(--sai-top) 10px 0; background: var(--surface);
 }
-/* The share marker is an item of the mini header row, before Play (besideCover's coordinates are for the bottom bar). */
-.app-shell.phone.phone-np.np-expanded > footer.player > .now-playing > .play-button { order: 1; }
+.app-shell.phone.phone-np.np-expanded > footer.player .player-transport .play-button { width: var(--np-play); }
+/* The share marker is an item of the mini header row (besideCover's coordinates are for the bottom bar). */
 .app-shell.phone.phone-np.np-expanded > footer.player > .now-playing > .share-indicator-button {
   position: relative !important; left: auto !important; top: auto !important; right: auto !important; transform: none !important;
   align-self: center; margin-inline-end: 10px; width: 24px; height: 24px; justify-content: center;
@@ -543,10 +546,6 @@ html:has(.app-shell.phone) { -webkit-text-size-adjust: 100%; text-size-adjust: 1
 .app-shell.phone.phone-np > footer.player .np-return .player-track-title { font-size: 15px; }
 .app-shell.phone.phone-np > footer.player .np-return .player-track-artist { font-size: 13px; color: var(--muted); }
 .app-shell.phone.phone-np > footer.player .np-return :is(strong, small) { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.app-shell.phone.phone-np > footer.player .now-playing .play-button {
-  position: relative; display: grid; place-items: center; flex: none;
-  width: 44px; height: 44px; padding: 0; border-radius: var(--button-round);
-}
 .app-shell.phone.phone-np .now-playing-view:where(:not(.embedded)) { overflow: hidden; }
 .app-shell.phone.phone-np .now-playing-view:where(:not(.embedded)) .content { display: none; }
 .app-shell.phone.phone-np .phone-player-tabs .player-panel-host {
@@ -702,6 +701,8 @@ html:has(.app-shell.phone) { -webkit-text-size-adjust: 100%; text-size-adjust: 1
 .app-shell.phone .playback-queue-panel .queue-header { padding: 0 8px; gap: 4px; }
 .app-shell.phone .queue-header .queue-tools-toggle, .app-shell.phone .playback-queue-panel .list-header .queue-tools-toggle { border: none; background: transparent; font-size: 20px; }
 /* Inline phone queue: the count and the tools button share the filter/sort row. */
+/* In line with the covers of the rows below. */
+.app-shell.phone .playback-queue-panel > .list-header { padding-inline-start: 18px; }
 .app-shell.phone .playback-queue-panel .list-header .queue-count { margin-left: auto; font-size: 14px; white-space: nowrap; }
 .app-shell.phone .playback-queue-panel :is(button, summary, select) { min-width: 44px; min-height: 44px; }
 .app-shell.phone .playback-queue-panel .queue-selection { flex-wrap: wrap; }
@@ -800,13 +801,14 @@ html:has(.app-shell.phone) { -webkit-text-size-adjust: 100%; text-size-adjust: 1
   /* With a panel open the left column keeps the artwork and a compact mini bar; the right column is the panel. */
   .app-shell.phone.phone-np.np-expanded {
     --np-art: max(72px, min(32vw, 100dvh - 200px));
-    /* The compact controls column must fit device, previous, next and More side by side (4 x 44px + padding), whatever the art size. */
-    --np-left: calc(max(var(--np-art) + 24px, 196px) + var(--sai-left));
+    /* The compact controls column must fit device, previous, play, next and More side by side (5 x 44px + padding), whatever the art size. */
+    --np-left: calc(max(var(--np-art) + 24px, 236px) + var(--sai-left));
     --np-stage: calc(var(--sai-top) + var(--np-art) + 16px);
     --np-tabs: auto;
   }
   .app-shell.phone.phone-np.np-expanded > footer.player { grid-template-columns: 44px minmax(0, 1fr) 44px; }
   .app-shell.phone.phone-np.np-expanded > footer.player .player-transport { min-width: 0; }
+  .app-shell.phone.phone-np.np-expanded > footer.player .player-transport .play-button { width: 44px; min-width: 44px; height: 44px; min-height: 44px; }
   .app-shell.phone.phone-np.np-expanded .now-playing-view:where(:not(.embedded)) { visibility: visible; height: auto; }
   .app-shell.phone.phone-np.np-expanded .now-playing-view:where(:not(.embedded)) .artwork-stage { height: auto; padding: 8px 12px 4px calc(12px + var(--sai-left)); }
   .app-shell.phone.phone-np.np-expanded > footer.player { grid-template-rows: auto auto auto; padding: 0 8px var(--sai-bottom); }
@@ -1144,6 +1146,13 @@ html:has(.app-shell.phone) { -webkit-text-size-adjust: 100%; text-size-adjust: 1
   .app-shell.phone.phone-np > footer.player .player-scrubber > .time { grid-row: 2; margin-inline: 8px; }
   .app-shell.phone.phone-np > footer.player .player-scrubber > .time:first-child { grid-column: 1; justify-self: start; }
   .app-shell.phone.phone-np > footer.player .player-scrubber > .time:last-child { grid-column: 2; justify-self: end; text-align: right; }
+  /* With a panel open they stand beside it: one row less. */
+  .app-shell.phone.phone-np.np-expanded > footer.player .player-scrubber { grid-template-columns: 40px minmax(0, 1fr) 40px; column-gap: 8px; height: 44px; }
+  .app-shell.phone.phone-np.np-expanded > footer.player .player-scrubber > :is(.seek-control, .seek, .waveform-seek-frame) { grid-column: 2; }
+  .app-shell.phone.phone-np.np-expanded > footer.player .player-scrubber > .time { grid-row: 1; margin-inline: 0; }
+  .app-shell.phone.phone-np.np-expanded > footer.player .player-scrubber > .time:first-child { justify-self: end; text-align: right; }
+  .app-shell.phone.phone-np.np-expanded > footer.player .player-scrubber > .time:last-child { grid-column: 3; justify-self: start; text-align: left; }
+  .app-shell.phone.phone-np.np-expanded > footer.player .player-live-pill { grid-row: 2; min-height: 44px; }
 }
 
 
@@ -1373,6 +1382,8 @@ html:has(.app-shell.phone) { -webkit-text-size-adjust: 100%; text-size-adjust: 1
   .app-shell.phone.phone-np.np-gridbar:not(.np-expanded, .np-reveal) { --np-art: calc(100vw - 2 * max(14px, var(--np-side))); }
   .app-shell.phone.phone-np:not(.np-expanded, .np-gridbar:not(.np-reveal)) { --np-art: max(64px, min(42vw, 100dvh - 246px - var(--sai-top) - var(--sai-bottom))); }
   .app-shell.phone.phone-np:not(.np-expanded, .np-gridbar:not(.np-reveal), .np-idle, .np-immersed) .now-playing-view:where(:not(.embedded)) .artwork-stage { justify-items: start; padding-inline: max(14px, var(--np-side)); }
+  /* The device and More buttons lie in the row below: the transport row is centred on the whole width, as with a panel open. */
+  .app-shell.phone.phone-np:not(.np-expanded) > footer.player .player-transport { grid-column: 1 / -1; justify-content: center; }
   /* Two covers share that one place beside the title. */
   .app-shell.phone.phone-np:not(.np-expanded, .np-gridbar:not(.np-reveal), .np-idle, .np-immersed) .now-playing-view:where(:not(.embedded)) .hero-art.both-art { width: var(--np-art); gap: 6px; }
   /* The player lies over the artwork: only its controls take touches. */
@@ -1555,3 +1566,61 @@ html.page-scroll .app-shell.phone.server-offline > main { margin-bottom: 0; }
 .app-shell.phone.phone-small .playlist-header.one-row > .note-card { flex: 1 0 100%; margin: 4px 0 0 8px; }
 .app-shell.phone.phone-small.phone [data-hero-row][data-hero-row]:is(.playlist-scroll-search, .remote-detail-tools) { padding-block: 0; }
 .app-shell.phone.phone-small .remote-playlist-detail:has(> .one-row) { gap: 0; }
+
+/* ---- Now Playing with a panel open, held upright: the title row and the tabs lie over the start of the panel. The title
+   row slides away together with the player bar (next block); the tabs and the panel's own sticky bar move up into its place. */
+@media not ((orientation: landscape) and (max-height: PHONE_SHORT_MAX_HEIGHT)) {
+  .app-shell.phone.phone-np.np-expanded {
+    --np-title: 60px;
+    --np-head: calc(var(--np-stage) + 48px);
+  }
+  .app-shell.phone.phone-np.np-expanded .phone-player-tabs { top: 0; }
+  .app-shell.phone.phone-np.np-expanded .phone-player-tabs [role="tablist"] { position: absolute; z-index: 5; inset: var(--np-stage) 0 auto; background: var(--surface); }
+  .app-shell.phone.phone-np.np-expanded .phone-player-tabs :is([role="tabpanel"], .playback-queue-panel, .playing-info) { scroll-padding-top: var(--np-head); }
+  .app-shell.phone.phone-np.np-expanded .phone-player-tabs :is(.lyrics-panel, .playing-info) { padding-top: calc(4px + var(--np-head)); }
+  .app-shell.phone.phone-np.np-expanded .phone-player-tabs .playback-queue-panel { padding-top: var(--np-head); }
+  .app-shell.phone.phone-np.np-expanded :is(footer.player > .now-playing, .phone-player-tabs [role="tablist"]) { translate: none; transition: translate .2s ease-out; }
+  .app-shell.phone.phone-np.np-expanded.np-bar-away > footer.player > .now-playing { translate: 0 calc(-100% - 24px); /* with the shadow of the cover */ }
+  .app-shell.phone.phone-np.np-expanded.np-bar-away .phone-player-tabs [role="tablist"] { translate: 0 calc(-1 * var(--np-title)); }
+  /* What is above the tabs, up to and under the status bar, is theirs: the panel never shows there. */
+  .app-shell.phone.phone-np.np-expanded .phone-player-tabs [role="tablist"]::before { content: ""; position: absolute; inset: auto 0 100%; height: var(--np-stage); background: var(--surface); }
+  /* The queue's own padding already keeps its bar below the tabs; the lyrics scroll in a box without padding. */
+  .app-shell.phone.phone-np.np-expanded .phone-player-tabs .playback-queue-panel > .list-header { --np-pin: 0px; }
+  .app-shell.phone.phone-np.np-expanded .phone-player-tabs .lyrics-panel:not(.fullscreen) .lyrics-heading { --np-pin: var(--np-head); }
+  .app-shell.phone.phone-np.np-expanded .phone-player-tabs :is(.playback-queue-panel > .list-header, .lyrics-panel:not(.fullscreen) .lyrics-heading) { top: var(--np-pin); transition: top .2s ease-out; }
+  .app-shell.phone.phone-np.np-expanded.np-bar-away .phone-player-tabs :is(.playback-queue-panel > .list-header, .lyrics-panel:not(.fullscreen) .lyrics-heading) { top: calc(var(--np-pin) - var(--np-title)); }
+}
+@media (prefers-reduced-motion: reduce) {
+  .app-shell.phone.phone-np.np-expanded :is(footer.player > .now-playing, .phone-player-tabs [role="tablist"]), .app-shell.phone.phone-np.np-expanded .phone-player-tabs :is(.playback-queue-panel > .list-header, .lyrics-panel:not(.fullscreen) .lyrics-heading) { transition: none; }
+}
+
+/* ---- Now Playing with a panel open, held upright: the player bar lies over the end of the panel ----------------------
+   and slides away while a finger scrolls down (lib/scroll-away). Only the bar moves: the scrolling box, its padding and
+   the text in it stay as they are. A thin progress line remains. */
+@media not ((orientation: landscape) and (max-height: PHONE_SHORT_MAX_HEIGHT)) {
+  .app-shell.phone.phone-np.np-expanded .phone-player-tabs { height: auto; bottom: 0; }
+  .app-shell.phone.phone-np.np-expanded .phone-player-tabs :is([role="tabpanel"], .playback-queue-panel, .playing-info) { scroll-padding-bottom: var(--np-bar); }
+  .app-shell.phone.phone-np.np-expanded .phone-player-tabs :is(.playback-queue-panel, .lyrics-panel) { padding-bottom: calc(4px + var(--np-bar)); }
+  .app-shell.phone.phone-np.np-expanded .phone-player-tabs .playing-info { padding-bottom: calc(18px + var(--np-bar)); }
+  .app-shell.phone.phone-np.np-expanded .phone-player-tabs .lyrics-menu-content { max-height: calc(var(--np-tabs) - 104px); }
+  .app-shell.phone.phone-np.np-expanded > footer.player { background: none !important; /* over the !important gradient of NowPlayingView */ }
+  .app-shell.phone.phone-np.np-expanded > footer.player::before {
+    content: ""; display: block; position: absolute; z-index: -1; inset: 0; width: auto; height: auto; transform: none; animation: none; opacity: 1; background: var(--surface);
+  }
+  .app-shell.phone.phone-np.np-expanded > footer.player::before,
+  .app-shell.phone.phone-np.np-expanded > footer.player :is(.player-scrubber, .player-live-pill, .player-transport, .device-chip, .player-overflow),
+  .app-shell.phone.phone-np.np-expanded .phone-player-tabs .selection-host { translate: none; transition: translate .2s ease-out; }
+  .app-shell.phone.phone-np.np-expanded.np-bar-away > footer.player { pointer-events: none; }
+  .app-shell.phone.phone-np.np-expanded.np-bar-away > footer.player::before,
+  .app-shell.phone.phone-np.np-expanded.np-bar-away > footer.player :is(.player-scrubber, .player-live-pill, .player-transport, .device-chip, .player-overflow),
+  .app-shell.phone.phone-np.np-expanded.np-bar-away .phone-player-tabs .selection-host { translate: 0 var(--np-bar); }
+  .app-shell.phone.phone-np.np-expanded > footer.player > .mini-progress {
+    display: block; position: absolute; inset: auto 0 0; height: 3px; background: var(--line); pointer-events: none; opacity: 0; transition: opacity .2s;
+  }
+  .app-shell.phone.phone-np.np-expanded.np-bar-away > footer.player > .mini-progress { opacity: 1; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .app-shell.phone.phone-np.np-expanded > footer.player::before,
+  .app-shell.phone.phone-np.np-expanded > footer.player :is(.mini-progress, .player-scrubber, .player-live-pill, .player-transport, .device-chip, .player-overflow),
+  .app-shell.phone.phone-np.np-expanded .phone-player-tabs .selection-host { transition: none; }
+}

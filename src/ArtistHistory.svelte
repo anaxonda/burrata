@@ -140,7 +140,7 @@
 
 <style>
   .artist-history { display:flex; flex-direction:column; gap:.75rem; min-width:0; }
-  .artist-history-controls > :global(.list-header) { position:relative; }
+  .artist-history-controls > :global(.list-header) { position:static; }
   .history-summary { display:flex; flex-wrap:wrap; gap:.4rem 1.25rem; align-items:baseline; font-size:13px; color:var(--muted,#a3a8ae); }
   .history-summary strong { color:var(--text,inherit); font-weight:600; }
   .most-played { padding:.55rem .8rem; border:1px solid var(--border,#383d43); border-radius:8px; }

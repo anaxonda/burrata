@@ -16301,6 +16301,77 @@ describe("narrow phone navigation", () => {
     tab("info").click(); await settle();
     expect(document.querySelector('.phone-player-tabs [aria-selected="true"]')).toBeNull();
   });
+  it("keeps one play button between Previous and Next, whether or not a Now Playing panel is open", async () => {
+    nativePlaybackSnapshot = makeNativeSnapshot({ status: "paused", track: savedTrack, trackId: savedTrack.id, queue: [savedTrack], currentIndex: 0 });
+    await mountPhone();
+    document.querySelector<HTMLButtonElement>("footer.player .now-playing-open")!.click();
+    await settle();
+    const play = document.querySelector<HTMLButtonElement>("footer.player .play-button")!;
+    const place = () => {
+      expect([...document.querySelectorAll("footer.player .play-button")]).toEqual([play]);
+      expect(play.previousElementSibling?.getAttribute("aria-label")).toBe("Previous recording");
+      expect(play.nextElementSibling?.getAttribute("aria-label")).toBe("Next recording");
+    };
+    place();
+    for (const id of ["queue", "lyrics", "info"]) { document.getElementById(`np-${id}`)!.click(); await settle(); place(); }
+    document.getElementById("np-info")!.click(); await settle();
+    expect(document.querySelector(".np-expanded")).toBeNull();
+    place();
+  });
+  it("slides the player bar away while a finger scrolls a Now Playing panel, and brings it back", async () => {
+    nativePlaybackSnapshot = makeNativeSnapshot({ status: "paused", track: savedTrack, trackId: savedTrack.id, queue: [savedTrack], currentIndex: 0 });
+    await mountPhone();
+    document.querySelector<HTMLButtonElement>("footer.player .now-playing-open")!.click();
+    await settle();
+    const shell = document.querySelector(".app-shell")!;
+    const away = () => shell.classList.contains("np-bar-away");
+    const open = async (id: string) => {
+      document.getElementById(`np-${id}`)!.click(); await settle();
+      const list = document.querySelector<HTMLElement>(id === "queue" ? ".playback-queue-panel" : id === "info" ? ".playing-info" : "#np-panel")!;
+      Object.defineProperties(list, { clientHeight: { configurable: true, value: 300 }, scrollHeight: { configurable: true, value: 3000 } });
+      return list;
+    };
+    const touch = (node: Element, type: string, touches: unknown[]) => { const event = new Event(type, { bubbles: true }); Object.defineProperty(event, "touches", { value: touches }); node.dispatchEvent(event); };
+    const move = async (list: HTMLElement, tops: number[], finger = true) => {
+      if (finger) { touch(list, "touchstart", [{ target: list }]); touch(list, "touchmove", [{ target: list }]); }
+      for (const top of tops) { list.scrollTop = top; list.dispatchEvent(new Event("scroll")); }
+      if (finger) touch(list, "touchend", []);
+      await tick();
+    };
+    const controls = () => [...document.querySelectorAll<HTMLElement>("footer.player .now-playing, footer.player .player-center, footer.player .player-right")].map(part => part.inert);
+    let list!: HTMLElement;
+    for (const id of ["queue", "lyrics", "info"]) {
+      list = await open(id);
+      await move(list, [0, 20, 60, 120], false);
+      expect(away(), id).toBe(false);
+      await move(list, [130, 160, 220]);
+      expect(away(), id).toBe(true);
+      expect(controls()).toEqual([true, true, true]);
+      expect(document.querySelector('[role="tablist"]')!.closest("[inert]")).toBeNull();
+      // The swipe has run out: what moves now is not the person.
+      await new Promise(resolve => setTimeout(resolve, 230));
+      await move(list, [180], false);
+      expect(away(), id).toBe(true);
+      await move(list, [216, 210]);
+      expect(away(), id).toBe(false);
+      expect(controls()).toEqual([false, false, false]);
+      await move(list, [220, 260, 300]);
+      expect(away(), id).toBe(true);
+    }
+    // The next tab brought it back each time; so do a key and closing the panel.
+    document.body.dispatchEvent(new KeyboardEvent("keydown", { key: "Tab", bubbles: true })); await tick();
+    expect(away()).toBe(false);
+    // The focus on one of its controls keeps it.
+    const play = document.querySelector<HTMLButtonElement>("footer.player .play-button")!;
+    play.focus();
+    await move(list, [310, 340, 400]);
+    expect(away()).toBe(false);
+    play.blur();
+    await move(list, [410, 440, 500]);
+    expect(away()).toBe(true);
+    document.getElementById("np-info")!.click(); await settle();
+    expect(away()).toBe(false);
+  });
   it("keeps every key inside a modal menu over Now Playing, also with the focus on the body", async () => {
     nativePlaybackSnapshot = makeNativeSnapshot({ status: "paused", track: savedTrack, trackId: savedTrack.id, queue: [savedTrack], currentIndex: 0, position: 12.3, duration: 180 });
     await mountPhone();
