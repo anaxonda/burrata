@@ -1,6 +1,7 @@
 <script lang="ts">
   import { copyText } from "./lib/copy-text";
   import MenuIcon from "./MenuIcon.svelte";
+  import { topModal } from "./lib/modal-stack";
   import { dismissDetails, escapeLayerInside } from "./lib/dismiss";
   import SortMenu from "./SortMenu.svelte";
   import { tick, untrack, onDestroy, onMount } from "svelte";
@@ -69,7 +70,7 @@
     event.stopPropagation();
   }
   function fullscreenEscape(event: KeyboardEvent) {
-    if (!fullscreen || (event.target instanceof Element && event.target.closest("dialog[open]"))) return;
+    if (!fullscreen || topModal()) return;
     lyricsKeys(event);
   }
   function fullscreenFocusableElements(root:HTMLElement | null):HTMLElement[] {
@@ -79,7 +80,7 @@
         && (node.tagName==="SUMMARY" || !node.closest("details:not([open])")));
   }
   function trapFullscreenTab(event:KeyboardEvent) {
-    if(!fullscreen || event.key!=="Tab" || !panel)return;
+    if(!fullscreen || event.key!=="Tab" || !panel || topModal())return;
     const footer=playbackControlsId ? document.getElementById(playbackControlsId) : null;
     const targets=[...fullscreenFocusableElements(panel),...fullscreenFocusableElements(footer)];
     if(!targets.length){event.preventDefault();panel.focus();return;}

@@ -13,7 +13,7 @@ describe("phone Now Playing controls", () => {
   it("moves the cover only after the labels have faded, and back before they return", () => {
     expect(css).toContain("transform: translateY(var(--np-idle-shift, 0px)); transition: transform .4s ease .25s;");
     expect(css).toContain("transition: opacity .25s ease .22s, transform .25s ease .22s;");
-    expect(css).toMatch(/prefers-reduced-motion: reduce\) \{\s+\.app-shell\.phone\.phone-np:not\(\.np-gridbar\) \.now-playing-view \.artwork-stage,[^}]*transition: none !important/);
+    expect(css).toMatch(/prefers-reduced-motion: reduce\) \{\s+\.app-shell\.phone\.phone-np:not\(\.np-gridbar\) \.now-playing-view:where\(:not\(\.embedded\)\) \.artwork-stage,[^}]*transition: none !important/);
   });
   it("hides the phone bar even when a tapped button kept focus, and keeps the radio title line", () => {
     expect(app).toContain(":global(.app-shell.np-idle.phone) footer.player,");

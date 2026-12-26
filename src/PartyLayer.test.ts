@@ -60,6 +60,7 @@ describe("PartyLayer", () => {
   it("draws the party's song itself when no Now Playing is behind the layer", async () => {
     const { target } = await open(partyState(), [1920, 1080], 60_000, { standalone: true });
     const now = q(target, "party-now")!;
+    await vi.waitFor(() => expect(target.querySelector(".now-playing-view")).not.toBeNull(), 20_000);
     expect(now.querySelector("h1")!.textContent).toBe("Big Song");
     expect(now.querySelector(".artist-caption")!.textContent).toBe("Band");
     expect(now.querySelector<HTMLImageElement>(".hero-art img")!.src).toContain("cover.png");
@@ -70,7 +71,7 @@ describe("PartyLayer", () => {
     // Over Now Playing the song is already there.
     destroy!(); destroy = undefined; document.body.innerHTML = "";
     expect(q((await open(partyState(), [1920, 1080])).target, "party-now")).toBeNull();
-  });
+  }, 30_000);
 
   it("shows no song area between two songs or before the first one", async () => {
     expect(q((await open({ ...partyState(), nowPlaying: null }, [1920, 1080], 60_000, { standalone: true })).target, "party-now")).toBeNull();

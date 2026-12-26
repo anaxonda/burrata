@@ -6,6 +6,7 @@
 </script>
 
 <script lang="ts">
+  import { topModal } from "./lib/modal-stack";
   import { reducedMotionPref } from "./lib/reduced-motion.svelte";
   import HeartIcon from "./HeartIcon.svelte";
   import { dismissDetails } from "./lib/dismiss";
@@ -281,7 +282,7 @@
     return () => { clearTimeout(skipHintTimer); if (previous instanceof HTMLElement && previous.isConnected) previous.focus(); };
   });
 </script>
-<svelte:window onkeydown={(event) => { if (event.key === "Escape" && onClose && !panelOpen && !event.defaultPrevented) { event.preventDefault(); onClose(); } }} />
+<svelte:window onkeydown={(event) => { if (event.key === "Escape" && onClose && !panelOpen && !event.defaultPrevented && !topModal()) { event.preventDefault(); onClose(); } }} />
 <section bind:this={view} class="now-playing-view" class:ambient={ambientBackground} class:embedded class:side-by-side={sideBySide && Boolean(loadLyrics) && !noLyrics} style:bottom={`${playerInset}px`} style:--player-inset={`${playerInset}px`} aria-label="Expanded Now Playing" tabindex="-1">
   {#if onToggleImmersive || onOpenDisplay}
     <div class="fullscreen-corner">

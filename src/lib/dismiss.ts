@@ -1,4 +1,5 @@
 import { pushLayer } from "./back-stack";
+import { topModal } from "./modal-stack";
 
 /**
  * The one dismiss behaviour for every menu, popover, dropdown and non-modal sheet:
@@ -26,11 +27,11 @@ type EscapeLayer = { node: () => Node | null | undefined; close: () => void; act
 const escapeLayers: EscapeLayer[] = [];
 /**
  * Escape closes one level only: of all open surfaces the innermost, else the newest. A surface outside the modal dialog
- * that has the focus is not reachable and waits. Fields inside a surface see the key first and may keep it.
+ * on top is not reachable and waits, also while the focus is on <body>. Fields inside a surface see the key first and may keep it.
  */
 function escapeKey(event: KeyboardEvent): void {
   if (event.key !== "Escape" || event.defaultPrevented) return;
-  const dialog = event.target instanceof Element ? event.target.closest("dialog[open]") : null;
+  const dialog = topModal() ?? (event.target instanceof Element ? event.target.closest("dialog[open]") : null);
   const open = escapeLayers.filter(layer => (!layer.active || layer.active()) && (!dialog || dialog.contains(layer.node() ?? null)));
   let top = open.pop();
   if (!top) return;

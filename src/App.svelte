@@ -239,6 +239,7 @@ import { ObservedWaveformCache, prepareObservedWaveformBinding, type PreparedObs
   import { runPeriodicPlaylistSyncFallback } from "./lib/playlist-sync-fallback";
   import type { RadioStation, RadioTrackMetadata } from "./RadioView.svelte";
   import PlaybackQuality from "./PlaybackQuality.svelte";
+  import { topModal } from "./lib/modal-stack";
   import PlayerOverflowMenu, { type OverflowItem } from "./PlayerOverflowMenu.svelte";
   import NpDisplayMenu from "./NpDisplayMenu.svelte";
   import NpTimingMenu from "./NpTimingMenu.svelte";
@@ -1849,6 +1850,8 @@ import { radioMarking } from "./lib/radio-marking.svelte";
   const sideBySideCapable = $derived.by(() => sideBySideActive(true, phone, screenWidth));
   let showDisplayMenu = $state(false);
   let showTimingMenu = $state(false);
+  // They belong to Now Playing: however it closes, they do not come back with it the next time.
+  $effect(() => { if (!showFullNowPlaying && !kioskOpen) { showDisplayMenu = false; showTimingMenu = false; } });
   function openTimingMenu(rect?: DOMRect | null) { displayMenuAnchor = rect ? { left: rect.left, top: rect.top, right: rect.right, bottom: rect.bottom, width: rect.width, height: rect.height } : null; showTimingMenu = true; }
   let displayMenuAnchor = $state<{ left: number; top: number; right: number; bottom: number; width: number; height: number } | null>(null);
   function openDisplayMenu(rect?: DOMRect | null) { displayMenuAnchor = rect ? { left: rect.left, top: rect.top, right: rect.right, bottom: rect.bottom, width: rect.width, height: rect.height } : null; showDisplayMenu = true; }
@@ -7669,7 +7672,8 @@ import { radioMarking } from "./lib/radio-marking.svelte";
     if (e.defaultPrevented) return;
     if (desktop() && (!backupHydrationReady || !playbackControlsOwned)) return;
     const target = e.target instanceof Element ? e.target : null;
-    if (target?.closest("dialog[open]")) return;
+    // Every key belongs to the modal dialog on top, also when nothing in it has the focus.
+    if (topModal()) return;
     if (desktop() && (e.ctrlKey || e.metaKey) && !e.altKey && !e.shiftKey && e.key.toLowerCase() === "f") {
       e.preventDefault();
       if (!e.repeat && !restoringRoute) void openSearchFromShortcut();
