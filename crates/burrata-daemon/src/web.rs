@@ -2460,6 +2460,7 @@ async fn sign_stream(
             entitled_track,
             public_only,
             guest,
+            &format!("device:{device_id}"),
         )
         .await
         {
@@ -2485,6 +2486,9 @@ async fn sign_stream(
             // resolution with a HEAD (older clients ignore the field and still fall back).
             Err(refusal) => {
                 answer["probeError"] = json!({ "status": refusal.status().as_u16() });
+                if let Some(code) = refusal.headers().get(crate::stream::ERROR_CODE) {
+                    answer["probeError"]["code"] = json!(code.to_str().unwrap_or_default());
+                }
             }
         }
     }

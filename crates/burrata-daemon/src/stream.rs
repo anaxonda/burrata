@@ -57,6 +57,7 @@
 //!   for one hour and only while the device token is still live.
 mod converted;
 mod input;
+mod lookups;
 #[cfg(test)]
 mod remote_tests;
 pub(crate) mod web_beats;
@@ -197,9 +198,19 @@ pub struct StreamLimits {
     /// Recently resolved plans, so the probe, the stream request and a
     /// repeat play do not each re-resolve the source over a slow upstream.
     plans: [Mutex<HashMap<String, KeptPlan>>; 2],
+    /// Lookups under way of exact YouTube songs.
+    lookups: lookups::Lookups<(Track, Plan)>,
+    /// How long a fixture's lookup takes, and how many were begun and finished.
+    #[cfg(test)]
+    slow: Mutex<(Duration, usize, usize)>,
 }
 
 impl StreamLimits {
+    /// The server is ending: no lookup outlives it.
+    pub(crate) fn close(&self) {
+        self.lookups.close();
+    }
+
     pub fn new(data_dir: &FsPath) -> Self {
         Self::with_limits(data_dir, MAX_TRANSCODES, REQUESTS_PER_WINDOW)
     }
@@ -224,6 +235,9 @@ impl StreamLimits {
             converted: Default::default(),
             beats: Arc::new(web_beats::Jobs::new(data_dir.join(TMP_DIR))),
             plans: Default::default(),
+            lookups: Default::default(),
+            #[cfg(test)]
+            slow: Default::default(),
         }
     }
 
@@ -797,7 +811,39 @@ impl Plan {
     }
 }
 
-struct PlanError(Response<Body>);
+/// Why there is no plan, as the answer to send. Shared by all who waited for the same lookup.
+#[derive(Clone)]
+struct PlanError {
+    status: StatusCode,
+    code: &'static str,
+    message: &'static str,
+    diagnostics: Option<serde_json::Value>,
+}
+
+impl PlanError {
+    fn new(status: StatusCode, code: &'static str, message: &'static str) -> Self {
+        Self {
+            status,
+            code,
+            message,
+            diagnostics: None,
+        }
+    }
+
+    fn response(self) -> Response<Body> {
+        let mut response = error_details(self.status, self.code, self.message, self.diagnostics);
+        if self.status == StatusCode::SERVICE_UNAVAILABLE {
+            let headers = response.headers_mut();
+            headers.insert(header::RETRY_AFTER, HeaderValue::from_static("5"));
+            // For a `HEAD`, which has no body.
+            headers.insert(ERROR_CODE, HeaderValue::from_static(self.code));
+        }
+        response
+    }
+}
+
+/// Names why an answer is 503.
+pub(crate) const ERROR_CODE: &str = "x-burrata-error";
 
 fn unavailable() -> PlanError {
     resolution_error(false, FailureCategory::Unknown, &[])
@@ -805,15 +851,23 @@ fn unavailable() -> PlanError {
 
 /// Too many online songs are being looked up at once. Unlike a missing source, this is worth a retry.
 fn busy() -> PlanError {
-    let mut response = error(
+    PlanError::new(
         StatusCode::SERVICE_UNAVAILABLE,
         "BUSY",
         "The server is busy. Try again in a moment.",
-    );
-    response
-        .headers_mut()
-        .insert(header::RETRY_AFTER, HeaderValue::from_static("5"));
-    PlanError(response)
+    )
+}
+
+/// The lookup ran out of time, which says nothing about the song.
+fn too_slow(diagnostics: Option<serde_json::Value>) -> PlanError {
+    PlanError {
+        diagnostics,
+        ..PlanError::new(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "LOOKUP_TIMEOUT",
+            "Finding this song is taking too long. Try again in a moment.",
+        )
+    }
 }
 
 fn resolution_error(
@@ -835,12 +889,24 @@ fn resolution_error(
             "attempts": attempts,
         })
     });
-    PlanError(error_details(
-        StatusCode::NOT_FOUND,
-        "SOURCE_UNAVAILABLE",
-        "No playable source is available for this track",
-        details,
-    ))
+    let gone = |a: &ProviderAttemptSummary| {
+        use FailureCategory::*;
+        matches!(
+            a.category,
+            SourceUnavailable | SourcePrivate | SourceDeleted
+        )
+    };
+    if reason == FailureCategory::Timeout && !attempts.iter().any(gone) {
+        return too_slow(details);
+    }
+    PlanError {
+        diagnostics: details,
+        ..PlanError::new(
+            StatusCode::NOT_FOUND,
+            "SOURCE_UNAVAILABLE",
+            "No playable source is available for this track",
+        )
+    }
 }
 
 /// How long a resolved plan is reused. Short: upstream URLs and leases expire.
@@ -1192,6 +1258,8 @@ async fn plan_for(
     entitled_track: Option<Track>,
     public_only: bool,
     guest: bool,
+    listener: &str,
+    patient: bool,
 ) -> Result<(Track, Plan), PlanError> {
     if public_only && entitled_track.is_none() {
         return Err(unavailable());
@@ -1236,19 +1304,52 @@ async fn plan_for(
         .as_ref()
         .map_err(|_| unavailable())?;
     let before = source_stamp(service, id, public_only).await;
-    let ctx = service.clone();
-    let listing = id.to_owned();
-    let task = pool.spawn(async move {
-        Box::pin(plan_uncached(
-            &ctx,
-            &listing,
-            owner,
-            entitled_track,
-            public_only,
-            guest,
-        ))
-        .await
+    let budget = exact_video(id).then_some(lookups::LOOKUP_BUDGET);
+    let shared = budget.is_some().then(|| {
+        // Everything the result depends on, and who may be told what about a failure.
+        let entitled = serde_json::to_string(&entitled_track).unwrap_or_default();
+        let parts = serde_json::json!([key, owner, guest, entitled, before]);
+        format!("{:x}", Sha256::digest(parts.to_string()))
     });
+    let lookup = {
+        let (service, id) = (service.clone(), id.to_owned());
+        async move {
+            let planned = Box::pin(plan_uncached(
+                &service,
+                &id,
+                owner,
+                entitled_track,
+                public_only,
+                guest,
+                budget,
+            ))
+            .await?;
+            let stamp = if planned.1.address().is_some() {
+                // A choice made while the song was looked up is not in the plan.
+                source_stamp(&service, &id, public_only)
+                    .await
+                    .filter(|now| before.is_some_and(|before| before[0] == now[0]))
+            } else {
+                None
+            };
+            let (track, plan) = &planned;
+            service.stream.remember_plan(&key, track, plan, stamp);
+            Ok(planned)
+        }
+    };
+    if let Some(shared) = shared {
+        let wait = if patient {
+            lookups::LOOKUP_BUDGET
+        } else {
+            lookups::LOOKUP_WAIT
+        };
+        let lookups = &service.stream.lookups;
+        return lookups
+            .find(&shared, id, listener, wait, pool, || lookup)
+            .await
+            .unwrap_or_else(|| Err(too_slow(None)));
+    }
+    let task = pool.spawn(lookup);
     // A dropped request must still cancel the resolver and its child processes.
     struct Cancel(tokio::task::AbortHandle);
     impl Drop for Cancel {
@@ -1257,20 +1358,15 @@ async fn plan_for(
         }
     }
     let _cancel = Cancel(task.abort_handle());
-    let planned = task.await.map_err(|_| unavailable())??;
-    let online = planned.1.address().is_some();
-    let stamp = if online {
-        // A choice made while the song was looked up is not in the plan.
-        source_stamp(service, id, public_only)
-            .await
-            .filter(|now| before.is_some_and(|before| before[0] == now[0]))
-    } else {
-        None
-    };
-    service
-        .stream
-        .remember_plan(&key, &planned.0, &planned.1, stamp);
-    Ok(planned)
+    task.await.map_err(|_| unavailable())?
+}
+
+/// A listing that is one YouTube video.
+fn exact_video(id: &str) -> bool {
+    id.strip_prefix("youtube:").is_some_and(|video| {
+        let plain = |b: u8| b.is_ascii_alphanumeric() || b == b'-' || b == b'_';
+        video.len() == 11 && video.bytes().all(plain)
+    })
 }
 
 /// How a request had its song looked up, to do it again when the address found is refused.
@@ -1281,6 +1377,10 @@ struct Lookup {
     entitled_track: Option<Track>,
     public_only: bool,
     guest: bool,
+    /// Whose request it is.
+    listener: String,
+    /// The request can stay open for as long as a lookup may take.
+    patient: bool,
     /// A copy for Apple's apps: the song's own AAC version instead of its Opus one.
     aac: bool,
 }
@@ -1294,6 +1394,8 @@ impl Lookup {
             self.entitled_track.clone(),
             self.public_only,
             self.guest,
+            &self.listener,
+            self.patient,
         ))
         .await?;
         Ok((track, if self.aac { plan.as_aac() } else { plan }))
@@ -1378,6 +1480,7 @@ pub async fn probe(
     entitled_track: Option<Track>,
     public_only: bool,
     guest: bool,
+    listener: &str,
 ) -> Result<StreamProbe, Response<Body>> {
     let Some(format) = parse_format(format) else {
         return Err(error(
@@ -1393,9 +1496,11 @@ pub async fn probe(
         entitled_track,
         public_only,
         guest,
+        listener,
+        false,
     ))
     .await
-    .map_err(|PlanError(r)| r)?;
+    .map_err(PlanError::response)?;
     let format = format_for_plan(format, &plan);
     let direct = direct_for_format(plan.direct, format);
     // `converted`: the audio differs from the source. `transcoded`: it also
@@ -1458,6 +1563,7 @@ async fn plan_uncached(
     entitled_track: Option<Track>,
     public_only: bool,
     guest: bool,
+    budget: Option<Duration>,
 ) -> Result<(Track, Plan), PlanError> {
     let ctx = &service.ctx;
     let store = ctx.store.clone();
@@ -1487,7 +1593,7 @@ async fn plan_uncached(
         .await
         .map_err(|_| unavailable())?
         .map_err(|_| unavailable())?
-        .ok_or_else(|| PlanError(error(StatusCode::NOT_FOUND, "NOT_FOUND", "No such track")))?
+        .ok_or_else(|| PlanError::new(StatusCode::NOT_FOUND, "NOT_FOUND", "No such track"))?
     };
     static PUBLIC_SLOTS: Semaphore = Semaphore::const_new(4);
     let _permit = if public_only {
@@ -1537,6 +1643,13 @@ async fn plan_uncached(
                 .unwrap()
                 .local_path
                 .is_none());
+            let delay = {
+                let mut slow = service.stream.slow.lock().unwrap();
+                slow.1 += 1;
+                slow.0
+            };
+            tokio::time::sleep(delay).await;
+            service.stream.slow.lock().unwrap().2 += 1;
             if plan.duration == Some(-1.0) {
                 return Err(unavailable());
             }
@@ -1565,7 +1678,7 @@ async fn plan_uncached(
     }
     let attempts = Arc::new(Mutex::new(Vec::new()));
     let resolved = tokio::time::timeout(
-        RESOLVE_TIMEOUT,
+        budget.unwrap_or(RESOLVE_TIMEOUT),
         burrata_providers::playback_sources::resolve_for_stream(
             resolver_store,
             acquisition,
@@ -1575,6 +1688,8 @@ async fn plan_uncached(
                 .then(|| format!("daemon-stream:{id}")),
             attempts.clone(),
             public_only,
+            // It ends by itself shortly before it is stopped, and then says why.
+            budget.map(|budget| budget.saturating_sub(Duration::from_secs(3))),
         ),
     )
     .await
@@ -1594,11 +1709,11 @@ async fn plan_uncached(
         return Err(unavailable());
     }
     if resolved.source.cenc.is_some() {
-        return Err(PlanError(error(
+        return Err(PlanError::new(
             StatusCode::NOT_IMPLEMENTED,
             "UNSUPPORTED_SOURCE",
             "This source is encrypted and cannot be streamed to a remote client",
-        )));
+        ));
     }
     let source = &resolved.source;
     let hint = source.decoder_hint.as_ref();
@@ -2026,11 +2141,13 @@ async fn serve_authorized(
         entitled_track,
         public_only,
         guest: caller.device.as_ref().is_some_and(Device::is_guest),
+        listener: caller.key.clone(),
+        patient: download && query.preparing(),
         aac: download && format.ranged(),
     };
     let (mut track, mut plan) = match lookup.plan(&service).await {
         Ok(planned) => planned,
-        Err(PlanError(response)) => return response,
+        Err(refusal) => return refusal.response(),
     };
     let preparing = download && query.preparing();
     if let Some(device) = caller.device.as_ref().filter(|_| !preparing) {
@@ -2860,9 +2977,18 @@ pub(crate) async fn capture_slice(
     let Some(_permit) = limits.converter(guest, false).await else {
         return Err("Too many audio conversions are running; detection will try again".into());
     };
-    let (_track, plan) = Box::pin(plan_for(service, id, false, None, false, guest.is_some()))
-        .await
-        .map_err(|_| "No playable source is available for this recording".to_string())?;
+    let (_track, plan) = Box::pin(plan_for(
+        service,
+        id,
+        false,
+        None,
+        false,
+        guest.is_some(),
+        "detection",
+        false,
+    ))
+    .await
+    .map_err(|_| "No playable source is available for this recording".to_string())?;
     if plan.range.is_some_and(|(from, to)| start >= to - from) {
         return Err("The audio position is past the end of this recording".into());
     }
@@ -3293,6 +3419,7 @@ mod tests {
                 Option<Track>,
                 bool,
                 bool,
+                Option<Duration>,
             ) -> F,
         ) -> usize {
             std::mem::size_of::<F>()
@@ -3320,13 +3447,21 @@ mod tests {
             probe_role: None,
         };
         for owner in [false, true] {
-            let response = resolution_error(owner, reason, std::slice::from_ref(&attempt)).0;
+            let response = resolution_error(owner, reason, std::slice::from_ref(&attempt));
+            let response = response.response();
             let bytes = axum::body::to_bytes(response.into_body(), 4096)
                 .await
                 .unwrap();
             let body: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
             assert!(!body.to_string().contains("private"));
-            assert_eq!(body["error"]["code"], "SOURCE_UNAVAILABLE");
+            // Out of time says nothing about the song.
+            assert_eq!(body["error"]["code"], "LOOKUP_TIMEOUT");
+            let gone = ProviderAttemptSummary {
+                category: FailureCategory::SourceDeleted,
+                ..attempt.clone()
+            };
+            let gone = resolution_error(owner, reason, &[gone, attempt.clone()]);
+            assert_eq!(gone.code, "SOURCE_UNAVAILABLE");
             let diagnostics = &body["error"]["diagnostics"];
             if owner {
                 assert_eq!(diagnostics["provider"], "youtube");

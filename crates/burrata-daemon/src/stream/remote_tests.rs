@@ -1711,6 +1711,7 @@ async fn guest_public_plan_is_independent_of_host_assets_and_choices() {
                 signed.track,
                 signed.public_only,
                 true,
+                "device:test",
             )
             .await;
             if drm {
@@ -2925,5 +2926,97 @@ async fn a_long_kept_plan_ends_with_a_changed_setting_or_match() {
             .remember_plan(&format!("false:{n}"), &guest.track, &plan, stamp);
     }
     assert_eq!(service.stream.plans("false").len(), PLAN_CACHE_MAX);
+    guest.daemon.shutdown().await;
+}
+
+/// What a page asks before it plays: the status, and the code of a refusal.
+async fn probed(guest: &Guest, listener: &str, song: &str) -> Result<(), (u16, String)> {
+    let service = &guest.daemon.service;
+    let track = service.ctx.store.public_catalog_track(song).unwrap();
+    let probe = probe(service, song, None, false, track, true, true, listener);
+    let Err(refusal) = Box::pin(probe).await else {
+        return Ok(());
+    };
+    let status = refusal.status().as_u16();
+    let code = refusal.headers().get(ERROR_CODE);
+    let code = code.map_or("", |code| code.to_str().unwrap()).to_owned();
+    let body = axum::body::to_bytes(refusal.into_body(), 10_000).await;
+    let body: serde_json::Value = serde_json::from_slice(&body.unwrap()).unwrap();
+    assert!(body["error"].get("diagnostics").is_none(), "{body}");
+    Err((status, code))
+}
+
+fn slow_lookups(guest: &Guest, delay: Duration) {
+    *guest.daemon.service.stream.slow.lock().unwrap() = (delay, 0, 0);
+}
+
+/// Lookups begun and finished.
+fn lookups(guest: &Guest) -> (usize, usize) {
+    let slow = guest.daemon.service.stream.slow.lock().unwrap();
+    (slow.1, slow.2)
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_slow_lookup_is_told_from_a_missing_song_and_its_work_is_kept() {
+    let guest = Guest::new().await;
+    // The song is not there: 404, at once.
+    assert_eq!(probed(&guest, "a", SONG).await, Err((404, String::new())));
+
+    guest.finds(&online("https://media.example/a", Container::WebmOpus));
+    slow_lookups(&guest, lookups::LOOKUP_WAIT + Duration::from_secs(2));
+    let late = Err((503, "LOOKUP_TIMEOUT".to_owned()));
+    // Two listeners share one lookup, which outlives their requests.
+    let two = tokio::join!(probed(&guest, "a", SONG), probed(&guest, "b", SONG));
+    assert_eq!(two, (late.clone(), late));
+    assert_eq!(lookups(&guest), (1, 0));
+    // Asking again joins it.
+    assert_eq!(probed(&guest, "a", SONG).await, Ok(()));
+    assert_eq!(lookups(&guest), (1, 1));
+    // And then it is known.
+    assert_eq!(probed(&guest, "c", SONG).await, Ok(()));
+    assert_eq!(lookups(&guest), (1, 1));
+    guest.daemon.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_lookup_nobody_wants_any_more_stops() {
+    let guest = Guest::new().await;
+    let other = "youtube:lmnopqrstuv";
+    let store = &guest.daemon.service.ctx.store;
+    let track = Track {
+        id: other.into(),
+        provider_id: "lmnopqrstuv".into(),
+        ..guest.track.clone()
+    };
+    store.cache_track(&track).unwrap();
+    let track = store.public_catalog_track(other).unwrap().unwrap();
+    let found = online("https://media.example/a", Container::WebmOpus);
+    guest.finds(&found);
+    let stream = &guest.daemon.service.stream;
+    stream.remember_plan(&format!("fixture:{other}"), &track, &found, None);
+    slow_lookups(&guest, lookups::LOOKUP_WAIT + Duration::from_secs(2));
+
+    // The page closed its request while it waited.
+    let gone = tokio::time::timeout(Duration::from_secs(2), probed(&guest, "a", SONG));
+    assert!(gone.await.is_err());
+    assert_eq!(stream.lookups.running(), 0);
+
+    // Its request was answered, and then it went on to another song.
+    slow_lookups(&guest, lookups::LOOKUP_WAIT + Duration::from_secs(2));
+    assert!(probed(&guest, "a", SONG).await.is_err());
+    assert_eq!(stream.lookups.running(), 1);
+    assert!(probed(&guest, "a", other).await.is_err());
+    assert_eq!(stream.lookups.running(), 1);
+    // Unless someone else wants that one too.
+    assert!(probed(&guest, "b", other).await.is_ok());
+    assert_eq!(lookups(&guest), (2, 1));
+
+    // One that never ends has an end.
+    stream.plans("true").clear();
+    slow_lookups(&guest, Duration::from_secs(3600));
+    assert!(probed(&guest, "a", SONG).await.is_err());
+    tokio::time::sleep(lookups::LOOKUP_BUDGET - lookups::LOOKUP_WAIT + Duration::from_secs(1))
+        .await;
+    assert_eq!(stream.lookups.running(), 0);
     guest.daemon.shutdown().await;
 }

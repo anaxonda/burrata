@@ -381,6 +381,7 @@ impl RunningDaemon {
     /// Stop accepting calls, give streams [`SHUTDOWN_GRACE`], remove the
     /// discovery files this process wrote.
     pub async fn shutdown(self) {
+        self.service.stream.close();
         self.service.writers.send_replace(true);
         let _ = self.shutdown.send(true);
         // Close admission before waiting for requests and workers. The

@@ -198,7 +198,7 @@ export class HttpTransport implements Transport {
     trackId: string,
     options: { probe?: boolean; format?: string } = {},
     signal?: AbortSignal,
-  ): Promise<{ url: string; downloadUrl: string; expiresInSeconds: number; info?: { transcoded: boolean; duration: number | null; mimeType: string | null }; probeError?: { status: number } }> {
+  ): Promise<{ url: string; downloadUrl: string; expiresInSeconds: number; info?: { transcoded: boolean; duration: number | null; mimeType: string | null }; probeError?: { status: number; code?: string } }> {
     const response = await this.fetchImpl(`${this.base}/v1/stream/sign`, {
       method: "POST",
       credentials: "same-origin",
@@ -214,7 +214,7 @@ export class HttpTransport implements Transport {
       }
       throw new WebCallError("Could not authorize audio for this track.", "FAILED", response.status);
     }
-    const body = (await response.json()) as { url: string; downloadUrl: string; expiresInSeconds: number; info?: { transcoded: boolean; duration: number | null; mimeType: string | null }; probeError?: { status: number } };
+    const body = (await response.json()) as { url: string; downloadUrl: string; expiresInSeconds: number; info?: { transcoded: boolean; duration: number | null; mimeType: string | null }; probeError?: { status: number; code?: string } };
     return { ...body, url: `${this.base}${body.url}`, downloadUrl: `${this.base}${body.downloadUrl}` };
   }
 
@@ -686,6 +686,7 @@ export const SHARING_RETRY_MS = 10_000;
 /** The daemon's answer to a guest whose host closed sharing: unlike 401, the access itself has not ended. */
 const PREPARE_FAILURES: Record<string, string> = {
   BUSY: "The server is busy with other downloads.",
+  LOOKUP_TIMEOUT: "Finding this song is taking longer than usual.",
   RATE_LIMITED: "Too many requests in a short time. Wait a moment.",
   TOO_LARGE: "This song is too large to prepare for download.",
   LIVE_SOURCE: "A live station cannot be downloaded.",

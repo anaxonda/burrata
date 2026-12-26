@@ -304,7 +304,7 @@ import { ObservedWaveformCache, prepareObservedWaveformBinding, type PreparedObs
   import { takeBootAddress } from "./lib/boot-address";
   import { createReachabilityMonitor, REACHABILITY_EVENT } from "./lib/server-reachability";
   import { fetchStatus, SHARING_CLOSED_TEXT } from "./lib/http-transport";
-  import { HOST_BUSY_TEXT } from "./lib/web-playback";
+  import { worthTryingAgain } from "./lib/web-playback";
   import { fullscreenOffer, readFullscreenEnvironment, toggleDocumentFullscreen } from "./lib/web-fullscreen";
   import { isIosDevice, isStandalone } from "./lib/install-app";
   import SettingsIcon from "./SettingsIcon.svelte";
@@ -6967,7 +6967,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
     return failure && (!failure.trackId || failure.trackId === playingTrack?.id) ? failure : null;
   });
   const playbackTerminalMessage = $derived.by(() => {
-    if (nativeSnapshot?.playerMessage === HOST_BUSY_TEXT) return HOST_BUSY_TEXT;
+    if (worthTryingAgain(nativeSnapshot?.playerMessage)) return nativeSnapshot!.playerMessage!;
     const failure = currentPlaybackSourceFailure;
     if (!failure && (!playingTrack || !exactYouTubeMusicTrack(playingTrack))) return "";
     return safeNativeFailurePart(failure?.terminalMessage ?? failure?.reason ?? nativeSnapshot?.playerMessage, "");
@@ -7012,7 +7012,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
   const playerStatusMessage = $derived.by(() => {
       if (pendingTrackResolution && !bufferingAudio) return "Finding audio…";
       switch (nativeSnapshot?.status) {
-        case "failed": return nativeSnapshot.playerMessage === HOST_BUSY_TEXT ? HOST_BUSY_TEXT : "Playback unavailable";
+        case "failed": return worthTryingAgain(nativeSnapshot.playerMessage) ? nativeSnapshot.playerMessage! : "Playback unavailable";
         case "buffering": return "Buffering…";
         case "resolving": return "Finding audio…";
         case "paused": return "Paused";
@@ -12932,7 +12932,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
                 {#if supports("pick_import_audio_sources")}<button type="button" onclick={() => { if (playingTrack?.assetId) void locateTrackInfoFile(playingTrack, playingTrack.assetId); else if (playingTrack) openPlayerPanel("info", playingTrack); }}>Locate file</button>{/if}
                 {#if chooseSourceQuery}<button type="button" onclick={() => void openRegularYouTubeSearch(chooseSourceQuery)}>Choose a source</button>{/if}
               {:else if currentFailureYouTubeQuery}<button type="button" onclick={() => void openRegularYouTubeSearch(currentFailureYouTubeQuery)}>Choose a source</button>{/if}
-              {#if !awaitingPremiere}<button class="player-error-retry" type="button" aria-label="Retry playback" onclick={() => { if (playingTrack) void nativeCommand({action:"resume"}); }}>Retry</button>{/if}
+              {#if !awaitingPremiere}<button class="player-error-retry" type="button" aria-label="Retry playback" onclick={() => { if (playingTrack) void nativeCommand({action:"resume"}); }}>{worthTryingAgain(nativeSnapshot?.playerMessage) ? "Try again" : "Retry"}</button>{/if}
               {#if !awaitingPremiere && retryOtherYoutubeSource && playingTrack}<button type="button" onclick={tryOtherYoutubeSource}>{capabilities().browserAudio ? "Retry stream" : "Try another source"}</button>{/if}
               <button class="notification-close" type="button" aria-label="Dismiss playback error" title="Dismiss playback error" onclick={dismissPlayerError}>×</button>
             </div>
