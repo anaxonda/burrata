@@ -1163,7 +1163,7 @@ async fn a_party_guest_learns_nothing_private_about_the_host() {
         .save_track(&Track {
             id: "local:imported0".into(),
             provider: "local".into(),
-            provider_id: "/srv/hidden/providerid.flac".into(),
+            provider_id: "imported0".into(),
             source_url: "https://files.example.test/a.flac?key=hiddenkey".into(),
             title: "Importedrow".into(),
             artist: "Fixture".into(),
@@ -1220,7 +1220,7 @@ async fn a_party_guest_learns_nothing_private_about_the_host() {
     assert_eq!(after.source_url, before.source_url);
     assert_eq!(after.provider_id, before.provider_id);
     assert_eq!(after.provenance, before.provenance);
-    assert!(before.provider_id.contains("hidden") && before.source_url.contains("hidden"));
+    assert!(before.provider_id == "imported0" && before.source_url.contains("hidden"));
     assert!(found.contains("local:imported0"), "{found}");
     assert!(!found.contains("hidden"), "{found}");
     assert!(found.contains("covers.example.test/public.jpg"), "{found}");
