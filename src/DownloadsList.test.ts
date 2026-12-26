@@ -24,6 +24,7 @@ describe("download row status", () => {
     expect(rowStatus(job("a", "queued")).label).toBe("Queued");
     expect(rowStatus(job("a", "downloading")).label).toBe("Downloading 40%");
     expect(rowStatus(job("a", "completed")).label).toBe("Done");
+    expect(rowStatus(job("a", "completed", { import: { status: "failed", message: "The server refused the file" } })).label).toBe("Done · Import failed: The server refused the file");
     expect(rowStatus(job("a", "failed", { error: "No source" })).label).toBe("Failed: No source");
     expect(rowStatus(job("a", "cancelled")).label).toBe("Cancelled");
     expect(rowStatus(job("a", "completed", { fileMissing: true })).label).toBe("File missing");
