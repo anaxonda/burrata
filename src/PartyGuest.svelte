@@ -324,8 +324,10 @@
   .party-guest.phone .shared-search :global(.search-content > .search-form) { padding-inline: 0; }
   .party-guest.phone .shared-search :global(.catalog-coverage) { margin-inline: 0; }
   ul { list-style: none; margin: 0.5rem 0 0; padding: 0; display: grid; grid-template-columns: minmax(0, 1fr); gap: 0.15rem; }
-  /* A guest cannot hover for the rest of a cut line: queue rows wrap. */
-  .queue :global(.queue-row .line) { white-space: normal; overflow-wrap: anywhere; -webkit-mask-image: none; mask-image: none; }
+  /* Titles keep to one line. A guest cannot hover for the rest, so the line under it (artist, who added) still wraps. */
+  .queue :global(.queue-row .line) { -webkit-mask-image: none; mask-image: none; }
+  .queue :global(.queue-row strong.line) { display: block; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+  .queue :global(.queue-row small.line) { white-space: normal; overflow-wrap: anywhere; }
   .by, .votes { margin: 2px 0 0; }
   .progress { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; align-items: center; gap: 8px; margin-top: 4px; font-size: 0.75rem; font-variant-numeric: tabular-nums; }
   .progress :global(.slim) { cursor: default; }
