@@ -74,8 +74,9 @@
     busy = true; message = "";
     try {
       preview = await call<Preview>("preview_portable_playlist_export", { collectionId: collection.id, options });
-      const path = await call<string>("export_portable_playlist", { collectionId: collection.id, options });
-      message = `Exported to ${path}`;
+      // `null`: the save dialog was cancelled.
+      const path = await call<string | null>("export_portable_playlist", { collectionId: collection.id, options });
+      message = path ? `Exported to ${path}` : "";
     } catch (error) { message = String(error); }
     finally { busy = false; }
   }

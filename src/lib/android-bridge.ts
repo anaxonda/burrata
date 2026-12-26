@@ -6,7 +6,7 @@ export type AndroidHost = { BurrataAndroid?: AndroidPort };
 type Method = "setBarsLight" | "keepScreenOn" | "connectRemote" | "scanQr" | "remoteInfo" |
   "forgetRemote" | "outputRoute" | "micAllowed" | "requestMic" | "batteryExempt" |
   "requestBatteryExemption" | "exportFolder" | "clearExportFolder" | "pickLibraryFolder" |
-  "pickBackupFile" | "saveBackupFile" | "pickFolder";
+  "pickBackupFile" | "saveBackupFile" | "saveTextFile" | "pickFolder";
 
 export const androidPort = (host: AndroidHost = globalThis as AndroidHost) =>
   typeof host.BurrataAndroid?.postMessage === "function" ? host.BurrataAndroid : undefined;

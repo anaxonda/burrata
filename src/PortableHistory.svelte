@@ -1,6 +1,7 @@
 <script lang="ts">
   import { copyText as copyToClipboard } from "./lib/copy-text";
   import Dialog from "./Dialog.svelte";
+  import { saveTextFile } from "./lib/save-text-file";
   import { untrack } from "svelte";
   type Call = <T = unknown>(command: string, args?: Record<string, unknown>) => Promise<T>;
   type Preview = { entryCount: number; identityPlaceholders: number; searchLinks: number; excludedPrivateFields: string[] };
@@ -26,9 +27,8 @@
     try {
       preview = await call<Preview>("preview_history_playlist_export", { options: options() });
       const text = await call<string>("render_history_playlist_export", { options: options() });
-      const url = URL.createObjectURL(new Blob([text], { type: "audio/x-mpegurl;charset=utf-8" }));
-      const anchor = document.createElement("a"); anchor.href = url; anchor.download = "Listening History.m3u8"; anchor.click(); URL.revokeObjectURL(url);
-      message = "Listening history saved as a playlist file.";
+      const saved = await saveTextFile("Listening History.m3u8", text, "audio/x-mpegurl;charset=utf-8");
+      message = saved === null ? "" : "Listening history saved as a playlist file.";
     } catch (error) { message = String(error); }
     finally { busy = false; }
   }

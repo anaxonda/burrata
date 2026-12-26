@@ -170,6 +170,34 @@ class MainActivity : TauriActivity() {
     }.start()
   }
 
+  // The text goes to the document the person created; a document left incomplete is deleted.
+  private fun textResult(request: BridgeRequests.Ticket, name: String, bytes: ByteArray, result: androidx.activity.result.ActivityResult) {
+    val uri = result.data?.data
+    if (result.resultCode != RESULT_OK || uri == null) { request.finish(org.json.JSONObject()); return }
+    Thread {
+      val out = org.json.JSONObject()
+      var opened = false
+      try {
+        request.checkActive()
+        val sink = contentResolver.openOutputStream(uri, "wt") ?: throw java.io.IOException("The destination could not be opened")
+        opened = true
+        sink.use { request.copyBackup(bytes.inputStream(), it) }
+        out.put("label", documentColumn(uri, android.provider.OpenableColumns.DISPLAY_NAME) ?: name)
+      } catch (_: Exception) {
+        // An existing document that was never opened for writing is still intact: keep it.
+        if (opened || documentColumn(uri, android.provider.OpenableColumns.SIZE) == "0") {
+          try { android.provider.DocumentsContract.deleteDocument(contentResolver, uri) } catch (_: Exception) {}
+        }
+        out.put("error", "The file could not be saved")
+      }
+      ui.post { request.finish(out) }
+    }.start()
+  }
+
+  private fun documentColumn(uri: android.net.Uri, column: String): String? = try {
+    contentResolver.query(uri, arrayOf(column), null, null, null)?.use { if (it.moveToFirst()) it.getString(0) else null }
+  } catch (_: Exception) { null }
+
   private fun failure(reason: String) = org.json.JSONObject().put("error", reason)
 
   // SSL error handling permits paired self-signed servers. Bridge access independently
@@ -334,7 +362,7 @@ class MainActivity : TauriActivity() {
 
       val kind = when (method) {
         "pickFolder", "pickLibraryFolder" -> "tree"
-        "scanQr", "requestMic", "requestBatteryExemption", "pickBackupFile", "saveBackupFile" -> method
+        "scanQr", "requestMic", "requestBatteryExemption", "pickBackupFile", "saveBackupFile", "saveTextFile" -> method
         else -> null
       }
       if (kind != null) {
@@ -351,6 +379,7 @@ class MainActivity : TauriActivity() {
             "pickLibraryFolder" -> bridge.pickLibraryFolder(ticket)
             "pickBackupFile" -> bridge.pickBackupFile(ticket)
             "saveBackupFile" -> bridge.saveBackupFile(ticket, args.getString(0))
+            "saveTextFile" -> bridge.saveTextFile(ticket, args.getString(0), args.getString(1))
             "pickFolder" -> bridge.pickFolder(ticket)
           }
         } catch (_: Exception) { ticket.finish(failure("unavailable")) }
@@ -500,6 +529,25 @@ class MainActivity : TauriActivity() {
       launch(request, androidx.activity.result.contract.ActivityResultContracts.StartActivityForResult(), intent) {
         saveResult(request, source, it)
       }
+    }
+
+    fun saveTextFile(request: BridgeRequests.Ticket, fileName: String, text: String) {
+      // Every character is at least one byte, so the first test spares encoding an oversized text.
+      val bytes = if (text.length > MAX_TEXT_FILE_BYTES) null else text.toByteArray(Charsets.UTF_8)
+      if (bytes == null || bytes.size > MAX_TEXT_FILE_BYTES) return request.finish(failure("The file is too large to save"))
+      val name = safeFileName(fileName)
+      // The type the system itself gives this extension, so the save dialog does not append a second one.
+      val type = android.webkit.MimeTypeMap.getSingleton()
+        .getMimeTypeFromExtension(name.substringAfterLast('.', "").lowercase()) ?: "application/octet-stream"
+      val intent = android.content.Intent(android.content.Intent.ACTION_CREATE_DOCUMENT)
+        .addCategory(android.content.Intent.CATEGORY_OPENABLE)
+        .setType(type)
+        .putExtra(android.content.Intent.EXTRA_TITLE, name)
+      try {
+        launch(request, androidx.activity.result.contract.ActivityResultContracts.StartActivityForResult(), intent) {
+          textResult(request, name, bytes, it)
+        }
+      } catch (_: Exception) { request.finish(failure("The file could not be saved")) }
     }
   }
 

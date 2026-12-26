@@ -249,6 +249,7 @@ import { ObservedWaveformCache, prepareObservedWaveformBinding, type PreparedObs
   import { webDevice } from "./lib/web-device.svelte";
   import { pageCapabilities } from "./lib/page-capabilities";
   import { exportGuestPlaylist, importGuestPlaylist, saveGuestPlaylistToHost } from "./lib/guest-playlist-files";
+  import { CannotSaveFileError } from "./lib/save-text-file";
   import { ADDRESS_CHANGE_NOTE, getGuestPlaylistStore } from "./lib/guest-playlists";
   import { trackArtworkSources } from "./lib/catalog-artwork";
   import GuestSettings from "./GuestSettings.svelte";
@@ -10766,9 +10767,9 @@ import { radioMarking } from "./lib/radio-marking.svelte";
   let guestImportInput = $state<HTMLInputElement>();
   const ownsPlaylist = (id: string) => page.browserPlaylists && isGuestCollection(id);
   async function exportForGuest(collection: Collection) {
-    if (isGuestCollection(collection.id)) { setNotice(await exportGuestPlaylist(getGuestPlaylistStore(), collection.id, collection.name)); return; }
-    try { await call("export_portable_playlist", { collectionId: collection.id }); setNotice("Playlist exported."); }
-    catch { setNotice("Could not export the host playlist."); }
+    if (isGuestCollection(collection.id)) { const notice = await exportGuestPlaylist(getGuestPlaylistStore(), collection.id, collection.name); if (notice) setNotice(notice); return; }
+    try { if (await call("export_portable_playlist", { collectionId: collection.id }) !== null) setNotice("Playlist exported."); }
+    catch (error) { setNotice(error instanceof CannotSaveFileError ? error.message : "Could not export the host playlist."); }
   }
   async function importForGuest(file: File | undefined) {
     if (!file) return;
