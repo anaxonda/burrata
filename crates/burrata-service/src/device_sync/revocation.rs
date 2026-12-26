@@ -14,32 +14,37 @@ fn unrevocable(error: &str) -> String {
 
 impl DeviceSyncService {
     /// The token ids noted for device `id` that no device outside `removed`
-    /// uses too, and how many are left out because one does.
-    pub(super) fn sign_ins_of(&self, removed: &[String], id: &str) -> (Vec<String>, usize) {
-        let note = |key: &str| self.store.sync_meta(key).ok().flatten();
+    /// uses too, and how many are left out because one does. An error means
+    /// unknown: nothing may be forgotten on it.
+    pub(super) fn sign_ins_of(
+        &self,
+        removed: &[String],
+        id: &str,
+    ) -> Result<(Vec<String>, usize), String> {
         let mut in_use = Vec::new();
         for prefix in ["link:", "admit:"] {
-            for key in self.store.sync_meta_keys(prefix).unwrap_or_default() {
+            for key in self.store.sync_meta_keys(prefix)? {
                 let other = key.trim_start_matches(prefix).to_owned();
-                if removed.contains(&other)
-                    || self.store.sync_device_removed(&other).unwrap_or(false)
-                {
+                if removed.contains(&other) || self.store.sync_device_removed(&other)? {
                     continue;
                 }
-                in_use.extend(note(&key).map(|n| token_of(&n).to_owned()));
+                in_use.extend(self.store.sync_meta(&key)?.map(|n| token_of(&n).to_owned()));
             }
         }
-        let mut own: Vec<String> = [format!("link:{id}"), format!("admit:{id}")]
-            .iter()
-            .filter_map(|key| note(key))
-            .map(|n| token_of(&n).to_owned())
-            .filter(|token| !token.is_empty())
-            .collect();
+        let mut own = Vec::new();
+        for key in [format!("link:{id}"), format!("admit:{id}")] {
+            own.extend(
+                self.store
+                    .sync_meta(&key)?
+                    .map(|n| token_of(&n).to_owned())
+                    .filter(|token| !token.is_empty()),
+            );
+        }
         own.dedup();
         let all = own.len();
         own.retain(|token| !in_use.contains(token));
         let shared = all - own.len();
-        (own, shared)
+        Ok((own, shared))
     }
 
     /// How many of `sign_ins` of the removed device `id` still work here.
@@ -188,5 +193,19 @@ mod tests {
         after.set_embedded_permissions(&listener);
         assert_eq!(*tokens.0.lock().unwrap(), ["old-link", "old-grant"]);
         assert!(peers.revocations().unwrap().is_empty());
+    }
+    #[test]
+    fn a_sign_in_two_devices_use_is_kept_until_both_are_removed() {
+        let dir = tempfile::tempdir().unwrap();
+        let sync = service(&dir.path().join("library.db"), Arc::new(NoPeers::default()));
+        sync.store.sync_set_meta("link:phone", "both").unwrap();
+        sync.store.sync_set_meta("link:tablet", "both|1").unwrap();
+        let phone = vec!["phone".to_owned()];
+        assert_eq!(sync.sign_ins_of(&phone, "phone").unwrap(), (vec![], 1));
+        let two = vec!["phone".to_owned(), "tablet".to_owned()];
+        assert_eq!(
+            sync.sign_ins_of(&two, "phone").unwrap(),
+            (vec!["both".to_owned()], 0)
+        );
     }
 }

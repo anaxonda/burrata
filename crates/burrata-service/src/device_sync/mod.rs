@@ -1307,7 +1307,9 @@ impl DeviceSyncService {
             ));
         }
         // Noted before anything changes, to say afterwards what happened to them.
-        let (sign_ins, shared) = self.sign_ins_of(std::slice::from_ref(&id), &id);
+        let (sign_ins, shared) = self
+            .sign_ins_of(std::slice::from_ref(&id), &id)
+            .map_err(fail)?;
         let at = chrono::Utc::now().timestamp_millis();
         let sig = self.keys()?.sign(&removal_message(&id, &me, at));
         self.store
@@ -1319,7 +1321,9 @@ impl DeviceSyncService {
             .map_err(fail)?;
         self.apply_removals();
         let pending = self.unrevoked(&id, &sign_ins);
-        let access = if pending == 0 {
+        let access = if pending == 0 && sign_ins.is_empty() && shared > 0 {
+            "it can still sign in to this device"
+        } else if pending == 0 {
             "its access tokens were revoked on this device"
         } else {
             "its access to this device is NOT revoked yet (Burrata revokes it as soon as sharing is on here)"
@@ -1327,7 +1331,7 @@ impl DeviceSyncService {
         let kept = if shared == 0 {
             ""
         } else {
-            " A sign-in that another linked device also uses was kept."
+            " It shares a sign-in with another linked device, and that sign-in was kept: to shut it out, remove that other device too and link it again."
         };
         let _ = self.sync_now(None).await;
         Ok(
@@ -1458,13 +1462,15 @@ impl DeviceSyncService {
             // Queued before the removal counts as done: the library's note of a
             // sign-in does not survive a Replace restore. The note stays until a
             // revoke worked here.
-            let (sign_ins, _) = self.sign_ins_of(&targets, id);
-            for token in &sign_ins {
+            let sign_ins = self.sign_ins_of(&targets, id).map(|(own, _)| own);
+            for token in sign_ins.iter().flatten() {
                 let _ = self.queue_revocation(token);
             }
             let revoker = self.revoker();
             for key in [format!("link:{id}"), format!("admit:{id}")] {
-                let Ok(Some(bound)) = self.store.sync_meta(&key) else {
+                // Unknown sign-ins keep their notes; the next sweep tries again.
+                let (Ok(sign_ins), Ok(Some(bound))) = (&sign_ins, self.store.sync_meta(&key))
+                else {
                     continue;
                 };
                 let token = token_of(&bound);
