@@ -2847,6 +2847,10 @@ async fn a_guests_server_download_is_limited_to_shared_songs_and_two_at_a_time()
         assert_eq!(ask(arguments).await.unwrap_err(), "INVALID_ARGUMENT");
     }
 
+    // A plan tells nothing of the host's folder, sources or titles.
+    let plan = ask(json!({"kind":"track","trackId":tracks[0].id,"dryRun":true})).await;
+    assert_eq!(plan.unwrap(), json!({"dryRun": true}));
+
     for track in &tracks[..2] {
         let started = ask(one(&track.id)).await.unwrap();
         assert!(started["operationId"].is_string(), "{started}");
