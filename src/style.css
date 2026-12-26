@@ -510,7 +510,7 @@ h3 {
 .notification-stack.fullscreen {
   position: fixed;
   z-index: 65;
-  inset-block-start: max(12px, var(--sai-top));
+  inset-block-start: calc(max(12px, var(--sai-top)) + 46px); /* below the Display and full-screen buttons */
   inset-inline-end: max(12px, var(--sai-right));
   margin: 0;
 }

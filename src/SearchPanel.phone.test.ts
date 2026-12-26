@@ -193,7 +193,9 @@ it.each([true, false])("uses provider order when switching from reversed All to 
   expect(titles()).toEqual(["artist3", "artist2", "artist1"]);
   [...target.querySelectorAll<HTMLButtonElement>(".filters button")].find(button => button.textContent === "Artists")!.click();
   await settle();
-  expect(target.querySelector(".sort-menu")).toBeNull();
+  // Phones keep the button in its place, without an effect; elsewhere it is not there.
+  const sort = target.querySelector<HTMLButtonElement>(".sort-menu-button");
+  if (phone) expect(sort?.disabled).toBe(true); else expect(sort).toBeNull();
   expect(titles()).toEqual(["artist1", "artist2", "artist3"]);
 });
 
@@ -229,6 +231,19 @@ it("queues the results from the menu, not from a button in the bar", async () =>
   expect(document.body.textContent).not.toContain("Collect more tracks");
   [...document.querySelectorAll<HTMLButtonElement>("button")].find(button => button.textContent?.includes("Queue results"))!.click();
   expect(onQueueTracks).toHaveBeenCalledExactlyOnceWith([track], "append");
+});
+
+it("keeps sort and more in place, disabled, for a type they do nothing for", async () => {
+  const kinds = ["track", "album"];
+  const { target } = render({ query: "night", availableSources: [{ id: "bandcamp", name: "Bandcamp", kinds }],
+    searchSource: async () => ({ complete: true, results: kinds.map(kind => ({ id: kind, sourceId: "bandcamp", kind, title: `a ${kind}`, ...(kind === "track" ? { track: { id: kind, provider: "bandcamp", providerId: kind, sourceUrl: "", title: "a track", artist: "Artist", favorite: false, provenance: {} } } : {}) })) }) });
+  await settle();
+  const bar = target.querySelector(".phone-results-filter")!;
+  const disabled = () => [".sort-menu-button", ".list-header-options", ".search-more"].map(name => bar.querySelector<HTMLButtonElement>(name)?.disabled);
+  expect(disabled()).toEqual([false, false, false]);
+  [...bar.querySelectorAll<HTMLButtonElement>(".filters [role=tab]")].find(tab => tab.textContent?.trim() === "Albums")!.click();
+  await settle();
+  expect(disabled()).toEqual([true, false, true]);
 });
 
 it("shows the result types as a row in the results bar and opens the text filter with the filter options", async () => {

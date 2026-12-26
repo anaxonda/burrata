@@ -3,7 +3,7 @@ import { pushLayer } from "./back-stack";
 /**
  * The one dismiss behaviour for every menu, popover, dropdown and non-modal sheet:
  *  - an outside pointerdown closes it, and the click that follows is swallowed so the control underneath does not also fire;
- *  - Escape closes it (and does not reach a parent view);
+ *  - Escape closes it, and only it (see escapeLayer);
  *  - the Android/browser Back gesture closes it (via the back stack);
  *  - optionally, scrolling the page underneath closes it.
  * Call it while the surface is open and `destroy()` when it closes. Modal `<dialog>` menus get the same
@@ -20,6 +20,52 @@ export type DismissOptions = {
   /** Element to focus after an Escape dismissal. */
   restoreFocus?: () => HTMLElement | null | undefined;
 };
+
+/** What Escape can close, the newest last. */
+type EscapeLayer = { node: () => Node | null | undefined; close: () => void; active?: () => boolean };
+const escapeLayers: EscapeLayer[] = [];
+/**
+ * Escape closes one level only: of all open surfaces the innermost, else the newest. A surface outside the modal dialog
+ * that has the focus is not reachable and waits. Fields inside a surface see the key first and may keep it.
+ */
+function escapeKey(event: KeyboardEvent): void {
+  if (event.key !== "Escape" || event.defaultPrevented) return;
+  const dialog = event.target instanceof Element ? event.target.closest("dialog[open]") : null;
+  const open = escapeLayers.filter(layer => (!layer.active || layer.active()) && (!dialog || dialog.contains(layer.node() ?? null)));
+  let top = open.pop();
+  if (!top) return;
+  for (let index = open.length - 1; index >= 0; index--) {
+    const outer = top.node(), inner = open[index]!.node();
+    if (outer && inner && outer !== inner && outer.contains(inner)) top = open[index]!;
+  }
+  event.preventDefault();
+  event.stopPropagation();
+  top.close();
+}
+// Keys dispatched at the window itself (not from an element) never pass through the document.
+const windowEscapeKey = (event: KeyboardEvent) => { if (!(event.target instanceof Node)) escapeKey(event); };
+/** Registers an open surface for Escape; call the result when it closes. For surfaces that do their own outside handling. */
+export function escapeLayer(node: EscapeLayer["node"], close: () => void, active?: () => boolean): () => void {
+  const layer: EscapeLayer = { node, close, active };
+  if (!escapeLayers.length) {
+    document.addEventListener("keydown", escapeKey);
+    window.addEventListener("keydown", windowEscapeKey);
+  }
+  escapeLayers.push(layer);
+  return () => {
+    const index = escapeLayers.indexOf(layer);
+    if (index < 0) return;
+    escapeLayers.splice(index, 1);
+    if (escapeLayers.length) return;
+    document.removeEventListener("keydown", escapeKey);
+    window.removeEventListener("keydown", windowEscapeKey);
+  };
+}
+
+/** Whether something inside `root` still has to take the next Escape first (for views with an Escape handler of their own). */
+export function escapeLayerInside(root: HTMLElement | null | undefined): boolean {
+  return Boolean(root) && escapeLayers.some(layer => (!layer.active || layer.active()) && root!.contains(layer.node() ?? null));
+}
 
 export function dismissable(node: HTMLElement, options: DismissOptions | (() => void)): { destroy(): void } {
   const opts: DismissOptions = typeof options === "function" ? { onDismiss: options } : options;
@@ -56,29 +102,17 @@ export function dismissable(node: HTMLElement, options: DismissOptions | (() => 
     opts.onDismiss();
     swallowNextClick(event.target);
   };
-  const escape = (event: KeyboardEvent) => {
-    if (event.key !== "Escape" || event.defaultPrevented) return;
-    if (opts.active && !opts.active()) return;
-    event.preventDefault();
-    event.stopPropagation();
-    opts.onDismiss();
-    opts.restoreFocus?.()?.focus();
-  };
   const scrolled = (event: Event) => {
     if (event.target instanceof Node && !node.contains(event.target)) opts.onDismiss();
   };
   doc.addEventListener("pointerdown", outside, true);
-  doc.addEventListener("keydown", escape);
-  // Keys dispatched at the window itself (not from an element) never pass through the document.
-  const windowEscape = (event: KeyboardEvent) => { if (!(event.target instanceof Node)) escape(event); };
-  win.addEventListener("keydown", windowEscape);
+  const releaseEscape = escapeLayer(() => node, () => { opts.onDismiss(); opts.restoreFocus?.()?.focus(); }, opts.active);
   if (opts.scroll) win.addEventListener("scroll", scrolled, true);
   const releaseBack = opts.back === false ? () => {} : pushLayer(() => opts.onDismiss());
   return {
     destroy() {
       doc.removeEventListener("pointerdown", outside, true);
-      doc.removeEventListener("keydown", escape);
-      win.removeEventListener("keydown", windowEscape);
+      releaseEscape();
       win.removeEventListener("scroll", scrolled, true);
       releaseBack();
       // Keep swallowing for a moment: the click that follows the dismissing pointerdown lands after destroy.

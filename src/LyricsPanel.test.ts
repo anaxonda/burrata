@@ -220,6 +220,19 @@ describe("LyricsPanel", () => {
     expect(target.querySelector('.lyrics-panel')).not.toBeNull();
   });
 
+  it("closes only the options menu on the first Escape in maximized lyrics", async () => {
+    const { target } = render({status:"synced",provider:"lrclib",lines:[{timeSeconds:0,text:"Fullscreen line"}]});
+    await settle();target.querySelector<HTMLButtonElement>(".lyrics-open")!.click();await settle();
+    target.querySelector<HTMLButtonElement>('[aria-label="Maximize lyrics"]')!.click();await settle();
+    const dialog=()=>document.body.querySelector<HTMLElement>('[role="dialog"][aria-label="Fullscreen lyrics"]');
+    const menu=dialog()!.querySelector<HTMLDetailsElement>(".lyrics-menu")!;menu.open=true;
+    const escape=()=>menu.querySelector("summary")!.dispatchEvent(new KeyboardEvent("keydown",{key:"Escape",bubbles:true,cancelable:true}));
+    escape();await settle();
+    expect(menu.open).toBe(false);expect(dialog()).not.toBeNull();
+    escape();await settle();
+    expect(dialog()).toBeNull();
+  });
+
   it("fetches only after opt-in and highlights the line at the absolute track timestamp", async () => {
     const result: CurrentTrackLyrics = { status: "synced", provider: "lrclib", lines: [
       { timeSeconds: 6, text: "Synthetic first line" }, { timeSeconds: 22, text: "Synthetic second line" },

@@ -223,5 +223,5 @@
 </section>
 {#snippet headerActions()}{#if onOpenEdition}<OtherEditions {release} {getReleaseEditions} onOpen={onOpenEdition} />{/if}{/snippet}
 <style>
-  .release-view{display:flex;flex-direction:column;min-width:0;min-height:0;height:100%;overflow:auto;border-radius:12px}.release-view .error{color:#ff9b9b}.release-view .muted{color:var(--muted,#a3a8ae)}
+  .release-view{display:flex;flex-direction:column;min-width:0;min-height:0;height:100%;overflow:auto;border-radius:12px}.release-view .error{margin:0;padding:6px 8px;color:var(--danger)}.release-view .muted{color:var(--muted,#a3a8ae)}
 </style>

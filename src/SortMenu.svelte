@@ -5,9 +5,12 @@
   // and the queue's "Sort upcoming".
   import { isPhone } from "./lib/phone.svelte";
   import PhoneSheet from "./PhoneSheet.svelte";
+  import { escapeLayer } from "./lib/dismiss";
   import { placePopover, popoverBottom } from "./lib/popover-place";
   import { sortDirectionLabels, sortGroupOf, SORT_GROUPS, type SortMenuOption } from "./lib/sort-menu";
-  let { options, field, dir, defaultField, defaultDir = "asc", onchange, label = "Sort", showOrder = false }: {
+  let { options, field, dir, defaultField, defaultDir = "asc", onchange, label = "Sort", showOrder = false, disabled = false }: {
+    /** Nothing here can be sorted: the button keeps its place. */
+    disabled?: boolean;
     /** Also write the current order beside the icon. */
     showOrder?: boolean;
     options: SortMenuOption[]; field: string; dir: "asc" | "desc"; defaultField?: string; defaultDir?: "asc" | "desc";
@@ -38,6 +41,7 @@
     else if (option.id !== field) onchange(option.id, option.defaultDir ?? sortDirectionLabels(option.id).defaultDir);
   }
   function close() { open = false; trigger?.focus(); }
+  $effect(() => open && !phone ? escapeLayer(() => menu, close) : undefined);
   const enabled = $derived(options.filter(option => !option.disabled));
   // Only one field is in the tab order (the active one, else the first available): arrows move within the group.
   const tabField = $derived(enabled.some(option => option.id === field) ? field : enabled[0]?.id);
@@ -79,7 +83,7 @@
   $effect(() => { if (open && !phone && menu) menu.querySelector<HTMLElement>('[role="radio"][tabindex="0"]')?.focus(); });
 </script>
 
-<svelte:window onresize={position} onscroll={position} onkeydown={event => { if (!phone && open && event.key === "Escape") { event.preventDefault(); close(); } }}
+<svelte:window onresize={position} onscroll={position}
   onpointerdown={event => { if (!phone && open && event.target instanceof Node && !menu?.contains(event.target) && !trigger?.contains(event.target)) open = false; }} />
 
 {#snippet body()}
@@ -101,7 +105,7 @@
 {/snippet}
 
 <span class="sort-menu">
-  <button type="button" class="icon-button sort-menu-button" class:with-order={showOrder} class:active={changed} aria-label={summary} title={summary} aria-haspopup="dialog" aria-expanded={open} bind:this={trigger} onkeydown={triggerKey} onclick={() => open = !open}>
+  <button type="button" class="icon-button sort-menu-button" class:with-order={showOrder} class:active={changed} aria-label={summary} title={summary} aria-haspopup="dialog" aria-expanded={open} {disabled} bind:this={trigger} onkeydown={triggerKey} onclick={() => open = !open}>
     <svg aria-hidden="true" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M8 19V5M4 9l4-4 4 4" class:quiet={!oneWay && dir === "desc"} /><path d="M16 5v14M12 15l4 4 4-4" class:quiet={!oneWay && dir === "asc"} /></svg>
     {#if showOrder}<span class="sort-menu-order">{current?.label ?? field}{oneWay && changed && field === defaultField ? ", reversed" : ""}</span>{/if}
   </button>

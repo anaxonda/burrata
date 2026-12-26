@@ -1,7 +1,7 @@
 <script lang="ts">
   import { copyText } from "./lib/copy-text";
   import MenuIcon from "./MenuIcon.svelte";
-  import { dismissDetails } from "./lib/dismiss";
+  import { dismissDetails, escapeLayerInside } from "./lib/dismiss";
   import SortMenu from "./SortMenu.svelte";
   import { tick, untrack, onDestroy, onMount } from "svelte";
   import { sortLyricCandidates, lyricRuntime, lyricDurationDifference, type LyricResultSort } from "./lib/lyric-candidates";
@@ -39,17 +39,21 @@
   let optionsMenu = $state<HTMLDetailsElement | null>(null);
   let expandButton = $state<HTMLButtonElement | null>(null);
   let destroyed = false;
-  onDestroy(() => { translationAbort?.abort(); clearTimeout(timingNoticeTimer); destroyed = true; if (panel?.parentElement === document.body) panel.remove(); });
+  onDestroy(() => { translationAbort?.abort(); clearTimeout(timingNoticeTimer); destroyed = true; if (fullscreen) panel?.remove(); });
   $effect(() => {
     if (!fullscreen || !panel) return;
     const node = panel, marker = document.createComment("lyrics-panel");
+    // Inside the app's root element, which holds the theme colours (a menu had no background without them).
+    const home = node.closest(".app-shell, .party-guest") ?? document.body;
     node.before(marker);
-    document.body.append(node);
+    home.append(node);
     node.focus();
     return () => { if (destroyed || !marker.isConnected) { node.remove(); marker.remove(); } else { marker.replaceWith(node); expandButton?.focus(); } };
   });
   function lyricsKeys(event: KeyboardEvent) {
     if (event.key !== "Escape" || event.defaultPrevented) return;
+    // An open menu or list in this panel closes first, one level per key.
+    if (escapeLayerInside(panel)) return;
     if (timingFromLine) {
       timingFromLine = false;
     } else if (lyricsSearchOpen && lyricsSearchQuery.trim()) {
@@ -57,9 +61,6 @@
       lyricsSearchOpen = false;
     } else if (!fullscreen) {
       return;
-    } else if (optionsMenu?.open) {
-      optionsMenu.open = false;
-      optionsMenu.querySelector("summary")?.focus();
     } else {
       lyricsSearchOpen = false;
       closeFullscreen();
@@ -569,7 +570,7 @@
     {#if transcriptVideoId}<button type="button" class="dropdown-option" disabled={transcriptBusy} onclick={() => { if (optionsMenu) optionsMenu.open = false; void toggleYoutubeTranscript(); }}>{transcriptOpen ? "Show song lyrics" : "Show YouTube transcript"}</button>{/if}
     {#if !transcriptOpen}
     {#if findLyrics && !unidentifiedRadio}<button class="lyrics-other-results dropdown-option" type="button" aria-expanded={candidatesOpen} onclick={() => {if(optionsMenu)optionsMenu.open=false; void showCandidates();}}>Other lyric results</button>{/if}
-    {#if lyrics?.match?.artistName}<small class="lyrics-source">Lyrics credit: {lyrics.match.artistName}{#if lyrics.match.albumName} · {lyrics.match.albumName}{/if} · {lyrics.provider === "lrclib" ? "LRCLIB" : lyrics.provider}</small>{/if}
+    {#if lyrics?.match?.artistName}<small class="lyrics-source">Lyrics credit: {lyrics.match.artistName}{#if lyrics.match.albumName}{" · "}{lyrics.match.albumName}{/if} · {lyrics.provider === "lrclib" ? "LRCLIB" : lyrics.provider}</small>{/if}
     {#if lyrics?.selectionNotice}<p class="lyrics-status" role="status">{lyrics.selectionNotice}</p>{/if}
     {#if candidatesOpen}<small class="lyrics-external-source">Other transcriptions: <a href={`https://www.google.com/search?q=${encodeURIComponent(`site:lyricstranslate.com ${track.title} lyrics`)}`} target="_blank" rel="noreferrer">Search LyricsTranslate ↗︎</a>. Performances and repetitions may differ.</small>{/if}
         {#if lyrics?.status === "unsynced" && !translation}<button class="lyrics-pair-lines dropdown-option" type="button" aria-pressed={pairAlternatingLines} onclick={() => {pairAlternatingLines = !pairAlternatingLines; sourceTranslationEnabled = ["en","english"].includes(translationLanguage.toLowerCase()); showTranslation = pairAlternatingLines && sourceTranslationEnabled;}}>Source has alternating bilingual lines</button>{/if}
@@ -607,7 +608,15 @@
       {#if !pinned}<button type="button" aria-label="Hide lyrics" title="Hide lyrics" onclick={hideLyrics}>×</button>{/if}
       {/if}
     {:else if !pinned}<button type="button" class="lyrics-open" aria-expanded={open} onclick={() => void showLyrics()}>Show lyrics</button>{/if}
-  </div></div>
+  </div>
+    <!-- In the heading, which stays in view: the lyrics scroll to the current line on their own. -->
+    {#if open}
+      {#if timingFromLine || timingNotice}<div class="lyrics-timing-notice" role="status"><span>{timingNotice || "Click a line when you hear it start."}</span>{#if timingFromLine}<button type="button" onclick={()=>{timingFromLine=false;timingNotice="";}}>Cancel timing adjustment</button>{/if}</div>{/if}
+      {#if showTranslation && (translating || translationFailed || !translation) && !(pairAlternatingLines && sourceTranslationEnabled)}
+        <div class="translation-notice" role="status">{#if translating}<span>Translating…</span>{:else if translationMessage}<span>{translationMessage}</span><button type="button" onclick={() => void translateLoadedLyrics()}>Retry translation</button>{/if}</div>
+      {/if}
+    {/if}
+  </div>
   {#if open}
     {#if transcriptBusy}<p class="lyrics-status" role="status">Loading YouTube transcript…</p>{/if}
     {#if transcriptMessage}<p class="lyrics-status" role="status">{transcriptMessage}</p>{/if}
@@ -619,10 +628,6 @@
         <button type="button" aria-label="Previous lyric match" title="Previous match" disabled={!lyricsSearchMatches.length} onclick={()=>void navigateLyricsSearch(-1)}>↑</button>
         <button type="button" aria-label="Next lyric match" title="Next match" disabled={!lyricsSearchMatches.length} onclick={()=>void navigateLyricsSearch(1)}>↓</button>
       </div>
-    {/if}
-    {#if timingFromLine || timingNotice}<div class="lyrics-timing-notice" role="status"><span>{timingNotice || "Click a line when you hear it start."}</span>{#if timingFromLine}<button type="button" onclick={()=>{timingFromLine=false;timingNotice="";}}>Cancel timing adjustment</button>{/if}</div>{/if}
-    {#if showTranslation && (translating || translationFailed || !translation) && !(pairAlternatingLines && sourceTranslationEnabled)}
-      <div class="translation-notice" role="status">{#if translating}<span>Translating…</span>{:else if translationMessage}<span>{translationMessage}</span><button type="button" onclick={() => void translateLoadedLyrics()}>Retry translation</button>{/if}</div>
     {/if}
     {#if showTranslation && sameLanguage && translation}<p class="lyrics-status same-language" role="status">These lyrics are already in {languageName(translation.targetLanguage)}.</p>{/if}
     {#if candidatesOpen || (lyrics?.candidates?.length && !lyrics?.lines?.length)}
@@ -701,24 +706,24 @@
   .lyrics-panel{min-width:0}
   .lyrics-search{display:flex;align-items:center;gap:.4rem;flex:none;padding:.1rem 0}.lyrics-search input{min-width:0;flex:1;padding:.45rem .6rem;border:1px solid var(--line,#454a50);border-radius:6px;background:var(--surface,#18221d);color:var(--text,#e5ebe7)}.lyrics-search-count{min-width:4.2rem;text-align:center;color:var(--muted,#9ca69f);font-size:.78rem;font-variant-numeric:tabular-nums}.lyrics-search button{min-width:32px;padding:.35rem}.lyrics-panel :global(mark){background:#a4dc72;color:#172019;border-radius:2px}.lyrics-panel :global(mark.current-search-match){background:#ffcf58;color:#17130b;outline:2px solid #fff2a8;outline-offset:1px}
   .lyrics-panel.fullscreen{position:fixed;inset:0;z-index:2000;box-sizing:border-box;padding:12px clamp(20px,4vw,60px) 20px;background:var(--surface,#18221d);color:var(--text,#e5ebe7);display:flex;flex-direction:column;gap:6px;overflow:hidden;border-radius:0}
-  .fullscreen .lyrics-heading{align-items:center;min-height:34px}.fullscreen .lyrics-heading h2{margin:0;font-size:18px}
+  .fullscreen .lyrics-heading{position:relative;z-index:4;align-items:center;min-height:34px}.fullscreen .lyrics-heading h2{margin:0;font-size:18px}
   .fullscreen .lyrics-scroll,.fullscreen .lyrics-unsynced{flex:1;min-height:0;max-height:none;font-size:clamp(18px,2.5vw,32px)}
   .fullscreen .lyrics-scroll p{font-size:clamp(18px,2.5vw,32px)}
   .lyrics-actions{display:flex;align-items:center;gap:.5rem;flex-shrink:0}.lyrics-actions .lyrics-translation-controls{padding:0}
-.lyrics-heading{display:flex;align-items:start;justify-content:space-between;gap:1rem}
+.lyrics-heading{display:flex;flex-wrap:wrap;align-items:start;justify-content:space-between;gap:0 1rem}.lyrics-heading > h2{flex:1 1 0;min-width:0}.lyrics-heading > :is(.translation-notice,.lyrics-timing-notice){flex:1 0 100%;box-sizing:border-box;padding-block:.2rem}
   /* The toolbar (search, translation, options) stays in view while the lyrics scroll or auto-scroll: sticky to the top of whatever scrolls. */
   .lyrics-panel:not(.fullscreen) .lyrics-heading{position:sticky;top:0;z-index:4;margin:0 -.45rem;padding:.2rem .45rem;background:color-mix(in srgb,var(--surface,#18221d) 82%,transparent);backdrop-filter:blur(10px);-webkit-backdrop-filter:blur(10px);border-radius:10px}
   .lyrics-panel:not(.fullscreen) .lyrics-heading .lyrics-translation-controls{padding-top:0}
-  h2{font-size:24px;margin:0 0 8px}.lyrics-status{margin:.15rem 0 .8rem;color:#b5beb8;font-size:.83rem;line-height:1.45}
+  h2{font-size:24px;margin:0 0 8px}.lyrics-status{margin:.15rem 0 .8rem;color:var(--muted,#b5beb8);font-size:.83rem;line-height:1.45}
   
   .lyrics-open{flex:none}.lyrics-scroll{max-height:min(42vh,420px);overflow:auto;overscroll-behavior:contain;scroll-behavior:smooth;padding:.25rem .45rem}
-  .lyrics-scroll p{margin:0;padding:.5rem .3rem;color:#9ca69f;line-height:1.5;font-size:1rem}
+  .lyrics-scroll p{margin:0;padding:.5rem .3rem;color:var(--muted,#9ca69f);line-height:1.5;font-size:1rem}
   .lyrics-scroll p.active{color:var(--text,#f0f4f1);font-weight:650}
-  .lyrics-line-row.setting-timing,.lyrics-line-row:has(.lyrics-seek-line){position:relative;border-radius:6px}.lyrics-line-row.setting-timing:has(.lyrics-set-line:hover),.lyrics-line-row.setting-timing:has(.lyrics-set-line:focus-visible){background:#ffffff0a;outline:1px solid var(--accent,#b7e88b)}.lyrics-set-line,.lyrics-seek-line{position:absolute;inset:0;z-index:1;width:100%;height:100%;padding:0;border:0;background:transparent;cursor:crosshair}.lyrics-seek-line{cursor:pointer}.lyrics-seek-line:focus-visible{outline:2px solid var(--accent,#b7e88b);outline-offset:1px}.lyrics-timing-notice{display:flex;align-items:center;gap:.7rem;padding:.3rem .15rem;color:#b5beb8;font-size:.82rem}.lyrics-timing-notice button{padding:.2rem .4rem;font-size:inherit}
+  .lyrics-line-row.setting-timing,.lyrics-line-row:has(.lyrics-seek-line){position:relative;border-radius:6px}.lyrics-line-row.setting-timing:has(.lyrics-set-line:hover),.lyrics-line-row.setting-timing:has(.lyrics-set-line:focus-visible){background:#ffffff0a;outline:1px solid var(--accent,#b7e88b)}.lyrics-set-line,.lyrics-seek-line{position:absolute;inset:0;z-index:1;width:100%;height:100%;padding:0;border:0;background:transparent;cursor:crosshair}.lyrics-seek-line{cursor:pointer}.lyrics-seek-line:focus-visible{outline:2px solid var(--accent,#b7e88b);outline-offset:1px}.lyrics-timing-notice{display:flex;align-items:center;gap:.7rem;padding:.3rem .15rem;color:var(--muted,#b5beb8);font-size:.82rem}.lyrics-timing-notice button{padding:.2rem .4rem;font-size:inherit}
   .lyrics-translation-controls{display:flex;align-items:center;gap:.65rem;flex-wrap:wrap;padding:.65rem .15rem 0}.lyrics-line-row{min-width:0}.lyrics-line-row.translated-row{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:1rem;padding:0}.lyrics-line-row.translated-row p{margin:0;min-width:0;overflow-wrap:anywhere}.lyrics-plain-rows .translated-line{color:var(--text,#f0f4f1)}
-  .lyrics-column-headings{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:1rem;padding:0 .75rem;color:#8f9c94;font-size:.72rem;text-transform:uppercase;letter-spacing:.08em}
+  .lyrics-column-headings{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:1rem;padding:0 .75rem;color:var(--muted,#8f9c94);font-size:.72rem;text-transform:uppercase;letter-spacing:.08em}
   .lyrics-unsynced{max-height:min(42vh,420px);overflow:auto;white-space:pre-wrap;line-height:1.65;color:var(--text,#f0f4f1)}
-  .lyrics-sync{display:grid;justify-items:start;gap:.35rem;padding:.7rem .15rem 0}.lyrics-sync small{max-width:42rem;color:#8f9c94;line-height:1.4}.lyrics-sync p{margin:0;color:#b5beb8;font-size:.85rem}
-  .lyrics-timing{display:grid;gap:.6rem;padding:.65rem .15rem 0;color:#b5beb8;font-size:.8rem}.lyrics-timing-stepper{display:grid;grid-template-columns:auto minmax(0,1fr) auto;align-items:center;gap:.5rem}.lyrics-timing-stepper span{text-align:center;font-variant-numeric:tabular-nums}.lyrics-timing button{padding:.4rem .5rem}.lyrics-timing button:disabled{opacity:.5;cursor:default}.lyrics-timing .lyrics-reset{justify-self:end}
+  .lyrics-sync{display:grid;justify-items:start;gap:.35rem;padding:.7rem .15rem 0}.lyrics-sync small{max-width:42rem;color:var(--muted,#8f9c94);line-height:1.4}.lyrics-sync p{margin:0;color:var(--muted,#b5beb8);font-size:.85rem}
+  .lyrics-timing{display:grid;gap:.6rem;padding:.65rem .15rem 0;color:var(--muted,#b5beb8);font-size:.8rem}.lyrics-timing-stepper{display:grid;grid-template-columns:auto minmax(0,1fr) auto;align-items:center;gap:.5rem}.lyrics-timing-stepper span{text-align:center;font-variant-numeric:tabular-nums}.lyrics-timing button{padding:.4rem .5rem}.lyrics-timing button:disabled{opacity:.5;cursor:default}.lyrics-timing .lyrics-reset{justify-self:end}
   .lyrics-error{color:var(--danger,#ff8c8c)}.lyrics-error button{margin-left:.4rem}
 </style>

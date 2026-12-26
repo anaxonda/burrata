@@ -1393,7 +1393,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
     untrack(() => {
       partyPrevConfig = npConfig;
       applyNpConfig(loadPartyDisplay(localStorage));
-      if (playingTrack) { openPlayerPanel(null); showFullNowPlaying = true; }
+      if (playingTrack && !partyElsewhere) { openPlayerPanel(null); showFullNowPlaying = true; }
     });
   });
   // An empty party screen opens before anything plays: when the first track starts, bring Now Playing up under the party layer.
@@ -1401,7 +1401,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
   $effect(() => {
     const has = Boolean(playingTrack), was = kioskHadTrack;
     kioskHadTrack = has;
-    if (!kioskOpen || !has || was) return;
+    if (!kioskOpen || !has || was || untrack(() => partyElsewhere)) return;
     untrack(() => { if (!showFullNowPlaying) { openPlayerPanel(null); showFullNowPlaying = true; } });
   });
   $effect(() => { const config = npConfig; if (kioskOpen && partyPrevConfig) savePartyDisplay(localStorage, config); });
@@ -12252,7 +12252,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
     view === "artist" || view === "radio" || view === "history" || (view === "search" && Boolean(searchRelease)) || (view === "source-browser" && Boolean(remotePlaylistUrl))
   ));
   const hideDesktopListTitle = $derived(!phone && (
-    view === "library" || view === "artist" || view === "radio" || view === "history" ||
+    view === "library" || view === "artist" || view === "radio" ||
     (view === "source-browser" && Boolean(remotePlaylistUrl))
   ));
   /** Deletes the WHOLE listening history (not just the filtered view), after an explicit confirmation with the real total and an Export-first option. */
@@ -12621,6 +12621,8 @@ import { radioMarking } from "./lib/radio-marking.svelte";
     });
   }
   /** Party "Up next" click (host): jump playback to that queue entry; party entry ids are the playback queue's entry ids. */
+  /** This browser has a player of its own: the party's song, pause state and queue are the host's, not the ones of this page. */
+  const partyElsewhere = $derived.by(() => { void kioskOpen; void playingTrack; return Boolean(capabilities().browserAudio); });
   function partyJump(entryId: string) {
     const ids = nativeSnapshot?.queueEntryIds;
     const index = Array.isArray(ids) ? ids.indexOf(entryId) : -1;
@@ -13290,32 +13292,22 @@ import { radioMarking } from "./lib/radio-marking.svelte";
         </SettingsDisclosure>
         <SettingsDisclosure headingId="landscape-seek-title" title="Now Playing display">
           <SettingRow label="Artwork background" hint="Ambient blurs the cover behind the whole screen; Black uses a plain background.">
-            <select id="np-background-setting" aria-label="Artwork background" value={npBackground} onchange={(event) => { npBackground = event.currentTarget.value as typeof npBackground; }}>
-              <option value="ambient">Ambient (default)</option><option value="black">Black</option>
-            </select>
+            <SettingChoice id="np-background-setting" label="Artwork background" value={npBackground} options={[{value:"ambient",label:"Ambient (default)"}, {value:"black",label:"Black"}]} onchange={(value) => { npBackground = value as typeof npBackground; }} />
           </SettingRow>
           {#if npBackground === "ambient"}
           <SettingRow label="Background movement" hint="How the blurred cover moves. Reduce motion always keeps it still.">
-            <select id="np-movement-setting" aria-label="Background movement" value={npMovement} onchange={(event) => { npMovement = event.currentTarget.value as BackgroundMovement; }}>
-              <option value="still">Still</option><option value="drift">Slow drift (default)</option><option value="lively">Lively</option>
-            </select>
+            <SettingChoice id="np-movement-setting" label="Background movement" value={npMovement} options={[{value:"still",label:"Still"}, {value:"drift",label:"Slow drift (default)"}, {value:"lively",label:"Lively"}]} onchange={(value) => { npMovement = value as BackgroundMovement; }} />
           </SettingRow>
           {/if}
           <SettingRow label="Tint player with cover colors" hint="The queue, track info and playback bar take glass and accent colors from the cover. Colors that would be hard to read fall back to the theme.">
-            <select id="np-cover-tint-setting" aria-label="Tint player with cover colors" value={npCoverTint} onchange={(event) => { npCoverTint = parseCoverTintMode(event.currentTarget.value); }}>
-              <option value="fullscreen">Full screen only (default)</option><option value="everywhere">Everywhere</option><option value="off">Off</option>
-            </select>
+            <SettingChoice id="np-cover-tint-setting" label="Tint player with cover colors" value={npCoverTint} options={[{value:"fullscreen",label:"Full screen only (default)"}, {value:"everywhere",label:"Everywhere"}, {value:"off",label:"Off"}]} onchange={(value) => { npCoverTint = parseCoverTintMode(value); }} />
           </SettingRow>
           <SettingRow label="Artwork style" hint="Spinning record shows the cover as a vinyl label that turns while music plays (still when Reduce motion is on).">
-            <select aria-label="Artwork style" value={npArtworkStyle} onchange={(event) => { npArtworkStyle = event.currentTarget.value as typeof npArtworkStyle; }}>
-              <option value="square">Square (default)</option><option value="record">Spinning record</option>
-            </select>
+            <SettingChoice label="Artwork style" value={npArtworkStyle} options={[{value:"square",label:"Square (default)"}, {value:"record",label:"Spinning record"}]} onchange={(value) => { npArtworkStyle = value as typeof npArtworkStyle; }} />
           </SettingRow>
           {#if npArtworkStyle === "record"}
           <SettingRow label="Record label" hint="Cover as label shows a small round crop of the cover in the middle of a darkened disc instead of full-size art.">
-            <select aria-label="Record label" value={npRecordLabel} onchange={(event) => { npRecordLabel = event.currentTarget.value === "cover" ? "cover" : "none"; }}>
-              <option value="none">None, full art (default)</option><option value="cover">Cover as label</option>
-            </select>
+            <SettingChoice label="Record label" value={npRecordLabel} options={[{value:"none",label:"None, full art (default)"}, {value:"cover",label:"Cover as label"}]} onchange={(value) => { npRecordLabel = value === "cover" ? "cover" : "none"; }} />
           </SettingRow>
           {/if}
           <SettingRow label="Keep a slim seek bar when controls hide" hint="When the playback bar fades out in the artwork view, a thin seek line with your place and bookmarks stays at the bottom. Hover or tap brings the full bar back.">
@@ -13331,41 +13323,29 @@ import { radioMarking } from "./lib/radio-marking.svelte";
           {/if}
           {#if npArtworkStyle === "record"}
           <SettingRow label="Spin speed" hint="Follow tempo uses the track's BPM (or the live BPM when it is on); without one the record turns at 33⅓ rpm.">
-            <select aria-label="Spin speed" value={npSpinSpeed} onchange={(event) => { npSpinSpeed = event.currentTarget.value as SpinSpeed; }}>
-              <option value="still">Still (no rotation)</option><option value="record">Record speed (33⅓ rpm)</option><option value="bars2">Follow tempo: one turn every two bars</option><option value="bar">Follow tempo: one turn per bar</option><option value="beat">Follow tempo: one turn per beat</option>
-            </select>
+            <SettingChoice label="Spin speed" value={npSpinSpeed} options={[{value:"still",label:"Still (no rotation)"}, {value:"record",label:"Record speed (33⅓ rpm)"}, {value:"bars2",label:"Follow tempo: one turn every two bars"}, {value:"bar",label:"Follow tempo: one turn per bar"}, {value:"beat",label:"Follow tempo: one turn per beat"}]} onchange={(value) => { npSpinSpeed = value as SpinSpeed; }} />
           </SettingRow>
           {/if}
           <SettingRow label="Beat pulse" hint="The cover breathes softly with the beat (a few percent, never a flash). Needs an analysed BPM or live BPM. Reduce motion turns it off.">
-            <select aria-label="Beat pulse" value={npBeatPulse} onchange={(event) => { npBeatPulse = event.currentTarget.value as BeatStrength; }}>
-              <option value="off">Off (default)</option><option value="subtle">Subtle</option><option value="strong">Strong</option>
-            </select>
+            <SettingChoice label="Beat pulse" value={npBeatPulse} options={[{value:"off",label:"Off (default)"}, {value:"subtle",label:"Subtle"}, {value:"strong",label:"Strong"}]} onchange={(value) => { npBeatPulse = value as BeatStrength; }} />
           </SettingRow>
           <SettingRow label="Beat ring" hint="A thin ring around the cover lights one segment per beat and counts bars, with a gentle swell every 8 or 16 bars.">
-            <select aria-label="Beat ring" value={npBeatRing} onchange={(event) => { npBeatRing = event.currentTarget.value as BeatStrength; }}>
-              <option value="off">Off (default)</option><option value="subtle">Subtle</option><option value="strong">Strong</option>
-            </select>
+            <SettingChoice label="Beat ring" value={npBeatRing} options={[{value:"off",label:"Off (default)"}, {value:"subtle",label:"Subtle"}, {value:"strong",label:"Strong"}]} onchange={(value) => { npBeatRing = value as BeatStrength; }} />
           </SettingRow>
           <SettingRow label="Beat grid instead of the playback bar" hint="In the artwork view the beat grid takes the place of the seek bar: the waveform slides past a fixed now-line with beat and bar lines. Drag it to scrub. The normal bar returns when the pointer touches the bottom edge (phone: tap the time).">
             <input type="checkbox" aria-label="Beat grid instead of the playback bar" checked={npGridBar} onchange={(event) => { npGridBar = event.currentTarget.checked; }} />
           </SettingRow>
           {#if npGridBar}
           <SettingRow label="Beat grid placement" hint="Replaces the playback bar puts the grid in a frosted bar where the seek bar was. Across the artwork draws the waveform and beat lines straight over the centred artwork, with no box. Full width spans the whole view with no box.">
-            <select aria-label="Beat grid placement" value={npGridPlacement} onchange={(event) => { npGridPlacement = parseGridPlacement(event.currentTarget.value); }}>
-              <option value="bar">Replaces playback bar (default)</option><option value="across">Across the artwork</option><option value="full">Full width</option>
-            </select>
+            <SettingChoice label="Beat grid placement" value={npGridPlacement} options={[{value:"bar",label:"Replaces playback bar (default)"}, {value:"across",label:"Across the artwork"}, {value:"full",label:"Full width"}]} onchange={(value) => { npGridPlacement = parseGridPlacement(value); }} />
           </SettingRow>
           {#if npGridPlacement === "full"}
           <SettingRow label="Full width position" hint="Where the full-width grid sits in the view. The slim seek line stays below the cover.">
-            <select aria-label="Full width position" value={npGridVertical} onchange={(event) => { npGridVertical = parseGridVertical(event.currentTarget.value); }}>
-              <option value="top">Top</option><option value="centre">Centre</option><option value="bottom">Bottom (default)</option>
-            </select>
+            <SettingChoice label="Full width position" value={npGridVertical} options={[{value:"top",label:"Top"}, {value:"centre",label:"Centre"}, {value:"bottom",label:"Bottom (default)"}]} onchange={(value) => { npGridVertical = parseGridVertical(value); }} />
           </SettingRow>
           {/if}
           <SettingRow label="Beat grid zoom" hint="How much of the track the grid shows. Mouse wheel, pinch or the plus and minus keys change it; a double tap switches to the whole track and back.">
-            <select aria-label="Beat grid zoom" value={String(npGridZoom)} onchange={(event) => { npGridZoom = parseGridZoom(event.currentTarget.value); }}>
-              <option value="8">8 seconds</option><option value="12">12 seconds (default)</option><option value="16">16 seconds</option><option value="whole">Whole track</option>
-            </select>
+            <SettingChoice label="Beat grid zoom" value={String(npGridZoom)} options={[{value:"8",label:"8 seconds"}, {value:"12",label:"12 seconds (default)"}, {value:"16",label:"16 seconds"}, {value:"whole",label:"Whole track"}]} onchange={(value) => { npGridZoom = parseGridZoom(value); }} />
           </SettingRow>
           <SettingRow label="Show slim seek line" hint="A thin line under the grid that shows how far into the track you are; click it to jump. Hidden for the whole-track zoom and for live radio.">
             <input type="checkbox" aria-label="Show slim seek line" checked={npSlimSeek} onchange={(event) => { npSlimSeek = event.currentTarget.checked; }} />
@@ -13590,7 +13570,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
             manageIncoming={supports("get_network_share") && supports("revoke_paired_device")} />
           <SettingRow label="Clear finished downloads from the list" hint="Removes list entries only, never files or library records."><SettingChoice id="download-clear-finished" label="Clear finished downloads from the list" value={settings.downloadClearFinishedDays ?? 7} options={[{value:1,label:"After 1 day"},{value:7,label:"After 7 days"},{value:30,label:"After 30 days"},{value:0,label:"Never"}]} onchange={(value)=>{settings.downloadClearFinishedDays=Number(value) as Settings["downloadClearFinishedDays"];void saveSettingsFields(["downloadClearFinishedDays"],"Download list setting saved.");}} /></SettingRow>
           <SettingRow label="Recording matching" hint="Set in Playback; applies to downloads too." wrap={false}>
-            <button type="button" id="download-recording-matching" onclick={() => void openSettingsCategory("playback", "recording-matching")}>{settings.matchingLevel === "exact" ? "Exact" : settings.matchingLevel === "flexible" ? "Flexible" : "Balanced"}</button>
+            <button type="button" id="download-recording-matching" onclick={() => void openSettingsCategory("playback", "recording-matching")}>{settings.matchingLevel === "flexible" ? "Flexible" : "Strict"}</button>
           </SettingRow>
         </SettingsDisclosure>
         <SettingsDisclosure headingId="after-download-settings-title" title="After download">
@@ -14225,7 +14205,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
   </main>
   {#if tapSession}{@const song = tapSession.mode === "beat"}<TapDelayOverlay title={song ? "Tap to the beat" : "Tap to clicks"} hint={song ? "Tap, or press Space, on every beat of the song." : "Music is paused. Count ONE, two, three, four with the clicks and tap, or press Space, only on the high ONE."} count={tapSession.count} wanted={song ? TAPS_WANTED : CLICK_ACCENTS} waiting={tapSession.waiting || song && tapSongWaiting} error={tapSession.error} onTap={onTapPressed} onCancel={() => endTap()} />{/if}
   {#if kioskOpen && (capabilities().tauri || (capabilities().web && !capabilities().guest))}
-    <PartyLayer onclose={closeKiosk} onJump={partyJump} {paused} standalone={!playingTrack} onOpenDisplay={playingTrack ? rect => openDisplayMenu(rect) : undefined} onOpenSettings={() => { closeKiosk(); openShareSettings(); }} />
+    <PartyLayer onclose={closeKiosk} onJump={partyElsewhere ? undefined : partyJump} paused={partyElsewhere ? undefined : paused} standalone={partyElsewhere || !playingTrack} onOpenDisplay={playingTrack && !partyElsewhere ? rect => openDisplayMenu(rect) : undefined} onOpenSettings={() => { closeKiosk(); openShareSettings(); }} />
   {/if}
   {#if playlistTrack}<div class="download-backdrop">
     <dialog class="download-dialog playlist-picker-dialog" use:activateDownloadDialog={closePlaylistPicker} aria-labelledby="playlist-picker-title" tabindex="-1">

@@ -45,6 +45,19 @@ function options() {
 }
 
 describe("desktop single-select menus", () => {
+  it("stays closed when a press on its own label closes it", () => {
+    const select = addSelect(), label = root.querySelector("label")!;
+    select.click();
+    expect(menu()).not.toBeNull();
+    label.dispatchEvent(new MouseEvent("pointerdown", { bubbles: true }));
+    label.click();
+    expect(menu()).toBeNull();
+    // The next, separate click on the label opens it as usual.
+    label.dispatchEvent(new MouseEvent("pointerdown", { bubbles: true }));
+    label.click();
+    expect(menu()).not.toBeNull();
+  });
+
   it("keeps native focus and submits the selected value with native input and change events", () => {
     const select = addSelect();
     const events: string[] = [];

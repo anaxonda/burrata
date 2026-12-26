@@ -1,5 +1,6 @@
 <script lang="ts">
   import MenuIcon from "./MenuIcon.svelte";
+  import { escapeLayer } from "./lib/dismiss";
   import { libraryCopySourceSelection } from "./lib/library";
 
   let { value, entity = false, inline = false, servers, onchange }: {
@@ -35,18 +36,12 @@
       : entity && next.length === 1 && next[0] === "saved" ? "__saved__" : next.join(","));
   }
 
-  function onKeydown(event: KeyboardEvent) {
-    if (!open || event.key !== "Escape") return;
-    event.preventDefault();
-    event.stopPropagation();
-    open = false;
-    trigger.focus();
-  }
+  $effect(() => open ? escapeLayer(() => host, () => { open = false; trigger.focus(); }) : undefined);
 </script>
 
 <svelte:window onclick={event => {
   if (open && event.target instanceof Node && !host.contains(event.target)) open = false;
-}} onkeydown={onKeydown} />
+}} />
 {#if inline}
   <div class="library-source-inline" role="group" aria-label="Library sources">
     {#each options as option (option.id)}
