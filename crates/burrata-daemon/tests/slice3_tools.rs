@@ -561,10 +561,11 @@ async fn a_granted_document_is_deleted_only_by_the_record_that_still_names_it() 
         dir: documents.path().to_path_buf(),
     }));
     let h = Harness::start().await;
-    let register = |name: &str| {
+    // `elsewhere`: the record names another file than the document its locator still leads to.
+    let register = |name: &str, elsewhere: Option<&str>| {
         let document = documents.path().join(name);
         let mut asset = h.unsaved_asset(name, &document, name.as_bytes());
-        asset.path = format!("saf://f1/{name}");
+        asset.path = elsewhere.map_or_else(|| format!("saf://f1/{name}"), str::to_owned);
         asset.track.local_path = Some(asset.path.clone());
         asset.processing = "existing-local-file".into();
         h.store().save_asset(&asset).unwrap();
@@ -576,7 +577,7 @@ async fn a_granted_document_is_deleted_only_by_the_record_that_still_names_it() 
                 label: format!("Music/{name}"),
             })
             .unwrap();
-        (asset, document)
+        document
     };
     let locate = |name: &str, path: &Path| json!({"trackId":format!("catalog:{name}"),"assetId":name,"path":path});
     let delete = |name: &str| json!({"trackId":format!("catalog:{name}"),"assetId":name});
@@ -588,7 +589,7 @@ async fn a_granted_document_is_deleted_only_by_the_record_that_still_names_it() 
     }
 
     // The document still opens: there is nothing to locate.
-    let (_, document) = register("one.flac");
+    let document = register("one.flac", None);
     let copy = h.dir.path().join("copy.flac");
     std::fs::write(&copy, b"one.flac").unwrap();
     assert!(h
@@ -613,30 +614,22 @@ async fn a_granted_document_is_deleted_only_by_the_record_that_still_names_it() 
     assert!(!copy.exists());
 
     // A record relinked by an older version still carries the document's locator.
-    let (mut asset, document) = register("two.flac");
     let copy = h.dir.path().join("two-copy.flac");
     std::fs::write(&copy, b"two.flac").unwrap();
-    asset.path = std::fs::canonicalize(&copy)
-        .unwrap()
-        .to_string_lossy()
-        .into_owned();
-    asset.track.local_path = Some(asset.path.clone());
-    h.store().save_asset(&asset).unwrap();
+    let path = std::fs::canonicalize(&copy).unwrap();
+    let document = register("two.flac", path.to_str());
     assert!(h.store().get_asset_locator("two.flac").unwrap().is_some());
     confirm(&h, delete("two.flac")).await.unwrap();
     assert!(document.exists());
     assert!(!copy.exists());
 
     // A record whose path a restore lost does not name a document either.
-    let (mut asset, document) = register("three.flac");
-    asset.path = "burrata-missing://three.flac".into();
-    asset.track.local_path = None;
-    h.store().save_asset(&asset).unwrap();
+    let document = register("three.flac", Some("burrata-missing://three.flac"));
     assert!(confirm(&h, delete("three.flac")).await.is_err());
     assert!(document.exists());
 
     // An intact record still deletes its document.
-    let (_, document) = register("four.flac");
+    let document = register("four.flac", None);
     confirm(&h, delete("four.flac")).await.unwrap();
     assert!(!document.exists());
     h.daemon.shutdown().await;
