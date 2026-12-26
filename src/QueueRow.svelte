@@ -26,8 +26,8 @@
   {@const version = playback && "providerId" in track ? trackDisplayVersion(track) : ""}
   {@const album = playback && displayAlbum(track.album)}
   <span class:track-copy={!!playback} class:copy={!playback}>
-    <strong class:line={!playback} title={playback ? undefined : [track.title ?? "Unknown", track.artist].filter(Boolean).join(" · ")}>{track.title ?? "Unknown track"}{version ? " (" + version + ")" : ""}</strong>
-    <small class:line={!playback}>{track.artist || (playback ? "Unknown artist" : "")}{album ? " · " + album : ""}{#if addedBy && !playback}{track.artist || album ? " · " : ""}<span data-testid="party-added-by" class="by">added by {addedBy}</span>{/if}</small>
+    <strong class="bidi" class:bidi-line={!playback} class:line={!playback} dir="auto" title={playback ? undefined : [track.title ?? "Unknown", track.artist].filter(Boolean).join(" · ")}>{track.title ?? "Unknown track"}{version ? " (" + version + ")" : ""}</strong>
+    <small class:line={!playback}><bdi>{track.artist || (playback ? "Unknown artist" : "")}</bdi>{#if album}{" · "}<bdi>{album}</bdi>{/if}{#if addedBy && !playback}{track.artist || album ? " · " : ""}<span data-testid="party-added-by" class="by">added by {addedBy}</span>{/if}</small>
     {#if addedBy && playback}<small class="party-added-by">added by {addedBy}</small>{/if}
   </span>
 {/snippet}
