@@ -2136,7 +2136,6 @@ async fn a_guests_safari_conversion_stays_in_the_guests_disk_budget() {
     let saved = store.get_library_track(id).unwrap().unwrap();
     let mut fake = plan(station(url.clone()));
     fake.direct = None;
-    fake.duration = None;
     for public in ["false", "true"] {
         daemon
             .service
