@@ -622,6 +622,17 @@ mod tests {
         }
         assert!(!text.contains("hidden"), "{text}");
         assert_eq!(wire["payload"]["queue"][0]["provenance"], json!({}));
+        let mut titled = json!({"results":[
+            {"title":"https://files.example.test/a.flac?token=hidden","track":
+                {"title":"http://me:pw@files.example.test/b?token=hidden"}},
+            {"title":"AC/DC: https://not only an address"}]});
+        crate::tracks::strip_host_track_state(&mut titled);
+        assert_eq!(titled["results"][0]["title"], "files.example.test");
+        assert_eq!(titled["results"][0]["track"]["title"], "files.example.test");
+        assert_eq!(
+            titled["results"][1]["title"],
+            "AC/DC: https://not only an address"
+        );
         let mut reply = wire["payload"].clone();
         crate::tracks::strip_host_track_state(&mut reply);
         crate::tracks::clear_provenance(&mut reply);

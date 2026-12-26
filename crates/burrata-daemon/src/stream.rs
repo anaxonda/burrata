@@ -1692,6 +1692,13 @@ async fn serve_authorized(
         Ok(planned) => planned,
         Err(PlanError(response)) => return response,
     };
+    // A guest's copy is not named or tagged with an address the host imported.
+    let mut track = track;
+    if caller.device.as_ref().is_some_and(Device::is_guest) {
+        if let Some(host) = burrata_service::tracks::bare_url_host(&track.title) {
+            track.title = host;
+        }
+    }
     if let Some(device) = &caller.device {
         service.remote_audit.record(
             device,
