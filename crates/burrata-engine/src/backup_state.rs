@@ -34,7 +34,7 @@ const MAX_LYRIC_CHOICE_LINES: usize = 800;
 const MAX_LOUDNESS_PROGRAM_LAYOUT_BYTES: usize = 10 + 200 * 9 + 199;
 const MAX_ROWS_PER_TABLE: usize = 2_000_000;
 const ROOT_TOKEN_PREFIX: &str = "@burrata-root/";
-const MISSING_ASSET_PREFIX: &str = "burrata-missing://";
+const MISSING_ASSET_PREFIX: &str = burrata_core::local_source::MISSING_SCHEME;
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -524,6 +524,45 @@ const LIBRARY_TABLES: &[TableSpec] = &[
         name: "beat_corrections",
         columns: &["source_key", "reference_ms", "period_ms", "updated_at"],
     },
+];
+
+/// Which shared playlist entry each occurrence is, so a restored playlist rejoins the same shared playlist
+/// instead of adding every entry a second time. It names no device, peer or delivery state.
+const SHARED_ENTRY_IDS: TableSpec = TableSpec {
+    name: "sync_entry_ids",
+    columns: &["playlist_id", "occurrence_id", "entry_id"],
+};
+
+const HISTORY_TABLES: &[TableSpec] = &[TableSpec {
+    name: "playback_history",
+    columns: &[
+        "session_id",
+        "played_at",
+        "provider",
+        "track_json",
+        "chapter_json",
+    ],
+}];
+
+/// Caches a restored profile builds again, whichever profile it starts from.
+const REBUILT_CACHE_TABLES: &[&str] = &[
+    "library_entity_tracks",
+    "library_entities",
+    "provider_cache",
+    "preview_sources",
+    "acquisition_candidates",
+    "artist_mappings",
+];
+
+/// Settings a Merge keeps exactly as they are on this device. Device sync compares them with what the other
+/// devices know, so a value reduced for an archive would reach those devices as an edit or a deletion.
+const MERGE_KEPT_PREFERENCES: &[&str] = &[
+    "application",
+    "playlistPreferences.v1",
+    "playlistHierarchy.v1",
+    "sidebarLayout.v1",
+    "radioStations.v1",
+    "remotePlaylists.v1",
 ];
 
 // Durable, user-authored settings. Unknown settings are excluded by design.
@@ -1288,7 +1327,7 @@ fn apply_components(
 
     if options.include_history {
         if let Some(source_path) = archive_history {
-            merge_history(source_path, history_target, summary)?;
+            merge_history(source_path, history_target, library_target, summary)?;
         }
     }
     let mut checkpoint = Connection::open(library_target).map_err(err)?;
@@ -1407,7 +1446,22 @@ fn restore_current_target_asset_paths(
                 (!path.starts_with(MISSING_ASSET_PREFIX)).then_some(path)
             })
             .map(PathBuf::from);
-        let resolved = binding_path
+        // A granted-folder document is opened through its locator, not a filesystem path. Keep the binding
+        // even while the document cannot be read (a card taken out): it is checked at every start.
+        let document = live_bindings
+            .get(id.as_str())
+            .filter(|binding| binding.hash.eq_ignore_ascii_case(&hash))
+            .map(|binding| binding.path.as_str())
+            .into_iter()
+            .chain([stored_path.as_str()])
+            .find(|path| burrata_core::local_source::is_saf(Path::new(path)))
+            .map(PathBuf::from);
+        let document = match document {
+            Some(path) if has_document(&tx, &id)? => Some(path),
+            _ => None,
+        };
+        let resolved = document
+            .or(binding_path)
             .or(verified_existing)
             .or(verified_local_music_path)
             .map(|path| path.to_string_lossy().into_owned())
@@ -1426,6 +1480,36 @@ fn restore_current_target_asset_paths(
         .map_err(err)?;
     }
     tx.commit().map_err(err)
+}
+
+fn has_document(conn: &Connection, asset_id: &str) -> Result<bool> {
+    conn.query_row(
+        "SELECT EXISTS(SELECT 1 FROM asset_locators WHERE asset_id=?1 AND kind='saf')",
+        [asset_id],
+        |row| row.get(0),
+    )
+    .map_err(err)
+}
+
+/// The path to play a registered asset of the staged profile from: a verified file, or a granted-folder
+/// document as of its last check.
+fn playable_asset_path(
+    conn: &Connection,
+    asset_id: &str,
+    path: &str,
+    hash: &str,
+) -> Result<Option<String>> {
+    if path.starts_with(MISSING_ASSET_PREFIX) || !valid_sha256(hash) {
+        return Ok(None);
+    }
+    if burrata_core::local_source::is_saf(Path::new(path)) {
+        let present = burrata_core::local_source::is_file_without_host(Path::new(path));
+        return Ok((present && has_document(conn, asset_id)?).then(|| path.to_owned()));
+    }
+    Ok(std::fs::canonicalize(path)
+        .ok()
+        .filter(|canonical| canonical.is_file() && file_matches_sha256(canonical, hash))
+        .map(|canonical| canonical.to_string_lossy().into_owned()))
 }
 
 fn online_backup(source_path: &Path, destination_path: &Path) -> Result<()> {
@@ -1489,38 +1573,187 @@ fn sanitize_library_snapshot(path: &Path, snapshot_id: Uuid) -> Result<BackupSta
             .map(str::to_owned)
     });
     let tx = conn.unchecked_transaction().map_err(err)?;
-    let contained_server_connection: bool = tx.query_row(
-        "SELECT EXISTS(SELECT 1 FROM settings WHERE key IN ('subsonic.connection.v1','jellyfin.connection.v1'))", [], |row| row.get(0),
-    ).map_err(err)?;
     let mut summary = BackupStateSummary::default();
-    for table in [
-        "library_entity_tracks",
-        "library_entities",
-        "provider_cache",
-        "preview_sources",
-        "acquisition_candidates",
-        "artist_mappings",
-        "verified_playback_sources",
-    ] {
+    for table in REBUILT_CACHE_TABLES {
         summary.omitted_cache_rows += delete_rows_if_table_exists(&tx, table)?;
     }
+    summary.omitted_cache_rows += delete_rows_if_table_exists(&tx, "verified_playback_sources")?;
     // Session quotas belong to this daemon's tokens, never to a restored library.
     delete_rows_if_table_exists(&tx, "guest_playlist_counts")?;
     summary.omitted_jobs = delete_rows_if_table_exists(&tx, "download_jobs")?;
-    let omitted_server_rows = prune_server_catalog_snapshot(&tx)?;
-    summary.omitted_cache_rows += omitted_server_rows;
+    summary.omitted_cache_rows += prune_server_catalog_snapshot(&tx)?;
     for spec in LIBRARY_TABLES {
         sanitize_table(&tx, spec, music_root.as_deref())?;
     }
     sanitize_settings_table(&tx, &mut summary)?;
     count_library(&tx, &mut summary)?;
     tx.execute("INSERT INTO settings(key,value) VALUES('backupRestore.snapshotId.v1',?1) ON CONFLICT(key) DO UPDATE SET value=excluded.value", [serde_json::json!(snapshot_id.to_string()).to_string()]).map_err(err)?;
-    tx.commit().map_err(err)?;
-    if omitted_server_rows > 0 || contained_server_connection {
-        conn.execute_batch("VACUUM;").map_err(err)?;
+    if table_exists(&tx, SHARED_ENTRY_IDS.name)? {
+        tx.execute(
+            "DELETE FROM sync_entry_ids WHERE NOT EXISTS(SELECT 1 FROM playlist_ordered_entries e
+             WHERE e.collection_id=playlist_id AND e.occurrence_id=sync_entry_ids.occurrence_id)",
+            [],
+        )
+        .map_err(err)?;
     }
-    verify_database(&conn)?;
+    tx.commit().map_err(err)?;
+    drop(conn);
+    let settings = TableSpec {
+        name: "settings",
+        columns: &["key", "value"],
+    };
+    let portable = LIBRARY_TABLES
+        .iter()
+        .chain([&settings, &SHARED_ENTRY_IDS])
+        .collect::<Vec<_>>();
+    keep_only_portable_data(path, &portable)?;
     Ok(summary)
+}
+
+/// Empty every table and column a portable database is not meant to carry, then write the rest to a new file:
+/// deleted and overwritten rows stay readable in the free pages of the old one.
+fn keep_only_portable_data(path: &Path, portable: &[&TableSpec]) -> Result<()> {
+    let conn = Connection::open(path).map_err(err)?;
+    // Triggers would copy rows into the very tables being emptied.
+    conn.set_db_config(
+        rusqlite::config::DbConfig::SQLITE_DBCONFIG_ENABLE_TRIGGER,
+        false,
+    )
+    .map_err(err)?;
+    conn.execute_batch("PRAGMA trusted_schema=OFF; PRAGMA foreign_keys=OFF;")
+        .map_err(err)?;
+    let tx = conn.unchecked_transaction().map_err(err)?;
+    let tables = tx
+        .prepare("SELECT name FROM sqlite_schema WHERE type='table'")
+        .map_err(err)?
+        .query_map([], |row| row.get::<_, String>(0))
+        .map_err(err)?
+        .collect::<rusqlite::Result<Vec<_>>>()
+        .map_err(err)?;
+    let quoted = |name: &str| format!("\"{}\"", name.replace('"', "\"\""));
+    for table in tables {
+        let Some(spec) = portable.iter().find(|spec| spec.name == table) else {
+            tx.execute(&format!("DELETE FROM {}", quoted(&table)), [])
+                .map_err(err)?;
+            continue;
+        };
+        let extra = tx
+            .prepare("SELECT name,\"notnull\",dflt_value FROM pragma_table_info(?1)")
+            .map_err(err)?
+            .query_map([&table], |row| {
+                Ok((
+                    row.get::<_, String>(0)?,
+                    row.get::<_, bool>(1)?,
+                    row.get::<_, Option<String>>(2)?,
+                ))
+            })
+            .map_err(err)?
+            .collect::<rusqlite::Result<Vec<_>>>()
+            .map_err(err)?
+            .into_iter()
+            .filter(|(name, _, _)| !spec.columns.contains(&name.as_str()))
+            .map(|(name, required, default)| {
+                let value = match (required, default) {
+                    (false, _) => "NULL".to_owned(),
+                    (true, Some(default)) => format!("({default})"),
+                    (true, None) => {
+                        return Err(format!("Backup column {table}.{name} is not supported"))
+                    }
+                };
+                Ok(format!("{}={value}", quoted(&name)))
+            })
+            .collect::<Result<Vec<_>>>()?;
+        if !extra.is_empty() {
+            tx.execute(
+                &format!("UPDATE {} SET {}", quoted(&table), extra.join(",")),
+                [],
+            )
+            .map_err(err)?;
+        }
+    }
+    tx.commit().map_err(err)?;
+    let rebuilt = path.with_extension("portable");
+    let target = rebuilt.to_str().ok_or("Backup staging path is invalid")?;
+    conn.execute("VACUUM INTO ?1", [target]).map_err(err)?;
+    drop(conn);
+    for suffix in ["-wal", "-shm", "-journal"] {
+        let mut leftover = path.as_os_str().to_owned();
+        leftover.push(suffix);
+        match std::fs::remove_file(PathBuf::from(leftover)) {
+            Err(error) if error.kind() != std::io::ErrorKind::NotFound => return Err(err(error)),
+            _ => {}
+        }
+    }
+    std::fs::remove_file(path).map_err(err)?;
+    std::fs::rename(&rebuilt, path).map_err(err)?;
+    let conn = Connection::open(path).map_err(err)?;
+    conn.execute_batch("PRAGMA trusted_schema=OFF;")
+        .map_err(err)?;
+    verify_database(&conn)
+}
+
+/// The profile a Merge starts from: this device's own data as it is, with its sync state, source matches and
+/// storage locators. Only what no restore carries over is left out: rebuilt caches, queued jobs, the live
+/// playback session and private settings the caller copies back itself. Never put this in an archive.
+pub fn prepare_merge_base(
+    library_snapshot: &Path,
+    history_snapshot: &Path,
+    target_dir: &Path,
+) -> Result<()> {
+    let library = target_dir.join("burrata.sqlite");
+    std::fs::copy(library_snapshot, &library).map_err(err)?;
+    std::fs::copy(history_snapshot, target_dir.join("playback-history.sqlite")).map_err(err)?;
+    let conn = Connection::open(&library).map_err(err)?;
+    conn.execute_batch("PRAGMA trusted_schema=OFF; PRAGMA foreign_keys=ON;")
+        .map_err(err)?;
+    let tx = conn.unchecked_transaction().map_err(err)?;
+    for table in REBUILT_CACHE_TABLES
+        .iter()
+        .chain(&["guest_playlist_counts", "download_jobs"])
+    {
+        delete_rows_if_table_exists(&tx, table)?;
+    }
+    prune_server_catalog_snapshot(&tx)?;
+    // Queued tag writes wait for a review after every restore.
+    let autotags = LIBRARY_TABLES
+        .iter()
+        .find(|spec| spec.name == "asset_autotags")
+        .ok_or("Autotag table is not portable")?;
+    sanitize_table(&tx, autotags, None)?;
+    let mut kept = Vec::new();
+    for key in MERGE_KEPT_PREFERENCES {
+        if let Some(value) = read_preference(&tx, key)? {
+            kept.push(((*key).to_owned(), value));
+        }
+    }
+    if let Some(mut mirrors) = read_preference(&tx, "playlistSync.v1")? {
+        // Playlist files are not written again until the user has reviewed the merge.
+        if let Some(state) = mirrors.as_object_mut() {
+            state.insert("writesPaused".into(), Value::Bool(true));
+            kept.push(("playlistSync.v1".into(), mirrors));
+        }
+    }
+    let snapshots = tx
+        .prepare("SELECT key,value FROM settings WHERE key GLOB 'playlistSnapshot.v1.*'")
+        .map_err(err)?
+        .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))
+        .map_err(err)?
+        .collect::<rusqlite::Result<Vec<(String, String)>>>()
+        .map_err(err)?;
+    sanitize_settings_table(&tx, &mut BackupStateSummary::default())?;
+    let kept = kept
+        .into_iter()
+        .map(|(key, value)| (key, value.to_string()))
+        .chain(snapshots);
+    for (key, value) in kept {
+        tx.execute(
+            "INSERT OR REPLACE INTO settings(key,value) VALUES(?1,?2)",
+            params![key, value],
+        )
+        .map_err(err)?;
+    }
+    tx.commit().map_err(err)?;
+    verify_database(&conn)
 }
 
 fn prune_server_catalog_snapshot(conn: &Connection) -> Result<usize> {
@@ -1580,6 +1813,7 @@ fn sanitize_history_snapshot(path: &Path, summary: &mut BackupStateSummary) -> R
     {
         return Err("Playback history schema is unsupported".into());
     }
+    drop(cols);
     let tx = conn.unchecked_transaction().map_err(err)?;
     let mut cursor = String::new();
     let mut started = false;
@@ -1625,7 +1859,8 @@ fn sanitize_history_snapshot(path: &Path, summary: &mut BackupStateSummary) -> R
     }
     tx.commit().map_err(err)?;
     summary.history_events = total;
-    verify_database(&conn)
+    drop(conn);
+    keep_only_portable_data(path, &HISTORY_TABLES.iter().collect::<Vec<_>>())
 }
 
 fn sanitize_table(
@@ -1879,6 +2114,15 @@ fn sanitize_column(
             SqlValue::Text(archive_asset_path(&path, music_root, asset_id))
         }
         ("recordings", "favorite", SqlValue::Integer(n)) => SqlValue::Integer(i64::from(n != 0)),
+        ("track_bookmarks", "track_snapshot", SqlValue::Text(raw)) => {
+            // The file's place on this device means nothing anywhere else.
+            let mut track = parse_bounded_json(&raw)?;
+            if track.get("localPath").is_some_and(|path| !path.is_null()) {
+                track["localPath"] = Value::Null;
+                track["localAvailability"] = Value::String("none".into());
+            }
+            SqlValue::Text(track.to_string())
+        }
         (_, _, value) => value,
     };
     Ok(Some(clean))
@@ -2810,6 +3054,29 @@ fn merge_library(
     {
         return Err("Library backup has duplicate playlist occurrence IDs".into());
     }
+    let shared_entry_ids = read_rows(source, SHARED_ENTRY_IDS.name, SHARED_ENTRY_IDS.columns)?
+        .iter()
+        .filter_map(|row| {
+            let entry = text(row, "entry_id").filter(|id| valid_shared_entry_id(id))?;
+            Some((
+                (
+                    text(row, "playlist_id")?.clone(),
+                    text(row, "occurrence_id")?.clone(),
+                ),
+                entry.clone(),
+            ))
+        })
+        .collect::<HashMap<_, _>>();
+    // Rows a deleted playlist left behind say nothing about the one being restored.
+    for collection in &new_collection_ids {
+        target
+            .execute(
+                "DELETE FROM sync_entry_ids WHERE playlist_id=?1",
+                [collection],
+            )
+            .map_err(err)?;
+    }
+    let mut used_entry_ids = HashSet::new();
     for mut row in ordered {
         let collection = text(&row, "collection_id").cloned().unwrap_or_default();
         if !new_collection_ids.contains(&collection) {
@@ -2821,7 +3088,8 @@ fn merge_library(
         {
             row.insert("listing_id".into(), SqlValue::Text(listing));
         }
-        if let Some(imported_id) = text(&row, "occurrence_id").cloned() {
+        let source_occurrence = text(&row, "occurrence_id").cloned();
+        if let Some(imported_id) = source_occurrence.clone() {
             let collision: bool = target
                 .query_row(
                     "SELECT EXISTS(SELECT 1 FROM playlist_ordered_entries WHERE occurrence_id=?1)",
@@ -2855,6 +3123,25 @@ fn merge_library(
             .collect::<Vec<_>>();
         insert_values(target, "playlist_ordered_entries", &columns, &row, false)?;
         summary.imported_playlist_occurrences += 1;
+        if let (Some(source_id), Some(occurrence_id)) =
+            (source_occurrence, text(&row, "occurrence_id"))
+        {
+            // Without a recorded mapping, the entry was shared under its own occurrence ID.
+            let entry_id = shared_entry_ids
+                .get(&(collection.clone(), source_id.clone()))
+                .cloned()
+                .unwrap_or(source_id);
+            if used_entry_ids.insert((collection.clone(), entry_id.clone()))
+                && *occurrence_id != entry_id
+            {
+                target
+                    .execute(
+                        "INSERT INTO sync_entry_ids(playlist_id,occurrence_id,entry_id) VALUES(?1,?2,?3)",
+                        params![collection, occurrence_id, entry_id],
+                    )
+                    .map_err(err)?;
+            }
+        }
     }
     // Who added an entry comes back with it: a guest's entry must stay one.
     let guest_columns = &["collection_id", "listing_id", "guest"];
@@ -2882,6 +3169,13 @@ fn merge_library(
         summary,
     )?;
     Ok(())
+}
+
+fn valid_shared_entry_id(id: &str) -> bool {
+    !id.is_empty()
+        && id.len() <= 128
+        && !id.contains(['/', '|'])
+        && !id.chars().any(char::is_control)
 }
 
 // Replace reconstructs into an empty trusted database. For Merge, check the
@@ -3093,8 +3387,19 @@ fn merge_assets(
                     .optional()
                     .map_err(err)?;
                 if let Some((recording_id, current_path, payload)) = existing {
-                    let current_is_verified = Path::new(&current_path).is_absolute()
-                        && file_matches_sha256(Path::new(&current_path), &expected_hash);
+                    let current_is_verified =
+                        if burrata_core::local_source::is_saf(Path::new(&current_path)) {
+                            playable_asset_path(
+                                target,
+                                &existing_id,
+                                &current_path,
+                                &expected_hash,
+                            )?
+                            .is_some()
+                        } else {
+                            Path::new(&current_path).is_absolute()
+                                && file_matches_sha256(Path::new(&current_path), &expected_hash)
+                        };
                     let incoming_is_verified = !resolved.starts_with(MISSING_ASSET_PREFIX)
                         && file_matches_sha256(Path::new(&resolved), &expected_hash);
                     if !current_is_verified && incoming_is_verified {
@@ -3116,6 +3421,13 @@ fn merge_assets(
                                     ],
                                 )
                                 .map_err(err)?;
+                        // The record now names the restored file, not its old document.
+                        target
+                            .execute(
+                                "DELETE FROM asset_locators WHERE asset_id=?1 AND kind='saf'",
+                                [&existing_id],
+                            )
+                            .map_err(err)?;
                     } else if !current_is_verified {
                         summary.unavailable_assets += 1;
                     }
@@ -3828,20 +4140,13 @@ fn materialize_restored_queue_track_asset(
         track["localAvailability"] = Value::String("none".into());
         return Ok(());
     };
-    let canonical = if path.starts_with(MISSING_ASSET_PREFIX) || !valid_sha256(&hash) {
-        None
-    } else {
-        std::fs::canonicalize(&path)
-            .ok()
-            .filter(|canonical| canonical.is_file() && file_matches_sha256(canonical, &hash))
-    };
-    if let Some(path) = canonical {
-        let asset_id = source_id
-            .as_deref()
-            .and_then(|source_id| asset_mapping.get(source_id))
-            .ok_or("Restored queue asset mapping disappeared")?;
+    let asset_id = source_id
+        .as_deref()
+        .and_then(|source_id| asset_mapping.get(source_id))
+        .ok_or("Restored queue asset mapping disappeared")?;
+    if let Some(path) = playable_asset_path(tx, asset_id, &path, &hash)? {
         track["assetId"] = Value::String(asset_id.clone());
-        track["localPath"] = Value::String(path.to_string_lossy().into_owned());
+        track["localPath"] = Value::String(path);
         track["localAvailability"] = Value::String("available".into());
     } else {
         track["assetId"] = Value::Null;
@@ -3854,9 +4159,24 @@ fn materialize_restored_queue_track_asset(
 fn merge_history(
     source_path: &Path,
     target_path: &Path,
+    target_library: &Path,
     summary: &mut RestoreStateSummary,
 ) -> Result<()> {
     let source = open_archive_db(source_path)?;
+    let replica = Connection::open_with_flags(target_library, OpenFlags::SQLITE_OPEN_READ_ONLY)
+        .map_err(err)?;
+    let mut shared_play = replica
+        .prepare("SELECT deleted<>0 FROM sync_records WHERE kind=?1 AND key=?2")
+        .map_err(err)?;
+    let mut shared_play = |session: &str| -> Result<Option<bool>> {
+        shared_play
+            .query_row(
+                params![burrata_store::storage::device_sync::KIND_HISTORY, session],
+                |row| row.get(0),
+            )
+            .optional()
+            .map_err(err)
+    };
     let target = Connection::open(target_path).map_err(err)?;
     target
         .execute_batch("PRAGMA trusted_schema=OFF; PRAGMA foreign_keys=ON;")
@@ -3876,7 +4196,38 @@ fn merge_history(
             "chapter_json",
         ],
     )?;
+    // Deleting a play is permanent on every synced device. One that was deleted here but not yet recorded for
+    // the others is a shared play missing from this history, provided the history still holds shared plays: a
+    // lost history file looks the same otherwise, and that is what a backup is for.
+    let present = tx
+        .prepare("SELECT session_id FROM playback_history")
+        .map_err(err)?
+        .query_map([], |row| row.get::<_, String>(0))
+        .map_err(err)?
+        .collect::<rusqlite::Result<HashSet<_>>>()
+        .map_err(err)?;
+    let mut continuous = false;
+    for session in &present {
+        if shared_play(session)? == Some(false) {
+            continuous = true;
+            break;
+        }
+    }
+    let mut deleted = 0usize;
     for row in rows {
+        if let Some(session) = text(&row, "session_id").filter(|id| !present.contains(*id)) {
+            match shared_play(session)? {
+                Some(true) => {
+                    deleted += 1;
+                    continue;
+                }
+                Some(false) if continuous => {
+                    deleted += 1;
+                    continue;
+                }
+                _ => {}
+            }
+        }
         let track = parse_bounded_json(
             row.get("track_json")
                 .and_then(sql_text)
@@ -3901,6 +4252,12 @@ fn merge_history(
         }
     }
     tx.commit().map_err(err)?;
+    if deleted > 0 {
+        summary.warnings.push(format!(
+            "{deleted} {} you deleted from the play history stay deleted.",
+            if deleted == 1 { "play" } else { "plays" }
+        ));
+    }
     verify_database(&target)
 }
 
@@ -3938,7 +4295,7 @@ fn merge_settings_component(
         let settings = application_from_archive(&archive.application)?;
         tx.execute("INSERT INTO settings(key,value) VALUES('application',?1) ON CONFLICT(key) DO UPDATE SET value=excluded.value",[serde_json::to_string(&settings).map_err(err)?]).map_err(err)?;
     } else {
-        // Merge starts from the destination profile's sanitized projection.
+        // Merge starts from the destination profile's own settings.
         // Overlay only fields explicitly allowed for portable backup so the
         // imported appearance/playback choices apply while fields omitted from
         // the archive (and machine-local fields) remain destination-owned.
@@ -4235,16 +4592,10 @@ fn preserve_current_playback_component(tx: &rusqlite::Transaction<'_>, path: &Pa
                 return Ok(track);
             };
 
-            let verified_path = if !path.starts_with(MISSING_ASSET_PREFIX) && valid_sha256(&hash) {
-                std::fs::canonicalize(&path).ok().filter(|canonical| {
-                    canonical.is_file() && file_matches_sha256(canonical, &hash)
-                })
-            } else {
-                None
-            };
+            let verified_path = playable_asset_path(tx, &asset_id, &path, &hash)?;
             track["assetId"] = Value::String(asset_id);
             if let Some(path) = verified_path {
-                track["localPath"] = Value::String(path.to_string_lossy().into_owned());
+                track["localPath"] = Value::String(path);
                 track["localAvailability"] = Value::String("available".into());
             } else {
                 // Keep the correctly registered association so later relinking

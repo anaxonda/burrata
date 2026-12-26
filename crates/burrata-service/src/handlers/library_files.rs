@@ -291,6 +291,46 @@ fn original_is_gone(path: &str) -> Result<(), CommandError> {
     }
 }
 
+/// Whether a granted-folder file can still be opened. The filesystem never sees one, so the folder's host is asked.
+fn document_is_present(
+    asset: &burrata_core::models::LocalAsset,
+    locator: Option<&burrata_store::storage::locators::AssetLocator>,
+) -> bool {
+    burrata_core::local_source::is_saf(Path::new(&asset.path))
+        && locator
+            .filter(|l| l.kind == "saf")
+            .zip(crate::saf_library::host())
+            .is_some_and(|(l, host)| host.open(&l.locator).is_ok())
+}
+
+/// The document or exported copy a delete may remove for this record. A record imported from a granted folder
+/// and later relinked to an ordinary file can still carry the old document (older versions kept it): that
+/// document is no longer this record's file.
+fn deletable_locator(
+    asset: &burrata_core::models::LocalAsset,
+    locator: Option<burrata_store::storage::locators::AssetLocator>,
+) -> Result<Option<burrata_store::storage::locators::AssetLocator>, CommandError> {
+    let Some(locator) = locator else {
+        return Ok(None);
+    };
+    if locator.kind != "saf" {
+        return Ok(Some(locator));
+    }
+    if asset
+        .path
+        .starts_with(burrata_core::local_source::MISSING_SCHEME)
+    {
+        return Err(CommandError::failed(
+            "This file is not connected to its folder. Scan the folder again, then delete it.",
+        ));
+    }
+    let imported = asset.processing == "existing-local-file";
+    Ok(
+        (!imported || burrata_core::local_source::is_saf(Path::new(&asset.path)))
+            .then_some(locator),
+    )
+}
+
 fn path_arg(a: &Value, key: &str) -> Result<String, CommandError> {
     let value = str_arg(a, key, 4096)?;
     if value.trim().is_empty() {
@@ -329,7 +369,17 @@ pub(super) fn call<'a>(
                 } else {
                     Some(ctx.mutations.lock().await)
                 };
+                let original = file_record(ctx, &track_id, &asset_id)?;
+                let locator = ctx
+                    .store
+                    .get_asset_locator(&asset_id)
+                    .map_err(CommandError::failed)?;
                 blocking(move || {
+                    if document_is_present(&original, locator.as_ref()) {
+                        return Err(
+                            "The original path is present again. Refresh Track Info.".to_owned()
+                        );
+                    }
                     let (path, _size, hash) =
                         library_files::validate_relocated_audio_file(Path::new(&path))?;
                     if dry {
@@ -424,6 +474,7 @@ pub(super) fn call<'a>(
                     .store
                     .get_asset_locator(&asset_id)
                     .map_err(CommandError::failed)?;
+                let locator = deletable_locator(&asset, locator)?;
                 if dry_run_requested(&a)? {
                     return Ok(planned_change(
                         "delete_track_file",
@@ -439,10 +490,20 @@ pub(super) fn call<'a>(
                 }
                 super::destructive::consume("delete_track_file", &a)?;
                 let _guard = ctx.mutations.lock().await;
+                // Read again now that nothing else can move the file.
+                let asset = file_record(ctx, &track_id, &asset_id)?;
+                let locator = deletable_locator(
+                    &asset,
+                    ctx.store
+                        .get_asset_locator(&asset_id)
+                        .map_err(CommandError::failed)?,
+                )?;
                 let store = ctx.store.clone();
                 let (t, s2, path) = (track_id.clone(), asset_id.clone(), asset.path.clone());
                 blocking(move || -> Result<(), String> {
-                    if let Some(l) = locator.as_ref().filter(|l| l.kind == "saf") {
+                    if let Some(l) = locator.as_ref().filter(|l| {
+                        l.kind == "saf" && burrata_core::local_source::is_saf(Path::new(&path))
+                    }) {
                         // A document of a granted folder is deleted through the host, which refuses anything outside.
                         let host = crate::saf_library::host()
                             .ok_or("This device has no granted folders")?;

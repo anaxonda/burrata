@@ -527,7 +527,7 @@ pub async fn import_folder_resuming(
     limit: usize,
     visited: &mut ImportVisited,
 ) -> Result<ImportSummary, String> {
-    use burrata_core::models::LocalAsset;
+    use burrata_core::{local_source::MISSING_SCHEME, models::LocalAsset};
     use burrata_store::storage::locators::AssetLocator;
     let scan_host = host.clone();
     let id = folder.id.clone();
@@ -538,9 +538,12 @@ pub async fn import_folder_resuming(
     let settings = store.settings()?;
     let mut tried = 0usize;
     for doc in &audio {
-        if store
-            .find_asset_id_by_locator("saf", &doc.locator)?
-            .is_some()
+        // A restore can leave a registered document's record without its path: read the document again and,
+        // if it still holds the same audio, connect the two.
+        let registered = store.find_asset_by_locator("saf", &doc.locator)?;
+        if registered
+            .as_ref()
+            .is_some_and(|(_, path)| !path.starts_with(MISSING_SCHEME))
         {
             summary.already_imported += 1;
             continue;
@@ -604,7 +607,27 @@ pub async fn import_folder_resuming(
                 }
             }
         };
-        if store.find_asset_by_hash(&hash)?.is_some() {
+        let pseudo_path = format!("{PATH_SCHEME}{}/{}", folder.id, doc.relative_path);
+        let label = format!("{}/{}", folder.label, doc.relative_path);
+        let existing = match registered {
+            Some((id, _)) => Some(id),
+            None => store.find_asset_by_hash(&hash)?.map(|asset| asset.id),
+        };
+        if let Some(asset_id) = existing {
+            if store.reconnect_missing_asset(
+                &hash,
+                &pseudo_path,
+                &AssetLocator {
+                    asset_id,
+                    kind: "saf".into(),
+                    locator: doc.locator.clone(),
+                    label,
+                },
+            )? {
+                burrata_core::local_source::set_saf_missing(&pseudo_path, false);
+                summary.imported += 1;
+                continue;
+            }
             summary.already_imported += 1;
             visited.duplicates.insert(doc.locator.clone());
             continue;
@@ -629,7 +652,6 @@ pub async fn import_folder_resuming(
             }
         };
         drop(file);
-        let pseudo_path = format!("{PATH_SCHEME}{}/{}", folder.id, doc.relative_path);
         let descriptor_name = read_path
             .file_stem()
             .map(|stem| stem.to_string_lossy().into_owned());
@@ -672,7 +694,7 @@ pub async fn import_folder_resuming(
             asset_id: asset.id.clone(),
             kind: "saf".into(),
             locator: doc.locator.clone(),
-            label: format!("{}/{}", folder.label, doc.relative_path),
+            label,
         })?;
         summary.imported += 1;
     }
@@ -897,6 +919,74 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(back.imported, 1);
+    }
+
+    // Finding 1: a merge restore used to replace the path of granted-folder files, and a restore on a new
+    // device knows the audio but not the document.
+    #[tokio::test]
+    async fn a_scan_reconnects_records_a_restore_left_without_their_document() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("good.wav"), wav_bytes()).unwrap();
+        let hash = burrata_core::file_identity::hash_file(&dir.path().join("good.wav")).unwrap();
+        let host: Arc<dyn SafLibraryHost> = Arc::new(FakeHost {
+            dir: dir.path().to_path_buf(),
+        });
+        let folder = SafFolder {
+            id: "f1".into(),
+            label: "Music".into(),
+        };
+        for (case, hash, with_locator, reconnected) in [
+            ("damaged", hash.clone(), true, true),
+            ("new-device", hash.clone(), false, true),
+            ("other-audio", "0".repeat(64), true, false),
+        ] {
+            let store = burrata_store::storage::Store::open(
+                &dir.path().join(format!("{case}.db")),
+                Arc::new(burrata_store::hooks::NoopStoreHooks),
+            )
+            .unwrap();
+            let missing = "burrata-missing://a1".to_owned();
+            store
+                .save_asset(
+                    &serde_json::from_value(serde_json::json!({
+                        "id":"a1","recordingId":"local:x","path":missing,"hash":hash,
+                        "sourceCodec":"wav","finalCodec":"wav","processing":"existing-local-file",
+                        "track":burrata_core::models::Track {
+                            id: "local:x".into(),
+                            provider: "local".into(),
+                            provider_id: "x".into(),
+                            title: "Kept title".into(),
+                            ..Default::default()
+                        },
+                    }))
+                    .unwrap(),
+                )
+                .unwrap();
+            if with_locator {
+                store
+                    .set_asset_locator(&burrata_store::storage::locators::AssetLocator {
+                        asset_id: "a1".into(),
+                        kind: "saf".into(),
+                        locator: "doc:good".into(),
+                        label: "old".into(),
+                    })
+                    .unwrap();
+            }
+            import_folder(&store, host.clone(), &folder, 10)
+                .await
+                .unwrap();
+            let asset = store.get_asset_by_id("a1").unwrap().unwrap();
+            if reconnected {
+                assert_eq!(asset.path, "saf://f1/Artist/Album/good.wav", "{case}");
+                assert_eq!(asset.track.local_path.as_ref(), Some(&asset.path), "{case}");
+                assert_eq!(asset.track.title, "Kept title", "{case}");
+                let locator = store.get_asset_locator("a1").unwrap().unwrap();
+                assert_eq!(locator.locator, "doc:good", "{case}");
+                assert_eq!(locator.label, "Music/Artist/Album/good.wav", "{case}");
+            } else {
+                assert_eq!(asset.path, missing, "{case}");
+            }
+        }
     }
 
     #[test]

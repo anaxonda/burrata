@@ -10097,9 +10097,13 @@ impl Store {
         hash: &str,
     ) -> Result<()> {
         let _permit = self.try_library_write()?;
-        let conn = self.lock_connection()?;
-        let asset = Self::missing_track_file(&conn, track_id, asset_id)?;
-        Self::relink_verified_copy(&conn, asset, path, hash)
+        let mut conn = self.lock_connection()?;
+        let tx = conn
+            .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+            .map_err(err)?;
+        let asset = Self::missing_track_file(&tx, track_id, asset_id)?;
+        Self::relink_verified_copy(&tx, asset, path, hash)?;
+        tx.commit().map_err(err)
     }
 
     /// Revalidate the locator checked by the importer before following a move.
@@ -10153,6 +10157,9 @@ impl Store {
         )?;
         #[cfg(not(windows))]
         Self::assert_exact_asset_path_unregistered(conn, &asset.recording_id, asset_id, path)?;
+        if asset.path != path {
+            locators::forget_document(conn, &asset.id)?;
+        }
         Self::relink_file_record(&mut asset, path);
         conn.execute(
             "UPDATE local_assets SET path=?1,payload=?2 WHERE id=?3",
@@ -10912,6 +10919,8 @@ impl Store {
         let tx = conn.transaction().map_err(err)?;
         if tx.execute("UPDATE local_assets SET path=?1,hash=?2,payload=?3 WHERE id=?4 AND path=?5 AND hash=?6",
             params![committed.path,committed.hash,encode(&committed)?,target_asset_id,target_path,expected_hash]).map_err(err)?!=1{return Err("Replacement target changed".into())}
+        // A copy in the user's folder still holds the replaced audio.
+        locators::forget_document(&tx, &target_asset_id)?;
         promote_track(&tx, &asset.track.id)?;
         if let Some(job) = job {
             Self::complete_in(&tx, job, &committed)?;
