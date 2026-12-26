@@ -99,7 +99,6 @@ export const EMBEDDED_ONLY_COMMANDS: ReadonlySet<string> = new Set([
   "inspect_backup",
   "restore_backup",
   "reset_application_settings",
-  "choose_backup_restore_root",
   "clear_playback_history",
 ]);
 
@@ -360,9 +359,6 @@ export class HttpTransport implements Transport {
       case "clear_playback_history":
         // The server's own two-step: a dry run reports the count and issues a one-time token. The page already asked the person to confirm.
         return { handled: true, value: await this.twoStep("clear_playback_history", {}) };
-      case "choose_backup_restore_root":
-        // Copying media back needs a destination folder the app can write; the app restores its database and settings only.
-        return { handled: true, value: null };
       default:
         return { handled: false };
     }
@@ -396,6 +392,12 @@ export class HttpTransport implements Transport {
         if (!text.trim() || text.length > 131072 || text.includes("\0")) throw new WebCallError("Lyrics text is empty or too large", "INVALID_ARGUMENT");
         const saved = await this.saveDownload("lyrics.txt", text);
         return { handled: true, value: { cancelled: saved === null } };
+      }
+      case "export_playback_diagnostics": {
+        const report = await this.invoke<Record<string, unknown> & { status?: { eventCount?: number; nativeEventCount?: number } }>("get_playback_diagnostics_report", {});
+        const observations = args.testerObservations;
+        await this.saveDownload("burrata-playback-diagnostics.json", JSON.stringify(observations ? { ...report, testerObservations: observations } : report, null, 2));
+        return { handled: true, value: { cancelled: false, eventCount: (report.status?.eventCount ?? 0) + (report.status?.nativeEventCount ?? 0) } };
       }
       case "export_portable_playlist": {
         const rendered = await this.invoke<{ fileName?: string; text: string }>("render_portable_playlist_export", withoutNulls({ collectionId: args.collectionId, options: args.options }));

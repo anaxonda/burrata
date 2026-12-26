@@ -438,6 +438,29 @@ describe("HttpTransport web parity commands", () => {
     expect(http.allows("update_settings")).toBe(true);
   });
 
+  it("runs the playlist file sync on the server", async () => {
+    const fetchMock = vi.fn().mockResolvedValue(reply(envelope({ synchronized: 3, warnings: [] })));
+    const http = new HttpTransport({ fetch: fetchMock });
+    await expect(http.call("sync_playlists")).resolves.toEqual({ synchronized: 3, warnings: [] });
+    expect(bodies(fetchMock)).toEqual([{ name: "sync_playlists", arguments: {} }]);
+  });
+
+  it("saves the server's playback report as a download, and says when that fails", async () => {
+    const report = { status: { eventCount: 2, nativeEventCount: 1 }, events: [] };
+    const fetchMock = vi.fn().mockImplementation(async () => reply(envelope(report)));
+    const download = vi.fn();
+    const http = new HttpTransport({ fetch: fetchMock, download });
+    expect(http.supports("export_playback_diagnostics")).toBe(true);
+    await expect(http.call("export_playback_diagnostics", { testerObservations: { vpn: "enabled" } })).resolves.toEqual({ cancelled: false, eventCount: 3 });
+    expect(bodies(fetchMock)).toEqual([{ name: "get_playback_diagnostics_report", arguments: {} }]);
+    expect(download.mock.calls[0][0]).toBe("burrata-playback-diagnostics.json");
+    expect(JSON.parse(download.mock.calls[0][1])).toEqual({ ...report, testerObservations: { vpn: "enabled" } });
+    await http.call("export_playback_diagnostics", { testerObservations: null });
+    expect(JSON.parse(download.mock.calls[1][1])).toEqual(report);
+    download.mockImplementation(() => { throw new Error("no space"); });
+    await expect(http.call("export_playback_diagnostics", {})).rejects.toThrow("no space");
+  });
+
   it("refuses desktop-only commands with UNSUPPORTED_ON_WEB and reports them unsupported", async () => {
     const http = new HttpTransport({ fetch: vi.fn() });
     expect(http.supports("pick_directory")).toBe(false);
@@ -503,6 +526,10 @@ describe("local-only commands: the embedded owner session versus a network brows
     } finally {
       delete host.BurrataAndroid;
     }
+  });
+
+  it("offers no folder for restored audio files, in the app neither", () => {
+    expect(new HttpTransport({ fetch: vi.fn(), embedded: true }).supports("choose_backup_restore_root")).toBe(false);
   });
 
   it("a cancelled picker inspects nothing", async () => {

@@ -18,6 +18,20 @@ function render(call: (command: string, args?: Record<string, unknown>) => Promi
 }
 
 describe("BrowserConnections", () => {
+  it.each([false, true])("offers sign-in on a server only where it has a sign-in window (window = %s)", async window => {
+    const call = vi.fn(async (command: string, args?: Record<string, unknown>) => {
+      if (command === "public_spotify_duration_repair_running") return false;
+      if (command === "remote_playlist_connection_status") return { provider: args?.provider, connected: false, error: "Not signed in" };
+      if (command === "get_managed_provider_session_status") return { enabled: true, nativeLoginAvailable: window, running: false, mode: "stopped", transport: "rust-http", credentialStorage: "file", accountRevisions: {}, connectionSeen: false, message: "Not signed in" };
+      throw new Error(`Unexpected command ${command}`);
+    });
+    const { target } = render(call);
+    await settle();
+    const labels = [...target.querySelectorAll("button")].map(item => item.textContent?.trim());
+    for (const label of ["Connect Spotify", "Connect YouTube", "Sign in to Spotify", "Sign in to YouTube"]) expect(labels.includes(label), label).toBe(window);
+    expect(target.textContent?.includes("This device has no sign-in window.")).toBe(!window);
+  });
+
   it.each(["Spotify", "YouTube"])("opens and restores %s sign-in before native access is enabled", async label => {
     const provider = label.toLowerCase();
     const firstStatus = {

@@ -20,7 +20,7 @@
   let query = $state("");
   let searchInput: HTMLInputElement;
   const current = $derived(active);
-  const results = $derived(findSettings(query, desktop, phone, !capabilities().guest && !capabilities().webPlayback)
+  const results = $derived(findSettings(query, desktop, phone, !capabilities().guest && !capabilities().webPlayback, !capabilities().web)
     .filter(setting => soulseekConfigured || setting.target !== "soulseek-policy-settings"));
 
   function openSetting(setting: (typeof results)[number]) {

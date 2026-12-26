@@ -8731,6 +8731,102 @@ describe("saved recording navigation", () => {
     } finally { mocks.http = undefined; }
   });
 
+  describe("what a server's owner and the phone app are offered", () => {
+    const hosts = [["server owner", false], ["phone app", true]] as const;
+    const openSettings = async (category: string) => {
+      document.querySelector<HTMLButtonElement>('.library-sidebar [aria-label="Settings"]')!.click(); await settle();
+      [...document.querySelectorAll<HTMLButtonElement>(".settings-nav button")].find(button => button.textContent?.trim() === category)!.click();
+      await settle(); await settle();
+    };
+    const start = async (http?: HttpTransport) => {
+      mocks.http = http;
+      const instance = mount(App, { target: document.body });
+      unmountApp = () => { void unmount(instance); };
+      await settle();
+    };
+    const server = (embedded: boolean) => new HttpTransport({ embedded, fetch: async () => Response.json({ structuredContent: { result: {} } }) });
+    const syncs = () => mocks.call.mock.calls.filter(([command]) => command === "sync_playlists").length;
+    afterEach(() => { mocks.http = undefined; });
+
+    it.each(hosts)("Settings > Library has only working rows (%s)", async (_, embedded) => {
+      await start(server(embedded));
+      await openSettings("Library");
+      expect(document.querySelector("#playlist-mirroring-setting")).not.toBeNull();
+      expect(document.querySelector("#playlist-enrichment-setting")).toBeNull();
+      expect(document.querySelector("#dj-xml-settings")).toBeNull();
+      expect(mocks.call.mock.calls.some(([command]) => command === "get_playlist_enrichment_status")).toBe(false);
+    });
+
+    it("Settings > Library is unchanged on the desktop", async () => {
+      await start();
+      await openSettings("Library");
+      expect(document.querySelector("#playlist-enrichment-setting")).not.toBeNull();
+      expect(document.querySelector("#dj-xml-settings")).not.toBeNull();
+    });
+
+    it.each(hosts)("Settings > Playback has no Monochrome player switch, but keeps the source (%s)", async (_, embedded) => {
+      await start(server(embedded));
+      await openSettings("Playback");
+      expect(document.querySelector("#monochrome-lossless-setting")).toBeNull();
+      expect(document.querySelector(".settings-content, main")?.textContent).toContain("Monochrome");
+    });
+
+    it("Settings > Playback keeps the Monochrome player switch on the desktop", async () => {
+      await start();
+      await openSettings("Playback");
+      expect(document.querySelector("#monochrome-lossless-setting")).not.toBeNull();
+    });
+
+    it.each(hosts)("syncs playlist files when asked, not at a start (%s)", async (_, embedded) => {
+      await start(server(embedded));
+      await new Promise(resolve => setTimeout(resolve, 50)); await settle();
+      expect(syncs()).toBe(0);
+      document.querySelector<HTMLElement>('.library-tools summary[aria-label="Page options"]')!.click(); await settle();
+      [...document.querySelectorAll<HTMLButtonElement>(".library-tools button")].find(item => item.textContent?.trim() === "Sync M3U files")!.click();
+      await settle();
+      expect(syncs()).toBe(1);
+    });
+
+    it("a guest starts no playlist file sync and has no button for it", async () => {
+      const { webDevice } = await import("./lib/web-device.svelte");
+      const http = new HttpTransport({ guest: true, fetch: async () => Response.json({ structuredContent: { result: {} } }) });
+      webDevice.active = { player: {} as never, http, guest: true };
+      try {
+        await start(http);
+        expect(document.body.textContent).not.toContain("Sync M3U files");
+        expect(syncs()).toBe(0);
+      } finally { webDevice.active = null; }
+    });
+
+    it.each([["desktop", undefined, true], ["server owner", false, false], ["phone app", true, false]] as const)("scans the computer's playlist files only on the desktop (%s)", async (_, embedded, shown) => {
+      await start(embedded === undefined ? undefined : server(embedded));
+      panelChip("Downloaded").click(); await settle();
+      expect(Boolean(document.querySelector(".local-playlist-region"))).toBe(shown);
+      expect(mocks.call.mock.calls.some(([command]) => command === "scan_local_playlists")).toBe(shown);
+    });
+
+    it.each(hosts)("a link that cannot be read says so, without the browser companion (%s)", async (_, embedded) => {
+      const original = mocks.call.getMockImplementation()!;
+      mocks.call.mockImplementation(async (command: string, args?: Record<string, unknown>) => {
+        if (command === "preview_collection_import") throw new Error("Unsupported link");
+        return original(command, args);
+      });
+      await start(server(embedded));
+      document.querySelector<HTMLElement>('.library-tools summary[aria-label="Page options"]')!.click(); await settle();
+      [...document.querySelectorAll<HTMLButtonElement>("button")].find(item => /^Import/.test(item.textContent?.trim() ?? ""))!.click();
+      await settle(); await settle();
+      [...document.querySelectorAll<HTMLButtonElement>(".import-hub button")].find(item => item.textContent?.includes("album link"))!.click(); await settle();
+      const dialog = document.querySelector<HTMLElement>(".import-dialog")!;
+      expect(dialog.textContent).not.toMatch(/companion|Refresh connection/);
+      const input = dialog.querySelector<HTMLInputElement>('[aria-label="Chart, playlist or album URL"]')!;
+      input.value = "https://example.test/list"; input.dispatchEvent(new Event("input", { bubbles: true })); await settle();
+      [...dialog.querySelectorAll<HTMLButtonElement>("button")].find(item => item.textContent?.trim() === "Import URL")!.click();
+      await settle(); await settle();
+      expect(dialog.querySelector('[role="status"]')?.textContent).toContain("This link could not be imported. Error: Unsupported link");
+      expect(mocks.call.mock.calls.some(([command]) => command === "request_browser_import")).toBe(false);
+    });
+  });
+
   it("opens the party screen from the playback bar chip while a party runs", async () => {
     mocks.http = new HttpTransport({ guest: false, fetch: async () => Response.json({ structuredContent: { result: { active: true, connected: 2, guests: [], recentAdds: [] } } }) });
     const originalCall = mocks.call.getMockImplementation()!;

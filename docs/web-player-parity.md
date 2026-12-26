@@ -167,7 +167,7 @@ The phone player and row links use the same destinations as desktop. Stored and 
 
 ### Native file or folder dialogs (17)
 
-`apply_local_audio_import`, `choose_backup_restore_root`, `choose_backup_schedule_destination`, `choose_directory_browser_root`, `choose_music_directory`, `export_backup_settings`, `export_playback_diagnostics`, `import_local_file`, `import_local_playlist`, `inspect_backup`, `inspect_backup_settings`, `pick_directory`, `pick_import_audio_sources`, `preview_local_audio_import`, `read_cached_artwork_display`, `save_current_track_lyrics_to_file`, `scan_local_playlists`
+`apply_local_audio_import`, `choose_backup_restore_root`, `choose_backup_schedule_destination`, `choose_directory_browser_root`, `choose_music_directory`, `export_backup_settings`, `import_local_file`, `import_local_playlist`, `inspect_backup`, `inspect_backup_settings`, `pick_directory`, `pick_import_audio_sources`, `preview_local_audio_import`, `read_cached_artwork_display`, `save_current_track_lyrics_to_file`, `scan_local_playlists`
 
 ### Operating system integration (11)
 
