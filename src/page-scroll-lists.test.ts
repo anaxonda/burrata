@@ -9,3 +9,10 @@ it("lets every song list flow in the page, so its rows follow the page scroll", 
   expect(rule?.[2]).toContain("max-height: none");
   expect(rule?.[2]).toContain("overflow: visible");
 });
+
+it("keeps the empty place of a filter docked in the header below the pinned search form", () => {
+  const css: string = readFileSync("src/desktop-layout.css", "utf8");
+  const rule = css.match(/\.sticky-toolbar:has\(> \.list-header-spacer\)[^{]*\{([^}]*)\}/);
+  expect(rule?.[1]).toContain("position: static");
+  expect(rule?.[1]).toContain("z-index: auto");
+});
