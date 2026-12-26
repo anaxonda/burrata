@@ -369,6 +369,8 @@ pub struct RunningDaemon {
     plain_server: Option<JoinHandle<()>>,
     chain_task: Option<JoinHandle<()>>,
     sync_task: JoinHandle<()>,
+    /// Takes up interrupted Soulseek downloads after the start.
+    resume_task: JoinHandle<()>,
     share_manager: Option<Arc<embedded::ShareManager>>,
     /// Answers devices on the network that search for a typed owner code.
     _announce: Option<burrata_remote::discover::Responder>,
@@ -403,6 +405,8 @@ impl RunningDaemon {
             let _ = plain.await;
         }
         self.sync_task.abort();
+        self.resume_task.abort();
+        let _ = self.resume_task.await;
         if let Some(task) = self.chain_task {
             task.abort();
             let _ = task.await;
@@ -552,6 +556,10 @@ pub async fn start(config: DaemonConfig) -> Result<RunningDaemon, String> {
         eprintln!("burrata-daemon: restore cleanup needs review: {error}");
     }
     burrata_engine::failure_log::initialize(&data_dir);
+    // The recorder is off in a new process whatever the setting says.
+    burrata_providers::playback_diagnostics::set_enabled(
+        store.settings()?.playback_diagnostics_enabled,
+    );
     let credentials = select_credential_store(&config, &data_dir);
     let connections = Arc::new(ConnectionManager::with_keyring(
         store.clone(),
@@ -621,10 +629,12 @@ pub async fn start(config: DaemonConfig) -> Result<RunningDaemon, String> {
             events.clone(),
         ),
     ));
+    let playback_owner = Arc::new(std::sync::OnceLock::new());
     let acquisition = Arc::new(AcquisitionManager::new(
         Arc::new(hosts::HeadlessAcquisitionHost {
             analysis: analysis.clone(),
             autotag: Some(autotag.clone()),
+            playback: playback_owner.clone(),
         }),
         downloads.event_tap(events.clone()),
         store.clone(),
@@ -655,7 +665,10 @@ pub async fn start(config: DaemonConfig) -> Result<RunningDaemon, String> {
             acquisition.clone(),
             history.clone(),
         ) {
-            Ok(playback) => Some(playback),
+            Ok(playback) => {
+                let _ = playback_owner.set(Arc::downgrade(&playback));
+                Some(playback)
+            }
             Err(error) => {
                 eprintln!("burrata-daemon: playback engine unavailable: {error}");
                 None
@@ -880,6 +893,9 @@ pub async fn start(config: DaemonConfig) -> Result<RunningDaemon, String> {
     // Search asks the same service: without it Spotify was offered as a source and every search refused.
     if let Some(remote) = &remote_playlists {
         discovery.set_remote_service(remote.clone());
+        // Matching evidence for Spotify songs. A guest's request does not reach it (see
+        // `AcquisitionManager::without_host_accounts`).
+        acquisition.set_remote_playlist_service(remote.clone());
     }
     // The sort-order projection is built from the library in batches. The app has its own worker; the
     // daemon runs this one (once shortly after start, then whenever a listing finds a sort pending).
@@ -949,8 +965,6 @@ pub async fn start(config: DaemonConfig) -> Result<RunningDaemon, String> {
         enable_manage_permission(&ctx.store)?;
     }
     let service = DaemonService::new(ctx, bus.clone(), &data_dir);
-    // Music folders index themselves into the library and stay current (a watcher per registered root).
-    burrata_service::folder_index::start_all(&service.ctx);
     slice_host.bind(&service);
     let tokens = discovery::load_or_create_tokens(&data_dir);
     let devices = Arc::new(tokens::TokenStore::open(&data_dir)?);
@@ -1276,10 +1290,6 @@ pub async fn start(config: DaemonConfig) -> Result<RunningDaemon, String> {
         let _ = service.restart_signal.set(restart.clone());
     }
     discovery::write(&data_dir, addr, &tokens)?;
-    if let Some(manager) = share_manager.clone() {
-        // Back on after a restart when the owner left it on (needs the earlier acknowledgement).
-        tokio::spawn(async move { manager.restore().await });
-    }
 
     // Restore only after every fallible startup step, under the host lease.
     let mut settings = service.ctx.store.settings()?;
@@ -1320,14 +1330,53 @@ pub async fn start(config: DaemonConfig) -> Result<RunningDaemon, String> {
             resolved.display()
         );
     }
-    burrata_providers::media::recover_download_publications(&service.ctx.store, &settings)?;
-    burrata_providers::verification_staging::inventory_interrupted(
-        &service.ctx.store,
-        std::path::Path::new(&settings.music_directory),
-        &service.ctx.store.list_retryable_jobs()?,
-    )?;
+    // Before anything reads or changes the music files: the workers below, the folder index and
+    // the first request. A problem here (a read-only folder, a file changed by hand) is reported
+    // and leaves its journal for the next start; it does not keep the server down.
+    {
+        let (ctx, settings) = (service.ctx.clone(), settings.clone());
+        let recovered = tokio::task::spawn_blocking(move || {
+            let mut issues =
+                burrata_service::startup_recovery::recover_interrupted_files(&ctx.store, &settings);
+            match burrata_service::handlers::recover_interrupted_organize(&ctx) {
+                Ok(errors) => issues.extend(
+                    errors
+                        .into_iter()
+                        .map(|error| format!("Download organize recovery: {error}")),
+                ),
+                Err(error) => issues.push(format!("Download organize recovery: {error}")),
+            }
+            let held = ctx.store.list_retryable_jobs().and_then(|jobs| {
+                burrata_providers::verification_staging::inventory_interrupted(
+                    &ctx.store,
+                    std::path::Path::new(&settings.music_directory),
+                    &jobs,
+                )
+            });
+            if let Err(error) = held {
+                issues.push(format!("Unverified transfers need review: {error}"));
+            }
+            issues
+        })
+        .await;
+        match recovered {
+            Ok(issues) => {
+                for issue in issues {
+                    eprintln!("burrata-daemon: {issue}");
+                }
+            }
+            Err(error) => eprintln!("burrata-daemon: file recovery stopped: {error}"),
+        }
+    }
+    // Music folders index themselves into the library and stay current (a watcher per registered root).
+    burrata_service::folder_index::start_all(&service.ctx);
     autotagger.start_workers();
     service.ctx.downloads.restore(&service.ctx);
+    service.ctx.acquisition.start_download_watch_scheduler();
+    if let Some(manager) = share_manager.clone() {
+        // Back on after a restart when the owner left it on (needs the earlier acknowledgement).
+        tokio::spawn(async move { manager.restore().await });
+    }
     // Accept no network commands while startup can still return an error.
     let network_server = network_server.map(tokio::spawn);
     let extra_servers: Vec<JoinHandle<()>> = extra_servers_pending
@@ -1357,18 +1406,18 @@ pub async fn start(config: DaemonConfig) -> Result<RunningDaemon, String> {
             } => {}
         }
     });
-    // Independent cleanup runs once the server is accepting connections: the
-    // essential publication recovery and legacy-staging hold already ran above.
-    {
-        let (store, settings) = (service.ctx.store.clone(), settings.clone());
-        burrata_core::rt::spawn(async move {
-            if let Err(error) =
-                burrata_providers::slskd::resume_purges(&store, &settings, None).await
-            {
-                eprintln!("Download cleanup needs review: {error}");
+    // Once the server is accepting connections: finish the cleanup of earlier transfers and take
+    // up the Soulseek downloads the last stop interrupted.
+    let resume_task = {
+        let (ctx, settings) = (service.ctx.clone(), settings.clone());
+        tokio::spawn(async move {
+            match ctx.acquisition.resume_interrupted_soulseek(settings).await {
+                Ok(0) => {}
+                Ok(_) => ctx.downloads.follow_resumed(&ctx),
+                Err(error) => eprintln!("burrata-daemon: Soulseek job recovery failed: {error}"),
             }
-        });
-    }
+        })
+    };
     let announce = network_addr.and_then(|addr| web.announce_pairing(addr.port()));
     Ok(RunningDaemon {
         youtube_support,
@@ -1392,6 +1441,7 @@ pub async fn start(config: DaemonConfig) -> Result<RunningDaemon, String> {
         plain_server,
         chain_task,
         sync_task,
+        resume_task,
         share_manager,
         _announce: announce,
         _lock: lock,

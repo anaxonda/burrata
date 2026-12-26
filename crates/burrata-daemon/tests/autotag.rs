@@ -78,6 +78,7 @@ async fn a_finished_download_is_tagged_from_the_catalog_on_the_daemon() {
     let host = burrata_daemon::hosts::HeadlessAcquisitionHost {
         analysis: daemon.service.ctx.analysis.clone(),
         autotag: daemon.service.ctx.autotag.clone(),
+        playback: Default::default(),
     };
     host.queue_autotag(&asset.id);
 
@@ -141,6 +142,7 @@ async fn an_unmatched_download_stays_untouched_and_disabled_tagging_pauses() {
     let host = burrata_daemon::hosts::HeadlessAcquisitionHost {
         analysis: daemon.service.ctx.analysis.clone(),
         autotag: daemon.service.ctx.autotag.clone(),
+        playback: Default::default(),
     };
     host.queue_autotag(&asset.id);
     let store = daemon.service.ctx.store.clone();
@@ -174,6 +176,7 @@ async fn finished_downloads_are_queued_for_analysis_on_the_daemon() {
     let host = burrata_daemon::hosts::HeadlessAcquisitionHost {
         analysis: ctx.analysis.clone(),
         autotag: None,
+        playback: Default::default(),
     };
     // Unknown assets are accepted and queue nothing.
     host.queue_analysis(vec!["no-such-asset".into()]);

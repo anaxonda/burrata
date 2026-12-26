@@ -9032,6 +9032,9 @@ pub async fn check_dependencies(settings: &Settings) -> Vec<Dependency> {
 #[derive(Clone)]
 pub struct AcquisitionManager {
     inner: Arc<Inner>,
+    /// This handle (and every clone of it, so also the tasks it starts) leaves the host's
+    /// Spotify and YouTube sign-ins alone; see [`AcquisitionManager::without_host_accounts`].
+    withhold_accounts: bool,
     #[cfg(any(test, feature = "test-support"))]
     recovery_fixture: Option<Arc<RecoveryAcquisitionFixture>>,
     #[cfg(any(test, feature = "test-support"))]
@@ -9076,6 +9079,8 @@ pub struct Inner {
     retrying: Mutex<std::collections::HashSet<String>>,
     watch_gate: tokio::sync::Mutex<()>,
     watch_notify: tokio::sync::Notify,
+    /// Set by `shutdown`, for a watch search that is under way.
+    stop_watches: watch::Sender<bool>,
     watch_scheduler_started: AtomicBool,
     watch_search_not_before: AtomicU64,
     search_cache: CandidateSearchCache,
@@ -9432,6 +9437,7 @@ impl AcquisitionManager {
             recovery_fixture: None,
             #[cfg(any(test, feature = "test-support"))]
             bandcamp_playback_override: None,
+            withhold_accounts: false,
             inner: Arc::new(Inner {
                 host,
                 events,
@@ -9447,6 +9453,7 @@ impl AcquisitionManager {
                 retrying: Default::default(),
                 watch_gate: tokio::sync::Mutex::new(()),
                 watch_notify: tokio::sync::Notify::new(),
+                stop_watches: watch::channel(false).0,
                 watch_scheduler_started: AtomicBool::new(false),
                 watch_search_not_before: AtomicU64::new(0),
                 search_cache: CandidateSearchCache::default(),
@@ -9470,6 +9477,7 @@ impl AcquisitionManager {
     /// no timeout: a worker is never left running detached.
     pub async fn shutdown(&self) {
         self.inner.shutting_down.store(true, Ordering::SeqCst);
+        self.inner.stop_watches.send_replace(true);
         self.inner.watch_notify.notify_one();
         let handles = match self.inner.workers.lock() {
             Ok(mut workers) => {
@@ -9696,6 +9704,26 @@ impl AcquisitionManager {
             *slot = Some(service);
         }
     }
+    /// The same manager for a guest's work: the signed-in services are absent, as on a host
+    /// where nobody signed in. Task-local guest marks do not follow spawned work; this does.
+    pub fn without_host_accounts(&self) -> Self {
+        Self {
+            withhold_accounts: true,
+            ..self.clone()
+        }
+    }
+    pub fn withholds_host_accounts(&self) -> bool {
+        self.withhold_accounts
+    }
+    /// The signed-in catalog service, never for a guest.
+    fn remote_playlist_service(
+        &self,
+    ) -> Option<Arc<crate::remote_playlists::RemotePlaylistService>> {
+        if self.withhold_accounts || burrata_store::storage::is_guest_call() {
+            return None;
+        }
+        self.inner.remote_playlists.lock().ok()?.clone()
+    }
     pub async fn playback_lastfm_catalog_retrieval_query(
         &self,
         track: &Track,
@@ -9740,12 +9768,7 @@ impl AcquisitionManager {
                     .map(Some)
             }
             "spotify" => {
-                let service = self
-                    .inner
-                    .remote_playlists
-                    .lock()
-                    .map_err(|_| "Catalog service unavailable")?
-                    .clone();
+                let service = self.remote_playlist_service();
                 match service {
                     Some(service) => service
                         .get_remote_track("spotify", &track.provider_id)
@@ -9769,12 +9792,7 @@ impl AcquisitionManager {
         Option<Vec<crate::remote_playlists::spotify_release_evidence::IndependentAlbumEvidence>>,
         String,
     > {
-        let service = self
-            .inner
-            .remote_playlists
-            .lock()
-            .map_err(|_| "Catalog service unavailable")?
-            .clone();
+        let service = self.remote_playlist_service();
         match service {
             Some(service) => {
                 service
@@ -9806,12 +9824,7 @@ impl AcquisitionManager {
             )
             .await;
         }
-        let service = self
-            .inner
-            .remote_playlists
-            .lock()
-            .map_err(|_| "Catalog service unavailable")?
-            .clone();
+        let service = self.remote_playlist_service();
         match service {
             Some(service) => {
                 service
@@ -9829,11 +9842,7 @@ impl AcquisitionManager {
         trace: &crate::trace_sink::TraceHandle,
     ) -> Result<Track, String> {
         let service = self
-            .inner
-            .remote_playlists
-            .lock()
-            .map_err(|_| "Alias service unavailable")?
-            .clone()
+            .remote_playlist_service()
             .ok_or("Alias service unavailable")?;
         let started = std::time::Instant::now();
         let result = service
@@ -9865,12 +9874,7 @@ impl AcquisitionManager {
             fixture.role_reads.fetch_add(1, Ordering::SeqCst);
             return Ok(fixture.roles.clone());
         }
-        let service = self
-            .inner
-            .remote_playlists
-            .lock()
-            .map_err(|_| crate::spotify_role_diagnostics::RoleLookupFailure::ServiceUnavailable)?
-            .clone();
+        let service = self.remote_playlist_service();
         let Some(service) = service else {
             return Ok(None);
         };

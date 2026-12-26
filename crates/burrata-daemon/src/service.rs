@@ -263,6 +263,12 @@ impl Handler for DaemonService {
             }
             if handlers::handles(&spec.name) {
                 use burrata_service::Effect;
+                // The guest mark is task-local and the file worker below is another task.
+                let ctx = if burrata_store::storage::is_guest_call() {
+                    self.ctx.without_host_accounts()
+                } else {
+                    self.ctx.clone()
+                };
                 let mut result = if spec.effects.contains(Effect::Filesystem)
                     || spec.effects.contains(Effect::Downloads)
                 {
@@ -272,7 +278,6 @@ impl Handler for DaemonService {
                     if *admission.borrow() {
                         return Err(CommandError::failed("Daemon is stopping"));
                     }
-                    let ctx = self.ctx.clone();
                     let name = spec.name.clone();
                     tokio::spawn(async move {
                         let _admission = admission;
@@ -281,7 +286,7 @@ impl Handler for DaemonService {
                     .await
                     .map_err(|_| CommandError::failed("File worker stopped"))??
                 } else {
-                    handlers::call(&self.ctx, &spec.name, arguments).await?
+                    handlers::call(&ctx, &spec.name, arguments).await?
                 };
                 // Queue entries carry who added them while a party runs.
                 if matches!(

@@ -410,6 +410,8 @@ struct Operation {
     created_at: String,
     signature: String,
     params: OperationParams,
+    /// Started by a guest: its work never uses the host's sign-ins, after a restart either.
+    withhold_accounts: bool,
     inner: Mutex<OpInner>,
 }
 
@@ -730,6 +732,7 @@ impl DownloadService {
                 created_at: saved.created_at,
                 signature: saved.signature,
                 params: saved.params,
+                withhold_accounts: saved.withhold_accounts,
                 inner: Mutex::new(OpInner {
                     matching: !indices.is_empty(),
                     tracks,
@@ -782,6 +785,41 @@ impl DownloadService {
             ));
         }
         restored
+    }
+
+    /// Take up again the operations whose interrupted transfers the host resumed after a restart:
+    /// their tracks count as queued and the end of the operation is announced and handed over.
+    pub fn follow_resumed(self: &Arc<Self>, ctx: &ServiceCtx) {
+        let operations: Vec<_> = match self.operations.lock() {
+            Ok(operations) => operations.iter().cloned().collect(),
+            Err(_) => return,
+        };
+        for op in operations {
+            let Ok(mut inner) = op.inner.lock() else {
+                continue;
+            };
+            let mut resumed = false;
+            for entry in &mut inner.tracks {
+                let running = entry.state == track_state::FAILED
+                    && entry
+                        .job_id
+                        .as_deref()
+                        .and_then(|id| ctx.store.get_job_if_exists(id).ok().flatten())
+                        // It can also have finished by now.
+                        .is_some_and(|job| job.state == "completed" || !job_terminal(&job.state));
+                if running {
+                    entry.state = track_state::QUEUED;
+                    entry.reason = None;
+                    resumed = true;
+                }
+            }
+            // An operation still matching watches its queued tracks when that is done.
+            let follow = resumed && !inner.cancelled && !inner.matching;
+            drop(inner);
+            if follow {
+                self.spawn_worker(ctx.clone(), op, Vec::new());
+            }
+        }
     }
 
     fn find(&self, id: &str) -> Option<Arc<Operation>> {
@@ -838,6 +876,7 @@ impl DownloadService {
             created_at: chrono::Utc::now().to_rfc3339(),
             signature: new.signature,
             params: new.params,
+            withhold_accounts: ctx.acquisition.withholds_host_accounts(),
             inner: Mutex::new(OpInner {
                 tracks: new
                     .tracks
@@ -902,6 +941,11 @@ impl DownloadService {
             }
         }
         let service = self.clone();
+        let ctx = if op.withhold_accounts {
+            ctx.without_host_accounts()
+        } else {
+            ctx
+        };
         workers.1.retain(|handle| !handle.is_finished());
         workers.1.push(tokio::spawn(async move {
             service.run(ctx, op, indices, rx).await;
@@ -1808,6 +1852,8 @@ struct SavedOperation {
     created_at: String,
     signature: String,
     params: OperationParams,
+    #[serde(default)]
+    withhold_accounts: bool,
     cancelled: bool,
     tracks: Vec<SavedTrack>,
 }
@@ -1822,6 +1868,7 @@ fn persist(ctx: &ServiceCtx, op: &Arc<Operation>) {
         created_at: op.created_at.clone(),
         signature: op.signature.clone(),
         params: op.params.clone(),
+        withhold_accounts: op.withhold_accounts,
         cancelled: inner.cancelled,
         tracks: inner
             .tracks
@@ -3412,6 +3459,7 @@ mod operation_state_tests {
                 source_provider: None,
                 auto: true,
             },
+            withhold_accounts: false,
             inner: Mutex::new(inner(vec![op_track(state, None, Some("w1"))])),
         })
     }

@@ -10133,29 +10133,7 @@ pub fn run() {
                 diagnostics.push(format!("Restore cleanup needs review: {error}"));
             }
             startup_mark("store.recovery.begin");
-            match media::recover_download_moves(&store, &settings) {
-                Ok(errors) => diagnostics.extend(errors.into_iter().map(|error| format!("Download move needs review: {error}"))),
-                Err(error) => diagnostics.push(format!("Download move recovery needs review: {error}")),
-            }
-            if let Err(error)=media::recover_download_publications(&store,&settings){
-                diagnostics.push(format!("Publication recovery needs review: {error}"));
-            }
-            match media::recover_retag_journals(&settings) {
-                Ok(recovered) => for (id, asset) in recovered {
-                    let result: Result<()> = (|| {
-                        let previous = store.get_asset_by_id(&asset.id)?.ok_or("Retag recovery asset is missing from the library")?;
-                        let payload = serde_json::json!({"bpm":asset.track.bpm,"key":asset.track.key,"bpmAnalysis":asset.track.provenance.get("bpmAnalysis"),"keyAnalysis":asset.track.provenance.get("keyAnalysis")});
-                        if asset.track.provenance["retagKind"] == "autotag" {
-                            let mut recovered_job=store.list_autotag_records()?.into_iter().find(|row|row["assetId"]==asset.id && row["inputHash"]==previous.hash).map(|row|row["payload"].clone()).unwrap_or_else(||serde_json::json!({"assetId":asset.id,"version":autotag::VERSION,"attempts":0,"nextAttemptAt":null,"message":"Recovered tag write","candidates":[],"chosen":null,"approvedFields":[],"excerptOnly":false}));
-                            recovered_job["inputHash"]=serde_json::json!(asset.hash);recovered_job["status"]=serde_json::json!("applied");recovered_job["updatedAt"]=serde_json::json!(chrono::Utc::now().to_rfc3339());
-                            store.save_autotagged_asset(&asset, &previous.hash, autotag::VERSION, &recovered_job)?;
-                        } else if asset.track.provenance["retagKind"] == "lyrics" {store.save_lyric_asset(&asset,&previous.hash)?;} else { store.save_analyzed_asset(&asset, &previous.hash, analysis::VERSION, &payload)?; }
-                        media::acknowledge_retag_journal(&settings, &id)
-                    })();
-                    if let Err(error) = result { diagnostics.push(format!("Tag recovery needs review: {error}")); }
-                },
-                Err(error) => diagnostics.push(format!("Tag recovery needs review: {error}")),
-            }
+            diagnostics.extend(burrata_service::startup_recovery::recover_interrupted_files(&store, &settings));
             startup_mark("store.recovery.end");
             if !settings.music_directory.is_empty() {
                 app.asset_protocol_scope()

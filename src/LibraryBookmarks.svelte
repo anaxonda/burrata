@@ -28,6 +28,7 @@ import ListStatusLine from "./ListStatusLine.svelte";
     onPlayBookmark: (bookmark: TrackBookmark) => void | Promise<void>;
     onSaveBookmark?: (bookmark: SeekBookmarkMarker, name: string, note: string) => Promise<unknown>;
   } = $props();
+  const touch = typeof matchMedia === "function" && matchMedia("(pointer: coarse)").matches;
 
   let filterState: ListFilterState = $state(loadState({ id: "bookmarks", sorts: [{ id: "recent" }, { id: "title" }, { id: "position" }], defaultSort: "recent", defaultDir: "desc", groups: ["track", "none"], defaultGroup: "track" }));
   const pageSize = 500;
@@ -139,7 +140,7 @@ import ListStatusLine from "./ListStatusLine.svelte";
   {#if error}<PageError message={error} onRetry={() => void load(query)} />{/if}
   {#if loading && !items.length}<p role="status">Loading bookmarks…</p>{/if}
   {#if !loading && !error && !visible.length}
-    {#if query.trim() || filterState.sources.length || entitySource}<EmptyState icon="search" title="No bookmarks match this filter" />{:else}<EmptyState icon="note" title="No bookmarks yet" hint="Right-click the seek bar while a track plays to add one." />{/if}
+    {#if query.trim() || filterState.sources.length || entitySource}<EmptyState icon="search" title="No bookmarks match this filter" />{:else}<EmptyState icon="note" title="No bookmarks yet" hint={touch ? "While a track plays, open Now Playing and choose Add bookmark in the ••• menu." : "Right-click the seek bar while a track plays to add one."} />{/if}
   {/if}
   {#if grouped}
     <ul class="bookmark-groups">

@@ -6,27 +6,34 @@
 //! staged recognition unavailable, no media servers) rather than failing.
 use async_trait::async_trait;
 use burrata_core::{
-    models::{Candidate, LocalAsset, Settings, Track},
+    models::{Candidate, DownloadJob, LocalAsset, Settings, Track},
     playback_failure::FailureCategory,
     recording_match::{MatchAssessment, MatchLevel},
 };
 use burrata_engine::{
     analysis::{AnalysisHost, AnalysisManager},
     host::{EngineHost, NativeAudioTransport},
+    playback::PlaybackService,
 };
 use burrata_providers::{
     acquisition::AcquisitionManager,
-    acquisition_host::{AcquisitionHost, ExplicitAac, ExplicitAacFailure, StagedVerification},
+    acquisition_host::{
+        AcquisitionHost, ExplicitAac, ExplicitAacFailure, PlaybackOwnership, StagedVerification,
+    },
     isrc_crosswalk::CrosswalkRecording,
     media::KeyAnalyzer,
     playback_sources_host::{MediaServerPlayback, PlaybackSourcesHost},
     trace_sink::{SourceTraceSink, TraceHandle},
 };
 use burrata_store::storage::Store;
-use std::{path::Path, sync::Arc, time::Duration};
+use std::{
+    path::Path,
+    sync::{Arc, Weak},
+    time::Duration,
+};
 use tokio::sync::watch;
 
-/// Acquisition seam without a playback owner. Finished downloads are queued
+/// Acquisition seam of the daemon. Finished downloads are queued
 /// for analysis and auto-tagging on the daemon's own managers.
 ///
 /// TODO (step T): staged recognition (`verify_staged_file`) and the YouTube
@@ -34,10 +41,35 @@ use tokio::sync::watch;
 pub struct HeadlessAcquisitionHost {
     pub analysis: Arc<AnalysisManager>,
     pub autotag: Option<Arc<dyn burrata_service::AutoTagHost>>,
+    /// This host's own playback engine, set once it runs; it is built after this host and owns it.
+    pub playback: Arc<std::sync::OnceLock<Weak<PlaybackService>>>,
+}
+
+/// A background lossless upgrade never replaces the file this host is playing.
+struct EngineOwnership(Arc<PlaybackService>);
+
+impl PlaybackOwnership for EngineOwnership {
+    fn recording_in_use(&self, recording_id: &str) -> Result<bool, String> {
+        self.0.recording_in_use(recording_id)
+    }
+    fn subscribe(&self) -> watch::Receiver<serde_json::Value> {
+        self.0.subscribe()
+    }
+    fn commit_background_upgrade(
+        &self,
+        asset: &LocalAsset,
+        job: &DownloadJob,
+    ) -> Result<LocalAsset, String> {
+        self.0.commit_background_upgrade(asset, job)
+    }
 }
 
 #[async_trait]
 impl AcquisitionHost for HeadlessAcquisitionHost {
+    fn playback_ownership(&self) -> Option<Arc<dyn PlaybackOwnership>> {
+        let playback = self.playback.get()?.upgrade()?;
+        Some(Arc::new(EngineOwnership(playback)))
+    }
     fn key_analyzer(&self) -> Arc<dyn KeyAnalyzer> {
         burrata_engine::key_analyzer::native()
     }
