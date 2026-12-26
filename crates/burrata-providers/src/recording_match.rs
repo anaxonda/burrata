@@ -18,7 +18,7 @@ pub use burrata_core::recording_match::{
     native_catalog_annotation_source, request_has_version_marker, runtime_close,
     same_retrieval_title, search_plausibility_penalty, semantic_version,
     soundcloud_purchase_release_id, verified_soulseek_folder_artist,
-    youtube_presenter_inspection_hint, EVALUATOR_VERSION,
+    youtube_presenter_inspection_hint, youtube_title_performer_inspection_hint, EVALUATOR_VERSION,
 };
 pub use burrata_core::recording_match::{
     compare_prepared, AlternativeKind, ComparedEvidence, Comparison, FlexibleMatchingOptions,

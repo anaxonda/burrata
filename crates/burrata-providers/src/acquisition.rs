@@ -8489,6 +8489,24 @@ pub fn resolved_extractor_identity_metadata_scoped(
             uncertain = true;
         }
     }
+    // Unstructured uploads name their full roster only in the description.
+    // Keep just the short list-like lines the matcher compares with a request.
+    if candidate.provider == "youtube" && fresh_artist.is_none() && fresh_artist_names.is_none() {
+        if let Some((lines, other_performance)) =
+            crate::youtube_recording_metadata::description_roster_evidence(info)
+        {
+            metadata.insert(
+                "youtubeDescriptionRosterLines".into(),
+                serde_json::json!(lines),
+            );
+            if other_performance {
+                metadata.insert(
+                    "youtubeDescriptionNamesOtherPerformance".into(),
+                    Value::Bool(true),
+                );
+            }
+        }
+    }
     if candidate.provider == "youtube" {
         if let Some(line) = crate::youtube_recording_metadata::live_performance_line(info) {
             metadata.insert("performanceVersion".into(), serde_json::json!("Live"));

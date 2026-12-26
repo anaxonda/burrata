@@ -15,7 +15,7 @@ use serde_json::Value;
 mod beatport_release;
 pub use beatport_release::soundcloud_purchase_release_id;
 
-pub const EVALUATOR_VERSION: &str = "60";
+pub const EVALUATOR_VERSION: &str = "61";
 // Repeated whitespace is also a common uploader artist/title separator.
 const CAPTION_SEPARATORS: [&str; 8] = [" - ", " – ", " — ", " | ", "  ", "－", "｜", "："];
 
@@ -2689,6 +2689,155 @@ pub fn youtube_presenter_inspection_hint(track: &Track, candidate: &Candidate) -
     })
 }
 
+/// The performers of a request, also splitting a joined "A And B" credit
+/// whatever the case of the conjunction.
+fn separatorless_roster(names: &[String]) -> Vec<String> {
+    static JOINS: std::sync::LazyLock<regex::Regex> =
+        std::sync::LazyLock::new(|| regex::Regex::new(r"(?i)\s+(?:and|&)\s+|\s*,\s*").unwrap());
+    names
+        .iter()
+        .flat_map(|name| JOINS.split(name.trim()))
+        .filter(|name| !name.is_empty())
+        .map(str::to_owned)
+        .collect()
+}
+
+fn separatorless_request_roster(track: &Track) -> Vec<String> {
+    let names = crate::recording_identity::declared_credit_names(track)
+        .unwrap_or_else(|| vec![track.artist.clone()]);
+    separatorless_roster(&names)
+}
+
+/// A caption that is exactly the requested full title followed by one complete
+/// requested performer name, or by the complete roster, with no separator and
+/// nothing else. Returns the title as captioned. This is only a shape: it
+/// proves neither the other performers nor the recording.
+fn title_then_performer_caption(track: &Track, caption: &str) -> Option<String> {
+    if caption.len() > 512
+        || track
+            .version
+            .as_deref()
+            .is_some_and(|version| !version.trim().is_empty())
+        || request_has_version_marker(track)
+        || !guest_from_title(&track.title).is_empty()
+    {
+        return None;
+    }
+    let fold_title = crate::recording_identity::title_search_fold;
+    let fold_artist = crate::recording_identity::artist_search_fold;
+    let title = fold_title(track.title.trim());
+    let roster = separatorless_request_roster(track);
+    let roster_keys = caption_roster_keys(&roster)?;
+    let names = roster_keys.iter().collect::<Vec<_>>();
+    // One-word titles and names split too many ways, and a title that itself
+    // ends in a performer's name cannot be told apart from an appended credit.
+    let spaced_title = format!(" {title}");
+    if roster.len() > 16
+        || title.split_whitespace().count() < 2
+        || names.iter().any(|name| {
+            name.split_whitespace().count() < 2 || spaced_title.ends_with(&format!(" {name}"))
+        })
+    {
+        return None;
+    }
+    let words = strip_caption_presentation(caption.trim())
+        .split_whitespace()
+        .collect::<Vec<_>>();
+    // A free-standing separator or bracket is some other caption form.
+    let plain = |word: &&str| word.chars().next().is_some_and(char::is_alphanumeric);
+    let mut matches = (1..words.len()).filter_map(|index| {
+        let (left, right) = words.split_at(index);
+        let (left, right) = (left.join(" "), right.join(" "));
+        let performer = names.iter().any(|name| fold_artist(&right) == **name)
+            || caption_roster_keys(&separatorless_roster(std::slice::from_ref(&right))).as_ref()
+                == Some(&roster_keys);
+        (performer
+            && words[index..].first().is_some_and(plain)
+            && right.chars().all(|c| {
+                c.is_alphanumeric()
+                    || c.is_whitespace()
+                    || matches!(c, '.' | '\'' | '’' | '-' | '&' | ',')
+            })
+            && !left.ends_with([':', '|', ',', '-', '–', '—', '/'])
+            && fold_title(&left) == title)
+            .then_some(left)
+    });
+    let found = matches.next()?;
+    matches.next().is_none().then_some(found)
+}
+
+/// The one caption a source offers, or None when its fields disagree.
+fn single_provider_caption<'a>(candidate: &'a Candidate, meta: &'a Value) -> Option<&'a str> {
+    let field = |name: &str| meta[name].as_str().filter(|value| !value.trim().is_empty());
+    let (track, catalog) = (field("track"), field("catalogTitle"));
+    if track.zip(catalog).is_some_and(|(left, right)| {
+        crate::matching::normalize(left) != crate::matching::normalize(right)
+    }) {
+        return None;
+    }
+    Some(track.or(catalog).unwrap_or(&candidate.title))
+}
+
+/// Worth extracting only: a flat row has no description, so it can supply
+/// neither the rest of the roster nor acceptance.
+pub fn youtube_title_performer_inspection_hint(track: &Track, candidate: &Candidate) -> bool {
+    let empty = Value::Null;
+    let meta = candidate.source_metadata.as_ref().unwrap_or(&empty);
+    candidate.provider == "youtube"
+        && field_artist_names(meta).is_empty()
+        && track
+            .duration_seconds
+            .zip(candidate.duration_seconds)
+            .is_some_and(|(a, b)| runtime_close(a, b))
+        && single_provider_caption(candidate, meta)
+            .and_then(|caption| title_then_performer_caption(track, caption))
+            .is_some()
+}
+
+/// Separator-less "Title Performer" uploads. The caption names one performer;
+/// with two or more requested, a description line of its own must name exactly
+/// the complete roster. A single performer must also be the uploader.
+fn separatorless_provider_caption(
+    track: &Track,
+    candidate: &Candidate,
+    meta: &Value,
+    uploader_corroborates: bool,
+) -> Option<TitleFirstCaption> {
+    if candidate.provider != "youtube"
+        || !field_artist_names(meta).iter().all(|name| {
+            crate::recording_identity::artist_search_fold(name)
+                == crate::recording_identity::artist_search_fold(&track.artist)
+        })
+        || !track
+            .duration_seconds
+            .zip(candidate.duration_seconds.or(meta["duration"].as_f64()))
+            .is_some_and(|(a, b)| runtime_close(a, b))
+    {
+        return None;
+    }
+    let title = title_then_performer_caption(track, single_provider_caption(candidate, meta)?)?;
+    let roster = caption_roster_keys(&separatorless_request_roster(track))?;
+    let corroborated = if roster.len() == 1 {
+        uploader_corroborates
+    } else {
+        meta["sourceMetadataOrigin"] == "ytDlpFullInfo"
+            && meta["youtubeDescriptionNamesOtherPerformance"] != true
+            && meta["youtubeDescriptionRosterLines"]
+                .as_array()
+                .is_some_and(|lines| {
+                    lines.iter().filter_map(Value::as_str).any(|line| {
+                        caption_roster_keys(&separatorless_roster(&[line.to_owned()])).as_ref()
+                            == Some(&roster)
+                    })
+                })
+    };
+    corroborated.then(|| TitleFirstCaption {
+        title,
+        artist: track.artist.trim().to_owned(),
+        corroborated: true,
+    })
+}
+
 /// Interpret collaboration joins only between the complete requested credits.
 /// Accent folding supplies comparison evidence for the source caption.
 fn request_scoped_collaboration_caption(
@@ -3062,6 +3211,11 @@ fn title_first_provider_caption(
         && uploader_values
             .iter()
             .all(|uploader| uploader_matches_request_artist(uploader, requested_artist));
+    if let Some(caption) =
+        separatorless_provider_caption(track, candidate, meta, uploader_corroborates)
+    {
+        return Some(caption);
+    }
     let requested_roster = caption_roster_keys(&requested_credit_parts(requested_artist, &[]));
     let roster_corroboration_possible = requested_roster.as_ref().is_some_and(|set| set.len() >= 2);
     if !uploader_corroborates && !roster_corroboration_possible && !allow_hint {
@@ -13542,6 +13696,10 @@ mod classical_catalogue_tests;
 #[cfg(test)]
 #[path = "recording_match_same_release_tests.rs"]
 mod same_release_tests;
+
+#[cfg(test)]
+#[path = "recording_match_separatorless_tests.rs"]
+mod separatorless_tests;
 
 #[cfg(test)]
 mod stage_name_credit_tests {
