@@ -586,8 +586,23 @@ impl TokenStore {
                     .position(|record| record.name.eq_ignore_ascii_case(id_or_name))
             })
             .ok_or_else(|| format!("no token {id_or_name:?}"))?;
+        self.remove_at(&mut state, position)
+    }
+
+    /// Automatic revocation: by id only, never by a display name, and `Ok`
+    /// only once the token is off the disk. A token already gone from memory
+    /// may still be in the file after a failed write, so write again then.
+    pub fn revoke_id(&self, id: &str) -> Result<(), String> {
+        let mut state = self.lock()?;
+        match state.file.tokens.iter().position(|record| record.id == id) {
+            Some(position) => self.remove_at(&mut state, position).map(|_| ()),
+            None => self.persist(&mut state),
+        }
+    }
+
+    fn remove_at(&self, state: &mut State, position: usize) -> Result<TokenInfo, String> {
         let record = state.file.tokens.remove(position);
-        let persisted = self.persist(&mut state);
+        let persisted = self.persist(state);
         if persisted.is_err() {
             state.revocation_pending = true;
         }

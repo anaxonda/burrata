@@ -142,6 +142,11 @@ pub trait PeerDirectory: Send + Sync {
     fn set_address(&self, id: &str, address: &str) -> Result<(), String>;
     /// Forget a device (a grant that did not check out).
     fn remove(&self, id: &str) -> Result<(), String>;
+    /// Token ids this device still has to revoke. Kept here, outside the
+    /// library: restoring a backup must neither drop nor bring in any.
+    fn revocations(&self) -> Result<Vec<String>, String>;
+    /// One locked, durable read and change of that list.
+    fn update_revocations(&self, change: &dyn Fn(&mut Vec<String>)) -> Result<(), String>;
 }
 
 #[derive(Clone, Copy, Default)]
@@ -350,8 +355,6 @@ pub struct DeviceSyncService {
     embedded_permissions: Mutex<Option<std::sync::Weak<dyn TokenMinter>>>,
     events: std::sync::OnceLock<Arc<dyn burrata_core::event_sink::EventSink>>,
     key_lock: Mutex<()>,
-    /// Guards the stored list of tokens still to be revoked.
-    revocations: Mutex<()>,
     inner: Mutex<Inner>,
     progress: Mutex<BTreeMap<String, Progress>>,
     /// How long confirming a link waits for its first sync (milliseconds).
@@ -719,7 +722,6 @@ impl DeviceSyncService {
             embedded_permissions: Mutex::new(None),
             events: std::sync::OnceLock::new(),
             key_lock: Mutex::new(()),
-            revocations: Mutex::new(()),
             inner: Mutex::new(Inner::default()),
             progress: Mutex::new(BTreeMap::new()),
             wake: tokio::sync::Notify::new(),
