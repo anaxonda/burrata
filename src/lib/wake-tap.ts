@@ -1,12 +1,20 @@
+import { OWN_TAPS } from "./touch-gestures";
+
 /**
  * Touch screens: while the playback controls are hidden, the first tap only brings them back. It never reaches a control
  * (the ones that just faded out, or the slim seek line), and the click it produces is dropped. Swipes that start on the
  * artwork still work: the artwork is visible, so a swipe there is not a blind press. Mouse input is left alone (moving
  * the pointer reveals the controls before any button is pressed).
+ *
+ * With double tap on, a finger on the artwork wakes nothing yet (`deferArtwork`): controls that appear between two taps
+ * would lie over the artwork and take the second one. The artwork's gestures decide what the touch was; only then does
+ * the caller wake the controls.
  */
 export function installWakeTap(options: {
   hidden: () => boolean;
   wake: () => void;
+  /** Asked when a finger lands on the artwork; true: the caller wakes the controls itself once the taps are decided. */
+  deferArtwork?: () => boolean;
   /** Targets that are visible and usable while the controls are hidden. */
   ignore?: (target: Element) => boolean;
 }, target: Window = window): () => void {
@@ -21,6 +29,7 @@ export function installWakeTap(options: {
     if (element && options.ignore?.(element)) return;
     swallowing = true;
     artworkGesture = Boolean(element?.closest(".artwork-stage"));
+    if (artworkGesture && (event as PointerEvent).pointerType === "touch" && !element!.closest(OWN_TAPS) && options.deferArtwork?.()) return;
     options.wake();
     if (!artworkGesture) event.stopPropagation();
   };

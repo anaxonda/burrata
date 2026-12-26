@@ -28,11 +28,13 @@ export type DoubleTapOptions = {
   onDoubleTap: (zone: TapZone, extra: boolean) => void;
   /** What a lone tap does. Only when set is a touch tap held back, until a second one can no longer come. */
   onSingleTap?: () => void;
+  /** The touch is decided: 1 = a lone tap, 2 or more = a double tap and its further taps, 0 = no tap after all (swipe, long press, second finger). */
+  onSettled?: (taps: number) => void;
 };
 
 export const DOUBLE_TAP_MS = 300;
 /** Controls lying on a double-tap surface keep their own taps. */
-const OWN_TAPS = "button, a[href], input, select, textarea, label, summary, [role='button'], [role='slider'], [role='menu']";
+export const OWN_TAPS = "button, a[href], input, select, textarea, label, summary, [role='button'], [role='slider'], [role='menu']";
 
 export function tapZone(x: number, rect: { left: number; width: number }): TapZone {
   const third = rect.width / 3;
@@ -66,7 +68,7 @@ export function touchGestures(node: HTMLElement, initial: TouchGestureOptions) {
   let pressIsTap = false;
   let swallowTap = false;
 
-  const endTaps = () => { clearTimeout(tapTimer); taps = 0; };
+  const endTaps = (from = options) => { clearTimeout(tapTimer); taps = 0; from.doubleTap?.onSettled?.(0); };
 
   function tapped(zone: TapZone) {
     const double = options.doubleTap!;
@@ -74,9 +76,10 @@ export function touchGestures(node: HTMLElement, initial: TouchGestureOptions) {
     tapAt = zone;
     swallowTap = Boolean(double.onSingleTap);
     tapTimer = setTimeout(() => {
-      const single = taps === 1;
+      const count = taps;
       taps = 0;
-      if (single) options.doubleTap?.onSingleTap?.();
+      if (count === 1) options.doubleTap?.onSingleTap?.();
+      options.doubleTap?.onSettled?.(count);
     }, DOUBLE_TAP_MS);
     if (taps >= 2) double.onDoubleTap(zone, taps > 2);
   }
@@ -132,6 +135,7 @@ export function touchGestures(node: HTMLElement, initial: TouchGestureOptions) {
         mode = "swipe";
         try { node.setPointerCapture(event.pointerId); } catch { /* synthetic pointers */ }
       } else mode = "scroll";
+      if (pressIsTap) { pressIsTap = false; clearTimeout(holdTimer); endTaps(); }
     }
     if (mode === "swipe") {
       const allowed = dx > 0 ? options.onSwipeRight : options.onSwipeLeft;
@@ -180,7 +184,7 @@ export function touchGestures(node: HTMLElement, initial: TouchGestureOptions) {
   node.addEventListener("click", click, true);
   node.addEventListener("contextmenu", contextmenu, true);
   return {
-    update(next: TouchGestureOptions) { options = next; if (!next.doubleTap) endTaps(); },
+    update(next: TouchGestureOptions) { const before = options; options = next; if (!next.doubleTap) endTaps(before); },
     destroy() {
       endTaps();
       reset();

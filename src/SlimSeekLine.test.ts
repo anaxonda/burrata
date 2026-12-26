@@ -35,3 +35,11 @@ it("stops the animation when the page is hidden and resumes when it is shown", (
   hide(false);
   expect(animate).toHaveBeenCalledTimes(2);
 });
+it("draws the running segment only while loading, also without a length", () => {
+  setup({ playing: true });
+  expect(document.querySelector(".load")).toBeNull();
+  destroy?.();
+  setup({ loading: true, duration: 0, positionSec: 0 });
+  expect(document.querySelector(".load i")).not.toBeNull();
+  expect(document.querySelector(".knob")).toBeNull();
+});

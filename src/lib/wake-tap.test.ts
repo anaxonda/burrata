@@ -5,11 +5,11 @@ import { installWakeTap } from "./wake-tap";
 let uninstall: (() => void) | undefined;
 afterEach(() => { uninstall?.(); uninstall = undefined; document.body.innerHTML = ""; });
 
-function setup(hidden = true) {
+function setup(hidden = true, deferArtwork?: () => boolean) {
   document.body.innerHTML = `<div class="artwork-stage"></div><button>Play</button><div class="bgs"><button id="grid">t</button></div>`;
   const state = { hidden };
   const wake = vi.fn(() => { state.hidden = false; });
-  uninstall = installWakeTap({ hidden: () => state.hidden, wake, ignore: element => Boolean(element.closest(".bgs")) });
+  uninstall = installWakeTap({ hidden: () => state.hidden, wake, deferArtwork, ignore: element => Boolean(element.closest(".bgs")) });
   const seen: string[] = [];
   for (const element of document.querySelectorAll("button, .artwork-stage"))
     for (const type of ["pointerdown", "click"]) element.addEventListener(type, () => seen.push(`${type}:${element.textContent || "art"}`));
@@ -49,5 +49,14 @@ describe("waking tap", () => {
       fire("button", "click");
       expect(seen).toEqual(["click:Play"]);
     } finally { vi.useRealTimers(); }
+  });
+  it("leaves the wake to the artwork's gestures when asked, still drops the click, and wakes at once for a pen or a button there", () => {
+    const { wake, seen } = setup(true, () => true);
+    document.querySelector(".artwork-stage")!.innerHTML = "<button id=\"menu\"></button>";
+    tap(".artwork-stage"); tap(".artwork-stage");
+    expect(wake).not.toHaveBeenCalled();
+    expect(seen).toEqual(["pointerdown:art", "pointerdown:art"]);
+    tap("#menu");
+    expect(wake).toHaveBeenCalledOnce();
   });
 });
