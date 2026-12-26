@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { armPageBack, claimPageStep, installBackStack, pushLayer, resetBackStackForTests } from "./back-stack";
+import { armPageBack, claimPageStep, installBackStack, installPageHistory, pushLayer, resetBackStackForTests, syncPage } from "./back-stack";
 
 // jsdom traverses history asynchronously. A buried, released sheet causes a
 // second traversal, which must finish before the next test installs its handler.
@@ -164,5 +164,73 @@ describe("host back request", () => {
     expect(goBack).toHaveBeenCalledTimes(1);
     expect(handleHostBack()).toBe(false);
     resetBackStackForTests();
+  });
+});
+
+describe("a page of sheets only (party guest), reloaded with sheets open", () => {
+  const guest = { canGoBack: () => false, goBack: () => {}, sheetsOnly: true };
+  const marker = () => (history.state as { marker?: string } | null)?.marker;
+  /** The entry before the page, then the page itself; `sheets` left open, then a reload: a new instance, the same history. */
+  async function reloadWith(sheets: number) {
+    resetBackStackForTests();
+    history.pushState({ marker: "before" }, ""); history.pushState(null, "");
+    installBackStack(guest);
+    for (let i = 0; i < sheets; i++) pushLayer(() => {});
+    resetBackStackForTests();
+  }
+  afterEach(() => resetBackStackForTests());
+
+  it.each([1, 2])("leaves the entries of %i sheet(s), so one Back reaches the page before", async (sheets) => {
+    await reloadWith(sheets);
+    await traverse(() => installBackStack(guest));
+    expect(history.state).toBeNull();
+    // A sheet opened now still closes with one Back.
+    const close = vi.fn();
+    pushLayer(close);
+    await traverse();
+    expect(close).toHaveBeenCalledTimes(1);
+    await traverse();
+    expect(marker()).toBe("before");
+  });
+
+  it("does nothing on a reload without a sheet", async () => {
+    await reloadWith(0);
+    const go = vi.spyOn(history, "go");
+    installBackStack(guest);
+    expect(go).not.toHaveBeenCalled();
+    go.mockRestore();
+    await traverse();
+    expect(marker()).toBe("before");
+  });
+
+  it("gives a sheet opened while the old entries are being left its own entry", async () => {
+    await reloadWith(1);
+    const close = vi.fn();
+    await traverse(() => { installBackStack(guest); pushLayer(close); });
+    expect(close).not.toHaveBeenCalled();
+    await traverse();
+    expect(close).toHaveBeenCalledTimes(1);
+    expect(history.state).toBeNull();
+  });
+
+  it("lets the app start there and move through its pages as usual", async () => {
+    await reloadWith(1);
+    let depth = 0;
+    const travel = vi.fn((delta: number) => { depth += delta; });
+    const openAddress = vi.fn();
+    await traverse(() => {
+      installBackStack({ canGoBack: () => depth > 0, goBack: () => { depth -= 1; } });
+      installPageHistory({ depth: () => depth, travel, openAddress, snapshot: () => ({ depth, hash: "#/" }), ownsHash: () => true });
+    });
+    depth = 1; syncPage(1, "#/albums");
+    depth = 2; syncPage(2, "#/artists");
+    await traverse(); expect(depth).toBe(1);
+    await new Promise(resolve => setTimeout(resolve, 0));
+    await traverse(); expect(depth).toBe(0);
+    await new Promise(resolve => setTimeout(resolve, 0));
+    await traverse(() => history.forward()); expect(depth).toBe(1);
+    await new Promise(resolve => setTimeout(resolve, 0));
+    await traverse(); expect(depth).toBe(0);
+    expect(openAddress).not.toHaveBeenCalled();
   });
 });
