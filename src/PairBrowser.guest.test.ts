@@ -1,4 +1,5 @@
-import { readFileSync } from "node:fs";
+import ownerManifest from "../public/manifest.webmanifest?raw";
+import guestManifest from "../public/manifest-guest.webmanifest?raw";
 // @vitest-environment jsdom
 // @ts-expect-error Exercise Svelte's browser runtime in jsdom.
 import { mount, tick, unmount } from "../node_modules/svelte/src/index-client.js";
@@ -150,9 +151,7 @@ describe("the LAN guest listener", () => {
     await settle();
     expect(link.getAttribute("href")).toBe("/manifest-guest.webmanifest");
     link.remove();
-    const read = (name: string) => JSON.parse(readFileSync(`public/${name}`, "utf8"));
-    const owner = read("manifest.webmanifest"), guest = read("manifest-guest.webmanifest");
-    expect(guest).toEqual({ ...owner, id: "/guest", start_url: "/#guest" });
+    expect(JSON.parse(guestManifest)).toEqual({ ...JSON.parse(ownerManifest), id: "/guest", start_url: "/#guest" });
   });
 
   it("an owner listener still shows the pairing box without #guest", async () => {
