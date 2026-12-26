@@ -396,8 +396,8 @@ export class HttpTransport implements Transport {
       case "export_playback_diagnostics": {
         const report = await this.invoke<Record<string, unknown> & { status?: { eventCount?: number; nativeEventCount?: number } }>("get_playback_diagnostics_report", {});
         const observations = args.testerObservations;
-        await this.saveDownload("burrata-playback-diagnostics.json", JSON.stringify(observations ? { ...report, testerObservations: observations } : report, null, 2));
-        return { handled: true, value: { cancelled: false, eventCount: (report.status?.eventCount ?? 0) + (report.status?.nativeEventCount ?? 0) } };
+        const saved = await this.saveDownload("burrata-playback-diagnostics.json", JSON.stringify(observations ? { ...report, testerObservations: observations } : report, null, 2));
+        return { handled: true, value: { cancelled: saved === null, eventCount: (report.status?.eventCount ?? 0) + (report.status?.nativeEventCount ?? 0) } };
       }
       case "export_portable_playlist": {
         const rendered = await this.invoke<{ fileName?: string; text: string }>("render_portable_playlist_export", withoutNulls({ collectionId: args.collectionId, options: args.options }));
