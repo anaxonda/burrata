@@ -666,6 +666,50 @@ pub fn catalog_identity_with_exact_release(
     )
 }
 
+/// Short description lines that could name a complete performer roster, and
+/// whether the description says this is some other rendition of the song.
+/// Request-independent; the matcher decides what a line proves.
+pub fn description_roster_evidence(info: &Value) -> Option<(Vec<String>, bool)> {
+    let description = info["description"]
+        .as_str()
+        .filter(|text| text.len() <= 32_768)?;
+    let lines = description
+        .lines()
+        .take(40)
+        .map(str::trim)
+        .filter(|line| {
+            let lower = line.to_lowercase();
+            line.chars().count() <= 160
+                && !line.chars().any(char::is_control)
+                && !lower.contains("http://")
+                && !lower.contains("https://")
+                && (lower.contains(" and ") || lower.contains(" & ") || lower.contains(','))
+        })
+        .take(8)
+        .map(str::to_owned)
+        .collect::<Vec<_>>();
+    if lines.is_empty() {
+        return None;
+    }
+    let all = key(description);
+    let all = format!(" {all} ");
+    let other_performance = [
+        "karaoke",
+        "originally performed",
+        "made famous by",
+        "in the style of",
+        "tribute",
+        "cover",
+        "covered by",
+        "instrumental",
+        "remix",
+        "parody of",
+    ]
+    .into_iter()
+    .any(|phrase| all.contains(&format!(" {} ", key(phrase))));
+    Some((lines, other_performance))
+}
+
 /// `is_live: false` describes livestream status, not the recorded performance.
 /// Retain narrowly explicit performance statements from a bounded description line.
 pub fn live_performance_line(info: &Value) -> Option<String> {

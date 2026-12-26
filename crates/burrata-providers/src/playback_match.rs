@@ -815,7 +815,8 @@ fn candidate_gate_result(
 ) -> CandidateGateResult {
     let inspection_lead = !matches!(a.action, MatchAction::Inspect | MatchAction::Accept)
         && (truncated_title_lead_admissible(a, track, candidate)
-            || caption_boundary_lead_admissible(a, track, candidate));
+            || caption_boundary_lead_admissible(a, track, candidate)
+            || title_performer_lead_admissible(a, track, candidate));
     let path = if inspection_lead {
         // Caption boundaries and truncated titles supply retrieval leads only:
         // the extractor's full-info identity verification must still pass.
@@ -963,6 +964,18 @@ fn caption_boundary_lead_admissible(
         && number.bytes().all(|c| c.is_ascii_digit())
         && number.parse::<u16>().is_ok_and(|n| n > 0)
         && title_key(right.trim()) == title
+}
+
+/// A "Title Performer" caption without a separator hides the other requested
+/// performers in the description, which flat rows lack. Fetch it: only the
+/// extractor's full info can then confirm the roster.
+fn title_performer_lead_admissible(
+    assessment: &MatchAssessment,
+    track: &Track,
+    candidate: &Candidate,
+) -> bool {
+    recording_match::youtube_title_performer_inspection_hint(track, candidate)
+        && title_conflict_lead_admissible(assessment, track, candidate)
 }
 
 /// Search-gate admission of a truncated-title lead. Only a title conflict may
@@ -1284,7 +1297,8 @@ pub fn priority(
     let presenter_priority = u8::from(
         _level == MatchLevel::Exact
             || result.path != CandidateGatePath::PolicyInspect
-            || !recording_match::youtube_presenter_inspection_hint(_track, candidate),
+            || !(recording_match::youtube_presenter_inspection_hint(_track, candidate)
+                || recording_match::youtube_title_performer_inspection_hint(_track, candidate)),
     );
     // Only two extraction attempts exist: among equally assessed candidates,
     // spend them on the most plausible (runtime, artist channel signal,
@@ -2185,6 +2199,8 @@ fn bounded_identity_metadata(metadata: &Value) -> Value {
         "youtubeGeneratedArtistCredits",
         "youtubeGeneratedAlbum",
         "youtubeGeneratedComposer",
+        "youtubeDescriptionRosterLines",
+        "youtubeDescriptionNamesOtherPerformance",
     ] {
         let Some(value) = metadata.get(field) else {
             continue;
@@ -3998,6 +4014,114 @@ mod tests {
             chapters: Some(vec![]),
             expected_content_length: None,
             headers: vec![],
+        }
+    }
+
+    #[test]
+    fn separatorless_title_performer_upload_is_searched_inspected_and_accepted() {
+        let (_directory, store) = store();
+        let options = crate::recording_match::FlexibleMatchingOptions::default();
+        let track = Track {
+            provider: "discogs".into(),
+            title: "I Yust Go Nuts At Christmas".into(),
+            artist: "Stan Boreson And Doug Setterberg".into(),
+            album: Some("Stan And Doug Yust Go Nuts At Christmas".into()),
+            duration_seconds: Some(182.0),
+            ..request()
+        };
+        let queries = acquisition::playback_search_queries(&track, None);
+        assert!(
+            queries.iter().any(|query| {
+                let query = query.to_lowercase();
+                query.contains("boreson") && query.contains("yust go nuts")
+            }),
+            "{queries:?}"
+        );
+        let caption = "I Yust Go Nuts At Christmas Stan Boreson";
+        let row = Candidate {
+            provider: "youtube".into(),
+            id: "youtube:9SFdCowl75k".into(),
+            url: "https://www.youtube.com/watch?v=9SFdCowl75k".into(),
+            title: caption.into(),
+            uploader: Some("deanage1969".into()),
+            duration_seconds: Some(184.0),
+            source_metadata: Some(json!({
+                "sourceMetadataOrigin":"ytDlpCandidateMetadata",
+                "resolvedProviderId":"9SFdCowl75k",
+                "track":caption
+            })),
+            ..candidate()
+        };
+        let gate = |row: &Candidate| {
+            evaluate_with_options(
+                &track,
+                &[],
+                &[],
+                None,
+                row,
+                MatchLevel::Flexible,
+                &store,
+                options,
+            )
+        };
+        let lead = gate(&row);
+        assert_eq!(lead.path, CandidateGatePath::PolicyInspect);
+        assert_eq!(lead.shared.proof_strength, ProofStrength::MetadataOnly);
+        let yogi = Candidate {
+            title: "I Yust Go Nuts At Christmas Yogi Yorgesson".into(),
+            duration_seconds: Some(195.0),
+            source_metadata: None,
+            ..row.clone()
+        };
+        assert_eq!(gate(&yogi).path, CandidateGatePath::Rejected);
+
+        let verified = |description: &str| {
+            let info = json!({
+                "id":"9SFdCowl75k",
+                "title":caption,
+                "duration":184,
+                "uploader":"deanage1969",
+                "channel":"deanage1969",
+                "artist":null,
+                "track":null,
+                "album":null,
+                "description":description
+            });
+            let fields = acquisition::extractor_identity_fields(&row, &info);
+            let mut extracted = audio(caption, json!([]));
+            extracted.duration_seconds = fields.duration_seconds;
+            extracted.source_metadata = fields.source_metadata;
+            extracted.resolved_title = fields.resolved_title;
+            extracted.resolved_provider_id = fields.resolved_provider_id;
+            let mut resolved = row.clone();
+            verify_with_discogs_credit_variant_and_options(
+                &track,
+                &[],
+                &[],
+                None,
+                &mut resolved,
+                &extracted,
+                true,
+                MatchLevel::Flexible,
+                &store,
+                None,
+                options,
+            )
+            .map(|_| resolved)
+        };
+        let accepted = verified("Stan Boreson and Doug Setterberg\n\n\n-\nCreated with a tool")
+            .expect("the complete roster line verifies the upload");
+        let cached = bounded_identity_metadata(accepted.source_metadata.as_ref().unwrap());
+        assert_eq!(
+            cached["youtubeDescriptionRosterLines"],
+            json!(["Stan Boreson and Doug Setterberg"])
+        );
+        for description in [
+            "Stan Boreson",
+            "Yogi Yorgesson and Stan Boreson",
+            "Stan Boreson and Doug Setterberg\nKaraoke version",
+        ] {
+            assert!(verified(description).is_none(), "{description}");
         }
     }
 
