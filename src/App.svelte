@@ -6394,8 +6394,11 @@ import { radioMarking } from "./lib/radio-marking.svelte";
   function saveViewContext() {
     contexts.set(activeContext, { tracks, selected, filter, sort, descending, scroll: table ? getScrollTop(table) : 0 });
   }
-  /** The playlist behind Liked Songs. Empty: not known yet, or a server without one. */
-  const likedPlaylistId = $derived(playlistPreferences.favoritesPlaylistId === "favorites" ? "" : playlistPreferences.favoritesPlaylistId);
+  /** The playlist behind Liked Songs. Empty: not known yet, deleted, or a server without one. */
+  const likedPlaylistId = $derived.by(() => {
+    const id = playlistPreferences.favoritesPlaylistId;
+    return id === "favorites" || (collections.length && !collections.some(item => item.id === id)) ? "" : id;
+  });
   /** Liked Songs is one page however it is opened: its playlist, with Play and Shuffle. */
   const likedRoute = (route: Route): Route => route.view === "favorites" && likedPlaylistId ? { ...route, view: "collections", collectionId: likedPlaylistId } : route;
   // Opened before the preferences had arrived (app start on this page).

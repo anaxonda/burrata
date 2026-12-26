@@ -14659,6 +14659,13 @@ it("shows newly resolved artwork in the open fullscreen player", async () => {
   expect(fullscreen.querySelector(".hero-art img")?.getAttribute("src")).toBe("https://i.ytimg.com/vi/0123456789A/maxresdefault.jpg");
 });
 
+it("falls back to the Favorites list when the Liked Songs playlist was deleted", async () => {
+  playlistPreferences = { ...playlistPreferences, favoritesPlaylistId: "deleted-collection" };
+  const instance = mount(App, { target: document.body }); unmountApp = () => { void unmount(instance); }; await settle(); await settle();
+  eventHandlers.get("automation-ui-navigation")!({ event: "automation-ui-navigation", id: 1, payload: { requestId: "gone", target: { kind: "view", view: "favorites" } } }); await settle(); await settle();
+  expect(document.querySelector("#main-content")!.getAttribute("data-view")).toBe("favorites");
+  expect(mocks.call.mock.calls.some(([, args]) => JSON.stringify(args ?? {}).includes('"collectionId":"deleted-collection"'))).toBe(false);
+});
 it("opens the Liked Songs playlist page for the navigation tool, an address and the way back", async () => {
   playlistPreferences = { ...playlistPreferences, favoritesPlaylistId: "favorite-collection-42" };
   mutableFavoritesCollection = { id: "favorite-collection-42", name: "Liked Songs", trackCount: 1 };

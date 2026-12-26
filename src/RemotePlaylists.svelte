@@ -170,7 +170,7 @@
       scrollTop = publicVideos.scroll;
       if (publicVideos.needsRefetch) void browseYoutubeChannelVideos(true);
       void tick().then(() => requestAnimationFrame(() => {
-        if (isCurrent() && channelTab === "videos" && scrollElement) scrollElement.scrollTop = scrollTop;
+        if (isCurrent() && channelTab === "videos" && scrollElement) setScrollTop(scrollElement, scrollTop);
       }));
     }
     const scope = await providerAccountScope(call, provider);
