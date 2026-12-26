@@ -111,6 +111,12 @@ impl Harness {
 
     /// Register a downloaded file at `path` (written with `content`).
     fn asset(&self, name: &str, path: &Path, content: &[u8]) -> LocalAsset {
+        let asset = self.unsaved_asset(name, path, content);
+        self.store().save_asset(&asset).unwrap();
+        asset
+    }
+
+    fn unsaved_asset(&self, name: &str, path: &Path, content: &[u8]) -> LocalAsset {
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
         std::fs::write(path, content).unwrap();
         let track = Track {
@@ -122,15 +128,13 @@ impl Harness {
             provenance: json!({"publicationJobId":name}),
             ..Track::default()
         };
-        let asset: LocalAsset = serde_json::from_value(json!({
+        serde_json::from_value(json!({
             "id":name, "recordingId":track.id, "path":path,
             "hash":burrata_core::file_identity::hash_file(path).unwrap(),
             "sourceCodec":"flac", "finalCodec":"flac", "processing":"fixture", "track":track,
             "sizeBytes":content.len(),
         }))
-        .unwrap();
-        self.store().save_asset(&asset).unwrap();
-        asset
+        .unwrap()
     }
 }
 
@@ -559,7 +563,7 @@ async fn a_granted_document_is_deleted_only_by_the_record_that_still_names_it() 
     let h = Harness::start().await;
     let register = |name: &str| {
         let document = documents.path().join(name);
-        let mut asset = h.asset(name, &document, name.as_bytes());
+        let mut asset = h.unsaved_asset(name, &document, name.as_bytes());
         asset.path = format!("saf://f1/{name}");
         asset.track.local_path = Some(asset.path.clone());
         asset.processing = "existing-local-file".into();
