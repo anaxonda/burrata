@@ -261,7 +261,7 @@ impl StreamLimits {
     }
 
     fn cached_plan(&self, id: &str) -> Option<(Track, Plan)> {
-        let mut plans = self.plans[usize::from(id.starts_with("true:"))]
+        let mut plans = self.plans[usize::from(id.starts_with("true"))]
             .lock()
             .unwrap_or_else(|e| e.into_inner());
         match plans.get(id) {
@@ -277,7 +277,7 @@ impl StreamLimits {
     }
 
     fn remember_plan(&self, id: &str, track: &Track, plan: &Plan) {
-        let mut plans = self.plans[usize::from(id.starts_with("true:"))]
+        let mut plans = self.plans[usize::from(id.starts_with("true"))]
             .lock()
             .unwrap_or_else(|e| e.into_inner());
         if plans.len() >= PLAN_CACHE_MAX {
@@ -934,7 +934,8 @@ async fn explicit_guest_stream_track(
 
 /// A plan made while lower quality was allowed is not reused once "Skip lower
 /// quality" applies: resolving again refuses lossy online sources and still
-/// plays the owner's files, media servers and radio.
+/// plays the owner's files, media servers and radio. The part before the first
+/// `:` never holds anything of the ID, so no ID can name another one's plan.
 fn plan_key(
     public_only: bool,
     id: &str,
@@ -942,7 +943,7 @@ fn plan_key(
 ) -> String {
     let skip = target.fallback == burrata_core::audio_quality::QualityFallback::Skip
         && target.wants_lossless();
-    format!("{public_only}:{id}{}", if skip { ":lossless" } else { "" })
+    format!("{public_only}{}:{id}", if skip { "-lossless" } else { "" })
 }
 
 async fn plan_for(
@@ -3276,6 +3277,34 @@ mod plan_key_tests {
         assert_ne!(allowed, key(StreamingQuality::Best, QualityFallback::Skip));
         // Without a lossless target nothing is skipped.
         assert_eq!(allowed, key(StreamingQuality::High, QualityFallback::Skip));
+    }
+
+    #[test]
+    fn an_id_that_looks_like_the_policy_keeps_its_own_plan() {
+        let target = |fallback| {
+            QualityTarget::resolve(
+                StreamingQuality::Best,
+                None,
+                false,
+                fallback,
+                HiResCap::None,
+            )
+        };
+        let (allow, skip) = (
+            target(QualityFallback::AllowLower),
+            target(QualityFallback::Skip),
+        );
+        for public in [false, true] {
+            let mut keys = std::collections::HashSet::new();
+            for id in ["x", "x:lossless", "x-lossless", "-lossless:x", "lossless:x"] {
+                for policy in [allow, skip] {
+                    let key = plan_key(public, id, policy);
+                    // Guests' plans stay in the public half of the cache.
+                    assert_eq!(key.starts_with("true"), public, "{key}");
+                    assert!(keys.insert(key.clone()), "{key} is used twice");
+                }
+            }
+        }
     }
 }
 
