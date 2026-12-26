@@ -2893,8 +2893,8 @@ describe("saved recording navigation", () => {
     cards[0].click(); await settle();
     expect(mocks.call).toHaveBeenCalledWith("list_tracks_page",expect.objectContaining({collectionId:"linked-working",limit:200,offset:0}));
     expect(document.querySelector("h1")?.textContent).toBe("Linked Spotify");
-    expect(document.querySelector<HTMLButtonElement>('[aria-label="More actions for Linked Spotify"]')).not.toBeNull();
-    document.querySelector<HTMLButtonElement>('[aria-label="More actions for Linked Spotify"]')!.click(); await settle();
+    expect(document.querySelector<HTMLButtonElement>('[aria-label="More playlist actions for Linked Spotify"]')).not.toBeNull();
+    document.querySelector<HTMLButtonElement>('[aria-label="More playlist actions for Linked Spotify"]')!.click(); await settle();
     expect(document.querySelector(".playlist-menu")?.textContent).toContain("Refresh playlist");
     expect(document.querySelector(".playlist-menu")?.textContent).toContain("Open source");
   });
@@ -3962,7 +3962,7 @@ describe("saved recording navigation", () => {
     await settle();
     collectionCard().dispatchEvent(new MouseEvent("click", { bubbles: true }));
     await settle();
-    document.querySelector<HTMLButtonElement>('[aria-label="More actions for Saved Collection"]')!.click();
+    document.querySelector<HTMLButtonElement>('[aria-label="More playlist actions for Saved Collection"]')!.click();
     await settle();
     const playlistMenu = document.querySelector<HTMLDialogElement>('dialog.playlist-menu[aria-label="Actions for playlist Saved Collection"]')!;
     [...playlistMenu.querySelectorAll<HTMLButtonElement>("button")].find((item) => menuActionText(item) === "Rename")!.click();
@@ -4119,7 +4119,7 @@ describe("saved recording navigation", () => {
     expect(playedTracks[1]).toEqual(repeated);
     expect(playedTracks[204]).toEqual(final);
 
-    document.querySelector<HTMLButtonElement>('[aria-label="More actions for Saved Collection"]')!.click();
+    document.querySelector<HTMLButtonElement>('[aria-label="More playlist actions for Saved Collection"]')!.click();
     await settle();
     const playlistMenu = document.querySelector<HTMLDialogElement>('dialog.playlist-menu[aria-label="Actions for playlist Saved Collection"]')!;
     [...playlistMenu.querySelectorAll<HTMLButtonElement>("button")].find((item) => menuActionText(item) === "Add to queue")!.click();
@@ -4307,7 +4307,7 @@ describe("saved recording navigation", () => {
     collectionCard("Empty Collection").click();
     await settle();
     expect(document.querySelector<HTMLButtonElement>('[title="Play all 0 saved tracks in playlist order, ignoring filters"]')?.disabled).toBe(true);
-    document.querySelector<HTMLButtonElement>('[aria-label="More actions for Empty Collection"]')!.click();
+    document.querySelector<HTMLButtonElement>('[aria-label="More playlist actions for Empty Collection"]')!.click();
     await settle();
     const playlistMenu = document.querySelector<HTMLDialogElement>('dialog.playlist-menu[aria-label="Actions for playlist Empty Collection"]')!;
     expect([...playlistMenu.querySelectorAll<HTMLButtonElement>("button")].some((item) => menuActionText(item) === "Add to queue")).toBe(false);
