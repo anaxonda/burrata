@@ -93,16 +93,21 @@ pub(super) fn call<'a>(
                     }
                     "confirm" => {
                         service
-                            .confirm(&str_arg(&a, "peer", 128)?, &str_arg(&a, "code", 16)?)
+                            .confirm_with(
+                                &str_arg(&a, "peer", 128)?,
+                                &str_arg(&a, "code", 16)?,
+                                a["replaceIdentity"].as_bool() == Some(true),
+                            )
                             .await
                     }
-                    "accept" | "decline" => service.accept(
+                    "accept" | "decline" => service.accept_with(
                         optional_str_arg(&a, "peer", 128)?.as_deref(),
                         action == "accept",
                         match a.get("categories") {
                             Some(v) => Some(super::device_sync_categories(v)?),
                             None => None,
                         },
+                        a["replaceIdentity"].as_bool() == Some(true),
                     ),
                     "setNetwork" => service.set_sync_network(
                         &str_arg(&a, "peer", 128)?,
