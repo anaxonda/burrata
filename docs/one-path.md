@@ -121,7 +121,7 @@ The table above is generated: run `scripts/dev/one-path-summary.py` after editin
 | `export_backup_settings` | desktop-only by nature | native file or folder dialogs | n/a |
 | `export_current_track_lyrics_text` | browser-local | answered in the page | n/a |
 | `export_mp3` | shared tool | export_mp3 (exact) | pass-through |
-| `export_playback_diagnostics` | desktop-only by nature | native file or folder dialogs | n/a |
+| `export_playback_diagnostics` | browser download | the page saves `get_playback_diagnostics_report` | n/a |
 | `export_portable_playlist` | browser-local | answered in the page | n/a |
 | `factory_reset` | desktop-only by nature | destructive or local-only (the server refuses them from the network) | n/a |
 | `filter_owned_for_download` | shared tool | filter_owned_for_download (exact) | pass-through |
@@ -414,7 +414,7 @@ The table above is generated: run `scripts/dev/one-path-summary.py` after editin
 | `start_stream_media_analysis` | shared tool | start_stream_media_analysis (exact) | pass-through |
 | `stop_managed_provider_session` | desktop-only by nature | opens a provider sign-in window on the machine running Burrata | n/a |
 | `submit_backup_checkpoint` | desktop-only by nature | destructive or local-only (the server refuses them from the network) | n/a |
-| `sync_playlists` | empty result | no server equivalent | n/a |
+| `sync_playlists` | exact | `sync_playlists` | n/a |
 | `take_launch_spotify_link` | desktop-only by nature | operating system integration | n/a |
 | `test_connections` | shared tool | test_connections (exact) | pass-through |
 | `translate_current_track_lyrics` | shared tool | translate_lyrics (adapted) | adapter reshapes arguments or result |

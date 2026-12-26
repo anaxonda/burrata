@@ -48,7 +48,6 @@ export const WEB_EMPTY_RESULTS: Readonly<Record<string, unknown>> = Object.freez
   // to show, and an error banner for them only confuses (seen in the remote-mode real-UI run).
   check_dependencies: [],
   get_analysis_status_for_assets: [],
-  sync_playlists: { synchronized: 0, warnings: [] },
   // The server's downloads are listed by the server downloads panel (with their import status), not as local jobs.
   list_jobs: [],
   ...PARITY_EMPTY_RESULTS,
@@ -112,6 +111,7 @@ export const EXACT_TOOLS = [
   "search_albums",
   "search_source",
   "set_favorite",
+  "sync_playlists",
 ] as const;
 
 const exact = (tool: string): ToolMapping => ({ tool, shape: "exact" });

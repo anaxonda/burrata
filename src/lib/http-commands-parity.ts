@@ -202,6 +202,7 @@ export const PARITY_LOCAL_COMMANDS: readonly string[] = [
   "cache_artwork",
   // Rendering a document as a browser download instead of a save dialog (see `HttpTransport.call`).
   "export_portable_playlist",
+  "export_playback_diagnostics",
   "export_current_track_lyrics_text",
   // The settings form sends the whole object; the transport sends the server only the keys that changed.
   "save_settings",
@@ -411,7 +412,7 @@ export const DESKTOP_ONLY_BY_REASON: Readonly<Record<string, readonly string[]>>
   "native file or folder dialogs": [
     "apply_local_audio_import", "choose_backup_restore_root", "choose_backup_schedule_destination",
     "choose_directory_browser_root", "choose_music_directory", "export_backup_settings",
-    "export_playback_diagnostics", "import_local_file", "import_local_playlist", "inspect_backup",
+    "import_local_file", "import_local_playlist", "inspect_backup",
     "inspect_backup_settings", "pick_directory", "pick_import_audio_sources", "preview_local_audio_import",
     "read_cached_artwork_display", "save_current_track_lyrics_to_file", "scan_local_playlists",
   ],

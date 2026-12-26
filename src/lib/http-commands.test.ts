@@ -105,6 +105,7 @@ const UI_REQUESTS: Record<string, Record<string, unknown>> = {
   get_device_sync_status: {},
   get_device_name: {},
   set_device_name: { name: "Studio" },
+  sync_playlists: {},
   start_device_sync: { action: "request", peer: "p1" },
   stop_device_sync: { peer: "p1" },
   create_collection: { name: "Mix" },
@@ -312,6 +313,12 @@ describe("web parity: every UI command is supported on the web or explicitly des
     expect(wrong).toEqual([]);
     expect(new Set(DESKTOP_ONLY_COMMANDS).size).toBe(DESKTOP_ONLY_COMMANDS.length);
     expect(Object.keys(DESKTOP_ONLY_BY_REASON).length).toBeGreaterThan(3);
+  });
+
+  it("does not hide a working server tool behind an empty answer", () => {
+    // Read at startup and in Settings; a server's own tool check is not shown there.
+    const byChoice = ["check_dependencies"];
+    expect(Object.keys(WEB_EMPTY_RESULTS).filter((command) => registry.has(command))).toEqual(byChoice);
   });
 
   it("never answers a desktop-only command with a tool or an empty result", () => {
