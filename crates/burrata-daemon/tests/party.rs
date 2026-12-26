@@ -1173,6 +1173,20 @@ async fn a_party_guest_learns_nothing_private_about_the_host() {
             ..Default::default()
         })
         .unwrap();
+    // A saved catalog song must not become a public listing by being found (N8).
+    source
+        .service
+        .ctx
+        .store
+        .save_track(&Track {
+            id: "catalog:monochrome:4242".into(),
+            provider: "catalog".into(),
+            provider_id: "monochrome:4242".into(),
+            title: "Importedrow".into(),
+            artist: "Catalog".into(),
+            ..Default::default()
+        })
+        .unwrap();
     let started = net
         .owner(
             &owner,
@@ -1196,6 +1210,14 @@ async fn a_party_guest_learns_nothing_private_about_the_host() {
     let found = found.to_string();
     assert!(found.contains("local:imported0"), "{found}");
     assert!(!found.contains("hidden"), "{found}");
+    assert!(found.contains("catalog:monochrome:4242"), "{found}");
+    assert!(source
+        .service
+        .ctx
+        .store
+        .public_catalog_track("catalog:monochrome:4242")
+        .unwrap()
+        .is_none());
     let mine = net
         .owner(&owner, "search_library", json!({"query":"zebrasecret"}))
         .await;
