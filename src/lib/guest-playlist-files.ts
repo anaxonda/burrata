@@ -1,21 +1,21 @@
 /** What a web guest can do with the playlists it keeps in this browser: files in and out, and a copy on the host. */
 import { HostRefusedTracks, parseGuestExport, type GuestPlaylists, type ParsedGuestExport } from "./guest-playlists";
 import { GUEST_COLLECTION_PREFIX } from "./guest-collections";
+import { CannotSaveFileError, saveTextFile } from "./save-text-file";
 import type { Collection } from "./types";
 
 const localId = (id: string) => id.slice(GUEST_COLLECTION_PREFIX.length);
 type Call = <T = unknown>(command: string, args?: Record<string, unknown>) => Promise<T>;
 
+/** Returns what to tell the guest: "" when they cancelled. */
 export async function exportGuestPlaylist(store: GuestPlaylists, id: string, name: string): Promise<string> {
   const text = await store.exportJson(localId(id));
   if (!text) return "Could not export that playlist.";
-  const url = URL.createObjectURL(new Blob([text], { type: "application/json" }));
-  const link = document.createElement("a");
-  link.href = url;
-  link.download = `${name}.json`;
-  link.click();
-  URL.revokeObjectURL(url);
-  return "Playlist exported.";
+  try {
+    return await saveTextFile(`${name}.json`, text, "application/json") === null ? "" : "Playlist exported.";
+  } catch (error) {
+    return error instanceof CannotSaveFileError ? error.message : "Could not export that playlist.";
+  }
 }
 
 /** Makes a browser playlist from an exported file; returns what to tell the guest. */

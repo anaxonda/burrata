@@ -2,6 +2,7 @@ import { WEB_EMPTY_RESULTS, supportsOnWeb, toolFor } from "./http-commands";
 import { SHARED_ONLY_TOOLS } from "./shared-tools";
 import { withDeadline } from "./deadline";
 import { pickAndroidBackupFile } from "./android-backup";
+import { saveTextFile } from "./save-text-file";
 import { CLIENT_HEADER, checkResponse, clientHeaderValue } from "./server-version";
 import type { NativeCommand } from "./native-playback";
 import type { PlaybackBackend } from "./playback-backend";
@@ -83,8 +84,11 @@ export interface HttpTransportOptions {
   onVersion?: (check: { level: "warning" | "error"; message: string }) => void;
   /** Opens a web link (default: `window.open` with noopener). */
   openWindow?: (url: string) => void;
-  /** Saves generated text as a browser download (default: a temporary link). */
-  download?: (fileName: string, text: string) => void;
+  /**
+   * Saves generated text (default: `saveTextFile`, a browser download or the Android app's save dialog). May resolve
+   * to the name the person chose, or to `null` when they cancel.
+   */
+  download?: (fileName: string, text: string) => void | Promise<string | null | void>;
 }
 
 /**
@@ -390,14 +394,13 @@ export class HttpTransport implements Transport {
       case "export_current_track_lyrics_text": {
         const text = String(args.text ?? "");
         if (!text.trim() || text.length > 131072 || text.includes("\0")) throw new WebCallError("Lyrics text is empty or too large", "INVALID_ARGUMENT");
-        this.saveDownload("lyrics.txt", text);
-        return { handled: true, value: { cancelled: false } };
+        const saved = await this.saveDownload("lyrics.txt", text);
+        return { handled: true, value: { cancelled: saved === null } };
       }
       case "export_portable_playlist": {
         const rendered = await this.invoke<{ fileName?: string; text: string }>("render_portable_playlist_export", withoutNulls({ collectionId: args.collectionId, options: args.options }));
         const fileName = rendered.fileName || "playlist.m3u8";
-        this.saveDownload(fileName, rendered.text);
-        return { handled: true, value: fileName };
+        return { handled: true, value: await this.saveDownload(fileName, rendered.text) };
       }
       case "save_settings": {
         const next = (args.settings ?? {}) as Record<string, unknown>;
@@ -411,16 +414,11 @@ export class HttpTransport implements Transport {
     }
   }
 
-  private saveDownload(fileName: string, text: string): void {
-    if (this.options.download) return this.options.download(fileName, text);
-    const url = URL.createObjectURL(new Blob([text], { type: "text/plain;charset=utf-8" }));
-    const link = document.createElement("a");
-    link.href = url;
-    link.download = fileName;
-    document.body.appendChild(link);
-    link.click();
-    link.remove();
-    setTimeout(() => URL.revokeObjectURL(url), 0);
+  /** Resolves to the saved file's name, or `null` when the person cancelled. */
+  private async saveDownload(fileName: string, text: string): Promise<string | null> {
+    if (!this.options.download) return saveTextFile(fileName, text);
+    const saved = await this.options.download(fileName, text);
+    return typeof saved === "string" || saved === null ? saved : fileName;
   }
 
   private lastVersionMessage = "";

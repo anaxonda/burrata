@@ -2,6 +2,7 @@
   import "./guest-tokens.css";
   import { fetchStatus, logoutBrowser, pairBrowser, WebCallError, type WebSession } from "./lib/http-transport";
   import { deviceNameFromUserAgent } from "./lib/device-name";
+  import { saveTextFile } from "./lib/save-text-file";
   import { useGuestManifest } from "./lib/install-app";
   import { markPartyJoined, partyClientId, partyCodeFromHash, savePartyName, savedPartyName, wasInParty, forgetLastParty, lastParty, partyPlaylistText } from "./lib/party";
 
@@ -32,14 +33,13 @@
   let partyNotice = $state("");
   const saved = $derived(partyNotice ? lastParty() : null);
   /** The server signed this guest out when the party ended, so the saved list leaves as a file from this browser. */
-  function savePlaylist(): void {
+  let saveError = $state("");
+  async function savePlaylist(): Promise<void> {
     if (!saved) return;
-    const url = URL.createObjectURL(new Blob([partyPlaylistText(saved)], { type: "audio/x-mpegurl" }));
-    const link = document.createElement("a");
-    link.href = url;
-    link.download = `${saved.name} ${saved.date}.m3u8`.replace(/[\\/:*?"<>|]/g, "_");
-    link.click();
-    setTimeout(() => URL.revokeObjectURL(url), 1000);
+    saveError = "";
+    try {
+      await saveTextFile(`${saved.name} ${saved.date}.m3u8`.replace(/[\\/:*?"<>|]/g, "_"), partyPlaylistText(saved), "audio/x-mpegurl");
+    } catch (failure) { saveError = failure instanceof Error ? failure.message : String(failure); }
   }
 
   async function submit(input: { code?: string; guest?: boolean; guest_entry?: boolean }, guestForm = false) {
@@ -210,7 +210,8 @@
 {:else if partyNotice}
   <main class="pair-browser" data-testid="party-notice">
     <h1 role="status">{partyNotice}</h1>
-    {#if saved}<button type="button" data-testid="party-save-playlist" onclick={savePlaylist}>Save this party's playlist</button>{/if}
+    {#if saved}<button type="button" data-testid="party-save-playlist" onclick={() => void savePlaylist()}>Save this party's playlist</button>{/if}
+    {#if saveError}<p role="alert">{saveError}</p>{/if}
     <button type="button" onclick={() => { markPartyJoined(false); forgetLastParty(); partyNotice = ""; }}>Close</button>
   </main>
 {:else}
