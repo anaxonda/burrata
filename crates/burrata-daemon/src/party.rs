@@ -1435,6 +1435,7 @@ impl Party {
             .unwrap_or(StartWith::CurrentQueue);
         let bound = self.bound()?;
         let mut settings = load_settings(ctx)?;
+        let before = settings.library_access.clone();
         if let Some(patch) = map.get("settings") {
             settings.apply(
                 patch
@@ -1449,7 +1450,7 @@ impl Party {
             .collect();
         settings.apply(&direct)?;
         let playback = engine(ctx)?;
-        save_settings(ctx, &settings)?;
+        self.save_sharing(ctx, &before, &settings)?;
         // Only a party that is not running yet may reset the queue.
         if start_with == StartWith::Empty && !self.is_active() {
             let entries = playback.queue_position().0;
@@ -1628,19 +1629,30 @@ impl Party {
         let mut settings = load_settings(ctx)?;
         let before = settings.library_access.clone();
         settings.apply(&map)?;
-        // A narrower or wider library applies at once: open guest streams end and are
-        // asked for again under the new record.
-        if before != settings.library_access {
-            if let Ok(bound) = self.bound() {
-                bound.devices.bump_party_guests();
-            }
-        }
-        save_settings(ctx, &settings)?;
+        self.save_sharing(ctx, &before, &settings)?;
         if self.is_active() {
             self.host_view(ctx)
         } else {
             Ok(json!({"active": false, "settings": settings_view(ctx, &settings)}))
         }
+    }
+
+    /// Save the settings, then, when the shared library changed, end what guests have open:
+    /// it is asked for again under the new record. In this order a player cannot reconnect
+    /// under the old record, and a failed save ends nothing.
+    fn save_sharing(
+        &self,
+        ctx: &ServiceCtx,
+        before: &GuestLibraryAccess,
+        settings: &PartySettings,
+    ) -> Result<(), CommandError> {
+        save_settings(ctx, settings)?;
+        if *before != settings.library_access {
+            if let Ok(bound) = self.bound() {
+                bound.devices.bump_party_guests();
+            }
+        }
+        Ok(())
     }
 
     fn host_view(&self, ctx: &ServiceCtx) -> Result<Value, CommandError> {
@@ -2304,6 +2316,31 @@ mod tests {
             title: "Fixture".into(),
             ..Default::default()
         }
+    }
+
+    #[tokio::test]
+    async fn starting_a_running_party_with_less_shared_ends_open_streams() {
+        let dir = tempfile::tempdir().unwrap();
+        let host = test_host(dir.path()).await;
+        let party = &host.service.party;
+        let ctx = &host.service.ctx;
+        let share = |saved: bool| json!({"libraryAccess": {"savedLibrary": saved}});
+        party.start(ctx, &share(true)).await.unwrap();
+        let ((guest, _, _), _) = party
+            .join(party.generation().as_deref(), None, None)
+            .unwrap();
+        let open = host.devices.transfer_revision(&guest.id).unwrap();
+        party.start(ctx, &share(true)).await.unwrap();
+        assert_eq!(host.devices.transfer_revision(&guest.id), Some(open));
+        party.start(ctx, &share(false)).await.unwrap();
+        // What a stream waits on before it stops sending.
+        tokio::time::timeout(
+            std::time::Duration::from_secs(1),
+            host.devices.wait_transfer_change(&guest.id, open),
+        )
+        .await
+        .expect("the open stream ends");
+        host.shutdown().await;
     }
 
     #[tokio::test]

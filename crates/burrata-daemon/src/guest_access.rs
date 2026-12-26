@@ -1532,11 +1532,16 @@ mod tests {
             "add_tracks_to_playlist",
             json!({"playlistId":"p2","trackIds":["a"]})
         ));
-        assert!(ok(
-            &p,
-            "move_playlist_entry",
-            json!({"playlistId":"p1","from":0,"to":1})
-        ));
+        let moving = json!({"playlistId":"p1","from":0,"to":1});
+        assert!(
+            !ok(&p, "move_playlist_entry", moving.clone()),
+            "moving also needs the view grant"
+        );
+        p.library = PlaylistAccess {
+            mode: Reach::Selected,
+            playlists: vec!["p1".into()],
+        };
+        assert!(ok(&p, "move_playlist_entry", moving));
         p.edit_playlists = PlaylistAccess::all();
         assert!(ok(
             &p,

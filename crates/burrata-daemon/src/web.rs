@@ -1855,6 +1855,19 @@ async fn pair_inner(
             "that code is only for the app on this device",
         );
     }
+    // Party joins count too: each one starts with fresh queue, rate and vote limits.
+    if matches!(role, Role::Guest | Role::Party)
+        && !state
+            .web
+            .invites
+            .admit_join(peer.filter(|ip| !ip.is_loopback()), now)
+    {
+        return error_response(
+            StatusCode::TOO_MANY_REQUESTS,
+            "PAIRING_LOCKED",
+            "Too many joins from this address; try again in a few minutes",
+        );
+    }
     let ((device, token, max_age), display) = if role == Role::Party {
         match party.join(
             generation.as_deref(),
@@ -1869,18 +1882,6 @@ async fn pair_inner(
     } else {
         let label = body.name.as_deref().unwrap_or("");
         let lan_guest = state.listener.lan_guest();
-        if matches!(role, Role::Guest | Role::Party)
-            && !state
-                .web
-                .invites
-                .admit_join(peer.filter(|ip| !ip.is_loopback()), now)
-        {
-            return error_response(
-                StatusCode::TOO_MANY_REQUESTS,
-                "PAIRING_LOCKED",
-                "Too many joins from this address; try again in a few minutes",
-            );
-        }
         let session = if body.guest_entry {
             state
                 .web
@@ -2998,6 +2999,61 @@ mod tests {
             "Firefox on Android (2)"
         );
         assert_eq!(owner_name(&devices, "  "), "Browser");
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn party_joins_from_one_address_are_limited() {
+        burrata_engine::native_output::use_null_output_for_tests();
+        let dir = tempfile::tempdir().unwrap();
+        let mut config = crate::DaemonConfig::new(dir.path().to_owned());
+        config.secrets_file = Some(dir.path().join("test-secrets"));
+        let host = crate::start(config).await.unwrap();
+        let client = reqwest::Client::new();
+        let started: serde_json::Value = client
+            .post(format!("http://{}/v1/call", host.addr))
+            .bearer_auth(&host.tokens.full)
+            .json(&serde_json::json!({"name":"party_start","arguments":{"autoStart":false}}))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        let code = started["structuredContent"]["result"]["link"]["code"]
+            .as_str()
+            .unwrap_or_else(|| panic!("{started}"))
+            .to_owned();
+        let remote = crate::remote_http::RemoteState::new(
+            host.service.clone(),
+            host.devices.clone(),
+            crate::remote::RemotePolicy {
+                remote_manage: false,
+            },
+            host.web.signer(),
+        );
+        // Another machine on the network, as a listener would report it.
+        let app = party_router(host.web.clone(), remote)
+            .layer(axum::Extension(PeerAddr("192.168.1.50".parse().unwrap())));
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        for n in 0..=JOINS_PER_PEER {
+            let response = client
+                .post(format!("http://{address}/v1/web/pair"))
+                .header("x-burrata-request", "1")
+                .header("origin", format!("http://{address}"))
+                .json(
+                    &serde_json::json!({"code": code, "name": format!("Guest {n}"),
+                    "client": format!("client-party-{n:08}")}),
+                )
+                .send()
+                .await
+                .unwrap();
+            let expected = if n < JOINS_PER_PEER { 200 } else { 429 };
+            assert_eq!(response.status().as_u16(), expected, "join {n}");
+        }
+        server.abort();
+        host.shutdown().await;
     }
 
     struct Fake(Result<String, String>);

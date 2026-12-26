@@ -1156,6 +1156,37 @@ async fn a_party_guest_learns_nothing_private_about_the_host() {
             ..Default::default()
         }])
         .unwrap();
+    source
+        .service
+        .ctx
+        .store
+        .save_track(&Track {
+            id: "local:imported0".into(),
+            provider: "local".into(),
+            provider_id: "/srv/hidden/providerid.flac".into(),
+            source_url: "https://files.example.test/a.flac?key=hiddenkey".into(),
+            title: "Importedrow".into(),
+            artist: "Fixture".into(),
+            artwork_url: Some("https://files.example.test/a.jpg?key=hiddenart".into()),
+            provenance: json!({"unverifiedPlaylistPath": "../hiddenm3u/a.flac",
+                "acquisition": {"source": {"username": "hiddenpeer", "filename": "hiddenfile.flac"}}}),
+            ..Default::default()
+        })
+        .unwrap();
+    // A saved catalog song must not become a public listing by being found (N8).
+    source
+        .service
+        .ctx
+        .store
+        .save_track(&Track {
+            id: "catalog:monochrome:4242".into(),
+            provider: "catalog".into(),
+            provider_id: "monochrome:4242".into(),
+            title: "Importedrow".into(),
+            artist: "Catalog".into(),
+            ..Default::default()
+        })
+        .unwrap();
     let started = net
         .owner(
             &owner,
@@ -1169,6 +1200,24 @@ async fn a_party_guest_learns_nothing_private_about_the_host() {
         .to_owned();
     let (status, _, ann) = net.join(&code, "Ann", "client-ann-0000001").await;
     assert_eq!(status, 200);
+    let (_, found) = net
+        .cookie_call(
+            &ann,
+            "search_source",
+            json!({"query":"Importedrow","sourceIds":["library"],"kinds":["track"]}),
+        )
+        .await;
+    let found = found.to_string();
+    assert!(found.contains("local:imported0"), "{found}");
+    assert!(!found.contains("hidden"), "{found}");
+    assert!(found.contains("catalog:monochrome:4242"), "{found}");
+    assert!(source
+        .service
+        .ctx
+        .store
+        .public_catalog_track("catalog:monochrome:4242")
+        .unwrap()
+        .is_none());
     let mine = net
         .owner(&owner, "search_library", json!({"query":"zebrasecret"}))
         .await;
