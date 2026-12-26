@@ -65,6 +65,8 @@ html.page-scroll .app-shell.phone > main :is(
   .directory-browser .track-list-viewport, div:has(> .directory-browser)) {
   flex: 0 0 auto; height: auto; max-height: none; min-height: 0; overflow: visible; overscroll-behavior: auto;
 }
+/* It sits in a row and has no width of its own (a size container): it takes the row's. */
+html.page-scroll .app-shell.phone > main .directory-browser { flex: 1 1 0; }
 html.page-scroll .app-shell.phone > main:has(> .history-page) { overflow-x: clip; overflow-y: visible; }
 
 /* ---- Sticky bars stop below the status bar ---------------------------------------------------------------------- */
