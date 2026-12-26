@@ -14,8 +14,9 @@
   import LetterScrubber from "./LetterScrubber.svelte";
   import { groupByLetter, sectionLetter, showLetterIndex } from "./lib/phone-list";
   import MenuIcon from "./MenuIcon.svelte";
-  import { isPhone } from "./lib/phone.svelte";
+  import { isPhone, isSmallPhone } from "./lib/phone.svelte";
   const phone = $derived(isPhone());
+  const smallPhone = $derived(isSmallPhone());
   import CompactAlbumCard from "./CompactAlbumCard.svelte";
   import EntityCard from "./EntityCard.svelte";
   import { tick, onMount, onDestroy, untrack, type Snippet } from 'svelte';
@@ -617,12 +618,20 @@
     {@const providerLabel = albumProvider ? `${albumProvider[0]!.toUpperCase()}${albumProvider.slice(1)}` : 'Saved library'}
     {@const hasSpotifyAlbumId = album.provider === 'spotify' && typeof album.providerId === 'string' && /^[A-Za-z0-9]{22}$/.test(album.providerId)}
     {@const inferredSpotifyFamily = browserState.familyListingId && familyProvider === 'spotify'}
-    {#snippet removeAlbumAction()}
-      <button class="danger" onclick={() => void removeSave()}>Remove album save</button>
+    {@const canBrowse = !serverAlbum && host}
+    {@const browseLabel = inferredSpotifyFamily && !hasSpotifyAlbumId ? 'Find complete album' : 'Browse catalog'}
+    <!-- A small phone has no room for these under the title: they are rows of the ••• menu there. -->
+    {@const linksInMenu = smallPhone && (canBrowse || localAlbumIds.length > 0)}
+    {#snippet albumMenuRows(close: () => void)}
+      {#if linksInMenu}
+        {#if canBrowse}<button type="button" class="sheet-row" onclick={() => { close(); onBrowse(album, familyProvider); }}><MenuIcon name="search" /><span>{browseLabel}</span></button>{/if}
+        {#if localAlbumIds.length}<button type="button" class="sheet-row" onclick={() => { close(); showLocalMatch = true; }}><MenuIcon name="folder" /><span>Match local files</span></button>{/if}
+      {/if}
+      {#if album.explicitlySaved}<button class="danger" onclick={() => void removeSave()}>Remove album save</button>{/if}
     {/snippet}
     <AlbumDetailView
       {mobileListActions} {mobileBack}
-      moreActions={album.explicitlySaved ? removeAlbumAction : undefined}
+      moreActions={album.explicitlySaved || linksInMenu ? albumMenuRows : undefined}
       metadata={{ title: album.name, artist: album.artist, year: releaseYear(album.releaseDate), artworkUrl: album.artworkUrl, sourceLabel: providerLabel, sourceUrl: album.sourceUrl, scopeLabel: serverAlbum || !(page?.hostTools ?? true) ? null : album.explicitlySaved ? 'Saved album' : inferredSpotifyFamily && !hasSpotifyAlbumId ? 'Saved tracks · Spotify album identity not linked' : 'Saved tracks from catalog album', trackCountLabel: `${countLabel(album.trackCount, serverAlbum ? 'track' : savedNoun)}${tracks.length < total ? ` · ${tracks.length} of ${total} ${total !== album.trackCount ? 'matching ' : ''}tracks loaded` : albumFilterActive && total !== album.trackCount ? ` · ${total} matching` : ''}${(page?.hostTools ?? true) && album.totalTracks != null && album.trackCount < album.totalTracks ? ` · ${album.trackCount} of ${countLabel(album.totalTracks, 'catalog track')} saved` : ''}` }}
       artworkLookup={serverAlbumArtwork}
       onArtistClick={serverAlbum
@@ -639,7 +648,7 @@
       minDuration={browserState.minDuration} maxDuration={browserState.maxDuration} onDurationChange={(minDuration, maxDuration) => change({ minDuration, maxDuration })}
       trackListProps={{ tracks, position: (_, index) => index + 1, onPlay, onDownload, onFavorite, onPlaylist, onArtist, onAlbum, onContext, onAddSelectedToPlaylist, onQueue: track => onQueue([track], 'append'), onQueueSelected: items => onQueue(items, 'append'), onNext: track => onQueue([track], 'next'), playingTrack, bufferingTrack, bufferingTrackId, playbackFailed, paused, listLabel: 'Saved album tracks', selectionContext: `library:${album.id}` }}
     >
-      {#snippet headerActions()}<span class="album-header-links">{#if !serverAlbum && host}<button onclick={() => onBrowse(album, familyProvider)}>{inferredSpotifyFamily && !hasSpotifyAlbumId ? 'Find complete album' : 'Browse catalog'}</button>{/if}{#if localAlbumIds.length}<button onclick={() => showLocalMatch = true}>Match local files</button>{/if}</span>{/snippet}
+      {#snippet headerActions()}{#if !smallPhone}<span class="album-header-links">{#if canBrowse}<button onclick={() => onBrowse(album, familyProvider)}>{browseLabel}</button>{/if}{#if localAlbumIds.length}<button onclick={() => showLocalMatch = true}>Match local files</button>{/if}</span>{/if}{/snippet}
       {#snippet scopeHelp()}
         <InfoPopover label="About saved album tracks">
           <p>Album actions include all saved tracks in disc and track order, even when the list is filtered.</p>

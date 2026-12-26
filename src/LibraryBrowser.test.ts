@@ -7,10 +7,11 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { fromStore, writable } from '../node_modules/svelte/src/store/index-client.js';
 // @ts-expect-error Use the browser runtime in jsdom.
 vi.mock('svelte', async () => await import('../node_modules/svelte/src/index-client.js'));
-const viewport = vi.hoisted(() => ({ phone: false }));
+const viewport = vi.hoisted(() => ({ phone: false, small: false }));
 vi.mock('./lib/phone.svelte', async original => ({
   ...(await original<typeof import('./lib/phone.svelte')>()),
   isPhone: () => viewport.phone,
+  isSmallPhone: () => viewport.small,
 }));
 import { gridCardPrefs } from './lib/grid-card-prefs.svelte';
 import LibraryBrowser from './LibraryBrowser.svelte';
@@ -23,7 +24,7 @@ import type { Track } from './lib/types';
 let destroy: (() => void) | undefined;
 const layoutPreferenceKey = 'burrata.library-browser-layouts.v1';
 const layoutPrefs = new Map<string, string>();
-beforeEach(() => { gridCardPrefs.detailed = false; viewport.phone = false; globalThis.ResizeObserver = class { observe() {} unobserve() {} disconnect() {} } as unknown as typeof ResizeObserver; layoutPrefs.clear(); vi.stubGlobal('localStorage', { getItem: (key: string) => layoutPrefs.get(key) ?? null, setItem: (key: string, value: string) => layoutPrefs.set(key, value), removeItem: (key: string) => layoutPrefs.delete(key) }); });
+beforeEach(() => { gridCardPrefs.detailed = false; viewport.phone = false; viewport.small = false; globalThis.ResizeObserver = class { observe() {} unobserve() {} disconnect() {} } as unknown as typeof ResizeObserver; layoutPrefs.clear(); vi.stubGlobal('localStorage', { getItem: (key: string) => layoutPrefs.get(key) ?? null, setItem: (key: string, value: string) => layoutPrefs.set(key, value), removeItem: (key: string) => layoutPrefs.delete(key) }); });
 afterEach(() => { destroy?.(); destroy = undefined; document.body.innerHTML = ''; vi.unstubAllGlobals(); });
 async function settle() { for (let i=0;i<15;i++) await Promise.resolve(); await tick(); }
 function clearRendered() { const dispose = destroy as (() => void) | undefined; dispose?.(); destroy = undefined; document.body.innerHTML = ''; }
@@ -720,6 +721,20 @@ describe('saved library views', () => {
     expect(props.onBrowse).not.toHaveBeenCalled();
     [...target.querySelectorAll<HTMLButtonElement>('button')].find(b => b.textContent === 'Browse catalog')!.click();
     expect(props.onBrowse).toHaveBeenCalledWith(artist);
+  });
+
+  it('moves the album header links into the ••• menu on a small phone', async () => {
+    viewport.phone = viewport.small = true;
+    const album = albumVersion('album:ref:local:one', 'Field recordings', 'Field Ensemble', 'fixture', '2020');
+    const call = vi.fn(async () => ({ tracks: [saved], total: 1 }));
+    const { target, props } = render({ browserState: { ...initialLibraryBrowserState(), tab: 'albums', entity: album }, call }); await settle();
+    const rows = () => [...document.querySelectorAll<HTMLButtonElement>('dialog button.sheet-row')];
+    expect(target.querySelector('.album-header-links')).toBeNull();
+    target.querySelector<HTMLButtonElement>('[aria-label="More album actions for Field recordings"]')!.click(); await settle();
+    expect(rows().some(row => row.textContent === 'Match local files')).toBe(true);
+    rows().find(row => row.textContent === 'Browse catalog')!.click(); await settle();
+    expect(props.onBrowse).toHaveBeenCalledOnce();
+    expect(document.querySelector('dialog button.sheet-row')).toBeNull();
   });
 
   it('shows a retryable error when loading saved music fails', async () => {

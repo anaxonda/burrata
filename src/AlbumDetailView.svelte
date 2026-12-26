@@ -79,7 +79,7 @@
     sortDirection?: "asc" | "desc"; onDirectionChange?: (value: "asc" | "desc") => void;
     availabilityValue?: string; availabilityOptions?: AlbumDetailSelectOption[]; onAvailabilityChange?: (value: string) => void;
     minDuration?: string; maxDuration?: string; onDurationChange?: (minimum: string, maximum: string) => void;
-    headerActions?: Snippet; moreActions?: Snippet; scopeHelp?: Snippet; notices?: Snippet; actionStatus?: string;
+    headerActions?: Snippet; /** Extra rows of the ••• menu; `close` shuts it. */ moreActions?: Snippet<[close: () => void]>; scopeHelp?: Snippet; notices?: Snippet; actionStatus?: string;
     visibleTrackCount?: number; loadingMessage?: string; emptyMessage?: string;
   } = $props();
 
@@ -371,7 +371,7 @@
         {#if mobileListActions}<button type="button" class="sheet-row" data-testid="album-page-options" onclick={() => { albumMenuOpen = false; requestPageOptions(); }}><MenuIcon name="more" /><span>Page options…</span></button>{/if}
         {#if hostTools && !analysisScopeComplete}<p class="sheet-note" role="note">{analysisUnavailableReason}</p>{/if}
         {#if loudnessAnalysisState === "running"}<button type="button" class="sheet-row" onclick={() => void cancelAlbumLoudnessAnalysis()}><MenuIcon name="close" /><span>Cancel measuring</span></button>{/if}
-        {@render moreActions?.()}
+        {@render moreActions?.(() => albumMenuOpen = false)}
       {/snippet}
     </ActionSheet>
   {/if}
