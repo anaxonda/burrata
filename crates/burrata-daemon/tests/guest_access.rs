@@ -767,6 +767,13 @@ async fn guest_admission_restart_preference_is_persisted_and_stop_wins() {
     assert_eq!(access["resumeAfterRestart"], true);
     assert_eq!(access["admission"]["code"], resume_code);
     assert_eq!(access["admission"]["expiresAt"], deadline);
+    // The guest page is served again, and the guest who was signed in still is.
+    let page = net.http.get(net.url("/")).send().await.unwrap();
+    assert_eq!(page.status().as_u16(), 200);
+    let (_, still) = net
+        .cookie_call(&cookie, "get_my_permissions", json!({}))
+        .await;
+    assert_eq!(result(&before), result(&still));
     let admitted = net
         .http
         .post(net.url("/v1/web/pair"))

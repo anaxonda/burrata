@@ -834,6 +834,18 @@ impl TokenStore {
     }
 
     /// Replace one guest's switches. Only browser guests (not party guests, not devices) carry them.
+    /// Ends what party guests have open (streams, signed links' bodies); their sessions stay.
+    pub(crate) fn bump_party_guests(&self) {
+        let Ok(mut state) = self.lock() else { return };
+        for record in &mut state.file.tokens {
+            if record.name.starts_with(PARTY_GUEST_PREFIX) {
+                record.revision += 1;
+            }
+        }
+        self.revoked.send_modify(|g| *g += 1);
+        let _ = self.persist(&mut state);
+    }
+
     pub fn set_guest_permissions(
         &self,
         id: &str,

@@ -258,13 +258,15 @@ impl GuestPermissions {
         next
     }
 
-    pub fn party_preset(share_library: bool) -> Self {
+    /// A party guest: online search and queueing, plus exactly the library the host's party
+    /// record shares. Media servers are not part of a party.
+    pub fn party_preset(access: &GuestLibraryAccess) -> Self {
         Self {
-            library: if share_library {
-                PlaylistAccess::all()
-            } else {
-                PlaylistAccess::default()
-            },
+            library_access: Some(GuestLibraryAccess {
+                saved_library: access.saved_library,
+                playlists: access.playlists.clone(),
+                ..Default::default()
+            }),
             search_online: true,
             playback: PlaybackAccess::Queue,
             browser_playlists: true,
@@ -512,6 +514,8 @@ fn scoped_playlist_gate(
         || id.is_empty()
         || id.chars().count() > 300
         || !perms.edit_playlists.covers(id)
+        // Moving an entry answers about what the playlist holds: it also needs the view grant.
+        || (name == "move_playlist_entry" && !perms.playlists_access().covers(id))
     {
         return Err(refuse());
     }
@@ -810,7 +814,11 @@ pub fn gate(
             let mut rest = args.clone();
             rest["sourceIds"] = Value::Array(others.into_iter().cloned().collect());
             let settings = crate::party::PartySettings {
-                share_library: !perms.has_explicit_library_access() && perms.shares_saved_library(),
+                library_access: GuestLibraryAccess {
+                    saved_library: !perms.has_explicit_library_access()
+                        && perms.shares_saved_library(),
+                    ..Default::default()
+                },
                 ..Default::default()
             };
             if rest["sourceIds"]
@@ -1050,6 +1058,19 @@ mod tests {
     }
 
     use super::*;
+
+    /// The party preset sharing nothing, or everything.
+    fn party(share: bool) -> GuestPermissions {
+        GuestPermissions::party_preset(&GuestLibraryAccess {
+            saved_library: share,
+            playlists: if share {
+                PlaylistAccess::all()
+            } else {
+                PlaylistAccess::default()
+            },
+            ..Default::default()
+        })
+    }
     use serde_json::json;
 
     #[test]
@@ -1062,9 +1083,9 @@ mod tests {
                 subsonic: true,
                 playlists: PlaylistAccess::all(),
             }),
-            ..GuestPermissions::party_preset(false)
+            ..party(false)
         };
-        for perms in [shared_everything, GuestPermissions::party_preset(true)] {
+        for perms in [shared_everything, party(true)] {
             for (tool, args) in [
                 ("list_tracks_page", json!({"view":"library"})),
                 ("ui_list_tracks_page", json!({"view":"library"})),
@@ -1845,13 +1866,11 @@ mod tests {
 
     #[test]
     fn the_party_preset_is_the_same_switches() {
-        let party = GuestPermissions::party_preset(false);
+        let party = party(false);
         assert!(party.search_online && party.playback == PlaybackAccess::Queue);
-        assert_eq!(party.library.mode, Reach::None);
-        assert_eq!(
-            GuestPermissions::party_preset(true).library.mode,
-            Reach::All
-        );
+        assert_eq!(party.playlists_access().mode, Reach::None);
+        assert!(!party.shares_saved_library());
+        assert_eq!(party(true).playlists_access().mode, Reach::All);
     }
 
     #[test]
@@ -1891,11 +1910,7 @@ mod tests {
         let older: GuestPermissions =
             serde_json::from_value(json!({"searchOnline": true, "browserPlaylists": true}))
                 .unwrap();
-        for perms in [
-            GuestPermissions::default(),
-            GuestPermissions::party_preset(true),
-            older,
-        ] {
+        for perms in [GuestPermissions::default(), party(true), older] {
             assert!(!perms.beats);
             assert!(!ok(&perms, "get_stream_beats", json!({})));
         }

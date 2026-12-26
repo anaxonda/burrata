@@ -56,9 +56,12 @@ pub(super) fn call<'a>(
             }
             "get_station_details" => {
                 let station_id = str_arg(&a, "stationId", 120)?;
-                let details = burrata_providers::radio::get_station_details(station_id, &ctx.store)
-                    .await
-                    .map_err(CommandError::failed)?;
+                let details = if burrata_store::storage::is_guest_call() {
+                    burrata_providers::radio::get_public_station_details(station_id).await
+                } else {
+                    burrata_providers::radio::get_station_details(station_id, &ctx.store).await
+                }
+                .map_err(CommandError::failed)?;
                 serde_json::to_value(details).map_err(|e| CommandError::failed(e.to_string()))?
             }
             "get_radio_playlist_option" => {
