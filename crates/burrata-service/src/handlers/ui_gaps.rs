@@ -630,8 +630,8 @@ async fn run(ctx: &ServiceCtx, name: &str, a: Value) -> Result<Value, CommandErr
             Ok(json!({"rows": rows, "total": total, "limit": limit}))
         }
         "migrate_radio_songs" => {
-            let _guard = ctx.mutations.lock().await;
             if a.get("undo").and_then(Value::as_bool) == Some(true) {
+                let _guard = ctx.mutations.lock().await;
                 let undone =
                     crate::radio_song::undo_migration(&ctx.store).map_err(CommandError::failed)?;
                 ctx.notify_library();
@@ -643,6 +643,7 @@ async fn run(ctx: &ServiceCtx, name: &str, a: Value) -> Result<Value, CommandErr
                 &ctx.artists,
                 &ctx.acquisition,
                 &ctx.connections,
+                &ctx.mutations,
                 dry_run,
             )
             .await;

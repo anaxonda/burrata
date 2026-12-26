@@ -12,6 +12,7 @@
   import { partyCapabilities } from "./lib/page-capabilities";
   import { backgroundMovementKey, loadNpAppearance, parseBackgroundMovement, parseSpinMultiplier, parseSpinSpeed, spinMultiplierKey, spinRpm, spinSecondsWith, spinSpeedKey } from "./lib/np-appearance";
   import SearchPanel, { type SearchPage, type Source } from "./SearchPanel.svelte";
+  import { miniProgressTransform } from "./lib/playbar-layout";
   import type { Track } from "./lib/types";
   import {
     GUEST_SEARCH_SOURCES, addBlockedReason, errorText, limitText, partyTool, skipText, trackLine, rememberParty, savePartyName,
@@ -285,7 +286,7 @@
   {#if view?.active !== false}
   {#if item && tab !== "now"}
     <div class="mini" data-testid="party-mini" aria-label="Now playing">
-      <span class="mini-progress" aria-hidden="true"><span style:transform={`scaleX(${duration > 0 ? position / duration : 0})`}></span></span>
+      <span class="mini-progress" aria-hidden="true"><span style:transform={miniProgressTransform(position, duration)}></span></span>
       <button type="button" class="mini-open" onclick={() => showTab("now")}>
         <span class="mini-art">{#if art}<ArtworkImage urls={[art]} />{:else}<span aria-hidden="true">♫</span>{/if}</span>
         <span class="mini-copy"><strong class="line">{item.track.title}</strong><small class="line">{item.track.artist ?? ""}</small></span>
@@ -330,7 +331,7 @@
   .notice { position: relative; z-index: 56; margin: 0; padding: 4px 1rem; text-align: center; font-size: 0.85rem; }
   .mini { position: relative; z-index: 56; display: flex; align-items: center; gap: 0.35rem; min-height: 56px; padding: 0 0.5rem; border-top: 1px solid var(--line); background: color-mix(in srgb, var(--base) 92%, var(--party) 8%); }
   .mini-progress { position: absolute; inset: 0 0 auto; height: 2px; }
-  .mini-progress > span { display: block; height: 100%; background: var(--accent); transform-origin: left; transition: transform 250ms linear; }
+  .mini-progress > span { display: block; height: 100%; background: var(--accent); transform-origin: left; }
   .mini-open { flex: 1; min-width: 0; display: flex; align-items: center; gap: 0.6rem; text-align: left; border: 0; background: transparent; color: inherit; min-height: 56px; padding: 0; }
   .mini-art { flex: none; width: 44px; height: 44px; border-radius: 6px; overflow: hidden; display: grid; place-items: center; background: color-mix(in srgb, currentColor 8%, transparent); }
   .mini-art :global(img) { width: 100%; height: 100%; object-fit: cover; }

@@ -290,7 +290,7 @@ import { ObservedWaveformCache, prepareObservedWaveformBinding, type PreparedObs
   const guestCanStartParty = $derived(webDevice.active?.guest === true && webDevice.me?.kind === "guest"
     && webDevice.me.partyAvailable === true && webDevice.me.permissions?.canStartParty === true);
   const guestSearchesLibrary = $derived(!webDevice.me?.permissions?.libraryAccess && webDevice.allowed.library === "all");
-  import { miniProgress, playbarTier, playbarInline, phoneNowPlayingInline } from "./lib/playbar-layout";
+  import { miniProgressTransform, playbarTier, playbarInline, phoneNowPlayingInline } from "./lib/playbar-layout";
   import LoudnessSettings from "./LoudnessSettings.svelte";
   import LinkedDownloads from "./LinkedDownloads.svelte";
   import { DOWNLOAD_SOURCES, downloadLink, linkCall, preferredDestination, preferredSource as preferredLinkedSource, rememberDestination, rememberSource, type Destination, type DownloadSourceChoice } from "./lib/download-link.svelte";
@@ -2718,6 +2718,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
   let lastPlayingTrackDetectionAt = 0;
   let lastPlayingTrackDetectionReadAt = 0;
   let playingTrackDetectionNeedsRead = false;
+  let playingTrackDetectionReads = 0, playingTrackDetectionReadSource = "";
   let nativeIdentifyCaptureId: string | null = null;
   function cancelRadioIdentification(expectedCaptureId?:string) {
     const captureId=radioIdentifyCaptureId;
@@ -2799,10 +2800,17 @@ import { radioMarking } from "./lib/radio-marking.svelte";
       lastPlayingTrackDetectionAt=0;
       lastPlayingTrackDetectionReadAt=0;
       playingTrackDetectionNeedsRead=Boolean(owner);
+      playingTrackDetectionReads=0;
     }
     if(owner&&desktop()&&playingTrackDetectionNeedsRead) {
-      if(Date.now()-lastPlayingTrackDetectionReadAt<1000)return;
+      // A source without a stable identity (a restored, paused queue has none yet) refuses this read
+      // until playback changes: after a few tries ask again on such a change, or rarely while playing.
+      const source=JSON.stringify([nativeSnapshot?.status,nativeSnapshot?.candidate?.provider,nativeSnapshot?.candidate?.id,nativeSnapshot?.quality?.sourceKind,nativeSnapshot?.quality?.assetId]);
+      if(source!==playingTrackDetectionReadSource){playingTrackDetectionReadSource=source;playingTrackDetectionReads=0;}
+      const retryMs=playingTrackDetectionReads<3?1000:trackDetectionCanCapture()?PLAYING_TRACK_DETECTION_INTERVAL_MS:Infinity;
+      if(Date.now()-lastPlayingTrackDetectionReadAt<retryMs)return;
       lastPlayingTrackDetectionReadAt=Date.now();
+      playingTrackDetectionReads++;
       try {
         let result=await call<PlayingTrackDetectionView>("get_playing_track_detections",{...owner});
         if (trackDetectionOwnerIsCurrent(owner) && keepTrackDetectionForQueue && !result.enabled) {
@@ -13957,7 +13965,8 @@ import { radioMarking } from "./lib/radio-marking.svelte";
                   <p class="jellyfin-empty-hint" data-testid="jellyfin-not-connected">Jellyfin isn't connected on this device · <button type="button" class="link-button" onclick={() => phone ? void phoneSettings("connections") : void navigate("settings").then(() => openSettingsCategory("connections"))}>Connect</button></p>
                 {/if}
               </EmptyState>{/if}
-            {#if ["library","favorites","collections"].includes(view)&&tracks.length<localPageTotal}<div class="load-more-row" use:autoPage={{key:`${view}:${collectionId}:${tracks.length}:${localPageTotal}`,enabled:!localPageLoading&&!localSortPending,onMore:()=>loadLocalPage(true)}}><button disabled={localPageLoading||localSortPending} onclick={()=>void loadLocalPage(true)}>{localSortPending?"Preparing sort…":localPageLoading?"Loading…":"Load more tracks"}</button></div>{/if}
+            <!-- Without the rows above it this sentinel would stay in view and page through the whole library. -->
+            {#if !phoneHomeShown&&["library","favorites","collections"].includes(view)&&tracks.length<localPageTotal}<div class="load-more-row" use:autoPage={{key:`${view}:${collectionId}:${tracks.length}:${localPageTotal}`,enabled:!localPageLoading&&!localSortPending,onMore:()=>loadLocalPage(true)}}><button disabled={localPageLoading||localSortPending} onclick={()=>void loadLocalPage(true)}>{localSortPending?"Preparing sort…":localPageLoading?"Loading…":"Load more tracks"}</button></div>{/if}
           </div>
           {#if view === "library" && selected && showTrackDetails}{@const asset = filesForTrack(selected)[0]}{#if asset}<div class="toolbar">
                 <span>{asset.finalCodec} · {asset.processing}</span>
@@ -14575,7 +14584,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
           {/if}
         </button>
     {/snippet}
-    <div class="mini-progress" aria-hidden="true"><span style:transform={`scaleX(${miniProgress(playerPosition, playerDuration) / 100})`}></span></div>
+    <div class="mini-progress" aria-hidden="true"><span style:transform={miniProgressTransform(playerPosition, playerDuration)}></span></div>
     <div class="now-playing">
       {#if phoneNowPlaying && phonePanel}
         <button class="np-return" aria-label="Return to Now Playing" onclick={() => selectPhonePanel(null)}

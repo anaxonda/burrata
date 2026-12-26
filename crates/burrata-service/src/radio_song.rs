@@ -9,20 +9,56 @@ use serde_json::{json, Value};
 use std::sync::Arc;
 
 pub use burrata_providers::radio_song::{
-    link_back, needs_resolution, pick, pick_from, resolve, Resolution,
+    link_back, needs_resolution, pick, pick_from, resolve, Resolution, NO_MATCH, SEVERAL_MATCHES,
 };
 
 const MIGRATION_LOG: &str = "radio_song_migrations.v1";
+/// Songs a run could not move, in the store's expiring provider cache: the migration runs after every
+/// launch and must not ask the rate-limited catalogs about the same songs each time.
+const FAILED: &str = "radio-song-migration.failed.v1";
+const DAY_SECONDS: u64 = 24 * 60 * 60;
+
+/// What the catalog lookup is based on. A song whose key differs is another song to look up.
+fn lookup_key(track: &Track) -> String {
+    use sha2::Digest;
+    let facts = json!([
+        track.id,
+        track.artist,
+        track.title,
+        track.album,
+        track.isrc,
+        track.duration_seconds
+    ]);
+    format!("{:x}", sha2::Sha256::digest(facts.to_string().as_bytes()))
+}
+
+fn remember_failure(store: &Store, radio: &Track, reason: &str) {
+    // The catalog's own answer holds for a week; an unreachable catalog is asked again the next day.
+    let days = if reason == NO_MATCH || reason == SEVERAL_MATCHES {
+        7
+    } else {
+        1
+    };
+    let _ = store.set_provider_cache(
+        FAILED,
+        &lookup_key(radio),
+        &json!(reason),
+        days * DAY_SECONDS,
+    );
+}
 
 /// Saved radio songs that still lack a confident catalog recording (library and favorites).
 pub fn saved_unresolved(store: &Store) -> Vec<Track> {
     let mut seen = std::collections::HashSet::new();
     let mut saved = Vec::new();
-    for view in ["library", "favorites"] {
-        for track in store.list_tracks(view, None).unwrap_or_default() {
-            if needs_resolution(&track) && seen.insert(track.id.clone()) {
-                saved.push(track);
-            }
+    // By provider: loading the whole library to find a few radio songs costs time and memory.
+    let library = store
+        .list_library_tracks_from_provider("radio_song")
+        .unwrap_or_default();
+    let favorites = store.list_tracks("favorites", None).unwrap_or_default();
+    for track in library.into_iter().chain(favorites) {
+        if needs_resolution(&track) && seen.insert(track.id.clone()) {
+            saved.push(track);
         }
     }
     saved
@@ -30,8 +66,15 @@ pub fn saved_unresolved(store: &Store) -> Vec<Track> {
 
 /// Migrate saved radio songs with `resolver`. One transaction per song; a log entry (old id, new id,
 /// what the merge changed) is written before the merge so `undo_migration` can reverse it, and a rerun
-/// skips songs that are already merged. `dry_run` reports without changing the library.
-pub async fn migrate_with<F, Fut>(store: &Store, dry_run: bool, resolver: F) -> Value
+/// skips songs that are already merged and songs that failed lately. `dry_run` looks every song up and
+/// reports without changing the library. `mutations` is held only around each merge, never during a
+/// lookup, so the song is read again under it: one that was removed or changed meanwhile is left alone.
+pub async fn migrate_with<F, Fut>(
+    store: &Store,
+    mutations: &tokio::sync::Mutex<()>,
+    dry_run: bool,
+    resolver: F,
+) -> Value
 where
     F: Fn(Track) -> Fut,
     Fut: std::future::Future<Output = Resolution>,
@@ -39,23 +82,52 @@ where
     let (mut migrated, mut would, mut needs_source) = (Vec::new(), Vec::new(), Vec::new());
     for radio in saved_unresolved(store) {
         let label = format!("{} - {}", radio.artist, radio.title);
+        if !dry_run {
+            if let Ok(Some(reason)) = store.get_provider_cache(FAILED, &lookup_key(&radio)) {
+                needs_source.push(json!({"trackId": radio.id, "title": label, "reason": reason}));
+                continue;
+            }
+        }
         let catalog = match resolver(radio.clone()).await {
             Resolution::Resolved(catalog) => catalog,
             Resolution::Unresolved(reason) => {
+                if !dry_run {
+                    remember_failure(store, &radio, &reason);
+                }
                 needs_source.push(json!({"trackId": radio.id, "title": label, "reason": reason}));
                 continue;
             }
             Resolution::NotNeeded => continue,
         };
+        // No await until the merge is logged and done.
+        let _guard = mutations.lock().await;
+        let unchanged = store
+            .get_track(&radio.id)
+            .ok()
+            .flatten()
+            .is_some_and(|now| needs_resolution(&now) && lookup_key(&now) == lookup_key(&radio));
+        if !unchanged {
+            continue;
+        }
         let snapshot = match store.recording_merge_snapshot(&catalog.id, &radio.id) {
             Ok(snapshot) => snapshot,
             Err(reason) => {
-                needs_source.push(
-                    json!({"trackId": radio.id, "title": label, "reason": reason.to_string()}),
-                );
+                let reason = reason.to_string();
+                if !dry_run {
+                    remember_failure(store, &radio, &reason);
+                }
+                needs_source.push(json!({"trackId": radio.id, "title": label, "reason": reason}));
                 continue;
             }
         };
+        // Still its own recording, and still saved or liked: otherwise the merge would bring back
+        // a song the user removed, or move one that was already merged elsewhere.
+        let other = &snapshot["other"];
+        if other["recording"] != json!(radio.id)
+            || (other["inLibrary"] != true && other["favorite"] != true)
+        {
+            continue;
+        }
         if dry_run {
             would.push(json!({"from": radio.id, "to": catalog.id, "title": label, "playlists": snapshot["other"]["members"], "favorite": snapshot["other"]["favorite"]}));
             continue;
@@ -79,6 +151,7 @@ where
         if done {
             migrated.push(json!({"from": radio.id, "to": catalog.id, "title": label}));
         } else {
+            remember_failure(store, &radio, "The merge failed");
             needs_source.push(json!({"trackId": radio.id, "title": label}));
         }
     }
@@ -110,9 +183,10 @@ pub async fn migrate_saved(
     artists: &Arc<ArtistService>,
     acquisition: &Arc<AcquisitionManager>,
     connections: &Arc<ConnectionManager>,
+    mutations: &tokio::sync::Mutex<()>,
     dry_run: bool,
 ) -> Value {
-    migrate_with(store, dry_run, |track| {
+    migrate_with(store, mutations, dry_run, |track| {
         let (store, artists, acquisition, connections) = (
             store.clone(),
             artists.clone(),
@@ -365,7 +439,8 @@ mod tests {
             ids("favorites", None),
         );
 
-        let dry = migrate_with(&store, true, &resolver).await;
+        let lock = tokio::sync::Mutex::new(());
+        let dry = migrate_with(&store, &lock, true, &resolver).await;
         assert_eq!(dry["wouldMigrate"].as_array().unwrap().len(), 1);
         assert_eq!(dry["needsSource"].as_array().unwrap().len(), 1);
         assert_eq!(
@@ -377,7 +452,7 @@ mod tests {
             before
         );
 
-        let done = migrate_with(&store, false, &resolver).await;
+        let done = migrate_with(&store, &lock, false, &resolver).await;
         assert_eq!(done["migrated"].as_array().unwrap().len(), 1);
         let after_a = ids("collection", Some(&a.id));
         assert_eq!(after_a.len(), 3);
@@ -391,7 +466,7 @@ mod tests {
             before.0.iter().position(|id| *id == liked.id)
         );
 
-        let again = migrate_with(&store, false, &resolver).await;
+        let again = migrate_with(&store, &lock, false, &resolver).await;
         assert!(again["migrated"].as_array().unwrap().is_empty());
 
         assert_eq!(undo_migration(&store).unwrap(), 1);
@@ -404,5 +479,100 @@ mod tests {
             before
         );
         assert_eq!(undo_migration(&store).unwrap(), 0);
+    }
+
+    fn store_with(tracks: &[&Track]) -> (tempfile::TempDir, Store) {
+        let dir = tempfile::tempdir().unwrap();
+        let store = burrata_engine::storage_open::open_store(&dir.path().join("l.sqlite")).unwrap();
+        for track in tracks {
+            store.save_track(track).unwrap();
+        }
+        (dir, store)
+    }
+
+    #[tokio::test]
+    async fn a_failed_song_is_not_looked_up_again_on_the_next_run() {
+        let song = saved_radio("Unknown Thing", "Nobody");
+        let (_dir, store) = store_with(&[&song]);
+        let lock = tokio::sync::Mutex::new(());
+        let lookups = std::sync::atomic::AtomicUsize::new(0);
+        let resolver = |_: Track| {
+            lookups.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            async { Resolution::Unresolved(NO_MATCH.into()) }
+        };
+        let count = || lookups.load(std::sync::atomic::Ordering::SeqCst);
+
+        // A dry run remembers nothing.
+        migrate_with(&store, &lock, true, &resolver).await;
+        assert_eq!(count(), 1);
+        migrate_with(&store, &lock, false, &resolver).await;
+        assert_eq!(count(), 2);
+        let next_launch = migrate_with(&store, &lock, false, &resolver).await;
+        assert_eq!(count(), 2, "the failed song is not looked up again");
+        assert_eq!(next_launch["needsSource"][0]["trackId"], song.id.as_str());
+        assert_eq!(next_launch["needsSource"][0]["reason"], NO_MATCH);
+
+        // Corrected facts make it a new question.
+        store
+            .lock_connection()
+            .unwrap()
+            .execute(
+                "UPDATE catalog_listings SET metadata=json_set(metadata,'$.title','Known Thing') WHERE id=?1",
+                [&song.id],
+            )
+            .unwrap();
+        migrate_with(&store, &lock, false, &resolver).await;
+        assert_eq!(count(), 3);
+    }
+
+    /// Run a migration whose song is altered by `sql` while the catalog is being asked.
+    async fn migrate_while(sql: &str) -> (Value, Value) {
+        let song = saved_radio("Thick As Thieves", "Natalie Merchant");
+        let (_dir, store) = store_with(&[&song]);
+        let catalog = recording(
+            "r1",
+            "Thick As Thieves",
+            "Natalie Merchant",
+            "Ophelia",
+            250.0,
+        );
+        store.cache_track(&catalog).unwrap();
+        let lock = tokio::sync::Mutex::new(());
+        let resolver = |track: Track| {
+            assert!(
+                lock.try_lock().is_ok(),
+                "other changes can run during a lookup"
+            );
+            store
+                .lock_connection()
+                .unwrap()
+                .execute(sql, [&track.id])
+                .unwrap();
+            let linked = link_back(&track, catalog.clone());
+            async move { Resolution::Resolved(Box::new(linked)) }
+        };
+        let result = migrate_with(&store, &lock, false, &resolver).await;
+        let log = store
+            .get_json_preference(MIGRATION_LOG)
+            .unwrap()
+            .unwrap_or(Value::Null);
+        (result, log)
+    }
+
+    #[tokio::test]
+    async fn a_song_removed_or_changed_during_the_lookup_is_not_merged() {
+        // Control: an untouched song is merged, with the lock free during the lookup.
+        let (result, log) =
+            migrate_while("UPDATE catalog_listings SET in_library=in_library WHERE id=?1").await;
+        assert_eq!(result["migrated"].as_array().unwrap().len(), 1);
+        assert_eq!(log[0]["state"], "merged");
+        for sql in [
+            "UPDATE catalog_listings SET in_library=0 WHERE id=?1",
+            "UPDATE catalog_listings SET metadata=json_set(metadata,'$.title','Another Song') WHERE id=?1",
+        ] {
+            let (result, log) = migrate_while(sql).await;
+            assert!(result["migrated"].as_array().unwrap().is_empty(), "{sql}");
+            assert!(log.is_null(), "nothing was logged or merged: {sql}");
+        }
     }
 }

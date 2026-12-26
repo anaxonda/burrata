@@ -17,6 +17,11 @@ use burrata_store::storage::Store;
 use serde_json::{json, Value};
 use std::{sync::Arc, time::Duration};
 
+/// The catalog answered and has no such recording.
+pub const NO_MATCH: &str = "No catalog recording matches this song";
+/// The catalog answered with several recordings that fit equally well.
+pub const SEVERAL_MATCHES: &str = "More than one catalog recording matches this song";
+
 #[derive(Debug, Clone, PartialEq)]
 pub enum Resolution {
     /// Not a radio song, or it already has catalog credits.
@@ -110,8 +115,8 @@ pub fn pick_from(radio: &Track, rows: &[Track], provider: &str) -> Result<Track,
     }
     match distinct.as_slice() {
         [one] => Ok((*one).clone()),
-        [] => Err("No catalog recording matches this song".into()),
-        _ => Err("More than one catalog recording matches this song".into()),
+        [] => Err(NO_MATCH.into()),
+        _ => Err(SEVERAL_MATCHES.into()),
     }
 }
 
@@ -166,7 +171,7 @@ pub(crate) async fn resolve_with_discovery(
     if radio.artist.trim().is_empty() || radio.title.trim().is_empty() {
         return Resolution::Unresolved("The station gave no artist or title".into());
     }
-    let mut last = String::from("No catalog recording matches this song");
+    let mut last = String::from(NO_MATCH);
     for (source, query) in [
         (
             "musicbrainz",

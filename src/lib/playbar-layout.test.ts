@@ -1,5 +1,7 @@
 import { expect, it } from "vitest";
-import { miniProgress, playbarInline, playbarInOverflow, playbarTier, type PlaybarControl } from "./playbar-layout";
+// @ts-expect-error Node built-ins are available to Vitest, not to the app's types.
+import { readFileSync } from "node:fs";
+import { miniProgress, miniProgressTransform, playbarInline, playbarInOverflow, playbarTier, type PlaybarControl } from "./playbar-layout";
 
 const all: PlaybarControl[] = ["shuffle","autoplayRadio","previous","playPause","next","repeat","waveform","display","fullscreen","heart","queue","volume","lyrics","info"];
 
@@ -28,4 +30,22 @@ it("bounds the phone mini-player line and clears it for an unknown duration", ()
   expect(miniProgress(-1, 120)).toBe(0);
   expect(miniProgress(30, 0)).toBe(0);
   expect(miniProgress(NaN, 120)).toBe(0);
+});
+
+it("moves the mini progress bar in whole device pixels", () => {
+  expect(miniProgressTransform(0, 200, 1000)).toBe("scaleX(0)");
+  expect(miniProgressTransform(100, 200, 1000)).toBe("scaleX(0.5)");
+  expect(miniProgressTransform(300, 200, 1000)).toBe("scaleX(1)");
+  expect(miniProgressTransform(5, 0, 1000)).toBe("scaleX(0)");
+  // Ten reports a second for ten seconds of a 200 s track on a 1000 px bar: 50 px, so about 50 redraws and not 600.
+  const drawn = new Set(Array.from({ length: 101 }, (_, i) => miniProgressTransform(20 + i / 10, 200, 1000)));
+  expect(drawn.size).toBe(51);
+});
+
+it("gives neither mini progress bar a transition that every position report restarts", () => {
+  for (const file of ["src/phone-layout.css", "src/PartyGuest.svelte"]) {
+    const rules = readFileSync(file, "utf8").match(/^.*\.mini-progress > span \{[^}]*\}/gm) ?? [];
+    expect(rules, file).toHaveLength(1);
+    expect(rules[0], file).not.toMatch(/transition|animation/);
+  }
 });
