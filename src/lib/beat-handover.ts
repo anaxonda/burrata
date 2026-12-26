@@ -12,6 +12,9 @@ const same = (a: BeatModel, b: BeatModel) => a === b || a.source === "live" && b
   && a.grid.firstBeatMs === b.grid.firstBeatMs && a.grid.bpm === b.grid.bpm && a.grid.beatCount === b.grid.beatCount;
 const wrap = (x: number) => x - Math.round(x);
 
+/** Who the beat belongs to: the song and this playing of it (queue place, connection, seek). */
+export const beatOwner = (trackId: string, playbackIdentity?: string | null) => JSON.stringify([trackId, playbackIdentity ?? null]);
+
 /**
  * One beat reading while the source behind it changes (live estimate, first seconds' grid, whole-song grid). The old source keeps
  * the beat until the new one takes over, so the pulse, ring and record never stop or jump:

@@ -10073,92 +10073,6 @@ describe("native playback frontend", () => {
     eventHandlers.get("native-playback-state")?.({event:"native-playback-state",id:snapshot.revision,payload:snapshot});
   }
 
-  describe("a radio song still being looked up", () => {
-    const radioSong = (id: string): Track => ({ ...savedTrack, id: `radio_song:${id}`, provider: "radio_song", providerId: id, title: `Radio ${id}`, localPath: null, assetId: null, provenance: {} });
-    const local: Track = { ...savedTrack, id: "local-d", title: "Local D" };
-    const sent = (action: string) => mocks.call.mock.calls.filter(([command, args]) => command === "playback_command" && (args as { command: { action: string } }).command.action === action)
-      .map(([, args]) => (args as { command: { tracks: Track[]; index: number } }).command);
-    const lookups = () => mocks.call.mock.calls.filter(([command]) => command === "resolve_radio_song").map(([, args]) => (args as { track: Track }).track.id);
-    const release = new Map<string, () => void>();
-    /** Every lookup is held until released; a paused song is loaded. */
-    async function openLibrary() {
-      release.clear();
-      savedChartTracks = [radioSong("A"), radioSong("B"), radioSong("C"), local];
-      const original = mocks.call.getMockImplementation()!;
-      mocks.call.mockImplementation(async (command: string, args?: Record<string, unknown>) => {
-        if (command !== "resolve_radio_song") return original(command, args);
-        const track = args!.track as Track;
-        return new Promise(done => release.set(track.providerId!, () => done({ status: "resolved", track: { ...track, id: `musicbrainz:${track.providerId}`, provider: "musicbrainz", provenance: { catalog: { verified: true } } } })));
-      });
-      mountNative(makeNativeSnapshot({ status: "paused", paused: true, track: savedTrack, trackId: savedTrack.id, queue: [savedTrack], currentIndex: 0, duration: 200, canSeek: true }));
-      await settle(); await settle();
-    }
-    const play = async (title: string) => { document.querySelector<HTMLButtonElement>(`[aria-label="Play ${title}"]`)!.click(); await settle(); };
-    const automate = async (payload: Record<string, unknown>) => { eventHandlers.get("automation-playback")!({ event: "automation-playback", id: 1, payload: { requestId: `r-${String(payload.action)}`, ...payload } }); await settle(); };
-    const expectDropped = async () => {
-      release.get("A")!(); await settle(); await settle();
-      expect(sent("play").filter(command => command.tracks[command.index]!.title === "Radio A")).toEqual([]);
-    };
-
-    it("starts once its lookup is done", async () => {
-      await openLibrary();
-      await play("Radio A");
-      expect(lookups()).toEqual(["radio_song:A"]);
-      expect(sent("play")).toEqual([]);
-      release.get("A")!(); await settle();
-      expect(sent("play").map(command => command.tracks[0]!.id)).toEqual(["musicbrainz:A"]);
-    });
-
-    it.each(["pause", "stop"])("does not start after %s", async action => {
-      await openLibrary();
-      await play("Radio A");
-      await automate({ action });
-      expect(sent(action)).toHaveLength(1);
-      await expectDropped();
-    });
-
-    it("does not replace a newer song, whichever lookup ends first", async () => {
-      await openLibrary();
-      await play("Radio A"); await play("Local D");
-      expect(sent("play").map(command => command.tracks[0]!.id)).toEqual(["local-d"]);
-      await expectDropped();
-      await play("Radio B"); await play("Radio C");
-      release.get("C")!(); await settle(); release.get("B")!(); await settle(); await settle();
-      expect(sent("play").map(command => command.tracks[0]!.id)).toEqual(["local-d", "musicbrainz:C"]);
-    });
-
-    it("does not start into the delay clicks, nor is something else resumed after them", async () => {
-      const node = () => ({ frequency: { value: 0 }, gain: { setValueAtTime() {}, exponentialRampToValueAtTime() {} }, connect() {}, start() {}, stop() {} });
-      vi.stubGlobal("AudioContext", class { currentTime = 0; destination = {}; resume = async () => {}; createOscillator = node; createGain = node; });
-      onTestFinished(() => { vi.unstubAllGlobals(); });
-      await openLibrary();
-      eventHandlers.get("automation-player-panel")!({ event: "automation-player-panel", id: 1, payload: { requestId: "open-np", panel: "now-playing" } });
-      await settle(); await settle();
-      document.querySelector<HTMLButtonElement>(".player-overflow-trigger")!.click(); await settle();
-      document.querySelector<HTMLButtonElement>('.player-overflow-item[data-action="timing"]')!.click(); await settle();
-      await automate({ action: "play", trackIds: ["radio_song:A"] });
-      expect(lookups()).toEqual(["radio_song:A"]);
-      [...document.querySelectorAll<HTMLButtonElement>("button")].find(b => b.textContent?.trim() === "Tap to clicks")!.click(); await settle();
-      expect(sent("pause")).toHaveLength(1);
-      await expectDropped();
-      window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true })); await settle();
-      expect(document.querySelector("[data-tap-delay]")).toBeNull();
-      expect(sent("resume")).toEqual([]);
-    });
-
-    it("waits only for the chosen song of a list and leaves the later ones, in order, to the engine", async () => {
-      await openLibrary();
-      const ids = ["radio_song:B", "local-d", "radio_song:A", "radio_song:C"];
-      automationTrackLookup = ids.map(id => savedChartTracks.find(track => track.id === id)!);
-      await automate({ action: "play", trackIds: ids });
-      expect(lookups()).toEqual(["radio_song:B"]);
-      release.get("B")!(); await settle();
-      expect(sent("play")).toHaveLength(1);
-      expect(sent("play")[0]!.tracks.map(track => track.id)).toEqual(["musicbrainz:B", "local-d", "radio_song:A", "radio_song:C"]);
-      expect(lookups()).toEqual(["radio_song:B"]);
-    });
-  });
-
   describe("phone Now Playing", () => {
     const tap = (target: Element) => {
       for (const type of ["pointerdown", "pointerup", "click"]) target.dispatchEvent(Object.assign(new MouseEvent(type, { bubbles: true, cancelable: true }), { pointerId: 7, pointerType: "touch" }));
@@ -13803,6 +13717,25 @@ describe("native playback frontend", () => {
       expect(sent("set_beat_correction")).toEqual([]);
     });
 
+    it.each([["the same song comes again in the queue", { entryId: "entry-2" }], ["the song is sought", { seekSerial: 1, position: 60 }]])("stops at once when %s while tapping, and keeps the saved correction", async (_, change) => {
+      const again = { queue: [gridTrack, gridTrack], queueEntryIds: ["entry-1", "entry-2"], entryId: "entry-1" };
+      const snapshot = { ...await openTiming(gridTrack, 200), ...again };
+      emitNative({ ...snapshot, revision: ++revision }); await settle();
+      button("Tap to the beat")!.click(); await settle();
+      await tapSong(snapshot);
+      expect(sent("set_beat_correction")).toHaveLength(1);
+      await openSheet();
+      button("Tap to the beat")!.click(); await settle();
+      for (let i = 0; i < 4; i++) { now += 500; press(); await tick(); }
+      expect(overlay()).toContain("on every beat of the song");
+      emitNative({ ...snapshot, revision: ++revision, ...change, ...("entryId" in change ? { currentIndex: 1 } : {}) }); await settle();
+      expect(document.querySelector("[data-tap-delay]")).toBeNull();
+      for (let i = 0; i < 12; i++) { now += 500; document.body.dispatchEvent(new KeyboardEvent("keydown", { code: "Space", key: " ", bubbles: true, cancelable: true })); await tick(); }
+      expect(sent("set_beat_correction")).toHaveLength(1);
+      await openSheet();
+      expect(button("Remove beat correction")).toBeDefined();
+    });
+
     it("drops a radio beat correction when the station moves to another song without naming it", async () => {
       localStorage.setItem("burrata.np-beat-pulse.v1", "subtle");
       onTestFinished(() => localStorage.removeItem("burrata.np-beat-pulse.v1"));
@@ -13872,6 +13805,92 @@ describe("native playback frontend", () => {
       ended!();
       await waitFor(() => expect(mocks.call).toHaveBeenCalledWith("playback_command", { command: { action: "resume" } }), { timeout: 5000 });
       expect(document.body.textContent).toContain("0.20 s");
+    });
+  });
+
+  describe("a radio song still being looked up", () => {
+    const radioSong = (id: string): Track => ({ ...savedTrack, id: `radio_song:${id}`, provider: "radio_song", providerId: id, title: `Radio ${id}`, localPath: null, assetId: null, provenance: {} });
+    const local: Track = { ...savedTrack, id: "local-d", title: "Local D" };
+    const sent = (action: string) => mocks.call.mock.calls.filter(([command, args]) => command === "playback_command" && (args as { command: { action: string } }).command.action === action)
+      .map(([, args]) => (args as { command: { tracks: Track[]; index: number } }).command);
+    const lookups = () => mocks.call.mock.calls.filter(([command]) => command === "resolve_radio_song").map(([, args]) => (args as { track: Track }).track.id);
+    const release = new Map<string, () => void>();
+    /** Every lookup is held until released; a paused song is loaded. */
+    async function openLibrary() {
+      release.clear();
+      savedChartTracks = [radioSong("A"), radioSong("B"), radioSong("C"), local];
+      const original = mocks.call.getMockImplementation()!;
+      mocks.call.mockImplementation(async (command: string, args?: Record<string, unknown>) => {
+        if (command !== "resolve_radio_song") return original(command, args);
+        const track = args!.track as Track;
+        return new Promise(done => release.set(track.providerId!, () => done({ status: "resolved", track: { ...track, id: `musicbrainz:${track.providerId}`, provider: "musicbrainz", provenance: { catalog: { verified: true } } } })));
+      });
+      mountNative(makeNativeSnapshot({ status: "paused", paused: true, track: savedTrack, trackId: savedTrack.id, queue: [savedTrack], currentIndex: 0, duration: 200, canSeek: true }));
+      await settle(); await settle();
+    }
+    const play = async (title: string) => { document.querySelector<HTMLButtonElement>(`[aria-label="Play ${title}"]`)!.click(); await settle(); };
+    const automate = async (payload: Record<string, unknown>) => { eventHandlers.get("automation-playback")!({ event: "automation-playback", id: 1, payload: { requestId: `r-${String(payload.action)}`, ...payload } }); await settle(); };
+    const expectDropped = async () => {
+      release.get("A")!(); await settle(); await settle();
+      expect(sent("play").filter(command => command.tracks[command.index]!.title === "Radio A")).toEqual([]);
+    };
+
+    it("starts once its lookup is done", async () => {
+      await openLibrary();
+      await play("Radio A");
+      expect(lookups()).toEqual(["radio_song:A"]);
+      expect(sent("play")).toEqual([]);
+      release.get("A")!(); await settle();
+      expect(sent("play").map(command => command.tracks[0]!.id)).toEqual(["musicbrainz:A"]);
+    });
+
+    it.each(["pause", "stop"])("does not start after %s", async action => {
+      await openLibrary();
+      await play("Radio A");
+      await automate({ action });
+      expect(sent(action)).toHaveLength(1);
+      await expectDropped();
+    });
+
+    it("does not replace a newer song, whichever lookup ends first", async () => {
+      await openLibrary();
+      await play("Radio A"); await play("Local D");
+      expect(sent("play").map(command => command.tracks[0]!.id)).toEqual(["local-d"]);
+      await expectDropped();
+      await play("Radio B"); await play("Radio C");
+      release.get("C")!(); await settle(); release.get("B")!(); await settle(); await settle();
+      expect(sent("play").map(command => command.tracks[0]!.id)).toEqual(["local-d", "musicbrainz:C"]);
+    });
+
+    it("does not start into the delay clicks, nor is something else resumed after them", async () => {
+      const node = () => ({ frequency: { value: 0 }, gain: { setValueAtTime() {}, exponentialRampToValueAtTime() {} }, connect() {}, start() {}, stop() {} });
+      vi.stubGlobal("AudioContext", class { currentTime = 0; destination = {}; resume = async () => {}; createOscillator = node; createGain = node; });
+      onTestFinished(() => { vi.unstubAllGlobals(); });
+      await openLibrary();
+      eventHandlers.get("automation-player-panel")!({ event: "automation-player-panel", id: 1, payload: { requestId: "open-np", panel: "now-playing" } });
+      await settle(); await settle();
+      document.querySelector<HTMLButtonElement>(".player-overflow-trigger")!.click(); await settle();
+      document.querySelector<HTMLButtonElement>('.player-overflow-item[data-action="timing"]')!.click(); await settle();
+      await automate({ action: "play", trackIds: ["radio_song:A"] });
+      expect(lookups()).toEqual(["radio_song:A"]);
+      [...document.querySelectorAll<HTMLButtonElement>("button")].find(b => b.textContent?.trim() === "Tap to clicks")!.click(); await settle();
+      expect(sent("pause")).toHaveLength(1);
+      await expectDropped();
+      window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true })); await settle();
+      expect(document.querySelector("[data-tap-delay]")).toBeNull();
+      expect(sent("resume")).toEqual([]);
+    });
+
+    it("waits only for the chosen song of a list and leaves the later ones, in order, to the engine", async () => {
+      await openLibrary();
+      const ids = ["radio_song:B", "local-d", "radio_song:A", "radio_song:C"];
+      automationTrackLookup = ids.map(id => savedChartTracks.find(track => track.id === id)!);
+      await automate({ action: "play", trackIds: ids });
+      expect(lookups()).toEqual(["radio_song:B"]);
+      release.get("B")!(); await settle();
+      expect(sent("play")).toHaveLength(1);
+      expect(sent("play")[0]!.tracks.map(track => track.id)).toEqual(["musicbrainz:B", "local-d", "radio_song:A", "radio_song:C"]);
+      expect(lookups()).toEqual(["radio_song:B"]);
     });
   });
 });

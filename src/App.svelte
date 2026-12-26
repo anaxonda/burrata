@@ -1558,6 +1558,8 @@ import { radioMarking } from "./lib/radio-marking.svelte";
   const beatOnRadio = $derived.by(() => Boolean(liveRadioPlayback || playingRadioStation));
   const beatLiveKey = $derived.by(() => beatOnRadio
     ? JSON.stringify([beatSongKey, nativeSnapshot?.generation ?? null, radioSessionId, radioOccurrenceId, radioBeatEpoch]) : beatSongKey);
+  /** This listening only: taps from another place in the queue, or from before a seek, do not belong together. */
+  const tapOwner = $derived.by(() => JSON.stringify([beatLiveKey, lyricsClockIdentity]));
   /** `bpm`: the uncorrected tempo it was last applied to. */
   let liveBeatFix: { key: string; fix: LiveFix; bpm: number; model: boolean } | null = null;
   let npFixedLock = $state.raw<{ key: string; estimate: LiveBpmEstimate; atMs: number } | null>(null);
@@ -1600,7 +1602,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
     const raw = npBeatGrid.origin ? parseBeatGrid(npBeatGrid.raw?.provenance)?.bpm : npLocked?.estimate.bpm;
     return shown && raw && Math.abs(shown / raw - 1) > 0.2 ? shown : null;
   });
-  type TapSession = { mode: "beat" | "clicks"; count: number; waiting: boolean; error: string; /** The song being tapped to (null: clicks). */ song: string | null };
+  type TapSession = { mode: "beat" | "clicks"; count: number; waiting: boolean; error: string; /** `tapOwner` of the song being tapped to (null: clicks). */ song: string | null };
   let tapSession = $state<TapSession | null>(null);
   let tapTimes: number[] = [], tapStopClicks: (() => void) | null = null, tapResume = false, tapFirstAt = 0, tapDeviceKey = "", tapRun = 0;
   let tapUndo = $state.raw<(() => Promise<void>) | null>(null);
@@ -1627,7 +1629,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
     endTap(); outputDelayPending = pending;
   }
   async function finishSongTaps(session: TapSession) {
-    if (session.song !== beatLiveKey) { tapSongChanged(); return; }
+    if (session.song !== tapOwner) { tapSongChanged(); return; }
     const beats = tapBeats(), key = beatSongKey;
     const fit = fitTaps(tapTimes, visualDelayMs);
     const decision = fit.ok && beats ? decideCorrection(beats.shown, beats.raw, fit.correction) : null;
@@ -1678,7 +1680,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
     await undo?.();
   }
   $effect(() => {
-    if (tapSession?.mode !== "beat" || tapSession.song === beatLiveKey) return;
+    if (tapSession?.mode !== "beat" || tapSession.song === tapOwner) return;
     untrack(tapSongChanged);
   });
   function onTapPressed() {
@@ -1695,8 +1697,8 @@ import { radioMarking } from "./lib/radio-marking.svelte";
     // Inside the click, so the browser lets the clicks sound later.
     void webAudioContext()?.resume().catch(() => {});
     outputDelayError = ""; outputDelayPending = null;
-    const song = beatLiveKey;
-    if (!(await refreshOutputDelay(true)) || song !== beatLiveKey) return;
+    const song = tapOwner;
+    if (!(await refreshOutputDelay(true)) || song !== tapOwner) return;
     // Always along with the playing song. Without a known delay the correction may contain some of it, so it is not saved then.
     tapRun++; tapTimes = []; tapResume = false;
     tapSession = { mode: "beat", count: 0, waiting: false, error: "", song };
