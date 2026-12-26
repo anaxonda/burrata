@@ -5,6 +5,9 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering::SeqCst};
 use std::sync::{Arc, Mutex, TryLockError};
 use tract_onnx::prelude::*;
 
+mod level;
+pub use level::Beats;
+
 const FFT: usize = 1024;
 const HOP: usize = 441;
 const BINS: usize = 513;
@@ -164,7 +167,7 @@ fn run(plan: &Arc<TypedRunnableModel>, mel: &[f32]) -> TractResult<Vec<f32>> {
 
 /// Nonblocking admission. None means busy, cancelled or failed. An empty
 /// successful result means the detector withheld beats and is cacheable.
-pub fn song(pcm: &[f32], frames: usize, active: &dyn Fn() -> bool) -> Option<Vec<u32>> {
+pub fn song(pcm: &[f32], frames: usize, active: &dyn Fn() -> bool) -> Option<Beats> {
     let _permit = admit()?;
     if !matches!(frames, 600 | 1000 | 1500) || pcm.len() < FFT || !active() {
         return None;
@@ -175,14 +178,31 @@ pub fn song(pcm: &[f32], frames: usize, active: &dyn Fn() -> bool) -> Option<Vec
     let plan = load(frames).ok()?;
     // Keep just one window of features. Reflect at the original signal
     // boundaries, never at an internal chunk boundary.
+    let mut attack = vec![0.; pcm.len() / HOP + 1];
     let logits = stitch(
         frames,
         pcm.len() / HOP + 1,
-        |range| log_mel(pcm, range, active),
+        |range| {
+            let mel = log_mel(pcm, range.clone(), active);
+            attacks(&mel, &mut attack[range]);
+            mel
+        },
         |chunk| active().then(|| run(&plan, chunk).ok()).flatten(),
     )?;
     drop(plan);
-    active().then(|| decode(&logits, false))
+    active().then(|| level::steady(decode(&logits, false), &logits, &attack))
+}
+
+/// How much louder each frame is than the one before, over 32 bands. The first frame of a chunk has no frame before it:
+/// the chunk that overlaps it has the value.
+fn attacks(mel: &[f32], out: &mut [f32]) {
+    let band = |frame: &[f32], b: usize| frame[b * 4..b * 4 + 4].iter().sum::<f32>() / 4.;
+    for (pair, out) in mel.windows(2 * MELS).step_by(MELS).zip(&mut out[1..]) {
+        let (before, now) = pair.split_at(MELS);
+        *out = (0..MELS / 4)
+            .map(|b| (band(now, b) - band(before, b)).max(0.))
+            .sum();
+    }
 }
 
 fn stitch(
@@ -365,14 +385,17 @@ mod tests {
                     }
             })
             .collect();
-        assert_eq!(song(&clicks().repeat(2), 600, &|| true), Some(expected));
+        assert_eq!(
+            song(&clicks().repeat(2), 600, &|| true),
+            Some(Beats::Sure(expected))
+        );
         let reference: Vec<_> = (0..72)
             .map(|i| if i == 1 { 780 } else { 260 + i * 500 })
             .collect();
         for frames in [1000, 1500] {
             assert_eq!(
-                song(&clicks().repeat(3), frames, &|| true).as_ref(),
-                Some(&reference)
+                song(&clicks().repeat(3), frames, &|| true),
+                Some(Beats::Sure(reference.clone()))
             );
         }
     }

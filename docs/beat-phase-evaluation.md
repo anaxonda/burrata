@@ -948,3 +948,54 @@ poll across all 96 clips. The new synthesized vibrato test failed at
 92 BPM when refinement was disabled and passed with it enabled.
 The focused tempo, phase and trailing library run passed 15 tests with
 one ignored benchmark. Engine binaries and devices were outside this run.
+
+## One beat level per song, December 25
+
+Whole-song grids could change between a tempo and its double inside one
+song. The interface took the median gap as the tempo, so a grid that spent
+half its beats at 180 and half at 90 was shown at about 158. Other slow
+songs ran at double tempo throughout: every second pulse fell between the
+beats people tap.
+
+`crates/burrata-beats/src/level.rs` now rewrites the decoded beats on one
+level. It finds the fast lattice both levels share. From 185 a minute, or
+less when much of the song already runs at half of it, the slow level
+wins. Which half of the beats stays is decided from the beat likelihood,
+the attack strength and the stretches where the model itself ran slowly.
+Otherwise the missing beats are filled in. Even grids below 185 and songs
+without a common lattice are not touched. The added cost is under 10 ms a
+song.
+
+If nothing tells the halves apart, the light method's grid is used when
+it has one, else all beats evenly spaced.
+
+GlobalTap clips, small0 with 1000 frames, whole-clip grid scored on the
+annotated half minute, F at 70 ms. The first 140 songs were used to choose
+the limits, across the usual development/held-out split, so that split is
+not a clean test here. The other 55 were scored after the limits were fixed.
+"Offbeat" is a grid that fits the midpoints better than the beats.
+
+| Songs | Grid | F | Offbeat | Same tempo | Double | Half | Other |
+|---|---|---:|---:|---:|---:|---:|---:|
+| 140 for tuning | before | 83.71 | 5 | 104 | 7 | 24 | 5 |
+| 140 for tuning | after | 85.49 | 6 | 112 | 3 | 21 | 4 |
+| 55 for the test | before | 86.17 | 1 | 41 | 5 | 7 | 2 |
+| 55 for the test | after | 87.84 | 2 | 45 | 2 | 7 | 1 |
+| 15 of those from Latin countries | before | 80.20 | 0 | 8 | 3 | 3 | 1 |
+| 15 of those from Latin countries | after | 82.83 | 1 | 12 | 0 | 3 | 0 |
+
+"After" includes the light method for the songs that stay undecided: 4 of
+195. It was right for two, at half tempo for a real 210 and between the
+beats for one. Keeping every beat of those four instead gives 88.45 on the
+test songs and 85.08 on the Latin ones, at double tempo for two of them.
+
+Real fast music is thin in this set: 13 tuning songs and one test song are
+tapped at 165 or more. Of the 13, one mixed grid at 167 went to half
+tempo. 66 Beatles excerpts, six of them annotated at 160 to 185,
+came out unchanged. Drum and bass and fast swing were not measured.
+
+The live lock (`LiveGridLock`) keeps a beat that two windows confirmed
+while later ones disagree, for the same 15 seconds as before. On 99
+GlobalTap clips F went from 63.68 to 67.70 and the clips that lose the
+pulse after it appeared from 59 to 36. Wrong pulses rose from 16.1 to 22.1
+a minute. Beatless controls stayed at 0.46 a minute.
