@@ -13569,6 +13569,8 @@ describe("native playback frontend", () => {
     const gridTrack = { ...savedTrack, durationSeconds: 240, provenance: { bpmAnalysis: { bpm: 120, confidence: 0.9, beatGrid: { firstBeatMs: 0, beatsPerBar: 4, sections: [{ startMs: 0, bpm: 120 }] } } } };
     let now = 1000;
     let revision = 1;
+    /** End of the click track. The page keeps one AudioContext, so the first test's fake serves the later ones. */
+    let ended: (() => void) | undefined;
     beforeEach(() => { now = 1000; revision = 1; });
 
     async function openTiming(track: Track, measured: number | null, extra?: (command: string) => unknown) {
@@ -13722,7 +13724,6 @@ describe("native playback frontend", () => {
     });
 
     it.each(["playing", "buffering"] as const)("measures the delay with steady clicks and pauses only for those (music %s)", async status => {
-      let ended: (() => void) | undefined;
       const node = () => ({ frequency: { value: 0 }, gain: { setValueAtTime() {}, exponentialRampToValueAtTime() {} }, connect() {}, start() {}, stop() {}, set onended(f: () => void) { ended = f; } });
       vi.stubGlobal("AudioContext", class { currentTime = 0; destination = {}; resume = async () => {}; createOscillator = node; createGain = node; });
       onTestFinished(() => { vi.unstubAllGlobals(); });
