@@ -1953,10 +1953,28 @@ async fn serve_direct(
             .await
         }
         Origin::Http(remote) => {
-            let upstream = match tokio::time::timeout(FIRST_BYTE_TIMEOUT, remote.get(range)).await {
-                Ok(Ok(response)) => response,
-                _ => return bad_gateway(),
-            };
+            let upstream =
+                match tokio::time::timeout(FIRST_BYTE_TIMEOUT, remote.direct(range)).await {
+                    Ok(Ok(input::Direct::Whole(response))) => response,
+                    Ok(Ok(input::Direct::Pieces(span))) => {
+                        let mut builder = base_headers(Response::builder())
+                            .status(span.status())
+                            .header(header::CONTENT_TYPE, container.content_type())
+                            .header(header::ACCEPT_RANGES, "bytes")
+                            .header(header::CONTENT_LENGTH, span.length());
+                        if let Some(range) = span.content_range() {
+                            builder = builder.header(header::CONTENT_RANGE, range);
+                        }
+                        builder = apply_meta(builder, &meta, container.extension());
+                        let body = if head_only {
+                            Body::empty()
+                        } else {
+                            Body::from_stream(span.stream())
+                        };
+                        return builder.body(body).expect("proxy response");
+                    }
+                    _ => return bad_gateway(),
+                };
             let status = upstream.status().as_u16();
             if !(status == 200 || status == 206 || status == 416) {
                 return bad_gateway();

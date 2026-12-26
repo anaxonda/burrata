@@ -1445,12 +1445,14 @@ mod tests {
                 .await
                 .unwrap();
             let mut answer = Value::Null;
-            for _ in 0..600 {
+            for asked in 0..100 {
                 answer = ask(&jobs, &store, device, key, Mode::Light).unwrap();
                 if answer["done"] == true {
                     break;
                 }
-                tokio::time::sleep(Duration::from_millis(50)).await;
+                // A device may ask 60 times a minute.
+                tokio::time::sleep(Duration::from_millis(if asked < 30 { 50 } else { 1_100 }))
+                    .await;
             }
             answers.push(answer);
         }

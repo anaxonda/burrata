@@ -2289,3 +2289,107 @@ async fn a_guest_hears_no_host_loudness_for_a_server_song() {
     upstream.abort();
     daemon.shutdown().await;
 }
+
+/// A video site: one long answer breaks off after 100 KB, the second piece once in its middle.
+async fn cutting_site(object: Arc<Vec<u8>>) -> (String, Arc<std::sync::Mutex<Vec<String>>>) {
+    use axum::extract::State as S;
+    type Site = (Arc<Vec<u8>>, Arc<std::sync::Mutex<Vec<String>>>);
+    async fn answer(S((object, asked)): S<Site>, headers: HeaderMap) -> Response<Body> {
+        let range = headers.get(header::RANGE).map(|v| v.to_str().unwrap());
+        asked
+            .lock()
+            .unwrap()
+            .push(range.unwrap_or("whole").to_owned());
+        let calls = asked.lock().unwrap().len();
+        let (status, from, to) = match parse_range(range, object.len() as u64) {
+            ByteRange::Part(from, to) => (206, from as usize, to as usize),
+            _ => (200, 0, object.len() - 1),
+        };
+        let part = object[from..=to].to_vec();
+        let keep = match part.len() {
+            len if len > 1024 * 1024 => 100_000,
+            len if calls == 2 => len / 2,
+            len => len,
+        };
+        let sent = vec![
+            Ok(bytes::Bytes::from(part[..keep].to_vec())),
+            Err(std::io::Error::other("cut")),
+        ];
+        let sent = sent.into_iter().take(if keep < part.len() { 2 } else { 1 });
+        Response::builder()
+            .status(status)
+            .header(header::CONTENT_LENGTH, part.len())
+            .header(
+                header::CONTENT_RANGE,
+                format!("bytes {from}-{to}/{}", object.len()),
+            )
+            .body(Body::from_stream(futures_util::stream::iter(sent)))
+            .unwrap()
+    }
+    let asked = Arc::new(std::sync::Mutex::new(vec![]));
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}/song", listener.local_addr().unwrap());
+    let app = axum::Router::new()
+        .route("/song", axum::routing::get(answer))
+        .with_state((object, asked.clone()));
+    tokio::spawn(async move { axum::serve(listener, app).await });
+    (url, asked)
+}
+
+#[tokio::test]
+async fn a_browser_gets_the_whole_song_from_a_site_that_cuts_long_answers() {
+    let object = Arc::new((0..2_600_000u32).map(|n| (n / 7) as u8).collect::<Vec<_>>());
+    let last = object.len() - 1;
+    // Safari's last request has no range; others ask to the end, or for a long part.
+    for (range, status, from) in [
+        (None, 200, 0),
+        (Some("bytes=0-".to_owned()), 206, 0),
+        (Some(format!("bytes=700000-{last}")), 206, 700_000),
+    ] {
+        let (url, asked) = cutting_site(object.clone()).await;
+        let remote = Remote::Web {
+            policy: crate::net_policy::NetPolicy::default().for_station(&url),
+            url,
+            headers: vec![],
+            radio: false,
+            hls: false,
+        };
+        // One long request, as before, does not get the song.
+        let long = remote.get(None).await.unwrap().bytes().await;
+        assert!(long.is_err(), "the site must cut long answers");
+        asked.lock().unwrap().clear();
+        let mut headers = HeaderMap::new();
+        if let Some(range) = &range {
+            headers.insert(header::RANGE, range.parse().unwrap());
+        }
+        let response = serve_direct(
+            &plan(remote),
+            Container::WebmOpus,
+            &headers,
+            false,
+            meta(0.),
+        )
+        .await;
+        assert_eq!(response.status(), status, "{range:?}");
+        assert_eq!(
+            response.headers()[header::CONTENT_LENGTH],
+            (object.len() - from).to_string().as_str()
+        );
+        let content_range = response.headers().get(header::CONTENT_RANGE).cloned();
+        assert_eq!(
+            content_range.map(|v| v.to_str().unwrap().to_owned()),
+            range
+                .is_some()
+                .then(|| format!("bytes {from}-{last}/{}", object.len()))
+        );
+        let body = axum::body::to_bytes(response.into_body(), usize::MAX)
+            .await
+            .unwrap_or_else(|error| panic!("{range:?}: {error}, asked {asked:?}"));
+        assert!(
+            body[..] == object[from..],
+            "{range:?}: {} bytes",
+            body.len()
+        );
+        assert!(!asked.lock().unwrap().contains(&"whole".to_owned()));
+    }
+}

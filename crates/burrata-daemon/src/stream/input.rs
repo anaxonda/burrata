@@ -207,6 +207,45 @@ impl Remote {
         }
     }
 
+    /// What a browser gets that plays the object as it is.
+    pub(super) async fn direct(&self, asked: Option<&str>) -> Result<Direct, ()> {
+        let finite = matches!(
+            self,
+            Self::Web {
+                radio: false,
+                hls: false,
+                ..
+            }
+        );
+        let wanted = match asked {
+            None => Some((0, u64::MAX)),
+            Some(asked) => plain_range(asked),
+        };
+        let Some((from, to)) = wanted.filter(|(from, to)| finite && to - from >= PIECE) else {
+            return self.get(asked).await.map(Direct::Whole);
+        };
+        let first = self.get(Some(&piece(from))).await?;
+        if first.status() == StatusCode::PARTIAL_CONTENT {
+            if let Ok((start, _, total)) = bounds(&first) {
+                if start == from {
+                    return Ok(Direct::Pieces(Span {
+                        source: self.clone(),
+                        identity: Identity::of(&first, Some(total)),
+                        first: Some(first),
+                        from,
+                        to: to.min(total - 1),
+                        total,
+                        partial: asked.is_some(),
+                    }));
+                }
+            }
+        } else if first.status() == StatusCode::OK {
+            // No ranges here: this is the whole object, whatever was asked.
+            return Ok(Direct::Whole(first));
+        }
+        self.get(asked).await.map(Direct::Whole)
+    }
+
     /// The whole finite object in a temporary file, for an analysis that must
     /// not wait for the pace at which a browser reads its copy.
     pub(super) async fn spool(&self, limit: &SpoolLimit) -> Option<Spooled> {
@@ -427,9 +466,114 @@ pub(super) fn mp4_index_not_first(head: &[u8]) -> bool {
 }
 
 /// The `Range` of the piece that starts at `from`.
+const PIECE: u64 = 1024 * 1024;
+
 fn piece(from: u64) -> String {
-    const PIECE: u64 = 1024 * 1024;
     format!("bytes={from}-{}", from + PIECE - 1)
+}
+
+/// Part of a finite object for a browser, read from the source in pieces. Video sites send one long answer at a crawl
+/// and cut it off after a while, and Safari asks for a whole file without a range.
+pub(super) struct Span {
+    source: Remote,
+    identity: Identity,
+    first: Option<Response>,
+    from: u64,
+    /// Last byte to deliver.
+    to: u64,
+    total: u64,
+    partial: bool,
+}
+
+pub(super) enum Direct {
+    Pieces(Span),
+    /// The answer of a source that is passed on as it is.
+    Whole(Response),
+}
+
+/// First and last byte of one plain range; `None` for anything else.
+fn plain_range(asked: &str) -> Option<(u64, u64)> {
+    let (from, to) = asked.trim().strip_prefix("bytes=")?.split_once('-')?;
+    let from = from.trim().parse().ok()?;
+    let to = match to.trim() {
+        "" => u64::MAX,
+        to => to.parse().ok()?,
+    };
+    (from <= to).then_some((from, to))
+}
+
+impl Span {
+    pub(super) fn status(&self) -> StatusCode {
+        if self.partial {
+            StatusCode::PARTIAL_CONTENT
+        } else {
+            StatusCode::OK
+        }
+    }
+
+    pub(super) fn length(&self) -> u64 {
+        self.to - self.from + 1
+    }
+
+    pub(super) fn content_range(&self) -> Option<String> {
+        self.partial
+            .then(|| format!("bytes {}-{}/{}", self.from, self.to, self.total))
+    }
+
+    async fn open(&self, at: u64) -> Result<Response, ()> {
+        let range = format!("bytes={at}-{}", self.to.min(at + PIECE - 1));
+        let response =
+            tokio::time::timeout(super::FIRST_BYTE_TIMEOUT, self.source.get(Some(&range)))
+                .await
+                .map_err(|_| ())??;
+        if response.status() != StatusCode::PARTIAL_CONTENT {
+            return Err(());
+        }
+        let (first, _, total) = bounds(&response)?;
+        if first != at || Identity::of(&response, Some(total)) != self.identity {
+            return Err(());
+        }
+        Ok(response)
+    }
+
+    pub(super) fn stream(
+        mut self,
+    ) -> impl futures_util::Stream<Item = Result<bytes::Bytes, std::io::Error>> {
+        /// Failures in a row without a new byte.
+        const TRIES: u32 = 3;
+        let first = self.first.take();
+        let state = (self.from, first, 0u32, self);
+        futures_util::stream::unfold(Some(state), |state| async move {
+            let (mut at, mut current, mut failures, span) = state?;
+            loop {
+                if at > span.to {
+                    return None;
+                }
+                let response = match current.take() {
+                    Some(response) => Ok(response),
+                    None => span.open(at).await,
+                };
+                if let Ok(mut response) = response {
+                    if let Ok(Some(mut bytes)) = chunk(&mut response).await {
+                        let room = span.to - at + 1;
+                        if bytes.len() as u64 > room {
+                            bytes.truncate(room as usize);
+                        }
+                        at += bytes.len() as u64;
+                        return Some((Ok(bytes), Some((at, Some(response), 0, span))));
+                    }
+                }
+                // The end of a piece, or a connection that broke: go on at the byte reached.
+                if failures > 0 {
+                    if failures >= TRIES {
+                        return Some((Err(std::io::Error::other("upstream read failed")), None));
+                    }
+                    tokio::time::sleep(Duration::from_millis(250 << failures)).await;
+                }
+                failures += 1;
+            }
+        })
+    }
 }
 
 async fn chunk(response: &mut Response) -> Result<Option<bytes::Bytes>, ()> {
