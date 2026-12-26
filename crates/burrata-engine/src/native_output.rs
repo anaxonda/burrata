@@ -5035,25 +5035,36 @@ fn prepare_ffmpeg_fallback_diagnostics(
     diagnostics.bytes_received = 0;
 }
 
-/// The same check for FFmpeg, once its first samples are there. It describes its input before that, but another
-/// thread reads the description.
+/// How long the first samples of a guarded playback wait for FFmpeg's description of its input.
+const FFMPEG_FORMAT_WAIT: Duration = Duration::from_secs(3);
+
+/// The same check for FFmpeg, once its first samples are there and before any goes out. FFmpeg describes its input
+/// before it writes samples, but another thread reads the description. If none comes, because that thread `ended`
+/// without one or the wait is over, the song plays: only a format known to be lossy is refused.
 fn refused_ffmpeg_format(
     session: &DecoderSession,
     diagnostics_out: Option<&Arc<std::sync::Mutex<Option<DecoderDiagnostics>>>>,
     cancelled: &AtomicBool,
+    ended: impl Fn() -> bool,
 ) -> Option<String> {
     if !session.lossless_only.load(Ordering::Acquire) {
         return None;
     }
     let diagnostics_out = diagnostics_out?;
-    let deadline = Instant::now() + Duration::from_millis(500);
+    let deadline = Instant::now() + FFMPEG_FORMAT_WAIT;
     loop {
+        // Read before the description, so one that came last is still seen.
+        let ended = ended();
         let opened = diagnostics_out
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .as_ref()
             .and_then(|diagnostics| diagnostics.opened.clone());
-        if opened.is_some() || cancelled.load(Ordering::Relaxed) || Instant::now() >= deadline {
+        if opened.is_some()
+            || ended
+            || cancelled.load(Ordering::Relaxed)
+            || Instant::now() >= deadline
+        {
             return session.refused_format(opened.as_ref());
         }
         thread::sleep(Duration::from_millis(5));
@@ -5330,7 +5341,12 @@ fn decode_ffmpeg_with_diagnostics(
         };
         if !std::mem::replace(&mut format_checked, true) {
             if let Some(refusal) =
-                refused_ffmpeg_format(session, diagnostics_out.as_ref(), &cancelled)
+                refused_ffmpeg_format(session, diagnostics_out.as_ref(), &cancelled, || {
+                    _reap
+                        .stderr
+                        .as_ref()
+                        .is_none_or(|reader| reader.is_finished())
+                })
             {
                 if let Ok(mut child) = child.lock() {
                     let _ = child.kill();

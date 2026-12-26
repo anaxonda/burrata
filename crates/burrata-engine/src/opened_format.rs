@@ -48,12 +48,37 @@ impl OpenedFormat {
     pub fn lossless(&self) -> bool {
         is_lossless(&self.codec)
     }
-    /// Certainly lossy; an unknown codec is not.
+    /// Certainly lossy, by the names the parsers here and FFmpeg use. An unknown codec is not, nor is one
+    /// with a lossless variant under the same name (DTS).
     pub(crate) fn lossy(&self) -> bool {
         matches!(
             CodecFamily::from_codec(&self.codec),
             CodecFamily::Opus | CodecFamily::Vorbis | CodecFamily::Aac | CodecFamily::Mp3
-        ) || matches!(self.codec.as_str(), "ac3" | "eac3")
+        ) || matches!(
+            self.codec.as_str(),
+            "mp1"
+                | "mp2"
+                | "aac_latm"
+                | "ac3"
+                | "eac3"
+                | "ac4"
+                | "adpcm"
+                | "alaw"
+                | "mulaw"
+                | "wmav1"
+                | "wmav2"
+                | "wmapro"
+                | "wmavoice"
+                | "musepack7"
+                | "musepack8"
+                | "speex"
+                | "atrac1"
+                | "atrac3"
+                | "atrac3p"
+                | "amr_nb"
+                | "amr_wb"
+                | "cook"
+        )
     }
 }
 
