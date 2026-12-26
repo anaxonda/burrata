@@ -1196,7 +1196,9 @@ async fn gated_call(
 
 const GUEST_DOWNLOAD_TRACKS: usize = 100;
 const GUEST_DOWNLOADS_RUNNING: usize = 2;
-/// The operations each guest started, to hold it to a few running at once.
+/// Unfinished guest downloads in all, however many guests or rejoins there are.
+const GUEST_DOWNLOADS_TOTAL: usize = 10;
+/// The unfinished operations each guest started.
 static GUEST_DOWNLOADS: std::sync::LazyLock<
     std::sync::Mutex<std::collections::HashMap<String, Vec<String>>>,
 > = std::sync::LazyLock::new(Default::default);
@@ -1248,20 +1250,18 @@ async fn check_guest_download(
         }
     }
     let gate = GUEST_DOWNLOAD_GATE.lock().await;
-    let started = GUEST_DOWNLOADS
-        .lock()
-        .ok()
-        .and_then(|map| map.get(&device.id).cloned())
-        .unwrap_or_default();
-    let running = started
-        .iter()
-        .filter(|id| {
-            ctx.downloads.status(ctx, id).is_ok_and(|status| {
-                matches!(status["state"].as_str(), Some("matching" | "downloading"))
-            })
-        })
-        .count();
-    if running >= GUEST_DOWNLOADS_RUNNING {
+    let (own, total) = GUEST_DOWNLOADS.lock().map_or((0, 0), |mut map| {
+        // Waiting for a source is unfinished too; finished and cancelled ones are forgotten.
+        map.retain(|_, started| {
+            started.retain(|id| ctx.downloads.is_unfinished(ctx, id));
+            !started.is_empty()
+        });
+        (
+            map.get(&device.id).map_or(0, Vec::len),
+            map.values().map(Vec::len).sum::<usize>(),
+        )
+    });
+    if own >= GUEST_DOWNLOADS_RUNNING || total >= GUEST_DOWNLOADS_TOTAL {
         return Err(CommandError::new(
             ErrorCode::Busy,
             "Wait for your earlier downloads to finish",

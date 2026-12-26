@@ -1312,6 +1312,14 @@ impl DownloadService {
         Ok(status_full(ctx, &op))
     }
 
+    /// Whether the operation still has work to do, waiting for a source included.
+    pub fn is_unfinished(&self, ctx: &ServiceCtx, id: &str) -> bool {
+        self.find(id).is_some_and(|op| {
+            reconcile(ctx, &op);
+            unfinished(&op)
+        })
+    }
+
     pub fn linked_operations(&self, ctx: &ServiceCtx) -> Vec<Value> {
         let ops: Vec<_> = self
             .operations
