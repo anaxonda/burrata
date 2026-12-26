@@ -1339,14 +1339,14 @@ async fn position_saves_name_the_stored_queue_and_old_sessions_are_still_read() 
         "local:o"
     );
 
-    let update = |name: &str, position: f64| json!({"deviceId":"dev-a","session":{"queueRef":name,"index":1,"position":position}});
+    let update = |name: &str, position: f64| json!({"deviceId":"dev-a","session":{"queueRef":name,"index":1,"position":position,"volume":1}});
     let (_, unknown) = w.call(&owner, "session_save", update("q1", 1.0)).await;
     assert_eq!(unknown["structuredContent"]["result"]["needQueue"], true);
     let (_, saved) = w
         .call(
             &owner,
             "session_save",
-            json!({"deviceId":"dev-a","session":{"queue":queue,"queueRef":"q1","index":0,"position":0.0,"volume":1}}),
+            json!({"deviceId":"dev-a","session":{"queue":queue,"queueRef":"q1","index":0,"position":0.0,"volume":1,"gone":true}}),
         )
         .await;
     assert_eq!(
@@ -1366,6 +1366,7 @@ async fn position_saves_name_the_stored_queue_and_old_sessions_are_still_read() 
     assert_eq!(session["position"], 42.0);
     assert_eq!(session["volume"], 1);
     assert_eq!(session["queue"].as_array().unwrap().len(), 400);
+    assert!(session["gone"].is_null(), "a left-out field stays");
     // What a position save rewrites holds no queue, and the old record is untouched.
     let index = store
         .get_json_preference("clientSessions.v2")

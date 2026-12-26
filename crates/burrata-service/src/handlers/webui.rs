@@ -165,10 +165,9 @@ async fn update_session(
     }) else {
         return Ok(json!({"deviceId": device_id, "needQueue": true}));
     };
-    let mut session = sessions.remove(at)["session"].take();
-    if let (Some(stored), Value::Object(fields)) = (session.as_object_mut(), update) {
-        stored.extend(fields.into_iter().filter(|(name, _)| name != "queue"));
-    }
+    // The save carries everything but the queue: a field it leaves out is gone, as in a full save.
+    sessions.remove(at);
+    let session = update;
     if session.to_string().len() > MAX_SESSION_BYTES {
         return Err(CommandError::invalid_argument("session is too large"));
     }
