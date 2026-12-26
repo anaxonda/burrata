@@ -53,6 +53,13 @@ describe("guest library gate", () => {
     expect(["matching", "search", "playlists"].map(level => at(level as GuestSwitches["spotify"], "search_remote_playlists"))).toEqual([true, false, false]);
     expect(refusedLocally("browse_subsonic", {}, jellyfinOnly)).toBe(true);
     expect(refusedLocally("get_subsonic_track_artwork", {}, jellyfinOnly)).toBe(true);
+    // A cover follows a song in a shared playlist or in saved music; browsing that server does not.
+    const off = { ...jellyfinOnly.libraryAccess!, jellyfin: false };
+    for (const access of [{ ...off, playlists: { mode: "selected" as const, playlists: ["c1"] } }, { ...off, savedLibrary: true }]) {
+      const perms = { ...jellyfinOnly, libraryAccess: access };
+      expect(refusedLocally("get_jellyfin_track_artwork", {}, perms)).toBe(false);
+      expect(refusedLocally("browse_jellyfin", {}, perms)).toBe(true);
+    }
   });
 
   it("asks for beats only with the host's Beats and visualizations switch", () => {
