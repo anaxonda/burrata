@@ -427,6 +427,8 @@ pub fn decide(seed: &CatalogEvidence, candidates: &[&CatalogEvidence], rule: Rul
 
 #[cfg(test)]
 mod eval;
+#[cfg(test)]
+mod eval_real;
 
 #[cfg(test)]
 mod ordinal_tests {
