@@ -29,3 +29,19 @@ it("opens the same menu from the ⋯ button and from right click, and marks acti
   row.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true, clientX: 5, clientY: 6 }));
   expect(onmenu).toHaveBeenLastCalledWith({ x: 5, y: 6, rect: null });
 });
+
+it("gives a lone right-to-left name its own direction, and isolates each of several", () => {
+  const subtitle = (value: string) => {
+    const target = document.body.appendChild(document.createElement("div"));
+    const row = mount(ListRow, { target, props: { title: "Song", subtitle: value } });
+    flushSync();
+    const node = target.querySelector<HTMLElement>(".phone-row-subtext")!;
+    const out = { dir: node.getAttribute("dir"), isolated: [...node.querySelectorAll("bdi")].map(part => part.textContent), text: node.textContent };
+    unmount(row);
+    target.remove();
+    return out;
+  };
+  // dir="auto" skips text inside <bdi>, so a single name must be the line's own text.
+  expect(subtitle("فيروز")).toEqual({ dir: "auto", isolated: [], text: "فيروز" });
+  expect(subtitle("فيروز · 3 albums")).toEqual({ dir: "ltr", isolated: ["فيروز", "3 albums"], text: "فيروز · 3 albums" });
+});
