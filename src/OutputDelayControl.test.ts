@@ -72,3 +72,15 @@ it("confirms a tapped result with its steadiness", async () => {
   await tick();
   expect(target.querySelector(".od-confirm")?.textContent).toContain("Tapped +1.84 s (taps within ±12 ms)");
 });
+
+it("explains every action with an info button", async () => {
+  const target = render({ record, onTapBeat: () => {} });
+  await tick();
+  const rows = [...target.querySelectorAll<HTMLElement>(".od-action")];
+  expect(rows.map((row) => row.querySelector("button")!.textContent)).toEqual(["Measure exactly", "Measure with the music", "Tap to the beat", "Tap to clicks", "Reset"]);
+  for (const row of rows) {
+    expect(row.querySelector("summary")!.getAttribute("aria-label")).toBe(`About ${row.querySelector("button")!.textContent}`);
+    expect(row.querySelector(".info-content")!.textContent!.length).toBeGreaterThan(40);
+  }
+  expect(rows[2].textContent).toContain("does not change the speaker's delay");
+});

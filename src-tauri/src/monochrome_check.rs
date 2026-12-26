@@ -23,8 +23,14 @@ const CAPTURE_SCRIPT: &str = r#"
   if (window.top !== window || window.__burrataCheck) return;
   window.__burrataCheck = true;
   var sent = "";
+  var refused = false;
   function submit(args) {
-    try { window.__TAURI_INTERNALS__.invoke("submit_monochrome_verification", args); } catch (e) {}
+    // A refused session is offered again: without an answer the window would stay open for good.
+    function failed() { refused = true; setTimeout(function () { sent = ""; }, 5000); }
+    try {
+      window.__TAURI_INTERNALS__.invoke("submit_monochrome_verification", args)
+        .then(function () { refused = false; }, failed);
+    } catch (e) { failed(); }
   }
   // The site creates its own playback session (POST /session after its quick
   // check) and keeps it in localStorage; report that same value once.
@@ -67,7 +73,8 @@ const CAPTURE_SCRIPT: &str = r#"
       document.querySelectorAll("div").forEach(function (d) {
         if (!shown && d.children.length === 0 && d.textContent === "Quick check before playback" && d.parentElement && !d.parentElement.hidden) shown = true;
       });
-      bar.textContent = shown ? "Burrata: tick the check box. This window closes when it is done." : idle;
+      bar.textContent = shown ? "Burrata: tick the check box. This window closes when it is done."
+        : refused ? "Burrata could not use this session yet and keeps trying. You can close this window." : idle;
     }, 500);
   });
 })();

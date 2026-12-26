@@ -5,6 +5,7 @@
    */
   import type { Snippet } from "svelte";
   import { modalDialog } from "./lib/modal-dialog";
+  import { keepFromLabel } from "./lib/keep-from-label";
   let { label, title, subtitle = "", onClose, onBack, closeLabel = "Cancel", onClear, closeX = false, footer = true, expandable = false, children }: {
     label: string; title: string; subtitle?: string; onClose: () => void; onBack?: () => void; closeLabel?: string; onClear?: () => void; /** Also show a x in the header (menus). */ closeX?: boolean; /** Hide the bottom Cancel/Clear bar (the sheet then has only the header x). */ footer?: boolean; /** Opens at half height; the handle can be dragged or tapped to grow it. */ expandable?: boolean; children: Snippet;
   } = $props();
@@ -21,7 +22,7 @@
 </script>
 
 <dialog class="phone-actions phone-sheet" aria-label={label} class:expandable class:tall use:modalDialog={{ onCancel: onClose, noAutofocus: true }}
-  onclick={event => { if (event.target === event.currentTarget) onClose(); }}>
+  onclick={event => { keepFromLabel(event.currentTarget, event); if (event.target === event.currentTarget) onClose(); }}>
   {#if expandable}<button type="button" class="sheet-handle" aria-label={tall ? "Show less" : "Show more"} aria-expanded={tall} onpointerdown={dragStart} onpointerup={dragEnd} onkeydown={event => { if (event.key === "Enter" || event.key === " ") { event.preventDefault(); tall = !tall; } }}></button>{/if}
   <header class="phone-sheet-title">
     {#if onBack}<button type="button" class="sheet-back" aria-label="Back" onclick={onBack}>←</button>{/if}

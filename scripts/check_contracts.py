@@ -59,6 +59,9 @@ class Contracts(unittest.TestCase):
         self.assertEqual(capability['windows'],['main'])
         # The Monochrome check window is the only remote-capable window, and it may hand back one proof command and nothing else.
         caps={f.name:json.loads(f.read_text(encoding='utf-8')) for f in (ROOT/'src-tauri/capabilities').glob('*.json')}
+        # Tauri ignores a capability file that the config does not name; every command of its window is then refused.
+        enabled=json.loads((ROOT/'src-tauri/tauri.conf.json').read_text(encoding='utf-8'))['app']['security']['capabilities']
+        self.assertEqual(sorted(enabled),sorted(c['identifier'] for c in caps.values()))
         holders=[name for name,c in caps.items() if 'allow-submit-monochrome-verification' in c['permissions']]
         self.assertEqual(holders,['monochrome-check.json'])
         self.assertNotIn('allow-submit-monochrome-verification',capability['permissions'])

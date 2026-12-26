@@ -34,7 +34,7 @@
   import HeartIcon from "./HeartIcon.svelte";
   import ListHeader from "./ListHeader.svelte";
   import LibrarySourcePicker from "./LibrarySourcePicker.svelte";
-  import { dismissDetails } from "./lib/dismiss";
+  import { closeOnChoice, dismissDetails } from "./lib/dismiss";
   import { createArtistSuggestionSearch, type ArtistSuggestionSource, type FederatedArtistSuggestion } from "./lib/federated-artist-suggestions";
   import { identityProviders, type ArtistCorroboration, type ArtistCorroborationSeed } from "./lib/artist-corroboration";
   import { ProviderReadCancellation } from "./lib/provider-read-cancellation";
@@ -296,7 +296,6 @@ import { ObservedWaveformCache, prepareObservedWaveformBinding, type PreparedObs
   import DownloadWhereSource from "./DownloadWhereSource.svelte";
   import LinkedMatchPicker from "./LinkedMatchPicker.svelte";
   import DevicesAndSharing from "./DevicesAndSharing.svelte";
-  import InstallApp from "./InstallApp.svelte";
   import { inAndroidApp } from "./lib/android-app";
   import { handleSideButton } from "./lib/side-buttons";
   import { takeBootAddress } from "./lib/boot-address";
@@ -12867,7 +12866,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
         {@render collectionTopPlay()}
         {#if busy}<span class="busy">Working…</span>{/if}
         {#if view === "library" && !phone && (hostTools || guestCanStartParty || webFullscreen.kind !== "none")}
-          <details use:dismissDetails class="library-tools header-library-tools"><summary class="dropdown-trigger" aria-label="Page options" title="Page options">Page options</summary><div class="dropdown-menu">{#if webFullscreen.kind !== "none"}<button class="dropdown-option" onclick={runWebFullscreen}>{documentFullscreen ? "Exit full screen" : "Full screen"}</button>{/if}{#if hostTools}<button class="dropdown-option" onclick={openPlaylistImport}>Import charts or playlists</button>{/if}{@render startPartyEntry("dropdown-option")}
+          <details use:dismissDetails class="library-tools header-library-tools"><summary class="dropdown-trigger" aria-label="Page options" title="Page options">Page options</summary><div class="dropdown-menu" use:closeOnChoice>{#if webFullscreen.kind !== "none"}<button class="dropdown-option" onclick={runWebFullscreen}>{documentFullscreen ? "Exit full screen" : "Full screen"}</button>{/if}{#if hostTools}<button class="dropdown-option" onclick={openPlaylistImport}>Import charts or playlists</button>{/if}{@render startPartyEntry("dropdown-option")}
             {#if hostTools}
             {#if settings.playlistMirroringEnabled === false}
               <button onclick={() => { settingsCategory = "library"; settingsHome = false; void navigate("settings"); }}>M3U mirroring is off · Settings</button>
@@ -13509,7 +13508,6 @@ import { radioMarking } from "./lib/radio-marking.svelte";
         <ToolSetup {settings} {dependencies} onChange={(value)=>(settings=value)} onCheck={()=>void refreshToolDependencies()} onSave={()=>void saveSettingsFields(["ytDlpPath","ffmpegPath","ffprobePath","jsRuntimePath"],"Tool paths saved.")} checking={busy>0} />
         {/if}
         {#if connectionsVisited}<div class="settings-connections" hidden={settingsCategory !== "connections"}>
-          {#if capabilities().web}<InstallApp />{/if}
           {#if capabilities().tauri || inAndroidApp() || (capabilities().web && !capabilities().guest)}
             <SettingsDisclosure headingId="devices-sharing-title" title="Devices & Sharing" bind:open={sharingSettingsOpen}>
               <DevicesAndSharing active={!kioskOpen && settingsCategory === "connections" && sharingSettingsOpen} />

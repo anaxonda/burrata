@@ -4,7 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 const layers: Array<() => void> = [];
 const released = vi.fn();
 vi.mock("./back-stack", () => ({ pushLayer: (close: () => void) => { layers.push(close); return released; } }));
-import { dismissable, dismissDetails, dismissWhile } from "./dismiss";
+import { closeOnChoice, dismissable, dismissDetails, dismissWhile } from "./dismiss";
 
 let cleanup: (() => void) | undefined;
 beforeEach(() => { layers.length = 0; released.mockClear(); });
@@ -106,5 +106,19 @@ describe("every menu, popover and dropdown in the UI uses the shared dismiss hel
     for (const name of ["NoteMark.svelte", "InfoPopover.svelte", "StationInfo.svelte", "DevicesAndSharing.svelte"]) {
       expect(files.find(([n]) => n === name)![1], name).toMatch(/dismissable\(|dismissDetails|dismissWhile/);
     }
+  });
+});
+
+describe("closeOnChoice", () => {
+  it("closes the menu when an entry is chosen, and only then", () => {
+    document.body.innerHTML = `<details open><summary>Menu</summary><div><p>Heading</p><button><span>Entry</span></button></div></details>`;
+    const details = document.querySelector("details")!;
+    const action = closeOnChoice(document.querySelector("div")!);
+    document.querySelector("p")!.click();
+    expect(details.open).toBe(true);
+    document.querySelector("span")!.click();
+    expect(details.open).toBe(false);
+    expect(document.activeElement).toBe(document.querySelector("summary"));
+    action.destroy();
   });
 });
