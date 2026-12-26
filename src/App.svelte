@@ -3992,7 +3992,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
       if (capabilities().browserAudio && command.fromView) signal = turn.signal;
       // Only the chosen song is waited for. The engine looks up the later ones itself when it prepares them.
       const dropped = new Promise<null>(done => turn.signal.addEventListener("abort", () => done(null), { once: true }));
-      const tracks = await Promise.race([withCatalogRadioSongs(command.tracks, command.index, false), dropped]);
+      const tracks = await Promise.race([withCatalogRadioSongs(command.tracks, command.index, false, turn.signal), dropped]);
       if (!tracks || intent !== playbackIntent) return false;
       command = { ...command, tracks };
     } else if (command.action === "queue" && command.mode !== "replace" && Array.isArray(command.tracks)) {
