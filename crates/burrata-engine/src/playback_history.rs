@@ -1635,6 +1635,93 @@ mod tests {
         assert_eq!(keys(&plays), ["damaged", "good"]);
     }
 
+    type SyncedProfile = (Store, Arc<PlaybackHistory>);
+
+    fn synced_profile(directory: &Path, name: &str) -> SyncedProfile {
+        let store = crate::open_test_store(&directory.join(format!("{name}.sqlite"))).unwrap();
+        let history = Arc::new(
+            PlaybackHistory::open(&directory.join(format!("{name}-history.sqlite"))).unwrap(),
+        );
+        store
+            .register_sync_domain(Arc::new(HistorySync(history.clone())))
+            .unwrap();
+        (store, history)
+    }
+
+    fn push(from: &Store, to: &Store) {
+        use burrata_store::storage::device_sync::CATEGORY_HISTORY;
+        let categories = [CATEGORY_HISTORY.to_string()];
+        from.sync_collect().unwrap();
+        let (ops, _) = from
+            .sync_ops_for(&to.sync_vv().unwrap(), &categories, 100)
+            .unwrap();
+        to.sync_apply(&ops, &categories).unwrap();
+    }
+
+    #[test]
+    fn maintenance_keeps_the_mark_of_a_deletion_for_late_peers() {
+        use burrata_store::storage::device_sync::{CATEGORY_HISTORY, KIND_HISTORY};
+        let directory = tempdir().unwrap();
+        let categories = [CATEGORY_HISTORY.to_string()];
+        let (a, a_plays) = synced_profile(directory.path(), "a");
+        let (b, b_plays) = synced_profile(directory.path(), "b");
+        let (c, c_plays) = synced_profile(directory.path(), "c");
+        a_plays.record("play", "catalog", &track(), None).unwrap();
+        push(&a, &b);
+        push(&a, &c);
+        a.sync_peer_activate("b", "B", &categories, "initiator")
+            .unwrap();
+        a_plays.remove_entry("play").unwrap();
+        a.sync_collect().unwrap();
+        // Playback details an older build left in a deletion are still removed.
+        a.lock_connection()
+            .unwrap()
+            .execute(
+                "INSERT INTO sync_records(kind,key,hlc,origin,deleted,fp,payload) VALUES(?1,'old','0','peer',1,'','{\"track\":\"private\"}')",
+                [KIND_HISTORY],
+            )
+            .unwrap();
+        let payload = |store: &Store, key: &str| -> String {
+            store
+                .lock_connection()
+                .unwrap()
+                .query_row(
+                    "SELECT payload FROM sync_records WHERE kind=?1 AND key=?2",
+                    params![KIND_HISTORY, key],
+                    |row| row.get(0),
+                )
+                .unwrap()
+        };
+        let mark = burrata_store::storage::device_sync::explicit_deletion().to_string();
+        // B is offline while maintenance scrubs, and the app restarts.
+        a.sync_set_meta("history-scrub-day", "").unwrap();
+        a.sync_compact().unwrap();
+        assert_eq!(payload(&a, "old"), "null");
+        assert_eq!(payload(&a, "play"), mark);
+        drop(a);
+        let (a, _a_plays) = synced_profile(directory.path(), "a");
+        push(&a, &b);
+        assert_eq!(b_plays.count().unwrap(), 0);
+        // Compacted after 30 days, then a device with an old copy is linked.
+        a.sync_peer_progress("b", Some(&b.sync_vv().unwrap()), 0, None)
+            .unwrap();
+        assert!(a.sync_compact_at(i64::MAX).unwrap() >= 1);
+        assert_eq!(payload(&a, "play"), mark);
+        drop(a);
+        let (a, a_plays) = synced_profile(directory.path(), "a");
+        a.sync_peer_activate("c", "C", &categories, "responder")
+            .unwrap();
+        for _ in 0..3 {
+            push(&a, &c);
+            push(&c, &a);
+            push(&a, &b);
+            push(&b, &a);
+        }
+        for plays in [&a_plays, &b_plays, &c_plays] {
+            assert_eq!(plays.count().unwrap(), 0);
+        }
+    }
+
     #[test]
     fn restore_freeze_rejects_history_writes_and_thaws_on_abort() {
         let directory = tempdir().unwrap();

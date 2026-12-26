@@ -471,7 +471,8 @@ pub(super) fn initialize(conn: &Connection) -> Result<()> {
 
 // Older replicas kept playback details until every peer acknowledged the
 // deletion. Drain a batch on open and during maintenance, even without peers.
-// Keep clocks, fingerprints and outbox sequence numbers intact.
+// Keep clocks, fingerprints, outbox sequence numbers and the mark of the owner's
+// own deletion intact: a peer that is offline or linked later removes nothing without it.
 fn scrub_history_tombstones(conn: &Connection) -> Result<()> {
     // Bound reads too, using the (kind,key) primary key. Wrap to catch
     // profiles reopened by an older version between maintenance passes.
@@ -495,8 +496,8 @@ fn scrub_history_tombstones(conn: &Connection) -> Result<()> {
     if let Some(end) = end {
         conn.execute(
             "UPDATE sync_records SET payload='null'
-             WHERE kind=?1 AND key>?2 AND key<=?3 AND deleted=1 AND payload<>'null'",
-            params![KIND_HISTORY, after, end],
+             WHERE kind=?1 AND key>?2 AND key<=?3 AND deleted=1 AND payload NOT IN ('null',?4)",
+            params![KIND_HISTORY, after, end, explicit_deletion().to_string()],
         )
         .map_err(err)?;
         meta_set(conn, CURSOR, &end)?;
@@ -2355,9 +2356,16 @@ impl Store {
             if acked && !materialization_pending(&conn, &kind, &key)? {
                 removed += conn
                     .execute(
-                        "UPDATE sync_records SET payload='null',fp='compacted'
+                        "UPDATE sync_records SET fp='compacted',
+                         payload=CASE WHEN kind=?4 AND payload=?5 THEN payload ELSE 'null' END
                          WHERE kind=?1 AND key=?2 AND deleted=1 AND hlc=?3 AND fp<>'compacted'",
-                        params![kind, key, hlc],
+                        params![
+                            kind,
+                            key,
+                            hlc,
+                            KIND_HISTORY,
+                            explicit_deletion().to_string()
+                        ],
                     )
                     .map_err(err)?;
             }
