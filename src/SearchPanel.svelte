@@ -604,6 +604,8 @@
   const enabledOnlineSources = $derived(sources.filter(source => ONLINE_SOURCE_IDS.includes(source.id) && sourceEnabled(source.id)));
   const selectedSource = $derived(searchMode === "library" || sourceChoice === "all" || configuredSourceMode(sourceChoice) ? null : enabledOnlineSources.find(source => source.id === sourceChoice) ?? null);
   const visibleKinds = $derived(guest ? kinds.filter(item => item.id === "tracks") : searchMode === "library" ? kinds.filter(item => item.id === "all" || item.id === "tracks") : selectedSource ? kinds.filter(item => item.id === kind || sourceSupportsKind(selectedSource.id, item.id)) : kinds);
+  // On a phone the result types stand in the results bar, where the text filter is on other pages. A party guest has one type.
+  const phoneTypes = $derived(Boolean(phone && submitted && visibleKinds.length > 1));
   const selectedSourceUnsupportedKinds = $derived(searchMode === "online" && sourceChoice !== "all" && !configuredSourceMode(sourceChoice) && selectedSource
     ? visibleKinds.filter(item => item.id === kind && !sourceSupportsKind(selectedSource.id, item.id))
     : []);
@@ -2298,8 +2300,6 @@
       if (row.track && chapters.length) publishInspectedChapters(row, row.track, candidate);
     } catch { if (request === generation) chaptersByRow = { ...chaptersByRow, [id]: "unavailable" }; }
   }
-  // On a phone the result types stand in the results bar, where the text filter is on other pages. A party guest has one type.
-  const phoneTypes = $derived(Boolean(phone && submitted && visibleKinds.length > 1));
   const coverageNeedsAttention = $derived(displayedSources.some(({ id }) =>
     errors[id] || warnings[id]?.length || cursors[id] || overflowRows[id]?.length || statuses[id]?.endsWith("…")));
 </script>
