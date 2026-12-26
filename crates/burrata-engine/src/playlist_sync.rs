@@ -6118,24 +6118,35 @@ fn replace_mirror_entries(
 }
 
 /// Read the songs of an edited file. `current` are the songs of the playlist as it is: an entry that still names
-/// one of them stays that very song, although the file carries no library id.
+/// one of them stays that very song, although the file carries no library id. An entry that could be more than one
+/// of them is an error, so the edit is left for review instead of dropping the wrong song.
 fn resolve_mirror_edit(
     store: &Store,
     text: &str,
     mirror_root: &Path,
     current: &[Track],
 ) -> Result<(Vec<Track>, usize, Option<ResolvedMirrorSections>)> {
+    let songs = CurrentSongs::new(current);
+    let assets = store.list_assets()?;
+    let local_file = |resource: &str| {
+        let candidate = Path::new(resource);
+        fs::canonicalize(if candidate.is_absolute() {
+            candidate.to_path_buf()
+        } else {
+            mirror_root.join(candidate)
+        })
+        .ok()
+    };
+    let local_track = |file: &Path| {
+        assets
+            .iter()
+            .find(|asset| fs::canonicalize(&asset.path).is_ok_and(|path| path == file))
+            .map(|asset| asset.track.clone())
+    };
     if crate::portable_playlist::is_portable_playlist(text) {
         let parsed = crate::portable_playlist::parse(text)
             .map_err(|error| format!("Invalid portable playlist: {error}"))?;
         validate_mirror_section_tokens(&parsed)?;
-        let assets = store.list_assets()?;
-        let mut by_identity = CurrentSongs::new(current, |track| {
-            crate::portable_playlist::PortableTrack::from_track(track)
-                .to_track()
-                .id
-        });
-        let mut tracks = Vec::with_capacity(parsed.entries.len());
         let sections = ResolvedMirrorSections {
             sections: parsed.sections.clone(),
             entry_sections: parsed
@@ -6144,43 +6155,32 @@ fn resolve_mirror_edit(
                 .map(|entry| entry.section_id.clone())
                 .collect(),
         };
+        let mut picks = Vec::with_capacity(parsed.entries.len());
         for entry in parsed.entries {
-            let matched = entry.resource.as_deref().and_then(|resource| {
-                if resource.contains("://") {
-                    return None;
-                }
-                let candidate = Path::new(resource);
-                let path = if candidate.is_absolute() {
-                    candidate.to_path_buf()
-                } else {
-                    mirror_root.join(candidate)
-                };
-                let canonical = fs::canonicalize(path).ok()?;
-                assets.iter().find_map(|asset| {
-                    (fs::canonicalize(&asset.path).ok().as_ref() == Some(&canonical))
-                        .then(|| asset.track.clone())
-                })
+            let resource = entry.resource.as_deref().unwrap_or_default();
+            let file = (!resource.is_empty() && !resource.contains("://"))
+                .then(|| local_file(resource))
+                .flatten();
+            let link = file
+                .as_deref()
+                .map_or(resource.into(), |file| file.to_string_lossy());
+            let found = songs.find(&entry.track, &link);
+            picks.push(if found.is_empty() {
+                // Placeholder links, URLs, and unmatched paths are inert. Retain their
+                // structured metadata as an unverified entry instead of opening them.
+                Pick::Other(
+                    file.as_deref()
+                        .and_then(local_track)
+                        .unwrap_or_else(|| entry.track.to_track()),
+                )
+            } else {
+                Pick::Current(found)
             });
-            // Placeholder links, URLs, and unmatched paths are inert. Retain their
-            // structured metadata as an unverified entry instead of opening them.
-            tracks.push(matched.unwrap_or_else(|| {
-                let unverified = entry.track.to_track();
-                by_identity.take(&unverified.id).unwrap_or(unverified)
-            }));
         }
-        return Ok((tracks, 0, Some(sections)));
+        return Ok((songs.settle(picks)?, 0, Some(sections)));
     }
-    let assets = store.list_assets()?;
     let library = store.list_tracks("library", None)?;
-    let mut by_line = CurrentSongs::new(current, |track| {
-        render_m3u(std::slice::from_ref(track), "")
-            .lines()
-            .last()
-            .unwrap_or_default()
-            .trim()
-            .to_owned()
-    });
-    let mut tracks = Vec::new();
+    let mut picks = Vec::new();
     let mut unresolved = 0;
     let mut extinf: Option<String> = None;
     for raw in text.lines().map(str::trim) {
@@ -6191,35 +6191,38 @@ fn resolve_mirror_edit(
         if raw.is_empty() || raw.starts_with('#') {
             continue;
         }
-        let candidate = Path::new(raw);
-        let path = if candidate.is_absolute() {
-            candidate.to_path_buf()
-        } else {
-            mirror_root.join(candidate)
-        };
-        let matched = if raw.contains("://") {
-            library.iter().find(|track| {
-                track.source_url == raw
-                    || track
-                        .provenance
-                        .get("candidateUrl")
-                        .and_then(serde_json::Value::as_str)
-                        == Some(raw)
-            })
-        } else {
-            fs::canonicalize(path).ok().and_then(|real| {
-                assets
-                    .iter()
-                    .find(|asset| fs::canonicalize(&asset.path).ok().as_ref() == Some(&real))
-                    .map(|asset| &asset.track)
-            })
-        };
-        if let Some(track) = matched.cloned().or_else(|| by_line.take(raw)) {
-            tracks.push(track);
-            extinf = None;
+        let label = extinf.take();
+        let file = (!raw.contains("://")).then(|| local_file(raw)).flatten();
+        let mut found = file.as_deref().map_or_else(Vec::new, |file| {
+            songs.find_line(&file.to_string_lossy(), label.as_deref())
+        });
+        if found.is_empty() {
+            found = songs.find_line(raw, label.as_deref());
+        }
+        if !found.is_empty() {
+            picks.push(Pick::Current(found));
             continue;
         }
-        let metadata = extinf.take().and_then(|line| {
+        let matched = if raw.contains("://") {
+            library
+                .iter()
+                .find(|track| {
+                    track.source_url == raw
+                        || track
+                            .provenance
+                            .get("candidateUrl")
+                            .and_then(serde_json::Value::as_str)
+                            == Some(raw)
+                })
+                .cloned()
+        } else {
+            file.as_deref().and_then(local_track)
+        };
+        if let Some(track) = matched {
+            picks.push(Pick::Other(track));
+            continue;
+        }
+        let metadata = label.and_then(|line| {
             crate::imports::parse(&format!("#EXTM3U\n{line}\n{raw}\n"), "m3u")
                 .ok()?
                 .into_iter()
@@ -6233,38 +6236,223 @@ fn resolve_mirror_edit(
                 track.provenance["unverifiedPlaylistPath"] = serde_json::json!(raw);
             }
             track.provenance["playlistEntry"] = serde_json::json!(raw);
-            tracks.push(track);
+            picks.push(Pick::Other(track));
         } else {
             unresolved += 1;
         }
-        extinf = None;
     }
-    Ok((tracks, unresolved, None))
+    Ok((songs.settle(picks)?, unresolved, None))
 }
 
-/// The songs a playlist has now, found by what its file says about them.
-struct CurrentSongs(HashMap<String, std::collections::VecDeque<Track>>);
+/// What an entry of an edited file stands for.
+enum Pick {
+    /// One of these songs of the playlist as it is (indexes into [`CurrentSongs::songs`]).
+    Current(Vec<usize>),
+    Other(Track),
+}
+
+struct CurrentSong {
+    track: Track,
+    portable: crate::portable_playlist::PortableTrack,
+    /// The two lines of the plain format.
+    label: String,
+}
+
+/// The distinct songs a playlist has now, found by what its file says about them.
+struct CurrentSongs {
+    songs: Vec<CurrentSong>,
+    /// The playlist's entries in order, as indexes into `songs`.
+    order: Vec<usize>,
+    links: HashMap<String, Vec<usize>>,
+    recordings: HashMap<String, Vec<usize>>,
+    names: HashMap<String, Vec<usize>>,
+}
+
+/// Identifiers that name one recording; album and playlist references do not.
+fn recording_references(
+    track: &crate::portable_playlist::PortableTrack,
+) -> impl Iterator<Item = (&str, &str)> {
+    track
+        .catalog_references
+        .iter()
+        .map(|reference| (reference.namespace.as_str(), reference.id.as_str()))
+        .filter(|(namespace, _)| namespace.ends_with(".track") || namespace.ends_with(".recording"))
+}
+
+fn recording_keys(track: &crate::portable_playlist::PortableTrack) -> Vec<String> {
+    recording_references(track)
+        .map(|(namespace, id)| format!("{namespace}:{id}"))
+        .chain(track.isrc.iter().map(|isrc| format!("isrc:{isrc}")))
+        .collect()
+}
+
+fn names_other_recording(
+    left: &crate::portable_playlist::PortableTrack,
+    right: &crate::portable_playlist::PortableTrack,
+) -> bool {
+    matches!((&left.isrc, &right.isrc), (Some(a), Some(b)) if a != b)
+        || recording_references(left).any(|(namespace, id)| {
+            recording_references(right).any(|(other, value)| other == namespace && value != id)
+        })
+}
 
 impl CurrentSongs {
-    fn new(tracks: &[Track], key: impl Fn(&Track) -> String) -> Self {
-        let mut songs = HashMap::<_, std::collections::VecDeque<_>>::new();
+    fn new(tracks: &[Track]) -> Self {
+        let mut this = Self {
+            songs: Vec::new(),
+            order: Vec::with_capacity(tracks.len()),
+            links: HashMap::new(),
+            recordings: HashMap::new(),
+            names: HashMap::new(),
+        };
+        let mut known = HashMap::new();
         for track in tracks {
-            songs
-                .entry(key(track))
+            if let Some(index) = known.get(track.id.as_str()) {
+                this.order.push(*index);
+                continue;
+            }
+            let index = this.songs.len();
+            known.insert(track.id.as_str(), index);
+            this.order.push(index);
+            let portable = crate::portable_playlist::PortableTrack::from_track(track);
+            let rendered = render_m3u(std::slice::from_ref(track), "");
+            let mut lines = rendered.lines().skip(1).map(str::trim);
+            let label = lines.next().unwrap_or_default().to_owned();
+            let links = [
+                lines.next().map(str::to_owned),
+                Some(track.source_url.clone()),
+                track
+                    .provenance
+                    .get("candidateUrl")
+                    .and_then(serde_json::Value::as_str)
+                    .map(str::to_owned),
+                track
+                    .local_path
+                    .as_deref()
+                    .and_then(|path| fs::canonicalize(path).ok())
+                    .map(|path| path.to_string_lossy().into_owned()),
+            ];
+            for link in links
+                .into_iter()
+                .flatten()
+                .filter(|link| !link.is_empty())
+                .collect::<HashSet<_>>()
+            {
+                this.links.entry(link).or_default().push(index);
+            }
+            for key in recording_keys(&portable) {
+                this.recordings.entry(key).or_default().push(index);
+            }
+            this.names
+                .entry(portable.to_track().id)
                 .or_default()
-                .push_back(track.clone());
+                .push(index);
+            this.songs.push(CurrentSong {
+                track: track.clone(),
+                portable,
+                label,
+            });
         }
-        Self(songs)
+        this
     }
 
-    /// Songs that look alike in the file are handed out in playlist order; the last one also serves copies.
-    fn take(&mut self, key: &str) -> Option<Track> {
-        let songs = self.0.get_mut(key)?;
-        if songs.len() > 1 {
-            songs.pop_front()
-        } else {
-            songs.front().cloned()
+    /// Keep the songs `also` allows, unless it allows none of them.
+    fn narrow(&self, found: &mut Vec<usize>, also: impl Fn(usize) -> bool) {
+        if found.len() > 1 && found.iter().any(|index| also(*index)) {
+            found.retain(|index| also(*index));
         }
+    }
+
+    /// The songs an entry can be: by recording identifiers and its link first, by its names only when neither knows
+    /// it and no identifier says that it is another recording.
+    fn find(&self, entry: &crate::portable_playlist::PortableTrack, link: &str) -> Vec<usize> {
+        let mut found = Vec::new();
+        let none = Vec::new();
+        let keys = recording_keys(entry);
+        for songs in keys
+            .iter()
+            .filter_map(|key| self.recordings.get(key))
+            .chain(self.links.get(link))
+        {
+            if found.is_empty() {
+                found.clone_from(songs);
+            } else {
+                self.narrow(&mut found, |index| songs.contains(&index));
+            }
+        }
+        let names = self.names.get(&entry.to_track().id).unwrap_or(&none);
+        if found.is_empty() {
+            found = names
+                .iter()
+                .copied()
+                .filter(|index| !names_other_recording(entry, &self.songs[*index].portable))
+                .collect();
+        } else {
+            self.narrow(&mut found, |index| names.contains(&index));
+        }
+        self.narrow(&mut found, |index| {
+            let song = &self.songs[index].portable;
+            song.album == entry.album
+                && song.album_artist == entry.album_artist
+                && song.duration_seconds == entry.duration_seconds
+        });
+        found
+    }
+
+    /// The songs a line of the plain format can be.
+    fn find_line(&self, line: &str, label: Option<&str>) -> Vec<usize> {
+        let mut found = self.links.get(line).cloned().unwrap_or_default();
+        self.narrow(&mut found, |index| {
+            Some(self.songs[index].label.as_str()) == label
+        });
+        found
+    }
+
+    /// Songs the file cannot tell apart are fine as long as it still lists all of them.
+    fn settle(&self, picks: Vec<Pick>) -> Result<Vec<Track>> {
+        let mut left = self.order.clone();
+        let mut alike: HashMap<&[usize], usize> = HashMap::new();
+        for pick in &picks {
+            match pick {
+                Pick::Current(found) if found.len() == 1 => {
+                    if let Some(at) = left.iter().position(|index| *index == found[0]) {
+                        left.remove(at);
+                    }
+                }
+                Pick::Current(found) => *alike.entry(found).or_default() += 1,
+                Pick::Other(_) => {}
+            }
+        }
+        let mut claimed = HashSet::new();
+        let mut handed = HashMap::new();
+        for (found, entries) in alike {
+            let songs = left
+                .iter()
+                .copied()
+                .filter(|index| found.contains(index))
+                .collect::<Vec<_>>();
+            if songs.len() != entries || found.iter().any(|index| !claimed.insert(*index)) {
+                let track = &self.songs[found[0]].track;
+                return Err(format!(
+                    "\"{} - {}\" could be more than one song of this playlist",
+                    track.artist, track.title
+                ));
+            }
+            handed.insert(found.to_vec(), songs.into_iter());
+        }
+        Ok(picks
+            .into_iter()
+            .map(|pick| match pick {
+                Pick::Other(track) => track,
+                Pick::Current(found) => {
+                    let index = handed
+                        .get_mut(&found)
+                        .and_then(Iterator::next)
+                        .unwrap_or(found[0]);
+                    self.songs[index].track.clone()
+                }
+            })
+            .collect())
     }
 }
 
