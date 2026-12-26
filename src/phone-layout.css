@@ -415,6 +415,8 @@ html.page-scroll .app-shell.phone.tabs-away > main :is(.playlist-selection-actio
 
 /* ---- Search: one box at the top, a Filters sheet, recent searches as chips ----------------- */
 :is(.app-shell, .party-guest).phone .search-panel { padding: 0; gap: 0; }
+/* "Your local copies" has no card around it: its heading takes the rows' side padding. */
+.app-shell.phone .local-copies > h3 { padding-inline: 12px; }
 :is(.app-shell, .party-guest).phone .search-content > .search-form {
   display: flex; flex-wrap: wrap; align-items: center; box-sizing: border-box;
   gap: 4px; padding: 4px 12px;

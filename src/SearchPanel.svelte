@@ -2478,7 +2478,7 @@
 
   <div class="source-results" aria-live="polite" role="presentation" onpointermove={holdRows} onpointerdown={holdRows} onfocusin={holdRows} onwheel={holdRows}>
     {#if searchMode === "online" && (kind === "tracks" || kind === "all") && ownedLocalCopies.length}
-    <section class="results-section" aria-label="Your local copies">
+    <section class="results-section local-copies" aria-label="Your local copies">
       <h3>Your local copies</h3>
       <TrackList tracks={ownedLocalCopies} presentation="playlist" listLabel="Your local copies"
         onPlay={onPlay} onFavorite={onFavorite} onArtist={onArtistTrack}
