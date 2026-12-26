@@ -10922,6 +10922,8 @@ import { radioMarking } from "./lib/radio-marking.svelte";
     if (category === "connections") connectionsVisited = true;
     if (!targetId) return;
     await tick();
+    // The sharing controls are drawn once the server has answered.
+    for (let wait = 0; category === "connections" && wait < 12 && !document.getElementById(targetId); wait++) await new Promise(done => setTimeout(done, 50));
     if (view !== "settings" || settingsCategory !== category) return;
     const target = document.getElementById(targetId);
     if (!target?.closest(".settings")) { setNotice("That setting is not available here right now. It may depend on another option or on this screen size."); return; }

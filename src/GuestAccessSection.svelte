@@ -344,7 +344,7 @@
   <button type="button" class="secondary" data-testid="guest-permissions" aria-label="Guest permissions" disabled={opening} onclick={() => { error = ""; permissionsOpen = true; }}>Permissions</button>
 </div>
 {#if resumeAfterRestart !== undefined}
-  <label class="guest-resume"><span>Keep guest access open after restart</span><input type="checkbox" data-testid="guest-resume" aria-describedby="guest-resume-hint" checked={resumeAfterRestart} disabled={saving || busy} onchange={(e) => {
+  <label class="guest-resume" id="guest-resume"><span>Keep guest access open after restart</span><input type="checkbox" data-testid="guest-resume" aria-describedby="guest-resume-hint" checked={resumeAfterRestart} disabled={saving || busy} onchange={(e) => {
     const next = e.currentTarget.checked;
     resumeAfterRestart = next;
     void act("set_guest_access", { permissions: storedPolicy, resumeAfterRestart: next }, "Could not save guest access.");
