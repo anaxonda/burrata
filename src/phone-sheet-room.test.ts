@@ -1,7 +1,7 @@
 // @ts-expect-error Node types are not part of the app config.
 import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
-const read = (name: string) => readFileSync(`src/${name}`, "utf8");
+const read = (name: string): string => readFileSync(`src/${name}`, "utf8");
 
 describe("room for text and actions on small screens", () => {
   it("caps the heading of every sheet, so long credits under a short title leave room for the actions", () => {
@@ -12,6 +12,13 @@ describe("room for text and actions on small screens", () => {
     expect(rules.length).toBeGreaterThan(10);
     expect(rules.filter(line => !line.includes(":is(.app-shell, .party-guest).phone .phone-actions"))).toEqual([]);
     expect(read("PartyGuest.svelte")).toContain('<main class="party-guest" class:phone={isPhone()}');
+  });
+  it("says the count of a library artist once and saves height, on small phones only", () => {
+    expect(read("LibraryBrowser.svelte")).toContain('<small class="loaded-count">');
+    const css = read("phone-layout.css").split("\n").filter(line => line.includes("loaded-count") || line.includes(".entity-header"));
+    expect(css).toHaveLength(4);
+    expect(css.every(line => line.startsWith(".app-shell.phone.phone-small "))).toBe(true);
+    expect(css.find(line => line.includes("loaded-count"))).toContain("display: none");
   });
   it("lets the label of a sheet row wrap", () => {
     expect(read("PhoneSheet.svelte")).toMatch(/\.sheet-row > span:not\(\.sheet-chevron\)\) \{ min-width: 0; white-space: normal;/);

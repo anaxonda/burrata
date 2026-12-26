@@ -1440,6 +1440,11 @@ html:has(.app-shell.phone) { -webkit-text-size-adjust: 100%; text-size-adjust: 1
 .app-shell.phone > main .phone-playlists-header.phone-playlists-header .list-header-filter,
 .app-shell.phone.phone-small :is(.phone-list-filter-with-actions, .list-header, .library-filter-bar, .album-filter-bar, .controls, .history-filters):has(> .mobile-list-back):has(input) .list-header-filter { height: 36px; min-height: 0; box-sizing: border-box; align-self: center; }
 .app-shell.phone.phone-small .library-browser > .list-count { padding-block: 0; margin-block: -8px; }
+/* An artist in the library: less air above the list, and the count is said once, so the first songs are on the first screen. */
+.app-shell.phone.phone-small .library-browser:has(> .entity-header) { gap: 4px; }
+.app-shell.phone.phone-small .library-browser > .artist-banner.entity-header { min-height: 0; padding-block: 4px; }
+.app-shell.phone.phone-small .library-browser:has(> .entity-header) > .list-count { margin-block: 0; }
+.app-shell.phone.phone-small .library-browser > .controls > .loaded-count { display: none; }
 .app-shell.phone.phone-small .library-composers > small { padding-inline: 8px; color: var(--muted); margin-block: -8px; }
 /* Album page: less air between header, filter and list, so the first track is on the first screen. */
 .app-shell.phone.phone-small .album-detail { gap: 4px; }
