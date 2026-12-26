@@ -1254,18 +1254,9 @@
   const displayedRowsBySource = $derived(Object.fromEntries(displayedSources.map(source =>
     [source.id, (rowsBySource[source.id] ?? []).filter(matchesLoadedResult)])));
   const shownTrackCount = $derived(Object.values(displayedRowsBySource).reduce((total, rows) => total + rows.filter(row => Boolean(row.track)).length, 0));
-  const canQueueResults = $derived(Boolean(trackControlsApplicable && onQueueTracks && playableOccurrences.length));
-  function queueResults() { onQueueTracks?.(playableOccurrences.map(({ track, row }) => trackWithSearchChapters(track, row)), "append"); }
-  // The ⋯ menu at the end of the results bar. Switches live in the menu component.
-  const searchMoreGroups: ActionGroup[] = $derived.by(() => {
-    const entries: ActionEntry[] = [];
-    const entry = (id: string, label: string, icon: MenuIconName, disabled: boolean, run: () => void): ActionEntry => ({ id, label, icon, disabled, run, destructive: false, primary: false });
-    if (phone && canQueueResults) entries.push(entry("queue-results", "Queue results", "queue", false, queueResults));
-    if (onPlaylistTracks && loadedSearchTrackRows.length && !searchSelectionMode) entries.push(entry("select-search-tracks", "Select tracks", "select", false, () => searchSelectionMode = true));
-    if (!phone && (Object.values(cursors).some(Boolean) || Object.values(overflowRows).some(rows => rows.length > 0))) entries.push(entry("collect-more", "Collect more tracks", "plus", collectingSearch, () => void collectMoreSearchResults()));
-    return entries.length ? [{ id: "info", title: "Results", entries }] : [];
-  });
-  const searchMoreItems = $derived(trackControlsApplicable && (searchMoreGroups.length > 0 || !guest || Boolean(onQueueTracks)));
+  const mergedMode = $derived(!guest && searchMode === "online" && mergeCatalogs);
+  // "Group by source" in the Sort & filter panel; remembered with the other list settings of this device.
+  let groupBySource = $state(loadState({ id: "search", groups: ["none", "source"] }).group === "source");
   // The shared Sort & filter controls, reading and writing the panel's own variables (navigation and automation use them).
   const SEARCH_SORTS = [["title", "Title"], ["artist", "Artist"], ["album", "Album"], ["duration", "Duration"], ["releaseDate", "Release date"], ["dateAdded", "Date added"], ["bpm", "BPM"], ["key", "Key"], ["plays", "Plays on service"], ["views", "Views"]] as const;
   const groupSpec: { groups?: ListFilterSpec["groups"] } = $derived(phone || guest || mergedMode || displayedSources.length < 2 ? {} : { groups: ["none", "source"] });
@@ -1292,7 +1283,6 @@
     const uploaded = next.extras.uploaded as UploadedFilter | undefined;
     if (uploaded && uploaded !== uploadedFilter) { uploadedFilter = uploaded; if (submitted) void runSearch(); }
   }
-  const mergedMode = $derived(!guest && searchMode === "online" && mergeCatalogs);
   const searchPages = roundRobinPages();
   const automaticSearchPage = $derived.by(() => {
     const candidates = displayedSources.flatMap(({ id }) => {
@@ -1619,8 +1609,6 @@
     return { ordered, leads };
   });
   const mergedRows = $derived(artistGrouping.ordered);
-  // "Group by source" in the Sort & filter panel; remembered with the other list settings of this device.
-  let groupBySource = $state(loadState({ id: "search", groups: ["none", "source"] }).group === "source");
   const groupedBySource = $derived(groupBySource && Boolean(searchSpec.groups));
   // Where every row stands (per type). Answers that come in while the person is in the list go after the rows it has.
   let rowPlaces = new Map<string, number>();
@@ -1724,6 +1712,18 @@
   const playableOccurrences = $derived(orderedRows.map(row => mergedMode ? resolvePlaybackRow(row) : row)
     .flatMap(row => row.track && !upcomingOnlineResult(row.sourceId, row.track)
       ? [{ sourceId: row.sourceId, row, track: row.track }] : []));
+  const canQueueResults = $derived(Boolean(trackControlsApplicable && onQueueTracks && playableOccurrences.length));
+  function queueResults() { onQueueTracks?.(playableOccurrences.map(({ track, row }) => trackWithSearchChapters(track, row)), "append"); }
+  // The ⋯ menu at the end of the results bar. Switches live in the menu component.
+  const searchMoreGroups: ActionGroup[] = $derived.by(() => {
+    const entries: ActionEntry[] = [];
+    const entry = (id: string, label: string, icon: MenuIconName, disabled: boolean, run: () => void): ActionEntry => ({ id, label, icon, disabled, run, destructive: false, primary: false });
+    if (phone && canQueueResults) entries.push(entry("queue-results", "Queue results", "queue", false, queueResults));
+    if (onPlaylistTracks && loadedSearchTrackRows.length && !searchSelectionMode) entries.push(entry("select-search-tracks", "Select tracks", "select", false, () => searchSelectionMode = true));
+    if (!phone && (Object.values(cursors).some(Boolean) || Object.values(overflowRows).some(rows => rows.length > 0))) entries.push(entry("collect-more", "Collect more tracks", "plus", collectingSearch, () => void collectMoreSearchResults()));
+    return entries.length ? [{ id: "info", title: "Results", entries }] : [];
+  });
+  const searchMoreItems = $derived(trackControlsApplicable && (searchMoreGroups.length > 0 || !guest || Boolean(onQueueTracks)));
   function queueSearchTrack(track: Track, row: SearchRow): Track {
     const playback = resolvePlaybackRow(row);
     return trackWithSearchChapters(playback.track ?? track, playback);
