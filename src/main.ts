@@ -13,7 +13,6 @@ import { startRemoteDesktop, type RemoteStatus } from "./lib/remote-server";
 import { setTransport } from "./lib/transport";
 import { beginBackupStartupReads } from "./lib/backup-startup-reads";
 import { installNativeDropdowns } from "./lib/native-dropdown";
-import { sharedInstallPrompt } from "./lib/install-app";
 import { startupMark, timeStartupStep } from "./lib/startup-timing";
 import "./lib/old-safari";
 import "./lib/restore-focus"; // tracks pointer or keyboard from the first input (focus rings)
@@ -25,8 +24,6 @@ import "./phone-layout.css";
 import "./np-layout.css";
 import "./page-scroll.css";
 startupMark("main.start");
-// Chrome fires its install event early; hold it until the person opens Settings (browser mode only shows it).
-sharedInstallPrompt();
 const target = document.getElementById("app")!;
 
 function resetBurrataStorage(storage: Storage) {
