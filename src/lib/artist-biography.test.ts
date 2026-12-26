@@ -108,3 +108,23 @@ describe("artist biographies", () => {
     expect(biographyLinkAction(label!, { release: true })).toEqual({ kind: "url", url: "https://www.discogs.com/label/7" });
   });
 });
+
+describe("the Wikipedia credit in YouTube Music biographies", () => {
+  const text = (value: string) => biographySegments(value, "youtube").map(segment => segment.text).join("");
+  it("replaces shortened dead addresses with a short credit and a working licence link", () => {
+    const raw = "She sang with his orchestra.\n\nFrom Wikipedia (https://en.wikipedia.org/wiki/Some_Sin...) under Creative Commons Attribution CC-BY-SA 3.0 (http://creativecommons.org/licenses/b...)";
+    const segments = biographySegments(raw, "youtube");
+    expect(text(raw)).toBe("She sang with his orchestra.\n\nFrom Wikipedia, CC BY-SA 3.0");
+    expect(segments.filter(segment => segment.url).map(segment => [segment.text, segment.url])).toEqual([
+      ["CC BY-SA 3.0", "https://creativecommons.org/licenses/by-sa/3.0/"],
+    ]);
+  });
+  it("links the article when its address is complete, brackets included", () => {
+    const segments = biographySegments("A band.\n\nFrom Wikipedia (https://en.wikipedia.org/wiki/Example_(band)) under Creative Commons Attribution CC-BY-SA 3.0 (http://creativecommons.org/licenses/by-sa/3.0/legalcode)", "youtube");
+    expect(segments.find(segment => segment.text === "Wikipedia")?.url).toBe("https://en.wikipedia.org/wiki/Example_(band)");
+  });
+  it("leaves a biography that only mentions Wikipedia alone", () => {
+    const raw = "From Wikipedia (https://en.wikipedia.org/wiki/X) he learned nothing.";
+    expect(text(raw)).toBe(raw);
+  });
+});

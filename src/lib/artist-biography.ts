@@ -99,9 +99,26 @@ function wikipediaSegments(text: string, links: readonly BiographyArtistLink[]):
   return result;
 }
 
+/** The credit YouTube Music ends its Wikipedia copies with. It often shortens both addresses ("Jo_Staf..."), which leads nowhere. */
+const WIKIPEDIA_CREDIT = /\s*From Wikipedia \((https?:\/\/\S+)\) under (?:the )?Creative Commons Attribution(?:[ -]ShareAlike)?(?: License)?,? CC[ -]BY[ -]SA (\d\.\d) \(https?:\/\/\S+\)\.?\s*$/i;
+
+/** The same credit in short, with working links only. */
+function wikipediaCredit(article: string, version: string): BiographySegment[] {
+  const url = /\.\.\.$|…$/.test(article) ? undefined : safeUrl(article.replace(/^http:/i, "https:"));
+  return [
+    { text: "\n\nFrom " }, { text: "Wikipedia", ...(url && /^https:\/\/[a-z-]+\.wikipedia\.org\/wiki\//.test(url) ? { url } : {}) },
+    { text: ", " }, { text: `CC BY-SA ${version}`, url: `https://creativecommons.org/licenses/by-sa/${version}/` },
+  ];
+}
+
 /** Render provider text as text and explicitly validated links, never HTML. */
 export function biographySegments(text: string, source?: string | null, entities?: BiographyEntities | null, links?: readonly BiographyArtistLink[] | null): BiographySegment[] {
   const normalized = text.replace(/\r\n?|\u240d\n?/g, "\n");
+  const credit = normalized.match(WIKIPEDIA_CREDIT);
+  if (credit?.index) {
+    const body = biographySegments(normalized.slice(0, credit.index), source, entities, links);
+    return [...body, ...wikipediaCredit(credit[1]!, credit[2]!)];
+  }
   const provider = source?.trim().toLowerCase();
   if (provider === "wikipedia" && links?.length) return wikipediaSegments(normalized, links);
   if (provider === "discogs") return discogsSegments(normalized, entities ?? undefined);
