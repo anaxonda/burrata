@@ -40,6 +40,18 @@ describe("watchScrollAway", () => {
   }
   const scroll = (node: HTMLElement, top: number) => { node.scrollTop = top; node.dispatchEvent(new Event("scroll")); };
 
+  it("still goes away later when its owner kept it once, for keyboard focus", () => {
+    const main = box(400, 400), list = box(380, 3000);
+    main.append(list); document.body.append(main);
+    let focused = true;
+    const seen: boolean[] = [];
+    const bar = watchScrollAway(main, { on: () => false, top: () => 0 }, away => { if (away && focused) bar.show(); else seen.push(away); });
+    for (const top of [0, 20, 60]) scroll(list, top);
+    focused = false; seen.length = 0;
+    for (const top of [80, 120, 160]) scroll(list, top);
+    expect(seen).toEqual([true]);
+    bar.stop(); main.remove();
+  });
   it("follows the page's list, not a small box or a chip row in it, and comes back on request", () => {
     const main = box(400, 400), list = box(380, 3000), chips = box(40, 400);
     main.append(list, chips); document.body.append(main);
