@@ -361,6 +361,9 @@
     if (narrowed) filterChanged(); else if (sorted) refreshResults();
   }
 
+  /** The folder has no audio files at all, so there is nothing its track filter could find. Known only from an unfiltered page. */
+  let folderHasNoFiles = $state(false);
+
   async function browseDirectory(relativePath: string, append = false, restoreRevision?: number) {
     if (restoreRevision === undefined) snapshotRestoreRevision++;
     else if (restoreRevision !== snapshotRestoreRevision) return;
@@ -376,6 +379,7 @@
       page = null;
     }
     const offset = append ? (page?.files.length ?? 0) : 0;
+    const filtered = Boolean(query.trim() || durationMinimum || durationMaximum);
     try {
       const next = await call<DirectoryBrowsePage>("browse_directory_browser", {
         rootId, relativePath, offset, limit: PAGE_SIZE,
@@ -390,6 +394,7 @@
         ? { ...next, files: [...page.files, ...next.files], sortAvailability: page.sortAvailability ?? next.sortAvailability }
         : next;
       if (!append) {
+        folderHasNoFiles = !filtered && next.total === 0;
         if (next.sortAvailability) { sortAvailability=next.sortAvailability; availabilityState="ready"; }
         else if (supports("start_directory_browser_sort_availability")) void requestSortAvailability(rootId, relativePath);
       }
@@ -636,7 +641,7 @@
   {#if phone && rootsLevel}{@render rootList()}
   {:else if selectedRoot}
     {#if page && !loadingPage && folderTracks.length && onPlayAll}<CollectionActions class="directory-collection-actions" name={page.breadcrumbs?.[page.breadcrumbs.length - 1]?.name ?? selectedRoot.name} playTitle="Play all files in this folder" onPlay={() => onPlayAll?.(folderTracks, false, folderPlayView())} onShuffle={() => onPlayAll?.(folderTracks, true, folderPlayView())} />{/if}
-    <ListHeader dock bind:value={query} ariaLabel="Filter directory tracks" listName="this folder" resultCount={displayedFiles.length} totalCount={page ? Math.max(page.total, displayedFiles.length) : undefined} noun="track" oninput={filterChanged} spec={filterSpec} bind:filter={() => filterView, setFilterView} />
+    {#if !phone || !folderHasNoFiles}<ListHeader dock bind:value={query} ariaLabel="Filter directory tracks" listName="this folder" resultCount={displayedFiles.length} totalCount={page ? Math.max(page.total, displayedFiles.length) : undefined} noun="track" oninput={filterChanged} spec={filterSpec} bind:filter={() => filterView, setFilterView} />{/if}
     <ListStatusLine spec={filterSpec} filter={filterView} shown={0} onReset={setFilterView} hideCount />
     {#if availabilityState === "pending"}<p class="directory-sort-availability" role="status">Checking sort fields across this folder…</p>{:else if availabilityError}<p class="directory-sort-availability" role="status">{availabilityError}</p>{/if}
     {#if loadingPage}<p class="directory-loading" role="status">Loading folder…</p>

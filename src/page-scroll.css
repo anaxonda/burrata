@@ -67,6 +67,8 @@ html.page-scroll .app-shell.phone > main :is(
 }
 /* It sits in a row and has no width of its own (a size container): it takes the row's. */
 html.page-scroll .app-shell.phone > main .directory-browser { flex: 1 1 0; }
+/* Only one bar can be pinned: below the track filter, the subfolder filter scrolls with its rows. */
+html.page-scroll .app-shell.phone > main .directory-browser > :is(.list-header, .list-header-spacer) ~ .phone-folder-scroll > .list-header { position: static; }
 html.page-scroll .app-shell.phone > main:has(> .history-page) { overflow-x: clip; overflow-y: visible; }
 
 /* ---- Sticky bars stop below the status bar ---------------------------------------------------------------------- */

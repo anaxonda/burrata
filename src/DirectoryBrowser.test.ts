@@ -628,11 +628,15 @@ describe("DirectoryBrowser", () => {
         expect(target.querySelector('select')).toBeNull();
         expect([...target.querySelectorAll(".phone-folder-row .phone-row-title")].map(n => n.textContent)).toEqual(["Jazz", "Rock"]);
         expect(target.querySelector<HTMLButtonElement>(".phone-folder-up")!.disabled).toBe(true);
+        // No files here: only the subfolder filter has something to find.
+        expect(target.querySelector('[aria-label="Filter directory tracks"]')).toBeNull();
+        expect(target.querySelector('[aria-label="Filter subfolders"]')).not.toBeNull();
         target.querySelectorAll<HTMLButtonElement>(".phone-folder-row > .phone-row-main")[0].click();
         await settle();
         expect(call).toHaveBeenCalledWith("browse_directory_browser", expect.objectContaining({ relativePath: "Jazz" }));
         expect(target.querySelector("[aria-current=location]")!.textContent).toBe("Jazz");
         expect(target.querySelector(".shared-track-list")).not.toBeNull();
+        expect(target.querySelector('[aria-label="Filter directory tracks"]')).not.toBeNull();
         target.querySelector<HTMLButtonElement>(".phone-folder-up")!.click();
         await settle();
         expect(call.mock.calls.filter(([c, a]) => c === "browse_directory_browser" && (a as {relativePath:string}).relativePath === "").length).toBe(2);
