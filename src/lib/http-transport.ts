@@ -34,6 +34,24 @@ export class WebCallError extends Error {
   }
 }
 
+/** What people read when the server cannot be reached, whatever the browser calls the failure. */
+export const UNREACHABLE_TEXT = "Server not reachable. Check the connection and try again.";
+
+/** `fetch`, with a request that never got an answer reported in plain words. Cancelled requests stay as they are. */
+export function reachableFetch(fetchImpl: typeof fetch = (...args) => fetch(...args)): typeof fetch {
+  return async (input, init) => {
+    try {
+      return await fetchImpl(input, init);
+    } catch (failure) {
+      if (init?.signal?.aborted || (failure as { name?: unknown } | null)?.name === "AbortError") throw failure;
+      const error = new WebCallError(UNREACHABLE_TEXT, "UNREACHABLE", 0);
+      // Pages show `String(failure)`: with no name that is the sentence alone.
+      error.name = "";
+      throw error;
+    }
+  };
+}
+
 export interface DeletionConfirmation {
   tool: string;
   /** The server's dry-run preview of what would be deleted (shape varies by tool). */
@@ -113,7 +131,7 @@ export class HttpTransport implements Transport {
 
   constructor(private readonly options: HttpTransportOptions = {}) {
     this.base = (options.base ?? "").replace(/\/$/, "");
-    this.fetchImpl = options.fetch ?? ((...args) => fetch(...args));
+    this.fetchImpl = reachableFetch(options.fetch);
     this.sourceImpl = options.EventSource ?? (typeof EventSource === "undefined" ? undefined : EventSource);
     this.guest = options.guest ?? false;
     this.embedded = options.embedded ?? false;
@@ -647,7 +665,7 @@ async function sharingClosed(response: Response): Promise<boolean> {
   const body = (await response.clone().json().catch(() => null)) as { error?: { code?: string } } | null;
   return body?.error?.code === SHARING_CLOSED;
 }
-export async function fetchSession(base = "", fetchImpl: typeof fetch = (...a) => fetch(...a)): Promise<WebSession | null> {
+export async function fetchSession(base = "", fetchImpl: typeof fetch = reachableFetch()): Promise<WebSession | null> {
   const response = await fetchImpl(`${base}/v1/web/session`, { credentials: "same-origin" });
   // Only a definitive 401 allows a saved party name to trigger automatic pairing.
   if (response.status === 401) return null;
@@ -658,7 +676,7 @@ export async function fetchSession(base = "", fetchImpl: typeof fetch = (...a) =
   return session;
 }
 
-export async function fetchStatus(base = "", fetchImpl: typeof fetch = (...a) => fetch(...a)): Promise<WebStatus> {
+export async function fetchStatus(base = "", fetchImpl: typeof fetch = reachableFetch()): Promise<WebStatus> {
   const response = await fetchImpl(`${base}/v1/web/status`, { credentials: "same-origin" });
   return (await response.json()) as WebStatus;
 }
@@ -667,7 +685,7 @@ export async function fetchStatus(base = "", fetchImpl: typeof fetch = (...a) =>
 export async function pairBrowser(
   input: { code?: string; guest?: boolean; guest_entry?: boolean; name?: string; client?: string },
   base = "",
-  fetchImpl: typeof fetch = (...a) => fetch(...a),
+  fetchImpl: typeof fetch = reachableFetch(),
 ): Promise<WebSession> {
   const response = await fetchImpl(`${base}/v1/web/pair`, {
     method: "POST",
@@ -682,7 +700,7 @@ export async function pairBrowser(
   return body as WebSession;
 }
 
-export async function logoutBrowser(base = "", fetchImpl: typeof fetch = (...a) => fetch(...a)): Promise<void> {
+export async function logoutBrowser(base = "", fetchImpl: typeof fetch = reachableFetch()): Promise<void> {
   await fetchImpl(`${base}/v1/web/logout`, {
     method: "POST",
     credentials: "same-origin",

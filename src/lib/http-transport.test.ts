@@ -1,6 +1,6 @@
 import { mockAndroidPort } from "./mock-android-port";
 import { describe, expect, it, vi } from "vitest";
-import { HttpTransport, PLAY_LOOKUP_TIMEOUT_MS, WebCallError, fetchSession, pairBrowser } from "./http-transport";
+import { HttpTransport, PLAY_LOOKUP_TIMEOUT_MS, WebCallError, fetchSession, pairBrowser, reachableFetch } from "./http-transport";
 import { setTransport, TauriTransport } from "./transport";
 import { webRadioTrack } from "./radio-song-identity";
 import { visibleLyricsTrack } from "./lyrics-request";
@@ -577,5 +577,30 @@ describe("guest call limit", () => {
     } finally {
       vi.useRealTimers();
     }
+  });
+});
+
+describe("a server that does not answer", () => {
+  it("is reported in plain words, with no class name, for every call", async () => {
+    for (const browserText of ["Failed to fetch", "Load failed", "NetworkError when attempting to fetch resource."]) {
+      const fetchMock = vi.fn().mockRejectedValue(new TypeError(browserText));
+      const failure = await new HttpTransport({ fetch: fetchMock }).call("get_radio_stations").catch((error: unknown) => error);
+      expect(String(failure)).toBe("Server not reachable. Check the connection and try again.");
+      expect((failure as WebCallError).code).toBe("UNREACHABLE");
+    }
+  });
+
+  it("says the same when pairing", async () => {
+    const fetchImpl = reachableFetch(vi.fn().mockRejectedValue(new TypeError("Failed to fetch")));
+    await expect(pairBrowser({ code: "1" }, "", fetchImpl)).rejects.toThrow("Server not reachable.");
+  });
+
+  it("leaves a cancelled request as it is", async () => {
+    const aborted = new DOMException("stopped", "AbortError");
+    await expect(reachableFetch(vi.fn().mockRejectedValue(aborted))("/v1/call")).rejects.toBe(aborted);
+    const controller = new AbortController();
+    controller.abort();
+    const reason = new Error("Playback startup timed out");
+    await expect(reachableFetch(vi.fn().mockRejectedValue(reason))("/v1/call", { signal: controller.signal })).rejects.toBe(reason);
   });
 });
