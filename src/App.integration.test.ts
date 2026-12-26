@@ -14639,6 +14639,19 @@ it("shows newly resolved artwork in the open fullscreen player", async () => {
   expect(fullscreen.querySelector(".hero-art img")?.getAttribute("src")).toBe("https://i.ytimg.com/vi/0123456789A/maxresdefault.jpg");
 });
 
+it("closes Now Playing when nothing is left to play, so the page is in reach again", async () => {
+  nativePlaybackSnapshot = makeNativeSnapshot({ status: "playing", track: savedTrack, trackId: savedTrack.id, queue: [savedTrack], currentIndex: 0 });
+  const instance = mount(App, { target: document.body }); unmountApp = () => { void unmount(instance); }; await settle();
+  document.querySelector<HTMLButtonElement>('[aria-label="Full-screen Now Playing"]')!.click(); await settle();
+  expect(document.querySelector<HTMLElement>("#main-content")!.inert).toBe(true);
+  const stopped = makeNativeSnapshot({ status: "stopped", track: null, trackId: null, queue: [], currentIndex: -1, revision: nativePlaybackSnapshot.revision + 1, generation: nativePlaybackSnapshot.generation + 1, queueRevision: (nativePlaybackSnapshot.queueRevision ?? 0) + 1 });
+  nativePlaybackSnapshot = stopped;
+  eventHandlers.get("native-playback-state")?.({ event: "native-playback-state", id: stopped.revision, payload: stopped }); await settle();
+  expect(document.querySelector(".now-playing-view")).toBeNull();
+  expect(document.querySelector<HTMLElement>("#main-content")!.inert).toBe(false);
+  expect(document.querySelector('[aria-label="Full-screen Now Playing"]')?.getAttribute("aria-pressed")).toBe("false");
+});
+
 it.each(["agree", "conflict"] as const)("uses the catalog cover for a same-artist alternate with artist evidence %s", async (artists) => {
   const artworkUrl = "https://geo-static.traxsource.com/scripts/image.php/52x52/catalog-cover.jpg";
   const track = { ...savedTrack, artworkUrl };

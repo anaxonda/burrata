@@ -12486,6 +12486,13 @@ import { radioMarking } from "./lib/radio-marking.svelte";
     showFullNowPlaying = false;
   }
   $effect(() => { if (!phoneNowPlaying || showQueue || showPlayingInfo) inlineLyrics = false; });
+  // Nothing left to play (queue cleared, playback stopped): Now Playing has nothing to show and closes, or the page under it would stay out of reach.
+  let nowPlayingHadTrack = false;
+  $effect(() => {
+    const has = Boolean(playingTrack), had = nowPlayingHadTrack;
+    nowPlayingHadTrack = has;
+    if (had && !has) untrack(() => { if (!showFullNowPlaying) return; if (phone) closePhonePlayer(); else showFullNowPlaying = false; });
+  });
   // During a party the queue panel shows who added each track and lets the host block a guest.
   let partyQueueItems = $state<Record<string, { addedBy: string | null; addedById?: string | null }>>({});
   $effect(() => {
