@@ -11,6 +11,10 @@
     -apple-system,
     BlinkMacSystemFont,
     "Segoe UI",
+    /* Arabic script: without a name here some systems pick a Nastaliq face, whose letters reach far outside a
+       one-line row and get cut. Latin text never gets this far down the list. */
+    "Noto Sans Arabic",
+    "Noto Naskh Arabic",
     sans-serif;
   color: #e5ebe7;
   background: #101412;
