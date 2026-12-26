@@ -543,8 +543,9 @@ pub(super) fn call<'a>(
                     .then(|| args.collection_id.as_deref().and_then(super::guest_rows))
                     .flatten();
                 if let Some(rows) = guest_rows {
-                    let (tracks, total) = super::guest_page(
+                    let (tracks, total) = super::guest_listing_page(
                         rows,
+                        |entries| ctx.store.collection_entry_tracks(entries),
                         args.query.as_deref(),
                         args.sort_field.as_deref(),
                         args.direction.as_deref(),
@@ -553,7 +554,8 @@ pub(super) fn call<'a>(
                         args.provider.as_deref(),
                         args.offset.unwrap_or(0),
                         limit,
-                    );
+                    )
+                    .map_err(failed)?;
                     return Ok(json!({
                         "tracks": tracks_json(ctx, tracks), "total": total, "offset": args.offset.unwrap_or(0),
                         "limit": limit, "sortAvailability": null,

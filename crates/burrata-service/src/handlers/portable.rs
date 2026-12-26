@@ -202,7 +202,7 @@ pub(super) fn call<'a>(
                             .find(|collection| collection.id == id)
                             .ok_or("Playlist not found")?;
                         let tracks = match guest_rows {
-                            Some(rows) => rows,
+                            Some(rows) => super::all_guest_rows(&store, rows)?,
                             None => store.list_tracks("collection", Some(&id))?,
                         };
                         Ok(shared_export_input(collection.name, tracks))
