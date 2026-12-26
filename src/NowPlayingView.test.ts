@@ -267,3 +267,19 @@ it("double tap on the artwork uses the player's handlers, shows the skip, and ho
   expect(stage.classList.contains("double-tap")).toBe(false);
   artworkGesturePrefs.set({ doubleTap: true });
 });
+it("passes the translation setting on to its lyrics card, and offers none without it",async()=>{
+ for(const openTranslationSettings of [vi.fn(),undefined]){
+  setup({openTranslationSettings,loadLyrics:vi.fn().mockResolvedValue({status:"unsynced",provider:"lrclib",sourceHash:"h",lines:[{id:"a",timeSeconds:null,text:"Una línea"}]})});
+  for(let i=0;i<8;i++){await Promise.resolve();await tick();}
+  document.querySelector<HTMLButtonElement>(".lyrics-card .lyrics-open")?.click();
+  for(let i=0;i<8;i++){await Promise.resolve();await tick();}
+  document.querySelector<HTMLButtonElement>('.lyrics-card [aria-label="Show translation"]')!.click();
+  await tick();
+  const notice=document.querySelector(".lyrics-card .translation-notice")!;
+  const link=[...notice.querySelectorAll("button")].find(button=>button.textContent==="Open settings");
+  expect(Boolean(link)).toBe(Boolean(openTranslationSettings));
+  link?.click();
+  if(openTranslationSettings) expect(openTranslationSettings).toHaveBeenCalledOnce();
+  await cleanup?.(); cleanup=undefined; document.body.innerHTML="";
+ }
+});
