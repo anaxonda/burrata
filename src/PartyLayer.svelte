@@ -376,6 +376,8 @@
   /* Phone landscape: the cover is centred, so Up next takes the free left side and the name leaves room for the collapse chevron. */
   .pl[data-phone-landscape="true"] .pl-top { left: calc(52px + var(--sai-left)); }
   .pl[data-phone-landscape="true"] .pl-next { top: 50%; bottom: auto; left: max(2.4vw, var(--sai-left)); transform: translateY(-50%); width: min(30vw, 16rem); text-align: left; }
+  /* A small phone on its side: the narrow column gives the cover art's room to the titles. */
+  @media (max-width: 599px) { .pl[data-phone-landscape="true"] .pl-next :global(.queue-row :is(img, .art)) { display: none; } }
   .pl .pl-join.qr-hidden { grid-template-columns: minmax(0, 1fr); }
   /* Wide with the QR hidden: the guest count moves next to the party name instead of floating alone at the right edge. */
   .pl[data-layout="wide"] .pl-join.qr-hidden { display: none; }

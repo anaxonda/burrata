@@ -59,7 +59,7 @@ html.page-scroll .app-shell.phone:not(.phone-np)::before {
 
 /* ---- Page containers stop scrolling by themselves -------------------------------------------------------------- */
 html.page-scroll .app-shell.phone > main :is(
-  .track-scroll, .library-browser, .artist-page-host, .artist-page, .search-panel, .search-content, .remote-playlists,
+  .track-scroll, .library-browser, .subsonic-library, .artist-page-host, .artist-page, .search-panel, .search-content, .remote-playlists,
   .remote-playlist-detail, .spotify-artist, .radio-page, .history-page, .album-search, .release-view, .settings,
   .settings-layout, .track-area, .phone-page-list, .phone-library-home, .phone-folder-scroll, .directory-browser,
   .directory-browser .track-list-viewport, div:has(> .directory-browser)) {

@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { heroRow } from "./lib/hero-row";
   import { releaseYear } from "./lib/release-year";
   import type { Snippet } from "svelte";
   import ArtistBanner from "./ArtistBanner.svelte";
@@ -175,13 +176,14 @@
     {#if tracks.length < total}<button type="button" disabled={busy} onclick={() => { offset = tracks.length; }}>Load more album tracks</button>{/if}
   {:else}
   {#if scope}
-    <ArtistBanner name={scope.label} label={sourceLabel} actions={onClearScope ? clearScope : undefined} />
+    <ArtistBanner name={scope.label} label={sourceLabel} actions={onClearScope ? clearScope : undefined} back={mobileBack} />
   {/if}
   {#snippet catalogActions()}
     <button type="button" disabled={refreshing} onclick={() => void refresh()}>{refreshing ? "Refreshing catalog…" : "Refresh catalog"}</button>
-    {@render mobileListActions?.()}
+    <!-- An artist's page has Back on its header; the bar shows it again once pinned, like the other artist pages. -->
+    {#if scope && mobileBack}{@render mobileBack()}{:else}{@render mobileListActions?.()}{/if}
   {/snippet}
-  <div class="catalog-tools sticky-bar">
+  <div class="catalog-tools sticky-bar" use:heroRow={Boolean(scope && mobileBack)}>
     <ListHeader dock bind:value={filter} ariaLabel={`Filter ${sourceLabel} tracks`} listName={`${sourceLabel} tracks`} oninput={() => offset = 0} trailing={catalogActions} />
   </div>
   {#if error}<p role="alert">{error}</p>{/if}
