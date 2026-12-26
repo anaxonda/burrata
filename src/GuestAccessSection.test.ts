@@ -350,36 +350,24 @@ describe("GuestAccessSection", () => {
     expect(calls.filter(c => c.command === "set_guest_access")).toHaveLength(1);
   });
 
-  it("drafts restart admission with guest-link policy, preserves it on stop, and keeps it out of guest edits", async () => {
+  it("saves the restart switch at once, apart from the permissions form, and keeps it on stop", async () => {
     admission = { expiresAt: null, code: null };
     resumeAfterRestart = false;
     await render({ running: true });
-    byId("guest-permissions")!.click();
-    await settle();
-
-    const restart = () => [...byId("guest-defaults")!.querySelectorAll("label")]
-      .find((label) => label.textContent?.includes("Keep guest access open after restart"))!.querySelector<HTMLInputElement>("input")!;
+    const restart = () => byId("guest-resume") as HTMLInputElement;
     expect(restart().checked).toBe(false);
     restart().click();
     await settle();
-    expect(writes()).toEqual([]);
-    expect(admission).not.toBeNull();
-
+    expect(writes()).toHaveLength(1);
+    expect(writes()[0]).toMatchObject({ resumeAfterRestart: true, permissions: null });
+    expect(writes()[0]).not.toHaveProperty("admission");
+    expect(resumeAfterRestart).toBe(true);
+    byId("guest-permissions")!.click();
+    await settle();
+    expect(byId("guest-defaults")!.textContent).not.toContain("Keep guest access open after restart");
     [...document.querySelectorAll<HTMLButtonElement>("dialog footer button")]
       .find((button) => button.textContent?.trim() === "Cancel")!.click();
     await settle();
-    byId("guest-permissions")!.click();
-    await settle();
-    expect(restart().checked).toBe(false);
-
-    restart().click();
-    await settle();
-    byId("guest-defaults-save")!.click();
-    await settle();
-    expect(writes()).toHaveLength(1);
-    expect(writes()[0]).toMatchObject({ resumeAfterRestart: true, permissions: { playback: "none" } });
-    expect(writes()[0]).not.toHaveProperty("admission");
-    expect(resumeAfterRestart).toBe(true);
 
     byId("guest-start")!.click();
     await settle();

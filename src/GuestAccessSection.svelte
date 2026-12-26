@@ -61,7 +61,8 @@
   let copiedLan = $state(false);
   let admission = $state<{ expiresAt: number | null; code: string | null } | null>(null);
   let resumeAfterRestart = $state<boolean | undefined>(undefined);
-  let resumeAfterRestartDraft = $state<boolean | undefined>(undefined);
+  /** The stored defaults as the server has them (null: none saved), for saving a switch beside them. */
+  let storedPolicy: Perms | null = null;
   let copied = $state(false);
   let permissionsOpen = $state(false);
   const saved = $derived(policy ?? newGuestDefault());
@@ -91,7 +92,6 @@
     open = null;
     defaultsChanged = false;
     defaultsDraft = { ...saved };
-    resumeAfterRestartDraft = resumeAfterRestart;
   }
 
   let revision = 0;
@@ -124,9 +124,9 @@
       sourceControls = typeof reply.libraryAccessVersion === "number" && reply.libraryAccessVersion >= 1;
       policy = reply.policy ? { ...minimal(), ...reply.policy } : null;
       resumeAfterRestart = typeof reply.resumeAfterRestart === "boolean" ? reply.resumeAfterRestart : undefined;
+      storedPolicy = reply.policy;
       if (!defaultsChanged) {
         defaultsDraft = policy ? { ...minimal(), ...policy } : newGuestDefault();
-        resumeAfterRestartDraft = resumeAfterRestart;
       }
       guests = reply.guests ?? [];
       link = reply.link ?? null;
@@ -219,7 +219,7 @@
     } catch { error = "Copy the guest link from the address shown."; }
   }
 
-  async function save(guestId: string | null, permissions: Perms, changeAdmission?: "start" | "stop", hostResumeAfterRestart?: boolean): Promise<boolean> {
+  async function save(guestId: string | null, permissions: Perms, changeAdmission?: "start" | "stop"): Promise<boolean> {
     if (saving) return false;
     saving = true;
     error = "";
@@ -230,7 +230,6 @@
       }
       await call("set_guest_access", guestId ? { guestId, permissions } : {
         permissions, ...(changeAdmission ? { admission: changeAdmission } : {}),
-        ...(hostResumeAfterRestart !== undefined ? { resumeAfterRestart: hostResumeAfterRestart } : {}),
       });
       await refresh();
       return true;
@@ -344,6 +343,14 @@
   <button type="button" class="primary" data-testid="guest-start" aria-describedby="guest-invite-hint" disabled={busy || opening || saving} onclick={() => void invite()}>Guest QR &amp; link</button>
   <button type="button" class="secondary" data-testid="guest-permissions" aria-label="Guest permissions" disabled={opening} onclick={() => { error = ""; permissionsOpen = true; }}>Permissions</button>
 </div>
+{#if resumeAfterRestart !== undefined}
+  <label class="guest-resume"><span>Keep guest access open after restart</span><input type="checkbox" data-testid="guest-resume" aria-describedby="guest-resume-hint" checked={resumeAfterRestart} disabled={saving || busy} onchange={(e) => {
+    const next = e.currentTarget.checked;
+    resumeAfterRestart = next;
+    void act("set_guest_access", { permissions: storedPolicy, resumeAfterRestart: next }, "Could not save guest access.");
+  }} /></label>
+  <p class="settings-group-hint" id="guest-resume-hint">The same address and code work again after a restart. The address can change if the router gives this computer another one.{resumeAfterRestart && saved.duration !== "untilStopped" ? ` “${duration(saved)}” still ends on time: once it is over, a restart leaves guest access closed.` : ""}</p>
+{/if}
 {/if}
 {#if permissionsOpen && notAllowed === null}
   <SharingSheet title="Guest permissions" onclose={closePermissions}>
@@ -370,12 +377,6 @@
             defaultsDraft = change(defaultsDraft, { requireCode: e.currentTarget.checked });
             defaultsChanged = true;
           }} /></label>
-          {#if resumeAfterRestart !== undefined}
-            <label><span>Keep guest access open after restart</span><input type="checkbox" checked={resumeAfterRestartDraft ?? false} onchange={(e) => {
-              resumeAfterRestartDraft = e.currentTarget.checked;
-              defaultsChanged = true;
-            }} /></label>
-          {/if}
         </details>
       </fieldset>
       {@render editor(defaultsDraft, null, (next) => { defaultsDraft = next; defaultsChanged = true; })}
@@ -415,7 +416,7 @@
       {/if}
       <button type="button" class="secondary" onclick={closePermissions}>Cancel</button>
       <button type="button" class="primary" data-testid="guest-defaults-save" disabled={saving || busy || !defaultsChanged} onclick={async () => {
-        if (await save(null, { ...defaultsDraft, playback: "none" }, undefined, resumeAfterRestartDraft)) closePermissions();
+        if (await save(null, { ...defaultsDraft, playback: "none" })) closePermissions();
       }}>Save</button>
     {/if}
   {/snippet}
@@ -465,6 +466,8 @@
 {/if}
 
 <style>
+  .guest-resume { display: flex; align-items: center; justify-content: space-between; gap: 0.6rem; min-height: 44px; margin: 0; }
+  .guest-resume input { flex: none; accent-color: var(--accent); }
   fieldset { border: 0; margin: 0; padding: 0; min-width: 0; }
   .beats-row > label { margin-top: 0.6rem; }
   .guest-link { display: flex; flex-direction: column; align-items: center; gap: 0.7rem; text-align: center; }
