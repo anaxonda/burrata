@@ -31,10 +31,14 @@ pub trait SafLibraryHost: Send + Sync {
     fn remove(&self, folder_id: &str) -> Result<(), String>;
     /// Delete a document of a granted folder (the host refuses anything outside the granted folders).
     fn delete(&self, locator: &str) -> Result<(), String>;
-    /// SHA-256 (hex) of the file at a `/`-separated path below a granted folder, `None` when there is none. A
-    /// folder or file that cannot be read is an error, never `None`.
-    fn digest(&self, _folder_id: &str, _relative_path: &str) -> Result<Option<String>, String> {
-        Err("This device cannot write to a granted folder".into())
+    /// SHA-256 (hex) of the file at each of these `/`-separated paths below a granted folder, in order, `None`
+    /// where there is none. A folder or file that cannot be read is an error, never `None`.
+    fn digests(
+        &self,
+        _folder_id: &str,
+        relative_paths: &[String],
+    ) -> Vec<Result<Option<String>, String>> {
+        vec![Err("This device cannot write to a granted folder".into()); relative_paths.len()]
     }
     /// Write a file at a `/`-separated path below a granted folder from a local file. `expected` is the digest
     /// of the file that may be replaced (`None`: there must be none); anything else found there is left alone
@@ -436,13 +440,9 @@ pub struct PlaylistCopy {
 const PLAYLIST_COPIES_KEY: &str = "playlistFolderCopies.v1";
 type PlaylistCopies = std::collections::BTreeMap<String, Vec<String>>;
 
-/// Files this process has already found up to date, by size and modification time of the source.
-static COPIED: std::sync::Mutex<std::collections::BTreeMap<String, (u64, std::time::SystemTime)>> =
-    std::sync::Mutex::new(std::collections::BTreeMap::new());
-
 /// Copy the managed playlist files (`.m3u`/`.m3u8`, any depth) of `mirrors_dir` into a granted folder, one way.
-/// Files unchanged since the last copy (same size and modification time) are skipped. A file in the folder that
-/// Burrata did not write, or that was changed since, is never replaced: it is named in a warning.
+/// Every file in the folder is looked at each time, and written only when it differs. One that the record of this
+/// very file does not know as Burrata's, or that was changed since, is never replaced: it is named in a warning.
 pub fn copy_playlist_files(
     store: &burrata_store::storage::Store,
     host: &dyn SafLibraryHost,
@@ -450,11 +450,9 @@ pub fn copy_playlist_files(
     mirrors_dir: &std::path::Path,
 ) -> Result<PlaylistCopy, String> {
     use sha2::{Digest, Sha256};
-    struct Pending {
-        key: String,
+    struct Source {
         relative: String,
-        source: std::path::PathBuf,
-        stamp: (u64, std::time::SystemTime),
+        path: std::path::PathBuf,
         digest: String,
         expected: Option<String>,
     }
@@ -465,9 +463,8 @@ pub fn copy_playlist_files(
         .map_err(|error| format!("The record of copied playlist files is invalid: {error}"))?
         .unwrap_or_default();
     let recorded = copies.clone();
-    // Files copied before there was a record: their text is one Burrata has kept a revision of.
-    let mut earlier: Option<std::collections::HashSet<String>> = None;
-    let mut pending = Vec::new();
+    let key = |relative: &str| format!("{folder_id}/{relative}");
+    let mut sources = Vec::new();
     let mut kept = Vec::new();
     let mut errors = Vec::new();
     let mut stack = vec![(mirrors_dir.to_path_buf(), String::new())];
@@ -480,7 +477,7 @@ pub fn copy_playlist_files(
                 continue;
             };
             let name = entry.file_name().to_string_lossy().into_owned();
-            if name.starts_with('.') || name.contains('\t') || name.contains('\n') {
+            if name.starts_with('.') || name.contains(['\t', '\n', '\r']) {
                 continue;
             }
             let relative = if prefix.is_empty() {
@@ -496,68 +493,51 @@ pub fn copy_playlist_files(
             if !(lower.ends_with(".m3u8") || lower.ends_with(".m3u")) {
                 continue;
             }
-            let Ok(meta) = entry.metadata() else { continue };
-            let stamp = (meta.len(), meta.modified().unwrap_or(std::time::UNIX_EPOCH));
-            let key = format!("{folder_id}/{relative}");
-            if COPIED
-                .lock()
-                .is_ok_and(|copied| copied.get(&key) == Some(&stamp))
+            match std::fs::read(entry.path()) {
+                Ok(bytes) => sources.push(Source {
+                    relative,
+                    path: entry.path(),
+                    digest: format!("{:x}", Sha256::digest(&bytes)),
+                    expected: None,
+                }),
+                Err(error) => errors.push(format!("{relative}: {error}")),
+            }
+        }
+    }
+    let paths = sources
+        .iter()
+        .map(|source| source.relative.clone())
+        .collect::<Vec<_>>();
+    let found = host.digests(folder_id, &paths);
+    if found.len() != paths.len() {
+        return Err("the folder could not be read completely".into());
+    }
+    let mut pending = Vec::new();
+    for (mut source, found) in sources.into_iter().zip(found) {
+        let key = key(&source.relative);
+        match found {
+            Err(error) => errors.push(error),
+            Ok(Some(found)) if found == source.digest => {
+                copies.insert(key, vec![source.digest]);
+            }
+            Ok(Some(found))
+                if !copies
+                    .get(&key)
+                    .is_some_and(|written| written.contains(&found)) =>
             {
-                continue;
+                kept.push(source.relative);
             }
-            let source = entry.path();
-            let digest = match std::fs::read(&source) {
-                Ok(bytes) => format!("{:x}", Sha256::digest(&bytes)),
-                Err(error) => {
-                    errors.push(format!("{relative}: {error}"));
-                    continue;
-                }
-            };
-            let found = match host.digest(folder_id, &relative) {
-                Ok(found) => found,
-                Err(error) => {
-                    errors.push(error);
-                    continue;
-                }
-            };
-            if found.as_deref() == Some(digest.as_str()) {
-                copies.insert(key.clone(), vec![digest]);
-                if let Ok(mut copied) = COPIED.lock() {
-                    copied.insert(key, stamp);
-                }
-                continue;
+            Ok(expected) => {
+                source.expected = expected;
+                pending.push(source);
             }
-            if let Some(found) = &found {
-                let ours = match copies.get(&key) {
-                    Some(written) => written.contains(found),
-                    None => {
-                        if earlier.is_none() {
-                            earlier =
-                                Some(burrata_engine::playlist_sync::kept_file_digests(store)?);
-                        }
-                        earlier.as_ref().is_some_and(|known| known.contains(found))
-                    }
-                };
-                if !ours {
-                    kept.push(relative);
-                    continue;
-                }
-            }
-            pending.push(Pending {
-                key,
-                relative,
-                source,
-                stamp,
-                digest,
-                expected: found,
-            });
         }
     }
     // Recorded before anything is written: a copy interrupted here is still known as Burrata's next time.
     for item in &pending {
         let mut digests: Vec<String> = item.expected.iter().cloned().collect();
         digests.push(item.digest.clone());
-        copies.insert(item.key.clone(), digests);
+        copies.insert(key(&item.relative), digests);
     }
     let save = |copies: &PlaylistCopies| {
         store.set_json_preference(PLAYLIST_COPIES_KEY, &serde_json::json!(copies))
@@ -570,15 +550,12 @@ pub fn copy_playlist_files(
         match host.write(
             folder_id,
             &item.relative,
-            &item.source,
+            &item.path,
             item.expected.as_deref(),
         ) {
             Ok(Some(digest)) => {
                 written += 1;
-                copies.insert(item.key.clone(), vec![digest]);
-                if let Ok(mut copied) = COPIED.lock() {
-                    copied.insert(item.key, item.stamp);
-                }
+                copies.insert(key(&item.relative), vec![digest]);
             }
             Ok(None) => kept.push(item.relative),
             Err(error) => errors.push(error),
@@ -1172,6 +1149,15 @@ mod tests {
         interfere: Option<Vec<u8>>,
     }
     impl FolderHost {
+        fn digest(&self, rel: &str) -> Result<Option<String>, String> {
+            use sha2::{Digest, Sha256};
+            if self.fail_read {
+                return Err("the folder could not be listed".into());
+            }
+            Ok(std::fs::read(self.root.join(rel))
+                .ok()
+                .map(|bytes| format!("{:x}", Sha256::digest(bytes))))
+        }
         fn new(root: std::path::PathBuf) -> Self {
             Self {
                 root,
@@ -1197,18 +1183,12 @@ mod tests {
         fn open(&self, _: &str) -> Result<std::fs::File, String> {
             Err("unused".into())
         }
-        fn digest(&self, _: &str, rel: &str) -> Result<Option<String>, String> {
-            use sha2::{Digest, Sha256};
-            if self.fail_read {
-                return Err("the folder could not be listed".into());
-            }
-            Ok(std::fs::read(self.root.join(rel))
-                .ok()
-                .map(|bytes| format!("{:x}", Sha256::digest(bytes))))
+        fn digests(&self, _: &str, paths: &[String]) -> Vec<Result<Option<String>, String>> {
+            paths.iter().map(|rel| self.digest(rel)).collect()
         }
         fn write(
             &self,
-            folder: &str,
+            _: &str,
             rel: &str,
             source: &std::path::Path,
             expected: Option<&str>,
@@ -1220,12 +1200,12 @@ mod tests {
             if let Some(bytes) = &self.interfere {
                 std::fs::write(&path, bytes).unwrap();
             }
-            if self.digest(folder, rel)?.as_deref() != expected {
+            if self.digest(rel)?.as_deref() != expected {
                 return Ok(None);
             }
             std::fs::create_dir_all(path.parent().unwrap()).unwrap();
             std::fs::copy(source, &path).unwrap();
-            self.digest(folder, rel)
+            self.digest(rel)
         }
     }
 
@@ -1246,14 +1226,6 @@ mod tests {
         std::fs::create_dir(&mirrors).unwrap();
         std::fs::create_dir(&granted).unwrap();
         (temp, store, mirrors, FolderHost::new(granted))
-    }
-
-    /// Forget what this process has copied, as a restart does.
-    fn restart(folder: &str) {
-        COPIED
-            .lock()
-            .unwrap()
-            .retain(|key, _| !key.starts_with(&format!("{folder}/")));
     }
 
     #[test]
@@ -1278,20 +1250,16 @@ mod tests {
         );
         assert!(!host.root.join("notes.txt").exists());
         assert!(!host.root.join(".hidden.m3u8").exists());
-        // Nothing changed: nothing is rewritten, also not after a restart.
-        assert_eq!(copy(&host), done(0));
-        restart("copy-test");
+        // Nothing changed: nothing is rewritten.
         assert_eq!(copy(&host), done(0));
         // A changed file is written again, over the copy Burrata wrote itself.
         std::fs::write(mirrors.join("Road Trip.m3u8"), "#EXTM3U\n#EXTINF:1,a\n").unwrap();
-        restart("copy-test");
         assert_eq!(copy(&host), done(1));
         assert_eq!(
             std::fs::read_to_string(host.root.join("Road Trip.m3u8")).unwrap(),
             "#EXTM3U\n#EXTINF:1,a\n"
         );
         // A host that cannot write at all (the default) says why.
-        restart("copy-test");
         std::fs::write(mirrors.join("Road Trip.m3u8"), "other").unwrap();
         let result = copy(&FakeHost {
             dir: mirrors.clone(),
@@ -1309,31 +1277,38 @@ mod tests {
         std::fs::write(mirrors.join("Liked Songs.m3u8"), "one").unwrap();
         std::fs::write(mirrors.join("Other.m3u8"), "other").unwrap();
         std::fs::write(&liked, "the person's own list").unwrap();
-        // The first sync, the next one and one after a restart all keep it, and say so.
+        // Every sync keeps it, and says so.
         for written in [1, 0, 0] {
             let result = copy(&host);
             assert_eq!(result.written, written);
             assert_eq!(result.warnings.len(), 1, "{:?}", result.warnings);
             assert!(result.warnings[0].contains("Liked Songs.m3u8"));
             assert_eq!(std::fs::read(&liked).unwrap(), b"the person's own list");
-            restart("copy-owner");
         }
         // Once it is moved away the file is written, and a later edit of it is kept as well.
         std::fs::remove_file(&liked).unwrap();
         assert_eq!(copy(&host).written, 1);
         std::fs::write(&liked, "edited in another app").unwrap();
-        std::fs::write(mirrors.join("Liked Songs.m3u8"), "two!").unwrap();
-        let result = copy(&host);
-        assert_eq!((result.written, result.warnings.len()), (0, 1));
+        for source in ["one", "two!"] {
+            // Reported at once, not only when the playlist changes here.
+            std::fs::write(mirrors.join("Liked Songs.m3u8"), source).unwrap();
+            let result = copy(&host);
+            assert_eq!((result.written, result.warnings.len()), (0, 1));
+        }
         assert_eq!(std::fs::read(&liked).unwrap(), b"edited in another app");
         // A folder that cannot be read is an error, not an empty folder.
+        std::fs::write(mirrors.join("Liked Songs.m3u8"), "edited in another app").unwrap();
+        assert_eq!(copy(&host), PlaylistCopy::default());
         host.fail_read = true;
         let result = copy(&host);
         assert_eq!(result.written, 0);
         assert!(result.warnings[0].contains("could not be listed"));
         assert_eq!(std::fs::read(&liked).unwrap(), b"edited in another app");
-        // An edit that arrives between the check and the write is kept too.
+        // A copy deleted there is written again, although nothing changed here.
         host.fail_read = false;
+        std::fs::remove_file(&liked).unwrap();
+        assert_eq!(copy(&host).written, 1);
+        // An edit that arrives between the check and the write is kept too.
         std::fs::remove_file(&liked).unwrap();
         host.interfere = Some(b"just now".to_vec());
         let result = copy(&host);
@@ -1369,39 +1344,39 @@ mod tests {
     }
 
     #[test]
-    fn copies_made_before_there_was_a_record_are_recognized() {
+    fn text_known_from_elsewhere_in_the_library_is_no_proof_of_ownership() {
         use sha2::{Digest, Sha256};
         let (_temp, store, mirrors, host) = copy_fixture();
         let old = format!("{:x}", Sha256::digest(b"old text"));
+        // A revision kept of another playlist, and a copy Burrata made of another file and in another folder.
         store
             .set_json_preference(
                 "playlistSync.v1",
                 &serde_json::json!({
                     "sources":{},
+                    "mirrorHashes":{"p2":old},
                     "mirrorSnapshotRefs":{"p1":[{"key":"playlistSnapshot.v1.x","revision":old}]}
                 }),
             )
             .unwrap();
-        for name in ["Known.m3u8", "Unknown.m3u8"] {
-            std::fs::write(mirrors.join(name), "new text").unwrap();
+        store
+            .set_json_preference(
+                PLAYLIST_COPIES_KEY,
+                &serde_json::json!({
+                    "copy-proof/Other.m3u8":[old],
+                    "another-folder/Liked Songs.m3u8":[old]
+                }),
+            )
+            .unwrap();
+        let liked = host.root.join("Liked Songs.m3u8");
+        std::fs::write(&liked, "old text").unwrap();
+        for source in ["new text", "newer text", "newest text"] {
+            std::fs::write(mirrors.join("Liked Songs.m3u8"), source).unwrap();
+            let result = copy_playlist_files(&store, &host, "copy-proof", &mirrors).unwrap();
+            assert_eq!((result.written, result.warnings.len()), (0, 1));
+            assert!(result.warnings[0].contains("updated: Liked Songs.m3u8."));
+            assert_eq!(std::fs::read(&liked).unwrap(), b"old text");
         }
-        std::fs::write(host.root.join("Known.m3u8"), "old text").unwrap();
-        std::fs::write(host.root.join("Unknown.m3u8"), "someone else's").unwrap();
-        let result = copy_playlist_files(&store, &host, "copy-upgrade", &mirrors).unwrap();
-        assert_eq!((result.written, result.warnings.len()), (1, 1));
-        assert!(
-            result.warnings[0].contains("updated: Unknown.m3u8."),
-            "{:?}",
-            result.warnings
-        );
-        assert_eq!(
-            std::fs::read(host.root.join("Known.m3u8")).unwrap(),
-            b"new text"
-        );
-        assert_eq!(
-            std::fs::read(host.root.join("Unknown.m3u8")).unwrap(),
-            b"someone else's"
-        );
     }
 
     #[test]

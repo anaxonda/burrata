@@ -755,6 +755,86 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_request_keeps_its_interrupted_job_until_the_job_is_resumed() {
+        let dir = tempfile::tempdir().unwrap();
+        let store =
+            Arc::new(crate::test_support::open_store(&dir.path().join("watch.sqlite")).unwrap());
+        let manager = AcquisitionManager::new_for_playback_test(
+            store.clone(),
+            Arc::new(ConnectionManager::new(store.clone())),
+        );
+        let settings = Settings {
+            music_directory: dir.path().display().to_string(),
+            soulseek_wait_for_source: true,
+            ..Default::default()
+        };
+        let track = Track {
+            id: "fixture:track".into(),
+            provider: "fixture".into(),
+            provider_id: "track".into(),
+            title: "Song".into(),
+            artist: "Artist".into(),
+            ..Track::default()
+        };
+        let mut job: DownloadJob = serde_json::from_value(serde_json::json!({
+            "id":"resumable","state":"interrupted","progress":0.0,"createdAt":"",
+            "outputProfile":"source","track":track,"candidate":Candidate::default()
+        }))
+        .unwrap();
+        store.save_job(&job).unwrap();
+        let request = DownloadWatchRequest {
+            track,
+            output_profile: "source".into(),
+            requires_lossless: false,
+            playlist_context: None,
+        };
+        let id = manager
+            .queue_download_watch(request, &settings)
+            .await
+            .unwrap()
+            .id;
+        let mut items = manager.list_download_watches().unwrap();
+        items[0].state = "queued".into();
+        items[0].job_id = Some(job.id.clone());
+        manager.save_download_watches(&items).unwrap();
+
+        // Resuming waits for this lock: until it is through, nothing settles the request.
+        let mut active = manager.inner.active.lock().unwrap();
+        let resuming = tokio::spawn({
+            let (manager, settings) = (manager.clone(), settings.clone());
+            async move { manager.resume_soulseek_and_watches(settings).await }
+        });
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        let item = manager.list_download_watches().unwrap().remove(0);
+        assert_eq!(
+            (item.state.as_str(), item.job_id.as_deref()),
+            ("queued", Some("resumable"))
+        );
+        // The job runs again, as a resumed one does.
+        job.state = "queued".into();
+        store.save_job(&job).unwrap();
+        let (tx, stopped) = idle_cancel();
+        active.insert(
+            job.id.clone(),
+            JobStop {
+                signal: tx,
+                host: Default::default(),
+            },
+        );
+        drop(active);
+        resuming.await.unwrap().unwrap();
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        assert!(manager
+            .inner
+            .watch_scheduler_started
+            .load(Ordering::Acquire));
+        // Cancelling the request reaches the transfer.
+        manager.control_download_watch(&id, "cancel").await.unwrap();
+        assert!(*stopped.borrow());
+        manager.shutdown().await;
+    }
+
+    #[tokio::test]
     async fn requests_persist_policy_and_cancel_without_a_transfer_slot() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("watches.sqlite");

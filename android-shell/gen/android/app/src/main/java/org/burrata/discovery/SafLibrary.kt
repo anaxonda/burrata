@@ -202,13 +202,12 @@ object SafLibrary {
   }
 
   /**
-   * Child document of `parentDocId` with this display name, or null when the folder does not have it. A folder
-   * that cannot be listed completely, or that has the name twice, is an error: it must never read as "no file".
+   * Child documents of `parentDocId` by display name. A folder that cannot be listed completely is an error: a
+   * file must never seem to be missing. A name that is there twice has null as its document.
    */
-  private fun findChild(resolver: android.content.ContentResolver, tree: android.net.Uri, parentDocId: String, name: String): String? {
-    val children = DocumentsContract.buildChildDocumentsUriUsingTree(tree, parentDocId)
+  private fun children(resolver: android.content.ContentResolver, tree: android.net.Uri, parentDocId: String): Map<String, String?> {
     val cursor = resolver.query(
-      children,
+      DocumentsContract.buildChildDocumentsUriUsingTree(tree, parentDocId),
       arrayOf(DocumentsContract.Document.COLUMN_DOCUMENT_ID, DocumentsContract.Document.COLUMN_DISPLAY_NAME),
       null, null, null,
     ) ?: throw java.io.IOException("the folder could not be listed")
@@ -216,15 +215,20 @@ object SafLibrary {
       if (c.extras?.getBoolean(DocumentsContract.EXTRA_LOADING) == true || c.extras?.getString(DocumentsContract.EXTRA_ERROR) != null) {
         throw java.io.IOException("the folder could not be listed completely")
       }
-      var found: String? = null
+      val found = HashMap<String, String?>()
       while (c.moveToNext()) {
-        if (c.getString(1) != name) continue
-        if (found != null) throw java.io.IOException("the folder has more than one $name")
-        found = c.getString(0)
+        val name = c.getString(1) ?: continue
+        found[name] = if (found.containsKey(name)) null else c.getString(0)
       }
       found
     }
   }
+
+  private fun pick(children: Map<String, String?>, name: String): String? =
+    if (!children.containsKey(name)) null else children[name] ?: throw java.io.IOException("the folder has more than one $name")
+
+  private fun findChild(resolver: android.content.ContentResolver, tree: android.net.Uri, parentDocId: String, name: String): String? =
+    pick(children(resolver, tree, parentDocId), name)
 
   private fun hex(digest: java.security.MessageDigest) = digest.digest().joinToString("") { "%02x".format(it) }
 
@@ -242,19 +246,29 @@ object SafLibrary {
   private fun pathParts(relativePath: String): List<String>? =
     relativePath.split('/').filter { it.isNotEmpty() }.takeIf { p -> p.isNotEmpty() && p.none { it == ".." || it == "." } }
 
-  /** SHA-256 of the file at a `/`-separated path below a granted folder, `NONE` when there is none, or `ERR: ...`. */
+  /**
+   * One line per given path (`/`-separated, below a granted folder, one per line): the SHA-256 of the file there,
+   * `NONE` when there is none, or `ERR: ...`.
+   */
   @JvmStatic
-  fun fileDigest(context: Context, id: String, relativePath: String): String {
+  fun fileDigests(context: Context, id: String, relativePaths: String): String {
     val app = context.applicationContext
-    val uriText = uriOf(app, id) ?: return "ERR: unknown folder"
-    if (!granted(app, uriText)) return "ERR: access to the folder was lost; choose it again"
-    val parts = pathParts(relativePath) ?: return "ERR: invalid file name"
-    val tree = android.net.Uri.parse(uriText)
-    return try {
-      var document = DocumentsContract.getTreeDocumentId(tree)
-      for (part in parts) document = findChild(app.contentResolver, tree, document, part) ?: return "NONE"
-      sha256(app.contentResolver, DocumentsContract.buildDocumentUriUsingTree(tree, document))
-    } catch (e: Exception) { "ERR: ${e.message}" }
+    val uriText = uriOf(app, id)
+    val lost = if (uriText == null) "ERR: unknown folder"
+    else if (!granted(app, uriText)) "ERR: access to the folder was lost; choose it again" else null
+    val tree = android.net.Uri.parse(uriText ?: "")
+    // Each folder is listed once.
+    val listed = HashMap<String, Map<String, String?>>()
+    return relativePaths.split('\n').filter { it.isNotEmpty() }.joinToString("\n") { path ->
+      lost ?: try {
+        var document: String? = DocumentsContract.getTreeDocumentId(tree)
+        for (part in pathParts(path) ?: throw java.io.IOException("invalid file name")) {
+          val folder = document ?: break
+          document = pick(listed.getOrPut(folder) { children(app.contentResolver, tree, folder) }, part)
+        }
+        document?.let { sha256(app.contentResolver, DocumentsContract.buildDocumentUriUsingTree(tree, it)) } ?: "NONE"
+      } catch (e: Exception) { "ERR: ${e.message}".replace('\n', ' ').replace('\r', ' ') }
+    }
   }
 
   private fun column(resolver: android.content.ContentResolver, uri: android.net.Uri, name: String): String? =
@@ -332,17 +346,11 @@ object SafLibrary {
         return sha256(bytes)
       }
       val flags = column(resolver, old, DocumentsContract.Document.COLUMN_FLAGS)?.toIntOrNull() ?: 0
-      if (flags and DocumentsContract.Document.FLAG_SUPPORTS_RENAME != 0) {
-        if (!replaceStaged(resolver, tree, parent, name, old, bytes, expected)) return "CONFLICT"
-      } else {
-        // This provider cannot swap files: write in place and put the earlier text back when that fails.
-        val before = (resolver.openInputStream(old) ?: return "ERR: could not read $name").use { it.readBytes() }
-        if (sha256(before) != expected) return "CONFLICT"
-        try { fill(resolver, old, bytes) } catch (e: Exception) {
-          fill(resolver, old, before)
-          throw e
-        }
+      if (flags and DocumentsContract.Document.FLAG_SUPPORTS_RENAME == 0) {
+        // Writing over the file would lose it when that is interrupted. Internal storage and SD cards can rename.
+        return "ERR: this folder's storage app cannot replace a file safely, so $name was kept as it is"
       }
+      if (!replaceStaged(resolver, tree, parent, name, old, bytes, expected)) return "CONFLICT"
       sha256(bytes)
     } catch (e: SecurityException) {
       "ERR: this folder was granted read-only; choose it again to allow writing"

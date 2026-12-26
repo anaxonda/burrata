@@ -520,9 +520,14 @@ pub(super) fn call<'a>(
                     return Ok(planned_change(name, json!({"collectionId":id})));
                 }
                 let store = ctx.store.clone();
+                let history = ctx.history.clone();
                 let id2 = id.clone();
                 blocking(move || {
                     let settings = store.settings().map_err(|e| e.to_string())?;
+                    // Paused files are reported by key: a playlist, a section of one, or the listening history.
+                    if id2 == "history" || id2.starts_with("history:") {
+                        return playlist_sync::resume_history_mirror(&store, &history, &settings);
+                    }
                     playlist_sync::resume_playlist_mirror(&store, &settings, &id2)
                 })
                 .await?;

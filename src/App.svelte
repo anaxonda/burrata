@@ -369,6 +369,7 @@ import { ObservedWaveformCache, prepareObservedWaveformBinding, type PreparedObs
   const loadRemotePlaylists = () => import("./RemotePlaylists.svelte").then(module => module.default);
   const loadRemotePlaylistDetail = () => import("./RemotePlaylistDetail.svelte").then(module => module.default);
   import type {PlaylistSection} from "./lib/playlist-sections";
+  import { pausedMirrorLabel } from "./lib/paused-mirror-label";
   const DOWNLOADS_PLAYLIST_ID="00000000-0000-4000-8000-000000000001";
   let playlistOrganization = $state<PlaylistOrganization>({ folders: [], playlists: [] });
   let sidebarLayout=$state<{sections:PlaylistSection[];assignments:Record<string,string>;names?:Record<string,string>;showAccountPlaylists?:{spotify?:boolean;youtube?:boolean}}>({sections:[],assignments:{}});
@@ -13836,7 +13837,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
       {#if view === "library"}
         {#if mirrorStatus || pausedMirrors.length}<section class="library-overview" aria-label="Playlist file status">
           {#if mirrorStatus}<p class="sync-warning" role="status">{mirrorStatus}</p>{/if}
-          {#each pausedMirrors as id}<button onclick={() => void run(async () => { await call("resume_playlist_mirror", { collectionId: id }); await syncMirrors(); })}>Restore M3U · {id === "favorites" ? "Liked Songs" : collections.find((item) => item.id === id)?.name ?? "playlist"}</button>{/each}
+          {#each pausedMirrors as id}<button onclick={() => void run(async () => { await call("resume_playlist_mirror", { collectionId: id }); await syncMirrors(); })}>Restore M3U · {pausedMirrorLabel(id, collections)}</button>{/each}
         </section>{/if}
         {#if (librarySource === "local" || localFilter === "local") && supports("scan_local_playlists")}<div class="local-playlist-region"><LocalPlaylistFiles {settings} onSettings={() => void navigate("settings")} onImported={(created) => { void run(async () => { collections = await call<Collection[]>("list_collections"); await openPlaylist(created.id); }); }} /></div>{/if}
       {/if}

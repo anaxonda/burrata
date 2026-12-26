@@ -788,7 +788,91 @@ fn generated_import_is_unchanged(
         .eq(current_tracks.iter().map(|track| &track.id))
 }
 
-/// Recreate a deliberately deleted mirror from its current database contents and resume sync.
+/// Refuse to go on when one of these mirrors' files was edited or cannot be read. A missing file is fine.
+fn refuse_edited_files<'a>(
+    state: &SyncState,
+    keys: impl IntoIterator<Item = &'a String>,
+) -> Result<()> {
+    for key in keys {
+        let Some(path) = state.mirror_paths.get(key).map(Path::new) else {
+            continue;
+        };
+        let known = state
+            .mirror_hashes
+            .get(key)
+            .cloned()
+            .into_iter()
+            .collect::<Vec<_>>();
+        let changed = match file_at(path) {
+            FileAtPath::Missing => false,
+            FileAtPath::Text(text) => !known.contains(&digest(text.as_bytes())),
+            FileAtPath::Unreadable(_) => true,
+        };
+        if changed {
+            return Err(format!(
+                "{}: contains external edits; review or move it before restoring the mirror",
+                path.display()
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// Write the file of one section again after it was deleted or moved away.
+fn resume_section_mirror(
+    store: &Store,
+    state: &mut SyncState,
+    dir: &Path,
+    key: &str,
+    owner: &str,
+) -> Result<String> {
+    refuse_edited_files(state, [&key.to_owned()])?;
+    let (name, tracks) = if owner == "favorites" {
+        (
+            "Liked Songs".to_owned(),
+            store.list_tracks("favorites", None)?,
+        )
+    } else {
+        let collection = store
+            .list_collections()?
+            .into_iter()
+            .find(|item| item.id == owner)
+            .ok_or("Collection not found")?;
+        (
+            collection.name,
+            store.list_tracks("collection", Some(owner))?,
+        )
+    };
+    if state
+        .mirror_paths
+        .get(key)
+        .is_some_and(|path| matches!(file_at(Path::new(path)), FileAtPath::Missing))
+    {
+        state.mirror_paths.remove(key);
+        state.mirror_hashes.remove(key);
+    }
+    let playlist_dir = dir.join(mirror_relative_directory(store, state, owner, &tracks)?);
+    let mut warnings = Vec::new();
+    write_section_mirrors(
+        store,
+        state,
+        owner,
+        &name,
+        &tracks,
+        &playlist_dir,
+        dir,
+        &mut warnings,
+    )?;
+    persist_state(store, state)?;
+    match state.mirror_paths.get(key) {
+        Some(path) if !state.preserve_mirrors.contains(key) => Ok(path.clone()),
+        _ if warnings.is_empty() => Err("This section no longer exists".into()),
+        _ => Err(warnings.join("; ")),
+    }
+}
+
+/// Recreate a deliberately deleted mirror from its current database contents and resume sync. `id` is a playlist,
+/// `favorites`, or the `section:<playlist>:<section>` key a paused section is reported with.
 pub fn resume_playlist_mirror(store: &Store, settings: &Settings, id: &str) -> Result<String> {
     require_playlist_mirroring_enabled(settings)?;
     let _library_write = store.try_library_write()?;
@@ -800,6 +884,16 @@ pub fn resume_playlist_mirror(store: &Store, settings: &Settings, id: &str) -> R
     if state.writes_paused {
         return Err(restored_pause_message().into());
     }
+    if let Some((owner, _)) = parse_section_mirror_key(id) {
+        return resume_section_mirror(store, &mut state, &dir, id, owner);
+    }
+    let section_keys = state
+        .mirror_paths
+        .keys()
+        .filter(|key| key.starts_with(&format!("section:{id}:")))
+        .cloned()
+        .collect::<Vec<_>>();
+    refuse_edited_files(&state, &section_keys)?;
     let (path, name, tracks) = if id == "favorites" {
         let tracks = store.list_tracks("favorites", None)?;
         let relative_dir = mirror_relative_directory(store, &state, id, &tracks)?;
@@ -858,12 +952,6 @@ pub fn resume_playlist_mirror(store: &Store, settings: &Settings, id: &str) -> R
         }
     }
     atomic_write(&path, body.as_bytes())?;
-    let section_keys = state
-        .mirror_paths
-        .keys()
-        .filter(|key| key.starts_with(&format!("section:{id}:")))
-        .cloned()
-        .collect::<Vec<_>>();
     for key in section_keys {
         if let Some(section_path) = state.mirror_paths.get(&key).map(PathBuf::from) {
             if let Ok(contents) = fs::read_to_string(&section_path) {
@@ -1033,7 +1121,7 @@ pub fn migrate_playlist_mirror_v1(
     Ok(path.to_string_lossy().into_owned())
 }
 
-/// Explicitly recreate the one-way history mirror after a deletion or edit pause.
+/// Explicitly recreate the one-way history mirror after its file was deleted or moved away.
 pub fn resume_history_mirror(
     store: &Store,
     history: &crate::playback_history::PlaybackHistory,
@@ -1056,6 +1144,7 @@ pub fn resume_history_mirror(
         .filter(|key| *key == "history" || key.starts_with("history:"))
         .cloned()
         .collect::<Vec<_>>();
+    refuse_edited_files(&state, &old_keys)?;
     for key in old_keys {
         if let Some(path) = state.mirror_paths.get(&key).map(PathBuf::from) {
             if let Ok(contents) = fs::read_to_string(&path) {
@@ -1078,6 +1167,7 @@ pub fn resume_history_mirror(
     state.preserve_mirrors.remove("history");
     let mut warnings = Vec::new();
     write_history_mirror(store, history, &dir, &mut state, &mut warnings)?;
+    persist_state(store, &state)?;
     let path = state
         .mirror_paths
         .get("history")
@@ -1090,7 +1180,6 @@ pub fn resume_history_mirror(
         })
         .cloned()
         .ok_or_else(|| warnings.join("; ").trim().to_owned())?;
-    persist_state(store, &state)?;
     Ok(path)
 }
 
@@ -4962,22 +5051,20 @@ fn keep_file(
 ) {
     state.paused_mirrors.insert(key.to_owned());
     state.preserve_mirrors.insert(key.to_owned());
+    // Moving away a file Burrata wrote looks like deleting it, which waits for an explicit restore.
+    let next = if state
+        .mirror_paths
+        .get(key)
+        .is_some_and(|bound| Path::new(bound) == path)
+    {
+        "then choose Restore M3U"
+    } else {
+        "then sync again"
+    };
     warnings.push(format!(
-        "{}: {reason}; the file and playlist were kept for review. Move or rename the file to have it written again",
+        "{}: {reason}; the file and playlist were kept for review. To have it written again, move or rename the file, {next}",
         path.display()
     ));
-}
-
-/// Digests of the playlist file texts this library has kept a revision of or wrote last.
-pub fn kept_file_digests(store: &Store) -> Result<HashSet<String>> {
-    let state = read_runtime_state(store)?;
-    Ok(state
-        .mirror_snapshot_refs
-        .into_values()
-        .flatten()
-        .map(|reference| reference.revision)
-        .chain(state.mirror_hashes.into_values())
-        .collect())
 }
 
 fn mirror_too_large_warning(name: &str) -> String {
@@ -6130,24 +6217,35 @@ fn replace_mirror_entries(
 }
 
 /// Read the songs of an edited file. `current` are the songs of the playlist as it is: an entry that still names
-/// one of them stays that very song, although the file carries no library id.
+/// one of them stays that very song, although the file carries no library id. An entry that could be more than one
+/// of them is an error, so the edit is left for review instead of dropping the wrong song.
 fn resolve_mirror_edit(
     store: &Store,
     text: &str,
     mirror_root: &Path,
     current: &[Track],
 ) -> Result<(Vec<Track>, usize, Option<ResolvedMirrorSections>)> {
+    let songs = CurrentSongs::new(current);
+    let assets = store.list_assets()?;
+    let local_file = |resource: &str| {
+        let candidate = Path::new(resource);
+        fs::canonicalize(if candidate.is_absolute() {
+            candidate.to_path_buf()
+        } else {
+            mirror_root.join(candidate)
+        })
+        .ok()
+    };
+    let local_track = |file: &Path| {
+        assets
+            .iter()
+            .find(|asset| fs::canonicalize(&asset.path).is_ok_and(|path| path == file))
+            .map(|asset| asset.track.clone())
+    };
     if crate::portable_playlist::is_portable_playlist(text) {
         let parsed = crate::portable_playlist::parse(text)
             .map_err(|error| format!("Invalid portable playlist: {error}"))?;
         validate_mirror_section_tokens(&parsed)?;
-        let assets = store.list_assets()?;
-        let mut by_identity = CurrentSongs::new(current, |track| {
-            crate::portable_playlist::PortableTrack::from_track(track)
-                .to_track()
-                .id
-        });
-        let mut tracks = Vec::with_capacity(parsed.entries.len());
         let sections = ResolvedMirrorSections {
             sections: parsed.sections.clone(),
             entry_sections: parsed
@@ -6156,43 +6254,32 @@ fn resolve_mirror_edit(
                 .map(|entry| entry.section_id.clone())
                 .collect(),
         };
+        let mut picks = Vec::with_capacity(parsed.entries.len());
         for entry in parsed.entries {
-            let matched = entry.resource.as_deref().and_then(|resource| {
-                if resource.contains("://") {
-                    return None;
-                }
-                let candidate = Path::new(resource);
-                let path = if candidate.is_absolute() {
-                    candidate.to_path_buf()
-                } else {
-                    mirror_root.join(candidate)
-                };
-                let canonical = fs::canonicalize(path).ok()?;
-                assets.iter().find_map(|asset| {
-                    (fs::canonicalize(&asset.path).ok().as_ref() == Some(&canonical))
-                        .then(|| asset.track.clone())
-                })
+            let resource = entry.resource.as_deref().unwrap_or_default();
+            let file = (!resource.is_empty() && !resource.contains("://"))
+                .then(|| local_file(resource))
+                .flatten();
+            let link = file
+                .as_deref()
+                .map_or(resource.into(), |file| file.to_string_lossy());
+            let found = songs.find(&entry.track, &link);
+            picks.push(if found.is_empty() {
+                // Placeholder links, URLs, and unmatched paths are inert. Retain their
+                // structured metadata as an unverified entry instead of opening them.
+                Pick::Other(
+                    file.as_deref()
+                        .and_then(local_track)
+                        .unwrap_or_else(|| entry.track.to_track()),
+                )
+            } else {
+                Pick::Current(found)
             });
-            // Placeholder links, URLs, and unmatched paths are inert. Retain their
-            // structured metadata as an unverified entry instead of opening them.
-            tracks.push(matched.unwrap_or_else(|| {
-                let unverified = entry.track.to_track();
-                by_identity.take(&unverified.id).unwrap_or(unverified)
-            }));
         }
-        return Ok((tracks, 0, Some(sections)));
+        return Ok((songs.settle(picks)?, 0, Some(sections)));
     }
-    let assets = store.list_assets()?;
     let library = store.list_tracks("library", None)?;
-    let mut by_line = CurrentSongs::new(current, |track| {
-        render_m3u(std::slice::from_ref(track), "")
-            .lines()
-            .last()
-            .unwrap_or_default()
-            .trim()
-            .to_owned()
-    });
-    let mut tracks = Vec::new();
+    let mut picks = Vec::new();
     let mut unresolved = 0;
     let mut extinf: Option<String> = None;
     for raw in text.lines().map(str::trim) {
@@ -6203,35 +6290,38 @@ fn resolve_mirror_edit(
         if raw.is_empty() || raw.starts_with('#') {
             continue;
         }
-        let candidate = Path::new(raw);
-        let path = if candidate.is_absolute() {
-            candidate.to_path_buf()
-        } else {
-            mirror_root.join(candidate)
-        };
-        let matched = if raw.contains("://") {
-            library.iter().find(|track| {
-                track.source_url == raw
-                    || track
-                        .provenance
-                        .get("candidateUrl")
-                        .and_then(serde_json::Value::as_str)
-                        == Some(raw)
-            })
-        } else {
-            fs::canonicalize(path).ok().and_then(|real| {
-                assets
-                    .iter()
-                    .find(|asset| fs::canonicalize(&asset.path).ok().as_ref() == Some(&real))
-                    .map(|asset| &asset.track)
-            })
-        };
-        if let Some(track) = matched.cloned().or_else(|| by_line.take(raw)) {
-            tracks.push(track);
-            extinf = None;
+        let label = extinf.take();
+        let file = (!raw.contains("://")).then(|| local_file(raw)).flatten();
+        let mut found = file.as_deref().map_or_else(Vec::new, |file| {
+            songs.find_line(&file.to_string_lossy(), label.as_deref())
+        });
+        if found.is_empty() {
+            found = songs.find_line(raw, label.as_deref());
+        }
+        if !found.is_empty() {
+            picks.push(Pick::Current(found));
             continue;
         }
-        let metadata = extinf.take().and_then(|line| {
+        let matched = if raw.contains("://") {
+            library
+                .iter()
+                .find(|track| {
+                    track.source_url == raw
+                        || track
+                            .provenance
+                            .get("candidateUrl")
+                            .and_then(serde_json::Value::as_str)
+                            == Some(raw)
+                })
+                .cloned()
+        } else {
+            file.as_deref().and_then(local_track)
+        };
+        if let Some(track) = matched {
+            picks.push(Pick::Other(track));
+            continue;
+        }
+        let metadata = label.and_then(|line| {
             crate::imports::parse(&format!("#EXTM3U\n{line}\n{raw}\n"), "m3u")
                 .ok()?
                 .into_iter()
@@ -6245,38 +6335,223 @@ fn resolve_mirror_edit(
                 track.provenance["unverifiedPlaylistPath"] = serde_json::json!(raw);
             }
             track.provenance["playlistEntry"] = serde_json::json!(raw);
-            tracks.push(track);
+            picks.push(Pick::Other(track));
         } else {
             unresolved += 1;
         }
-        extinf = None;
     }
-    Ok((tracks, unresolved, None))
+    Ok((songs.settle(picks)?, unresolved, None))
 }
 
-/// The songs a playlist has now, found by what its file says about them.
-struct CurrentSongs(HashMap<String, std::collections::VecDeque<Track>>);
+/// What an entry of an edited file stands for.
+enum Pick {
+    /// One of these songs of the playlist as it is (indexes into [`CurrentSongs::songs`]).
+    Current(Vec<usize>),
+    Other(Track),
+}
+
+struct CurrentSong {
+    track: Track,
+    portable: crate::portable_playlist::PortableTrack,
+    /// The two lines of the plain format.
+    label: String,
+}
+
+/// The distinct songs a playlist has now, found by what its file says about them.
+struct CurrentSongs {
+    songs: Vec<CurrentSong>,
+    /// The playlist's entries in order, as indexes into `songs`.
+    order: Vec<usize>,
+    links: HashMap<String, Vec<usize>>,
+    recordings: HashMap<String, Vec<usize>>,
+    names: HashMap<String, Vec<usize>>,
+}
+
+/// Identifiers that name one recording; album and playlist references do not.
+fn recording_references(
+    track: &crate::portable_playlist::PortableTrack,
+) -> impl Iterator<Item = (&str, &str)> {
+    track
+        .catalog_references
+        .iter()
+        .map(|reference| (reference.namespace.as_str(), reference.id.as_str()))
+        .filter(|(namespace, _)| namespace.ends_with(".track") || namespace.ends_with(".recording"))
+}
+
+fn recording_keys(track: &crate::portable_playlist::PortableTrack) -> Vec<String> {
+    recording_references(track)
+        .map(|(namespace, id)| format!("{namespace}:{id}"))
+        .chain(track.isrc.iter().map(|isrc| format!("isrc:{isrc}")))
+        .collect()
+}
+
+fn names_other_recording(
+    left: &crate::portable_playlist::PortableTrack,
+    right: &crate::portable_playlist::PortableTrack,
+) -> bool {
+    matches!((&left.isrc, &right.isrc), (Some(a), Some(b)) if a != b)
+        || recording_references(left).any(|(namespace, id)| {
+            recording_references(right).any(|(other, value)| other == namespace && value != id)
+        })
+}
 
 impl CurrentSongs {
-    fn new(tracks: &[Track], key: impl Fn(&Track) -> String) -> Self {
-        let mut songs = HashMap::<_, std::collections::VecDeque<_>>::new();
+    fn new(tracks: &[Track]) -> Self {
+        let mut this = Self {
+            songs: Vec::new(),
+            order: Vec::with_capacity(tracks.len()),
+            links: HashMap::new(),
+            recordings: HashMap::new(),
+            names: HashMap::new(),
+        };
+        let mut known = HashMap::new();
         for track in tracks {
-            songs
-                .entry(key(track))
+            if let Some(index) = known.get(track.id.as_str()) {
+                this.order.push(*index);
+                continue;
+            }
+            let index = this.songs.len();
+            known.insert(track.id.as_str(), index);
+            this.order.push(index);
+            let portable = crate::portable_playlist::PortableTrack::from_track(track);
+            let rendered = render_m3u(std::slice::from_ref(track), "");
+            let mut lines = rendered.lines().skip(1).map(str::trim);
+            let label = lines.next().unwrap_or_default().to_owned();
+            let links = [
+                lines.next().map(str::to_owned),
+                Some(track.source_url.clone()),
+                track
+                    .provenance
+                    .get("candidateUrl")
+                    .and_then(serde_json::Value::as_str)
+                    .map(str::to_owned),
+                track
+                    .local_path
+                    .as_deref()
+                    .and_then(|path| fs::canonicalize(path).ok())
+                    .map(|path| path.to_string_lossy().into_owned()),
+            ];
+            for link in links
+                .into_iter()
+                .flatten()
+                .filter(|link| !link.is_empty())
+                .collect::<HashSet<_>>()
+            {
+                this.links.entry(link).or_default().push(index);
+            }
+            for key in recording_keys(&portable) {
+                this.recordings.entry(key).or_default().push(index);
+            }
+            this.names
+                .entry(portable.to_track().id)
                 .or_default()
-                .push_back(track.clone());
+                .push(index);
+            this.songs.push(CurrentSong {
+                track: track.clone(),
+                portable,
+                label,
+            });
         }
-        Self(songs)
+        this
     }
 
-    /// Songs that look alike in the file are handed out in playlist order; the last one also serves copies.
-    fn take(&mut self, key: &str) -> Option<Track> {
-        let songs = self.0.get_mut(key)?;
-        if songs.len() > 1 {
-            songs.pop_front()
-        } else {
-            songs.front().cloned()
+    /// Keep the songs `also` allows, unless it allows none of them.
+    fn narrow(&self, found: &mut Vec<usize>, also: impl Fn(usize) -> bool) {
+        if found.len() > 1 && found.iter().any(|index| also(*index)) {
+            found.retain(|index| also(*index));
         }
+    }
+
+    /// The songs an entry can be: by recording identifiers and its link first, by its names only when neither knows
+    /// it and no identifier says that it is another recording.
+    fn find(&self, entry: &crate::portable_playlist::PortableTrack, link: &str) -> Vec<usize> {
+        let mut found = Vec::new();
+        let none = Vec::new();
+        let keys = recording_keys(entry);
+        for songs in keys
+            .iter()
+            .filter_map(|key| self.recordings.get(key))
+            .chain(self.links.get(link))
+        {
+            if found.is_empty() {
+                found.clone_from(songs);
+            } else {
+                self.narrow(&mut found, |index| songs.contains(&index));
+            }
+        }
+        let names = self.names.get(&entry.to_track().id).unwrap_or(&none);
+        if found.is_empty() {
+            found = names
+                .iter()
+                .copied()
+                .filter(|index| !names_other_recording(entry, &self.songs[*index].portable))
+                .collect();
+        } else {
+            self.narrow(&mut found, |index| names.contains(&index));
+        }
+        self.narrow(&mut found, |index| {
+            let song = &self.songs[index].portable;
+            song.album == entry.album
+                && song.album_artist == entry.album_artist
+                && song.duration_seconds == entry.duration_seconds
+        });
+        found
+    }
+
+    /// The songs a line of the plain format can be.
+    fn find_line(&self, line: &str, label: Option<&str>) -> Vec<usize> {
+        let mut found = self.links.get(line).cloned().unwrap_or_default();
+        self.narrow(&mut found, |index| {
+            Some(self.songs[index].label.as_str()) == label
+        });
+        found
+    }
+
+    /// Songs the file cannot tell apart are fine as long as it still lists all of them.
+    fn settle(&self, picks: Vec<Pick>) -> Result<Vec<Track>> {
+        let mut left = self.order.clone();
+        let mut alike: HashMap<&[usize], usize> = HashMap::new();
+        for pick in &picks {
+            match pick {
+                Pick::Current(found) if found.len() == 1 => {
+                    if let Some(at) = left.iter().position(|index| *index == found[0]) {
+                        left.remove(at);
+                    }
+                }
+                Pick::Current(found) => *alike.entry(found).or_default() += 1,
+                Pick::Other(_) => {}
+            }
+        }
+        let mut claimed = HashSet::new();
+        let mut handed = HashMap::new();
+        for (found, entries) in alike {
+            let songs = left
+                .iter()
+                .copied()
+                .filter(|index| found.contains(index))
+                .collect::<Vec<_>>();
+            if songs.len() != entries || found.iter().any(|index| !claimed.insert(*index)) {
+                let track = &self.songs[found[0]].track;
+                return Err(format!(
+                    "\"{} - {}\" could be more than one song of this playlist",
+                    track.artist, track.title
+                ));
+            }
+            handed.insert(found.to_vec(), songs.into_iter());
+        }
+        Ok(picks
+            .into_iter()
+            .map(|pick| match pick {
+                Pick::Other(track) => track,
+                Pick::Current(found) => {
+                    let index = handed
+                        .get_mut(&found)
+                        .and_then(Iterator::next)
+                        .unwrap_or(found[0]);
+                    self.songs[index].track.clone()
+                }
+            })
+            .collect())
     }
 }
 
@@ -7446,6 +7721,41 @@ mod tests {
         sync_incremental(store, settings, None, true).unwrap()
     }
 
+    /// Give a playlist one section that holds all of its songs.
+    fn add_section(store: &Store, id: &str) -> String {
+        let section = uuid::Uuid::new_v4().to_string();
+        let hierarchy = crate::playlist_hierarchy::PlaylistHierarchy {
+            schema_version: 1,
+            folders: Vec::new(),
+            playlists: vec![crate::playlist_hierarchy::PlaylistPlacement {
+                collection_id: id.to_owned(),
+                sections: vec![crate::playlist_hierarchy::PlaylistSection {
+                    id: section.clone(),
+                    name: "Warm up".into(),
+                    position: 0,
+                }],
+                occurrences: store
+                    .list_playlist_occurrences(id)
+                    .unwrap()
+                    .iter()
+                    .map(|entry| crate::playlist_hierarchy::OccurrenceMetadata {
+                        id: entry.occurrence_id.clone(),
+                        section_id: Some(section.clone()),
+                        ..Default::default()
+                    })
+                    .collect(),
+                ..Default::default()
+            }],
+        };
+        store
+            .set_json_preference(
+                "playlistHierarchy.v1",
+                &serde_json::to_value(hierarchy).unwrap(),
+            )
+            .unwrap();
+        section
+    }
+
     /// Put `id` into a new folder of the playlist hierarchy, keeping its sections.
     fn move_to_folder(store: &Store, id: &str, name: &str) {
         let mut hierarchy = crate::playlist_hierarchy::load(store).unwrap();
@@ -7591,6 +7901,235 @@ mod tests {
         assert!(force_sync(&store, &settings).warnings.is_empty());
     }
 
+    /// Take the entries for which `drop` holds out of a playlist file, as a person does in an editor.
+    fn edit_file(
+        file: &Path,
+        drop: impl Fn(usize, &crate::portable_playlist::PortableEntry) -> bool,
+    ) {
+        let mut edited =
+            crate::portable_playlist::parse(&fs::read_to_string(file).unwrap()).unwrap();
+        let mut index = 0;
+        edited.entries.retain(|entry| {
+            index += 1;
+            !drop(index - 1, entry)
+        });
+        for entry in &mut edited.entries {
+            // The serializer writes only approved links; an editor leaves the lines as they are.
+            entry.resolved_resource = entry
+                .resource
+                .clone()
+                .filter(|link| link.starts_with("https://"));
+        }
+        let text = crate::portable_playlist::serialize(
+            &edited,
+            &crate::portable_playlist::PlaylistExportOptions {
+                purpose: crate::portable_playlist::PlaylistPurpose::LocalMirror,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        fs::write(file, text).unwrap();
+    }
+
+    #[test]
+    fn removing_one_of_two_songs_with_the_same_name_removes_that_one() {
+        type Mark = fn(&mut Track, usize);
+        let isrc: Mark = |track, n| track.isrc = Some(format!("USABC240000{n}"));
+        let reference: Mark = |track, n| {
+            track.provider_id = format!("4uLU6hMCjMI75M1A2tKUQ{n}");
+            track.id = format!("spotify:{}", track.provider_id);
+            track.source_url = format!("https://open.spotify.com/track/{}", track.provider_id);
+        };
+        let link: Mark = |track, n| {
+            track.provenance =
+                serde_json::json!({"candidateUrl":format!("https://example.invalid/{n}")});
+        };
+        let nothing: Mark = |_, _| {};
+        for (mark, known) in [
+            (isrc, true),
+            (reference, true),
+            (link, true),
+            (nothing, false),
+        ] {
+            for dropped in [0, 1] {
+                let (_dir, store, settings, playlists, _) = liked_fixture();
+                let twins = [1, 2].map(|number| {
+                    let mut track = streamed(number + 10);
+                    track.title = "Same name".into();
+                    mark(&mut track, number);
+                    track
+                });
+                let playlist = store.create_collection("Set").unwrap();
+                store
+                    .replace_playlist_entries(&playlist.id, &twins)
+                    .unwrap();
+                for twin in &twins {
+                    store.set_favorite(twin, true).unwrap();
+                }
+                force_sync(&store, &settings);
+                let set = PathBuf::from(&read_state(&store).unwrap().mirror_paths[&playlist.id]);
+                let liked = playlists.join("Liked Songs.m3u8");
+                let order = |view, id| {
+                    store
+                        .list_tracks(view, id)
+                        .unwrap()
+                        .into_iter()
+                        .filter(|track| track.title == "Same name")
+                        .map(|track| track.id)
+                        .collect::<Vec<_>>()
+                };
+                let before = [
+                    order("collection", Some(playlist.id.as_str())),
+                    order("favorites", None),
+                ];
+                assert!(before.iter().all(|ids| ids.len() == 2));
+
+                // Another edit beside them changes neither.
+                edit_file(&liked, |_, entry| entry.track.title == "Song 1");
+                let status = force_sync(&store, &settings);
+                assert!(status.warnings.is_empty(), "{:?}", status.warnings);
+                assert_eq!(order("favorites", None), before[1]);
+                assert_eq!(song_ids(&store, "favorites", None).len(), 4);
+
+                edit_file(&set, |index, _| index == dropped);
+                let seen = std::cell::Cell::new(0);
+                edit_file(&liked, |_, entry| {
+                    entry.track.title == "Same name" && seen.replace(seen.get() + 1) == dropped
+                });
+                let edited = [fs::read(&set).unwrap(), fs::read(&liked).unwrap()];
+                let status = force_sync(&store, &settings);
+                let after = [
+                    order("collection", Some(playlist.id.as_str())),
+                    order("favorites", None),
+                ];
+                if known {
+                    assert!(
+                        status.warnings.is_empty(),
+                        "{:?} {:?}",
+                        twins[0].id,
+                        status.warnings
+                    );
+                    for (before, after) in before.iter().zip(&after) {
+                        assert_eq!(after, &[before[1 - dropped].clone()]);
+                    }
+                } else {
+                    // Nothing in the file tells them apart: the edit waits for review.
+                    assert_eq!(after, before);
+                    assert_eq!(edited, [fs::read(&set).unwrap(), fs::read(&liked).unwrap()]);
+                    assert_eq!(status.paused_mirrors.len(), 2, "{:?}", status.warnings);
+                    assert!(status
+                        .warnings
+                        .iter()
+                        .all(|warning| warning.contains("could be more than one song")));
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn plain_files_tell_songs_apart_by_link_or_wait_for_review() {
+        let (dir, store, _, _, _) = liked_fixture();
+        let twin = |number: usize, link: Option<&str>| {
+            let mut track = streamed(number);
+            track.title = "Same name".into();
+            if let Some(link) = link {
+                track.provenance = serde_json::json!({"candidateUrl":link});
+            }
+            track
+        };
+        let resolve = |current: &[Track], kept: &[Track]| {
+            resolve_mirror_edit(
+                &store,
+                &render_named_m3u("Set", kept, ""),
+                dir.path(),
+                current,
+            )
+            .map(|(tracks, _, _)| tracks.into_iter().map(|track| track.id).collect::<Vec<_>>())
+        };
+        let linked = [
+            twin(11, Some("https://youtu.be/aaaaaaaaaaa")),
+            twin(12, Some("https://youtu.be/bbbbbbbbbbb")),
+        ];
+        assert_eq!(resolve(&linked, &linked[1..]).unwrap(), ["spotify:song-12"]);
+        assert_eq!(resolve(&linked, &linked[..1]).unwrap(), ["spotify:song-11"]);
+        let alike = [twin(11, None), twin(12, None)];
+        assert!(resolve(&alike, &alike[1..]).is_err());
+        assert_eq!(resolve(&alike, &alike).unwrap().len(), 2);
+    }
+
+    #[test]
+    fn a_conflicted_file_moved_away_is_written_again_the_way_the_warning_says() {
+        // Not Burrata's: moving it is enough.
+        let (_dir, store, settings, playlists, _) = liked_fixture();
+        let liked = playlists.join("Liked Songs.m3u8");
+        fs::write(&liked, "mine").unwrap();
+        let warnings = force_sync(&store, &settings).warnings;
+        assert!(
+            warnings
+                .iter()
+                .any(|warning| warning.ends_with("then sync again")),
+            "{warnings:?}"
+        );
+        fs::rename(&liked, playlists.join("mine.txt")).unwrap();
+        assert!(force_sync(&store, &settings).warnings.is_empty());
+        assert!(liked.is_file());
+
+        // Burrata's own, changed: it is restored by hand, a section by its own key.
+        let playlist = store.create_collection("Set").unwrap();
+        store
+            .append_playlist_entries(&playlist.id, &[streamed(1), streamed(2)])
+            .unwrap();
+        let section = add_section(&store, &playlist.id);
+        force_sync(&store, &settings);
+        let key = section_mirror_key(&playlist.id, &section);
+        let paths = read_state(&store).unwrap().mirror_paths;
+        for id in ["favorites", playlist.id.as_str(), key.as_str()] {
+            let file = Path::new(&paths[id]);
+            fs::write(file, b"caf\xe9").unwrap();
+            let status = force_sync(&store, &settings);
+            assert!(status.paused_mirrors.iter().any(|paused| paused == id));
+            assert!(status
+                .warnings
+                .iter()
+                .any(|warning| warning.ends_with("then choose Restore M3U")));
+            // Restoring the playlist does not remove an edited section file either.
+            for restore in [id, playlist.id.as_str()] {
+                if restore != id && id != key {
+                    continue;
+                }
+                assert!(resume_playlist_mirror(&store, &settings, restore).is_err());
+                assert_eq!(fs::read(file).unwrap(), b"caf\xe9");
+            }
+            fs::rename(file, file.with_extension("bak")).unwrap();
+            assert!(!force_sync(&store, &settings).warnings.is_empty());
+            assert!(!file.exists());
+            resume_playlist_mirror(&store, &settings, id).unwrap();
+            assert!(fs::read_to_string(file).unwrap().contains("Song 2"));
+            assert!(force_sync(&store, &settings).warnings.is_empty());
+        }
+    }
+
+    #[test]
+    fn restoring_the_history_refuses_an_edited_file_and_writes_a_moved_one() {
+        let temp = tempfile::tempdir().unwrap();
+        let (store, history, settings, path, body) = history_mirror_fixture(temp.path());
+        store.save_settings(&settings).unwrap();
+        force_sync_playlists_with_history(&store, &settings, &history).unwrap();
+        assert_eq!(fs::read_to_string(&path).unwrap(), body);
+        for edited in [&b"#EXTM3U\n# my note\n"[..], b"caf\xe9"] {
+            fs::write(&path, edited).unwrap();
+            let status = force_sync_playlists_with_history(&store, &settings, &history).unwrap();
+            assert!(status.paused_mirrors.contains(&"history".to_owned()));
+            assert!(resume_history_mirror(&store, &history, &settings)
+                .unwrap_err()
+                .contains("external edits"));
+            assert_eq!(fs::read(&path).unwrap(), edited);
+        }
+        fs::rename(&path, path.with_extension("bak")).unwrap();
+        resume_history_mirror(&store, &history, &settings).unwrap();
+        assert_eq!(fs::read_to_string(&path).unwrap(), body);
+    }
+
     #[test]
     fn a_playlist_file_burrata_did_not_write_is_not_taken_over() {
         let (_dir, store, settings, playlists, songs) = liked_fixture();
@@ -7644,36 +8183,7 @@ mod tests {
         let (_dir, store, settings, playlists, songs) = liked_fixture();
         let playlist = store.create_collection("Set").unwrap();
         store.append_playlist_entries(&playlist.id, &songs).unwrap();
-        let section = uuid::Uuid::new_v4().to_string();
-        let hierarchy = crate::playlist_hierarchy::PlaylistHierarchy {
-            schema_version: 1,
-            folders: Vec::new(),
-            playlists: vec![crate::playlist_hierarchy::PlaylistPlacement {
-                collection_id: playlist.id.clone(),
-                sections: vec![crate::playlist_hierarchy::PlaylistSection {
-                    id: section.clone(),
-                    name: "Warm up".into(),
-                    position: 0,
-                }],
-                occurrences: store
-                    .list_playlist_occurrences(&playlist.id)
-                    .unwrap()
-                    .iter()
-                    .map(|entry| crate::playlist_hierarchy::OccurrenceMetadata {
-                        id: entry.occurrence_id.clone(),
-                        section_id: Some(section.clone()),
-                        ..Default::default()
-                    })
-                    .collect(),
-                ..Default::default()
-            }],
-        };
-        store
-            .set_json_preference(
-                "playlistHierarchy.v1",
-                &serde_json::to_value(hierarchy).unwrap(),
-            )
-            .unwrap();
+        let section = add_section(&store, &playlist.id);
         force_sync(&store, &settings);
         let key = section_mirror_key(&playlist.id, &section);
         let old = PathBuf::from(&read_state(&store).unwrap().mirror_paths[&key]);

@@ -400,6 +400,12 @@ async fn mirror_options_sync_and_hierarchy_preview_before_changing() {
     assert_eq!(dry["dryRun"], true);
     let status = h.full("sync_playlists", json!({})).await.unwrap();
     no_paths(&status, &h);
+    // The listening history is restored under the key it is reported paused with.
+    let resumed = h
+        .full("resume_playlist_mirror", json!({"collectionId":"history"}))
+        .await
+        .unwrap();
+    assert_eq!(resumed["resumed"], true);
 
     let current = h.full("get_playlist_hierarchy", json!({})).await.unwrap();
     let hierarchy = current.get("hierarchy").cloned().unwrap_or(current);
