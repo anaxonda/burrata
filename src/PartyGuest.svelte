@@ -1,5 +1,6 @@
 <script lang="ts">
   import { tick } from "svelte";
+  import { installBackStack, uninstallPageHistory } from "./lib/back-stack";
   import { pageScrollOn, pageScrollTo, pageTop } from "./lib/page-scroll";
   import TransportIcon from "./TransportIcon.svelte";
   import { isPhone } from "./lib/phone.svelte";
@@ -21,6 +22,10 @@
   } from "./lib/party";
 
   let { name = "", intervalMs = 3000 }: { name?: string; intervalMs?: number } = $props();
+
+  // This page stands without App: Back closes an open sheet here too. It has no pages behind it, so otherwise Back leaves as usual.
+  installBackStack({ canGoBack: () => false, goBack: () => {} });
+  $effect(() => () => uninstallPageHistory());
 
   let view = $state<PartyGuestState | null>(null);
   let fetchedAt = $state(Date.now());
