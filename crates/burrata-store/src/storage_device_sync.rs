@@ -9,6 +9,7 @@
 //! The tables are additive schema created on open; `user_version` is unchanged.
 use super::*;
 use serde_json::{json, Value};
+use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -973,7 +974,8 @@ fn is_newer_setting(op: &SyncOp, now: i64) -> bool {
 
 #[derive(Default)]
 struct Snapshot {
-    /// (kind,key) -> payload, for the kinds that were collected.
+    /// (kind,key) -> payload, for the kinds that were collected. Device caches the
+    /// fingerprint ignores are left out; `sync_full_payload` adds them.
     records: BTreeMap<(String, String), Value>,
     kinds: BTreeSet<&'static str>,
     /// Factory values: an untouched setting is not a local edit and must not
@@ -1429,7 +1431,7 @@ impl Store {
             }
             if k.1.is_empty()
                 || k.1.len() > MAX_KEY_BYTES
-                || payload.to_string().len() > MAX_PAYLOAD_BYTES
+                || self.sync_full_payload(k, payload)?.to_string().len() > MAX_PAYLOAD_BYTES
             {
                 // Keep the live row in the snapshot so it cannot look deleted.
                 oversized.insert(k.clone());
@@ -1478,10 +1480,19 @@ impl Store {
         }
         let mut changed = seeded_assignments;
         for chunk in upserts.chunks(COLLECT_CHUNK) {
+            // Read before taking the writer. One that outgrew the limit since the
+            // check above is left for the next pass to report.
+            let mut full = Vec::with_capacity(chunk.len());
+            for (k, payload, fp) in chunk {
+                let payload = self.sync_full_payload(k, payload)?;
+                if payload.to_string().len() <= MAX_PAYLOAD_BYTES {
+                    full.push((*k, payload, fp));
+                }
+            }
             let mut conn = self.lock_connection()?;
             let device = sync_device_id_in(&conn)?;
             let tx = conn.transaction().map_err(err)?;
-            for (k, payload, fp) in chunk {
+            for &(k, ref payload, fp) in &full {
                 if materialization_pending(&tx, &k.0, &k.1)? {
                     continue;
                 }
@@ -3527,6 +3538,32 @@ fn unsave_unused_track(conn: &Connection, id: &str) -> Result<()> {
 // ------------------------------------------------------------ adapters: read
 
 impl Store {
+    /// The payload to publish for a snapshot record. Read only for records that
+    /// changed, so an unchanged library is compared without its caches.
+    fn sync_full_payload<'a>(
+        &self,
+        (kind, key): &(String, String),
+        payload: &'a Value,
+    ) -> Result<Cow<'a, Value>> {
+        if kind != KIND_SAVED_ENTITY {
+            return Ok(Cow::Borrowed(payload));
+        }
+        #[cfg(test)]
+        ENTITY_READS.set(ENTITY_READS.get() + 1);
+        let entity: Option<String> = self
+            .lock_read_connection()?
+            .prepare_cached("SELECT payload FROM library_entities WHERE id=?1")
+            .map_err(err)?
+            .query_row([key], |r| r.get(0))
+            .optional()
+            .map_err(err)?;
+        let mut full = payload.clone();
+        full["entity"] = entity.map_or(Value::Null, |text| {
+            serde_json::from_str(&text).unwrap_or(Value::Null)
+        });
+        Ok(Cow::Owned(full))
+    }
+
     fn sync_snapshot(
         &self,
         skip_saved_tracks: bool,
@@ -3594,7 +3631,7 @@ impl Store {
         {
             let conn = self.lock_read_connection()?;
             let mut stmt = conn
-                .prepare("SELECT s.id,s.kind,s.payload,s.explicit_saved,e.payload FROM library_entity_saves s LEFT JOIN library_entities e ON e.id=s.id")
+                .prepare("SELECT id,kind,payload,explicit_saved FROM library_entity_saves")
                 .map_err(err)?;
             let rows = stmt
                 .query_map([], |r| {
@@ -3603,17 +3640,16 @@ impl Store {
                         r.get::<_, String>(1)?,
                         r.get::<_, String>(2)?,
                         r.get::<_, i64>(3)?,
-                        r.get::<_, Option<String>>(4)?,
                     ))
                 })
                 .map_err(err)?;
             for row in rows {
-                let (id, kind, payload, explicit, entity) = row.map_err(err)?;
+                let (id, kind, payload, explicit) = row.map_err(err)?;
                 let parse = |s: &str| serde_json::from_str::<Value>(s).unwrap_or(Value::Null);
                 snap.put(
                     KIND_SAVED_ENTITY,
                     id,
-                    json!({"kind":kind,"save":parse(&payload),"explicit":explicit,"entity":entity.as_deref().map(parse)}),
+                    json!({"kind":kind,"save":parse(&payload),"explicit":explicit}),
                 );
             }
         }
@@ -5885,7 +5921,10 @@ impl Store {
 }
 
 #[cfg(test)]
-thread_local! { static FULL_PASSES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) }; }
+thread_local! {
+    static FULL_PASSES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    static ENTITY_READS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
 
 #[cfg(test)]
 mod tests {
@@ -8357,6 +8396,46 @@ mod tests {
             .unwrap();
         assert_ne!(before, store.sync_saved_track_stamp().unwrap());
         assert!(store.sync_collect().unwrap() > 0);
+    }
+
+    #[test]
+    fn saved_entity_caches_are_read_only_for_changed_saves() {
+        let (_dir, store) = open();
+        for n in 0..3 {
+            let id = format!("artist:{n}");
+            let record = json!({"kind":"artist","save":{},"explicit":1,"entity":{"cache":n}});
+            store.apply_saved_entity(&id, false, &record).unwrap();
+        }
+        store.sync_collect().unwrap();
+        let key = (KIND_SAVED_ENTITY.to_owned(), "artist:1".to_owned());
+        let published = store.sync_record(KIND_SAVED_ENTITY, "artist:1").unwrap();
+        assert_eq!(published.unwrap().1["entity"], json!({"cache":1}));
+        let snapshot = store.sync_snapshot(true, true, true).unwrap();
+        assert!(snapshot.records[&key].get("entity").is_none());
+        ENTITY_READS.set(0);
+        for _ in 0..10 {
+            assert_eq!(store.sync_collect().unwrap(), 0);
+        }
+        assert_eq!(ENTITY_READS.get(), 0);
+        store
+            .lock_connection()
+            .unwrap()
+            .execute(
+                "UPDATE library_entity_saves SET explicit_saved=0 WHERE id='artist:1'",
+                [],
+            )
+            .unwrap();
+        assert_eq!(store.sync_collect().unwrap(), 1);
+        // Once for the size check and once for the write.
+        assert_eq!(ENTITY_READS.get(), 2);
+        let (_, record) = store
+            .sync_record(KIND_SAVED_ENTITY, "artist:1")
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            record,
+            json!({"kind":"artist","save":{},"explicit":0,"entity":{"cache":1}})
+        );
     }
 
     fn warm_playlist_entry_collection(store: &Store) -> PlaylistEntryStamp {
