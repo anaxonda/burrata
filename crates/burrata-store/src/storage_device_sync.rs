@@ -1610,6 +1610,12 @@ impl Store {
             tx.commit().map_err(err)?;
         }
         let mut changed = seeded_assignments;
+        // Playlist entries this pass leaves unpublished keep their move evidence.
+        let mut unpublished: Vec<&str> = oversized
+            .iter()
+            .filter(|(kind, _)| kind == KIND_ENTRY)
+            .map(|(_, key)| key.as_str())
+            .collect();
         for chunk in upserts.chunks(COLLECT_CHUNK) {
             // Read before taking the writer. One that outgrew the limit since the
             // check above is left for the next pass to report.
@@ -1620,6 +1626,8 @@ impl Store {
                 };
                 if payload.to_string().len() <= MAX_PAYLOAD_BYTES {
                     full.push((*k, payload, fp));
+                } else if k.0 == KIND_ENTRY {
+                    unpublished.push(&k.1);
                 }
             }
             let mut conn = self.lock_connection()?;
@@ -1627,6 +1635,9 @@ impl Store {
             let tx = conn.transaction().map_err(err)?;
             for &(k, ref payload, fp) in &full {
                 if materialization_pending(&tx, &k.0, &k.1)? || !still_present(&tx, k, payload)? {
+                    if k.0 == KIND_ENTRY {
+                        unpublished.push(&k.1);
+                    }
                     continue;
                 }
                 // Re-check under the writer: a sync apply may have landed in between.
@@ -1732,8 +1743,15 @@ impl Store {
         if !moves.is_empty() && snapshot.kinds.contains(KIND_ENTRY) {
             self.lock_connection()?
                 .execute(
-                    "DELETE FROM sync_moved_entries WHERE rowid IN (SELECT value FROM json_each(?1))",
-                    [serde_json::to_string(&moves).map_err(err)?],
+                    "DELETE FROM sync_moved_entries WHERE rowid IN (SELECT value FROM json_each(?1))
+                     AND playlist_id||'/'||COALESCE((SELECT m.entry_id FROM sync_entry_ids m
+                         WHERE m.playlist_id=sync_moved_entries.playlist_id
+                         AND m.occurrence_id=sync_moved_entries.occurrence_id),occurrence_id)
+                     NOT IN (SELECT value FROM json_each(?2))",
+                    params![
+                        serde_json::to_string(&moves).map_err(err)?,
+                        serde_json::to_string(&unpublished).map_err(err)?
+                    ],
                 )
                 .map_err(err)?;
         }
@@ -8782,6 +8800,31 @@ mod tests {
         assert_eq!(store.sync_collect().unwrap(), 0);
         store.move_playlist_occurrence(&pid, 2, 0).unwrap();
         assert_eq!(store.sync_collect().unwrap(), 1);
+        assert_eq!(marks(), 0);
+    }
+
+    #[test]
+    fn a_move_too_large_to_publish_keeps_its_evidence() {
+        let (_dir, store) = open();
+        let pid = playlist_with(&store, &["A", "B", "C"]);
+        store.sync_collect().unwrap();
+        let marks = || -> i64 {
+            store
+                .lock_connection()
+                .unwrap()
+                .query_row("SELECT count(*) FROM sync_moved_entries", [], |row| {
+                    row.get(0)
+                })
+                .unwrap()
+        };
+        store.move_playlist_occurrence(&pid, 2, 0).unwrap();
+        let mut big = track("C");
+        big.title = "x".repeat(MAX_PAYLOAD_BYTES);
+        store.save_library_tracks(&[big]).unwrap();
+        assert!(store.sync_collect().is_err());
+        assert_eq!(marks(), 1);
+        store.save_library_tracks(&[track("C")]).unwrap();
+        store.sync_collect().unwrap();
         assert_eq!(marks(), 0);
     }
 
