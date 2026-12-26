@@ -331,6 +331,14 @@ pub fn move_playlist_entry(
     })
 }
 
+/// The playlist an edit would change: the personal copy when there already is one. A preview never makes one.
+fn previewed_collection(store: &Store, collection_id: &str) -> Result<String, String> {
+    Ok(
+        burrata_engine::playlist_sync::existing_editable_collection(store, collection_id)?
+            .unwrap_or_else(|| collection_id.to_owned()),
+    )
+}
+
 /// Removes tracks from a playlist. Tracks that are not in it are reported as
 /// absent rather than failing, so repeating a call is harmless. Returns
 /// `{playlistId, removed, absent}`; a dry run changes nothing.
@@ -343,7 +351,7 @@ pub fn remove_playlist_entries(
 ) -> Result<Value, String> {
     let _library_write = store.try_library_write()?;
     let id = if dry_run {
-        collection_id.to_owned()
+        previewed_collection(store, collection_id)?
     } else {
         resolve(store, collection_id)?
     };
@@ -386,7 +394,7 @@ pub fn remove_playlist_occurrence_entries(
 ) -> Result<Value, String> {
     let _library_write = store.try_library_write()?;
     let id = if dry_run {
-        collection_id.to_owned()
+        previewed_collection(store, collection_id)?
     } else {
         resolve(store, collection_id)?
     };
@@ -864,6 +872,31 @@ mod tests {
         let again = remove_playlist_entries(&store, &id, &ids, false, same).unwrap();
         assert_eq!(again["removed"], json!([]));
         assert_eq!(order(&store, &id), ["a", "c"]);
+        std::fs::remove_dir_all(dir).ok();
+    }
+
+    #[test]
+    fn a_removal_preview_reads_the_personal_copy_the_removal_would_change() {
+        let (store, dir) = test_store();
+        let original = playlist_of(&store, &["a", "b"]);
+        let copy = playlist_of(&store, &["a"]);
+        store
+            .set_json_preference(
+                "playlistSync.v1",
+                &json!({"sources":{},"protectedCopies":{original.clone():copy.clone()}}),
+            )
+            .unwrap();
+        let ids = ["catalog:a".to_string(), "catalog:b".to_string()];
+        let to_copy = |_: &Store, _: &str| Ok(copy.clone());
+        let plan = remove_playlist_entries(&store, &original, &ids, true, to_copy).unwrap();
+        assert_eq!(plan["absent"], json!(["catalog:b"]));
+        let done = remove_playlist_entries(&store, &original, &ids, false, to_copy).unwrap();
+        assert_eq!(plan, done);
+        let entry = [("catalog:b".to_string(), 0)];
+        let plan =
+            remove_playlist_occurrence_entries(&store, &original, &entry, true, to_copy).unwrap();
+        assert_eq!(plan["playlistId"], json!(copy));
+        assert_eq!(plan["removed"], json!([]));
         std::fs::remove_dir_all(dir).ok();
     }
 
