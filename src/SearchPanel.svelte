@@ -2455,7 +2455,8 @@
       {/if}
     {/if}
   </div>
-  {#if !phoneTypes}{@render typeTabs()}{/if}
+  <!-- A lone type pill chooses nothing: a party guest has tracks only. -->
+  {#if !phoneTypes && visibleKinds.length > 1}{@render typeTabs()}{/if}
   </div>
   {#if searchMode === "online" && !selectedSourceIds.length && enabledOnlineSources.length}
     <p class="scope-hint" role="status">Choose at least one source to search.</p>

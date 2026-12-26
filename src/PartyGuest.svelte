@@ -2,6 +2,7 @@
   import { tick } from "svelte";
   import { pageScrollOn, pageScrollTo, pageTop } from "./lib/page-scroll";
   import TransportIcon from "./TransportIcon.svelte";
+  import { isPhone } from "./lib/phone.svelte";
   import "./guest-tokens.css";
   import { playable } from "./lib/api";
   import ArtworkImage from "./ArtworkImage.svelte";
@@ -25,13 +26,13 @@
   let fetchedAt = $state(Date.now());
   let now = $state(Date.now());
   let notice = $state("");
-  /** Confirmations ("Added ...") fade after a few seconds; errors stay until the next action. */
+  /** Confirmations ("Added ...") and errors fade after a few seconds; lost contact stays until the host answers. */
   const NOTICE_SECONDS = 4;
   let noticeTimer: ReturnType<typeof setTimeout> | undefined;
-  /** An error stays until the next action: a pending "Added" timer must not wipe it. */
+  /** A pending "Added" timer must not cut an error short. */
   function fail(text: string): void {
-    clearTimeout(noticeTimer);
-    notice = text;
+    if (text === lost) { clearTimeout(noticeTimer); notice = text; }
+    else flash(text);
   }
   function flash(text: string): void {
     notice = text;
@@ -45,6 +46,8 @@
   // In page-scroll mode the tabs share the document's one position: each keeps its own.
   const tabTops: Partial<Record<GuestTab, number>> = {};
   function showTab(next: GuestTab): void {
+    // A message about one tab's action does not follow to another.
+    if (next !== tab && notice !== lost) notice = "";
     if (!pageScrollOn()) { tab = next; return; }
     if (next === tab) { pageScrollTo(0); return; }
     tabTops[tab] = pageTop();
@@ -103,7 +106,7 @@
       await partyTool("party_add_to_queue", { trackId: track.id, ...(playNext ? { playNext: true } : {}) });
       flash(`Added ${track.title ?? "track"}`);
     } catch (failure) {
-      fail(errorText(failure, "Could not add that track."));
+      fail(`${track.title ?? "Track"}: ${errorText(failure, "Could not add that track.")}`);
     } finally {
       busy = false;
       await refresh();
@@ -226,7 +229,8 @@
   {#if can.skip === "vote" && skip}<p class="muted votes" data-testid="party-votes">{skipText(skip)}</p>{/if}
 {/snippet}
 
-<main class="party-guest" data-testid="party-guest" data-tab={tab} style:--party-bottom="{bottomHeight}px">
+<!-- .phone shares the owner's compact phone search (phone-layout.css): one row, options in a sheet. -->
+<main class="party-guest" class:phone={isPhone()} data-testid="party-guest" data-tab={tab} style:--party-bottom="{bottomHeight}px">
   <header>
     <h1 data-testid="party-guest-title">{view?.settings?.hostName || "Party"}</h1>
     {#if you && !renaming && view?.active !== false}<span class="limits" data-testid="party-queued">{limitText(you)}</span>{/if}
@@ -318,9 +322,14 @@
   .pane.now:not([hidden]) { display: flex; flex-direction: column; padding: 0; }
   .empty, .ended { margin: auto; padding: 1rem; text-align: center; }
   .shared-search { min-height: 0; }
+  /* The pane already has the side padding. */
+  .party-guest.phone .shared-search :global(.search-content > .search-form) { padding-inline: 0; }
+  .party-guest.phone .shared-search :global(.catalog-coverage) { margin-inline: 0; }
   ul { list-style: none; margin: 0.5rem 0 0; padding: 0; display: grid; grid-template-columns: minmax(0, 1fr); gap: 0.15rem; }
-  /* A guest cannot hover for the rest of a cut line: queue rows wrap. */
-  .queue :global(.queue-row .line) { white-space: normal; overflow-wrap: anywhere; -webkit-mask-image: none; mask-image: none; }
+  /* Titles keep to one line. A guest cannot hover for the rest, so the line under it (artist, who added) still wraps. */
+  .queue :global(.queue-row .line) { -webkit-mask-image: none; mask-image: none; }
+  .queue :global(.queue-row strong.line) { display: block; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+  .queue :global(.queue-row small.line) { white-space: normal; overflow-wrap: anywhere; }
   .by, .votes { margin: 2px 0 0; }
   .progress { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; align-items: center; gap: 8px; margin-top: 4px; font-size: 0.75rem; font-variant-numeric: tabular-nums; }
   .progress :global(.slim) { cursor: default; }

@@ -1,13 +1,15 @@
 <script lang="ts">
+  import type { Snippet } from "svelte";
   import ActionSheet from "./ActionSheet.svelte";
   import { serverLabel } from "./lib/server-downloads";
   import { buildActionGroups, type ActionHandlers } from "./lib/track-actions";
-  let { name, anchor = null, anchorRect = null, playerHeight = 90, onClose, onOpen, onPlay, onShuffle, onNext, onDelete, onDownload, onDownloadServer, onQueue, onOpenSource, onRename, onExport, onMoveToFolder, onCopy, onRefresh, onMirrorSettings, onEditUrl, kind = "playlist", onSaveToHost, deleteConfirm }: {
+  let { name, anchor = null, anchorRect = null, playerHeight = 90, onClose, onOpen, onPlay, onShuffle, onNext, onDelete, onDownload, onDownloadServer, onQueue, onOpenSource, onRename, onExport, onMoveToFolder, onCopy, onRefresh, onMirrorSettings, onEditUrl, kind = "playlist", onSaveToHost, deleteConfirm, extra }: {
     name: string; anchor?: { x: number; y: number } | null; anchorRect?: { left: number; top: number; right: number; bottom: number } | null; playerHeight?: number; onClose: () => void;
     onOpen?: () => void; onPlay?: () => void; onShuffle?: () => void; onNext?: () => void; onDelete?: () => void; onRename?: () => void; kind?: "playlist" | "radio station";
     onDownload?: () => void; onDownloadServer?: () => void; onQueue?: () => void; onRefresh?: () => void; onExport?: () => void; onMoveToFolder?: () => void; onCopy?: () => void; onOpenSource?: () => void; onMirrorSettings?: () => void; onEditUrl?: () => void;
     /** A web guest's own playlist: copy it to the host, and what deleting it means there. */
     onSaveToHost?: () => void; deleteConfirm?: string;
+    /** Rows after the actions (the open playlist's note). */ extra?: Snippet;
   } = $props();
   let fileOpen = $state(false);
   const station = $derived(kind === "radio station");
@@ -29,4 +31,4 @@
     });
   const groups = $derived(buildActionGroups(station ? "station" : "playlist", handlers, { contexts: ["file", ...(onRefresh ? ["remote"] : [])], hideDisabled: true }));
 </script>
-<ActionSheet class={station ? "playlist-menu station-menu" : "playlist-menu"} label={`Actions for ${kind} ${name}`} title={name} closeLabel={station ? "Close station actions" : "Close playlist actions"} {anchor} {anchorRect} {playerHeight} {groups} {onClose} />
+<ActionSheet class={station ? "playlist-menu station-menu" : "playlist-menu"} label={`Actions for ${kind} ${name}`} title={name} closeLabel={station ? "Close station actions" : "Close playlist actions"} {anchor} {anchorRect} {playerHeight} {groups} {onClose} {extra} />
