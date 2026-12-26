@@ -19,6 +19,9 @@ describe("room for text and actions on small screens", () => {
   it("hides this device's playback error only while the party screen shows a song", () => {
     expect(read("PartyLayer.svelte")).toContain('.app-shell:has([data-testid="party-now"]) .notification-stack .player-error) { display: none; }');
   });
+  it("ends Up next above the seek bar on a phone on its side", () => {
+    expect(read("PartyLayer.svelte")).toMatch(/\[data-phone-landscape="true"\]:not\(\.standalone\) \.pl-next \{ top: [^;]+; bottom: calc\(128px/);
+  });
   it("puts a failed song's message under the title block on short portrait screens", () => {
     expect(read("phone-layout.css")).toMatch(/max-height: 480px\) \{\s*\.app-shell\.phone\.phone-np:not\(\.np-expanded\) \.notification-stack\.fullscreen \{ inset-block-start: min\(/);
   });
