@@ -10,7 +10,7 @@ const rules = block.slice(0, block.indexOf("/* Portrait Now Playing"));
 describe("landscape phone Now Playing with hidden controls", () => {
   it("keeps the artwork in place (no portrait idle shift) inside the short-landscape query", () => {
     expect(rules).toContain("@media (orientation: landscape) and (max-height: PHONE_SHORT_MAX_HEIGHT)");
-    expect(rules).toMatch(/\.np-idle:not\(\.np-gridbar\) \.now-playing-view:not\(\.side-by-side\) \.artwork-stage \{ transform: none; \}/);
+    expect(rules).toMatch(/\.np-idle:not\(\.np-gridbar\) \.now-playing-view:where\(:not\(\.embedded\)\):not\(\.side-by-side\) \.artwork-stage \{ transform: none; \}/);
   });
   it("moves the slim title and seek line to the right column, right of the artwork column", () => {
     expect(rules).toMatch(/\.np-slim-keep \{ left: calc\(var\(--np-left\) \+ 8px\);/);
