@@ -1913,6 +1913,28 @@ fn reconcile_inner(inner: &mut OpInner, jobs: &[Option<DownloadJob>]) -> bool {
     changed
 }
 
+/// A queued track whose job record no longer exists has nothing left to wait
+/// for. Only for jobs read successfully while holding the operation lock: an
+/// unread job is not a removed one.
+fn drop_removed_jobs(inner: &mut OpInner, found: &HashMap<String, DownloadJob>) -> bool {
+    let mut changed = false;
+    for entry in &mut inner.tracks {
+        if entry.state == track_state::QUEUED
+            && entry.watch_id.is_none()
+            && entry
+                .job_id
+                .as_deref()
+                .is_some_and(|id| !found.contains_key(id))
+        {
+            entry.state = track_state::CANCELLED;
+            entry.job_id = None;
+            entry.reason = Some("The download record was removed".into());
+            changed = true;
+        }
+    }
+    changed
+}
+
 /// A queued job is one attempt. Keep following its watch until the request ends.
 fn follows_watch(t: &OpTrack) -> bool {
     t.watch_id.is_some() && matches!(t.state, track_state::WATCHING | track_state::QUEUED)
@@ -1971,10 +1993,13 @@ fn with_operation_jobs<T>(
         .iter()
         .filter_map(|entry| entry.job_id.as_deref())
         .collect();
-    let found = ctx.store.get_jobs_if_exist(&ids).unwrap_or_default();
+    let read = ctx.store.get_jobs_if_exist(&ids);
+    let complete = read.is_ok();
+    let found = read.unwrap_or_default();
+    let removed = complete && drop_removed_jobs(&mut inner, &found);
     let (result, reconciled) = project_jobs(&mut inner, &found, project);
     drop(inner);
-    if reconciled || followed {
+    if reconciled || followed || removed {
         persist(ctx, op);
     }
     Some(result)
@@ -3423,6 +3448,25 @@ mod operation_state_tests {
             op.inner.lock().unwrap().matching = true;
         }
         assert!(admit_worker(&operations, Some(&operations[MAX_RUNNING]), |_| ()).is_err());
+    }
+
+    #[test]
+    fn a_queued_track_whose_job_was_removed_frees_its_place() {
+        let op = operation(track_state::QUEUED);
+        {
+            let mut inner = op.inner.lock().unwrap();
+            inner.tracks = vec![
+                op_track(track_state::QUEUED, Some("gone"), None),
+                op_track(track_state::QUEUED, Some("watched-gone"), Some("w1")),
+            ];
+            assert!(drop_removed_jobs(&mut inner, &HashMap::new()));
+            assert_eq!(inner.tracks[0].state, track_state::CANCELLED);
+            assert!(inner.tracks[0].job_id.is_none());
+            // A watched one is left to its watch.
+            assert_eq!(inner.tracks[1].state, track_state::QUEUED);
+            inner.tracks.truncate(1);
+        }
+        assert!(!unfinished(&op));
     }
 
     #[test]
