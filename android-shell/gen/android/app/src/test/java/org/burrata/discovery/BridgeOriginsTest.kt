@@ -46,7 +46,7 @@ class BridgeOriginsTest {
   }
 
   @Test fun remoteRequestsDefaultToRefused() {
-    for (method in listOf("pickFolder", "pickBackupFile", "scanQr", "requestMic", "newMethod")) {
+    for (method in listOf("pickFolder", "pickBackupFile", "saveTextFile", "scanQr", "requestMic", "newMethod")) {
       assertEquals(false, remoteAllowed(method))
     }
     assertEquals(true, remoteAllowed("forgetRemote"))
