@@ -280,6 +280,7 @@ mod misc;
 mod navigation;
 mod notes;
 mod organize;
+pub use organize::recover_interrupted as recover_interrupted_organize;
 mod playback;
 mod playlists;
 mod portable;

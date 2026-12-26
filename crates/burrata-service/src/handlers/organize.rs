@@ -9,7 +9,8 @@ use crate::{
 };
 use burrata_core::download_organize::DownloadMoveRequest;
 use burrata_providers::media::organize::{
-    snapshot_plays_asset, OrganizeHost, OrganizeJobs, OrganizePreview, PlayingProbe,
+    recover_current, snapshot_plays_asset, OrganizeHost, OrganizeJobs, OrganizePreview,
+    PlayingProbe,
 };
 use serde_json::{json, Value};
 use std::{path::Path, sync::Arc};
@@ -37,6 +38,12 @@ fn host(ctx: &ServiceCtx) -> OrganizeHost {
         // No webview to grant file access to.
         allow_asset_file: Arc::new(|_: &Path| {}),
     }
+}
+
+/// Finish or undo the organize move a crash interrupted. Problems left for review come back as text.
+pub fn recover_interrupted(ctx: &ServiceCtx) -> Result<Vec<String>, String> {
+    let host = host(ctx);
+    recover_current(&host.store, &*host.is_playing)
 }
 
 fn relative(root: &Path, path: &str) -> String {
