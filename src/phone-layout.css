@@ -619,7 +619,9 @@ html:has(.app-shell.phone) { -webkit-text-size-adjust: 100%; text-size-adjust: 1
 .app-shell.phone .library-browser > :is(.library-composers, .library-notes, .library-bookmarks) > .controls:has(> .list-header) { background: var(--list-bar-bg, var(--base)); }
 .app-shell.phone .phone-playlists-header > button { flex: none; width: 44px; min-height: 44px; font-size: 22px; }
 .app-shell.phone .phone-playlists-header .new-playlist-row { color: var(--accent); }
-.app-shell.phone .phone-list-filter-with-actions { display: flex; align-items: center; gap: 8px; padding: 0 8px; background: var(--base); }
+.app-shell.phone .phone-list-filter-with-actions { display: flex; align-items: center; gap: 8px; padding: 0 4px 0 12px; background: var(--base); }
+/* A list's filter bar starts where its rows start (12px), at rest and pinned; the icon buttons need less on the right. */
+.app-shell.phone .playlist-scroll-search.sticky-toolbar { padding-inline: 12px 4px; }
 .app-shell.phone .phone-page-list > .phone-list-filter-with-actions { margin-inline: -12px; padding-inline: 12px; }
 /* A full-width list header pushed the page's action (Radio's "+") onto a line of its own. */
 .app-shell.phone .phone-list-filter-with-actions > .list-header { flex: 1 1 calc(100% - 52px); width: auto; min-width: 0; }
