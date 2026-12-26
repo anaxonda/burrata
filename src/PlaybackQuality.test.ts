@@ -72,6 +72,37 @@ describe("PlaybackQuality", () => {
     expect(target.querySelector(".quality-summary")?.textContent).not.toContain("stereo");
   });
 
+  it("shows what is known about a stream when its format is not", async () => {
+    const facts = { sampleRate: 44100, channels: 2 };
+    const text = (target: Element) => target.querySelector(".quality-summary")!.textContent!.replace(/\s+/g, " ").trim();
+    const detailed = render({ track, streamQuality: facts }); await tick();
+    expect(text(detailed)).toBe("♫ 44.1 kHz stereo");
+    destroy?.(); destroy = undefined; document.body.innerHTML = "";
+    const compact = render({ track, streamQuality: facts, compact: true }); await tick();
+    expect(compact.querySelector("strong")?.textContent).toBe("44.1 kHz · stereo");
+    expect(compact.textContent).not.toContain("Quality unknown");
+  });
+
+  it("shows every fact of a lossless stream, including a 24-bit depth", async () => {
+    const streamQuality = { codec: "flac", sampleRate: 96000, channels: 2, bitDepth: 24 };
+    const detailed = render({ track, streamQuality }); await tick();
+    expect(detailed.querySelector(".quality-summary")?.textContent?.replace(/\s+/g, " ").trim()).toBe("♫ FLAC · lossless 96 kHz stereo 24-bit");
+    destroy?.(); destroy = undefined; document.body.innerHTML = "";
+    const compact = render({ track, streamQuality, compact: true }); await tick();
+    expect(compact.querySelector("strong")?.textContent).toBe("FLAC · 24-bit / 96 kHz");
+    expect(compact.querySelector<HTMLElement>(".quality-summary")?.title).toBe("FLAC · lossless · 96 kHz · stereo · 24-bit");
+  });
+
+  it("says in the track info when the quality had to be lower", async () => {
+    const streamQuality = { codec: "aac", bitrateKbps: 256, qualityNote: "Lossless unavailable from this source — playing AAC 256" };
+    const detailed = render({ track, streamQuality }); await tick();
+    expect(detailed.querySelector(".source-note")?.textContent).toBe(streamQuality.qualityNote);
+    expect(detailed.textContent).not.toContain("lossless");
+    destroy?.(); destroy = undefined; document.body.innerHTML = "";
+    const compact = render({ track, streamQuality, compact: true }); await tick();
+    expect(compact.querySelector(".source-note")).toBeNull();
+  });
+
   it("marks reported average bitrates as approximate and only shows bit depth for lossless output", async () => {
     const approxStream = render({ track, streamQuality: { codec: "opus", bitrateKbps: 128, bitrateOrigin: "format_average", bitDepth: 16 } }); await tick();
     expect(approxStream.querySelector(".quality-summary")?.textContent).toContain("~128 kbps");

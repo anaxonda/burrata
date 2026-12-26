@@ -12,6 +12,9 @@ describe("playingSourceNote", () => {
     expect(playingSourceNote({ provider: "spotify" }, { provider: "youtube", formats: fmt("opus") })).toBe("Playing from YouTube · OPUS");
     expect(playingSourceNote({ provider: "spotify" }, { provider: "youtube", formats: [] as never })).toBe("Playing from YouTube");
   });
+  it("does not call a stream lossless because the row said so", () => {
+    expect(playingSourceNote({ provider: "spotify" }, { provider: "monochrome", formats: fmt("flac", true) }, { codec: "aac", bitrateKbps: 256 })).toBe("Playing from Monochrome · 256 kbps");
+  });
   it("is silent when the source matches, is unknown, or the row is local", () => {
     expect(playingSourceNote({ provider: "monochrome" }, { provider: "monochrome", formats: fmt("flac", true) })).toBeNull();
     expect(playingSourceNote({ provider: "monochrome" }, null)).toBeNull();
