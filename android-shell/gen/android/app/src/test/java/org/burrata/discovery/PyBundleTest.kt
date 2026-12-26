@@ -119,25 +119,37 @@ class PyBundleTest {
   @Test fun installingDoesNotBlockTheCallerAndTellsTheOutcome() {
     val files = temp.root
     val status = File(files, PyBundle.STATUS)
-    status.writeText("ready") // left by the last start
+    status.writeText("ready s0") // left by the last start
     val gate = java.util.concurrent.CountDownLatch(1)
     val bytes = zip("lib/a.py" to "one")
-    val worker = PyBundle.installInBackground(files, { "1" }, { gate.await(); ByteArrayInputStream(bytes) })
+    val worker = PyBundle.installInBackground(files, "s1", { "1" }, { gate.await(); ByteArrayInputStream(bytes) })
     // The caller is back while the archive is still unread, and the old outcome is gone.
     assertFalse(status.exists())
     assertFalse(File(files, "py").exists())
     gate.countDown()
     worker.join(10_000)
-    assertEquals("ready", status.readText())
+    assertEquals("ready s1", status.readText())
 
     var failures = 0
-    PyBundle.installInBackground(files, { "2" }, { throw IOException("disk full") }, { failures++ }).join(10_000)
-    assertEquals("failed", status.readText())
+    PyBundle.installInBackground(files, "s2", { "2" }, { throw IOException("disk full") }, { failures++ }).join(10_000)
+    assertEquals("failed s2", status.readText())
     assertEquals(1, failures)
     assertFalse(File(files, "py.staging").exists())
     // The next start tries again.
-    PyBundle.installInBackground(files, { "2" }, source(bytes)).join(10_000)
-    assertEquals("ready", status.readText())
+    PyBundle.installInBackground(files, "s3", { "2" }, source(bytes)).join(10_000)
+    assertEquals("ready s3", status.readText())
     assertEquals("2", File(files, "py.version").readText())
+  }
+
+  @Test fun anOutcomeThatCannotBeRemovedOrRenamedOverIsNotTakenForThisStarts() {
+    val files = temp.root
+    // A folder in the way, with something in it: neither delete nor rename can replace it.
+    File(files, PyBundle.STATUS).mkdirs()
+    File(files, "${PyBundle.STATUS}/x").writeText("")
+    var failures = 0
+    PyBundle.installInBackground(files, "s1", { "1" }, source(zip("lib/a.py" to "one")), { failures++ }).join(10_000)
+    // Both the failed removal and the failed fallback write are reported, and the helper is installed.
+    assertEquals(2, failures)
+    assertEquals("1", File(files, "py.version").readText())
   }
 }

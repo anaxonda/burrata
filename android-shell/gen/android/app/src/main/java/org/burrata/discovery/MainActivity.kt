@@ -668,8 +668,12 @@ class MainActivity : TauriActivity() {
     if (pythonPreparing) return
     pythonPreparing = true
     val app = applicationContext
+    // Read by the Rust side: only an outcome written for this start counts.
+    val start = java.util.UUID.randomUUID().toString()
+    Os.setenv("BURRATA_PYTHON_START", start, true)
     PyBundle.installInBackground(
       app.filesDir,
+      start,
       version = {
         // The package update time only where the APK cannot be read: it repeats the unpack after every update.
         PyBundle.version(File(app.applicationInfo.sourceDir), "assets/pybundle.zip")
