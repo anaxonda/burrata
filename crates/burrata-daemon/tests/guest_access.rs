@@ -2055,7 +2055,8 @@ async fn guest_playlist_pages_hold_exactly_what_the_whole_playlist_shows() {
         .as_array()
         .unwrap()
         .iter()
-        .find(|guest| guest["name"].as_str().unwrap().ends_with("Viewer"))
+        // Only the editor's grant holds the saved library.
+        .find(|guest| guest["permissions"]["libraryAccess"]["savedLibrary"] != true)
         .unwrap()["id"]
         .clone();
     let grant = |library: Value| {

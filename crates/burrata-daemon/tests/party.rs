@@ -1311,7 +1311,7 @@ async fn a_guest_cannot_tell_which_stations_the_host_saved() {
         .owner(
             &owner,
             "add_custom_radio_station",
-            json!({"name":"Hostsecret","streamUrl":"https://radio.invalid/live"}),
+            json!({"name":"Hostsecret","url":"https://radio.invalid/live"}),
         )
         .await;
     let list = net.owner(&owner, "list_radio_stations", json!({})).await;
