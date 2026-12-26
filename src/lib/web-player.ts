@@ -29,6 +29,13 @@ export function nextSessionRevision(storage: Pick<Storage, "getItem" | "setItem"
 function sawSessionRevision(stored: unknown): void {
   if (typeof stored === "number" && Number.isSafeInteger(stored)) lastRevision = Math.max(lastRevision, stored);
 }
+/**
+ * This browser gave out `stored` itself. A save the server calls stale then lost to another tab's newer one; a
+ * counter behind the server (lost, or the clock set back) or not readable says nothing of the kind.
+ */
+function issuedByThisBrowser(storage: Pick<Storage, "getItem">, stored: number): boolean {
+  try { return Number(storage.getItem(REVISION_KEY)) >= stored; } catch { return false; }
+}
 /** How often one save is numbered again after the server called it stale. */
 const SAVE_RENUMBERS = 2;
 /** A save with no answer by then is given up, so it cannot hold back the later ones. */
@@ -105,12 +112,12 @@ export async function installWebPlayer(
   let saveFailed = false;
   /**
    * After a `stale` answer: true when `session`, still this page's newest, got a number above the server's. One
-   * overtaken by a newer save (or by a change about to be saved) stays unsent.
+   * overtaken by a newer save, here or in another tab (or by a change about to be saved), stays unsent.
    */
   const renumber = (session: Saved, stored: unknown, tries: number): boolean => {
     const newest = session.revision === lastRevision && !latest;
     sawSessionRevision(stored);
-    if (!newest || typeof stored !== "number") return false;
+    if (!newest || typeof stored !== "number" || issuedByThisBrowser(storage, stored)) return false;
     if (tries < SAVE_RENUMBERS) { session.revision = nextSessionRevision(storage); return true; }
     if (!saveFailed) options.onSaveError?.(QUEUE_SAVE_ERROR);
     saveFailed = true;

@@ -418,6 +418,70 @@ describe("save order", () => {
     third.disconnect();
   });
 
+  /** One daemon and one browser storage for several tabs, each with its own memory. */
+  function tabs(storage = new MemoryStorage()) {
+    vi.stubGlobal("Audio", FakeAudio);
+    vi.useFakeTimers();
+    const server = { held: null as Record<string, unknown> | null };
+    const inFlight: (() => void)[] = [];
+    const http = fakeHttp();
+    http.callTool.mockImplementation(((tool: string, args: Record<string, unknown>) => {
+      if (tool === "session_get") return Promise.resolve(args.deviceId && server.held ? { session: server.held } : null);
+      const session = args.session as Record<string, unknown>;
+      if (tool !== "session_save" || session.withdrawOfferId) return Promise.resolve(null);
+      return new Promise((answer) => inFlight.push(() => {
+        const held = server.held;
+        if (held && (session.revision as number) < (held.revision as number)) return answer({ stale: true, revision: held.revision });
+        if (!session.queue && session.queueRef !== held?.queueRef) return answer({ needQueue: true });
+        server.held = { ...held, ...session };
+        answer(session.queue ? { positionUpdates: true } : {});
+      }));
+    }) as never);
+    const errors: string[] = [];
+    const open = async () => {
+      vi.resetModules();
+      const page = await import("./web-player");
+      return page.installWebPlayer(http as never, { guest: false, storage: storage as never, onSaveError: (message) => { errors.push(message); } });
+    };
+    const deliver = async (at: number) => { inFlight.splice(at, 1)[0]!(); await vi.advanceTimersByTimeAsync(0); };
+    const drain = async () => { for (let i = 0; inFlight.length && i < 20; i++) await deliver(0); };
+    const play = async (player: Awaited<ReturnType<typeof open>>, id: string) => {
+      await player.backend.adopt({ queue: [{ ...track, id }] as never, index: 0, position: 0, repeat: "off", shuffle: false, volume: 1 }, false);
+      await vi.advanceTimersByTimeAsync(2000);
+    };
+    return { server, inFlight, errors, storage, open, deliver, drain, play };
+  }
+
+  it.each(["queue", "position", "closing"] as const)("never puts a late %s save over the newer one of another tab", async (kind) => {
+    const run = tabs();
+    const a = await run.open(), b = await run.open();
+    if (kind !== "queue") { await run.play(a, "a"); await run.drain(); }
+    if (kind === "queue") await run.play(a, "a");
+    else {
+      await a.backend.command({ action: "seek", position: 5 });
+      if (kind === "position") await vi.advanceTimersByTimeAsync(2000);
+      else a.disconnect();
+    }
+    expect(run.inFlight).toHaveLength(1);
+    await run.play(b, "b");
+    await run.deliver(1);
+    await run.drain();
+    await vi.advanceTimersByTimeAsync(60_000);
+    await run.drain();
+    expect((run.server.held!.queue as { id: string }[]).map((t) => t.id)).toEqual(["b"]);
+    expect(run.errors).toEqual([]);
+    const reloaded = await run.open();
+    expect(reloaded.backend.snapshot().trackId).toBe("b");
+    if (kind !== "closing") {
+      // What the first tab does from now on is newer again: its position, then the queue the server asks for.
+      await a.backend.command({ action: "seek", position: 9 });
+      await vi.advanceTimersByTimeAsync(2000);
+      await run.drain();
+      expect(run.server.held).toMatchObject({ position: 9, queue: [{ id: "a" }] });
+    }
+    for (const player of [a, b, reloaded]) player.disconnect();
+  });
+
   it("saves nothing else while the session is handed to the speakers", async () => {
     const run = await ordered();
     await run.adopt("a");
