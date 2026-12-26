@@ -2922,7 +2922,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
   type RecognitionTimingAnchor = { shazamMatchOffsetSeconds:number; capturedAudioStartPositionSeconds:number; capturedAudioDurationSeconds:number; sourceGeneration:number; seekSerial:number; trackId:string; entryId:string };
   type PlayingTrackIdentification = { trackId:string; title?:string|null; artist?:string|null; note?:string; timingAnchor?:RecognitionTimingAnchor|null };
   /** The server listens to its own player: a song that plays in this browser cannot be identified there. Radio has its own path. */
-  const canIdentifyPlaying = $derived(!capabilities().browserAudio || Boolean(playingRadioStation));
+  const canIdentifyPlaying = $derived.by(() => !capabilities().browserAudio || Boolean(playingRadioStation));
   async function identifyPlayingTrack(): Promise<PlayingTrackIdentification|null> {
     if (playingRadioStation) { await identifyPlayingRadio(); return null; }
     if (!playingTrack || radioRecognizing) return null;
