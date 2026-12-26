@@ -579,6 +579,18 @@ pub struct QualityFactsCandidate {
 const ANALYSIS_CACHE_MAX_BYTES: i64 = 256 * 1024 * 1024;
 const ANALYSIS_CACHE_MAX_RECORD_BYTES: usize = 256 * 1024;
 const ANALYSIS_CACHE_MAX_RECORDS: i64 = 32_768;
+/// Most records one analysis write may evict.
+const ANALYSIS_CACHE_WRITE_EVICTIONS: usize = 32;
+
+/// Whether the evictable part of the analysis cache fits its budget.
+fn analysis_cache_within_budget(conn: &Connection) -> Result<bool> {
+    conn.query_row(
+        "SELECT bytes<=?1 AND records<=?2 FROM analysis_cache_usage WHERE protected=0",
+        [ANALYSIS_CACHE_MAX_BYTES, ANALYSIS_CACHE_MAX_RECORDS],
+        |row| row.get(0),
+    )
+    .map_err(err)
+}
 
 /// Per-profile barrier shared by the library and playback-history connections.
 /// It is created by each Store instance, so isolated Stores never block one
@@ -2471,15 +2483,10 @@ impl Store {
                 ).map_err(err)?;
             }
         }
-        loop {
-            let (bytes, count): (i64, i64) = tx
-                .query_row(
-                    "SELECT bytes,records FROM analysis_cache_usage WHERE protected=0",
-                    [],
-                    |row| Ok((row.get(0)?, row.get(1)?)),
-                )
-                .map_err(err)?;
-            if bytes <= ANALYSIS_CACHE_MAX_BYTES && count <= ANALYSIS_CACHE_MAX_RECORDS {
+        // A backlog (songs that left the library) is drained by maintenance, not by
+        // whoever writes the next analysis.
+        for _ in 0..ANALYSIS_CACHE_WRITE_EVICTIONS {
+            if analysis_cache_within_budget(&tx)? {
                 break;
             }
             let evicted = tx
