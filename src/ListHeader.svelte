@@ -132,6 +132,8 @@
       if (/(auto|scroll|overlay)/.test(getComputedStyle(parent).overflowY)) return parent;
     }
     return null;
+  // Below this the app header has no room for the bar beside its buttons; a second row there would push the list down.
+  const DOCK_MIN_WIDTH = 600;
   }
   // The element that sticks (the bar, or a padded `.sticky-toolbar` wrapper around it) and where its top edge stops, in
   // px below the scroller's top edge. Pages wrap the bar differently, so this is read from the DOM, not assumed.
@@ -177,6 +179,7 @@
     };
     const schedule = () => { if (!frame) frame = requestAnimationFrame(evaluate); };
     const onAnyScroll = (event: Event) => {
+      if ((anchor.closest("main")?.clientWidth || Infinity) <= DOCK_MIN_WIDTH) pinned = false;
       const source = event.target;
       if (!(source instanceof HTMLElement) || source.contains(anchor)) return;
       const scope = anchor.closest("section, .track-area, .workspace, main");
@@ -266,7 +269,8 @@
   .list-header { position: sticky; top: 0; z-index: 4; background: var(--list-bar-bg, var(--base, var(--surface))); display: flex; align-items: center; gap: 6px; width: 100%; min-width: 0; box-sizing: border-box; }
   .list-header-spacer { position: static; flex: none; }
   .list-header.compact { position: static; width: auto; flex: none; justify-content: flex-end; background: none; }
-  .list-header.docked { position: static; z-index: auto; flex: 1 1 auto; background: none; }
+  /* The negative margin keeps the header as tall as it is without the bar: docking must not move the list. */
+  .list-header.docked { position: static; z-index: auto; flex: 1 1 auto; margin-block: -4px; background: none; }
   /* The Back button comes first on every list page, wherever the page's trailing actions put it. */
   .list-header > :global(.mobile-list-back) { order: -1; }
   /* The in-list filter is a quiet single line (funnel, no box, underline on focus), unlike the main search field. */
