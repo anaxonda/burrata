@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { modalDialog } from "./modal-dialog";
-import { handleHostBack, installBackStack, installPageHistory, pageStep, pushLayer, resetBackStackForTests, syncPage } from "./back-stack";
+import { handleHostBack, hasOpenLayer, installBackStack, installPageHistory, pageStep, pushLayer, resetBackStackForTests, syncPage } from "./back-stack";
 import { ownsHash } from "./route-hash";
 
 const settle = () => new Promise<void>(resolve => setTimeout(resolve, 40));
@@ -85,6 +85,28 @@ describe("page history", () => {
     expect(location.hash).toBe("#/radio");
     history.back(); await settle();
     expect(app.at).toBe(1); // a later browser Back still moves exactly one page
+  });
+
+  it("a menu that opened a page and closed afterwards blocks neither Alt+Left nor Alt+Right", async () => {
+    const app = makeApp(); app.install();
+    const goBack = vi.fn();
+    installBackStack({ canGoBack: () => true, goBack });
+    const close = vi.fn();
+    const release = pushLayer(close);
+    app.open("#/artist/mb/1"); // chosen in the menu: this page's entry lies above the menu's
+    release();
+    await settle();
+    expect(hasOpenLayer()).toBe(false);
+    expect(handleHostBack()).toBe(true);
+    expect(close).not.toHaveBeenCalled();
+    expect(goBack).toHaveBeenCalledTimes(1);
+    // A sheet opened on that page still closes first.
+    const sheet = vi.fn();
+    pushLayer(sheet);
+    expect(hasOpenLayer()).toBe(true);
+    expect(handleHostBack()).toBe(true);
+    expect(sheet).toHaveBeenCalledTimes(1);
+    expect(goBack).toHaveBeenCalledTimes(1);
   });
 
   it("pageStep refuses while a sheet is open", () => {

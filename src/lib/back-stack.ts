@@ -209,7 +209,13 @@ export function armPageBack() {
 }
 
 /** True while a sheet, dialog or full view is open above the current page. */
-export function hasOpenLayer(): boolean { return stack.length > 0; }
+export function hasOpenLayer(): boolean { return topOpenLayer() !== undefined; }
+
+/** The sheet the person sees on top. Closed sheets can still wait below for their history entry to be passed. */
+function topOpenLayer(): Layer | undefined {
+  for (let at = stack.length - 1; at >= 0; at -= 1) if (!stack[at]!.dead) return stack[at];
+  return undefined;
+}
 
 /** Give sheets opened during a silent traversal their history entry, now that it has landed. */
 function pushWaiting() {
@@ -245,7 +251,7 @@ export function pushLayer(close: () => void): () => void {
  * the page instead of trusting `canGoBack`.
  */
 export function handleHostBack(): boolean {
-  const top = stack[stack.length - 1];
+  const top = topOpenLayer();
   if (top) { top.close(); return true; }
   if (pageBack?.canGoBack()) { if (claimPageStep("swipe")) pageBack.goBack(); return true; }
   return false;
