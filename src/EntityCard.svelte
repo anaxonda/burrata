@@ -64,8 +64,8 @@
       {#if onmenu}<button class="ec-more" type="button" bind:this={moreButton} aria-haspopup="dialog" aria-label={menuLabel || `More actions for ${title}`} title="More actions" onclick={openMenu} onkeydown={shortcut}>⋯</button>{/if}
     </div>
     <div class="ec-copy">
-      <button class="ec-title" type="button" aria-label={label} aria-current={active ? "true" : undefined} onclick={onOpen} onkeydown={shortcut}><strong title={title}>{title}</strong></button>
-      {#if subtitle}<span class="ec-sub">{subtitle}</span>{/if}
+      <button class="ec-title" type="button" aria-label={label} aria-current={active ? "true" : undefined} onclick={onOpen} onkeydown={shortcut}><strong class="bidi" dir="auto" title={title}>{title}</strong></button>
+      {#if subtitle}<span class="ec-sub bidi" dir="auto">{subtitle}</span>{/if}
       {#if shownMeta}<small class="ec-meta">{shownMeta}</small>{/if}
     </div>
     {@render extra?.()}

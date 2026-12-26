@@ -55,11 +55,11 @@
 {#snippet inner()}
   <span class="phone-row-art" class:round aria-hidden="true">{#if art}{@render art()}{:else if icon}<span class="phone-row-glyph">{icon}</span>{/if}</span>
   <span class="phone-row-copy">
-    <strong class="phone-row-title">{title}</strong>
+    <strong class="phone-row-title bidi bidi-line" dir="auto">{title}</strong>
     <span class="phone-row-sub">
       {#if offline}<span class="phone-row-icon" role="img" aria-label={offline} title={offline}>⇩</span>{/if}
       {#if device}<span class="phone-row-icon" role="img" aria-label={`On ${device}`} title={`On ${device}`}>▯</span>{/if}
-      {#if subtitle}<span class="phone-row-subtext">{subtitle}</span>{/if}
+      {#if subtitle}<span class="phone-row-subtext bidi bidi-line" dir="auto">{subtitle}</span>{/if}
     </span>
     {@render below?.()}
   </span>

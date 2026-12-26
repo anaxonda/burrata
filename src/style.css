@@ -2933,3 +2933,8 @@ button.entity-link:focus-visible, a.entity-link:focus-visible { outline: 2px sol
    the equaliser icons in the list behind the full-screen Now Playing view are held as well. */
 html.page-hidden *, html.page-hidden *::before, html.page-hidden *::after { animation-play-state: paused !important; }
 .app-shell.np-open #main-content .playback-eq .eq-bar { animation-play-state: paused !important; }
+
+/* Titles and names with dir="auto": a right-to-left one is cut at its end, not its beginning, and stays where a
+   left-to-right one stands. The single-line ones get room for deep letters without moving anything. */
+.bidi { text-align: -webkit-match-parent; text-align: match-parent; }
+.bidi.bidi-line { padding-block: 4px; margin-block: -4px; }
