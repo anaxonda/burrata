@@ -352,6 +352,31 @@ describe("WebPlaybackBackend", () => {
     expect(backend.diagnostics().src).toContain("format=safari-opus");
   });
 
+  it.each(["error", "ended"])("goes on with AAC where an Opus song breaks off in Safari (%s), and does not skip it", async (event) => {
+    const { backend, audios } = setup({ preferAac: true, nativeOpus: true, mimeType: "audio/webm" });
+    await backend.command({ action: "play", tracks: [track("a"), track("b")], index: 0 });
+    audios[0].currentTime = 31;
+    audios[0].fire(event);
+    await settle();
+    expect(backend.snapshot()).toMatchObject({ trackId: "a", status: "playing" });
+    expect(audios[0].src).toMatch(/\/v1\/stream\/a.*format=safari(&|$)/);
+    expect(backend.snapshot().position).toBeCloseTo(31, 0);
+    // The end of the AAC file is the end of the song.
+    audios[0].currentTime = 60;
+    audios[0].fire("ended");
+    await settle();
+    expect(backend.snapshot().trackId).toBe("b");
+  });
+
+  it("an Opus song that played to its end moves on as before", async () => {
+    const { backend, audios } = setup({ preferAac: true, nativeOpus: true, mimeType: "audio/webm" });
+    await backend.command({ action: "play", tracks: [track("a"), track("b")], index: 0 });
+    audios[0].currentTime = 9999;
+    audios[0].fire("ended");
+    await settle();
+    expect(backend.snapshot().trackId).toBe("b");
+  });
+
   it("takes a browser at its word only when it is sure about both Opus containers", () => {
     expect(playsOpus({ canPlayType: () => "probably" })).toBe(true);
     expect(playsOpus({ canPlayType: (type) => type.startsWith("audio/webm") ? "probably" : "" })).toBe(false);

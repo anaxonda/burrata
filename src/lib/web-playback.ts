@@ -139,6 +139,9 @@ export function playsOpus(audio: Pick<HTMLAudioElement, "canPlayType"> | null): 
   return ["audio/webm; codecs=\"opus\"", "audio/ogg; codecs=\"opus\""].every((type) => audio?.canPlayType?.(type) === "probably");
 }
 
+/** An Opus file that ends this much before its length did not play to the end. */
+const EARLY_END_SECONDS = 5;
+
 /**
  * Browser playback: the queue, shuffle and repeat live here; audio comes from
  * the daemon's `/v1/stream/{id}` through two HTMLAudioElements (the second
@@ -1079,11 +1082,8 @@ export class WebPlaybackBackend implements PlaybackBackend {
         return;
       }
       // canPlayType can promise too much: ask once for this song as AAC before counting a failure.
-      const track = this.queue[this.index];
-      if (track && slot.format === "safari-opus" && !(slot.audio.currentTime > 0) && /webm|ogg/.test(slot.info?.mimeType ?? "")) {
-        this.needsAac.add(track.id);
-        this.signed.delete(track.id);
-        await this.load(this.index, { position: this.lastPosition, autoplay: !this.paused });
+      if (this.passedOpus(slot)) {
+        await this.reloadAsAac(slot.audio.currentTime > 0 ? this.position() : this.lastPosition);
         return;
       }
       // Safari's converted files are ranged (not `transcoded`) but can meet a busy server too.
@@ -1178,7 +1178,26 @@ export class WebPlaybackBackend implements PlaybackBackend {
   }
 
   private async onEnded(): Promise<void> {
+    // Safari can take a decoding fault in the middle of an Opus file for its end.
+    const slot = this.current, length = slot.info?.duration ?? 0;
+    if (this.passedOpus(slot) && length - slot.audio.currentTime > EARLY_END_SECONDS) {
+      await this.reloadAsAac(this.position(), true);
+      return;
+    }
     await this.advance(false);
+  }
+
+  /** Safari plays this song's Opus file by itself; the server can still send it as AAC. */
+  private passedOpus(slot: Slot): boolean {
+    return slot.format === "safari-opus" && /webm|ogg/.test(slot.info?.mimeType ?? "");
+  }
+
+  private async reloadAsAac(position: number, autoplay = !this.paused): Promise<void> {
+    const track = this.queue[this.index];
+    if (!track) return;
+    this.needsAac.add(track.id);
+    this.signed.delete(track.id);
+    await this.load(this.index, { position, autoplay });
   }
 
   private async advance(userInitiated: boolean): Promise<void> {
