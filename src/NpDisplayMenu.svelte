@@ -202,6 +202,13 @@
   :global(.app-shell.phone .phone-actions.phone-sheet:has(.dm) .phone-sheet-title) { min-height: 0; margin: 0; padding: 0; }
   :global(.app-shell.phone .phone-actions.phone-sheet:has(.dm) .phone-sheet-title h2) { margin: 0; font-size: 16px; }
   :global(.app-shell.phone .phone-actions.phone-sheet:has(.dm) .phone-sheet-title button) { min-height: 40px; height: 40px; }
+  /* Desktop popover: the title row stays put and only the choices scroll under it. */
+  :global(.action-menu.np-display-menu[open]) { display: flex; flex-direction: column; overflow: hidden; padding-bottom: 0; }
+  :global(.action-menu.np-display-menu > header) { flex: none; margin-bottom: 0; }
+  :global(.action-menu.np-display-menu) .dm { min-height: 0; overflow-y: auto; overscroll-behavior: contain; align-content: start; }
+  /* Phone sheet: the list scrolls to the sheet's edge; the safe area comes after the last row, not under the scroller. */
+  :global(.app-shell.phone .phone-actions.phone-sheet:has(.dm)) { padding-bottom: 0; }
+  :global(.app-shell.phone) .dm { padding-bottom: max(12px, var(--sai-bottom)); }
   /* Short landscape screens: tighter groups so more fits before the sheet has to scroll. */
   @media (max-height: 480px) { section { padding: 5px 0; gap: 4px; } }
   button:focus-visible, input:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
