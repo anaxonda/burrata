@@ -2,7 +2,10 @@ use burrata_core::models::Track;
 use burrata_providers::radio::{RadioStation, RadioTrackMetadata};
 use burrata_store::storage::{PlayStat, PlayStatsSource, Store};
 use chrono::{DateTime, Days, NaiveDate, SecondsFormat, Utc};
-use rusqlite::{params, params_from_iter, types::Value as SqlValue, Connection, OptionalExtension};
+use rusqlite::{
+    params, params_from_iter, types::Value as SqlValue, Connection, OptionalExtension, Transaction,
+    TransactionBehavior,
+};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
@@ -225,9 +228,21 @@ fn track_stats_complete(connection: &Connection) -> Result<bool, String> {
         .map_err(|e| e.to_string())
 }
 
+#[cfg(test)]
+thread_local! {
+    static BACKFILL_CURSOR_READ: std::cell::RefCell<Option<Box<dyn FnOnce()>>> = const { std::cell::RefCell::new(None) };
+}
+
 /// Adds the next `batch` plays and records how far it got, atomically. True once complete.
 fn backfill_track_stats(connection: &Connection, batch: usize) -> Result<bool, String> {
-    let state: Option<(Option<String>, bool)> = connection
+    if track_stats_complete(connection)? {
+        return Ok(true);
+    }
+    // The cursor is read under the write lock: another handle on this file must not
+    // summarize the same batch.
+    let transaction = Transaction::new_unchecked(connection, TransactionBehavior::Immediate)
+        .map_err(|e| e.to_string())?;
+    let state: Option<(Option<String>, bool)> = transaction
         .query_row(
             "SELECT done,complete FROM playback_track_stats_state WHERE id=1",
             [],
@@ -240,9 +255,10 @@ fn backfill_track_stats(connection: &Connection, batch: usize) -> Result<bool, S
         // A missing row is rebuilt at the next open.
         _ => return Ok(true),
     };
-    let transaction = connection
-        .unchecked_transaction()
-        .map_err(|e| e.to_string())?;
+    #[cfg(test)]
+    if let Some(interrupt) = BACKFILL_CURSOR_READ.take() {
+        interrupt();
+    }
     // Every session id sorts at or after ''.
     let (after, from) = match done {
         Some(done) => (">", done),

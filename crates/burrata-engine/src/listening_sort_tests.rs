@@ -434,6 +434,32 @@ fn open_summarizes_one_batch_and_an_interrupted_backfill_stays_exact() {
 }
 
 #[test]
+fn two_backfill_handles_never_count_a_batch_twice() {
+    let tracks = library();
+    let (dir, _store, history) = profile(&tracks);
+    let total = 2 * TRACK_STATS_BATCH + 10;
+    legacy_history(&history, &tracks[0], total);
+    let path = dir.path().join("history.sqlite");
+    let first = PlaybackHistory::open(&path).unwrap();
+    let second = PlaybackHistory::open(&path).unwrap();
+    second
+        .lock_connection()
+        .unwrap()
+        .busy_timeout(std::time::Duration::ZERO)
+        .unwrap();
+    // Opening each handle summarized a batch; the second worker runs while the first
+    // holds its cursor and finds the database locked.
+    BACKFILL_CURSOR_READ.set(Some(Box::new(move || {
+        assert!(second.backfill_stats_step(TRACK_STATS_BATCH).is_err());
+    })));
+    while !first.backfill_stats_step(TRACK_STATS_BATCH).unwrap() {}
+    assert_eq!(
+        stats(&first),
+        [("catalog:d".into(), total as i64, "02".into())]
+    );
+}
+
+#[test]
 fn a_summary_emptied_by_a_backup_copy_is_built_again() {
     let tracks = library();
     let (dir, _store, history) = profile(&tracks);
