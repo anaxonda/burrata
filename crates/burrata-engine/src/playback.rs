@@ -7039,6 +7039,10 @@ impl PlaybackService {
             }
             match result {
                 Ok(resolved) => {
+                    let lossless_only = {
+                        let state = service.inner.state.lock().unwrap();
+                        !state.explicit_source && state.first_audio_ms.is_none()
+                    } && service.must_open_lossless(&track, &resolved);
                     let first_pcm_gate = {
                         let state = service.inner.state.lock().unwrap();
                         startup_pcm_deadline(&state, g, startup_deadline).map(|deadline| {
@@ -7266,6 +7270,12 @@ impl PlaybackService {
                             radio_delay,
                             station.is_some(),
                         );
+                        service
+                            .inner
+                            .output
+                            .tap()
+                            .lossless_only
+                            .set(g, lossless_only);
                         s.message = if radio_delay > 0 {
                             format!("Buffering {radio_delay} s of live radio…")
                         } else {
@@ -7737,7 +7747,33 @@ impl PlaybackService {
             }
         });
     }
+    /// "Skip lower quality" also holds for what the decoder finds in an automatic online source that promised
+    /// lossless.
+    fn must_open_lossless(
+        &self,
+        track: &Track,
+        resolved: &burrata_providers::playback_sources::ResolvedSource,
+    ) -> bool {
+        crate::opened_format::promised_lossless(&resolved.quality)
+            && burrata_providers::playback_sources::skips_lower_quality(
+                resolved,
+                burrata_core::audio_quality::current_target(),
+            )
+            && self.inner.store.playback_settings().is_ok_and(|settings| {
+                !burrata_providers::playback_sources::source_resolution_is_pinned(
+                    track, false, &settings, false,
+                )
+            })
+    }
     fn recover_failure(&self, g: u64, message: &str, trigger: RecoveryTrigger) {
+        // A lossy file found by the decoder is one unsuitable source, as if the lookup had known it.
+        let refused = burrata_providers::playback_sources::find_lower_quality_refusal(message);
+        let message = refused.unwrap_or(message);
+        let trigger = if refused.is_some() {
+            RecoveryTrigger::SourceResolution
+        } else {
+            trigger
+        };
         let settings = self.inner.store.playback_settings().ok();
         let recovery = {
             let mut s = self.inner.state.lock().unwrap();
@@ -8039,6 +8075,8 @@ impl PlaybackService {
                 if s.generation != generation || matches!(s.status.as_str(), "idle" | "failed") {
                     return;
                 }
+                // Heard now: a seek or reconnect may not stop it any more.
+                self.inner.output.tap().lossless_only.set(generation, false);
                 let pause_on_ready = s.pause_when_ready || s.status == "paused";
                 let restore_volume = s.volume;
                 let decoder_diagnostic = s.native_decoder_diagnostic.take();
@@ -8969,6 +9007,7 @@ impl PlaybackService {
                     )
             };
             let handoff = preparation.deadline();
+            let automatic_source = candidate.is_none();
             let mut resolved = burrata_providers::playback_sources::resolve_for_preload_until(
                 &service.inner.store,
                 &service.inner.acquisition,
@@ -9166,6 +9205,10 @@ impl PlaybackService {
             );
             s.generation_counter += 1;
             let generation = s.generation_counter;
+            service.inner.output.tap().lossless_only.set(
+                generation,
+                automatic_source && service.must_open_lossless(&track, &resolved),
+            );
             if resolved.station.is_none() && offset == 0.0 && end.is_none() {
                 service.inner.stream_loudness.begin(
                     service.inner.output.tap(),
@@ -20883,7 +20926,9 @@ mod reliability_policy_tests {
             ..Track::default()
         }];
         let trigger = RecoveryTrigger::SourceResolution;
+        let lossy_file = burrata_providers::playback_sources::lower_quality_refusal("mp3");
         for message in [
+            lossy_file.as_str(),
             "Playback startup timed out",
             burrata_core::playback_failure::STARTUP_BUFFERING_TIMEOUT,
             "Audio source access was denied; refresh or choose another source",
