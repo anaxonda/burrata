@@ -483,6 +483,25 @@ fn a_partly_recovered_history_deletes_nothing_on_healthy_devices() {
 }
 
 #[test]
+fn a_merge_keeps_the_device_name_and_the_applied_snapshots() {
+    let files = tempfile::tempdir().unwrap();
+    let a = Profile::new();
+    a.play("one");
+    let name = serde_json::json!("Study desktop");
+    a.store.set_json_preference("deviceName", &name).unwrap();
+    let archive = files.path().join("a.burrata-backup");
+    a.backup(&archive);
+    let (a, first) = a.restore(&archive, RestoreMode::Merge);
+    assert!(!first.already_applied);
+    let (a, second) = a.restore(&archive, RestoreMode::Merge);
+    assert!(second.already_applied);
+    assert_eq!(
+        a.store.get_json_preference("deviceName").unwrap(),
+        Some(name)
+    );
+}
+
+#[test]
 fn a_history_cleared_just_before_a_merge_stays_cleared() {
     let files = tempfile::tempdir().unwrap();
     let a = Profile::new();

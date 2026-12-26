@@ -563,6 +563,9 @@ const MERGE_KEPT_PREFERENCES: &[&str] = &[
     "sidebarLayout.v1",
     "radioStations.v1",
     "remotePlaylists.v1",
+    // Not in an archive, but this device's: its name, and which backups it already merged.
+    "deviceName",
+    "backupRestore.appliedSnapshots.v1",
 ];
 
 // Durable, user-authored settings. Unknown settings are excluded by design.
