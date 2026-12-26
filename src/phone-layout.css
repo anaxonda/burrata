@@ -1477,3 +1477,5 @@ html.page-scroll .app-shell.phone.server-offline > main { margin-bottom: 0; }
 .app-shell.phone .settings label:has(> input:is([type="checkbox"], [type="radio"])) { min-height: 40px; align-content: center; }
 .app-shell.phone .settings label:not([class]):has(> input:is([type="checkbox"], [type="radio"])) { display: inline-flex; align-items: center; gap: .4em; }
 .app-shell.phone .settings .tool-links a { display: inline-flex; align-items: center; min-height: 40px; }
+/* Track info: each track-detection switch row is one label; give it the same finger height. */
+.app-shell.phone .detected-tracks :is(.detection-toggle, .detection-queue-toggle, .detection-markers-toggle) { min-height: 40px; }
