@@ -372,7 +372,8 @@ fn probe_document(locator: &str) -> Result<Option<Value>, String> {
             }
             Ok(Some(file_identity(&metadata)))
         }
-        Err(reason) if reason.starts_with("FileNotFoundException") => Ok(None),
+        // Only this answer of the host is proof; see `SafLibrary.openFd`.
+        Err(reason) if reason.starts_with("DocumentMissing") => Ok(None),
         Err(reason) => Err(unchecked(reason)),
     }
 }
