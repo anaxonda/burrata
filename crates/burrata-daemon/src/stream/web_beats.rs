@@ -1770,6 +1770,8 @@ mod tests {
                 permits: Arc::new(tokio::sync::Semaphore::new(1))
                     .try_acquire_owned()
                     .unwrap(),
+                held: 1,
+                leased: false,
             };
             let pcm = decode(&song, Input::Served(&audio), &|| true).unwrap();
             let expected = start.floor() + 0.25 + if song.aac { 1024. / 48000. } else { 0. };
