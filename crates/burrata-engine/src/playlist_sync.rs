@@ -4968,18 +4968,6 @@ fn keep_file(
     ));
 }
 
-/// Digests of the playlist file texts this library has kept a revision of or wrote last.
-pub fn kept_file_digests(store: &Store) -> Result<HashSet<String>> {
-    let state = read_runtime_state(store)?;
-    Ok(state
-        .mirror_snapshot_refs
-        .into_values()
-        .flatten()
-        .map(|reference| reference.revision)
-        .chain(state.mirror_hashes.into_values())
-        .collect())
-}
-
 fn mirror_too_large_warning(name: &str) -> String {
     format!("{name}: this playlist is too large for a playlist file (2 MB); no file was written")
 }

@@ -142,15 +142,21 @@ impl burrata_service::saf_library::SafLibraryHost for SafLibraryBridge {
         }
     }
 
-    fn digest(&self, folder_id: &str, relative_path: &str) -> Result<Option<String>, String> {
+    fn digests(&self, folder_id: &str, relative_paths: &[String]) -> Vec<Result<Option<String>, String>> {
         let out = saf(
-            "fileDigest",
+            "fileDigests",
             "(Landroid/content/Context;Ljava/lang/String;Ljava/lang/String;)Ljava/lang/String;",
-            &[folder_id, relative_path],
-        )?;
-        match out.strip_prefix("ERR: ") {
-            Some(reason) => Err(reason.to_string()),
-            None => Ok((out != "NONE").then_some(out)),
+            &[folder_id, &relative_paths.join("\n")],
+        );
+        match out {
+            Err(error) => vec![Err(error); relative_paths.len()],
+            Ok(text) => text
+                .lines()
+                .map(|line| match line.strip_prefix("ERR: ") {
+                    Some(reason) => Err(reason.to_string()),
+                    None => Ok((line != "NONE").then(|| line.to_string())),
+                })
+                .collect(),
         }
     }
 
