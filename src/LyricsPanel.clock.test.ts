@@ -80,7 +80,7 @@ describe("lyrics clock", () => {
       expect(tags.length).toBeGreaterThan(0);
       for (const tag of tags) for (const prop of ["outputDelayMs", "playing", "playbackIdentity"]) expect(tag).toContain(prop);
     }
-    expect(readFileSync("src/App.svelte", "utf8")).toContain("<NowPlayingView outputDelayMs={visualDelayMs} playbackIdentity={lyricsClockIdentity}");
+    expect(readFileSync("src/App.svelte", "utf8")).toMatch(/<NowPlayingView [^\n]*outputDelayMs=\{visualDelayMs\} playbackIdentity=\{lyricsClockIdentity\}/);
     expect(readFileSync("src/App.svelte", "utf8")).toContain("<LyricsPanel outputDelayMs={visualDelayMs}");
   });
 });
