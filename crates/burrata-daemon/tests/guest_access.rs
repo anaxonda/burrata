@@ -1908,6 +1908,172 @@ async fn what_a_guest_adds_to_a_shared_playlist_is_not_shared_with_anyone() {
     }
 }
 
+/// Track pages are built from the rows they show; `get_playlist` still reads
+/// the whole view. Both must tell a guest the same.
+#[tokio::test(flavor = "multi_thread")]
+async fn guest_playlist_pages_hold_exactly_what_the_whole_playlist_shows() {
+    let dir = tempfile::tempdir().unwrap();
+    let source = host_services(&dir.path().join("src")).await;
+    let share_dir = dir.path().join("share");
+    let mut managed = config(&share_dir);
+    managed.remote_manage = true;
+    let host = start_embedded(source.service.ctx.clone(), source.bus.clone(), managed)
+        .await
+        .unwrap();
+    let net = Net {
+        host: &host,
+        http: client(&share_dir),
+    };
+    let owner = owner_token(&host, &net.http).await;
+    let files = dir.path().canonicalize().unwrap();
+    let [h1, h2, h3, added] =
+        ["h1", "h2", "h3", "added"].map(|name| seed(&source, &files, name, false));
+    let online = Track {
+        id: "youtube:fixtureVid1".into(),
+        provider: "youtube".into(),
+        provider_id: "fixtureVid1".into(),
+        title: "Online fixture".into(),
+        artist: "Fixture Artist".into(),
+        ..Default::default()
+    };
+    source.service.ctx.store.save_track(&online).unwrap();
+    let created = net
+        .owner(&owner, "create_playlist", json!({"name":"Shared"}))
+        .await;
+    let playlist = result(&created)["playlistId"].as_str().unwrap().to_owned();
+    let lists = json!({"mode":"selected","playlists":[playlist]});
+    let mut guests = Vec::new();
+    for (name, permissions) in [
+        (
+            "Editor",
+            json!({"libraryAccess":{"savedLibrary":true,"playlists":lists},
+                "editPlaylists":lists}),
+        ),
+        ("Viewer", json!({"libraryAccess":{"playlists":lists}})),
+    ] {
+        result(
+            &net.owner(
+                &owner,
+                "set_guest_access",
+                json!({"permissions":permissions}),
+            )
+            .await,
+        );
+        let invite = host
+            .invite(InviteRequest {
+                role: Role::Guest,
+                ttl: None,
+                network_wide: None,
+            })
+            .unwrap();
+        let (status, _, cookie) = net
+            .join(invite["code"].as_str().unwrap(), name, "web")
+            .await;
+        assert_eq!(status, 200);
+        guests.push(cookie);
+    }
+    // The guest's songs sit between the host's.
+    for (by_guest, track) in [
+        (false, &h1),
+        (true, &added),
+        (false, &h2),
+        (true, &online.id),
+        (false, &h3),
+    ] {
+        let add = json!({"playlistId":playlist,"trackIds":[track]});
+        if by_guest {
+            let (status, body) = net
+                .cookie_call(&guests[0], "add_tracks_to_playlist", add)
+                .await;
+            assert!(!refused(status, &body), "{body}");
+        } else {
+            result(&net.owner(&owner, "add_tracks_to_playlist", add).await);
+        }
+    }
+    let viewer = guests[1].clone();
+    let rows = |items: &Value| -> Vec<(String, String)> {
+        items
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|row| {
+                (
+                    row["id"].as_str().unwrap().to_owned(),
+                    row["title"].as_str().unwrap().to_owned(),
+                )
+            })
+            .collect()
+    };
+    let check = |expected: Vec<&String>| {
+        let (net, viewer, playlist, rows) = (&net, &viewer, &playlist, &rows);
+        let expected: Vec<String> = expected.into_iter().cloned().collect();
+        async move {
+            let (_, whole) = net
+                .cookie_call(
+                    viewer,
+                    "get_playlist",
+                    json!({"playlistId":playlist,"limit":50}),
+                )
+                .await;
+            let whole = rows(&result(&whole)["tracks"]);
+            let ids: Vec<&String> = whole.iter().map(|row| &row.0).collect();
+            assert_eq!(ids, expected.iter().collect::<Vec<_>>());
+            for (tool, key) in [
+                ("ui_list_tracks_page", "tracks"),
+                ("list_tracks_page", "items"),
+            ] {
+                let mut paged = Vec::new();
+                for offset in (0..=whole.len()).step_by(2) {
+                    let (_, reply) = net
+                        .cookie_call(
+                            viewer,
+                            tool,
+                            json!({"view":"collections","collectionId":playlist,
+                                "offset":offset,"limit":2}),
+                        )
+                        .await;
+                    let page = result(&reply);
+                    assert_eq!(page["total"], whole.len(), "{tool} {offset}");
+                    paged.extend(rows(&page[key]));
+                }
+                assert_eq!(paged, whole, "{tool}");
+            }
+        }
+    };
+    // The file the guest added is hidden; the online song shows publicly.
+    check(vec![&h1, &h2, &online.id, &h3]).await;
+    let access = net.owner(&owner, "get_guest_access", json!({})).await;
+    let id = result(&access)["guests"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|guest| guest["name"] == "Viewer")
+        .unwrap()["id"]
+        .clone();
+    let grant = |library: Value| {
+        net.owner(
+            &owner,
+            "set_guest_access",
+            json!({"guestId": id, "permissions":{"libraryAccess": library}}),
+        )
+    };
+    result(&grant(json!({"savedLibrary":true,"playlists":lists})).await);
+    check(vec![&h1, &added, &h2, &online.id, &h3]).await;
+    result(&grant(json!({"playlists":lists})).await);
+    check(vec![&h1, &h2, &online.id, &h3]).await;
+    result(&grant(json!({})).await);
+    for tool in ["ui_list_tracks_page", "list_tracks_page"] {
+        let (status, body) = net
+            .cookie_call(
+                &viewer,
+                tool,
+                json!({"view":"collections","collectionId":playlist}),
+            )
+            .await;
+        assert!(refused(status, &body), "{tool}: {body}");
+    }
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn a_guests_library_tracks_albums_and_artists_hold_only_what_is_shared() {
     let dir = tempfile::tempdir().unwrap();

@@ -36,7 +36,7 @@ use burrata_providers::{
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::{
-    collections::{HashSet, VecDeque},
+    collections::{HashMap, HashSet, VecDeque},
     sync::{Arc, Mutex, RwLock},
     time::Duration,
 };
@@ -88,6 +88,10 @@ pub const PROVENANCE_OPERATION: &str = "downloadOperationId";
 const MAX_TRACKS: usize = 500;
 const MAX_OPERATIONS: usize = 50;
 const MAX_RUNNING: usize = 8;
+/// Operations still matching, downloading or waiting for a source. They are
+/// never evicted, so new ones are refused beyond this; restored ones are all
+/// kept.
+const MAX_UNFINISHED: usize = 200;
 const NOTIFIED_MEMORY: usize = 4096;
 /// Extra matching passes for tracks skipped because slskd was off the Soulseek
 /// server, and the pause before each (3 x 5 min covers a 15 minute outage).
@@ -143,6 +147,110 @@ impl StallWatch {
     fn forget(&mut self, job: &str) {
         self.seen.remove(job);
     }
+}
+
+/// The job reads of an operation monitor (a seam so tests can count them).
+trait JobReads {
+    fn batch(&self, ids: &[&str]) -> Result<HashMap<String, DownloadJob>, String>;
+    fn one(&self, id: &str) -> Result<Option<DownloadJob>, String>;
+}
+
+impl JobReads for burrata_store::storage::Store {
+    fn batch(&self, ids: &[&str]) -> Result<HashMap<String, DownloadJob>, String> {
+        self.get_jobs_if_exist(ids)
+    }
+    fn one(&self, id: &str) -> Result<Option<DownloadJob>, String> {
+        self.get_job_if_exists(id)
+    }
+}
+
+/// What one monitor tick saw, from a single read of the operation's jobs.
+#[derive(Default)]
+struct Tick {
+    jobs: HashMap<String, DownloadJob>,
+    /// Completed jobs, one entry per track that has one.
+    done: Vec<DownloadJob>,
+    downloading: Vec<String>,
+    active: bool,
+}
+
+fn observe_jobs(reads: &impl JobReads, inner: &OpInner) -> Tick {
+    let ids: Vec<&str> = inner
+        .tracks
+        .iter()
+        .filter_map(|t| t.job_id.as_deref())
+        .collect();
+    // One undecodable row fails the whole batch; read one by one then, so the
+    // other jobs are still followed.
+    let jobs = reads.batch(&ids).unwrap_or_else(|_| {
+        ids.iter()
+            .filter_map(|id| reads.one(id).ok().flatten())
+            .map(|job| (job.id.clone(), job))
+            .collect()
+    });
+    let mut tick = Tick::default();
+    for job in ids.iter().filter_map(|id| jobs.get(*id)) {
+        if job.state == "downloading" {
+            tick.downloading.push(job.id.clone());
+        }
+        if job.state == "completed" {
+            tick.done.push(job.clone());
+        } else if !job_terminal(&job.state) {
+            tick.active = true;
+        }
+    }
+    tick.jobs = jobs;
+    tick
+}
+
+/// Queued, automatically picked jobs that the snapshot shows standing still.
+/// Each still has to pass [`revalidate_stalled`] before it is replaced.
+fn stalled_in_snapshot(
+    inner: &OpInner,
+    jobs: &HashMap<String, DownloadJob>,
+    watch: &mut StallWatch,
+    now: std::time::Instant,
+) -> Vec<(usize, String)> {
+    inner
+        .tracks
+        .iter()
+        .enumerate()
+        .filter(|(_, t)| {
+            t.pick.is_none()
+                && t.state == track_state::QUEUED
+                && t.watch_id.is_none()
+                && t.failovers < MAX_FAILOVERS
+        })
+        .filter_map(|(index, t)| {
+            let id = t.job_id.as_deref()?;
+            let job = jobs.get(id)?;
+            if job_terminal(&job.state) {
+                watch.forget(id);
+                return None;
+            }
+            watch
+                .stalled(id, job.progress, now, STALL_AFTER)
+                .then(|| (index, id.to_owned()))
+        })
+        .collect()
+}
+
+/// Read a stalled job again right before replacing it: it may have finished or
+/// moved since the snapshot.
+fn revalidate_stalled(
+    reads: &impl JobReads,
+    id: &str,
+    watch: &mut StallWatch,
+    now: std::time::Instant,
+) -> Option<DownloadJob> {
+    let job = reads.one(id).ok().flatten()?;
+    if job_terminal(&job.state) {
+        watch.forget(id);
+        return None;
+    }
+    watch
+        .stalled(id, job.progress, now, STALL_AFTER)
+        .then_some(job)
 }
 
 /// Whether a track skipped with `reason` should be matched again once slskd
@@ -213,6 +321,41 @@ struct OpInner {
     /// Since when an album has finished tracks while others still wait (the
     /// clock for asking whether to import what is ready).
     ready_since: Option<std::time::Instant>,
+}
+
+/// Whether an operation still has work to do, which keeps it in the list.
+fn unfinished(op: &Arc<Operation>) -> bool {
+    // A poisoned operation is kept, never treated as finished.
+    let Ok(inner) = op.inner.lock() else {
+        return true;
+    };
+    inner.matching
+        || inner.tracks.iter().any(|t| {
+            matches!(
+                t.state,
+                track_state::QUEUED
+                    | track_state::WATCHING
+                    | track_state::PENDING
+                    | track_state::MATCHING
+            )
+        })
+}
+
+fn unfinished_count(operations: &VecDeque<Arc<Operation>>) -> usize {
+    operations.iter().filter(|op| unfinished(op)).count()
+}
+
+fn admit_unfinished(operations: &VecDeque<Arc<Operation>>) -> Result<(), CommandError> {
+    if unfinished_count(operations) < MAX_UNFINISHED {
+        return Ok(());
+    }
+    Err(CommandError::new(
+        ErrorCode::Busy,
+        format!(
+            "{MAX_UNFINISHED} downloads are still in progress or waiting for a source; \
+             cancel some or wait for them to finish before starting another"
+        ),
+    ))
 }
 
 /// Request parameters shared by every track of an operation.
@@ -653,6 +796,13 @@ impl DownloadService {
                 "operationId was already used for a different download request",
             ));
         }
+        if unfinished_count(&operations) >= MAX_UNFINISHED {
+            // A watch can finish with no monitor left to record it.
+            for op in operations.iter().filter(|op| unfinished(op)) {
+                reconcile(ctx, op);
+            }
+        }
+        admit_unfinished(&operations)?;
         let running = operations
             .iter()
             .filter(|op| op.inner.lock().map(|i| i.matching).unwrap_or(false))
@@ -698,21 +848,9 @@ impl DownloadService {
         operations.push_back(op.clone());
         // Forget the oldest finished operations beyond the cap.
         while operations.len() > MAX_OPERATIONS {
-            let drop_at = operations.iter().position(|o| {
-                Arc::strong_count(o) == 1
-                    && o.inner.lock().is_ok_and(|i| {
-                        !i.matching
-                            && i.tracks.iter().all(|t| {
-                                !matches!(
-                                    t.state,
-                                    track_state::QUEUED
-                                        | track_state::WATCHING
-                                        | track_state::PENDING
-                                        | track_state::MATCHING
-                                )
-                            })
-                    })
-            });
+            let drop_at = operations
+                .iter()
+                .position(|o| Arc::strong_count(o) == 1 && !unfinished(o));
             match drop_at {
                 Some(index) => {
                     if let Some(old) = operations.remove(index) {
@@ -1034,29 +1172,28 @@ impl DownloadService {
         let mut last = String::new();
         let mut watch = StallWatch::default();
         loop {
-            let jobs: Vec<String> = op
-                .inner
-                .lock()
-                .map(|i| i.tracks.iter().filter_map(|t| t.job_id.clone()).collect())
-                .unwrap_or_default();
-            let mut active = false;
-            let mut done: Vec<DownloadJob> = Vec::new();
-            for id in &jobs {
-                if let Ok(Some(job)) = ctx.store.get_job_if_exists(id) {
-                    if job.state == "downloading" && self.first_time(format!("dl:{}", job.id)) {
-                        self.emit_job_status(&job.id, ImportStatus::Downloading);
-                    }
-                    if job.state == "completed" {
-                        self.job_finished(&job);
-                        done.push(job);
-                    } else if !job_terminal(&job.state) {
-                        active = true;
-                    }
+            let (tick, followed) = match op.inner.lock() {
+                Ok(mut inner) => {
+                    let followed = follow_watches(ctx, &mut inner);
+                    (observe_jobs(ctx.store.as_ref(), &inner), followed)
+                }
+                Err(_) => (Tick::default(), false),
+            };
+            for id in &tick.downloading {
+                if self.first_time(format!("dl:{id}")) {
+                    self.emit_job_status(id, ImportStatus::Downloading);
                 }
             }
+            for job in &tick.done {
+                self.job_finished(job);
+            }
+            let active = tick.active;
+            let done = &tick.done;
             // A transfer that stands still is replaced by the next-best source.
             if active && !*cancel.borrow() {
-                let replaced = self.fail_over_stalled(ctx, op, &mut watch).await;
+                let replaced = self
+                    .fail_over_stalled(ctx, op, &tick.jobs, &mut watch)
+                    .await;
                 if !replaced.is_empty() {
                     self.emit(ctx, op, None);
                     // A new worker matches them again and takes over the watch.
@@ -1079,7 +1216,15 @@ impl DownloadService {
                     self.run_hooks(Self::event_for(&refs, DownloadKind::Album));
                 }
             }
-            let snapshot = op_state(ctx, op);
+            let (snapshot, changed) = match op.inner.lock() {
+                Ok(mut inner) => project_jobs(&mut inner, &tick.jobs, |inner, jobs| {
+                    format!("{}|{}", op_state_in(inner, jobs), counts(inner, jobs))
+                }),
+                Err(_) => Default::default(),
+            };
+            if changed || followed {
+                persist(ctx, op);
+            }
             if snapshot != last {
                 last = snapshot;
                 self.emit(ctx, op, None);
@@ -1103,42 +1248,23 @@ impl DownloadService {
         &self,
         ctx: &ServiceCtx,
         op: &Arc<Operation>,
+        jobs: &HashMap<String, DownloadJob>,
         watch: &mut StallWatch,
     ) -> Vec<usize> {
         if !op.params.auto {
             return Vec::new();
         }
-        let candidates: Vec<(usize, String)> = op
+        let now = std::time::Instant::now();
+        let candidates = op
             .inner
             .lock()
-            .map(|inner| {
-                inner
-                    .tracks
-                    .iter()
-                    .enumerate()
-                    .filter(|(_, t)| {
-                        t.pick.is_none()
-                            && t.state == track_state::QUEUED
-                            && t.watch_id.is_none()
-                            && t.failovers < MAX_FAILOVERS
-                    })
-                    .filter_map(|(i, t)| t.job_id.clone().map(|id| (i, id)))
-                    .collect()
-            })
+            .map(|inner| stalled_in_snapshot(&inner, jobs, watch, now))
             .unwrap_or_default();
-        let now = std::time::Instant::now();
         let mut replaced = Vec::new();
         for (index, id) in candidates {
-            let Ok(Some(job)) = ctx.store.get_job_if_exists(&id) else {
+            let Some(job) = revalidate_stalled(ctx.store.as_ref(), &id, watch, now) else {
                 continue;
             };
-            if job_terminal(&job.state) {
-                watch.forget(&id);
-                continue;
-            }
-            if !watch.stalled(&id, job.progress, now, STALL_AFTER) {
-                continue;
-            }
             // The next-best source is another uploader.
             let uploader = job.candidate.uploader.clone();
             if ctx.acquisition.cancel(&id).await.is_err() {
@@ -1825,6 +1951,21 @@ fn with_operation_jobs<T>(
         .filter_map(|entry| entry.job_id.as_deref())
         .collect();
     let found = ctx.store.get_jobs_if_exist(&ids).unwrap_or_default();
+    let (result, reconciled) = project_jobs(&mut inner, &found, project);
+    drop(inner);
+    if reconciled || followed {
+        persist(ctx, op);
+    }
+    Some(result)
+}
+
+/// Reconcile the tracks with already-read jobs and project the result. Also
+/// returns whether a track changed (and so needs saving).
+fn project_jobs<T>(
+    inner: &mut OpInner,
+    found: &HashMap<String, DownloadJob>,
+    project: impl FnOnce(&OpInner, &[Option<DownloadJob>]) -> T,
+) -> (T, bool) {
     let mut jobs = inner
         .tracks
         .iter()
@@ -1836,7 +1977,7 @@ fn with_operation_jobs<T>(
                 .and_then(|id| found.get(id).cloned())
         })
         .collect::<Vec<_>>();
-    let changed = reconcile_inner(&mut inner, &jobs) | followed;
+    let changed = reconcile_inner(inner, &jobs);
     // Do not project an abandoned attempt into the current operation summary.
     for (entry, job) in inner.tracks.iter().zip(&mut jobs) {
         if entry.state == track_state::WATCHING
@@ -1846,12 +1987,7 @@ fn with_operation_jobs<T>(
             *job = None;
         }
     }
-    let result = project(&inner, &jobs);
-    drop(inner);
-    if changed {
-        persist(ctx, op);
-    }
-    Some(result)
+    (project(inner, &jobs), changed)
 }
 
 fn reconcile(ctx: &ServiceCtx, op: &Arc<Operation>) {
@@ -1940,13 +2076,6 @@ fn op_state_in(inner: &OpInner, jobs: &[Option<DownloadJob>]) -> &'static str {
     } else {
         "failed"
     }
-}
-
-fn op_state(ctx: &ServiceCtx, op: &Arc<Operation>) -> String {
-    with_operation_jobs(ctx, op, |inner, jobs| {
-        format!("{}|{}", op_state_in(inner, jobs), counts(inner, jobs))
-    })
-    .unwrap_or_default()
 }
 
 fn status_summary(ctx: &ServiceCtx, op: &Arc<Operation>) -> Value {
@@ -3109,6 +3238,153 @@ mod operation_state_tests {
             "musicDirectory": "/m", "layout": "flat", "matchingLevel": "balanced"
         }))
         .unwrap()
+    }
+
+    #[derive(Default)]
+    struct CountingReads {
+        jobs: std::cell::RefCell<HashMap<String, DownloadJob>>,
+        batches: std::cell::Cell<usize>,
+        singles: std::cell::Cell<usize>,
+        batch_fails: bool,
+    }
+
+    impl JobReads for CountingReads {
+        fn batch(&self, ids: &[&str]) -> Result<HashMap<String, DownloadJob>, String> {
+            self.batches.set(self.batches.get() + 1);
+            if self.batch_fails {
+                return Err("undecodable row".into());
+            }
+            let jobs = self.jobs.borrow();
+            Ok(ids
+                .iter()
+                .filter_map(|id| jobs.get(*id).map(|j| ((*id).to_owned(), j.clone())))
+                .collect())
+        }
+        fn one(&self, id: &str) -> Result<Option<DownloadJob>, String> {
+            self.singles.set(self.singles.get() + 1);
+            Ok(self.jobs.borrow().get(id).cloned())
+        }
+    }
+
+    impl CountingReads {
+        fn put(&self, id: &str, state: &str, progress: f64) {
+            let mut job = job_json_tests::job(state, None, json!({}));
+            job.id = id.into();
+            job.progress = progress;
+            self.jobs.borrow_mut().insert(id.into(), job);
+        }
+    }
+
+    fn large_operation(reads: &CountingReads) -> OpInner {
+        inner(
+            (0..500)
+                .map(|i| {
+                    let id = format!("j{i}");
+                    let state = if i == 499 { "downloading" } else { "completed" };
+                    reads.put(&id, state, 10.0);
+                    op_track(track_state::QUEUED, Some(&id), None)
+                })
+                .collect(),
+        )
+    }
+
+    #[test]
+    fn a_monitor_tick_reads_a_large_operation_once() {
+        let reads = CountingReads::default();
+        let mut op = large_operation(&reads);
+        let mut watch = StallWatch::default();
+        let now = std::time::Instant::now();
+        let tick = observe_jobs(&reads, &op);
+        assert!(stalled_in_snapshot(&op, &tick.jobs, &mut watch, now).is_empty());
+        let (state, changed) = project_jobs(&mut op, &tick.jobs, op_state_in);
+        assert_eq!((reads.batches.get(), reads.singles.get()), (1, 0));
+        assert_eq!(tick.done.len(), 499);
+        assert_eq!(tick.downloading, ["j499"]);
+        assert!(tick.active && changed);
+        assert_eq!(state, "downloading");
+    }
+
+    #[test]
+    fn only_a_stalled_job_is_read_again_before_it_is_replaced() {
+        let reads = CountingReads::default();
+        let op = large_operation(&reads);
+        let mut watch = StallWatch::default();
+        let start = std::time::Instant::now();
+        let tick = observe_jobs(&reads, &op);
+        stalled_in_snapshot(&op, &tick.jobs, &mut watch, start);
+        let later = start + STALL_AFTER;
+        assert_eq!(
+            stalled_in_snapshot(&op, &tick.jobs, &mut watch, later),
+            [(499, "j499".to_owned())]
+        );
+        assert_eq!(reads.singles.get(), 0);
+        assert!(revalidate_stalled(&reads, "j499", &mut watch, later).is_some());
+        assert_eq!(reads.singles.get(), 1);
+        // It moved or finished after the snapshot: it is left alone.
+        reads.put("j499", "downloading", 11.0);
+        assert!(revalidate_stalled(&reads, "j499", &mut watch, later).is_none());
+        reads.put("j499", "completed", 100.0);
+        assert!(revalidate_stalled(&reads, "j499", &mut watch, later + STALL_AFTER).is_none());
+    }
+
+    #[test]
+    fn a_failed_batch_read_still_follows_the_readable_jobs() {
+        let reads = CountingReads {
+            batch_fails: true,
+            ..CountingReads::default()
+        };
+        reads.put("j1", "downloading", 1.0);
+        let op = inner(vec![
+            op_track(track_state::QUEUED, Some("j1"), None),
+            op_track(track_state::QUEUED, Some("unreadable"), None),
+        ]);
+        let tick = observe_jobs(&reads, &op);
+        assert!(tick.active);
+        assert_eq!(tick.downloading, ["j1"]);
+    }
+
+    fn operation(state: &'static str) -> Arc<Operation> {
+        Arc::new(Operation {
+            id: "o".into(),
+            seq: 0,
+            kind: "track",
+            name: String::new(),
+            destination: DESTINATION_SERVER,
+            created_at: String::new(),
+            signature: String::new(),
+            params: OperationParams {
+                output_profile: "source".into(),
+                playlist_context: None,
+                source_provider: None,
+                auto: true,
+            },
+            inner: Mutex::new(inner(vec![op_track(state, None, Some("w1"))])),
+        })
+    }
+
+    #[test]
+    fn unfinished_operations_are_admitted_only_up_to_the_limit() {
+        let mut operations: VecDeque<_> = (0..MAX_OPERATIONS)
+            .map(|_| operation(track_state::COMPLETED))
+            .collect();
+        let mut refused = None;
+        for _ in 0..MAX_UNFINISHED + 100 {
+            match admit_unfinished(&operations) {
+                Ok(()) => operations.push_back(operation(track_state::WATCHING)),
+                Err(error) => refused = Some(error),
+            }
+        }
+        // Finished operations do not count; waiting ones are bounded and kept.
+        assert_eq!(unfinished_count(&operations), MAX_UNFINISHED);
+        assert_eq!(operations.len(), MAX_OPERATIONS + MAX_UNFINISHED);
+        let message = format!("{:?}", refused.expect("the limit refuses"));
+        assert!(
+            message.contains("still in progress or waiting"),
+            "{message}"
+        );
+        // A finished one frees a place.
+        operations.pop_back();
+        assert!(admit_unfinished(&operations).is_ok());
     }
 
     #[test]

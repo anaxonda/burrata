@@ -24,6 +24,9 @@ pub mod artist_links;
 pub mod beat_corrections;
 #[path = "storage_bookmarks.rs"]
 pub mod bookmarks;
+#[path = "storage_collection_page.rs"]
+mod collection_page;
+pub use collection_page::CollectionEntry;
 #[path = "storage_device_sync.rs"]
 pub mod device_sync;
 #[path = "storage_download_operations.rs"]

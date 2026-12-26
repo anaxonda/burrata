@@ -495,7 +495,11 @@ async fn guest_playlist_view(
     state: &RemoteState,
     perms: &crate::guest_access::GuestPermissions,
     call: &ToolCall,
-) -> Result<std::collections::HashMap<String, Vec<burrata_core::models::Track>>, CommandError> {
+) -> Result<
+    std::collections::HashMap<String, burrata_service::handlers::GuestPlaylistRows>,
+    CommandError,
+> {
+    use burrata_service::handlers::{GuestPlaylistRows, GuestRow};
     let mut view = std::collections::HashMap::new();
     // The argument each handler reads, and no other: a second id must not
     // decide which playlist gets checked.
@@ -515,6 +519,43 @@ async fn guest_playlist_view(
     let ctx = &state.service.ctx;
     let store = ctx.store.clone();
     let key = id.clone();
+    // Track pages are hydrated by their handler, row by row as shown; only
+    // what a guest added is read here, to decide what may be shown of it.
+    if matches!(
+        call.name.as_str(),
+        "list_tracks_page" | "ui_list_tracks_page"
+    ) {
+        let (entries, marked, added) = tokio::task::spawn_blocking(move || {
+            // Entries first: a guest's entry is marked before it is added.
+            let entries = store.collection_entries(&key)?;
+            let marked = store.guest_playlist_entry_ids(&key)?;
+            let added: Vec<_> = entries
+                .iter()
+                .filter(|entry| marked.contains(&entry.track_id))
+                .cloned()
+                .collect();
+            let added = store.collection_entry_tracks(&added)?;
+            Ok::<_, String>((entries, marked, added))
+        })
+        .await
+        .map_err(|_| failed())?
+        .map_err(|_| failed())?;
+        let mut added = added.into_iter().peekable();
+        let mut rows = Vec::with_capacity(entries.len());
+        for entry in entries {
+            if !marked.contains(&entry.track_id) {
+                rows.push(GuestRow::Stored(entry));
+            } else if let Some(track) = added.next_if(|track| track.id == entry.track_id) {
+                rows.extend(
+                    guest_added_row(state, perms, track)
+                        .await?
+                        .map(|track| GuestRow::Shown(Box::new(track))),
+                );
+            }
+        }
+        view.insert(id, GuestPlaylistRows::SourceOrder(rows));
+        return Ok(view);
+    }
     let (marked, tracks) = tokio::task::spawn_blocking(move || {
         let marked = store.guest_playlist_entry_ids(&key)?;
         let tracks = store.list_tracks("collection", Some(&key))?;
@@ -525,22 +566,35 @@ async fn guest_playlist_view(
     .map_err(|_| failed())?;
     let mut rows = Vec::with_capacity(tracks.len());
     for track in tracks {
-        if !marked.contains(&track.id)
-            || perms.shares_media_server(&track.provider)
-            || crate::stream::guest_has_shared_listing(ctx, perms, &track.id).await
-        {
+        if !marked.contains(&track.id) {
             rows.push(track);
-            continue;
+        } else {
+            rows.extend(guest_added_row(state, perms, track).await?);
         }
-        let store = ctx.store.clone();
-        let public = tokio::task::spawn_blocking(move || store.public_catalog_track(&track.id))
-            .await
-            .map_err(|_| failed())?
-            .map_err(|_| failed())?;
-        rows.extend(public);
     }
-    view.insert(id, rows);
+    view.insert(id, GuestPlaylistRows::All(rows));
     Ok(view)
+}
+
+/// What a guest is shown for an entry that a guest added: the host's row when
+/// the host shares that listing some other way, else the public result, if any.
+async fn guest_added_row(
+    state: &RemoteState,
+    perms: &crate::guest_access::GuestPermissions,
+    track: burrata_core::models::Track,
+) -> Result<Option<burrata_core::models::Track>, CommandError> {
+    let ctx = &state.service.ctx;
+    if perms.shares_media_server(&track.provider)
+        || crate::stream::guest_has_shared_listing(ctx, perms, &track.id).await
+    {
+        return Ok(Some(track));
+    }
+    let failed = || CommandError::failed("Could not read the playlist");
+    let store = ctx.store.clone();
+    tokio::task::spawn_blocking(move || store.public_catalog_track(&track.id))
+        .await
+        .map_err(|_| failed())?
+        .map_err(|_| failed())
 }
 
 /// The call after the gate: dispatch (or the first step of a deletion).
