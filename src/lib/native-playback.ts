@@ -188,8 +188,9 @@ export class NativePlaybackBridge {
     return true;
   }
 
-  command(command: NativeCommand): Promise<NativePlaybackSnapshot | void> {
-    return this.invoke<NativePlaybackSnapshot | void>("playback_command", { command });
+  /** `signal` (browser transport only) drops a Play whose queue the server is still building. */
+  command(command: NativeCommand, signal?: AbortSignal): Promise<NativePlaybackSnapshot | void> {
+    return this.invoke<NativePlaybackSnapshot | void>("playback_command", signal ? { command, signal } : { command });
   }
 
   dispose(): void {

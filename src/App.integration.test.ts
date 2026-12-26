@@ -9075,6 +9075,43 @@ describe("saved recording navigation", () => {
     expect(mocks.call.mock.calls.some(([command]) => command === "list_assets")).toBe(false);
   });
 
+  it.each(["pause", "stop", "play"] as const)("drops an artist library Play the server is still listing after %s", async later => {
+    artistProfileTopTracks = [savedTrack];
+    savedAssets = [{ id: "artist-local", recordingId: savedTrack.id, path: "/music/saved.flac", hash: "artist-hash",
+      sourceCodec: "flac", finalCodec: "flac", processing: "complete", track: { ...savedTrack, localAvailability: "available" } }];
+    const snapshot = nativePlaybackSnapshot = makeNativeSnapshot({ status: "paused", track: secondTrack, trackId: secondTrack.id, queue: [secondTrack], currentIndex: 0, duration: 200, canSeek: true });
+    explicitNativeFixture = true;
+    const lookups: ((response: Response) => void)[] = [];
+    const http = new HttpTransport({ fetch: () => new Promise<Response>(done => { lookups.push(done); }) });
+    const player = vi.fn(async (_command: { action: string; tracks?: Track[] }) => undefined);
+    http.setPlayback({ command: player, snapshot: () => snapshot } as never);
+    const original = mocks.call.getMockImplementation()!;
+    mocks.call.mockImplementation((command: string, args?: Record<string, unknown>) => command === "playback_command" ? http.call(command, args) : original(command, args));
+    mocks.http = http;
+    onTestFinished(() => { mocks.http = undefined; });
+    const instance = mount(App, { target: document.body });
+    unmountApp = () => { void unmount(instance); };
+    await settle();
+    [...document.querySelectorAll(".shared-track-list > li")].find(item => item.textContent?.includes("Saved Recording"))!
+      .querySelector<HTMLButtonElement>('[aria-label="Find recordings by Visible Artist"]')!.click();
+    await settle();
+    document.querySelector<HTMLButtonElement>(".artist-result")!.click(); await settle();
+    document.querySelector<HTMLButtonElement>('[data-testid="artist-tab-local"]')!.click(); await settle();
+    document.querySelector<HTMLButtonElement>('[aria-label="Local artist recordings"] [aria-label="Play Saved Recording"]')!.click(); await settle();
+    expect(lookups).toHaveLength(1);
+    expect(document.querySelector(".player")!.textContent).toContain("Finding audio");
+    const newer: Track = { ...secondTrack, id: "newer", providerId: "newer", title: "Newer Song" };
+    automationTrackLookup = [newer];
+    eventHandlers.get("automation-playback")!({ event: "automation-playback", id: 1, payload: { requestId: "later", action: later, ...(later === "play" ? { trackIds: [newer.id] } : {}) } });
+    await settle(); await settle();
+    expect(player.mock.calls.map(([command]) => command.action)).toEqual([later]);
+    // The dropped Play is over at once, before the server answers.
+    expect(document.querySelector(".player")!.textContent).not.toContain("Finding audio");
+    lookups[0]!(Response.json({ structuredContent: { result: { tracks: [savedTrack], index: 0 } } }));
+    await settle(); await settle();
+    expect(player.mock.calls.map(([command]) => command.action)).toEqual([later]);
+  });
+
   it("keeps old native artist fallback cached and globally sorts before paging only after an unknown command", async () => {
     unsupportedArtistCommands = true;
     artistProfileTopTracks = [savedTrack];

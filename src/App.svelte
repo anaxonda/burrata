@@ -3961,9 +3961,9 @@ import { radioMarking } from "./lib/radio-marking.svelte";
   // before it is queued or played (cached per song, so repeated taps are instant).
   const withCatalogRadioSongs = createRadioSongResolver(track => call<{ status: string; track?: Track }>("resolve_radio_song", { track }));
   /** Whose turn it is: a Play still looking up its radio song is dropped by any later transport command. */
-  let playbackIntent = 0, dropWaitingPlay: (() => void) | null = null;
+  let playbackIntent = 0, waitingPlay: AbortController | null = null;
   function claimPlayback() {
-    dropWaitingPlay?.(); dropWaitingPlay = null;
+    waitingPlay?.abort(); waitingPlay = null;
     return ++playbackIntent;
   }
   async function nativeCommand(command: Parameters<NativePlaybackBridge["command"]>[0]) {
@@ -3984,9 +3984,12 @@ import { radioMarking } from "./lib/radio-marking.svelte";
     return sendCommand(command, intent);
   }
   async function sendCommand(command: Parameters<NativePlaybackBridge["command"]>[0], intent: number) {
+    let signal: AbortSignal | undefined;
     if (command.action === "play" && Array.isArray(command.tracks)) {
+      const turn = waitingPlay = new AbortController();
+      if (capabilities().browserAudio && command.fromView) signal = turn.signal;
       // Only the chosen song is waited for. The engine looks up the later ones itself when it prepares them.
-      const dropped = new Promise<null>(done => { dropWaitingPlay = () => done(null); });
+      const dropped = new Promise<null>(done => turn.signal.addEventListener("abort", () => done(null), { once: true }));
       const tracks = await Promise.race([withCatalogRadioSongs(command.tracks, command.index, false), dropped]);
       if (!tracks || intent !== playbackIntent) return false;
       command = { ...command, tracks };
@@ -3994,9 +3997,10 @@ import { radioMarking } from "./lib/radio-marking.svelte";
       command = { ...command, tracks: await withCatalogRadioSongs(command.tracks) };
     }
     try {
-      await nativeBridge.command(command);
+      await nativeBridge.command(command, signal);
       return true;
     } catch (failure) {
+      if (signal?.aborted) return false;
       error = String(failure);
       return false;
     }
