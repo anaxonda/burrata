@@ -19,6 +19,7 @@ pub(super) const NAMES: &[&str] = &[
     "catalog_search_release_links",
     "resolve_bandcamp_artist_alias",
     "resolve_artist_biography_entities",
+    "resolve_artist_biography_links",
 ];
 
 use crate::{
@@ -491,6 +492,14 @@ async fn lookup(ctx: &ServiceCtx, name: &str, a: Value) -> Result<Value, Command
                 .take(200)
                 .collect::<std::collections::BTreeMap<_, _>>())
         }
+        "resolve_artist_biography_links" => json!(ctx
+            .artists
+            .resolve_artist_biography_links(
+                &str_arg(&a, "wikipediaUrl", 2048)?,
+                &str_arg(&a, "text", 20_000)?
+            )
+            .await
+            .map_err(unavailable)?),
         _ => return Err(invalid()),
     })
 }
