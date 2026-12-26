@@ -567,3 +567,32 @@ describe("a server with no free conversion", () => {
     backend.dispose();
   });
 });
+
+describe("beat polling while the server has no answer yet", () => {
+  it("slows down after half a minute, keeps the view lease, and still takes a late result", async () => {
+    vi.useFakeTimers();
+    vi.stubGlobal("document", Object.assign(new EventTarget(), { hidden: false }));
+    try {
+      let ready = false;
+      const at: number[] = [];
+      const streamBeats = vi.fn(async () => { at.push(Date.now()); return { done: ready }; });
+      new WebPlaybackBackend({ signStream: vi.fn(), streamBeats, createAudio: () => new FakeAudio() as unknown as HTMLAudioElement } as never);
+      const receive = vi.fn();
+      const dispose = watchWebBeats("ticket", "light", receive);
+      await vi.advanceTimersByTimeAsync(300_000);
+      // Two seconds apart for every one of these would be 151 requests.
+      expect(at.length).toBeLessThanOrEqual(62);
+      expect(Math.max(...at.slice(1).map((time, i) => time - at[i]))).toBeLessThan(8_000);
+      ready = true;
+      await vi.advanceTimersByTimeAsync(6_000);
+      expect(receive).toHaveBeenCalledWith({ done: true });
+      const total = at.length;
+      await vi.advanceTimersByTimeAsync(60_000);
+      expect(at).toHaveLength(total);
+      dispose?.();
+    } finally {
+      vi.useRealTimers();
+      vi.unstubAllGlobals();
+    }
+  });
+});
