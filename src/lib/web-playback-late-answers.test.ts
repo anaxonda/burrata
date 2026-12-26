@@ -438,3 +438,18 @@ it("a pause pressed while a repeated song restarts stays a pause", async () => {
   await flush();
   expect(backend.snapshot()).toMatchObject({ status: "paused", paused: true });
 });
+
+it.each([false, true])("repeat one starts the song again after the browser paused the ended element (transcoded: %s)", async (transcoded) => {
+  const { backend, audios } = setup({ transcoded });
+  await backend.command({ action: "repeat", mode: "one" });
+  await backend.command({ action: "play", tracks: [track("a"), track("b")], index: 0 });
+  audios[0].metadata();
+  audios[0].currentTime = 100;
+  // A browser pauses the element itself when it reaches the end.
+  audios[0].paused = true;
+  audios[0].fire("ended");
+  await flush();
+  expect(audios[0].paused).toBe(false);
+  expect(audios[0].currentTime).toBe(0);
+  expect(backend.snapshot()).toMatchObject({ trackId: "a", status: "playing", paused: false });
+});

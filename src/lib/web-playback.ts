@@ -1113,7 +1113,8 @@ export class WebPlaybackBackend implements PlaybackBackend {
     }
     if (next === this.index) {
       // Decided before waiting: a pause pressed meanwhile stays a pause.
-      const start = this.paused;
+      // The browser itself pauses an element that reached its end.
+      const start = this.paused || this.current.audio.paused;
       const seeking = this.seek(0);
       if (start) await this.resume();
       await seeking;
