@@ -76,6 +76,8 @@ interface Slot {
   offset: number;
   /** Where to start, until the element can be told: the last seek wins. */
   startAt: number | null;
+  /** When a new beat ticket was last asked for. */
+  beatsAskedAt: number;
 }
 
 /** The server refused the stream; the status says whether another song would fare better. */
@@ -95,6 +97,8 @@ export const BUSY_RETRY_MS = 2_000;
 const BUSY_RETRIES = 4;
 /** How long to wait for a server to say why a stream failed. */
 export const STATUS_TIMEOUT_MS = 10_000;
+/** A fresh beat ticket that is refused too was not just expired: do not ask in a loop. */
+const BEAT_REFRESH_INTERVAL_MS = 60_000;
 /** This many tracks failing in a row stops the queue instead of racing through it. */
 const MAX_CONSECUTIVE_FAILURES = 3;
 export const HOST_BUSY_TEXT = "The host is busy. Try again in a moment.";
@@ -136,10 +140,23 @@ export function watchWebBeats(key: string, mode: "light" | "balanced" | "accurat
     clientId = "";
   }
   async function poll(id: string) {
-    const result = await send!({ key, clientId: id, mode }).catch(() => null);
+    let refused = false;
+    const result = await send!({ key, clientId: id, mode }).catch((failure) => {
+      refused = failure?.code === "NOT_FOUND";
+      return null;
+    });
     if (id !== clientId) return;
+    if (refused) {
+      // The ticket expired or made room for newer ones: the song itself can go on.
+      const fresh = await activeBackend?.refreshBeatKey(key);
+      if (id !== clientId) return;
+      if (fresh) {
+        key = fresh;
+        timer = setTimeout(() => void poll(id), 0);
+        return;
+      }
+    }
     failures = result ? 0 : failures + 1;
-    // An expired ticket stays refused until the song is loaded again.
     if (failures >= 5) return;
     if (result?.done) {
       done = true;
@@ -209,6 +226,19 @@ export class WebPlaybackBackend implements PlaybackBackend {
   /** The element that is playing now (the output delay measurement taps it on a user click). */
   beatKey(entryId: string) {
     return this.current.entryId === entryId ? this.current.info?.beatKey : undefined;
+  }
+
+  /** A new ticket for the playing song, whose old one was refused. The audio keeps its link. */
+  async refreshBeatKey(refused: string): Promise<string | null> {
+    const slot = this.current, claim = slot.claim, track = this.queue[this.index];
+    if (!claim || !track || slot.info?.beatKey !== refused || this.now() - slot.beatsAskedAt < BEAT_REFRESH_INTERVAL_MS) return null;
+    slot.beatsAskedAt = this.now();
+    this.signed.delete(track.id);
+    const beatKey = (await this.urlsFor(track).catch(() => null))?.info?.beatKey;
+    if (!this.owns(claim) || !slot.info || !beatKey) return null;
+    slot.info = { ...slot.info, beatKey };
+    this.publish(false);
+    return beatKey;
   }
 
   beatSender() { return this.deps.streamBeats; }
@@ -688,7 +718,7 @@ export class WebPlaybackBackend implements PlaybackBackend {
   private makeSlot(): Slot {
     const audio = this.deps.createAudio?.() ?? new Audio();
     audio.preload = "auto";
-    const slot: Slot = { audio, claim: null, entryId: null, baseUrl: "", expiresAt: 0, info: null, offset: 0, startAt: null };
+    const slot: Slot = { audio, claim: null, entryId: null, baseUrl: "", expiresAt: 0, info: null, offset: 0, startAt: null, beatsAskedAt: -Infinity };
     audio.addEventListener("loadedmetadata", () => {
       if (slot.startAt === null || !audio.src) return;
       audio.currentTime = slot.startAt;
@@ -749,6 +779,7 @@ export class WebPlaybackBackend implements PlaybackBackend {
     slot.expiresAt = 0;
     slot.offset = 0;
     slot.startAt = null;
+    slot.beatsAskedAt = -Infinity;
     try {
       slot.audio.pause();
       slot.audio.removeAttribute("src");

@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { playbackToggleAction } from "./playback-controls";
 import type { NativePlaybackSnapshot, Track } from "./types";
-import { BUSY_RETRY_MS, HOST_BUSY_TEXT, WebPlaybackBackend, type SignedStream, type WebPlaybackDeps } from "./web-playback";
+import { BUSY_RETRY_MS, HOST_BUSY_TEXT, WebPlaybackBackend, watchWebBeats, webBeatKey, type SignedStream, type WebPlaybackDeps } from "./web-playback";
 
 /** An element that, like a real one, knows its length only after `metadata()`. */
 class FakeAudio extends EventTarget {
@@ -362,6 +362,67 @@ describe("finding 8: links that ran out", () => {
     expect(audios[0].src).not.toContain("start=");
     expect(backend.snapshot().status).toBe("playing");
     backend.dispose();
+  });
+});
+
+describe("finding 16: beat tickets that ran out", () => {
+  const refusal = Object.assign(new Error("gone"), { code: "NOT_FOUND" });
+  beforeEach(() => { vi.stubGlobal("document", Object.assign(new EventTarget(), { hidden: false })); });
+
+  it("gets a new ticket for a song whose link is still good, without touching the audio", async () => {
+    const grid = { done: true } as never;
+    const live = new Set<string>();
+    const streamBeats = vi.fn<NonNullable<WebPlaybackDeps["streamBeats"]>>(async ({ key }) => { if (!live.has(key)) throw refusal; return grid; });
+    const { backend, signStream, current } = setup({ deps: { streamBeats } });
+    await backend.command({ action: "play", tracks: ["a", "b", "c", "d", "e", "f"].map((id) => track(id)), index: 0 });
+    for (let i = 1; i < 6; i++) await backend.command({ action: "select", index: i });
+    await backend.command({ action: "select", index: 0 });
+    const entryId = backend.snapshot().entryId, old = webBeatKey(entryId)!, src = current().src;
+    const real = signStream.getMockImplementation()!;
+    signStream.mockImplementation(async (id) => { const signed = await real(id); live.add(signed.info!.beatKey!); return signed; });
+    const states = vi.fn();
+    backend.on("native-playback-state", states);
+    const receive = vi.fn();
+    const stop = watchWebBeats(old, "light", receive);
+    await vi.advanceTimersByTimeAsync(10);
+    expect(receive).toHaveBeenCalledWith(grid);
+    expect(webBeatKey(entryId)).not.toBe(old);
+    expect(states).toHaveBeenCalled();
+    expect(current().src).toBe(src);
+    expect(backend.snapshot()).toMatchObject({ status: "playing", trackId: "a" });
+    stop?.();
+  });
+
+  it("asks once, not in a loop, when the new ticket is refused too", async () => {
+    const streamBeats = vi.fn<NonNullable<WebPlaybackDeps["streamBeats"]>>().mockRejectedValue(refusal);
+    const { backend, signStream } = setup({ deps: { streamBeats } });
+    await backend.command({ action: "play", tracks: [track("a")], index: 0 });
+    watchWebBeats(webBeatKey(backend.snapshot().entryId)!, "light", vi.fn());
+    await vi.advanceTimersByTimeAsync(10 * 60_000);
+    expect(signStream).toHaveBeenCalledTimes(2);
+    expect(streamBeats).toHaveBeenCalledTimes(6);
+  });
+
+  it("other errors do not cost a new ticket, and a late ticket is dropped after a skip", async () => {
+    const streamBeats = vi.fn<NonNullable<WebPlaybackDeps["streamBeats"]>>().mockRejectedValueOnce(Object.assign(new Error("busy"), { code: "BUSY" })).mockRejectedValue(refusal);
+    const { backend, signStream, pending } = setup({ hold: true, deps: { streamBeats } });
+    void backend.command({ action: "play", tracks: [track("a"), track("b")], index: 0 });
+    pending[0].resolve();
+    await flush();
+    pending[1].resolve();
+    await flush();
+    const stop = watchWebBeats(webBeatKey(backend.snapshot().entryId)!, "light", vi.fn());
+    await flush();
+    expect(signStream).toHaveBeenCalledTimes(2);
+    await vi.advanceTimersByTimeAsync(5_000);
+    expect(signStream).toHaveBeenCalledTimes(3);
+    await backend.command({ action: "next" });
+    const key = webBeatKey(backend.snapshot().entryId);
+    expect(key).toContain("beat-b");
+    pending[2].resolve();
+    await flush();
+    expect(webBeatKey(backend.snapshot().entryId)).toBe(key);
+    stop?.();
   });
 });
 
