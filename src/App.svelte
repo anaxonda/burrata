@@ -3965,6 +3965,8 @@ import { radioMarking } from "./lib/radio-marking.svelte";
   let playbackIntent = 0, waitingPlay: AbortController | null = null;
   function claimPlayback() {
     waitingPlay?.abort(); waitingPlay = null;
+    // The Play before no longer counts, whether or not its answer ever comes.
+    unansweredPlay = 0;
     return ++playbackIntent;
   }
   onMount(() => onPlaybackTakeover(() => { cancelPendingArtistPlayback(); claimPlayback(); }));
@@ -4002,7 +4004,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
       await nativeBridge.command(command, signal);
       return true;
     } catch (failure) {
-      if (signal?.aborted) return false;
+      if (signal?.aborted || command.action === "play" && intent !== playbackIntent) return false;
       error = String(failure);
       return false;
     }
