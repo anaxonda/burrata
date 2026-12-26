@@ -821,12 +821,14 @@ fn refuse_edited_files<'a>(
 /// Write the file of one section again after it was deleted or moved away.
 fn resume_section_mirror(
     store: &Store,
+    settings: &Settings,
     state: &mut SyncState,
     dir: &Path,
     key: &str,
     owner: &str,
 ) -> Result<String> {
     refuse_edited_files(state, [&key.to_owned()])?;
+    let options = restore_render_options(store, settings, state, owner)?;
     let (name, tracks) = if owner == "favorites" {
         (
             "Liked Songs".to_owned(),
@@ -838,10 +840,7 @@ fn resume_section_mirror(
             .into_iter()
             .find(|item| item.id == owner)
             .ok_or("Collection not found")?;
-        (
-            collection.name,
-            store.list_tracks("collection", Some(owner))?,
-        )
+        (collection.name, current_collection_tracks(store, owner)?)
     };
     if state
         .mirror_paths
@@ -862,6 +861,8 @@ fn resume_section_mirror(
         &playlist_dir,
         dir,
         &mut warnings,
+        &options,
+        Some(key),
     )?;
     persist_state(store, state)?;
     match state.mirror_paths.get(key) {
@@ -885,7 +886,7 @@ pub fn resume_playlist_mirror(store: &Store, settings: &Settings, id: &str) -> R
         return Err(restored_pause_message().into());
     }
     if let Some((owner, _)) = parse_section_mirror_key(id) {
-        return resume_section_mirror(store, &mut state, &dir, id, owner);
+        return resume_section_mirror(store, settings, &mut state, &dir, id, owner);
     }
     let section_keys = state
         .mirror_paths
@@ -894,6 +895,7 @@ pub fn resume_playlist_mirror(store: &Store, settings: &Settings, id: &str) -> R
         .cloned()
         .collect::<Vec<_>>();
     refuse_edited_files(&state, &section_keys)?;
+    let options = restore_render_options(store, settings, &state, id)?;
     let (path, name, tracks) = if id == "favorites" {
         let tracks = store.list_tracks("favorites", None)?;
         let relative_dir = mirror_relative_directory(store, &state, id, &tracks)?;
@@ -908,7 +910,7 @@ pub fn resume_playlist_mirror(store: &Store, settings: &Settings, id: &str) -> R
             .into_iter()
             .find(|item| item.id == id)
             .ok_or("Collection not found")?;
-        let tracks = store.list_tracks("collection", Some(id))?;
+        let tracks = current_collection_tracks(store, id)?;
         let relative_dir = mirror_relative_directory(store, &state, id, &tracks)?;
         let path = dir.join(relative_dir).join(format!("{id}.m3u8"));
         (path, collection.name, tracks)
@@ -916,8 +918,14 @@ pub fn resume_playlist_mirror(store: &Store, settings: &Settings, id: &str) -> R
     if let Some(parent) = path.parent() {
         fs::create_dir_all(parent).map_err(|e| e.to_string())?;
     }
-    let body =
-        render_managed_playlist_m3u(store, id, &name, &tracks, path.parent().unwrap_or(&dir))?;
+    let body = render_managed_playlist_m3u_with_options(
+        store,
+        id,
+        &name,
+        &tracks,
+        path.parent().unwrap_or(&dir),
+        &options,
+    )?;
     match fs::symlink_metadata(&path) {
         Ok(metadata) => {
             if !metadata.is_file() || metadata.file_type().is_symlink() {
@@ -980,6 +988,8 @@ pub fn resume_playlist_mirror(store: &Store, settings: &Settings, id: &str) -> R
         path.parent().unwrap_or(&dir),
         &dir,
         &mut warnings,
+        &options,
+        None,
     )?;
     state.paused_mirrors.remove(id);
     state.preserve_mirrors.remove(id);
@@ -1099,12 +1109,13 @@ pub fn migrate_playlist_mirror_v1(
             .ok_or("Collection not found")?;
         (collection.name, store.list_tracks("collection", Some(id))?)
     };
-    let body = render_managed_playlist_m3u(
+    let body = render_managed_playlist_m3u_with_options(
         store,
         id,
         &name,
         &tracks,
         path.parent().unwrap_or(Path::new(".")),
+        &saved_mirror_options(store, id)?,
     )?;
     archive_mirror(
         &mut state,
@@ -1145,6 +1156,7 @@ pub fn resume_history_mirror(
         .cloned()
         .collect::<Vec<_>>();
     refuse_edited_files(&state, &old_keys)?;
+    let options = restore_render_options(store, settings, &state, "history")?;
     for key in old_keys {
         if let Some(path) = state.mirror_paths.get(&key).map(PathBuf::from) {
             if let Ok(contents) = fs::read_to_string(&path) {
@@ -1166,7 +1178,7 @@ pub fn resume_history_mirror(
     state.paused_mirrors.remove("history");
     state.preserve_mirrors.remove("history");
     let mut warnings = Vec::new();
-    write_history_mirror(store, history, &dir, &mut state, &mut warnings)?;
+    write_history_mirror(store, history, &dir, &mut state, &mut warnings, &options)?;
     persist_state(store, &state)?;
     let path = state
         .mirror_paths
@@ -1369,22 +1381,24 @@ pub fn export_playlist_path(
             bytes
         } else {
             // The file there is somebody else's or was edited, and was kept: export the playlist itself.
-            render_managed_playlist_m3u(
+            render_managed_playlist_m3u_with_options(
                 store,
                 collection_id,
                 &collection.name,
                 &tracks,
                 &export_root,
+                &saved_mirror_options(store, collection_id)?,
             )?
             .into_bytes()
         }
     } else {
-        render_managed_playlist_m3u(
+        render_managed_playlist_m3u_with_options(
             store,
             collection_id,
             &collection.name,
             &tracks,
             &export_root,
+            &saved_mirror_options(store, collection_id)?,
         )?
         .into_bytes()
     };
@@ -4891,6 +4905,38 @@ fn effective_render_options(
     })
 }
 
+/// The saved options for the file of a playlist, `favorites` or `history`.
+fn saved_mirror_options(
+    store: &Store,
+    id: &str,
+) -> Result<crate::playlist_mirror_options::PlaylistMirrorOptions> {
+    Ok(
+        crate::playlist_mirror_options::get_playlist_mirror_policy(store)?
+            .playlists
+            .remove(id)
+            .unwrap_or_default(),
+    )
+}
+
+/// What a restored file is written with: the same as in a normal sync, which leaves excluded playlists alone. Ask
+/// before the binding of the old file is dropped, because that file can decide too.
+fn restore_render_options(
+    store: &Store,
+    settings: &Settings,
+    state: &SyncState,
+    id: &str,
+) -> Result<crate::playlist_mirror_options::PlaylistMirrorOptions> {
+    let options = saved_mirror_options(store, id)?;
+    let copy_included = match mapped_personal_collection_id(state, id) {
+        Some(copy) => saved_mirror_options(store, copy)?.included,
+        None => true,
+    };
+    if !options.included || !copy_included {
+        return Err("Playlist files are turned off for this playlist".into());
+    }
+    effective_render_options(settings, state, id, &options)
+}
+
 fn mirror_stamp(store: &Store, state: &SyncState, id: &str, settings: &Settings) -> Result<String> {
     let (global, external, revision) = store.playlist_mirror_revision(id)?;
     let mut hash = Sha256::new();
@@ -5195,7 +5241,7 @@ fn write_mirrors(
         )?;
         if state.preserve_mirrors.contains(&collection.id) {
             if has_bound_section_mirror(state, &collection.id) {
-                write_section_mirrors_with_options(
+                write_section_mirrors(
                     store,
                     state,
                     &collection.id,
@@ -5205,6 +5251,7 @@ fn write_mirrors(
                     &dir,
                     warnings,
                     &mirror_render_options,
+                    None,
                 )?;
             }
             continue;
@@ -5340,7 +5387,7 @@ fn write_mirrors(
             target_id.clone(),
             target_path.to_string_lossy().into_owned(),
         );
-        write_section_mirrors_with_options(
+        write_section_mirrors(
             store,
             state,
             &target_id,
@@ -5350,6 +5397,7 @@ fn write_mirrors(
             &dir,
             warnings,
             &target_render_options,
+            None,
         )?;
         let after = mirror_stamp(store, state, &collection.id, settings)?;
         // A changed output path causes one verification pass; concurrent edits stay dirty.
@@ -5540,7 +5588,7 @@ fn write_mirrors(
         if state.preserve_mirrors.contains("favorites") {
             if history_included {
                 if let Some(history) = history {
-                    write_history_mirror_with_options(
+                    write_history_mirror(
                         store,
                         history,
                         &dir,
@@ -5569,7 +5617,7 @@ fn write_mirrors(
         if state.preserve_mirrors.contains("favorites") {
             if history_included {
                 if let Some(history) = history {
-                    write_history_mirror_with_options(
+                    write_history_mirror(
                         store,
                         history,
                         &dir,
@@ -5636,7 +5684,7 @@ fn write_mirrors(
                 "favorites".into(),
                 likes_path.to_string_lossy().into_owned(),
             );
-            write_section_mirrors_with_options(
+            write_section_mirrors(
                 store,
                 state,
                 "favorites",
@@ -5646,6 +5694,7 @@ fn write_mirrors(
                 &dir,
                 warnings,
                 &favorite_render_options,
+                None,
             )?;
             if favorites_stamp == mirror_stamp(store, state, "favorites", settings)? {
                 remember_mirror(store, "favorites", favorites_stamp)?;
@@ -5663,7 +5712,7 @@ fn write_mirrors(
             if mirror_is_clean(store, "history", &stamp)? {
                 return Ok(Some(dir.to_string_lossy().into_owned()));
             }
-            write_history_mirror_with_options(
+            write_history_mirror(
                 store,
                 history,
                 &dir,
@@ -6932,6 +6981,7 @@ fn render_managed_playlist_m3u_with_options(
     )
 }
 
+/// Write the files of the sections of a playlist, or only the one with the key `only`.
 fn write_section_mirrors(
     store: &Store,
     state: &mut SyncState,
@@ -6941,30 +6991,8 @@ fn write_section_mirrors(
     playlist_directory: &Path,
     mirror_root: &Path,
     warnings: &mut Vec<String>,
-) -> Result<()> {
-    write_section_mirrors_with_options(
-        store,
-        state,
-        collection_id,
-        playlist_name,
-        tracks,
-        playlist_directory,
-        mirror_root,
-        warnings,
-        &crate::playlist_mirror_options::PlaylistMirrorOptions::default(),
-    )
-}
-
-fn write_section_mirrors_with_options(
-    store: &Store,
-    state: &mut SyncState,
-    collection_id: &str,
-    playlist_name: &str,
-    tracks: &[Track],
-    playlist_directory: &Path,
-    mirror_root: &Path,
-    warnings: &mut Vec<String>,
     mirror_options: &crate::playlist_mirror_options::PlaylistMirrorOptions,
+    only: Option<&str>,
 ) -> Result<()> {
     let input = if collection_id == "favorites" {
         crate::portable_playlist::PlaylistInput {
@@ -6998,6 +7026,9 @@ fn write_section_mirrors_with_options(
         .collect::<HashSet<_>>();
     for section in sections {
         let key = format!("section:{collection_id}:{}", section.id);
+        if only.is_some_and(|only| only != key) {
+            continue;
+        }
         let expected_path = playlist_directory
             .join(collection_id)
             .join("Sections")
@@ -7143,6 +7174,9 @@ fn write_section_mirrors_with_options(
             .mirror_paths
             .insert(key, expected_path.to_string_lossy().into_owned());
     }
+    if only.is_some() {
+        return Ok(());
+    }
     let stale_keys = state
         .mirror_paths
         .keys()
@@ -7186,23 +7220,6 @@ fn write_section_mirrors_with_options(
 }
 
 fn write_history_mirror(
-    store: &Store,
-    history: &crate::playback_history::PlaybackHistory,
-    dir: &Path,
-    state: &mut SyncState,
-    warnings: &mut Vec<String>,
-) -> Result<()> {
-    write_history_mirror_with_options(
-        store,
-        history,
-        dir,
-        state,
-        warnings,
-        &crate::playlist_mirror_options::PlaylistMirrorOptions::default(),
-    )
-}
-
-fn write_history_mirror_with_options(
     store: &Store,
     history: &crate::playback_history::PlaybackHistory,
     dir: &Path,
@@ -8965,6 +8982,194 @@ mod tests {
             eprintln!("{kind}: plain {plain:?}, portable {portable:?}");
             assert!(plain.as_secs() < 20 && portable.as_secs() < 20, "{kind}");
         }
+    }
+
+    /// A playlist of a local song and one with a remembered link in two sections, mirrored without any links.
+    fn private_mirror_fixture() -> (
+        tempfile::TempDir,
+        Store,
+        Settings,
+        PathBuf,
+        String,
+        Vec<String>,
+    ) {
+        let (dir, store, settings, playlists, _) = liked_fixture();
+        let local = save_local(
+            &store,
+            &dir.path().join("Music/private-file.flac"),
+            "private",
+            "Artist",
+            "Local",
+        );
+        let mut linked = streamed(9);
+        linked.provenance =
+            serde_json::json!({"candidateUrl":"https://example.invalid/private-link"});
+        let playlist = store.create_collection("Set").unwrap();
+        store
+            .replace_playlist_entries(&playlist.id, &[local.clone(), linked.clone()])
+            .unwrap();
+        for track in [&local, &linked] {
+            store.set_favorite(track, true).unwrap();
+        }
+        let first = add_section(&store, &playlist.id);
+        let mut hierarchy = crate::playlist_hierarchy::load(&store).unwrap();
+        let second = uuid::Uuid::new_v4().to_string();
+        let placement = &mut hierarchy.playlists[0];
+        placement
+            .sections
+            .push(crate::playlist_hierarchy::PlaylistSection {
+                id: second.clone(),
+                name: "Peak".into(),
+                position: 1,
+            });
+        placement.occurrences[1].section_id = Some(second.clone());
+        store
+            .set_json_preference(
+                "playlistHierarchy.v1",
+                &serde_json::to_value(hierarchy).unwrap(),
+            )
+            .unwrap();
+        let keys = [first, second]
+            .map(|section| format!("section:{}:{section}", playlist.id))
+            .to_vec();
+        for id in [playlist.id.as_str(), "favorites", "history"] {
+            set_mirror_options(&store, id, true);
+        }
+        (dir, store, settings, playlists, playlist.id, keys)
+    }
+
+    fn set_mirror_options(store: &Store, id: &str, included: bool) {
+        let mut policy = crate::playlist_mirror_options::get_playlist_mirror_policy(store).unwrap();
+        policy.playlists.insert(
+            id.into(),
+            crate::playlist_mirror_options::PlaylistMirrorOptions {
+                included,
+                include_media_links: Some(false),
+                include_ytdlp_search: Some(false),
+                ..Default::default()
+            },
+        );
+        crate::playlist_mirror_options::save_playlist_mirror_policy(store, &policy).unwrap();
+    }
+
+    /// The text of every file below `dir`, archives included.
+    fn all_files(dir: &Path) -> std::collections::BTreeMap<PathBuf, String> {
+        let mut files = std::collections::BTreeMap::new();
+        for entry in fs::read_dir(dir).unwrap() {
+            let path = entry.unwrap().path();
+            if path.is_dir() {
+                files.extend(all_files(&path));
+            } else {
+                files.insert(path.clone(), fs::read_to_string(&path).unwrap());
+            }
+        }
+        files
+    }
+
+    #[test]
+    fn a_restored_file_carries_no_links_the_mirror_options_exclude() {
+        for case in ["section", "playlist", "favorites"] {
+            let (dir, store, settings, playlists, id, keys) = private_mirror_fixture();
+            assert!(force_sync(&store, &settings).warnings.is_empty());
+            let before = all_files(&playlists);
+            let target = match case {
+                "section" => keys[0].clone(),
+                "playlist" => id.clone(),
+                other => other.to_owned(),
+            };
+            let paths = read_state(&store).unwrap().mirror_paths;
+            fs::remove_file(&paths[&target]).unwrap();
+            if case == "section" {
+                fs::remove_file(&paths[&keys[1]]).unwrap();
+            }
+            assert!(!force_sync(&store, &settings).warnings.is_empty());
+            let clean = |when: &str| {
+                for (path, text) in all_files(&playlists) {
+                    assert!(
+                        !text.contains("private-") && !text.contains("ytsearch"),
+                        "{case} {when}: {}\n{text}",
+                        path.display()
+                    );
+                }
+            };
+            let restored = resume_playlist_mirror(&store, &settings, &target).unwrap();
+            clean("restored");
+            assert_eq!(restored, paths[&target]);
+            assert_eq!(
+                fs::read_to_string(&restored).unwrap(),
+                before[Path::new(&restored)]
+            );
+            if case == "section" {
+                assert!(!Path::new(&paths[&keys[1]]).exists());
+                let paused = force_sync(&store, &settings).paused_mirrors;
+                assert!(paused.contains(&keys[1]) && !paused.contains(&keys[0]));
+                resume_playlist_mirror(&store, &settings, &keys[1]).unwrap();
+            }
+            let status = force_sync(&store, &settings);
+            assert!(status.warnings.is_empty(), "{case}: {:?}", status.warnings);
+            clean("synced");
+            drop(store);
+            let store = crate::storage_open::open_store(&dir.path().join("db.sqlite")).unwrap();
+            assert!(force_sync(&store, &settings).warnings.is_empty());
+            clean("restarted");
+            let after = all_files(&playlists);
+            assert!(
+                before
+                    .iter()
+                    .all(|(path, text)| after.get(path) == Some(text)),
+                "{case}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_mirror_that_is_left_out_is_not_restored() {
+        let (_dir, store, settings, _, id, keys) = private_mirror_fixture();
+        assert!(force_sync(&store, &settings).warnings.is_empty());
+        let paths = read_state(&store).unwrap().mirror_paths;
+        for (key, owner) in [
+            (keys[0].as_str(), id.as_str()),
+            (id.as_str(), id.as_str()),
+            ("favorites", "favorites"),
+        ] {
+            fs::remove_file(&paths[key]).unwrap();
+            set_mirror_options(&store, owner, false);
+            assert!(
+                resume_playlist_mirror(&store, &settings, key).is_err(),
+                "{key}"
+            );
+            assert!(!Path::new(&paths[key]).exists(), "{key}");
+            set_mirror_options(&store, owner, true);
+        }
+    }
+
+    #[test]
+    fn a_restored_history_follows_its_mirror_options() {
+        let temp = tempfile::tempdir().unwrap();
+        let (store, history, settings, path, _) = history_mirror_fixture(temp.path());
+        store.save_settings(&settings).unwrap();
+        let mut policy =
+            crate::playlist_mirror_options::get_playlist_mirror_policy(&store).unwrap();
+        policy.playlists.insert(
+            "history".into(),
+            crate::playlist_mirror_options::PlaylistMirrorOptions {
+                include_ytdlp_search: Some(true),
+                ..Default::default()
+            },
+        );
+        crate::playlist_mirror_options::save_playlist_mirror_policy(&store, &policy).unwrap();
+        let sync = || force_sync_playlists_with_history(&store, &settings, &history).unwrap();
+        sync();
+        let written = fs::read_to_string(&path).unwrap();
+        assert!(written.contains("ytsearch"));
+        fs::remove_file(&path).unwrap();
+        sync();
+        resume_history_mirror(&store, &history, &settings).unwrap();
+        assert_eq!(fs::read_to_string(&path).unwrap(), written);
+        fs::remove_file(&path).unwrap();
+        set_mirror_options(&store, "history", false);
+        assert!(resume_history_mirror(&store, &history, &settings).is_err());
+        assert!(!path.exists());
     }
 
     #[test]

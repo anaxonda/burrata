@@ -1268,6 +1268,70 @@ mod tests {
         assert!(result.warnings[0].contains("cannot write to a granted folder"));
     }
 
+    /// The Android copy takes the archives along, so a restore must not even pass through links the options exclude.
+    #[test]
+    fn a_restored_playlist_file_publishes_no_excluded_links_in_the_copy() {
+        use burrata_engine::playlist_mirror_options as options;
+        use burrata_engine::playlist_sync as sync;
+        let (temp, store, _, host) = copy_fixture();
+        let settings = burrata_core::models::Settings {
+            music_directory: temp.path().join("Music").to_string_lossy().into_owned(),
+            ..Default::default()
+        };
+        let mirrors = temp.path().join("Music/Playlists");
+        std::fs::create_dir_all(&mirrors).unwrap();
+        store.save_settings(&settings).unwrap();
+        let song = burrata_core::models::Track {
+            id: "web:1".into(),
+            provider: "web".into(),
+            provider_id: "1".into(),
+            artist: "Artist".into(),
+            title: "Song".into(),
+            provenance: serde_json::json!({"candidateUrl":"https://example.invalid/private-link"}),
+            ..Default::default()
+        };
+        store.set_favorite(&song, true).unwrap();
+        let playlist = store.create_collection("Set").unwrap();
+        store
+            .replace_playlist_entries(&playlist.id, &[song])
+            .unwrap();
+        let mut policy = options::get_playlist_mirror_policy(&store).unwrap();
+        for id in [playlist.id.as_str(), "favorites"] {
+            policy.playlists.insert(
+                id.into(),
+                options::PlaylistMirrorOptions {
+                    include_media_links: Some(false),
+                    ..Default::default()
+                },
+            );
+        }
+        options::save_playlist_mirror_policy(&store, &policy).unwrap();
+        sync::sync_playlists(&store, &settings).unwrap();
+        for id in [playlist.id.as_str(), "favorites"] {
+            let path = sync::resume_playlist_mirror(&store, &settings, id).unwrap();
+            std::fs::remove_file(&path).unwrap();
+            assert_eq!(
+                sync::resume_playlist_mirror(&store, &settings, id).unwrap(),
+                path
+            );
+            sync::sync_playlists(&store, &settings).unwrap();
+        }
+        let copy = copy_playlist_files(&store, &host, "f1", &mirrors).unwrap();
+        assert!(copy.written >= 2 && copy.warnings.is_empty(), "{copy:?}");
+        let mut folders = vec![host.root.clone()];
+        while let Some(folder) = folders.pop() {
+            for entry in std::fs::read_dir(folder).unwrap() {
+                let path = entry.unwrap().path();
+                if path.is_dir() {
+                    folders.push(path);
+                } else {
+                    let text = std::fs::read_to_string(&path).unwrap();
+                    assert!(text.contains("Song") && !text.contains("private-link"));
+                }
+            }
+        }
+    }
+
     #[test]
     fn files_in_the_playlist_folder_burrata_did_not_write_are_kept_and_reported() {
         let (_temp, store, mirrors, mut host) = copy_fixture();
