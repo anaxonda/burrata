@@ -1843,6 +1843,15 @@ impl State {
             !finished,
         )
     }
+    /// The user wants sound: it plays, or it will as soon as loading ends.
+    /// `paused` also covers loading, which hosts must not take for a pause.
+    fn play_when_ready(&self) -> bool {
+        match self.status.as_str() {
+            "playing" => true,
+            "resolving" | "buffering" => !self.pause_when_ready,
+            _ => false,
+        }
+    }
     fn track(&self) -> Option<&Track> {
         self.queue.get(self.index)
     }
@@ -1883,7 +1892,7 @@ impl State {
         .into_iter()
         .flatten()
         .collect::<Vec<_>>();
-        let mut value = json!({"engine":if native{"native"}else{"webview"},"revision":self.revision,"queueRevision":self.queue_revision,"queuedOperationId":self.queued_operation_id,"generation":self.generation,"status":self.status,"trackId":self.track().map(|t|&t.id),"track":self.track().map(|row|self.display_track(row)),"entryId":self.entries.get(self.index),"candidate":self.candidate,"currentIndex":if self.queue.is_empty(){-1}else{self.index as i64},"position":self.position,"duration":self.duration,"volume":self.volume,"repeat":self.repeat,"shuffle":self.shuffle,"paused":self.status!="playing","canSeek":self.station.is_none()&&self.duration>0.,"canVolume":true,"playerMessage":self.message,"quality":self.quality,"loudnessNormalization":self.loudness_status,"chapter":self.chapter(),"radioNowPlaying":self.radio_now,"radioHistory":self.radio_history,"radioQueueHistory":self.radio_queue_history,"radioSessionId":if self.station.is_some(){Some(self.session.as_str())}else{None},"radioOccurrenceId":self.radio_occurrence_id,"seekSerial":self.seek_serial,"previewKind":"native","diagnostics":{"firstAudioMs":self.first_audio_ms,"sourceReadyMs":self.source_ready_ms,"seekFirstAudioMs":self.seek_first_audio_ms,"operationId":self.operation_id,"operationKind":self.operation_kind,"operationTrace":operation_trace,"clientStartedAtMs":self.operation_client_started_at_ms,"clickToIpcMs":self.operation_click_to_ipc_ms,"commandSerializedBytes":self.operation_command_bytes,"seekOperationId":self.seek_operation_id,"seekTrace":seek_trace,"seekClientStartedAtMs":self.seek_client_started_at_ms,"seekClickToIpcMs":self.seek_click_to_ipc_ms,"seekCommandSerializedBytes":self.seek_command_bytes,"seekOperationFirstAudioMs":self.seek_operation_first_audio_ms,"recoveryCount":self.recovery,"bufferingCount":self.buffering_count,"decoder":self.decoder_diagnostics,"lastBuffering":self.last_buffering,"lastRecovery":self.last_recovery,"lastLocalStorageFailure":self.last_local_storage_failure,"lastSourceFailure":self.last_source_failure,"lastSkippedTrackFailure":self.last_skipped_track_failure,"output":crate::output_buffer::status()}});
+        let mut value = json!({"engine":if native{"native"}else{"webview"},"revision":self.revision,"queueRevision":self.queue_revision,"queuedOperationId":self.queued_operation_id,"generation":self.generation,"status":self.status,"trackId":self.track().map(|t|&t.id),"track":self.track().map(|row|self.display_track(row)),"entryId":self.entries.get(self.index),"candidate":self.candidate,"currentIndex":if self.queue.is_empty(){-1}else{self.index as i64},"position":self.position,"duration":self.duration,"volume":self.volume,"repeat":self.repeat,"shuffle":self.shuffle,"paused":self.status!="playing","playWhenReady":self.play_when_ready(),"canSeek":self.station.is_none()&&self.duration>0.,"canVolume":true,"playerMessage":self.message,"quality":self.quality,"loudnessNormalization":self.loudness_status,"chapter":self.chapter(),"radioNowPlaying":self.radio_now,"radioHistory":self.radio_history,"radioQueueHistory":self.radio_queue_history,"radioSessionId":if self.station.is_some(){Some(self.session.as_str())}else{None},"radioOccurrenceId":self.radio_occurrence_id,"seekSerial":self.seek_serial,"previewKind":"native","diagnostics":{"firstAudioMs":self.first_audio_ms,"sourceReadyMs":self.source_ready_ms,"seekFirstAudioMs":self.seek_first_audio_ms,"operationId":self.operation_id,"operationKind":self.operation_kind,"operationTrace":operation_trace,"clientStartedAtMs":self.operation_client_started_at_ms,"clickToIpcMs":self.operation_click_to_ipc_ms,"commandSerializedBytes":self.operation_command_bytes,"seekOperationId":self.seek_operation_id,"seekTrace":seek_trace,"seekClientStartedAtMs":self.seek_client_started_at_ms,"seekClickToIpcMs":self.seek_click_to_ipc_ms,"seekCommandSerializedBytes":self.seek_command_bytes,"seekOperationFirstAudioMs":self.seek_operation_first_audio_ms,"recoveryCount":self.recovery,"bufferingCount":self.buffering_count,"decoder":self.decoder_diagnostics,"lastBuffering":self.last_buffering,"lastRecovery":self.last_recovery,"lastLocalStorageFailure":self.last_local_storage_failure,"lastSourceFailure":self.last_source_failure,"lastSkippedTrackFailure":self.last_skipped_track_failure,"output":crate::output_buffer::status()}});
         if let Some(generation) = self.startup_rescue_generation {
             value["diagnostics"]["startupRescueGeneration"] = json!(generation);
         }
@@ -2759,6 +2768,41 @@ struct LocalBeats {
     retry_after: Option<std::time::Instant>,
     running: bool,
     grid: Option<burrata_core::analysis_model::BeatGridMeasurement>,
+    /// The model context the finished analysis was asked for. The grid itself
+    /// can have less (or none, from the light fallback) without being redone.
+    asked: usize,
+}
+
+/// The playing file's beats, and whether better ones are on their way.
+#[derive(Default)]
+struct LocalGrid {
+    grid: Option<burrata_core::analysis_model::BeatGridMeasurement>,
+    pending: bool,
+}
+
+impl LocalBeats {
+    /// The grid needs no analysis with `limit` frames of context.
+    fn serves(&self, limit: usize) -> bool {
+        self.grid
+            .as_ref()
+            .is_some_and(|g| self.asked >= limit || crate::beat_detection::sufficient(g, limit))
+    }
+
+    /// Store a finished analysis; a failed upgrade keeps the grid it had.
+    fn finish(
+        &mut self,
+        grid: Option<burrata_core::analysis_model::BeatGridMeasurement>,
+        limit: usize,
+        now: std::time::Instant,
+    ) {
+        // Unsupported files must not be hashed again on every poll.
+        if grid.is_none() {
+            self.retry_after = Some(now + std::time::Duration::from_secs(60));
+        } else {
+            self.grid = grid;
+            self.asked = limit;
+        }
+    }
 }
 
 struct Inner {
@@ -2841,6 +2885,9 @@ pub struct LiveKeyPlaybackEstimate {
 pub struct LivePlaybackEstimates {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub beat_grid: Option<burrata_core::analysis_model::BeatGridMeasurement>,
+    /// The mode `beat_grid` is final for; absent while a better one is on its way.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub beat_grid_for: Option<burrata_core::models::BeatDetectionMode>,
     pub beat_silent: bool,
     pub bpm: Option<LiveBpmPlaybackEstimate>,
     pub key: Option<LiveKeyPlaybackEstimate>,
@@ -4805,34 +4852,44 @@ impl PlaybackService {
         })
     }
 
-    fn local_grid(
-        &self,
-        generation: u64,
-        asset: String,
-    ) -> Option<burrata_core::analysis_model::BeatGridMeasurement> {
-        let mut slot = self.inner.local_beats.lock().ok()?;
-        if slot.running {
-            return None;
-        }
+    fn local_grid(&self, generation: u64, asset: String, limit: usize) -> LocalGrid {
+        let Ok(mut slot) = self.inner.local_beats.lock() else {
+            return LocalGrid::default();
+        };
         // A seek starts a new generation of the same file: keep its beats.
+        let known = (slot.asset == asset).then(|| slot.grid.clone()).flatten();
+        if slot.running {
+            return LocalGrid {
+                pending: known.is_some(),
+                grid: known,
+            };
+        }
         if slot.asset == asset
-            && (slot.grid.is_some()
+            && (slot.serves(limit)
                 || slot.generation == generation
                     && slot
                         .retry_after
                         .is_some_and(|at| at > std::time::Instant::now()))
         {
-            return slot.grid.clone();
+            return LocalGrid {
+                grid: known,
+                pending: false,
+            };
         }
         if !crate::stream_ahead::beat_visible(generation) {
-            return None;
+            return LocalGrid {
+                pending: known.is_some(),
+                grid: known,
+            };
         }
+        // The setting moved to a longer context: the grid stays until the new one is there.
         *slot = LocalBeats {
             generation,
             asset: asset.clone(),
             retry_after: None,
             running: true,
-            grid: None,
+            asked: known.as_ref().map_or(0, |_| slot.asked),
+            grid: known.clone(),
         };
         let inner = self.inner.clone();
         if std::thread::Builder::new()
@@ -4866,7 +4923,7 @@ impl PlaybackService {
                     crate::stream_analysis::registered_grid(
                         &inner.store,
                         &asset,
-                        Some(inner.observed_analysis.model_context()?),
+                        Some(limit),
                         &active,
                     )
                 }))
@@ -4877,19 +4934,17 @@ impl PlaybackService {
                 let mut slot = inner.local_beats.lock().unwrap();
                 slot.running = false;
                 if current {
-                    // Unsupported files must not be hashed again on every poll.
-                    if grid.is_none() {
-                        slot.retry_after =
-                            Some(std::time::Instant::now() + std::time::Duration::from_secs(60))
-                    }
-                    slot.grid = grid;
+                    slot.finish(grid, limit, std::time::Instant::now());
                 }
             })
             .is_err()
         {
             slot.running = false
         }
-        None
+        LocalGrid {
+            pending: known.is_some(),
+            grid: known,
+        }
     }
 
     /// Estimate BPM and provisional key only from the current native playback
@@ -4919,15 +4974,23 @@ impl PlaybackService {
             .flatten();
             (state.generation, state.seek_serial, track.id.clone(), asset)
         };
-        let beat_grid = asset
+        let LocalGrid {
+            grid: beat_grid,
+            pending: beat_grid_pending,
+        } = asset
             .filter(|_| demand.uses_model())
-            .and_then(|id| self.local_grid(generation, id));
+            .zip(settings.beat_detection_mode.model_context())
+            .map(|(id, limit)| self.local_grid(generation, id, limit))
+            .unwrap_or_default();
+        let beat_grid_for =
+            (beat_grid.is_some() && !beat_grid_pending).then_some(settings.beat_detection_mode);
         let tap = self.inner.output.tap();
         let delay = tap.radio_delay.get(generation);
         let delay_id = delay.as_ref().map(|d| d.id);
         if delay.is_none() && tap.available_seconds(generation) < 8.0 {
             return Ok(beat_grid.map(|grid| LivePlaybackEstimates {
                 beat_grid: Some(grid),
+                beat_grid_for,
                 beat_silent: false,
                 bpm: None,
                 key: None,
@@ -5099,6 +5162,7 @@ impl PlaybackService {
         }
         Ok(Some(LivePlaybackEstimates {
             beat_grid,
+            beat_grid_for,
             beat_silent,
             bpm: bpm.map(|estimate| LiveBpmPlaybackEstimate {
                 model_grid,
@@ -7176,12 +7240,11 @@ impl PlaybackService {
                         s.quality = quality;
                         s.buffering_count += 1;
                         s.status = "buffering".into();
-                        service
-                            .inner
-                            .output
-                            .tap()
-                            .radio_delay
-                            .configure(g, radio_delay);
+                        service.inner.output.tap().radio_delay.configure(
+                            g,
+                            radio_delay,
+                            station.is_some(),
+                        );
                         s.message = if radio_delay > 0 {
                             format!("Buffering {radio_delay} s of live radio…")
                         } else {
@@ -20689,6 +20752,58 @@ mod reliability_policy_tests {
                 .unwrap_err(),
             "Playback startup timed out"
         );
+    }
+
+    #[test]
+    fn loading_is_told_apart_from_a_pause() {
+        let mut state = State::default();
+        for (status, pause_when_ready, wanted) in [
+            ("playing", false, true),
+            ("resolving", false, true),
+            ("buffering", false, true),
+            // A seek or a source change while paused loads, but stays paused.
+            ("resolving", true, false),
+            ("buffering", true, false),
+            ("paused", false, false),
+            ("stopped", false, false),
+            ("idle", false, false),
+            ("ended", false, false),
+            ("failed", false, false),
+        ] {
+            state.status = status.into();
+            state.pause_when_ready = pause_when_ready;
+            let snapshot = state.snapshot(true, false);
+            assert_eq!(snapshot["playWhenReady"], json!(wanted), "{status}");
+            assert_eq!(snapshot["paused"], json!(status != "playing"), "{status}");
+        }
+    }
+
+    #[test]
+    fn a_longer_context_asks_for_new_local_beats_once() {
+        let grid = |version| {
+            serde_json::from_value::<burrata_core::analysis_model::BeatGridMeasurement>(json!({
+                "firstBeatMs": 0.0, "beatsPerBar": 4, "downbeatConfidence": 0.0,
+                "beatCount": 3, "sections": [], "beatDeltasMs": [500, 500],
+                "method": burrata_core::analysis_model::BeatGridMeasurement::MODEL,
+                "version": version,
+            }))
+            .unwrap()
+        };
+        let now = Instant::now();
+        let mut slot = LocalBeats::default();
+        assert!(!slot.serves(600));
+        slot.finish(Some(grid(2)), 600, now);
+        assert!(slot.serves(600));
+        // A failed upgrade keeps the beats and waits.
+        slot.finish(None, 1000, now);
+        assert_eq!(slot.grid.as_ref().unwrap().model_frames(), Some(600));
+        assert!(slot.retry_after.is_some());
+        assert_eq!(slot.asked, 600);
+        // Whatever the analysis could reach for the longer context is final.
+        slot.finish(Some(grid(2)), 1000, now);
+        assert!(slot.serves(1000));
+        slot.finish(Some(grid(3)), 1000, now);
+        assert!(slot.serves(1000) && slot.serves(600));
     }
 
     #[test]

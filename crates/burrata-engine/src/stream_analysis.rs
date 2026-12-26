@@ -2190,13 +2190,6 @@ fn ffmpeg_mono(
     active: &dyn Fn() -> bool,
 ) -> Option<MonoDownsampler> {
     use std::process::{Command, Stdio};
-    struct Reaped(std::process::Child);
-    impl Drop for Reaped {
-        fn drop(&mut self) {
-            let _ = self.0.kill();
-            let _ = self.0.wait();
-        }
-    }
     let settings = store.playback_settings().ok()?;
     let mut command = Command::new(burrata_providers::tools::executable(
         &settings.ffmpeg_path,
@@ -2212,22 +2205,128 @@ fn ffmpeg_mono(
         .stdin(Stdio::from(burrata_core::local_source::open(path).ok()?))
         .stdout(Stdio::piped())
         .stderr(Stdio::null());
-    let mut child = Reaped(command.spawn().ok()?);
-    let mut pcm = std::io::BufReader::new(child.0.stdout.take()?);
-    let mono = collect_mono(KEY_PCM_RATE, 1, duration, active, |block, size| {
-        let mut bytes = Vec::with_capacity(size * 4);
-        pcm.by_ref()
-            .take(size as u64 * 4)
-            .read_to_end(&mut bytes)
-            .ok()?;
-        block.extend(
-            bytes
-                .chunks_exact(4)
-                .map(|b| f32::from_le_bytes([b[0], b[1], b[2], b[3]])),
-        );
-        Some(())
+    decoded_mono(command, duration, FFMPEG_IDLE, active)
+}
+
+/// A decoder that gives nothing for this long is stuck.
+const FFMPEG_IDLE: std::time::Duration = std::time::Duration::from_secs(30);
+
+/// Collect the mono PCM a decoder process writes. Its pipe is read on a thread
+/// of its own, so that a stuck process or file can neither outlast `active` nor
+/// hold the song slot for more than `idle`.
+fn decoded_mono(
+    mut command: std::process::Command,
+    duration: Option<f64>,
+    idle: std::time::Duration,
+    active: &dyn Fn() -> bool,
+) -> Option<MonoDownsampler> {
+    use std::sync::mpsc::{sync_channel, RecvTimeoutError};
+    use std::time::{Duration, Instant};
+    const STEP: Duration = Duration::from_millis(100);
+    struct Reaped(Option<std::process::Child>);
+    impl Drop for Reaped {
+        fn drop(&mut self) {
+            let Some(mut child) = self.0.take() else {
+                return;
+            };
+            let _ = child.kill();
+            // A process stuck in a read of a dead file dies only when that read ends.
+            if !matches!(child.try_wait(), Ok(Some(_))) {
+                let _ = std::thread::Builder::new()
+                    .name("song-decoder-reap".into())
+                    .spawn(move || child.wait());
+            }
+        }
+    }
+    let mut child = Reaped(Some(command.spawn().ok()?));
+    let mut pcm = std::io::BufReader::new(child.0.as_mut()?.stdout.take()?);
+    let (tx, rx) = sync_channel::<Option<Vec<f32>>>(4);
+    const BLOCK: u64 = 1024 * 4;
+    std::thread::Builder::new()
+        .name("song-decoder-read".into())
+        .spawn(move || loop {
+            let mut bytes = Vec::with_capacity(BLOCK as usize);
+            let block = pcm.by_ref().take(BLOCK).read_to_end(&mut bytes).ok();
+            let block = block.map(|_| {
+                bytes
+                    .chunks_exact(4)
+                    .map(|b| f32::from_le_bytes([b[0], b[1], b[2], b[3]]))
+                    .collect::<Vec<_>>()
+            });
+            let last = block.as_ref().is_none_or(Vec::is_empty);
+            if tx.send(block).is_err() || last {
+                return;
+            }
+        })
+        .ok()?;
+    let mono = collect_mono(KEY_PCM_RATE, 1, duration, active, |block, _| {
+        let since = Instant::now();
+        loop {
+            match rx.recv_timeout(STEP) {
+                Ok(pcm) => {
+                    block.extend(pcm?);
+                    return Some(());
+                }
+                Err(RecvTimeoutError::Timeout) if active() && since.elapsed() < idle => {}
+                Err(_) => return None,
+            }
+        }
     })?;
-    child.0.wait().ok()?.success().then_some(mono)
+    let since = Instant::now();
+    loop {
+        if let Some(status) = child.0.as_mut()?.try_wait().ok()? {
+            return status.success().then_some(mono);
+        }
+        if !active() || since.elapsed() >= idle {
+            return None;
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+}
+
+#[cfg(all(test, unix))]
+mod decoder_process_tests {
+    use super::*;
+    use std::process::{Command, Stdio};
+    use std::time::{Duration, Instant};
+
+    fn shell(script: &str) -> Command {
+        let mut command = Command::new("sh");
+        command
+            .args(["-c", script])
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null());
+        command
+    }
+
+    #[test]
+    fn a_stuck_decoder_ends_with_its_song_or_after_the_idle_time() {
+        // Part of a block, then nothing more.
+        let stuck = || shell("head -c 6000 /dev/zero; exec sleep 8");
+        let start = Instant::now();
+        let active = || start.elapsed() < Duration::from_millis(300);
+        assert!(decoded_mono(stuck(), None, Duration::from_secs(60), &active).is_none());
+        assert!(start.elapsed() < Duration::from_secs(4), "song change");
+        let start = Instant::now();
+        assert!(decoded_mono(stuck(), None, Duration::from_millis(300), &|| true).is_none());
+        assert!(start.elapsed() < Duration::from_secs(4), "idle time");
+        // It closed its output but does not exit.
+        let start = Instant::now();
+        let lingering = shell("exec >&-; exec sleep 8");
+        assert!(decoded_mono(lingering, None, Duration::from_millis(300), &|| true).is_none());
+        assert!(start.elapsed() < Duration::from_secs(4), "exit");
+    }
+
+    #[test]
+    fn a_working_decoder_gives_every_sample_and_a_failed_one_none() {
+        let idle = Duration::from_secs(30);
+        let whole = shell("head -c 88200 /dev/zero");
+        let mono = decoded_mono(whole, Some(1.), idle, &|| true).unwrap();
+        assert_eq!(mono.output.len(), 22050);
+        let failed = shell("head -c 88200 /dev/zero; exit 1");
+        assert!(decoded_mono(failed, None, idle, &|| true).is_none());
+    }
 }
 
 /// Analyze the registered content without changing library metadata. The

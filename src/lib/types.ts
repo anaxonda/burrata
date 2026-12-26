@@ -156,7 +156,9 @@ export interface NativePlaybackSnapshot {
   /** A recent context replacement that dropped several upcoming tracks. */
   queueUndo?: { token: string; droppedCount?: number; addedCount?: number; contextName?: string | null } | null;
   currentIndex: number;
+  /** Also true while loading; `playWhenReady` tells that from a pause. */
   paused: boolean;
+  playWhenReady?: boolean;
   position: number;
   duration: number;
   volume: number;
@@ -203,6 +205,8 @@ export interface LiveKeyEstimate {
 }
 export interface LivePlaybackEstimates {
   beatGrid?: import("./stream-grid").StreamGridAnalysis["beatGrid"];
+  /** The detection mode `beatGrid` is final for; absent while a better one is on its way. */
+  beatGridFor?: "off" | "light" | "balanced" | "accurate";
   beatSilent?: boolean;
   bpm?: LiveBpmEstimate | null;
   key?: LiveKeyEstimate | null;

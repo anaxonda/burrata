@@ -34,7 +34,7 @@ import java.net.URL
  * snapshot, mirrors it into a MediaSession + media notification (lock screen, headset buttons,
  * Bluetooth), and turns notification/lock-screen/headset/audio-focus events into
  * `playback_command` calls. It also holds a foreground-service slot and a partial wake lock
- * while playing so Android does not freeze the process.
+ * while playing or loading so Android does not freeze the process.
  */
 class PlaybackService : Service() {
   private lateinit var thread: HandlerThread
@@ -54,12 +54,13 @@ class PlaybackService : Service() {
   private var lastStatus = ""
   private var title = ""
   private var artist = ""
+  /** Nothing plays and nothing is loading to play. */
   private var paused = true
   @Volatile private var playingNow = false
   private var hasTrack = false
   private var started = false
   private var lastActive = System.currentTimeMillis()
-  private var lastPositionMs = -1L
+  private val wakeLease = WakeLease(LOADING_WAKE_MS)
   private var lastSessionState: Pair<Int, Long>? = null
   private var busy = false
   @Volatile private var foregroundTypes = 0
@@ -226,7 +227,8 @@ class PlaybackService : Service() {
     val status = snap.optString("status")
     val trackId = snap.optString("trackId", "")
     lastEntryId = snap.optString("entryId", "").ifEmpty { null }
-    paused = snap.optBoolean("paused", true) || status == "paused" || status == "idle" || status == "ended" || status == "failed"
+    val playing = PlaybackIntent.wanted(status, snap.optBoolean("playWhenReady", false))
+    paused = !playing
     hasTrack = track != null
     title = track?.optString("title", "") ?: ""
     artist = track?.optString("artist", "") ?: ""
@@ -252,16 +254,15 @@ class PlaybackService : Service() {
           .build()
       )
     }
-    val playing = !paused && (status == "playing" || status == "buffering" || status == "resolving")
     playingNow = playing
     val state = when {
-      status == "buffering" || status == "resolving" -> PlaybackState.STATE_BUFFERING
+      playing && status != "playing" -> PlaybackState.STATE_BUFFERING
       playing -> PlaybackState.STATE_PLAYING
       hasTrack -> PlaybackState.STATE_PAUSED
       else -> PlaybackState.STATE_NONE
     }
     val sessionState = state to positionMs
-    if (playing || sessionState != lastSessionState) {
+    if (state == PlaybackState.STATE_PLAYING || sessionState != lastSessionState) {
       session.setPlaybackState(
         PlaybackState.Builder()
           .setActions(
@@ -269,16 +270,17 @@ class PlaybackService : Service() {
               PlaybackState.ACTION_SKIP_TO_NEXT or PlaybackState.ACTION_SKIP_TO_PREVIOUS or PlaybackState.ACTION_SEEK_TO or
               PlaybackState.ACTION_STOP
           )
-          .setState(state, positionMs, if (playing) 1f else 0f)
+          .setState(state, positionMs, if (state == PlaybackState.STATE_PLAYING) 1f else 0f)
           .build()
       )
       lastSessionState = sessionState
     }
     if (playing) {
       requestFocus()
-      // Lease only: renewed while the position advances, so a stalled daemon cannot pin the CPU.
-      if (positionMs != lastPositionMs) { wakeLock?.acquire(2 * 60 * 1000L); lastPositionMs = positionMs }
+      // Lease only, see [WakeLease]. The clock also counts sleep, so a doze does not extend the loading time.
+      if (wakeLease.renew(true, status, positionMs, android.os.SystemClock.elapsedRealtime())) wakeLock?.acquire(WAKE_LEASE_MS)
     } else {
+      wakeLease.renew(false, status, positionMs, 0)
       if (wakeLock?.isHeld == true) wakeLock?.release()
       if (!pausedByFocusLoss) abandonFocus()
     }
@@ -401,6 +403,8 @@ class PlaybackService : Service() {
   companion object {
     const val CHANNEL = "playback"
     const val NOTIFICATION_ID = 7438
+    const val WAKE_LEASE_MS = 2 * 60 * 1000L
+    const val LOADING_WAKE_MS = 3 * 60 * 1000L
     const val ACTION_PLAY_PAUSE = "org.burrata.discovery.PLAY_PAUSE"
     const val ACTION_NEXT = "org.burrata.discovery.NEXT"
     const val ACTION_PREVIOUS = "org.burrata.discovery.PREVIOUS"

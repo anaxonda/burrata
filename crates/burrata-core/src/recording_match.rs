@@ -15,7 +15,7 @@ use serde_json::Value;
 mod beatport_release;
 pub use beatport_release::soundcloud_purchase_release_id;
 
-pub const EVALUATOR_VERSION: &str = "61";
+pub const EVALUATOR_VERSION: &str = "62";
 // Repeated whitespace is also a common uploader artist/title separator.
 const CAPTION_SEPARATORS: [&str; 8] = [" - ", " – ", " — ", " | ", "  ", "－", "｜", "："];
 
@@ -2796,7 +2796,8 @@ pub fn youtube_title_performer_inspection_hint(track: &Track, candidate: &Candid
 
 /// Separator-less "Title Performer" uploads. The caption names one performer;
 /// with two or more requested, a description line of its own must name exactly
-/// the complete roster. A single performer must also be the uploader.
+/// the complete roster. A single performer must also be the uploader. A
+/// description that says it is another rendition refuses both.
 fn separatorless_provider_caption(
     track: &Track,
     candidate: &Candidate,
@@ -2804,6 +2805,7 @@ fn separatorless_provider_caption(
     uploader_corroborates: bool,
 ) -> Option<TitleFirstCaption> {
     if candidate.provider != "youtube"
+        || meta["youtubeDescriptionNamesOtherPerformance"] == true
         || !field_artist_names(meta).iter().all(|name| {
             crate::recording_identity::artist_search_fold(name)
                 == crate::recording_identity::artist_search_fold(&track.artist)
@@ -2821,7 +2823,6 @@ fn separatorless_provider_caption(
         uploader_corroborates
     } else {
         meta["sourceMetadataOrigin"] == "ytDlpFullInfo"
-            && meta["youtubeDescriptionNamesOtherPerformance"] != true
             && meta["youtubeDescriptionRosterLines"]
                 .as_array()
                 .is_some_and(|lines| {

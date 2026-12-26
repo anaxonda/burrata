@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import {
-  measureInBrowser, nativeDelayOutput, calibrationSignal, estimateSignal, withMusicPaused, canMeasureWithMic, describeDelay, downsampleTo8k, effectiveMs, estimateDelay, loadWebRecord, recordFromHost, saveWebRecord, webSystemDelayMs,
+  clicksReachOutput, measureInBrowser, nativeDelayOutput, calibrationSignal, estimateSignal, withMusicPaused, canMeasureWithMic, describeDelay, downsampleTo8k, effectiveMs, estimateDelay, loadWebRecord, recordFromHost, saveWebRecord, webSystemDelayMs,
   WEAK_MESSAGE, heardPosition, type OutputDelayRecord,
 } from "./output-delay";
 
@@ -113,6 +113,15 @@ it("ignores a louder unrelated music window when the other three agree", () => {
   mic.set(ref.subarray(32000 - 400, 48000 - 400));
   const result = estimateDelay(ref, mic);
   expect(result.ok && Math.abs(result.delayMs - 2270) < 1).toBe(true);
+});
+
+it("lets clicks measure only an output of this device", () => {
+  expect(clicksReachOutput({ tauri: true })).toBe(true);
+  // A browser or a connected app playing by itself, and the Android app on its own engine.
+  expect(clicksReachOutput({ tauri: false, browserAudio: true })).toBe(true);
+  expect(clicksReachOutput({ tauri: false, embedded: true, browserAudio: false })).toBe(true);
+  // A remote control of the server's speakers.
+  expect(clicksReachOutput({ tauri: false, browserAudio: false })).toBe(false);
 });
 
 it("chooses the mixer that owns the audible player", () => {
