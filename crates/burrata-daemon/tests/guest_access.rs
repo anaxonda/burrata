@@ -749,12 +749,17 @@ async fn guest_admission_restart_preference_is_persisted_and_stop_wins() {
         .await;
     assert_eq!(result(&before), result(&after));
     let resume_code = access["admission"]["code"].as_str().unwrap().to_owned();
+    // What the host hands out, and the port it listens on, as a guest would bookmark them.
+    let port = host.addr().port();
+    let link = access["link"].clone();
     let deadline = access["admission"]["expiresAt"].as_u64().unwrap();
     drop(net);
     host.stop().await;
 
     let mut managed = config(&share_dir);
     managed.remote_manage = true;
+    // A host starts again on the port it remembered.
+    managed.port = port;
     let host = start_embedded(source.service.ctx.clone(), source.bus.clone(), managed)
         .await
         .unwrap();
@@ -767,6 +772,9 @@ async fn guest_admission_restart_preference_is_persisted_and_stop_wins() {
     assert_eq!(access["resumeAfterRestart"], true);
     assert_eq!(access["admission"]["code"], resume_code);
     assert_eq!(access["admission"]["expiresAt"], deadline);
+    assert_eq!(host.addr().port(), port, "the port moved");
+    assert!(link.is_string(), "no guest link: {access}");
+    assert_eq!(access["link"], link, "the guest link changed");
     // The guest page is served again, and the guest who was signed in still is.
     let page = net.http.get(net.url("/")).send().await.unwrap();
     assert_eq!(page.status().as_u16(), 200);

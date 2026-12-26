@@ -1050,6 +1050,48 @@ mod persistence_tests {
         }
     }
 
+    /// A runtime with every port free, recording what it was asked to listen on.
+    #[derive(Default)]
+    struct Free {
+        asked: std::cell::RefCell<Vec<(u16, u16)>>,
+    }
+    impl ShareRuntime for Free {
+        fn save(&self, _: &ShareConfig) -> Result<(), String> {
+            Ok(())
+        }
+        async fn running(&self) -> bool {
+            false
+        }
+        async fn start(&self, config: &ShareConfig) -> Result<Ports, String> {
+            self.asked
+                .borrow_mut()
+                .push((config.port, config.plain_port));
+            Ok(Ports {
+                https: config.port,
+                plain: Some(config.plain_port),
+            })
+        }
+        async fn set_plain_http(&self, config: &ShareConfig) -> Result<Option<u16>, String> {
+            Ok(Some(config.plain_port))
+        }
+        async fn stop(&self) {}
+    }
+
+    #[tokio::test]
+    async fn after_a_restart_the_guest_link_keeps_the_ports_it_was_handed_out_with() {
+        // Turned on while 8787 and 8788 were busy.
+        let first = Busy::default();
+        Transition::default()
+            .apply(&first, ShareConfig::default(), true, None, true, None)
+            .await
+            .unwrap();
+        let saved = first.disk.borrow().clone();
+        // Those ports are free by the next start: the link must not move back to them.
+        let next = Free::default();
+        Transition::default().resume(&next, &saved).await;
+        assert_eq!(*next.asked.borrow(), vec![(8789, 8790)]);
+    }
+
     #[tokio::test]
     async fn lan_rebind_tracks_address_changes_and_respects_stop() {
         let runtime = Busy::default();

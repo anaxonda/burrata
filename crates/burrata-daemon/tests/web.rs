@@ -1946,3 +1946,37 @@ async fn guest_beats_follow_the_switch_and_the_shared_songs() {
     assert_eq!(error_code(&body), "NOT_FOUND", "{body}");
     w.daemon.shutdown().await;
 }
+
+/// At the session cap a new guest is turned away; nobody already in is signed out to make room.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_full_server_refuses_a_new_guest_and_keeps_everyone_signed_in() {
+    let w = web(true, false).await;
+    let first = w.pair("guest", json!({})).await;
+    for n in 1..200 {
+        w.daemon
+            .devices
+            .create_guest(
+                &format!("guest-filler-{n}"),
+                burrata_daemon::tokens::Tier::Read,
+                None,
+                None,
+            )
+            .unwrap();
+    }
+    let invitation = w.invitation(json!({"role":"guest"})).await;
+    let (status, cookie, body) = w.redeem(invitation["code"].as_str().unwrap()).await;
+    assert_ne!(status, 200, "{body}");
+    assert!(cookie.is_none());
+    let (status, body) = w.call(&first, "get_my_permissions", json!({})).await;
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(
+        w.daemon
+            .devices
+            .list()
+            .unwrap()
+            .iter()
+            .filter(|device| device.name.starts_with("guest-"))
+            .count(),
+        200
+    );
+}

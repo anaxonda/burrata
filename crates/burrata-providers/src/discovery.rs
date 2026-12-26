@@ -3059,11 +3059,30 @@ mod tests {
                     assert!(page.results.iter().all(|row| row.kind == kind));
                 }
             }
+            // A guest asking the same thing gets the public answer, even with the host signed in.
+            for kind in ["channel", "playlist"] {
+                let request = serde_json::from_value(json!({
+                    "query": "Fixture",
+                    "sourceIds": ["youtube"],
+                    "kinds": [kind],
+                    "limit": 25
+                }))
+                .unwrap();
+                let page = burrata_store::storage::GUEST_CALLER
+                    .scope(
+                        burrata_store::storage::GuestSearchScope::default(),
+                        service.search_source(request, "youtube"),
+                    )
+                    .await
+                    .unwrap();
+                assert_eq!(page.results.len(), if kind == "playlist" { 2 } else { 1 });
+            }
             assert_eq!(
                 transport
                     .youtube_searches
                     .load(std::sync::atomic::Ordering::Relaxed),
-                if youtube_ready { 2 } else { 0 }
+                if youtube_ready { 2 } else { 0 },
+                "the guest's searches never reached the host's session"
             );
         }
         *crate::youtube_public_catalog::TEST_ENDPOINT.lock().unwrap() = None;

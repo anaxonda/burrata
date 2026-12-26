@@ -391,7 +391,8 @@ pub fn migrated_names() -> impl Iterator<Item = &'static str> {
 /// accepting connections during a big library page or search. So the whole handler runs on a blocking-pool
 /// thread, driving its own awaits there with `Handle::block_on`; the workers stay free for I/O. Network
 /// and timer waits inside the handler are still driven by the runtime.
-async fn run_off_workers(
+#[doc(hidden)] // Public so a host's test can see what survives the move to another thread.
+pub async fn run_off_workers(
     call: Call,
     ctx: &ServiceCtx,
     name: &str,
