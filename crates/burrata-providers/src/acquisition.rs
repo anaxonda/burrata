@@ -2094,12 +2094,15 @@ pub async fn run_owned_tool<F: FnMut(&str)>(
     result
 }
 
-pub const DESCRIPTION_TIMEOUT: Duration = Duration::from_millis(2500);
+/// yt-dlp alone needs over a second to start, and the read is only ever made for someone waiting for it.
+pub const DESCRIPTION_TIMEOUT: Duration = Duration::from_secs(12);
 pub const DESCRIPTION_TEXT_LIMIT: usize = 16 * 1024;
 // JSON can encode each allowed text byte as six bytes, plus the fixed envelope.
 pub const DESCRIPTION_METADATA_LIMIT: u64 = 6 * DESCRIPTION_TEXT_LIMIT as u64 + 1024;
 pub const DESCRIPTION_VIDEO_PRINT: &str =
     r#"video:["video",%(.{id,_type,extractor,playlist_index,description})j]"#;
+pub const DESCRIPTION_EXTRACTOR_ARGS: &str =
+    "youtube:player_client=android_vr;player_skip=configs,js;skip=hls,dash,translated_subs";
 pub const DESCRIPTION_PLAYLIST_FRAME: &str = r#"["playlist"]"#;
 pub const DESCRIPTION_PLAYLIST_PRINT: &str = r#"playlist:["playlist"]"#;
 pub const TOOL_DEADLINE: &str = "yt-dlp operation timed out";
@@ -2172,6 +2175,10 @@ pub fn append_youtube_description_args(args: &mut Vec<String>, locator: String) 
         "--simulate".into(),
         "--no-playlist".into(),
         "--skip-download".into(),
+        // Only the page's text is wanted: one client that needs no script solving, and no stream lists.
+        "--ignore-no-formats-error".into(),
+        "--extractor-args".into(),
+        DESCRIPTION_EXTRACTOR_ARGS.into(),
         "--print".into(),
         DESCRIPTION_VIDEO_PRINT.into(),
         "--print".into(),
@@ -2216,6 +2223,7 @@ pub async fn read_youtube_video_description(
     mut cancel: watch::Receiver<bool>,
 ) -> YoutubeVideoDescription {
     use YoutubeVideoDescription::*;
+    let _slot = guest_listing_slot().await;
     let deadline = tokio::time::Instant::now() + DESCRIPTION_TIMEOUT;
     if video_id.len() != 11 {
         return InvalidId;
@@ -22994,6 +23002,9 @@ Remixer: Bugz in the Attic"
                 "--simulate",
                 "--no-playlist",
                 "--skip-download",
+                "--ignore-no-formats-error",
+                "--extractor-args",
+                DESCRIPTION_EXTRACTOR_ARGS,
                 "--print",
                 r#"video:["video",%(.{id,_type,extractor,playlist_index,description})j]"#,
                 "--print",
