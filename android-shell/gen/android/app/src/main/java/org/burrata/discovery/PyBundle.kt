@@ -18,22 +18,23 @@ object PyBundle {
   }
 
   /** Makes `files/py` hold bundle `version`. On failure the previous helper stays and the next start retries. */
-  fun install(files: File, version: String, open: () -> InputStream) {
+  fun install(files: File, version: String, rename: (File, File) -> Boolean = File::renameTo, open: () -> InputStream) {
     val dest = File(files, "py")
     val marker = File(files, "py.version")
     val staging = File(files, "py.staging")
     val old = File(files, "py.old")
     staging.deleteRecursively()
     // Killed between the two renames of a swap: the old helper is complete, so put it back first.
-    if (!dest.exists() && old.isDirectory) old.renameTo(dest)
+    // If it cannot be put back, stop here: it may be the only complete helper there is.
+    if (!dest.exists() && old.isDirectory && !rename(old, dest)) throw java.io.IOException("cannot restore the old helper")
     old.deleteRecursively()
     if (dest.isDirectory && marker.isFile && marker.readText() == version) return
     unpack(open, staging)
     // No marker while the folders are swapped: a process killed here unpacks again.
     marker.delete()
-    if (dest.exists() && !dest.renameTo(old)) throw java.io.IOException("cannot move the old helper aside")
-    if (!staging.renameTo(dest)) {
-      old.renameTo(dest)
+    if (dest.exists() && !rename(dest, old)) throw java.io.IOException("cannot move the old helper aside")
+    if (!rename(staging, dest)) {
+      rename(old, dest)
       throw java.io.IOException("cannot put the new helper in place")
     }
     marker.writeText(version)

@@ -33,9 +33,9 @@ class PyBundleTest {
 
   @Test fun unpacksOnlyWhenTheContentChanges() {
     val files = temp.root
-    repeat(3) { PyBundle.install(files, "1", source(zip("lib/a.py" to "one"))) }
+    repeat(3) { PyBundle.install(files, "1", open = source(zip("lib/a.py" to "one"))) }
     assertEquals(1, opened)
-    PyBundle.install(files, "2", source(zip("lib/b.py" to "two")))
+    PyBundle.install(files, "2", open = source(zip("lib/b.py" to "two")))
     assertEquals(2, opened)
     assertEquals("two", files.module("b.py").readText())
     assertFalse(files.module("a.py").exists())
@@ -45,7 +45,7 @@ class PyBundleTest {
 
   @Test fun anInterruptedUnpackKeepsTheWholeOldHelperAndRetries() {
     val files = temp.root
-    PyBundle.install(files, "1", source(zip("lib/a.py" to "one")))
+    PyBundle.install(files, "1", open = source(zip("lib/a.py" to "one")))
     val next = zip("lib/a.py" to "new", "lib/c.py" to "x".repeat(100_000))
     val broken: () -> InputStream = {
       object : InputStream() {
@@ -54,20 +54,20 @@ class PyBundleTest {
         override fun read(): Int = if (left-- > 0) inner.read() else throw IOException("disk full")
       }
     }
-    assertThrows(IOException::class.java) { PyBundle.install(files, "2", broken) }
+    assertThrows(IOException::class.java) { PyBundle.install(files, "2", open = broken) }
     assertEquals("one", files.module("a.py").readText())
     assertEquals("1", File(files, "py.version").readText())
-    PyBundle.install(files, "2", source(next))
+    PyBundle.install(files, "2", open = source(next))
     assertEquals("new", files.module("a.py").readText())
     assertEquals(100_000L, files.module("c.py").length())
   }
 
   @Test fun aKillBetweenTheFolderSwapsUnpacksAgain() {
     val files = temp.root
-    PyBundle.install(files, "1", source(zip("lib/a.py" to "one")))
+    PyBundle.install(files, "1", open = source(zip("lib/a.py" to "one")))
     File(files, "py.version").delete()
     File(files, "py").renameTo(File(files, "py.old"))
-    PyBundle.install(files, "1", source(zip("lib/a.py" to "one")))
+    PyBundle.install(files, "1", open = source(zip("lib/a.py" to "one")))
     assertEquals("one", files.module("a.py").readText())
     assertFalse(File(files, "py.old").exists())
   }
@@ -79,5 +79,21 @@ class PyBundleTest {
     assertEquals(first, PyBundle.version(apk("b.apk", "bundle", "new code"), "assets/pybundle.zip"))
     assertNotEquals(first, PyBundle.version(apk("c.apk", "other bundle", "code"), "assets/pybundle.zip"))
     assertNull(PyBundle.version(File(temp.root, "missing.apk"), "assets/pybundle.zip"))
+  }
+
+  @Test fun aFailedRenameNeverLosesTheOnlyCompleteHelper() {
+    val bytes = zip("lib/a.py" to "new")
+    // The first, second and third rename of a run fail in turn, starting from a killed swap or a good install.
+    for (killedSwap in listOf(true, false)) for (failing in 1..3) {
+      val files = temp.newFolder()
+      PyBundle.install(files, "1", open = source(zip("lib/a.py" to "one")))
+      if (killedSwap) { File(files, "py.version").delete(); File(files, "py").renameTo(File(files, "py.old")) }
+      var renames = 0
+      val rename = { from: File, to: File -> ++renames != failing && from.renameTo(to) }
+      val broken: () -> InputStream = if (killedSwap && failing == 1) ({ throw IOException("disk full") }) else source(bytes)
+      try { PyBundle.install(files, "2", rename, broken) } catch (_: IOException) {}
+      val kept = listOf("py", "py.old").map { File(files, "$it/lib/a.py") }.filter { it.isFile }
+      assertFalse("killedSwap=$killedSwap failing=$failing", kept.isEmpty())
+    }
   }
 }
