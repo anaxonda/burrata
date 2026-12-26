@@ -547,6 +547,7 @@ pub async fn start(config: DaemonConfig) -> Result<RunningDaemon, String> {
         store.library_write_barrier(),
     )?);
     store.set_play_stats_source(history.clone());
+    history.spawn_stats_backfill();
     if let Err(error) = burrata_engine::backup_manager::finalize_pending_restore(&data_dir) {
         eprintln!("burrata-daemon: restore cleanup needs review: {error}");
     }
