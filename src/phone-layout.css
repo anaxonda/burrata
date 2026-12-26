@@ -1428,6 +1428,8 @@ html:has(.app-shell.phone) { -webkit-text-size-adjust: 100%; text-size-adjust: 1
 .app-shell.phone .artist-banner.artist-heading.one-row .artist-name { flex: 1 1 0; min-width: 0; margin: 0; font-size: 17px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .app-shell.phone .artist-banner.one-row .artist-actions { flex: none; margin: 0; }
 .app-shell.phone .artist-banner.one-row .collection-play { width: 44px; height: 44px; min-width: 44px; }
+/* The longer menu ends above the player and scrolls by itself. */
+.app-shell.phone .artist-banner.one-row .artist-provider-menu > .release-menu-content { max-height: calc(100dvh - 64px - var(--phone-tabs-height) - var(--phone-mini-height)); overflow-y: auto; overscroll-behavior: contain; }
 .app-shell.phone .list-header-lead .section-switcher { gap: 4px; padding-inline: 0; }
 .app-shell.phone.phone-small .list-header-lead .section-switcher { gap: 2px; }
 .app-shell.phone.phone-small .list-header-lead .section-switcher > * { padding-inline: 11px; }
