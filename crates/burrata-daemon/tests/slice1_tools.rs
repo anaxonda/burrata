@@ -603,3 +603,61 @@ async fn connections_save_previews_and_never_echoes_secrets() {
     assert_eq!(tested["items"][0]["available"], false);
     h.daemon.shutdown().await;
 }
+
+/// The phone app and the web page edit playlists through this host: rename, reorder and remove work here too.
+#[tokio::test(flavor = "multi_thread")]
+async fn playlists_are_renamed_reordered_and_trimmed_on_a_headless_host() {
+    let h = Harness::start().await;
+    let tracks: Vec<Track> = ["a", "b", "c"]
+        .iter()
+        .map(|name| h.save_track(&format!("fixture:{name}"), &format!("Song {name}")))
+        .collect();
+    let list = h.store().create_collection("Before").unwrap();
+    h.store()
+        .append_playlist_entries(&list.id, &tracks)
+        .unwrap();
+    let order = || -> Vec<String> {
+        h.store()
+            .list_tracks("collection", Some(&list.id))
+            .unwrap()
+            .into_iter()
+            .map(|track| track.title)
+            .collect()
+    };
+
+    let renamed = h
+        .full(
+            "rename_collection",
+            json!({"collectionId": list.id, "name": "After"}),
+        )
+        .await
+        .unwrap();
+    assert_eq!(renamed["name"], "After");
+    let moved = h
+        .full(
+            "move_playlist_entry",
+            json!({"collectionId": list.id, "from": 0, "to": 2}),
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        moved["playlistId"],
+        json!(list.id),
+        "an own playlist is edited in place"
+    );
+    assert_eq!(order(), ["Song b", "Song c", "Song a"]);
+    h.full(
+        "remove_playlist_entries",
+        json!({"playlistId": list.id, "entries": [{"trackId": tracks[1].id, "ordinal": 0}]}),
+    )
+    .await
+    .unwrap();
+    assert_eq!(order(), ["Song c", "Song a"]);
+    h.full(
+        "remove_from_collection",
+        json!({"collectionId": list.id, "trackIds": [tracks[0].id]}),
+    )
+    .await
+    .unwrap();
+    assert_eq!(order(), ["Song c"]);
+}

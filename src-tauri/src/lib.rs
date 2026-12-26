@@ -7352,7 +7352,7 @@ async fn add_to_collection(
     tokio::task::spawn_blocking(move || {
         burrata_service::shared::edit_collection_entries(
             &store,
-            Some(&crate::automation::PlaylistEdit),
+            Some(&burrata_service::PlaylistEdit),
             &collection_id,
             &tracks,
             true,
@@ -7372,7 +7372,7 @@ async fn append_playlist_entries(
     tokio::task::spawn_blocking(move || {
         burrata_service::shared::edit_collection_entries(
             &store,
-            Some(&crate::automation::PlaylistEdit),
+            Some(&burrata_service::PlaylistEdit),
             &collection_id,
             &tracks,
             false,

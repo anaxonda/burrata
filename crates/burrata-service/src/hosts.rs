@@ -210,6 +210,26 @@ pub trait PlaylistEditHost: Send + Sync {
     ) -> Result<String, String>;
 }
 
+/// The rule both the app and the server use: a synced or protected playlist is edited through its personal copy.
+pub struct PlaylistEdit;
+
+impl PlaylistEditHost for PlaylistEdit {
+    fn existing_editable_collection(
+        &self,
+        store: &burrata_store::storage::Store,
+        playlist_id: &str,
+    ) -> Result<Option<String>, String> {
+        burrata_engine::playlist_sync::existing_editable_collection(store, playlist_id)
+    }
+    fn ensure_editable_collection(
+        &self,
+        store: &burrata_store::storage::Store,
+        playlist_id: &str,
+    ) -> Result<String, String> {
+        burrata_engine::playlist_sync::ensure_editable_collection(store, playlist_id)
+    }
+}
+
 /// Loaded-release / loaded-playlist download requests: the app registers the
 /// operation, hands the request to the webview and reports its receipt.
 pub trait ReleaseDownloadHost: Send + Sync {

@@ -192,6 +192,22 @@ async fn a_headless_host_lists_the_signed_in_accounts_remote_playlists() {
     .unwrap();
     assert!(listed.to_string().contains("Concertos"), "{listed}");
     assert!(!listed.to_string().contains("sp_dc"));
+
+    // The search page of this host reaches the same account: offered and really asked.
+    let offered = call(&daemon, "list_search_sources", json!({}))
+        .await
+        .unwrap();
+    assert!(offered.to_string().contains("\"spotify\""), "{offered}");
+    let before = http.calls.lock().unwrap().len();
+    let search = json!({"query": "Concertos", "sourceIds": ["spotify"], "kinds": ["playlist"]});
+    if let Err(error) = call(&daemon, "search_source", search).await {
+        assert!(!error.contains("searchable catalog"), "{error}");
+        assert!(!error.contains("not connected"), "{error}");
+    }
+    assert!(
+        http.calls.lock().unwrap().len() > before,
+        "Spotify was not asked"
+    );
     daemon.shutdown().await;
 }
 

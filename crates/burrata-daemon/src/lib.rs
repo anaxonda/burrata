@@ -877,6 +877,10 @@ pub async fn start(config: DaemonConfig) -> Result<RunningDaemon, String> {
             )),
         ),
     ));
+    // Search asks the same service: without it Spotify was offered as a source and every search refused.
+    if let Some(remote) = &remote_playlists {
+        discovery.set_remote_service(remote.clone());
+    }
     // The sort-order projection is built from the library in batches. The app has its own worker; the
     // daemon runs this one (once shortly after start, then whenever a listing finds a sort pending).
     let sort_backfill = burrata_service::StoreSortBackfill::new(store.clone(), events.clone());
@@ -912,7 +916,7 @@ pub async fn start(config: DaemonConfig) -> Result<RunningDaemon, String> {
         playlist_enrichment: None,
         collection_imports: Some(Arc::new(burrata_service::collection_imports::ServiceHost)),
         artist_links: None,
-        playlist_edit: None,
+        playlist_edit: Some(Arc::new(burrata_service::PlaylistEdit)),
         playlist_export: None,
         release_downloads: None,
         downloads,
