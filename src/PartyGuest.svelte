@@ -24,7 +24,7 @@
   let { name = "", intervalMs = 3000 }: { name?: string; intervalMs?: number } = $props();
 
   // This page stands without App: Back closes an open sheet here too. It has no pages behind it, so otherwise Back leaves as usual.
-  installBackStack({ canGoBack: () => false, goBack: () => {} });
+  installBackStack({ canGoBack: () => false, goBack: () => {}, sheetsOnly: true });
   $effect(() => () => uninstallPageHistory());
 
   let view = $state<PartyGuestState | null>(null);

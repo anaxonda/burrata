@@ -21,7 +21,16 @@ const stack: Layer[] = [];
 let installed = false;
 let suppress = 0;
 let current = 0; // index of the history entry we believe we are on
-let pageBack: { canGoBack: () => boolean; goBack: () => void } | null = null;
+/** `sheetsOnly`: a page without pages of its own (party guest); every entry it adds belongs to an open sheet. */
+export type BackStackHandlers = { canGoBack: () => boolean; goBack: () => void; sheetsOnly?: boolean };
+let pageBack: BackStackHandlers | null = null;
+/** On such a page: the entry it stands on. Its sheet entries carry their distance from it, so a reload can leave them again. */
+let sheetBase = 0;
+const SHEETS = "burrataSheets";
+const staleSheets = (state: unknown): number => {
+  const value = (state as Record<string, unknown> | null)?.[SHEETS];
+  return typeof value === "number" && value > 0 ? value : 0;
+};
 
 /** One physical gesture can reach us twice (the OS back gesture and the in-page edge swipe): drop the second. */
 const GESTURE_DEDUPE_MS = 700;
@@ -61,7 +70,8 @@ let believedPage = 0;
 const newSid = () => Math.random().toString(36).slice(2) + Date.now().toString(36);
 
 function entryState(layer: boolean): Record<string, unknown> {
-  return ph ? { [KEY]: current, sid, page: believedPage, layer } : { [KEY]: current };
+  if (ph) return { [KEY]: current, sid, page: believedPage, layer };
+  return pageBack?.sheetsOnly ? { [KEY]: current, [SHEETS]: current - sheetBase } : { [KEY]: current };
 }
 
 function push(layer = true): number {
@@ -82,6 +92,8 @@ function onPopState(event: PopStateEvent) {
   if (suppress > 0) {
     suppress -= 1; current = landed;
     if (ph && typeof (event.state as { page?: unknown } | null)?.page === "number") believedPage = (event.state as { page: number }).page;
+    // Back from sheets of the guest page that stood here before: this is where the app's pages start.
+    else if (ph && !(event.state as { sid?: unknown } | null)?.sid) history.replaceState({ [KEY]: landed, sid, page: believedPage, layer: false }, "");
     if (suppress === 0) { resync(); pushWaiting(); }
     return;
   }
@@ -172,19 +184,23 @@ export function installPageHistory(handlers: PageHistoryHandlers) {
   if (typeof window === "undefined" || !first) return;
   if (!sid) sid = newSid();
   believedPage = handlers.depth();
-  current = 0;
-  history.replaceState({ [KEY]: 0, sid, page: believedPage, layer: false }, "");
+  // Still leaving stale sheet entries: the entry it lands on becomes the start (see onPopState).
+  if (suppress === 0) { current = 0; history.replaceState({ [KEY]: 0, sid, page: believedPage, layer: false }, ""); }
   if (!installed) { installed = true; window.addEventListener("popstate", onPopState); }
 }
 
 /** Start handling back gestures; `pageBack` steps back through in-app pages. Idempotent. */
-export function installBackStack(handlers: { canGoBack: () => boolean; goBack: () => void }) {
+export function installBackStack(handlers: BackStackHandlers) {
   pageBack = handlers;
   if (installed || typeof window === "undefined") return;
   installed = true;
   current = stateIndex(history.state);
-  if (current === 0 && handlers.canGoBack()) push(false);
   window.addEventListener("popstate", onPopState);
+  // Reloaded with a sheet open: the sheet is gone, so leave its entries too, or Back would first do nothing.
+  const stale = staleSheets(history.state);
+  sheetBase = current - stale;
+  if (stale) { suppress += 1; history.go(-stale); return; }
+  if (current === 0 && handlers.canGoBack()) push(false);
 }
 
 /** Call when in-app back history appears, so the next back gesture is handled in-app. */
