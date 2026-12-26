@@ -12252,7 +12252,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
     view === "artist" || view === "radio" || view === "history" || (view === "search" && Boolean(searchRelease)) || (view === "source-browser" && Boolean(remotePlaylistUrl))
   ));
   const hideDesktopListTitle = $derived(!phone && (
-    view === "library" || view === "artist" || view === "radio" || view === "history" ||
+    view === "library" || view === "artist" || view === "radio" ||
     (view === "source-browser" && Boolean(remotePlaylistUrl))
   ));
   /** Deletes the WHOLE listening history (not just the filtered view), after an explicit confirmation with the real total and an Export-first option. */
