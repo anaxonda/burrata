@@ -3537,6 +3537,7 @@ impl DeviceSyncService {
             .map(|p| p.name.clone())
             .collect();
         let pairing_error = self.pairing_error();
+        let revocation_error = self.revocation_problem();
         let mut peers = Vec::new();
         for p in sync_peers {
             let hub = self.is_hub(&p.peer_id);
@@ -3595,7 +3596,7 @@ impl DeviceSyncService {
                 "lastAttemptAt": p.last_sync_at,
                 "deliveryWarning": delivery_warning,
                 // A link this device dials cannot run without the pairing list.
-                "blockedReason": pairing_error.clone().filter(|_| p.role == "initiator").or(blocked_reason).or(delivery_warning.clone()).or_else(|| blocked.map(|(reason, _)| reason.to_owned())),
+                "blockedReason": revocation_error.clone().or_else(|| pairing_error.clone().filter(|_| p.role == "initiator")).or(blocked_reason).or(delivery_warning.clone()).or_else(|| blocked.map(|(reason, _)| reason.to_owned())),
                 "blockedFix": blocked.and_then(|(_, fix)| fix),
                 "clockWarning": clock_warning,
                 "connectionsWarning": null,
@@ -3641,6 +3642,7 @@ impl DeviceSyncService {
             "deviceId": self.device_id()?, "name": self.own_name(), "hub": self.hub,
             "peers": peers,
             "pairingError": pairing_error,
+            "revocationError": revocation_error,
             "knownDevices": known,
             "pendingApproval": self.device_trust().map(|(_, p)| p).unwrap_or_default().iter()
                 .map(|(id, name, fp, hub)| json!({"deviceId": id, "name": name, "fingerprint": fp, "claimsHub": hub})).collect::<Vec<_>>(),
@@ -3678,6 +3680,7 @@ impl DeviceSyncService {
                     _ = changed.changed() => {}
                     _ = changed_any.changed() => {}
                 }
+                inline(|| service.flush_revocations());
                 let _ = service.sync_now_from(None, "background").await;
             }
         })

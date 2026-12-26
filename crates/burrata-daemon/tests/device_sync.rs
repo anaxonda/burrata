@@ -4317,3 +4317,20 @@ async fn a_removal_with_sharing_off_survives_a_replace_restore() {
         );
     }
 }
+
+/// A damaged list of sign-ins to revoke is kept and shown.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_damaged_revocation_list_is_kept_and_reported() {
+    let desktop = node("Desktop", false).await;
+    let file = desktop.dir.path().join("pending-revocations.json");
+    std::fs::write(&file, b"[").unwrap();
+    let status = desktop.sync().status().unwrap();
+    assert!(
+        status["revocationError"]
+            .as_str()
+            .unwrap()
+            .contains("damaged"),
+        "{status}"
+    );
+    assert_eq!(std::fs::read(&file).unwrap(), b"[");
+}

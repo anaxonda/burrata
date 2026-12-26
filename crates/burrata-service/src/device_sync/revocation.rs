@@ -8,6 +8,10 @@ pub(super) fn token_of(note: &str) -> &str {
     note.split('|').next().unwrap_or_default()
 }
 
+fn unrevocable(error: &str) -> String {
+    format!("Sign-ins of removed or replaced devices may still work: {error}")
+}
+
 impl DeviceSyncService {
     /// The token ids noted for device `id` that no device outside `removed`
     /// uses too, and how many are left out because one does.
@@ -71,15 +75,28 @@ impl DeviceSyncService {
                     pending.push(token_id.to_owned());
                 }
             })
-            .map_err(fail)
+            .map_err(|error| {
+                eprintln!("burrata: {}", unrevocable(&error));
+                fail(error)
+            })
+    }
+
+    /// Why sign-ins that had to be revoked cannot be read, if they cannot.
+    pub fn revocation_problem(&self) -> Option<String> {
+        self.peers.revocations().err().map(|e| unrevocable(&e))
     }
 
     pub(super) fn flush_revocations(&self) {
         let Some(revoker) = self.revoker() else {
             return;
         };
-        let Ok(mut done) = self.peers.revocations() else {
-            return;
+        // Left as it is when unreadable; every later flush tries again.
+        let mut done = match self.peers.revocations() {
+            Ok(pending) => pending,
+            Err(error) => {
+                eprintln!("burrata: {}", unrevocable(&error));
+                return;
+            }
         };
         done.retain(|id| revoker.revoke(id).is_ok());
         if !done.is_empty() {
