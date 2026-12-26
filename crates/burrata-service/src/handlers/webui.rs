@@ -262,7 +262,7 @@ pub(super) fn find_session(
     let (index, queue) = ctx
         .store
         .get_linked_json_preference(SESSIONS_KEY, |index| {
-            let found = index.as_array()?.iter().find(|entry| wanted(entry))?;
+            let found = index.as_array()?.iter().find(|entry| wanted(*entry))?;
             found["deviceId"].as_str().map(queue_key)
         })
         .map_err(failed)?;
