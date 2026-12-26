@@ -1,7 +1,12 @@
 //! Recording-scoped lyric search variants. Never transliterate names by guesswork.
 use crate::{
-    artist_credit_aliases, artists::ArtistService, lyrics::LyricsRequest, models::Track, Store,
+    artist_credit_aliases,
+    artists::{ArtistRef, ArtistService},
+    lyrics::LyricsRequest,
+    models::Track,
+    Store,
 };
+use burrata_core::catalog_artist_proof::Proof;
 use serde_json::Value;
 use std::collections::HashSet;
 use std::time::Duration;
@@ -553,6 +558,42 @@ pub struct Variants {
     pub artists: Vec<String>,
 }
 
+/// The MusicBrainz artist this track's single provider credit is linked to, when the link was
+/// chosen by the user or proven by more than a unique name (matching releases, recordings,
+/// direct references). More than one linked artist gives none.
+fn linked_musicbrainz_artist(store: &Store, track: &Track) -> Option<String> {
+    if track.provenance["manualFields"]["artist"] == true
+        || track.provenance["manualFields"]["artistCredits"] == true
+    {
+        return None;
+    }
+    let [credit] = track.provenance["artistCredits"].as_array()?.as_slice() else {
+        return None;
+    };
+    let source = ArtistRef {
+        provider: credit["artist"]["provider"].as_str()?.to_owned(),
+        id: credit["artist"]["id"].as_str()?.to_owned(),
+    };
+    if source.provider == "musicbrainz" {
+        return None;
+    }
+    let ids = store
+        .direct_artist_links(&source, "musicbrainz")
+        .ok()?
+        .into_iter()
+        .filter(|(_, record)| {
+            record
+                .as_ref()
+                .is_none_or(|record| !matches!(record.evidence, Proof::U { .. }))
+        })
+        .map(|(artist, _)| artist.id)
+        .filter(|id| artist_credit_aliases::valid_musicbrainz_recording_id(id))
+        .collect::<HashSet<_>>();
+    let mut ids = ids.into_iter();
+    let id = ids.next()?;
+    ids.next().is_none().then_some(id)
+}
+
 pub async fn requests(
     store: &Store,
     service: &ArtistService,
@@ -596,6 +637,34 @@ pub async fn variants(
             if profile["id"].as_str() != Some(id.as_str()) {
                 continue;
             }
+            for name in crate::search_names::musicbrainz_artist_names(
+                &request.artist_name,
+                &profile,
+                crate::search_names::Identity::Verified,
+            ) {
+                add(&mut artists, &name.name, 8);
+            }
+        }
+    }
+    // An artist identity already linked to the track's provider artist: its MusicBrainz names.
+    if let Some(id) = linked_musicbrainz_artist(store, track) {
+        let profile = match crate::search_names::cached_profile(store, &id) {
+            Some(profile) => Some(profile),
+            None => tokio::time::timeout(
+                Duration::from_secs(2),
+                service.json_for_metadata(
+                    "musicbrainz",
+                    &format!("artist/{id}?inc=aliases"),
+                    "lyrics.alias-artist.musicbrainz.v1",
+                    &id,
+                    None,
+                ),
+            )
+            .await
+            .ok()
+            .and_then(Result::ok),
+        };
+        if let Some(profile) = profile.filter(|profile| profile["id"].as_str() == Some(&id)) {
             for name in crate::search_names::musicbrainz_artist_names(
                 &request.artist_name,
                 &profile,
@@ -1027,5 +1096,48 @@ mod tests {
             {"name":"고추잠자리","locale":"ko"},{"name":"hint","type":"Search hint"}]});
         assert_eq!(work_titles(&work, id), vec!["Red Dragonfly", "고추잠자리"]);
         assert!(work_titles(&work, "99999999-2222-3333-4444-555555555555").is_empty());
+    }
+
+    #[test]
+    fn only_a_proven_or_chosen_link_lends_another_artists_names() {
+        use crate::storage::artist_links::Decision;
+        let temp = tempfile::tempdir().unwrap();
+        let store =
+            crate::test_support::open_store(&temp.path().join("linked-lyrics.sqlite")).unwrap();
+        let spotify = |id: &str| ArtistRef {
+            provider: "spotify".into(),
+            id: id.into(),
+        };
+        let mb = ArtistRef {
+            provider: "musicbrainz".into(),
+            id: "f1fa5a60-33f7-42fb-8c59-de7a0765e6d0".into(),
+        };
+        let mut track = Track::default();
+        track.provenance = serde_json::json!({"artistCredits":[
+            {"artist":{"provider":"spotify","id":"chosen"}}]});
+        assert_eq!(linked_musicbrainz_artist(&store, &track), None);
+        store
+            .set_artist_override(&spotify("chosen"), &mb, Decision::Link)
+            .unwrap();
+        assert_eq!(
+            linked_musicbrainz_artist(&store, &track).as_deref(),
+            Some(mb.id.as_str())
+        );
+        // A link that rests on a unique name only lends nothing.
+        let unique = Proof::U {
+            reason: "unique_name_and_mb_anchor".into(),
+        };
+        let other = ArtistRef {
+            provider: "musicbrainz".into(),
+            id: "00000000-0000-4000-8000-000000000001".into(),
+        };
+        assert!(store
+            .save_auto_artist_link(&spotify("nameonly"), &other, &unique, "test")
+            .unwrap());
+        track.provenance["artistCredits"][0]["artist"]["id"] = "nameonly".into();
+        assert_eq!(linked_musicbrainz_artist(&store, &track), None);
+        track.provenance["artistCredits"][0]["artist"]["id"] = "chosen".into();
+        track.provenance["manualFields"]["artist"] = true.into();
+        assert_eq!(linked_musicbrainz_artist(&store, &track), None);
     }
 }
