@@ -2,6 +2,7 @@
   import { tick } from "svelte";
   import { pageScrollOn, pageScrollTo, pageTop } from "./lib/page-scroll";
   import TransportIcon from "./TransportIcon.svelte";
+  import { isPhone } from "./lib/phone.svelte";
   import "./guest-tokens.css";
   import { playable } from "./lib/api";
   import ArtworkImage from "./ArtworkImage.svelte";
@@ -226,7 +227,8 @@
   {#if can.skip === "vote" && skip}<p class="muted votes" data-testid="party-votes">{skipText(skip)}</p>{/if}
 {/snippet}
 
-<main class="party-guest" data-testid="party-guest" data-tab={tab} style:--party-bottom="{bottomHeight}px">
+<!-- .phone shares the owner's compact phone search (phone-layout.css): one row, options in a sheet. -->
+<main class="party-guest" class:phone={isPhone()} data-testid="party-guest" data-tab={tab} style:--party-bottom="{bottomHeight}px">
   <header>
     <h1 data-testid="party-guest-title">{view?.settings?.hostName || "Party"}</h1>
     {#if you && !renaming && view?.active !== false}<span class="limits" data-testid="party-queued">{limitText(you)}</span>{/if}
@@ -318,6 +320,9 @@
   .pane.now:not([hidden]) { display: flex; flex-direction: column; padding: 0; }
   .empty, .ended { margin: auto; padding: 1rem; text-align: center; }
   .shared-search { min-height: 0; }
+  /* The pane already has the side padding. */
+  .party-guest.phone .shared-search :global(.search-content > .search-form) { padding-inline: 0; }
+  .party-guest.phone .shared-search :global(.catalog-coverage) { margin-inline: 0; }
   ul { list-style: none; margin: 0.5rem 0 0; padding: 0; display: grid; grid-template-columns: minmax(0, 1fr); gap: 0.15rem; }
   /* A guest cannot hover for the rest of a cut line: queue rows wrap. */
   .queue :global(.queue-row .line) { white-space: normal; overflow-wrap: anywhere; -webkit-mask-image: none; mask-image: none; }

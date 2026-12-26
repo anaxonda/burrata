@@ -316,7 +316,10 @@ describe("PartyGuest", () => {
     expect(target.querySelector('input[aria-label="Minimum duration"]')).not.toBeNull();
     expect(target.querySelector('button[aria-label="Sources, All sources"], button.sources-toggle')).not.toBeNull();
     expect(target.querySelector('button[aria-label="Merged catalogs"]')).toBeNull();
-    expect(target.querySelector('[aria-label="Result type"]')!.textContent!.trim()).toBe("Tracks");
+    // A lone "Tracks" type would choose nothing.
+    expect(target.querySelector('[aria-label="Result type"]')).toBeNull();
+    // On a phone the page takes the owner's compact search rules.
+    expect(target.querySelector("main.party-guest")!.classList.contains("phone")).toBe(false);
     // A guest has no queue handler and may not queue the rest: nothing is left for the ⋯ menu to offer as a switch.
     target.querySelector<HTMLButtonElement>(".search-more")?.click();
     await settle();
