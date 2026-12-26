@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { dismissWhile } from "./lib/dismiss";
   /**
    * The party layer drawn over Now Playing: the join QR and link, a few "Up next" songs, the guest count, who paused. The song, artwork,
    * lyrics and visuals are Now Playing itself (its Display menu: host only). `standalone` (no Now Playing of the party's player on
@@ -234,7 +235,7 @@
     <h3 class="pl-name" data-testid="kiosk-name">{name}{#if layout === "wide" && !showQr && party?.active}<span class="pl-guests-pin" data-testid="kiosk-guests-pin"> · {guestsText}</span>{/if}</h3>
     <div class="pl-controls" data-testid="party-controls" data-shown={controlsShown}>
       {#if layout === "phone"}
-        <div class="pl-more">
+        <div class="pl-more" use:dismissWhile={{ open: menuOpen, onDismiss: () => { menuOpen = false; } }}>
           <button type="button" class="pl-btn" aria-label="More party screen options" aria-haspopup="menu" aria-expanded={menuOpen} data-testid="party-more" onclick={() => menuOpen = !menuOpen}>⋯</button>
           {#if menuOpen}
             <div class="pl-menu" role="menu">

@@ -97,6 +97,9 @@ describe("RelocateAssetsDialog", () => {
     await tick();
     expect(onClose).toHaveBeenCalledTimes(1);
 
+    document.body.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }));
+    expect(onClose).toHaveBeenCalledTimes(2);
+
     unmount(component);
     target.remove();
   });

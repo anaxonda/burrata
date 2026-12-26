@@ -1,4 +1,6 @@
 <script lang="ts">
+  import { escapeLayer } from "./lib/dismiss";
+
   export type RelocateCandidate = {
     assetId: string;
     recordingId: string;
@@ -63,6 +65,7 @@
   } = $props();
 
   const previewCap = 25;
+  const closeOnEscape = (node: HTMLElement) => ({ destroy: escapeLayer(() => node, () => onClose(), () => !busy) });
 </script>
 
 <div class="modal-backdrop" role="presentation" onclick={(event) => { if (event.target === event.currentTarget && !busy) onClose(); }}>
@@ -71,6 +74,7 @@
     role="dialog"
     aria-modal="true"
     aria-labelledby="relocate-assets-title"
+    use:closeOnEscape
   >
     <h2 id="relocate-assets-title">Relink moved folder</h2>
     <p class="relocate-roots">

@@ -141,6 +141,10 @@ describe("PartyLayer", () => {
     expect(q(target, "kiosk-next")?.querySelectorAll("li")).toHaveLength(6);
     // Display / Full screen / Hide QR sit behind the overflow menu on narrow screens.
     (q(target, "party-more") as HTMLButtonElement).click(); await settle();
+    // A press outside closes the menu.
+    document.body.dispatchEvent(new MouseEvent("pointerdown", { bubbles: true })); await settle();
+    expect(q(target, "kiosk-qr-toggle-menu")).toBeNull();
+    (q(target, "party-more") as HTMLButtonElement).click(); await settle();
     const hide = q(target, "kiosk-qr-toggle-menu") as HTMLButtonElement;
     expect(hide.textContent).toBe("Hide QR");
     expect(q(target, "kiosk-fullscreen-menu")).not.toBeNull();
