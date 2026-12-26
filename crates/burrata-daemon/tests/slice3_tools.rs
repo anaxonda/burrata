@@ -696,10 +696,9 @@ async fn a_delete_confirmation_covers_only_the_previewed_file() {
     relinked["confirmationToken"] = token(h.dry("delete_track_file", del(&one)).await.unwrap());
     let copy = music.join("copy.flac");
     std::fs::write(&copy, b"one-audio").unwrap();
-    let mut moved = one.clone();
-    moved.path = copy.to_string_lossy().into_owned();
-    moved.track.local_path = Some(moved.path.clone());
-    h.store().save_asset(&moved).unwrap();
+    h.store()
+        .register_verified_copy(&one, &copy.to_string_lossy(), false)
+        .unwrap();
     assert!(h.full("delete_track_file", relinked).await.is_err());
 
     // The same path holds another file.
