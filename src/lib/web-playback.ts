@@ -16,7 +16,7 @@ export interface SignedStream {
   /** What a HEAD would report, answered with the signature (saves a round trip). */
   info?: { beatKey?: string; analysisSourceId?: string; transcoded: boolean; duration: number | null; mimeType: string | null };
   /** The server's probe was refused: report it instead of resolving again with a HEAD. */
-  probeError?: { status: number };
+  probeError?: { status: number; code?: string };
 }
 
 export type BeatReply = import("./stream-grid").StreamGridAnalysis & { done: boolean };
@@ -94,8 +94,8 @@ interface Slot {
 
 /** The server refused the stream; the status says whether another song would fare better. */
 class StreamRefusal extends Error {
-  constructor(readonly status: number) {
-    super(status === 503 ? HOST_BUSY_TEXT
+  constructor(readonly status: number, code?: string | null) {
+    super(status === 503 ? code === LOOKUP_TIMEOUT ? LOOKUP_SLOW_TEXT : HOST_BUSY_TEXT
       : status === 404 ? "This track has no playable source." : `The server could not stream this track (HTTP ${status}).`);
   }
 }
@@ -109,6 +109,9 @@ const SESSION_POSITION_INTERVAL_MS = 5_000;
 /** The server runs few conversions at once: a play that finds none free waits this often, then says so. */
 export const BUSY_RETRY_MS = 2_000;
 const BUSY_RETRIES = 4;
+/** The server is still looking for the song: asking again joins that lookup, and each ask waits half a minute. */
+const LOOKUP_TIMEOUT = "LOOKUP_TIMEOUT";
+const LOOKUP_RETRIES = 2;
 /** How long to wait for a server to say why a stream failed. */
 export const STATUS_TIMEOUT_MS = 10_000;
 /** How long a signature, or a HEAD, may take: the server itself gives resolving a source 45 seconds. */
@@ -126,6 +129,9 @@ export const BEAT_MAX_POLLS = 100;
 /** This many tracks failing in a row stops the queue instead of racing through it. */
 const MAX_CONSECUTIVE_FAILURES = 3;
 export const HOST_BUSY_TEXT = "The host is busy. Try again in a moment.";
+export const LOOKUP_SLOW_TEXT = "Finding this song is taking longer than usual. Try again in a moment.";
+/** The player stopped on a song that may well play the next time. */
+export const worthTryingAgain = (message: string | null | undefined) => message === HOST_BUSY_TEXT || message === LOOKUP_SLOW_TEXT;
 
 const clampVolume = (value: number) => (Number.isFinite(value) ? Math.min(1, Math.max(0, value)) : 1);
 
@@ -926,7 +932,7 @@ export class WebPlaybackBackend implements PlaybackBackend {
   private async probe(base: string, format: string | undefined, ended: AbortSignal): Promise<StreamInfo> {
     const response = await this.bounded(ended, PROBE_TIMEOUT_MS, (signal) =>
       this.fetchImpl(this.streamUrl(base, 0, format), { method: "HEAD", signal }));
-    if (!response.ok) throw new StreamRefusal(response.status);
+    if (!response.ok) throw new StreamRefusal(response.status, response.headers.get("x-burrata-error"));
     const duration = Number(response.headers.get("x-burrata-duration"));
     return {
       analysisSourceId: response.headers.get("x-burrata-analysis-id") ?? undefined,
@@ -941,13 +947,14 @@ export class WebPlaybackBackend implements PlaybackBackend {
     const { slot } = claim;
     slot.format = this.formatFor(track.id);
     let urls = await this.urlsFor(track, claim.abort.signal);
-    for (let tries = 0; this.owns(claim) && urls.probeError?.status === 503 && tries < BUSY_RETRIES; tries++) {
+    for (let tries = 0; this.owns(claim) && urls.probeError?.status === 503
+      && tries < (urls.probeError.code === LOOKUP_TIMEOUT ? LOOKUP_RETRIES : BUSY_RETRIES); tries++) {
       await new Promise((resolve) => setTimeout(resolve, BUSY_RETRY_MS));
       if (!this.owns(claim)) return false;
       urls = await this.urlsFor(track, claim.abort.signal);
     }
     if (!this.owns(claim)) return false;
-    if (urls.probeError) throw new StreamRefusal(urls.probeError.status);
+    if (urls.probeError) throw new StreamRefusal(urls.probeError.status, urls.probeError.code);
     const info = urls.info
       ? { beatKey: urls.info.beatKey, analysisSourceId: urls.info.analysisSourceId, transcoded: urls.info.transcoded, duration: urls.info.duration, mimeType: urls.info.mimeType }
       : await this.probe(urls.url, slot.format, claim.abort.signal);
@@ -1018,7 +1025,7 @@ export class WebPlaybackBackend implements PlaybackBackend {
       } catch (failure) {
         if (!this.owns(claim)) return;
         if ((failure as { status?: number } | null)?.status === 503) {
-          this.onHostBusy(slot);
+          this.onHostBusy(slot, (failure as Error).message);
           return;
         }
         this.lastPosition = this.position();
@@ -1123,10 +1130,10 @@ export class WebPlaybackBackend implements PlaybackBackend {
   }
 
   /** Every other track would meet the same server: stay here, and ask afresh on the next play. */
-  private onHostBusy(slot: Slot): void {
+  private onHostBusy(slot: Slot, message = HOST_BUSY_TEXT): void {
     this.lastPosition = this.position();
     this.release(slot);
-    this.message = HOST_BUSY_TEXT;
+    this.message = worthTryingAgain(message) ? message : HOST_BUSY_TEXT;
     this.paused = true;
     this.status = "failed";
     this.publish();

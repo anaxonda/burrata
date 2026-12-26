@@ -1640,6 +1640,18 @@ fn preview_audio_quality(audio: &acquisition::PreviewAudio) -> Value {
 
 tokio::task_local! {
     pub(crate) static PUBLIC_STREAM: bool;
+    /// A web listener's lookup of one exact video goes on after the request has been answered,
+    /// so a slow extraction is left to finish instead of being started again.
+    static PATIENT: ();
+}
+
+/// How long one attempt at the listing's own video may take.
+fn own_attempt_cap() -> Duration {
+    const PATIENT_ATTEMPT: Duration = Duration::from_secs(30);
+    let cap = crate::youtube_extraction_estimate::attempt_cap();
+    PATIENT
+        .try_with(|()| cap.max(PATIENT_ATTEMPT))
+        .unwrap_or(cap)
 }
 
 // Tokio task locals are not inherited by child tasks. Carry the cache
@@ -1656,6 +1668,7 @@ where
 /// Resolve audio without exposing any short-lived stream URL through the returned candidate.
 /// Same budget and selection policy as ordinary resolution. The caller keeps
 /// the bounded, classified attempts even if an outer timeout drops the future.
+/// `patience`: a longer budget, for a lookup that outlives its request.
 pub async fn resolve_for_stream(
     store: &Store,
     acquisition: &AcquisitionManager,
@@ -1664,35 +1677,39 @@ pub async fn resolve_for_stream(
     trace_label: Option<String>,
     attempts: Arc<std::sync::Mutex<Vec<crate::playback_failure::ProviderAttemptSummary>>>,
     bypass_local: bool,
+    patience: Option<Duration>,
 ) -> Result<ResolvedSource, String> {
-    let deadline =
-        PlaybackDeadline::after(store_settings_blocking(store)?.playback_startup_timeout());
-    PUBLIC_STREAM
-        .scope(
-            bypass_local,
-            within_shared_deadline(
-                deadline,
-                Box::pin(
-                    resolve_with_trace_context_excluding_until_attempt_limit_with_handoff(
-                        store,
-                        acquisition,
-                        track,
-                        None,
-                        cancel,
-                        trace_label,
-                        None,
-                        None,
-                        &[],
-                        deadline,
-                        2,
-                        None,
-                        bypass_local,
-                        Some(attempts),
-                    ),
+    let configured = store_settings_blocking(store)?.playback_startup_timeout();
+    let deadline = PlaybackDeadline::after(patience.map_or(configured, |p| p.max(configured)));
+    let resolving = PUBLIC_STREAM.scope(
+        bypass_local,
+        within_shared_deadline(
+            deadline,
+            Box::pin(
+                resolve_with_trace_context_excluding_until_attempt_limit_with_handoff(
+                    store,
+                    acquisition,
+                    track,
+                    None,
+                    cancel,
+                    trace_label,
+                    None,
+                    None,
+                    &[],
+                    deadline,
+                    2,
+                    None,
+                    bypass_local,
+                    Some(attempts),
                 ),
             ),
-        )
-        .await
+        ),
+    );
+    if patience.is_some() {
+        PATIENT.scope((), resolving).await
+    } else {
+        resolving.await
+    }
 }
 
 pub async fn resolve(
@@ -3763,7 +3780,7 @@ async fn resolve_inner_core(
                 && settings.streaming_fallback_enabled;
             let exact_deadline = if youtube_alternate && deadline.remaining() > Duration::from_secs(12) {
                 PlaybackDeadline::at(deadline.cap(
-                    Duration::from_secs(9).max(crate::youtube_extraction_estimate::attempt_cap()),
+                    Duration::from_secs(9).max(own_attempt_cap()),
                 ))
             } else {
                 deadline
@@ -5965,7 +5982,7 @@ async fn resolve_inner_prepared_ordinary_primary(
             PlaybackDeadline::at(deadline.cap(own_source_first_attempt_budget(
                 deadline.remaining(),
                 linked.provider == "youtube",
-                crate::youtube_extraction_estimate::attempt_cap(),
+                own_attempt_cap(),
             )))
         } else {
             deadline
@@ -6051,7 +6068,7 @@ async fn resolve_inner_prepared_ordinary_primary(
                         });
                     let budget = own_source_retry_budget(
                         deadline.remaining(),
-                        crate::youtube_extraction_estimate::attempt_cap(),
+                        own_attempt_cap(),
                         after_timeout,
                     )
                     .filter(|_| {
@@ -15241,6 +15258,16 @@ mod tests {
         ] {
             assert!(!own_source_fast_retry_eligible(error), "{error}");
         }
+    }
+
+    #[tokio::test]
+    async fn only_a_lookup_that_outlives_its_request_lets_a_slow_extraction_finish() {
+        let budget = |remaining| {
+            own_source_first_attempt_budget(Duration::from_secs(remaining), true, own_attempt_cap())
+        };
+        assert_eq!(budget(30), Duration::from_secs(12));
+        let patient = PATIENT.scope((), async { budget(70) }).await;
+        assert_eq!(patient, Duration::from_secs(30));
     }
 
     #[test]

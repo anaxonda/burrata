@@ -304,7 +304,7 @@ import { ObservedWaveformCache, prepareObservedWaveformBinding, type PreparedObs
   import { takeBootAddress } from "./lib/boot-address";
   import { createReachabilityMonitor, REACHABILITY_EVENT } from "./lib/server-reachability";
   import { fetchStatus, SHARING_CLOSED_TEXT } from "./lib/http-transport";
-  import { HOST_BUSY_TEXT } from "./lib/web-playback";
+  import { worthTryingAgain } from "./lib/web-playback";
   import { fullscreenOffer, readFullscreenEnvironment, toggleDocumentFullscreen } from "./lib/web-fullscreen";
   import { isIosDevice, isStandalone } from "./lib/install-app";
   import SettingsIcon from "./SettingsIcon.svelte";
@@ -6983,7 +6983,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
     return failure && (!failure.trackId || failure.trackId === playingTrack?.id) ? failure : null;
   });
   const playbackTerminalMessage = $derived.by(() => {
-    if (nativeSnapshot?.playerMessage === HOST_BUSY_TEXT) return HOST_BUSY_TEXT;
+    if (worthTryingAgain(nativeSnapshot?.playerMessage)) return nativeSnapshot!.playerMessage!;
     const failure = currentPlaybackSourceFailure;
     if (!failure && (!playingTrack || !exactYouTubeMusicTrack(playingTrack))) return "";
     return safeNativeFailurePart(failure?.terminalMessage ?? failure?.reason ?? nativeSnapshot?.playerMessage, "");
@@ -7028,7 +7028,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
   const playerStatusMessage = $derived.by(() => {
       if (pendingTrackResolution && !bufferingAudio) return "Finding audio…";
       switch (nativeSnapshot?.status) {
-        case "failed": return nativeSnapshot.playerMessage === HOST_BUSY_TEXT ? HOST_BUSY_TEXT : "Playback unavailable";
+        case "failed": return worthTryingAgain(nativeSnapshot.playerMessage) ? nativeSnapshot.playerMessage! : "Playback unavailable";
         case "buffering": return "Buffering…";
         case "resolving": return "Finding audio…";
         case "paused": return "Paused";
@@ -12955,10 +12955,20 @@ import { radioMarking } from "./lib/radio-marking.svelte";
   {/if}
 {/snippet}
 
+{#snippet deviceDownload()}
+  {#if webDevice.downloadHint}{@const ready = webDevice.downloadReady}<p class="banner" role="status" data-testid="download-hint"><span>{webDevice.downloadHint}</span>
+    {#if ready && "href" in ready}<a href={ready.href} target="_blank" rel="noopener" onclick={() => { setTimeout(() => webDevice.clearDownload()); }}>Open it</a>
+    {:else if ready}<button type="button" onclick={() => { ready.share(); webDevice.clearDownload(); }}>Open it</button>{/if}
+    <button type="button" onclick={() => { webDevice.downloadHint = ""; webDevice.downloadReady = null; }}>Dismiss</button></p>{/if}
+  {#if webDevice.downloadFailure}{@const failed = webDevice.downloadFailure}<p class="banner error" role="alert" data-testid="download-failure"><span>{failed.message}</span> <button type="button" onclick={() => void webDevice.downloadTrack(failed.trackId)}>Try again</button> <button type="button" onclick={() => { webDevice.downloadFailure = null; }}>Dismiss</button></p>{/if}
+{/snippet}
+
 {#snippet notifications(fullscreen: boolean)}
   {@const floatingNotice = notice && !queueUndoInPanel}
-  {#if error || playbackQueueSaveError || floatingNotice || deletedPlaylist || showPlaybackError || missingLibraryRoot || relocateUndoBanner}
+  {@const deviceDownloadShown = fullscreen && Boolean(webDevice.downloadHint || webDevice.downloadFailure)}
+  {#if error || playbackQueueSaveError || floatingNotice || deletedPlaylist || showPlaybackError || missingLibraryRoot || relocateUndoBanner || deviceDownloadShown}
     <section class="notification-stack" class:fullscreen aria-label="Notifications">
+      {#if deviceDownloadShown}{@render deviceDownload()}{/if}
       {#if error || playbackQueueSaveError}
         <div class="banner error" role="alert">
           <span>{cleanErrorText([error, playbackQueueSaveError].filter(Boolean).join(" "))}</span>
@@ -12980,7 +12990,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
                 {#if supports("pick_import_audio_sources")}<button type="button" onclick={() => { if (playingTrack?.assetId) void locateTrackInfoFile(playingTrack, playingTrack.assetId); else if (playingTrack) openPlayerPanel("info", playingTrack); }}>Locate file</button>{/if}
                 {#if chooseSourceQuery}<button type="button" onclick={() => void openRegularYouTubeSearch(chooseSourceQuery)}>Choose a source</button>{/if}
               {:else if currentFailureYouTubeQuery}<button type="button" onclick={() => void openRegularYouTubeSearch(currentFailureYouTubeQuery)}>Choose a source</button>{/if}
-              {#if !awaitingPremiere}<button class="player-error-retry" type="button" aria-label="Retry playback" onclick={() => { if (playingTrack) void nativeCommand({action:"resume"}); }}>Retry</button>{/if}
+              {#if !awaitingPremiere}<button class="player-error-retry" type="button" aria-label="Retry playback" onclick={() => { if (playingTrack) void nativeCommand({action:"resume"}); }}>{worthTryingAgain(nativeSnapshot?.playerMessage) ? "Try again" : "Retry"}</button>{/if}
               {#if !awaitingPremiere && retryOtherYoutubeSource && playingTrack}<button type="button" onclick={tryOtherYoutubeSource}>{capabilities().browserAudio ? "Retry stream" : "Try another source"}</button>{/if}
               <button class="notification-close" type="button" aria-label="Dismiss playback error" title="Dismiss playback error" onclick={dismissPlayerError}>×</button>
             </div>
@@ -13138,7 +13148,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
       </div>{/if}
     </header>
     {/if}
-    {#if webDevice.downloadHint}<p class="banner" role="status" data-testid="download-hint">{webDevice.downloadHint} <button type="button" onclick={() => { webDevice.downloadHint = ""; }}>Dismiss</button></p>{/if}
+    {#if !showFullNowPlaying}{@render deviceDownload()}{/if}
     {#if webDevice.active?.guest && webDevice.ended}<p class="banner error" role="alert" data-testid="guest-ended">{webDevice.ended}</p>
     {:else if webDevice.active?.guest && webDevice.sharingClosed}<p class="banner error" role="status" data-testid="guest-sharing-closed">{SHARING_CLOSED_TEXT}</p>{/if}
     {#if phoneHomeShown}

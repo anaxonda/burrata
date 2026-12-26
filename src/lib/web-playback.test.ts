@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
 import type { NativePlaybackSnapshot, Track } from "./types";
 import { onPlaybackTakeover } from "./playback-claim";
-import { BEAT_MAX_POLLS, BUSY_RETRY_MS, HOST_BUSY_TEXT, WebPlaybackBackend, playsOpus, webBeatKey, watchWebBeats, wantsAac, type WebPlaybackDeps } from "./web-playback";
+import { BEAT_MAX_POLLS, BUSY_RETRY_MS, HOST_BUSY_TEXT, LOOKUP_SLOW_TEXT, WebPlaybackBackend, playsOpus, webBeatKey, watchWebBeats, wantsAac, type WebPlaybackDeps } from "./web-playback";
 
 class FakeAudio {
   src = "";
@@ -548,6 +548,27 @@ describe("WebPlaybackBackend", () => {
       await playing;
       expect(signStream.mock.calls.length).toBeGreaterThan(1);
       expect(backend.snapshot().status).not.toBe("failed");
+    } finally { vi.useRealTimers(); }
+  });
+
+  it("stays on a song the server is still looking for, and plays it when it is found", async () => {
+    vi.useFakeTimers();
+    try {
+      const { backend, signStream } = setup();
+      const ready = await signStream("a");
+      signStream.mockClear();
+      const slow = { url: "/s", downloadUrl: "/d", expiresInSeconds: 3600, probeError: { status: 503, code: "LOOKUP_TIMEOUT" } };
+      signStream.mockResolvedValue(slow as never);
+      const playing = backend.command({ action: "play", tracks: ["a", "b", "c", "d"].map((id) => track(id)), index: 0 });
+      await vi.advanceTimersByTimeAsync(BUSY_RETRY_MS / 2);
+      expect(backend.snapshot()).toMatchObject({ status: "resolving", trackId: "a" });
+      await vi.advanceTimersByTimeAsync(BUSY_RETRY_MS * 10);
+      await playing;
+      expect(signStream.mock.calls.map(([id]) => id)).toEqual(["a", "a", "a"]);
+      expect(backend.snapshot()).toMatchObject({ status: "failed", paused: true, trackId: "a", playerMessage: LOOKUP_SLOW_TEXT });
+      signStream.mockResolvedValue(ready as never);
+      await backend.command({ action: "resume" });
+      expect(backend.snapshot()).toMatchObject({ status: "playing", trackId: "a" });
     } finally { vi.useRealTimers(); }
   });
 

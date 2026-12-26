@@ -1089,6 +1089,8 @@ mod tests {
             range: None,
             duration: Some(12.),
             gain_db: None,
+            candidate: None,
+            aac: None,
         }
     }
 

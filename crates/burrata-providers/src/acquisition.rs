@@ -6435,6 +6435,9 @@ async fn extract_preview_audio_with_prepared_alternate_untimed(
     } else {
         audio
     };
+    if let Some(aac) = aac_version_of(candidate, &info, &audio) {
+        remember_aac_version(&audio.url, aac);
+    }
     if let Some(prepared) = prepared {
         if !alternate_format && candidate.provider == "youtube" {
             if let Ok(mut slot) = prepared.lock() {
@@ -7953,6 +7956,15 @@ pub fn prepared_audio_alternate(
         };
         bitrate(right).total_cmp(&bitrate(left))
     });
+    first_other_format(candidate, info, selected, choices)
+}
+
+fn first_other_format(
+    candidate: &Candidate,
+    info: &Value,
+    selected: &PreviewAudio,
+    choices: Vec<&Value>,
+) -> Option<PreviewAudio> {
     for format in choices {
         if format["url"].as_str() == Some(selected.url.as_str()) {
             continue;
@@ -7984,6 +7996,74 @@ pub fn prepared_audio_alternate(
         }
     }
     None
+}
+
+/// The AAC version of the same audio that the extractor's answer lists next to a selected Opus
+/// or Vorbis one, for a copy that Apple's apps can open without converting. It follows the
+/// choice already made: the same language and loudness variant, no worse than a conversion
+/// would be, and inside the owner's data limit.
+pub fn aac_version_of(
+    candidate: &Candidate,
+    info: &Value,
+    selected: &PreviewAudio,
+) -> Option<PreviewAudio> {
+    let codec = selected.codec.as_deref()?;
+    if candidate.provider != "youtube" || !matches!(codec, "opus" | "vorbis") {
+        return None;
+    }
+    let formats = info["formats"].as_array()?;
+    let chosen = formats
+        .iter()
+        .find(|format| format["url"].as_str() == Some(selected.url.as_str()))
+        .unwrap_or(info);
+    let drc = |format: &Value| {
+        let id = format["format_id"].as_str();
+        id.is_some_and(|id| id.ends_with("-drc"))
+    };
+    let bitrate = |format: &Value| format["abr"].as_f64().filter(|rate| rate.is_finite());
+    let least = selected.bitrate_kbps.unwrap_or(0.0) * 0.75;
+    let cap = burrata_core::audio_format_rank::lossy_cap_kbps();
+    let mut choices = formats
+        .iter()
+        .filter(|format| {
+            format["protocol"].as_str() == Some("https")
+                && format["ext"].as_str() == Some("m4a")
+                && format["vcodec"].as_str() == Some("none")
+                // Plain AAC: the low-rate variants are far worse than the Opus version.
+                && format["acodec"].as_str() == Some("mp4a.40.2")
+                && format["language"] == chosen["language"]
+                && drc(format) == drc(chosen)
+                && bitrate(format).is_some_and(|rate| {
+                    rate >= least && cap.is_none_or(|cap| rate <= f64::from(cap))
+                })
+        })
+        .collect::<Vec<_>>();
+    choices.sort_by(|a, b| {
+        let rate = |format| bitrate(format).unwrap_or(0.0);
+        rate(b).total_cmp(&rate(a))
+    });
+    first_other_format(candidate, info, selected, choices)
+}
+
+/// AAC versions of recently looked up addresses, newest last.
+static AAC_VERSIONS: Mutex<Vec<(String, PreviewAudio)>> = Mutex::new(Vec::new());
+const AAC_VERSIONS_MAX: usize = 128;
+
+fn remember_aac_version(address: &str, audio: PreviewAudio) {
+    if let Ok(mut versions) = AAC_VERSIONS.lock() {
+        versions.retain(|(known, _)| known != address);
+        if versions.len() >= AAC_VERSIONS_MAX {
+            versions.remove(0);
+        }
+        versions.push((address.to_owned(), audio));
+    }
+}
+
+/// The AAC version found together with the online audio at `address`, if its source has one.
+pub fn aac_version(address: &str) -> Option<PreviewAudio> {
+    let versions = AAC_VERSIONS.lock().ok()?;
+    let found = versions.iter().find(|(known, _)| known == address);
+    found.map(|(_, audio)| audio.clone())
 }
 
 pub fn safe_extractor_format_id(value: Option<&str>) -> Option<String> {
@@ -24956,6 +25036,47 @@ echo "$result"
                 .expected_content_length,
             None
         );
+    }
+
+    #[test]
+    fn a_copy_for_apple_apps_uses_the_aac_version_of_the_very_same_audio() {
+        let candidate = Candidate {
+            id: "youtube:abcdefghijk".into(),
+            provider: "youtube".into(),
+            ..Candidate::default()
+        };
+        let format = |id: &str, codec: &str, ext: &str, abr: f64, language: &str| {
+            serde_json::json!({"url":format!("https://media.googlevideo.com/{id}-{language}?expire=4102444800"),
+                "acodec":codec, "vcodec":"none", "ext":ext, "protocol":"https", "format_id":id, "abr":abr, "language":language})
+        };
+        let answer = |formats: Vec<Value>| {
+            let mut info = formats[0].clone();
+            info["id"] = serde_json::json!("abcdefghijk");
+            info["formats"] = Value::Array(formats);
+            info
+        };
+        let opus = format("251", "opus", "webm", 134.0, "en");
+        let found = |formats: Vec<Value>| {
+            let info = answer(formats);
+            let selected = preview_audio_from_metadata(&candidate, &info).unwrap();
+            aac_version_of(&candidate, &info, &selected).and_then(|audio| audio.selected_format_id)
+        };
+        let good = format("140", "mp4a.40.2", "m4a", 129.5, "en");
+        assert_eq!(
+            found(vec![opus.clone(), good.clone()]).as_deref(),
+            Some("140")
+        );
+        for other in [
+            // Too low a rate, another codec profile, another language, another loudness.
+            format("139", "mp4a.40.5", "m4a", 48.0, "en"),
+            format("138", "mp4a.40.2", "m4a", 64.0, "en"),
+            format("140-1", "mp4a.40.2", "m4a", 129.5, "de"),
+            format("140-drc", "mp4a.40.2", "m4a", 129.5, "en"),
+        ] {
+            assert_eq!(found(vec![opus.clone(), other.clone()]), None, "{other}");
+        }
+        // The chosen version is AAC already.
+        assert_eq!(found(vec![good, opus]), None);
     }
 
     #[test]
