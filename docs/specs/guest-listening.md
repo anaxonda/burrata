@@ -38,8 +38,8 @@ bookmarks, other guests, device pairing, sharing, and anything that needs a conf
 * Tools (manage scope, one path for desktop, web and Android): `get_guest_access`, `set_guest_access` (one guest, or
   the default for new guests; `permissions: null` clears the default), `give_guest_lasting_access` (a guest becomes a
   paired device under Your devices). Removing a guest uses `revoke_paired_device`.
-* A party is a preset of the same set (`GuestPermissions::party_preset`); party guests keep their existing, stricter
-  tool list until the party moves onto the permission records.
+* A party is a preset of the same set (`GuestPermissions::party_preset`). Party guests keep their stricter tool
+  list; their library reads run through this gate and the same guest scope, under the party's record.
 * Tests: `guest_access.rs` unit tests (per switch) and `tests/guest_access.rs` (end to end: hidden playlists, owner
   routes, streams, download, per-guest updates, lasting access).
 
@@ -61,7 +61,27 @@ bookmarks, other guests, device pairing, sharing, and anything that needs a conf
 - Own playlists live in the guest's browser (IndexedDB, `src/lib/guest-playlists.ts`): create, add, remove, rename, delete, export as JSON. Nothing reaches the server.
 - Save to the host's server is the switch "Save their playlists on your server": `create_playlist` is allowed only with it. The playlist the guest creates is added to that guest's library and edit lists (and nothing else is), so the guest can then add tracks to it and no other playlist.
 - Not built here (needs a certificate and name-resolution change): a link on the host's `.local` name. Links keep using the host's chain URL (fixed port, LAN address fallback).
-- Party still uses its own tool list instead of `party_preset`.
+- Party still uses its own tool list for what is not a library read.
+
+## What a party shares
+
+`PartySettings.libraryAccess` is the record guests have: saved music, and playlists None / Selected / All. Default:
+nothing (online search only). It is enforced on every library read, search, artwork, stream and add-to-queue, and a
+change applies at once, including to open streams. "All" is every ordinary playlist (`party_shared_playlists`), never
+a deleted, system, history or browser-imported one. The older `shareLibrary` switch, stored or passed to
+`set_party_settings`, means saved music with playlists "selected" and none chosen; it never means all. Jellyfin and
+Subsonic are not part of a party. The party page reaches what is shared through its library search.
+
+## Limits on every guest
+
+* Never the host's own account or key: playlist and channel search use the public route, catalog pages go without
+  the Discogs token and Last.fm key (so guests may get fewer Discogs results and no Last.fm extras).
+* Never notes (also not through search), radio history or the host's saved stations (station details: built-in
+  stations only), and only the listed playback fields, from calls and events.
+* One converter per guest with one always left for the host; guests' converted files use at most half the disk
+  budget; two yt-dlp listings at a time; server downloads: shared or public songs, 100 a call, two running.
+* 200 live guests and 200 party guests (a full server refuses, nobody is signed out); 60 joins from one address in
+  ten minutes.
 
 ## Slice 3: host UI and links
 
@@ -81,7 +101,8 @@ One normative description of how a guest gets in (the code behaviour is enforced
 * **Stopping admission** revokes guest listening sessions and codes; guest entry then answers "closed".
 * **Expiry**: admission closes at its deadline (local midnight by default); new sessions end by that deadline.
 * **Restart**: defaults persist; admission reopens only when the owner enabled "Keep guest access open after restart",
-  and then only an open, unexpired admission with its original code and deadline.
+  and then only an open, unexpired admission with its original code and deadline. The switch sits beside the on/off
+  state and saves at once.
 * Tests: `crates/burrata-daemon/tests/guest_access.rs` (permanent entry and stopping admission, restart preference and
   explicit closure, admission changes with attempt auditing, and the required-code refusal) and `tests/web.rs`
   (`INVALID_CODE` for a wrong code).
