@@ -26,3 +26,31 @@ it("shows the current value, opens a menu instead of a native select, and report
   expect(button.getAttribute("aria-expanded")).toBe("false");
   unmount(instance);
 });
+
+// A settings row is a <label>, and the menu is rendered inside it: a click in the menu must not press the trigger again.
+it.each([["popover", 1024], ["bottom sheet", 390]])("stays closed when its row is a label (%s)", (_layout, width) => {
+  const was = window.innerWidth;
+  window.innerWidth = width;
+  const row = document.body.appendChild(document.createElement("label"));
+  const onchange = vi.fn();
+  const instance = mount(SettingChoice, { target: row, props: { id: "theme", label: "Theme", value: "dark", options, onchange } });
+  const button = row.querySelector<HTMLButtonElement>("#theme")!;
+  const open = () => { button.click(); flushSync(); return row.querySelector("dialog")!; };
+  const click = (element: Element) => {
+    const event = new MouseEvent("click", { bubbles: true, cancelable: true });
+    element.dispatchEvent(event); flushSync();
+    return event;
+  };
+  // Outside (the backdrop is the dialog itself).
+  click(open());
+  expect(row.querySelector("dialog")).toBeNull();
+  // The x and a choice: WebKitGTK forwards even button clicks to the label unless they are cancelled.
+  open();
+  expect(click(row.querySelector('[aria-label="Close Theme"]')!).defaultPrevented).toBe(true);
+  expect(row.querySelector("dialog")).toBeNull();
+  open();
+  expect(click(row.querySelector('[data-action="light"]')!).defaultPrevented).toBe(true);
+  expect(onchange).toHaveBeenCalledWith("light");
+  expect(row.querySelector("dialog")).toBeNull();
+  unmount(instance); row.remove(); window.innerWidth = was;
+});
