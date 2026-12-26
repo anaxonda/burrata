@@ -30,6 +30,7 @@ type Setting = {
 
 const settings: Setting[] = [
   { category: "general", label: "Theme", target: "appearance-theme", keywords: "appearance dark light mode colors" },
+  { category: "general", label: "Animations", target: "animations-setting", keywords: "appearance animation reduce motion movement transitions effects sliding" },
   { category: "general", label: "Show play and view counts", target: "provider-counts-setting", keywords: "appearance spotify plays youtube views provider counts popularity" },
   { category: "general", label: "Compact playback bar", target: "compact-playback-setting", keywords: "appearance mini player layout size", wideOnly: true },
   { category: "general", label: "Tint player with cover colors", target: "np-cover-tint-setting", keywords: "now playing display cover color colour accent tint glass queue playback bar full screen theme" },

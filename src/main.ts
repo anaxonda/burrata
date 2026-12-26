@@ -15,6 +15,7 @@ import { beginBackupStartupReads } from "./lib/backup-startup-reads";
 import { followSystemPageTone, resetPageTone } from "./lib/page-tone";
 import { installNativeDropdowns } from "./lib/native-dropdown";
 import { startupMark, timeStartupStep } from "./lib/startup-timing";
+import { animationPrefs } from "./lib/animation-prefs.svelte"; // marks the page before anything is drawn
 import "./lib/old-safari";
 import "./lib/restore-focus"; // tracks pointer or keyboard from the first input (focus rings)
 import "./style.css";
@@ -24,6 +25,7 @@ import "./dropdown.css";
 import "./phone-layout.css";
 import "./np-layout.css";
 import "./page-scroll.css";
+import "./animations-off.css";
 startupMark("main.start");
 const target = document.getElementById("app")!;
 
@@ -199,6 +201,7 @@ async function start() {
       if (status.resetId) {
         resetBurrataStorage(localStorage);
         resetBurrataStorage(sessionStorage);
+        animationPrefs.reload();
         await call("ack_factory_reset", { resetId: status.resetId });
       }
     } catch {

@@ -9,7 +9,12 @@ export const MOTION_MS = 150;
 export const FADE_MS = 100;
 export const EASING = "cubic-bezier(0.2, 0, 0, 1)";
 
+/** On the root element while Settings -> Appearance -> Animations is off (animation-prefs.svelte.ts). */
+export const ANIMATIONS_OFF_CLASS = "animations-off";
+
+/** True when the interface must not move by itself: the system asks for reduced motion, or Animations is off in Settings. */
 export function prefersReducedMotion(): boolean {
+  if (typeof document !== "undefined" && document.documentElement.classList.contains(ANIMATIONS_OFF_CLASS)) return true;
   return typeof window !== "undefined" && typeof window.matchMedia === "function" && window.matchMedia("(prefers-reduced-motion: reduce)").matches;
 }
 

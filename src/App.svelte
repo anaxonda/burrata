@@ -355,6 +355,7 @@ import { ObservedWaveformCache, prepareObservedWaveformBinding, type PreparedObs
   import { isActivePhase } from "./lib/server-download-phase";
   import { serverDownloads } from "./lib/server-downloads.svelte";
   import SettingsAdvanced from "./SettingsAdvanced.svelte";
+  import AnimationSetting from "./AnimationSetting.svelte";
   import SettingsDisclosure from "./SettingsDisclosure.svelte";
   import PlaylistEnrichmentSettings from "./PlaylistEnrichmentSettings.svelte";
   const loadBackupRestore = () => import("./BackupRestore.svelte").then(module => module.default);
@@ -13325,6 +13326,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
         {/if}
         <SettingsDisclosure headingId="appearance-settings-title" title="Appearance">
           <SettingRow label="Theme"><SettingChoice id="appearance-theme" label="Theme" value={settings.theme ?? "system"} options={[{value:"dark",label:"Dark"},{value:"light",label:"Light"},{value:"system",label:"System"}]} onchange={(value)=>{settings.theme=value as Settings["theme"];void saveSettingsFields(["theme"],"Appearance saved.");}} /></SettingRow>
+          <AnimationSetting />
           {#if !phone}<SettingRow label="Compact playback bar" hint="Shrinks the bottom player."><input type="checkbox" class="setting-switch" role="switch" id="compact-playback-setting" aria-label="Compact playback bar" checked={settings.compactPlaybackBar !== false} onchange={(event) => { settings.compactPlaybackBar = event.currentTarget.checked; void saveSettingsFields(["compactPlaybackBar"], "Playback bar preference saved."); }} /></SettingRow>{/if}
           <SettingRow label="Show play and view counts" hint="On artist pages and search results." info="Shows Spotify play counts and YouTube views where they are available."><input type="checkbox" class="setting-switch" role="switch" id="provider-counts-setting" aria-label="Show play and view counts" checked={showProviderCounts} onchange={(event) => { settings.showProviderCounts = event.currentTarget.checked; void saveSettingsFields(["showProviderCounts"], "Track count preference saved."); }} /></SettingRow>
           <SettingRow label="Search suggestions" hint="Suggest artists as you type in online search."><input type="checkbox" class="setting-switch" role="switch" id="search-suggestions-setting" aria-label="Search suggestions" checked={settings.searchSuggestionsEnabled !== false} onchange={(event) => { settings.searchSuggestionsEnabled = event.currentTarget.checked; void saveSettingsFields(["searchSuggestionsEnabled"], "Search suggestion preference saved."); }} /></SettingRow>

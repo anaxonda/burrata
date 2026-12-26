@@ -11,17 +11,20 @@ beforeEach(() => vi.stubGlobal("localStorage", { getItem: (k: string) => store.g
 let cleanup = () => {};
 afterEach(() => { cleanup(); document.body.innerHTML = ""; store.clear(); vi.unstubAllGlobals(); });
 
-it("offers only theme and device name and keeps them in this browser", async () => {
+it("offers only theme, animations and device name and keeps them in this browser", async () => {
   const onTheme = vi.fn();
   const instance = mount(GuestSettings, { target: document.body, props: { theme: "system", onTheme } });
   cleanup = () => { void unmount(instance); };
   await tick();
-  expect(document.querySelectorAll("select, input").length).toBe(2);
+  expect(document.querySelectorAll("select, input").length).toBe(3);
   const select = document.querySelector<HTMLSelectElement>("select")!;
   select.value = "light";
   select.dispatchEvent(new Event("change", { bubbles: true }));
   expect(onTheme).toHaveBeenCalledWith("light");
-  const name = document.querySelector<HTMLInputElement>("input")!;
+  document.querySelector<HTMLInputElement>('[aria-label="Animations"]')!.click();
+  expect(localStorage.getItem("burrata.animations.v1")).toBe("0");
+  document.querySelector<HTMLInputElement>('[aria-label="Animations"]')!.click();
+  const name = document.querySelector<HTMLInputElement>('[aria-label="Device name"]')!;
   name.value = "Kitchen iPad";
   name.dispatchEvent(new Event("input", { bubbles: true }));
   name.dispatchEvent(new Event("change", { bubbles: true }));

@@ -1,4 +1,5 @@
 <script lang="ts">
+  import AnimationSetting from "./AnimationSetting.svelte";
   import ArtworkGestureSettings from "./ArtworkGestureSettings.svelte";
   /** A browser guest's settings: only what is stored in this browser. Nothing is sent to the host. */
   let { theme, onTheme }: { theme: string; onTheme: (value: "dark" | "light" | "system") => void } = $props();
@@ -15,6 +16,7 @@
       <option value="system">System</option><option value="dark">Dark</option><option value="light">Light</option>
     </select>
   </label>
+  <AnimationSetting />
   <label>This device's name
     <input aria-label="Device name" bind:value={name} maxlength="60" onchange={saveName} />
   </label>

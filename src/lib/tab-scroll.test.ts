@@ -15,6 +15,14 @@ function container(parent: HTMLElement, top = 0) {
 const scroll = (element: HTMLElement) => element.dispatchEvent(new Event("scroll", { bubbles: false }));
 
 describe("active tab scroll to top", () => {
+  it("jumps instead of gliding while Animations is off", () => {
+    document.documentElement.classList.add("animations-off");
+    const { element: root, scrollTo } = container(document.body, 20);
+    const tracker = trackTabScroll(root);
+    expect(tracker.scrollToTop()).toBe(true);
+    expect(scrollTo).toHaveBeenCalledWith({ top: 0, behavior: "instant" });
+    tracker.destroy(); document.documentElement.classList.remove("animations-off");
+  });
   it("captures nested scroll owners, leaves focus alone and returns false once at the top", () => {
     const { element: root, scrollTo: rootScroll } = container(document.body, 20);
     const tracker = trackTabScroll(root);
