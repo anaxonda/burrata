@@ -16,3 +16,12 @@ it("puts the phone loading ring outside the pause bars", () => {
 it("pads a phone Undo message above its text and below its buttons", () => {
   expect(phone).toContain(".app-shell.phone .notification-stack .banner:not(.player-error):has(> button:not(.notification-close)) { padding-block: 6px; }");
 });
+
+it("keeps the record's reflection and shadow on the record where the stage puts it, also on the left", () => {
+  const source: string = readFileSync("src/NowPlayingView.svelte", "utf8");
+  for (const name of ["record-shadow", "record-sheen"]) {
+    const rule = source.match(new RegExp(`^  \\.${name} \\{([^\\n]*)`, "m"))?.[1] ?? "";
+    expect(rule).toContain("align-self: center");
+    expect(rule).not.toMatch(/place-self|justify-self/);
+  }
+});

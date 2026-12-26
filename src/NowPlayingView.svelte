@@ -456,10 +456,11 @@
   :global(.app-shell.light) .np-backdrop { background: color-mix(in srgb, var(--base, #d8d4d8) 22%, #fff); }
   :global(.app-shell.light) .np-backdrop-crop { width: calc(max(100vw, 100dvh) * 1.3); height: calc(max(100vw, 100dvh) * 1.3); }
   /* Vinyl sheen: fixed light that stays put while the disc turns (it is a sibling of the rotating disc), groove texture and rim shadow. */
+  /* Sideways they follow the stage (justify-items), like the cover: small phones put it on the left. */
   .hero-art, .record-sheen, .record-shadow { grid-area: 1 / 1; }
-  .record-shadow { width: min(100%, 1000px, var(--cover-height)); aspect-ratio: 1; border-radius: 50%; pointer-events: none; place-self: center; box-shadow: 0 18px 60px #0006; will-change: transform; /* its own layer: otherwise the wide blur is painted again while the disc turns */ }
+  .record-shadow { width: min(100%, 1000px, var(--cover-height)); aspect-ratio: 1; border-radius: 50%; pointer-events: none; align-self: center; box-shadow: 0 18px 60px #0006; will-change: transform; /* its own layer: otherwise the wide blur is painted again while the disc turns */ }
   :global(.app-shell.light) .record-shadow { box-shadow: 0 2px 20px rgba(60, 30, 70, .2); }
-  .record-sheen { z-index: 1; width: min(100%, 1000px, var(--cover-height)); aspect-ratio: 1; border-radius: 50%; pointer-events: none; place-self: center;
+  .record-sheen { z-index: 1; width: min(100%, 1000px, var(--cover-height)); aspect-ratio: 1; border-radius: 50%; pointer-events: none; align-self: center;
     background:
       conic-gradient(from 28deg, transparent 0 5%, rgba(255,255,255,.16) 10%, transparent 17%, transparent 50%, rgba(255,255,255,.11) 60%, transparent 68%),
       repeating-radial-gradient(circle, rgba(255,255,255,.05) 0 1px, transparent 1px 3px);
