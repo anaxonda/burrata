@@ -7185,12 +7185,11 @@ impl PlaybackService {
                         s.quality = quality;
                         s.buffering_count += 1;
                         s.status = "buffering".into();
-                        service
-                            .inner
-                            .output
-                            .tap()
-                            .radio_delay
-                            .configure(g, radio_delay);
+                        service.inner.output.tap().radio_delay.configure(
+                            g,
+                            radio_delay,
+                            station.is_some(),
+                        );
                         s.message = if radio_delay > 0 {
                             format!("Buffering {radio_delay} s of live radio…")
                         } else {

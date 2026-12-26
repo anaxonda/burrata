@@ -2050,11 +2050,9 @@ fn run_worker(
                     // A new live connection cannot seek to the previous
                     // output clock. Start at its head and preserve the clock
                     // base independently while the new output format fills.
-                    let decoder_position = if tap.radio_delay.seconds(pending.generation) > 0 {
-                        0.
-                    } else {
-                        pending.position
-                    };
+                    let decoder_position = tap
+                        .radio_delay
+                        .reconnect_position(pending.generation, pending.position);
                     let mut restarted = start_playback_with_gain(
                         device.mixer(),
                         volume,
