@@ -5449,7 +5449,7 @@ impl PlaybackService {
         Ok(handle)
     }
 
-    /// Changes with every start and stop, not with queue additions: for `expectedGeneration`.
+    /// Changes with every start and stop, not with queue additions: for `unchangedSince`.
     pub fn generation(&self) -> u64 {
         let state = self.inner.state.lock().unwrap_or_else(|e| e.into_inner());
         state.generation
@@ -5720,7 +5720,7 @@ impl PlaybackService {
             let state = self.inner.state.lock().unwrap();
             // The generation also tells a stop of something already silent.
             if state.status != expected
-                || command["expectedGeneration"].as_u64() != Some(state.generation)
+                || command["unchangedSince"].as_u64() != Some(state.generation)
             {
                 return Err("Playback changed before this command".into());
             }
