@@ -13,7 +13,6 @@ import androidx.webkit.WebMessageCompat
 import androidx.webkit.WebViewCompat
 import androidx.webkit.WebViewFeature
 import java.io.File
-import java.util.zip.ZipInputStream
 
 class MainActivity : TauriActivity() {
   companion object {
@@ -659,27 +658,17 @@ class MainActivity : TauriActivity() {
     }
   }
 
-  /** Unpack assets/pybundle.zip (trimmed CPython stdlib + extension modules) once per bundle version. */
+  /** Unpack assets/pybundle.zip (trimmed CPython stdlib + extension modules) once per bundle content. */
   private fun extractPythonBundle() {
     val names = assets.list("") ?: return
     if (!names.contains("pybundle.zip")) return
-    val dest = File(filesDir, "py")
-    val marker = File(filesDir, "py.version")
-    val version = packageManager.getPackageInfo(packageName, 0).lastUpdateTime.toString()
-    if (marker.exists() && marker.readText() == version && dest.isDirectory) return
-    dest.deleteRecursively()
-    dest.mkdirs()
-    ZipInputStream(assets.open("pybundle.zip")).use { zin ->
-      while (true) {
-        val e = zin.nextEntry ?: break
-        val out = File(dest, e.name)
-        if (!out.canonicalPath.startsWith(dest.canonicalPath + File.separator)) continue
-        if (e.isDirectory) out.mkdirs() else {
-          out.parentFile?.mkdirs()
-          out.outputStream().use { zin.copyTo(it) }
-        }
-      }
+    // The package update time only where the APK cannot be read: it repeats the unpack after every update.
+    val version = PyBundle.version(File(applicationInfo.sourceDir), "assets/pybundle.zip")
+      ?: packageManager.getPackageInfo(packageName, 0).lastUpdateTime.toString()
+    try {
+      PyBundle.install(filesDir, version) { assets.open("pybundle.zip") }
+    } catch (e: java.io.IOException) {
+      android.util.Log.w("burrata", "python helper not unpacked: ${e.javaClass.simpleName}")
     }
-    marker.writeText(version)
   }
 }
