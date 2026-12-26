@@ -1,3 +1,4 @@
+import { withDeadline } from "./deadline";
 import type { Track } from "./types";
 
 type RadioPlayback = { failed?: boolean };
@@ -17,6 +18,8 @@ export function radioSongNeedsSource(track: Pick<Track, "provider" | "provenance
 
 /** Catalog lookups in flight at once; the providers behind them are rate limited anyway. */
 export const RADIO_SONG_RESOLVE_LIMIT = 4;
+/** How long one lookup may hold its slot, and how long a chosen song waits in all; it then goes on unmatched. */
+export const RADIO_SONG_LOOKUP_TIMEOUT_MS = 30_000;
 /** Matches kept at most; the least recently used one goes first. */
 export const RADIO_SONG_CACHE_LIMIT = 500;
 
@@ -24,12 +27,15 @@ export const RADIO_SONG_CACHE_LIMIT = 500;
  * Swaps unresolved radio songs for their catalog recordings, keeping the order. The chosen song
  * (`first`) is asked for before the rest, repeats of one song share one request, and matches are
  * cached (the latest `RADIO_SONG_CACHE_LIMIT`). A song with no match stays as it is. Without `rest` only the
- * chosen song is asked for; the others are swapped when their match is already known.
+ * chosen song is asked for, ahead of every lookup still waiting; the others are swapped when their match is
+ * already known. `signal` takes a chosen song nobody else asked for back out of the queue.
  */
 export function createRadioSongResolver(resolve: (track: Track) => Promise<{ status: string; track?: Track } | null>) {
   const resolved = new Map<string, Track>();
-  const pending = new Map<string, Promise<Track | null>>();
-  const waiting: (() => void)[] = [];
+  /** `go` is there while the lookup waits for a slot: true starts it, false drops it. */
+  type Lookup = { users: number; go?: (start: boolean) => void; match: Promise<Track | null> };
+  const pending = new Map<string, Lookup>();
+  const waiting: Lookup[] = [];
   let active = 0;
   function remember(id: string, match: Track) {
     resolved.delete(id);
@@ -41,34 +47,54 @@ export function createRadioSongResolver(resolve: (track: Track) => Promise<{ sta
     if (match) remember(id, match);
     return match;
   }
-  async function lookup(track: Track): Promise<Track | null> {
+  async function lookup(track: Track, own: Lookup): Promise<Track | null> {
     if (active < RADIO_SONG_RESOLVE_LIMIT) active++;
-    else await new Promise<void>(next => waiting.push(next));
+    else {
+      const start = await new Promise<boolean>(go => { own.go = go; waiting.push(own); });
+      own.go = undefined;
+      if (!start) return null;
+    }
     try {
-      const result = await resolve(track).catch(() => null);
+      const result = await withDeadline(resolve(track), RADIO_SONG_LOOKUP_TIMEOUT_MS, "").catch(() => null);
       if (result?.status !== "resolved" || !result.track) return null;
       remember(track.id, result.track);
       return result.track;
     } finally {
       const next = waiting.shift();
-      if (next) next();
+      if (next) next.go!(true);
       else active--;
     }
   }
-  function one(track: Track): Promise<Track> {
+  /** Takes a lookup that has not started out of the queue. */
+  function unqueue(request: Lookup): boolean {
+    const at = waiting.indexOf(request);
+    if (at >= 0) waiting.splice(at, 1);
+    return at >= 0;
+  }
+  function one(track: Track, chosen = false, signal?: AbortSignal): Promise<Track> {
     if (track.provider !== "radio_song" || (track.provenance as { catalog?: { verified?: boolean } } | null)?.catalog?.verified === true) return Promise.resolve(track);
     const cached = known(track.id);
     if (cached) return Promise.resolve(cached);
     let request = pending.get(track.id);
     if (!request) {
-      request = lookup(track).finally(() => pending.delete(track.id));
-      pending.set(track.id, request);
+      const own = request = { users: 0 } as Lookup;
+      pending.set(track.id, own);
+      own.match = lookup(track, own).finally(() => { if (pending.get(track.id) === own) pending.delete(track.id); });
     }
-    return request.then(match => match ?? track);
+    const asked = request;
+    asked.users++;
+    if (!chosen) return asked.match.then(match => match ?? track);
+    if (unqueue(asked)) waiting.unshift(asked);
+    signal?.addEventListener("abort", () => {
+      if (--asked.users || !unqueue(asked)) return;
+      pending.delete(track.id);
+      asked.go!(false);
+    }, { once: true });
+    return withDeadline(asked.match, RADIO_SONG_LOOKUP_TIMEOUT_MS, "").catch(() => null).then(match => match ?? track);
   }
-  return async (tracks: Track[], first = 0, rest = true): Promise<Track[]> => {
+  return async (tracks: Track[], first = 0, rest = true, signal?: AbortSignal): Promise<Track[]> => {
     if (!tracks.some(track => track.provider === "radio_song")) return tracks;
-    const chosen = tracks[first] ? one(tracks[first]) : null;
+    const chosen = tracks[first] ? one(tracks[first], !rest, signal) : null;
     if (!rest) {
       const match = await chosen;
       return tracks.map((track, index) => index === first && match ? match : known(track.id) ?? track);

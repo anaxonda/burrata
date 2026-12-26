@@ -377,6 +377,22 @@ const NAMED_TRACK_TOOLS: &[(&str, &str)] = &[
     ("select_lyric_candidate", "visibleTrack"),
 ];
 
+/// Whether a reply to `name` lists public search, catalog or account rows,
+/// whose public addresses a guest needs to open them. Every other reply holds
+/// what the host saved or queued, and its song rows carry no address.
+pub(crate) fn lists_public_rows(name: &str) -> bool {
+    [
+        SEARCH_TOOLS,
+        CATALOG_PAGE_TOOLS,
+        CATALOG_MORE_TOOLS,
+        ACCOUNT_PLAYLIST_TOOLS,
+        SERVER_DOWNLOAD_TOOLS,
+    ]
+    .iter()
+    .any(|tools| tools.iter().any(|tool| *tool == name))
+        || NAMED_TRACK_TOOLS.iter().any(|(tool, _)| *tool == name)
+}
+
 /// The generic refusal a guest sees (the tool name stays in the host's log only).
 fn not_shared(name: &str) -> CommandError {
     eprintln!("burrata-daemon: guest tool refused: {name}");

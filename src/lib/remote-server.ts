@@ -10,6 +10,7 @@
 import { HttpTransport, WebCallError, type HttpTransportOptions } from "./http-transport";
 import { NativeAudioHub, type NativeAudioBridge } from "./native-audio";
 import { setTransport, type TransportCapabilities } from "./transport";
+import { webDevice } from "./web-device.svelte";
 import { installWebPlayer, type WebPlayer } from "./web-player";
 
 export interface RemoteStatus {
@@ -176,6 +177,6 @@ export async function startRemoteDesktop(bridge: NativeAudioBridge, onRevoked: (
   await http.callTool("get_capabilities");
   await hub.start();
   setTransport(http);
-  const player = await installWebPlayer(http, { guest: false, createAudio: hub.createAudio, preferAac: false, deviceName: "Burrata desktop", fetch: fetchImpl });
+  const player = await installWebPlayer(http, { guest: false, createAudio: hub.createAudio, preferAac: false, deviceName: "Burrata desktop", fetch: fetchImpl, onSaveError: (message) => { webDevice.error = message; } });
   return { http, player, hub };
 }

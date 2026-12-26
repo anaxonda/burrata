@@ -19,6 +19,7 @@ const FLAC_24: Fixture = Fixture(
     ],
 );
 const MP3: Fixture = Fixture("cbr.mp3", "44100", &["-c:a", "libmp3lame", "-b:a", "128k"]);
+const MP2: Fixture = Fixture("a.mp2", "44100", &["-c:a", "mp2", "-b:a", "128k"]);
 const AAC: Fixture = Fixture("a.m4a", "44100", &["-c:a", "aac", "-b:a", "128k"]);
 const OPUS: Fixture = Fixture("o.webm", "48000", &["-c:a", "libopus", "-b:a", "96k"]);
 
@@ -315,9 +316,13 @@ fn ffmpeg_information_lines_never_reach_the_failure_text() {
 #[test]
 fn skip_lower_quality_refuses_what_the_decoder_finds_before_any_sound() {
     let directory = tempfile::tempdir().unwrap();
-    for (fixture, lossy) in [(FLAC_16, false), (AAC, true), (MP3, true)] {
+    for (fixture, lossy) in [(FLAC_16, false), (AAC, true), (MP3, true), (MP2, true)] {
         let source = generate(directory.path(), &fixture);
         for force_ffmpeg in [false, true] {
+            // MP2 always goes through FFmpeg here.
+            if fixture.0 == MP2.0 && !force_ffmpeg {
+                continue;
+            }
             let case = format!("{} ffmpeg={force_ffmpeg}", fixture.0);
             let (result, samples, _) = decode(source.clone(), force_ffmpeg, true);
             if lossy {
@@ -336,6 +341,66 @@ fn skip_lower_quality_refuses_what_the_decoder_finds_before_any_sound() {
             assert!(result.is_ok() && samples > 40_000, "{case}: {result:?}");
         }
     }
+}
+
+#[test]
+fn ffmpeg_samples_wait_for_the_description_when_lower_quality_is_skipped() {
+    let source = AudioSource {
+        input: "none".into(),
+        ffmpeg: "ffmpeg".into(),
+        headers: vec![],
+        decoder_hint: None,
+        cenc: None,
+    };
+    // The description comes after `delay_ms`, or never; the reading thread ends right after it, or never.
+    let check = |guarded: bool, codec: Option<&'static str>, delay_ms: u64, ends: bool| {
+        let session = DecoderSession::default();
+        session.lossless_only.store(guarded, Ordering::Release);
+        let out = Arc::new(std::sync::Mutex::new(None));
+        prepare_ffmpeg_fallback_diagnostics(Some(&out), &source, 48_000, 1, None);
+        let started = Instant::now();
+        let reader = {
+            let out = out.clone();
+            thread::spawn(move || {
+                thread::sleep(Duration::from_millis(delay_ms));
+                if let Some(codec) = codec {
+                    let format = OpenedFormat {
+                        codec: codec.into(),
+                        ..Default::default()
+                    };
+                    out.lock().unwrap().as_mut().unwrap().opened = Some(format);
+                }
+            })
+        };
+        let refusal = refused_ffmpeg_format(&session, Some(&out), &AtomicBool::new(false), || {
+            ends && reader.is_finished()
+        });
+        let took = started.elapsed();
+        reader.join().unwrap();
+        (refusal.is_some(), took)
+    };
+    for delay_ms in [0, 600] {
+        for codec in ["mp3", "mp2", "mp1", "wmav2"] {
+            assert!(
+                check(true, Some(codec), delay_ms, true).0,
+                "{codec} {delay_ms}"
+            );
+        }
+        for codec in ["flac", "dts", "something_new"] {
+            assert!(
+                !check(true, Some(codec), delay_ms, true).0,
+                "{codec} {delay_ms}"
+            );
+        }
+    }
+    // No description: played, at once when none can come any more, else after the bounded wait.
+    let (refused, took) = check(true, None, 0, true);
+    assert!(!refused && took < FFMPEG_FORMAT_WAIT, "{took:?}");
+    let (refused, took) = check(true, None, 0, false);
+    assert!(!refused && took >= FFMPEG_FORMAT_WAIT, "{took:?}");
+    // Other playbacks never wait.
+    let (refused, took) = check(false, Some("mp3"), 800, true);
+    assert!(!refused && took < Duration::from_millis(700), "{took:?}");
 }
 
 #[test]

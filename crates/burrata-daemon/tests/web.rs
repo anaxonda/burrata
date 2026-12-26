@@ -1408,6 +1408,7 @@ async fn a_session_save_older_than_the_stored_one_is_ignored() {
         let (_, answer) = w.call(&owner, "session_save", late).await;
         let result = &answer["structuredContent"]["result"];
         assert_eq!(result["stale"], true, "{answer}");
+        assert_eq!(result["revision"], 20, "{answer}");
         assert!(result["positionUpdates"].is_null(), "{answer}");
         assert!(result["needQueue"].is_null(), "{answer}");
     }

@@ -1,5 +1,5 @@
-import { describe, expect, it } from "vitest";
-import { createRadioSongResolver, RADIO_SONG_CACHE_LIMIT, RADIO_SONG_RESOLVE_LIMIT, radioSongNeedsSource, radioSongPlayFailed } from "./radio-song";
+import { describe, expect, it, vi } from "vitest";
+import { createRadioSongResolver, RADIO_SONG_CACHE_LIMIT, RADIO_SONG_LOOKUP_TIMEOUT_MS, RADIO_SONG_RESOLVE_LIMIT, radioSongNeedsSource, radioSongPlayFailed } from "./radio-song";
 import type { Track } from "./types";
 
 const radio = (provenance: unknown, provider = "radio_song") => ({ provider, provenance }) as never;
@@ -69,6 +69,44 @@ describe("radio song resolver", () => {
     await h.drain();
     expect((await done).map(t => t.id)).toEqual(["a", "mb:b", "mb:chosen", "a", "mb:chosen"]);
     expect(h.asked).toEqual(["b", "chosen"]);
+  });
+
+  it("asks for a chosen song before the backlog, also when the backlog already holds it, and skips a dropped one", async () => {
+    const h = held();
+    const backlog = Array.from({ length: 8 }, (_, i) => song(`s${i}`));
+    const all = h.resolve(backlog);
+    const turn = new AbortController();
+    const dropped = h.resolve([song("dropped")], 0, false, turn.signal);
+    const shared = h.resolve([song("s5")], 0, false, turn.signal);
+    const chosen = h.resolve([song("chosen")], 0, false);
+    const moved = h.resolve([song("s7")], 0, false);
+    turn.abort();
+    expect((await dropped)[0]!.id).toBe("dropped");
+    await h.drain();
+    expect(h.asked).toEqual(["s0", "s1", "s2", "s3", "s7", "chosen", "s5", "s4", "s6"]);
+    expect([(await chosen)[0]!.id, (await moved)[0]!.id, (await shared)[0]!.id]).toEqual(["mb:chosen", "mb:s7", "mb:s5"]);
+    expect((await all).map(t => t.id)).toEqual(backlog.map(t => `mb:${t.id}`));
+    expect(h.peak()).toBe(RADIO_SONG_RESOLVE_LIMIT);
+    // Asked for again after it was dropped, it is looked up as usual.
+    const again = h.resolve([song("dropped")], 0, false);
+    await h.drain();
+    expect((await again)[0]!.id).toBe("mb:dropped");
+  });
+
+  it("goes on without a match when lookups never end, and frees their slots", async () => {
+    vi.useFakeTimers();
+    try {
+      const asked: string[] = [];
+      const resolve = createRadioSongResolver(track => { asked.push(track.id); return new Promise(() => {}); });
+      const stuck = resolve(Array.from({ length: RADIO_SONG_RESOLVE_LIMIT }, (_, i) => song(`s${i}`)));
+      await vi.advanceTimersByTimeAsync(RADIO_SONG_LOOKUP_TIMEOUT_MS / 2);
+      const chosen = resolve([song("chosen")], 0, false);
+      await vi.advanceTimersByTimeAsync(RADIO_SONG_LOOKUP_TIMEOUT_MS / 2);
+      expect((await stuck).map(t => t.id)).toEqual(["s0", "s1", "s2", "s3"]);
+      expect(asked).toEqual(["s0", "s1", "s2", "s3", "chosen"]);
+      await vi.advanceTimersByTimeAsync(RADIO_SONG_LOOKUP_TIMEOUT_MS / 2);
+      expect((await chosen)[0]!.id).toBe("chosen");
+    } finally { vi.useRealTimers(); }
   });
 
   it("keeps a limited number of matches, the recently used ones, and still asks once per song", async () => {

@@ -5741,6 +5741,27 @@ impl PlaybackService {
                 return Ok(self.snapshot_without_queue());
             }
         }
+        // A service that acts on a snapshot (Android without audio focus) pauses
+        // the playback it saw, never one started since. Every start needs the
+        // commands lock held here.
+        if let Some(expected) = command
+            .get("expectedGeneration")
+            .filter(|value| !value.is_null())
+        {
+            if action != "pause" {
+                return Err("Expected generation is supported only for pause".into());
+            }
+            let expected = expected.as_u64().ok_or("Invalid expected generation")?;
+            let current = self
+                .inner
+                .state
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .generation;
+            if current != expected {
+                return Ok(self.snapshot_without_queue());
+            }
+        }
         if action == "seek" {
             let expected_entry = command
                 .get("expectedEntryId")

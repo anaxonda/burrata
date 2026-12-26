@@ -197,6 +197,8 @@ class PlaybackService : Service() {
       }
       try {
         call("playback_command", JSONObject().put("command", JSONObject().put("action", action)))
+        // An earlier refusal is not for what the user starts now.
+        if (action != "pause" && action != "stop") gate.reset()
         refresh()
       } catch (_: Exception) {}
     }
@@ -230,11 +232,17 @@ class PlaybackService : Service() {
     lastEntryId = snap.optString("entryId", "").ifEmpty { null }
     val wanted = PlaybackIntent.wanted(status, snap.optBoolean("playWhenReady", false))
     // The clock also counts sleep, so a doze does not extend the loading time.
-    val playing = gate.allows(wanted, status, android.os.SystemClock.elapsedRealtime()) { requestFocus(); hasFocus }
+    val trace = snap.optJSONObject("diagnostics")
+    // Only the user's own Play carries the time of the tap.
+    val start = if (trace == null || trace.isNull("clientStartedAtMs")) "" else trace.optString("operationId", "")
+    val playing = gate.allows(wanted, status, android.os.SystemClock.elapsedRealtime(), { requestFocus(); hasFocus }, start)
     if (wanted && !playing) {
       // No audio focus, or loading that never ends: a pause, which the user can resume. The next poll sees it.
+      // Only for the playback of this snapshot, never for one the user started since.
       try {
-        if (call("playback_command", JSONObject().put("command", JSONObject().put("action", "pause"))) != null) gate.reset()
+        val pause = JSONObject().put("action", "pause").put("expectedGeneration", snap.getLong("generation"))
+        call("playback_command", JSONObject().put("command", pause))
+          ?.let { gate.answered(it.optString("status"), it.optBoolean("playWhenReady", false)) }
       } catch (_: Exception) {}
     }
     paused = !playing

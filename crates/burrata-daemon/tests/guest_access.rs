@@ -767,7 +767,15 @@ async fn guest_admission_restart_preference_is_persisted_and_stop_wins() {
         host: &host,
         http: client(&share_dir),
     };
-    let access = net.owner(&owner, "get_guest_access", json!({})).await;
+    // The link is there once the certificate is ready, a moment after the start.
+    let mut access = net.owner(&owner, "get_guest_access", json!({})).await;
+    for _ in 0..100 {
+        if result(&access)["link"].is_string() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        access = net.owner(&owner, "get_guest_access", json!({})).await;
+    }
     let access = result(&access);
     assert_eq!(access["resumeAfterRestart"], true);
     assert_eq!(access["admission"]["code"], resume_code);

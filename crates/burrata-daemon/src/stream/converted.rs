@@ -133,7 +133,7 @@ impl Cache {
     }
 
     /// [`Self::make_room`] for a guest: only guests' files are deleted.
-    fn make_guest_room(&self, budgets: [&tokio::sync::Semaphore; 2], needed: u32) {
+    pub(super) fn make_guest_room(&self, budgets: [&tokio::sync::Semaphore; 2], needed: u32) {
         while budgets
             .iter()
             .any(|budget| budget.available_permits() < needed as usize)

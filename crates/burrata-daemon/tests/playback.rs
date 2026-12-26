@@ -237,6 +237,38 @@ async fn queue_order_snapshots_and_persistence_need_no_device() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn a_pause_for_another_generation_changes_nothing() {
+    let _serial = SERIAL.lock().await;
+    let dir = tempfile::tempdir().unwrap();
+    let daemon = start_daemon(dir.path(), true).await;
+    let a = seed(&daemon, dir.path(), "a", 3);
+    let t = target(&daemon);
+    t.call(&t.full_token, "queue_tracks", json!({"trackIds":[a]}))
+        .await
+        .unwrap();
+    let queued = t
+        .call(&t.read_token, "playback_state", json!({}))
+        .await
+        .unwrap();
+    assert_ne!(queued["status"], "paused", "{queued}");
+    let generation = queued["generation"].as_u64().expect("generation");
+    let command = |command: Value| t.call(&t.full_token, "playback_command", command);
+
+    let newer = json!({"command":{"action":"pause","expectedGeneration":generation + 1}});
+    let state = command(newer).await.unwrap();
+    assert_eq!(state["status"], queued["status"], "{state}");
+    assert_eq!(state["generation"], generation, "{state}");
+    // Only a pause takes the condition; nothing else silently ignores it.
+    let stop = json!({"command":{"action":"stop","expectedGeneration":generation}});
+    assert!(command(stop).await.is_err());
+
+    let same = json!({"command":{"action":"pause","expectedGeneration":generation}});
+    let state = command(same).await.unwrap();
+    assert_eq!(state["status"], "paused", "{state}");
+    daemon.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn playback_tools_are_unsupported_without_the_engine() {
     let _serial = SERIAL.lock().await;
     let dir = tempfile::tempdir().unwrap();
@@ -533,11 +565,38 @@ async fn speakers_take_a_client_session_at_its_position_and_hand_it_back_paused(
     )
     .await
     .unwrap();
+    // Another session than the one named never starts.
+    let save = json!({"deviceId":"dev-1","session":{"queue":[{"id":c}],"index":0,"revision":7}});
+    let saved = t.call(&t.full_token, "session_save", save).await.unwrap();
+    assert_eq!(saved["revision"], 7, "{saved}");
+    let mut newer = session_json(&[&a, &b, &c], 1, 10.0);
+    newer["revision"] = json!(8);
+    let saved = t
+        .call(
+            &t.full_token,
+            "session_save",
+            json!({"deviceId":"dev-1","deviceName":"Chrome on Linux","session":newer}),
+        )
+        .await
+        .unwrap();
+    assert_eq!(saved["revision"], 8, "{saved}");
+    let other = json!({"deviceId":"dev-1","play":true,"expectedRevision":7});
+    assert_eq!(
+        t.call(&t.full_token, "speakers_take", other)
+            .await
+            .unwrap_err(),
+        "BUSY"
+    );
+    let state = t
+        .call(&t.read_token, "playback_state", json!({}))
+        .await
+        .unwrap();
+    assert_eq!(state["status"], "idle", "{state}");
     let taken = t
         .call(
             &t.full_token,
             "speakers_take",
-            json!({"deviceId":"dev-1","play":true}),
+            json!({"deviceId":"dev-1","play":true,"expectedRevision":8}),
         )
         .await
         .unwrap();

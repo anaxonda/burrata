@@ -41,11 +41,14 @@ impl Store {
             .collect::<rusqlite::Result<Vec<_>>>()
             .map_err(err)?;
             let mut urls = Vec::new();
-            for url in rows
-                .into_iter()
-                .flatten()
-                .filter(|url| url.starts_with("https://"))
-            {
+            for url in rows.into_iter().flatten().filter_map(|url| {
+                if guest_entries {
+                    url.starts_with("https://").then_some(url)
+                } else {
+                    // A guest gets no address that could carry a key.
+                    burrata_core::public_url::shareable_art(&url)
+                }
+            }) {
                 if !urls.contains(&url) {
                     urls.push(url);
                 }
@@ -62,6 +65,43 @@ impl Store {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn a_guest_gets_only_covers_that_can_carry_no_key() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open_for_test(&dir.path().join("library.sqlite")).unwrap();
+        let playlist = store.create_collection("Covers").unwrap();
+        for (i, url) in [
+            "https://covers.example.test/a.jpg?x-plex-token=hidden",
+            "https://covers.example.test/public.jpg",
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let track = Track {
+                id: format!("fixture:cover-{i}"),
+                provider: "fixture".into(),
+                provider_id: format!("cover-{i}"),
+                title: format!("Track {i}"),
+                artist: "Artist".into(),
+                artwork_url: Some(url.into()),
+                ..Default::default()
+            };
+            store.save_track(&track).unwrap();
+            let conn = store.lock_connection().unwrap();
+            conn.execute(
+                "INSERT INTO collection_members VALUES(?1,?2,?3)",
+                params![playlist.id, track.id, i as i64],
+            )
+            .unwrap();
+        }
+        let ids = std::slice::from_ref(&playlist.id);
+        assert_eq!(
+            store.playlist_artwork_for_guest(ids).unwrap()[&playlist.id],
+            ["https://covers.example.test/public.jpg"]
+        );
+        assert_eq!(store.playlist_artwork(ids).unwrap()[&playlist.id].len(), 2);
+    }
+
     #[test]
     fn playlist_covers_are_bounded_ordered_distinct_and_handle_empty_playlists() {
         let dir = tempfile::tempdir().unwrap();

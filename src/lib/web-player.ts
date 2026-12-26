@@ -2,6 +2,8 @@ import { OFFER_TTL_MS, offerRemaining } from "./handoff";
 import { GuestStore } from "./guest-store";
 import type { HttpTransport } from "./http-transport";
 import type { ClientSession, SavedClientSession } from "./playback-backend";
+import { claimPlaybackTakeover } from "./playback-claim";
+import { QUEUE_SAVE_ERROR } from "./playback-queue";
 import { OutputController } from "./speaker-output";
 import type { Track } from "./types";
 import { randomUuid } from "./uuid";
@@ -23,6 +25,12 @@ export function nextSessionRevision(storage: Pick<Storage, "getItem" | "setItem"
   try { storage.setItem(REVISION_KEY, String(lastRevision)); } catch { /* storage full: memory still orders this page */ }
   return lastRevision;
 }
+/** Later saves are numbered above `stored`, what the server holds: the counter may be lost and the clock set back. */
+function sawSessionRevision(stored: unknown): void {
+  if (typeof stored === "number" && Number.isSafeInteger(stored)) lastRevision = Math.max(lastRevision, stored);
+}
+/** How often one save is numbered again after the server called it stale. */
+const SAVE_RENUMBERS = 2;
 /** A save with no answer by then is given up, so it cannot hold back the later ones. */
 export const SAVE_TIMEOUT_MS = 30_000;
 
@@ -69,6 +77,8 @@ export async function installWebPlayer(
     deviceName?: string;
     /** Used for the player's HEAD probes (default: the page's `fetch`). */
     fetch?: typeof fetch;
+    /** The session could not be saved; told once until a save works again. */
+    onSaveError?: (message: string) => void;
   },
 ): Promise<WebPlayer> {
   const storage = options.storage ?? localStorage;
@@ -92,8 +102,22 @@ export async function installWebPlayer(
   let saving = false;
   let waiting: { session: Saved; entryId: string } | null = null;
   let closed = 0;
+  let saveFailed = false;
+  /**
+   * After a `stale` answer: true when `session`, still this page's newest, got a number above the server's. One
+   * overtaken by a newer save (or by a change about to be saved) stays unsent.
+   */
+  const renumber = (session: Saved, stored: unknown, tries: number): boolean => {
+    const newest = session.revision === lastRevision && !latest;
+    sawSessionRevision(stored);
+    if (!newest || typeof stored !== "number") return false;
+    if (tries < SAVE_RENUMBERS) { session.revision = nextSessionRevision(storage); return true; }
+    if (!saveFailed) options.onSaveError?.(QUEUE_SAVE_ERROR);
+    saveFailed = true;
+    return false;
+  };
   /** Sends one session; true when the server asks for the whole queue. */
-  const send = async (session: Saved): Promise<boolean> => {
+  const send = async (session: Saved, tries = 0): Promise<boolean> => {
     const { queue, ...state } = session;
     if (refused && sameQueue(refused, queue)) return false;
     let limit: ReturnType<typeof setTimeout> | undefined;
@@ -108,7 +132,9 @@ export async function installWebPlayer(
     if (!state.offerClosed && stored && sameQueue(stored.queue, queue)) {
       const held = stored;
       try {
-        if (!(await call<{ needQueue?: boolean } | null>({ ...state, queueRef: held.ref }))?.needQueue) return false;
+        const reply = await call<{ needQueue?: boolean; stale?: boolean; revision?: number } | null>({ ...state, queueRef: held.ref });
+        if (reply?.stale) return renumber(session, reply.revision, tries) ? send(session, tries + 1) : false;
+        if (!reply?.needQueue) { saveFailed = false; return false; }
         if (stored === held) stored = null;
         return true;
       } catch {
@@ -118,9 +144,10 @@ export async function installWebPlayer(
     }
     const ref = randomUuid();
     try {
-      const reply = await call<{ positionUpdates?: boolean; stale?: boolean } | null>({ ...session, queueRef: ref });
-      // Overtaken by a newer save: the server did not take this queue.
-      if (reply?.stale) return false;
+      const reply = await call<{ positionUpdates?: boolean; stale?: boolean; revision?: number } | null>({ ...session, queueRef: ref });
+      // The server did not take this queue: it holds a higher number.
+      if (reply?.stale) return renumber(session, reply.revision, tries) ? send(session, tries + 1) : false;
+      saveFailed = false;
       stored = reply?.positionUpdates ? { ref, queue } : null;
     } catch (failure) {
       const { message, status } = (failure ?? {}) as { message?: string; status?: number };
@@ -147,6 +174,8 @@ export async function installWebPlayer(
   const flush = (closing = false) => {
     timer = null;
     if (!latest) return;
+    // The session being handed to the speakers stays the stored one until they have it.
+    if (!closing && output?.switching) { timer = setTimeout(flush, SAVE_DELAY_MS); return; }
     const { session, entryId } = latest;
     latest = null;
     if (options.guest) {
@@ -184,7 +213,7 @@ export async function installWebPlayer(
   });
   // The Android app: the embedded engine is the only audible output (the browser player never plays).
   const nativeOnly = !options.guest && (globalThis as { __BURRATA_NATIVE_OUTPUT__?: boolean }).__BURRATA_NATIVE_OUTPUT__ === true;
-  const output = options.guest ? null : new OutputController({ local: backend, http, deviceId, deviceName, preferDaemon: nativeOnly, revision: () => nextSessionRevision(storage) });
+  const output = options.guest ? null : new OutputController({ local: backend, http, deviceId, deviceName, preferDaemon: nativeOnly, revision: () => nextSessionRevision(storage), sawRevision: sawSessionRevision });
   http.setPlayback(output ?? backend);
   // Diagnostic seam for browser qualification runs (read-only).
   (globalThis as { __burrataWebPlayer?: unknown }).__burrataWebPlayer = { diagnostics: () => backend.diagnostics(), snapshot: () => backend.snapshot() };
@@ -210,6 +239,7 @@ export async function installWebPlayer(
       saved = JSON.parse(storage.getItem(GUEST_SESSION_KEY) ?? "null");
     } else {
       saved = (await http.callTool<SavedClientSession | null>("session_get", { deviceId }))?.session ?? null;
+      sawSessionRevision((saved as { revision?: unknown } | null)?.revision);
     }
     if (!nativeOnly && saved && Array.isArray(saved.queue) && saved.queue.length) await backend.adopt(saved, false);
   } catch {
@@ -250,6 +280,7 @@ export async function installWebPlayer(
       }
     },
     continueHere: async (saved) => {
+      claimPlaybackTakeover();
       if (!nativeOnly || !output) return backend.adopt(saved.session, true);
       // Native-only: hand the other device's queue to the engine, never to the browser player.
       const s = saved.session;

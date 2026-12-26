@@ -1542,14 +1542,29 @@ impl Store {
             }
         }
         let mut explicit_history = false;
+        // Lost plays go back a batch at a time, so only one batch of them is held.
         let mut lost: Vec<(String, Value)> = Vec::new();
+        let mut recovery_failed = false;
+        let mut unreadable = 0;
         let mut deletions = Vec::with_capacity(removals.len());
         for k in removals {
             if let Some(domain) = history.as_ref().filter(|_| k.0 == KIND_HISTORY) {
                 match domain.deletion_recorded(&k.1)? {
                     Some(false) => {
-                        if let Some((_, payload)) = self.sync_record(KIND_HISTORY, &k.1)? {
-                            lost.push((k.1.clone(), payload));
+                        // After a failure nothing more is loaded: the next pass starts over.
+                        if !recovery_failed {
+                            if let Some((_, payload)) = self.sync_record(KIND_HISTORY, &k.1)? {
+                                lost.push((k.1.clone(), payload));
+                                #[cfg(test)]
+                                RECOVERY.with(|held| {
+                                    let (loaded, peak) = held.get();
+                                    held.set((loaded + 1, peak.max(lost.len())));
+                                });
+                            }
+                            if lost.len() == COLLECT_CHUNK {
+                                recovery_failed =
+                                    !restore_lost(domain.as_ref(), &mut lost, &mut unreadable);
+                            }
                         }
                         continue;
                     }
@@ -1559,23 +1574,12 @@ impl Store {
             }
             deletions.push(k);
         }
-        let mut recovery_failed = false;
-        if let Some(domain) = &history {
-            let mut unreadable = 0;
-            for chunk in lost.chunks(COLLECT_CHUNK) {
-                match domain.restore(chunk) {
-                    Ok(skipped) => unreadable += skipped,
-                    Err(error) => {
-                        eprintln!("play history recovery will be retried: {error}");
-                        recovery_failed = true;
-                        break;
-                    }
-                }
-            }
-            // They stay in the replica and are tried again only when the history changes.
-            if unreadable > 0 {
-                eprintln!("{unreadable} plays in the sync replica cannot be read");
-            }
+        if let Some(domain) = history.as_ref().filter(|_| !lost.is_empty()) {
+            recovery_failed = !restore_lost(domain.as_ref(), &mut lost, &mut unreadable);
+        }
+        // They stay in the replica and are tried again only when the history changes.
+        if unreadable > 0 {
+            eprintln!("{unreadable} plays in the sync replica cannot be read");
         }
         let limit_keys = (!oversized.is_empty())
             .then(|| serde_json::to_string(&oversized))
@@ -1606,6 +1610,12 @@ impl Store {
             tx.commit().map_err(err)?;
         }
         let mut changed = seeded_assignments;
+        // Playlist entries this pass leaves unpublished keep their move evidence.
+        let mut unpublished: Vec<&str> = oversized
+            .iter()
+            .filter(|(kind, _)| kind == KIND_ENTRY)
+            .map(|(_, key)| key.as_str())
+            .collect();
         for chunk in upserts.chunks(COLLECT_CHUNK) {
             // Read before taking the writer. One that outgrew the limit since the
             // check above is left for the next pass to report.
@@ -1616,6 +1626,8 @@ impl Store {
                 };
                 if payload.to_string().len() <= MAX_PAYLOAD_BYTES {
                     full.push((*k, payload, fp));
+                } else if k.0 == KIND_ENTRY {
+                    unpublished.push(&k.1);
                 }
             }
             let mut conn = self.lock_connection()?;
@@ -1623,6 +1635,9 @@ impl Store {
             let tx = conn.transaction().map_err(err)?;
             for &(k, ref payload, fp) in &full {
                 if materialization_pending(&tx, &k.0, &k.1)? || !still_present(&tx, k, payload)? {
+                    if k.0 == KIND_ENTRY {
+                        unpublished.push(&k.1);
+                    }
                     continue;
                 }
                 // Re-check under the writer: a sync apply may have landed in between.
@@ -1728,8 +1743,15 @@ impl Store {
         if !moves.is_empty() && snapshot.kinds.contains(KIND_ENTRY) {
             self.lock_connection()?
                 .execute(
-                    "DELETE FROM sync_moved_entries WHERE rowid IN (SELECT value FROM json_each(?1))",
-                    [serde_json::to_string(&moves).map_err(err)?],
+                    "DELETE FROM sync_moved_entries WHERE rowid IN (SELECT value FROM json_each(?1))
+                     AND playlist_id||'/'||COALESCE((SELECT m.entry_id FROM sync_entry_ids m
+                         WHERE m.playlist_id=sync_moved_entries.playlist_id
+                         AND m.occurrence_id=sync_moved_entries.occurrence_id),occurrence_id)
+                     NOT IN (SELECT value FROM json_each(?2))",
+                    params![
+                        serde_json::to_string(&moves).map_err(err)?,
+                        serde_json::to_string(&unpublished).map_err(err)?
+                    ],
                 )
                 .map_err(err)?;
         }
@@ -2232,17 +2254,10 @@ impl Store {
         let mut out = Vec::new();
         for row in rows {
             let (kind, key, hlc, payload) = row.map_err(err)?;
-            if !LIBRARY_KINDS.contains(&kind.as_str()) || kind == KIND_SETTING {
-                continue;
-            }
-            let Some((wall, _, _)) = parse_hlc(&hlc) else {
+            let payload: Value = serde_json::from_str(&payload).unwrap_or(Value::Null);
+            let Some(wall) = trashed_at(&kind, &hlc, &payload) else {
                 continue;
             };
-            let payload: Value = serde_json::from_str(&payload).unwrap_or(Value::Null);
-            // A record another recording replaced (a merge or the radio-song conversion) is not a deletion.
-            if wall < cutoff || payload.is_null() || payload["replacedBy"].is_string() {
-                continue;
-            }
             let label = ["name", "label", "title"]
                 .iter()
                 .find_map(|k| payload[k].as_str().or_else(|| payload["track"][k].as_str()))
@@ -2276,7 +2291,7 @@ impl Store {
                 return Err("That item is not in the Trash".into());
             };
             let payload: Value = serde_json::from_str(&raw).unwrap_or(Value::Null);
-            if payload.is_null() || !LIBRARY_KINDS.contains(&kind) {
+            if trashed_at(kind, &previous, &payload).is_none() {
                 return Err("That item cannot be restored".into());
             }
             // A tombstone proves absence only at collection time. Never
@@ -3269,6 +3284,40 @@ impl Store {
 
 #[cfg(test)]
 thread_local! {static PRECOLLECTIONS:std::cell::Cell<usize>=const {std::cell::Cell::new(0)};}
+
+/// When a record was trashed, if the owner may still bring it back: what the Trash
+/// lists and what it restores. A tombstone kept longer serves held removals only.
+fn trashed_at(kind: &str, hlc: &str, payload: &Value) -> Option<i64> {
+    let cutoff = chrono::Utc::now().timestamp_millis() - TRASH_DAYS * 24 * 3600 * 1000;
+    let (wall, _, _) = parse_hlc(hlc)?;
+    // A record another recording replaced (a merge or the radio-song conversion) is not a deletion.
+    (LIBRARY_KINDS.contains(&kind)
+        && kind != KIND_SETTING
+        && wall >= cutoff
+        && !payload.is_null()
+        && !payload["replacedBy"].is_string())
+    .then_some(wall)
+}
+
+/// Put one batch of lost plays back. False means the failure is worth retrying.
+fn restore_lost(
+    domain: &dyn SyncDomain,
+    lost: &mut Vec<(String, Value)>,
+    unreadable: &mut usize,
+) -> bool {
+    let result = domain.restore(lost);
+    lost.clear();
+    match result {
+        Ok(skipped) => {
+            *unreadable += skipped;
+            true
+        }
+        Err(error) => {
+            eprintln!("play history recovery will be retried: {error}");
+            false
+        }
+    }
+}
 
 /// (entry id, track id, occurrence id) of a playlist's local rows in order.
 fn local_entry_list(conn: &Connection, pid: &str) -> Result<Vec<(String, String, String)>> {
@@ -6141,6 +6190,8 @@ thread_local! {
     static AFTER_SNAPSHOT: std::cell::RefCell<Option<Box<dyn FnOnce()>>> = const { std::cell::RefCell::new(None) };
     static TRACK_READS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     static ENTITY_READS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    /// Lost plays loaded for recovery, and the most held at once.
+    static RECOVERY: std::cell::Cell<(usize, usize)> = const { std::cell::Cell::new((0, 0)) };
 }
 
 #[cfg(test)]
@@ -8753,6 +8804,31 @@ mod tests {
     }
 
     #[test]
+    fn a_move_too_large_to_publish_keeps_its_evidence() {
+        let (_dir, store) = open();
+        let pid = playlist_with(&store, &["A", "B", "C"]);
+        store.sync_collect().unwrap();
+        let marks = || -> i64 {
+            store
+                .lock_connection()
+                .unwrap()
+                .query_row("SELECT count(*) FROM sync_moved_entries", [], |row| {
+                    row.get(0)
+                })
+                .unwrap()
+        };
+        store.move_playlist_occurrence(&pid, 2, 0).unwrap();
+        let mut big = track("C");
+        big.title = "x".repeat(MAX_PAYLOAD_BYTES);
+        store.save_library_tracks(&[big]).unwrap();
+        assert!(store.sync_collect().is_err());
+        assert_eq!(marks(), 1);
+        store.save_library_tracks(&[track("C")]).unwrap();
+        store.sync_collect().unwrap();
+        assert_eq!(marks(), 0);
+    }
+
+    #[test]
     fn a_move_never_revives_a_concurrently_deleted_entry() {
         let ids = ["A", "B", "C"];
         for from in 0..3 {
@@ -8801,6 +8877,93 @@ mod tests {
         }
     }
 
+    /// A file only this device has: it keeps the song here and nothing about it syncs back.
+    fn hold_by_local_file(store: &Store) {
+        store
+            .lock_connection()
+            .unwrap()
+            .execute(
+                "INSERT INTO local_assets(id,recording_id,path,hash,payload)
+                 VALUES('held-file','fixture:held','/music/held.flac','fixture-hash','{}')",
+                [],
+            )
+            .unwrap();
+    }
+
+    fn release_local_file(store: &Store) {
+        store
+            .lock_connection()
+            .unwrap()
+            .execute("DELETE FROM local_assets WHERE id='held-file'", [])
+            .unwrap();
+    }
+
+    /// (deleted, fingerprint) of the song's record.
+    fn held_record(store: &Store) -> (bool, String) {
+        store
+            .lock_connection()
+            .unwrap()
+            .query_row(
+                "SELECT deleted<>0,fp FROM sync_records WHERE kind='saved_track' AND key='fixture:held'",
+                [],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .unwrap()
+    }
+
+    /// The removal arrived and is waiting for the last use to end.
+    fn assert_held(store: &Store) {
+        let (deleted, fp) = held_record(store);
+        assert!(deleted && fp != "compacted");
+        let waiting: bool = store
+            .lock_connection()
+            .unwrap()
+            .query_row(
+                "SELECT EXISTS(SELECT 1 FROM sync_projection
+                 WHERE kind='saved_track' AND key='fixture:held' AND fp<>'')",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert!(waiting);
+    }
+
+    #[test]
+    fn an_expired_held_removal_cannot_be_restored_but_still_applies() {
+        let (_da, a) = open();
+        let (_db, b) = open();
+        let has = |s: &Store| s.recording_is_in_library("fixture:held").unwrap();
+        a.save_library_tracks(&[track("held")]).unwrap();
+        settle(&a, &b);
+        hold_by_local_file(&b);
+        a.lock_connection()
+            .unwrap()
+            .execute(
+                "UPDATE catalog_listings SET in_library=0 WHERE id='fixture:held'",
+                [],
+            )
+            .unwrap();
+        settle(&a, &b);
+        assert!(has(&b));
+        assert_held(&b);
+        assert_eq!(b.sync_trash().unwrap().len(), 1);
+        // Age the tombstone. A new clock drops the projection, so put that back.
+        b.lock_connection()
+            .unwrap()
+            .execute_batch(&format!(
+                "CREATE TEMP TABLE held AS SELECT * FROM sync_projection;
+                 UPDATE sync_records SET hlc='{}' WHERE kind='saved_track' AND key='fixture:held';
+                 INSERT OR REPLACE INTO sync_projection SELECT * FROM held;",
+                format_hlc(1, 0, "old")
+            ))
+            .unwrap();
+        assert!(b.sync_trash().unwrap().is_empty());
+        assert!(b.sync_restore(KIND_SAVED_TRACK, "fixture:held").is_err());
+        release_local_file(&b);
+        b.sync_collect().unwrap();
+        assert!(!has(&b));
+    }
+
     #[test]
     fn a_held_removal_survives_compaction() {
         let (_da, a) = open();
@@ -8808,9 +8971,7 @@ mod tests {
         let has = |s: &Store| s.recording_is_in_library("fixture:held").unwrap();
         a.save_library_tracks(&[track("held")]).unwrap();
         settle(&a, &b);
-        let local = b.create_collection("Local").unwrap().id;
-        b.replace_playlist_entries(&local, &[track("held")])
-            .unwrap();
+        hold_by_local_file(&b);
         a.lock_connection()
             .unwrap()
             .execute(
@@ -8821,17 +8982,18 @@ mod tests {
         b.sync_peer_activate("a", "A", &all(), "initiator").unwrap();
         settle(&a, &b);
         assert!(has(&b));
+        assert_held(&b);
+        // A has acknowledged the deletion: only the hold keeps it from compaction.
         b.sync_peer_progress("a", Some(&a.sync_vv().unwrap()), 0, None)
             .unwrap();
         b.sync_compact_at(i64::MAX).unwrap();
-        b.replace_playlist_entries(&local, &[]).unwrap();
+        assert_held(&b);
+        release_local_file(&b);
         b.sync_collect().unwrap();
         assert!(!has(&b));
-        // No longer held: the next pass may compact it.
-        settle(&a, &b);
-        b.sync_peer_progress("a", Some(&a.sync_vv().unwrap()), 0, None)
-            .unwrap();
+        // No longer held: the same acknowledgement now lets it be compacted.
         assert!(b.sync_compact_at(i64::MAX).unwrap() >= 1);
+        assert_eq!(held_record(&b).1, "compacted");
     }
 
     #[test]
@@ -10468,6 +10630,64 @@ mod tests {
         let domain = Arc::new(Words(Default::default()));
         store.register_sync_domain(domain.clone()).unwrap();
         domain
+    }
+
+    #[test]
+    fn lost_plays_are_recovered_in_bounded_batches() {
+        #[derive(Default)]
+        struct Plays {
+            rows: std::sync::Mutex<BTreeMap<String, Value>>,
+            failing: std::sync::atomic::AtomicBool,
+        }
+        use std::sync::atomic::Ordering::SeqCst;
+        impl SyncDomain for Plays {
+            fn kind(&self) -> &'static str {
+                KIND_HISTORY
+            }
+            fn category(&self) -> &'static str {
+                CATEGORY_HISTORY
+            }
+            fn snapshot(&self) -> std::result::Result<Vec<(String, Value)>, String> {
+                Ok(self.rows.lock().unwrap().clone().into_iter().collect())
+            }
+            fn deletion_recorded(&self, _: &str) -> std::result::Result<Option<bool>, String> {
+                Ok(Some(false))
+            }
+            fn apply(&self, key: &str, _: bool, p: &Value) -> std::result::Result<(), String> {
+                if self.failing.load(SeqCst) {
+                    return Err("busy".into());
+                }
+                self.rows.lock().unwrap().insert(key.into(), p.clone());
+                Ok(())
+            }
+            fn restore(&self, records: &[(String, Value)]) -> std::result::Result<usize, String> {
+                for (key, payload) in records {
+                    self.apply(key, false, payload)?;
+                }
+                Ok(0)
+            }
+        }
+        let (_dir, store) = open();
+        let plays = Arc::new(Plays::default());
+        store.register_sync_domain(plays.clone()).unwrap();
+        for i in 0..250 {
+            plays
+                .rows
+                .lock()
+                .unwrap()
+                .insert(format!("play{i:03}"), json!({"playedAt":"x"}));
+        }
+        store.sync_collect().unwrap();
+        plays.rows.lock().unwrap().clear();
+        plays.failing.store(true, SeqCst);
+        RECOVERY.set((0, 0));
+        store.sync_collect().unwrap();
+        assert_eq!(RECOVERY.get(), (100, 100));
+        plays.failing.store(false, SeqCst);
+        RECOVERY.set((0, 0));
+        store.sync_collect().unwrap();
+        assert_eq!(RECOVERY.get(), (250, 100));
+        assert_eq!(plays.rows.lock().unwrap().len(), 250);
     }
 
     #[test]

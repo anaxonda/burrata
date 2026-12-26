@@ -135,6 +135,7 @@ pub fn strip_file_fields(value: &mut Value) {
 pub fn strip_host_track_state(value: &mut Value) {
     match value {
         Value::Object(object) => {
+            share_cover(object);
             object.remove("localPath");
             object.remove("accountId");
             // A local file's provider id is its path on the host.
@@ -159,6 +160,12 @@ pub fn strip_host_track_state(value: &mut Value) {
                     "assetId" | "disposition" | "dateAdded" => *field = Value::Null,
                     "favorite" if field.is_boolean() => *field = json!(false),
                     "localAvailability" if field.is_string() => *field = json!("none"),
+                    "sourceUrl" | "previewUrl" if field.is_string() => {
+                        let shared = field
+                            .as_str()
+                            .and_then(burrata_core::public_url::shareable_link);
+                        *field = json!(shared.unwrap_or_default());
+                    }
                     "title" => match field.as_str().and_then(bare_url_host) {
                         Some(host) => *field = json!(host),
                         None => strip_host_track_state(field),
@@ -169,6 +176,62 @@ pub fn strip_host_track_state(value: &mut Value) {
         }
         Value::Array(items) => items.iter_mut().for_each(strip_host_track_state),
         Value::String(text) if url_has_sign_in(text) => text.clear(),
+        _ => {}
+    }
+}
+
+/// Leave a cover in a guest's row only when a guest may be given it: the
+/// server's own cover route, inline image data or a shareable address.
+fn share_cover(object: &mut serde_json::Map<String, Value>) {
+    let Some(raw) = object.get("artworkUrl").and_then(Value::as_str) else {
+        return;
+    };
+    if raw.starts_with("/v1/assets/artwork/track?track=") || raw.starts_with("data:image/") {
+        return;
+    }
+    match burrata_core::public_url::shareable_art(raw) {
+        Some(url) => object.insert("artworkUrl".into(), json!(url)),
+        None => object.remove("artworkUrl"),
+    };
+}
+
+/// Song rows built from what the host has saved or queued give a guest no
+/// address at all: the guest plays them by id.
+pub fn blank_song_addresses(value: &mut Value) {
+    match value {
+        Value::Object(object) => {
+            for (key, field) in object.iter_mut() {
+                if matches!(key.as_str(), "sourceUrl" | "previewUrl") && field.is_string() {
+                    *field = json!("");
+                    continue;
+                }
+                if key == "provenance" {
+                    blank_private_links(field);
+                }
+                blank_song_addresses(field);
+            }
+        }
+        Value::Array(items) => items.iter_mut().for_each(blank_song_addresses),
+        _ => {}
+    }
+}
+
+/// An import keeps further addresses under names of its own: only plainly public ones stay.
+fn blank_private_links(value: &mut Value) {
+    match value {
+        Value::String(text) => {
+            let is_link = text.split_once("://").is_some_and(|(scheme, _)| {
+                matches!(
+                    scheme.trim().to_ascii_lowercase().as_str(),
+                    "http" | "https"
+                )
+            });
+            if is_link && burrata_core::public_url::shareable_link(text).is_none() {
+                text.clear();
+            }
+        }
+        Value::Array(items) => items.iter_mut().for_each(blank_private_links),
+        Value::Object(object) => object.values_mut().for_each(blank_private_links),
         _ => {}
     }
 }
@@ -439,4 +502,26 @@ fn is_private_or_signed_url(value: &str) -> bool {
                 | "pot"
         )
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_saved_song_keeps_only_public_links_in_its_provenance() {
+        let mut row = json!({"streamUrl": "https://host.example/v1/stream/a?sig=1", "provenance": {
+            "additionalSourceUrl": "https://files.example/a?key=hidden",
+            "importMetadata": {"sourceURL": " HTTPS://files.example/b?key=hidden", "note": "a://b is text"},
+            "links": ["https://files.example/c?key=hidden", "https://www.youtube.com/watch?v=abcdefghijk"]
+        }});
+        blank_song_addresses(&mut row);
+        assert!(!row.to_string().contains("hidden"), "{row}");
+        assert_eq!(row["streamUrl"], "https://host.example/v1/stream/a?sig=1");
+        assert_eq!(row["provenance"]["importMetadata"]["note"], "a://b is text");
+        assert_eq!(
+            row["provenance"]["links"][1],
+            "https://www.youtube.com/watch?v=abcdefghijk"
+        );
+    }
 }

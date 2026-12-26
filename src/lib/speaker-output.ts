@@ -1,5 +1,7 @@
 import { NativePlaybackBridge, type NativeCommand, type NativePositionEvent } from "./native-playback";
+import { QUEUE_SAVE_ERROR } from "./playback-queue";
 import type { ClientSession, PlaybackBackend, PlaybackEventName } from "./playback-backend";
+import { claimPlaybackTakeover } from "./playback-claim";
 import type { NativePlaybackSnapshot } from "./types";
 
 /** What the server says about its own speakers (`speakers_status`). */
@@ -98,6 +100,8 @@ export interface OutputControllerOptions {
   preferDaemon?: boolean;
   /** The next session save number (see `nextSessionRevision`), so a late older save cannot undo the hand-over. */
   revision?: () => number;
+  /** Told the number the server holds when it refused that one. */
+  sawRevision?: (stored: unknown) => void;
 }
 
 /**
@@ -121,6 +125,8 @@ export class OutputController implements PlaybackBackend {
   private revisionOffset = 0;
   private lastRevision = 0;
   private busy = false;
+  /** Commands given so far, to tell whether one came during a switch. */
+  private commands = 0;
   private error: string | null = null;
 
   constructor(private readonly options: OutputControllerOptions) {
@@ -190,10 +196,23 @@ export class OutputController implements PlaybackBackend {
       const wasPlaying = !local.snapshot().paused;
       const session = local.exportSession();
       if (!session.queue.length) throw new Error("Queue something to play on the server speakers first.");
+      claimPlaybackTakeover();
+      const commands = this.commands;
       await local.command({ action: "pause" });
-      const revision = this.options.revision?.();
-      await http.callTool("session_save", { deviceId, deviceName, session: revision ? { ...session, revision } : session });
-      await http.callTool("speakers_take", { deviceId, play: wasPlaying });
+      let asked = false;
+      try {
+        const revision = this.options.revision?.();
+        const saved = await http.callTool<{ stale?: boolean; revision?: number } | null>("session_save", { deviceId, deviceName, session: revision ? { ...session, revision } : session });
+        if (saved?.stale) { this.options.sawRevision?.(saved.revision); throw new Error(QUEUE_SAVE_ERROR); }
+        asked = true;
+        // Exactly this session, not one saved since. A server that does not name the number knows no such condition.
+        await http.callTool("speakers_take", { deviceId, play: wasPlaying, ...(revision && saved?.revision === revision ? { expectedRevision: revision } : {}) });
+      } catch (failure) {
+        // Nothing was handed over: go on here, unless the speakers may play after all or the user did something since.
+        const taken = asked && await http.callTool<SpeakerStatus>("speakers_status").then((status) => status.owner?.deviceId === deviceId, () => true);
+        if (wasPlaying && !taken && commands === this.commands && local.snapshot().paused) await local.command({ action: "resume" });
+        throw failure;
+      }
       await this.enterDaemon();
     });
   }
@@ -203,6 +222,7 @@ export class OutputController implements PlaybackBackend {
     if (this.target === "device" || this.busy) return;
     await this.guard(async () => {
       const { local, http, deviceId } = this.options;
+      claimPlaybackTakeover();
       const released = await http.callTool<{ session: ClientSession; wasPlaying: boolean }>("speakers_release", { deviceId });
       this.leaveDaemon();
       await local.adopt(released.session, released.wasPlaying);
@@ -267,6 +287,7 @@ export class OutputController implements PlaybackBackend {
   }
 
   command(command: NativeCommand): Promise<NativePlaybackSnapshot | void> {
+    this.commands++;
     return this.active().command(command);
   }
 

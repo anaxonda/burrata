@@ -102,15 +102,57 @@ object SafLibrary {
     return out.toString()
   }
 
+  /**
+   * What [openFd] answers when opening reports "not found", which providers also do for lost access and passing
+   * faults. Only `DocumentMissing` says the document is gone (a delete then leaves it out): access is still held
+   * and the provider, asked separately, does not have it. [present] is null when it could not say.
+   */
+  fun notFoundAnswer(permitted: Boolean, present: Boolean?, message: String?): String = when {
+    !permitted -> "ERR: AccessLost: no permission for this document"
+    present == false -> "ERR: DocumentMissing: $message"
+    else -> "ERR: Unreadable: $message"
+  }
+
+  private fun permitted(context: Context, locator: String): Boolean =
+    locator.startsWith("content://org.burrata.discovery.testdocs/") && granted(context, locator.substringBefore("/document/")) ||
+      context.applicationContext.contentResolver.persistedUriPermissions.any {
+        it.isReadPermission && locator.startsWith(it.uri.toString().trimEnd('/') + "/")
+      }
+
+  /** Whether the provider has the document; null when it does not say. */
+  private fun present(resolver: android.content.ContentResolver, uri: android.net.Uri): Boolean? {
+    val id = arrayOf(DocumentsContract.Document.COLUMN_DOCUMENT_ID)
+    try {
+      resolver.query(uri, id, null, null, null)?.use { return it.count > 0 }
+    } catch (_: Exception) {}
+    // The system's storage provider answers nothing at all for a missing file: look in its folder. Its ids are paths.
+    if (uri.authority != "com.android.externalstorage.documents") return null
+    return try {
+      val document = DocumentsContract.getDocumentId(uri)
+      val parent = document.substringBeforeLast('/', "")
+      if (parent.isEmpty()) return null
+      val tree = DocumentsContract.buildTreeDocumentUri(uri.authority, DocumentsContract.getTreeDocumentId(uri))
+      resolver.query(DocumentsContract.buildChildDocumentsUriUsingTree(tree, parent), id, null, null, null)?.use {
+        while (it.moveToNext()) if (it.getString(0) == document) return true
+        false
+      }
+    } catch (_: Exception) { null }
+  }
+
   /** Open a document for reading; returns the detached file descriptor number (the caller owns and closes it). */
   @JvmStatic
-  fun openFd(context: Context, locator: String): String = try {
-    val pfd = context.applicationContext.contentResolver.openFileDescriptor(android.net.Uri.parse(locator), "r")
-      ?: throw java.io.FileNotFoundException("no document")
-    pfd.detachFd().toString()
-  } catch (e: Exception) {
-    android.util.Log.w("BurrataSaf", "openFd failed: ${e.javaClass.simpleName}: ${e.message}")
-    "ERR: ${e.javaClass.simpleName}: ${e.message}"
+  fun openFd(context: Context, locator: String): String {
+    val resolver = context.applicationContext.contentResolver
+    val uri = android.net.Uri.parse(locator)
+    return try {
+      resolver.openFileDescriptor(uri, "r")?.detachFd()?.toString() ?: "ERR: NoDescriptor: the provider gave no file"
+    } catch (e: java.io.FileNotFoundException) {
+      android.util.Log.w("BurrataSaf", "openFd found nothing: ${e.message}")
+      notFoundAnswer(permitted(context, locator), present(resolver, uri), e.message)
+    } catch (e: Exception) {
+      android.util.Log.w("BurrataSaf", "openFd failed: ${e.javaClass.simpleName}: ${e.message}")
+      "ERR: ${e.javaClass.simpleName}: ${e.message}"
+    }
   }
 
   /**

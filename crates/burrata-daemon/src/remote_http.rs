@@ -1190,6 +1190,9 @@ async fn gated_call(
     }
     if device.is_guest() {
         strip_host_track_state(&mut result);
+        if !crate::guest_access::lists_public_rows(&call.name) {
+            burrata_service::tracks::blank_song_addresses(&mut result);
+        }
         if matches!(
             call.name.as_str(),
             "playback_state" | "get_playback_snapshot" | "queue_tracks" | "play_tracks_queued"
