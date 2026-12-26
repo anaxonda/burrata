@@ -5,6 +5,7 @@ const layers: Array<() => void> = [];
 const released = vi.fn();
 vi.mock("./back-stack", () => ({ pushLayer: (close: () => void) => { layers.push(close); return released; } }));
 import { closeOnChoice, dismissable, dismissDetails, dismissWhile, escapeLayer } from "./dismiss";
+import { closeWhenHidden, openModal, topModal } from "./modal-stack";
 
 let cleanup: (() => void) | undefined;
 beforeEach(() => { layers.length = 0; released.mockClear(); });
@@ -73,6 +74,38 @@ describe("shared dismiss behaviour", () => {
     expect(close).not.toHaveBeenCalled();
     release();
   });
+  it("keeps Escape inside the modal dialog on top when the focus is on the body", () => {
+    document.body.innerHTML = '<div id="behind"></div><dialog id="first"></dialog><dialog id="second"><div id="inside"></div></dialog>';
+    const [first, second] = [...document.querySelectorAll("dialog")];
+    const behind = vi.fn(), inside = vi.fn();
+    openModal(second!); openModal(first!);
+    const releases = [escapeLayer(() => document.querySelector("#inside"), inside), escapeLayer(() => document.querySelector("#behind"), behind)];
+    const escape = () => document.body.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }));
+    // Opened last, although it stands first in the document.
+    expect(topModal()).toBe(first);
+    expect(escape()).toBe(true); // Not handled here: the browser itself closes the dialog on top.
+    expect(inside).not.toHaveBeenCalled(); expect(behind).not.toHaveBeenCalled();
+    first!.removeAttribute("open");
+    expect(topModal()).toBe(second);
+    escape();
+    expect(inside).toHaveBeenCalledTimes(1); expect(behind).not.toHaveBeenCalled();
+    second!.remove();
+    expect(topModal()).toBeNull();
+    releases[0]!(); escape();
+    expect(behind).toHaveBeenCalledTimes(1);
+    releases[1]!();
+  });
+  it("closes a modal dialog that was on screen and got hidden with its surroundings", () => {
+    let changed = () => {};
+    vi.stubGlobal("ResizeObserver", class { constructor(run: () => void) { changed = run; } observe() {} disconnect() {} });
+    const dialog = document.createElement("dialog"); document.body.append(dialog); openModal(dialog);
+    const shown = vi.spyOn(dialog, "getClientRects").mockReturnValue([] as unknown as DOMRectList), close = vi.fn();
+    const release = closeWhenHidden(dialog, close);
+    changed(); expect(close).not.toHaveBeenCalled(); // Not on screen yet.
+    shown.mockReturnValue([{}] as unknown as DOMRectList); changed(); expect(close).not.toHaveBeenCalled();
+    shown.mockReturnValue([] as unknown as DOMRectList); changed(); expect(close).toHaveBeenCalledTimes(1);
+    release(); dialog.remove(); vi.unstubAllGlobals();
+  });
   it("closes on page scroll only when asked", () => {
     document.body.innerHTML = '<div id="menu"></div><div id="page"></div>';
     const quiet = vi.fn(), loud = vi.fn();
@@ -128,6 +161,10 @@ describe("every menu, popover and dropdown in the UI uses the shared dismiss hel
       }
     }
     expect(offenders).toEqual([]);
+  });
+  it("every modal dialog opens through openModal", () => {
+    const callers = files.filter(([, source]) => /\.showModal\(/.test(source)).map(([name]) => name);
+    expect(callers).toEqual([]);
   });
   it("modal action menus and sheets register the Back layer", () => {
     expect(files.find(([name]) => name === "ActionMenu.svelte")![1]).toContain("pushLayer");

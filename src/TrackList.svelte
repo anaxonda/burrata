@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { topModal } from "./lib/modal-stack";
   import { fitSubtitle } from "./lib/fit-subtitle";
   import { flowsInPage, getScrollTop, offsetWithin, setOffsetWithin, setScrollTop, shown, viewportHeightOf, viewportTopOf } from "./lib/page-scroll";
   import { webDevice } from "./lib/web-device.svelte";
@@ -400,7 +401,7 @@
   }
   $effect(() => {
     if (!showSelection) return;
-    const leave = (event: KeyboardEvent) => { if (event.key === "Escape" && !event.defaultPrevented) { if (controlledSelectionMode === undefined) cancelPlaylistSelection(); else onCancelSelection?.(); } };
+    const leave = (event: KeyboardEvent) => { if (event.key === "Escape" && !event.defaultPrevented && !topModal()) { if (controlledSelectionMode === undefined) cancelPlaylistSelection(); else onCancelSelection?.(); } };
     window.addEventListener("keydown", leave);
     return () => window.removeEventListener("keydown", leave);
   });

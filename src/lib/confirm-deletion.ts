@@ -1,3 +1,4 @@
+import { openModal } from "./modal-stack";
 import type { DeletionConfirmation } from "./http-transport";
 
 const humanize = (tool: string) => tool.replace(/_/g, " ");
@@ -47,7 +48,7 @@ export function confirmDeletion(request: DeletionConfirmation, doc: Document = d
     if (detail) dialog.append(extra);
     dialog.append(actions);
     doc.body.append(dialog);
-    dialog.showModal();
+    openModal(dialog);
     cancel.focus();
   });
 }

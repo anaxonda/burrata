@@ -2,6 +2,7 @@
   import { restoreFocusTo } from "./lib/restore-focus";
   import { pushLayer } from "./lib/back-stack";
   import { escapeLayer } from "./lib/dismiss";
+  import { closeWhenHidden, openModal } from "./lib/modal-stack";
   import { keepFromLabel } from "./lib/keep-from-label";
   import { onMount, type Snippet } from "svelte";
   import { positionContextMenu, type MenuAnchorRect } from "./lib/menu-geometry";
@@ -68,9 +69,11 @@
     const dismissForScroll = (event: Event) => { if (!(event.target instanceof Node) || !dialog.contains(event.target)) dismissForLayout(); };
     window.addEventListener("resize", dismissForLayout);
     window.addEventListener("scroll", dismissForScroll, true);
-    dialog.showModal();
+    openModal(dialog);
+    const releaseHidden = closeWhenHidden(dialog, dismissForLayout);
     (dialog.querySelector<HTMLElement>(".primary-action:not(:disabled)") ?? dialog.querySelector<HTMLElement>("button:not(:disabled):not(.action-menu-close), a[href]") ?? dialog.querySelector<HTMLElement>("button:not(:disabled), a[href]"))?.focus();
     return () => {
+      releaseHidden();
       window.removeEventListener("resize", dismissForLayout);
       window.removeEventListener("scroll", dismissForScroll, true);
       if (restoreFocus && trigger?.isConnected && (dialog.contains(document.activeElement) || document.activeElement === document.body || document.activeElement === trigger)) restoreFocusTo(trigger);

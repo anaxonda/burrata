@@ -2314,7 +2314,7 @@ describe("periodic playlist sync fallback wiring", () => {
 describe("directory browser navigation and playback", () => {
   it("restores distinct folder locations across Library, Back and Forward",async()=>{
     directoryBrowserPage={rootId:"folder-root",path:"/music",relativePath:"",breadcrumbs:[{name:"Music",relativePath:""}],directories:[{name:"Jazz",relativePath:"Jazz"}],files:[],total:0,offset:0,limit:200};
-    directoryBrowserNestedPage={...directoryBrowserPage,path:"/music/Jazz",relativePath:"Jazz",breadcrumbs:[{name:"Music",relativePath:""},{name:"Jazz",relativePath:"Jazz"}],directories:[]};
+    directoryBrowserNestedPage={...directoryBrowserPage,path:"/music/Jazz",relativePath:"Jazz",breadcrumbs:[{name:"Music",relativePath:""},{name:"Jazz",relativePath:"Jazz"}],directories:[],files:[{path:"/music/Jazz/song.flac",name:"song.flac",assetId:null,track:{...savedTrack,id:"folder-song"}}],total:1};
     const instance=mount(App,{target:document.body});unmountApp=()=>{void unmount(instance);};await settle();
     const root=document.querySelector<HTMLButtonElement>('[role="treeitem"][aria-label="Music"]')!;
     root.querySelector(".folder-tree-chevron")!.dispatchEvent(new MouseEvent("click",{bubbles:true}));await settle();
@@ -12755,7 +12755,7 @@ describe("native playback frontend", () => {
   it("restores directory, search, album, and artist routes while discarding a late album response after Back", async () => {
     const {providerNavigationSnapshots}=await import("./lib/provider-navigation-snapshots");providerNavigationSnapshots.clear();
     directoryBrowserPage={rootId:"folder-root",path:"/music",relativePath:"",breadcrumbs:[{name:"Music",relativePath:""}],directories:[{name:"Jazz",relativePath:"Jazz"}],files:[],total:0,offset:0,limit:200};
-    directoryBrowserNestedPage={...directoryBrowserPage,path:"/music/Jazz",relativePath:"Jazz",breadcrumbs:[{name:"Music",relativePath:""},{name:"Jazz",relativePath:"Jazz"}],directories:[]};
+    directoryBrowserNestedPage={...directoryBrowserPage,path:"/music/Jazz",relativePath:"Jazz",breadcrumbs:[{name:"Music",relativePath:""},{name:"Jazz",relativePath:"Jazz"}],directories:[],files:[{path:"/music/Jazz/song.flac",name:"song.flac",assetId:null,track:{...savedTrack,id:"folder-song"}}],total:1};
     const releaseTrack={...savedTrack,id:"mixed-history-album-track",title:"Mixed route song",durationSeconds:240};
     const lateTrack={...savedTrack,id:"mixed-history-late-track",title:"Stale late album row",durationSeconds:240};
     discoveryAlbum={release:{provider:"musicbrainz",id:"mixed-history-album"},title:"Mixed History Album",sourceUrl:"https://musicbrainz.org/release/mixed-history-album",tracks:[],credits:[{name:"Visible Artist",role:"artist",artist:{provider:"musicbrainz",id:"artist-1"},sourceUrl:"https://musicbrainz.org/artist/artist-1"}]};
@@ -15814,6 +15814,30 @@ describe("narrow phone navigation", () => {
     tab("info").click(); await settle();
     tab("info").click(); await settle();
     expect(document.querySelector('.phone-player-tabs [aria-selected="true"]')).toBeNull();
+  });
+  it("keeps every key inside a modal menu over Now Playing, also with the focus on the body", async () => {
+    nativePlaybackSnapshot = makeNativeSnapshot({ status: "paused", track: savedTrack, trackId: savedTrack.id, queue: [savedTrack], currentIndex: 0, position: 12.3, duration: 180 });
+    await mountPhone();
+    document.querySelector<HTMLButtonElement>("footer.player .now-playing-open")!.click();
+    await settle();
+    const nowPlaying = () => document.querySelector(".app-shell")!.classList.contains("phone-np");
+    await waitFor(() => expect(nowPlaying()).toBe(true));
+    document.querySelector<HTMLButtonElement>('[aria-label="More playback controls"]')!.click();
+    await settle();
+    const sheet = () => document.querySelector<HTMLDialogElement>("dialog[open]");
+    expect(sheet()).not.toBeNull();
+    (document.activeElement as HTMLElement).blur();
+    const key = async (init: KeyboardEventInit) => { const free = document.body.dispatchEvent(new KeyboardEvent("keydown", { bubbles: true, cancelable: true, ...init })); await settle(); return free; };
+    // Left to the browser, which cancels the dialog on top; Now Playing under it stays.
+    expect(await key({ key: "Escape" })).toBe(true);
+    expect(nowPlaying()).toBe(true);
+    expect(await key({ key: "ArrowLeft", altKey: true })).toBe(true);
+    expect(nowPlaying()).toBe(true);
+    sheet()!.dispatchEvent(new Event("cancel", { cancelable: true })); await settle();
+    expect(sheet()).toBeNull();
+    expect(nowPlaying()).toBe(true);
+    await key({ key: "Escape" });
+    expect(nowPlaying()).toBe(false);
   });
   it("adds a bookmark from the Now Playing more menu with an Undo toast, and shows existing marks on the bar", async () => {
     bookmarkFixtures.length = 0;
