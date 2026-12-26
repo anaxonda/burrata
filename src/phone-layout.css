@@ -1423,6 +1423,8 @@ html:has(.app-shell.phone) { -webkit-text-size-adjust: 100%; text-size-adjust: 1
 .app-shell.phone.phone-small :is(.phone-list-filter-with-actions, .list-header, .library-filter-bar, .album-filter-bar, .controls, .history-filters):has(> .mobile-list-back):has(input) .list-header-filter { height: 36px; min-height: 0; box-sizing: border-box; align-self: center; }
 .app-shell.phone.phone-small .library-browser > .list-count { padding-block: 0; margin-block: -8px; }
 .app-shell.phone.phone-small .library-composers > small { padding-inline: 8px; color: var(--muted); margin-block: -8px; }
+/* Album page: less air between header, filter and list, so the first track is on the first screen. */
+.app-shell.phone.phone-small .album-detail { gap: 4px; }
 /* Artist page: back, picture, name, Play and more in one row. */
 .app-shell.phone .artist-banner.artist-heading.one-row { gap: 8px; padding: 4px 4px 4px 0; }
 .app-shell.phone .artist-banner.one-row > .hero-back { position: static; flex: none; }
