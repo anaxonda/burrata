@@ -183,6 +183,21 @@ fn ambiguous_splits_and_single_performers_are_refused() {
     let mut own = upload(&caption(TITLE), 184.0, &[]);
     own.uploader = Some("Stan Boreson".into());
     assert_eq!(resolved(&single, &own).action, MatchAction::Accept);
+    own.source_metadata.as_mut().unwrap()["youtubeDescriptionNamesOtherPerformance"] = json!(true);
+    refused(&single, own);
+}
+
+#[test]
+fn another_rendition_is_known_without_a_roster_line() {
+    use crate::youtube_recording_metadata::description_roster_evidence as evidence;
+    for text in ["Instrumental version", "Cover", "My new remix\nEnjoy"] {
+        assert_eq!(
+            evidence(&json!({"description":text})),
+            Some((vec![], true)),
+            "{text}"
+        );
+    }
+    assert_eq!(evidence(&json!({"description":"Recorded at home"})), None);
 }
 
 #[test]

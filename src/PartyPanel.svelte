@@ -1,5 +1,6 @@
 <script lang="ts">
-  import { errorText, partyTool, skipText, type PartyHostState, type PartySettings, type PauseControl, type SkipMode } from "./lib/party";
+  import PlaylistReach from "./PlaylistReach.svelte";
+  import { errorText, partyTool, sharingText, skipText, type PartyHostState, type PartyLibraryAccess, type PartySettings, type PauseControl, type SkipMode } from "./lib/party";
 
   let { party, onchange, onclose }: { party: PartyHostState; onclose: () => void; onchange: (next: PartyHostState) => void } = $props();
   let error = $state("");
@@ -20,6 +21,24 @@
   const settings = $derived({ ...party.settings, ...patch });
   const invalid = $derived(!Number.isInteger(settings.queueLimit) || settings.queueLimit < 1 || settings.queueLimit > 50 ||
     (settings.voteThreshold != null && (!Number.isInteger(settings.voteThreshold) || settings.voteThreshold < 1 || settings.voteThreshold > 100)));
+  const access = $derived<PartyLibraryAccess>(settings.libraryAccess ?? { savedLibrary: false, jellyfin: false, subsonic: false, playlists: { mode: "none", playlists: [] } });
+  const updateAccess = (next: Partial<PartyLibraryAccess>) => (patch.libraryAccess = { ...access, ...next });
+  let playlists = $state<{ id: string; name: string }[]>([]);
+  let playlistsLoaded = $state(false);
+  $effect(() => {
+    let cancelled = false;
+    void partyTool<{ id: string; name: string; kind?: string }[]>("list_collections", {}).then((all) => {
+      if (cancelled || !Array.isArray(all)) return;
+      playlists = all.filter((c) => !c.kind || c.kind === "playlist");
+      playlistsLoaded = true;
+    }).catch(() => {});
+    return () => { cancelled = true; };
+  });
+  /** Unsaved changes are summarised from the choice; saved ones by what the server counted. */
+  const summary = $derived(patch.libraryAccess ? sharingText({
+    savedMusic: access.savedLibrary,
+    playlists: access.playlists.mode === "all" ? "all" : access.playlists.mode === "selected" ? access.playlists.playlists.filter((id) => !playlistsLoaded || playlists.some((p) => p.id === id)).length : 0,
+  }) : sharingText(settings.sharing));
   async function save() {
     if (saving || invalid) return;
     error = "";
@@ -37,9 +56,10 @@
   <p class="party-hint">Guests see what’s playing, search online and add songs. To let guests start a Party, use Guest permissions.</p>
   <fieldset disabled={saving}>
     <details class="permission-group">
-      <summary><span>Search<small>{settings.shareLibrary ? "Online and your library" : "Online only"}</small></span></summary>
-      <label>Share my library with guests<input type="checkbox" role="switch" data-testid="party-share-library" checked={settings.shareLibrary} onchange={(e) => (patch.shareLibrary = e.currentTarget.checked)} /></label>
-      <p class="party-hint">Off: guests search online catalogs only. On: they can also browse and add from your library.</p>
+      <summary><span>Search<small>{summary}</small></span></summary>
+      <label><span>Saved music</span><input type="checkbox" role="switch" data-testid="party-saved-music" checked={access.savedLibrary} onchange={(e) => updateAccess({ savedLibrary: e.currentTarget.checked })} /></label>
+      <PlaylistReach label="Share playlists" scope={access.playlists} {playlists} loaded={playlistsLoaded} onUpdate={(scope) => updateAccess({ playlists: scope })} />
+      <p class="party-hint">Guests always search online catalogs. They can also find and add what you share here.</p>
     </details>
     <details class="permission-group">
       <summary><span>Pause and resume<small>{settings.pauseControl === "everyone" ? "Everyone" : "Host only"}</small></span></summary>

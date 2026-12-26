@@ -335,6 +335,7 @@ enum RestoreRootIdentity {
 struct ManagedPreparedBackup {
     prepared: backup_state::PreparedBackup,
     source_library_snapshot: PathBuf,
+    source_history_snapshot: PathBuf,
     _stage: ProfileStage,
 }
 
@@ -575,6 +576,7 @@ impl BackupManager {
         Ok(ManagedPreparedBackup {
             prepared,
             source_library_snapshot: library,
+            source_history_snapshot: history,
             _stage: stage,
         })
     }
@@ -3549,13 +3551,12 @@ impl BackupManager {
             None,
         );
         if request.mode == RestoreMode::Merge {
-            fs::copy(&current.library_sqlite, stage_dir.join("burrata.sqlite"))
-                .map_err(|e| e.to_string())?;
-            fs::copy(
-                &current.history_sqlite,
-                stage_dir.join("playback-history.sqlite"),
-            )
-            .map_err(|e| e.to_string())?;
+            // Not the archive projection: that one leaves out what belongs to this device.
+            backup_state::prepare_merge_base(
+                &current.source_library_snapshot,
+                &current.source_history_snapshot,
+                &stage_dir,
+            )?;
         }
         let mut media_progress = |completed: usize, total: usize| {
             self.update(
@@ -3962,6 +3963,10 @@ fn sanitize_current_automation_permissions(value: &serde_json::Value) -> Option<
         "manage": object.get("manage")?.as_bool()?
     }))
 }
+
+#[cfg(test)]
+#[path = "backup_profile_tests.rs"]
+mod profile_tests;
 
 #[cfg(test)]
 mod tests {

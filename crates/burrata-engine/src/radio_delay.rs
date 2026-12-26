@@ -1,5 +1,6 @@
 //! Per-output radio FIFO. Only the decoder and analysis worker touch the ring.
 //! The mixer consumes ordinary blocks and advances its existing sample counter.
+use crate::live_beats::LiveBeats;
 use std::{
     collections::VecDeque,
     sync::{
@@ -10,17 +11,59 @@ use std::{
 };
 
 #[derive(Default)]
-pub(crate) struct Slots(Mutex<(u64, u8, Option<Arc<Delay>>)>);
+struct Slot {
+    generation: u64,
+    seconds: u8,
+    /// A station, whatever its delay.
+    live: bool,
+    delay: Option<Arc<Delay>>,
+}
+
+#[derive(Default)]
+pub(crate) struct Slots(Mutex<Slot>, Mutex<(u64, Arc<LiveBeats>)>);
 
 impl Slots {
-    pub fn configure(&self, generation: u64, seconds: u8) {
-        *self.0.lock().unwrap() = (generation, seconds, None);
+    pub fn configure(&self, generation: u64, seconds: u8, live: bool) {
+        // Whoever analysed the sound before this has nothing left to do.
+        *self.1.lock().unwrap() = Default::default();
+        *self.0.lock().unwrap() = Slot {
+            generation,
+            seconds,
+            live,
+            delay: None,
+        };
+    }
+
+    /// Beat analysis of a stream that plays without a delay.
+    pub fn live_beats(&self, generation: u64) -> Arc<LiveBeats> {
+        let mut beats = self.1.lock().unwrap();
+        if beats.0 != generation {
+            *beats = (generation, Default::default());
+        }
+        beats.1.clone()
+    }
+
+    /// A station that plays as it comes in.
+    pub fn undelayed_station(&self, generation: u64) -> bool {
+        let slot = self.0.lock().unwrap();
+        slot.generation == generation && slot.live && slot.seconds == 0
+    }
+
+    /// Where a new connection to the same source starts decoding. A live one
+    /// has no past to seek to, so it starts at its head.
+    pub fn reconnect_position(&self, generation: u64, heard: f64) -> f64 {
+        let slot = self.0.lock().unwrap();
+        if slot.generation == generation && slot.live {
+            0.
+        } else {
+            heard
+        }
     }
 
     pub fn seconds(&self, generation: u64) -> u8 {
         let slot = self.0.lock().unwrap();
-        if slot.0 == generation {
-            slot.1
+        if slot.generation == generation {
+            slot.seconds
         } else {
             0
         }
@@ -35,13 +78,13 @@ impl Slots {
         played: Arc<AtomicU64>,
     ) -> Option<Arc<Delay>> {
         let mut slot = self.0.lock().unwrap();
-        if generation != slot.0 || !matches!(slot.1, 5 | 10) {
+        if generation != slot.generation || !matches!(slot.seconds, 5 | 10) {
             return None;
         }
         let stride = rate as usize * channels as usize;
         let reserve = (rate as usize * 3 / 2 * channels as usize)
             .min(RESERVE_BLOCKS * BLOCK / channels.max(1) as usize * channels as usize);
-        let target = stride.checked_mul(slot.1 as usize)?;
+        let target = stride.checked_mul(slot.seconds as usize)?;
         // Up to 40 MiB of interleaved PCM per active output, including history
         // and space for the output queue and the decoder's next block.
         if stride == 0 || target + QUEUED_BLOCKS * BLOCK > MAX_SAMPLES {
@@ -65,13 +108,13 @@ impl Slots {
             change: Default::default(),
             model: Default::default(),
         });
-        slot.2 = Some(delay.clone());
+        slot.delay = Some(delay.clone());
         Some(delay)
     }
 
     pub fn get(&self, generation: u64) -> Option<Arc<Delay>> {
         let slot = self.0.lock().unwrap();
-        slot.2.clone().filter(|_| slot.0 == generation)
+        slot.delay.clone().filter(|_| slot.generation == generation)
     }
 }
 
@@ -191,6 +234,9 @@ pub(crate) struct Change {
     serial: u64,
 }
 impl Change {
+    pub fn serial(&self) -> u64 {
+        self.serial
+    }
     pub fn observe(&mut self, now: f64, bpm: f64, strong: bool) -> u64 {
         if !strong {
             self.candidate = None;
@@ -269,7 +315,7 @@ mod radio_delay_tests {
         for seconds in [5, 10] {
             for block in [2, 100] {
                 let slots = Slots::default();
-                slots.configure(1, seconds);
+                slots.configure(1, seconds, true);
                 let played = Arc::new(AtomicU64::new(0));
                 let d = slots.start(1, 10, 2, 7.5, played.clone()).unwrap();
                 // The delay plus the 1.5 s reserve, which is released with it.
@@ -315,7 +361,7 @@ mod radio_delay_tests {
     fn simulated_station(delay: u8, burst: usize) -> (f64, f64) {
         const RATE: usize = 8000;
         let slots = Slots::default();
-        slots.configure(1, delay);
+        slots.configure(1, delay, true);
         let played = Arc::new(AtomicU64::new(0));
         let d = slots.start(1, RATE as u32, 2, 0., played.clone()).unwrap();
         let tenth = RATE / 10 * 2;
@@ -355,13 +401,27 @@ mod radio_delay_tests {
     }
 
     #[test]
+    fn a_station_reconnects_at_its_head_whatever_the_delay() {
+        let slots = Slots::default();
+        for seconds in [0, 5, 10] {
+            slots.configure(7, seconds, true);
+            assert_eq!(slots.reconnect_position(7, 340.), 0., "{seconds} s delay");
+        }
+        // A song goes on where it was, also when a seek or a preloaded song
+        // moved on from the generation that was loaded.
+        assert_eq!(slots.reconnect_position(8, 340.), 340.);
+        slots.configure(9, 0, false);
+        assert_eq!(slots.reconnect_position(9, 340.), 340.);
+    }
+
+    #[test]
     fn switch_while_filling_and_reopen_isolate_producers() {
         let slots = Slots::default();
-        slots.configure(1, 5);
+        slots.configure(1, 5, true);
         let open = |g| slots.start(g, 100, 1, 0., Default::default()).unwrap();
         let old = open(1);
         assert!(old.push(vec![1.; 400]).is_none());
-        slots.configure(2, 10);
+        slots.configure(2, 10, true);
         assert!(slots.get(1).is_none());
         let second = open(2);
         old.push(vec![1.; 200]);
@@ -378,7 +438,7 @@ mod radio_delay_tests {
     #[test]
     fn reserve_reaches_the_queue_in_blocks_and_the_end_is_played_out() {
         let slots = Slots::default();
-        slots.configure(1, 5);
+        slots.configure(1, 5, true);
         let (tx, rx) = sync_channel(burrata_core::playback_policy::PCM_BLOCK_CAPACITY);
         let sender = Sender(tx, slots.start(1, 8000, 2, 0., Default::default()));
         let total = 16000 * 7;
@@ -406,7 +466,7 @@ mod radio_delay_tests {
     #[test]
     fn off_is_passthrough() {
         let slots = Slots::default();
-        slots.configure(3, 0);
+        slots.configure(3, 0, true);
         let (tx, rx) = sync_channel(1);
         let sender = Sender(tx, slots.start(3, 48000, 2, 0., Default::default()));
         sender.send(vec![1., -1.]).unwrap();
@@ -416,7 +476,7 @@ mod radio_delay_tests {
     #[test]
     fn bounded_history_survives_wrap() {
         let slots = Slots::default();
-        slots.configure(5, 5);
+        slots.configure(5, 5, true);
         let played = Arc::new(AtomicU64::default());
         let delay = slots.start(5, 1000, 1, 0., played.clone()).unwrap();
         for i in 0..100 {

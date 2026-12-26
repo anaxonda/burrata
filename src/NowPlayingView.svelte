@@ -31,13 +31,14 @@
   import { fullscreenArtworkUpgradeCandidates, verifiedReleaseCoverUrls } from "./lib/fullscreen-artwork";
   import type { ArtistProfile, ArtistRef } from "./lib/artist-types";
   import { recordPlayState, driftSeconds, type BackgroundMovement } from "./lib/np-appearance";
-  import { beatSource, effectiveStrength, liveBeatFrom, PositionClock, resolveBeatModel } from "./lib/beat-source";
+  import { BeatHandover } from "./lib/beat-handover";
+  import { effectiveStrength, liveBeatFrom, PositionClock, resolveBeatModel } from "./lib/beat-source";
   import { LivePhaseClock } from "./lib/tempo-lock";
   import { correctSpin, spinTarget, stepsPerTurn, SPIN_UPDATE_MS, type SpinLock, type SpinState } from "./lib/spin-lock";
   import { touchGestures, type TouchGestureOptions } from "./lib/touch-gestures";
   import { artworkGesturePrefs, type SideTapAction } from "./lib/artwork-gesture-prefs.svelte";
   import { createArtworkDoubleTap, type ArtworkTransport, type SkipHint } from "./lib/artwork-double-tap";
-  let { sample, onOpenDisplay, ambientBackground = true, artworkStyle = "square", playing = false, spinSeconds = 1.8, spinLock = null, backgroundMovement = "drift", sideBySide = false, onNoLyrics, outputDelayMs = 0, playbackIdentity = "", beat = null, recordLabel = "none", onChooseSource, artworkGestures, artworkTransport, notesPlaylistId = null, notesPosition = null, notesOccurrenceId = null, musicVideoVersion, fallbackArtworkUrl = null, showFullArtwork = false, stationLogo = false, onShowFullArtworkChange, track, setTrack = track, artworkTrack = setTrack, lyricsTrack = track, contextLookupConfigured = false, contextLookupRevision = 0, absolutePosition = 0, loadLyrics, findLyrics, chooseLyrics, saveLyrics, exportLyrics, translationLanguage, changeTranslationLanguage, syncLyrics, syncScope, translationEnabled = false, translationCredentialPresent = false, translateLyrics, onSeek, nextTrack = null, title, displayArtist, titleMode = "full", onTitleModeChange, artworkUrl, sourceArtworkUrl, detectedArtworkUrl = null, artworkMode = "set", onArtworkModeChange, bottom = 100, context = "Now playing", loadArtist, loadRecording, onRecordingRelease, onClose, onArtist, onArtistRef, onArtistName, onAlbum, onQueue, panelOpen = false, immersive = false, onToggleImmersive, onArtworkTap, artworkClickTaps = false, onFavorite, embedded = false, details = true, extra, doubleTapSides }: {
+  let { sample, onOpenDisplay, ambientBackground = true, artworkStyle = "square", playing = false, spinSeconds = 1.8, spinLock = null, backgroundMovement = "drift", sideBySide = false, onNoLyrics, outputDelayMs = 0, playbackIdentity = "", beat = null, recordLabel = "none", onChooseSource, artworkGestures, artworkTransport, notesPlaylistId = null, notesPosition = null, notesOccurrenceId = null, musicVideoVersion, fallbackArtworkUrl = null, showFullArtwork = false, stationLogo = false, onShowFullArtworkChange, track, setTrack = track, artworkTrack = setTrack, lyricsTrack = track, contextLookupConfigured = false, contextLookupRevision = 0, absolutePosition = 0, loadLyrics, findLyrics, chooseLyrics, saveLyrics, exportLyrics, translationLanguage, changeTranslationLanguage, syncLyrics, syncScope, translationEnabled = false, translationCredentialPresent = false, translateLyrics, onSeek, nextTrack = null, title, displayArtist, titleMode = "full", onTitleModeChange, artworkUrl, sourceArtworkUrl, detectedArtworkUrl = null, artworkMode = "set", onArtworkModeChange, bottom = 100, loadArtist, loadRecording, onRecordingRelease, onClose, onArtist, onArtistRef, onArtistName, onAlbum, onQueue, panelOpen = false, immersive = false, onToggleImmersive, onArtworkTap, artworkClickTaps = false, onFavorite, embedded = false, details = true, extra, doubleTapSides }: {
     musicVideoVersion?: string;
     /** Blurred cover behind the whole view (false: plain colour). */ ambientBackground?: boolean;
     /** The artwork is a radio station logo (shown on a backdrop sized by its shape). */ stationLogo?: boolean;
@@ -50,7 +51,7 @@
     onNoLyrics?: (none: boolean) => void; recordLabel?: "none" | "cover"; artworkStyle?: "square" | "record"; playing?: boolean; /** Seconds per turn of the record. */ spinSeconds?: number; /** The record also follows the beat position. */ spinLock?: SpinLock | null; backgroundMovement?: BackgroundMovement; /** Artwork left, lyrics right (desktop, wide windows only: the CSS media query gates it). */ sideBySide?: boolean;
     fallbackArtworkUrl?: string | null;
     /** Opens the Display menu (presets, background, cover, beat, layout); desktop corner button, phones use the ⋯ menu. */ onOpenDisplay?: (anchor: DOMRect) => void;
-    track: Track; setTrack?: Track; artworkTrack?: Track; contextLookupConfigured?: boolean; contextLookupRevision?: number; nextTrack?: Track | null; title: string; artworkUrl?: string | null; sourceArtworkUrl?: string | null; bottom?: number; context?: string;
+    track: Track; setTrack?: Track; artworkTrack?: Track; contextLookupConfigured?: boolean; contextLookupRevision?: number; nextTrack?: Track | null; title: string; artworkUrl?: string | null; sourceArtworkUrl?: string | null; bottom?: number;
     showFullArtwork?: boolean; onShowFullArtworkChange?: (show: boolean) => void;
     displayArtist?: string; titleMode?: PlaybackTitleMode; onTitleModeChange?: (mode: PlaybackTitleMode) => void;
     detectedArtworkUrl?: string | null; artworkMode?: PlaybackArtworkMode; onArtworkModeChange?: (mode: PlaybackArtworkMode) => void;
@@ -199,6 +200,7 @@
   // The record follows the beat position: the same beat source, clock and latency as the ring and pulse (see lib/spin-lock.ts).
   const liveOwner = $derived(JSON.stringify([beatTrack.id, beat?.live?.generation, beat?.live?.seekSerial]));
   const phaseClock = $derived.by(() => { void liveOwner; return new LivePhaseClock(); });
+  const beatHandover = new BeatHandover();
   const spinModel = $derived(spinLock && beat && artworkStyle === "record" ? resolveBeatModel({ provenance: beatTrack.provenance, live: liveBeatFrom(beat.live, beat.liveAtMs, 4, true) }) : null);
   const spinClock = new PositionClock();
   $effect(() => { spinClock.update(absolutePosition, sample?.at ?? performance.now(), playing, sample, playbackIdentity); });
@@ -222,7 +224,7 @@
       const driven = beat.pulse !== "off" || beat.ring !== "off";
       const shared = phaseClock;
       const reader = { at: (songMs: number, anchorMs: number, bpm: number) => (driven ? shared.peek(songMs) : null) ?? shared.at(songMs, anchorMs, bpm) } as LivePhaseClock;
-      const src = beatSource(model, { positionSec: spinClock.at(now), nowMs: now }, beat.latencyMs, reader);
+      const src = beatHandover.at(model, beatTrack.id, { positionSec: spinClock.at(now), nowMs: now }, beat.latencyMs, reader);
       // No usable beat: keep turning evenly at the last speed.
       if (effectiveStrength("strong", src.confidence) === "off") { if (lockedKey === spinKey) setRate(lockedRate); return; }
       const target = spinTarget(spinLock, src);
@@ -310,13 +312,12 @@
       {#if artworkStyle === "record" && recordLabel === "cover" && backdropUrl}<i class="record-label" style:background-image={`url("${backdropUrl}")`} aria-hidden="true"></i>{/if}
     </div>
     {#if artworkStyle === "record"}<div class="record-sheen" aria-hidden="true"></div>{/if}
-    <div class="np-overlay-slot" data-np-overlay>{#if beat && (beat.pulse !== "off" || beat.ring !== "off")}<BeatViews {sample} {playbackIdentity} {phaseClock} track={beatTrack} positionSec={absolutePosition} {playing} pulse={beat.pulse} ring={beat.ring} latencyMs={beat.latencyMs} live={beat.live} liveAtMs={beat.liveAtMs} coverUrl={backdropUrl} circular={artworkStyle === "record"} reducedMotion={reducedMotion} {pageHidden} />{/if}</div>
+    <div class="np-overlay-slot" data-np-overlay>{#if beat && (beat.pulse !== "off" || beat.ring !== "off")}<BeatViews {sample} {playbackIdentity} {phaseClock} handover={beatHandover} track={beatTrack} positionSec={absolutePosition} {playing} pulse={beat.pulse} ring={beat.ring} latencyMs={beat.latencyMs} live={beat.live} liveAtMs={beat.liveAtMs} coverUrl={backdropUrl} circular={artworkStyle === "record"} reducedMotion={reducedMotion} {pageHidden} />{/if}</div>
     {#if skipHint}<div class="skip-hint {skipHint.side}" class:still={reducedMotion} role="status">{skipHint.text}</div>{/if}
   </div>
   <div class="content">
-    {#if context !== "Now playing" && !immersive || onTitleModeChange || (detectedArtworkUrl && onArtworkModeChange)}
+    {#if onTitleModeChange || (detectedArtworkUrl && onArtworkModeChange)}
       <header>
-        {#if context !== "Now playing" && !immersive}<div><small>PLAYING FROM</small><strong>{context}</strong></div>{/if}
         {#if onTitleModeChange || (detectedArtworkUrl && onArtworkModeChange)}
           <details use:dismissDetails class="artwork-menu" bind:this={artworkMenu}>
             <summary class="dropdown-trigger" aria-label="Fullscreen display options" title="Title and artwork display"><MenuIcon name="more" /></summary>
@@ -544,8 +545,6 @@
     padding: 0;
     gap: 16px;
   }
-  header div { display: grid; gap: 5px; min-width: 0; overflow-wrap: anywhere; }
-  header small { font-size: 10px; letter-spacing: .14em; }
   .recording{width:100%;box-sizing:border-box;align-self:stretch;max-width:650px;margin:16px auto 0;position:relative;padding-right:55px}.recording h1{font-size:clamp(22px,3vw,36px);margin:0 0 10px;overflow-wrap:anywhere}.artist-link,.album-link{display:block;max-width:100%;text-align:left;white-space:normal;overflow-wrap:anywhere}.artist-link,.artist-caption{font-size:18px}.artist-caption{margin:0}.album-link,.album-caption{font-size:14px;color:var(--muted);margin:8px 0 0}.favorite{position:absolute;right:0;top:8px;background:transparent;border:0;color:var(--accent);font-size:30px}.cards{align-items:start;display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:18px;margin-top:24px}.right-cards{display:grid;grid-template-columns:minmax(0,1fr);align-content:start;gap:18px}article{background:var(--surface);border-radius:18px;padding:28px;min-width:0}.lyrics-card{grid-column:1/-1}h2{font-size:24px;margin:0 0 22px}p{line-height:1.6;color:var(--muted);overflow-wrap:anywhere}.credit-name{color:var(--text);margin:18px 0 2px}small{color:var(--muted)}.subtle{background:transparent;border:0;color:var(--muted);padding:0;font-size:13px;cursor:pointer}.card-heading{display:flex;flex-wrap:wrap;align-items:baseline;justify-content:space-between;gap:16px}.next-track{display:flex;align-items:center;gap:16px}.next-art{width:64px;height:64px;flex-shrink:0;border-radius:5px;overflow:hidden}.next-track strong{overflow-wrap:anywhere}.next-track p{margin:5px 0 0}button:hover:not(:disabled){text-decoration:underline}button:focus-visible{outline:2px solid var(--accent);outline-offset:5px}@media(max-width: PHONE_MAX_WIDTH){.content{width:calc(100% - 36px)}}@media(max-height:600px){.recording{margin-top:12px}.recording h1{font-size:18px;line-height:1.15;margin-bottom:6px}.artist-link,.artist-caption{font-size:15px}.album-link,.album-caption{font-size:12px;margin-top:5px}}
   @container (max-width: 630px) {
     .cards { grid-template-columns: minmax(0, 1fr); }

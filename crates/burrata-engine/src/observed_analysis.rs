@@ -998,7 +998,7 @@ mod tests {
         let mut record = session_only_fixture_record();
         assert_eq!(record.analyzer_version, ANALYZER_VERSION);
         record.validate().unwrap();
-        for old in ["", "-percussion-v1"] {
+        for old in ["", "-percussion-v1", "-percussion-v1-all-frames"] {
             record.analyzer_version =
                 format!("burrata-whole-track-analysis-v1-bpm-v4-keyfinder-2.2.8{old}");
             assert!(record.validate().is_err());

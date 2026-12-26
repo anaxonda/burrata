@@ -380,6 +380,32 @@ describe("Devices and Sharing", () => {
     expect(calls.find((c) => c.command === "revoke_paired_device")!.args).toEqual({ deviceId: "2" });
   });
 
+  it("explains a changed identity and replaces it only through its own button", async () => {
+    const waiting = { peerId: "d1", name: "Phone", categories: ["library"] };
+    let changed = true;
+    standard({
+      get_device_sync_status: () => ({ peers: [],
+        incoming: [{ ...waiting, accepted: false, identityChanged: changed }],
+        outgoing: [{ ...waiting, peerId: "d2", name: "Server", identityChanged: changed }] }),
+      start_device_sync: () => ({}),
+    });
+    const target = render();
+    await settle();
+    expect(target.querySelectorAll("[data-testid=identity-changed]").length).toBe(2);
+    const button = (label: string) => [...target.querySelectorAll("button")].find((b) => b.textContent === label)!;
+    expect(button("Accept")).toBeUndefined();
+    changed = false;
+    click(button("Replace and accept"));
+    await settle();
+    expect(calls.find((c) => c.command === "start_device_sync")!.args).toEqual({ action: "accept", peer: "d1", replaceIdentity: true });
+    // An ordinary request looks and works as before.
+    expect(target.querySelector("[data-testid=identity-changed]")).toBeNull();
+    calls.length = 0;
+    click(button("Accept"));
+    await settle();
+    expect(calls.find((c) => c.command === "start_device_sync")!.args).toEqual({ action: "accept", peer: "d1" });
+  });
+
   it("Add a device turns sharing on first (after the one-time question), then shows the QR and the number together", async () => {
     let on = false;
     handlers = {

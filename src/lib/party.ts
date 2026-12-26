@@ -41,6 +41,27 @@ export type PauseControl = "host" | "everyone";
 /** Where the party's queue starts: keep what is queued now or begin empty. */
 export type PartyStartWith = "currentQueue" | "empty";
 
+export interface PartyLibraryAccess {
+  savedLibrary: boolean;
+  jellyfin: boolean;
+  subsonic: boolean;
+  playlists: { mode: "none" | "selected" | "all"; playlists: string[] };
+}
+
+/** What a party really shares, counted by the server (deleted and private playlists are not counted). */
+export interface PartySharing {
+  savedMusic: boolean;
+  playlists: number | "all";
+}
+
+export function sharingText(sharing: PartySharing | undefined): string {
+  const { savedMusic = false, playlists = 0 } = sharing ?? {};
+  if (savedMusic && playlists === "all") return "Online search and your library";
+  const list = playlists === "all" ? "all playlists" : playlists ? `${playlists} playlist${playlists === 1 ? "" : "s"}` : "";
+  if (savedMusic) return list ? `Online search, saved music and ${list}` : "Online search and saved music";
+  return list ? `Online search and ${list}` : "Online search only";
+}
+
 export interface PartySettings {
   allowPlayNext: boolean;
   skipMode: SkipMode;
@@ -49,12 +70,15 @@ export interface PartySettings {
   rateLimitSeconds: number;
   explicitFilter: boolean;
   autoStart: boolean;
-  /** Guests may browse the host library; off means guests search online only (the server enforces it). */
+  /** Whether guests reach any of the host's library; off means online search only (the server enforces it). */
   shareLibrary: boolean;
+  /** What of the library the host chose to share. */
+  libraryAccess?: PartyLibraryAccess;
   /** Who may pause and resume playback: the host only (default) or every guest. */
   pauseControl?: PauseControl;
   /** The name the host gave the party; empty means the server shows "<machine>'s party". */
   hostName?: string;
+  sharing?: PartySharing;
 }
 
 export interface PartySkip {
@@ -76,7 +100,7 @@ export interface PartyYou {
 /** `get_party_state`: what a guest sees. */
 export interface PartyGuestState {
   active: boolean;
-  settings?: { allowPlayNext: boolean; skipMode: SkipMode; voteThreshold: number; queueLimit: number; rateLimitSeconds: number; explicitFilter: boolean; shareLibrary?: boolean; pauseControl?: PauseControl; hostName?: string };
+  settings?: { allowPlayNext: boolean; skipMode: SkipMode; voteThreshold: number; queueLimit: number; rateLimitSeconds: number; explicitFilter: boolean; shareLibrary?: boolean; sharing?: PartySharing; pauseControl?: PauseControl; hostName?: string };
   guests?: number;
   connected?: number;
   status?: string;

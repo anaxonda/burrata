@@ -14,6 +14,7 @@
 //!   app or daemon restarts, and leftover party guest tokens are revoked then.
 //! - Attribution is kept per queue occurrence id and returned with the queue
 //!   by `get_party`, `get_party_state` and the playback state tools.
+use crate::guest_access::{GuestLibraryAccess, PlaylistAccess, Reach};
 use crate::{
     embedded::qr_svg,
     tokens::{Device, TokenStore, PARTY_GUEST_PREFIX},
@@ -21,6 +22,7 @@ use crate::{
 };
 use burrata_core::models::Track;
 use burrata_service::{CommandError, ErrorCode, ServiceCtx};
+use burrata_store::storage::Store;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
 use std::{
@@ -177,7 +179,7 @@ pub fn check_guest_track_search(arguments: &Value) -> Result<(), CommandError> {
 /// [`check_library_access`]).
 pub fn party_guest_allows(spec: &burrata_service::CommandSpec) -> bool {
     PARTY_GUEST_TOOLS.contains(&spec.name.as_str())
-        || (is_library_read_tool(&spec.name) && crate::remote::guest_allows(spec))
+        || (PARTY_LIBRARY_TOOLS.contains(&spec.name.as_str()) && crate::remote::guest_allows(spec))
 }
 
 /// Read tools that expose the host's own library (tracks, albums, artists in
@@ -213,6 +215,23 @@ pub const LIBRARY_READ_TOOLS: &[&str] = &[
     "ui_list_tracks_page",
 ];
 
+/// The library reads a party guest may make while the host shares something. Each one runs as a
+/// listening guest's would, under [`crate::guest_access::GuestPermissions::party_preset`]; the rest
+/// of [`LIBRARY_READ_TOOLS`] (counts, stats, history, deleted and file views) is never a party's.
+pub const PARTY_LIBRARY_TOOLS: &[&str] = &[
+    "get_library_entity",
+    "get_playlist",
+    "get_playlist_artwork",
+    "get_track",
+    "get_tracks",
+    "list_collections",
+    "list_library_entity_tracks",
+    "list_playlists",
+    "list_tracks_page",
+    "ui_list_library_entities",
+    "ui_list_tracks_page",
+];
+
 /// Whether `tool` reads the host's library (see [`LIBRARY_READ_TOOLS`]).
 pub fn is_library_read_tool(name: &str) -> bool {
     LIBRARY_READ_TOOLS.contains(&name)
@@ -220,12 +239,74 @@ pub fn is_library_read_tool(name: &str) -> bool {
 
 /// The server-side library restriction: a party guest is refused a library
 /// read tool unless the host shares the library. Other callers are unaffected.
-/// Whether the party opens the host's whole library to guests. The party is a preset of the guest
-/// permission records (`GuestPermissions::party_preset`); this reads its library switch.
+/// Whether the party shares any of the host's library.
 pub fn library_shared(settings: &PartySettings) -> bool {
-    crate::guest_access::GuestPermissions::party_preset(settings.share_library)
-        .library
-        .covers("")
+    let access = &settings.library_access;
+    access.saved_library
+        || match access.playlists.mode {
+            Reach::None => false,
+            Reach::Selected => !access.playlists.playlists.is_empty(),
+            Reach::All => true,
+        }
+}
+
+/// The playlists a party shares: the one place that decides it. "All" is every ordinary
+/// playlist, never a deleted, system, history or browser-imported one.
+pub fn party_shared_playlists(store: &Store, settings: &PartySettings) -> Vec<String> {
+    let playlists = &settings.library_access.playlists;
+    let chosen = match playlists.mode {
+        Reach::None => return Vec::new(),
+        Reach::Selected => Some(playlists.playlists.as_slice()),
+        Reach::All => None,
+    };
+    crate::off_worker(|| store.shared_playlist_ids(chosen)).unwrap_or_default()
+}
+
+/// Whether the party shares this exact listing: saved music, or in a shared playlist.
+pub fn party_shares(ctx: &ServiceCtx, settings: &PartySettings, id: &str) -> bool {
+    let access = &settings.library_access;
+    let chosen = match access.playlists.mode {
+        Reach::Selected => Some(access.playlists.playlists.as_slice()),
+        _ => None,
+    };
+    crate::off_worker(|| {
+        (access.saved_library && matches!(ctx.store.get_library_track(id), Ok(Some(_))))
+            || (access.playlists.mode != Reach::None
+                && ctx
+                    .store
+                    .track_in_shared_playlists(id, chosen)
+                    .unwrap_or(false))
+    })
+}
+
+/// What the party shares, counted, for the texts both screens show.
+fn sharing(ctx: &ServiceCtx, settings: &PartySettings) -> Value {
+    let playlists = match settings.library_access.playlists.mode {
+        Reach::All => json!("all"),
+        _ => json!(party_shared_playlists(&ctx.store, settings).len()),
+    };
+    json!({"savedMusic": settings.library_access.saved_library, "playlists": playlists})
+}
+
+/// The settings as the host's screens read them.
+fn settings_view(ctx: &ServiceCtx, settings: &PartySettings) -> Value {
+    let mut view = json!(settings);
+    view["shareLibrary"] = json!(library_shared(settings));
+    view["sharing"] = sharing(ctx, settings);
+    view
+}
+
+/// The stored or older `shareLibrary` switch: saved music, and playlists still to be chosen.
+/// It never means every playlist.
+fn old_share_library(on: bool) -> GuestLibraryAccess {
+    GuestLibraryAccess {
+        saved_library: on,
+        playlists: PlaylistAccess {
+            mode: if on { Reach::Selected } else { Reach::None },
+            playlists: Vec::new(),
+        },
+        ..Default::default()
+    }
 }
 
 pub fn check_library_access(
@@ -246,11 +327,10 @@ pub fn check_library_access(
 /// track in the party queue, or any track while the host shares the library.
 /// Everything else in the host's library stays unreachable by id.
 pub fn guest_may_stream(ctx: &ServiceCtx, track_id: &str) -> bool {
-    library_shared(&current_settings(ctx))
-        || ctx
-            .playback
-            .as_ref()
-            .is_some_and(|playback| playback.queue_contains_track(track_id))
+    ctx.playback
+        .as_ref()
+        .is_some_and(|playback| playback.queue_contains_track(track_id))
+        || party_shares(ctx, &current_settings(ctx), track_id)
 }
 
 /// The party settings as the gate needs them (the stored ones, else defaults).
@@ -319,9 +399,9 @@ pub struct PartySettings {
     pub explicit_filter: bool,
     /// Start playback when the first guest adds to an idle, empty queue.
     pub auto_start: bool,
-    /// Guests may browse the host's library. Off by default: guests search
-    /// online only, and the server refuses library reads from them.
-    pub share_library: bool,
+    /// What of the host's library guests reach. Nothing by default: guests search online
+    /// only, and the server refuses library reads from them.
+    pub library_access: GuestLibraryAccess,
     /// Who may pause and resume: the host only, or every guest.
     pub pause_control: PauseControl,
     /// The name shown on the party screen and the guest page; empty means
@@ -339,7 +419,7 @@ impl Default for PartySettings {
             rate_limit_seconds: 20,
             explicit_filter: false,
             auto_start: true,
-            share_library: false,
+            library_access: GuestLibraryAccess::default(),
             pause_control: PauseControl::Host,
             host_name: String::new(),
         }
@@ -355,7 +435,23 @@ impl PartySettings {
                 "allowPlayNext" => self.allow_play_next = boolean(key, value)?,
                 "explicitFilter" => self.explicit_filter = boolean(key, value)?,
                 "autoStart" => self.auto_start = boolean(key, value)?,
-                "shareLibrary" => self.share_library = boolean(key, value)?,
+                "shareLibrary" => self.library_access = old_share_library(boolean(key, value)?),
+                "libraryAccess" => {
+                    let mut access: GuestLibraryAccess = serde_json::from_value(value.clone())
+                        .ok()
+                        .filter(|access: &GuestLibraryAccess| {
+                            let ids = &access.playlists.playlists;
+                            value.is_object()
+                                && ids.len() <= 2000
+                                && ids.iter().all(|id| id.len() <= 300)
+                        })
+                        .ok_or_else(|| {
+                            CommandError::invalid_argument("libraryAccess is not valid")
+                        })?;
+                    access.jellyfin = false;
+                    access.subsonic = false;
+                    self.library_access = access;
+                }
                 "pauseControl" => {
                     self.pause_control = match value.as_str() {
                         Some("host") => PauseControl::Host,
@@ -421,7 +517,7 @@ impl PartySettings {
     }
 
     /// What a guest may see of the settings.
-    pub fn guest_view(&self, needed: usize, device: &str) -> Value {
+    pub fn guest_view(&self, needed: usize, device: &str, sharing: Value) -> Value {
         json!({
             "allowPlayNext": self.allow_play_next,
             "skipMode": self.skip_mode,
@@ -429,7 +525,8 @@ impl PartySettings {
             "queueLimit": self.queue_limit,
             "rateLimitSeconds": self.rate_limit_seconds,
             "explicitFilter": self.explicit_filter,
-            "shareLibrary": self.share_library,
+            "shareLibrary": library_shared(self),
+            "sharing": sharing,
             "pauseControl": self.pause_control,
             "hostName": self.display_name(device),
         })
@@ -833,7 +930,13 @@ fn device_label(ctx: &ServiceCtx) -> String {
 fn load_settings(ctx: &ServiceCtx) -> Result<PartySettings, CommandError> {
     crate::off_worker(|| ctx.store.get_json_preference(SETTINGS_KEY))
         .map_err(CommandError::failed)?
-        .map(serde_json::from_value)
+        .map(|mut value: Value| {
+            let old = value["shareLibrary"].as_bool();
+            if value.get("libraryAccess").is_none() && old == Some(true) {
+                value["libraryAccess"] = json!(old_share_library(true));
+            }
+            serde_json::from_value(value)
+        })
         .transpose()
         .map(Option::unwrap_or_default)
         .map_err(|error| CommandError::failed(error.to_string()))
@@ -875,6 +978,7 @@ const SETTING_KEYS: &[&str] = &[
     "explicitFilter",
     "autoStart",
     "shareLibrary",
+    "libraryAccess",
     "pauseControl",
     "hostName",
 ];
@@ -1072,7 +1176,7 @@ impl Party {
     /// host does not share the library: such a guest gets the public source, never
     /// the host's copy.
     pub fn guest_only(&self, ctx: &ServiceCtx, track_id: &str) -> bool {
-        if library_shared(&current_settings(ctx)) {
+        if party_shares(ctx, &current_settings(ctx), track_id) {
             return false;
         }
         let entries = ctx
@@ -1092,16 +1196,21 @@ impl Party {
     /// queued are public listings. Everything that can describe the host's file
     /// (candidate, quality, loudness, diagnostics) is left out.
     pub fn redact_for_guest(&self, ctx: &ServiceCtx, value: &mut Value) {
-        if !CALLER.try_with(Device::is_party_guest).unwrap_or(false)
-            || library_shared(&current_settings(ctx))
-        {
+        if !CALLER.try_with(Device::is_guest).unwrap_or(false) {
             return;
         }
-        let state = self.lock();
+        // Every guest gets the listed fields only, whatever the library setting.
         let Some(object) = value.as_object_mut() else {
             return;
         };
         object.retain(|key, _| GUEST_PLAYBACK_FIELDS.contains(&key.as_str()));
+        // Saved music decides whether a party also sees queue rows as they are.
+        if !CALLER.try_with(Device::is_party_guest).unwrap_or(false)
+            || current_settings(ctx).library_access.saved_library
+        {
+            return;
+        }
+        let state = self.lock();
         let hidden = |entry: Option<&str>, id: &str| match (state.as_ref(), entry) {
             (Some(active), Some(entry)) => active.guest_entry(entry, id),
             _ => true,
@@ -1183,7 +1292,7 @@ impl Party {
             .cloned()
             .unwrap_or_default();
         let status = snapshot["status"].as_str().unwrap_or("idle").to_owned();
-        let hide = !host && !library_shared(&load_settings(ctx)?);
+        let hide = !host && !load_settings(ctx)?.library_access.saved_library;
         let items: Vec<Value> = tracks
             .iter()
             .zip(ids.iter())
@@ -1517,12 +1626,20 @@ impl Party {
     fn set_settings(&self, ctx: &ServiceCtx, arguments: &Value) -> Result<Value, CommandError> {
         let map = object(arguments, SETTING_KEYS)?;
         let mut settings = load_settings(ctx)?;
+        let before = settings.library_access.clone();
         settings.apply(&map)?;
+        // A narrower or wider library applies at once: open guest streams end and are
+        // asked for again under the new record.
+        if before != settings.library_access {
+            if let Ok(bound) = self.bound() {
+                bound.devices.bump_party_guests();
+            }
+        }
         save_settings(ctx, &settings)?;
         if self.is_active() {
             self.host_view(ctx)
         } else {
-            Ok(json!({"active": false, "settings": settings}))
+            Ok(json!({"active": false, "settings": settings_view(ctx, &settings)}))
         }
     }
 
@@ -1530,7 +1647,7 @@ impl Party {
         let settings = load_settings(ctx)?;
         let mut state = self.lock();
         let Some(active) = state.as_mut() else {
-            return Ok(json!({"active": false, "settings": settings}));
+            return Ok(json!({"active": false, "settings": settings_view(ctx, &settings)}));
         };
         self.active_host_view(ctx, active, settings)
     }
@@ -1573,7 +1690,7 @@ impl Party {
             "active": true,
             "partyId": active.id,
             "startedAt": active.started_at,
-            "settings": settings,
+            "settings": settings_view(ctx, &settings),
             "partyName": settings.display_name(&device_label(ctx)),
             "link": link,
             "guests": guests,
@@ -1605,7 +1722,7 @@ impl Party {
         Self::sync_votes(active, view["currentEntryId"].as_str(), &entries);
         self.prune(active);
         let mut history = active.history();
-        if !library_shared(&settings) {
+        if !settings.library_access.saved_library {
             for row in &mut history {
                 let Some(id) = row["id"].as_str().map(str::to_owned) else {
                     continue;
@@ -1625,7 +1742,7 @@ impl Party {
         let needed = votes_needed(&settings, connected);
         let mut out = json!({
             "active": true,
-            "settings": settings.guest_view(needed, &device_label(ctx)),
+            "settings": settings.guest_view(needed, &device_label(ctx), sharing(ctx, &settings)),
             "guests": active.guests.len(),
             "connected": connected,
             "status": view["status"],
@@ -1705,7 +1822,7 @@ impl Party {
             // Without the library, a guest adds what the public search returned or what is already in
             // the queue. A guessed id of the host's own track gets the same answer as an unknown one.
             .filter(|_| {
-                library_shared(&settings)
+                party_shares(ctx, &settings, &track_id)
                     || playback.queue_contains_track(&track_id)
                     || ctx
                         .store
@@ -1796,7 +1913,7 @@ impl Party {
         if settings.auto_start && was_idle && before.is_empty() {
             let _ = playback.execute(json!({"action": "resume"})).await;
         }
-        let title = if library_shared(&settings) {
+        let title = if settings.library_access.saved_library {
             json!(track.title)
         } else {
             public_row(ctx, &track_id)["title"].clone()
@@ -2081,7 +2198,7 @@ fn upcoming_total(total: usize, offset: usize, playing: bool) -> usize {
     total.saturating_sub(offset + usize::from(playing))
 }
 
-const GUEST_PLAYBACK_FIELDS: &[&str] = &[
+pub(crate) const GUEST_PLAYBACK_FIELDS: &[&str] = &[
     "addedBy",
     "currentIndex",
     "duration",
@@ -2443,6 +2560,17 @@ mod tests {
             .tool(ctx, "set_party_settings", &json!({"shareLibrary": true}))
             .await
             .unwrap();
+        // Sharing saved music reaches the host's copy of a saved song, not every cached one.
+        assert!(party.guest_only(ctx, "deezer:222"));
+        ctx.store
+            .save_track(&Track {
+                id: "deezer:222".into(),
+                provider: "deezer".into(),
+                provider_id: "222".into(),
+                title: "Saved".into(),
+                ..Default::default()
+            })
+            .unwrap();
         assert!(!party.guest_only(ctx, "deezer:222"));
         host.shutdown().await;
     }
@@ -2494,7 +2622,7 @@ mod tests {
         s.apply(json!({"pauseControl": "everyone"}).as_object().unwrap())
             .unwrap();
         assert_eq!(s.pause_control, PauseControl::Everyone);
-        assert_eq!(s.guest_view(2, "x")["pauseControl"], "everyone");
+        assert_eq!(s.guest_view(2, "x", json!({}))["pauseControl"], "everyone");
         assert!(s
             .apply(json!({"pauseControl": "nobody"}).as_object().unwrap())
             .is_err());
@@ -2655,7 +2783,10 @@ mod tests {
         let patch = json!({"hostName": "  Lena's party "});
         s.apply(patch.as_object().unwrap()).unwrap();
         assert_eq!(s.display_name("Studio"), "Lena's party");
-        assert_eq!(s.guest_view(2, "Studio")["hostName"], "Lena's party");
+        assert_eq!(
+            s.guest_view(2, "Studio", json!({}))["hostName"],
+            "Lena's party"
+        );
         let long = json!({"hostName": "x".repeat(41)});
         assert!(s.apply(long.as_object().unwrap()).is_err());
         let bad = json!({"hostName": 5});
@@ -2671,7 +2802,7 @@ mod tests {
         assert_eq!(s.skip_mode, SkipMode::Vote);
         assert!(!s.explicit_filter);
         assert!(
-            !s.share_library,
+            !library_shared(&s),
             "guests search online only until the host shares the library"
         );
     }
@@ -2689,7 +2820,7 @@ mod tests {
             check_library_access(&s, false, "search_library").is_ok(),
             "only party guests are restricted"
         );
-        s.share_library = true;
+        s.library_access.saved_library = true;
         assert!(check_library_access(&s, true, "search_library").is_ok());
     }
 
@@ -2707,7 +2838,7 @@ mod tests {
         assert!(!ok(&s, json!({"sourceIds":["youtube","spotify"]})));
         assert!(!ok(&s, json!({})), "sources must be named");
         assert!(!ok(&s, json!({"sourceIds":["youtube"],"searchId":"x"})));
-        s.share_library = true;
+        s.library_access.saved_library = true;
         assert!(ok(&s, json!({"sourceIds":["library","youtube"]})));
         assert!(!ok(&s, json!({"sourceIds":["soulseek"]})));
     }
@@ -2857,14 +2988,17 @@ mod preset_tests {
 
     /// The party gate before it read the preset: the same answers for every registered tool.
     fn legacy(settings: &PartySettings, tool: &str) -> bool {
-        !(is_library_read_tool(tool) && !settings.share_library)
+        !(is_library_read_tool(tool) && !library_shared(settings))
     }
 
     #[test]
     fn the_party_preset_leaves_every_tool_allowed_or_denied_as_before() {
         for share in [false, true] {
             let settings = PartySettings {
-                share_library: share,
+                library_access: GuestLibraryAccess {
+                    saved_library: share,
+                    ..Default::default()
+                },
                 ..PartySettings::default()
             };
             assert_eq!(library_shared(&settings), share);

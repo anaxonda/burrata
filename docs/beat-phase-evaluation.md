@@ -948,3 +948,112 @@ poll across all 96 clips. The new synthesized vibrato test failed at
 92 BPM when refinement was disabled and passed with it enabled.
 The focused tempo, phase and trailing library run passed 15 tests with
 one ignored benchmark. Engine binaries and devices were outside this run.
+
+## One beat level per song, December 25
+
+Whole-song grids could change between a tempo and its double inside one
+song. The interface took the median gap as the tempo, so a grid that spent
+half its beats at 180 and half at 90 was shown at about 158. Other slow
+songs ran at double tempo throughout: every second pulse fell between the
+beats people tap.
+
+`crates/burrata-beats/src/level.rs` now rewrites the decoded beats on one
+level. It finds the fast lattice both levels share. From 185 a minute, or
+less when much of the song already runs at half of it, the slow level
+wins. Which half of the beats stays is decided from the beat likelihood,
+the attack strength and the stretches where the model itself ran slowly.
+Otherwise the missing beats are filled in. Even grids below 185 and songs
+without a common lattice are not touched. The added cost is under 10 ms a
+song.
+
+If nothing tells the halves apart, the light method's grid is used when
+it has one, else all beats evenly spaced.
+
+GlobalTap clips, small0 with 1000 frames, whole-clip grid scored on the
+annotated half minute, F at 70 ms. The first 140 songs were used to choose
+the limits, across the usual development/held-out split, so that split is
+not a clean test here. The other 55 were scored after the limits were fixed.
+"Offbeat" is a grid that fits the midpoints better than the beats.
+
+| Songs | Grid | F | Offbeat | Same tempo | Double | Half | Other |
+|---|---|---:|---:|---:|---:|---:|---:|
+| 140 for tuning | before | 83.71 | 5 | 104 | 7 | 24 | 5 |
+| 140 for tuning | after | 85.49 | 6 | 112 | 3 | 21 | 4 |
+| 55 for the test | before | 86.17 | 1 | 41 | 5 | 7 | 2 |
+| 55 for the test | after | 87.84 | 2 | 45 | 2 | 7 | 1 |
+| 15 of those from Latin countries | before | 80.20 | 0 | 8 | 3 | 3 | 1 |
+| 15 of those from Latin countries | after | 82.83 | 1 | 12 | 0 | 3 | 0 |
+
+"After" includes the light method for the songs that stay undecided: 4 of
+195. It was right for two, at half tempo for a real 210 and between the
+beats for one. Keeping every beat of those four instead gives 88.45 on the
+test songs and 85.08 on the Latin ones, at double tempo for two of them.
+
+Real fast music is thin in this set: 13 tuning songs and one test song are
+tapped at 165 or more. Of the 13, one mixed grid at 167 went to half
+tempo. 66 Beatles excerpts, six of them annotated at 160 to 185,
+came out unchanged. Drum and bass and fast swing were not measured.
+
+The live lock (`LiveGridLock`) keeps a beat that two windows confirmed
+while later ones disagree, for the same 15 seconds as before. On 99
+GlobalTap clips F went from 63.68 to 67.70 and the clips that lose the
+pulse after it appeared from 59 to 36. Wrong pulses rose from 16.1 to 22.1
+a minute. Beatless controls stayed at 0.46 a minute.
+
+## Radio without a delay, December 26
+
+Radio that plays without a delay, and streams that get no whole-song beats,
+use small0 on the last 12 seconds every 5 seconds. The pulse is fitted to the
+last 7 seconds and carried forward to now. A stream or song that has just
+started is analysed after 6, 9 and 12 seconds. With a radio delay set, the
+delayed method stays.
+
+- The light method runs all the time. It drives the pulse until small0 has a
+  beat, and again when small0 has had none for 15 seconds. It also notices a
+  new song: small0 then starts over with 6 seconds, and the old pulse goes on
+  until the new one is found.
+- A window at double or half the tempo continues the pulse that runs. A tapped
+  correction survives a change of method and a factor of two, and ends at any
+  other tempo.
+- Nothing is analysed unless a beat view of this stream is visible, it plays,
+  and the setting is Balanced or Accurate. One analysis runs at a time, for at
+  most a third of the time. If one takes over 5 seconds its answer is dropped
+  and the next try is 120 seconds later. There is no rule for heat. Below the
+  memory limit for the model there is only the light method.
+
+### Gate
+
+Three values of a window count: the contrast of its beats (peak minus the
+mean of 6 frames either side), the share of beats on the fitted pulse, and
+the share of the pulse that has a beat.
+
+| | Contrast | On the pulse | Covered |
+|---|---:|---:|---:|
+| One window starts the pulse | 7 | 0.90 | 0.85 |
+| Two in a row start it if they agree (tempo 4%, place 15% of a beat) | 4 | 0.80 | 0.70 |
+| Follows a running pulse | 3 | 0.60 | 0.50 |
+
+The first gate started on any single window of the second row. It was chosen
+on 40 songs and 36 beatless clips and **failed** its check: 1.36 pulses a
+minute on 40 other beatless clips, from two clips of plucked notes at random
+times. The gate above was made after seeing those clips. It was then fixed and
+checked once on 46 newly generated beatless clips and 28 GlobalTap songs not
+used before. The limit was 0.5 pulses a minute on beatless music.
+
+| Last check | F at 70 ms | Wrong pulses/min | Songs at 0.8 or more | Beatless pulses/min |
+|---|---:|---:|---:|---:|
+| small0, 12 s windows | 72.7 | 7.6 | 14 of 28 | 0.00 |
+| small0, from a cold start | 63.8 | 10.1 | 11 of 28 | 0.00 |
+| Light method | 65.2 | 20.4 | 11 of 28 | 0.82 |
+| Both together, as in the app | 76.0 | 11.6 | | 0.82 |
+
+After a cold start small0 has its first pulse at 6 seconds for 8 songs, 9 for
+12, 15 for 6, 20 for one, and never for one. In the app the light method can
+pulse before that. All beatless pulses of "both together" are the light
+method's: speech, voice and random plucked notes.
+
+The beatless clips are synthetic. The small0 windows were computed with the
+Python version of the model; the Rust gate gives the same result on all 2,296
+windows. The light method ran in a program built on December 22. Real stations,
+phones and the cost of one analysis in Rust were not measured. The delayed
+method's 937 ms per 12 s window is the best estimate until then.

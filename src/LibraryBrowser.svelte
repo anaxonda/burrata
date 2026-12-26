@@ -582,16 +582,14 @@
       {/snippet}
     </ArtistBanner>
   {/if}
-  {#snippet entitySourceControls()}{#if host}
-    {#if !trackView}
-      <LibrarySourcePicker inline entity value={browserState.entitySource} servers={libraryServers} onchange={entitySource => change({ entitySource })} />
-    {/if}
-  {/if}{/snippet}
+  {#snippet entitySourceControls()}
+    <LibrarySourcePicker inline entity value={browserState.entitySource} servers={libraryServers} onchange={entitySource => change({ entitySource })} />
+  {/snippet}
   {#snippet rowTrailing()}{@render mobileListActions?.()}{#if !phone && !trackView}<ListGridToggle value={entityLayout} itemLabel={layoutLabel} groupLabel="Library layout" onchange={setEntityLayout} />{/if}{/snippet}
   {#if !albumDetailView}
     <div class="library-filter-bar sticky-bar" use:heroRow={Boolean(mobileBack) && browserState.entity?.kind === 'artist'}>
       <ListHeader dock bind:value={() => browserState.query, value => change({ query: value })} listName={headerListName} ariaLabel={trackView ? 'Filter saved tracks' : browserState.entity ? 'Filter saved albums' : browserState.tab === 'artists' ? 'Filter saved artists' : 'Filter saved albums'}
-        spec={panelSpec} bind:filter={() => panelView, setPanelView} sourceControls={entitySourceControls} trailing={rowTrailing}
+        spec={panelSpec} bind:filter={() => panelView, setPanelView} sourceControls={host && !trackView ? entitySourceControls : undefined} trailing={rowTrailing}
         resultCount={total} noun={trackView ? 'track' : artistListView ? 'artist' : 'album'}
         activeCount={Number(!trackView && Boolean(browserState.entitySource))} onClear={() => change({ entitySource: '', entityYear: '' })} />
     </div>

@@ -406,6 +406,7 @@ pub async fn browse_youtube_channel_videos(
     limit: Option<usize>,
     settings: &crate::models::Settings,
 ) -> Result<YoutubeChannelVideosPage, String> {
+    let _slot = acquisition::guest_listing_slot().await;
     let limit = limit.unwrap_or(DEFAULT_PAGE_SIZE);
     if !(1..=MAX_PAGE_SIZE).contains(&limit) {
         return Err("YouTube channel page size must be between 1 and 50".into());
@@ -450,6 +451,34 @@ pub async fn browse_youtube_channel_videos(
 const ACCOUNT_SHELVES: [&str; 4] = ["LL", "WL", "LM", "SE"];
 const PLAYLIST_PAGE_SIZE: usize = 50;
 
+/// A guest asking for the same page again within a minute gets it without another yt-dlp run.
+static GUEST_PAGES: std::sync::Mutex<Vec<(String, std::time::Instant, RemotePlaylistBrowsePage)>> =
+    std::sync::Mutex::new(Vec::new());
+
+fn cached_guest_page(key: &str) -> Option<RemotePlaylistBrowsePage> {
+    if !burrata_store::storage::is_guest_call() {
+        return None;
+    }
+    let pages = GUEST_PAGES.lock().ok()?;
+    pages
+        .iter()
+        .find(|(at, since, _)| at == key && since.elapsed().as_secs() < 60)
+        .map(|(_, _, page)| page.clone())
+}
+
+fn keep_guest_page(key: String, page: &RemotePlaylistBrowsePage) {
+    if !burrata_store::storage::is_guest_call() {
+        return;
+    }
+    if let Ok(mut pages) = GUEST_PAGES.lock() {
+        pages.retain(|(at, since, _)| *at != key && since.elapsed().as_secs() < 60);
+        if pages.len() >= 16 {
+            pages.remove(0);
+        }
+        pages.push((key, std::time::Instant::now(), page.clone()));
+    }
+}
+
 /// One page of a **public** playlist (or an unlisted one, by its link), read by yt-dlp with no cookies,
 /// configuration or account (`base_args`). A private playlist is not readable this way, so this is what a
 /// web guest without the host's YouTube grant gets.
@@ -459,6 +488,11 @@ pub async fn browse_public_youtube_playlist(
     settings: &crate::models::Settings,
 ) -> Result<RemotePlaylistBrowsePage, String> {
     let (playlist_id, offset) = public_playlist_request(reference, cursor)?;
+    let key = format!("{playlist_id}:{offset}");
+    if let Some(page) = cached_guest_page(&key) {
+        return Ok(page);
+    }
+    let _slot = acquisition::guest_listing_slot().await;
     let mut args = acquisition::base_args(settings);
     args.extend([
         "--no-warnings".into(),
@@ -476,7 +510,9 @@ pub async fn browse_public_youtube_playlist(
     let raw = acquisition::fetch_public_youtube_listing(settings, args, Duration::from_secs(35))
         .await
         .map_err(|_| "This YouTube playlist is not public or could not be read".to_owned())?;
-    parse_public_playlist(&raw, &playlist_id, offset)
+    let page = parse_public_playlist(&raw, &playlist_id, offset)?;
+    keep_guest_page(key, &page);
+    Ok(page)
 }
 
 /// A pasted playlist page address (not a video inside a playlist).

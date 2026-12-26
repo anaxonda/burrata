@@ -21,6 +21,9 @@ use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use std::{collections::BTreeMap, sync::Arc, time::Duration};
 
+mod biography_links;
+pub use biography_links::BiographyArtistLink;
+
 const MUSICBRAINZ: &str = "https://musicbrainz.org/ws/2";
 const DISCOGS: &str = "https://api.discogs.com";
 const LASTFM: &str = "https://ws.audioscrobbler.com/2.0/";

@@ -126,7 +126,7 @@ import { playingSourceNote } from "./lib/playing-source";
     onDownload: () => void;
     onUpgrade?: () => void;
     asset?: LocalAsset | null;
-    streamQuality?: { codec?: string; bitrateKbps?: number; bitrateOrigin?: string; sampleRate?: number; channels?: number; bitDepth?: number; live?: boolean } | null;
+    streamQuality?: { codec?: string; bitrateKbps?: number; bitrateOrigin?: string; sampleRate?: number; channels?: number; bitDepth?: number; qualityNote?: string | null; live?: boolean } | null;
     libraryCopy?: LibraryCopyInfo | null;
     onPlayOriginal?: () => void;
     availableFiles?: LocalAsset[];

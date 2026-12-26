@@ -554,7 +554,7 @@ describe("Share on network settings", () => {
     target.querySelector<HTMLButtonElement>("[data-testid=party-permissions]")!.click();
     await settle();
     const permissions = target.querySelector('[data-testid="party-panel"]');
-    expect(permissions?.textContent).toContain("Share my library with guests");
+    expect(permissions?.textContent).toContain("Saved music");
     expect(permissions?.textContent).not.toContain("Seconds between adds");
     expect(permissions?.textContent).not.toContain("Nobody has joined yet");
     expect(calls.some((call) => call.command === "party_start")).toBe(false);

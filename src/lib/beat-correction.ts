@@ -107,6 +107,15 @@ export function followLive(fix: LiveFix, lock: LiveLock): { lock: LiveLock; fix:
   return { lock: { bpm: lock.bpm * fix.factor, atMs }, fix: { ...fix, beatMs: atMs } };
 }
 
+/** The same correction on a lock that comes from another method now, or counts at twice or half the tempo. The corrected beats
+ *  stay where the person tapped them. Null: another tempo, so another song. */
+export function rebaseLive(fix: LiveFix, before: number, lock: LiveLock): LiveFix | null {
+  const level = [1, 2, 1 / 2].find(m => Math.abs(lock.bpm / (before * m) - 1) <= 0.08);
+  if (!level) return null;
+  const factor = fix.factor / level;
+  return { ...fix, factor, offsetMs: wrap(fix.beatMs - lock.atMs, 60000 / lock.bpm / Math.max(1, factor)) };
+}
+
 /** A BPM number printed elsewhere (metadata, live readout) at the corrected beat level. Only for a changed tempo factor. */
 export function retimedBpm(bpm: number, correctedBpm: number | null): number {
   if (!correctedBpm || !(bpm > 0)) return bpm;

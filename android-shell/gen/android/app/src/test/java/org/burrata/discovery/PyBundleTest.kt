@@ -1,0 +1,83 @@
+package org.burrata.discovery
+
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotEquals
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertThrows
+import org.junit.Rule
+import org.junit.Test
+import org.junit.rules.TemporaryFolder
+import java.io.ByteArrayInputStream
+import java.io.ByteArrayOutputStream
+import java.io.File
+import java.io.IOException
+import java.io.InputStream
+import java.util.zip.ZipEntry
+import java.util.zip.ZipOutputStream
+
+class PyBundleTest {
+  @get:Rule val temp = TemporaryFolder()
+
+  private fun zip(vararg files: Pair<String, String>): ByteArray {
+    val bytes = ByteArrayOutputStream()
+    ZipOutputStream(bytes).use { out ->
+      for ((name, text) in files) { out.putNextEntry(ZipEntry(name)); out.write(text.toByteArray()); out.closeEntry() }
+    }
+    return bytes.toByteArray()
+  }
+
+  private var opened = 0
+  private fun source(bytes: ByteArray): () -> InputStream = { opened++; ByteArrayInputStream(bytes) }
+  private fun File.module(name: String) = File(this, "py/lib/$name")
+
+  @Test fun unpacksOnlyWhenTheContentChanges() {
+    val files = temp.root
+    repeat(3) { PyBundle.install(files, "1", source(zip("lib/a.py" to "one"))) }
+    assertEquals(1, opened)
+    PyBundle.install(files, "2", source(zip("lib/b.py" to "two")))
+    assertEquals(2, opened)
+    assertEquals("two", files.module("b.py").readText())
+    assertFalse(files.module("a.py").exists())
+    assertFalse(File(files, "py.staging").exists())
+    assertFalse(File(files, "py.old").exists())
+  }
+
+  @Test fun anInterruptedUnpackKeepsTheWholeOldHelperAndRetries() {
+    val files = temp.root
+    PyBundle.install(files, "1", source(zip("lib/a.py" to "one")))
+    val next = zip("lib/a.py" to "new", "lib/c.py" to "x".repeat(100_000))
+    val broken: () -> InputStream = {
+      object : InputStream() {
+        private val inner = ByteArrayInputStream(next)
+        private var left = 60
+        override fun read(): Int = if (left-- > 0) inner.read() else throw IOException("disk full")
+      }
+    }
+    assertThrows(IOException::class.java) { PyBundle.install(files, "2", broken) }
+    assertEquals("one", files.module("a.py").readText())
+    assertEquals("1", File(files, "py.version").readText())
+    PyBundle.install(files, "2", source(next))
+    assertEquals("new", files.module("a.py").readText())
+    assertEquals(100_000L, files.module("c.py").length())
+  }
+
+  @Test fun aKillBetweenTheFolderSwapsUnpacksAgain() {
+    val files = temp.root
+    PyBundle.install(files, "1", source(zip("lib/a.py" to "one")))
+    File(files, "py.version").delete()
+    File(files, "py").renameTo(File(files, "py.old"))
+    PyBundle.install(files, "1", source(zip("lib/a.py" to "one")))
+    assertEquals("one", files.module("a.py").readText())
+    assertFalse(File(files, "py.old").exists())
+  }
+
+  @Test fun theVersionFollowsTheArchiveContentNotTheApk() {
+    fun apk(name: String, bundle: String, other: String) =
+      temp.newFile(name).apply { writeBytes(zip("assets/pybundle.zip" to bundle, "classes.dex" to other)) }
+    val first = PyBundle.version(apk("a.apk", "bundle", "code"), "assets/pybundle.zip")
+    assertEquals(first, PyBundle.version(apk("b.apk", "bundle", "new code"), "assets/pybundle.zip"))
+    assertNotEquals(first, PyBundle.version(apk("c.apk", "other bundle", "code"), "assets/pybundle.zip"))
+    assertNull(PyBundle.version(File(temp.root, "missing.apk"), "assets/pybundle.zip"))
+  }
+}

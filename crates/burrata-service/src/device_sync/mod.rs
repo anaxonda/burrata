@@ -122,6 +122,11 @@ pub struct DirPeer {
 
 /// Where the paired-device connections live (keyring/Keystore on the apps).
 pub trait PeerDirectory: Send + Sync {
+    /// Why the saved list cannot be read. `list` and `connection` find nothing then,
+    /// which does not mean that nothing is paired.
+    fn check(&self) -> Result<(), String> {
+        Ok(())
+    }
     fn list(&self) -> Vec<DirPeer>;
     fn connection(&self, id: &str) -> Option<Connection>;
     /// Remember a device this one is an owner-tier client of; returns its directory id.
@@ -135,7 +140,7 @@ pub trait PeerDirectory: Send + Sync {
     /// Keep the new address of a device that proved it is the paired one.
     fn set_address(&self, id: &str, address: &str) -> Result<(), String>;
     /// Forget a device (a grant that did not check out).
-    fn remove(&self, id: &str);
+    fn remove(&self, id: &str) -> Result<(), String>;
 }
 
 #[derive(Clone, Copy, Default)]
@@ -209,6 +214,10 @@ struct Incoming {
     accepted: bool,
     /// Joined through a hub admission (the code step was vouched for by a member).
     admitted: bool,
+    /// Other keys or another role are pinned here for this device id.
+    identity_changed: bool,
+    /// The owner of this device chose to replace them.
+    replace_identity: bool,
     attempts: u32,
 }
 
@@ -224,6 +233,8 @@ struct Outgoing {
     sigkey: String,
     /// The other device accepted on its own (an own device just paired by its owner).
     admitted: bool,
+    /// Other keys or another role are pinned here for this device id.
+    identity_changed: bool,
 }
 
 #[derive(Default)]
@@ -390,6 +401,34 @@ where
     })
     .await
     .map_err(|e| fail(format!("store task failed: {e}")))
+}
+
+/// Known id, other keys: a reset key store, a copied database or another device.
+fn identity_refused(name: &str) -> CommandError {
+    denied(format!(
+        "{name} was linked before with a different identity. This happens when its sign-in store was reset or its data was copied to another device. If you did that, confirm replacing the old identity to link it again."
+    ))
+}
+
+/// The one item with this id or, when no id fits, the only one with this name.
+fn pick<T: Clone>(
+    items: &[T],
+    who: &str,
+    is_id: impl Fn(&T) -> bool,
+    name: impl Fn(&T) -> &str,
+) -> Result<Option<T>, CommandError> {
+    if let Some(item) = items.iter().find(|item| is_id(item)) {
+        return Ok(Some(item.clone()));
+    }
+    let mut named = items
+        .iter()
+        .filter(|item| name(item).eq_ignore_ascii_case(who));
+    match (named.next(), named.next()) {
+        (_, Some(_)) => Err(fail(format!(
+            "more than one device is called {who}; use its id"
+        ))),
+        (one, None) => Ok(one.cloned()),
+    }
 }
 
 fn denied(message: impl Into<String>) -> CommandError {
@@ -729,8 +768,64 @@ impl DeviceSyncService {
         CALLER.try_with(|c| c.local).unwrap_or(true)
     }
 
+    /// Whether other keys, or another role, are already trusted here for this id.
+    fn identity_changed(
+        &self,
+        id: &str,
+        pubkey: &str,
+        sigkey: &str,
+        hub: bool,
+    ) -> Result<bool, CommandError> {
+        // A read error must never look like an unknown device.
+        if let Some(pin) = self
+            .store
+            .sync_meta(&format!("member:{id}"))
+            .map_err(fail)?
+        {
+            let mut parts = pin.split('|');
+            return Ok(parts.next() != Some(pubkey)
+                || parts.next() != Some(sigkey)
+                || (parts.next() == Some("1")) != hub);
+        }
+        let approved = self
+            .store
+            .sync_meta(&format!("approved:{id}"))
+            .map_err(fail)?;
+        Ok(approved.is_some_and(|keys| {
+            let mut parts = keys.split('|');
+            parts.next() != Some(pubkey) || parts.next() != Some(sigkey)
+        }))
+    }
+
+    /// The owner replaces a device's identity: revoke the tokens of the old one, take
+    /// back what was sealed for its keys and forget its link before new keys are pinned.
+    /// `token` is the one the device uses now.
+    fn retire_identity(&self, id: &str, token: Option<&str>) -> Result<(), CommandError> {
+        if let Some(minter) = self.minter.get() {
+            for key in [format!("link:{id}"), format!("admit:{id}")] {
+                let Some(bound) = self.store.sync_meta(&key).map_err(fail)? else {
+                    continue;
+                };
+                let old = bound.split('|').next().unwrap_or_default();
+                if !old.is_empty() && token != Some(old) {
+                    minter.revoke(old).map_err(fail)?;
+                }
+            }
+        }
+        let me = self.device_id()?;
+        for (key, _, payload) in self.store.sync_records_of_kind(KIND_SEALED).map_err(fail)? {
+            if key.ends_with(&format!("/{id}")) && payload["from"].as_str() == Some(me.as_str()) {
+                self.store
+                    .sync_delete_local(KIND_SEALED, &key)
+                    .map_err(fail)?;
+            }
+        }
+        self.store.sync_retire_identity(id).map_err(fail)
+    }
+
     /// Pin a device's keys and role after a human-confirmed link. `hub` comes
     /// from the challenge-verified hello and is never taken from a later record.
+    /// Keys already pinned here are never replaced: see `retire_identity`.
     fn pin_member(
         &self,
         id: &str,
@@ -739,6 +834,9 @@ impl DeviceSyncService {
         hub: bool,
         seq: u64,
     ) -> Result<(), CommandError> {
+        if self.identity_changed(id, pubkey, sigkey, hub)? {
+            return Err(identity_refused("This device"));
+        }
         self.store
             .sync_set_meta(
                 &format!("member:{id}"),
@@ -810,6 +908,7 @@ impl DeviceSyncService {
         peer_id: &str,
         hello: &Hello,
         reply: &Value,
+        replacing: bool,
     ) -> Result<(), CommandError> {
         let (pubkey, sigkey) = (hello.pubkey.as_str(), hello.sigkey.as_str());
         let keys = self.keys()?;
@@ -821,6 +920,9 @@ impl DeviceSyncService {
         let sig = reply["endorsement"].as_str().unwrap_or_default();
         if !seal::verify(sigkey, &mine, sig) {
             return Err(fail("the other device did not vouch for this one's keys"));
+        }
+        if replacing {
+            self.retire_identity(peer_id, None)?;
         }
         self.pin_member(peer_id, pubkey, sigkey, hello.hub, hello.seq)
     }
@@ -1025,6 +1127,15 @@ impl DeviceSyncService {
             p["sig"].as_str().unwrap_or_default(),
         ) {
             return Err(fail("that device's record is not validly signed"));
+        }
+        // The pin of a direct link outranks an approval, so approving would change nothing.
+        if self
+            .pinned_full(&id)
+            .is_some_and(|(pk, sk, _)| pk != pubkey || sk != sigkey)
+        {
+            return Err(fail(
+                "that device was linked here before with a different identity; pair it with this device again and confirm replacing the old identity",
+            ));
         }
         self.store
             .sync_set_meta(
@@ -1639,7 +1750,7 @@ impl DeviceSyncService {
         }
         if joined.is_err() {
             // An address and token that did not check out are not kept.
-            self.peers.remove(&dir_id);
+            let _ = self.peers.remove(&dir_id);
         }
         joined
     }
@@ -1671,6 +1782,10 @@ impl DeviceSyncService {
         if hub_id != offered || !proven.hub || known.0 != hub_pubkey || known.1 != hub_sigkey {
             return Err(fail("the hub is not the device that was offered"));
         }
+        // Only the owner replaces a pinned identity, never an introduction.
+        if self.identity_changed(&hub_id, &hub_pubkey, &hub_sigkey, true)? {
+            return Err(identity_refused(hub_name));
+        }
         let nonce = hex(&ring_random::<16>()?);
         client
             .call_tool(
@@ -1687,7 +1802,7 @@ impl DeviceSyncService {
             )
             .await
             .map_err(remote_error)?;
-        self.accept_confirm_reply(&hub_id, &proven, &reply)?;
+        self.accept_confirm_reply(&hub_id, &proven, &reply, false)?;
         let agreed: Vec<String> = serde_json::from_value(reply["categories"].clone())
             .unwrap_or_else(|_| categories.to_vec());
         self.store
@@ -1840,8 +1955,16 @@ impl DeviceSyncService {
             format!("{n:06}")
         };
         // A member already linked here vouched for this device (see `admit`).
-        let admitted = self.admission_ok(peer_id, &caller.device_id)?
-            || (a["autoJoin"].as_bool() == Some(true) && self.freshly_paired(caller, peer_id));
+        let vouched = self.admission_ok(peer_id, &caller.device_id)?;
+        // Other keys than the pinned ones always wait for the owner of this device.
+        let identity_changed = self.identity_changed(peer_id, &pubkey, &sigkey, hub)?;
+        if vouched && identity_changed {
+            return Err(identity_refused(&name));
+        }
+        let admitted = vouched
+            || (!identity_changed
+                && a["autoJoin"].as_bool() == Some(true)
+                && self.freshly_paired(caller, peer_id));
         let mut inner = self.inner.lock().map_err(|_| fail("busy"))?;
         inner.incoming.retain(|_, r| r.expires > Instant::now());
         if let Some(existing) = inner.incoming.get(peer_id) {
@@ -1872,6 +1995,8 @@ impl DeviceSyncService {
                 expires: Instant::now() + CODE_TTL,
                 accepted: admitted,
                 admitted,
+                identity_changed,
+                replace_identity: false,
                 attempts: 0,
             },
         );
@@ -1908,6 +2033,11 @@ impl DeviceSyncService {
         if !req.accepted {
             return Err(fail("waiting for the other device to accept"));
         }
+        // Checked again: another link may have pinned this id since the request.
+        let replacing = self.identity_changed(&req.peer_id, &req.pubkey, &req.sigkey, req.hub)?;
+        if replacing && !req.replace_identity {
+            return Err(identity_refused(&req.name));
+        }
         let categories = match &req.narrowed {
             Some(n) => intersect(&req.categories, n),
             None => req.categories.clone(),
@@ -1938,6 +2068,9 @@ impl DeviceSyncService {
             their_endorsement,
         ) {
             return Err(fail("the other device did not vouch for this one's keys"));
+        }
+        if replacing {
+            self.retire_identity(&req.peer_id, Some(&req.token_device))?;
         }
         self.pin_member(&req.peer_id, &req.pubkey, &req.sigkey, req.hub, req.seq)?;
         let endorsement = keys.sign(&endorse_message(&req.peer_id, &req.pubkey, &req.sigkey));
@@ -2062,10 +2195,18 @@ impl DeviceSyncService {
 
     // -------------------------------------------------------- initiator side
 
+    /// Why a saved connection was not found.
+    fn not_paired(&self) -> CommandError {
+        fail(match self.peers.check() {
+            Ok(()) => "that device is not paired with this one".to_owned(),
+            Err(damaged) => damaged,
+        })
+    }
+
     fn dial(&self, directory_id: &str) -> Result<RemoteClient, CommandError> {
         let connection = self
             .selected_connection(directory_id)
-            .ok_or_else(|| fail("that device is not paired with this one"))?;
+            .ok_or_else(|| self.not_paired())?;
         // One batch can wait behind the peer's other exchange (it handles one at a time), so a batch gets
         // far longer than an ordinary call before the sync gives up on it.
         RemoteClient::new(&connection)
@@ -2074,11 +2215,36 @@ impl DeviceSyncService {
     }
 
     fn resolve_directory(&self, peer: &str) -> Result<DirPeer, CommandError> {
-        let list = self.peers.list();
-        list.iter()
-            .find(|p| p.id == peer || p.name.eq_ignore_ascii_case(peer))
-            .cloned()
+        self.peers.check().map_err(fail)?;
+        pick(&self.peers.list(), peer, |p| p.id == peer, |p| &p.name)?
             .ok_or_else(|| CommandError::new(ErrorCode::NotFound, "no paired device by that name"))
+    }
+
+    /// Dial this device through `dir_id` from now on. The entry of an earlier pairing
+    /// with the same device, now proven by its keys, is forgotten.
+    fn use_directory(&self, peer_id: &str, dir_id: &str) -> Result<(), CommandError> {
+        let key = format!("peer_ref:{peer_id}");
+        let old = self.store.sync_meta(&key).map_err(fail)?;
+        self.store.sync_set_meta(&key, dir_id).map_err(fail)?;
+        let Some(old) = old.filter(|old| old != dir_id) else {
+            return Ok(());
+        };
+        for other in self.store.sync_meta_keys("peer_ref:").map_err(fail)? {
+            if self.store.sync_meta(&other).map_err(fail)?.as_ref() == Some(&old) {
+                return Ok(());
+            }
+        }
+        // A leftover entry is harmless: it is only listed twice.
+        let _ = self.forget_directory(&old);
+        Ok(())
+    }
+
+    fn forget_directory(&self, dir_id: &str) -> Result<(), CommandError> {
+        self.peers.remove(dir_id).map_err(fail)?;
+        for key in [format!("routes:{dir_id}"), format!("sync-network:{dir_id}")] {
+            let _ = self.store.sync_delete_meta(&key);
+        }
+        Ok(())
     }
 
     /// The paired devices this one could sync with, with hub hints.
@@ -2103,6 +2269,8 @@ impl DeviceSyncService {
         code: &str,
         fingerprint: Option<&str>,
     ) -> Result<Value, String> {
+        // Do not use up a pairing code when the result cannot be saved.
+        self.peers.check()?;
         let tailnet = code.trim().is_empty();
         let code = if tailnet {
             String::new()
@@ -2202,11 +2370,7 @@ impl DeviceSyncService {
     /// Forget a linked device and its token. Synced data stays; sync with it stops.
     pub fn unlink_device(&self, peer: &str) -> Result<Value, CommandError> {
         let dir = self.resolve_directory(peer)?;
-        self.peers.remove(&dir.id);
-        let _ = self.store.sync_delete_meta(&format!("routes:{}", dir.id));
-        let _ = self
-            .store
-            .sync_delete_meta(&format!("sync-network:{}", dir.id));
+        self.forget_directory(&dir.id)?;
         Ok(json!({"unlinked": {"peer": dir.id, "name": dir.name}}))
     }
 
@@ -2307,6 +2471,8 @@ impl DeviceSyncService {
         if peer_id == self.device_id()? {
             return Err(CommandError::invalid_argument("that is this device"));
         }
+        let identity_changed =
+            self.identity_changed(&peer_id, &proven.pubkey, &proven.sigkey, hub)?;
         if dry_run {
             let gate = Arc::clone(&self.gate).lock_owned().await;
             let preview_categories = categories.clone();
@@ -2328,14 +2494,15 @@ impl DeviceSyncService {
         let requested = client
             .call_tool("device_sync_peer", {
                 let mut args = self.request_args(&nonce, categories.clone())?;
-                if auto_join {
+                // Replacing a known identity takes both owners and the code.
+                if auto_join && !identity_changed {
                     args["autoJoin"] = json!(true);
                 }
                 args
             })
             .await
             .map_err(remote_error)?;
-        let admitted = requested["admitted"].as_bool() == Some(true);
+        let admitted = !identity_changed && requested["admitted"].as_bool() == Some(true);
         let name = hello["name"].as_str().unwrap_or(&dir.name).to_owned();
         self.inner
             .lock()
@@ -2354,43 +2521,62 @@ impl DeviceSyncService {
                     pubkey: proven.pubkey.clone(),
                     sigkey: proven.sigkey.clone(),
                     admitted,
+                    identity_changed,
                 },
             );
         Ok(
             json!({"state": if admitted { "accepted" } else { "awaiting-code" }, "peerId": peer_id, "hub": hub, "admitted": admitted,
+            "identityChanged": identity_changed,
             "next": "Accept the request on the other device, then enter the code it shows here."}),
         )
     }
 
     pub async fn confirm(&self, peer: &str, code: &str) -> Result<Value, CommandError> {
+        self.confirm_with(peer, code, false).await
+    }
+
+    /// `replace_identity`: the owner of this device accepts that the other one no longer
+    /// has the keys it was linked with here.
+    pub async fn confirm_with(
+        &self,
+        peer: &str,
+        code: &str,
+        replace_identity: bool,
+    ) -> Result<Value, CommandError> {
         let out = {
             let inner = self.inner.lock().map_err(|_| fail("busy"))?;
-            inner
-                .outgoing
-                .values()
-                .find(|o| {
-                    o.peer_id == peer || o.directory_id == peer || o.name.eq_ignore_ascii_case(peer)
-                })
-                .map(|o| {
-                    (
-                        o.directory_id.clone(),
-                        o.peer_id.clone(),
-                        o.name.clone(),
-                        o.categories.clone(),
-                        o.nonce.clone(),
-                        Hello {
-                            pubkey: o.pubkey.clone(),
-                            sigkey: o.sigkey.clone(),
-                            hub: o.hub,
-                            seq: o.seq,
-                        },
-                        o.admitted,
-                    )
-                })
+            let waiting: Vec<&Outgoing> = inner.outgoing.values().collect();
+            pick(
+                &waiting,
+                peer,
+                |o| o.peer_id == peer || o.directory_id == peer,
+                |o| &o.name,
+            )?
+            .map(|o| {
+                (
+                    o.directory_id.clone(),
+                    o.peer_id.clone(),
+                    o.name.clone(),
+                    o.categories.clone(),
+                    o.nonce.clone(),
+                    Hello {
+                        pubkey: o.pubkey.clone(),
+                        sigkey: o.sigkey.clone(),
+                        hub: o.hub,
+                        seq: o.seq,
+                    },
+                    o.admitted,
+                )
+            })
         };
         let Some((dir_id, peer_id, name, categories, nonce, proven, admitted)) = out else {
             return Err(fail("no sync request is waiting for a code"));
         };
+        let replacing =
+            self.identity_changed(&peer_id, &proven.pubkey, &proven.sigkey, proven.hub)?;
+        if replacing && !replace_identity {
+            return Err(identity_refused(&name));
+        }
         let client = self.dial(&dir_id)?;
         let reply = client
             .call_tool(
@@ -2400,7 +2586,7 @@ impl DeviceSyncService {
             )
             .await
             .map_err(remote_error)?;
-        self.accept_confirm_reply(&peer_id, &proven, &reply)?;
+        self.accept_confirm_reply(&peer_id, &proven, &reply, replacing)?;
         let agreed: Vec<String> =
             serde_json::from_value(reply["categories"].clone()).unwrap_or(categories);
         if let Some(group) = reply["groupId"].as_str() {
@@ -2409,9 +2595,7 @@ impl DeviceSyncService {
         self.store
             .sync_peer_activate(&peer_id, &name, &agreed, "initiator")
             .map_err(fail)?;
-        self.store
-            .sync_set_meta(&format!("peer_ref:{peer_id}"), &dir_id)
-            .map_err(fail)?;
+        self.use_directory(&peer_id, &dir_id)?;
         if let Ok(mut inner) = self.inner.lock() {
             inner.outgoing.remove(&peer_id);
         }
@@ -2428,13 +2612,24 @@ impl DeviceSyncService {
         accept: bool,
         narrowed: Option<Vec<String>>,
     ) -> Result<Value, CommandError> {
+        self.accept_with(peer, accept, narrowed, false)
+    }
+
+    /// `replace_identity`: the owner of this device accepts that the other one no longer
+    /// has the keys it was linked with here.
+    pub fn accept_with(
+        &self,
+        peer: Option<&str>,
+        accept: bool,
+        narrowed: Option<Vec<String>>,
+        replace_identity: bool,
+    ) -> Result<Value, CommandError> {
         let mut inner = self.inner.lock().map_err(|_| fail("busy"))?;
         let key = match peer {
-            Some(p) => inner
-                .incoming
-                .iter()
-                .find(|(k, v)| *k == p || v.name.eq_ignore_ascii_case(p))
-                .map(|(k, _)| k.clone()),
+            Some(p) => {
+                let waiting: Vec<&Incoming> = inner.incoming.values().collect();
+                pick(&waiting, p, |r| r.peer_id == p, |r| &r.name)?.map(|r| r.peer_id.clone())
+            }
             None if inner.incoming.len() == 1 => inner.incoming.keys().next().cloned(),
             None => None,
         };
@@ -2446,6 +2641,10 @@ impl DeviceSyncService {
             return Ok(json!({"state": "declined"}));
         }
         let req = inner.incoming.get_mut(&key).expect("present");
+        if req.identity_changed && !replace_identity {
+            return Err(identity_refused(&req.name));
+        }
+        req.replace_identity = replace_identity;
         req.accepted = true;
         req.narrowed = narrowed;
         Ok(json!({"state": "accepted", "next": "Tell the other device the code shown here."}))
@@ -3218,15 +3417,10 @@ impl DeviceSyncService {
     }
 
     pub async fn stop(&self, peer: &str) -> Result<Value, CommandError> {
-        let link = self
-            .store
-            .sync_peers()
-            .map_err(fail)?
-            .into_iter()
-            .find(|p| p.peer_id == peer || p.name.eq_ignore_ascii_case(peer))
-            .ok_or_else(|| {
-                CommandError::new(ErrorCode::NotFound, "no sync link with that device")
-            })?;
+        let link = self.store.sync_peers().map_err(fail)?;
+        let link = pick(&link, peer, |p| p.peer_id == peer, |p| &p.name)?.ok_or_else(|| {
+            CommandError::new(ErrorCode::NotFound, "no sync link with that device")
+        })?;
         let _ = self
             .store
             .sync_set_meta(&format!("stopped-by:{}", link.peer_id), "us");
@@ -3385,12 +3579,13 @@ impl DeviceSyncService {
                 .collect();
             let incoming: Vec<_> = inner.incoming.values().map(|i| json!({
                 "peerId": i.peer_id, "name": i.name, "categories": i.categories,
-                "accepted": i.accepted,
+                "accepted": i.accepted, "identityChanged": i.identity_changed,
                 "code": (i.accepted && show_codes).then_some(i.code.clone()),
                 "expiresInSeconds": i.expires.saturating_duration_since(Instant::now()).as_secs(),
             })).collect();
             let outgoing: Vec<_> = inner.outgoing.values().map(|o| json!({
                 "peerId": o.peer_id, "name": o.name, "categories": o.categories, "hub": o.hub, "state": "awaiting-code",
+                "identityChanged": o.identity_changed,
             })).collect();
             (connections, incoming, outgoing)
         };

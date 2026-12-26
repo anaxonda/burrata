@@ -44,6 +44,8 @@ export type SyncIncoming = {
   accepted: boolean;
   /** Shown to the owner once the request is accepted. */
   code?: string | null;
+  /** This device id is linked here with other keys; accepting needs `replaceIdentity`. */
+  identityChanged?: boolean;
   expiresInSeconds?: number;
 };
 
@@ -56,7 +58,7 @@ export type DeviceSyncStatus = {
   peers: SyncPeerRow[];
   candidates?: SyncCandidate[];
   incoming: SyncIncoming[];
-  outgoing: { peerId: string; name: string; hub?: boolean; categories: SyncCategory[] }[];
+  outgoing: { peerId: string; name: string; hub?: boolean; categories: SyncCategory[]; identityChanged?: boolean }[];
   syncedVia?: string[];
   /** Group devices only a hub vouched for: secrets wait for the owner here. */
   pendingApproval?: { deviceId: string; name: string; fingerprint?: string; claimsHub?: boolean }[];

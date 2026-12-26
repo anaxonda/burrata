@@ -526,3 +526,114 @@ async fn directory_roots_browse_and_scan() {
     );
     h.daemon.shutdown().await;
 }
+
+/// A granted Android folder whose documents are plain files in a directory.
+struct GrantedFolder {
+    dir: std::path::PathBuf,
+}
+
+impl burrata_service::saf_library::SafLibraryHost for GrantedFolder {
+    fn folders(&self) -> Result<Vec<burrata_service::saf_library::SafFolder>, String> {
+        Ok(Vec::new())
+    }
+    fn scan(&self, _: &str) -> Result<Vec<burrata_service::saf_library::SafAudio>, String> {
+        Ok(Vec::new())
+    }
+    fn remove(&self, _: &str) -> Result<(), String> {
+        Ok(())
+    }
+    fn delete(&self, locator: &str) -> Result<(), String> {
+        std::fs::remove_file(self.dir.join(locator)).map_err(|e| e.to_string())
+    }
+    fn open(&self, locator: &str) -> Result<std::fs::File, String> {
+        std::fs::File::open(self.dir.join(locator)).map_err(|e| e.to_string())
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_granted_document_is_deleted_only_by_the_record_that_still_names_it() {
+    let documents = tempfile::tempdir().unwrap();
+    burrata_service::saf_library::set_host(std::sync::Arc::new(GrantedFolder {
+        dir: documents.path().to_path_buf(),
+    }));
+    let h = Harness::start().await;
+    let register = |name: &str| {
+        let document = documents.path().join(name);
+        let mut asset = h.asset(name, &document, name.as_bytes());
+        asset.path = format!("saf://f1/{name}");
+        asset.track.local_path = Some(asset.path.clone());
+        asset.processing = "existing-local-file".into();
+        h.store().save_asset(&asset).unwrap();
+        h.store()
+            .set_asset_locator(&burrata_store::storage::locators::AssetLocator {
+                asset_id: name.into(),
+                kind: "saf".into(),
+                locator: name.into(),
+                label: format!("Music/{name}"),
+            })
+            .unwrap();
+        (asset, document)
+    };
+    let locate = |name: &str, path: &Path| json!({"trackId":format!("catalog:{name}"),"assetId":name,"path":path});
+    let delete = |name: &str| json!({"trackId":format!("catalog:{name}"),"assetId":name});
+    async fn confirm(h: &Harness, args: Value) -> Result<Value, String> {
+        let dry = h.dry("delete_track_file", args.clone()).await?;
+        let mut args = args;
+        args["confirmationToken"] = dry["planned"]["confirmationToken"].clone();
+        h.full("delete_track_file", args).await
+    }
+
+    // The document still opens: there is nothing to locate.
+    let (_, document) = register("one.flac");
+    let copy = h.dir.path().join("copy.flac");
+    std::fs::write(&copy, b"one.flac").unwrap();
+    assert!(h
+        .dry("locate_missing_track_file", locate("one.flac", &copy))
+        .await
+        .is_err());
+    assert!(h
+        .full("locate_missing_track_file", locate("one.flac", &copy))
+        .await
+        .is_err());
+
+    // It is out of reach, the user picks a copy, and the document comes back: a delete takes the copy.
+    let away = documents.path().join("away");
+    std::fs::rename(&document, &away).unwrap();
+    h.full("locate_missing_track_file", locate("one.flac", &copy))
+        .await
+        .unwrap();
+    assert!(h.store().get_asset_locator("one.flac").unwrap().is_none());
+    std::fs::rename(&away, &document).unwrap();
+    confirm(&h, delete("one.flac")).await.unwrap();
+    assert!(document.exists());
+    assert!(!copy.exists());
+
+    // A record relinked by an older version still carries the document's locator.
+    let (mut asset, document) = register("two.flac");
+    let copy = h.dir.path().join("two-copy.flac");
+    std::fs::write(&copy, b"two.flac").unwrap();
+    asset.path = std::fs::canonicalize(&copy)
+        .unwrap()
+        .to_string_lossy()
+        .into_owned();
+    asset.track.local_path = Some(asset.path.clone());
+    h.store().save_asset(&asset).unwrap();
+    assert!(h.store().get_asset_locator("two.flac").unwrap().is_some());
+    confirm(&h, delete("two.flac")).await.unwrap();
+    assert!(document.exists());
+    assert!(!copy.exists());
+
+    // A record whose path a restore lost does not name a document either.
+    let (mut asset, document) = register("three.flac");
+    asset.path = "burrata-missing://three.flac".into();
+    asset.track.local_path = None;
+    h.store().save_asset(&asset).unwrap();
+    assert!(confirm(&h, delete("three.flac")).await.is_err());
+    assert!(document.exists());
+
+    // An intact record still deletes its document.
+    let (_, document) = register("four.flac");
+    confirm(&h, delete("four.flac")).await.unwrap();
+    assert!(!document.exists());
+    h.daemon.shutdown().await;
+}

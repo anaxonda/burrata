@@ -608,7 +608,7 @@ enum TextScript {
     Hangul,
 }
 
-fn script_index(ch: char) -> Option<usize> {
+pub(crate) fn script_index(ch: char) -> Option<usize> {
     let code = ch as u32;
     if matches!(code, 0x0041..=0x024F | 0x1E00..=0x1EFF) {
         Some(0)

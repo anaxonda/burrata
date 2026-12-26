@@ -5,6 +5,11 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering::SeqCst};
 use std::sync::{Arc, Mutex, TryLockError};
 use tract_onnx::prelude::*;
 
+mod level;
+mod live;
+pub use level::Beats;
+pub use live::{Pulse, Trust};
+
 const FFT: usize = 1024;
 const HOP: usize = 441;
 const BINS: usize = 513;
@@ -164,7 +169,7 @@ fn run(plan: &Arc<TypedRunnableModel>, mel: &[f32]) -> TractResult<Vec<f32>> {
 
 /// Nonblocking admission. None means busy, cancelled or failed. An empty
 /// successful result means the detector withheld beats and is cacheable.
-pub fn song(pcm: &[f32], frames: usize, active: &dyn Fn() -> bool) -> Option<Vec<u32>> {
+pub fn song(pcm: &[f32], frames: usize, active: &dyn Fn() -> bool) -> Option<Beats> {
     let _permit = admit()?;
     if !matches!(frames, 600 | 1000 | 1500) || pcm.len() < FFT || !active() {
         return None;
@@ -175,14 +180,31 @@ pub fn song(pcm: &[f32], frames: usize, active: &dyn Fn() -> bool) -> Option<Vec
     let plan = load(frames).ok()?;
     // Keep just one window of features. Reflect at the original signal
     // boundaries, never at an internal chunk boundary.
+    let mut attack = vec![0.; pcm.len() / HOP + 1];
     let logits = stitch(
         frames,
         pcm.len() / HOP + 1,
-        |range| log_mel(pcm, range, active),
+        |range| {
+            let mel = log_mel(pcm, range.clone(), active);
+            attacks(&mel, &mut attack[range]);
+            mel
+        },
         |chunk| active().then(|| run(&plan, chunk).ok()).flatten(),
     )?;
     drop(plan);
-    active().then(|| decode(&logits, false))
+    active().then(|| level::steady(decode(&logits, false), &logits, &attack))
+}
+
+/// How much louder each frame is than the one before, over 32 bands. The first frame of a chunk has no frame before it:
+/// the chunk that overlaps it has the value.
+fn attacks(mel: &[f32], out: &mut [f32]) {
+    let band = |frame: &[f32], b: usize| frame[b * 4..b * 4 + 4].iter().sum::<f32>() / 4.;
+    for (pair, out) in mel.windows(2 * MELS).step_by(MELS).zip(&mut out[1..]) {
+        let (before, now) = pair.split_at(MELS);
+        *out = (0..MELS / 4)
+            .map(|b| (band(now, b) - band(before, b)).max(0.))
+            .sum();
+    }
 }
 
 fn stitch(
@@ -238,6 +260,44 @@ impl Radio {
     }
 }
 
+/// Live analysis of the last 6, 9 or 12 seconds. Keeps the plan of the full window for as long as it is used.
+#[derive(Default)]
+pub struct Live(Option<Arc<TypedRunnableModel>>);
+impl Live {
+    pub const SECONDS: [usize; 3] = [6, 9, 12];
+
+    /// None: busy, cancelled or failed. Some(None): no beat in this window.
+    pub fn window_while(
+        &mut self,
+        pcm: &[f32],
+        active: &dyn Fn() -> bool,
+    ) -> Option<Option<Pulse>> {
+        let _permit = admit()?;
+        let seconds = pcm.len() / 22050;
+        if pcm.len() % 22050 != 0 || !Self::SECONDS.contains(&seconds) || !active() {
+            return None;
+        }
+        let n = pcm.len() / HOP + 1;
+        let frames = n + 2 * BORDER;
+        // The short windows are used once at the start of a song.
+        let plan = if seconds < 12 {
+            load(frames).ok()?
+        } else {
+            if self.0.is_none() {
+                self.0 = Some(load(frames).ok()?);
+            }
+            self.0.clone()?
+        };
+        let logits = stitch(
+            frames,
+            n,
+            |range| log_mel(pcm, range, active),
+            |chunk| active().then(|| run(&plan, chunk).ok()).flatten(),
+        )?;
+        active().then(|| live::pulse(&peaks(&logits), ((n - 1) * 20) as f64))
+    }
+}
+
 fn passes(mut contrasts: Vec<f32>) -> bool {
     if contrasts.is_empty() {
         return false;
@@ -247,7 +307,8 @@ fn passes(mut contrasts: Vec<f32>) -> bool {
     contrasts[n / 2] + contrasts[(n - 1) / 2] >= 3.
 }
 
-fn decode(x: &[f32], radio: bool) -> Vec<u32> {
+/// Beats before any gate: time in ms and how far each stands out from the frames around it.
+fn peaks(x: &[f32]) -> Vec<(u32, f32)> {
     let mut peaks = Vec::new();
     let mut i = 0;
     while i < x.len() {
@@ -271,6 +332,11 @@ fn decode(x: &[f32], radio: bool) -> Vec<u32> {
         peaks.push((t, x[j] - local.iter().sum::<f32>() / local.len() as f32));
         i += 1;
     }
+    peaks
+}
+
+fn decode(x: &[f32], radio: bool) -> Vec<u32> {
+    let peaks = peaks(x);
     if radio {
         if !passes(peaks.iter().map(|p| p.1).collect()) {
             return vec![];
@@ -365,16 +431,35 @@ mod tests {
                     }
             })
             .collect();
-        assert_eq!(song(&clicks().repeat(2), 600, &|| true), Some(expected));
+        assert_eq!(
+            song(&clicks().repeat(2), 600, &|| true),
+            Some(Beats::Sure(expected))
+        );
         let reference: Vec<_> = (0..72)
             .map(|i| if i == 1 { 780 } else { 260 + i * 500 })
             .collect();
         for frames in [1000, 1500] {
             assert_eq!(
-                song(&clicks().repeat(3), frames, &|| true).as_ref(),
-                Some(&reference)
+                song(&clicks().repeat(3), frames, &|| true),
+                Some(Beats::Sure(reference.clone()))
             );
         }
+    }
+    #[test]
+    fn live_windows_find_the_same_clicks() {
+        let _turn = crate::test_turn();
+        let mut live = Live::default();
+        for seconds in Live::SECONDS {
+            let heard = &clicks()[..seconds * 22050];
+            let found = live.window_while(heard, &|| true).unwrap().unwrap();
+            assert_eq!(found.trust, Trust::Certain);
+            assert!((found.period_ms - 500.).abs() < 3., "{found:?}");
+            assert!((found.age_ms - 240.).abs() < 15., "{found:?}");
+        }
+        let silence = vec![0.; 12 * 22050];
+        assert_eq!(live.window_while(&silence, &|| true), Some(None));
+        assert_eq!(live.window_while(&silence, &|| false), None);
+        assert_eq!(live.window_while(&silence[1..], &|| true), None);
     }
     #[test]
     fn gate() {

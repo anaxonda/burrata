@@ -15,8 +15,8 @@ import { compareTrackText } from "./lib/track-sort";
   import ListGridToggle from "./ListGridToggle.svelte";
   import { readDiscographyLayout, saveDiscographyLayout, type DiscographyLayout } from "./lib/discography-layout";
   import CompactAlbumCard from "./CompactAlbumCard.svelte";
-  import { biographyLinkAction, biographySegments, type BiographyEntities, type BiographySegment } from "./lib/artist-biography";
-  import { biographyResolutionId, hasUnresolvedDiscogsRefs, mergeBiographyEntities, resolveBiographyEntities } from "./lib/artist-biography-entities";
+  import { biographyLinkAction, biographySegments, type BiographyArtistLink, type BiographyEntities, type BiographySegment } from "./lib/artist-biography";
+  import { biographyArticleUrl, biographyResolutionId, hasUnresolvedDiscogsRefs, mergeBiographyEntities, resolveBiographyEntities } from "./lib/artist-biography-entities";
   import { groupRelationships, overviewRelationships, providerStatusChips, relationshipProviderName } from "./lib/artist-relationships";
   import { call } from "./lib/api";
   import LibrarySourcePicker from "./LibrarySourcePicker.svelte";
@@ -200,6 +200,18 @@ import { compareTrackText } from "./lib/track-sort";
       });
     attempt(true);
     return () => {current = false; if (retry) clearTimeout(retry);};
+  });
+  // Artists a Wikipedia biography names, linked after the text is shown.
+  const biographyArticle = $derived(biographyArticleUrl(shownProfile));
+  let articleLinks = $state<{url: string; links: BiographyArtistLink[]} | null>(null);
+  $effect(() => {
+    const url = biographyArticle;
+    if (!url) return;
+    const text = untrack(() => shownProfile!.biography!);
+    let current = true;
+    void call<BiographyArtistLink[]>("resolve_artist_biography_links", {wikipediaUrl: url, text})
+      .then(links => {if (current && Array.isArray(links)) articleLinks = {url, links};}).catch(() => {});
+    return () => {current = false;};
   });
   let primaryReleaseUnavailable = $state(false);
   let profileTrackMatchFailed = $state(false);
@@ -1943,7 +1955,7 @@ import { compareTrackText } from "./lib/track-sort";
     const action = biographyLinkAction(segment, { artist: true, artistName: true, release: Boolean(onOpenDiscogsRelease) });
     if (action?.kind === "release" && onOpenDiscogsRelease) onOpenDiscogsRelease(action.release, segment.unnamed ? "" : segment.text);
     else if (action?.kind === "release") void call("open_external_url", { url: segment.url ?? `https://www.discogs.com/${action.release.kind}/${action.release.id}` });
-    else if (action?.kind === "artist") void openArtist({ artist: action.artist, name: segment.unnamed ? "" : segment.text, sourceUrl: artistCatalogUrl(action.artist) });
+    else if (action?.kind === "artist") void openArtist({ artist: action.artist, name: segment.unnamed ? "" : segment.name ?? segment.text, sourceUrl: artistCatalogUrl(action.artist) });
     else if (action?.kind === "artistName") { query = action.name; void runSearch(true, true); }
     else if (action?.kind === "url") void call("open_external_url", { url: action.url });
   }
@@ -2450,7 +2462,7 @@ import { compareTrackText } from "./lib/track-sort";
         {#if shownProfile?.biography}<section class="artist-biography" aria-label="Artist biography"><h3>Biography {#if shownProfile.biographySource}<small>· {shownProfile.biographySource}</small>{/if}{#if biographyChoices.options.length > 1 && biographyChoices.selected}<select class="quiet-source-select" aria-label="Biography source" value={biographyChoices.selected.source} onchange={(event) => chooseSource("biography", event.currentTarget.value)}>{#each biographyChoices.options as option (option.source)}<option value={option.source}>{artistSourceLabel(option.source)}</option>{/each}</select>{/if}{#if wikipediaPage}<a class="wikipedia-link" href={wikipediaPage} target="_blank" rel="noopener noreferrer">Wikipedia ↗︎</a>{/if}</h3>{#if profile?.aliases.length}<p class="alias-line">Also known as {profile.aliases.join(" · ")}</p>{/if}
           <p class="bio" bind:this={bioElement} class:preview={!bioExpanded}
             style:overflow={bioExpanded ? "visible" : "clip"}
-            style:max-height="none">{#each biographySegments(shownProfile.biography, shownProfile.biographySource, mergeBiographyEntities(shownProfile.biographyEntities, resolvedBiography && resolvedBiography.id === biographyResolution ? resolvedBiography.names : null)) as segment}{#if segment.url}<a href={segment.url} class:unresolved={segment.unnamed}
+            style:max-height="none">{#each biographySegments(shownProfile.biography, shownProfile.biographySource, mergeBiographyEntities(shownProfile.biographyEntities, resolvedBiography && resolvedBiography.id === biographyResolution ? resolvedBiography.names : null), articleLinks && articleLinks.url === biographyArticle ? articleLinks.links : null) as segment}{#if segment.url}<a href={segment.url} class:unresolved={segment.unnamed}
               target={segment.artist || segment.artistName || (segment.release && onOpenDiscogsRelease) ? undefined : "_blank"} rel="noopener noreferrer"
               onclick={(event) => { if (event.button !== 0 || event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) return; event.preventDefault(); openBiographyLink(segment); }}
               onauxclick={(event) => { if (event.button === 1 && segment.url) { event.preventDefault(); void call("open_external_url", { url: segment.url }); } }}>{segment.text}</a>{:else}{segment.text}{/if}{/each}</p>

@@ -156,7 +156,9 @@ export interface NativePlaybackSnapshot {
   /** A recent context replacement that dropped several upcoming tracks. */
   queueUndo?: { token: string; droppedCount?: number; addedCount?: number; contextName?: string | null } | null;
   currentIndex: number;
+  /** Also true while loading; `playWhenReady` tells that from a pause. */
   paused: boolean;
+  playWhenReady?: boolean;
   position: number;
   duration: number;
   volume: number;
@@ -165,7 +167,7 @@ export interface NativePlaybackSnapshot {
   shuffle: boolean;
   repeat: "off" | "all" | "one" | string;
   playerMessage: string;
-  quality: { analysisSourceId?: string; provider?: string; musicVideoDurationSeconds?: number; matching?: Preview["matching"]; formatId?: string; mimeType?: string; formatHasVideo?: boolean; expectedContentLength?: number; assetId?: string; codec?: string; bitrateKbps?: number; sampleRate?: number; channels?: number; bitDepth?: number; bitrateOrigin?: string; sourceKind?: string; label?: string; approximateExcerpt?: ApproximateExcerptProvenance; libraryCopy?: LibraryCopyInfo };
+  quality: { analysisSourceId?: string; provider?: string; musicVideoDurationSeconds?: number; matching?: Preview["matching"]; formatId?: string; mimeType?: string; formatHasVideo?: boolean; expectedContentLength?: number; assetId?: string; codec?: string; bitrateKbps?: number; sampleRate?: number; channels?: number; bitDepth?: number; bitrateOrigin?: string; lossless?: boolean; qualityNote?: string | null; sourceKind?: string; label?: string; approximateExcerpt?: ApproximateExcerptProvenance; libraryCopy?: LibraryCopyInfo };
   chapter?: { title: string; startSeconds: number; endSeconds?: number } | null;
   radioNowPlaying?: { id?: string; title: string; artist: string; stationName: string; occurrenceId?: string | null; track?: Track | null; metadata?: Record<string, unknown> | null } | null;
   radioHistory?: { id: string; track: Track; playedAt: string; stationName: string }[];
@@ -203,6 +205,8 @@ export interface LiveKeyEstimate {
 }
 export interface LivePlaybackEstimates {
   beatGrid?: import("./stream-grid").StreamGridAnalysis["beatGrid"];
+  /** The detection mode `beatGrid` is final for; absent while a better one is on its way. */
+  beatGridFor?: "off" | "light" | "balanced" | "accurate";
   beatSilent?: boolean;
   bpm?: LiveBpmEstimate | null;
   key?: LiveKeyEstimate | null;

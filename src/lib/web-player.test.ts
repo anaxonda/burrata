@@ -141,3 +141,80 @@ it("does not republish paused restore and withdraws the active offer on pagehide
   expect(http.callTool).toHaveBeenCalledWith("session_save", { deviceId: player.deviceId, session: { withdrawOfferId: offerId } }, true);
   player.disconnect();
 });
+
+describe("saving the queue for resume", () => {
+  const queueOf = (length: number) => Array.from({ length }, (_, i) => ({ ...track, id: `t${i}`, title: "x".repeat(200) }));
+  /** A server with the real limits that remembers one queue per device. */
+  function server(options: { positionUpdates?: boolean } = {}) {
+    const http = fakeHttp();
+    const state = { held: null as { ref: unknown; session: Record<string, unknown> } | null };
+    http.callTool.mockImplementation(async (tool: string, args: Record<string, unknown>) => {
+      http.calls.push({ tool, args });
+      if (tool !== "session_save") return null as never;
+      const session = args.session as Record<string, unknown>;
+      if (!session.queue) {
+        if (!state.held || state.held.ref !== session.queueRef) return { needQueue: true } as never;
+        state.held.session = { ...state.held.session, ...session };
+        return {} as never;
+      }
+      if ((session.queue as unknown[]).length > 1000) throw new Error("session queue is too long");
+      state.held = { ref: session.queueRef, session };
+      return (options.positionUpdates === false ? {} : { positionUpdates: true }) as never;
+    });
+    return { http, state };
+  }
+  async function playFor(length: number, saves: number, options: { positionUpdates?: boolean } = {}) {
+    vi.stubGlobal("Audio", FakeAudio);
+    vi.useFakeTimers();
+    const { http, state } = server(options);
+    const player = await installWebPlayer(http as never, { guest: false, storage: new MemoryStorage() as never });
+    http.calls.length = 0;
+    const tick = async (position: number) => { await player.backend.command({ action: "seek", position }); await vi.advanceTimersByTimeAsync(2000); };
+    await player.backend.adopt({ queue: queueOf(length) as never, index: 3, position: 0, repeat: "off", shuffle: false, volume: 1 }, false);
+    await vi.advanceTimersByTimeAsync(2000);
+    for (let i = 1; i < saves; i++) await tick(i);
+    const sent = http.calls.filter(call => call.tool === "session_save");
+    return { player, state, sent, tick, saves: () => http.calls.filter(call => call.tool === "session_save").length, bytes: sent.reduce((sum, call) => sum + JSON.stringify(call.args).length, 0), queues: sent.filter(call => (call.args.session as { queue?: unknown }).queue).length };
+  }
+
+  it.each([100, 500])("sends a %i-track queue once, then only the position", async (length) => {
+    const run = await playFor(length, 20);
+    expect(run.sent).toHaveLength(20);
+    expect(run.queues).toBe(1);
+    expect(run.bytes).toBeLessThan(JSON.stringify(queueOf(length)).length + 20 * 500);
+    expect(run.state.held!.session).toMatchObject({ index: 3, position: 19 });
+    expect(run.state.held!.session.queue).toHaveLength(length);
+    run.player.disconnect();
+  });
+
+  it("stops resending a queue the server refuses until the queue changes", async () => {
+    const run = await playFor(1500, 20);
+    expect(run.sent).toHaveLength(1);
+    await run.player.backend.command({ action: "remove", index: 10 });
+    await vi.advanceTimersByTimeAsync(2000);
+    await run.tick(5);
+    await run.tick(6);
+    // The changed queue is offered once more.
+    expect(run.saves()).toBe(2);
+    run.player.disconnect();
+  });
+
+  it("sends the queue again when it changed or the server no longer has it", async () => {
+    const run = await playFor(20, 3);
+    const saves = () => run.state.held!.session.queue as unknown[];
+    await run.player.backend.command({ action: "remove", index: 10 });
+    await vi.advanceTimersByTimeAsync(2000);
+    expect(saves()).toHaveLength(19);
+    run.state.held = null;
+    await run.tick(25);
+    expect(saves()).toHaveLength(19);
+    expect(run.state.held!.session.position).toBe(25);
+    run.player.disconnect();
+  });
+
+  it("keeps sending whole sessions to a server without position updates", async () => {
+    const run = await playFor(10, 4, { positionUpdates: false });
+    expect(run.queues).toBe(4);
+    run.player.disconnect();
+  });
+});

@@ -67,7 +67,13 @@ pub(super) const NAMES: &[&str] = &[
     "add_to_collection",
 ];
 
-const SESSIONS_KEY: &str = "clientSessions.v1";
+// Sessions are stored as a small index (everything but the queues) plus one
+// record per device's queue, so a position save or an offer check never touches
+// other queues. `clientSessions.v1` (one array holding it all) is what older
+// versions wrote: it is read until the first save and left as it is.
+const SESSIONS_V1_KEY: &str = "clientSessions.v1";
+const SESSIONS_KEY: &str = "clientSessions.v2";
+const QUEUE_KEY_PREFIX: &str = "clientSessionQueue.v2.";
 const MAX_SESSIONS: usize = 20;
 const MAX_SESSION_BYTES: usize = 512 * 1024;
 const MAX_SESSION_QUEUE: usize = 1000;
@@ -113,13 +119,16 @@ async fn session_save(ctx: &ServiceCtx, a: &Value) -> Result<Value, CommandError
     // Only withdraw this tab's offer, never a newer one from the same profile.
     if let Some(id) = session.get("withdrawOfferId").and_then(Value::as_str) {
         let _guard = ctx.mutations.lock().await;
-        let mut sessions = load_sessions(ctx)?;
+        let mut sessions = load_index(ctx)?;
         if withdraw_offer(&mut sessions, &device_id, id) {
-            ctx.store
-                .set_json_preference(SESSIONS_KEY, &Value::Array(sessions))
-                .map_err(failed)?;
+            save_index(ctx, sessions, Vec::new())?;
         }
         return Ok(json!({"deviceId": device_id}));
+    }
+    // A position save names the queue already stored instead of resending it.
+    if session.get("queue").is_none() && session.get("queueRef").is_some_and(Value::is_string) {
+        strip_file_fields(&mut session);
+        return update_session(ctx, &device_id, &device_name, session).await;
     }
     let queue_len = session
         .get("queue")
@@ -133,7 +142,42 @@ async fn session_save(ctx: &ServiceCtx, a: &Value) -> Result<Value, CommandError
     if session.to_string().len() > MAX_SESSION_BYTES {
         return Err(CommandError::invalid_argument("session is too large"));
     }
-    put_session(ctx, &device_id, &device_name, session).await
+    let named = session.get("queueRef").is_some_and(Value::is_string);
+    let mut saved = put_session(ctx, &device_id, &device_name, session).await?;
+    if named {
+        saved["positionUpdates"] = json!(true);
+    }
+    Ok(saved)
+}
+
+/// Apply a save without a queue to the stored session holding the queue it
+/// names. `needQueue` asks the client to send the whole session instead.
+async fn update_session(
+    ctx: &ServiceCtx,
+    device_id: &str,
+    device_name: &str,
+    update: Value,
+) -> Result<Value, CommandError> {
+    let _guard = ctx.mutations.lock().await;
+    let mut sessions = load_index(ctx)?;
+    let Some(at) = sessions.iter().position(|entry| {
+        entry["deviceId"] == device_id && entry["session"]["queueRef"] == update["queueRef"]
+    }) else {
+        return Ok(json!({"deviceId": device_id, "needQueue": true}));
+    };
+    // The save carries everything but the queue: a field it leaves out is gone, as in a full save.
+    sessions.remove(at);
+    let session = update;
+    if session.to_string().len() > MAX_SESSION_BYTES {
+        return Err(CommandError::invalid_argument("session is too large"));
+    }
+    let updated_at = now_millis();
+    sessions.insert(
+        0,
+        json!({"deviceId": device_id, "deviceName": device_name, "updatedAt": updated_at, "session": session}),
+    );
+    save_index(ctx, sessions, Vec::new())?;
+    Ok(json!({"deviceId": device_id, "updatedAt": updated_at}))
 }
 
 /// Store `session` as the newest entry of `device_id`.
@@ -144,31 +188,98 @@ pub(super) async fn put_session(
     session: Value,
 ) -> Result<Value, CommandError> {
     let _guard = ctx.mutations.lock().await;
-    let mut sessions = load_sessions(ctx)?;
+    let mut sessions = load_index(ctx)?;
     sessions.retain(|entry| entry.get("deviceId").and_then(Value::as_str) != Some(device_id));
-    let updated_at = chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
+    let updated_at = now_millis();
     sessions.insert(
         0,
         json!({"deviceId": device_id, "deviceName": device_name, "updatedAt": updated_at, "session": session}),
     );
-    sessions.truncate(MAX_SESSIONS);
-    ctx.store
-        .set_json_preference(SESSIONS_KEY, &Value::Array(sessions))
-        .map_err(failed)?;
+    let dropped = sessions
+        .split_off(sessions.len().min(MAX_SESSIONS))
+        .iter()
+        .filter_map(|entry| entry["deviceId"].as_str().map(queue_key))
+        .collect();
+    save_index(ctx, sessions, dropped)?;
     Ok(json!({"deviceId": device_id, "updatedAt": updated_at}))
 }
 
-pub(super) fn load_sessions(ctx: &ServiceCtx) -> Result<Vec<Value>, CommandError> {
-    Ok(
-        match ctx
-            .store
-            .get_json_preference(SESSIONS_KEY)
-            .map_err(failed)?
-        {
-            Some(Value::Array(entries)) => entries,
-            _ => Vec::new(),
-        },
-    )
+fn now_millis() -> String {
+    chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true)
+}
+
+fn queue_key(device_id: &str) -> String {
+    format!("{QUEUE_KEY_PREFIX}{device_id}")
+}
+
+fn session_array(value: Option<Value>) -> Vec<Value> {
+    match value {
+        Some(Value::Array(entries)) => entries,
+        _ => Vec::new(),
+    }
+}
+
+/// Every saved session, newest first. Entries written by this version have no
+/// queue; entries still in the old format carry theirs.
+fn load_index(ctx: &ServiceCtx) -> Result<Vec<Value>, CommandError> {
+    let read = |key| ctx.store.get_json_preference(key).map_err(failed);
+    Ok(session_array(match read(SESSIONS_KEY)? {
+        Some(index) => Some(index),
+        None => read(SESSIONS_V1_KEY)?,
+    }))
+}
+
+/// Move queues carried inside `entries` into their own records.
+fn split_queues(entries: &mut [Value]) -> Vec<(String, Value)> {
+    entries
+        .iter_mut()
+        .filter_map(|entry| {
+            let key = queue_key(entry["deviceId"].as_str()?);
+            let queue = entry.get_mut("session")?.as_object_mut()?.remove("queue")?;
+            Some((key, queue))
+        })
+        .collect()
+}
+
+fn save_index(
+    ctx: &ServiceCtx,
+    mut entries: Vec<Value>,
+    removed: Vec<String>,
+) -> Result<(), CommandError> {
+    let mut set = split_queues(&mut entries);
+    set.push((SESSIONS_KEY.into(), Value::Array(entries)));
+    ctx.store
+        .change_json_preferences(&set, &removed)
+        .map_err(failed)
+}
+
+/// The first session matching `wanted`, with its queue. Only that queue is read.
+pub(super) fn find_session(
+    ctx: &ServiceCtx,
+    wanted: impl Fn(&Value) -> bool,
+) -> Result<Option<Value>, CommandError> {
+    let (index, queue) = ctx
+        .store
+        .get_linked_json_preference(SESSIONS_KEY, |index| {
+            let found = index.as_array()?.iter().find(|entry| wanted(*entry))?;
+            found["deviceId"].as_str().map(queue_key)
+        })
+        .map_err(failed)?;
+    let entries = match index {
+        Some(index) => session_array(Some(index)),
+        None => load_index(ctx)?,
+    };
+    Ok(entries
+        .into_iter()
+        .find(|entry| wanted(entry))
+        .map(|mut entry| {
+            if let Some(session) = entry["session"].as_object_mut() {
+                session
+                    .entry("queue")
+                    .or_insert_with(|| queue.unwrap_or_else(|| json!([])));
+            }
+            entry
+        }))
 }
 
 fn withdraw_offer(entries: &mut [Value], device: &str, offer: &str) -> bool {
@@ -208,10 +319,10 @@ fn session_get(ctx: &ServiceCtx, a: &Value) -> Result<Value, CommandError> {
     let wanted = a.get("deviceId").and_then(Value::as_str);
     let excluded = a.get("excludeDeviceId").and_then(Value::as_str);
     let now = chrono::Utc::now();
-    let found = load_sessions(ctx)?.into_iter().find(|entry| match wanted {
+    let found = find_session(ctx, |entry| match wanted {
         Some(id) => entry["deviceId"] == id,
         None => live_offer(entry, excluded, now),
-    });
+    })?;
     Ok(found.map_or(Value::Null, |mut entry| {
         strip_file_fields(&mut entry);
         entry
@@ -543,8 +654,9 @@ pub(super) fn call<'a>(
                     .then(|| args.collection_id.as_deref().and_then(super::guest_rows))
                     .flatten();
                 if let Some(rows) = guest_rows {
-                    let (tracks, total) = super::guest_page(
+                    let (tracks, total) = super::guest_listing_page(
                         rows,
+                        |entries| ctx.store.collection_entry_tracks(entries),
                         args.query.as_deref(),
                         args.sort_field.as_deref(),
                         args.direction.as_deref(),
@@ -553,7 +665,8 @@ pub(super) fn call<'a>(
                         args.provider.as_deref(),
                         args.offset.unwrap_or(0),
                         limit,
-                    );
+                    )
+                    .map_err(failed)?;
                     return Ok(json!({
                         "tracks": tracks_json(ctx, tracks), "total": total, "offset": args.offset.unwrap_or(0),
                         "limit": limit, "sortAvailability": null,
@@ -1388,5 +1501,25 @@ mod track_info_presence_tests {
         let missing = track_info_file(json!({ "path": path }));
         assert_eq!(missing["presence"], "missing");
         burrata_core::local_source::set_saf_missing(path, false);
+    }
+}
+
+#[cfg(test)]
+mod session_storage_tests {
+    use super::*;
+
+    #[test]
+    fn queues_leave_the_index_and_position_data_stays() {
+        let mut entries = vec![
+            json!({"deviceId":"a","session":{"queue":[{"id":"1"}],"queueRef":"r","position":4}}),
+            json!({"deviceId":"b","session":{"position":9}}),
+        ];
+        let queues = split_queues(&mut entries);
+        assert_eq!(
+            queues,
+            vec![("clientSessionQueue.v2.a".to_string(), json!([{"id":"1"}]))]
+        );
+        assert_eq!(entries[0]["session"], json!({"queueRef":"r","position":4}));
+        assert_eq!(entries[1]["session"], json!({"position":9}));
     }
 }

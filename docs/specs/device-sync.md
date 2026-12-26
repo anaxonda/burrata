@@ -46,7 +46,7 @@ never used.
 | Category | Records | Notes |
 |---|---|---|
 | `library` | playlists + entries (order, section assignments, entry notes), Liked Songs, saved albums/artists, custom radio stations, bookmarks, notes | Liked Songs syncs without enabling Settings or connections. |
-| `history` | play history | one immutable session ID per play, registered by the engine |
+| `history` | play history | one immutable session ID per play, registered by the engine; each device keeps its first copy, and a differing copy is not published again |
 | `settings` | shared settings | only the allow-list `SYNCED_SETTING_KEYS`; never audio device, paths, window, tab bar, secrets |
 | `connections` | sealed connection secrets | section 7; YouTube included |
 | `sources` | confirmed source matches of saved provider tracks (the verified playback source cache: recording, fingerprint, provider, provider id, permanent URL, expiry, match evidence) | advisory: the receiving device re-checks the evidence before it plays from a source; the evidence keeps only its known fields (no secrets, no file paths); an expired match or one for a track the receiver does not have is not applied (kept and retried when the track arrives) |
@@ -100,6 +100,9 @@ fingerprint, owner token) in the platform store; the responder is stateless apar
 - Playlist entries have a stable **entry id** and a **position key** (base-62 fractional index);
   order is `(position, entry id)`. Moves rewrite one key; concurrent inserts at one spot keep both;
   concurrent reorders of different entries both survive; same entry is LWW.
+  Only entries outside the longest run already in order get new keys. A new run gets evenly spaced
+  keys in one pass, and an entry added at either end counts on in steps of one. Neighbours are
+  rewritten only when no key of at most 4,096 characters fits between them.
 - A playlist section assignment is a separate library record keyed by playlist and stable
   entry ID, so moving an entry and assigning that entry to a section can merge independently.
   A section UUID assigns the entry, and explicit null clears it. A missing legacy record
@@ -290,7 +293,8 @@ and the Android embedded daemon all build it with `StoredPeerDirectory` (peer li
 in `sync-peers.json`; each peer token in the platform credential store under `sync-peer:<id>`) and
 `CredentialSecrets` (the sync private key under `device-sync:device-sync-key`). The credential
 store is the OS keyring on the desktop, the Keystore-encrypted store on Android and the keyring or
-encrypted file on a server. No secret is a plaintext file. A device is paired to another with the
+encrypted file on a server. No secret is a plaintext file. The peer list is replaced atomically;
+a damaged list is reported and never overwritten or read as empty. A device is paired to another with the
 `pairPeer` action (address, code, optional fingerprint), the same on every host.
 
 Sign-ins. `BuiltinConnections` covers slskd, Discogs, Last.fm, AcoustID and Lidarr everywhere. The
@@ -409,6 +413,16 @@ Spotify copy; an API-key sign-in mode for Jellyfin in the desktop app.
   only; peer + providers; CLI `sync allow-hub <hub> <provider>...`) stores `hubgrant:<id>` on the
   sealing device. The `receivesConnections` and `connectionProviders` of a hub's own record are
   ignored; by default a hub gets nothing. YouTube can be granted like any other connection. An empty list withdraws it.
+- **A pinned identity is replaced only by the owner.** A known device id that arrives with other
+  keys or another hub role (its key store was reset, or its database was copied) is never pinned by
+  pairing, automatic joining or a hub admission. The status marks the request `identityChanged`,
+  the pairing dialog explains it, and `accept` (on the device asked) or `confirm` (on the device
+  asking) needs `replaceIdentity: true` (CLI `--replace-identity`) plus the usual code. Replacing
+  revokes the old link's tokens, takes back what this device sealed for the old keys and drops the
+  old approval, hub grants and delivery receipts; library data stays. A device that was reinstalled
+  completely has a new id and simply joins as a new device.
+- **Names.** An id always wins over a name, and a name two devices share is refused. When a
+  confirmed pairing proves the same device again, the entry of its earlier pairing is forgotten.
 - **Removal needs a certificate.** See section 2. The certificate text is
   `["remove", target, signer, time]` signed by the signer's Ed25519 key. A certificate by a hub, by
   an unknown device, with a bad signature or naming its own signer is ignored. Removing on a hub's

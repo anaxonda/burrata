@@ -191,6 +191,8 @@ fn guest_event_scoper(state: RemoteState) -> events_http::Scoper {
         });
         Some(events_http::EventScope {
             allow,
+            // Every listening guest reads the same playback fields, from calls and events.
+            playback_fields: Some(crate::party::GUEST_PLAYBACK_FIELDS),
             poll: Some(poll),
             ended: events_http::synthetic("guest-access-ended", json!({"reason": "ended"})),
         })
@@ -493,7 +495,11 @@ async fn guest_playlist_view(
     state: &RemoteState,
     perms: &crate::guest_access::GuestPermissions,
     call: &ToolCall,
-) -> Result<std::collections::HashMap<String, Vec<burrata_core::models::Track>>, CommandError> {
+) -> Result<
+    std::collections::HashMap<String, burrata_service::handlers::GuestPlaylistRows>,
+    CommandError,
+> {
+    use burrata_service::handlers::{GuestPlaylistRows, GuestRow};
     let mut view = std::collections::HashMap::new();
     // The argument each handler reads, and no other: a second id must not
     // decide which playlist gets checked.
@@ -513,6 +519,43 @@ async fn guest_playlist_view(
     let ctx = &state.service.ctx;
     let store = ctx.store.clone();
     let key = id.clone();
+    // Track pages are hydrated by their handler, row by row as shown; only
+    // what a guest added is read here, to decide what may be shown of it.
+    if matches!(
+        call.name.as_str(),
+        "list_tracks_page" | "ui_list_tracks_page"
+    ) {
+        let (entries, marked, added) = tokio::task::spawn_blocking(move || {
+            // Entries first: a guest's entry is marked before it is added.
+            let entries = store.collection_entries(&key)?;
+            let marked = store.guest_playlist_entry_ids(&key)?;
+            let added: Vec<_> = entries
+                .iter()
+                .filter(|entry| marked.contains(&entry.track_id))
+                .cloned()
+                .collect();
+            let added = store.collection_entry_tracks(&added)?;
+            Ok::<_, String>((entries, marked, added))
+        })
+        .await
+        .map_err(|_| failed())?
+        .map_err(|_| failed())?;
+        let mut added = added.into_iter().peekable();
+        let mut rows = Vec::with_capacity(entries.len());
+        for entry in entries {
+            if !marked.contains(&entry.track_id) {
+                rows.push(GuestRow::Stored(entry));
+            } else if let Some(track) = added.next_if(|track| track.id == entry.track_id) {
+                rows.extend(
+                    guest_added_row(state, perms, track)
+                        .await?
+                        .map(|track| GuestRow::Shown(Box::new(track))),
+                );
+            }
+        }
+        view.insert(id, GuestPlaylistRows::SourceOrder(rows));
+        return Ok(view);
+    }
     let (marked, tracks) = tokio::task::spawn_blocking(move || {
         let marked = store.guest_playlist_entry_ids(&key)?;
         let tracks = store.list_tracks("collection", Some(&key))?;
@@ -523,22 +566,35 @@ async fn guest_playlist_view(
     .map_err(|_| failed())?;
     let mut rows = Vec::with_capacity(tracks.len());
     for track in tracks {
-        if !marked.contains(&track.id)
-            || perms.shares_media_server(&track.provider)
-            || crate::stream::guest_has_shared_listing(ctx, perms, &track.id).await
-        {
+        if !marked.contains(&track.id) {
             rows.push(track);
-            continue;
+        } else {
+            rows.extend(guest_added_row(state, perms, track).await?);
         }
-        let store = ctx.store.clone();
-        let public = tokio::task::spawn_blocking(move || store.public_catalog_track(&track.id))
-            .await
-            .map_err(|_| failed())?
-            .map_err(|_| failed())?;
-        rows.extend(public);
     }
-    view.insert(id, rows);
+    view.insert(id, GuestPlaylistRows::All(rows));
     Ok(view)
+}
+
+/// What a guest is shown for an entry that a guest added: the host's row when
+/// the host shares that listing some other way, else the public result, if any.
+async fn guest_added_row(
+    state: &RemoteState,
+    perms: &crate::guest_access::GuestPermissions,
+    track: burrata_core::models::Track,
+) -> Result<Option<burrata_core::models::Track>, CommandError> {
+    let ctx = &state.service.ctx;
+    if perms.shares_media_server(&track.provider)
+        || crate::stream::guest_has_shared_listing(ctx, perms, &track.id).await
+    {
+        return Ok(Some(track));
+    }
+    let failed = || CommandError::failed("Could not read the playlist");
+    let store = ctx.store.clone();
+    tokio::task::spawn_blocking(move || store.public_catalog_track(&track.id))
+        .await
+        .map_err(|_| failed())?
+        .map_err(|_| failed())
 }
 
 /// The call after the gate: dispatch (or the first step of a deletion).
@@ -611,6 +667,21 @@ async fn gated_call(
         crate::guest_access::refuse_listening_sort(&call.arguments)?;
     }
     let mut preview_needed = false;
+    // A party guest's library reads are a listening guest's, under the record the party shares.
+    let party_reads =
+        device.is_party_guest() && crate::party::PARTY_LIBRARY_TOOLS.contains(&call.name.as_str());
+    if party_reads {
+        crate::party::check_library_access(
+            &crate::party::current_settings(&state.service.ctx),
+            true,
+            &call.name,
+        )?;
+    }
+    let party_perms = || {
+        crate::guest_access::GuestPermissions::party_preset(
+            &crate::party::current_settings(&state.service.ctx).library_access,
+        )
+    };
     // A browser guest is held to exactly its switches (deny by default).
     let guest_perms = if device.is_guest() && !device.is_party_guest() {
         state
@@ -620,7 +691,7 @@ async fn gated_call(
                 CommandError::new(ErrorCode::TokenScopeDenied, "The guest session has ended")
             })?
     } else {
-        None
+        party_reads.then(party_perms)
     };
     let reservation = guest_perms
         .as_ref()
@@ -665,14 +736,6 @@ async fn gated_call(
                 other => other?,
             },
         };
-        // A party guest sees the host's library only when the host shares it.
-        if device.is_party_guest() && crate::party::is_library_read_tool(&spec.name) {
-            crate::party::check_library_access(
-                &crate::party::current_settings(&state.service.ctx),
-                true,
-                &spec.name,
-            )?;
-        }
         if device.is_party_guest() && spec.name == "search_source" {
             crate::party::check_guest_search_source(
                 &crate::party::current_settings(&state.service.ctx),
@@ -727,13 +790,15 @@ async fn gated_call(
     } else {
         None
     };
-    if guest_perms.is_some()
-        && state
+    let permissions_now = if party_reads {
+        Some(party_perms())
+    } else {
+        state
             .devices
             .listening_guest_permissions(&device.id)
             .flatten()
-            != guest_perms
-    {
+    };
+    if guest_perms.is_some() && permissions_now != guest_perms {
         return Err(CommandError::new(
             ErrorCode::TokenScopeDenied,
             "Guest permissions changed",
@@ -989,18 +1054,20 @@ async fn gated_call(
     // A party guest without the shared library reads catalog rows as listening
     // guests do: nothing is filled in from what the host has.
     let party_public = device.is_party_guest()
-        && !crate::party::library_shared(&crate::party::current_settings(&state.service.ctx));
+        && !crate::party::current_settings(&state.service.ctx)
+            .library_access
+            .saved_library;
     let dispatch = async {
-        if party_public {
-            burrata_service::handlers::GUEST_CATALOG
-                .scope((), dispatch)
-                .await
-        } else if let Some(view) = guest_view {
+        if let Some(view) = guest_view {
             burrata_service::handlers::GUEST_CATALOG
                 .scope(
                     (),
                     burrata_service::handlers::GUEST_PLAYLIST_ROWS.scope(view, dispatch),
                 )
+                .await
+        } else if party_public {
+            burrata_service::handlers::GUEST_CATALOG
+                .scope((), dispatch)
                 .await
         } else {
             dispatch.await
@@ -1024,6 +1091,36 @@ async fn gated_call(
             }
             None => dispatch.await,
         }
+    };
+    // Marks the whole call as a guest's: no host account, key, note or station is used.
+    let guest_caller = if device.is_guest() || device.is_party_guest() {
+        let mut scope = burrata_store::storage::GuestSearchScope::default();
+        if device.is_party_guest() && call.name == "search_source" {
+            let ctx = &state.service.ctx;
+            let settings = crate::party::current_settings(ctx);
+            scope.saved = settings.library_access.saved_library;
+            scope.playlists = crate::party::party_shared_playlists(&ctx.store, &settings);
+        }
+        Some(scope)
+    } else {
+        None
+    };
+    let dispatch = async {
+        match guest_caller {
+            Some(guest) => {
+                burrata_store::storage::GUEST_CALLER
+                    .scope(guest, dispatch)
+                    .await
+            }
+            None => dispatch.await,
+        }
+    };
+    // A guest's server downloads: shared or public songs only, a few at a time.
+    let _downloads = match &guest_perms {
+        Some(perms) if call.name == "download_on_server" => {
+            Some(check_guest_download(state, device, perms, &call.arguments).await?)
+        }
+        _ => None,
     };
     let result = if guest_artwork_provider.is_some() {
         let result = tokio::time::timeout(std::time::Duration::from_secs(8), dispatch)
@@ -1082,13 +1179,125 @@ async fn gated_call(
     {
         project_scoped_guest_library_response(&call.name, &mut result);
     }
-    if device.is_guest() && !device.is_party_guest() {
+    if device.is_guest() {
         project_guest_page_fields(&call.name, &mut result);
+    }
+    if device.is_guest() && call.name == "move_playlist_entry" {
+        remove_keys(&mut result, &["trackId"]);
+    }
+    if guest_perms.is_some() && call.name == "download_on_server" {
+        project_guest_download(&device.id, &mut result);
     }
     if device.is_guest() {
         strip_host_track_state(&mut result);
     }
     Ok(result)
+}
+
+const GUEST_DOWNLOAD_TRACKS: usize = 100;
+const GUEST_DOWNLOADS_RUNNING: usize = 2;
+/// The operations each guest started, to hold it to a few running at once.
+static GUEST_DOWNLOADS: std::sync::LazyLock<
+    std::sync::Mutex<std::collections::HashMap<String, Vec<String>>>,
+> = std::sync::LazyLock::new(Default::default);
+/// One guest download is checked and started at a time, so the count cannot be raced past.
+static GUEST_DOWNLOAD_GATE: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
+async fn check_guest_download(
+    state: &RemoteState,
+    device: &Device,
+    perms: &crate::guest_access::GuestPermissions,
+    args: &Value,
+) -> Result<tokio::sync::MutexGuard<'static, ()>, CommandError> {
+    // Rows would be downloaded in place of the ids checked below: a guest names songs by id only.
+    if ["tracks", "pickCandidateId"]
+        .iter()
+        .any(|key| args.get(key).is_some_and(|value| !value.is_null()))
+    {
+        return Err(CommandError::invalid_argument(
+            "Guests download songs by their id",
+        ));
+    }
+    let ids: Vec<&str> = args["trackIds"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .chain(Some(&args["trackId"]))
+        .filter_map(Value::as_str)
+        .collect();
+    if ids.len() > GUEST_DOWNLOAD_TRACKS {
+        return Err(CommandError::invalid_argument(format!(
+            "Guests can download up to {GUEST_DOWNLOAD_TRACKS} songs at a time"
+        )));
+    }
+    let ctx = &state.service.ctx;
+    for id in ids {
+        let (store, key) = (ctx.store.clone(), id.to_owned());
+        let public = tokio::task::spawn_blocking(move || store.public_catalog_track(&key))
+            .await
+            .ok()
+            .and_then(Result::ok)
+            .flatten()
+            .is_some();
+        // A private id answers exactly like an unknown one.
+        if !public && !crate::stream::guest_has_shared_listing(ctx, perms, id).await {
+            return Err(CommandError::new(
+                ErrorCode::NotFound,
+                "That track is not available",
+            ));
+        }
+    }
+    let gate = GUEST_DOWNLOAD_GATE.lock().await;
+    let started = GUEST_DOWNLOADS
+        .lock()
+        .ok()
+        .and_then(|map| map.get(&device.id).cloned())
+        .unwrap_or_default();
+    let running = started
+        .iter()
+        .filter(|id| {
+            ctx.downloads.status(ctx, id).is_ok_and(|status| {
+                matches!(status["state"].as_str(), Some("matching" | "downloading"))
+            })
+        })
+        .count();
+    if running >= GUEST_DOWNLOADS_RUNNING {
+        return Err(CommandError::new(
+            ErrorCode::Busy,
+            "Wait for your earlier downloads to finish",
+        ));
+    }
+    Ok(gate)
+}
+
+/// A started download answers with its id, state and counts only. A plan names the host's folder,
+/// sources and own titles, so a guest only learns that the request would be accepted.
+fn project_guest_download(device: &str, result: &mut Value) {
+    let Some(id) = result["operationId"].as_str().map(str::to_owned) else {
+        *result = json!({"dryRun": true});
+        return;
+    };
+    if let Ok(mut map) = GUEST_DOWNLOADS.lock() {
+        let started = map.entry(device.to_owned()).or_default();
+        if !started.contains(&id) {
+            started.push(id);
+        }
+    }
+    if let Some(object) = result.as_object_mut() {
+        object
+            .retain(|key, _| matches!(key.as_str(), "operationId" | "state" | "counts" | "reused"));
+    }
+}
+
+fn remove_keys(value: &mut Value, keys: &[&str]) {
+    match value {
+        Value::Object(object) => {
+            object.retain(|key, _| !keys.contains(&key.as_str()));
+            object.values_mut().for_each(|v| remove_keys(v, keys));
+        }
+        Value::Array(items) => items.iter_mut().for_each(|v| remove_keys(v, keys)),
+        _ => {}
+    }
 }
 
 /// Whatever a tool returned: no guest reply says where the host keeps a song, whether the host has

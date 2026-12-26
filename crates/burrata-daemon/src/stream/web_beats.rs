@@ -35,12 +35,18 @@ use uuid::Uuid;
 
 const LEASE: Duration = Duration::from_secs(8);
 use burrata_core::analysis_model::{AnalysisResource as Source, MAX_TRACK_SECONDS};
-const CACHE: &str = "web-beats-v1";
+const CACHE: &str = "web-beats-v2";
 /// A browser reads a long song about as fast as it plays it, and Safari in
 /// pieces. A view that still waits after this gets the source read for it.
 const FETCH_AFTER: Duration = Duration::from_secs(2);
 const FETCH_CAP: u64 = 256 * 1024 * 1024;
 const FETCH_TIME: Duration = Duration::from_secs(180);
+/// Response bytes kept while a beat view holds a lease: for the host's
+/// devices, and as much again for guests.
+const CAPTURE_BUDGET: usize = 64 * 1024 * 1024;
+/// The same for songs nobody is watching. A view opened later for a song that
+/// did not fit gets its source read by [`Jobs::fetch`].
+const IDLE_BUDGET: usize = 8 * 1024 * 1024;
 
 /// Offers kept: for the host's devices, for all guests, for one guest.
 const HOST_OFFERS: usize = 64;
@@ -221,14 +227,19 @@ pub(crate) struct Jobs {
     budget: Arc<tokio::sync::Semaphore>,
     /// Guests never take the memory the host's own captures need.
     guest_budget: Arc<tokio::sync::Semaphore>,
+    /// Captures without a lease: the host's, then the guests'.
+    idle_budgets: [Arc<tokio::sync::Semaphore>; 2],
     spool: Option<Arc<SpoolLimit>>,
 }
 impl Default for Jobs {
     fn default() -> Self {
         Self {
             state: Default::default(),
-            budget: Arc::new(tokio::sync::Semaphore::new(64 * 1024 * 1024)),
-            guest_budget: Arc::new(tokio::sync::Semaphore::new(64 * 1024 * 1024)),
+            budget: Arc::new(tokio::sync::Semaphore::new(CAPTURE_BUDGET)),
+            guest_budget: Arc::new(tokio::sync::Semaphore::new(CAPTURE_BUDGET)),
+            idle_budgets: std::array::from_fn(|_| {
+                Arc::new(tokio::sync::Semaphore::new(IDLE_BUDGET))
+            }),
             spool: None,
         }
     }
@@ -236,6 +247,9 @@ impl Default for Jobs {
 struct Audio {
     chunks: Vec<bytes::Bytes>,
     permits: tokio::sync::OwnedSemaphorePermit,
+    held: u32,
+    /// The permits come from the budget of watched captures.
+    leased: bool,
 }
 impl Jobs {
     /// `dir`: where a source read for a waiting view is kept until it is analysed.
@@ -339,7 +353,10 @@ impl Jobs {
             &self.budget
         }
         .clone();
-        let Ok(permits) = budget.clone().try_acquire_owned() else {
+        let idle = self.idle_budgets[usize::from(guest.is_some())].clone();
+        let leased = self.leased(device);
+        let first = if leased { &budget } else { &idle };
+        let Ok(permits) = first.clone().try_acquire_many_owned(0) else {
             return response;
         };
         let expected = headers
@@ -350,12 +367,17 @@ impl Jobs {
         let audio = Some(Audio {
             chunks: vec![],
             permits,
+            held: 0,
+            leased,
         });
+        let device = device.to_owned();
         let stream = futures_util::stream::unfold(
             (body.into_data_stream(), audio, 0usize),
             move |(mut body, mut audio, mut received)| {
                 let jobs = jobs.clone();
                 let budget = budget.clone();
+                let idle = idle.clone();
+                let device = device.clone();
                 async move {
                     let Some(next) = body.next().await else {
                         if expected.is_none() {
@@ -366,8 +388,20 @@ impl Jobs {
                     audio = audio.and_then(|mut a| {
                         let chunk = next.as_ref().ok()?;
                         let size = u32::try_from(chunk.len().checked_add(64)?).ok()?;
-                        a.permits
-                            .merge(budget.clone().try_acquire_many_owned(size).ok()?);
+                        let from = if a.leased { &budget } else { &idle };
+                        if let Ok(more) = from.clone().try_acquire_many_owned(size) {
+                            a.permits.merge(more);
+                        } else if !a.leased && jobs.leased(&device) {
+                            // A view opened while the song was still loading.
+                            a.permits = budget
+                                .clone()
+                                .try_acquire_many_owned(a.held.checked_add(size)?)
+                                .ok()?;
+                            a.leased = true;
+                        } else {
+                            return None;
+                        }
+                        a.held += size;
                         received += chunk.len();
                         a.chunks.push(chunk.clone());
                         Some(a)
@@ -381,6 +415,13 @@ impl Jobs {
             },
         );
         Response::from_parts(parts, Body::from_stream(stream))
+    }
+
+    /// Whether a beat view of this device is waiting for something.
+    fn leased(&self, device: &str) -> bool {
+        self.state
+            .lock()
+            .is_ok_and(|s| s.views.get(device).is_some_and(|v| v.at.elapsed() < LEASE))
     }
 
     fn complete(self: &Arc<Self>, ticket: Uuid, audio: Option<Audio>) {
@@ -847,13 +888,13 @@ fn analyze(
     let identity = match &song.source {
         Source::RegisteredAsset {
             asset_id: id,
-            recording_id: track,
             file_hash,
+            ..
         } => {
             if &store.get_asset_by_id(id).ok()??.hash != file_hash {
                 return None;
             }
-            let mut grid = stream_analysis::registered_grid(store, id, track, model, active)?;
+            let mut grid = stream_analysis::registered_grid(store, id, model, active)?;
             if song.aac {
                 shift(&mut grid, 1024. * 1000. / 48000.)
             }
@@ -1232,6 +1273,82 @@ mod tests {
                 jobs.state.lock().unwrap().offers[&key].audio.is_some(),
                 kept
             );
+        }
+    }
+
+    /// Stream `chunks` MiB through a capture; `open` runs after the first one.
+    async fn streamed(jobs: &Arc<Jobs>, song: &Song, chunks: usize, open: impl FnOnce()) {
+        let chunk = bytes::Bytes::from(vec![0u8; 1024 * 1024]);
+        let body = Body::from_stream(futures_util::stream::iter(
+            std::iter::repeat_n(chunk, chunks).map(Ok::<_, std::io::Error>),
+        ));
+        let mut served = jobs
+            .capture("owner", song, Response::new(body))
+            .into_body()
+            .into_data_stream();
+        let mut open = Some(open);
+        let mut total = 0;
+        while let Some(next) = served.next().await {
+            total += next.unwrap().len();
+            if let Some(open) = open.take() {
+                open();
+            }
+        }
+        assert_eq!(total, chunks * 1024 * 1024);
+    }
+
+    #[tokio::test]
+    async fn whole_songs_are_retained_only_for_a_leased_view() {
+        let jobs = Arc::new(Jobs::default());
+        let song = Song::from_plan(&fixture(), Format::Auto).unwrap();
+        let retained = |jobs: &Jobs, key: Uuid| {
+            jobs.state.lock().unwrap().offers[&key]
+                .audio
+                .as_ref()
+                .map_or(0, |a| a.chunks.iter().map(bytes::Bytes::len).sum::<usize>())
+        };
+        let watch = |jobs: &Jobs, key: Uuid| {
+            jobs.state.lock().unwrap().views.insert(
+                "owner".into(),
+                Lease {
+                    ticket: key,
+                    client: key,
+                    mode: Mode::Light,
+                    at: Instant::now(),
+                    since: Instant::now(),
+                },
+            );
+        };
+
+        // Nobody watches: a long song is served whole and nothing is kept.
+        let key = jobs.offer("owner".into(), song.clone(), None).unwrap();
+        streamed(&jobs, &song, 20, || {}).await;
+        assert_eq!(retained(&jobs, key), 0);
+        assert_eq!(jobs.idle_budgets[0].available_permits(), IDLE_BUDGET);
+        assert_eq!(jobs.budget.available_permits(), CAPTURE_BUDGET);
+        // Its source is then read for a view that opens later.
+        assert!(!jobs.state.lock().unwrap().offers[&key].input_ready());
+
+        // A short one still fits the small budget.
+        streamed(&jobs, &song, 4, || {}).await;
+        assert_eq!(retained(&jobs, key), 4 * 1024 * 1024);
+        assert_eq!(jobs.budget.available_permits(), CAPTURE_BUDGET);
+
+        // With a view open before, or while, the song loads it is all kept.
+        for late in [false, true] {
+            let key = jobs.offer("owner".into(), song.clone(), None).unwrap();
+            jobs.state.lock().unwrap().views.clear();
+            if !late {
+                watch(&jobs, key);
+            }
+            let opening = jobs.clone();
+            streamed(&jobs, &song, 20, move || {
+                if late {
+                    watch(&opening, key);
+                }
+            })
+            .await;
+            assert_eq!(retained(&jobs, key), 20 * 1024 * 1024, "late: {late}");
         }
     }
 
@@ -1653,6 +1770,8 @@ mod tests {
                 permits: Arc::new(tokio::sync::Semaphore::new(1))
                     .try_acquire_owned()
                     .unwrap(),
+                held: 1,
+                leased: false,
             };
             let pcm = decode(&song, Input::Served(&audio), &|| true).unwrap();
             let expected = start.floor() + 0.25 + if song.aac { 1024. / 48000. } else { 0. };

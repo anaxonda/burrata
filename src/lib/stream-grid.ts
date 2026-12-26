@@ -29,6 +29,19 @@ export function trackWithStreamGrid(track: Track, analysis: StreamGridAnalysis |
   return parseBeatGrid(candidate.provenance) ? { track: candidate, origin: "stream" } : { track, origin: null };
 }
 
+export type ChosenGrid = ReturnType<typeof trackWithStreamGrid>;
+/** 0: none, 1: the light method or a library grid, 2: the model's answer (beats, or none in this song). */
+const gridRank = ({ track, origin }: ChosenGrid) => {
+  if (!origin) return 0;
+  const analysis = (track.provenance as { bpmAnalysis?: { beatGrid?: { method?: string } } } | null | undefined)?.bpmAnalysis;
+  return origin === "stream" && (!analysis || analysis.beatGrid?.method === "beat-this-small0") ? 2 : 1;
+};
+/** A seek or a reopened decoder reads the same song's grid again. Until it is back the one already shown stays, so the beat
+ *  neither stops nor falls back to a rougher source. `key` names the song and its audio. */
+export function keepShownGrid(held: { key: string; chosen: ChosenGrid } | null, key: string, chosen: ChosenGrid): ChosenGrid {
+  return held && held.key === key && gridRank(held.chosen) > gridRank(chosen) ? held.chosen : chosen;
+}
+
 /** The selected grid with the person's beat correction: every view that parses this track's grid sees it applied. */
 export function trackWithBeatCorrection(track: Track, correction: BeatCorrection | null | undefined): Track {
   const prov = track.provenance as Record<string, unknown> | null | undefined;

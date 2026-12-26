@@ -27,7 +27,7 @@ pub struct LiveBpmEstimate {
 }
 
 /// Identity of the contiguous tap audio, including unpositioned streams.
-#[derive(Default, PartialEq, Eq)]
+#[derive(Clone, Default, PartialEq, Eq)]
 pub(crate) struct WindowOwner {
     pub generation: u64,
     pub seek_serial: u64,

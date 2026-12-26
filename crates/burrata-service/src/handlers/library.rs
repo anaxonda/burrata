@@ -181,8 +181,9 @@ pub(super) fn call<'a>(
                     query_track_availability(availability.as_deref(), owned);
                 let guest_rows = collection_id.as_deref().and_then(super::guest_rows);
                 let (rows, total) = if let Some(rows) = guest_rows {
-                    super::guest_page(
+                    super::guest_listing_page(
                         rows,
+                        |entries| ctx.store.collection_entry_tracks(entries),
                         query.as_deref(),
                         sort_field.as_deref(),
                         direction.as_deref(),
@@ -192,6 +193,7 @@ pub(super) fn call<'a>(
                         offset,
                         limit,
                     )
+                    .map_err(CommandError::failed)?
                 } else if no_matches {
                     (Vec::new(), 0)
                 } else if has_note {

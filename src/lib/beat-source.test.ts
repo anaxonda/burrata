@@ -100,11 +100,14 @@ describe("strength and rules", () => {
     expect(effectiveStrength("subtle", NaN)).toBe("off");
   });
   it("pulses every other beat on Subtle above 180 BPM, every beat otherwise", () => {
-    expect(shouldPulse({ beatInBar: 1, bpm: 200 }, "subtle")).toBe(false);
-    expect(shouldPulse({ beatInBar: 2, bpm: 200 }, "subtle")).toBe(true);
-    expect(shouldPulse({ beatInBar: 1, bpm: 200 }, "strong")).toBe(true);
-    expect(shouldPulse({ beatInBar: 1, bpm: 170 }, "subtle")).toBe(true);
-    expect(shouldPulse({ beatInBar: 0, bpm: 120 }, "off")).toBe(false);
+    expect(shouldPulse({ beat: 0, bar: 1, beatInBar: 1, bpm: 200 }, "subtle")).toBe(false);
+    expect(shouldPulse({ beat: 0, bar: 1, beatInBar: 2, bpm: 200 }, "subtle")).toBe(true);
+    expect(shouldPulse({ beat: 0, bar: 1, beatInBar: 1, bpm: 200 }, "strong")).toBe(true);
+    expect(shouldPulse({ beat: 0, bar: 1, beatInBar: 1, bpm: 170 }, "subtle")).toBe(true);
+    expect(shouldPulse({ beat: 0, bar: 1, beatInBar: 0, bpm: 120 }, "off")).toBe(false);
+    // Unknown bars: the beat number of the grid, whatever position the ring shows.
+    expect(shouldPulse({ beat: 4, bar: null, beatInBar: 1, bpm: 200 }, "subtle")).toBe(true);
+    expect(shouldPulse({ beat: 5, bar: null, beatInBar: 2, bpm: 200 }, "subtle")).toBe(false);
   });
   it("keeps the pulse small and soft, the downbeat only slightly stronger", () => {
     expect(pulseLimits("strong", false).scale).toBeLessThanOrEqual(0.03);

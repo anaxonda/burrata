@@ -303,6 +303,16 @@ impl Slots {
         self.pending(generation)
     }
 
+    /// Whole-song beats of this generation are there or on their way.
+    pub fn covers(&self, generation: u64) -> bool {
+        self.0.lock().is_ok_and(|slots| {
+            slots.iter().any(|job| {
+                job.generation.load(Ordering::Relaxed) == generation
+                    && !job.unavailable.load(Ordering::Acquire)
+            })
+        })
+    }
+
     pub fn pending(&self, generation: u64) -> Option<Weak<Job>> {
         let slots = self.0.lock().ok()?;
         let job = slots
