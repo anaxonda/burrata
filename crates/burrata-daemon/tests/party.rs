@@ -1297,3 +1297,105 @@ async fn a_guest_cannot_tell_which_stations_the_host_saved() {
     assert!(!known.to_string().contains("Hostsecret"), "{known}");
     assert_eq!(error_message(&known), error_message(&unknown), "{known}");
 }
+
+/// Party guests reach exactly the playlists the host chose: none, some or all, at once.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_party_shares_only_the_chosen_playlists_and_follows_changes() {
+    let source_dir = tempfile::tempdir().unwrap();
+    let share_dir = tempfile::tempdir().unwrap();
+    let source = host_services(source_dir.path()).await;
+    let chosen = seed(&source, source_dir.path(), "chosen", false);
+    let other = seed(&source, source_dir.path(), "other", false);
+    let host = share(&source, share_dir.path()).await.unwrap();
+    let net = Net {
+        host: &host,
+        http: client(share_dir.path()),
+    };
+    let owner = owner_token(&host, &net.http).await;
+    let mut ids = Vec::new();
+    for (name, track) in [("Chosenlist", &chosen), ("Otherlist", &other)] {
+        let made = net
+            .owner(&owner, "create_playlist", json!({"name": name}))
+            .await;
+        let id = result(&made)["playlistId"].as_str().unwrap().to_owned();
+        let added = net
+            .owner(
+                &owner,
+                "add_tracks_to_playlist",
+                json!({"playlistId": id, "trackIds": [track]}),
+            )
+            .await;
+        result(&added);
+        ids.push(id);
+    }
+    let started = net
+        .owner(&owner, "party_start", json!({"autoStart": false}))
+        .await;
+    let code = result(&started)["link"]["code"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    assert_eq!(result(&started)["settings"]["shareLibrary"], false);
+    let (status, _, ann) = net.join(&code, "Ann", "client-ann-0000001").await;
+    assert_eq!(status, 200);
+
+    // What the guest can see and stream, as (playlist names, searchable ids, streamable ids).
+    let sees = || async {
+        let (_, lists) = net.cookie_call(&ann, "list_collections", json!({})).await;
+        let (_, found) = net
+            .cookie_call(
+                &ann,
+                "search_source",
+                json!({"query":"Fixture","sourceIds":["library"],"kinds":["track"]}),
+            )
+            .await;
+        let mut streams = Vec::new();
+        for id in [&chosen, &other] {
+            let response = net
+                .http
+                .post(net.url("/v1/stream/sign"))
+                .header("x-burrata-request", "1")
+                .header("origin", base(net.host))
+                .header("cookie", &ann)
+                .json(&json!({"trackId": id}))
+                .send()
+                .await
+                .unwrap();
+            streams.push(response.status().as_u16() == 200);
+        }
+        let text = lists.to_string();
+        (
+            [text.contains("Chosenlist"), text.contains("Otherlist")],
+            [
+                found.to_string().contains("local:chosen"),
+                found.to_string().contains("local:other"),
+            ],
+            [streams[0], streams[1]],
+        )
+    };
+    let nothing = ([false; 2], [false; 2], [false; 2]);
+    let one = ([true, false], [true, false], [true, false]);
+    assert_eq!(sees().await, nothing, "a new party is online search only");
+
+    let set = |patch: Value| net.owner(&owner, "set_party_settings", patch);
+    let playlists = |mode: &str, list: Vec<&String>| json!({"libraryAccess":{"savedLibrary":false,"playlists":{"mode":mode,"playlists":list}}});
+    let selected = set(playlists("selected", vec![&ids[0]])).await;
+    assert_eq!(result(&selected)["settings"]["sharing"]["playlists"], 1);
+    assert_eq!(sees().await, one);
+    result(&set(playlists("all", vec![])).await);
+    assert_eq!(sees().await, ([true; 2], [true; 2], [true; 2]));
+    result(&set(playlists("selected", vec![])).await);
+    assert_eq!(sees().await, nothing, "removed from the selection");
+    result(&set(playlists("selected", vec![&ids[0]])).await);
+    source.service.ctx.store.delete_collection(&ids[0]).unwrap();
+    assert_eq!(sees().await, nothing, "a deleted playlist is not shared");
+
+    // The older switch is saved music with no playlist chosen, never all of them.
+    let old = set(json!({"shareLibrary": true})).await;
+    let access = &result(&old)["settings"]["libraryAccess"];
+    assert_eq!(access["savedLibrary"], true);
+    assert_eq!(
+        access["playlists"],
+        json!({"mode":"selected","playlists":[]})
+    );
+}
