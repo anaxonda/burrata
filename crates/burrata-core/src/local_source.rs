@@ -10,6 +10,9 @@ use std::sync::{Arc, OnceLock};
 /// Prefix of the library path of a file that has no filesystem path.
 pub const SAF_SCHEME: &str = "saf://";
 
+/// Prefix of the library path of a file a restore could not find on this device (`burrata-missing://<asset id>`).
+pub const MISSING_SCHEME: &str = "burrata-missing://";
+
 pub trait LocalSourceOpener: Send + Sync {
     /// Open the file recorded under this library path.
     fn open(&self, path: &str) -> io::Result<File>;
