@@ -1484,6 +1484,10 @@
       "reason": "",
       "status": "supported"
     },
+    "resolve_artist_biography_links": {
+      "reason": "",
+      "status": "supported"
+    },
     "resolve_bandcamp_artist_alias": {
       "reason": "",
       "status": "supported"

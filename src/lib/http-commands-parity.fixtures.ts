@@ -30,6 +30,7 @@ export const PARITY_UI_REQUESTS: Record<string, Record<string, unknown>> = {
   catalog_search_release_links: { releases: [{ ...navArtist, sourceUrl: `https://musicbrainz.org/release/${navArtist.id}` }] },
   resolve_bandcamp_artist_alias: { url: "https://band.example.test" },
   resolve_artist_biography_entities: { discogsArtistId: "123" },
+  resolve_artist_biography_links: { wikipediaUrl: "https://en.wikipedia.org/wiki/Example", text: "Example text" },
   accept_enrichment_suggestion: { trackId: "t1" },
   add_directory_browser_root: { path: "/storage/emulated/0/Music" },
   remove_directory_browser_root: { rootId: "r1" },

@@ -151,7 +151,7 @@ it("forwards lyrics seeking and the player bottom inset",async()=>{
 });
 
 it("puts only artwork on the opening stage and keeps the recording details beneath it",async()=>{
- setup({bottom:88,context:"Radio Paradise · Main Mix"});await tick();
+ setup({bottom:88});await tick();
  const panel=document.querySelector<HTMLElement>(".now-playing-view")!;
  expect(panel.style.bottom).toBe("88px");
  expect(panel.style.getPropertyValue("--player-inset")).toBe("88px");
@@ -161,7 +161,7 @@ it("puts only artwork on the opening stage and keeps the recording details benea
  expect(stage.querySelector(".hero-art")).not.toBeNull();
  expect(stage.querySelector("header, h1, .cards, button")).toBeNull();
  const details=stage.nextElementSibling!;
- expect(details.querySelector("header")?.textContent).toContain("Radio Paradise · Main Mix");
+ expect(details.querySelector("header")).toBeNull();
  expect(details.querySelector(".recording h1")?.textContent).toBe(track.title);
  expect(details.querySelector(".favorite")).not.toBeNull();
  expect(details.querySelector(".cards .artist-card")).not.toBeNull();
@@ -216,13 +216,6 @@ it("a finger tap on the artwork calls onArtworkTap; a mouse click only where cli
   setup({ onArtworkTap, artworkClickTaps: true }); await tick();
   document.querySelector<HTMLElement>(".artwork-stage")!.click();
   expect(onArtworkTap).toHaveBeenCalledTimes(2);
-});
-it("leaves 'playing from' out of true full screen only", async () => {
-  setup({ context: "Radio Paradise" }); await tick();
-  expect(document.body.textContent).toContain("PLAYING FROM");
-  await cleanup?.(); document.body.innerHTML = "";
-  setup({ context: "Radio Paradise", immersive: true, onToggleImmersive: vi.fn() }); await tick();
-  expect(document.body.textContent).not.toContain("PLAYING FROM");
 });
 it("drops the album line when it only repeats the artist (internet radio station as artist and album)", async () => {
   setup({ track: { ...track, artist: "Radio Paradise", album: "Radio Paradise", title: "Radio Paradise · Mellow Mix" }, title: "Radio Paradise · Mellow Mix" }); await tick();

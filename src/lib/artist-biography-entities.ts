@@ -1,4 +1,5 @@
 import type { BiographyEntities } from "./artist-biography";
+import { wikipediaUrl } from "./artist-sources";
 import type { ArtistProfile } from "./artist-types";
 
 type BiographyProfile = Pick<ArtistProfile, "biography" | "biographySource" | "biographyEntities" | "artist" | "sourceCoverage">;
@@ -40,4 +41,11 @@ export async function resolveBiographyEntities(
   } catch {
     return null;
   }
+}
+
+/** The English article the shown Wikipedia biography was taken from, or null. */
+export function biographyArticleUrl(profile: Pick<ArtistProfile, "biography" | "biographySource" | "biographies" | "links"> | null | undefined): string | null {
+  if (!profile?.biography || profile.biographySource?.trim().toLowerCase() !== "wikipedia") return null;
+  const url = wikipediaUrl(profile);
+  return url?.startsWith("https://en.wikipedia.org/wiki/") ? url : null;
 }

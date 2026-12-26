@@ -116,6 +116,7 @@ export const PARITY_EXACT_TOOLS = [
   "catalog_search_release_links",
   "lookup_recording_artwork",
   "resolve_artist_biography_entities",
+  "resolve_artist_biography_links",
   "resolve_bandcamp_artist_alias",
   "resolve_classical_work_composer",
   "resolve_radio_station_artwork",

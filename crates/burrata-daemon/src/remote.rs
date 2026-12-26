@@ -412,6 +412,7 @@ pub const GUEST_DENIED_READ: &[&str] = &[
     "catalog_artist_corroborate",
     "catalog_artist_crosswalk",
     "resolve_artist_biography_entities",
+    "resolve_artist_biography_links",
     // Web gap tools: local matching reveals what the host owns; the rest touch server state or the host's accounts.
     "match_artist_playback_sources",
     "list_artist_local_assets_page",

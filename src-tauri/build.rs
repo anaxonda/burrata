@@ -346,6 +346,7 @@ const COMMANDS: &[&str] = &[
     "cached_spotify_artist_ref",
     "get_artist_profile",
     "resolve_artist_biography_entities",
+    "resolve_artist_biography_links",
     "resolve_bandcamp_artist_alias",
     "get_artist_artwork",
     "get_lastfm_top_track_artwork",
