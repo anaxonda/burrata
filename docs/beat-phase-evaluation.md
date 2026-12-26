@@ -999,3 +999,61 @@ while later ones disagree, for the same 15 seconds as before. On 99
 GlobalTap clips F went from 63.68 to 67.70 and the clips that lose the
 pulse after it appeared from 59 to 36. Wrong pulses rose from 16.1 to 22.1
 a minute. Beatless controls stayed at 0.46 a minute.
+
+## Radio without a delay, December 26
+
+Radio that plays without a delay, and streams that get no whole-song beats,
+use small0 on the last 12 seconds every 5 seconds. The pulse is fitted to the
+last 7 seconds and carried forward to now. A stream or song that has just
+started is analysed after 6, 9 and 12 seconds. With a radio delay set, the
+delayed method stays.
+
+- The light method runs all the time. It drives the pulse until small0 has a
+  beat, and again when small0 has had none for 15 seconds. It also notices a
+  new song: small0 then starts over with 6 seconds, and the old pulse goes on
+  until the new one is found.
+- A window at double or half the tempo continues the pulse that runs. A tapped
+  correction survives a change of method and a factor of two, and ends at any
+  other tempo.
+- Nothing is analysed unless a beat view of this stream is visible, it plays,
+  and the setting is Balanced or Accurate. One analysis runs at a time, for at
+  most a third of the time. If one takes over 5 seconds its answer is dropped
+  and the next try is 120 seconds later. There is no rule for heat. Below the
+  memory limit for the model there is only the light method.
+
+### Gate
+
+Three values of a window count: the contrast of its beats (peak minus the
+mean of 6 frames either side), the share of beats on the fitted pulse, and
+the share of the pulse that has a beat.
+
+| | Contrast | On the pulse | Covered |
+|---|---:|---:|---:|
+| One window starts the pulse | 7 | 0.90 | 0.85 |
+| Two in a row start it if they agree (tempo 4%, place 15% of a beat) | 4 | 0.80 | 0.70 |
+| Follows a running pulse | 3 | 0.60 | 0.50 |
+
+The first gate started on any single window of the second row. It was chosen
+on 40 songs and 36 beatless clips and **failed** its check: 1.36 pulses a
+minute on 40 other beatless clips, from two clips of plucked notes at random
+times. The gate above was made after seeing those clips. It was then fixed and
+checked once on 46 newly generated beatless clips and 28 GlobalTap songs not
+used before. The limit was 0.5 pulses a minute on beatless music.
+
+| Last check | F at 70 ms | Wrong pulses/min | Songs at 0.8 or more | Beatless pulses/min |
+|---|---:|---:|---:|---:|
+| small0, 12 s windows | 72.7 | 7.6 | 14 of 28 | 0.00 |
+| small0, from a cold start | 63.8 | 10.1 | 11 of 28 | 0.00 |
+| Light method | 65.2 | 20.4 | 11 of 28 | 0.82 |
+| Both together, as in the app | 76.0 | 11.6 | | 0.82 |
+
+After a cold start small0 has its first pulse at 6 seconds for 8 songs, 9 for
+12, 15 for 6, 20 for one, and never for one. In the app the light method can
+pulse before that. All beatless pulses of "both together" are the light
+method's: speech, voice and random plucked notes.
+
+The beatless clips are synthetic. The small0 windows were computed with the
+Python version of the model; the Rust gate gives the same result on all 2,296
+windows. The light method ran in a program built on December 22. Real stations,
+phones and the cost of one analysis in Rust were not measured. The delayed
+method's 937 ms per 12 s window is the best estimate until then.
