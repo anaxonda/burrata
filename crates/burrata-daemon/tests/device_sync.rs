@@ -79,7 +79,11 @@ impl Node {
         self.pair_to_with_token(server, tier).0
     }
     fn pair_to_with_token(&self, server: &Node, tier: Tier) -> (String, String) {
-        let token = server.daemon.devices.create(&self.name, tier).unwrap().1;
+        self.pair_as(&self.name, server, tier)
+    }
+    /// A server keeps token names unique, so pairing again needs another one.
+    fn pair_as(&self, token_name: &str, server: &Node, tier: Tier) -> (String, String) {
+        let token = server.daemon.devices.create(token_name, tier).unwrap().1;
         let address = format!(
             "https://127.0.0.1:{}",
             server.daemon.network_addr.unwrap().port()
@@ -4046,7 +4050,7 @@ async fn a_fresh_pairing_does_not_replace_a_pinned_identity() {
     let id = phone.sync().device_id().unwrap();
     let pinned = meta(&server, &format!("member:{id}")).unwrap();
     lose_sync_key(&phone);
-    let again = phone.pair_to(&server, Tier::Manage);
+    let (again, _) = phone.pair_as("Phone (2)", &server, Tier::Manage);
     let joined = phone.sync().join_group(&again).await.unwrap();
     assert_ne!(joined["state"], "active", "{joined}");
     assert_eq!(meta(&server, &format!("member:{id}")).unwrap(), pinned);
@@ -4116,7 +4120,7 @@ async fn the_asking_device_confirms_a_changed_server_identity() {
     let id = server.sync().device_id().unwrap();
     let pinned = meta(&phone, &format!("member:{id}")).unwrap();
     lose_sync_key(&server);
-    let again = phone.pair_to(&server, Tier::Manage);
+    let (again, _) = phone.pair_as("Phone (2)", &server, Tier::Manage);
     let joined = phone.sync().join_group(&again).await.unwrap();
     assert_eq!(joined["state"], "awaiting-code", "{joined}");
     assert_eq!(joined["identityChanged"], true);
@@ -4147,7 +4151,7 @@ async fn a_reinstalled_device_with_a_new_id_joins_as_a_new_device() {
     let old = phone.sync().device_id().unwrap();
     let pinned = meta(&server, &format!("member:{old}"));
     let reinstalled = node("Phone", false).await;
-    reinstalled.pair_to(&server, Tier::Manage);
+    reinstalled.pair_as("Phone (2)", &server, Tier::Manage);
     let joined = reinstalled.sync().join_group(&server.name).await.unwrap();
     assert_eq!(joined["state"], "active", "{joined}");
     assert_eq!(meta(&server, &format!("member:{old}")), pinned);
