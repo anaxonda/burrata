@@ -174,6 +174,8 @@ export async function installWebPlayer(
   const flush = (closing = false) => {
     timer = null;
     if (!latest) return;
+    // The session being handed to the speakers stays the stored one until they have it.
+    if (!closing && output?.switching) { timer = setTimeout(flush, SAVE_DELAY_MS); return; }
     const { session, entryId } = latest;
     latest = null;
     if (options.guest) {
@@ -211,7 +213,7 @@ export async function installWebPlayer(
   });
   // The Android app: the embedded engine is the only audible output (the browser player never plays).
   const nativeOnly = !options.guest && (globalThis as { __BURRATA_NATIVE_OUTPUT__?: boolean }).__BURRATA_NATIVE_OUTPUT__ === true;
-  const output = options.guest ? null : new OutputController({ local: backend, http, deviceId, deviceName, preferDaemon: nativeOnly, revision: () => nextSessionRevision(storage) });
+  const output = options.guest ? null : new OutputController({ local: backend, http, deviceId, deviceName, preferDaemon: nativeOnly, revision: () => nextSessionRevision(storage), sawRevision: sawSessionRevision });
   http.setPlayback(output ?? backend);
   // Diagnostic seam for browser qualification runs (read-only).
   (globalThis as { __burrataWebPlayer?: unknown }).__burrataWebPlayer = { diagnostics: () => backend.diagnostics(), snapshot: () => backend.snapshot() };

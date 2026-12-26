@@ -418,6 +418,22 @@ describe("save order", () => {
     third.disconnect();
   });
 
+  it("saves nothing else while the session is handed to the speakers", async () => {
+    const run = await ordered();
+    await run.adopt("a");
+    await run.deliver(0);
+    await run.player.backend.command({ action: "seek", position: 5 });
+    const switching = run.player.output!.useDaemon().catch(() => {});
+    await vi.advanceTimersByTimeAsync(10_000);
+    // Only the hand-over's own save, however slow it is.
+    expect(run.inFlight).toHaveLength(1);
+    await run.deliver(0);
+    await switching;
+    await vi.advanceTimersByTimeAsync(2000);
+    expect(run.inFlight).toHaveLength(1);
+    run.player.disconnect();
+  });
+
   it("does not send an overtaken save again", async () => {
     const run = await ordered();
     await run.adopt("a");

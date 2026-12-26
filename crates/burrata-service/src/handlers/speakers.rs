@@ -113,7 +113,17 @@ async fn take(ctx: &ServiceCtx, a: &Value) -> Result<Value, CommandError> {
     let playback = available(ctx)?;
     let device_id = str_arg(a, "deviceId", 80)?;
     let play = a.get("play").and_then(Value::as_bool).unwrap_or(true);
-    let (device_name, entry) = device_name(ctx, &device_id)?;
+    let expected = match a.get("expectedRevision") {
+        None | Some(Value::Null) => None,
+        Some(value) => Some(value.as_u64().ok_or_else(|| {
+            CommandError::invalid_argument("expectedRevision must be a whole number")
+        })?),
+    };
+    let (device_name, entry) = {
+        // No save lands between the check and what is played below.
+        let _guard = ctx.mutations.lock().await;
+        device_name(ctx, &device_id)?
+    };
     let session = entry
         .and_then(|entry| entry.get("session").cloned())
         .ok_or_else(|| {
@@ -122,6 +132,14 @@ async fn take(ctx: &ServiceCtx, a: &Value) -> Result<Value, CommandError> {
                 "Save this device's session (session_save) before handing it to the speakers",
             )
         })?;
+    // The client names the session it just saved: another one, saved since by
+    // another tab, must not start instead.
+    if expected.is_some_and(|expected| session["revision"].as_u64() != Some(expected)) {
+        return Err(CommandError::new(
+            ErrorCode::Busy,
+            "Your playback queue couldn't be saved. You can continue listening, but changes may be lost after restarting Burrata.",
+        ));
+    }
     let queue = session
         .get("queue")
         .and_then(Value::as_array)

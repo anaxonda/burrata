@@ -176,12 +176,13 @@ async fn update_session(
         return Err(CommandError::invalid_argument("session is too large"));
     }
     let updated_at = now_millis();
+    let revision = session["revision"].clone();
     sessions.insert(
         0,
         json!({"deviceId": device_id, "deviceName": device_name, "updatedAt": updated_at, "session": session}),
     );
     save_index(ctx, sessions, Vec::new())?;
-    Ok(json!({"deviceId": device_id, "updatedAt": updated_at}))
+    Ok(json!({"deviceId": device_id, "updatedAt": updated_at, "revision": revision}))
 }
 
 /// A browser numbers its saves (`revision`), so one that arrives after a newer
@@ -203,7 +204,7 @@ fn newer_revision(sessions: &[Value], device_id: &str, session: &mut Value) -> O
 }
 
 /// Store `session` as the newest entry of `device_id`, unless it is older than
-/// the one stored (`stale`).
+/// the one stored (`stale`). `revision` in the answer is the number stored now.
 pub(super) async fn put_session(
     ctx: &ServiceCtx,
     device_id: &str,
@@ -217,6 +218,7 @@ pub(super) async fn put_session(
     }
     sessions.retain(|entry| entry.get("deviceId").and_then(Value::as_str) != Some(device_id));
     let updated_at = now_millis();
+    let revision = session["revision"].clone();
     sessions.insert(
         0,
         json!({"deviceId": device_id, "deviceName": device_name, "updatedAt": updated_at, "session": session}),
@@ -227,7 +229,7 @@ pub(super) async fn put_session(
         .filter_map(|entry| entry["deviceId"].as_str().map(queue_key))
         .collect();
     save_index(ctx, sessions, dropped)?;
-    Ok(json!({"deviceId": device_id, "updatedAt": updated_at}))
+    Ok(json!({"deviceId": device_id, "updatedAt": updated_at, "revision": revision}))
 }
 
 fn now_millis() -> String {
