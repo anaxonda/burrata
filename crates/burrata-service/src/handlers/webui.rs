@@ -1212,6 +1212,11 @@ pub(super) fn call<'a>(
                     )
                     .await?;
                     for result in &mut page.results {
+                        // The library's rows are stored already, and a guest's copy of one
+                        // is cut down: saving it would fail or overwrite the host's row.
+                        if result.source_id == "library" {
+                            continue;
+                        }
                         if let Some(track) = &result.track {
                             result.track = Some(crate::shared::catalog_result(&ctx.store, track)?);
                         }

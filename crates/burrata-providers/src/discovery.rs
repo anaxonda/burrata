@@ -2320,7 +2320,9 @@ fn track_result(source: &str, t: Track) -> DiscoveryResult {
 /// A song of the host's library as a guest's search returns it: what is shown, and the id it
 /// is played by. Everything else stays with the host, whatever it may come to hold.
 fn guest_library_result(source: &str, t: Track) -> DiscoveryResult {
+    let cover = t.artwork_url.filter(|url| shareable_cover(url));
     let shown = Track {
+        artwork_url: cover.clone(),
         id: t.id,
         provider: t.provider,
         title: t.title,
@@ -2340,10 +2342,41 @@ fn guest_library_result(source: &str, t: Track) -> DiscoveryResult {
     };
     DiscoveryResult {
         url: None,
-        artwork_url: None,
+        artwork_url: cover,
         data: json!({}),
         ..track_result(source, shown)
     }
+}
+
+/// A cover address a guest may be given: one on the public internet that carries no key.
+fn shareable_cover(raw: &str) -> bool {
+    let Ok(url) = url::Url::parse(raw) else {
+        return false;
+    };
+    url.scheme() == "https"
+        && url.username().is_empty()
+        && url.password().is_none()
+        && url.query().is_none()
+        && url.fragment().is_none()
+        && match url.host() {
+            Some(url::Host::Domain(name)) => {
+                let name = name.trim_end_matches('.');
+                name.contains('.')
+                    && ![
+                        ".local",
+                        ".localhost",
+                        ".lan",
+                        ".internal",
+                        ".home.arpa",
+                        ".ts.net",
+                    ]
+                    .iter()
+                    .any(|private| name.ends_with(private))
+            }
+            Some(url::Host::Ipv4(ip)) => crate::net_safety::is_public_ip(ip.into()),
+            Some(url::Host::Ipv6(ip)) => crate::net_safety::is_public_ip(ip.into()),
+            None => false,
+        }
 }
 
 fn bandcamp_result(
@@ -4807,6 +4840,28 @@ mod tests {
         assert_eq!(album.data["soulseekGroup"]["completeness"], "unknown");
         assert_eq!(album.data["soulseekGroup"]["inferredArtist"], "Artist");
         assert!(!artists.iter().any(|row| row.title == "unknown"));
+    }
+
+    #[test]
+    fn a_guest_gets_only_public_cover_addresses_without_keys() {
+        assert!(shareable_cover("https://i.scdn.co/image/abc"));
+        assert!(shareable_cover("https://93.184.216.34/a.jpg"));
+        for private in [
+            "http://covers.example.com/a.jpg",
+            "https://me:pw@covers.example.com/a.jpg",
+            "https://covers.example.com/a.jpg?key=s",
+            "https://covers.example.com/a.jpg#s",
+            "https://localhost/a.jpg",
+            "https://nas/a.jpg",
+            "https://nas.local/a.jpg",
+            "https://box.tail1234.ts.net/a.jpg",
+            "https://192.168.1.5/a.jpg",
+            "https://[::1]/a.jpg",
+            "file:///a.jpg",
+            "",
+        ] {
+            assert!(!shareable_cover(private), "{private}");
+        }
     }
 
     #[test]

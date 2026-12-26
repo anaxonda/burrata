@@ -159,6 +159,10 @@ pub fn strip_host_track_state(value: &mut Value) {
                     "assetId" | "disposition" | "dateAdded" => *field = Value::Null,
                     "favorite" if field.is_boolean() => *field = json!(false),
                     "localAvailability" if field.is_string() => *field = json!("none"),
+                    "title" => match field.as_str().and_then(bare_url_host) {
+                        Some(host) => *field = json!(host),
+                        None => strip_host_track_state(field),
+                    },
                     _ => strip_host_track_state(field),
                 }
             }
@@ -167,6 +171,37 @@ pub fn strip_host_track_state(value: &mut Value) {
         Value::String(text) if url_has_sign_in(text) => text.clear(),
         _ => {}
     }
+}
+
+/// Empty every song row's provenance: for a guest's playback and queue rows, where it holds
+/// the host's ratings, tags, comments and file identities and the guest page reads none of it.
+pub fn clear_provenance(value: &mut Value) {
+    match value {
+        Value::Object(object) => {
+            for (key, field) in object.iter_mut() {
+                if key == "provenance" {
+                    *field = json!({});
+                } else {
+                    clear_provenance(field);
+                }
+            }
+        }
+        Value::Array(items) => items.iter_mut().for_each(clear_provenance),
+        _ => {}
+    }
+}
+
+/// The host name of a title that is only a web address (an imported playlist line with no
+/// name): the address itself may carry a key.
+pub fn bare_url_host(title: &str) -> Option<String> {
+    let title = title.trim();
+    if title.contains(char::is_whitespace) {
+        return None;
+    }
+    url::Url::parse(title)
+        .ok()
+        .filter(|url| matches!(url.scheme(), "http" | "https"))
+        .and_then(|url| url.host_str().map(str::to_owned))
 }
 
 /// `https://name:password@host/…`

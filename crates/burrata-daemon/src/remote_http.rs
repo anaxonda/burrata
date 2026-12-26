@@ -1190,6 +1190,12 @@ async fn gated_call(
     }
     if device.is_guest() {
         strip_host_track_state(&mut result);
+        if matches!(
+            call.name.as_str(),
+            "playback_state" | "get_playback_snapshot" | "queue_tracks" | "play_tracks_queued"
+        ) {
+            burrata_service::tracks::clear_provenance(&mut result);
+        }
     }
     Ok(result)
 }
