@@ -2236,17 +2236,10 @@ impl Store {
         let mut out = Vec::new();
         for row in rows {
             let (kind, key, hlc, payload) = row.map_err(err)?;
-            if !LIBRARY_KINDS.contains(&kind.as_str()) || kind == KIND_SETTING {
-                continue;
-            }
-            let Some((wall, _, _)) = parse_hlc(&hlc) else {
+            let payload: Value = serde_json::from_str(&payload).unwrap_or(Value::Null);
+            let Some(wall) = trashed_at(&kind, &hlc, &payload) else {
                 continue;
             };
-            let payload: Value = serde_json::from_str(&payload).unwrap_or(Value::Null);
-            // A record another recording replaced (a merge or the radio-song conversion) is not a deletion.
-            if wall < cutoff || payload.is_null() || payload["replacedBy"].is_string() {
-                continue;
-            }
             let label = ["name", "label", "title"]
                 .iter()
                 .find_map(|k| payload[k].as_str().or_else(|| payload["track"][k].as_str()))
@@ -2280,7 +2273,7 @@ impl Store {
                 return Err("That item is not in the Trash".into());
             };
             let payload: Value = serde_json::from_str(&raw).unwrap_or(Value::Null);
-            if payload.is_null() || !LIBRARY_KINDS.contains(&kind) {
+            if trashed_at(kind, &previous, &payload).is_none() {
                 return Err("That item cannot be restored".into());
             }
             // A tombstone proves absence only at collection time. Never
@@ -3273,6 +3266,20 @@ impl Store {
 
 #[cfg(test)]
 thread_local! {static PRECOLLECTIONS:std::cell::Cell<usize>=const {std::cell::Cell::new(0)};}
+
+/// When a record was trashed, if the owner may still bring it back: what the Trash
+/// lists and what it restores. A tombstone kept longer serves held removals only.
+fn trashed_at(kind: &str, hlc: &str, payload: &Value) -> Option<i64> {
+    let cutoff = chrono::Utc::now().timestamp_millis() - TRASH_DAYS * 24 * 3600 * 1000;
+    let (wall, _, _) = parse_hlc(hlc)?;
+    // A record another recording replaced (a merge or the radio-song conversion) is not a deletion.
+    (LIBRARY_KINDS.contains(&kind)
+        && kind != KIND_SETTING
+        && wall >= cutoff
+        && !payload.is_null()
+        && !payload["replacedBy"].is_string())
+    .then_some(wall)
+}
 
 /// Put one batch of lost plays back. False means the failure is worth retrying.
 fn restore_lost(
@@ -8825,6 +8832,43 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn an_expired_held_removal_cannot_be_restored_but_still_applies() {
+        let (_da, a) = open();
+        let (_db, b) = open();
+        let has = |s: &Store| s.recording_is_in_library("fixture:held").unwrap();
+        a.save_library_tracks(&[track("held")]).unwrap();
+        settle(&a, &b);
+        let local = b.create_collection("Local").unwrap().id;
+        b.replace_playlist_entries(&local, &[track("held")])
+            .unwrap();
+        a.lock_connection()
+            .unwrap()
+            .execute(
+                "UPDATE catalog_listings SET in_library=0 WHERE id='fixture:held'",
+                [],
+            )
+            .unwrap();
+        settle(&a, &b);
+        assert!(has(&b));
+        assert_eq!(b.sync_trash().unwrap().len(), 1);
+        // Age the tombstone. A new clock drops the projection, so put that back.
+        b.lock_connection()
+            .unwrap()
+            .execute_batch(&format!(
+                "CREATE TEMP TABLE held AS SELECT * FROM sync_projection;
+                 UPDATE sync_records SET hlc='{}' WHERE kind='saved_track' AND key='fixture:held';
+                 INSERT OR REPLACE INTO sync_projection SELECT * FROM held;",
+                format_hlc(1, 0, "old")
+            ))
+            .unwrap();
+        assert!(b.sync_trash().unwrap().is_empty());
+        assert!(b.sync_restore(KIND_SAVED_TRACK, "fixture:held").is_err());
+        b.replace_playlist_entries(&local, &[]).unwrap();
+        b.sync_collect().unwrap();
+        assert!(!has(&b));
     }
 
     #[test]
