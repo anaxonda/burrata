@@ -1370,6 +1370,8 @@ html:has(.app-shell.phone) { -webkit-text-size-adjust: 100%; text-size-adjust: 1
   .app-shell.phone.phone-np.np-gridbar:not(.np-expanded, .np-reveal) { --np-art: calc(100vw - 2 * max(14px, var(--np-side))); }
   .app-shell.phone.phone-np:not(.np-expanded, .np-gridbar:not(.np-reveal)) { --np-art: max(64px, min(42vw, 100dvh - 246px - var(--sai-top) - var(--sai-bottom))); }
   .app-shell.phone.phone-np:not(.np-expanded, .np-gridbar:not(.np-reveal), .np-idle, .np-immersed) .now-playing-view:where(:not(.embedded)) .artwork-stage { justify-items: start; padding-inline: max(14px, var(--np-side)); }
+  /* Two covers share that one place beside the title. */
+  .app-shell.phone.phone-np:not(.np-expanded, .np-gridbar:not(.np-reveal), .np-idle, .np-immersed) .now-playing-view:where(:not(.embedded)) .hero-art.both-art { width: var(--np-art); gap: 6px; }
   /* The player lies over the artwork: only its controls take touches. */
   .app-shell.phone.phone-np:not(.np-expanded, .np-gridbar:not(.np-reveal)) > footer.player { top: calc(var(--sai-top) + 48px); align-content: space-between; pointer-events: none; }
   .app-shell.phone.phone-np:not(.np-expanded, .np-gridbar:not(.np-reveal)) > footer.player > * { pointer-events: auto; }
