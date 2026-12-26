@@ -75,11 +75,35 @@ describe("PartySection start options", () => {
     expect(pause.value).toBe("host");
     pause.value = "everyone";
     pause.dispatchEvent(new Event("change", { bubbles: true }));
-    expect(target.querySelector<HTMLInputElement>("[data-testid=party-share-library]")).not.toBeNull();
+    expect(target.querySelector<HTMLInputElement>("[data-testid=party-saved-music]")).not.toBeNull();
     await tick();
     target.querySelector<HTMLButtonElement>("[data-testid=party-save]")!.click();
     await new Promise((r) => setTimeout(r, 0));
     expect(h.calls).toContainEqual(["set_party_settings", { arguments: { pauseControl: "everyone" } }]);
+  });
+});
+
+describe("PartySection shared playlists", () => {
+  it("saves what the host chooses as one library access record", async () => {
+    const target = document.createElement("div");
+    document.body.append(target);
+    const instance = mount(PartySection, { target, props: { running: true, intervalMs: 60_000 } });
+    destroy = () => unmount(instance);
+    const wait = async () => { for (let i = 0; i < 8; i++) await Promise.resolve(); await new Promise((r) => setTimeout(r, 0)); await tick(); };
+    await wait();
+    target.querySelector<HTMLButtonElement>("[data-testid=party-permissions]")!.click();
+    await wait();
+    const panel = target.querySelector("[data-testid=party-panel]")!;
+    const mode = [...panel.querySelectorAll("label")].find((l) => l.textContent?.includes("Share playlists"))!.querySelector("select")!;
+    expect(mode.value).toBe("none");
+    mode.value = "all";
+    mode.dispatchEvent(new Event("change", { bubbles: true }));
+    target.querySelector<HTMLInputElement>("[data-testid=party-saved-music]")!.click();
+    await wait();
+    expect(panel.querySelector("summary small")?.textContent).toBe("Online search and your library");
+    target.querySelector<HTMLButtonElement>("[data-testid=party-save]")!.click();
+    await wait();
+    expect(h.calls).toContainEqual(["set_party_settings", { arguments: { libraryAccess: { savedLibrary: true, jellyfin: false, subsonic: false, playlists: { mode: "all", playlists: [] } } } }]);
   });
 });
 

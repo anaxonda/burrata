@@ -2936,6 +2936,28 @@ describe("ArtistPage Discogs biography release links", () => {
   });
 });
 
+describe("ArtistPage Wikipedia biography links", () => {
+  it("shows the text first, then opens a named artist by catalog id", async () => {
+    const ref: ArtistSearchResult = { artist: { provider: "musicbrainz", id: "band" }, name: "Example Band", sourceUrl: "https://musicbrainz.org/artist/band" };
+    const article = "https://en.wikipedia.org/wiki/Example_Band";
+    let answer!: (links: unknown) => void;
+    const calls = vi.mocked(call);
+    calls.mockImplementation(async (command: string) => command === "resolve_artist_biography_links" ? new Promise(resolve => { answer = resolve; }) as never : undefined as never);
+    const getArtistProfile = vi.fn(async () => ({ ...profile(ref), biography: "Singers include Ana Ruiz.", biographySource: "Wikipedia",
+      links: [{ label: "Wikipedia biography", url: article, provider: "wikipedia" }] }));
+    const target = render({ initialArtistRef: ref.artist, getArtistProfile });
+    await settle();
+    expect(target.querySelector(".artist-biography .bio")!.textContent).toBe("Singers include Ana Ruiz.");
+    expect(target.querySelector(".artist-biography .bio a")).toBeNull();
+    expect(calls).toHaveBeenCalledWith("resolve_artist_biography_links", { wikipediaUrl: article, text: "Singers include Ana Ruiz." });
+    answer([{ text: "Ana Ruiz", name: "Ana Ruiz", artist: { provider: "musicbrainz", id: "ana" } }]);
+    await settle();
+    target.querySelector<HTMLAnchorElement>(".artist-biography .bio a")!.click();
+    await settle();
+    expect(getArtistProfile).toHaveBeenLastCalledWith({ provider: "musicbrainz", id: "ana" });
+  });
+});
+
 describe("ArtistPage provider-only page", () => {
   it("offers Find on <provider> in the menu without the linked-source manager", async () => {
     const ref: ArtistSearchResult = { artist: { provider: "spotify", id: "0123456789012345678901" }, name: "Solo Spotify", sourceUrl: "https://open.spotify.com/artist/0123456789012345678901" };

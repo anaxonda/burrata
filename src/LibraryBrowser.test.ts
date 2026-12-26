@@ -51,6 +51,16 @@ describe('saved library views', () => {
     expect(target.querySelector('[aria-label="Filter saved artists"]')).not.toBeNull();
   });
 
+  it.each([true, false])('has a Source section in the filter only where sources can be chosen (host %s)', async hostTools => {
+    const call = vi.fn(async () => ({ items: [artist], total: 1 }));
+    const { target } = render({ call, page: { hostTools } });
+    await settle();
+    const headings = () => [...document.querySelectorAll('.filter-panel h3')].map(node => node.textContent);
+    if (!headings().length) { target.querySelector<HTMLButtonElement>('[aria-label="Filter"]')?.click(); await settle(); }
+    expect(headings()).toContain('View');
+    expect(headings().includes('Source')).toBe(hostTools);
+  });
+
   it('passes saved track credits from the album list and banner to the shared artist action', async () => {
     const album = { ...albumVersion('album:fixture:credited', 'Saved album', saved.artist, 'musicbrainz', '2000'), trackCount: 1 };
     const onOpenAlbumArtist = vi.fn();

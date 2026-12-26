@@ -3,7 +3,7 @@
 //! the original match arms verbatim (same JSON, errors and ordering).
 use crate::{BoxFuture, CommandError, ServiceCtx};
 use burrata_core::models::Track;
-use burrata_store::storage::Store;
+use burrata_store::storage::{CollectionEntry, Store};
 use serde_json::Value;
 
 mod analysis;
@@ -42,22 +42,119 @@ tokio::task_local! {
 tokio::task_local! {
     /// What this guest may be told about the rows of playlists that hold
     /// entries added by guests, by playlist id.
-    pub static GUEST_PLAYLIST_ROWS: std::collections::HashMap<String, Vec<Track>>;
+    pub static GUEST_PLAYLIST_ROWS: std::collections::HashMap<String, GuestPlaylistRows>;
+}
+
+/// What a guest may be shown of one playlist.
+#[derive(Clone)]
+pub enum GuestPlaylistRows {
+    All(Vec<Track>),
+    /// In source order with hidden entries left out, hydrated only as needed.
+    SourceOrder(Vec<GuestRow>),
+}
+
+#[derive(Clone)]
+pub enum GuestRow {
+    /// Shown as the host stores it.
+    Stored(CollectionEntry),
+    /// Decided already: an entry a guest added.
+    Shown(Box<Track>),
+}
+
+/// Reads the stored rows, keeping the order.
+fn hydrate_guest_rows(
+    rows: impl IntoIterator<Item = GuestRow>,
+    hydrate: impl FnOnce(&[CollectionEntry]) -> Result<Vec<Track>, String>,
+) -> Result<Vec<Track>, String> {
+    let rows: Vec<GuestRow> = rows.into_iter().collect();
+    let stored: Vec<CollectionEntry> = rows
+        .iter()
+        .filter_map(|row| match row {
+            GuestRow::Stored(entry) => Some(entry.clone()),
+            GuestRow::Shown(_) => None,
+        })
+        .collect();
+    let mut hydrated = hydrate(&stored)?.into_iter().peekable();
+    Ok(rows
+        .into_iter()
+        .filter_map(|row| match row {
+            // A listing removed since the rows were read has no track.
+            GuestRow::Stored(entry) => hydrated.next_if(|track| track.id == entry.track_id),
+            GuestRow::Shown(track) => Some(*track),
+        })
+        .collect())
 }
 
 /// The rows to show for this playlist when they differ from the stored ones.
-fn guest_rows(id: &str) -> Option<Vec<Track>> {
+fn guest_rows(id: &str) -> Option<GuestPlaylistRows> {
     GUEST_PLAYLIST_ROWS
         .try_with(|rows| rows.get(id).cloned())
         .ok()
         .flatten()
 }
 
+/// Every row of a guest's view.
+fn all_guest_rows(store: &Store, rows: GuestPlaylistRows) -> Result<Vec<Track>, String> {
+    match rows {
+        GuestPlaylistRows::All(rows) => Ok(rows),
+        GuestPlaylistRows::SourceOrder(rows) => {
+            hydrate_guest_rows(rows, |entries| store.collection_entry_tracks(entries))
+        }
+    }
+}
+
 fn playlist_rows(store: &Store, id: &str) -> Result<Vec<Track>, String> {
     match guest_rows(id) {
-        Some(rows) => Ok(rows),
+        Some(rows) => all_guest_rows(store, rows),
         None => store.list_tracks("collection", Some(id)),
     }
+}
+
+/// A page of a guest's playlist. An unfiltered page in source order hydrates
+/// only its own rows; anything else is worked out over the whole view.
+#[allow(clippy::too_many_arguments)]
+fn guest_listing_page(
+    rows: GuestPlaylistRows,
+    hydrate: impl FnOnce(&[CollectionEntry]) -> Result<Vec<Track>, String>,
+    query: Option<&str>,
+    sort_field: Option<&str>,
+    direction: Option<&str>,
+    min_duration: Option<u32>,
+    max_duration: Option<u32>,
+    provider: Option<&str>,
+    offset: usize,
+    limit: usize,
+) -> Result<(Vec<Track>, usize), String> {
+    // Exactly the requests [`guest_page`] would neither filter nor reorder.
+    let source_order = query.is_none_or(|q| q.trim().is_empty())
+        && !matches!(
+            sort_field,
+            Some("title" | "artist" | "album" | "releaseDate" | "duration")
+        )
+        && direction != Some("desc")
+        && min_duration.is_none()
+        && max_duration.is_none()
+        && provider.is_none_or(|p| p == "all");
+    let rows = match rows {
+        GuestPlaylistRows::SourceOrder(rows) if source_order => {
+            let total = rows.len();
+            let window = rows.into_iter().skip(offset).take(limit);
+            return Ok((hydrate_guest_rows(window, hydrate)?, total));
+        }
+        GuestPlaylistRows::SourceOrder(rows) => hydrate_guest_rows(rows, hydrate)?,
+        GuestPlaylistRows::All(rows) => rows,
+    };
+    Ok(guest_page(
+        rows,
+        query,
+        sort_field,
+        direction,
+        min_duration,
+        max_duration,
+        provider,
+        offset,
+        limit,
+    ))
 }
 
 /// Filter, sort and page a guest's rows using only what the rows show, so
@@ -294,7 +391,8 @@ pub fn migrated_names() -> impl Iterator<Item = &'static str> {
 /// accepting connections during a big library page or search. So the whole handler runs on a blocking-pool
 /// thread, driving its own awaits there with `Handle::block_on`; the workers stay free for I/O. Network
 /// and timer waits inside the handler are still driven by the runtime.
-async fn run_off_workers(
+#[doc(hidden)] // Public so a host's test can see what survives the move to another thread.
+pub async fn run_off_workers(
     call: Call,
     ctx: &ServiceCtx,
     name: &str,
@@ -320,6 +418,7 @@ async fn run_off_workers(
     // Preserve even an empty allowlist. Missing scope means unrestricted visibility.
     let visible = VISIBLE_PLAYLIST_IDS.try_with(Clone::clone).ok();
     let guest_catalog = GUEST_CATALOG.try_with(|_| ()).is_ok();
+    let guest_caller = burrata_store::storage::guest_search_scope();
     let shared = VISIBLE_SHARED_PLAYLIST_IDS.try_with(Clone::clone).ok();
     let guest_playlist_rows = GUEST_PLAYLIST_ROWS.try_with(Clone::clone).ok();
     let carried: Vec<(&'static TaskContext, Box<dyn std::any::Any + Send>)> = task_contexts()
@@ -330,6 +429,9 @@ async fn run_off_workers(
         let mut work: BoxFuture<'_, Result<Value, CommandError>> = call(&ctx, &name, arguments);
         if guest_catalog {
             work = Box::pin(GUEST_CATALOG.scope((), work));
+        }
+        if let Some(guest) = guest_caller {
+            work = Box::pin(burrata_store::storage::GUEST_CALLER.scope(guest, work));
         }
         if let Some(ids) = visible {
             work = Box::pin(VISIBLE_PLAYLIST_IDS.scope(ids, work));
@@ -499,6 +601,100 @@ pub const APP_SIDE_NAMES: &[&str] = &[
 mod tests {
     use super::*;
     use std::collections::BTreeSet;
+
+    #[test]
+    fn a_guest_page_hydrates_only_its_rows_and_matches_the_whole_view() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open(
+            &dir.path().join("library.sqlite"),
+            std::sync::Arc::new(burrata_store::hooks::NoopStoreHooks),
+        )
+        .unwrap();
+        let tracks: Vec<Track> = (0..23)
+            .map(|n| Track {
+                id: format!("youtube:{n}"),
+                provider: "youtube".into(),
+                provider_id: n.to_string(),
+                title: format!("Song {:02}", 40 - n),
+                artist: "A".into(),
+                ..Default::default()
+            })
+            .collect();
+        for ordered in [false, true] {
+            let id = store
+                .create_collection(if ordered { "Ordered" } else { "Set" })
+                .unwrap()
+                .id;
+            store.add_to_collection(&id, &tracks).unwrap();
+            if ordered {
+                // The same song twice, apart.
+                let mut again = tracks.clone();
+                again.push(tracks[2].clone());
+                store.replace_playlist_entries(&id, &again).unwrap();
+            }
+            let entries = store.collection_entries(&id).unwrap();
+            let stored = store.list_tracks("collection", Some(&id)).unwrap();
+            assert_eq!(stored.len(), if ordered { 24 } else { 23 });
+            assert_eq!(store.collection_entry_tracks(&entries).unwrap(), stored);
+
+            // Row 3 is hidden from the guest and row 5 shows a public result.
+            let mut public = stored[5].clone();
+            public.title = "Public result".into();
+            let mut whole = stored.clone();
+            whole[5] = public.clone();
+            whole.remove(3);
+            let lazy: Vec<GuestRow> = entries
+                .iter()
+                .enumerate()
+                .filter(|(index, _)| *index != 3)
+                .map(|(index, entry)| match index {
+                    5 => GuestRow::Shown(Box::new(public.clone())),
+                    _ => GuestRow::Stored(entry.clone()),
+                })
+                .collect();
+
+            type Request<'a> = (Option<&'a str>, Option<&'a str>, Option<&'a str>);
+            let requests: [(Request, bool); 7] = [
+                ((None, None, None), true),
+                ((Some("  "), Some("sourceOrder"), Some("asc")), true),
+                ((None, Some("myPlays"), None), true),
+                ((None, None, Some("desc")), false),
+                ((None, Some("title"), None), false),
+                ((Some("song 3"), None, None), false),
+                ((Some("public"), None, None), false),
+            ];
+            for ((query, sort, direction), own_rows_only) in requests {
+                for offset in (0..=whole.len() + 4).step_by(4) {
+                    let hydrated = std::cell::Cell::new(0);
+                    let page = |rows| {
+                        guest_listing_page(
+                            rows,
+                            |wanted| {
+                                hydrated.set(hydrated.get() + wanted.len());
+                                store.collection_entry_tracks(wanted)
+                            },
+                            query,
+                            sort,
+                            direction,
+                            None,
+                            None,
+                            None,
+                            offset,
+                            4,
+                        )
+                        .unwrap()
+                    };
+                    let expected = page(GuestPlaylistRows::All(whole.clone()));
+                    assert_eq!(hydrated.get(), 0);
+                    let actual = page(GuestPlaylistRows::SourceOrder(lazy.clone()));
+                    assert_eq!(actual, expected, "{ordered} {query:?} {sort:?} {offset}");
+                    if own_rows_only {
+                        assert!(hydrated.get() <= 4, "{}", hydrated.get());
+                    }
+                }
+            }
+        }
+    }
 
     #[test]
     fn migrated_and_app_side_names_partition_the_registry() {

@@ -749,12 +749,17 @@ async fn guest_admission_restart_preference_is_persisted_and_stop_wins() {
         .await;
     assert_eq!(result(&before), result(&after));
     let resume_code = access["admission"]["code"].as_str().unwrap().to_owned();
+    // What the host hands out, and the port it listens on, as a guest would bookmark them.
+    let port = host.addr().port();
+    let link = access["link"].clone();
     let deadline = access["admission"]["expiresAt"].as_u64().unwrap();
     drop(net);
     host.stop().await;
 
     let mut managed = config(&share_dir);
     managed.remote_manage = true;
+    // A host starts again on the port it remembered.
+    managed.port = port;
     let host = start_embedded(source.service.ctx.clone(), source.bus.clone(), managed)
         .await
         .unwrap();
@@ -767,6 +772,16 @@ async fn guest_admission_restart_preference_is_persisted_and_stop_wins() {
     assert_eq!(access["resumeAfterRestart"], true);
     assert_eq!(access["admission"]["code"], resume_code);
     assert_eq!(access["admission"]["expiresAt"], deadline);
+    assert_eq!(host.addr().port(), port, "the port moved");
+    assert!(link.is_string(), "no guest link: {access}");
+    assert_eq!(access["link"], link, "the guest link changed");
+    // The guest page is served again, and the guest who was signed in still is.
+    let page = net.http.get(net.url("/")).send().await.unwrap();
+    assert_eq!(page.status().as_u16(), 200);
+    let (_, still) = net
+        .cookie_call(&cookie, "get_my_permissions", json!({}))
+        .await;
+    assert_eq!(result(&before), result(&still));
     let admitted = net
         .http
         .post(net.url("/v1/web/pair"))
@@ -1901,6 +1916,172 @@ async fn what_a_guest_adds_to_a_shared_playlist_is_not_shared_with_anyone() {
     }
 }
 
+/// Track pages are built from the rows they show; `get_playlist` still reads
+/// the whole view. Both must tell a guest the same.
+#[tokio::test(flavor = "multi_thread")]
+async fn guest_playlist_pages_hold_exactly_what_the_whole_playlist_shows() {
+    let dir = tempfile::tempdir().unwrap();
+    let source = host_services(&dir.path().join("src")).await;
+    let share_dir = dir.path().join("share");
+    let mut managed = config(&share_dir);
+    managed.remote_manage = true;
+    let host = start_embedded(source.service.ctx.clone(), source.bus.clone(), managed)
+        .await
+        .unwrap();
+    let net = Net {
+        host: &host,
+        http: client(&share_dir),
+    };
+    let owner = owner_token(&host, &net.http).await;
+    let files = dir.path().canonicalize().unwrap();
+    let [h1, h2, h3, added] =
+        ["h1", "h2", "h3", "added"].map(|name| seed(&source, &files, name, false));
+    let online = Track {
+        id: "youtube:fixtureVid1".into(),
+        provider: "youtube".into(),
+        provider_id: "fixtureVid1".into(),
+        title: "Online fixture".into(),
+        artist: "Fixture Artist".into(),
+        ..Default::default()
+    };
+    source.service.ctx.store.save_track(&online).unwrap();
+    let created = net
+        .owner(&owner, "create_playlist", json!({"name":"Shared"}))
+        .await;
+    let playlist = result(&created)["playlistId"].as_str().unwrap().to_owned();
+    let lists = json!({"mode":"selected","playlists":[playlist]});
+    let mut guests = Vec::new();
+    for (name, permissions) in [
+        (
+            "Editor",
+            json!({"libraryAccess":{"savedLibrary":true,"playlists":lists},
+                "editPlaylists":lists}),
+        ),
+        ("Viewer", json!({"libraryAccess":{"playlists":lists}})),
+    ] {
+        result(
+            &net.owner(
+                &owner,
+                "set_guest_access",
+                json!({"permissions":permissions}),
+            )
+            .await,
+        );
+        let invite = host
+            .invite(InviteRequest {
+                role: Role::Guest,
+                ttl: None,
+                network_wide: None,
+            })
+            .unwrap();
+        let (status, _, cookie) = net
+            .join(invite["code"].as_str().unwrap(), name, "web")
+            .await;
+        assert_eq!(status, 200);
+        guests.push(cookie);
+    }
+    // The guest's songs sit between the host's.
+    for (by_guest, track) in [
+        (false, &h1),
+        (true, &added),
+        (false, &h2),
+        (true, &online.id),
+        (false, &h3),
+    ] {
+        let add = json!({"playlistId":playlist,"trackIds":[track]});
+        if by_guest {
+            let (status, body) = net
+                .cookie_call(&guests[0], "add_tracks_to_playlist", add)
+                .await;
+            assert!(!refused(status, &body), "{body}");
+        } else {
+            result(&net.owner(&owner, "add_tracks_to_playlist", add).await);
+        }
+    }
+    let viewer = guests[1].clone();
+    let rows = |items: &Value| -> Vec<(String, String)> {
+        items
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|row| {
+                (
+                    row["id"].as_str().unwrap().to_owned(),
+                    row["title"].as_str().unwrap().to_owned(),
+                )
+            })
+            .collect()
+    };
+    let check = |expected: Vec<&String>| {
+        let (net, viewer, playlist, rows) = (&net, &viewer, &playlist, &rows);
+        let expected: Vec<String> = expected.into_iter().cloned().collect();
+        async move {
+            let (_, whole) = net
+                .cookie_call(
+                    viewer,
+                    "get_playlist",
+                    json!({"playlistId":playlist,"limit":50}),
+                )
+                .await;
+            let whole = rows(&result(&whole)["tracks"]);
+            let ids: Vec<&String> = whole.iter().map(|row| &row.0).collect();
+            assert_eq!(ids, expected.iter().collect::<Vec<_>>());
+            for (tool, key) in [
+                ("ui_list_tracks_page", "tracks"),
+                ("list_tracks_page", "items"),
+            ] {
+                let mut paged = Vec::new();
+                for offset in (0..=whole.len()).step_by(2) {
+                    let (_, reply) = net
+                        .cookie_call(
+                            viewer,
+                            tool,
+                            json!({"view":"collections","collectionId":playlist,
+                                "offset":offset,"limit":2}),
+                        )
+                        .await;
+                    let page = result(&reply);
+                    assert_eq!(page["total"], whole.len(), "{tool} {offset}");
+                    paged.extend(rows(&page[key]));
+                }
+                assert_eq!(paged, whole, "{tool}");
+            }
+        }
+    };
+    // The file the guest added is hidden; the online song shows publicly.
+    check(vec![&h1, &h2, &online.id, &h3]).await;
+    let access = net.owner(&owner, "get_guest_access", json!({})).await;
+    let id = result(&access)["guests"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|guest| guest["name"] == "Viewer")
+        .unwrap()["id"]
+        .clone();
+    let grant = |library: Value| {
+        net.owner(
+            &owner,
+            "set_guest_access",
+            json!({"guestId": id, "permissions":{"libraryAccess": library}}),
+        )
+    };
+    result(&grant(json!({"savedLibrary":true,"playlists":lists})).await);
+    check(vec![&h1, &added, &h2, &online.id, &h3]).await;
+    result(&grant(json!({"playlists":lists})).await);
+    check(vec![&h1, &h2, &online.id, &h3]).await;
+    result(&grant(json!({})).await);
+    for tool in ["ui_list_tracks_page", "list_tracks_page"] {
+        let (status, body) = net
+            .cookie_call(
+                &viewer,
+                tool,
+                json!({"view":"collections","collectionId":playlist}),
+            )
+            .await;
+        assert!(refused(status, &body), "{tool}: {body}");
+    }
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn a_guests_library_tracks_albums_and_artists_hold_only_what_is_shared() {
     let dir = tempfile::tempdir().unwrap();
@@ -2278,4 +2459,92 @@ async fn a_guest_sees_the_cover_of_a_shared_media_server_track_only() {
     let unknown = cover("subsonic:account.none").await.unwrap();
     assert_eq!(hidden.status(), 403);
     assert_eq!(unknown.status(), 403);
+}
+
+/// Recorded yt-dlp answers: one public playlist, one private one, and a channel's videos. No network.
+#[cfg(unix)]
+const FAKE_YT_DLP: &str = r#"#!/bin/sh
+for last; do :; done
+case "$last" in
+  *list=PLfixturePublic1) printf '%s' '{"id":"PLfixturePublic1","title":"Open mix","availability":"public","channel":"Someone","entries":[{"id":"abcdefghijk","title":"Listed song","channel":"Band - Topic","duration":61}]}' ;;
+  *list=PLfixtureHidden1) printf '%s' '{"id":"PLfixtureHidden1","title":"Mine","availability":"private","entries":[]}' ;;
+  *UC8TZwtZ17WKFJSmwTZQpBTA*) printf '%s' '{"id":"UC8TZwtZ17WKFJSmwTZQpBTA","channel":"MAJ","channel_id":"UC8TZwtZ17WKFJSmwTZQpBTA","title":"MAJ - Videos","availability":"public","channel_url":"https://www.youtube.com/channel/UC8TZwtZ17WKFJSmwTZQpBTA","webpage_url":"https://www.youtube.com/channel/UC8TZwtZ17WKFJSmwTZQpBTA/videos","entries":[{"id":"lmnopqrstuv","title":"Uploaded set","duration":120}]}' ;;
+  *) exit 1 ;;
+esac
+"#;
+
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread")]
+async fn youtube_playlists_and_channels_open_with_no_youtube_sign_in() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = tempfile::tempdir().unwrap();
+    let source = host_services(&dir.path().join("src")).await;
+    let tool = dir.path().join("yt-dlp");
+    std::fs::write(&tool, FAKE_YT_DLP).unwrap();
+    std::fs::set_permissions(&tool, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let store = &source.service.ctx.store;
+    let mut settings = store.settings().unwrap();
+    settings.yt_dlp_path = tool.to_string_lossy().into_owned();
+    store.save_settings(&settings).unwrap();
+
+    let share_dir = dir.path().join("share");
+    std::fs::create_dir_all(&share_dir).unwrap();
+    let host = share(&source, &share_dir).await.unwrap();
+    let net = Net {
+        host: &host,
+        http: client(&share_dir),
+    };
+    let owner = owner_token(&host, &net.http).await;
+    let invite = host
+        .invite(InviteRequest {
+            role: Role::Guest,
+            ttl: None,
+            network_wide: None,
+        })
+        .unwrap();
+    let (status, _, cookie) = net
+        .join(invite["code"].as_str().unwrap(), "Ann", "web")
+        .await;
+    assert_eq!(status, 200);
+
+    let playlist = |id: &str| json!({"provider":"youtube","playlistId":id});
+    let channel = json!({"ownerId":"UC8TZwtZ17WKFJSmwTZQpBTA"});
+    for who in ["guest", "owner"] {
+        let ask = |name: &'static str, args: Value| {
+            let (net, owner, cookie) = (&net, &owner, &cookie);
+            async move {
+                if who == "guest" {
+                    net.cookie_call(cookie, name, args).await.1
+                } else {
+                    net.owner(owner, name, args).await
+                }
+            }
+        };
+        let sources = ask("list_search_sources", json!({})).await;
+        let youtube = result(&sources)
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|source| source["id"] == "youtube")
+            .unwrap_or_else(|| panic!("{who}: {sources}"));
+        for kind in ["playlist", "channel"] {
+            assert!(
+                youtube["kinds"].as_array().unwrap().contains(&json!(kind)),
+                "{who}: {youtube}"
+            );
+        }
+        let opened = ask("get_remote_playlist", playlist("PLfixturePublic1")).await;
+        assert_eq!(
+            result(&opened)["tracks"][0]["id"],
+            "youtube:abcdefghijk",
+            "{who}: {opened}"
+        );
+        let hidden = ask("get_remote_playlist", playlist("PLfixtureHidden1")).await;
+        assert_eq!(hidden["isError"], true, "{who}: {hidden}");
+        let videos = ask("browse_youtube_channel_videos", channel.clone()).await;
+        assert!(
+            videos.to_string().contains("youtube:lmnopqrstuv"),
+            "{who}: {videos}"
+        );
+    }
 }

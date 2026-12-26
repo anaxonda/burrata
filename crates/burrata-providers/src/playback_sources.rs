@@ -2022,7 +2022,8 @@ pub async fn resolve_excluding_with_failure_collectors(
     startup_evidence: Arc<std::sync::Mutex<crate::playback_failure::PlaybackStartupEvidence>>,
     native_startup: Option<NativeStartupResolution>,
 ) -> Result<ResolvedSource, String> {
-    resolve_with_trace_context_excluding_until_attempt_limit_collecting(
+    let user_chose = selected.is_some();
+    let resolved = resolve_with_trace_context_excluding_until_attempt_limit_collecting(
         store,
         acquisition,
         track,
@@ -2041,7 +2042,40 @@ pub async fn resolve_excluding_with_failure_collectors(
         Some(startup_evidence),
         native_startup,
     )
-    .await
+    .await?;
+    if !user_chose {
+        refuse_lower_quality(&resolved, burrata_core::audio_quality::current_target())?;
+    }
+    Ok(resolved)
+}
+
+/// "Skip lower quality": an automatic online choice known not to be lossless is refused when the
+/// target asks for lossless. The owner's files and media servers and radio always play, and a
+/// source that names no codec is left to the decoder.
+fn refuse_lower_quality(
+    resolved: &ResolvedSource,
+    target: burrata_core::audio_quality::QualityTarget,
+) -> Result<(), String> {
+    use burrata_core::{audio_format_rank::CodecFamily, audio_quality::QualityFallback};
+    let online = resolved.station.is_none()
+        && resolved.origin != ResolvedSourceOrigin::MediaServer
+        && resolved.source.is_http();
+    if !online || target.fallback != QualityFallback::Skip || !target.wants_lossless() {
+        return Ok(());
+    }
+    let quality = &resolved.quality;
+    let Some(codec) = quality["codec"].as_str().filter(|codec| !codec.is_empty()) else {
+        return Ok(());
+    };
+    if quality["lossless"].as_bool() == Some(true)
+        || CodecFamily::from_codec(codec) == CodecFamily::Lossless
+    {
+        return Ok(());
+    }
+    Err(format!(
+        "Lossless is not available from any source, and Audio quality is set to skip lower quality (best found: {})",
+        codec.to_ascii_uppercase()
+    ))
 }
 
 async fn resolve_with_trace_context_excluding_until_attempt_limit_with_handoff(
@@ -2085,28 +2119,8 @@ async fn resolve_with_trace_context_excluding_until_attempt_limit_with_handoff(
         ),
     )
     .await?;
-    // "Skip lower quality": an automatic choice that cannot meet a lossless target is refused.
-    let target = burrata_core::audio_quality::current_target();
-    if !user_chose
-        && target.fallback == burrata_core::audio_quality::QualityFallback::Skip
-        && target.wants_lossless()
-    {
-        if let Some(codec) = resolved
-            .quality
-            .get("codec")
-            .and_then(Value::as_str)
-            .filter(|codec| !codec.is_empty())
-        {
-            let lossless = resolved.quality.get("lossless").and_then(Value::as_bool) == Some(true)
-                || burrata_core::audio_format_rank::CodecFamily::from_codec(codec)
-                    == burrata_core::audio_format_rank::CodecFamily::Lossless;
-            if !lossless {
-                return Err(format!(
-                    "Lossless is not available from any source, and Audio quality is set to skip lower quality (best found: {})",
-                    codec.to_ascii_uppercase()
-                ));
-            }
-        }
+    if !user_chose {
+        refuse_lower_quality(&resolved, burrata_core::audio_quality::current_target())?;
     }
     Ok(resolved)
 }
@@ -29214,3 +29228,7 @@ impl From<SourceTrace> for crate::trace_sink::TraceHandle {
         Arc::new(trace)
     }
 }
+
+#[cfg(test)]
+#[path = "lower_quality_tests.rs"]
+mod lower_quality_tests;

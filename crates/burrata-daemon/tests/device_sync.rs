@@ -79,7 +79,11 @@ impl Node {
         self.pair_to_with_token(server, tier).0
     }
     fn pair_to_with_token(&self, server: &Node, tier: Tier) -> (String, String) {
-        let token = server.daemon.devices.create(&self.name, tier).unwrap().1;
+        self.pair_as(&self.name, server, tier)
+    }
+    /// A server keeps token names unique, so pairing again needs another one.
+    fn pair_as(&self, token_name: &str, server: &Node, tier: Tier) -> (String, String) {
+        let token = server.daemon.devices.create(token_name, tier).unwrap().1;
         let address = format!(
             "https://127.0.0.1:{}",
             server.daemon.network_addr.unwrap().port()
@@ -4018,4 +4022,173 @@ async fn a_tailscale_only_link_never_searches_the_local_network() {
     assert_eq!(saved_address(&desktop, &dir), stale);
     assert!(watch.recv(&mut [0u8; 128]).is_err());
     drop(phone);
+}
+
+/// The device lost its sync key (a cleared key store) but kept its database, so it
+/// comes back under the same id with other keys.
+fn lose_sync_key(node: &Node) {
+    node.keyring
+        .set(
+            "device-sync:device-sync-key",
+            &burrata_service::device_sync::seal::SyncKeys::generate()
+                .unwrap()
+                .secret_hex(),
+        )
+        .unwrap();
+}
+
+fn meta(node: &Node, key: &str) -> Option<String> {
+    node.store().sync_meta(key).unwrap()
+}
+
+/// Audit 4: pairing alone never replaces the keys pinned for a known device.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_fresh_pairing_does_not_replace_a_pinned_identity() {
+    let (server, phone) = (node("Home server", true).await, node("Phone", false).await);
+    phone.pair_to(&server, Tier::Manage);
+    phone.sync().join_group(&server.name).await.unwrap();
+    let id = phone.sync().device_id().unwrap();
+    let pinned = meta(&server, &format!("member:{id}")).unwrap();
+    lose_sync_key(&phone);
+    let (again, _) = phone.pair_as("Phone (2)", &server, Tier::Manage);
+    let joined = phone.sync().join_group(&again).await.unwrap();
+    assert_ne!(joined["state"], "active", "{joined}");
+    assert_eq!(meta(&server, &format!("member:{id}")).unwrap(), pinned);
+    assert_eq!(joined["state"], "awaiting-code");
+
+    // The server's owner sees why and has to say so; a plain accept is refused.
+    let request = server.sync().status().unwrap()["incoming"][0].clone();
+    assert_eq!(request["identityChanged"], true, "{request}");
+    let refused = server.sync().accept(None, true, None).unwrap_err();
+    assert!(
+        refused.message.contains("different identity"),
+        "{}",
+        refused.message
+    );
+    assert!(server.sync().status().unwrap()["incoming"][0]["code"].is_null());
+    assert_eq!(meta(&server, &format!("member:{id}")).unwrap(), pinned);
+
+    // Replacing drops what the old identity had, and the devices sync again.
+    let old_token = meta(&server, &format!("link:{id}")).unwrap();
+    let grant = format!("hubgrant:{id}");
+    server
+        .store()
+        .sync_set_meta(&grant, "[\"spotify\"]")
+        .unwrap();
+    server.sync().accept_with(None, true, None, true).unwrap();
+    let code = server.sync().status().unwrap()["incoming"][0]["code"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    phone.sync().confirm(&again, &code).await.unwrap();
+    let keys = keys_of(&phone);
+    let now = meta(&server, &format!("member:{id}")).unwrap();
+    assert!(now.starts_with(&format!(
+        "{}|{}|0|",
+        keys.public_hex(),
+        keys.sign_public_hex()
+    )));
+    assert!(meta(&server, &grant).is_none());
+    assert_ne!(meta(&server, &format!("link:{id}")).unwrap(), old_token);
+    assert!(!server
+        .daemon
+        .devices
+        .list()
+        .unwrap()
+        .iter()
+        .any(|token| token.id == old_token));
+    phone
+        .store()
+        .set_note("artist", "name:after", "After", "still syncs", None)
+        .unwrap();
+    sync_all(&[&phone]).await;
+    assert!(server
+        .store()
+        .get_note("artist", "name:after")
+        .unwrap()
+        .is_some());
+    // The earlier pairing with the same server is not kept beside the new one.
+    assert_eq!(phone.sync().linked_devices().len(), 1);
+}
+
+/// Audit 4, asking side: the server's keys changed.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_asking_device_confirms_a_changed_server_identity() {
+    let (server, phone) = (node("Home server", true).await, node("Phone", false).await);
+    phone.pair_to(&server, Tier::Manage);
+    phone.sync().join_group(&server.name).await.unwrap();
+    let id = server.sync().device_id().unwrap();
+    let pinned = meta(&phone, &format!("member:{id}")).unwrap();
+    lose_sync_key(&server);
+    let (again, _) = phone.pair_as("Phone (2)", &server, Tier::Manage);
+    let joined = phone.sync().join_group(&again).await.unwrap();
+    assert_eq!(joined["state"], "awaiting-code", "{joined}");
+    assert_eq!(joined["identityChanged"], true);
+    server.sync().accept(None, true, None).unwrap();
+    let code = server.sync().status().unwrap()["incoming"][0]["code"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let refused = phone.sync().confirm(&again, &code).await.unwrap_err();
+    assert!(refused.message.contains("different identity"));
+    assert_eq!(meta(&phone, &format!("member:{id}")).unwrap(), pinned);
+    phone
+        .sync()
+        .confirm_with(&again, &code, true)
+        .await
+        .unwrap();
+    assert_ne!(meta(&phone, &format!("member:{id}")).unwrap(), pinned);
+    assert_eq!(peer_state(&phone, "Home server"), "active");
+}
+
+/// A reinstalled device has a new id: it joins in one step, as before, and the entry
+/// of the old installation stays until the owner removes it.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_reinstalled_device_with_a_new_id_joins_as_a_new_device() {
+    let (server, phone) = (node("Home server", true).await, node("Phone", false).await);
+    phone.pair_to(&server, Tier::Manage);
+    phone.sync().join_group(&server.name).await.unwrap();
+    let old = phone.sync().device_id().unwrap();
+    let pinned = meta(&server, &format!("member:{old}"));
+    let reinstalled = node("Phone", false).await;
+    reinstalled.pair_as("Phone (2)", &server, Tier::Manage);
+    let joined = reinstalled.sync().join_group(&server.name).await.unwrap();
+    assert_eq!(joined["state"], "active", "{joined}");
+    assert_eq!(meta(&server, &format!("member:{old}")), pinned);
+    assert!(server
+        .sync()
+        .stop("Phone")
+        .await
+        .unwrap_err()
+        .message
+        .contains("more than one"));
+    server.sync().stop(&old).await.unwrap();
+}
+
+/// Audit 18: a name two devices share never picks one of them.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_name_two_devices_share_is_refused_and_ids_work() {
+    let (desktop, one, two) = (
+        node("Desktop", false).await,
+        node("Phone", false).await,
+        node("Phone", false).await,
+    );
+    let first = desktop.pair_to(&one, Tier::Manage);
+    let second = desktop.pair_to(&two, Tier::Manage);
+    let error = desktop
+        .sync()
+        .start("Phone", cats(all()), false)
+        .await
+        .unwrap_err();
+    assert!(error.message.contains("more than one"), "{}", error.message);
+    assert!(desktop.sync().unlink_device("Phone").is_err());
+    desktop
+        .sync()
+        .start(&second, cats(all()), false)
+        .await
+        .unwrap();
+    let request = two.sync().status().unwrap()["incoming"][0].clone();
+    assert_eq!(request["name"], "Desktop");
+    desktop.sync().unlink_device(&first).unwrap();
+    assert_eq!(desktop.sync().linked_devices().len(), 1);
 }

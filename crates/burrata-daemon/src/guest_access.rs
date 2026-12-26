@@ -11,7 +11,7 @@
 
 use burrata_service::{CommandError, CommandSpec, ErrorCode, Scope, ServiceCtx};
 use serde::{Deserialize, Serialize};
-use serde_json::Value;
+use serde_json::{json, Value};
 
 /// How much of a set of playlists a switch covers.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
@@ -258,13 +258,15 @@ impl GuestPermissions {
         next
     }
 
-    pub fn party_preset(share_library: bool) -> Self {
+    /// A party guest: online search and queueing, plus exactly the library the host's party
+    /// record shares. Media servers are not part of a party.
+    pub fn party_preset(access: &GuestLibraryAccess) -> Self {
         Self {
-            library: if share_library {
-                PlaylistAccess::all()
-            } else {
-                PlaylistAccess::default()
-            },
+            library_access: Some(GuestLibraryAccess {
+                saved_library: access.saved_library,
+                playlists: access.playlists.clone(),
+                ..Default::default()
+            }),
             search_online: true,
             playback: PlaybackAccess::Queue,
             browser_playlists: true,
@@ -349,6 +351,8 @@ const OPEN_TOOLS: &[&str] = &["get_capabilities", "get_sidebar_layout"];
 /// Public catalog tools added to [`CATALOG_PAGE_TOOLS`]'s family: search results, radio, transcripts,
 /// identity links. They read public services and the shared catalog cache, never the host's library.
 const CATALOG_MORE_TOOLS: &[&str] = &[
+    // Which public catalogs list the artist on screen (MusicBrainz relations); no host choices or files.
+    "catalog_artist_crosswalk",
     "resolve_classical_work_composer",
     "catalog_search_identity_links",
     "catalog_search_release_links",
@@ -422,6 +426,45 @@ pub fn sanitize_named_track_args(name: &str, args: &Value) -> Value {
     args
 }
 
+/// Opening one YouTube playlist by id or link without the host's YouTube grant: allowed with Search online,
+/// and then only as a public playlist read with no account ([`sanitize_guest_args`] forces it).
+fn public_playlist_read(perms: &GuestPermissions, name: &str, args: &Value) -> bool {
+    name == "get_remote_playlist"
+        && args["provider"] == "youtube"
+        && perms.search_online
+        && perms.youtube < YoutubeAccess::Playlists
+}
+
+/// The arguments a guest's call really runs with.
+pub fn sanitize_guest_args(perms: &GuestPermissions, name: &str, args: &Value) -> Value {
+    let mut args = sanitize_named_track_args(name, args);
+    if public_playlist_read(&perms.clone().mapped(), name, &args) {
+        args["publicOnly"] = Value::Bool(true);
+    }
+    args
+}
+
+/// Cut a reply down to what this guest may go on to use: the sources it may search, and no Spotify
+/// artist links without the host's Spotify choice (their pages would be refused).
+pub fn project_guest_sources(
+    perms: &GuestPermissions,
+    search_source: &CommandSpec,
+    name: &str,
+    result: &mut Value,
+) {
+    let Some(rows) = result.as_array_mut() else {
+        return;
+    };
+    match name {
+        "list_search_sources" => rows
+            .retain(|row| gate(perms, search_source, &json!({"sourceIds": [row["id"]]})).is_ok()),
+        "catalog_artist_crosswalk" if perms.spotify < SpotifyAccess::Search => {
+            rows.retain(|row| row["provider"] != "spotify")
+        }
+        _ => {}
+    }
+}
+
 fn denied(message: impl Into<String>) -> CommandError {
     CommandError::new(ErrorCode::TokenScopeDenied, message)
 }
@@ -471,6 +514,8 @@ fn scoped_playlist_gate(
         || id.is_empty()
         || id.chars().count() > 300
         || !perms.edit_playlists.covers(id)
+        // Moving an entry answers about what the playlist holds: it also needs the view grant.
+        || (name == "move_playlist_entry" && !perms.playlists_access().covers(id))
     {
         return Err(refuse());
     }
@@ -724,7 +769,7 @@ pub fn gate(
             "youtube" => perms.youtube >= YoutubeAccess::Playlists,
             _ => false,
         };
-        return if allowed {
+        return if allowed || public_playlist_read(perms, name, args) {
             Ok(())
         } else {
             Err(denied("The host has not shared that account with guests"))
@@ -769,7 +814,11 @@ pub fn gate(
             let mut rest = args.clone();
             rest["sourceIds"] = Value::Array(others.into_iter().cloned().collect());
             let settings = crate::party::PartySettings {
-                share_library: !perms.has_explicit_library_access() && perms.shares_saved_library(),
+                library_access: GuestLibraryAccess {
+                    saved_library: !perms.has_explicit_library_access()
+                        && perms.shares_saved_library(),
+                    ..Default::default()
+                },
                 ..Default::default()
             };
             if rest["sourceIds"]
@@ -1009,6 +1058,19 @@ mod tests {
     }
 
     use super::*;
+
+    /// The party preset sharing nothing, or everything.
+    fn party(share: bool) -> GuestPermissions {
+        GuestPermissions::party_preset(&GuestLibraryAccess {
+            saved_library: share,
+            playlists: if share {
+                PlaylistAccess::all()
+            } else {
+                PlaylistAccess::default()
+            },
+            ..Default::default()
+        })
+    }
     use serde_json::json;
 
     #[test]
@@ -1021,9 +1083,9 @@ mod tests {
                 subsonic: true,
                 playlists: PlaylistAccess::all(),
             }),
-            ..GuestPermissions::party_preset(false)
+            ..party(false)
         };
-        for perms in [shared_everything, GuestPermissions::party_preset(true)] {
+        for perms in [shared_everything, party(true)] {
             for (tool, args) in [
                 ("list_tracks_page", json!({"view":"library"})),
                 ("ui_list_tracks_page", json!({"view":"library"})),
@@ -1429,6 +1491,26 @@ mod tests {
     }
 
     #[test]
+    fn moving_an_entry_needs_the_view_grant_as_well_as_the_edit_grant() {
+        let chosen = || PlaylistAccess {
+            mode: Reach::Selected,
+            playlists: vec!["p1".into()],
+        };
+        let guest = |view: PlaylistAccess| GuestPermissions {
+            library_access: Some(GuestLibraryAccess {
+                playlists: view,
+                ..Default::default()
+            }),
+            edit_playlists: chosen(),
+            ..Default::default()
+        };
+        let args = json!({"collectionId":"p1","from":0,"to":1});
+        let edit_only = guest(PlaylistAccess::default());
+        assert!(!ok(&edit_only, "move_playlist_entry", args.clone()));
+        assert!(ok(&guest(chosen()), "move_playlist_entry", args));
+    }
+
+    #[test]
     fn edit_playlists_is_none_selected_or_all_and_never_deletes() {
         let mut p = GuestPermissions::default();
         assert!(!ok(
@@ -1720,14 +1802,95 @@ mod tests {
     }
 
     #[test]
-    fn the_party_preset_is_the_same_switches() {
-        let party = GuestPermissions::party_preset(false);
-        assert!(party.search_online && party.playback == PlaybackAccess::Queue);
-        assert_eq!(party.library.mode, Reach::None);
+    fn a_public_youtube_playlist_opens_without_the_hosts_account() {
+        let youtube =
+            json!({"provider":"youtube","playlistId":"PLfixturePublic1","publicOnly":false});
+        let spotify = json!({"provider":"spotify","playlistId":"a","publicOnly":true});
+        let mut p = GuestPermissions::new_guest_default();
+        assert!(ok(&p, "get_remote_playlist", youtube.clone()));
+        // Whatever the guest sends, it runs as a read with no account.
         assert_eq!(
-            GuestPermissions::party_preset(true).library.mode,
-            Reach::All
+            sanitize_guest_args(&p, "get_remote_playlist", &youtube)["publicOnly"],
+            json!(true)
         );
+        for name in ["list_remote_playlists", "search_remote_playlists"] {
+            assert!(!ok(&p, name, json!({"provider":"youtube"})), "{name}");
+        }
+        assert!(!ok(&p, "get_remote_playlist", spotify));
+        p.search_online = false;
+        assert!(!ok(&p, "get_remote_playlist", youtube.clone()));
+        // With the host's YouTube grant the guest reads through that account, as before.
+        p.youtube = YoutubeAccess::Playlists;
+        assert!(ok(&p, "get_remote_playlist", youtube.clone()));
+        assert_eq!(
+            sanitize_guest_args(&p, "get_remote_playlist", &youtube),
+            youtube
+        );
+    }
+
+    #[test]
+    fn a_guest_sees_every_public_catalog_it_may_search_and_their_artist_links() {
+        let mut p = GuestPermissions::new_guest_default();
+        let artist = json!({"artist":{"provider":"youtube-music","id":"UC1"},"name":"x"});
+        let rows = |p: &GuestPermissions, name: &str, mut value: Value| {
+            project_guest_sources(p, spec("search_source"), name, &mut value);
+            value
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|row| {
+                    row["provider"]
+                        .as_str()
+                        .or(row["id"].as_str())
+                        .unwrap()
+                        .to_owned()
+                })
+                .collect::<Vec<_>>()
+        };
+        let sources = json!([{"id":"library"},{"id":"musicbrainz"},{"id":"discogs"},{"id":"youtube"},
+            {"id":"spotify"},{"id":"soulseek"}]);
+        let links = json!([{"provider":"musicbrainz","id":"a"},{"provider":"spotify","id":"b"}]);
+        assert!(ok(&p, "catalog_artist_crosswalk", artist.clone()));
+        assert!(!ok(
+            &p,
+            "catalog_artist_crosswalk",
+            json!({"artist":{"provider":"spotify","id":"b"}})
+        ));
+        assert_eq!(
+            rows(&p, "list_search_sources", sources.clone()),
+            ["musicbrainz", "discogs", "youtube"]
+        );
+        assert_eq!(
+            rows(&p, "catalog_artist_crosswalk", links.clone()),
+            ["musicbrainz"]
+        );
+        p.spotify = SpotifyAccess::Search;
+        assert_eq!(
+            rows(&p, "list_search_sources", sources.clone()),
+            ["musicbrainz", "discogs", "youtube", "spotify"]
+        );
+        assert_eq!(rows(&p, "catalog_artist_crosswalk", links).len(), 2);
+        p.search_online = false;
+        p.spotify = SpotifyAccess::Off;
+        assert!(rows(&p, "list_search_sources", sources).is_empty());
+        assert!(!ok(&p, "catalog_artist_crosswalk", artist));
+        // The host's own link choices and the lookups that read them stay closed.
+        for name in [
+            "catalog_artist_corroborate",
+            "get_artist_overrides",
+            "set_artist_override",
+        ] {
+            assert!(!ok(&p, name, json!({})), "{name}");
+        }
+    }
+
+    #[test]
+    fn the_party_preset_is_the_same_switches() {
+        let preset = party(false);
+        assert!(preset.search_online && preset.playback == PlaybackAccess::Queue);
+        assert_eq!(preset.playlists_access().mode, Reach::None);
+        assert!(!preset.shares_saved_library());
+        assert_eq!(party(true).playlists_access().mode, Reach::All);
     }
 
     #[test]
@@ -1767,11 +1930,7 @@ mod tests {
         let older: GuestPermissions =
             serde_json::from_value(json!({"searchOnline": true, "browserPlaylists": true}))
                 .unwrap();
-        for perms in [
-            GuestPermissions::default(),
-            GuestPermissions::party_preset(true),
-            older,
-        ] {
+        for perms in [GuestPermissions::default(), party(true), older] {
             assert!(!perms.beats);
             assert!(!ok(&perms, "get_stream_beats", json!({})));
         }

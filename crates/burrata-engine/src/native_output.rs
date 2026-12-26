@@ -4,7 +4,9 @@
 pub use crate::native_storage_fault as storage_fault;
 use crate::{
     audible_clock, decoder_worker, native_crossfade, native_http,
-    native_resample as continuous_resample, output_progress,
+    native_resample as continuous_resample,
+    opened_format::{FfmpegLog, HeadReader, OpenedFormat},
+    output_progress,
 };
 
 use burrata_core::playback_policy::{
@@ -199,6 +201,9 @@ pub struct DecoderDiagnostics {
     pub failed_native_attempt: Option<FailedNativeAttemptDiagnostics>,
     pub decoder_kind: String,
     pub codec_hint: Option<String>,
+    /// What was really opened; reported through the player's `quality`.
+    #[serde(skip)]
+    pub opened: Option<OpenedFormat>,
     pub content_type: Option<String>,
     pub input_content_length: Option<u64>,
     pub content_range_total: Option<u64>,
@@ -3866,6 +3871,7 @@ pub fn decode_with_session_and_diagnostics(
                 failed_native_attempt: None,
                 decoder_kind: "ffmpeg".into(),
                 codec_hint: hint.and_then(|hint| hint.codec.clone()),
+                opened: None,
                 content_type: hint.and_then(|hint| hint.mime_type.clone()),
                 input_content_length: hint.and_then(|hint| hint.content_length),
                 content_range_total: None,
@@ -3947,6 +3953,7 @@ pub fn decode_with_session_and_diagnostics(
     let reused = cached.is_some();
     let mut reader_setup_ms = None;
     let mut decoder_setup_ms = None;
+    let mut head = None;
     let mut source_stream_info: Option<(
         Option<u64>,
         Option<String>,
@@ -4131,9 +4138,11 @@ pub fn decode_with_session_and_diagnostics(
             (Box::new(file), byte_len, None, None, bytes_read.clone())
         };
         reader_setup_ms = Some(reader_setup_started.elapsed().as_millis() as u64);
+        let (reader, opened_head) = HeadReader::new(reader);
+        head = Some((opened_head, byte_len));
         let counted_reader: Box<dyn ReadSeekSend> = Box::new(TimedStreamReader {
             inner: CountingReader {
-                inner: reader,
+                inner: Box::new(reader),
                 bytes_read: bytes_read.clone(),
             },
             stats: session.stream_stats.clone(),
@@ -4194,6 +4203,8 @@ pub fn decode_with_session_and_diagnostics(
     let sample_rate = decoder.sample_rate().get();
     let channels = decoder.channels().get();
     let duration = decoder.total_duration().map(|v| v.as_secs_f64());
+    // Always finished, so the bytes kept while opening are freed.
+    let opened = head.and_then(|(head, byte_len)| head.finish(byte_len, duration));
     if let Some(diagnostics_out) = diagnostics_out.as_ref() {
         let decoder_kind = match decoder {
             NativeDecoder::Rodio(_) => "rodio",
@@ -4214,6 +4225,7 @@ pub fn decode_with_session_and_diagnostics(
                         .decoder_hint
                         .as_ref()
                         .and_then(|hint| hint.codec.clone()),
+                    opened: None,
                     content_type: source
                         .decoder_hint
                         .as_ref()
@@ -4268,6 +4280,7 @@ pub fn decode_with_session_and_diagnostics(
                     .decoder_hint
                     .as_ref()
                     .and_then(|hint| hint.codec.clone()),
+                opened,
                 content_type,
                 input_content_length: content_length,
                 content_range_total: range_total,
@@ -4972,6 +4985,7 @@ fn prepare_ffmpeg_fallback_diagnostics(
         failed_native_attempt: None,
         decoder_kind: "ffmpeg".into(),
         codec_hint: hint.and_then(|hint| hint.codec.clone()),
+        opened: None,
         content_type: hint.and_then(|hint| hint.mime_type.clone()),
         input_content_length: hint.and_then(|hint| hint.content_length),
         content_range_total: None,
@@ -4987,6 +5001,7 @@ fn prepare_ffmpeg_fallback_diagnostics(
         decoder_reused: false,
     });
     diagnostics.decoder_kind = "ffmpeg".into();
+    diagnostics.opened = None;
     diagnostics.failed_native_attempt = failed_native_attempt;
     diagnostics.reader_setup_ms = None;
     diagnostics.decoder_setup_ms = None;
@@ -5031,8 +5046,10 @@ fn decode_ffmpeg_with_diagnostics(
     command.args([
         "-nostdin",
         "-hide_banner",
+        // Errors as before, plus FFmpeg's description of what it opened (see `FfmpegLog`).
         "-loglevel",
-        "error",
+        "level+info",
+        "-nostats",
         "-rw_timeout",
         burrata_core::playback_policy::NETWORK_READ_TIMEOUT_US,
     ]);
@@ -5113,24 +5130,38 @@ fn decode_ffmpeg_with_diagnostics(
         .take();
     let stderr = stderr.and_then(|mut pipe| {
         let cenc_key = source.cenc.as_ref().map(|context| context.key().clone());
+        let diagnostics_out = diagnostics_out.clone();
         thread::Builder::new()
             .name("burrata-decoder-diagnostics".into())
             .spawn(move || {
                 let mut tail = VecDeque::with_capacity(8192);
                 let mut demux_errors = FfmpegDemuxErrorScanner::default();
-                let mut bytes = [0; 1024];
-                while let Ok(count) = pipe.read(&mut bytes) {
-                    if count == 0 {
-                        break;
-                    }
-                    demux_errors.push(&bytes[..count]);
-                    for byte in &bytes[..count] {
+                let mut log = FfmpegLog::default();
+                let mut on_error = |line: &[u8]| {
+                    demux_errors.push(line);
+                    for byte in line {
                         if tail.len() == 8192 {
                             tail.pop_front();
                         }
                         tail.push_back(*byte);
                     }
+                };
+                let mut bytes = [0; 1024];
+                while let Ok(count) = pipe.read(&mut bytes) {
+                    if count == 0 {
+                        break;
+                    }
+                    log.push(&bytes[..count], &mut on_error, |format| {
+                        let Some(out) = diagnostics_out.as_ref() else {
+                            return;
+                        };
+                        let mut out = out.lock().unwrap_or_else(|e| e.into_inner());
+                        if let Some(diagnostics) = out.as_mut() {
+                            diagnostics.opened = Some(format);
+                        }
+                    });
                 }
+                log.finish(&mut on_error);
                 let mut diagnostic = tail.into_iter().collect::<Vec<_>>();
                 if let Some(key) = cenc_key.as_ref() {
                     key.redact_hex_from(&mut diagnostic);
@@ -10555,6 +10586,10 @@ pub mod direct_pcm_experiment;
 #[cfg(all(test, not(feature = "experimental-opus")))]
 #[path = "native_direct_opus_tests.rs"]
 mod direct_opus_tests;
+
+#[cfg(test)]
+#[path = "opened_format_tests.rs"]
+mod opened_format_tests;
 
 /// Diagnostic-only comparison: production preflight + native URL open versus
 /// a validated owned StreamDownload handed to the same native decoder. No device.

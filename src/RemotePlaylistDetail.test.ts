@@ -7,6 +7,7 @@ import { proxy } from "../node_modules/svelte/src/internal/client/proxy.js";
 // @ts-expect-error Match the browser runtime used by the direct import above.
 vi.mock("svelte", async () => await import("../node_modules/svelte/src/index-client.js"));
 import RemotePlaylistDetail from "./RemotePlaylistDetail.svelte";
+import { webDevice } from "./lib/web-device.svelte";
 import * as phoneLayout from "./lib/phone.svelte";
 import { providerNavigationSnapshots } from "./lib/provider-navigation-snapshots";
 import type { Track } from "./lib/types";
@@ -208,6 +209,20 @@ describe("RemotePlaylistDetail", () => {
     youtube.querySelector<HTMLButtonElement>('[aria-label="Open Example Channel profile in browser"]')!.click(); await settle();
     expect(youtubeCall).toHaveBeenCalledWith("open_external_url", { url: "https://www.youtube.com/@example" });
     expect(onBrowseOwner).not.toHaveBeenCalled();
+  });
+
+  it.each([true, false])("offers Add to library only where the server accepts it (guest %s)", async guest => {
+    webDevice.active = { player: {} as never, http: {} as never, guest };
+    try {
+      const call = vi.fn(async (command: string) => command === "browse_remote_playlist"
+        ? { provider: "spotify", playlistId: "remote-id", title: "Remote mix", tracks: [track("track-1")], complete: true }
+        : {});
+      const target = render(call);
+      await settle();
+      expect(Boolean(target.querySelector('[aria-label="Add to library"]'))).toBe(!guest);
+    } finally {
+      webDevice.active = null;
+    }
   });
 
   it("browses playlist tracks without importing and forwards play/queue callbacks", async () => {
@@ -845,4 +860,16 @@ describe("RemotePlaylistDetail", () => {
     const heading = target.querySelector<HTMLHeadingElement>("#remote-playlist-detail-title")!;
     expect(heading.textContent).toBe(title);
   });
+});
+
+it("opens a public YouTube playlist with no YouTube sign-in, for a guest or the owner", async () => {
+  const call = vi.fn(async (command: string) => {
+    if (command === "browse_remote_playlist") return { provider: "youtube", playlistId: "PLfixturePublic1", title: "Open mix", url: "https://www.youtube.com/playlist?list=PLfixturePublic1", tracks: [{ ...track("abcdefghijk", "Listed song"), provider: "youtube" }], nextCursor: null, complete: true, canEdit: false };
+    throw new Error("The host has not shared that account with guests");
+  });
+  const target = render(call, { provider: "youtube", playlistUrl: "https://www.youtube.com/playlist?list=PLfixturePublic1" });
+  await settle(); await settle();
+  expect(target.textContent).toContain("Open mix");
+  expect(target.textContent).toContain("Listed song");
+  expect(target.querySelector(".remote-detail-error")).toBeNull();
 });

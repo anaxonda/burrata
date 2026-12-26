@@ -73,7 +73,8 @@ describe("joining a party link", () => {
     localStorage.setItem("burrata.party.name", "Dana");
     document.body.innerHTML = '<div id="app"></div>';
     const installWebPlayer = vi.fn();
-    vi.doMock("./lib/web-player", () => ({ installWebPlayer }));
+    const playerLoaded = vi.fn();
+    vi.doMock("./lib/web-player", () => { playerLoaded(); return { installWebPlayer }; });
     vi.doMock("./lib/web-device.svelte", () => ({ webDevice: {} }));
     vi.doMock("./lib/remote-server", () => ({ startRemoteDesktop: vi.fn() }));
     vi.doMock("./lib/api", () => ({ capabilities: () => ({ tauri: false }) }));
@@ -82,6 +83,8 @@ describe("joining a party link", () => {
     await vi.waitFor(() => expect(document.querySelector("[data-testid=party-join], [role=alert]")).not.toBeNull());
     await settle();
     expect(installWebPlayer).not.toHaveBeenCalled();
+    // The pairing and party pages do not download the player at all.
+    expect(playerLoaded).not.toHaveBeenCalled();
     expect(pair).not.toHaveBeenCalled();
     expect(document.body.textContent).toContain(scenario === "paired" ? "Keep current session" : "Retry");
   });

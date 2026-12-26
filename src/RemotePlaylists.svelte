@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { webDevice } from "./lib/web-device.svelte";
   import { getScrollTop, onPageScroll, setScrollTop } from "./lib/page-scroll";
   import Tabs from "./Tabs.svelte";
   import { onDestroy, onMount, tick } from "svelte";
@@ -739,7 +740,7 @@
       {#if cursor}<button class="remote-more" disabled={loading || selectingAll} onclick={() => void browse(false)}>Load more</button>{/if}
       <footer class="remote-import-footer">
         <span aria-live="polite">{selected.length} selected{selected.length > MAX_IMPORT_SELECTION ? ` · Import is limited to ${MAX_IMPORT_SELECTION} playlists per batch` : ""}</span>
-        <button class="primary" disabled={!selected.length || importing || selectingAll} onclick={() => void importSelected()}>{importing ? "Importing…" : sourceMode === "url" && selected.length === 1 ? "Import this playlist" : `Import ${selected.length || "selected"}`}</button>
+        {#if !webDevice.active?.guest}<button class="primary" disabled={!selected.length || importing || selectingAll} onclick={() => void importSelected()}>{importing ? "Importing…" : sourceMode === "url" && selected.length === 1 ? "Import this playlist" : `Import ${selected.length || "selected"}`}</button>{/if}
       </footer>
       {#if importing}<div class="remote-progress" role="status"><span>Importing {importProgress()} of {importTotal} playlists</span><progress max={importTotal || 1} value={importProgress()}></progress><button class="remote-cancel-import" disabled={cancelRequested} onclick={() => void cancelImport()}>{cancelRequested ? "Canceling…" : "Cancel import"}</button></div>{/if}
       {#if importResults.length || importErrors.length}<ul class="remote-import-results" aria-label="Playlist import results">{#each importResults as result, index (`${result.bindingId || result.playlistId || result.id || index}`)}<li><strong>{result.title || result.playlistId || "Playlist"}</strong><span>{result.trackCount != null ? `${result.trackCount} tracks` : "Track count unknown"} {result.complete === false ? "· incomplete" : "· imported"}</span></li>{/each}{#each importErrors as failure (`${failure.playlistId}-${failure.message}`)}<li class="remote-error"><strong>{failure.playlistId}</strong><span>{failure.message}</span></li>{/each}</ul>{/if}

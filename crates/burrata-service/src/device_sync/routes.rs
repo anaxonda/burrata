@@ -183,17 +183,23 @@ async fn select_route<T, F: std::future::Future<Output = Result<T, RemoteError>>
     targets: Vec<SocketAddr>,
     mut check: impl FnMut(SocketAddr) -> F,
 ) -> Result<(T, SocketAddr), RemoteError> {
-    let mut targets = targets.into_iter().peekable();
-    while let Some(target) = targets.next() {
+    // Only this read-only choice may pass over an address another device now has: its
+    // certificate fails the pin in the TLS handshake, before the credential is sent.
+    let mut failed: Option<RemoteError> = None;
+    for target in targets {
         match check(target).await {
             Ok(client) => return Ok((client, target)),
-            Err(RemoteError::Unreachable(_)) if targets.peek().is_some() => continue,
+            // The wrong certificate says more than an address that does not answer.
+            Err(RemoteError::Unreachable(_)) if failed == Some(RemoteError::PinMismatch) => {}
+            Err(error @ (RemoteError::Unreachable(_) | RemoteError::PinMismatch)) => {
+                failed = Some(error);
+            }
             Err(error) => return Err(error),
         }
     }
-    Err(RemoteError::Invalid(
-        "This device has no verified address on the selected network.".into(),
-    ))
+    Err(failed.unwrap_or_else(|| {
+        RemoteError::Invalid("This device has no verified address on the selected network.".into())
+    }))
 }
 
 impl DeviceSyncService {
@@ -334,7 +340,7 @@ impl DeviceSyncService {
         let connection = self
             .peers
             .connection(dir)
-            .ok_or_else(|| fail("that device is not paired with this one"))?;
+            .ok_or_else(|| self.not_paired())?;
         let key = format!("routes:{dir}");
         let saved = self.read_routes(dir)?;
         let direct = || {
@@ -602,7 +608,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn only_transport_failure_may_try_the_second_address() {
+    async fn only_an_absent_or_reassigned_address_may_try_the_second_one() {
         let (lan, tail) = addresses();
         for error in [
             RemoteError::PinMismatch,
@@ -620,7 +626,10 @@ mod tests {
                 })
             })
             .await;
-            if matches!(error, RemoteError::Unreachable(_)) {
+            if matches!(
+                error,
+                RemoteError::Unreachable(_) | RemoteError::PinMismatch
+            ) {
                 assert_eq!(result, Ok(((), tail)));
                 assert_eq!(tried, vec![lan, tail]);
             } else {
@@ -628,6 +637,31 @@ mod tests {
                 assert_eq!(tried, vec![lan]);
             }
         }
+    }
+
+    /// Audit 15: the old address now belongs to someone else.
+    #[tokio::test]
+    async fn an_address_with_another_certificate_is_skipped_for_the_next_one() {
+        let (lan, tail) = addresses();
+        let run = |second: Result<(), RemoteError>| {
+            select_route(vec![lan, tail], move |address| {
+                std::future::ready(if address == lan {
+                    Err(RemoteError::PinMismatch)
+                } else {
+                    second.clone()
+                })
+            })
+        };
+        assert_eq!(run(Ok(())).await, Ok(((), tail)));
+        // Nothing else answered: the wrong certificate stays the reason shown.
+        assert_eq!(
+            run(Err(RemoteError::Unreachable("offline".into()))).await,
+            Err(RemoteError::PinMismatch)
+        );
+        assert_eq!(
+            run(Err(RemoteError::Unauthorized)).await,
+            Err(RemoteError::Unauthorized)
+        );
     }
 
     #[test]

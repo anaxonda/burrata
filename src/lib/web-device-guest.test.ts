@@ -120,3 +120,25 @@ it("does not end a guest whose session still answers", async () => {
   expect([webDevice.ended, webDevice.sharingClosed]).toEqual(["", false]);
   webDevice.detach();
 });
+
+it("reads a visible guest's permissions once every 15 seconds, on one schedule", async () => {
+  vi.useFakeTimers();
+  try {
+    const me = { kind: "guest", permissions: null };
+    const { http } = transport(me);
+    webDevice.ended = "";
+    webDevice.attach(player as never, http as never, true);
+    await vi.advanceTimersByTimeAsync(0);
+    http.callTool.mockClear();
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(http.callTool).toHaveBeenCalledTimes(4);
+    // Withdrawn access is gone after two unanswered reads, as before.
+    http.callTool.mockRejectedValue(new Error("no"));
+    await vi.advanceTimersByTimeAsync(30_000);
+    expect(webDevice.me).toBeNull();
+    expect(http.setGuestPermissions).toHaveBeenLastCalledWith(null);
+  } finally {
+    webDevice.detach();
+    vi.useRealTimers();
+  }
+});

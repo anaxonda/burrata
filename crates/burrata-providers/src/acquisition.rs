@@ -2310,6 +2310,17 @@ pub async fn fetch_youtube_mix_entries(
 /// App-side yt-dlp implementation of the providers song-radio Mix reader.
 pub struct YtDlpMixSource;
 
+/// yt-dlp listings started by guests run two at a time, so they never crowd out the host.
+static GUEST_LISTINGS: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(2);
+
+/// Held while a guest's listing runs; the owner is never limited here.
+pub(crate) async fn guest_listing_slot() -> Option<tokio::sync::SemaphorePermit<'static>> {
+    if !burrata_store::storage::is_guest_call() {
+        return None;
+    }
+    GUEST_LISTINGS.acquire().await.ok()
+}
+
 #[async_trait::async_trait]
 impl crate::radio::YoutubeMixSource for YtDlpMixSource {
     async fn mix_entries(
@@ -2318,6 +2329,7 @@ impl crate::radio::YoutubeMixSource for YtDlpMixSource {
         settings: &Settings,
         recommendation_limit: usize,
     ) -> Result<Vec<Value>, String> {
+        let _slot = guest_listing_slot().await;
         fetch_youtube_mix_entries(seed_url, settings, recommendation_limit).await
     }
 }
@@ -26666,5 +26678,27 @@ mod manual_soulseek_tests {
         );
         assert_eq!(cancelled.lock().unwrap().len(), 1);
         server.abort();
+    }
+}
+
+#[cfg(test)]
+mod guest_listing_tests {
+    #[tokio::test]
+    async fn a_third_guest_listing_waits_and_the_owner_never_does() {
+        use burrata_store::storage::{GuestSearchScope, GUEST_CALLER};
+        GUEST_CALLER
+            .scope(GuestSearchScope::default(), async {
+                let first = super::guest_listing_slot().await;
+                let second = super::guest_listing_slot().await;
+                assert!(first.is_some() && second.is_some());
+                let third = tokio::time::timeout(
+                    std::time::Duration::from_millis(50),
+                    super::guest_listing_slot(),
+                )
+                .await;
+                assert!(third.is_err());
+            })
+            .await;
+        assert!(super::guest_listing_slot().await.is_none());
     }
 }

@@ -91,6 +91,22 @@ pub struct EventScope {
     pub poll: Option<Arc<dyn Fn() -> Option<serde_json::Value> + Send + Sync>>,
     /// Sent as the last message when the credential is revoked or expires.
     pub ended: serde_json::Value,
+    /// The only payload fields of `native-playback-*` events this client gets.
+    pub playback_fields: Option<&'static [&'static str]>,
+}
+
+impl EventScope {
+    fn narrow(&self, mut json: serde_json::Value) -> serde_json::Value {
+        let playback = json["name"]
+            .as_str()
+            .is_some_and(|name| name.starts_with("native-playback-"));
+        if let (true, Some(fields)) = (playback, self.playback_fields) {
+            if let Some(payload) = json.get_mut("payload").and_then(|p| p.as_object_mut()) {
+                payload.retain(|key, _| fields.contains(&key.as_str()));
+            }
+        }
+        json
+    }
 }
 
 /// Resolves the [`EventScope`] of a request, if its credential is restricted.
@@ -286,7 +302,17 @@ async fn sse(
                     continue;
                 }
                 return Some((
-                    Ok(sse_event(&message, privacy)),
+                    Ok(match &scope {
+                        Some(scope) => {
+                            let wire = scope.narrow(privacy.wire(&message));
+                            let event = Event::default().data(wire.to_string());
+                            match message.seq() {
+                                Some(seq) => event.id(seq.to_string()),
+                                None => event,
+                            }
+                        }
+                        None => sse_event(&message, privacy),
+                    }),
                     (sub, revoked, scope, ticker, false),
                 ));
             }
@@ -388,7 +414,11 @@ async fn ws_loop(
                 if scope.as_ref().is_some_and(|scope| !(scope.allow)(&message)) {
                     continue;
                 }
-                let text = privacy.wire(&message).to_string();
+                let mut wire = privacy.wire(&message);
+                if let Some(scope) = &scope {
+                    wire = scope.narrow(wire);
+                }
+                let text = wire.to_string();
                 if socket.send(Message::Text(text.into())).await.is_err() {
                     break;
                 }
@@ -428,6 +458,7 @@ mod tests {
             revocation: None,
             scoper: Some(Arc::new(|_| {
                 Some(EventScope {
+                    playback_fields: None,
                     allow: Arc::new(|_| true),
                     poll: None,
                     ended: json!({}),
@@ -520,6 +551,7 @@ mod tests {
         bus.emit_json("settings-changed", json!({"secret": "host-only"}));
         let scoper: Scoper = Arc::new(|_| {
             Some(EventScope {
+                playback_fields: None,
                 allow: Arc::new(|message| match message {
                     BusMessage::Event(event) => event.name == "allowed-event",
                     _ => true,

@@ -611,13 +611,17 @@
       {/snippet}
     </ServerVisibility>
   </details>
+  {#snippet identityWarning(name: string)}
+    <p data-testid="identity-changed">{name} was linked before with a different identity. This happens when its saved sign-ins were reset or its data was copied to another device. Continue only if you did this: the old identity loses its access.</p>
+  {/snippet}
   {#each sync?.incoming ?? [] as request (request.peerId)}
     <div class="devices-request" role="alertdialog" aria-label={`Sync request from ${request.name}`}>
       <strong>{request.name}</strong> wants to sync: {categoriesLabel(request.categories)}.
       {#if request.accepted}
         <p>Enter this code on {request.name}: <code data-testid="sync-code">{request.code}</code></p>
       {:else}
-        <button type="button" class="primary" disabled={busy} onclick={() => void run("start_device_sync", { action: "accept", peer: request.peerId })}>Accept</button>
+        {#if request.identityChanged}{@render identityWarning(request.name)}{/if}
+        <button type="button" class="primary" disabled={busy} onclick={() => void run("start_device_sync", { action: "accept", peer: request.peerId, ...(request.identityChanged && { replaceIdentity: true }) })}>{request.identityChanged ? "Replace and accept" : "Accept"}</button>
         <button type="button" class="secondary" disabled={busy} onclick={() => void run("start_device_sync", { action: "decline", peer: request.peerId })}>Decline</button>
       {/if}
     </div>
@@ -625,8 +629,9 @@
   {#each sync?.outgoing ?? [] as waiting (waiting.peerId)}
     <div class="devices-request" data-testid="awaiting-code">
       <p>Accept the request on <strong>{waiting.name}</strong>, then type the code it shows.</p>
+      {#if waiting.identityChanged}{@render identityWarning(waiting.name)}{/if}
       <input inputmode="numeric" maxlength="6" aria-label={`Code from ${waiting.name}`} bind:value={codes[waiting.peerId]} />
-      <button type="button" class="primary" disabled={busy || (codes[waiting.peerId] ?? "").length < 6} onclick={() => void run("start_device_sync", { action: "confirm", peer: waiting.peerId, code: codes[waiting.peerId] })}>Confirm</button>
+      <button type="button" class="primary" disabled={busy || (codes[waiting.peerId] ?? "").length < 6} onclick={() => void run("start_device_sync", { action: "confirm", peer: waiting.peerId, code: codes[waiting.peerId], ...(waiting.identityChanged && { replaceIdentity: true }) })}>{waiting.identityChanged ? "Replace and confirm" : "Confirm"}</button>
     </div>
   {/each}
   {#each (status.clients ?? []).filter((c) => c.syncRequested && !c.guest) as client (client.id)}

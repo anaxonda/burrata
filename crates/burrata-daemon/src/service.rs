@@ -287,7 +287,8 @@ impl Handler for DaemonService {
                 if matches!(
                     spec.name.as_str(),
                     "playback_state" | "queue_tracks" | "get_playback_snapshot"
-                ) {
+                ) || result.get("queueRevision").is_some()
+                {
                     self.party.decorate(&mut result);
                     self.party.redact_for_guest(&self.ctx, &mut result);
                 }

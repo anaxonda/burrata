@@ -1,0 +1,561 @@
+//! Whole backup and restore runs over profiles that use device sync and
+//! granted Android folders: archive on disk, staged restore, restart.
+use super::*;
+use crate::backup_archive::inspect_archive;
+use burrata_store::storage::{
+    device_sync::{SyncOp, ALL_CATEGORIES},
+    locators::AssetLocator,
+};
+use rusqlite::Connection;
+
+struct Profile {
+    dir: tempfile::TempDir,
+    store: Arc<Store>,
+    history: Arc<PlaybackHistory>,
+}
+
+const ALL: [&str; 4] = ["library", "history", "settings", "playback"];
+
+impl Profile {
+    fn new() -> Self {
+        Self::open(tempfile::tempdir().unwrap())
+    }
+
+    fn open(dir: tempfile::TempDir) -> Self {
+        let store =
+            Arc::new(crate::storage_open::open_store(&dir.path().join("burrata.sqlite")).unwrap());
+        let history = Arc::new(
+            PlaybackHistory::open_with_barrier(
+                &dir.path().join("playback-history.sqlite"),
+                store.library_write_barrier(),
+            )
+            .unwrap(),
+        );
+        store
+            .register_sync_domain(Arc::new(crate::playback_history::HistorySync(
+                history.clone(),
+            )))
+            .unwrap();
+        Self {
+            dir,
+            store,
+            history,
+        }
+    }
+
+    fn manager(&self) -> BackupManager {
+        BackupManager::new(
+            self.dir.path().to_path_buf(),
+            self.store.clone(),
+            self.history.clone(),
+        )
+        .with_hooks(BackupHooks {
+            headless: true,
+            ..BackupHooks::default()
+        })
+    }
+
+    fn backup(&self, archive: &Path) {
+        let job = Arc::new(job());
+        let sink = crate::RecordingEventSink::new();
+        self.manager()
+            .run_create(sink.as_ref(), "job", job.clone(), archive, false, false);
+        let status = job.status.lock().unwrap().clone();
+        assert_eq!(status.state, "complete", "{status:?}");
+    }
+
+    /// Restore everything in the archive and restart, as the app does.
+    fn restore(self, archive: &Path, mode: RestoreMode) -> (Self, RestoreStateSummary) {
+        let manager = self.manager();
+        let preview = manager.inspect_path(archive).unwrap();
+        let sink = crate::RecordingEventSink::new();
+        manager
+            .prepare_restore(
+                sink.as_ref(),
+                &job(),
+                &preview.preview_id,
+                &RestoreRequest {
+                    mode,
+                    component_ids: ALL.map(str::to_owned).to_vec(),
+                    path_mappings: Vec::new(),
+                },
+            )
+            .unwrap();
+        let Self {
+            dir,
+            store,
+            history,
+        } = self;
+        drop((manager, store, history));
+        assert!(apply_pending_restore(dir.path()).unwrap());
+        let profile = Self::open(dir);
+        finalize_pending_restore(profile.dir.path()).unwrap();
+        (profile, preview.summary)
+    }
+
+    fn library(&self) -> Connection {
+        Connection::open(self.dir.path().join("burrata.sqlite")).unwrap()
+    }
+
+    fn play(&self, session: &str) {
+        self.history
+            .record(session, "fixture", &track(session), None)
+            .unwrap();
+    }
+
+    fn entry_keys(&self) -> Vec<String> {
+        let db = self.library();
+        let mut stmt = db
+            .prepare(
+                "SELECT e.collection_id||'/'||COALESCE(m.entry_id,e.occurrence_id)
+                 FROM playlist_ordered_entries e LEFT JOIN sync_entry_ids m
+                 ON m.playlist_id=e.collection_id AND m.occurrence_id=e.occurrence_id
+                 ORDER BY e.collection_id,e.position",
+            )
+            .unwrap();
+        let rows = stmt.query_map([], |r| r.get(0)).unwrap();
+        rows.map(Result::unwrap).collect()
+    }
+}
+
+fn job() -> JobRecord {
+    JobRecord {
+        cancel: Arc::new(AtomicBool::new(false)),
+        status: Mutex::new(BackupJobStatus::new("job".into(), false)),
+    }
+}
+
+fn track(id: &str) -> crate::models::Track {
+    crate::models::Track {
+        id: format!("fixture:{id}"),
+        provider: "fixture".into(),
+        provider_id: id.into(),
+        artist: "Artist".into(),
+        title: format!("Song {id}"),
+        ..Default::default()
+    }
+}
+
+fn categories() -> Vec<String> {
+    ALL_CATEGORIES.iter().map(|c| c.to_string()).collect()
+}
+
+fn push(from: &Profile, to: &Profile) -> Vec<SyncOp> {
+    from.store.sync_collect().unwrap();
+    let (ops, _) = from
+        .store
+        .sync_ops_for(&to.store.sync_vv().unwrap(), &categories(), 100_000)
+        .unwrap();
+    to.store.sync_apply(&ops, &categories()).unwrap();
+    ops
+}
+
+fn settle(a: &Profile, b: &Profile) {
+    for _ in 0..3 {
+        push(a, b);
+        push(b, a);
+    }
+}
+
+fn saf_asset(profile: &Profile, name: &str, locator: &str) -> crate::models::LocalAsset {
+    let hash = format!("{:x}", <sha2::Sha256 as sha2::Digest>::digest(name));
+    let path = format!("saf://f1/Album/{name}.flac");
+    let asset = crate::models::LocalAsset {
+        id: Uuid::new_v4().to_string(),
+        recording_id: format!("local:{hash}"),
+        path: path.clone(),
+        hash: hash.clone(),
+        source_codec: "flac".into(),
+        final_codec: "flac".into(),
+        source_bitrate: None,
+        final_bitrate: None,
+        sample_rate: None,
+        channels: None,
+        bit_depth: None,
+        duration_seconds: None,
+        size_bytes: Some(1),
+        bitrate_origin: None,
+        processing: "existing-local-file".into(),
+        track: crate::models::Track {
+            id: format!("local:{hash}"),
+            provider: "local".into(),
+            provider_id: hash,
+            title: name.into(),
+            artist: "Artist".into(),
+            local_path: Some(path),
+            ..Default::default()
+        },
+    };
+    profile.store.save_asset(&asset).unwrap();
+    profile
+        .store
+        .set_asset_locator(&AssetLocator {
+            asset_id: asset.id.clone(),
+            kind: "saf".into(),
+            locator: locator.into(),
+            label: format!("Music/Album/{name}.flac"),
+        })
+        .unwrap();
+    asset
+}
+
+fn unrelated_archive(dir: &Path) -> PathBuf {
+    let other = Profile::new();
+    other.store.save_library_tracks(&[track("other")]).unwrap();
+    let archive = dir.join("other.burrata-backup");
+    other.backup(&archive);
+    archive
+}
+
+// Finding 1.
+#[test]
+fn merge_keeps_the_files_of_a_granted_folder() {
+    let files = tempfile::tempdir().unwrap();
+    let phone = Profile::new();
+    let asset = saf_asset(&phone, "song", "content://docs/song");
+    let archive = unrelated_archive(files.path());
+    let (phone, _) = phone.restore(&archive, RestoreMode::Merge);
+    let kept = phone.store.get_asset_by_id(&asset.id).unwrap().unwrap();
+    assert_eq!(kept.path, asset.path);
+    assert_eq!(kept.track.local_path.as_deref(), Some(asset.path.as_str()));
+    assert_eq!(
+        phone
+            .store
+            .get_asset_locator(&asset.id)
+            .unwrap()
+            .unwrap()
+            .locator,
+        "content://docs/song"
+    );
+    assert!(phone.store.get_track("fixture:other").unwrap().is_some());
+    // Merging the profile's own older backup must not lose it either.
+    let own = files.path().join("own.burrata-backup");
+    phone.backup(&own);
+    let (phone, _) = phone.restore(&own, RestoreMode::Merge);
+    assert_eq!(
+        phone
+            .store
+            .get_asset_by_id(&asset.id)
+            .unwrap()
+            .unwrap()
+            .path,
+        asset.path
+    );
+}
+
+// Finding 3.
+#[test]
+fn an_archive_holds_no_sync_state_document_locators_or_deleted_text() {
+    let files = tempfile::tempdir().unwrap();
+    let profile = Profile::new();
+    let peer = Profile::new();
+    saf_asset(&profile, "song", "content://marker-locator/song");
+    let mut played = track("played");
+    played.source_url = "https://cdn.example/marker-play-url".into();
+    played.preview_url = Some("https://cdn.example/marker-play-preview".into());
+    profile
+        .history
+        .record("session", "fixture", &played, None)
+        .unwrap();
+    let song = track("noted");
+    profile
+        .store
+        .save_library_tracks(std::slice::from_ref(&song))
+        .unwrap();
+    let note = |key: &str, body: &str| {
+        profile
+            .store
+            .set_note("artist", key, "A", body, None)
+            .unwrap();
+        settle(&profile, &peer);
+    };
+    note("name:a", "kept note");
+    note("name:b", "marker-deleted-note");
+    profile.store.delete_note("artist", "name:b").unwrap();
+    settle(&profile, &peer);
+    profile
+        .library()
+        .execute(
+            "INSERT INTO sync_text_versions(domain,local_key,content) VALUES('note','artist|name:a','marker-old-version')",
+            [],
+        )
+        .unwrap();
+    profile
+        .store
+        .sync_peer_activate(
+            "marker-peer-id",
+            "marker-peer-name",
+            &categories(),
+            "initiator",
+        )
+        .unwrap();
+    profile
+        .store
+        .sync_set_meta("marker-meta", "marker-route-10.0.0.9")
+        .unwrap();
+    let mut bookmarked = song.clone();
+    bookmarked.local_path = Some("/marker-private-path/song.flac".into());
+    profile
+        .library()
+        .execute(
+            "INSERT INTO track_bookmarks(id,source_key,track_snapshot,position_seconds,name) VALUES('b1','fixture:noted',?1,1.0,'Drop')",
+            [serde_json::to_string(&bookmarked).unwrap()],
+        )
+        .unwrap();
+    let archive = files.path().join("own.burrata-backup");
+    profile.backup(&archive);
+
+    let checked = inspect_archive(&archive, &AtomicBool::new(false), None).unwrap();
+    for component in ALL {
+        let bytes = fs::read(checked.component_path(component).unwrap()).unwrap();
+        for marker in ["marker-", "content://", "saf://"] {
+            assert!(
+                !bytes
+                    .windows(marker.len())
+                    .any(|window| window == marker.as_bytes()),
+                "{component} contains {marker}"
+            );
+        }
+    }
+    // What the backup is for still comes back on a new device.
+    let (fresh, _) = Profile::new().restore(&archive, RestoreMode::Replace);
+    assert!(fresh.history.contains_session("session").unwrap());
+    let restored = fresh.store.get_note("artist", "name:a").unwrap().unwrap();
+    assert_eq!(restored.body, "kept note");
+    assert!(fresh.store.get_track("fixture:noted").unwrap().is_some());
+    assert!(fresh.store.sync_peers().unwrap().is_empty());
+    let bookmarks: i64 = fresh
+        .library()
+        .query_row("SELECT count(*) FROM track_bookmarks", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(bookmarks, 1);
+}
+
+// Finding 5.
+#[test]
+fn a_restored_playlist_keeps_its_shared_entry_identities() {
+    let files = tempfile::tempdir().unwrap();
+    let a = Profile::new();
+    let b = Profile::new();
+    let playlist = a.store.create_collection("Set").unwrap();
+    a.store
+        .replace_playlist_entries(&playlist.id, &[track("1"), track("2"), track("1")])
+        .unwrap();
+    settle(&a, &b);
+    let shared = a.entry_keys();
+    assert_eq!(shared.len(), 3);
+    assert_eq!(b.entry_keys(), shared);
+    let last: String = b
+        .library()
+        .query_row(
+            "SELECT occurrence_id FROM playlist_ordered_entries WHERE collection_id=?1 AND position=2",
+            [&playlist.id],
+            |r| r.get(0),
+        )
+        .unwrap();
+    b.store
+        .set_note(
+            "playlist_entry",
+            &format!("{}/{last}", playlist.id),
+            "Song 1",
+            "second time",
+            None,
+        )
+        .unwrap();
+    settle(&a, &b);
+    let archive = files.path().join("b.burrata-backup");
+    b.backup(&archive);
+
+    let (replaced, _) = Profile::new().restore(&archive, RestoreMode::Replace);
+    assert_eq!(replaced.entry_keys(), shared);
+    assert!(replaced.store.sync_peers().unwrap().is_empty());
+    settle(&a, &replaced);
+    settle(&replaced, &a);
+    assert_eq!(a.entry_keys(), shared);
+    assert_eq!(replaced.entry_keys(), shared);
+    for profile in [&a, &replaced] {
+        let notes: Vec<String> = {
+            let db = profile.library();
+            let mut stmt = db
+                .prepare(
+                    "SELECT n.body FROM notes n JOIN playlist_ordered_entries e
+                     ON n.target_key=e.collection_id||'/'||e.occurrence_id AND e.position=2
+                     WHERE n.target_kind='playlist_entry'",
+                )
+                .unwrap();
+            let rows = stmt.query_map([], |r| r.get(0)).unwrap();
+            rows.map(Result::unwrap).collect()
+        };
+        assert_eq!(notes, ["second time"]);
+    }
+    // Merged into a library that never had the playlist.
+    let (merged, _) = Profile::new().restore(&archive, RestoreMode::Merge);
+    assert_eq!(merged.entry_keys(), shared);
+}
+
+// Finding 8.
+#[test]
+fn merge_leaves_out_plays_that_were_deleted_for_good() {
+    let files = tempfile::tempdir().unwrap();
+    let a = Profile::new();
+    let b = Profile::new();
+    for session in ["kept", "deleted-elsewhere", "deleted-here"] {
+        b.play(session);
+    }
+    settle(&a, &b);
+    let archive = files.path().join("b.burrata-backup");
+    b.backup(&archive);
+    a.history.remove_entry("deleted-elsewhere").unwrap();
+    settle(&a, &b);
+    assert!(!b.history.contains_session("deleted-elsewhere").unwrap());
+    // Deleted, but not collected into the change log yet.
+    b.history.remove_entry("deleted-here").unwrap();
+    let (b, summary) = b.restore(&archive, RestoreMode::Merge);
+    let plays = |p: &Profile| {
+        ["kept", "deleted-elsewhere", "deleted-here"]
+            .map(|session| p.history.contains_session(session).unwrap())
+    };
+    assert_eq!(plays(&b), [true, false, false]);
+    assert!(
+        summary.warnings.iter().any(|w| w.starts_with("2 plays")),
+        "{:?}",
+        summary.warnings
+    );
+    settle(&a, &b);
+    assert_eq!(plays(&a), [true, false, false]);
+    assert_eq!(plays(&b), [true, false, false]);
+
+    // A lost history file is not a deletion: the backup brings the plays back.
+    let c = Profile::new();
+    c.play("lost");
+    c.store.sync_collect().unwrap();
+    let archive = files.path().join("c.burrata-backup");
+    c.backup(&archive);
+    c.history.clear().unwrap();
+    let (c, _) = c.restore(&archive, RestoreMode::Merge);
+    assert!(c.history.contains_session("lost").unwrap());
+}
+
+// Finding 9.
+#[test]
+fn an_unrelated_merge_tells_other_devices_nothing_about_existing_records() {
+    let files = tempfile::tempdir().unwrap();
+    let a = Profile::new();
+    let b = Profile::new();
+    let song = track("matched");
+    b.store
+        .save_library_tracks(std::slice::from_ref(&song))
+        .unwrap();
+    b.store
+        .save_verified_playback_source(
+            &song.id,
+            &"a".repeat(64),
+            "youtube",
+            "abcdefghijk",
+            "https://www.youtube.com/watch?v=abcdefghijk",
+        )
+        .unwrap();
+    // A station on the home network never enters a backup file.
+    b.store
+        .set_json_preference(
+            "radioStations.v1",
+            &serde_json::json!([{"id":"home","name":"Home","streamUrl":"http://192.168.1.9:8000/live","sourceUrl":""}]),
+        )
+        .unwrap();
+    // Neither do links to playlist files and accounts.
+    let playlist = b.store.create_collection("Mirrored").unwrap();
+    b.store
+        .set_json_preference(
+            "playlistSync.v1",
+            &serde_json::json!({"sources":{"/music/set.m3u":{"collectionId":playlist.id}},"mirrorHashes":{}}),
+        )
+        .unwrap();
+    let mut played = song.clone();
+    played.source_url = "https://example.com/watch?v=1".into();
+    b.history.record("play", "fixture", &played, None).unwrap();
+    settle(&a, &b);
+    b.store.sync_collect().unwrap();
+    assert_eq!(b.store.sync_collect().unwrap(), 0);
+
+    let archive = unrelated_archive(files.path());
+    let (b, _) = b.restore(&archive, RestoreMode::Merge);
+    let sent = push(&b, &a);
+    let about_existing: Vec<_> = sent
+        .iter()
+        .filter(|op| op.deleted || !op.key.contains("other"))
+        .map(|op| (op.kind.as_str(), op.key.as_str(), op.deleted))
+        .collect();
+    assert!(about_existing.is_empty(), "{about_existing:?}");
+    for profile in [&a, &b] {
+        assert!(profile
+            .store
+            .verified_playback_source(&song.id, &"a".repeat(64), "youtube")
+            .unwrap()
+            .is_some());
+    }
+    // Writing playlist files still waits for a review, as after any restore.
+    let state = b
+        .store
+        .get_json_preference("playlistSync.v1")
+        .unwrap()
+        .unwrap();
+    assert_eq!(state["writesPaused"], true);
+    assert!(state["sources"]["/music/set.m3u"].is_object());
+}
+
+// Backups made before findings 3 and 5 hold a sync state this version leaves out, and older ones have no such
+// tables at all.
+#[test]
+fn a_backup_written_by_an_older_version_still_restores() {
+    let a = Profile::new();
+    let playlist = a.store.create_collection("Set").unwrap();
+    a.store
+        .replace_playlist_entries(&playlist.id, &[track("1"), track("2")])
+        .unwrap();
+    a.play("session");
+    a.store.sync_collect().unwrap();
+    a.store
+        .sync_peer_activate("peer", "Peer", &categories(), "initiator")
+        .unwrap();
+    let entries = a.entry_keys();
+    let files = tempfile::tempdir().unwrap();
+    for drop_sync_tables in [false, true] {
+        let library = files.path().join(format!("{drop_sync_tables}.sqlite"));
+        let history = files.path().join(format!("{drop_sync_tables}-h.sqlite"));
+        a.library()
+            .execute("VACUUM INTO ?1", [library.to_str().unwrap()])
+            .unwrap();
+        Connection::open(a.dir.path().join("playback-history.sqlite"))
+            .unwrap()
+            .execute("VACUUM INTO ?1", [history.to_str().unwrap()])
+            .unwrap();
+        if drop_sync_tables {
+            Connection::open(&library)
+                .unwrap()
+                .execute_batch(
+                    "DROP TABLE sync_entry_ids; DROP TABLE sync_records; DROP TABLE sync_peers;
+                     DROP TABLE asset_locators;",
+                )
+                .unwrap();
+        }
+        let fresh = tempfile::tempdir().unwrap();
+        backup_state::reconstruct_staged(
+            Some(&library),
+            Some(&history),
+            None,
+            None,
+            fresh.path(),
+            &restore_options(
+                &Uuid::new_v4().to_string(),
+                RestoreMode::Replace,
+                &["library".into(), "history".into()],
+                Vec::new(),
+            ),
+        )
+        .unwrap();
+        let restored = Profile::open(fresh);
+        assert_eq!(restored.entry_keys(), entries);
+        assert!(restored.history.contains_session("session").unwrap());
+        assert!(restored.store.sync_peers().unwrap().is_empty());
+    }
+}

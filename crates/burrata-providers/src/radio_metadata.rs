@@ -332,6 +332,25 @@ pub async fn get_station_details(
     store: &Store,
 ) -> Result<RadioStationDetails, String> {
     let station = find_station(&station_id, store)?;
+    let history = read_history(store, &station_id)?;
+    describe_station(station_id, station, history).await
+}
+
+/// What a guest may be told about a station: the built-in public stations only, so a station the
+/// host saved answers like any unknown one, and no listening history.
+pub async fn get_public_station_details(station_id: String) -> Result<RadioStationDetails, String> {
+    let station = super::get_radio_stations()
+        .into_iter()
+        .find(|station| station.id == station_id)
+        .ok_or_else(|| "Radio station was not found".to_string())?;
+    describe_station(station_id, station, Vec::new()).await
+}
+
+async fn describe_station(
+    station_id: String,
+    station: RadioStation,
+    history: Vec<RadioTrackMetadata>,
+) -> Result<RadioStationDetails, String> {
     let homepage_url = station
         .homepage_url
         .as_deref()
@@ -342,7 +361,6 @@ pub async fn get_station_details(
     };
     let description = fetched_description.or_else(|| curated_description(&station));
     let metadata = read_current_metadata(&station).await;
-    let history = read_history(store, &station_id)?;
     let note = if metadata.now_playing.is_some() {
         "Current metadata is supplied by the station stream or service; it is not a verified catalog match.".into()
     } else {

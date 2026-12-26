@@ -316,31 +316,33 @@ fn write_snapshot(
 }
 
 /// Write `bytes` to `path` through a private temp file and an atomic rename, with an fsync.
-fn write_atomic(path: &Path, bytes: &[u8]) -> Result<(), String> {
+/// The old file stays complete until the rename replaces it, on Windows too.
+pub(crate) fn write_atomic(path: &Path, bytes: &[u8]) -> Result<(), String> {
+    use std::io::Write;
     let temp = path.with_extension(format!("{}.tmp", Uuid::new_v4()));
     let result = (|| {
+        let mut options = std::fs::OpenOptions::new();
+        options.create_new(true).write(true);
         #[cfg(unix)]
         {
-            use std::io::Write;
             use std::os::unix::fs::OpenOptionsExt;
-            let mut file = std::fs::OpenOptions::new()
-                .create_new(true)
-                .write(true)
-                .mode(0o600)
-                .open(&temp)?;
-            file.write_all(bytes)?;
-            file.sync_all()?;
+            options.mode(0o600);
         }
-        #[cfg(not(unix))]
-        std::fs::write(&temp, bytes)?;
-        #[cfg(windows)]
-        if path.exists() {
-            std::fs::remove_file(path)?;
-        }
+        let mut file = options.open(&temp)?;
+        file.write_all(bytes)?;
+        file.sync_all()?;
+        drop(file);
         std::fs::rename(&temp, path)
     })();
     if result.is_err() {
         let _ = std::fs::remove_file(&temp);
+    }
+    // Make the rename itself durable where a directory can be flushed.
+    #[cfg(unix)]
+    if result.is_ok() {
+        if let Some(directory) = path.parent().and_then(|p| std::fs::File::open(p).ok()) {
+            let _ = directory.sync_all();
+        }
     }
     result.map_err(|error| format!("cannot write {}: {error}", path.display()))
 }
@@ -831,6 +833,18 @@ impl TokenStore {
             return None;
         }
         switches(record)
+    }
+
+    /// Ends what party guests have open (streams, signed links' bodies); their sessions stay.
+    pub(crate) fn bump_party_guests(&self) {
+        let Ok(mut state) = self.lock() else { return };
+        for record in &mut state.file.tokens {
+            if record.name.starts_with(PARTY_GUEST_PREFIX) {
+                record.revision += 1;
+            }
+        }
+        self.revoked.send_modify(|g| *g += 1);
+        let _ = self.persist(&mut state);
     }
 
     /// Replace one guest's switches. Only browser guests (not party guests, not devices) carry them.

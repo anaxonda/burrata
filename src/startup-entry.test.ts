@@ -86,7 +86,6 @@ it("shows a safe retry when browser startup cannot load the Party join screen", 
     fetchSession: vi.fn(async () => null),
   }));
   vi.doMock("./lib/transport", () => ({ setTransport: vi.fn() }));
-  vi.doMock("./lib/install-app", () => ({ sharedInstallPrompt: vi.fn() }));
   vi.doMock("./lib/party", () => ({ partyCodeFromHash: () => "EXAMPLE1" }));
   vi.doMock("./PairBrowser.svelte", () => { throw new Error("private startup detail"); });
   document.body.innerHTML = '<div id="app"></div>';
@@ -107,7 +106,6 @@ it("shows a safe retry when browser startup cannot load the Party join screen", 
     vi.unstubAllGlobals();
     vi.doUnmock("./PairBrowser.svelte");
     vi.doUnmock("./lib/party");
-    vi.doUnmock("./lib/install-app");
     vi.doUnmock("./lib/transport");
     vi.doUnmock("./lib/http-transport");
     vi.doUnmock("./lib/api");

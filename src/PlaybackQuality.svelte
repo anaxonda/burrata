@@ -1,7 +1,7 @@
 <script lang="ts">
   import type { LocalAsset, Track } from "./lib/types";
 
-  type StreamQuality = { codec?: string; bitrateKbps?: number; bitrateOrigin?: string; sampleRate?: number; channels?: number; bitDepth?: number; live?: boolean };
+  type StreamQuality = { codec?: string; bitrateKbps?: number; bitrateOrigin?: string; sampleRate?: number; channels?: number; bitDepth?: number; qualityNote?: string | null; live?: boolean };
   let { track = null, asset = null, compact = false, streamQuality = null }: {
     track?: Track | null; asset?: LocalAsset | null; compact?: boolean; streamQuality?: StreamQuality | null;
   } = $props();
@@ -19,11 +19,12 @@
   const lossySource = $derived(Boolean(actual && losslessCodec && /(?:mp3|mpeg|aac|opus|vorbis|wma|lossy)/i.test(sourceCodec)));
   const showLossless = $derived(losslessCodec && !lossySource);
   const approximateBitrate = $derived(Boolean(bitrateOrigin && /(?:average|approx|estim)/i.test(bitrateOrigin)));
-  const hasFacts = $derived(Boolean(codec || (bitrate != null && bitrate > 0)));
-  const summaryLabel = $derived(lossySource ? `${codec!.toUpperCase()} · lossy source` : showLossless ? `${codec?.toUpperCase()} · lossless` : codec?.toUpperCase() ?? "Audio");
+  const hasFacts = $derived(Boolean(codec || (bitrate != null && bitrate > 0) || sampleRate || channels || bitDepth));
+  const summaryLabel = $derived(lossySource ? `${codec!.toUpperCase()} · lossy source` : showLossless ? `${codec?.toUpperCase()} · lossless` : codec?.toUpperCase() ?? "");
   const compactLabel = $derived.by(() => {
     if (!hasFacts) return "Quality unknown";
-    const parts = [codec?.toUpperCase() ?? "Audio"];
+    if (!codec) return detailedLabel;
+    const parts = [codec.toUpperCase()];
     if (lossySource) parts.push("lossy source");
     if (showLossless) {
       const resolution = [bitDepth ? `${bitDepth}-bit` : "", sampleRate ? `${sampleRate / 1000} kHz` : ""].filter(Boolean).join(" / ");
@@ -32,7 +33,7 @@
     else if (sampleRate) parts.push(`${sampleRate / 1000} kHz`);
     return parts.join(" · ");
   });
-  const detailedLabel = $derived([summaryLabel, bitrate && `${approximateBitrate ? "~" : ""}${Math.round(bitrate)} kbps`, sampleRate && `${sampleRate / 1000} kHz`, channels && (channels === 2 ? "stereo" : `${channels} ch`), bitDepth && `${bitDepth}-bit`].filter(Boolean).join(" · "));
+  const detailedLabel = $derived([summaryLabel, bitrate && `${approximateBitrate ? "~" : ""}${Math.round(bitrate)} kbps`, sampleRate && `${sampleRate / 1000} kHz`, channels && (channels === 2 ? "stereo" : `${channels} ch`), bitDepth && (!codec || losslessCodec) && `${bitDepth}-bit`].filter(Boolean).join(" · "));
 </script>
 
 <section class="playback-quality" class:compact style:padding={compact ? "0" : undefined} style:border={compact ? "0" : undefined} style:border-radius={compact ? "0" : undefined} style:background={compact ? "transparent" : undefined} aria-label="Playback quality">
@@ -45,25 +46,26 @@
     <p class="quality-summary" style:font-size={compact ? "10px" : undefined} style:font-weight={compact ? "400" : undefined} style:gap={compact ? "3px" : undefined}>
       <span class="quality-icon" style:font-size={compact ? "10px" : undefined} aria-hidden="true">♫</span>
       {#if hasFacts}
-        <strong style:font-size={compact ? "10px" : undefined} style:font-weight={compact ? "400" : undefined}>{summaryLabel}</strong>
+        {#if summaryLabel}<strong style:font-size={compact ? "10px" : undefined} style:font-weight={compact ? "400" : undefined}>{summaryLabel}</strong>{/if}
         {#if bitrate != null && bitrate > 0}<span>{approximateBitrate ? "~" : ""}{Math.round(bitrate)} kbps</span>{/if}
         {#if sampleRate}<span>{(sampleRate / 1000).toFixed(sampleRate % 1000 ? 1 : 0)} kHz</span>{/if}
         {#if channels}<span>{channels === 2 ? "stereo" : `${channels} ch`}</span>{/if}
-        {#if bitDepth && losslessCodec}<span>{bitDepth}-bit</span>{/if}
+        {#if bitDepth && (!codec || losslessCodec)}<span>{bitDepth}-bit</span>{/if}
         {#if streamQuality?.live}<span class="live-label">Live stream</span>{/if}
       {:else}
         <strong style:font-size={compact ? "10px" : undefined}>Quality unknown</strong>{#if streamQuality?.live}<span class="live-label">Live stream</span>{/if}
       {/if}
     </p>
+    {#if streamQuality?.qualityNote}<p class="source-note">{streamQuality.qualityNote}</p>{/if}
   {:else if actual}
     <p class="quality-summary" style:font-size={compact ? "10px" : undefined} style:font-weight={compact ? "400" : undefined} style:gap={compact ? "3px" : undefined}>
       <span class="quality-icon" style:font-size={compact ? "10px" : undefined} aria-hidden="true">{showLossless ? "◆" : "♫"}</span>
       {#if hasFacts}
-        <strong style:font-size={compact ? "10px" : undefined} style:font-weight={compact ? "400" : undefined}>{summaryLabel}</strong>
+        {#if summaryLabel}<strong style:font-size={compact ? "10px" : undefined} style:font-weight={compact ? "400" : undefined}>{summaryLabel}</strong>{/if}
         {#if bitrate != null && bitrate > 0}<span>{approximateBitrate ? "~" : ""}{Math.round(bitrate)} kbps</span>{/if}
         {#if sampleRate}<span>{(sampleRate / 1000).toFixed(sampleRate % 1000 ? 1 : 0)} kHz</span>{/if}
         {#if channels}<span>{channels === 2 ? "stereo" : `${channels} ch`}</span>{/if}
-        {#if bitDepth && showLossless}<span>{bitDepth}-bit</span>{/if}
+        {#if bitDepth && (!codec || showLossless)}<span>{bitDepth}-bit</span>{/if}
         {#if showLossless}<span class="lossless">Lossless file</span>{/if}
       {:else}
         <strong style:font-size={compact ? "10px" : undefined}>Quality unknown</strong>

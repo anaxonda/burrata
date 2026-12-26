@@ -111,3 +111,16 @@ export function dismissWhile(node: HTMLElement, params: { open: boolean; onDismi
   sync();
   return { update(next: typeof params) { current = next; sync(); }, destroy() { active?.destroy(); active = null; } };
 }
+
+/** For a `<details>` menu whose entries are all one-shot actions: choosing one closes the menu. Put it on the content. */
+export function closeOnChoice(node: HTMLElement): { destroy(): void } {
+  const chosen = (event: Event) => {
+    const details = node.closest("details");
+    if (!details || !(event.target instanceof Element) || !event.target.closest("button, a[href]")) return;
+    // Focus the opener first, so a dialog the entry opens returns focus to something still visible.
+    details.querySelector<HTMLElement>(":scope > summary")?.focus({ preventScroll: true });
+    details.open = false;
+  };
+  node.addEventListener("click", chosen);
+  return { destroy: () => node.removeEventListener("click", chosen) };
+}

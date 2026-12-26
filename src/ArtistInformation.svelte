@@ -2,8 +2,8 @@
   import { untrack } from "svelte";
   import ArtworkImage from "./ArtworkImage.svelte";
   import { call } from "./lib/api";
-  import { biographyLinkAction, biographySegments, type BiographyEntities, type BiographySegment } from "./lib/artist-biography";
-  import { biographyResolutionId, mergeBiographyEntities, resolveBiographyEntities } from "./lib/artist-biography-entities";
+  import { biographyLinkAction, biographySegments, type BiographyArtistLink, type BiographyEntities, type BiographySegment } from "./lib/artist-biography";
+  import { biographyArticleUrl, biographyResolutionId, mergeBiographyEntities, resolveBiographyEntities } from "./lib/artist-biography-entities";
   import type { ArtistProfile, ArtistRef } from "./lib/artist-types";
   import type { Track } from "./lib/types";
   import { youtubeFeaturedArtist } from "./lib/track-display";
@@ -20,8 +20,21 @@
   const wikipediaSource = $derived(profile?.biographySource === "Wikipedia" ? profile.links.find(link => link.provider === "wikipedia" && link.label === "Wikipedia biography")?.url : undefined);
   const resolutionId = $derived(biographyResolutionId(profile));
   let resolved = $state<{id: string; names: BiographyEntities} | null>(null);
+  const article = $derived(biographyArticleUrl(profile));
+  let articleLinks = $state<{url: string; links: BiographyArtistLink[]} | null>(null);
   const biography = $derived(biographySegments(profile?.biography ?? "", profile?.biographySource,
-    mergeBiographyEntities(profile?.biographyEntities, resolved && resolved.id === resolutionId ? resolved.names : null)));
+    mergeBiographyEntities(profile?.biographyEntities, resolved && resolved.id === resolutionId ? resolved.names : null),
+    articleLinks && articleLinks.url === article ? articleLinks.links : null));
+  $effect(() => {
+    const url = article;
+    // Without an in-app destination the text stays plain, so there is nothing to look up.
+    if (!url || !onArtistRef) return;
+    const text = profile!.biography!;
+    let current = true;
+    void call<BiographyArtistLink[]>("resolve_artist_biography_links", {wikipediaUrl: url, text})
+      .then(links => {if (current && Array.isArray(links)) articleLinks = {url, links};}).catch(() => {});
+    return () => {current = false;};
+  });
   $effect(() => {
     const id = resolutionId;
     if (!id) return;

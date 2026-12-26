@@ -26,3 +26,15 @@ describe("party helpers", () => {
     expect(trackLine({ id: "1" })).toBe("Unknown");
   });
 });
+
+describe("what a party shares, in words", () => {
+  it("names exactly what is shared", async () => {
+    const { sharingText } = await import("./party");
+    expect(sharingText(undefined)).toBe("Online search only");
+    expect(sharingText({ savedMusic: false, playlists: 0 })).toBe("Online search only");
+    expect(sharingText({ savedMusic: false, playlists: 3 })).toBe("Online search and 3 playlists");
+    expect(sharingText({ savedMusic: true, playlists: 1 })).toBe("Online search, saved music and 1 playlist");
+    expect(sharingText({ savedMusic: false, playlists: "all" })).toBe("Online search and all playlists");
+    expect(sharingText({ savedMusic: true, playlists: "all" })).toBe("Online search and your library");
+  });
+});

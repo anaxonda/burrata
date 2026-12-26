@@ -66,6 +66,35 @@ export async function installWebPlayer(
   let restoring = true;
   let disconnected = false;
   let offer: { id: string; entryId: string; updated: number } | null = null;
+  // The queue the server says it holds (later saves name it instead of resending it), and the
+  // queue it refused as too large (not sent again until it changes).
+  let stored: { ref: string; queue: Track[] } | null = null;
+  let refused: Track[] | null = null;
+  const sameQueue = (a: Track[], b: Track[]) => a.length === b.length && a.every((track, i) => track === b[i]);
+  const save = (session: ClientSession & { offerId: string; offerClosed: boolean }, entryId: string) => {
+    const { queue, ...state } = session;
+    if (refused && sameQueue(refused, queue)) return;
+    // A closing page sends everything: there is no second chance if the server has lost the queue.
+    if (!state.offerClosed && stored && sameQueue(stored.queue, queue)) {
+      const held = stored;
+      void http.callTool<{ needQueue?: boolean } | null>("session_save", { deviceId, deviceName, session: { ...state, queueRef: held.ref } })
+        .then((reply) => {
+          if (!reply?.needQueue) return;
+          if (stored === held) stored = null;
+          // Something else replaced the stored session (or the server forgot it): send it all now.
+          if (!latest && !disconnected) { latest = { session, entryId }; flush(); }
+        })
+        .catch(() => { if (stored === held) stored = null; });
+      return;
+    }
+    const ref = randomUuid();
+    void http.callTool<{ positionUpdates?: boolean } | null>("session_save", { deviceId, deviceName, session: { ...session, queueRef: ref } })
+      .then((reply) => { stored = reply?.positionUpdates ? { ref, queue } : null; })
+      .catch((failure) => {
+        const { message, status } = (failure ?? {}) as { message?: string; status?: number };
+        if (status === 413 || /session (queue is too long|is too large)/.test(message ?? "")) refused = queue;
+      });
+  };
   const flush = (closing = false) => {
     timer = null;
     if (!latest) return;
@@ -81,8 +110,7 @@ export async function installWebPlayer(
         offer = { id: randomUuid(), entryId, updated: now };
       }
       offer.updated = now;
-      const snapshot = { ...session, offerId: offer.id, offerClosed: closing };
-      void http.callTool("session_save", { deviceId, deviceName, session: snapshot }).catch(() => {});
+      save({ ...session, offerId: offer.id, offerClosed: closing }, entryId);
     }
   };
   const backend = new WebPlaybackBackend({

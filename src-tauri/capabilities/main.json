@@ -173,6 +173,7 @@
     "allow-cached-spotify-artist-ref",
     "allow-get-artist-profile",
     "allow-resolve-artist-biography-entities",
+    "allow-resolve-artist-biography-links",
     "allow-catalog-artist-suggestions",
     "allow-catalog-artist-corroborate",
     "allow-get-artist-overrides",

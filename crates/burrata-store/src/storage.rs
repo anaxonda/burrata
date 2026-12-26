@@ -24,6 +24,9 @@ pub mod artist_links;
 pub mod beat_corrections;
 #[path = "storage_bookmarks.rs"]
 pub mod bookmarks;
+#[path = "storage_collection_page.rs"]
+mod collection_page;
+pub use collection_page::CollectionEntry;
 #[path = "storage_device_sync.rs"]
 pub mod device_sync;
 #[path = "storage_download_operations.rs"]
@@ -279,7 +282,7 @@ fn reject_asset_path_owner(owner: Option<&str>, recording_id: &str) -> Result<()
 
 pub struct Store {
     entity_presence: Mutex<HashMap<String, library::PresenceSlot>>,
-    play_stats: std::sync::OnceLock<Arc<dyn PlayStatsSource>>,
+    play_stats: play_stats::PlayStatsState,
     playback_settings: std::sync::RwLock<Option<Settings>>,
     pub playlist_incremental: Mutex<crate::playlist_incremental::Cache>,
     change_feed: Mutex<crate::change_feed::Ring>,
@@ -579,6 +582,18 @@ pub struct QualityFactsCandidate {
 const ANALYSIS_CACHE_MAX_BYTES: i64 = 256 * 1024 * 1024;
 const ANALYSIS_CACHE_MAX_RECORD_BYTES: usize = 256 * 1024;
 const ANALYSIS_CACHE_MAX_RECORDS: i64 = 32_768;
+/// Most records one analysis write may evict.
+const ANALYSIS_CACHE_WRITE_EVICTIONS: usize = 32;
+
+/// Whether the evictable part of the analysis cache fits its budget.
+fn analysis_cache_within_budget(conn: &Connection) -> Result<bool> {
+    conn.query_row(
+        "SELECT bytes<=?1 AND records<=?2 FROM analysis_cache_usage WHERE protected=0",
+        [ANALYSIS_CACHE_MAX_BYTES, ANALYSIS_CACHE_MAX_RECORDS],
+        |row| row.get(0),
+    )
+    .map_err(err)
+}
 
 /// Per-profile barrier shared by the library and playback-history connections.
 /// It is created by each Store instance, so isolated Stores never block one
@@ -767,6 +782,29 @@ tokio::task_local! {
     /// Set while a guest's call runs: public provider results are neither hydrated from the host's
     /// records nor allowed to replace them.
     pub static GUEST_CATALOG: ();
+}
+
+/// What of the host's library a guest's search may find; the default is nothing.
+#[derive(Debug, Clone, Default)]
+pub struct GuestSearchScope {
+    pub saved: bool,
+    /// Ids of the shared playlists.
+    pub playlists: Vec<String>,
+}
+
+tokio::task_local! {
+    /// Set for every call a guest or party guest makes. Code that would use the host's own
+    /// accounts, keys, notes or station list reads it and does without.
+    pub static GUEST_CALLER: GuestSearchScope;
+}
+
+pub fn is_guest_call() -> bool {
+    GUEST_CALLER.try_with(|_| ()).is_ok()
+}
+
+/// The library scope of the guest making this call, if a guest is.
+pub fn guest_search_scope() -> Option<GuestSearchScope> {
+    GUEST_CALLER.try_with(Clone::clone).ok()
 }
 const GUEST_CATALOG_TRACKS: &str = "guest.public-catalog-track.v1";
 const GUEST_CATALOG_TTL: u64 = 365 * 24 * 60 * 60;
@@ -1956,6 +1994,7 @@ impl Store {
         )
         .map_err(err)?;
         local_matches::install(&conn)?;
+        play_stats::install(&conn)?;
         crate::playlist_incremental::install(&conn)?;
         crate::change_feed::install(&conn).map_err(err)?;
         // An in-memory database has no shared filename. If a filesystem
@@ -2391,6 +2430,64 @@ impl Store {
         Ok(())
     }
 
+    /// Read `key` and then the one other preference `follow` names from it, in
+    /// one snapshot, so an index and the record it points at always agree.
+    pub fn get_linked_json_preference(
+        &self,
+        key: &str,
+        follow: impl FnOnce(&serde_json::Value) -> Option<String>,
+    ) -> Result<(Option<serde_json::Value>, Option<serde_json::Value>)> {
+        let query =
+            |conn: &Connection| -> Result<(Option<serde_json::Value>, Option<serde_json::Value>)> {
+                let snapshot = conn.unchecked_transaction().map_err(err)?;
+                let read = |key: &str| -> Result<Option<serde_json::Value>> {
+                    snapshot
+                        .query_row("SELECT value FROM settings WHERE key=?1", [key], |row| {
+                            row.get::<_, String>(0)
+                        })
+                        .optional()
+                        .map_err(err)?
+                        .map(decode)
+                        .transpose()
+                };
+                let first = read(key)?;
+                let second = match first.as_ref().and_then(follow) {
+                    Some(next) => read(&next)?,
+                    None => None,
+                };
+                Ok((first, second))
+            };
+        match &self.light_reader {
+            Some(light) => query(&light.lock().unwrap_or_else(|e| e.into_inner())),
+            None => query(&*self.lock_read_connection()?),
+        }
+    }
+
+    /// Write and remove several preferences as one change. Unchanged values are
+    /// not rewritten.
+    pub fn change_json_preferences(
+        &self,
+        set: &[(String, serde_json::Value)],
+        remove: &[String],
+    ) -> Result<()> {
+        let mut conn = self.lock_connection()?;
+        let tx = conn
+            .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+            .map_err(err)?;
+        for (key, value) in set {
+            tx.execute(
+                "INSERT INTO settings(key,value) VALUES(?1,?2) ON CONFLICT(key) DO UPDATE SET value=excluded.value WHERE settings.value != excluded.value",
+                params![key, encode(value)?],
+            )
+            .map_err(err)?;
+        }
+        for key in remove {
+            tx.execute("DELETE FROM settings WHERE key=?1", [key])
+                .map_err(err)?;
+        }
+        tx.commit().map_err(err)
+    }
+
     /// Read one durable, regenerable analysis-cache record and refresh its LRU
     /// timestamp. Keys are opaque SHA-256 digests so callers never persist
     /// signed media URLs or other transient transport details.
@@ -2471,15 +2568,10 @@ impl Store {
                 ).map_err(err)?;
             }
         }
-        loop {
-            let (bytes, count): (i64, i64) = tx
-                .query_row(
-                    "SELECT bytes,records FROM analysis_cache_usage WHERE protected=0",
-                    [],
-                    |row| Ok((row.get(0)?, row.get(1)?)),
-                )
-                .map_err(err)?;
-            if bytes <= ANALYSIS_CACHE_MAX_BYTES && count <= ANALYSIS_CACHE_MAX_RECORDS {
+        // A backlog (songs that left the library) is drained by maintenance, not by
+        // whoever writes the next analysis.
+        for _ in 0..ANALYSIS_CACHE_WRITE_EVICTIONS {
+            if analysis_cache_within_budget(&tx)? {
                 break;
             }
             let evicted = tx
@@ -5758,9 +5850,6 @@ impl Store {
         #[cfg(not(test))]
         let batch_hydration = true;
         drop(page_stmt);
-        if play_stats.is_some() {
-            play_stats::clear(&conn)?;
-        }
         // Reuse matching records dependencies on the writer. Release the
         // reader before switching, and only switch for actual hydration.
         let reuse = hydrate_tracks
@@ -6292,6 +6381,18 @@ impl Store {
         limit: usize,
         offset: usize,
     ) -> Result<(Vec<Track>, usize)> {
+        self.search_library_scoped(terms, limit, offset, None)
+    }
+
+    /// As [`Self::search_library_tracks`]. With a `guest` scope only shared listings are
+    /// found, and notes are never searched.
+    pub fn search_library_scoped(
+        &self,
+        terms: &[String],
+        limit: usize,
+        offset: usize,
+        guest: Option<&GuestSearchScope>,
+    ) -> Result<(Vec<Track>, usize)> {
         // Scanning, ranking and paging run on a WAL reader so a long keyword
         // search never holds the writer mutex; only hydrating the returned
         // page takes it (the guard is dropped first, which also matters when
@@ -6302,7 +6403,7 @@ impl Store {
             // same snapshot, so a concurrent rename cannot return a title that
             // no longer matches the query it was ranked for.
             let snapshot = conn.unchecked_transaction().map_err(err)?;
-            self.search_library_page_rows(&snapshot, terms, limit, offset)?
+            self.search_library_page_rows(&snapshot, terms, limit, offset, guest)?
         };
         if tracks.is_empty() {
             return Ok((tracks, total));
@@ -6319,8 +6420,12 @@ impl Store {
         terms: &[String],
         limit: usize,
         offset: usize,
+        guest: Option<&GuestSearchScope>,
     ) -> Result<(Vec<Track>, usize)> {
-        let membership = if server_library::has_visible_catalog(conn)? {
+        // A guest's rows are picked one by one below, by the shared-listing rule.
+        let membership = if guest.is_some() {
+            "1".into()
+        } else if server_library::has_visible_catalog(conn)? {
             format!("(l.in_library=1 OR {})", server_library::VISIBLE_TRACK)
         } else {
             "l.in_library=1".into()
@@ -6356,7 +6461,7 @@ impl Store {
             (stored_filter.join(" AND "), fallback_filter.join(" AND "))
         };
         let sql = format!(
-            "SELECT l.rowid,CASE WHEN {current} THEN l.search_text END,CASE WHEN {current} THEN NULL ELSE {effective} END
+            "SELECT l.rowid,CASE WHEN {current} THEN l.search_text END,CASE WHEN {current} THEN NULL ELSE {effective} END,l.id,l.in_library
              FROM catalog_listings l
              WHERE l.id=l.recording_id AND {membership}
                AND CASE WHEN {current} THEN ({stored_filter}) ELSE ({fallback_filter}) END"
@@ -6386,13 +6491,22 @@ impl Store {
                     }
                 };
                 if let Some(rank) = library_search_rank(&text, &terms) {
+                    if let Some(scope) = guest {
+                        let id: String = row.get(3).map_err(err)?;
+                        let saved: bool = row.get(4).map_err(err)?;
+                        if !(scope.saved && saved)
+                            && !Self::shared_listing(conn, &id, Some(&scope.playlists))?
+                        {
+                            continue;
+                        }
+                    }
                     ranked.push((rank, rowid));
                 }
             }
         }
         // Track notes are searchable too: a library track whose note contains
         // every term is a result, ranked below metadata matches.
-        if !terms.is_empty() {
+        if !terms.is_empty() && guest.is_none() {
             let note_filter = terms
                 .iter()
                 .map(|_| "search_fold(n.body) LIKE ? ESCAPE '\\'")
@@ -10097,9 +10211,13 @@ impl Store {
         hash: &str,
     ) -> Result<()> {
         let _permit = self.try_library_write()?;
-        let conn = self.lock_connection()?;
-        let asset = Self::missing_track_file(&conn, track_id, asset_id)?;
-        Self::relink_verified_copy(&conn, asset, path, hash)
+        let mut conn = self.lock_connection()?;
+        let tx = conn
+            .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+            .map_err(err)?;
+        let asset = Self::missing_track_file(&tx, track_id, asset_id)?;
+        Self::relink_verified_copy(&tx, asset, path, hash)?;
+        tx.commit().map_err(err)
     }
 
     /// Revalidate the locator checked by the importer before following a move.
@@ -10153,6 +10271,9 @@ impl Store {
         )?;
         #[cfg(not(windows))]
         Self::assert_exact_asset_path_unregistered(conn, &asset.recording_id, asset_id, path)?;
+        if asset.path != path {
+            locators::forget_document(conn, &asset.id)?;
+        }
         Self::relink_file_record(&mut asset, path);
         conn.execute(
             "UPDATE local_assets SET path=?1,payload=?2 WHERE id=?3",
@@ -10912,6 +11033,8 @@ impl Store {
         let tx = conn.transaction().map_err(err)?;
         if tx.execute("UPDATE local_assets SET path=?1,hash=?2,payload=?3 WHERE id=?4 AND path=?5 AND hash=?6",
             params![committed.path,committed.hash,encode(&committed)?,target_asset_id,target_path,expected_hash]).map_err(err)?!=1{return Err("Replacement target changed".into())}
+        // A copy in the user's folder still holds the replaced audio.
+        locators::forget_document(&tx, &target_asset_id)?;
         promote_track(&tx, &asset.track.id)?;
         if let Some(job) = job {
             Self::complete_in(&tx, job, &committed)?;
@@ -14074,7 +14197,7 @@ mod tests {
             let store = store.clone();
             std::thread::spawn(move || {
                 let reader = store.lock_read_connection().unwrap();
-                let result = store.search_library_page_rows(&reader, &["bach".into()], 30, 0);
+                let result = store.search_library_page_rows(&reader, &["bach".into()], 30, 0, None);
                 send.send(result.map(|(rows, total)| (rows.len(), total)))
                     .ok();
             })

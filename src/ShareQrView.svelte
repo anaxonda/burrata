@@ -3,7 +3,7 @@
   import { untrack } from "svelte";
   import { call } from "./lib/api";
   import PartyHat from "./PartyHat.svelte";
-  import { errorText, partyTool, type PartyHostState } from "./lib/party";
+  import { sharingText, errorText, partyTool, type PartyHostState } from "./lib/party";
   import { remaining, type ShareInvite, type ShareStatus } from "./lib/network-share";
 
   /** `owner`: pair a device (one QR and one number). `party`: the party's guest link. */
@@ -142,7 +142,7 @@
       <button type="button" class="secondary" disabled={expired} onclick={() => void copyLink()}>Copy link</button>
       {#if copyStatus}<small role="status">{copyStatus}</small>{/if}
       {#if partySettings}
-        <p class="share-qr-note">{partySettings.shareLibrary ? "Online search and your library" : "Online search only"} · Play next {partySettings.allowPlayNext ? "on" : "off"} · {partySettings.skipMode === "vote" ? "Vote to skip" : partySettings.skipMode === "direct" ? "Skip without voting" : "Skipping off"}</p>
+        <p class="share-qr-note">{sharingText(partySettings.sharing)} · Play next {partySettings.allowPlayNext ? "on" : "off"} · {partySettings.skipMode === "vote" ? "Vote to skip" : partySettings.skipMode === "direct" ? "Skip without voting" : "Skipping off"}</p>
       {/if}
     {/if}
     {#if role === "owner"}<p class="share-qr-expiry">{expired ? "This code has expired." : `Works once, expires in ${left}`}</p>{/if}

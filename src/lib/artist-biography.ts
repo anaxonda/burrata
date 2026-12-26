@@ -1,10 +1,10 @@
-import { linkedCatalogArtist } from "./artist-catalog";
+import { artistCatalogUrl, linkedCatalogArtist } from "./artist-catalog";
 import type { ArtistRef } from "./artist-types";
 
 /** In-app destination for a link; `url` stays as the browser fallback. */
 /** A Discogs release or master the biography mentions; opens the in-app release page. */
 export type BiographyRelease = { kind: "release" | "master"; id: string };
-export type BiographySegment = { text: string; url?: string; artist?: ArtistRef; artistName?: string; release?: BiographyRelease; /** The text is a placeholder, not the real name. */ unnamed?: true };
+export type BiographySegment = { text: string; url?: string; artist?: ArtistRef; artistName?: string; release?: BiographyRelease; /** The linked artist's name when `text` is only part of it. */ name?: string; /** The text is a placeholder, not the real name. */ unnamed?: true };
 type Target = { artist?: ArtistRef; artistName?: string; release?: BiographyRelease; unnamed?: true };
 
 /** Where a biography link goes given the handlers the host view provides. */
@@ -64,10 +64,46 @@ function anchorTarget(url: string | undefined): Target | undefined {
   return artist && (artist.provider === "monochrome" || artist.provider === "discogs") ? {artist} : undefined;
 }
 
+/** A musical artist the Wikipedia article links, and the words it links. */
+export type BiographyArtistLink = { text: string; name: string; artist: ArtistRef };
+
+/**
+ * Link the first whole-word mention of each artist. Longer names go first, so a
+ * surname never splits another artist's full name.
+ */
+function wikipediaSegments(text: string, links: readonly BiographyArtistLink[]): BiographySegment[] {
+  const found: { start: number; end: number; link: BiographyArtistLink }[] = [];
+  const linked = new Set<string>();
+  const wordCharacter = /[\p{L}\p{M}\p{N}]/u;
+  for (const link of [...links].sort((a, b) => b.text.length - a.text.length)) {
+    const key = `${link.artist.provider}:${link.artist.id}`;
+    if (!link.text || linked.has(key)) continue;
+    for (let start = text.indexOf(link.text); start >= 0; start = text.indexOf(link.text, start + 1)) {
+      const end = start + link.text.length;
+      if (wordCharacter.test(Array.from(text.slice(Math.max(0, start - 2), start)).pop() ?? "")
+        || wordCharacter.test(Array.from(text.slice(end, end + 2))[0] ?? "")
+        || found.some(other => start < other.end && end > other.start)) continue;
+      found.push({ start, end, link });
+      linked.add(key);
+      break;
+    }
+  }
+  const result: BiographySegment[] = [];
+  let position = 0;
+  for (const { start, end, link } of found.sort((a, b) => a.start - b.start)) {
+    push(result, text.slice(position, start));
+    result.push({ text: link.text, url: artistCatalogUrl(link.artist), artist: link.artist, name: link.name });
+    position = end;
+  }
+  push(result, text.slice(position));
+  return result;
+}
+
 /** Render provider text as text and explicitly validated links, never HTML. */
-export function biographySegments(text: string, source?: string | null, entities?: BiographyEntities | null): BiographySegment[] {
+export function biographySegments(text: string, source?: string | null, entities?: BiographyEntities | null, links?: readonly BiographyArtistLink[] | null): BiographySegment[] {
   const normalized = text.replace(/\r\n?|\u240d\n?/g, "\n");
   const provider = source?.trim().toLowerCase();
+  if (provider === "wikipedia" && links?.length) return wikipediaSegments(normalized, links);
   if (provider === "discogs") return discogsSegments(normalized, entities ?? undefined);
   if ((provider === "monochrome" || provider === "last.fm") && /<\/?(?:p|br|a|b|strong|i|em|div|span|ul|ol|li|h[1-6]|script|style)\b|&(?:amp|lt|gt|quot|apos|nbsp|#\d+|#x[\da-f]+);/i.test(normalized) && typeof document !== "undefined") return htmlSegments(normalized);
   return normalized ? [{text:normalized}] : [];

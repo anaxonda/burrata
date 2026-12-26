@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-resolve-artist-biography-links"
+description = "Enables the resolve_artist_biography_links command without any pre-configured scope."
+commands.allow = ["resolve_artist_biography_links"]
+
+[[permission]]
+identifier = "deny-resolve-artist-biography-links"
+description = "Denies the resolve_artist_biography_links command without any pre-configured scope."
+commands.deny = ["resolve_artist_biography_links"]
