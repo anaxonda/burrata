@@ -1,0 +1,18 @@
+import { readFileSync } from "node:fs";
+import { describe, expect, it } from "vitest";
+const read = (name: string) => readFileSync(`src/${name}`, "utf8");
+
+describe("room for text and actions on small screens", () => {
+  it("caps the heading of every sheet, so long credits under a short title leave room for the actions", () => {
+    expect(read("PhoneSheet.svelte")).toMatch(/h2 \{[^}]*max-height: 40dvh; overflow: auto;/);
+  });
+  it("lets the label of a sheet row wrap", () => {
+    expect(read("PhoneSheet.svelte")).toMatch(/\.sheet-row > span:not\(\.sheet-chevron\)\) \{ min-width: 0; white-space: normal;/);
+  });
+  it("hides this device's playback error only while the party screen shows a song", () => {
+    expect(read("PartyLayer.svelte")).toContain('.app-shell:has([data-testid="party-now"]) .notification-stack .player-error) { display: none; }');
+  });
+  it("puts a failed song's message under the title block on short portrait screens", () => {
+    expect(read("phone-layout.css")).toMatch(/max-height: 480px\) \{\s*\.app-shell\.phone\.phone-np:not\(\.np-expanded\) \.notification-stack\.fullscreen \{ inset-block-start: min\(/);
+  });
+});

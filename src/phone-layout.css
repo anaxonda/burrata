@@ -1379,6 +1379,11 @@ html:has(.app-shell.phone) { -webkit-text-size-adjust: 100%; text-size-adjust: 1
   .app-shell.phone.phone-np:not(.np-expanded, .np-gridbar:not(.np-reveal)) > footer.player > .now-playing > .player-heart { position: absolute; top: -4px; right: 0; }
   .app-shell.phone.phone-np:not(.np-expanded, .np-gridbar:not(.np-reveal)) > footer.player > .now-playing:has(> .player-heart) .player-track-title:not(.np-return *) { padding-inline-end: 44px; }
 }
+/* The same screen with a failed song: the message lies between the title block and the seek bar, so both can be read. */
+@media (orientation: portrait) and (max-height: 480px) {
+  .app-shell.phone.phone-np:not(.np-expanded) .notification-stack.fullscreen { inset-block-start: min(var(--sai-top) + 48px + var(--np-art), 100dvh - 268px - var(--sai-bottom)); margin: 0; padding-block: 0; }
+  .app-shell.phone.phone-np:not(.np-expanded) .notification-stack.fullscreen .player-error > span { -webkit-line-clamp: 1; line-clamp: 1; padding-top: 2px; }
+}
 /* Portrait with the controls hidden: the artwork takes the room they leave (title and seek line stay below it). */
 @media (orientation: portrait) {
   .app-shell.phone.phone-np:is(.np-idle, .np-immersed):not(.np-expanded, .np-gridbar) { --np-art: max(120px, min(calc(100vw - 2 * var(--np-side)), 100dvh - 156px - var(--sai-top) - var(--sai-bottom))); }

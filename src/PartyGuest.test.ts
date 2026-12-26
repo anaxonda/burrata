@@ -23,6 +23,7 @@ vi.mock("./lib/api", () => ({
 vi.mock("./lib/transport", () => ({ transport: () => ({}) }));
 import PartyGuest from "./PartyGuest.svelte";
 import { chooseSort } from "./test-list-controls";
+import { pushLayer } from "./lib/back-stack";
 
 let destroy: (() => void) | undefined;
 beforeEach(() => {
@@ -334,6 +335,27 @@ describe("PartyGuest", () => {
     await settle();
     expect([...target.querySelectorAll('[role="tab"]')].find(tab => tab.textContent?.trim() === "My library")).toBeDefined();
     expect(target.querySelector("[data-testid=party-online-only]")).toBeNull();
+  });
+
+  it("lets Back close an open layer, and adds no history for tabs or an idle page", async () => {
+    handlers = { get_party_state: () => base };
+    const push = vi.spyOn(history, "pushState");
+    try {
+      const target = render({ name: "Ann" });
+      await settle();
+      await openTab(target, 1); await openTab(target, 0);
+      expect(push).not.toHaveBeenCalled();
+      const close = vi.fn();
+      pushLayer(close);
+      expect(push).toHaveBeenCalledTimes(1);
+      window.dispatchEvent(new PopStateEvent("popstate", { state: null }));
+      await settle();
+      expect(close).toHaveBeenCalledTimes(1);
+      destroy?.(); destroy = undefined;
+      // Gone with the page.
+      pushLayer(vi.fn());
+      expect(push).toHaveBeenCalledTimes(1);
+    } finally { push.mockRestore(); }
   });
 
   it("has the app's filters and sort, but no merged catalogs, result-type or download controls", async () => {

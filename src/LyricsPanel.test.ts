@@ -670,6 +670,16 @@ describe("LyricsPanel", () => {
     text="Corrected artist lyric";instance.replaceTrack({...track,artist:"Corrected Artist"});await settle();expect(target.textContent).not.toContain("Old artist lyric");target.querySelector<HTMLButtonElement>(".lyrics-open")!.click();await settle();expect(target.textContent).toContain(text);
     text="Preferred file lyric";instance.replaceTrack({...track,artist:"Corrected Artist",assetId:"preferred",localPath:"/tmp/preferred.flac"});await settle();target.querySelector<HTMLButtonElement>(".lyrics-open")!.click();await settle();expect(target.textContent).toContain(text);expect(load).toHaveBeenCalledTimes(3);
   });
+  it("closes the language list first and the options menu with the next press outside", async () => {
+    const {target}=render({status:"synced",provider:"lrclib",sourceHash:"levels",lines:[{id:"line",timeSeconds:0,text:"Original"}]},0,{translationLanguage:"en",changeTranslationLanguage:vi.fn(),translationEnabled:true,translationCredentialPresent:true,translateLyrics:vi.fn()});
+    await settle();target.querySelector<HTMLButtonElement>(".lyrics-open")!.click();await settle();
+    const menu=target.querySelector<HTMLDetailsElement>("details.lyrics-menu")!;menu.open=true;menu.dispatchEvent(new Event("toggle"));await settle();
+    target.querySelector<HTMLButtonElement>('[aria-label="Translation language"]')!.click();await settle();
+    const list=()=>target.querySelector('[aria-label="Search translation languages"]');expect(list()).not.toBeNull();
+    const press=async()=>{document.body.dispatchEvent(new Event("pointerdown",{bubbles:true}));await settle();};
+    await press();expect(list()).toBeNull();expect(menu.open).toBe(true);
+    await press();expect(menu.open).toBe(false);
+  });
   it("does not reopen translation after it is hidden during a language save", async () => {
     let finish!:()=>void;const change=vi.fn(()=>new Promise<void>(resolve=>finish=resolve));
     const lines=[{id:"line",timeSeconds:0,text:"Original"}];const translate=vi.fn(async()=>({sourceHash:"toggle-language",targetLanguage:"en",lines:[{id:"line",text:"Translated"}]}));

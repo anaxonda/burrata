@@ -23,34 +23,56 @@ export type DismissOptions = {
 };
 
 /** What Escape can close, the newest last. */
-type EscapeLayer = { node: () => Node | null | undefined; close: () => void; active?: () => boolean };
+type EscapeLayer = { node: () => Node | null | undefined; close: () => void; active?: () => boolean; /** Closes it for a press outside; missing when the surface does that itself. */ press?: (target: Node) => void };
 const escapeLayers: EscapeLayer[] = [];
+/** The surface a key or a press closes: the innermost, else the newest. */
+function topLayer(open: EscapeLayer[]): EscapeLayer | undefined {
+  let top = open[open.length - 1];
+  for (let index = open.length - 2; top && index >= 0; index--) {
+    const outer = top.node(), inner = open[index]!.node();
+    if (outer && inner && outer !== inner && outer.contains(inner)) top = open[index]!;
+  }
+  return top;
+}
+/** What is open and in reach: with a modal dialog on top, only what is inside it. */
+function reachable(target: EventTarget | null): EscapeLayer[] {
+  const dialog = topModal() ?? (target instanceof Element ? target.closest("dialog[open]") : null);
+  return escapeLayers.filter(layer => (!layer.active || layer.active()) && (!dialog || dialog.contains(layer.node() ?? null)));
+}
 /**
  * Escape closes one level only: of all open surfaces the innermost, else the newest. A surface outside the modal dialog
  * on top is not reachable and waits, also while the focus is on <body>. Fields inside a surface see the key first and may keep it.
  */
 function escapeKey(event: KeyboardEvent): void {
   if (event.key !== "Escape" || event.defaultPrevented) return;
-  const dialog = topModal() ?? (event.target instanceof Element ? event.target.closest("dialog[open]") : null);
-  const open = escapeLayers.filter(layer => (!layer.active || layer.active()) && (!dialog || dialog.contains(layer.node() ?? null)));
-  let top = open.pop();
+  const top = topLayer(reachable(event.target));
   if (!top) return;
-  for (let index = open.length - 1; index >= 0; index--) {
-    const outer = top.node(), inner = open[index]!.node();
-    if (outer && inner && outer !== inner && outer.contains(inner)) top = open[index]!;
-  }
   event.preventDefault();
   event.stopPropagation();
   top.close();
+}
+/** A press outside closes one level only too, by the same rule. */
+function pressOutside(event: Event): void {
+  const target = event.target;
+  if (!(target instanceof Node)) return;
+  // Option lists of the app's custom select (rendered outside the menu that owns the select) are part of that menu.
+  if (target instanceof Element && target.closest(".native-dropdown-menu, [data-dismiss-ignore]")) return;
+  const missed = reachable(target).filter(layer => !layer.node()?.contains(target));
+  // A surface with its own outside handling counts only inside one that is closed here: that one then waits for the next press.
+  const top = topLayer(missed.filter(layer => layer.press || missed.some(outer => outer.press && outer.node()?.contains(layer.node() ?? null))));
+  top?.press?.(target);
 }
 // Keys dispatched at the window itself (not from an element) never pass through the document.
 const windowEscapeKey = (event: KeyboardEvent) => { if (!(event.target instanceof Node)) escapeKey(event); };
 /** Registers an open surface for Escape; call the result when it closes. For surfaces that do their own outside handling. */
 export function escapeLayer(node: EscapeLayer["node"], close: () => void, active?: () => boolean): () => void {
-  const layer: EscapeLayer = { node, close, active };
+  return addLayer({ node, close, active });
+}
+function addLayer(layer: EscapeLayer): () => void {
   if (!escapeLayers.length) {
     document.addEventListener("keydown", escapeKey);
     window.addEventListener("keydown", windowEscapeKey);
+    document.addEventListener("pointerdown", pressOutside, true);
   }
   escapeLayers.push(layer);
   return () => {
@@ -60,6 +82,7 @@ export function escapeLayer(node: EscapeLayer["node"], close: () => void, active
     if (escapeLayers.length) return;
     document.removeEventListener("keydown", escapeKey);
     window.removeEventListener("keydown", windowEscapeKey);
+    document.removeEventListener("pointerdown", pressOutside, true);
   };
 }
 
@@ -68,7 +91,7 @@ export function escapeLayerInside(root: HTMLElement | null | undefined): boolean
   return Boolean(root) && escapeLayers.some(layer => (!layer.active || layer.active()) && root!.contains(layer.node() ?? null));
 }
 
-export function dismissable(node: HTMLElement, options: DismissOptions | (() => void)): { destroy(): void } {
+export function dismissable(node: HTMLElement, options: DismissOptions | (() => void)): { destroy(): void; raise(): void } {
   const opts: DismissOptions = typeof options === "function" ? { onDismiss: options } : options;
   const doc = node.ownerDocument;
   const win = doc.defaultView ?? window;
@@ -95,25 +118,22 @@ export function dismissable(node: HTMLElement, options: DismissOptions | (() => 
     // A drag or scroll that starts outside never produces a click: stop waiting.
     swallowTimer = setTimeout(stopSwallowing, 600);
   };
-  const outside = (event: Event) => {
-    if (opts.active && !opts.active()) return;
-    if (!(event.target instanceof Node) || node.contains(event.target)) return;
-    // Option lists of the app's custom select (rendered outside the menu that owns the select) are part of that menu.
-    if (event.target instanceof Element && event.target.closest(".native-dropdown-menu, [data-dismiss-ignore]")) return;
-    opts.onDismiss();
-    swallowNextClick(event.target);
-  };
   const scrolled = (event: Event) => {
     if (event.target instanceof Node && !node.contains(event.target)) opts.onDismiss();
   };
-  doc.addEventListener("pointerdown", outside, true);
-  const releaseEscape = escapeLayer(() => node, () => { opts.onDismiss(); opts.restoreFocus?.()?.focus(); }, opts.active);
+  const layer: EscapeLayer = {
+    node: () => node, active: opts.active,
+    close: () => { opts.onDismiss(); opts.restoreFocus?.()?.focus(); },
+    press: target => { opts.onDismiss(); swallowNextClick(target); },
+  };
+  const releaseLayer = addLayer(layer);
   if (opts.scroll) win.addEventListener("scroll", scrolled, true);
   const releaseBack = opts.back === false ? () => {} : pushLayer(() => opts.onDismiss());
   return {
+    /** Opened now, although it was registered earlier: the newest. */
+    raise() { const at = escapeLayers.indexOf(layer); if (at >= 0) escapeLayers.push(...escapeLayers.splice(at, 1)); },
     destroy() {
-      doc.removeEventListener("pointerdown", outside, true);
-      releaseEscape();
+      releaseLayer();
       win.removeEventListener("scroll", scrolled, true);
       releaseBack();
       // Keep swallowing for a moment: the click that follows the dismissing pointerdown lands after destroy.
@@ -127,6 +147,7 @@ export function dismissDetails(node: HTMLDetailsElement): { destroy(): void } {
   const base = dismissable(node, { onDismiss: () => { node.open = false; }, active: () => node.open, back: false, restoreFocus: () => node.querySelector("summary") });
   let releaseBack: (() => void) | null = null;
   const sync = () => {
+    if (node.open) base.raise();
     if (node.open && !releaseBack) releaseBack = pushLayer(() => { node.open = false; });
     else if (!node.open && releaseBack) { releaseBack(); releaseBack = null; }
   };

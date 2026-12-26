@@ -66,6 +66,29 @@ describe("shared dismiss behaviour", () => {
     expect(page).toHaveBeenCalledTimes(1);
     a.destroy(); window.removeEventListener("keydown", page);
   });
+  it("closes one level per outside press, by the same rule", () => {
+    document.body.innerHTML = '<div id="menu"><button>in</button><div id="list"></div><div id="own"></div></div><div id="other"></div><button id="under"></button>';
+    const at = (id: string) => document.querySelector<HTMLElement>(id)!;
+    const open = new Set(["menu", "list", "other"]); const closed: string[] = [];
+    const add = (id: string) => dismissable(at("#" + id), { active: () => open.has(id), onDismiss: () => { open.delete(id); closed.push(id); } });
+    // Registered in another order than they lie in each other.
+    const all = [add("other"), add("list"), add("menu")];
+    cleanup = () => all.forEach(one => one.destroy());
+    press(at("#under")); press(at("#under")); press(at("#under"));
+    expect(closed).toEqual(["list", "menu", "other"]);
+    // Inside the menu, only the list in it is outside the press.
+    closed.length = 0; open.add("menu").add("list");
+    press(at("#menu button"));
+    expect(closed).toEqual(["list"]);
+    // A surface with its own outside handling: inside a menu it goes first, elsewhere it does not hold the menu open.
+    closed.length = 0;
+    const inner = escapeLayer(() => at("#own"), () => {});
+    press(at("#under")); expect(closed).toEqual([]);
+    inner();
+    const elsewhere = escapeLayer(() => at("#other"), () => {});
+    press(at("#under")); expect(closed).toEqual(["menu"]);
+    elsewhere();
+  });
   it("leaves a surface behind an open dialog alone", () => {
     document.body.innerHTML = '<div id="behind"></div><dialog open><button>in</button></dialog>';
     const close = vi.fn();
