@@ -1,3 +1,4 @@
+import { useGuestManifest } from "./lib/install-app";
 import { keepDocumentAtTop } from "./lib/viewport-reset";
 import { installPageScroll } from "./lib/page-scroll";
 import { inAndroidApp } from "./lib/android-app";
@@ -106,6 +107,7 @@ async function startWeb(): Promise<boolean> {
     return false;
   }
   http.setGuest(session.role === "guest");
+  if (session.role === "guest") useGuestManifest();
   try { if (session.role === "guest") sessionStorage.setItem("burrata.guest.active", "1"); } catch { /* storage unavailable */ }
   http.setEmbedded(session.embedded === true);
   try { localStorage.setItem(PAIRED_HINT_KEY, "1"); } catch { /* storage unavailable: no prefetch next time */ }

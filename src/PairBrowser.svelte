@@ -2,6 +2,7 @@
   import "./guest-tokens.css";
   import { fetchStatus, logoutBrowser, pairBrowser, WebCallError, type WebSession } from "./lib/http-transport";
   import { deviceNameFromUserAgent } from "./lib/device-name";
+  import { useGuestManifest } from "./lib/install-app";
   import { markPartyJoined, partyClientId, partyCodeFromHash, savePartyName, savedPartyName, wasInParty, forgetLastParty, lastParty, partyPlaylistText } from "./lib/party";
 
   let { onPaired, existingSession = null }: { existingSession?: WebSession | null; onPaired: (session: WebSession) => void } = $props();
@@ -11,6 +12,7 @@
   let lanGuest = $state(false);
   let statusReady = $state(false);
   const guestEntry = $derived(hash === "#guest" || lanGuest);
+  $effect(() => { if (guestEntry) useGuestManifest(); });
   let guestEntryOpen = $state(false);
   let guestEntryRequiresCode = $state(false);
   /** Why the guest form changed under the guest: the host changed the code or closed/reopened entry. */

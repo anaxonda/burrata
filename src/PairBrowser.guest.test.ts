@@ -1,3 +1,4 @@
+import { readFileSync } from "node:fs";
 // @vitest-environment jsdom
 // @ts-expect-error Exercise Svelte's browser runtime in jsdom.
 import { mount, tick, unmount } from "../node_modules/svelte/src/index-client.js";
@@ -135,6 +136,23 @@ describe("the LAN guest listener", () => {
     await settle();
     expect(target.querySelector("[data-testid=guest-join]")).not.toBeNull();
     expect(target.querySelector("[data-testid=pair-code]")).toBeNull();
+  });
+
+  it("a home-screen icon starts guests on the guest page and leaves the owner's start address alone", async () => {
+    const link = document.head.appendChild(Object.assign(document.createElement("link"), { rel: "manifest", href: "/manifest.webmanifest" }));
+    location.hash = "";
+    status = open({ lanGuest: false, secure: true });
+    render();
+    await settle();
+    expect(link.getAttribute("href")).toBe("/manifest.webmanifest");
+    status = open({ lanGuest: true });
+    render();
+    await settle();
+    expect(link.getAttribute("href")).toBe("/manifest-guest.webmanifest");
+    link.remove();
+    const read = (name: string) => JSON.parse(readFileSync(`public/${name}`, "utf8"));
+    const owner = read("manifest.webmanifest"), guest = read("manifest-guest.webmanifest");
+    expect(guest).toEqual({ ...owner, id: "/guest", start_url: "/#guest" });
   });
 
   it("an owner listener still shows the pairing box without #guest", async () => {
