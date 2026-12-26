@@ -1472,3 +1472,8 @@ html.page-scroll .app-shell.phone.server-offline > main { margin-bottom: 0; }
 .app-shell.phone:not(.phone-np) > footer.player > .now-playing { display: flex; align-items: center; }
 .app-shell.phone:not(.phone-np) > footer.player > .now-playing > .now-playing-open { height: auto; margin-block: 0; align-self: center; }
 .app-shell.phone:not(.phone-np) > footer.player .now-playing-open .np-info-open { align-items: center; justify-content: center; min-width: 40px; min-height: 40px; }
+/* Where a whole row is the target (a label around its checkbox or radio button, a row of help links), it is at least
+   a finger high. Only the height changes. */
+.app-shell.phone .settings label:has(> input:is([type="checkbox"], [type="radio"])) { min-height: 40px; align-content: center; }
+.app-shell.phone .settings label:not([class]):has(> input:is([type="checkbox"], [type="radio"])) { display: inline-flex; align-items: center; gap: .4em; }
+.app-shell.phone .settings .tool-links a { display: inline-flex; align-items: center; min-height: 40px; }
