@@ -346,17 +346,11 @@ object SafLibrary {
         return sha256(bytes)
       }
       val flags = column(resolver, old, DocumentsContract.Document.COLUMN_FLAGS)?.toIntOrNull() ?: 0
-      if (flags and DocumentsContract.Document.FLAG_SUPPORTS_RENAME != 0) {
-        if (!replaceStaged(resolver, tree, parent, name, old, bytes, expected)) return "CONFLICT"
-      } else {
-        // This provider cannot swap files: write in place and put the earlier text back when that fails.
-        val before = (resolver.openInputStream(old) ?: return "ERR: could not read $name").use { it.readBytes() }
-        if (sha256(before) != expected) return "CONFLICT"
-        try { fill(resolver, old, bytes) } catch (e: Exception) {
-          fill(resolver, old, before)
-          throw e
-        }
+      if (flags and DocumentsContract.Document.FLAG_SUPPORTS_RENAME == 0) {
+        // Writing over the file would lose it when that is interrupted. Internal storage and SD cards can rename.
+        return "ERR: this folder's storage app cannot replace a file safely, so $name was kept as it is"
       }
+      if (!replaceStaged(resolver, tree, parent, name, old, bytes, expected)) return "CONFLICT"
       sha256(bytes)
     } catch (e: SecurityException) {
       "ERR: this folder was granted read-only; choose it again to allow writing"
