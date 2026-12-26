@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { createRadioSongResolver, RADIO_SONG_RESOLVE_LIMIT, radioSongNeedsSource, radioSongPlayFailed } from "./radio-song";
+import { createRadioSongResolver, RADIO_SONG_CACHE_LIMIT, RADIO_SONG_RESOLVE_LIMIT, radioSongNeedsSource, radioSongPlayFailed } from "./radio-song";
 import type { Track } from "./types";
 
 const radio = (provenance: unknown, provider = "radio_song") => ({ provider, provenance }) as never;
@@ -57,6 +57,34 @@ describe("radio song resolver", () => {
       expect((await done).map(t => t.id)).toEqual(["x", "v", "mb:a", "none"]);
     }
     expect(h.asked).toEqual(["a", "none", "none"]);
+  });
+
+  it("waits only for the chosen song when the rest is left for later, and swaps the ones it knows", async () => {
+    const h = held();
+    const known = h.resolve([song("b")]);
+    await h.drain(); await known;
+    const tracks = [song("a"), song("b"), song("chosen"), song("a"), song("chosen")];
+    const done = h.resolve(tracks, 2, false);
+    expect(h.asked).toEqual(["b", "chosen"]);
+    await h.drain();
+    expect((await done).map(t => t.id)).toEqual(["a", "mb:b", "mb:chosen", "a", "mb:chosen"]);
+    expect(h.asked).toEqual(["b", "chosen"]);
+  });
+
+  it("keeps a limited number of matches, the recently used ones, and still asks once per song", async () => {
+    const asked: string[] = [];
+    const resolve = createRadioSongResolver(async track => { asked.push(track.id); return { status: "resolved", track: { ...track, id: `mb:${track.id}` } }; });
+    const many = Array.from({ length: 10_000 }, (_, i) => song(`s${i}`));
+    expect((await resolve([...many, ...many])).map(t => t.id)).toEqual([...many, ...many].map(t => `mb:${t.id}`));
+    expect(asked).toHaveLength(10_000);
+    const last = many.slice(-RADIO_SONG_CACHE_LIMIT), oldest = last[0]!;
+    // Used again, so the next new song pushes out the second oldest.
+    await resolve([oldest]); await resolve([song("new")]);
+    asked.length = 0;
+    expect((await resolve([oldest, ...last.slice(2), song("new")])).every(t => t.id.startsWith("mb:"))).toBe(true);
+    expect(asked).toEqual([]);
+    await resolve([last[1]!, many[0]!]);
+    expect(asked).toEqual([last[1]!.id, "s0"]);
   });
 
   it("keeps the song when the request fails", async () => {

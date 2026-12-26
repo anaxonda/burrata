@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import type { NativePlaybackSnapshot, Track } from "./types";
-import { BUSY_RETRY_MS, HOST_BUSY_TEXT, WebPlaybackBackend, playsOpus, webBeatKey, watchWebBeats, wantsAac, type WebPlaybackDeps } from "./web-playback";
+import { BEAT_MAX_POLLS, BUSY_RETRY_MS, HOST_BUSY_TEXT, WebPlaybackBackend, playsOpus, webBeatKey, watchWebBeats, wantsAac, type WebPlaybackDeps } from "./web-playback";
 
 class FakeAudio {
   src = "";
@@ -109,7 +109,7 @@ describe("WebPlaybackBackend", () => {
     });
     await backend.command({ action: "play", tracks: [track("a")], index: 0 });
     expect(fetchCalls).toEqual([]);
-    expect(signStream).toHaveBeenCalledWith("a", { probe: true });
+    expect(signStream).toHaveBeenCalledWith("a", { probe: true }, expect.any(AbortSignal));
     expect(audios[0].src).toBe("/v1/stream/a?sig=s");
     expect(backend.snapshot().duration).toBe(90);
   });
@@ -339,7 +339,7 @@ describe("WebPlaybackBackend", () => {
     const { backend, audios, signStream } = setup({ preferAac: true, nativeOpus: true, mimeType: "audio/webm", getStatus: 502 });
     await backend.command({ action: "play", tracks: [track("a"), track("b")], index: 0 });
     expect(audios[0].src).toContain("format=safari-opus");
-    expect(signStream).toHaveBeenCalledWith("a", { probe: true, format: "safari-opus" });
+    expect(signStream).toHaveBeenCalledWith("a", { probe: true, format: "safari-opus" }, expect.any(AbortSignal));
     audios[0].fire("error");
     await settle();
     expect(backend.snapshot()).toMatchObject({ trackId: "a", status: "playing" });
@@ -589,6 +589,47 @@ describe("beat polling while the server has no answer yet", () => {
       const total = at.length;
       await vi.advanceTimersByTimeAsync(60_000);
       expect(at).toHaveLength(total);
+      dispose?.();
+    } finally {
+      vi.useRealTimers();
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it("stops asking after a bounded number of polls, until a seek or the whole song is loaded", async () => {
+    vi.useFakeTimers();
+    vi.stubGlobal("document", Object.assign(new EventTarget(), { hidden: false }));
+    try {
+      const asked: string[] = [];
+      const streamBeats = vi.fn(async (request: { mode: string }) => { asked.push(request.mode); return { done: false }; });
+      const audios: FakeAudio[] = [];
+      const backend = new WebPlaybackBackend({
+        signStream: vi.fn(async () => ({ url: "/v1/stream/a?sig=s", expiresInSeconds: 3600 })), streamBeats,
+        createAudio: () => { const audio = new FakeAudio(); audios.push(audio); return audio as unknown as HTMLAudioElement; },
+        fetch: (async () => new Response(null, { headers: { "accept-ranges": "bytes", "x-burrata-duration": "100" } })) as unknown as typeof fetch,
+        mediaSession: null,
+      } as never);
+      await backend.command({ action: "play", tracks: [track("a")], index: 0 });
+      const playing = backend.currentAudioElement() as unknown as FakeAudio & { buffered: unknown };
+      const dispose = watchWebBeats("ticket", "light", vi.fn());
+      const polls = () => asked.filter((mode) => mode !== "off").length;
+      await vi.advanceTimersByTimeAsync(3_600_000);
+      expect(polls()).toBe(BEAT_MAX_POLLS);
+      (document as unknown as EventTarget).dispatchEvent(new Event("visibilitychange"));
+      await vi.advanceTimersByTimeAsync(60_000);
+      expect(polls()).toBe(BEAT_MAX_POLLS);
+
+      await backend.command({ action: "seek", position: 10 });
+      await vi.advanceTimersByTimeAsync(3_600_000);
+      expect(polls()).toBe(2 * BEAT_MAX_POLLS);
+
+      playing.duration = 100;
+      playing.buffered = { length: 1, start: () => 0, end: () => 100 };
+      playing.fire("progress");
+      await vi.advanceTimersByTimeAsync(3_600_000);
+      playing.fire("progress");
+      await vi.advanceTimersByTimeAsync(3_600_000);
+      expect(polls()).toBe(3 * BEAT_MAX_POLLS);
       dispose?.();
     } finally {
       vi.useRealTimers();

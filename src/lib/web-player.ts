@@ -10,6 +10,21 @@ import { WebPlaybackBackend, playsOpus, wantsAac } from "./web-playback";
 const DEVICE_KEY = "burrata.web.deviceId";
 const GUEST_SESSION_KEY = "burrata.guest.session.v1";
 const SAVE_DELAY_MS = 1500;
+const REVISION_KEY = "burrata.web.sessionRevision.v1";
+let lastRevision = 0;
+/**
+ * The order of this browser's session saves: the server ignores one older than what it holds, however late
+ * it arrives. The clock carries it over a cleared counter; the counter over a clock set back.
+ */
+export function nextSessionRevision(storage: Pick<Storage, "getItem" | "setItem">): number {
+  let used = 0;
+  try { used = Number(storage.getItem(REVISION_KEY)) || 0; } catch { /* storage unavailable */ }
+  lastRevision = Math.max(Date.now(), used + 1, lastRevision + 1);
+  try { storage.setItem(REVISION_KEY, String(lastRevision)); } catch { /* storage full: memory still orders this page */ }
+  return lastRevision;
+}
+/** A save with no answer by then is given up, so it cannot hold back the later ones. */
+export const SAVE_TIMEOUT_MS = 30_000;
 
 /** A stable id for this browser profile (keys its session on the daemon). */
 export function browserDeviceId(storage: Pick<Storage, "getItem" | "setItem"> = localStorage): string {
@@ -71,29 +86,63 @@ export async function installWebPlayer(
   let stored: { ref: string; queue: Track[] } | null = null;
   let refused: Track[] | null = null;
   const sameQueue = (a: Track[], b: Track[]) => a.length === b.length && a.every((track, i) => track === b[i]);
-  const save = (session: ClientSession & { offerId: string; offerClosed: boolean }, entryId: string) => {
+  type Saved = ClientSession & { offerId: string; offerClosed: boolean; revision: number };
+  // Saves go out one at a time, so an older one can never land on a newer one. `waiting` is the newest
+  // session still to send; `closed` counts page closes, after which earlier answers mean nothing.
+  let saving = false;
+  let waiting: { session: Saved; entryId: string } | null = null;
+  let closed = 0;
+  /** Sends one session; true when the server asks for the whole queue. */
+  const send = async (session: Saved): Promise<boolean> => {
     const { queue, ...state } = session;
-    if (refused && sameQueue(refused, queue)) return;
+    if (refused && sameQueue(refused, queue)) return false;
+    let limit: ReturnType<typeof setTimeout> | undefined;
+    const call = <T>(body: unknown) => {
+      const abort = new AbortController();
+      return Promise.race([
+        http.callTool<T>("session_save", { deviceId, deviceName, session: body }, false, abort.signal),
+        new Promise<never>((_, reject) => { limit = setTimeout(() => { reject(new Error("The save timed out")); abort.abort(); }, SAVE_TIMEOUT_MS); }),
+      ]).finally(() => clearTimeout(limit));
+    };
     // A closing page sends everything: there is no second chance if the server has lost the queue.
     if (!state.offerClosed && stored && sameQueue(stored.queue, queue)) {
       const held = stored;
-      void http.callTool<{ needQueue?: boolean } | null>("session_save", { deviceId, deviceName, session: { ...state, queueRef: held.ref } })
-        .then((reply) => {
-          if (!reply?.needQueue) return;
-          if (stored === held) stored = null;
-          // Something else replaced the stored session (or the server forgot it): send it all now.
-          if (!latest && !disconnected) { latest = { session, entryId }; flush(); }
-        })
-        .catch(() => { if (stored === held) stored = null; });
-      return;
+      try {
+        if (!(await call<{ needQueue?: boolean } | null>({ ...state, queueRef: held.ref }))?.needQueue) return false;
+        if (stored === held) stored = null;
+        return true;
+      } catch {
+        if (stored === held) stored = null;
+        return false;
+      }
     }
     const ref = randomUuid();
-    void http.callTool<{ positionUpdates?: boolean } | null>("session_save", { deviceId, deviceName, session: { ...session, queueRef: ref } })
-      .then((reply) => { stored = reply?.positionUpdates ? { ref, queue } : null; })
-      .catch((failure) => {
-        const { message, status } = (failure ?? {}) as { message?: string; status?: number };
-        if (status === 413 || /session (queue is too long|is too large)/.test(message ?? "")) refused = queue;
-      });
+    try {
+      const reply = await call<{ positionUpdates?: boolean; stale?: boolean } | null>({ ...session, queueRef: ref });
+      // Overtaken by a newer save: the server did not take this queue.
+      if (reply?.stale) return false;
+      stored = reply?.positionUpdates ? { ref, queue } : null;
+    } catch (failure) {
+      const { message, status } = (failure ?? {}) as { message?: string; status?: number };
+      if (status === 413 || /session (queue is too long|is too large)/.test(message ?? "")) refused = queue;
+    }
+    return false;
+  };
+  const save = (session: Saved, entryId: string) => {
+    // A closing page cannot wait for the save in flight.
+    if (session.offerClosed) { closed++; waiting = null; void send(session); return; }
+    if (saving) { waiting = { session, entryId }; return; }
+    saving = true;
+    const since = closed;
+    void send(session).then((needQueue) => {
+      saving = false;
+      const newer = waiting;
+      waiting = null;
+      if (newer) save(newer.session, newer.entryId);
+      // Something else replaced the stored session (or the server forgot it): send it all now,
+      // unless a newer state is on its way anyway.
+      else if (needQueue && since === closed && !latest && !disconnected) save(session, entryId);
+    });
   };
   const flush = (closing = false) => {
     timer = null;
@@ -110,13 +159,13 @@ export async function installWebPlayer(
         offer = { id: randomUuid(), entryId, updated: now };
       }
       offer.updated = now;
-      save({ ...session, offerId: offer.id, offerClosed: closing }, entryId);
+      save({ ...session, offerId: offer.id, offerClosed: closing, revision: nextSessionRevision(storage) }, entryId);
     }
   };
   const backend = new WebPlaybackBackend({
     stationDetails: (stationId) => http.call("get_station_details", { stationId }),
     streamBeats: request => http.call<import("./web-playback").BeatReply>("get_stream_beats", request),
-    signStream: (trackId, probe) => http.signStream(trackId, probe),
+    signStream: (trackId, probe, signal) => http.signStream(trackId, probe, signal),
     artworkUrl: (track: Track) => (track.artworkUrl ? http.signArtwork(track.artworkUrl) : null),
     preferAac: safari,
     nativeOpus: safari && playsOpus(typeof Audio === "function" ? new Audio() : null),
@@ -135,7 +184,7 @@ export async function installWebPlayer(
   });
   // The Android app: the embedded engine is the only audible output (the browser player never plays).
   const nativeOnly = !options.guest && (globalThis as { __BURRATA_NATIVE_OUTPUT__?: boolean }).__BURRATA_NATIVE_OUTPUT__ === true;
-  const output = options.guest ? null : new OutputController({ local: backend, http, deviceId, deviceName, preferDaemon: nativeOnly });
+  const output = options.guest ? null : new OutputController({ local: backend, http, deviceId, deviceName, preferDaemon: nativeOnly, revision: () => nextSessionRevision(storage) });
   http.setPlayback(output ?? backend);
   // Diagnostic seam for browser qualification runs (read-only).
   (globalThis as { __burrataWebPlayer?: unknown }).__burrataWebPlayer = { diagnostics: () => backend.diagnostics(), snapshot: () => backend.snapshot() };
@@ -145,6 +194,7 @@ export async function installWebPlayer(
       void http.callTool("session_save", { deviceId, session: { withdrawOfferId: offer.id } }, true).catch(() => {});
     }
     if (timer) { clearTimeout(timer); flush(true); }
+    else if (waiting) save({ ...waiting.session, offerClosed: true }, waiting.entryId);
     offer = null;
   };
   const resume = () => { disconnected = false; };

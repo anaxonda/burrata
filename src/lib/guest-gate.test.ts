@@ -45,6 +45,23 @@ describe("guest library gate", () => {
     expect(refusedLocally("get_remote_artist", { artistId: "a" }, jellyfinOnly)).toBe(true);
     expect(refusedLocally("get_remote_artist", { artistId: "a" }, { ...jellyfinOnly, spotify: "search" })).toBe(false);
   });
+  it("asks only for the Spotify reads and media servers the server would answer", () => {
+    const at = (spotify: GuestSwitches["spotify"], tool: string) => refusedLocally(tool, { provider: "spotify" }, { ...jellyfinOnly, spotify });
+    for (const tool of ["list_remote_playlists", "get_remote_playlist"]) {
+      expect(["matching", "search", "playlists"].map(level => at(level as GuestSwitches["spotify"], tool))).toEqual([true, true, false]);
+    }
+    expect(["matching", "search", "playlists"].map(level => at(level as GuestSwitches["spotify"], "search_remote_playlists"))).toEqual([true, false, false]);
+    expect(refusedLocally("browse_subsonic", {}, jellyfinOnly)).toBe(true);
+    expect(refusedLocally("get_subsonic_track_artwork", {}, jellyfinOnly)).toBe(true);
+    // A cover follows a song in a shared playlist or in saved music; browsing that server does not.
+    const off = { ...jellyfinOnly.libraryAccess!, jellyfin: false };
+    for (const access of [{ ...off, playlists: { mode: "selected" as const, playlists: ["c1"] } }, { ...off, savedLibrary: true }]) {
+      const perms = { ...jellyfinOnly, libraryAccess: access };
+      expect(refusedLocally("get_jellyfin_track_artwork", {}, perms)).toBe(false);
+      expect(refusedLocally("browse_jellyfin", {}, perms)).toBe(true);
+    }
+  });
+
   it("asks for beats only with the host's Beats and visualizations switch", () => {
     expect(refusedLocally("get_stream_beats", {}, jellyfinOnly)).toBe(true);
     expect(refusedLocally("get_stream_beats", {}, { ...jellyfinOnly, beats: true })).toBe(false);

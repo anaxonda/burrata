@@ -21,12 +21,64 @@ use std::{
 
 const RELEASE_BASE: &str = "https://github.com/yt-dlp/yt-dlp/releases/latest/download";
 const MAX_ZIPAPP_BYTES: usize = 32 * 1024 * 1024;
+/// Where the Android app tells the outcome of this start's unpack of the Python
+/// helper (`PyBundle.STATUS`): "ready" or "failed". It removes the last start's
+/// answer before the Rust side starts.
+const PYTHON_STATUS_FILE: &str = "py.status";
+/// Far longer than an unpack takes; only so that a lost answer is not waited for forever.
+const PYTHON_WAIT: Duration = Duration::from_secs(180);
+/// Set by the app to a value of this process start; the outcome it writes carries it.
+const PYTHON_START_ENV: &str = "BURRATA_PYTHON_START";
+const PYTHON_MISSING: &str =
+    "The Python helper could not be installed. Restart Burrata to try again.";
 
 /// How to run a Python zipapp: the launcher and the environment it needs.
 #[derive(Clone)]
 pub struct Launch {
     pub launcher: PathBuf,
     pub env: Vec<(String, String)>,
+    /// The install outcome to wait for; `None` where Python is already there.
+    pub python_status: Option<PathBuf>,
+}
+
+impl Launch {
+    /// Wait until the app has unpacked the Python helper. Everything that runs
+    /// Python calls this first.
+    pub async fn python_ready(&self) -> Result<(), String> {
+        match &self.python_status {
+            Some(status) => wait_for_start(status).await,
+            None => Ok(()),
+        }
+    }
+}
+
+/// As [`Launch::python_ready`], for code that runs the launcher itself.
+pub async fn python_ready(files_dir: &Path) -> Result<(), String> {
+    wait_for_start(&files_dir.join(PYTHON_STATUS_FILE)).await
+}
+
+async fn wait_for_start(status: &Path) -> Result<(), String> {
+    // One limit for every caller, from the first wait: a lost answer is waited for once.
+    static DEADLINE: OnceLock<tokio::time::Instant> = OnceLock::new();
+    let deadline = *DEADLINE.get_or_init(|| tokio::time::Instant::now() + PYTHON_WAIT);
+    let start = std::env::var(PYTHON_START_ENV).unwrap_or_default();
+    wait_for_status(status, &start, deadline).await
+}
+
+async fn wait_for_status(
+    status: &Path,
+    start: &str,
+    deadline: tokio::time::Instant,
+) -> Result<(), String> {
+    let (ready, failed) = (format!("ready {start}"), format!("failed {start}"));
+    loop {
+        match std::fs::read_to_string(status).as_deref() {
+            Ok(text) if text == ready => return Ok(()),
+            Ok(text) if text == failed => return Err(PYTHON_MISSING.into()),
+            _ if tokio::time::Instant::now() >= deadline => return Err(PYTHON_MISSING.into()),
+            _ => tokio::time::sleep(Duration::from_millis(100)).await,
+        }
+    }
 }
 
 static LAUNCH: OnceLock<Launch> = OnceLock::new();
@@ -79,6 +131,7 @@ impl AndroidYtdlp {
         let launch = Launch {
             launcher: native_dir.join("libpylauncher.so"),
             env,
+            python_status: Some(files_dir.join(PYTHON_STATUS_FILE)),
         };
         let _ = LAUNCH.set(launch.clone());
         Arc::new(Self { root, launch })
@@ -128,6 +181,7 @@ impl AndroidYtdlp {
 
     /// Run the zipapp with `--version`; the output must look like a release date version.
     pub async fn probe(&self, zipapp: &Path) -> Result<String, String> {
+        self.launch.python_ready().await?;
         let mut cmd = tokio::process::Command::new(&self.launch.launcher);
         // A downloaded program gets only the variables it needs (no inherited app secrets).
         cmd.env_clear()
@@ -150,6 +204,8 @@ impl AndroidYtdlp {
 
     /// Start-up health check: keep the active version if it runs, otherwise roll back.
     pub async fn health_check(&self) -> Result<String, String> {
+        // First: a missing Python must not look like a broken yt-dlp and roll it back.
+        self.launch.python_ready().await?;
         self.ensure_ca_bundle()?;
         self.recover_interrupted_swap();
         if self.active().is_file() {
@@ -282,6 +338,8 @@ impl AndroidYtdlp {
     /// Download the latest release, verify it, probe it and activate it (keeping the old one).
     /// Returns the activated version, or `None` when already current.
     pub async fn update(&self, client: &reqwest::Client) -> Result<Option<String>, String> {
+        // Before anything is probed: a release refused for lack of Python would stay refused.
+        self.launch.python_ready().await?;
         self.ensure_ca_bundle()?;
         let sums = client
             .get(format!("{RELEASE_BASE}/SHA2-256SUMS"))
@@ -428,6 +486,48 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    #[tokio::test]
+    async fn python_is_run_only_after_the_app_says_it_is_installed() {
+        let dir = tempfile::tempdir().unwrap();
+        let status = dir.path().join(PYTHON_STATUS_FILE);
+        let later = tokio::time::Instant::now() + PYTHON_WAIT;
+        // Left by an earlier start.
+        std::fs::write(&status, "ready s0").unwrap();
+        let wait = {
+            let status = status.clone();
+            tokio::spawn(async move { wait_for_status(&status, "s1", later).await })
+        };
+        tokio::time::sleep(Duration::from_millis(250)).await;
+        assert!(!wait.is_finished());
+        std::fs::write(&status, "ready s1").unwrap();
+        wait.await.unwrap().unwrap();
+        std::fs::write(&status, "failed s1").unwrap();
+        assert_eq!(
+            wait_for_status(&status, "s1", later).await.unwrap_err(),
+            PYTHON_MISSING
+        );
+        // Past the shared limit a caller gets its answer at once.
+        std::fs::remove_file(&status).unwrap();
+        let past = tokio::time::Instant::now();
+        assert!(wait_for_status(&status, "s1", past).await.is_err());
+    }
+
+    #[tokio::test]
+    async fn a_failed_python_install_leaves_the_installed_yt_dlp_alone() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut m = fixture(dir.path());
+        let start = std::env::var(PYTHON_START_ENV).unwrap_or_default();
+        let failed = format!("failed {start}");
+        std::fs::write(dir.path().join(PYTHON_STATUS_FILE), failed).unwrap();
+        Arc::get_mut(&mut m).unwrap().launch.python_status =
+            Some(dir.path().join(PYTHON_STATUS_FILE));
+        install(&m, "active", "exit 3");
+        install(&m, "previous", "echo 2026.10.26");
+        assert_eq!(m.health_check().await.unwrap_err(), PYTHON_MISSING);
+        assert!(m.previous().is_file());
+        assert!(m.rejected_hashes().is_empty());
+    }
+
     #[test]
     fn version_check_rejects_dots_and_garbage() {
         assert!(is_release_version("2026.12.06"));
@@ -462,6 +562,7 @@ mod tests {
         let launch = Launch {
             launcher,
             env: vec![],
+            python_status: None,
         };
         Arc::new(AndroidYtdlp { root, launch })
     }
@@ -519,6 +620,7 @@ mod tests {
         let launch = Launch {
             launcher: PathBuf::from("/native/libpylauncher.so"),
             env: vec![],
+            python_status: None,
         };
         let _ = LAUNCH.set(launch);
         assert!(wrap(Path::new("/files/youtube-support/active/yt-dlp")).is_some());

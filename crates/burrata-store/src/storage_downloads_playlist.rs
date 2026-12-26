@@ -130,7 +130,13 @@ fn member_assets(
     Ok(assets)
 }
 
+/// Never call with a database lock held: a granted folder's file is opened
+/// through its host.
 fn definitely_absent(path: &str) -> bool {
+    // A host cannot tell a removed document from a lost permission.
+    if burrata_core::local_source::is_saf(Path::new(path)) {
+        return false;
+    }
     std::fs::metadata(path).is_err_and(|error| error.kind() == std::io::ErrorKind::NotFound)
 }
 
@@ -190,6 +196,14 @@ impl Store {
             let mut all_missing = true;
             let mut present = None;
             for (_, asset_id, path) in group {
+                if burrata_core::local_source::is_saf(Path::new(path)) {
+                    if burrata_core::local_source::is_file(Path::new(path)) {
+                        present = Some((asset_id.clone(), path.clone()));
+                        break;
+                    }
+                    all_missing = false;
+                    continue;
+                }
                 match std::fs::metadata(path) {
                     Ok(metadata) if metadata.is_file() => {
                         present = Some((asset_id.clone(), path.clone()));
@@ -357,6 +371,73 @@ mod tests {
                 .len(),
             3
         );
+    }
+
+    /// Opens one granted-folder path; every other one is unreachable.
+    struct OneDocument(std::path::PathBuf);
+    impl burrata_core::local_source::LocalSourceOpener for OneDocument {
+        fn open(&self, path: &str) -> std::io::Result<std::fs::File> {
+            if path == "saf://s7/song.flac" {
+                std::fs::File::open(&self.0)
+            } else {
+                Err(std::io::ErrorKind::NotFound.into())
+            }
+        }
+    }
+
+    #[test]
+    fn a_record_that_moved_after_its_check_is_not_removed() {
+        let directory = tempfile::tempdir().unwrap();
+        let store = Store::open_for_test(&directory.path().join("test.sqlite")).unwrap();
+        let asset = downloaded(&store, directory.path(), "moved");
+        std::fs::remove_file(&asset.path).unwrap();
+        assert!(store
+            .remove_checked_missing_track_file_record(
+                &asset.track.id,
+                &asset.id,
+                "burrata-missing://moved",
+            )
+            .is_err());
+        assert!(store.get_asset_by_id(&asset.id).unwrap().is_some());
+        store
+            .remove_checked_missing_track_file_record(&asset.track.id, &asset.id, &asset.path)
+            .unwrap();
+        assert!(store.get_asset_by_id(&asset.id).unwrap().is_none());
+    }
+
+    #[test]
+    fn a_granted_folder_download_is_not_cleaned_up_as_missing() {
+        let directory = tempfile::tempdir().unwrap();
+        let store = Store::open_for_test(&directory.path().join("test.sqlite")).unwrap();
+        store.ensure_downloads_collection().unwrap();
+        let asset = downloaded(&store, directory.path(), "song");
+        let other = downloaded(&store, directory.path(), "unreachable");
+        store
+            .replace_playlist_entries(
+                DOWNLOADS_COLLECTION_ID,
+                &[asset.track.clone(), other.track.clone()],
+            )
+            .unwrap();
+        for (id, path) in [
+            (&asset.id, "saf://s7/song.flac"),
+            (&other.id, "saf://s7/unreachable.flac"),
+        ] {
+            store
+                .lock_connection()
+                .unwrap()
+                .execute("UPDATE local_assets SET path=?1 WHERE id=?2", [path, id])
+                .unwrap();
+        }
+        burrata_core::local_source::set_opener(std::sync::Arc::new(OneDocument(
+            asset.path.clone().into(),
+        )));
+        let states = store
+            .check_downloads_page(&[asset.track.id.clone(), other.track.id.clone()])
+            .unwrap();
+        // The unreachable one is neither available nor known to be gone.
+        assert_eq!(states.len(), 1);
+        assert_eq!(states[0].local_availability, "available");
+        assert_eq!(store.remove_missing_downloads(None).unwrap(), 0);
     }
 
     #[test]

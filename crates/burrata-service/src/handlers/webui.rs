@@ -144,7 +144,7 @@ async fn session_save(ctx: &ServiceCtx, a: &Value) -> Result<Value, CommandError
     }
     let named = session.get("queueRef").is_some_and(Value::is_string);
     let mut saved = put_session(ctx, &device_id, &device_name, session).await?;
-    if named {
+    if named && saved["stale"] != true {
         saved["positionUpdates"] = json!(true);
     }
     Ok(saved)
@@ -160,6 +160,10 @@ async fn update_session(
 ) -> Result<Value, CommandError> {
     let _guard = ctx.mutations.lock().await;
     let mut sessions = load_index(ctx)?;
+    let mut update = update;
+    if !in_order(&sessions, device_id, &mut update) {
+        return Ok(json!({"deviceId": device_id, "stale": true}));
+    }
     let Some(at) = sessions.iter().position(|entry| {
         entry["deviceId"] == device_id && entry["session"]["queueRef"] == update["queueRef"]
     }) else {
@@ -180,15 +184,39 @@ async fn update_session(
     Ok(json!({"deviceId": device_id, "updatedAt": updated_at}))
 }
 
-/// Store `session` as the newest entry of `device_id`.
+/// A browser numbers its saves (`revision`), so one that arrives after a newer
+/// one (delayed, or sent as the page closed) is told apart: false for it. A save
+/// without a number is taken as before and keeps the stored one.
+fn in_order(sessions: &[Value], device_id: &str, session: &mut Value) -> bool {
+    let Some(stored) = sessions
+        .iter()
+        .find(|entry| entry["deviceId"] == device_id)
+        .and_then(|entry| entry["session"]["revision"].as_u64())
+    else {
+        return true;
+    };
+    match session["revision"].as_u64() {
+        Some(revision) => revision >= stored,
+        None => {
+            session["revision"] = json!(stored);
+            true
+        }
+    }
+}
+
+/// Store `session` as the newest entry of `device_id`, unless it is older than
+/// the one stored (`stale`).
 pub(super) async fn put_session(
     ctx: &ServiceCtx,
     device_id: &str,
     device_name: &str,
-    session: Value,
+    mut session: Value,
 ) -> Result<Value, CommandError> {
     let _guard = ctx.mutations.lock().await;
     let mut sessions = load_index(ctx)?;
+    if !in_order(&sessions, device_id, &mut session) {
+        return Ok(json!({"deviceId": device_id, "stale": true}));
+    }
     sessions.retain(|entry| entry.get("deviceId").and_then(Value::as_str) != Some(device_id));
     let updated_at = now_millis();
     sessions.insert(
@@ -1212,6 +1240,11 @@ pub(super) fn call<'a>(
                     )
                     .await?;
                     for result in &mut page.results {
+                        // The library's rows are stored already, and a guest's copy of one
+                        // is cut down: saving it would fail or overwrite the host's row.
+                        if result.source_id == "library" {
+                            continue;
+                        }
                         if let Some(track) = &result.track {
                             result.track = Some(crate::shared::catalog_result(&ctx.store, track)?);
                         }

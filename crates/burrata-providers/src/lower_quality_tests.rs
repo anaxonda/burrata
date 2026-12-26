@@ -31,6 +31,9 @@ fn a_lossy_online_source_is_refused_only_when_the_owner_asked_for_it() {
     let lossless = skip(StreamingQuality::LosslessMax);
     let error = refuse_lower_quality(&lossy, lossless).unwrap_err();
     assert!(error.contains("OPUS"), "{error}");
+    let wrapped = format!("audio decoder rejected input (x); ffmpeg fallback failed: {error}");
+    assert_eq!(find_lower_quality_refusal(&wrapped), Some(error.as_str()));
+    assert_eq!(find_lower_quality_refusal("Cancelled"), None);
     let allow = QualityTarget::resolve(
         StreamingQuality::LosslessMax,
         None,
@@ -40,6 +43,14 @@ fn a_lossy_online_source_is_refused_only_when_the_owner_asked_for_it() {
     );
     assert!(refuse_lower_quality(&lossy, allow).is_ok());
     assert!(refuse_lower_quality(&lossy, skip(StreamingQuality::High)).is_ok());
+    // What promises lossless is left to the decoder, which must then open lossless audio.
+    let promised = source(ONLINE, json!({"codec": "flac", "lossless": true}));
+    assert!(skips_lower_quality(&promised, lossless));
+    assert!(!skips_lower_quality(&promised, allow));
+    assert!(!skips_lower_quality(
+        &promised,
+        skip(StreamingQuality::High)
+    ));
     for quality in [json!({"codec": "flac"}), json!({}), json!({"codec": ""})] {
         assert!(refuse_lower_quality(&source(ONLINE, quality), lossless).is_ok());
     }
@@ -49,7 +60,8 @@ fn a_lossy_online_source_is_refused_only_when_the_owner_asked_for_it() {
 fn own_files_media_servers_and_radio_always_play() {
     let lossless = skip(StreamingQuality::LosslessMax);
     let mp3 = json!({"codec": "mp3"});
-    assert!(refuse_lower_quality(&source("/music/song.mp3", mp3.clone()), lossless).is_ok());
+    let file = source("/music/song.mp3", mp3.clone());
+    assert!(refuse_lower_quality(&file, lossless).is_ok());
     let mut server = source("http://192.0.2.4/stream", mp3);
     server.origin = ResolvedSourceOrigin::MediaServer;
     assert!(refuse_lower_quality(&server, lossless).is_ok());
@@ -61,4 +73,7 @@ fn own_files_media_servers_and_radio_always_play() {
         .unwrap(),
     );
     assert!(refuse_lower_quality(&radio, lossless).is_ok());
+    for own in [&file, &server, &radio] {
+        assert!(!skips_lower_quality(own, lossless));
+    }
 }

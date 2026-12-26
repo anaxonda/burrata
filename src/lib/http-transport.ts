@@ -172,11 +172,13 @@ export class HttpTransport implements Transport {
   async signStream(
     trackId: string,
     options: { probe?: boolean; format?: string } = {},
+    signal?: AbortSignal,
   ): Promise<{ url: string; downloadUrl: string; expiresInSeconds: number; info?: { transcoded: boolean; duration: number | null; mimeType: string | null }; probeError?: { status: number } }> {
     const response = await this.fetchImpl(`${this.base}/v1/stream/sign`, {
       method: "POST",
       credentials: "same-origin",
       headers: { "Content-Type": "application/json", [CSRF_HEADER]: "1" },
+      signal,
       body: JSON.stringify(options.probe ? { trackId, probe: true, ...(options.format ? { format: options.format } : {}) } : { trackId }),
     });
     if (response.status === 401) this.options.onUnauthorized?.();
@@ -207,8 +209,8 @@ export class HttpTransport implements Transport {
   }
 
   /** Call a registry tool directly (no UI command mapping). */
-  async callTool<T>(tool: string, args: Record<string, unknown> = {}, keepalive = false): Promise<T> {
-    return this.invoke<T>(tool, args, keepalive);
+  async callTool<T>(tool: string, args: Record<string, unknown> = {}, keepalive = false, signal?: AbortSignal): Promise<T> {
+    return this.invoke<T>(tool, args, keepalive, signal);
   }
 
   capabilities(): TransportCapabilities {
@@ -397,7 +399,7 @@ export class HttpTransport implements Transport {
     this.options.onVersion?.(check);
   }
 
-  private async invoke<T>(tool: string, args: Record<string, unknown>, keepalive = false): Promise<T> {
+  private async invoke<T>(tool: string, args: Record<string, unknown>, keepalive = false, signal?: AbortSignal): Promise<T> {
     if (!this.allows(tool)) {
       throw new WebCallError(
         "This device is not allowed to change that on the server. Make the change on the server itself.",
@@ -408,7 +410,7 @@ export class HttpTransport implements Transport {
       throw new WebCallError(notSharedMessage(tool), "TOKEN_SCOPE_DENIED", 403);
     }
     try {
-      return await (this.guest && !keepalive ? this.guestCall(() => this.send<T>(tool, args, {})) : this.send<T>(tool, args, {}, keepalive));
+      return await (this.guest && !keepalive ? this.guestCall(() => this.send<T>(tool, args, {}, false, signal)) : this.send<T>(tool, args, {}, keepalive, signal));
     } catch (failure) {
       const confirm = this.options.confirmDeletion;
       if (!confirm || !(failure instanceof WebCallError) || failure.code !== "CONFIRMATION_REQUIRED") throw failure;
@@ -442,12 +444,13 @@ export class HttpTransport implements Transport {
     }
   }
 
-  private async send<T>(tool: string, args: Record<string, unknown>, extra: Record<string, unknown>, keepalive = false): Promise<T> {
+  private async send<T>(tool: string, args: Record<string, unknown>, extra: Record<string, unknown>, keepalive = false, signal?: AbortSignal): Promise<T> {
     const response = await this.fetchImpl(`${this.base}/v1/call`, {
       method: "POST",
       credentials: "same-origin",
       headers: { "Content-Type": "application/json", [CSRF_HEADER]: "1", [CLIENT_HEADER]: clientHeaderValue() },
       keepalive,
+      signal,
       body: JSON.stringify({ name: tool, arguments: args, ...extra }),
     });
     if (response.status === 401) this.options.onUnauthorized?.();

@@ -932,6 +932,19 @@ async fn explicit_guest_stream_track(
         .ok_or(())
 }
 
+/// A plan made while lower quality was allowed is not reused once "Skip lower
+/// quality" applies: resolving again refuses lossy online sources and still
+/// plays the owner's files, media servers and radio.
+fn plan_key(
+    public_only: bool,
+    id: &str,
+    target: burrata_core::audio_quality::QualityTarget,
+) -> String {
+    let skip = target.fallback == burrata_core::audio_quality::QualityFallback::Skip
+        && target.wants_lossless();
+    format!("{public_only}:{id}{}", if skip { ":lossless" } else { "" })
+}
+
 async fn plan_for(
     service: &Arc<DaemonService>,
     id: &str,
@@ -945,7 +958,11 @@ async fn plan_for(
     }
     // Never satisfy an online guest request from an owner plan (which can
     // point to a saved file or an authenticated media server).
-    let key = format!("{public_only}:{id}");
+    let key = plan_key(
+        public_only,
+        id,
+        burrata_core::audio_quality::current_target(),
+    );
     if let Some(hit) = service.stream.cached_plan(&key).filter(|(cached, _)| {
         entitled_track.as_ref().is_none_or(|track| {
             (!public_only || cached == track)
@@ -1675,6 +1692,13 @@ async fn serve_authorized(
         Ok(planned) => planned,
         Err(PlanError(response)) => return response,
     };
+    // A guest's copy is not named or tagged with an address the host imported.
+    let mut track = track;
+    if caller.device.as_ref().is_some_and(Device::is_guest) {
+        if let Some(host) = burrata_service::tracks::bare_url_host(&track.title) {
+            track.title = host;
+        }
+    }
     if let Some(device) = &caller.device {
         service.remote_audit.record(
             device,
@@ -1778,6 +1802,11 @@ async fn serve_authorized(
                 &headers,
                 head_only,
                 meta,
+                caller
+                    .device
+                    .as_ref()
+                    .filter(|d| d.is_guest())
+                    .map(|d| d.id.clone()),
             ))
             .await;
             if head_only && response.status().is_success() {
@@ -2104,6 +2133,7 @@ async fn serve_converted(
     headers: &HeaderMap,
     head_only: bool,
     meta: Meta,
+    guest: Option<String>,
 ) -> Response<Body> {
     let cache = &service.stream.converted;
     let key = converted::key(id, public_only, plan, meta.start).await;
@@ -2122,7 +2152,7 @@ async fn serve_converted(
             }
         }
     } else {
-        match cache.get(service, key, plan, meta.start).await {
+        match cache.get(service, key, plan, meta.start, guest).await {
             Ok(file) => file,
             Err(failure) => return conversion_failure(failure),
         }
@@ -3235,6 +3265,24 @@ impl burrata_service::SourceSliceHost for SliceHost {
                 .ok_or("The audio source is not available")?;
             capture_slice(&service, track_id, start, seconds, output).await
         })
+    }
+}
+
+#[cfg(test)]
+mod plan_key_tests {
+    use super::*;
+    use burrata_core::audio_quality::{HiResCap, QualityFallback, QualityTarget, StreamingQuality};
+
+    #[test]
+    fn skipping_lower_quality_does_not_reuse_a_plan_made_without_it() {
+        let key = |quality, fallback| {
+            let target = QualityTarget::resolve(quality, None, false, fallback, HiResCap::None);
+            plan_key(false, "t", target)
+        };
+        let allowed = key(StreamingQuality::Best, QualityFallback::AllowLower);
+        assert_ne!(allowed, key(StreamingQuality::Best, QualityFallback::Skip));
+        // Without a lossless target nothing is skipped.
+        assert_eq!(allowed, key(StreamingQuality::High, QualityFallback::Skip));
     }
 }
 

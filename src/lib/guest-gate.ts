@@ -84,12 +84,20 @@ function mayCall(tool: string, args: Record<string, unknown>, perms: GuestSwitch
 
   if (listed("BASELINE") || listed("OPEN_TOOLS")) return true;
   if (tool === "get_stream_beats") return perms.beats === true;
-  if (tool === "browse_jellyfin" || tool === "get_jellyfin_track_artwork") return Boolean(perms.libraryAccess);
-  if (tool === "browse_subsonic" || tool === "get_subsonic_track_artwork") return Boolean(perms.libraryAccess);
+  if (tool === "browse_jellyfin") return access.jellyfin === true && Boolean(perms.libraryAccess);
+  if (tool === "browse_subsonic") return access.subsonic === true && Boolean(perms.libraryAccess);
+  // A cover also follows a song shared through saved music or a playlist; the server checks the exact song.
+  if (tool === "get_jellyfin_track_artwork" || tool === "get_subsonic_track_artwork") {
+    const server = tool === "get_jellyfin_track_artwork" ? access.jellyfin : access.subsonic;
+    return Boolean(perms.libraryAccess) && (server === true || sharesSaved || playlists.mode === "all" || (playlists.mode === "selected" && Boolean(playlists.playlists?.length)));
+  }
   if (tool === "party_start") return Boolean(perms.canStartParty);
   // One public YouTube playlist needs only Search online; the server then reads it with no account.
   if (tool === "get_remote_playlist" && args.provider === "youtube" && perms.searchOnline) return true;
-  if (listed("ACCOUNT_PLAYLIST_TOOLS")) return args.provider === "spotify" ? spotify !== "off" : args.provider === "youtube" && (perms.youtube ?? "off") !== "off";
+  // Spotify search needs the search grant; lists and contents need the playlists one.
+  if (listed("ACCOUNT_PLAYLIST_TOOLS")) return args.provider === "spotify"
+    ? spotify === "playlists" || (spotifySearch && tool === "search_remote_playlists")
+    : args.provider === "youtube" && (perms.youtube ?? "off") !== "off";
   if (tool === "catalog_artist_suggestions") return args.provider === "spotify" ? spotify !== "off" : args.provider === "musicbrainz" && perms.searchOnline;
   if (LIBRARY_READ_TOOLS.includes(tool)) {
     if (!SHARED_LIBRARY_TOOLS.includes(tool)) return false;

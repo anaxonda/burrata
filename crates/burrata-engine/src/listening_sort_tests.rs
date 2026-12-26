@@ -181,7 +181,16 @@ fn summary_follows_sync_delete_clear_and_older_histories() {
         )
         .unwrap();
     assert_eq!(stats(&history), [("catalog:d".into(), 2, "07".into())]);
+    // An older build's deletion carries no mark: the play is kept.
     history.sync_apply("synced", true, &Value::Null).unwrap();
+    assert_eq!(stats(&history), [("catalog:d".into(), 2, "07".into())]);
+    history
+        .sync_apply(
+            "synced",
+            true,
+            &burrata_store::storage::device_sync::explicit_deletion(),
+        )
+        .unwrap();
     assert_eq!(stats(&history), [("catalog:d".into(), 1, "01".into())]);
     history.clear().unwrap();
     assert!(stats(&history).is_empty());
@@ -421,6 +430,32 @@ fn open_summarizes_one_batch_and_an_interrupted_backfill_stays_exact() {
     assert_eq!(
         stats(&history),
         [("catalog:d".into(), total as i64 - 1, "20".into())]
+    );
+}
+
+#[test]
+fn two_backfill_handles_never_count_a_batch_twice() {
+    let tracks = library();
+    let (dir, _store, history) = profile(&tracks);
+    let total = 2 * TRACK_STATS_BATCH + 10;
+    legacy_history(&history, &tracks[0], total);
+    let path = dir.path().join("history.sqlite");
+    let first = PlaybackHistory::open(&path).unwrap();
+    let second = PlaybackHistory::open(&path).unwrap();
+    second
+        .lock_connection()
+        .unwrap()
+        .busy_timeout(std::time::Duration::ZERO)
+        .unwrap();
+    // Opening each handle summarized a batch; the second worker runs while the first
+    // holds its cursor and finds the database locked.
+    BACKFILL_CURSOR_READ.set(Some(Box::new(move || {
+        assert!(second.backfill_stats_step(TRACK_STATS_BATCH).is_err());
+    })));
+    while !first.backfill_stats_step(TRACK_STATS_BATCH).unwrap() {}
+    assert_eq!(
+        stats(&first),
+        [("catalog:d".into(), total as i64, "02".into())]
     );
 }
 

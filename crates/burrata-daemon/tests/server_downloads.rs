@@ -2851,9 +2851,10 @@ async fn a_guests_server_download_is_limited_to_shared_songs_and_two_at_a_time()
     let plan = ask(json!({"kind":"track","trackId":tracks[0].id,"dryRun":true})).await;
     assert_eq!(plan.unwrap(), json!({"dryRun": true}));
 
+    let mut listed = Vec::new();
     for track in &tracks[..2] {
         let started = ask(one(&track.id)).await.unwrap();
-        assert!(started["operationId"].is_string(), "{started}");
+        listed.push(op_id(&started));
         let extra: Vec<&String> = started
             .as_object()
             .unwrap()
@@ -2867,5 +2868,25 @@ async fn a_guests_server_download_is_limited_to_shared_songs_and_two_at_a_time()
     h.full("download_on_server", one(&tracks[2].id))
         .await
         .unwrap();
+
+    // Cancelled downloads free the guest to start again; ones waiting for a source do not.
+    let mut settings = h.store().settings().unwrap();
+    settings.soulseek_wait_for_source = true;
+    h.store().save_settings(&settings).unwrap();
+    let missing = [
+        h.save_track(8, "Absent Melody"),
+        h.save_track(9, "Unheard Refrain"),
+    ];
+    for id in &listed {
+        h.full("cancel_download_operation", json!({"operationId": id}))
+            .await
+            .unwrap();
+        h.wait_operation(id, &["cancelled"]).await;
+    }
+    for track in &missing {
+        let started = ask(one(&track.id)).await.unwrap();
+        h.wait_operation(&op_id(&started), &["partial"]).await;
+    }
+    assert_eq!(ask(one(&tracks[2].id)).await.unwrap_err(), "BUSY");
     h.finish().await;
 }

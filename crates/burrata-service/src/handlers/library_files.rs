@@ -259,18 +259,16 @@ fn require_root(browser: &DirectoryBrowser, id: &str) -> Result<(), CommandError
     }
 }
 
-/// Look up a track's file record (read only) for the previews of the
-/// missing-file tools.
+/// Look up a file record the track owns, for the tools that remove or repoint
+/// files. A file only matched for playback belongs to another recording.
 fn file_record(
     ctx: &ServiceCtx,
     track_id: &str,
     asset_id: &str,
 ) -> Result<burrata_core::models::LocalAsset, CommandError> {
     ctx.store
-        .list_track_files(track_id)
+        .owned_track_file(track_id, asset_id)
         .map_err(CommandError::failed)?
-        .into_iter()
-        .find(|asset| asset.id == asset_id)
         .ok_or_else(|| {
             CommandError::new(
                 ErrorCode::NotFound,
@@ -331,6 +329,98 @@ fn deletable_locator(
     )
 }
 
+/// Size, modification time and (where there is one) inode of what a delete
+/// would remove.
+fn file_identity(metadata: &std::fs::Metadata) -> Value {
+    let modified = metadata
+        .modified()
+        .ok()
+        .and_then(|at| at.duration_since(std::time::UNIX_EPOCH).ok())
+        .map(|since| since.as_nanos().to_string());
+    #[cfg(unix)]
+    let inode = {
+        use std::os::unix::fs::MetadataExt;
+        Some((metadata.dev(), metadata.ino()))
+    };
+    #[cfg(not(unix))]
+    let inode: Option<(u64, u64)> = None;
+    json!([metadata.len(), modified, inode])
+}
+
+fn unchecked(reason: impl std::fmt::Display) -> String {
+    format!("Burrata cannot check the file it would delete, so nothing was deleted: {reason}")
+}
+
+/// The identity of a file, `None` when it is not there.
+fn probe_file(path: &str) -> Result<Option<Value>, String> {
+    match std::fs::symlink_metadata(path) {
+        Ok(metadata) => Ok(Some(file_identity(&metadata))),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(error) => Err(unchecked(error)),
+    }
+}
+
+/// The identity of a document, `None` when its provider says it is not found.
+/// Such a document is then left out of the delete.
+fn probe_document(locator: &str) -> Result<Option<Value>, String> {
+    let host = crate::saf_library::host().ok_or_else(|| unchecked("no folder access"))?;
+    match host.open(locator) {
+        Ok(file) => {
+            let metadata = file.metadata().map_err(unchecked)?;
+            if !metadata.is_file() {
+                return Err(unchecked("its provider gives no file"));
+            }
+            Ok(Some(file_identity(&metadata)))
+        }
+        Err(reason) if reason.starts_with("FileNotFoundException") => Ok(None),
+        Err(reason) => Err(unchecked(reason)),
+    }
+}
+
+/// What a delete preview vouches for, and which of its files are already gone.
+struct Previewed {
+    binding: String,
+    file_gone: bool,
+    document_gone: bool,
+}
+
+/// The record, where it is and which files are there now: the library file and
+/// the document (an imported one, or an exported copy of the library file).
+async fn delete_preview(
+    track_id: &str,
+    asset: &burrata_core::models::LocalAsset,
+    locator: Option<&burrata_store::storage::locators::AssetLocator>,
+) -> Result<Previewed, CommandError> {
+    let path = asset.path.clone();
+    let document = locator
+        .filter(|l| l.kind == "saf")
+        .map(|l| l.locator.clone());
+    let (file, document) = blocking(move || {
+        // A granted folder's `saf://` path is the document itself.
+        let file = if document.is_some() && burrata_core::local_source::is_saf(Path::new(&path)) {
+            None
+        } else {
+            Some(probe_file(&path)?)
+        };
+        Ok((file, document.as_deref().map(probe_document).transpose()?))
+    })
+    .await?;
+    Ok(Previewed {
+        file_gone: matches!(file, Some(None)),
+        document_gone: matches!(document, Some(None)),
+        binding: json!([
+            track_id,
+            asset.id,
+            asset.path,
+            asset.hash,
+            locator.map(|l| (&l.kind, &l.locator)),
+            file,
+            document,
+        ])
+        .to_string(),
+    })
+}
+
 fn path_arg(a: &Value, key: &str) -> Result<String, CommandError> {
     let value = str_arg(a, key, 4096)?;
     if value.trim().is_empty() {
@@ -384,9 +474,7 @@ pub(super) fn call<'a>(
                         library_files::validate_relocated_audio_file(Path::new(&path))?;
                     if dry {
                         let asset = store
-                            .list_track_files(&t)?
-                            .into_iter()
-                            .find(|asset| asset.id == s)
+                            .owned_track_file(&t, &s)?
                             .ok_or("This file record no longer belongs to the track")?;
                         if std::fs::metadata(&asset.path).is_ok() {
                             return Err("The original path is present again. Refresh Track Info."
@@ -420,23 +508,29 @@ pub(super) fn call<'a>(
                         json!({"trackId": track_id, "assetId": asset_id, "fileMissing": true}),
                     ));
                 }
-                let asset = file_record(ctx, &track_id, &asset_id)?;
                 let _guard = ctx.mutations.lock().await;
+                // Read under the lock: a folder scan may just have reconnected it.
+                let asset = file_record(ctx, &track_id, &asset_id)?;
+                let locator = ctx
+                    .store
+                    .get_asset_locator(&asset_id)
+                    .map_err(CommandError::failed)?;
                 let store = ctx.store.clone();
                 let (t, s) = (track_id.clone(), asset_id.clone());
                 blocking(move || {
                     // The store checks the filesystem, which never sees a
                     // granted-folder file: ask the host before forgetting one.
                     let path = std::path::Path::new(&asset.path);
-                    if burrata_core::local_source::is_saf(path)
-                        && burrata_core::local_source::is_file(path)
+                    if document_is_present(&asset, locator.as_ref())
+                        || (burrata_core::local_source::is_saf(path)
+                            && burrata_core::local_source::is_file(path))
                     {
                         return Err(
                             "The original path is present again. Refresh Track Info.".to_owned()
                         );
                     }
                     store
-                        .remove_missing_track_file_record(&t, &s)
+                        .remove_checked_missing_track_file_record(&t, &s, &asset.path)
                         .map_err(|e| e.to_string())
                 })
                 .await?;
@@ -476,6 +570,7 @@ pub(super) fn call<'a>(
                     .map_err(CommandError::failed)?;
                 let locator = deletable_locator(&asset, locator)?;
                 if dry_run_requested(&a)? {
+                    let previewed = delete_preview(&track_id, &asset, locator.as_ref()).await?;
                     return Ok(planned_change(
                         "delete_track_file",
                         json!({
@@ -484,11 +579,10 @@ pub(super) fn call<'a>(
                             "deletesFile": true,
                             "storage": locator.as_ref().map(|l| l.kind.clone()).unwrap_or_else(|| "filesystem".into()),
                             "label": locator.as_ref().map(|l| l.label.clone()),
-                            "confirmationToken": super::destructive::issue("delete_track_file"),
+                            "confirmationToken": super::destructive::issue_for("delete_track_file", &previewed.binding),
                         }),
                     ));
                 }
-                super::destructive::consume("delete_track_file", &a)?;
                 let _guard = ctx.mutations.lock().await;
                 // Read again now that nothing else can move the file.
                 let asset = file_record(ctx, &track_id, &asset_id)?;
@@ -498,6 +592,10 @@ pub(super) fn call<'a>(
                         .get_asset_locator(&asset_id)
                         .map_err(CommandError::failed)?,
                 )?;
+                let previewed = delete_preview(&track_id, &asset, locator.as_ref()).await?;
+                super::destructive::consume_for("delete_track_file", &previewed.binding, &a)?;
+                // A file that was not there to be checked is not deleted.
+                let (file_gone, document_gone) = (previewed.file_gone, previewed.document_gone);
                 let store = ctx.store.clone();
                 let (t, s2, path) = (track_id.clone(), asset_id.clone(), asset.path.clone());
                 blocking(move || -> Result<(), String> {
@@ -507,7 +605,9 @@ pub(super) fn call<'a>(
                         // A document of a granted folder is deleted through the host, which refuses anything outside.
                         let host = crate::saf_library::host()
                             .ok_or("This device has no granted folders")?;
-                        host.delete(&l.locator)?;
+                        if !document_gone {
+                            host.delete(&l.locator)?;
+                        }
                         burrata_core::local_source::set_saf_missing(&path, true);
                         store.remove_missing_track_file_record(&t, &s2)?;
                         store.delete_asset_locator(&s2)?;
@@ -515,9 +615,11 @@ pub(super) fn call<'a>(
                     }
                     match (&locator, crate::storage_export::host_exporter()) {
                         (Some(l), Some(exporter)) if exporter.handles(&l.kind) => {
-                            exporter.delete(&l.kind, &path, &l.locator)?;
+                            if !(l.kind == "saf" && document_gone) {
+                                exporter.delete(&l.kind, &path, &l.locator)?;
+                            }
                             // A copy in the user's folder leaves the library file in place: remove it too.
-                            if l.kind != "mediastore" {
+                            if l.kind != "mediastore" && !file_gone {
                                 match std::fs::remove_file(&path) {
                                     Ok(()) => {}
                                     Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}

@@ -5,6 +5,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 // @ts-expect-error Svelte internal client runtime has no public declarations
 vi.mock("svelte", async () => await import("../node_modules/svelte/src/index-client.js"));
 import BeatViews from "./BeatViews.svelte";
+import { BeatHandover } from "./lib/beat-handover";
 
 class RO { observe() {} disconnect() {} unobserve() {} }
 (globalThis as any).ResizeObserver = RO;
@@ -55,6 +56,17 @@ describe("BeatViews", () => {
     expect(t.querySelectorAll(".bv-dot-beat").length).toBe(4);
     expect(t.querySelector(".bv-glow")).not.toBeNull();
     expect(raf!.mock.calls.length).toBeGreaterThanOrEqual(1); // the loop is running
+  });
+  it("does not carry the beat of one playing over to the next playing of the same song", async () => {
+    const at = vi.spyOn(BeatHandover.prototype, "at"), owners = new Set<string>();
+    for (const playbackIdentity of ["entry-1", "entry-2", "entry-2"]) {
+      await render({ playing: true, pulse: "strong", ring: "strong", playbackIdentity });
+      (raf!.mock.calls[raf!.mock.calls.length - 1]![0] as FrameRequestCallback)(100);
+      destroy?.(); raf!.mockRestore();
+    }
+    for (const [, owner] of at.mock.calls) owners.add(owner);
+    at.mockRestore();
+    expect(owners.size).toBe(2);
   });
   it("no beat information at all draws nothing", async () => {
     const t = await render({ track: { ...track, provenance: {} }, playing: true, ring: "strong", live: null });

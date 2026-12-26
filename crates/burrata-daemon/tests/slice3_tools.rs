@@ -111,6 +111,12 @@ impl Harness {
 
     /// Register a downloaded file at `path` (written with `content`).
     fn asset(&self, name: &str, path: &Path, content: &[u8]) -> LocalAsset {
+        let asset = self.unsaved_asset(name, path, content);
+        self.store().save_asset(&asset).unwrap();
+        asset
+    }
+
+    fn unsaved_asset(&self, name: &str, path: &Path, content: &[u8]) -> LocalAsset {
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
         std::fs::write(path, content).unwrap();
         let track = Track {
@@ -122,15 +128,13 @@ impl Harness {
             provenance: json!({"publicationJobId":name}),
             ..Track::default()
         };
-        let asset: LocalAsset = serde_json::from_value(json!({
+        serde_json::from_value(json!({
             "id":name, "recordingId":track.id, "path":path,
             "hash":burrata_core::file_identity::hash_file(path).unwrap(),
             "sourceCodec":"flac", "finalCodec":"flac", "processing":"fixture", "track":track,
             "sizeBytes":content.len(),
         }))
-        .unwrap();
-        self.store().save_asset(&asset).unwrap();
-        asset
+        .unwrap()
     }
 }
 
@@ -557,10 +561,11 @@ async fn a_granted_document_is_deleted_only_by_the_record_that_still_names_it() 
         dir: documents.path().to_path_buf(),
     }));
     let h = Harness::start().await;
-    let register = |name: &str| {
+    // `elsewhere`: the record names another file than the document its locator still leads to.
+    let register = |name: &str, elsewhere: Option<&str>| {
         let document = documents.path().join(name);
-        let mut asset = h.asset(name, &document, name.as_bytes());
-        asset.path = format!("saf://f1/{name}");
+        let mut asset = h.unsaved_asset(name, &document, name.as_bytes());
+        asset.path = elsewhere.map_or_else(|| format!("saf://f1/{name}"), str::to_owned);
         asset.track.local_path = Some(asset.path.clone());
         asset.processing = "existing-local-file".into();
         h.store().save_asset(&asset).unwrap();
@@ -572,7 +577,7 @@ async fn a_granted_document_is_deleted_only_by_the_record_that_still_names_it() 
                 label: format!("Music/{name}"),
             })
             .unwrap();
-        (asset, document)
+        document
     };
     let locate = |name: &str, path: &Path| json!({"trackId":format!("catalog:{name}"),"assetId":name,"path":path});
     let delete = |name: &str| json!({"trackId":format!("catalog:{name}"),"assetId":name});
@@ -584,7 +589,7 @@ async fn a_granted_document_is_deleted_only_by_the_record_that_still_names_it() 
     }
 
     // The document still opens: there is nothing to locate.
-    let (_, document) = register("one.flac");
+    let document = register("one.flac", None);
     let copy = h.dir.path().join("copy.flac");
     std::fs::write(&copy, b"one.flac").unwrap();
     assert!(h
@@ -609,31 +614,100 @@ async fn a_granted_document_is_deleted_only_by_the_record_that_still_names_it() 
     assert!(!copy.exists());
 
     // A record relinked by an older version still carries the document's locator.
-    let (mut asset, document) = register("two.flac");
     let copy = h.dir.path().join("two-copy.flac");
     std::fs::write(&copy, b"two.flac").unwrap();
-    asset.path = std::fs::canonicalize(&copy)
-        .unwrap()
-        .to_string_lossy()
-        .into_owned();
-    asset.track.local_path = Some(asset.path.clone());
-    h.store().save_asset(&asset).unwrap();
+    let path = std::fs::canonicalize(&copy).unwrap();
+    let document = register("two.flac", path.to_str());
     assert!(h.store().get_asset_locator("two.flac").unwrap().is_some());
     confirm(&h, delete("two.flac")).await.unwrap();
     assert!(document.exists());
     assert!(!copy.exists());
 
     // A record whose path a restore lost does not name a document either.
-    let (mut asset, document) = register("three.flac");
-    asset.path = "burrata-missing://three.flac".into();
-    asset.track.local_path = None;
-    h.store().save_asset(&asset).unwrap();
+    let document = register("three.flac", Some("burrata-missing://three.flac"));
     assert!(confirm(&h, delete("three.flac")).await.is_err());
     assert!(document.exists());
 
     // An intact record still deletes its document.
-    let (_, document) = register("four.flac");
+    let document = register("four.flac", None);
     confirm(&h, delete("four.flac")).await.unwrap();
     assert!(!document.exists());
+    h.daemon.shutdown().await;
+}
+
+/// A track with no file of its own lists a matching one for playback. That file
+/// stays the other recording's: nothing destructive may act on it.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_matched_playback_file_is_never_deleted_through_the_other_track() {
+    let h = Harness::start().await;
+    let wanted = Track {
+        id: "spotify:1234567890123456789012".into(),
+        provider: "spotify".into(),
+        provider_id: "1234567890123456789012".into(),
+        source_url: "https://open.spotify.com/track/1234567890123456789012".into(),
+        title: "Baba".into(),
+        artist: "Fixture Artist".into(),
+        duration_seconds: Some(294.2),
+        ..Track::default()
+    };
+    h.store().save_track(&wanted).unwrap();
+    let path = h.dir.path().join("music/baba.flac");
+    let mut owned = h.asset("Baba", &path, b"matched-audio");
+    owned.duration_seconds = Some(294.2);
+    owned.track.duration_seconds = Some(294.2);
+    h.store().save_asset(&owned).unwrap();
+    let listed = h.store().list_track_files(&wanted.id).unwrap();
+    assert!(listed.iter().any(|file| file.id == "Baba"), "not matched");
+
+    let args = json!({"trackId":wanted.id,"assetId":"Baba"});
+    for tool in ["delete_track_file", "remove_missing_track_file_record"] {
+        assert_eq!(
+            h.dry(tool, args.clone()).await.unwrap_err(),
+            "NOT_FOUND",
+            "{tool}"
+        );
+    }
+    assert!(path.exists());
+    assert!(h
+        .store()
+        .owned_track_file(&owned.recording_id, "Baba")
+        .unwrap()
+        .is_some());
+    h.daemon.shutdown().await;
+}
+
+/// A delete confirmation is for the file its preview showed, and no other.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_delete_confirmation_covers_only_the_previewed_file() {
+    let h = Harness::start().await;
+    let music = h.dir.path().join("music");
+    let (one_path, two_path) = (music.join("one.flac"), music.join("two.flac"));
+    let one = h.asset("one", &one_path, b"one-audio");
+    let two = h.asset("two", &two_path, b"two-audio");
+    let del = |asset: &LocalAsset| json!({"trackId":asset.recording_id,"assetId":asset.id});
+    let token = |dry: Value| dry["planned"]["confirmationToken"].clone();
+
+    let mut other = del(&two);
+    other["confirmationToken"] = token(h.dry("delete_track_file", del(&one)).await.unwrap());
+    assert!(h.full("delete_track_file", other).await.is_err());
+
+    // The record is pointed at another file between preview and execution.
+    let mut relinked = del(&one);
+    relinked["confirmationToken"] = token(h.dry("delete_track_file", del(&one)).await.unwrap());
+    let copy = music.join("copy.flac");
+    std::fs::write(&copy, b"one-audio").unwrap();
+    let mut moved = one.clone();
+    moved.path = copy.to_string_lossy().into_owned();
+    moved.track.local_path = Some(moved.path.clone());
+    h.store().save_asset(&moved).unwrap();
+    assert!(h.full("delete_track_file", relinked).await.is_err());
+
+    // The same path holds another file.
+    let mut replaced = del(&two);
+    replaced["confirmationToken"] = token(h.dry("delete_track_file", del(&two)).await.unwrap());
+    std::fs::write(&two_path, b"something else entirely").unwrap();
+    assert!(h.full("delete_track_file", replaced).await.is_err());
+
+    assert!(one_path.exists() && two_path.exists() && copy.exists());
     h.daemon.shutdown().await;
 }

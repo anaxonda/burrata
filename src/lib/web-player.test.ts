@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { browserDeviceId, browserDeviceName, installWebPlayer } from "./web-player";
+import { browserDeviceId, browserDeviceName, installWebPlayer, nextSessionRevision, SAVE_TIMEOUT_MS } from "./web-player";
 
 class MemoryStorage {
   map = new Map<string, string>();
@@ -217,4 +217,137 @@ describe("saving the queue for resume", () => {
     expect(run.queues).toBe(4);
     run.player.disconnect();
   });
+
+  /** The server above, but each request arrives when the test delivers it. */
+  async function held() {
+    vi.stubGlobal("Audio", FakeAudio);
+    vi.useFakeTimers();
+    const http = fakeHttp();
+    const server = { ref: undefined as unknown, queue: [] as { id: string }[] };
+    const inFlight: (() => void)[] = [];
+    http.callTool.mockImplementation((tool: string, args: Record<string, unknown>) => {
+      if (tool !== "session_save") return Promise.resolve(null as never);
+      const session = args.session as { queue?: { id: string }[]; queueRef?: unknown };
+      return new Promise<never>((answer) => inFlight.push(() => {
+        if (session.queue) { server.ref = session.queueRef; server.queue = session.queue; answer({ positionUpdates: true } as never); }
+        else answer((session.queueRef === server.ref ? {} : { needQueue: true }) as never);
+      }));
+    });
+    const player = await installWebPlayer(http as never, { guest: false, storage: new MemoryStorage() as never });
+    const adopt = async (id: string) => {
+      await player.backend.adopt({ queue: [{ ...track, id }] as never, index: 0, position: 0, repeat: "off", shuffle: false, volume: 1 }, false);
+      await vi.advanceTimersByTimeAsync(2000);
+    };
+    const deliver = async (at: number) => { inFlight.splice(at, 1)[0](); await vi.advanceTimersByTimeAsync(0); };
+    return { player, server, inFlight, adopt, deliver };
+  }
+
+  it("never lets a late needQueue answer put an older queue over a newer one", async () => {
+    const run = await held();
+    await run.adopt("a");
+    await run.deliver(0);
+    await run.player.backend.command({ action: "seek", position: 5 });
+    await vi.advanceTimersByTimeAsync(2000);
+    // The position save for A is delayed; B replaces the queue meanwhile.
+    await run.adopt("b");
+    expect(run.inFlight).toHaveLength(1);
+    // Something else replaced the stored session, so the delayed save is answered needQueue.
+    run.server.ref = "other";
+    while (run.inFlight.length) await run.deliver(run.inFlight.length - 1);
+    expect(run.server.queue.map((t) => t.id)).toEqual(["b"]);
+    run.player.disconnect();
+  });
+
+  it("is not held back for good by a save that gets no answer", async () => {
+    const run = await held();
+    await run.adopt("a");
+    await run.adopt("b");
+    expect(run.inFlight).toHaveLength(1);
+    await vi.advanceTimersByTimeAsync(SAVE_TIMEOUT_MS);
+    expect(run.inFlight).toHaveLength(2);
+    await run.deliver(1);
+    expect(run.server.queue.map((t) => t.id)).toEqual(["b"]);
+    run.player.disconnect();
+  });
+
+  it("sends the waiting session at once when the page closes", async () => {
+    const run = await held();
+    await run.adopt("a");
+    await run.adopt("b");
+    window.dispatchEvent(new Event("pagehide"));
+    // The save in flight, the offer withdrawal and B itself.
+    expect(run.inFlight).toHaveLength(3);
+    while (run.inFlight.length) await run.deliver(0);
+    expect(run.server.queue.map((t) => t.id)).toEqual(["b"]);
+    run.player.disconnect();
+  });
 });
+
+describe("save order", () => {
+  /** A daemon that keeps the newest numbered save, processing requests when the test delivers them. */
+  async function ordered(storage = new MemoryStorage()) {
+    vi.stubGlobal("Audio", FakeAudio);
+    vi.useFakeTimers();
+    const http = fakeHttp();
+    const server = { revision: 0, ref: undefined as unknown, queue: [] as { id: string }[], position: 0, offerClosed: false };
+    const inFlight: (() => void)[] = [];
+    const signals: AbortSignal[] = [];
+    http.callTool.mockImplementation(((tool: string, args: Record<string, unknown>, _keepalive?: boolean, signal?: AbortSignal) => {
+      const session = args.session as { withdrawOfferId?: string; queue?: { id: string }[]; queueRef?: unknown; revision: number; position: number; offerClosed: boolean };
+      if (tool !== "session_save" || session.withdrawOfferId) return Promise.resolve(null);
+      if (signal) signals.push(signal);
+      return new Promise((answer) => inFlight.push(() => {
+        if (session.revision < server.revision) return answer({ stale: true });
+        if (!session.queue && session.queueRef !== server.ref) return answer({ needQueue: true });
+        Object.assign(server, { revision: session.revision, ref: session.queueRef, position: session.position, offerClosed: session.offerClosed }, session.queue ? { queue: session.queue } : {});
+        answer(session.queue ? { positionUpdates: true } : {});
+      }));
+    }) as never);
+    const player = await installWebPlayer(http as never, { guest: false, storage: storage as never });
+    const adopt = async (id: string, position = 0) => {
+      await player.backend.adopt({ queue: [{ ...track, id }] as never, index: 0, position, repeat: "off", shuffle: false, volume: 1 }, false);
+      await vi.advanceTimersByTimeAsync(2000);
+    };
+    const deliver = async (at: number) => { inFlight.splice(at, 1)[0](); await vi.advanceTimersByTimeAsync(0); };
+    const ids = () => server.queue.map((t) => t.id);
+    return { player, server, inFlight, signals, adopt, deliver, ids };
+  }
+
+  it("keeps the newer queue when a timed-out save reaches the server last, and aborts that request", async () => {
+    const run = await ordered();
+    await run.adopt("a");
+    await vi.advanceTimersByTimeAsync(SAVE_TIMEOUT_MS);
+    expect(run.signals[0].aborted).toBe(true);
+    await run.adopt("b", 7);
+    await run.deliver(1);
+    await run.deliver(0);
+    expect(run.ids()).toEqual(["b"]);
+    expect(run.server.position).toBe(7);
+    // The refused save does not loop.
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(run.inFlight).toHaveLength(0);
+    run.player.disconnect();
+  });
+
+  it("keeps the closing page's save over the one still on the network", async () => {
+    const run = await ordered();
+    await run.adopt("a");
+    await run.adopt("b");
+    window.dispatchEvent(new Event("pagehide"));
+    await run.deliver(1);
+    await run.deliver(0);
+    expect(run.ids()).toEqual(["b"]);
+    expect(run.server.offerClosed).toBe(true);
+    run.player.disconnect();
+  });
+
+  it("numbers saves upward across a reload, even with the clock set back", () => {
+    const storage = new MemoryStorage();
+    vi.useFakeTimers({ now: 5_000_000 });
+    const first = nextSessionRevision(storage);
+    vi.setSystemTime(1_000);
+    expect(nextSessionRevision(storage)).toBeGreaterThan(first);
+    expect(Number(storage.getItem("burrata.web.sessionRevision.v1"))).toBeGreaterThan(first);
+  });
+});
+

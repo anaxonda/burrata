@@ -35,6 +35,9 @@ struct State {
     song_from: f64,
     now: f64,
     due: f64,
+    /// When the last analysis started, and until when it has used up its share of the time.
+    began: f64,
+    rest_until: f64,
     running: bool,
     held: Option<Held>,
     /// The held pulse belongs to the song before this one.
@@ -56,10 +59,10 @@ struct Held {
     heard: f64,
 }
 
-/// Between two analyses: at most a third of the time goes into them. A device that needs longer for one than the pulse
-/// could bridge gets a rest, and the light method.
+/// From the start of an analysis to the next, whatever its length and song: at most a third of the time goes into them.
+/// None: the pulse could not bridge that. The device gets a long rest, and the light method.
 fn rest(took: f64) -> Option<f64> {
-    let wait = EVERY.max(3. * took);
+    let wait = 3. * took;
     (wait <= HOLD).then_some(wait)
 }
 const TOO_SLOW_REST: f64 = 120.;
@@ -78,6 +81,7 @@ impl State {
         now: f64,
         have: f64,
         light: Option<&LiveBpmEstimate>,
+        may_analyse: bool,
     ) -> Option<usize> {
         if self.owner != *owner {
             *self = Self {
@@ -85,6 +89,9 @@ impl State {
                 song: self.song + 1,
                 song_from: now - have,
                 running: self.running,
+                // The work done is not forgotten when the clock is another one.
+                began: now + self.began - self.now,
+                rest_until: now + self.rest_until - self.now,
                 ..Self::default()
             };
         }
@@ -93,13 +100,7 @@ impl State {
         let changes = self.change.serial();
         if let Some(e) = light {
             if self.change.observe(now, e.bpm, true) != changes {
-                // The light method needed some seconds of the new song to notice it. The old pulse goes on until the
-                // new one is found.
-                self.song += 1;
-                self.song_from = now - Live::SECONDS[0] as f64;
-                self.due = now;
-                self.leftover = true;
-                self.maybe = None;
+                self.new_song(now);
             }
         } else {
             self.change.observe(now, 0., false);
@@ -109,10 +110,11 @@ impl State {
             .into_iter()
             .rev()
             .find(|s| *s as f64 <= known)?;
-        if self.running || now < self.due {
+        if !may_analyse || self.running || now < self.due.max(self.rest_until) {
             return None;
         }
         self.running = true;
+        self.began = now;
         self.due = match Live::SECONDS.into_iter().find(|s| *s > seconds) {
             Some(longer) => self.song_from + longer as f64,
             None => now + EVERY,
@@ -120,19 +122,26 @@ impl State {
         Some(seconds)
     }
 
+    /// The light method needed some seconds of the new song to notice it. The old pulse goes on until the new one is found.
+    fn new_song(&mut self, now: f64) {
+        self.song += 1;
+        self.song_from = now - Live::SECONDS[0] as f64;
+        self.due = now;
+        self.leftover = true;
+        self.maybe = None;
+    }
+
     /// `found` as from [`Live::window_while`], for the samples up to `end`.
     fn finish(&mut self, song: u64, end: f64, found: Option<Option<Pulse>>, took: f64) {
         self.running = false;
+        let rest = rest(took);
+        self.rest_until = self.began + rest.unwrap_or(TOO_SLOW_REST);
         if song != self.song {
             return;
         }
         let before = self.maybe.take();
-        let Some(wait) = rest(took) else {
-            self.due = end + TOO_SLOW_REST;
+        if rest.is_none() {
             return;
-        };
-        if wait > EVERY {
-            self.due = self.due.max(end + wait);
         }
         let Some(pulse) = found.flatten() else { return };
         let held = self.held(end).filter(|_| !self.leftover);
@@ -214,6 +223,20 @@ impl LiveBeats {
         samples: &[f32],
         light: Option<&LiveBpmEstimate>,
     ) -> Option<LiveBpmEstimate> {
+        let may_analyse = crate::stream_ahead::beat_visible(owner.generation)
+            && crate::beat_detection::live_model_fits();
+        self.hear_if(may_analyse, owner, received, samples, light)
+    }
+
+    /// Time goes on without an analysis too, so that a beat not heard again ends.
+    fn hear_if(
+        self: &Arc<Self>,
+        may_analyse: bool,
+        owner: &WindowOwner,
+        received: u64,
+        samples: &[f32],
+        light: Option<&LiveBpmEstimate>,
+    ) -> Option<LiveBpmEstimate> {
         let generation = owner.generation;
         let (rate, channels) = (owner.rate, usize::from(owner.channels));
         let second = f64::from(rate) * channels as f64;
@@ -222,12 +245,13 @@ impl LiveBeats {
         }
         let end = received as f64 / second;
         let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
-        if !crate::stream_ahead::beat_visible(generation)
-            || !crate::beat_detection::live_model_fits()
-        {
-            return state.estimate().filter(|_| state.owner == *owner);
-        }
-        let due = state.hear(owner, end, samples.len() as f64 / second, light);
+        let due = state.hear(
+            owner,
+            end,
+            samples.len() as f64 / second,
+            light,
+            may_analyse,
+        );
         let (song, answer) = (state.song, state.estimate());
         drop(state);
         let Some(seconds) = due else { return answer };
@@ -318,7 +342,7 @@ mod tests {
         let mut asked = Vec::new();
         for t in times {
             let now = f64::from(t);
-            if let Some(seconds) = state.hear(&owner(1), now, now.min(12.), quick) {
+            if let Some(seconds) = state.hear(&owner(1), now, now.min(12.), quick, true) {
                 asked.push((t, seconds));
                 state.finish(state.song, now, answer(now), 0.5);
             }
@@ -339,7 +363,7 @@ mod tests {
         assert!((now.bpm - 120.).abs() < 1e-6);
         assert!((now.last_beat_ago_ms.unwrap() - 100.).abs() < 1e-6);
         // Carried forward to now between two analyses.
-        state.hear(&owner(1), 24.2, 12., None);
+        state.hear(&owner(1), 24.2, 12., None, true);
         assert!((state.estimate().unwrap().last_beat_ago_ms.unwrap() - 300.).abs() < 1e-6);
     }
 
@@ -422,7 +446,7 @@ mod tests {
         let mut heard = Vec::new();
         for t in 23..=40 {
             let now = f64::from(t);
-            let due = state.hear(&owner(1), now, 12., Some(&new));
+            let due = state.hear(&owner(1), now, 12., Some(&new), true);
             assert!(state.estimate().is_some(), "no gap at {t} s");
             if let Some(seconds) = due {
                 heard.push((state.song - song, seconds));
@@ -444,22 +468,77 @@ mod tests {
         assert!((state.estimate().unwrap().bpm - 95.).abs() < 1e-6);
     }
 
-    #[test]
-    fn one_analysis_at_a_time_and_slow_devices_get_a_rest() {
+    /// Polls ten times a second for two minutes, with analyses that take `took` seconds. Returns when they started, and how long
+    /// a window each one had. A new song is noticed at each of `songs`.
+    fn starts(took: f64, songs: &[u32]) -> Vec<(f64, usize)> {
         let mut state = State::default();
-        assert_eq!(state.hear(&owner(1), 12., 12., None), Some(12));
-        for t in 13..40 {
-            assert_eq!(state.hear(&owner(1), f64::from(t), 12., None), None);
+        let (mut starts, mut done) = (Vec::new(), None);
+        for tick in 1..=1200 {
+            let now = f64::from(tick) / 10.;
+            if let Some((song, from, until)) = done.filter(|d: &(u64, f64, f64)| d.2 <= now) {
+                state.finish(song, from, pulse(120., 0., Trust::Certain), until - from);
+                done = None;
+            }
+            if songs.contains(&tick) {
+                // As `hear` does when the light method finds another tempo.
+                state.new_song(now);
+            }
+            if let Some(seconds) = state.hear(&owner(1), now, now.min(12.), None, true) {
+                assert!(done.is_none(), "one at a time");
+                done = Some((state.song, now, now + took));
+                starts.push((now, seconds));
+            }
         }
-        // Three seconds of work: the next one starts nine seconds after its samples.
-        state.finish(state.song, 40., pulse(120., 0., Trust::Certain), 3.);
-        assert_eq!(state.hear(&owner(1), 48., 12., None), None);
-        assert_eq!(state.hear(&owner(1), 49., 12., None), Some(12));
-        // Six seconds: too slow to keep a pulse going, so its answer is not used either.
-        state.finish(state.song, 60., pulse(90., 0., Trust::Certain), 6.);
+        starts
+    }
+
+    #[test]
+    fn analyses_take_at_most_a_third_of_the_time_at_every_window_length() {
+        let songs = [300, 330, 360, 400, 500, 520, 700];
+        for took in [0.5, 1.5, 3., 4.9] {
+            for songs in [&[][..], &songs] {
+                let starts = starts(took, songs);
+                assert!(starts.len() > 6);
+                for pair in starts.windows(2) {
+                    let gap = pair[1].0 - pair[0].0;
+                    assert!(gap >= 3. * took - 1e-6, "{took} s of work, {gap} s apart");
+                }
+            }
+        }
+        // A fast device keeps the usual plan.
+        let plan: Vec<_> = starts(0.9, &[]).into_iter().take(5).collect();
+        assert_eq!(plan, [(6., 6), (9., 9), (12., 12), (17., 12), (22., 12)]);
+        // A new song does not end the long rest of a device that is too slow.
+        for songs in [&[][..], &songs] {
+            assert_eq!(starts(6., songs), [(6., 6)]);
+        }
+    }
+
+    #[test]
+    fn a_reconnection_does_not_reset_the_share_of_the_time() {
+        let mut state = State::default();
+        assert_eq!(state.hear(&owner(1), 12., 12., None, true), Some(12));
+        state.hear(&owner(1), 15., 12., None, true);
+        state.finish(state.song, 12., pulse(120., 0., Trust::Certain), 3.);
+        // The clock starts again; nine seconds from the last start are six from now.
+        let next = WindowOwner {
+            segment: 1,
+            ..owner(1)
+        };
+        assert_eq!(state.hear(&next, 1., 1., None, true), None);
+        assert_eq!(state.hear(&next, 6.9, 6.9, None, true), None);
+        assert_eq!(state.hear(&next, 7., 7., None, true), Some(6));
+    }
+
+    #[test]
+    fn the_answer_of_a_device_that_is_too_slow_is_not_used() {
+        let mut state = State::default();
+        play(&mut state, 6..=12, None, |_| {
+            pulse(120., 0., Trust::Certain)
+        });
+        assert_eq!(state.hear(&owner(1), 17., 12., None, true), Some(12));
+        state.finish(state.song, 17., pulse(90., 0., Trust::Certain), 6.);
         assert!((state.estimate().unwrap().bpm - 120.).abs() < 1e-6);
-        assert_eq!(state.hear(&owner(1), 170., 12., None), None);
-        assert_eq!(state.hear(&owner(1), 181., 12., None), Some(12));
     }
 
     #[test]
@@ -472,9 +551,27 @@ mod tests {
             segment: 1,
             ..owner(1)
         };
-        assert_eq!(state.hear(&next, 30., 2., None), None);
+        assert_eq!(state.hear(&next, 30., 2., None, true), None);
         assert!(state.estimate().is_none());
-        assert_eq!(state.hear(&next, 34., 6., None), Some(6));
+        assert_eq!(state.hear(&next, 34., 6., None, true), Some(6));
+    }
+
+    #[test]
+    fn without_memory_a_model_beat_ends_and_the_light_method_takes_over() {
+        let beats = Arc::new(LiveBeats::default());
+        {
+            let mut state = beats.state.lock().unwrap();
+            assert_eq!(state.hear(&owner(1), 12., 12., None, true), Some(12));
+            let song = state.song;
+            state.finish(song, 12., pulse(120., 0., Trust::Certain), 0.5);
+        }
+        for t in 13..=60 {
+            // The music changes its tempo meanwhile.
+            let quick = light(if t < 30 { 120. } else { 95. }, 0.);
+            let answer = beats.hear_if(false, &owner(1), t * 100, &[0.; 1200], Some(&quick));
+            assert_eq!(answer.is_some(), t <= 27, "at {t} s");
+            assert!(!beats.state.lock().unwrap().running);
+        }
     }
 
     #[test]

@@ -1388,6 +1388,46 @@ async fn position_saves_name_the_stored_queue_and_old_sessions_are_still_read() 
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn a_session_save_older_than_the_stored_one_is_ignored() {
+    let w = web(true, false).await;
+    let owner = w.pair("owner", json!({})).await;
+    let save = |revision: u64, id: &str, position: f64| {
+        json!({"deviceId":"dev-a","session":{"queue":[{"id":id,"title":"T","artist":"B"}],"queueRef":id,
+            "index":0,"position":position,"revision":revision}})
+    };
+    let update = |revision: u64, name: &str, position: f64| json!({"deviceId":"dev-a","session":{"queueRef":name,"index":0,"position":position,"revision":revision}});
+    let (_, _) = w
+        .call(&owner, "session_save", save(20, "local:new", 1.0))
+        .await;
+    // A delayed full save and delayed position saves, for its queue or another.
+    for late in [
+        save(10, "local:old", 2.0),
+        update(11, "local:new", 3.0),
+        update(12, "local:old", 4.0),
+    ] {
+        let (_, answer) = w.call(&owner, "session_save", late).await;
+        let result = &answer["structuredContent"]["result"];
+        assert_eq!(result["stale"], true, "{answer}");
+        assert!(result["positionUpdates"].is_null(), "{answer}");
+        assert!(result["needQueue"].is_null(), "{answer}");
+    }
+    let stored = |answer: &Value| answer["structuredContent"]["result"]["session"].clone();
+    let get = || w.call(&owner, "session_get", json!({"deviceId":"dev-a"}));
+    let session = stored(&get().await.1);
+    assert_eq!(session["queue"][0]["id"], "local:new");
+    assert_eq!(session["position"], 1.0);
+    // A save without a number works as before and keeps the order known.
+    let plain = json!({"deviceId":"dev-a","session":{"queue":[{"id":"local:plain","title":"T","artist":"B"}],"index":0,"position":5.0}});
+    let (_, _) = w.call(&owner, "session_save", plain).await;
+    let (_, late) = w
+        .call(&owner, "session_save", save(19, "local:old", 2.0))
+        .await;
+    assert_eq!(late["structuredContent"]["result"]["stale"], true, "{late}");
+    assert_eq!(stored(&get().await.1)["queue"][0]["id"], "local:plain");
+    w.daemon.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn sessions_are_last_writer_wins_per_device_and_bounded() {
     let w = web(true, false).await;
     let owner = w.pair("owner", json!({})).await;

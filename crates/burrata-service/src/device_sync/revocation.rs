@@ -1,0 +1,127 @@
+//! Revoking the access tokens of a replaced or removed device, in whichever
+//! token store this device serves from: the hub's own, or the desktop's
+//! embedded listener's.
+use super::*;
+
+impl DeviceSyncService {
+    /// The store that holds this device's tokens, when one is reachable.
+    pub(super) fn revoker(&self) -> Option<Arc<dyn TokenMinter>> {
+        self.minter.get().cloned().or_else(|| {
+            self.embedded_permissions
+                .lock()
+                .ok()
+                .and_then(|slot| slot.as_ref().and_then(std::sync::Weak::upgrade))
+        })
+    }
+
+    /// Note that a token must go. It stays noted until a revoke worked, also
+    /// across restarts, restores and while the listener is off.
+    pub(super) fn queue_revocation(&self, token_id: &str) -> Result<(), CommandError> {
+        self.peers
+            .update_revocations(&|pending| {
+                if !pending.iter().any(|id| id == token_id) {
+                    pending.push(token_id.to_owned());
+                }
+            })
+            .map_err(fail)
+    }
+
+    pub(super) fn flush_revocations(&self) {
+        let Some(revoker) = self.revoker() else {
+            return;
+        };
+        let Ok(mut done) = self.peers.revocations() else {
+            return;
+        };
+        done.retain(|id| revoker.revoke(id).is_ok());
+        if !done.is_empty() {
+            let _ = self
+                .peers
+                .update_revocations(&|pending| pending.retain(|id| !done.contains(id)));
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[derive(Default)]
+    struct NoPeers(Mutex<Vec<String>>);
+    impl PeerDirectory for NoPeers {
+        fn list(&self) -> Vec<DirPeer> {
+            Vec::new()
+        }
+        fn connection(&self, _: &str) -> Option<Connection> {
+            None
+        }
+        fn add(&self, _: &str, _: &str, _: Option<&str>, _: &str) -> Result<String, String> {
+            Err("unused".into())
+        }
+        fn set_address(&self, _: &str, _: &str) -> Result<(), String> {
+            Err("unused".into())
+        }
+        fn remove(&self, _: &str) -> Result<(), String> {
+            Ok(())
+        }
+        fn revocations(&self) -> Result<Vec<String>, String> {
+            Ok(self.0.lock().unwrap().clone())
+        }
+        fn update_revocations(&self, change: &dyn Fn(&mut Vec<String>)) -> Result<(), String> {
+            change(&mut self.0.lock().unwrap());
+            Ok(())
+        }
+    }
+
+    #[derive(Default)]
+    struct Tokens(Mutex<Vec<String>>);
+    impl TokenMinter for Tokens {
+        fn revoke(&self, id: &str) -> Result<(), String> {
+            self.0.lock().unwrap().push(id.to_owned());
+            Ok(())
+        }
+        fn mint_owner(&self, _: &str) -> Result<(String, String), String> {
+            Err("unused".into())
+        }
+    }
+
+    fn service(library: &std::path::Path, peers: Arc<NoPeers>) -> Arc<DeviceSyncService> {
+        let store =
+            Arc::new(Store::open(library, Arc::new(burrata_store::hooks::NoopStoreHooks)).unwrap());
+        DeviceSyncService::new(
+            store,
+            peers,
+            Arc::new(MemorySecrets::default()),
+            Arc::new(connections::NoConnections),
+            "Desktop",
+            false,
+        )
+    }
+
+    #[test]
+    fn a_queued_revocation_outlives_the_library_and_waits_for_the_listener() {
+        let dir = tempfile::tempdir().unwrap();
+        let peers = Arc::new(NoPeers::default());
+        let before = service(&dir.path().join("library.db"), peers.clone());
+        before
+            .store
+            .sync_set_meta("link:phone", "old-link")
+            .unwrap();
+        before
+            .store
+            .sync_set_meta("admit:phone", "old-grant|1")
+            .unwrap();
+        // The listener is off: the replacement goes ahead and remembers.
+        before.retire_identity("phone", Some("new-token")).unwrap();
+        drop(before);
+
+        // As after a Replace restore: another library, the same device files.
+        let after = service(&dir.path().join("restored.db"), peers.clone());
+        assert_eq!(peers.revocations().unwrap(), ["old-link", "old-grant"]);
+        let tokens = Arc::new(Tokens::default());
+        let listener: Arc<dyn TokenMinter> = tokens.clone();
+        after.set_embedded_permissions(&listener);
+        assert_eq!(*tokens.0.lock().unwrap(), ["old-link", "old-grant"]);
+        assert!(peers.revocations().unwrap().is_empty());
+    }
+}

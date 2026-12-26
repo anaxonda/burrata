@@ -40,6 +40,8 @@ pub(super) struct Converted {
     pub(super) path: input::TempFile,
     len: u64,
     _budget: OwnedSemaphorePermit,
+    /// Held as well when a guest asked for it: its share of the guests' half.
+    guest_budget: Option<OwnedSemaphorePermit>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -68,23 +70,33 @@ struct Entries {
 }
 
 impl Entries {
-    /// Drop the least recently used finished file.
-    fn evict_one(&mut self) -> bool {
+    /// Drop the least recently used finished file, a guest's before the host's. With
+    /// `guests` only that kind: `Some(true)` never takes a file of the host's.
+    fn evict_one(&mut self, guests: Option<bool>) -> bool {
         let oldest = self
             .by_key
             .iter()
-            .filter(|(_, e)| e.file.is_some())
-            .min_by_key(|(_, e)| e.used)
-            .map(|(key, _)| key.clone());
+            .filter_map(|(key, e)| Some((key, e, e.file.as_ref()?.guest_budget.is_some())))
+            .filter(|(_, _, guest)| guests.is_none_or(|only| only == *guest))
+            .min_by_key(|(_, e, guest)| (!*guest, e.used))
+            .map(|(key, _, _)| key.clone());
         oldest.is_some_and(|key| self.by_key.remove(&key).is_some())
     }
 
+    /// The host's files and guests' are kept to the limits apart, so that guests never
+    /// push out the host's.
     fn trim(&mut self) {
-        loop {
-            let files = self.by_key.values().filter_map(|e| e.file.as_ref());
-            let (count, bytes) = files.fold((0, 0), |(n, b), f| (n + 1, b + f.len));
-            if (count <= MAX_FILES && bytes <= MAX_BYTES) || !self.evict_one() {
-                return;
+        for guests in [false, true] {
+            loop {
+                let files = self
+                    .by_key
+                    .values()
+                    .filter_map(|e| e.file.as_ref())
+                    .filter(|f| f.guest_budget.is_some() == guests);
+                let (count, bytes) = files.fold((0, 0), |(n, b), f| (n + 1, b + f.len));
+                if (count <= MAX_FILES && bytes <= MAX_BYTES) || !self.evict_one(Some(guests)) {
+                    break;
+                }
             }
         }
     }
@@ -114,7 +126,19 @@ impl Cache {
     /// Delete idle files until `budget` has `needed` permits (or none are left).
     pub(super) fn make_room(&self, budget: &tokio::sync::Semaphore, needed: u32) {
         while budget.available_permits() < needed as usize {
-            if !self.lock().evict_one() {
+            if !self.lock().evict_one(None) {
+                return;
+            }
+        }
+    }
+
+    /// [`Self::make_room`] for a guest: only guests' files are deleted.
+    fn make_guest_room(&self, budgets: [&tokio::sync::Semaphore; 2], needed: u32) {
+        while budgets
+            .iter()
+            .any(|budget| budget.available_permits() < needed as usize)
+        {
+            if !self.lock().evict_one(Some(true)) {
                 return;
             }
         }
@@ -135,11 +159,16 @@ impl Cache {
         key: String,
         plan: &Plan,
         start: f64,
+        guest: Option<String>,
     ) -> Outcome {
         let (mut done, _waiter) = {
             let mut entries = self.lock();
             let fresh = !entries.by_key.contains_key(&key);
-            if fresh && service.stream.transcodes.available_permits() == 0 {
+            let pool = match guest {
+                Some(_) => &service.stream.guest_transcodes,
+                None => &service.stream.transcodes,
+            };
+            if fresh && pool.available_permits() == 0 {
                 drop(entries);
                 self.drop_abandoned();
                 entries = self.lock();
@@ -157,6 +186,7 @@ impl Cache {
                     serial,
                     plan.clone(),
                     start,
+                    guest,
                     send,
                 ));
                 entries.by_key.insert(
@@ -251,9 +281,10 @@ async fn run(
     serial: u64,
     plan: Plan,
     start: f64,
+    guest: Option<String>,
     send: watch::Sender<Option<Outcome>>,
 ) {
-    let outcome = Box::pin(convert(&service.stream, &plan, start))
+    let outcome = Box::pin(convert(&service.stream, &plan, start, guest.as_deref()))
         .await
         .map(Arc::new);
     drop(service);
@@ -304,11 +335,14 @@ async fn run(
     }
 }
 
-async fn convert(limits: &StreamLimits, plan: &Plan, start: f64) -> Result<Converted, Failure> {
-    let _slot = tokio::time::timeout(SLOT_WAIT, limits.transcodes.clone().acquire_owned())
-        .await
-        .map_err(|_| Failure::Busy)?
-        .map_err(|_| Failure::Busy)?;
+async fn convert(
+    limits: &StreamLimits,
+    plan: &Plan,
+    start: f64,
+    guest: Option<&str>,
+) -> Result<Converted, Failure> {
+    // A guest converts in the guests' slots, one at a time.
+    let _slot = limits.converter(guest, true).await.ok_or(Failure::Busy)?;
     // 160 kbit/s is 20 kB a second.
     let estimate = plan
         .duration
@@ -318,7 +352,28 @@ async fn convert(limits: &StreamLimits, plan: &Plan, start: f64) -> Result<Conve
         .max(MIN_RESERVATION)
         .min(limits.output_cap)
         .min(limits.output_total);
-    limits.converted.make_room(&limits.output, permits(limit));
+    // As for downloads, a guest's file is smaller and comes out of the guests' half.
+    let limit = if guest.is_some() {
+        limit.min(limits.output_cap / 2)
+    } else {
+        limit
+    };
+    let mut guest_reservation = match guest {
+        Some(_) => {
+            limits
+                .converted
+                .make_guest_room([&limits.guest_output, &limits.output], permits(limit));
+            let held = limits.guest_output.clone();
+            Some(
+                held.try_acquire_many_owned(permits(limit))
+                    .map_err(|_| Failure::Busy)?,
+            )
+        }
+        None => {
+            limits.converted.make_room(&limits.output, permits(limit));
+            None
+        }
+    };
     let mut reservation = limits
         .output
         .clone()
@@ -352,13 +407,17 @@ async fn convert(limits: &StreamLimits, plan: &Plan, start: f64) -> Result<Conve
         Ok(Ok(())) if len > 0 => {}
         _ => return Err(Failure::Source),
     }
-    let budget = reservation
-        .split(permits(len).min(permits(limit)) as usize)
-        .ok_or(Failure::Source)?;
+    let kept = permits(len).min(permits(limit)) as usize;
+    let budget = reservation.split(kept).ok_or(Failure::Source)?;
+    let guest_budget = match guest_reservation.as_mut() {
+        Some(held) => Some(held.split(kept).ok_or(Failure::Source)?),
+        None => None,
+    };
     Ok(Converted {
         path: temp,
         len,
         _budget: budget,
+        guest_budget,
     })
 }
 
@@ -386,4 +445,50 @@ pub(super) async fn key(id: &str, public_only: bool, plan: &Plan, start: f64) ->
         file,
     ]);
     format!("{:x}", Sha256::digest(parts.to_string()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tokio::sync::Semaphore;
+
+    fn add(cache: &Cache, dir: &std::path::Path, budget: &Arc<Semaphore>, key: &str, guest: bool) {
+        let file = Converted {
+            path: input::TempFile::create(dir, "play-", ".m4a").unwrap(),
+            len: 1,
+            _budget: budget.clone().try_acquire_many_owned(1).unwrap(),
+            guest_budget: guest.then(|| budget.clone().try_acquire_many_owned(1).unwrap()),
+        };
+        let entry = Entry {
+            serial: 0,
+            done: watch::channel(None).1,
+            file: Some(Arc::new(file)),
+            waiters: 0,
+            used: Instant::now(),
+            task: None,
+        };
+        cache.lock().by_key.insert(key.into(), entry);
+    }
+
+    #[test]
+    fn a_guests_conversion_never_pushes_out_the_hosts_files() {
+        let dir = tempfile::tempdir().unwrap();
+        let budget = Arc::new(Semaphore::new(100));
+        let full = Semaphore::new(0);
+        let cache = Cache::default();
+        add(&cache, dir.path(), &budget, "host", false);
+        add(&cache, dir.path(), &budget, "guest", true);
+        cache.make_guest_room([&full, &full], 1);
+        assert!(cache.ready("host").is_some() && cache.ready("guest").is_none());
+        for n in 0..=MAX_FILES {
+            add(&cache, dir.path(), &budget, &format!("guest-{n}"), true);
+        }
+        cache.lock().trim();
+        assert!(cache.ready("host").is_some(), "the host's file stays");
+        assert_eq!(cache.lock().by_key.len(), MAX_FILES + 1);
+        // The host may take a guest's room, a guest's before its own.
+        add(&cache, dir.path(), &budget, "host-2", false);
+        cache.lock().evict_one(None);
+        assert!(cache.ready("host").is_some() && cache.ready("host-2").is_some());
+    }
 }

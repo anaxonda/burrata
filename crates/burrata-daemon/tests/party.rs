@@ -1156,6 +1156,40 @@ async fn a_party_guest_learns_nothing_private_about_the_host() {
             ..Default::default()
         }])
         .unwrap();
+    source
+        .service
+        .ctx
+        .store
+        .save_track(&Track {
+            id: "local:imported0".into(),
+            provider: "local".into(),
+            provider_id: "imported0".into(),
+            source_url: "https://files.example.test/a.flac?key=hiddenkey".into(),
+            title: "Importedrow".into(),
+            artist: "Fixture".into(),
+            artwork_url: Some("https://files.example.test/a.jpg?key=hiddenart".into()),
+            provenance: json!({"unverifiedPlaylistPath": "../hiddenm3u/a.flac",
+                "acquisition": {"source": {"username": "hiddenpeer", "filename": "hiddenfile.flac"}},
+                "rating": 5, "tags": ["hiddentag"],
+                "portableIdentity": {"title": "hiddenidentity"}}),
+            ..Default::default()
+        })
+        .unwrap();
+    // A saved catalog song must not become a public listing by being found (N8).
+    source
+        .service
+        .ctx
+        .store
+        .save_track(&Track {
+            id: "catalog:monochrome:4242".into(),
+            provider: "catalog".into(),
+            provider_id: "monochrome:4242".into(),
+            title: "Importedrow".into(),
+            artist: "Catalog".into(),
+            artwork_url: Some("https://covers.example.test/public.jpg".into()),
+            ..Default::default()
+        })
+        .unwrap();
     let started = net
         .owner(
             &owner,
@@ -1169,6 +1203,35 @@ async fn a_party_guest_learns_nothing_private_about_the_host() {
         .to_owned();
     let (status, _, ann) = net.join(&code, "Ann", "client-ann-0000001").await;
     assert_eq!(status, 200);
+    let hosts_row = || {
+        let track = source.service.ctx.store.get_track("local:imported0");
+        track.unwrap().unwrap()
+    };
+    let before = hosts_row();
+    let (_, found) = net
+        .cookie_call(
+            &ann,
+            "search_source",
+            json!({"query":"Importedrow","sourceIds":["library"],"kinds":["track"]}),
+        )
+        .await;
+    let found = found.to_string();
+    let after = hosts_row();
+    assert_eq!(after.source_url, before.source_url);
+    assert_eq!(after.provider_id, before.provider_id);
+    assert_eq!(after.provenance, before.provenance);
+    assert!(before.provider_id == "imported0" && before.source_url.contains("hidden"));
+    assert!(found.contains("local:imported0"), "{found}");
+    assert!(!found.contains("hidden"), "{found}");
+    assert!(found.contains("covers.example.test/public.jpg"), "{found}");
+    assert!(found.contains("catalog:monochrome:4242"), "{found}");
+    assert!(source
+        .service
+        .ctx
+        .store
+        .public_catalog_track("catalog:monochrome:4242")
+        .unwrap()
+        .is_none());
     let mine = net
         .owner(&owner, "search_library", json!({"query":"zebrasecret"}))
         .await;
@@ -1202,9 +1265,24 @@ async fn a_party_guest_learns_nothing_private_about_the_host() {
         }
     }
 
+    result(
+        &net.owner(
+            &owner,
+            "queue_tracks",
+            json!({"trackIds": ["local:imported0"]}),
+        )
+        .await,
+    );
     let (_, snapshot) = net
         .cookie_call(&ann, "get_playback_snapshot", json!({}))
         .await;
+    let text = snapshot.to_string();
+    assert!(text.contains("local:imported0"), "{text}");
+    for secret in ["hiddentag", "hiddenidentity", "hiddenpeer", "hiddenm3u"] {
+        if text.contains(secret) {
+            leaks.push(format!("snapshot rows: {secret}"));
+        }
+    }
     let extra: Vec<&String> = result(&snapshot)
         .as_object()
         .unwrap()
@@ -1262,7 +1340,7 @@ async fn a_guest_cannot_tell_which_stations_the_host_saved() {
         .owner(
             &owner,
             "add_custom_radio_station",
-            json!({"name":"Hostsecret","streamUrl":"https://radio.invalid/live"}),
+            json!({"name":"Hostsecret","url":"https://radio.invalid/live"}),
         )
         .await;
     let list = net.owner(&owner, "list_radio_stations", json!({})).await;

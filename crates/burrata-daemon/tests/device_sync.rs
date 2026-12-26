@@ -4192,3 +4192,70 @@ async fn a_name_two_devices_share_is_refused_and_ids_work() {
     desktop.sync().unlink_device(&first).unwrap();
     assert_eq!(desktop.sync().linked_devices().len(), 1);
 }
+
+/// Syncing by a shared name contacts nobody and resumes nothing.
+#[tokio::test(flavor = "multi_thread")]
+async fn sync_by_a_shared_name_never_resumes_a_stopped_link() {
+    let (desktop, one, two) = (
+        node("Desktop", false).await,
+        node("Phone", false).await,
+        node("Phone", false).await,
+    );
+    for (server, phone) in [
+        (desktop.pair_to(&one, Tier::Manage), &one),
+        (desktop.pair_to(&two, Tier::Manage), &two),
+    ] {
+        desktop
+            .sync()
+            .start(&server, cats(all()), false)
+            .await
+            .unwrap();
+        phone.sync().accept(None, true, None).unwrap();
+        let code = phone.sync().status().unwrap()["incoming"][0]["code"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        desktop.sync().confirm(&server, &code).await.unwrap();
+    }
+    let links = desktop.store().sync_peers().unwrap();
+    assert_eq!(links.len(), 2);
+    let (stopped, active) = (links[0].peer_id.clone(), links[1].peer_id.clone());
+    desktop.sync().stop(&stopped).await.unwrap();
+    let before = desktop.store().sync_peers().unwrap();
+
+    let error = desktop.sync().sync_now(Some("Phone")).await.unwrap_err();
+    assert!(error.message.contains("more than one"), "{}", error.message);
+    assert_eq!(desktop.store().sync_peers().unwrap(), before);
+
+    let report = desktop.sync().sync_now(Some(&active)).await.unwrap();
+    assert_eq!(report["peers"].as_array().unwrap().len(), 1, "{report}");
+    let after = desktop.store().sync_peers().unwrap();
+    let left = after.iter().find(|p| p.peer_id == stopped).unwrap();
+    assert_eq!(
+        Some(left),
+        before.iter().find(|p| p.peer_id == stopped),
+        "the stopped link was touched"
+    );
+}
+
+/// A damaged pairing list is reported, not shown as nothing paired.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_damaged_pairing_list_shows_in_status_and_linked_devices() {
+    let (desktop, phone) = (node("Desktop", false).await, node("Phone", false).await);
+    desktop.pair_to(&phone, Tier::Manage);
+    let file = desktop.dir.path().join("sync-peers.json");
+    std::fs::write(&file, b"[{").unwrap();
+
+    let status = desktop.sync().status().unwrap();
+    assert!(
+        status["pairingError"].as_str().unwrap().contains("damaged"),
+        "{status}"
+    );
+    let error = desktop
+        .sync()
+        .server_link_tool("get_server_link_status", &json!({"kind": "device"}))
+        .await
+        .unwrap_err();
+    assert!(error.message.contains("damaged"), "{}", error.message);
+    assert_eq!(std::fs::read(&file).unwrap(), b"[{");
+}

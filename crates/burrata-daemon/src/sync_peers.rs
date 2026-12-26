@@ -13,6 +13,11 @@ use std::{
 };
 
 const FILE: &str = "sync-peers.json";
+/// Token ids still to be revoked here. A file beside the pairings, which no
+/// backup carries and no restore replaces.
+const REVOCATIONS: &str = "pending-revocations.json";
+/// Held across processes (desktop and daemon) while the list is rewritten.
+const LOCK_FILE: &str = "sync-peers.lock";
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 struct Entry {
@@ -26,6 +31,20 @@ pub struct StoredPeerDirectory {
     data_dir: PathBuf,
     creds: Arc<dyn CredentialStore>,
     write: Mutex<()>,
+    /// The last list that could be read, shown while the file is damaged.
+    known: Mutex<Vec<Entry>>,
+}
+
+/// Both locks of one read, modify and replace of the list.
+struct Writing<'a> {
+    file: std::fs::File,
+    _thread: std::sync::MutexGuard<'a, ()>,
+}
+
+impl Drop for Writing<'_> {
+    fn drop(&mut self) {
+        let _ = self.file.unlock();
+    }
 }
 
 impl StoredPeerDirectory {
@@ -34,7 +53,43 @@ impl StoredPeerDirectory {
             data_dir: data_dir.to_path_buf(),
             creds,
             write: Mutex::new(()),
+            known: Mutex::new(Vec::new()),
         }
+    }
+
+    /// The list for reading: the last good one if the file cannot be read
+    /// now. Changes still go through `entries`, which refuses then.
+    fn view(&self) -> Vec<Entry> {
+        let read = self.entries();
+        let Ok(mut known) = self.known.lock() else {
+            return read.unwrap_or_default();
+        };
+        if let Ok(entries) = read {
+            *known = entries;
+        }
+        known.clone()
+    }
+
+    fn writing(&self) -> Result<Writing<'_>, String> {
+        let thread = self.write.lock().map_err(|_| "busy".to_string())?;
+        let failed =
+            |e: std::io::Error| format!("Cannot lock the list of paired sync devices: {e}");
+        let file = std::fs::OpenOptions::new()
+            .create(true)
+            .truncate(false)
+            .write(true)
+            .open(self.data_dir.join(LOCK_FILE))
+            .map_err(failed)?;
+        match file.lock() {
+            Ok(()) => {}
+            // No file locks on this platform: it also has only one process.
+            Err(e) if e.kind() == std::io::ErrorKind::Unsupported => {}
+            Err(e) => return Err(failed(e)),
+        }
+        Ok(Writing {
+            file,
+            _thread: thread,
+        })
     }
 
     /// Read from disk each time, so a pairing made by another process shows up.
@@ -48,6 +103,15 @@ impl StoredPeerDirectory {
             Err(error) => Err(format!(
                 "Cannot read the list of paired sync devices ({FILE}): {error}"
             )),
+        }
+    }
+
+    fn pending(&self) -> Result<Vec<String>, String> {
+        match std::fs::read(self.data_dir.join(REVOCATIONS)) {
+            Ok(bytes) => serde_json::from_slice(&bytes)
+                .map_err(|_| format!("{REVOCATIONS} is damaged and was left as it is")),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(Vec::new()),
+            Err(error) => Err(format!("Cannot read {REVOCATIONS}: {error}")),
         }
     }
 
@@ -69,7 +133,7 @@ impl PeerDirectory for StoredPeerDirectory {
         fingerprint: Option<&str>,
         token: &str,
     ) -> Result<String, String> {
-        let _guard = self.write.lock().map_err(|_| "busy".to_string())?;
+        let _guard = self.writing()?;
         let mut entries = self.entries()?;
         let id = uuid::Uuid::new_v4().simple().to_string();
         let credential = format!("sync-peer:{id}");
@@ -89,7 +153,7 @@ impl PeerDirectory for StoredPeerDirectory {
 
     /// The credential goes only after the entry is gone for good.
     fn remove(&self, id: &str) -> Result<(), String> {
-        let _guard = self.write.lock().map_err(|_| "busy".to_string())?;
+        let _guard = self.writing()?;
         let mut entries = self.entries()?;
         let before = entries.len();
         entries.retain(|e| e.id != id);
@@ -100,7 +164,7 @@ impl PeerDirectory for StoredPeerDirectory {
     }
 
     fn set_address(&self, id: &str, address: &str) -> Result<(), String> {
-        let _guard = self.write.lock().map_err(|_| "busy".to_string())?;
+        let _guard = self.writing()?;
         let mut entries = self.entries()?;
         // Only an existing entry changes: an unlinked device is not brought back.
         let Some(entry) = entries.iter_mut().find(|e| e.id == id) else {
@@ -110,9 +174,24 @@ impl PeerDirectory for StoredPeerDirectory {
         self.save(&entries)
     }
 
+    fn revocations(&self) -> Result<Vec<String>, String> {
+        self.pending()
+    }
+
+    fn update_revocations(&self, change: &dyn Fn(&mut Vec<String>)) -> Result<(), String> {
+        let _guard = self.writing()?;
+        let mut pending = self.pending()?;
+        let before = pending.clone();
+        change(&mut pending);
+        if pending == before {
+            return Ok(());
+        }
+        let bytes = serde_json::to_vec(&pending).map_err(|e| e.to_string())?;
+        crate::tokens::write_atomic(&self.data_dir.join(REVOCATIONS), &bytes)
+    }
+
     fn list(&self) -> Vec<DirPeer> {
-        self.entries()
-            .unwrap_or_default()
+        self.view()
             .iter()
             .map(|e| DirPeer {
                 id: e.id.clone(),
@@ -122,7 +201,7 @@ impl PeerDirectory for StoredPeerDirectory {
     }
 
     fn connection(&self, id: &str) -> Option<Connection> {
-        let entry = self.entries().ok()?.into_iter().find(|e| e.id == id)?;
+        let entry = self.view().into_iter().find(|e| e.id == id)?;
         let token = self.creds.get(&format!("sync-peer:{id}")).ok()??;
         Some(Connection {
             address: entry.address,
@@ -149,12 +228,7 @@ pub struct OwnerMinter(pub Arc<crate::tokens::TokenStore>);
 
 impl burrata_service::device_sync::TokenMinter for OwnerMinter {
     fn revoke(&self, token_id: &str) -> Result<(), String> {
-        match self.0.revoke(token_id) {
-            Ok(_) => Ok(()),
-            // Already gone is as good as revoked.
-            Err(e) if e.starts_with("no token") => Ok(()),
-            Err(e) => Err(e),
-        }
+        self.0.revoke_id(token_id)
     }
 
     fn mint_owner(&self, name: &str) -> Result<(String, String), String> {
@@ -236,6 +310,64 @@ mod tests {
         assert_eq!(peers.list().len(), 2);
     }
 
+    #[test]
+    fn a_list_damaged_while_running_stays_readable() {
+        let dir = tempfile::tempdir().unwrap();
+        let creds = Arc::new(Creds::default());
+        let peers = StoredPeerDirectory::new(dir.path(), creds);
+        let id = peers.add("A", "https://192.168.1.2:1", None, "a").unwrap();
+        assert_eq!(peers.list().len(), 1);
+        std::fs::write(dir.path().join(FILE), b"[{").unwrap();
+        assert!(peers.check().is_err());
+        assert_eq!(peers.list().len(), 1);
+        assert!(peers.connection(&id).is_some());
+        assert_eq!(std::fs::read(dir.path().join(FILE)).unwrap(), b"[{");
+    }
+
+    /// The desktop and the daemon each hold their own directory on one file.
+    #[test]
+    fn two_directories_on_one_file_lose_no_update() {
+        let dir = tempfile::tempdir().unwrap();
+        let creds = Arc::new(Creds::default());
+        let open = || StoredPeerDirectory::new(dir.path(), creds.clone());
+        let start = std::sync::Barrier::new(2);
+        let kept: Vec<String> = std::thread::scope(|scope| {
+            let writers: Vec<_> = ["a", "b"]
+                .map(|name| {
+                    let (peers, start) = (open(), &start);
+                    scope.spawn(move || {
+                        start.wait();
+                        let mut kept = Vec::new();
+                        for i in 0..20 {
+                            let id = peers
+                                .add(name, "https://192.168.1.2:1", None, name)
+                                .unwrap();
+                            if i % 2 == 0 {
+                                peers.set_address(&id, "https://192.168.1.9:1").unwrap();
+                                kept.push(id);
+                            } else {
+                                peers.remove(&id).unwrap();
+                            }
+                        }
+                        kept
+                    })
+                })
+                .into();
+            writers
+                .into_iter()
+                .flat_map(|writer| writer.join().unwrap())
+                .collect()
+        });
+        let listed = open().list();
+        assert_eq!(listed.len(), kept.len());
+        for id in kept {
+            assert_eq!(
+                open().connection(&id).unwrap().address,
+                "https://192.168.1.9:1"
+            );
+        }
+    }
+
     /// A write that fails part way (here: the folder takes no new file) keeps the
     /// complete old list and reports the failure.
     #[cfg(unix)]
@@ -271,5 +403,43 @@ mod tests {
         assert_eq!(peers.list().len(), 2);
         let left: Vec<_> = std::fs::read_dir(dir.path()).unwrap().collect();
         assert!(left.len() <= 2, "no temporary files stay behind");
+    }
+
+    /// A revocation whose write failed is not done until the file says so,
+    /// and it never reaches a device by its name.
+    #[cfg(unix)]
+    #[test]
+    fn a_revoke_succeeds_only_once_the_token_is_off_the_disk() {
+        use crate::tokens::{Tier, TokenStore};
+        use burrata_service::device_sync::TokenMinter;
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let mode = |mode| {
+            std::fs::set_permissions(dir.path(), std::fs::Permissions::from_mode(mode)).unwrap()
+        };
+        let store = Arc::new(TokenStore::open(dir.path()).unwrap());
+        let (info, token) = store.create("phone", Tier::Manage).unwrap();
+        let (_, namesake) = store.create(&info.id, Tier::Read).unwrap();
+        let minter = OwnerMinter(store);
+        mode(0o500);
+        // Root ignores the mode; there is nothing to observe then.
+        if std::fs::write(dir.path().join("probe"), b"").is_ok() {
+            mode(0o700);
+            return;
+        }
+        for _ in 0..3 {
+            assert!(minter.revoke(&info.id).is_err());
+        }
+        drop(minter);
+        // Stopped before any write worked: the old file still knows the token.
+        let store = Arc::new(TokenStore::open(dir.path()).unwrap());
+        assert!(store.authenticate(&token).is_some());
+        mode(0o700);
+        let minter = OwnerMinter(store);
+        minter.revoke(&info.id).unwrap();
+        minter.revoke(&info.id).unwrap();
+        let reopened = TokenStore::open(dir.path()).unwrap();
+        assert!(reopened.authenticate(&token).is_none());
+        assert!(reopened.authenticate(&namesake).is_some());
     }
 }

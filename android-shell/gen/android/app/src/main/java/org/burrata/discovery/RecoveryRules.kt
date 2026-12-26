@@ -52,6 +52,35 @@ class WakeLease(private val loadingLimitMs: Long) {
   }
 }
 
+/**
+ * Whether playback that is wanted may go on. Without audio focus it may not: focus is asked for once per start, not on
+ * every poll. Loading may not go on for longer than [loadingLimitMs] since sound was last heard, however many songs
+ * or connections are tried. A refusal holds until [reset] or until playback is no longer wanted, so the next start,
+ * the user's Play, gets a new chance.
+ */
+class PlaybackGate(private val loadingLimitMs: Long) {
+  private var loadingSince = -1L
+  private var refused = false
+
+  fun allows(wanted: Boolean, status: String, nowMs: Long, requestFocus: () -> Boolean): Boolean {
+    if (!wanted) {
+      reset()
+      return false
+    }
+    if (refused) return false
+    if (status == "playing") loadingSince = -1L
+    else if (loadingSince < 0) loadingSince = nowMs
+    refused = loadingSince >= 0 && nowMs - loadingSince >= loadingLimitMs || !requestFocus()
+    return !refused
+  }
+
+  /** The refused playback was paused; what comes next is a new start. */
+  fun reset() {
+    loadingSince = -1L
+    refused = false
+  }
+}
+
 /** At most [limit] restarts within [windowMs]. */
 class RestartBudget(private val limit: Int, private val windowMs: Long) {
   private val times = ArrayDeque<Long>()

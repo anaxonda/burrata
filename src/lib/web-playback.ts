@@ -24,7 +24,7 @@ export type BeatRequest = { key: string; clientId: string; mode: "off" | "light"
 export interface WebPlaybackDeps {
   streamBeats?(request: BeatRequest): Promise<BeatReply>;
   stationDetails?(stationId: string): Promise<{ nowPlaying?: RadioTrackMetadata | null }>;
-  signStream(trackId: string, options?: { probe?: boolean; format?: string }): Promise<SignedStream>;
+  signStream(trackId: string, options?: { probe?: boolean; format?: string }, signal?: AbortSignal): Promise<SignedStream>;
   /** A URL the OS media controls can load for this track's artwork, when any. */
   artworkUrl?(track: Track): Promise<string | null> | string | null;
   /** Safari cannot play Opus in WebM: ask the daemon for AAC instead. */
@@ -100,6 +100,8 @@ class StreamRefusal extends Error {
 }
 
 const SIGN_REFRESH_MARGIN_MS = 5 * 60_000;
+/** A link this close to its end is renewed rather than handed to an element. */
+const LINK_EXPIRY_MARGIN_MS = 30_000;
 const SIGNED_CACHE_LIMIT = 32;
 const PLAYED_AFTER_SECONDS = 5;
 const SESSION_POSITION_INTERVAL_MS = 5_000;
@@ -108,6 +110,9 @@ export const BUSY_RETRY_MS = 2_000;
 const BUSY_RETRIES = 4;
 /** How long to wait for a server to say why a stream failed. */
 export const STATUS_TIMEOUT_MS = 10_000;
+/** How long a signature, or a HEAD, may take: the server itself gives resolving a source 45 seconds. */
+export const SIGN_TIMEOUT_MS = 60_000;
+export const PROBE_TIMEOUT_MS = 60_000;
 /** A fresh beat ticket that is refused too was not just expired: do not ask in a loop. */
 const BEAT_REFRESH_INTERVAL_MS = 60_000;
 /** Beats are usually ready within this many quick polls; a longer wait is polled slowly. */
@@ -115,6 +120,8 @@ const BEAT_QUICK_POLLS = 15;
 const BEAT_POLL_MS = 2_000;
 /** Still inside the server's 8 second view lease. */
 const BEAT_SLOW_POLL_MS = 6_000;
+/** About nine minutes: a server that could not read the song answers "not done" for ever. */
+export const BEAT_MAX_POLLS = 100;
 /** This many tracks failing in a row stops the queue instead of racing through it. */
 const MAX_CONSECUTIVE_FAILURES = 3;
 export const HOST_BUSY_TEXT = "The host is busy. Try again in a moment.";
@@ -151,6 +158,33 @@ export function watchWebBeats(key: string, mode: "light" | "balanced" | "accurat
   let done = false;
   let failures = 0;
   let pending = 0;
+  let gaveUp = false;
+  // Asking again is worth it only after a seek, or once the browser holds the whole song.
+  const backend = activeBackend!;
+  const audio = backend.currentAudioElement();
+  const whole = () => {
+    const loaded = audio?.buffered;
+    return !!audio && !!loaded && loaded.length === 1 && loaded.start(0) < 1 && loaded.end(0) >= audio.duration - 1;
+  };
+  let captured = whole();
+  function restart() {
+    if (!gaveUp) return;
+    gaveUp = false;
+    failures = 0;
+    pending = 0;
+    clearTimeout(timer);
+    clientId = "";
+    visibility();
+  }
+  function progress() {
+    if (captured || !whole()) return;
+    captured = true;
+    restart();
+  }
+  function giveUp() {
+    gaveUp = true;
+    stop();
+  }
   function stop() {
     clearTimeout(timer);
     if (clientId && !done) void send!({ key, clientId, mode: "off" }).catch(() => {});
@@ -174,19 +208,29 @@ export function watchWebBeats(key: string, mode: "light" | "balanced" | "accurat
       }
     }
     failures = result ? 0 : failures + 1;
-    if (failures >= 5) return;
+    if (failures >= 5) { gaveUp = true; return; }
     if (result?.done) {
       done = true;
       receive(result);
-    } else timer = setTimeout(() => void poll(id), !result ? 5000 : ++pending < BEAT_QUICK_POLLS ? BEAT_POLL_MS : BEAT_SLOW_POLL_MS);
+    } else if (result && pending >= BEAT_MAX_POLLS - 1) giveUp();
+    else timer = setTimeout(() => void poll(id), !result ? 5000 : ++pending < BEAT_QUICK_POLLS ? BEAT_POLL_MS : BEAT_SLOW_POLL_MS);
   }
   function visibility() {
     if (document.hidden) stop();
-    else if (!clientId && !done) { pending = 0; void poll(clientId = randomUuid()); }
+    else if (!clientId && !done && !gaveUp) { pending = 0; void poll(clientId = randomUuid()); }
   }
   document.addEventListener("visibilitychange", visibility);
+  backend.onSeek = restart;
+  audio?.addEventListener("progress", progress);
+  audio?.addEventListener("suspend", progress);
   visibility();
-  return () => { document.removeEventListener("visibilitychange", visibility); stop(); };
+  return () => {
+    document.removeEventListener("visibilitychange", visibility);
+    if (backend.onSeek === restart) backend.onSeek = null;
+    audio?.removeEventListener?.("progress", progress);
+    audio?.removeEventListener?.("suspend", progress);
+    stop();
+  };
 }
 
 /** The browser audio element that is playing, if this client plays in the browser. */
@@ -251,7 +295,7 @@ export class WebPlaybackBackend implements PlaybackBackend {
     if (!claim || !track || slot.info?.beatKey !== refused || this.now() - slot.beatsAskedAt < BEAT_REFRESH_INTERVAL_MS) return null;
     slot.beatsAskedAt = this.now();
     this.signed.delete(track.id);
-    const beatKey = (await this.urlsFor(track).catch(() => null))?.info?.beatKey;
+    const beatKey = (await this.urlsFor(track, claim.abort.signal).catch(() => null))?.info?.beatKey;
     if (!this.owns(claim) || !slot.info || !beatKey) return null;
     slot.info = { ...slot.info, beatKey };
     this.publish(false);
@@ -259,6 +303,9 @@ export class WebPlaybackBackend implements PlaybackBackend {
   }
 
   beatSender() { return this.deps.streamBeats; }
+
+  /** Set while beats are watched: a seek is a reason to ask for them again. */
+  onSeek: (() => void) | null = null;
 
   currentAudioElement(): HTMLAudioElement | null {
     return this.current.entryId ? this.current.audio : null;
@@ -784,7 +831,7 @@ export class WebPlaybackBackend implements PlaybackBackend {
   }
 
   private linkExpired(slot: Slot): boolean {
-    return slot.claim !== null && Boolean(slot.audio.src) && slot.expiresAt <= this.now();
+    return slot.claim !== null && Boolean(slot.audio.src) && slot.expiresAt - LINK_EXPIRY_MARGIN_MS <= this.now();
   }
 
   private release(slot: Slot): void {
@@ -811,12 +858,36 @@ export class WebPlaybackBackend implements PlaybackBackend {
     this.release(this.standby);
   }
 
-  private async urlsFor(track: Track): Promise<SignedStream & { expiresAt: number }> {
+  /**
+   * `work` with a signal that aborts when `ended` does or after `limit`, and settling then even if the
+   * work ignores it. A time-out reads as a busy host: the player stays on the song and can ask again.
+   */
+  private bounded<T>(ended: AbortSignal, limit: number, work: (signal: AbortSignal) => Promise<T>): Promise<T> {
+    if (ended.aborted) return Promise.reject(new DOMException("The request was dropped.", "AbortError"));
+    const abort = new AbortController();
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    let cancel = () => {};
+    const stopped = new Promise<never>((_, reject) => {
+      const stop = (reason: unknown) => { reject(reason); abort.abort(); };
+      timer = setTimeout(() => stop(new StreamRefusal(503)), limit);
+      cancel = () => stop(new DOMException("The request was dropped.", "AbortError"));
+      ended.addEventListener("abort", cancel);
+    });
+    return Promise.race([work(abort.signal), stopped]).finally(() => {
+      clearTimeout(timer);
+      ended.removeEventListener("abort", cancel);
+    });
+  }
+
+  private async urlsFor(track: Track, ended: AbortSignal): Promise<SignedStream & { expiresAt: number }> {
     const cached = this.signed.get(track.id);
     if (cached && cached.expiresAt - this.now() > SIGN_REFRESH_MARGIN_MS) return cached;
     const format = this.formatFor(track.id);
-    const fresh = await this.deps.signStream(track.id, { probe: true, ...(format ? { format } : {}) });
-    const entry = { ...fresh, expiresAt: this.now() + fresh.expiresInSeconds * 1000 };
+    // The link's life starts when the server signs it, which is before its probe: count from the request.
+    const asked = this.now();
+    const fresh = await this.bounded(ended, SIGN_TIMEOUT_MS, (signal) =>
+      this.deps.signStream(track.id, { probe: true, ...(format ? { format } : {}) }, signal));
+    const entry = { ...fresh, expiresAt: asked + fresh.expiresInSeconds * 1000 };
     if (fresh.probeError) return entry; // a refusal is not cached: the next attempt asks again
     this.signed.delete(track.id);
     this.signed.set(track.id, entry);
@@ -843,8 +914,9 @@ export class WebPlaybackBackend implements PlaybackBackend {
     return `${base}${base.includes("?") ? "&" : "?"}${extra.join("&")}`;
   }
 
-  private async probe(base: string, format: string | undefined, signal: AbortSignal): Promise<StreamInfo> {
-    const response = await this.fetchImpl(this.streamUrl(base, 0, format), { method: "HEAD", signal });
+  private async probe(base: string, format: string | undefined, ended: AbortSignal): Promise<StreamInfo> {
+    const response = await this.bounded(ended, PROBE_TIMEOUT_MS, (signal) =>
+      this.fetchImpl(this.streamUrl(base, 0, format), { method: "HEAD", signal }));
     if (!response.ok) throw new StreamRefusal(response.status);
     const duration = Number(response.headers.get("x-burrata-duration"));
     return {
@@ -859,11 +931,11 @@ export class WebPlaybackBackend implements PlaybackBackend {
   private async prepare(claim: Claim, track: Track): Promise<boolean> {
     const { slot } = claim;
     slot.format = this.formatFor(track.id);
-    let urls = await this.urlsFor(track);
+    let urls = await this.urlsFor(track, claim.abort.signal);
     for (let tries = 0; this.owns(claim) && urls.probeError?.status === 503 && tries < BUSY_RETRIES; tries++) {
       await new Promise((resolve) => setTimeout(resolve, BUSY_RETRY_MS));
       if (!this.owns(claim)) return false;
-      urls = await this.urlsFor(track);
+      urls = await this.urlsFor(track, claim.abort.signal);
     }
     if (!this.owns(claim)) return false;
     if (urls.probeError) throw new StreamRefusal(urls.probeError.status);
@@ -1206,6 +1278,7 @@ export class WebPlaybackBackend implements PlaybackBackend {
     const target = Math.max(0, duration > 0 ? Math.min(position, Math.max(0, duration - 0.05)) : position);
     const slot = this.current;
     this.seekSerial++;
+    this.onSeek?.();
     this.lastPosition = target;
     if (!slot.claim || this.preparing(slot)) {
       if (slot.claim) slot.startAt = target;

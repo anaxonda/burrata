@@ -2029,6 +2029,169 @@ async fn a_song_for_analysis_is_read_in_small_pieces() {
     }
 }
 
+#[tokio::test(flavor = "multi_thread")]
+async fn a_guests_safari_conversion_never_takes_the_hosts_slots() {
+    use crate::{guest_access::GuestPermissions, tokens::Tier};
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("test.webm");
+    if !tones(&file, &["-c:a", "libopus"]) {
+        return;
+    }
+    let (_, url, upstream) = Object::new(std::fs::read(&file).unwrap()).serve().await;
+    let mut config = crate::DaemonConfig::new(dir.path().join("data"));
+    config.start_playback = false;
+    config.use_memory_credentials();
+    let daemon = crate::start(config).await.unwrap();
+    let store = &daemon.service.ctx.store;
+    let id = "jellyfin:account.one";
+    store
+        .save_track(&Track {
+            id: id.into(),
+            provider: "jellyfin".into(),
+            provider_id: "account.one".into(),
+            title: "Server song".into(),
+            artist: "Fixture Artist".into(),
+            ..Default::default()
+        })
+        .unwrap();
+    let saved = store.get_library_track(id).unwrap().unwrap();
+    let mut fake = plan(station(url.clone()));
+    fake.direct = None;
+    for public in ["false", "true"] {
+        daemon
+            .service
+            .stream
+            .remember_plan(&format!("{public}:{id}"), &saved, &fake);
+    }
+    let app = router(
+        daemon.service.clone(),
+        device_authorizer(daemon.devices.clone()),
+        Arc::new(StreamSigner::new(vec![1; 32], daemon.devices.clone())),
+    );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    let (_, guest) = daemon
+        .devices
+        .create_guest(
+            "guest-safari",
+            Tier::Read,
+            None,
+            Some(GuestPermissions {
+                library_access: Some(crate::guest_access::GuestLibraryAccess {
+                    jellyfin: true,
+                    saved_library: true,
+                    ..Default::default()
+                }),
+                ..Default::default()
+            }),
+        )
+        .unwrap();
+    // Every one of the host's converters is taken.
+    let _host = daemon
+        .service
+        .stream
+        .transcodes
+        .clone()
+        .try_acquire_many_owned(MAX_TRANSCODES as u32)
+        .unwrap();
+    let response = reqwest::Client::new()
+        .get(format!("http://{address}/v1/stream/{id}?format=safari"))
+        .timeout(Duration::from_secs(15))
+        .bearer_auth(&guest)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    server.abort();
+    upstream.abort();
+    daemon.shutdown().await;
+}
+
+/// With the guests' half of the disk budget taken, a guest waits and the host still converts.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_guests_safari_conversion_stays_in_the_guests_disk_budget() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("test.webm");
+    if !tones(&file, &["-c:a", "libopus"]) {
+        return;
+    }
+    let (_, url, upstream) = Object::new(std::fs::read(&file).unwrap()).serve().await;
+    let mut config = crate::DaemonConfig::new(dir.path().join("data"));
+    config.start_playback = false;
+    config.use_memory_credentials();
+    let daemon = crate::start(config).await.unwrap();
+    let store = &daemon.service.ctx.store;
+    let id = "jellyfin:account.two";
+    store
+        .save_track(&Track {
+            id: id.into(),
+            provider: "jellyfin".into(),
+            provider_id: "account.two".into(),
+            title: "Server song".into(),
+            artist: "Fixture Artist".into(),
+            ..Default::default()
+        })
+        .unwrap();
+    let saved = store.get_library_track(id).unwrap().unwrap();
+    let mut fake = plan(station(url.clone()));
+    fake.direct = None;
+    fake.duration = None;
+    for public in ["false", "true"] {
+        daemon
+            .service
+            .stream
+            .remember_plan(&format!("{public}:{id}"), &saved, &fake);
+    }
+    let app = router(
+        daemon.service.clone(),
+        device_authorizer(daemon.devices.clone()),
+        Arc::new(StreamSigner::new(vec![1; 32], daemon.devices.clone())),
+    );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    let (_, guest) = daemon
+        .devices
+        .create_guest(
+            "guest-disk",
+            crate::tokens::Tier::Read,
+            None,
+            Some(crate::guest_access::GuestPermissions {
+                library_access: Some(crate::guest_access::GuestLibraryAccess {
+                    jellyfin: true,
+                    saved_library: true,
+                    ..Default::default()
+                }),
+                ..Default::default()
+            }),
+        )
+        .unwrap();
+    let (_, owner) = daemon
+        .devices
+        .create("phone", crate::tokens::Tier::Manage)
+        .unwrap();
+    let budget = daemon.service.stream.guest_output.clone();
+    let all = budget.available_permits() as u32;
+    let _taken = budget.try_acquire_many_owned(all).unwrap();
+    for (token, status) in [
+        (&guest, StatusCode::SERVICE_UNAVAILABLE),
+        (&owner, StatusCode::OK),
+    ] {
+        let response = reqwest::Client::new()
+            .get(format!("http://{address}/v1/stream/{id}?format=safari"))
+            .timeout(Duration::from_secs(15))
+            .bearer_auth(token)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(response.status(), status);
+    }
+    server.abort();
+    upstream.abort();
+    daemon.shutdown().await;
+}
+
 /// The loudness the host measured for its own copy of a server's song is the host's, not a
 /// guest's. The plan is cached, so both ask for the very same one.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
