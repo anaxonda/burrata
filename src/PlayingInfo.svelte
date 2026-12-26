@@ -26,6 +26,7 @@ import { trackSource } from "./lib/source-link";
 import { playingSourceNote } from "./lib/playing-source";
   import MenuIcon from "./MenuIcon.svelte";
   import type { Track, Candidate, LocalAsset, LiveBpmEstimate, LiveKeyEstimate, LibraryCopyInfo } from "./lib/types";
+  import { escapeLayer } from "./lib/dismiss";
   import type { TrackLibrarySummary } from "./lib/track-library-summary";
   import { albumLoudnessText, loudnessMeasurementSourceLabel, streamLoudnessText, type LoudnessAnalysisJobStatus, type LoudnessPlaybackStatus } from "./lib/loudness-normalization";
 
@@ -406,16 +407,10 @@ import { playingSourceNote } from "./lib/playing-source";
     if (docked) return { destroy() {} };
     const previous = document.activeElement as HTMLElement | null;
     node.querySelector<HTMLButtonElement>(".close")?.focus();
-    const onKeydown = (event: KeyboardEvent) => {
-      if (event.key === "Escape") {
-        event.preventDefault();
-        onClose();
-      }
-    };
-    node.addEventListener("keydown", onKeydown);
+    const releaseEscape = escapeLayer(() => node, () => onClose());
     return {
       destroy() {
-        node.removeEventListener("keydown", onKeydown);
+        releaseEscape();
         if (previous?.isConnected) previous.focus();
       },
     };

@@ -9,6 +9,7 @@
   import FilterPanel from "./FilterPanel.svelte";
   import SortMenu from "./SortMenu.svelte";
   import { placePopover, popoverBottom } from "./lib/popover-place";
+  import { escapeLayer } from "./lib/dismiss";
   import { sortLabel } from "./lib/list-filters";
   import { activeCount as specActiveCount, countLabel as formatCount, saveState, type ListFilterSpec, type ListFilterState } from "./lib/list-filters";
   let { spec, filter = $bindable(), resultCount, noun = "track", onFilterChange, value = $bindable(""), listName, options, sourceControls, trailing, activeCount = 0, ariaLabel, oninput, onOptionsOpen, onClear, dock = false, totalCount, compact = false, sortName, actions, lead, sortText = false }: {
@@ -75,6 +76,7 @@
     panelLeft = at.left; panelTop = at.top; panelMax = at.maxHeight;
   }
   function close() { open = false; trigger?.focus(); }
+  $effect(() => open && !phone ? escapeLayer(() => popover, close) : undefined);
   $effect(() => {
     if (phone || !popover || typeof popover.showPopover !== "function") return;
     floating = true;
@@ -219,7 +221,6 @@
 </script>
 
 <svelte:window onresize={positionPopover} onscroll={positionPopover}
-  onkeydown={event => { if (!phone && open && event.key === "Escape" && !event.defaultPrevented) { event.preventDefault(); close(); } }}
   onpointerdown={event => { if (!phone && open && event.target instanceof Node && !popover?.contains(event.target) && !trigger?.contains(event.target)) open = false; }} />
 
 {#snippet field()}

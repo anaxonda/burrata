@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { escapeLayer } from "./lib/dismiss";
   import { approximateDetectionTime, type DetectedTrackObservation } from "./lib/playing-track-detection";
 
   let helpOpen = $state(false);
@@ -43,15 +44,11 @@
     if (!value || /^Detection is off\b/i.test(value)) return "";
     return value.length > 140 ? `${value.slice(0, 137)}…` : value;
   });
+  $effect(() => helpOpen ? escapeLayer(() => helpRoot, () => { helpOpen=false; helpRoot?.querySelector<HTMLButtonElement>("button")?.focus(); }) : undefined);
 </script>
 
 <svelte:document onpointerdown={(event) => {
   if(helpOpen && event.target instanceof Node && !helpRoot?.contains(event.target))helpOpen=false;
-}} onkeydown={(event) => {
-  if(helpOpen && event.key==="Escape"){
-    event.preventDefault();event.stopPropagation();helpOpen=false;
-    helpRoot?.querySelector<HTMLButtonElement>("button")?.focus();
-  }
 }} />
 <section class="detected-tracks" aria-label="Track detection">
   {#if interactive}<div class="detection-control-row">

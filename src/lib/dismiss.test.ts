@@ -4,7 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 const layers: Array<() => void> = [];
 const released = vi.fn();
 vi.mock("./back-stack", () => ({ pushLayer: (close: () => void) => { layers.push(close); return released; } }));
-import { closeOnChoice, dismissable, dismissDetails, dismissWhile } from "./dismiss";
+import { closeOnChoice, dismissable, dismissDetails, dismissWhile, escapeLayer } from "./dismiss";
 
 let cleanup: (() => void) | undefined;
 beforeEach(() => { layers.length = 0; released.mockClear(); });
@@ -38,6 +38,40 @@ describe("shared dismiss behaviour", () => {
     expect(layers).toHaveLength(1);
     layers[0]!();
     expect(onDismiss).toHaveBeenCalledTimes(2);
+  });
+  it("closes one level per Escape: the innermost surface, else the newest", () => {
+    document.body.innerHTML = '<details id="inner"><summary>i</summary>text</details>';
+    const sheet = document.createElement("div");
+    const inner = document.querySelector<HTMLDetailsElement>("#inner")!;
+    document.body.append(sheet); sheet.append(inner);
+    const closeSheet = vi.fn(), closeOther = vi.fn(), page = vi.fn();
+    window.addEventListener("keydown", page);
+    // The menu inside is registered before the sheet around it, as Svelte mounts them.
+    const a = dismissDetails(inner), b = escapeLayer(() => sheet, closeSheet);
+    inner.open = true;
+    const escape = () => (inner.querySelector("summary") as HTMLElement).dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }));
+    escape();
+    expect(inner.open).toBe(false);
+    expect(closeSheet).not.toHaveBeenCalled();
+    escape();
+    expect(closeSheet).toHaveBeenCalledTimes(1);
+    const c = escapeLayer(() => null, closeOther);
+    escape();
+    expect(closeOther).toHaveBeenCalledTimes(1);
+    expect(closeSheet).toHaveBeenCalledTimes(1);
+    c(); b();
+    expect(page).not.toHaveBeenCalled();
+    escape();
+    expect(page).toHaveBeenCalledTimes(1);
+    a.destroy(); window.removeEventListener("keydown", page);
+  });
+  it("leaves a surface behind an open dialog alone", () => {
+    document.body.innerHTML = '<div id="behind"></div><dialog open><button>in</button></dialog>';
+    const close = vi.fn();
+    const release = escapeLayer(() => document.querySelector("#behind"), close);
+    document.querySelector("dialog button")!.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }));
+    expect(close).not.toHaveBeenCalled();
+    release();
   });
   it("closes on page scroll only when asked", () => {
     document.body.innerHTML = '<div id="menu"></div><div id="page"></div>';

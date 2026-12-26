@@ -600,7 +600,7 @@
   <ListHeader bind:value={subfolderNameQuery} ariaLabel="Filter subfolders" listName="subfolders" />
   {#if !visibleSubfolders.length}<p class="directory-empty">No subfolders match this search.</p>{/if}
 {/snippet}
-<svelte:window onkeydown={event => { if (event.key === "Escape") folderMenuOpen = false; }} onpointerdown={event => { if (folderMenuOpen && !(event.target as Element | null)?.closest?.(".phone-folder-menu")) folderMenuOpen = false; }} />
+<svelte:window onpointerdown={event => { if (folderMenuOpen && !(event.target as Element | null)?.closest?.(".phone-folder-menu")) folderMenuOpen = false; }} />
 <section class="directory-browser" class:phone aria-label="Music folders">
   {#if phone}{@render phoneBar()}{/if}
   {#if phone && pathFormOpen && canAddByPath}<form class="directory-add-path phone-add-path" onsubmit={(event) => { event.preventDefault(); void addTypedRoot().then(() => { if (!error) pathFormOpen = false; }); }}>

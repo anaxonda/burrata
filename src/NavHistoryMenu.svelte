@@ -5,6 +5,7 @@
    */
   import NavIcon from "./NavIcon.svelte";
   import PhoneSheet from "./PhoneSheet.svelte";
+  import { escapeLayer } from "./lib/dismiss";
   import { isPhone } from "./lib/phone.svelte";
   import type { HistoryEntry, RouteKind } from "./lib/route-history";
   let { title, entries, anchor, onPick, onClose }: {
@@ -19,11 +20,11 @@
   let panel = $state<HTMLDivElement>();
   const left = $derived(Math.max(8, Math.min(anchor.x, (typeof window === "undefined" ? 1200 : window.innerWidth) - 280)));
   const top = $derived(Math.max(8, Math.min(anchor.y, (typeof window === "undefined" ? 800 : window.innerHeight) - 340)));
+  $effect(() => phone ? undefined : escapeLayer(() => panel, () => onClose()));
   $effect(() => { if (!phone) panel?.querySelector<HTMLButtonElement>("button:not([disabled])")?.focus(); });
 </script>
 
-<svelte:window onkeydown={event => { if (!phone && event.key === "Escape") { event.preventDefault(); onClose(); } }}
-  onpointerdown={event => { if (!phone && panel && event.target instanceof Node && !panel.contains(event.target)) onClose(); }} />
+<svelte:window onpointerdown={event => { if (!phone && panel && event.target instanceof Node && !panel.contains(event.target)) onClose(); }} />
 
 {#snippet rows()}
   {#each entries as entry (entry.n)}

@@ -1,6 +1,7 @@
 <script lang="ts">
   import { restoreFocusTo } from "./lib/restore-focus";
   import { pushLayer } from "./lib/back-stack";
+  import { escapeLayer } from "./lib/dismiss";
   import { keepFromLabel } from "./lib/keep-from-label";
   import { onMount, type Snippet } from "svelte";
   import { positionContextMenu, type MenuAnchorRect } from "./lib/menu-geometry";
@@ -39,8 +40,9 @@
       });
   }
   function handleKeydown(event: KeyboardEvent) {
-    if (event.key === "Escape") { event.preventDefault(); onClose(); }
-    else if (event.key === "Tab") {
+    // Escape goes on to the shared handler: a menu opened inside this one closes first.
+    if (event.key === "Escape") return;
+    if (event.key === "Tab") {
       const items = focusable(), first = items[0], last = items[items.length - 1];
       if (event.shiftKey && document.activeElement === first && last) { event.preventDefault(); last.focus(); }
       else if (!event.shiftKey && document.activeElement === last && first) { event.preventDefault(); first.focus(); }
@@ -58,6 +60,7 @@
     event.stopPropagation();
   }
   $effect(() => pushLayer(() => onClose()));
+  $effect(() => escapeLayer(() => dialog, () => onClose()));
   onMount(() => {
     const trigger = document.activeElement as HTMLElement | null;
     let restoreFocus = true;

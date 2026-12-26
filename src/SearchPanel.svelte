@@ -7,6 +7,7 @@
   import { randomUuid } from "./lib/uuid";
   import { autoPage, roundRobinPages } from "./lib/auto-page";
   import ListHeader from "./ListHeader.svelte";
+  import { escapeLayer } from "./lib/dismiss";
   import SearchMoreMenu from "./SearchMoreMenu.svelte";
   import { fromLegacy, toLegacy, trackListSpec } from "./lib/list-filter-bridge";
   import { defaultState, durationRange, loadState, type ListFilterSpec, type ListFilterState } from "./lib/list-filters";
@@ -751,6 +752,7 @@
     sourcePickerOpen = false;
     if (restoreFocus) sourceButton?.focus();
   }
+  $effect(() => sourcePickerOpen ? escapeLayer(() => sourcePicker, () => closeSourcePicker(true)) : undefined);
   function dismissSourcePickerOutside(event: Event) {
     if (!sourcePickerOpen || !(event.target instanceof Node)) return;
     if (!sourcePicker?.contains(event.target) && !sourceButton?.contains(event.target)) closeSourcePicker();
@@ -2331,7 +2333,6 @@
 <svelte:window
   onpointerdown={dismissSourcePickerOutside}
   onfocusin={dismissSourcePickerOutside}
-  onkeydown={(event) => { if (sourcePickerOpen && event.key === "Escape") { event.preventDefault(); closeSourcePicker(true); } }}
   onresize={() => closeSourcePicker()} />
 <section class="search-panel" class:phone-idle={!submitted && !text.trim()} aria-label="Discovery search">
   <div class="search-content" bind:this={searchElement} style:--search-form-height={`${searchFormHeight}px`}>
