@@ -10446,25 +10446,25 @@ describe("native playback frontend", () => {
     it("shows loading in the slim line at once, in words after 3 s, and nothing once it plays, is paused or changes", async () => {
       try {
         await hiddenControls();
-        expect(slim()!.querySelector(".load")).toBeNull();
+        expect(slim()!.querySelector(".slim-loading")).toBeNull();
         // The native player reports paused while it loads; no length is known yet.
         await emit({ status: "resolving", paused: true, playWhenReady: true, duration: 0 });
         expect(footer().inert).toBe(true);
-        expect(slim()!.querySelector(".load")).not.toBeNull();
+        expect(slim()!.querySelector(".slim-loading")).not.toBeNull();
         expect(slim()!.textContent).not.toContain("Loading");
         await vi.advanceTimersByTimeAsync(3100); await settle();
         expect(slim()!.textContent).toContain("Loading…");
         expect(spoken()).toBe("Loading…");
         await emit({ status: "resolving", paused: true, playWhenReady: true, track: secondTrack, trackId: secondTrack.id, queue: [secondTrack] });
-        expect(slim()!.querySelector(".load")).not.toBeNull();
+        expect(slim()!.querySelector(".slim-loading")).not.toBeNull();
         expect(slim()!.textContent).not.toContain("Loading");
         await emit({ status: "playing", paused: false });
-        expect(slim()!.querySelector(".load")).toBeNull();
+        expect(slim()!.querySelector(".slim-loading")).toBeNull();
         expect(spoken()).toBe("");
         await emit({ status: "buffering", paused: true, playWhenReady: true });
-        expect(slim()!.querySelector(".load")).not.toBeNull();
+        expect(slim()!.querySelector(".slim-loading")).not.toBeNull();
         await emit({ status: "buffering", paused: true, playWhenReady: false });
-        expect(slim()!.querySelector(".load")).toBeNull();
+        expect(slim()!.querySelector(".slim-loading")).toBeNull();
         await vi.advanceTimersByTimeAsync(3500); await settle();
         expect(slim()!.textContent).not.toContain("Loading");
       } finally { vi.useRealTimers(); }
@@ -10479,7 +10479,7 @@ describe("native playback frontend", () => {
         expect(slim()).toBeNull();
         expect(document.querySelector(".np-immersed")).not.toBeNull();
         await emit({ status: "resolving", paused: true, playWhenReady: true });
-        expect(slim()?.querySelector(".load")).not.toBeNull();
+        expect(slim()?.querySelector(".slim-loading")).not.toBeNull();
         await emit({ status: "failed", paused: true, playerMessage: "Playback failed." });
         expect(document.querySelector(".np-immersed")).toBeNull();
         expect(footer().inert).toBe(false);
@@ -10489,11 +10489,11 @@ describe("native playback frontend", () => {
       try {
         await hiddenControls({ grid });
         await emit({ status: "resolving", paused: true, playWhenReady: true });
-        if (grid) expect(document.querySelector(".bgs .load")).not.toBeNull();
+        if (grid) expect(document.querySelector(".bgs .slim-loading")).not.toBeNull();
         await emit({ status: "failed", paused: false, playerMessage: "Playback failed." });
         expect(document.querySelector(".player-error")).not.toBeNull();
         expect(footer().inert).toBe(false);
-        expect(document.querySelector(".load")).toBeNull();
+        expect(document.querySelector(".slim-loading")).toBeNull();
         if (!grid) { await idle(); expect(footer().inert).toBe(false); }
       } finally { vi.useRealTimers(); }
     }, 20000);

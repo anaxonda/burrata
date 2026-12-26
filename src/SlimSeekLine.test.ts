@@ -37,9 +37,9 @@ it("stops the animation when the page is hidden and resumes when it is shown", (
 });
 it("draws the running segment only while loading, also without a length", () => {
   setup({ playing: true });
-  expect(document.querySelector(".load")).toBeNull();
+  expect(document.querySelector(".slim-loading")).toBeNull();
   destroy?.();
   setup({ loading: true, duration: 0, positionSec: 0 });
-  expect(document.querySelector(".load i")).not.toBeNull();
+  expect(document.querySelector(".slim-loading i")).not.toBeNull();
   expect(document.querySelector(".knob")).toBeNull();
 });

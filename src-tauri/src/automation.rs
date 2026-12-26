@@ -124,6 +124,7 @@ const UI_SETTINGS_CATEGORIES: &[&str] = &[
 /// and their categories. A test keeps this list equal to the frontend's.
 const UI_SETTINGS_SEARCH_TARGETS: &[(&str, &str)] = &[
     ("appearance-theme", "general"),
+    ("animations-setting", "general"),
     ("provider-counts-setting", "general"),
     ("compact-playback-setting", "general"),
     ("np-cover-tint-setting", "general"),

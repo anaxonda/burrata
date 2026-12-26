@@ -4,7 +4,7 @@
    Left running: visualisations with their own options (.np-backdrop-crop = background movement, .bv = beat effects; the
    record and the beat grid move by script) and loading indicators, which would look finished when frozen. */
 html.animations-off,
-html.animations-off *:not(.np-backdrop-crop, .bv, .bv *, .buffering-spinner-arc, .play-button-loading-ring, .stream-analysis-spinner, .spinner, .busy, .row-play.buffering),
+html.animations-off *:not(.np-backdrop-crop, .bv, .bv *, .buffering-spinner-arc, .play-button-loading-ring, .slim-loading i, .stream-analysis-spinner, .spinner, .busy, .row-play.buffering),
 html.animations-off *:not(.icon-action.play.buffering)::before,
 html.animations-off *::after,
 html.animations-off *::backdrop {

@@ -60,14 +60,14 @@ describe("BeatGridSeek", () => {
   it("shows loading in the slim line or in its place, and in words when it takes long", async () => {
     for (const props of [{ zoom: 12 }, { zoom: "whole" }, { zoom: 12, slim: false }, { zoom: 12, duration: 0, positionSec: 0 }, { isLive: true, duration: 0 }]) {
       const t = await render({ ...props, loading: true });
-      expect(t.querySelectorAll(".load").length, JSON.stringify(props)).toBe(1);
+      expect(t.querySelectorAll(".slim-loading").length, JSON.stringify(props)).toBe(1);
       expect(t.querySelector(".g-info")?.textContent).not.toBe("Loading…");
       destroy?.();
     }
     const slow = await render({ zoom: 12, loading: true, loadingSlow: true });
     expect(slow.querySelector(".g-info")?.textContent).toBe("Loading…");
     destroy?.();
-    expect((await render({ zoom: 12, loadingSlow: true })).querySelector(".load")).toBeNull();
+    expect((await render({ zoom: 12, loadingSlow: true })).querySelector(".slim-loading")).toBeNull();
   });
   it("revealed: fades out and is inert; tapping the time asks to reveal the normal bar", async () => {
     const onReveal = vi.fn();

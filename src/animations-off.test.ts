@@ -73,6 +73,7 @@ it("stops interface movement but not visualisations or loading indicators", () =
   expect(root.matches(plain[0]!)).toBe(true);
   for (const name of ["np-backdrop-crop", "buffering-spinner-arc", "play-button-loading-ring", "stream-analysis-spinner", "spinner", "busy", "row-play buffering"]) expect(stops(`<div class="${name}"></div>`), name).toBe(false);
   expect(stops('<div class="bv"><div class="bv-glow"></div></div>')).toBe(false);
+  expect(stops('<div class="slim-loading"><i></i></div>')).toBe(false);
   root.classList.remove("animations-off");
   expect(stops('<div class="phone-sheet"></div>')).toBe(false);
 });
