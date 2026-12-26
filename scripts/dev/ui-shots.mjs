@@ -108,6 +108,8 @@ class Cdp {
 const profile = fs.mkdtempSync(path.join(os.tmpdir(), "burrata-shots-"));
 // Every run left its browser profile (about 65 MB) in the temp folder. Chromium may still write while it exits: retry.
 process.on("exit", () => { try { chrome.kill("SIGKILL"); } catch {} try { fs.rmSync(profile, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }); } catch {} });
+// A stopped run (timeout, Ctrl+C) must leave through "exit" too, or its browser profile stays behind.
+for (const signal of ["SIGTERM", "SIGINT", "SIGHUP"]) process.on(signal, () => process.exit(1));
 for (const signal of ["SIGINT", "SIGTERM"]) process.on(signal, () => process.exit(1));
 const chrome = spawn(process.env.CHROME || "chromium", ["--headless=new", "--no-sandbox", "--disable-gpu", "--hide-scrollbars", `--remote-debugging-port=${PORT}`, `--user-data-dir=${profile}`, "about:blank"], { stdio: "ignore" });
 process.on("exit", () => chrome.kill());
