@@ -942,7 +942,7 @@
   async function runSearch(appendSource?: string, collection = false, collectionRun = collectionRequest, automationRequestId: string | null = null, collectionBudget?: { used: number }, expand = false) {
     if (!appendSource) cancelSearchTrackSelection();
     if (activeAutomationSearchId && activeAutomationSearchId !== automationRequestId) cancelAutomationSearch();
-    const term = (appendSource ? submitted : text).trim();
+    const term = (appendSource || expand ? submitted : text).trim();
     if (!term) return;
     if (appendSource && loadingSourceRequests[appendSource] === generation) return;
     if (!appendSource) {

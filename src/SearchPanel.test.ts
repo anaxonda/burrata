@@ -3566,3 +3566,13 @@ it("queues no song a second time when See all reads the first page again", async
   const queued = onQueueTracks.mock.calls.flatMap(([tracks]) => (tracks as { id: string }[]).map(track => track.id));
   expect([...queued].sort()).toEqual(["1", "2", "3", "4", "5", "6", "only on page two"]);
 });
+
+it("opens all results of the submitted search, not of words typed since", async () => {
+  const { target, requests } = await seeAllTracks({}, async page => {
+    const input = page.querySelector<HTMLInputElement>('[aria-label="Search music"]')!;
+    input.value = "other words"; input.dispatchEvent(new Event("input", { bubbles: true })); await settle();
+  });
+  expect(requests.map(request => request.query)).toEqual(requests.map(() => "first words"));
+  expect(target.querySelector(".source-results")?.textContent).not.toContain("of another search");
+  expect(target.querySelector<HTMLInputElement>('[aria-label="Search music"]')!.value).toBe("other words");
+});
