@@ -100,7 +100,7 @@ pub fn is_uri_entry(entry: &str) -> bool {
 }
 
 pub fn unverified_url_track(entry: &str) -> Option<Track> {
-    if !is_uri_entry(entry) {
+    if !is_uri_entry(entry) || burrata_core::portable_playlist::is_placeholder_link(entry) {
         return None;
     }
     let hash = format!("{:x}", Sha256::digest(entry.as_bytes()));

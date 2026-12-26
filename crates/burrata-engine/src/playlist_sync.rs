@@ -11,6 +11,7 @@ use crate::{
     playlist_files,
     storage::Store,
 };
+use burrata_core::portable_playlist::is_placeholder_link;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::sync::Mutex;
@@ -3024,6 +3025,7 @@ fn resolve_portable_import_tracks(
     let mut tracks = Vec::with_capacity(input.entries.len());
     let mut exact = 0;
     let mut ambiguous = 0;
+    let mut names = NewNames::default();
     for entry in &input.entries {
         let candidates = assets
             .iter()
@@ -3041,7 +3043,7 @@ fn resolve_portable_import_tracks(
             if candidates.len() > 1 {
                 ambiguous += 1;
             }
-            tracks.push(entry.track.to_track());
+            tracks.push(names.imported(store, entry.track.to_track())?);
         }
     }
     Ok((tracks, exact, ambiguous))
@@ -5512,7 +5514,29 @@ fn write_mirrors(
             }
         };
         if let Some(contents) = favorites_edit {
-            match resolve_mirror_edit(store, &contents, original_favorites_dir, &favorite_tracks) {
+            let bodies = [
+                original_favorites_body.clone(),
+                render_named_m3u("Liked Songs", &favorite_tracks, &settings.music_directory),
+                render_managed_playlist_m3u_with_options(
+                    store,
+                    "favorites",
+                    "Liked Songs",
+                    &favorite_tracks,
+                    original_favorites_dir,
+                    &favorite_render_options,
+                )?,
+            ];
+            // What Burrata last wrote there, unless the favorites changed since.
+            let written = bodies
+                .iter()
+                .find(|body| favorites_baseline.as_ref() == Some(&digest(body.as_bytes())));
+            match resolve_mirror_edit(
+                store,
+                &contents,
+                original_favorites_dir,
+                &favorite_tracks,
+                written.map(String::as_str),
+            ) {
                 Ok((_, _, Some(sections))) if !sections.sections.is_empty() => {
                     warnings.push(format!(
                     "{}: this Liked Songs file contains playlist sections that Favorites cannot store; import it as a playlist to preserve them. The file and favorites were kept for review",
@@ -5533,30 +5557,7 @@ fn write_mirrors(
                 }
                 Ok((tracks, 0, _)) => {
                     // With changes on both sides the file cannot tell a removed song from one liked since.
-                    let app_changed = ![
-                        digest(original_favorites_body.as_bytes()),
-                        digest(
-                            render_named_m3u(
-                                "Liked Songs",
-                                &favorite_tracks,
-                                &settings.music_directory,
-                            )
-                            .as_bytes(),
-                        ),
-                        digest(
-                            render_managed_playlist_m3u_with_options(
-                                store,
-                                "favorites",
-                                "Liked Songs",
-                                &favorite_tracks,
-                                original_favorites_dir,
-                                &favorite_render_options,
-                            )?
-                            .as_bytes(),
-                        ),
-                    ]
-                    .iter()
-                    .any(|current| favorites_baseline.as_ref() == Some(current));
+                    let app_changed = written.is_none();
                     archive_mirror(state, &dir, "Favorites", "favorites", &contents)?;
                     store.replace_favorites(&tracks, app_changed)?;
                     if app_changed {
@@ -6058,6 +6059,10 @@ fn apply_mirror_edit_with_options(
     let baseline = state.mirror_hashes.get(collection_id);
     // Pick the format that matches the known app-written baseline. That keeps
     // edits recognizable when a user removes the portable headers in an editor.
+    let written = [&managed, &legacy]
+        .into_iter()
+        .find(|text| baseline.is_some_and(|hash| *hash == digest(text.as_bytes())))
+        .cloned();
     let generated = if baseline.is_some_and(|hash| *hash == digest(managed.as_bytes()))
         || crate::portable_playlist::is_portable_playlist(&contents)
     {
@@ -6093,6 +6098,7 @@ fn apply_mirror_edit_with_options(
         &contents,
         path.parent().unwrap_or(mirror_root),
         current_tracks,
+        written.as_deref(),
     ) {
         Ok(result) => result,
         Err(error) => {
@@ -6274,11 +6280,15 @@ fn replace_mirror_entries(
 ///    than Burrata knows of the song takes its place, but is a new song beside it.
 ///
 /// Evidence for two different songs, or for more than one of them, is an error: the edit is left for review.
+///
+/// `written` is the text Burrata last wrote there for exactly these songs, if that is still known. A file that lost
+/// Burrata's own records is read with it: its placeholders mean something in that text only.
 fn resolve_mirror_edit(
     store: &Store,
     text: &str,
     mirror_root: &Path,
     current: &[Track],
+    written: Option<&str>,
 ) -> Result<(Vec<Track>, usize, Option<ResolvedMirrorSections>)> {
     let mut songs = CurrentSongs::new(current);
     let mut files = LibraryFiles::new(store);
@@ -6306,14 +6316,20 @@ fn resolve_mirror_edit(
         return Ok((songs.settle(store, picks)?, 0, Some(sections)));
     }
     let library = store.list_tracks("library", None)?;
+    // Addresses only: a placeholder or a search line of another file does not name a song here.
     let mut pages = HashMap::new();
     for (index, track) in library.iter().enumerate() {
         for link in [Some(track.source_url.as_str()), candidate_url(track)] {
-            if let Some(link) = link.filter(|link| link.contains("://")) {
+            if let Some(link) = link.filter(|link| {
+                link.contains("://")
+                    && !is_placeholder_link(link)
+                    && !link.starts_with("ytdl://ytsearch")
+            }) {
                 pages.entry(link).or_insert(index);
             }
         }
     }
+    let lines = written.map_or_else(HashMap::new, |text| songs.written_lines(text, current));
     let mut picks = Vec::new();
     let mut unresolved = 0;
     let mut extinf: Option<String> = None;
@@ -6326,6 +6342,19 @@ fn resolve_mirror_edit(
             continue;
         }
         let label = extinf.take();
+        let own = label
+            .as_deref()
+            .and_then(|label| lines.get(&(raw.to_owned(), label_name(label).to_owned())));
+        if let Some(own) = own {
+            picks.push(songs.pick(own.clone()));
+            continue;
+        }
+        if is_placeholder_link(raw) {
+            return Err(format!(
+                "\"{}\" is not told apart from other songs without Burrata's own lines",
+                label.as_deref().map_or(raw, label_name)
+            ));
+        }
         let link = EntryLink::new(raw, &root);
         let mut found = link.as_ref().map_or_else(Vec::new, |link| {
             songs.find_line(&link.text, label.as_deref())
@@ -6361,11 +6390,8 @@ fn resolve_mirror_edit(
             }
             track.provenance["playlistEntry"] = serde_json::json!(raw);
             picks.push(Pick::New(Box::new(NewSong {
-                evidence: SongEvidence {
-                    links: link.iter().map(|link| link.text.clone()).collect(),
-                    ..SongEvidence::default()
-                },
-                link_exists: link.is_some_and(|link| link.exists),
+                keys: Vec::new(),
+                link: link.map(|link| NewLink::new(link.text, link.exists)),
                 track,
             })));
         } else {
@@ -6373,6 +6399,11 @@ fn resolve_mirror_edit(
         }
     }
     Ok((songs.settle(store, picks)?, unresolved, None))
+}
+
+/// The names in an `#EXTINF` line; players write their own durations.
+fn label_name(label: &str) -> &str {
+    label.split_once(',').map_or("", |(_, name)| name.trim())
 }
 
 fn candidate_url(track: &Track) -> Option<&str> {
@@ -6388,6 +6419,12 @@ struct EntryLink {
     text: String,
     is_file: bool,
     exists: bool,
+}
+
+/// How the link of an entry is remembered in a song that was made from it. The link itself is not kept: nobody
+/// checked it, and a path may be private.
+fn link_mark(link: &str) -> String {
+    format!("entry:{}", digest(link.as_bytes()))
 }
 
 impl EntryLink {
@@ -6521,7 +6558,11 @@ impl SongEvidence {
             links.push(plain_path(Path::new(path)).to_string_lossy().into_owned());
             links.extend(file.map(|file| file.to_string_lossy().into_owned()));
         }
-        links.retain(|link| !link.is_empty());
+        if let Some(mark) = track.provenance["playlistEntryLink"].as_str() {
+            has_link = true;
+            links.push(mark.to_owned());
+        }
+        links.retain(|link| !link.is_empty() && !is_placeholder_link(link));
         links.sort();
         links.dedup();
         Self {
@@ -6532,8 +6573,19 @@ impl SongEvidence {
         }
     }
 
-    fn is_empty(&self) -> bool {
-        self.keys.is_empty() && self.links.is_empty()
+    fn has_link_to(&self, link: &NewLink) -> bool {
+        self.links
+            .iter()
+            .any(|own| *own == link.text || *own == link.mark)
+    }
+
+    /// Whether this is known to be the song of the entry, by an identifier or, without any, by its link.
+    fn is_song_of(&self, new: &NewSong) -> bool {
+        if new.keys.is_empty() {
+            new.link.as_ref().is_some_and(|link| self.has_link_to(link))
+        } else {
+            new.keys.iter().any(|key| self.keys.contains(key)) && !self.other_recording(&new.keys)
+        }
     }
 
     /// Both have an identifier of one kind, and not the same.
@@ -6548,21 +6600,40 @@ impl SongEvidence {
 
     /// The new song says something about itself that cannot be true of this one.
     fn contradicts(&self, new: &NewSong) -> bool {
-        self.other_recording(&new.evidence.keys)
-            || new.link_exists
-                && new.evidence.links.iter().any(|link| {
-                    !self.links.contains(link)
-                        && (self.has_link || self.host.is_some() && self.host == host(link))
-                })
+        self.other_recording(&new.keys)
+            || new.link.as_ref().is_some_and(|link| {
+                link.exists
+                    && (self.has_link || self.host.is_some() && self.host == link.host)
+                    && !self.has_link_to(link)
+            })
     }
 }
 
 /// An entry that is none of the songs so far.
 struct NewSong {
     track: Track,
-    evidence: SongEvidence,
-    /// Whether its link is there: a path to nothing contradicts no song.
-    link_exists: bool,
+    keys: Vec<(&'static str, String)>,
+    link: Option<NewLink>,
+}
+
+struct NewLink {
+    text: String,
+    /// See [`link_mark`].
+    mark: String,
+    host: Option<String>,
+    /// A path to nothing contradicts no song.
+    exists: bool,
+}
+
+impl NewLink {
+    fn new(text: String, exists: bool) -> Self {
+        Self {
+            mark: link_mark(&text),
+            host: host(&text),
+            text,
+            exists,
+        }
+    }
 }
 
 /// What an entry of an edited file stands for.
@@ -6640,7 +6711,7 @@ impl CurrentSongs {
             for link in &evidence.links {
                 this.links.entry(link.clone()).or_default().push(index);
             }
-            if !line.is_empty() && !evidence.links.contains(&line) {
+            if !line.is_empty() && !is_placeholder_link(&line) && !evidence.links.contains(&line) {
                 this.links.entry(line).or_default().push(index);
             }
             for key in &evidence.keys {
@@ -6685,6 +6756,30 @@ impl CurrentSongs {
         }
     }
 
+    /// The songs behind each pair of link and names in the text Burrata wrote for `tracks`.
+    fn written_lines(&self, text: &str, tracks: &[Track]) -> HashMap<(String, String), Vec<usize>> {
+        let mut entries = Vec::new();
+        let mut label = "";
+        for line in text.lines().map(str::trim) {
+            if line.starts_with("#EXTINF:") {
+                label = label_name(line);
+            } else if !line.is_empty() && !line.starts_with('#') {
+                entries.push((line.to_owned(), label.to_owned()));
+            }
+        }
+        let mut lines = HashMap::<_, Vec<usize>>::new();
+        if entries.len() == tracks.len() {
+            for (entry, track) in entries.into_iter().zip(tracks) {
+                lines.entry(entry).or_default().push(self.ids[&track.id]);
+            }
+        }
+        for songs in lines.values_mut() {
+            songs.sort_unstable();
+            songs.dedup();
+        }
+        lines
+    }
+
     /// Keep the songs `also` allows, unless it allows none of them.
     fn narrow(&self, found: &mut Vec<usize>, also: impl Fn(&CurrentSong) -> bool) {
         if found.len() > 1 && found.iter().any(|index| also(&self.songs[*index])) {
@@ -6710,11 +6805,18 @@ impl CurrentSongs {
         let mut evidence = keys
             .iter()
             .filter_map(|key| self.keys.get(key))
-            .chain(link.and_then(|link| self.links.get(&link.text)));
-        // The songs all of them agree on.
+            .chain(link.and_then(|link| {
+                self.links
+                    .get(&link.text)
+                    .or_else(|| self.links.get(&link_mark(&link.text)))
+            }))
+            .collect::<Vec<_>>();
+        // The songs all of them agree on, starting with the fewest. All lists are in ascending order.
+        evidence.sort_by_key(|songs| songs.len());
+        let mut evidence = evidence.into_iter();
         let mut found = evidence.next().cloned().unwrap_or_default();
         for songs in evidence {
-            found.retain(|index| songs.contains(index));
+            found.retain(|index| songs.binary_search(index).is_ok());
             if found.is_empty() {
                 return Err(conflict());
             }
@@ -6744,33 +6846,25 @@ impl CurrentSongs {
         }
         let new = NewSong {
             track,
-            evidence: SongEvidence {
-                keys,
-                links: link.iter().map(|link| link.text.clone()).collect(),
-                ..SongEvidence::default()
-            },
-            link_exists: link.is_some_and(|link| link.exists),
+            keys,
+            link: link.map(|link| NewLink::new(link.text.clone(), link.exists)),
         };
         if !found.is_empty() {
-            found.retain(|index| {
-                !self.songs[*index]
-                    .evidence
-                    .other_recording(&new.evidence.keys)
-            });
+            found.retain(|index| !self.songs[*index].evidence.other_recording(&new.keys));
             if found.is_empty() {
                 return Ok(Pick::New(Box::new(new)));
             }
             if found.len() > 1 {
                 if let Some(names) = self.names.get(&new.track.id) {
-                    if found.iter().any(|index| names.contains(index)) {
-                        found.retain(|index| names.contains(index));
+                    if found.iter().any(|index| names.binary_search(index).is_ok()) {
+                        found.retain(|index| names.binary_search(index).is_ok());
                     }
                 }
             }
             self.narrow(&mut found, |song| song.details == details);
             return Ok(self.pick(found));
         }
-        let says_nothing = new.evidence.is_empty();
+        let says_nothing = new.keys.is_empty() && new.link.is_none();
         let by_names = (new.track.id.clone(), details);
         if says_nothing {
             if let Some(set) = self.by_names.get(&by_names) {
@@ -6875,51 +6969,112 @@ impl CurrentSongs {
     }
 }
 
-/// The ids of new songs. They come from the names alone, so another song of the same names needs one of its own.
+/// The ids of new songs. They come from the names alone, so a song that says more of itself only gets the id of a
+/// song in the library that is known to be the same one, and else an id of its own.
 #[derive(Default)]
-struct NewNames {
+pub(crate) struct NewNames {
     /// What the entry that first took each id says about itself.
-    taken: HashMap<String, String>,
+    taken: HashMap<String, (String, SongEvidence)>,
 }
 
 impl NewNames {
+    /// The id for a track read from a playlist file that is imported.
+    pub(crate) fn imported(&mut self, store: &Store, track: Track) -> Result<Track> {
+        if track.provider != "import" {
+            return Ok(track);
+        }
+        let keys = SongEvidence::of(&track).keys;
+        let link = host(&track.source_url).map(|_| NewLink::new(track.source_url.clone(), true));
+        self.name(store, &HashMap::new(), NewSong { track, keys, link })
+    }
+
     fn name(
         &mut self,
         store: &Store,
         current: &HashMap<String, usize>,
         mut new: NewSong,
     ) -> Result<Track> {
-        let says = new
-            .evidence
+        let keys = new
             .keys
             .iter()
             .map(|(kind, value)| format!("{kind}:{value}"))
-            .chain(new.evidence.links.iter().cloned())
-            .collect::<Vec<_>>()
-            .join("\n");
-        let other = !says.is_empty()
-            && match self.taken.get(&new.track.id) {
-                Some(first) => *first != says,
-                None => {
-                    current.contains_key(&new.track.id)
-                        || store
-                            .get_tracks(std::slice::from_ref(&new.track.id))?
-                            .iter()
-                            .any(|track| SongEvidence::of(track).contradicts(&new))
+            .collect::<Vec<_>>();
+        let links = new
+            .link
+            .iter()
+            .map(|link| link.text.clone())
+            .collect::<Vec<_>>();
+        let says = [&keys[..], &links[..]].concat().join("\n");
+        if says.is_empty() {
+            return Ok(new.track);
+        }
+        let plain = new.track.id.clone();
+        let own = |says: &str| {
+            format!(
+                "{}:{}",
+                new.track.provider,
+                digest(format!("{plain}\n{says}").as_bytes())
+            )
+        };
+        // One id for each identifier, so that the same recording is found again by any of them.
+        let main = if keys.is_empty() { &links } else { &keys };
+        let ids = std::iter::once(plain.clone())
+            .chain(main.iter().map(|value| own(value)))
+            .chain([own(&says)])
+            .collect::<Vec<_>>();
+        // A path to nothing says too little to look past the names in the library.
+        let told = !keys.is_empty() || new.link.as_ref().is_some_and(|link| link.exists);
+        let stored = store
+            .get_tracks(&ids)?
+            .into_iter()
+            .map(|track| (track.id.clone(), SongEvidence::of(&track)))
+            .collect::<HashMap<_, _>>();
+        let mut free = None;
+        let mut same = None;
+        for id in &ids {
+            let fits = match (self.taken.get(id), stored.get(id)) {
+                (Some((first, evidence)), _) => {
+                    Some(*first == says || !keys.is_empty() && evidence.is_song_of(&new))
                 }
+                (None, Some(evidence)) if told => Some(evidence.is_song_of(&new)),
+                (None, Some(_)) => (*id == plain && current.contains_key(id)).then_some(false),
+                (None, None) => (*id == plain && current.contains_key(id)).then_some(false),
             };
-        if other {
-            let id = digest(format!("{}\n{says}", new.track.id).as_bytes());
-            new.track.id = format!("{}:{id}", new.track.provider);
-            new.track.provider_id = id;
-        } else {
-            self.taken.entry(new.track.id.clone()).or_insert(says);
+            match fits {
+                Some(true) => {
+                    same = Some(id.clone());
+                    break;
+                }
+                None if free.is_none() => free = Some(id.clone()),
+                _ => {}
+            }
+        }
+        let id = same.or(free).unwrap_or_else(|| ids[ids.len() - 1].clone());
+        self.taken.entry(id.clone()).or_insert_with(|| {
+            (
+                says,
+                SongEvidence {
+                    keys: new.keys.clone(),
+                    ..SongEvidence::default()
+                },
+            )
+        });
+        if id != plain {
+            new.track.provider_id = id[new.track.provider.len() + 1..].to_owned();
+            new.track.id = id;
+        }
+        if let Some(link) = new.link.filter(|link| link.exists) {
+            if new.track.source_url != link.text
+                && candidate_url(&new.track) != Some(link.text.as_str())
+            {
+                new.track.provenance["playlistEntryLink"] = serde_json::json!(link.mark);
+            }
         }
         Ok(new.track)
     }
 }
-#[cfg(test)]
 
+#[cfg(test)]
 fn render_managed_playlist_m3u(
     store: &Store,
     collection_id: &str,
@@ -8734,7 +8889,7 @@ mod tests {
                 let file = dir.path().join("case.m3u8");
                 write_playlist(&file, entries);
                 let text = fs::read_to_string(&file).unwrap();
-                let got = match resolve_mirror_edit(&store, &text, dir.path(), &current) {
+                let got = match resolve_mirror_edit(&store, &text, dir.path(), &current, None) {
                     Err(_) => "review".to_owned(),
                     Ok((tracks, _, _)) => tracks
                         .iter()
@@ -8769,7 +8924,7 @@ mod tests {
             ],
         );
         let text = fs::read_to_string(&file).unwrap();
-        let ids = resolve_mirror_edit(&store, &text, dir.path(), &[imported.clone()])
+        let ids = resolve_mirror_edit(&store, &text, dir.path(), &[imported.clone()], None)
             .unwrap()
             .0
             .into_iter()
@@ -8940,9 +9095,13 @@ mod tests {
         let alike = named(true);
         let mut turned = alike.clone();
         turned.reverse();
+        let mut coded = named(true);
+        for track in &mut coded {
+            track.isrc = Some("USABC2400001".into());
+        }
         let unknown = (0..SONGS)
             .map(|number| {
-                let mut track = songs[0].clone();
+                let mut track = alike[0].clone();
                 track.source_url = format!("https://soundcloud.com/b/{number}");
                 track
             })
@@ -8953,11 +9112,12 @@ mod tests {
             ("seven songs over and over", &repeated, &repeated),
             ("one name, told apart by link", &alike, &turned),
             ("one name, all other links", &alike, &unknown),
+            ("one name and code, told apart by link", &coded, &coded),
         ] {
             let text = render_named_m3u("Set", file, "");
             let started = std::time::Instant::now();
             let (tracks, unresolved, _) =
-                resolve_mirror_edit(&store, &text, dir.path(), current).unwrap();
+                resolve_mirror_edit(&store, &text, dir.path(), current, None).unwrap();
             let plain = started.elapsed();
             assert_eq!((tracks.len(), unresolved), (SONGS, 0));
             // The size limit of a portable file leaves room for about this many different songs.
@@ -8970,7 +9130,8 @@ mod tests {
             );
             let text = fs::read_to_string(&path).unwrap();
             let started = std::time::Instant::now();
-            let (tracks, _, _) = resolve_mirror_edit(&store, &text, dir.path(), current).unwrap();
+            let (tracks, _, _) =
+                resolve_mirror_edit(&store, &text, dir.path(), current, None).unwrap();
             let portable = started.elapsed();
             assert_eq!(tracks.len(), PORTABLE);
             if kind != "one name, all other links" {
@@ -8982,6 +9143,31 @@ mod tests {
             eprintln!("{kind}: plain {plain:?}, portable {portable:?}");
             assert!(plain.as_secs() < 20 && portable.as_secs() < 20, "{kind}");
         }
+        // The most work: every entry could be every song.
+        let mut bare = alike[..PORTABLE].to_vec();
+        for track in &mut bare {
+            track.source_url.clear();
+        }
+        write_playlist(
+            &path,
+            unknown[..PORTABLE]
+                .iter()
+                .map(|track| {
+                    let mut entry = file_entry(track, Some(&track.source_url));
+                    entry.track.title = "Same".into();
+                    entry
+                })
+                .collect(),
+        );
+        let text = fs::read_to_string(&path).unwrap();
+        let started = std::time::Instant::now();
+        let (tracks, _, _) = resolve_mirror_edit(&store, &text, dir.path(), &bare, None).unwrap();
+        eprintln!("every entry could be every song: {:?}", started.elapsed());
+        assert!(tracks
+            .iter()
+            .zip(&bare)
+            .all(|(left, right)| left.id == right.id));
+        assert!(started.elapsed().as_secs() < 20);
     }
 
     /// A playlist of a local song and one with a remembered link in two sections, mirrored without any links.
@@ -9172,6 +9358,225 @@ mod tests {
         assert!(!path.exists());
     }
 
+    /// Save a file the way a player does that knows none of Burrata's own lines.
+    fn strip_file(file: &Path, keep: impl Fn(&str) -> bool) -> String {
+        let text = fs::read_to_string(file).unwrap();
+        let mut plain = String::new();
+        let mut label = "";
+        for line in text.lines().filter(|line| !line.starts_with("#BURRATA")) {
+            if line.starts_with("#EXTINF:") {
+                label = line;
+            } else if line.starts_with('#') {
+                plain.push_str(&format!("{line}\n"));
+            } else if keep(label) {
+                // Players write the durations they measured.
+                let (_, names) = label.split_once(',').unwrap();
+                plain.push_str(&format!("#EXTINF:201,{names}\n{line}\n"));
+            }
+        }
+        fs::write(file, &plain).unwrap();
+        plain
+    }
+
+    fn reopen(dir: &tempfile::TempDir, store: Store) -> Store {
+        drop(store);
+        crate::storage_open::open_store(&dir.path().join("db.sqlite")).unwrap()
+    }
+
+    fn ordered_ids(store: &Store, id: &str) -> Vec<String> {
+        store
+            .list_tracks("collection", Some(id))
+            .unwrap()
+            .into_iter()
+            .map(|track| track.id)
+            .collect()
+    }
+
+    fn library_listings(store: &Store) -> Vec<Track> {
+        store.list_tracks("library", None).unwrap()
+    }
+
+    #[test]
+    fn placeholders_of_one_file_mean_nothing_in_another() {
+        let (dir, store, settings, playlists, songs) = liked_fixture();
+        let others = [4, 5].map(streamed);
+        let playlist = store.create_collection("Set").unwrap();
+        store
+            .replace_playlist_entries(&playlist.id, &others)
+            .unwrap();
+        // Saved by an earlier version, which took a placeholder for an address.
+        let mut stale = streamed(9);
+        stale.id = "import:stale".into();
+        stale.provider = "import".into();
+        stale.provider_id = "stale".into();
+        stale.source_url = "burrata://track/t1".into();
+        stale.provenance = serde_json::json!({"playlistEntry":"burrata://track/t1"});
+        let shelf = store.create_collection("Shelf").unwrap();
+        store
+            .replace_playlist_entries(&shelf.id, std::slice::from_ref(&stale))
+            .unwrap();
+        for id in [playlist.id.as_str(), "favorites"] {
+            set_mirror_options(&store, id, true);
+        }
+        assert!(force_sync(&store, &settings).warnings.is_empty());
+        let set = PathBuf::from(&read_state(&store).unwrap().mirror_paths[&playlist.id]);
+        let liked = playlists.join("Liked Songs.m3u8");
+        let known = library_listings(&store).len();
+        let all = songs.iter().map(|song| song.id.clone()).collect::<Vec<_>>();
+        let set_ids = others
+            .iter()
+            .map(|song| song.id.clone())
+            .collect::<Vec<_>>();
+        let unchanged = |store: &Store, when: &str| {
+            assert_eq!(ordered_ids(store, &playlist.id), set_ids, "{when}");
+            assert_eq!(song_ids(store, "favorites", None), all, "{when}");
+            let library = library_listings(store);
+            assert_eq!(library.len(), known, "{when}");
+            assert!(library
+                .iter()
+                .all(|track| track.id == stale.id || !track.source_url.starts_with("burrata:")));
+            assert_eq!(ordered_ids(store, &shelf.id), ["import:stale"], "{when}");
+        };
+        let stripped = strip_file(&set, |_| true);
+        assert!(stripped.contains("burrata://track/t1"));
+        let status = force_sync(&store, &settings);
+        assert!(status.warnings.is_empty(), "{:?}", status.warnings);
+        unchanged(&store, "playlist");
+        strip_file(&liked, |_| true);
+        let status = force_sync(&store, &settings);
+        assert!(status.warnings.is_empty(), "{:?}", status.warnings);
+        unchanged(&store, "favorites");
+        let store = reopen(&dir, store);
+        assert!(force_sync(&store, &settings).warnings.is_empty());
+        unchanged(&store, "restart");
+
+        // The songs of another file, saved over this one, are not this file's songs.
+        fs::write(&liked, &stripped).unwrap();
+        let status = force_sync(&store, &settings);
+        assert!(status.paused_mirrors.contains(&"favorites".to_owned()));
+        assert_eq!(fs::read_to_string(&liked).unwrap(), stripped);
+        unchanged(&store, "another file");
+
+        // A song liked since the file was written leaves its numbers without meaning.
+        fs::remove_file(&liked).unwrap();
+        resume_playlist_mirror(&store, &settings, "favorites").unwrap();
+        strip_file(&liked, |label| !label.contains("Song 2"));
+        let kept = streamed(1);
+        store.set_favorite(&kept, false).unwrap();
+        let status = force_sync(&store, &settings);
+        assert!(status.paused_mirrors.contains(&"favorites".to_owned()));
+        assert_eq!(song_ids(&store, "favorites", None), all[1..]);
+        store.set_favorite(&kept, true).unwrap();
+
+        // An edit in such a player still counts.
+        let status = force_sync(&store, &settings);
+        assert!(status.warnings.is_empty(), "{:?}", status.warnings);
+        assert_eq!(
+            song_ids(&store, "favorites", None),
+            [all[0].clone(), all[2].clone()]
+        );
+    }
+
+    #[test]
+    fn songs_of_one_name_keep_their_own_id_across_files_and_restarts() {
+        const PAGE: &str = "https://open.spotify.com/track/4uLU6hMCjMI75M1A2tKUQ";
+        let song = |mark: &str, number: usize| {
+            let mut track = streamed(number);
+            track.title = "Same".into();
+            track.source_url = String::new();
+            match mark {
+                "page" => track.source_url = format!("{PAGE}{number}"),
+                "code" => track.isrc = Some(format!("USABC240000{number}")),
+                _ => {}
+            }
+            let link = (mark == "link").then(|| format!("https://example.invalid/{number}"));
+            file_entry(&track, link.as_deref())
+        };
+        for mark in ["page", "code", "link"] {
+            for numbers in [[1, 2], [2, 1]] {
+                for favorites in [false, true] {
+                    let (dir, mut store, settings, playlists, songs) = liked_fixture();
+                    // The names alone are in the library already.
+                    let bare = file_entry(&song("", 0).track.to_track(), None)
+                        .track
+                        .to_track();
+                    let shelf = store.create_collection("Shelf").unwrap();
+                    store.replace_playlist_entries(&shelf.id, &[bare]).unwrap();
+                    let sets = [1, 2].map(|number| {
+                        let set = store.create_collection(&format!("Set {number}")).unwrap();
+                        store
+                            .replace_playlist_entries(&set.id, &songs[..1])
+                            .unwrap();
+                        set.id
+                    });
+                    assert!(force_sync(&store, &settings).warnings.is_empty());
+                    // A playlist's file can move as its songs change.
+                    let file = |store: &Store, index: usize| {
+                        if index == 1 && favorites {
+                            return playlists.join("Liked Songs.m3u8");
+                        }
+                        PathBuf::from(&read_state(store).unwrap().mirror_paths[&sets[index]])
+                    };
+                    let ids = |store: &Store| {
+                        let mut found = Vec::new();
+                        for (index, set) in sets.iter().enumerate() {
+                            let tracks = if index == 1 && favorites {
+                                store.list_tracks("favorites", None).unwrap()
+                            } else {
+                                store.list_tracks("collection", Some(set)).unwrap()
+                            };
+                            found.push(
+                                tracks
+                                    .into_iter()
+                                    .filter(|track| track.title == "Same")
+                                    .map(|track| track.id)
+                                    .collect::<Vec<_>>(),
+                            );
+                        }
+                        found
+                    };
+                    let add = |file: &Path, number: usize| {
+                        let mut entries =
+                            crate::portable_playlist::parse(&fs::read_to_string(file).unwrap())
+                                .unwrap()
+                                .entries;
+                        entries.push(song(mark, number));
+                        write_playlist(file, entries);
+                    };
+                    let what = format!("{mark} {numbers:?} {favorites}");
+                    for (index, number) in numbers.into_iter().enumerate() {
+                        add(&file(&store, index), number);
+                        let status = force_sync(&store, &settings);
+                        assert!(status.warnings.is_empty(), "{:?}", status.warnings);
+                        store = reopen(&dir, store);
+                    }
+                    let first = ids(&store);
+                    assert!(first.iter().all(|ids| ids.len() == 1), "{what} {first:?}");
+                    assert_ne!(first[0], first[1], "{what}");
+                    assert_ne!(first[0], ordered_ids(&store, &shelf.id), "{what}");
+                    assert!(force_sync(&store, &settings).warnings.is_empty());
+                    assert_eq!(ids(&store), first, "{what}");
+                    if mark == "page" {
+                        for (index, number) in numbers.into_iter().enumerate() {
+                            let text = fs::read_to_string(file(&store, index)).unwrap();
+                            assert!(text.contains(&format!("{PAGE}{number}")), "{what}");
+                        }
+                    }
+                    // Taken out and put in again it is the same song, not another copy of it.
+                    let library = library_listings(&store).len();
+                    edit_file(&file(&store, 1), |_, entry| entry.track.title == "Same");
+                    assert!(force_sync(&store, &settings).warnings.is_empty());
+                    assert!(ids(&store)[1].is_empty(), "{what}");
+                    store = reopen(&dir, store);
+                    add(&file(&store, 1), numbers[1]);
+                    assert!(force_sync(&store, &settings).warnings.is_empty());
+                    assert_eq!(ids(&store), first, "{what}");
+                    assert_eq!(library_listings(&store).len(), library, "{what}");
+                }
+            }
+        }
+    }
+
     #[test]
     fn plain_files_tell_songs_apart_by_link_or_wait_for_review() {
         let (dir, store, _, _, _) = liked_fixture();
@@ -9189,6 +9594,7 @@ mod tests {
                 &render_named_m3u("Set", kept, ""),
                 dir.path(),
                 current,
+                None,
             )
             .map(|(tracks, _, _)| tracks.into_iter().map(|track| track.id).collect::<Vec<_>>())
         };
@@ -10623,7 +11029,7 @@ mod tests {
         assert_eq!(parsed_edit.entries[0].section_id.as_deref(), Some("s2"));
         assert_eq!(parsed_edit.entries[1].section_id, None);
         let (resolved_tracks, unresolved, sections) =
-            resolve_mirror_edit(&store, &mirror_text, temp.path(), &[]).unwrap();
+            resolve_mirror_edit(&store, &mirror_text, temp.path(), &[], None).unwrap();
         assert_eq!(unresolved, 0);
         assert_eq!(
             resolved_tracks
