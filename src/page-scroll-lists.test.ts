@@ -20,7 +20,7 @@ it("keeps the empty place of a filter docked in the header below the pinned sear
 it("keeps the browser's scroll anchoring off lists that scroll with their page: it runs away as rows are swapped", () => {
   const source: string = readFileSync("src/TrackList.svelte", "utf8");
 const page: string = readFileSync("src/page-scroll.css", "utf8");
-  expect(page).toContain("html.page-scroll:has(.track-list-viewport.virtualized):not(:has(.search-panel)) { overflow-anchor: none; }");
+  expect(page).toContain("html.page-scroll:has(.desktop-track-list, .track-list-viewport.virtualized):not(:has(.search-panel)) { overflow-anchor: none; }");
   // Not on the whole page: it keeps the row being read in place while search results arrive.
   expect(page.match(/html\.page-scroll \{([^}]*)\}/)?.[1]).not.toContain("overflow-anchor");
   expect(source.match(/\.virtualized\.external-scroll\{([^}]*)\}/)?.[1]).toContain("overflow-anchor:none");

@@ -99,4 +99,4 @@ html.page-scroll .party-guest:not([data-tab="now"]) .bottom {
 }
 /* Long lists swap their rows themselves: the browser's scroll anchoring would run away on a fast jump, also when it
    holds on to something below the list. Search keeps it: results arrive above the row being read. */
-html.page-scroll:has(.track-list-viewport.virtualized):not(:has(.search-panel)) { overflow-anchor: none; }
+html.page-scroll:has(.desktop-track-list, .track-list-viewport.virtualized):not(:has(.search-panel)) { overflow-anchor: none; }
