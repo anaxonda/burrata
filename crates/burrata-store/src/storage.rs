@@ -2426,6 +2426,64 @@ impl Store {
         Ok(())
     }
 
+    /// Read `key` and then the one other preference `follow` names from it, in
+    /// one snapshot, so an index and the record it points at always agree.
+    pub fn get_linked_json_preference(
+        &self,
+        key: &str,
+        follow: impl FnOnce(&serde_json::Value) -> Option<String>,
+    ) -> Result<(Option<serde_json::Value>, Option<serde_json::Value>)> {
+        let query =
+            |conn: &Connection| -> Result<(Option<serde_json::Value>, Option<serde_json::Value>)> {
+                let snapshot = conn.unchecked_transaction().map_err(err)?;
+                let read = |key: &str| -> Result<Option<serde_json::Value>> {
+                    snapshot
+                        .query_row("SELECT value FROM settings WHERE key=?1", [key], |row| {
+                            row.get::<_, String>(0)
+                        })
+                        .optional()
+                        .map_err(err)?
+                        .map(decode)
+                        .transpose()
+                };
+                let first = read(key)?;
+                let second = match first.as_ref().and_then(follow) {
+                    Some(next) => read(&next)?,
+                    None => None,
+                };
+                Ok((first, second))
+            };
+        match &self.light_reader {
+            Some(light) => query(&light.lock().unwrap_or_else(|e| e.into_inner())),
+            None => query(&*self.lock_read_connection()?),
+        }
+    }
+
+    /// Write and remove several preferences as one change. Unchanged values are
+    /// not rewritten.
+    pub fn change_json_preferences(
+        &self,
+        set: &[(String, serde_json::Value)],
+        remove: &[String],
+    ) -> Result<()> {
+        let mut conn = self.lock_connection()?;
+        let tx = conn
+            .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+            .map_err(err)?;
+        for (key, value) in set {
+            tx.execute(
+                "INSERT INTO settings(key,value) VALUES(?1,?2) ON CONFLICT(key) DO UPDATE SET value=excluded.value WHERE settings.value != excluded.value",
+                params![key, encode(value)?],
+            )
+            .map_err(err)?;
+        }
+        for key in remove {
+            tx.execute("DELETE FROM settings WHERE key=?1", [key])
+                .map_err(err)?;
+        }
+        tx.commit().map_err(err)
+    }
+
     /// Read one durable, regenerable analysis-cache record and refresh its LRU
     /// timestamp. Keys are opaque SHA-256 digests so callers never persist
     /// signed media URLs or other transient transport details.
