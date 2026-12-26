@@ -1,5 +1,6 @@
 // @ts-nocheck -- reads the CSS files from disk; the node types are not part of the app tsconfig
 import { describe, expect, it } from "vitest";
+// @ts-expect-error Node types are not part of the app config.
 import { readFileSync } from "node:fs";
 
 const phone = readFileSync(process.cwd() + "/src/phone-layout.css", "utf8");

@@ -1,5 +1,6 @@
 // @ts-nocheck -- reads stylesheets from disk; the node types are not part of the app tsconfig
 import { readdirSync, readFileSync } from "node:fs";
+// @ts-expect-error Node types are not part of the app config.
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { DESKTOP_MIN_WIDTH, expandBreakpointTokens, PHONE_MAX_WIDTH } from "./breakpoints";

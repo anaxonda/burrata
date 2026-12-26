@@ -1,6 +1,7 @@
 // @ts-nocheck -- reads the CSS files from disk; the node types are not part of the app tsconfig
 // @vitest-environment jsdom
 import { describe, expect, it } from "vitest";
+// @ts-expect-error Node types are not part of the app config.
 import { readFileSync } from "node:fs";
 
 const css = (name: string) => readFileSync(`${process.cwd()}/src/${name}`, "utf8");
