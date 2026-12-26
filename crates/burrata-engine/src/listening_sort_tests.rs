@@ -309,6 +309,47 @@ fn a_play_of_another_listing_of_the_recording_counts() {
     );
 }
 
+#[test]
+fn sorted_pages_follow_every_history_writer() {
+    let tracks = library();
+    let (dir, store, history) = profile(&tracks);
+    let first = || titles(&store, "library", None, "myPlays", "desc")[0].clone();
+    play(&history, "1", &tracks[1], 1);
+    assert_eq!(first(), "Bravo");
+    play(&history, "2", &tracks[2], 2);
+    play(&history, "3", &tracks[2], 3);
+    assert_eq!(first(), "Charlie");
+    history.remove_entry("3").unwrap();
+    history.remove_entry("2").unwrap();
+    assert_eq!(first(), "Bravo");
+    history
+        .sync_apply(
+            "synced",
+            false,
+            &serde_json::json!({"playedAt":"2026-01-07T10:00:00Z","provider":"catalog","track":&tracks[4]}),
+        )
+        .unwrap();
+    history
+        .sync_apply(
+            "synced-2",
+            false,
+            &serde_json::json!({"playedAt":"2026-01-08T10:00:00Z","provider":"catalog","track":&tracks[4]}),
+        )
+        .unwrap();
+    assert_eq!(first(), "Echo");
+    // A restore import writes through its own connection.
+    let other = rusqlite::Connection::open(dir.path().join("history.sqlite")).unwrap();
+    for session in ["i1", "i2", "i3"] {
+        other
+            .execute(
+                "INSERT INTO playback_history VALUES(?1,'2026-01-09T10:00:00Z','catalog',?2,NULL)",
+                params![session, serde_json::to_string(&tracks[0]).unwrap()],
+            )
+            .unwrap();
+    }
+    assert_eq!(first(), "Delta");
+}
+
 /// `cargo test -p burrata-engine --lib listening_sort_speed -- --ignored --nocapture`
 #[test]
 #[ignore = "timing on synthetic data"]

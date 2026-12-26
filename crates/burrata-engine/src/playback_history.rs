@@ -186,6 +186,10 @@ fn install_track_stats(connection: &Connection) -> Result<(), String> {
 }
 
 impl PlayStatsSource for PlaybackHistory {
+    fn play_stats_revision(&self) -> Result<Option<(u64, i64)>, String> {
+        self.mirror_revision().map(Some)
+    }
+
     fn play_stats(&self) -> Result<Vec<PlayStat>, String> {
         let connection = self.lock_connection()?;
         let mut statement = connection
