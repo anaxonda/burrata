@@ -2694,15 +2694,24 @@ impl DeviceSyncService {
         }
     }
 
+    /// The link named (by id, else by a name only one link has), or every link.
+    fn links_named(&self, peer: Option<&str>) -> Result<Vec<SyncPeer>, CommandError> {
+        let peers = self.store.sync_peers().map_err(fail)?;
+        Ok(match peer {
+            Some(who) => pick(&peers, who, |p| p.peer_id == who, |p| &p.name)?
+                .into_iter()
+                .collect(),
+            None => peers,
+        })
+    }
+
     /// The links an exchange is running on right now (for the one named, or any when `None`).
     pub fn already_syncing(&self, peer: Option<&str>) -> Vec<Value> {
-        let peers = self.store.sync_peers().unwrap_or_default();
+        // A name two links share is left for `sync_now` to refuse.
+        let peers = self.links_named(peer).unwrap_or_default();
         peers
             .into_iter()
-            .filter(|p| {
-                peer.is_none_or(|w| w == p.peer_id || w.eq_ignore_ascii_case(&p.name))
-                    && self.is_syncing(&p.peer_id)
-            })
+            .filter(|p| self.is_syncing(&p.peer_id))
             .map(|p| {
                 json!({"peerId": p.peer_id, "ok": true, "alreadySyncing": true, "error": null,
                     "note": "Already syncing with this device",
@@ -2781,13 +2790,11 @@ impl DeviceSyncService {
         let probe = (cfg!(debug_assertions)
             && std::env::var("BURRATA_SYNC_FIXTURE_TRACE").as_deref() == Ok("1"))
         .then_some(origin);
-        let peers = self.store.sync_peers().map_err(fail)?;
+        // Resolved before anything is contacted: naming a link can resume it.
+        let peers = self.links_named(peer)?;
+        let named = peer.is_some();
         let mut reports = Vec::new();
         'peers: for p in peers {
-            let named = peer.is_some_and(|w| w == p.peer_id || w.eq_ignore_ascii_case(&p.name));
-            if peer.is_some() && !named {
-                continue;
-            }
             if p.role != "initiator" {
                 if named {
                     reports.push(json!({"peerId": p.peer_id, "ok": false,
