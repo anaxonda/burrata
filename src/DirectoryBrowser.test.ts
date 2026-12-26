@@ -477,6 +477,18 @@ describe("DirectoryBrowser", () => {
     expect(onPlayFile).not.toHaveBeenCalled();
   });
 
+  it("on desktop gives a folder without files no track filter and lets its folders use the height", async () => {
+    const folders = [{ name: "Jazz", relativePath: "Jazz" }];
+    const call = vi.fn(async (command: string, args?: Record<string, unknown>) => command === "list_directory_browser_roots" ? [root]
+      : command === "browse_directory_browser" ? browse(args?.relativePath ? { relativePath: "Jazz", directories: folders } : { directories: folders, files: [], total: 0 }) : {});
+    const { target } = render(call); await settle(); await settle();
+    expect(target.querySelector('[aria-label="Filter directory tracks"]')).toBeNull();
+    expect(target.querySelector(".directory-subfolders")!.classList.contains("alone")).toBe(true);
+    target.querySelector<HTMLButtonElement>(".directory-subfolders button")!.click(); await settle(); await settle();
+    expect(target.querySelector('[aria-label="Filter directory tracks"]')).not.toBeNull();
+    expect(target.querySelector(".directory-subfolders")!.classList.contains("alone")).toBe(false);
+  });
+
   it("enables an internal scroll viewport for a folder below the shared list threshold", async () => {
     const files = Array.from({ length: 56 }, (_, index) => ({
       path: `/home/test/Music/track-${index}.flac`, name: `track-${index}.flac`, track: null,

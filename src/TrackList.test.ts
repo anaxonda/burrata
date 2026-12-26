@@ -221,6 +221,16 @@ describe("TrackList", () => {
     expect(openArtist).toHaveBeenCalledWith({ provider: "musicbrainz", id: conductor.id });
   });
 
+  it("puts a comma and a space between several credits", async () => {
+    const track = { ...tracks[0], artist: "Aurora Vale, Sonora Matancera" };
+    const target = document.createElement("div");
+    document.body.append(target);
+    const instance = mount(TrackList, { target, props: { tracks: [track], onArtist: vi.fn() } });
+    cleanup = () => unmount(instance);
+    await tick();
+    expect(target.querySelector(".row-artist")?.textContent).toContain("Aurora Vale, Sonora Matancera");
+  });
+
   it("opens each classical performer's own artist rather than the primary artist", async () => {
     const bach = "4NJhFmfw43RLBLjQvxDuRS", viking = "0IDL5QL4iU03bpQWeTNjSm";
     const track = { ...tracks[0], id: "goldberg", provider: "spotify", providerId: "1234567890abcdefghijkl",

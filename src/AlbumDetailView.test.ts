@@ -7,6 +7,7 @@ vi.mock("svelte", async () => await import("../node_modules/svelte/src/index-cli
 import AlbumDetailView from "./AlbumDetailView.svelte";
 import AlbumDetailViewHarness from "./AlbumDetailViewHarness.svelte";
 import { call } from "./lib/api";
+import * as phoneLayout from "./lib/phone.svelte";
 import { webDevice } from "./lib/web-device.svelte";
 import type { Track } from "./lib/types";
 
@@ -59,6 +60,20 @@ describe("AlbumDetailView", () => {
     expect(onPlayAlbum).toHaveBeenLastCalledWith([trackA, trackB], null);
     shuffle.click(); await settle();
     expect(onPlayAlbum).toHaveBeenLastCalledWith([trackB, trackA], null);
+  });
+
+  it("on a small phone keeps Play and more in the header and moves Shuffle into the menu", async () => {
+    vi.spyOn(phoneLayout, "isSmallPhone").mockReturnValue(true);
+    vi.spyOn(phoneLayout, "isPhoneLandscape").mockReturnValue(false);
+    try {
+      const target = render({ mobileBack: vi.fn() });
+      await settle();
+      const hero = target.querySelector(".album-hero")!;
+      expect(hero.classList.contains("one-row")).toBe(true);
+      expect(hero.querySelector('button[aria-label^="Shuffle"]')).toBeNull();
+      hero.querySelector<HTMLButtonElement>(".more-trigger")!.click(); await settle();
+      expect(document.querySelector('dialog.album-menu [data-action="shuffle"]')).not.toBeNull();
+    } finally { vi.restoreAllMocks(); }
   });
 
   it("offers Play in the top bar only while the action row is scrolled out of view", async () => {
