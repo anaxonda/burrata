@@ -325,6 +325,7 @@ describe("PartyGuest", () => {
     let target = render({ name: "Ann" });
     await settle();
     expect([...target.querySelectorAll('[role="tab"]')].find(tab => tab.textContent?.trim() === "My library")).toBeUndefined();
+    expect(target.querySelector('[aria-label="Search scope"]')).toBeNull();
     expect(target.querySelector("[data-testid=party-online-only]")).not.toBeNull();
     await search(target, "song");
     expect(calls.some((c) => (c.args?.sourceIds as string[] | undefined)?.includes("library"))).toBe(false);

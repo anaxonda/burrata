@@ -59,7 +59,7 @@
     <span class="phone-row-sub">
       {#if offline}<span class="phone-row-icon" role="img" aria-label={offline} title={offline}>⇩</span>{/if}
       {#if device}<span class="phone-row-icon" role="img" aria-label={`On ${device}`} title={`On ${device}`}>▯</span>{/if}
-      {#if subtitle}<!-- One name takes its own direction; several stay in order, each isolated (a right-to-left artist must not flip the line). -->{@const parts = subtitle.split(" · ")}<span class="phone-row-subtext bidi bidi-line" dir={parts.length === 1 ? "auto" : undefined}>{#each parts as part, at}{at ? " · " : ""}<bdi>{part}</bdi>{/each}</span>{/if}
+      {#if subtitle}<!-- One name takes its own direction; several stay in order, each isolated (a right-to-left artist must not flip the line). -->{@const parts = subtitle.split(" · ")}<span class="phone-row-subtext bidi bidi-line" dir={parts.length === 1 ? "auto" : "ltr"}>{#if parts.length === 1}{subtitle}{:else}{#each parts as part, at}{at ? " · " : ""}<bdi>{part}</bdi>{/each}{/if}</span>{/if}
     </span>
     {@render below?.()}
   </span>
