@@ -2055,7 +2055,7 @@ async fn guest_playlist_pages_hold_exactly_what_the_whole_playlist_shows() {
         .as_array()
         .unwrap()
         .iter()
-        .find(|guest| guest["name"] == "Viewer")
+        .find(|guest| guest["name"].as_str().unwrap().ends_with("Viewer"))
         .unwrap()["id"]
         .clone();
     let grant = |library: Value| {
