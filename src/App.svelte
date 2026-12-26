@@ -13592,7 +13592,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
             manageIncoming={supports("get_network_share") && supports("revoke_paired_device")} />
           <SettingRow label="Clear finished downloads from the list" hint="Removes list entries only, never files or library records."><SettingChoice id="download-clear-finished" label="Clear finished downloads from the list" value={settings.downloadClearFinishedDays ?? 7} options={[{value:1,label:"After 1 day"},{value:7,label:"After 7 days"},{value:30,label:"After 30 days"},{value:0,label:"Never"}]} onchange={(value)=>{settings.downloadClearFinishedDays=Number(value) as Settings["downloadClearFinishedDays"];void saveSettingsFields(["downloadClearFinishedDays"],"Download list setting saved.");}} /></SettingRow>
           <SettingRow label="Recording matching" hint="Set in Playback; applies to downloads too." wrap={false}>
-            <button type="button" id="download-recording-matching" onclick={() => void openSettingsCategory("playback", "recording-matching")}>{settings.matchingLevel === "exact" ? "Exact" : settings.matchingLevel === "flexible" ? "Flexible" : "Balanced"}</button>
+            <button type="button" id="download-recording-matching" onclick={() => void openSettingsCategory("playback", "recording-matching")}>{settings.matchingLevel === "flexible" ? "Flexible" : "Strict"}</button>
           </SettingRow>
         </SettingsDisclosure>
         <SettingsDisclosure headingId="after-download-settings-title" title="After download">

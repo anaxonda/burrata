@@ -6582,6 +6582,11 @@ describe("saved recording navigation", () => {
     expect([...document.querySelectorAll<HTMLButtonElement>("button")].filter(item => item !== control && /^(Strict|Flexible)/.test(item.textContent?.trim() ?? "")).map(item => item.textContent?.trim().replace(/Current$/, ""))).toEqual(["Strict", "Flexible"]);
     expect(document.body.textContent).toContain("Plays only the requested recording; metadata may differ.");
     expect(document.body.textContent).toContain("Strict plays only the requested recording, allowing metadata and credit variations.");
+    // The same value has the same name in Settings > Downloads.
+    [...document.querySelectorAll<HTMLButtonElement>('nav[aria-label="Settings categories"] button, .settings-navigation button')]
+      .find(button => button.textContent?.trim() === "Downloads")!.click();
+    await settle();
+    expect(document.querySelector("#download-recording-matching")!.textContent).toBe("Strict");
   });
 
   it("saves Flexible matching with fresh settings and shares the selection with Downloads", async () => {
