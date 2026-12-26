@@ -489,7 +489,6 @@ import { ObservedWaveformCache, prepareObservedWaveformBinding, type PreparedObs
   let deletedPlaylist = $state<Collection | null>(null);
   let deletedCollections = $state<Collection[] | null>(null);
   let showTrackDetails = $state(false);
-  let showCreatePlaylist = $state(false);
   import ReleaseView from "./ReleaseView.svelte";
   import BeatGridSeek from "./BeatGridSeek.svelte";
   import { reducedMotionPref } from "./lib/reduced-motion.svelte";
@@ -818,7 +817,6 @@ import { radioMarking } from "./lib/radio-marking.svelte";
     error = $state(""),
     collections = $state<Collection[]>([]),
     collectionId = $state(""),
-    newCollection = $state(""),
     renamedCollection = $state(""),
     jobs = $state<DownloadJob[]>([]),
     assets = $state<LocalAsset[]>([]),
@@ -10327,50 +10325,6 @@ import { radioMarking } from "./lib/radio-marking.svelte";
     const track = radioStationTrack(station);
     void startPreview(track, false, false, [track], 0);
   }
-  async function createCollection() {
-    if (!newCollection.trim()) return;
-    const startingView = view, startingContext = activeContext;
-    await run(async () => {
-      const c = await call<Collection>("create_collection", {
-        name: newCollection.trim(),
-      });
-      collections = [...collections, c];
-      newCollection = "";
-      if (view === startingView && activeContext === startingContext) collectionId = c.id;
-      if (startingView === "collections" && view === startingView && activeContext === startingContext) {
-        activeContext = contextKey();
-        tracks = [];
-        localPageTotal = 0;
-        selected = null;
-        checked = [];
-        contexts.set(activeContext, { tracks, selected: null, filter, sort, descending, scroll: 0 });
-      }
-    });
-  }
-  async function createAndAddPlaylist() {
-    const toAdd = checked.length ? tracks.filter((track) => checked.includes(track.id)) : selected ? [selected] : [];
-    if (!newCollection.trim() || !toAdd.length) return;
-    const startingView = view, startingContext = activeContext;
-    await run(async () => {
-      const created = await call<Collection>("create_collection", { name: newCollection.trim() });
-      await appendPlaylistItems( { collectionId: created.id, tracks: toAdd });
-      collections = await call<Collection[]>("list_collections");
-      newCollection = "";
-      const stillCurrent = view === startingView && activeContext === startingContext;
-      if (stillCurrent) {
-        collectionId = created.id;
-        checked = [];
-        setNotice(`Created ${created.name} and added ${toAdd.length} recording${toAdd.length === 1 ? "" : "s"}.`);
-      }
-      if (startingView === "collections" && stillCurrent) {
-        activeContext = contextKey();
-        tracks = [];
-        localPageTotal = 0;
-        selected = null;
-        contexts.set(activeContext, { tracks, selected, filter, sort, descending, scroll: 0 });
-      }
-    });
-  }
 
   function selectedPlaylistIndex() {
     if (!selected) return -1;
@@ -12970,7 +12924,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
         {@render collectionTopPlay()}
         {#if busy}<span class="busy">Working…</span>{/if}
         {#if view === "library" && !phone && (hostTools || guestCanStartParty || webFullscreen.kind !== "none")}
-          <details use:dismissDetails class="library-tools header-library-tools"><summary class="dropdown-trigger" aria-label="Page options" title="Page options">Page options</summary><div class="dropdown-menu" use:closeOnChoice>{#if webFullscreen.kind !== "none"}<button class="dropdown-option" onclick={runWebFullscreen}>{documentFullscreen ? "Exit full screen" : "Full screen"}</button>{/if}{#if hostTools}<button class="dropdown-option" onclick={openPlaylistImport}>Import charts or playlists</button>{/if}{@render startPartyEntry("dropdown-option")}
+          <details use:dismissDetails class="library-tools header-library-tools"><summary class="dropdown-trigger" aria-label="Page options" title="Page options">Page options</summary><div class="dropdown-menu" use:closeOnChoice>{#if webFullscreen.kind !== "none"}<button class="dropdown-option" onclick={runWebFullscreen}>{documentFullscreen ? "Exit full screen" : "Full screen"}</button>{/if}{#if hostTools}<button class="dropdown-option" onclick={openPlaylistImport}>Import charts or playlists</button><button class="dropdown-option" onclick={() => showEnrichmentReview = true}>Review suggestions</button><button class="dropdown-option" onclick={() => showLibraryCleanup = true}>Review unsorted entries</button>{/if}{@render startPartyEntry("dropdown-option")}
             {#if hostTools}
             {#if settings.playlistMirroringEnabled === false}
               <button onclick={() => { settingsCategory = "library"; settingsHome = false; void navigate("settings"); }}>M3U mirroring is off · Settings</button>
@@ -13705,7 +13659,8 @@ import { radioMarking } from "./lib/radio-marking.svelte";
       <LazyView pendingActions={phone ? mobileListPrelude : undefined} loader={loadLibraryBrowser} label="library" componentProps={{ mobileListActions: phone ? mobileLibraryListActions : undefined, mobileBack: phone ? mobileListBack : undefined, onPlayBookmark: (bookmark: TrackBookmark) => void playTrackBookmark(bookmark), onSaveBookmark: savePlayingBookmark, onOpenAlbumArtist: (name: string, savedTracks: readonly Track[]) => void run(() => openSavedAlbumArtist(name, savedTracks)), onOpenComposerArtist: (name: string, target: ComposerArtistTarget, ids: { musicbrainz?: string | null; spotify?: string | null }) => void run(() => openComposerArtist(name, target, ids)), browserState: libraryBrowser, libraryServers, showCatalogProviderFilter: settings.showLibraryCatalogFilter === true, showProviderCounts, call, onNavigate: navigateLibraryBrowser, onStateChange: updateLibraryBrowser, onBrowse: (entry: LibraryEntity, familyProvider?: string | null) => void run(() => browseLibraryEntity(entry, familyProvider)), onPlay: playArtistTrack, onQueue: queueArtistTracks, onDownload: (track: Track) => void openDownloadChooser(track), onFavorite: (track: Track) => void favorite(track), listeningSorts: hostTools, page, onPlaylist: (track: Track) => void addArtistTrack(track), onArtist: (track: Track) => void discoverArtist(track), onAlbum: (track: Track) => void openTrackAlbum(track), onContext: (track: Track, event: MouseEvent) => { actionTrack = track; actionAnchor = { x: event.clientX, y: event.clientY }; }, onAddSelectedToPlaylist: (items: Track[]) => void addTracksToPlaylist(items), onDownloadAlbum: (items: Track[]) => queueAlbumWithOwnership(items), onSearchAlbumYouTube: (entry: LibraryEntity) => void openRegularYouTubeSearch(youtubeSearchText(entry.name, entry.artist)), onSearchAlbumSoulseek: (entry: LibraryEntity) => openSoulseekAlbumSearchByTitle(entry.name, entry.artist), soulseekSearchAvailable: soulseekAlbumSearchAvailable, onAddAlbumToPlaylist: addAlbumToPlaylist, ...(hostTools ? {} : { onSearchAlbumYouTube: undefined, onSearchAlbumSoulseek: undefined, soulseekSearchAvailable: false, onOpenAlbumArtist: undefined, onOpenComposerArtist: undefined, onDownloadAlbum: webDevice.allowed.saveToDevice ? (items: Track[]) => queueAlbumWithOwnership(items) : undefined }), playingTrack, bufferingTrack: loadingPlaybackTrack, bufferingTrackId: loadingPlaybackTrack?.id ?? "", playbackFailed, paused }} />
     {:else}
       {#snippet mainTrackActions()}
-      <div class="toolbar" class:playlist-toolbar={view === "collections"} class:chart-toolbar={view === "charts"} class:library-toolbar={view === "library"} class:empty-library-toolbar={view === "library" && !showCreatePlaylist}>
+      {#if view !== "library"}
+      <div class="toolbar" class:playlist-toolbar={view === "collections"} class:chart-toolbar={view === "charts"}>
         {#if view === "charts" && !activeBrowserImport}<select
             aria-label="Chart provider"
             bind:value={provider}
@@ -13732,12 +13687,6 @@ import { radioMarking } from "./lib/radio-marking.svelte";
           <button onclick={() => void loadChart(true)} disabled={!genreUrl}
             >↻</button
           >
-        {:else if view === "library"}
-          <button onclick={() => showLibraryCleanup = true}>Review unsorted entries</button>
-          <button onclick={() => showEnrichmentReview = true}>Review suggestions</button>
-
-          {#if showCreatePlaylist}<input bind:value={newCollection} placeholder="New playlist name" aria-label="New playlist name" /><button disabled={!newCollection.trim()} onclick={() => void createCollection().then(() => (showCreatePlaylist = false))}>Create</button>{/if}
-
         {:else if view === "collections"}
           {#if collectionId === DOWNLOADS_PLAYLIST_ID}
             <button aria-label="Open download activity" onclick={()=>{openPlayerPanel("downloads");void refreshJobs();}}>Download activity</button>
@@ -13761,6 +13710,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
           {#if renamingPlaylist}<input aria-label="Playlist name" bind:value={renamePlaylistName} onkeydown={(event)=>{if(event.key==="Enter")void renameCurrentPlaylist();if(event.key==="Escape")renamingPlaylist=false;}} /><button onclick={()=>void renameCurrentPlaylist()}>Save name</button>{/if}
           {#if currentPlaylistCreator}<button disabled={Boolean(busy)} onclick={()=>void refreshLinkedPlaylist(collectionId)}>Refresh</button>{#if (currentPlaylistCreator.provider === "spotify" || currentPlaylistCreator.provider === "youtube") && currentPlaylistCreator.canEdit}<LazyView loader={loadPlaylistSync} label="playlist sync" componentProps={{call,bindingId:currentPlaylistCreator.bindingId,enabled:remotePlaylistWriteSyncEnabled[currentPlaylistCreator.provider as "spotify" | "youtube"],onApplied:()=>refreshLinkedPlaylist(collectionId)}} />{/if}{/if}<button class="playlist-context-trigger" aria-label={`More actions for ${pageHeading}`} title="More actions" aria-haspopup="dialog" onclick={openCurrentPlaylistMenu}><MenuIcon name="more" /></button>{/if}
       </div>
+      {/if}
       {/snippet}
       {#if !playlistHeroVisible}{@render mainTrackActions()}{/if}
       {#snippet mainChartActions()}
@@ -14529,6 +14479,8 @@ import { radioMarking } from "./lib/radio-marking.svelte";
           {#if libraryPage}
             {#if hostTools}
             <button type="button" class="sheet-row" onclick={() => { pinPage = null; openPlaylistImport(); }}><MenuIcon name="download" /><span>Import charts or playlists</span></button>
+            <button type="button" class="sheet-row" onclick={() => { pinPage = null; showEnrichmentReview = true; }}><MenuIcon name="edit" /><span>Review suggestions</span></button>
+            <button type="button" class="sheet-row" onclick={() => { pinPage = null; showLibraryCleanup = true; }}><MenuIcon name="list-check" /><span>Review unsorted entries</span></button>
             {#if settings.playlistMirroringEnabled !== false}<button type="button" class="sheet-row" onclick={() => { pinPage = null; void syncMirrors(); }}><MenuIcon name="refresh" /><span>Sync M3U files</span></button>{/if}
             <button type="button" class="sheet-row" onclick={() => { pinPage = null; void run(async () => { deletedCollections = await call<Collection[]>("list_deleted_collections"); }); }}><MenuIcon name="folder-open" /><span>Deleted playlists</span></button>
             {/if}

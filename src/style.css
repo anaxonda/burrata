@@ -2635,11 +2635,8 @@ select optgroup {
 
 @media(max-width:767px){
   .player .transport button { display:inline-flex; }
-  .toolbar.search-toolbar,.toolbar.library-toolbar { display:flex;flex-wrap:wrap;gap:7px;padding:9px 12px; }
+  .toolbar.search-toolbar { display:flex;flex-wrap:wrap;gap:7px;padding:9px 12px; }
   .search-toolbar input { flex:1 1 100%;min-width:0;width:100%; }
-  .library-toolbar input { flex:1;min-width:0;max-width:200px; }
-  .library-toolbar select[aria-label="Library source"] { display:none; }
-  .library-toolbar button { font-size:11px;padding:7px;min-height:36px; }
   .table-tools { padding:7px 12px; }
   .local-filter { display:flex;align-items:center;gap:8px; }
   .local-filter select { flex:1; }

@@ -15064,6 +15064,20 @@ describe("narrow phone navigation", () => {
   const homeRow = (name: string) => [...document.querySelectorAll<HTMLButtonElement>(".phone-library-home button")]
     .find(button => button.querySelector(".phone-home-name")?.textContent?.startsWith(name))!;
   async function openHome(name: string) { homeRow(name).click(); await settle(); }
+  const reviewWindows = [["Review suggestions", "dialog.enrichment-review"], ["Review unsorted entries", "dialog.library-cleanup"]] as const;
+  it.each(reviewWindows)("opens %s from the desktop Library ••• menu", async (label, dialog) => {
+    const instance = mount(App, { target: document.body }); unmountApp = () => { void unmount(instance); }; await settle();
+    const menu = document.querySelector<HTMLDetailsElement>(".header-library-tools")!;
+    menu.querySelector("summary")!.click(); await settle();
+    [...menu.querySelectorAll("button")].find(button => button.textContent === label)!.click(); await settle();
+    expect(document.querySelector(dialog)).not.toBeNull();
+  });
+  it.each(reviewWindows)("opens %s from the phone Tracks ••• menu", async (label, dialog) => {
+    await mountPhone(); await openHome("Tracks");
+    document.querySelector<HTMLButtonElement>('[aria-label="Page options"]')!.click(); await settle();
+    [...document.querySelectorAll<HTMLButtonElement>('dialog[aria-label="Page options"] button')].find(button => button.textContent?.trim() === label)!.click(); await settle();
+    expect(document.querySelector(dialog)).not.toBeNull();
+  });
   it("opens Settings as a category list; a category is its own page and Back returns to the list", async () => {
     await mountPhone();
     document.querySelector<HTMLButtonElement>('.phone-tab[aria-label="Settings"], [aria-label="Library settings"]')!.click();
