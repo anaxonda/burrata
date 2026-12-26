@@ -507,7 +507,7 @@ async fn get_radio_track_lyrics(request: LyricsRequest) -> LyricsResponse {
 
 fn radio_record_matches(request: &LyricsRequest, record: &ApiRecord) -> bool {
     !record.instrumental
-        && title_matches(&request.track_name, &record.track_name)
+        && title_matches(request, &record.track_name)
         && any_spelling(
             &request.artist_name,
             &record.artist_name,
@@ -783,7 +783,7 @@ pub fn native_title_match(
             continue;
         }
         let key = normalized(&record.track_name);
-        if key != normalized(&request.track_name)
+        if !title_matches(request, &record.track_name)
             && (has_native_script(&request.track_name) || !has_native_script(&record.track_name))
         {
             // Still counted below: it makes a native title at this runtime ambiguous.
@@ -1374,14 +1374,27 @@ fn artist_matches(request_artist: &str, record_artist: &str) -> bool {
 }
 
 /// Titles are equal when any spelling of one equals any spelling of the other (a name carrying
-/// two scripts, such as "고추잠자리 (Red Dragonfly)", has two).
-fn title_matches(request_title: &str, record_title: &str) -> bool {
-    let returned = spellings(record_title);
-    spellings(request_title).iter().any(|wanted| {
-        returned
-            .iter()
-            .any(|title| normalized(wanted) == normalized(title))
-    })
+/// two scripts, such as "고추잠자리 (Red Dragonfly)", has two). In "Artist - Title" text the half
+/// that names the requested artist is not a title.
+fn title_matches(request: &LyricsRequest, record_title: &str) -> bool {
+    let artists = spellings(&request.artist_name);
+    let titles = |text: &str| {
+        spellings(text)
+            .into_iter()
+            .enumerate()
+            .filter(|(index, part)| {
+                *index == 0
+                    || !artists
+                        .iter()
+                        .any(|artist| normalized(artist) == normalized(part))
+            })
+            .map(|(_, part)| normalized(&part))
+            .collect::<Vec<_>>()
+    };
+    let returned = titles(record_title);
+    titles(&request.track_name)
+        .iter()
+        .any(|wanted| returned.contains(wanted))
 }
 
 fn any_spelling(request: &str, record: &str, same: fn(&str, &str) -> bool) -> bool {
@@ -1394,7 +1407,7 @@ fn any_spelling(request: &str, record: &str, same: fn(&str, &str) -> bool) -> bo
 pub fn record_matches(request: &LyricsRequest, record: &ApiRecord) -> bool {
     record.duration.is_finite()
         && (record.duration - request.duration_seconds).abs() <= 2.0
-        && title_matches(&request.track_name, &record.track_name)
+        && title_matches(request, &record.track_name)
         && any_spelling(&request.artist_name, &record.artist_name, artist_matches)
         && (any_spelling(
             &request.artist_name,
@@ -1415,7 +1428,7 @@ pub fn plain_text_record_matches(request: &LyricsRequest, record: &ApiRecord) ->
         && record.duration.is_finite()
         && (record.duration - request.duration_seconds).abs() <= 8.
         && (record.duration - request.duration_seconds).abs() / request.duration_seconds <= 0.06
-        && title_matches(&request.track_name, &record.track_name)
+        && title_matches(request, &record.track_name)
         && any_spelling(
             &request.artist_name,
             &record.artist_name,
@@ -2800,6 +2813,10 @@ mod tests {
             assert!(!record_matches(&request, &record), "{record:?}");
         }
         assert!(!record_matches(
+            &wanted("조용필 - Red Dragonfly", "조용필"),
+            &entry("조용필", "조용필", 200.0)
+        ));
+        assert!(!record_matches(
             &wanted("고추잠자리 (Live)", "조용필"),
             &entry("고추잠자리", "조용필", 200.0)
         ));
@@ -2848,6 +2865,79 @@ mod tests {
         records.truncate(1);
         records[0].track_name = "Short Hair".into();
         assert!(native_title_match(&dragonfly(327.0), &["赵容弼".to_owned()], &records).is_none());
+    }
+
+    /// Read-only LRCLIB check of public songs:
+    /// `cargo test -p burrata-providers --lib -- --ignored --nocapture live_two_script`.
+    #[tokio::test]
+    #[ignore]
+    async fn live_two_script_lyrics() {
+        for (title, artist, duration) in [
+            ("고추잠자리 (Red Dragonfly)", "조용필", 327.0),
+            ("고추잠자리", "조용필 (CHO YONG PIL)", 327.0),
+            ("고추잠자리 (Red Dragonfly)", "조용필 (CHO YONG PIL)", 327.0),
+            ("고추잠자리 (Live)", "조용필 (CHO YONG PIL)", 327.0),
+            (
+                "Ο Χορός Της Αλίκης (O Horos Tis Alikis)",
+                "Aliki Vougiouklaki",
+                127.0,
+            ),
+            (
+                "Ο Χορός Της Αλίκης (O Horos Tis Alikis)",
+                "Αλίκη Βουγιουκλάκη (Aliki Vougiouklaki)",
+                127.0,
+            ),
+            ("夜に駆ける (Yoru ni Kakeru)", "YOASOBI", 261.0),
+            ("Группа крови (Gruppa Krovi)", "Кино (Kino)", 284.0),
+            (
+                "نسم علينا الهوى (Nassam Alayna El Hawa)",
+                "فيروز (Fairuz)",
+                243.0,
+            ),
+        ] {
+            let request = LyricsRequest {
+                track_name: title.into(),
+                artist_name: artist.into(),
+                album_name: None,
+                duration_seconds: duration,
+            };
+            let result = public_lyrics(&request).await;
+            println!(
+                "LIVE {title} / {artist} / {duration}: {} {:?}",
+                result.status,
+                result
+                    .matched
+                    .map(|m| (m.track_name, m.artist_name, m.duration_seconds))
+            );
+            tokio::time::sleep(Duration::from_secs(1)).await;
+        }
+        let dragonfly = LyricsRequest {
+            track_name: "Red Dragonfly".into(),
+            artist_name: "Yong Pil Cho".into(),
+            album_name: None,
+            duration_seconds: 327.0,
+        };
+        // The names a linked MusicBrainz artist lends (from its public profile).
+        let names = ["조용필", "チョー・ヨンピル", "赵容弼", "趙容弼"].map(str::to_owned);
+        let result = discover_native_title(&dragonfly, &names).await;
+        println!(
+            "LIVE Red Dragonfly / Yong Pil Cho via linked names: {:?}",
+            result.map(|r| (
+                r.status,
+                r.matched
+                    .map(|m| (m.track_name, m.artist_name, m.duration_seconds))
+            ))
+        );
+    }
+
+    #[test]
+    fn native_title_search_accepts_only_a_spelling_of_a_native_request() {
+        let names = ["赵容弼".to_owned()];
+        let mut request = dragonfly(327.0);
+        request.track_name = "고추잠자리 (Red Dragonfly)".into();
+        assert!(native_title_match(&request, &names, &native_fixture()).is_some());
+        request.track_name = "허공".into();
+        assert!(native_title_match(&request, &names, &native_fixture()).is_none());
     }
 
     #[test]
