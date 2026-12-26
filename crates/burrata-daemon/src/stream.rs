@@ -1285,20 +1285,9 @@ async fn plan_uncached(
         }
     }
 
-    // A guest hears no loudness the host measured for its own copy of a server's song.
-    let server_song = caller
-        .device
-        .as_ref()
-        .is_some_and(|device| device.is_guest())
-        && matches!(track.provider.as_str(), "jellyfin" | "subsonic");
-    if server_song {
-        gain_db = None;
-    }
-
     // A streamed (not locally stored) source: apply a stored passive
     // measurement or the provider's loudness hint, same policy as the engine.
     if !public_only
-        && !server_song
         && gain_db.is_none()
         && range.is_none()
         && asset_id.is_none()
@@ -1716,7 +1705,12 @@ async fn serve_authorized(
     let direct = direct_for_format(plan.direct, format);
     let mut meta = Meta {
         duration: plan.duration,
-        gain_db: plan.gain_db,
+        // A guest hears no loudness the host measured for its own copy of a server's song.
+        // Decided here, per request: the plan is cached for every caller.
+        gain_db: plan.gain_db.filter(|_| {
+            !(caller.device.as_ref().is_some_and(|d| d.is_guest())
+                && matches!(track.provider.as_str(), "jellyfin" | "subsonic"))
+        }),
         start: 0.0,
         filename: None,
     };
