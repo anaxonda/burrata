@@ -2323,7 +2323,16 @@ async fn cutting_site(object: Arc<Vec<u8>>) -> (String, Arc<std::sync::Mutex<Vec
                 header::CONTENT_RANGE,
                 format!("bytes {from}-{to}/{}", object.len()),
             )
-            .body(Body::from_stream(futures_util::stream::iter(sent)))
+            .body(Body::from_stream(futures_util::StreamExt::then(
+                futures_util::stream::iter(sent),
+                // The part before the cut must arrive.
+                |part| async {
+                    if part.is_err() {
+                        tokio::time::sleep(Duration::from_millis(100)).await;
+                    }
+                    part
+                },
+            )))
             .unwrap()
     }
     let asked = Arc::new(std::sync::Mutex::new(vec![]));
