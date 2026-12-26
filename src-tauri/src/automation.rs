@@ -6752,6 +6752,9 @@ impl AutomationService {
                     if name == "get_server_link_status" && a["kind"].is_null() {
                         if let Some(sync) = self.device_sync.get() {
                             value["devices"] = json!(sync.linked_devices());
+                            if let Some(error) = sync.pairing_error() {
+                                value["pairingError"] = json!(error);
+                            }
                         }
                     }
                     value

@@ -4237,3 +4237,25 @@ async fn sync_by_a_shared_name_never_resumes_a_stopped_link() {
         "the stopped link was touched"
     );
 }
+
+/// A damaged pairing list is reported, not shown as nothing paired.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_damaged_pairing_list_shows_in_status_and_linked_devices() {
+    let (desktop, phone) = (node("Desktop", false).await, node("Phone", false).await);
+    desktop.pair_to(&phone, Tier::Manage);
+    let file = desktop.dir.path().join("sync-peers.json");
+    std::fs::write(&file, b"[{").unwrap();
+
+    let status = desktop.sync().status().unwrap();
+    assert!(
+        status["pairingError"].as_str().unwrap().contains("damaged"),
+        "{status}"
+    );
+    let error = desktop
+        .sync()
+        .server_link_tool("get_server_link_status", &json!({"kind": "device"}))
+        .await
+        .unwrap_err();
+    assert!(error.message.contains("damaged"), "{}", error.message);
+    assert_eq!(std::fs::read(&file).unwrap(), b"[{");
+}

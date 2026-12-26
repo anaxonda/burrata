@@ -28,6 +28,8 @@ pub struct StoredPeerDirectory {
     data_dir: PathBuf,
     creds: Arc<dyn CredentialStore>,
     write: Mutex<()>,
+    /// The last list that could be read, shown while the file is damaged.
+    known: Mutex<Vec<Entry>>,
 }
 
 /// Both locks of one read, modify and replace of the list.
@@ -48,7 +50,21 @@ impl StoredPeerDirectory {
             data_dir: data_dir.to_path_buf(),
             creds,
             write: Mutex::new(()),
+            known: Mutex::new(Vec::new()),
         }
+    }
+
+    /// The list for reading: the last good one if the file cannot be read
+    /// now. Changes still go through `entries`, which refuses then.
+    fn view(&self) -> Vec<Entry> {
+        let read = self.entries();
+        let Ok(mut known) = self.known.lock() else {
+            return read.unwrap_or_default();
+        };
+        if let Ok(entries) = read {
+            *known = entries;
+        }
+        known.clone()
     }
 
     fn writing(&self) -> Result<Writing<'_>, String> {
@@ -147,8 +163,7 @@ impl PeerDirectory for StoredPeerDirectory {
     }
 
     fn list(&self) -> Vec<DirPeer> {
-        self.entries()
-            .unwrap_or_default()
+        self.view()
             .iter()
             .map(|e| DirPeer {
                 id: e.id.clone(),
@@ -158,7 +173,7 @@ impl PeerDirectory for StoredPeerDirectory {
     }
 
     fn connection(&self, id: &str) -> Option<Connection> {
-        let entry = self.entries().ok()?.into_iter().find(|e| e.id == id)?;
+        let entry = self.view().into_iter().find(|e| e.id == id)?;
         let token = self.creds.get(&format!("sync-peer:{id}")).ok()??;
         Some(Connection {
             address: entry.address,
@@ -270,6 +285,20 @@ mod tests {
         }
         std::fs::write(&file, &whole).unwrap();
         assert_eq!(peers.list().len(), 2);
+    }
+
+    #[test]
+    fn a_list_damaged_while_running_stays_readable() {
+        let dir = tempfile::tempdir().unwrap();
+        let creds = Arc::new(Creds::default());
+        let peers = StoredPeerDirectory::new(dir.path(), creds);
+        let id = peers.add("A", "https://192.168.1.2:1", None, "a").unwrap();
+        assert_eq!(peers.list().len(), 1);
+        std::fs::write(dir.path().join(FILE), b"[{").unwrap();
+        assert!(peers.check().is_err());
+        assert_eq!(peers.list().len(), 1);
+        assert!(peers.connection(&id).is_some());
+        assert_eq!(std::fs::read(dir.path().join(FILE)).unwrap(), b"[{");
     }
 
     /// The desktop and the daemon each hold their own directory on one file.

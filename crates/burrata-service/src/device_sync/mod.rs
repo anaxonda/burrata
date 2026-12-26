@@ -2365,6 +2365,23 @@ impl DeviceSyncService {
     }
 
     /// The devices this one dials out to (servers and other devices it paired as a client).
+    /// The `get_server_link_status` answer for devices. A damaged pairing list
+    /// is reported, never shown as nothing paired.
+    fn linked_devices_report(&self) -> Result<Value, CommandError> {
+        let problem = self.pairing_error();
+        let devices = self.linked_devices();
+        match problem {
+            Some(error) if devices.is_empty() => Err(fail(error)),
+            Some(error) => Ok(json!({"devices": devices, "pairingError": error})),
+            None => Ok(json!({"devices": devices})),
+        }
+    }
+
+    /// Why the saved pairing list cannot be read, if it cannot.
+    pub fn pairing_error(&self) -> Option<String> {
+        self.peers.check().err()
+    }
+
     pub fn linked_devices(&self) -> Vec<Value> {
         self.peers
             .list()
@@ -2409,7 +2426,7 @@ impl DeviceSyncService {
                     .filter(|p| !p.is_empty())
                     .ok_or_else(|| CommandError::invalid_argument("peer is required"))?,
             ),
-            _ => Ok(json!({"devices": self.linked_devices()})),
+            _ => self.linked_devices_report(),
         }
     }
 
@@ -3503,6 +3520,7 @@ impl DeviceSyncService {
             .filter(|p| p.state == "active" && self.is_hub(&p.peer_id))
             .map(|p| p.name.clone())
             .collect();
+        let pairing_error = self.pairing_error();
         let mut peers = Vec::new();
         for p in sync_peers {
             let hub = self.is_hub(&p.peer_id);
@@ -3560,7 +3578,8 @@ impl DeviceSyncService {
                 // When this link last moved changes, and why it is not moving right now.
                 "lastAttemptAt": p.last_sync_at,
                 "deliveryWarning": delivery_warning,
-                "blockedReason": blocked_reason.or(delivery_warning.clone()).or_else(|| blocked.map(|(reason, _)| reason.to_owned())),
+                // A link this device dials cannot run without the pairing list.
+                "blockedReason": pairing_error.clone().filter(|_| p.role == "initiator").or(blocked_reason).or(delivery_warning.clone()).or_else(|| blocked.map(|(reason, _)| reason.to_owned())),
                 "blockedFix": blocked.and_then(|(_, fix)| fix),
                 "clockWarning": clock_warning,
                 "connectionsWarning": null,
@@ -3605,6 +3624,7 @@ impl DeviceSyncService {
         Ok(json!({
             "deviceId": self.device_id()?, "name": self.own_name(), "hub": self.hub,
             "peers": peers,
+            "pairingError": pairing_error,
             "knownDevices": known,
             "pendingApproval": self.device_trust().map(|(_, p)| p).unwrap_or_default().iter()
                 .map(|(id, name, fp, hub)| json!({"deviceId": id, "name": name, "fingerprint": fp, "claimsHub": hub})).collect::<Vec<_>>(),
