@@ -375,6 +375,8 @@ import { ObservedWaveformCache, prepareObservedWaveformBinding, type PreparedObs
   let selectedRadioStationId=$state("main");
   let showAddRadio=$state(false);
   let remoteOwner=$state("");let remotePlaylistUrl=$state("");
+  /** The name a search row showed for the playlist it opens. */
+  let remotePlaylistKnown=$state<{ url: string; title: string }>();
   let renamePlaylistName=$state(""),renamingPlaylist=$state(false),importTargetCollectionId=$state<string|null>(null);
   let selectionAnchorId=$state<string|null>(null);
 
@@ -5393,7 +5395,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
     }
     if(row.kind==="album") { if(row.url)await importPreset(row.url);return; }
     if ((row.sourceId === "spotify" || row.sourceId === "youtube") && row.kind === "playlist") {
-      rememberRoute(); provider = row.sourceId; remoteOwner = ""; remotePlaylistUrl = row.url ?? ""; activeBrowserImport = null; chart = null; tracks = []; collectionId = "";
+      rememberRoute(); provider = row.sourceId; remoteOwner = ""; remotePlaylistUrl = row.url ?? ""; remotePlaylistKnown = { url: remotePlaylistUrl, title: row.title }; activeBrowserImport = null; chart = null; tracks = []; collectionId = "";
       await navigate("source-browser", false); return;
     }
     if ((row.sourceId === "spotify" && row.kind === "profile") || (row.sourceId === "youtube" && row.kind === "channel")) {
@@ -12021,6 +12023,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
   });
   const remotePlaylistDetailProps = $derived({
     playingTrack, bufferingTrack: loadingPlaybackTrack, provider, playlistUrl: remotePlaylistUrl, call, showBack: false,
+    knownTitle: remotePlaylistKnown?.url === remotePlaylistUrl ? remotePlaylistKnown.title : undefined,
     onBrowseOwner: openRemoteOwnerProfile, onAddSelectedToPlaylist: addTracksToPlaylist,
     onImported: remotePlaylistsImported,
     playingTrackId: playingTrack?.id ?? "", bufferingTrackId: loadingPlaybackTrack?.id ?? "", paused,

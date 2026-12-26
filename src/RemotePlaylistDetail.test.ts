@@ -141,6 +141,9 @@ describe("RemotePlaylistDetail", () => {
 
     expect(target.querySelector('[role="alert"]')?.textContent).toContain("Could not load playlist tracks: Error: Spotify playlist request was denied");
     expect(target.querySelector(".remote-detail-status")).toBeNull();
+    // Nothing was loaded: no count, no filter bar.
+    expect(target.querySelector(".playlist-summary")).toBeNull();
+    expect(target.querySelector('[aria-label="Filter playlist tracks"]')).toBeNull();
     const retry = target.querySelector<HTMLButtonElement>(".remote-detail-retry");
     expect(retry?.textContent).toBe("Retry loading playlist");
     expect(retry?.classList.contains("primary")).toBe(true);
