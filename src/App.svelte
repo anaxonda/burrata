@@ -1794,13 +1794,18 @@ import { radioMarking } from "./lib/radio-marking.svelte";
   let shownBeatGrid = $state.raw<{ key: string; chosen: ChosenGrid } | null>(null);
   const beatAudioKey = $derived.by(() => { const source = activeAnalysisSource(); return JSON.stringify([beatSongKey, beatDetectionMode, nativeSnapshot?.quality?.assetId ?? null, source?.provider ?? null, source?.id ?? null]); });
   $effect(() => { if (npBeatGrid.origin && shownBeatGrid?.chosen.track !== npBeatGrid.raw) shownBeatGrid = { key: beatAudioKey, chosen: { track: npBeatGrid.raw!, origin: npBeatGrid.origin } }; });
-  const npBeatGrid = $derived.by(() => {
-    if (!playingTrack || !beatDetectionOn) return { track: null as Track | null, raw: null as Track | null, origin: null as "library" | "stream" | null };
+  /** Apart from `npBeatGrid`: it makes a new track each time, and must not run again because the shown grid was remembered. */
+  const foundBeatGrid = $derived.by(() => {
+    if (!playingTrack || !beatDetectionOn) return null;
     const analysis = cachedStreamAnalysis && cachedStreamAnalysisOwnerKey === cachedStreamAnalysisCurrentOwnerKey ? cachedStreamAnalysis : null;
-    const found = servedBeats?.beatGrid
+    return servedBeats?.beatGrid
       ? trackWithStreamGrid(expandedPlayingTrack ?? playingTrack, servedBeats, true)
       : trackWithStreamGrid(expandedPlayingTrack ?? playingTrack, streamGridForPlayback(
       selectedModel ? { beatGrid: selectedModel } : null, analysis, currentPlaybackAnalysisEstimate?.resource.kind === "stream" ? currentPlaybackAnalysisEstimate : null, currentAhead));
+  });
+  const npBeatGrid = $derived.by(() => {
+    const found = foundBeatGrid;
+    if (!found) return { track: null as Track | null, raw: null as Track | null, origin: null as "library" | "stream" | null };
     const chosen = liveRadioPlayback ? found : keepShownGrid(shownBeatGrid, beatAudioKey, found);
     return { track: trackWithBeatCorrection(chosen.track, beatFix?.key === beatSongKey ? beatFix.correction : null), raw: chosen.track, origin: chosen.origin };
   });
