@@ -234,7 +234,9 @@ html.page-scroll .app-shell.phone.tabs-away > main :is(.playlist-selection-actio
 .app-shell.phone .track-list-viewport li .duration,
 .app-shell.phone .track-list-viewport li .track-time,
 .app-shell.phone .track-list-viewport li .library-saved-status { display: none; }
-.app-shell.phone .note-mark { min-width: 44px; min-height: 44px; }
+/* A finger-sized target around the small mark that takes no room: the row keeps its height and its two lines. */
+.app-shell.phone .note-mark { position: relative; min-height: 0; }
+.app-shell.phone .note-mark::after { content: ""; position: absolute; inset: -15px -12px; }
 
 /* ---- Sort and filter bottom sheet ---------------------------------------------------- */
 .app-shell.phone .table-tools:not(.phone-sheet-open),
