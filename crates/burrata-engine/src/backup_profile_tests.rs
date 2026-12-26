@@ -502,6 +502,30 @@ fn a_merge_keeps_the_device_name_and_the_applied_snapshots() {
 }
 
 #[test]
+fn a_merge_into_an_older_history_copy_leaves_out_deleted_plays() {
+    let files = tempfile::tempdir().unwrap();
+    let b = Profile::new();
+    b.play("deleted");
+    b.store.sync_collect().unwrap();
+    let archive = files.path().join("b.burrata-backup");
+    b.backup(&archive);
+    b.history.remove_entry("deleted").unwrap();
+    b.store.sync_collect().unwrap();
+    // Put the file back to how it was before the deletion.
+    let file = Connection::open(b.dir.path().join("playback-history.sqlite")).unwrap();
+    file.execute_batch("DELETE FROM playback_history_deletions")
+        .unwrap();
+    file.execute(
+        "INSERT INTO playback_history VALUES('deleted','2026-01-01T00:00:00Z','fixture',?1,NULL)",
+        [serde_json::to_string(&track("deleted")).unwrap()],
+    )
+    .unwrap();
+    drop(file);
+    let (b, _) = b.restore(&archive, RestoreMode::Merge);
+    assert!(!b.history.contains_session("deleted").unwrap());
+}
+
+#[test]
 fn a_history_cleared_just_before_a_merge_stays_cleared() {
     let files = tempfile::tempdir().unwrap();
     let a = Profile::new();

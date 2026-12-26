@@ -366,6 +366,8 @@ pub(super) fn initialize(conn: &Connection) -> Result<()> {
          CREATE TABLE IF NOT EXISTS sync_entry_ids(
             playlist_id TEXT NOT NULL,occurrence_id TEXT NOT NULL,entry_id TEXT NOT NULL,
             PRIMARY KEY(playlist_id,occurrence_id));
+         CREATE INDEX IF NOT EXISTS sync_entry_ids_shared
+            ON sync_entry_ids(playlist_id,entry_id,occurrence_id);
          CREATE TABLE IF NOT EXISTS sync_moved_entries(
             playlist_id TEXT NOT NULL,occurrence_id TEXT NOT NULL,old_pos TEXT NOT NULL,
             PRIMARY KEY(playlist_id,occurrence_id));
@@ -471,7 +473,8 @@ pub(super) fn initialize(conn: &Connection) -> Result<()> {
 
 // Older replicas kept playback details until every peer acknowledged the
 // deletion. Drain a batch on open and during maintenance, even without peers.
-// Keep clocks, fingerprints and outbox sequence numbers intact.
+// Keep clocks, fingerprints, outbox sequence numbers and the mark of the owner's
+// own deletion intact: a peer that is offline or linked later removes nothing without it.
 fn scrub_history_tombstones(conn: &Connection) -> Result<()> {
     // Bound reads too, using the (kind,key) primary key. Wrap to catch
     // profiles reopened by an older version between maintenance passes.
@@ -495,8 +498,8 @@ fn scrub_history_tombstones(conn: &Connection) -> Result<()> {
     if let Some(end) = end {
         conn.execute(
             "UPDATE sync_records SET payload='null'
-             WHERE kind=?1 AND key>?2 AND key<=?3 AND deleted=1 AND payload<>'null'",
-            params![KIND_HISTORY, after, end],
+             WHERE kind=?1 AND key>?2 AND key<=?3 AND deleted=1 AND payload NOT IN ('null',?4)",
+            params![KIND_HISTORY, after, end, explicit_deletion().to_string()],
         )
         .map_err(err)?;
         meta_set(conn, CURSOR, &end)?;
@@ -812,6 +815,15 @@ pub trait SyncDomain: Send + Sync {
     /// absence from `snapshot` is a deletion. `Some(false)` keeps the record and restores it.
     fn deletion_recorded(&self, _key: &str) -> std::result::Result<Option<bool>, String> {
         Ok(None)
+    }
+    /// Bring back records that went missing without being deleted. Returns how many cannot
+    /// be read; an error is worth retrying and must leave the domain to be compared again.
+    fn restore(&self, records: &[(String, Value)]) -> std::result::Result<usize, String> {
+        let mut unreadable = 0;
+        for (key, payload) in records {
+            unreadable += usize::from(self.apply(key, false, payload).is_err());
+        }
+        Ok(unreadable)
     }
     /// Write the winning state of one record.
     fn apply(&self, key: &str, deleted: bool, payload: &Value) -> std::result::Result<(), String>;
@@ -1344,6 +1356,21 @@ impl Store {
             || !skip_playlist_entries
             || (history_stamp.is_some() && !skip_history))
             .then(|| TrimAfterCollect);
+        // Read before the snapshot: only the moves it can see are used up.
+        let moves: Vec<i64> = if skip_playlist_entries {
+            Vec::new()
+        } else {
+            let conn = self.lock_read_connection()?;
+            let mut statement = conn
+                .prepare("SELECT rowid FROM sync_moved_entries")
+                .map_err(err)?;
+            let rows = statement
+                .query_map([], |row| row.get(0))
+                .map_err(err)?
+                .collect::<rusqlite::Result<_>>()
+                .map_err(err)?;
+            rows
+        };
         let snapshot = {
             #[cfg(all(target_os = "android", debug_assertions))]
             let _sync_io =
@@ -1482,15 +1509,47 @@ impl Store {
             .iter()
             .find(|domain| domain.kind() == KIND_HISTORY)
             .cloned();
+        // The other way round: an older copy of the history can hold a play the owner has
+        // deleted since. Its peers have the deletion already and will not send it again.
+        if let Some(domain) = history
+            .as_ref()
+            .filter(|_| snapshot.kinds.contains(KIND_HISTORY))
+        {
+            let deleted: Vec<String> = {
+                let conn = self.lock_read_connection()?;
+                let mut statement = conn
+                    .prepare(
+                        "SELECT key FROM sync_records WHERE kind=?1 AND deleted=1 AND payload=?2",
+                    )
+                    .map_err(err)?;
+                let keys = statement
+                    .query_map(
+                        params![KIND_HISTORY, explicit_deletion().to_string()],
+                        |row| row.get(0),
+                    )
+                    .map_err(err)?
+                    .collect::<rusqlite::Result<_>>()
+                    .map_err(err)?;
+                keys
+            };
+            for key in deleted {
+                if snapshot
+                    .records
+                    .contains_key(&(KIND_HISTORY.to_owned(), key.clone()))
+                {
+                    domain.apply(&key, true, &explicit_deletion())?;
+                }
+            }
+        }
         let mut explicit_history = false;
+        let mut lost: Vec<(String, Value)> = Vec::new();
         let mut deletions = Vec::with_capacity(removals.len());
         for k in removals {
             if let Some(domain) = history.as_ref().filter(|_| k.0 == KIND_HISTORY) {
                 match domain.deletion_recorded(&k.1)? {
                     Some(false) => {
                         if let Some((_, payload)) = self.sync_record(KIND_HISTORY, &k.1)? {
-                            // An unreadable play stays in the replica.
-                            let _ = domain.apply(&k.1, false, &payload);
+                            lost.push((k.1.clone(), payload));
                         }
                         continue;
                     }
@@ -1499,6 +1558,24 @@ impl Store {
                 }
             }
             deletions.push(k);
+        }
+        let mut recovery_failed = false;
+        if let Some(domain) = &history {
+            let mut unreadable = 0;
+            for chunk in lost.chunks(COLLECT_CHUNK) {
+                match domain.restore(chunk) {
+                    Ok(skipped) => unreadable += skipped,
+                    Err(error) => {
+                        eprintln!("play history recovery will be retried: {error}");
+                        recovery_failed = true;
+                        break;
+                    }
+                }
+            }
+            // They stay in the replica and are tried again only when the history changes.
+            if unreadable > 0 {
+                eprintln!("{unreadable} plays in the sync replica cannot be read");
+            }
         }
         let limit_keys = (!oversized.is_empty())
             .then(|| serde_json::to_string(&oversized))
@@ -1639,18 +1716,20 @@ impl Store {
         if !skip_saved_tracks && self.sync_saved_track_stamp()? == saved_track_stamp {
             *self.sync_saved_tracks_clean.lock().map_err(err)? = Some(saved_track_stamp);
         }
-        if history_stamp.is_some() && !skip_history && self.sync_history_stamp()? == history_stamp {
+        if history_stamp.is_some()
+            && !skip_history
+            && !recovery_failed
+            && self.sync_history_stamp()? == history_stamp
+        {
             *self.sync_history_clean.lock().map_err(err)? = history_stamp;
         }
-        if !skip_playlist_entries {
-            // A move is remembered only until the entry has its new position.
+        // The comparison has used these moves, also one that ended where it began. A move
+        // made since has a row id of its own and stays.
+        if !moves.is_empty() && snapshot.kinds.contains(KIND_ENTRY) {
             self.lock_connection()?
                 .execute(
-                    "DELETE FROM sync_moved_entries WHERE NOT EXISTS(SELECT 1 FROM sync_records s WHERE s.kind=?1 AND s.deleted=0
-                     AND s.key=(sync_moved_entries.playlist_id || '/' || COALESCE((SELECT entry_id FROM sync_entry_ids m
-                        WHERE m.playlist_id=sync_moved_entries.playlist_id AND m.occurrence_id=sync_moved_entries.occurrence_id),sync_moved_entries.occurrence_id))
-                     AND json_extract(s.fp,'$.pos')=sync_moved_entries.old_pos)",
-                    [KIND_ENTRY],
+                    "DELETE FROM sync_moved_entries WHERE rowid IN (SELECT value FROM json_each(?1))",
+                    [serde_json::to_string(&moves).map_err(err)?],
                 )
                 .map_err(err)?;
         }
@@ -2355,9 +2434,18 @@ impl Store {
             if acked && !materialization_pending(&conn, &kind, &key)? {
                 removed += conn
                     .execute(
-                        "UPDATE sync_records SET payload='null',fp='compacted'
-                         WHERE kind=?1 AND key=?2 AND deleted=1 AND hlc=?3 AND fp<>'compacted'",
-                        params![kind, key, hlc],
+                        "UPDATE sync_records SET fp='compacted',
+                         payload=CASE WHEN kind=?4 AND payload=?5 THEN payload ELSE 'null' END
+                         WHERE kind=?1 AND key=?2 AND deleted=1 AND hlc=?3 AND fp<>'compacted'
+                         AND NOT (kind='saved_track' AND EXISTS(SELECT 1 FROM sync_projection p
+                             WHERE p.kind='saved_track' AND p.key=sync_records.key AND p.fp<>''))",
+                        params![
+                            kind,
+                            key,
+                            hlc,
+                            KIND_HISTORY,
+                            explicit_deletion().to_string()
+                        ],
                     )
                     .map_err(err)?;
             }
@@ -3631,7 +3719,9 @@ fn still_present(
             // The entry id is the occurrence id unless a peer's was mapped.
             Ok(exists(
                 "SELECT EXISTS(SELECT 1 FROM playlist_ordered_entries e JOIN collections c ON c.id=e.collection_id
-                 WHERE e.occurrence_id=?2 AND e.collection_id=?1 AND e.listing_id=?3 AND c.deleted_at IS NULL)",
+                 WHERE e.occurrence_id=?2 AND e.collection_id=?1 AND e.listing_id=?3 AND c.deleted_at IS NULL
+                 AND NOT EXISTS(SELECT 1 FROM sync_entry_ids x
+                     WHERE x.playlist_id=?1 AND x.occurrence_id=?2 AND x.entry_id<>?2))",
                 &[playlist, entry, track],
             )? || exists(
                 "SELECT EXISTS(SELECT 1 FROM sync_entry_ids m JOIN playlist_ordered_entries e ON e.occurrence_id=m.occurrence_id
@@ -8617,6 +8707,52 @@ mod tests {
     }
 
     #[test]
+    fn mapped_occurrences_are_found_by_index() {
+        let (_dir, store) = open();
+        let conn = store.lock_connection().unwrap();
+        let plan: Vec<String> = conn
+            .prepare(
+                "EXPLAIN QUERY PLAN SELECT occurrence_id FROM sync_entry_ids
+                 WHERE playlist_id=?1 AND entry_id=?2",
+            )
+            .unwrap()
+            .query_map(["p", "e"], |row| row.get(3))
+            .unwrap()
+            .map(Result::unwrap)
+            .collect();
+        assert!(
+            plan.iter()
+                .any(|step| step.contains("sync_entry_ids_shared")),
+            "{plan:?}"
+        );
+    }
+
+    #[test]
+    fn move_evidence_is_used_up_by_one_comparison() {
+        let (_dir, store) = open();
+        let pid = playlist_with(&store, &["A", "B", "C"]);
+        store.sync_collect().unwrap();
+        let marks = || -> i64 {
+            store
+                .lock_connection()
+                .unwrap()
+                .query_row("SELECT count(*) FROM sync_moved_entries", [], |row| {
+                    row.get(0)
+                })
+                .unwrap()
+        };
+        store.move_playlist_occurrence(&pid, 1, 0).unwrap();
+        store.move_playlist_occurrence(&pid, 0, 1).unwrap();
+        assert_eq!(marks(), 1);
+        store.sync_collect().unwrap();
+        assert_eq!(marks(), 0);
+        assert_eq!(store.sync_collect().unwrap(), 0);
+        store.move_playlist_occurrence(&pid, 2, 0).unwrap();
+        assert_eq!(store.sync_collect().unwrap(), 1);
+        assert_eq!(marks(), 0);
+    }
+
+    #[test]
     fn a_move_never_revives_a_concurrently_deleted_entry() {
         let ids = ["A", "B", "C"];
         for from in 0..3 {
@@ -8663,6 +8799,39 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn a_held_removal_survives_compaction() {
+        let (_da, a) = open();
+        let (_db, b) = open();
+        let has = |s: &Store| s.recording_is_in_library("fixture:held").unwrap();
+        a.save_library_tracks(&[track("held")]).unwrap();
+        settle(&a, &b);
+        let local = b.create_collection("Local").unwrap().id;
+        b.replace_playlist_entries(&local, &[track("held")])
+            .unwrap();
+        a.lock_connection()
+            .unwrap()
+            .execute(
+                "UPDATE catalog_listings SET in_library=0 WHERE id='fixture:held'",
+                [],
+            )
+            .unwrap();
+        b.sync_peer_activate("a", "A", &all(), "initiator").unwrap();
+        settle(&a, &b);
+        assert!(has(&b));
+        b.sync_peer_progress("a", Some(&a.sync_vv().unwrap()), 0, None)
+            .unwrap();
+        b.sync_compact_at(i64::MAX).unwrap();
+        b.replace_playlist_entries(&local, &[]).unwrap();
+        b.sync_collect().unwrap();
+        assert!(!has(&b));
+        // No longer held: the next pass may compact it.
+        settle(&a, &b);
+        b.sync_peer_progress("a", Some(&a.sync_vv().unwrap()), 0, None)
+            .unwrap();
+        assert!(b.sync_compact_at(i64::MAX).unwrap() >= 1);
     }
 
     #[test]
