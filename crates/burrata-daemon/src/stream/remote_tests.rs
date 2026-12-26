@@ -2027,3 +2027,89 @@ async fn a_song_for_analysis_is_read_in_small_pieces() {
         server.abort();
     }
 }
+
+/// The loudness the host measured for its own copy of a server's song is the host's, not a
+/// guest's. The plan is cached, so both ask for the very same one.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_guest_hears_no_host_loudness_for_a_server_song() {
+    use crate::{guest_access::GuestPermissions, tokens::Tier};
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("test.webm");
+    if !tones(&file, &["-c:a", "libopus"]) {
+        return;
+    }
+    let (_, url, upstream) = Object::new(std::fs::read(&file).unwrap()).serve().await;
+    let mut config = crate::DaemonConfig::new(dir.path().join("data"));
+    config.start_playback = false;
+    config.use_memory_credentials();
+    let daemon = crate::start(config).await.unwrap();
+    let store = &daemon.service.ctx.store;
+    for provider in ["jellyfin", "subsonic"] {
+        let id = format!("{provider}:account.one");
+        store
+            .save_track(&Track {
+                id: id.clone(),
+                provider: provider.into(),
+                provider_id: "account.one".into(),
+                title: "Server song".into(),
+                artist: "Fixture Artist".into(),
+                ..Default::default()
+            })
+            .unwrap();
+        let saved = store.get_library_track(&id).unwrap().unwrap();
+        let mut fake = plan(station(url.clone()));
+        fake.direct = Some(Container::WebmOpus);
+        fake.gain_db = Some(-6.0);
+        for public in ["false", "true"] {
+            daemon
+                .service
+                .stream
+                .remember_plan(&format!("{public}:{id}"), &saved, &fake);
+        }
+    }
+    let app = router(
+        daemon.service.clone(),
+        device_authorizer(daemon.devices.clone()),
+        Arc::new(StreamSigner::new(vec![1; 32], daemon.devices.clone())),
+    );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    let (_, owner) = daemon.devices.create("phone", Tier::Manage).unwrap();
+    let (_, guest) = daemon
+        .devices
+        .create_guest(
+            "guest-loudness",
+            Tier::Read,
+            None,
+            Some(GuestPermissions {
+                library_access: Some(crate::guest_access::GuestLibraryAccess {
+                    saved_library: true,
+                    jellyfin: true,
+                    subsonic: true,
+                    ..Default::default()
+                }),
+                ..Default::default()
+            }),
+        )
+        .unwrap();
+    for provider in ["jellyfin", "subsonic"] {
+        for (token, hears) in [(&owner, true), (&guest, false)] {
+            let response = reqwest::Client::new()
+                .get(format!("http://{address}/v1/stream/{provider}:account.one"))
+                .bearer_auth(token)
+                .send()
+                .await
+                .unwrap();
+            assert_eq!(response.status(), StatusCode::OK, "{provider} {hears}");
+            assert_eq!(
+                response.headers().contains_key("x-burrata-gain-db"),
+                hears,
+                "{provider}"
+            );
+        }
+    }
+    server.abort();
+    upstream.abort();
+    daemon.shutdown().await;
+}

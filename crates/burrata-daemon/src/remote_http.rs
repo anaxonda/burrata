@@ -1155,6 +1155,15 @@ async fn check_guest_download(
     perms: &crate::guest_access::GuestPermissions,
     args: &Value,
 ) -> Result<tokio::sync::MutexGuard<'static, ()>, CommandError> {
+    // Rows would be downloaded in place of the ids checked below: a guest names songs by id only.
+    if ["tracks", "pickCandidateId"]
+        .iter()
+        .any(|key| args.get(key).is_some_and(|value| !value.is_null()))
+    {
+        return Err(CommandError::invalid_argument(
+            "Guests download songs by their id",
+        ));
+    }
     let ids: Vec<&str> = args["trackIds"]
         .as_array()
         .into_iter()
@@ -1162,11 +1171,7 @@ async fn check_guest_download(
         .chain(Some(&args["trackId"]))
         .filter_map(Value::as_str)
         .collect();
-    if ids.len() > GUEST_DOWNLOAD_TRACKS
-        || args["tracks"]
-            .as_array()
-            .is_some_and(|rows| rows.len() > GUEST_DOWNLOAD_TRACKS)
-    {
+    if ids.len() > GUEST_DOWNLOAD_TRACKS {
         return Err(CommandError::invalid_argument(format!(
             "Guests can download up to {GUEST_DOWNLOAD_TRACKS} songs at a time"
         )));
