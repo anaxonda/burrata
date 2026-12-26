@@ -3558,3 +3558,11 @@ it("keeps the rows that were already loaded when See all reads the first page ag
   expect(target.querySelector(".source-results")?.textContent).toContain("Song only on page two");
   expect(target.querySelectorAll(".source-results .compact-track")).toHaveLength(7);
 });
+
+it("queues no song a second time when See all reads the first page again", async () => {
+  storage.set("burrata.discovery.auto-queue-search-results.v1", "true");
+  const onQueueTracks = vi.fn();
+  await seeAllTracks({ onQueueTracks }, loadMore);
+  const queued = onQueueTracks.mock.calls.flatMap(([tracks]) => (tracks as { id: string }[]).map(track => track.id));
+  expect([...queued].sort()).toEqual(["1", "2", "3", "4", "5", "6", "only on page two"]);
+});

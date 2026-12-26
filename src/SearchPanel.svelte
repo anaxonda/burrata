@@ -958,7 +958,7 @@
       generation++;
       automationGeneration = automationRequestId ? generation : -1;
       prepareVisibleResults([]);
-      seenSearchRows = new Set();
+      if (!expand) seenSearchRows = new Set();
       mergedAnchors = new Map(); nextMergedAnchor = 0;
       mergedRowKeysByMember = new Map();
       focusedMergedMember = null;
