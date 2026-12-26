@@ -7,13 +7,19 @@ use serde_json::{json, Value};
 use std::{
     path::Path,
     sync::{
-        atomic::{AtomicBool, Ordering},
+        atomic::{AtomicU8, Ordering},
         Arc,
     },
 };
 
-/// The probe fails while deleting would still work.
-static UNREADABLE: AtomicBool = AtomicBool::new(false);
+/// What opening a document answers, as the Android host words it. Deleting
+/// works whatever this says.
+static FAULT: AtomicU8 = AtomicU8::new(0);
+const FAULTS: [&str; 3] = [
+    "NoDescriptor: the provider gave no file",
+    "AccessLost: no permission for this document",
+    "Unreadable: the provider is away",
+];
 
 /// Locators are plain paths.
 struct Documents;
@@ -31,10 +37,10 @@ impl saf_library::SafLibraryHost for Documents {
         std::fs::remove_file(locator).map_err(|e| e.to_string())
     }
     fn open(&self, locator: &str) -> Result<std::fs::File, String> {
-        if UNREADABLE.load(Ordering::SeqCst) {
-            return Err("SecurityException: no access".into());
+        match FAULT.load(Ordering::SeqCst) {
+            0 => std::fs::File::open(locator).map_err(|e| format!("DocumentMissing: {e}")),
+            fault => Err(FAULTS[usize::from(fault) - 1].into()),
         }
-        std::fs::File::open(locator).map_err(|e| format!("FileNotFoundException: {e}"))
     }
 }
 
@@ -134,15 +140,20 @@ async fn an_exported_copy_is_checked_before_either_file_is_deleted() {
 
     // It cannot be read, though it could be deleted.
     let earlier = confirmed(call(&daemon, &args, true).await.unwrap());
-    UNREADABLE.store(true, Ordering::SeqCst);
-    assert!(call(&daemon, &args, true).await.is_err());
-    assert!(call(&daemon, &earlier, false).await.is_err());
-    assert!(file.exists() && document.exists());
+    for fault in 1..=3 {
+        FAULT.store(fault, Ordering::SeqCst);
+        assert!(call(&daemon, &args, true).await.is_err());
+        assert!(call(&daemon, &earlier, false).await.is_err());
+        assert!(file.exists() && document.exists());
+        assert!(store.get_asset_by_id("song").unwrap().is_some());
+    }
 
-    // Readable again and unchanged: both go.
-    UNREADABLE.store(false, Ordering::SeqCst);
+    // The document really is gone: the library copy and record can go.
+    FAULT.store(0, Ordering::SeqCst);
+    std::fs::remove_file(&document).unwrap();
     let ready = confirmed(call(&daemon, &args, true).await.unwrap());
     call(&daemon, &ready, false).await.unwrap();
-    assert!(!file.exists() && !document.exists());
+    assert!(!file.exists());
+    assert!(store.get_asset_by_id("song").unwrap().is_none());
     daemon.shutdown().await;
 }

@@ -3,7 +3,59 @@
 //! embedded listener's.
 use super::*;
 
+/// The token id of a `link:` or `admit:` note (`token` or `token|expires`).
+pub(super) fn token_of(note: &str) -> &str {
+    note.split('|').next().unwrap_or_default()
+}
+
+fn unrevocable(error: &str) -> String {
+    format!("Sign-ins of removed or replaced devices may still work: {error}")
+}
+
 impl DeviceSyncService {
+    /// The token ids noted for device `id` that no device outside `removed`
+    /// uses too, and how many are left out because one does.
+    pub(super) fn sign_ins_of(&self, removed: &[String], id: &str) -> (Vec<String>, usize) {
+        let note = |key: &str| self.store.sync_meta(key).ok().flatten();
+        let mut in_use = Vec::new();
+        for prefix in ["link:", "admit:"] {
+            for key in self.store.sync_meta_keys(prefix).unwrap_or_default() {
+                let other = key.trim_start_matches(prefix).to_owned();
+                if removed.contains(&other)
+                    || self.store.sync_device_removed(&other).unwrap_or(false)
+                {
+                    continue;
+                }
+                in_use.extend(note(&key).map(|n| token_of(&n).to_owned()));
+            }
+        }
+        let mut own: Vec<String> = [format!("link:{id}"), format!("admit:{id}")]
+            .iter()
+            .filter_map(|key| note(key))
+            .map(|n| token_of(&n).to_owned())
+            .filter(|token| !token.is_empty())
+            .collect();
+        own.dedup();
+        let all = own.len();
+        own.retain(|token| !in_use.contains(token));
+        let shared = all - own.len();
+        (own, shared)
+    }
+
+    /// How many of `sign_ins` of the removed device `id` still work here.
+    pub(super) fn unrevoked(&self, id: &str, sign_ins: &[String]) -> usize {
+        let queued = self.peers.revocations().unwrap_or_default();
+        let noted: Vec<String> = [format!("link:{id}"), format!("admit:{id}")]
+            .iter()
+            .filter_map(|key| self.store.sync_meta(key).ok().flatten())
+            .map(|n| token_of(&n).to_owned())
+            .collect();
+        sign_ins
+            .iter()
+            .filter(|token| queued.contains(token) || noted.contains(token))
+            .count()
+    }
+
     /// The store that holds this device's tokens, when one is reachable.
     pub(super) fn revoker(&self) -> Option<Arc<dyn TokenMinter>> {
         self.minter.get().cloned().or_else(|| {
@@ -23,15 +75,28 @@ impl DeviceSyncService {
                     pending.push(token_id.to_owned());
                 }
             })
-            .map_err(fail)
+            .map_err(|error| {
+                eprintln!("burrata: {}", unrevocable(&error));
+                fail(error)
+            })
+    }
+
+    /// Why sign-ins that had to be revoked cannot be read, if they cannot.
+    pub fn revocation_problem(&self) -> Option<String> {
+        self.peers.revocations().err().map(|e| unrevocable(&e))
     }
 
     pub(super) fn flush_revocations(&self) {
         let Some(revoker) = self.revoker() else {
             return;
         };
-        let Ok(mut done) = self.peers.revocations() else {
-            return;
+        // Left as it is when unreadable; every later flush tries again.
+        let mut done = match self.peers.revocations() {
+            Ok(pending) => pending,
+            Err(error) => {
+                eprintln!("burrata: {}", unrevocable(&error));
+                return;
+            }
         };
         done.retain(|id| revoker.revoke(id).is_ok());
         if !done.is_empty() {

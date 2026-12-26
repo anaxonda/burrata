@@ -3,6 +3,7 @@
 //! end-to-end sealed connection secrets.
 pub mod connections;
 mod revocation;
+use revocation::token_of;
 mod routes;
 pub mod seal;
 pub mod session_sign_ins;
@@ -1305,6 +1306,8 @@ impl DeviceSyncService {
                 "use stop on the other devices to leave the group",
             ));
         }
+        // Noted before anything changes, to say afterwards what happened to them.
+        let (sign_ins, shared) = self.sign_ins_of(std::slice::from_ref(&id), &id);
         let at = chrono::Utc::now().timestamp_millis();
         let sig = self.keys()?.sign(&removal_message(&id, &me, at));
         self.store
@@ -1314,11 +1317,23 @@ impl DeviceSyncService {
                 &json!({"id": id, "by": me, "at": at, "sig": sig}),
             )
             .map_err(fail)?;
-        let revoked = self.apply_removals();
+        self.apply_removals();
+        let pending = self.unrevoked(&id, &sign_ins);
+        let access = if pending == 0 {
+            "its access tokens were revoked on this device"
+        } else {
+            "its access to this device is NOT revoked yet (Burrata revokes it as soon as sharing is on here)"
+        };
+        let kept = if shared == 0 {
+            ""
+        } else {
+            " A sign-in that another linked device also uses was kept."
+        };
         let _ = self.sync_now(None).await;
         Ok(
-            json!({"state": "removed", "deviceId": id, "tokensRevoked": revoked,
-            "note": "Its sync stopped everywhere and its access tokens were revoked on this device and, as the removal reaches them, on every other device that holds one. Secrets it already received are not recalled: change the passwords or keys of its connections if it is lost."}),
+            json!({"state": "removed", "deviceId": id, "tokensRevoked": sign_ins.len() - pending,
+            "tokensPending": pending, "tokensShared": shared,
+            "note": format!("Its sync stopped everywhere and {access}; every other device that holds one revokes it as the removal reaches it. Secrets it already received are not recalled: change the passwords or keys of its connections if it is lost.{kept}")}),
         )
     }
 
@@ -1393,15 +1408,14 @@ impl DeviceSyncService {
     /// tokens revoked here (the hub holds the token the removed phone uses).
     /// A removal counts only with a certificate signed by this device or by a
     /// trusted device that is not a hub. Returns the number of tokens revoked.
-    fn apply_removals(&self) -> usize {
+    fn apply_removals(&self) {
         self.flush_revocations();
-        let mut revoked = 0;
         let (Ok(me), Ok(certs), Ok(trusted)) = (
             self.device_id(),
             self.store.sync_records_of_kind(KIND_REMOVAL),
             self.trusted_devices(),
         ) else {
-            return 0;
+            return;
         };
         let my_sigkey = self.keys().map(|k| k.sign_public_hex()).ok();
         let mut targets: Vec<String> = Vec::new();
@@ -1440,7 +1454,27 @@ impl DeviceSyncService {
         }
         targets.sort();
         targets.dedup();
-        for id in targets {
+        for id in &targets {
+            // Queued before the removal counts as done: the library's note of a
+            // sign-in does not survive a Replace restore. The note stays until a
+            // revoke worked here.
+            let (sign_ins, _) = self.sign_ins_of(&targets, id);
+            for token in &sign_ins {
+                let _ = self.queue_revocation(token);
+            }
+            let revoker = self.revoker();
+            for key in [format!("link:{id}"), format!("admit:{id}")] {
+                let Ok(Some(bound)) = self.store.sync_meta(&key) else {
+                    continue;
+                };
+                let token = token_of(&bound);
+                // One another device still uses is only forgotten here.
+                if !sign_ins.iter().any(|t| t == token)
+                    || revoker.as_ref().is_some_and(|r| r.revoke(token).is_ok())
+                {
+                    let _ = self.store.sync_delete_meta(&key);
+                }
+            }
             let _ = self.store.sync_set_meta(&format!("removed:{id}"), "1");
             self.stop_link(&id, "this device was removed from the sync group");
             let _ = self
@@ -1461,28 +1495,8 @@ impl DeviceSyncService {
                     }
                 }
             }
-            let Some(minter) = self.revoker() else {
-                continue;
-            };
-            if let Ok(Some(token)) = self.store.sync_meta(&format!("link:{id}")) {
-                if minter.revoke(&token).is_ok() {
-                    revoked += 1;
-                    let _ = self.store.sync_delete_meta(&format!("link:{id}"));
-                }
-            }
-            // The grant is kept until the revoke worked, so it is retried.
-            if let Ok(Some(grant)) = self.store.sync_meta(&format!("admit:{id}")) {
-                if let Some((token, _)) = grant.split_once('|') {
-                    if minter.revoke(token).is_ok() {
-                        revoked += 1;
-                        let _ = self.store.sync_delete_meta(&format!("admit:{id}"));
-                    }
-                } else {
-                    let _ = self.store.sync_delete_meta(&format!("admit:{id}"));
-                }
-            }
         }
-        revoked
+        self.flush_revocations();
     }
 
     pub fn restore(&self, kind: &str, key: &str) -> Result<Value, CommandError> {
@@ -3523,6 +3537,7 @@ impl DeviceSyncService {
             .map(|p| p.name.clone())
             .collect();
         let pairing_error = self.pairing_error();
+        let revocation_error = self.revocation_problem();
         let mut peers = Vec::new();
         for p in sync_peers {
             let hub = self.is_hub(&p.peer_id);
@@ -3581,7 +3596,7 @@ impl DeviceSyncService {
                 "lastAttemptAt": p.last_sync_at,
                 "deliveryWarning": delivery_warning,
                 // A link this device dials cannot run without the pairing list.
-                "blockedReason": pairing_error.clone().filter(|_| p.role == "initiator").or(blocked_reason).or(delivery_warning.clone()).or_else(|| blocked.map(|(reason, _)| reason.to_owned())),
+                "blockedReason": revocation_error.clone().or_else(|| pairing_error.clone().filter(|_| p.role == "initiator")).or(blocked_reason).or(delivery_warning.clone()).or_else(|| blocked.map(|(reason, _)| reason.to_owned())),
                 "blockedFix": blocked.and_then(|(_, fix)| fix),
                 "clockWarning": clock_warning,
                 "connectionsWarning": null,
@@ -3627,6 +3642,7 @@ impl DeviceSyncService {
             "deviceId": self.device_id()?, "name": self.own_name(), "hub": self.hub,
             "peers": peers,
             "pairingError": pairing_error,
+            "revocationError": revocation_error,
             "knownDevices": known,
             "pendingApproval": self.device_trust().map(|(_, p)| p).unwrap_or_default().iter()
                 .map(|(id, name, fp, hub)| json!({"deviceId": id, "name": name, "fingerprint": fp, "claimsHub": hub})).collect::<Vec<_>>(),
@@ -3664,6 +3680,7 @@ impl DeviceSyncService {
                     _ = changed.changed() => {}
                     _ = changed_any.changed() => {}
                 }
+                inline(|| service.flush_revocations());
                 let _ = service.sync_now_from(None, "background").await;
             }
         })

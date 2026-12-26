@@ -822,6 +822,7 @@ pub(crate) struct Inner {
     /// What the status shows about the plain listener (readable without the
     /// async lock that serialises changes).
     plain_status: std::sync::Mutex<PlainStatus>,
+    sync: Option<Arc<burrata_service::device_sync::DeviceSyncService>>,
 }
 
 /// The plain listener as the status reports it.
@@ -1112,6 +1113,8 @@ impl ShareControl for Inner {
         };
         json!({
             "running": true,
+            // Shown as the sharing warning.
+            "error": self.sync.as_ref().and_then(|sync| sync.revocation_problem()),
             "port": self.port,
             "listen": self.bound.to_string(),
             "url": self.web.primary_url(),
@@ -1644,6 +1647,13 @@ pub async fn start_embedded(
         Arc::new(move |status| publisher.set_setup(status)),
     ));
 
+    // Revocations still pending are applied before any request is answered.
+    let sync_permissions = service.ctx.device_sync.as_ref().map(|sync| {
+        let permissions: Arc<dyn burrata_service::device_sync::TokenMinter> =
+            Arc::new(crate::sync_peers::OwnerMinter(devices.clone()));
+        sync.set_embedded_permissions(&permissions);
+        permissions
+    });
     let extra_servers = serve_extra(
         extra_listeners,
         &app,
@@ -1659,12 +1669,6 @@ pub async fn start_embedded(
         config.lan_only,
     ));
     let announce = web.announce_pairing(bound.port());
-    let sync_permissions = service.ctx.device_sync.as_ref().map(|sync| {
-        let permissions: Arc<dyn burrata_service::device_sync::TokenMinter> =
-            Arc::new(crate::sync_peers::OwnerMinter(devices.clone()));
-        sync.set_embedded_permissions(&permissions);
-        permissions
-    });
     let inner = Arc::new(Inner {
         web,
         devices,
@@ -1681,6 +1685,7 @@ pub async fn start_embedded(
         identity: identity.clone(),
         plain: Default::default(),
         plain_status: Default::default(),
+        sync: service.ctx.device_sync.clone(),
     });
     let _ = service.share.set(inner.clone());
     if config.plain_http {
@@ -2001,6 +2006,7 @@ impl ShareManager {
             identity: identity.clone(),
             plain: Default::default(),
             plain_status: Default::default(),
+            sync: None,
         });
         *self.current.write().unwrap() = Some(inner.clone());
         burrata_service::device_sync::set_listening(true);
