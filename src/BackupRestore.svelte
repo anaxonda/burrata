@@ -77,6 +77,9 @@
   export type BackupSchedule = {
     enabled: boolean;
     destination: string | null;
+    /** From a server, which does not tell the folder's path: whether one is set, and its name. */
+    destinationSet?: boolean;
+    destinationName?: string | null;
     interval: "daily" | "weekly" | "custom";
     intervalDays: number;
     includeMedia: boolean;
@@ -155,11 +158,11 @@
     inSettings = false,
   }: {
     /** Opens the native file picker, validates the selected archive, and returns a reviewable preview. */
-    inspectBackup: () => Promise<BackupInspection | null>;
+    inspectBackup?: () => Promise<BackupInspection | null>;
     /** Opens the destination picker and creates a verified backup. */
     createBackup: (options: { includeMedia: boolean }, report: ProgressReporter) => Promise<{ jobId?: string } | void>;
-    restoreBackup: (previewId: string, options: { mode: RestoreMode; componentIds: string[]; pathMappings: { rootKey: string; destinationToken: string }[] }, report: ProgressReporter) => Promise<{ jobId?: string; restartRequired?: boolean } | void>;
-    chooseMediaRoot: (previewId: string, rootKey: string) => Promise<BackupMediaRootPreview | null>;
+    restoreBackup?: (previewId: string, options: { mode: RestoreMode; componentIds: string[]; pathMappings: { rootKey: string; destinationToken: string }[] }, report: ProgressReporter) => Promise<{ jobId?: string; restartRequired?: boolean } | void>;
+    chooseMediaRoot?: (previewId: string, rootKey: string) => Promise<BackupMediaRootPreview | null>;
     estimateBackup?: (includeMedia: boolean) => Promise<BackupMediaEstimate>;
     loadSchedule?: () => Promise<BackupSchedule>;
     saveSchedule?: (schedule: BackupSchedule) => Promise<BackupSchedule>;
@@ -207,6 +210,7 @@
   let error = $state("");
   let notice = $state("");
   let schedule = $state<BackupSchedule>({ enabled: false, destination: null, interval: "daily", intervalDays: 1, includeMedia: false, retentionDaily: 7, retentionWeekly: 4, lastSuccessAt: null, nextDueAt: null, lastArchiveBytes: null, retryAfterAt: null, lastStatus: null, lastError: null });
+  const scheduleHasFolder = $derived(Boolean(schedule.destination || schedule.destinationSet));
   let scheduleBusy = $state(false);
   let mediaEstimate = $state<BackupMediaEstimate | null>(null);
   let scheduleEstimate = $state<BackupMediaEstimate | null>(null);
@@ -466,7 +470,7 @@
     error = "";
     notice = "";
     try {
-      const next = await inspectBackup();
+      const next = await inspectBackup?.();
       if (!next) return;
       preview = next;
       selectedComponents = next.components
@@ -529,7 +533,7 @@
   }
 
   async function restore() {
-    if (!preview || (!selectedComponents.some(id => !id.startsWith("media:")) && !restoreMedia)) return;
+    if (!preview || !restoreBackup || (!selectedComponents.some(id => !id.startsWith("media:")) && !restoreMedia)) return;
     const replaceReady = ["library", "history", "settings", "playback"].every(value => selectedComponents.includes(value));
     if (mode === "replace" && (!replaceAcknowledged || !replaceReady)) return;
     busy = true;
@@ -557,7 +561,7 @@
   }
 
   async function chooseRoot(root: BackupMediaRootPreview) {
-    if (!preview) return;
+    if (!preview || !chooseMediaRoot) return;
     try {
       const next = await chooseMediaRoot(preview.previewId, root.rootKey);
       if (next) {
@@ -654,14 +658,14 @@
     {#if saveBackupCopy}<button type="button" disabled={busy || inspecting || estimating} onclick={() => void saveCopy()}>Save a copy…</button>{/if}
   </section>
 
-  {#if loadSchedule && saveSchedule && chooseScheduleDestination}
+  {#if loadSchedule && saveSchedule && (chooseScheduleDestination || scheduleHasFolder)}
     <section class="backup-card" aria-labelledby="backup-schedule-title">
       <h3 id="backup-schedule-title">Automatic backups</h3>
       <p>Backups run while Burrata is open. After reopening, one overdue backup runs automatically.</p>
       <small>Daily repeats every 24 hours; weekly every 7 days. The local time may shift with daylight saving. Retention applies only to app-owned automatic archives.</small>
-      <small>Choose another drive or a synced folder to protect against losing this disk.</small>
+      {#if chooseScheduleDestination}<small>Choose another drive or a synced folder to protect against losing this disk.</small>{/if}
       <label class="option"><input type="checkbox" bind:checked={schedule.enabled} disabled={scheduleBusy || busy} /><span>Enable automatic backups</span></label>
-      <div class="schedule-row"><span>{schedule.destination || "Choose a backup folder"}</span><button type="button" disabled={scheduleBusy || busy} onclick={() => void pickScheduleDestination()}>Choose folder…</button></div>
+      <div class="schedule-row"><span>{schedule.destination || schedule.destinationName || "Choose a backup folder"}</span>{#if chooseScheduleDestination}<button type="button" disabled={scheduleBusy || busy} onclick={() => void pickScheduleDestination()}>Choose folder…</button>{/if}</div>
       <label>Frequency<select bind:value={schedule.interval} disabled={scheduleBusy || busy}><option value="daily">Daily</option><option value="weekly">Weekly</option><option value="custom">Custom</option></select></label>
       {#if schedule.interval === "custom"}<label>Repeat every (days)<input type="number" min="1" max="365" bind:value={schedule.intervalDays} disabled={scheduleBusy || busy} /></label>{/if}
       <label class="option"><input type="checkbox" checked={schedule.includeMedia} onchange={event => void updateScheduleMedia(event.currentTarget.checked)} disabled={scheduleBusy || busy || estimating} /><span><strong>Include verified audio files and adjacent lyrics sidecars</strong><small>Scheduled archives can require substantial disk space.</small></span></label>
@@ -675,10 +679,11 @@
       {#if schedule.retryAfterAt}<small>Retry after: {new Date(schedule.retryAfterAt).toLocaleString()}</small>{/if}
       {#if schedule.lastStatus}<small>Automatic backup status: {schedule.lastStatus}</small>{/if}
       {#if schedule.lastError}<p class="error" role="alert">Latest automatic backup failed: {schedule.lastError}</p>{/if}
-      <button type="button" class="primary" disabled={scheduleBusy || busy || schedule.enabled && !schedule.destination} onclick={() => void persistSchedule()}>{scheduleBusy ? "Saving…" : "Save backup schedule"}</button>
+      <button type="button" class="primary" disabled={scheduleBusy || busy || schedule.enabled && !scheduleHasFolder} onclick={() => void persistSchedule()}>{scheduleBusy ? "Saving…" : "Save backup schedule"}</button>
     </section>
   {/if}
 
+  {#if inspectBackup || preview}
   <section class="backup-card" aria-labelledby="restore-backup-title">
     <h3 id="restore-backup-title">Restore a backup</h3>
     <p>Review the archive contents before choosing what to restore. Playback returns paused, and downloads do not resume automatically.</p>
@@ -704,7 +709,7 @@
         {#if mode === "replace" && allowReplace}
           <label class="option acknowledge"><input type="checkbox" bind:checked={replaceAcknowledged} /><span>I understand this replaces selected library data. A recovery snapshot will be created first.</span></label>
         {/if}
-        <section class="media-restore" aria-label="Restore audio files">
+        {#if chooseMediaRoot}<section class="media-restore" aria-label="Restore audio files">
           <label class="option"><input type="checkbox" checked={restoreMedia} onchange={event => { restoreMedia = event.currentTarget.checked; void refreshRestoreSummary(); }} disabled={busy || !preview.media.included || !selectedComponents.includes("library")} /><span><strong>Restore verified audio files</strong><small>{!selectedComponents.includes("library") ? "Select the library component to restore audio files." : preview.media.included ? `${preview.media.assets} assets in backup · ${preview.media.missing} missing · ${preview.media.changed} changed. Included lyrics sidecars restore beside their audio files; existing sidecars are never overwritten.` : "No audio files are included in this backup."}</small></span></label>
           {#if selectedComponents.includes("library") && mediaRoots.length}
             <p class="media-summary">Link existing audio from a folder on this device. Matching files are checked before linking; missing or changed files stay unavailable.</p>
@@ -714,14 +719,15 @@
           {:else if selectedComponents.includes("library") && preview.settingsProjection?.assetPathHints}
             <p class="media-summary">No usable audio folder hints are available in this backup.</p>
           {/if}
-        </section>
-        {#if !restoreMedia}<div class="media-summary">No audio files or lyrics sidecars will be copied. You can link matching audio already on this device; files that are missing or changed remain unavailable.</div>{/if}
+        </section>{/if}
+        {#if !restoreMedia}<div class="media-summary">No audio files or lyrics sidecars will be copied.{#if chooseMediaRoot} You can link matching audio already on this device; files that are missing or changed remain unavailable.{/if}</div>{/if}
         {#if preview.summary?.warnings?.length}<ul class="warnings">{#each preview.summary.warnings as warning}<li>{warning}</li>{/each}</ul>{/if}
         {#if preview.warnings.length}<ul class="warnings">{#each preview.warnings as warning}<li>{warning}</li>{/each}</ul>{/if}
         <div class="actions"><button type="button" disabled={busy} onclick={() => { summaryRequest++; summaryBusy = false; preview = null; selectedComponents = []; mediaRoots = []; restoreMedia = false; }}>Cancel</button><button type="button" class="primary" disabled={busy || summaryBusy || (!selectedComponents.some(id => !id.startsWith("media:")) && !restoreMedia) || mode === "replace" && (!replaceAcknowledged || !["library", "history", "settings", "playback"].every(value => selectedComponents.includes(value)))} onclick={() => void restore()}>{busy ? "Restoring…" : mode === "replace" ? "Replace selected data" : "Merge selected data"}</button></div>
       </div>
     {/if}
   </section>
+  {/if}
 
   {#if exportSettings || inspectSettings}
     <section class="backup-card" aria-labelledby="settings-archive-title">

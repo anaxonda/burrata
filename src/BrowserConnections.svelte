@@ -5,6 +5,7 @@
   import SpotifyDurationRepair from "./SpotifyDurationRepair.svelte";
   import InfoPopover from "./InfoPopover.svelte";
   import SettingRow from "./SettingRow.svelte";
+  import { supports } from "./lib/api";
   import { isPhone } from "./lib/phone.svelte";
   import SettingsAdvanced from "./SettingsAdvanced.svelte";
 
@@ -176,6 +177,8 @@
   const nativeSession = $derived(managed?.enabled === true && managed.transport === "native-webview-http");
   const nativeAccessPaused = $derived(nativeSession && Boolean(managed?.spotifyAccountId || managed?.youtubeAccountId) && (managed?.mode === "stopped" || managed?.mode === "native-confirmed"));
   const activeNativeProvider = $derived<Provider | null>(managed?.mode === "native-login:spotify" ? "spotify" : managed?.mode === "native-login:youtube" || (managed?.mode === "native-awaiting-youtube-confirmation" && managed.pendingYoutubeAccountId) ? "youtube" : null);
+  /** A server without a screen cannot show a sign-in window. */
+  const noSignInWindow = $derived(managed?.transport === "rust-http" && managed.nativeLoginAvailable === false);
   function opensManagedLogin(provider: Provider) {
     return nativeSession || (managed?.nativeLoginAvailable === true
       && (managed.transport === "rust-http" || accounts[provider]?.error === companionDisconnected));
@@ -209,6 +212,8 @@
           <p class="remote-account-identity">{account.displayName || account.accountId || "Browser account"}</p>
         {:else if pausedAccount}
           <p class="remote-account-hint">Resume provider access to browse this saved account.</p>
+        {:else if noSignInWindow}
+          <p class="remote-account-hint">This device has no sign-in window. Sign in on a device that has one (the desktop or Android app), then sync it to this server.</p>
         {:else if nativeSession && activeNativeProvider && activeNativeProvider !== provider}
           <p class="remote-account-hint">Finish the {providerName(activeNativeProvider)} connection first.</p>
         {:else if !nativeSession || managed?.mode !== `native-login:${provider}`}
@@ -234,7 +239,7 @@
           {:else if account?.connected || pausedAccount}
             <button disabled={busy !== null || pausedAccount} onclick={() => onBrowse(provider as Provider)}>Search playlists</button>
             <button class="quiet" disabled={busy !== null} onclick={() => void disconnect(provider as Provider)}>Forget connection</button>
-          {:else}
+          {:else if !noSignInWindow}
             <button class="primary" disabled={busy !== null || managedBusy || (nativeSession && activeNativeProvider !== null && activeNativeProvider !== provider)} onclick={() => void connectAccount(provider as Provider)}>
               {busy === provider || managedBusy ? "Opening sign-in…" : `Connect ${providerName(provider as Provider)}`}
             </button>
@@ -259,7 +264,7 @@
   <summary>Other connection options</summary>
   <p>After you confirm an account, Burrata uses it for provider requests when needed. If you stop access, use Resume provider access to enable it again.</p>
   {#if managed}
-    {#if managed.transport !== "native-webview-http"}
+    {#if managed.transport !== "native-webview-http" && !noSignInWindow}
     <div class="remote-account-actions">
       <button disabled={(!managed.enabled && !managed.nativeLoginAvailable) || managedBusy} onclick={() => void managedAction("start_managed_provider_login", "spotify")}>Sign in to Spotify</button>
       <button disabled={!managed.enabled || managedBusy || !managed.running} onclick={() => void managedAction("confirm_managed_provider_account", "spotify")}>{managed.transport === "native-webview-http" ? "Confirm and enable read access" : "Confirm Spotify account"}</button>
@@ -273,10 +278,10 @@
       <button disabled={!managed.enabled || managedBusy || !managed.running} onclick={() => void managedAction("stop_managed_provider_session")}>{nativeSession ? "Pause provider access" : "Stop session"}</button>
       <button class="quiet" disabled={managedBusy} onclick={() => void refreshManaged()}>Refresh status</button>
     </details>
-    <details><summary>Other YouTube connection options</summary>
+    {#if supports("create_youtube_handoff_pairing_code")}<details><summary>Other YouTube connection options</summary>
       <p>Pair an existing YouTube session from the Burrata browser extension.</p>
       <button disabled={!managed.enabled || managedBusy} onclick={() => void createYoutubeHandoffCode()}>Pair an existing YouTube session</button>
-    </details>
+    </details>{/if}
     {#if handoffCode}<p class="handoff-code-copy" role="status">In the Burrata extension popup, confirm the active YouTube channel and enter this code: <code>{handoffCode}</code>. It expires at {new Date(handoffExpiresAt).toLocaleTimeString()} and works once for this app.</p>{/if}
   {/if}
 </details>

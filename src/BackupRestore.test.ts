@@ -48,6 +48,39 @@ async function inspect() {
 }
 
 describe("BackupRestore", () => {
+  const headings = () => [...document.querySelectorAll("h3")].map(item => item.textContent);
+  const labels = () => [...document.querySelectorAll("button")].map(item => item.textContent?.trim());
+  const schedule = { enabled: false, interval: "daily", intervalDays: 1, includeMedia: false, retentionDaily: 7, retentionWeekly: 4, lastSuccessAt: null, nextDueAt: null, lastArchiveBytes: null, retryAfterAt: null, lastStatus: null, lastError: null };
+
+  it("shows a server's owner only what works there: a backup now, no empty groups", async () => {
+    mountRestore({ inspectBackup: undefined, restoreBackup: undefined, chooseMediaRoot: undefined, loadSchedule: vi.fn().mockResolvedValue({ ...schedule, destinationSet: false, destinationName: null }), saveSchedule: vi.fn() });
+    await settle();
+    expect(headings()).toEqual(["Create a backup"]);
+    expect(labels()).toEqual(["Back up now"]);
+  });
+
+  it("keeps the schedule of a server that has a backup folder, without a folder button", async () => {
+    const saveSchedule = vi.fn(async (value: unknown) => value);
+    mountRestore({ inspectBackup: undefined, restoreBackup: undefined, chooseMediaRoot: undefined, loadSchedule: vi.fn().mockResolvedValue({ ...schedule, enabled: true, destinationSet: true, destinationName: "Backups" }), saveSchedule });
+    await settle();
+    expect(headings()).toEqual(["Create a backup", "Automatic backups"]);
+    expect(document.querySelector(".schedule-row")?.textContent).toBe("Backups");
+    expect(labels()).toEqual(["Back up now", "Save backup schedule"]);
+    const save = [...document.querySelectorAll("button")].find(item => item.textContent === "Save backup schedule")!;
+    expect(save.disabled).toBe(false);
+    save.click(); await settle();
+    expect(saveSchedule).toHaveBeenCalledWith(expect.objectContaining({ enabled: true, destination: null }));
+  });
+
+  it("restores without audio folders where none can be chosen (the phone app)", async () => {
+    const props = mountRestore({ chooseMediaRoot: undefined });
+    await inspect();
+    expect(document.querySelector(".media-restore")).toBeNull();
+    expect(document.body.textContent).toContain("No audio files or lyrics sidecars will be copied.");
+    expect(document.body.textContent).not.toContain("You can link matching audio");
+    expect(props.inspectBackup).toHaveBeenCalled();
+  });
+
   it("offers 'Save a copy…' only where the host keeps backups out of reach, and reports where it went", async () => {
     mountRestore();
     expect([...document.querySelectorAll("button")].some(button => button.textContent?.includes("Save a copy"))).toBe(false);
