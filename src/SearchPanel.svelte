@@ -1263,7 +1263,7 @@
   // The shared Sort & filter controls, reading and writing the panel's own variables (navigation and automation use them).
   const SEARCH_SORTS = [["title", "Title"], ["artist", "Artist"], ["album", "Album"], ["duration", "Duration"], ["releaseDate", "Release date"], ["dateAdded", "Date added"], ["bpm", "BPM"], ["key", "Key"], ["plays", "Plays on service"], ["views", "Views"]] as const;
   const groupSpec: { groups?: ListFilterSpec["groups"] } = $derived(phone || guest || mergedMode || displayedSources.length < 2 ? {} : { groups: ["none", "source"] });
-  const searchSpec: ListFilterSpec = $derived(!trackControlsApplicable ? { id: "search", ...groupSpec } : {
+  const searchSpec: ListFilterSpec = $derived(!trackControlsApplicable ? { id: "search", ...groupSpec, ...(phoneTypes ? { sorts: [{ id: "sourceOrder", label: "Best match", disabled: true }] } : {}) } : {
     ...groupSpec,
     ...trackListSpec({ id: "search", defaultSort: "sourceOrder", downloads: !guest, length: true,
       sorts: [{ id: "sourceOrder", label: "Best match" }, ...SEARCH_SORTS.map(([id, label]) => id === "releaseDate"
@@ -1726,7 +1726,7 @@
     if (!phone && (Object.values(cursors).some(Boolean) || Object.values(overflowRows).some(rows => rows.length > 0))) entries.push(entry("collect-more", "Collect more tracks", "plus", collectingSearch, () => void collectMoreSearchResults()));
     return entries.length ? [{ id: "info", title: "Results", entries }] : [];
   });
-  const searchMoreItems = $derived(trackControlsApplicable && (searchMoreGroups.length > 0 || !guest || Boolean(onQueueTracks)));
+  const searchMoreItems = $derived((trackControlsApplicable || phoneTypes) && (searchMoreGroups.length > 0 || !guest || Boolean(onQueueTracks)));
   function queueSearchTrack(track: Track, row: SearchRow): Track {
     const playback = resolvePlaybackRow(row);
     return trackWithSearchChapters(playback.track ?? track, playback);
@@ -2384,7 +2384,7 @@
       })} />
   {/snippet}
   {#snippet searchMore()}
-    <SearchMoreMenu groups={searchMoreGroups} queueRest={guest ? undefined : continueSearch} onQueueRest={enabled => continueSearch = enabled}
+    <SearchMoreMenu groups={searchMoreGroups} disabled={!trackControlsApplicable} queueRest={guest ? undefined : continueSearch} onQueueRest={enabled => continueSearch = enabled}
       autoQueue={onQueueTracks ? autoQueueSearchResults : undefined} onAutoQueue={setAutoQueueSearchResults} />
   {/snippet}
   {#snippet sourceCoverage()}
@@ -2464,7 +2464,7 @@
   {#if submitted}
     <div class="results-text-filter sticky-toolbar" class:phone-results-filter={phone}>
       <ListHeader dock bind:value={resultFilter} ariaLabel="Filter results" listName="results" resultCount={shownTrackCount} totalCount={collectedTrackCount} noun="result"
-        spec={trackControlsApplicable || groupSpec.groups ? searchSpec : undefined} bind:filter={() => searchView, setSearchView}
+        spec={trackControlsApplicable || groupSpec.groups || phoneTypes ? searchSpec : undefined} bind:filter={() => searchView, setSearchView}
         lead={phoneTypes ? typeTabs : undefined} sortText={!phone} actions={phone ? undefined : queueAction} trailing={searchMoreItems ? searchMore : undefined} />
     </div>
     {#if trackControlsApplicable && searchSelectionMode && onPlaylistTracks && loadedSearchTrackRows.length}

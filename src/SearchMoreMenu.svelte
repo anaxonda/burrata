@@ -5,8 +5,10 @@
   import MenuIcon from "./MenuIcon.svelte";
   import { isPhone } from "./lib/phone.svelte";
   import type { ActionGroup } from "./lib/track-actions";
-  let { groups, queueRest, onQueueRest, autoQueue, onAutoQueue }: {
+  let { groups, disabled = false, queueRest, onQueueRest, autoQueue, onAutoQueue }: {
     groups: readonly ActionGroup[];
+    /** Nothing to do for this result type: the button keeps its place. */
+    disabled?: boolean;
     /** Absent = the switch is not offered. */
     queueRest?: boolean; onQueueRest: (enabled: boolean) => void;
     autoQueue?: boolean; onAutoQueue: (enabled: boolean) => void;
@@ -21,7 +23,7 @@
   }
 </script>
 
-<button type="button" class="icon-button search-more" aria-label="More result actions" title="More result actions" aria-haspopup="dialog" aria-expanded={open} onclick={toggle}><MenuIcon name="more" /></button>
+<button type="button" class="icon-button search-more" aria-label="More result actions" title="More result actions" aria-haspopup="dialog" aria-expanded={open} {disabled} onclick={toggle}><MenuIcon name="more" /></button>
 
 {#snippet switches()}
   <div class="search-more-switches" class:separated={groups.length > 0}>

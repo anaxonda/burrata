@@ -55,7 +55,7 @@
   .phone-sheet-title, .phone-sheet-footer { flex: none; }
   .phone-sheet-footer { display: flex; gap: 8px; margin-top: 6px; }
   .phone-sheet-footer button { flex: 1 1 0; width: auto; min-height: 44px; margin: 0; }
-  .phone-sheet-list { display: grid; min-height: 0; overflow: auto; overscroll-behavior: contain; }
+  .phone-sheet-list { display: grid; grid-template-columns: minmax(0, 1fr); min-height: 0; overflow: auto; overscroll-behavior: contain; }
   :global(.app-shell.light) .phone-sheet-list { --sheet-edge: rgba(0,0,0,.14); }
   /* Short (landscape) screens: the list scrolls inside the sheet, so edge shadows show that there is more above or below. */
   @media (max-height: 480px) {

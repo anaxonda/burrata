@@ -249,7 +249,7 @@
 {#if leading}<div class="list-header-lead">{@render lead?.()}</div>{:else if !compact}{@render field()}{/if}
   {@render actions?.()}
   {#if hasSort && spec && filter}
-    <SortMenu label={sortName} showOrder={sortText} options={spec.sorts!.map(sort => ({ id: sort.id, label: sort.label ?? sortLabel(spec, sort.id), disabled: sort.disabled, fixed: sort.fixed }))} field={filter.sort} dir={filter.dir} defaultField={spec.defaultSort ?? spec.sorts![0]?.id} defaultDir={spec.defaultDir ?? "asc"}
+    <SortMenu label={sortName} showOrder={sortText} options={spec.sorts!.map(sort => ({ id: sort.id, label: sort.label ?? sortLabel(spec, sort.id), disabled: sort.disabled, fixed: sort.fixed }))} disabled={spec.sorts!.every(sort => sort.disabled)} field={filter.sort} dir={filter.dir} defaultField={spec.defaultSort ?? spec.sorts![0]?.id} defaultDir={spec.defaultDir ?? "asc"}
       onchange={(field, dir) => { filter = { ...filter!, sort: field, dir }; filterChanged(filter); }} />
   {/if}
   {#if hasOptions}
@@ -286,7 +286,7 @@
   .list-header > :global(.mobile-list-back) { order: -1; }
   /* The in-list filter is a quiet single line (funnel, no box, underline on focus), unlike the main search field. */
   .list-header-filter { flex: 1 1 auto; min-width: 0; display: flex; align-items: center; gap: 6px; min-height: 40px; box-sizing: border-box; padding-inline: 4px; border-bottom: 1px solid color-mix(in srgb, var(--muted) 35%, transparent); color: var(--muted); }
-  .list-header-sheet-field { padding-bottom: 12px; }
+  .list-header-sheet-field { min-width: 0; padding-bottom: 12px; }
   .list-header-filter.focused { border-bottom-color: var(--accent); }
   .list-header-filter.active { border-bottom-color: var(--accent); background: color-mix(in srgb, var(--accent) 9%, transparent); color: var(--text); }
   .filter-funnel { flex: none; display: grid; place-items: center; width: 24px; height: 24px; min-height: 0; padding: 0; border: 0; background: transparent; color: inherit; pointer-events: none; }
@@ -303,7 +303,7 @@
   .list-header-popover[hidden] { display: none; }
   .list-header-popover { position: absolute; z-index: 30; top: 100%; right: 0; display: flex; flex-direction: column; gap: 8px; width: min(22rem, calc(100vw - 16px)); max-height: min(32rem, calc(100dvh - 16px)); padding: 10px; box-sizing: border-box; background: var(--panel, #1b1d20); color: var(--text); border: 1px solid var(--border, #383d43); border-radius: 8px; }
   .list-header-popover.floating { position: fixed; inset: auto; margin: 0; overflow: hidden; }
-  .list-option-controls { display: grid; gap: 8px; min-width: 0; padding: 2px; }
+  .list-option-controls { display: grid; grid-template-columns: minmax(0, 1fr); gap: 8px; min-width: 0; padding: 2px; }
   .list-header-popover .list-option-controls { min-height: 0; overflow: auto; scrollbar-gutter: stable; padding-inline-end: 8px; }
   .list-option-controls :global(label:not(:has(input[type="checkbox"]))) { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 6px; min-width: 0; margin: 0; white-space: normal; }
   .list-option-controls :global(label:has(input[type="checkbox"])) { display: flex; align-items: center; gap: 8px; min-height: 36px; margin: 0; }
