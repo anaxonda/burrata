@@ -1354,6 +1354,10 @@ impl Store {
                 });
             self.sync_snapshot(skip_saved_tracks, skip_playlist_entries, skip_history)?
         };
+        #[cfg(test)]
+        if let Some(interrupt) = AFTER_SNAPSHOT.take() {
+            interrupt();
+        }
         let mut projections = BTreeMap::new();
         let mut existing: BTreeMap<(String, String), (String, bool)> = BTreeMap::new();
         {
@@ -1541,7 +1545,7 @@ impl Store {
             let device = sync_device_id_in(&conn)?;
             let tx = conn.transaction().map_err(err)?;
             for &(k, ref payload, fp) in &full {
-                if materialization_pending(&tx, &k.0, &k.1)? {
+                if materialization_pending(&tx, &k.0, &k.1)? || !still_present(&tx, k, payload)? {
                     continue;
                 }
                 // Re-check under the writer: a sync apply may have landed in between.
@@ -3595,6 +3599,49 @@ fn unsave_unused_track(conn: &Connection, id: &str) -> Result<()> {
     )
     .map_err(err)?;
     Ok(())
+}
+
+/// Whether what the snapshot saw is still there. Publishing one removed since would save
+/// it again on every device.
+fn still_present(
+    conn: &Connection,
+    (kind, key): &(String, String),
+    payload: &Value,
+) -> Result<bool> {
+    let exists = |sql: &str, values: &[&str]| -> Result<bool> {
+        conn.prepare_cached(sql)
+            .map_err(err)?
+            .query_row(rusqlite::params_from_iter(values), |row| row.get(0))
+            .map_err(err)
+    };
+    match kind.as_str() {
+        KIND_SAVED_TRACK => exists(
+            "SELECT EXISTS(SELECT 1 FROM catalog_listings WHERE id=?1 AND id=recording_id AND in_library=1 AND provider<>'local')",
+            &[key],
+        ),
+        KIND_SAVED_ENTITY => exists(
+            "SELECT EXISTS(SELECT 1 FROM library_entity_saves WHERE id=?1)",
+            &[key],
+        ),
+        KIND_ENTRY => {
+            let Some((playlist, entry)) = key.split_once('/') else {
+                return Ok(true);
+            };
+            let track = payload["trackId"].as_str().unwrap_or_default();
+            // The entry id is the occurrence id unless a peer's was mapped.
+            Ok(exists(
+                "SELECT EXISTS(SELECT 1 FROM playlist_ordered_entries e JOIN collections c ON c.id=e.collection_id
+                 WHERE e.occurrence_id=?2 AND e.collection_id=?1 AND e.listing_id=?3 AND c.deleted_at IS NULL)",
+                &[playlist, entry, track],
+            )? || exists(
+                "SELECT EXISTS(SELECT 1 FROM sync_entry_ids m JOIN playlist_ordered_entries e ON e.occurrence_id=m.occurrence_id
+                 JOIN collections c ON c.id=e.collection_id
+                 WHERE m.playlist_id=?1 AND m.entry_id=?2 AND e.collection_id=?1 AND e.listing_id=?3 AND c.deleted_at IS NULL)",
+                &[playlist, entry, track],
+            )?)
+        }
+        _ => Ok(true),
+    }
 }
 
 // ------------------------------------------------------------ adapters: read
@@ -6001,6 +6048,7 @@ impl Store {
 #[cfg(test)]
 thread_local! {
     static FULL_PASSES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    static AFTER_SNAPSHOT: std::cell::RefCell<Option<Box<dyn FnOnce()>>> = const { std::cell::RefCell::new(None) };
     static TRACK_READS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     static ENTITY_READS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
@@ -8652,6 +8700,38 @@ mod tests {
         b.replace_playlist_entries(&local, &[]).unwrap();
         settle(&a, &b);
         assert!(!has(&a, "later") && !has(&b, "later"));
+    }
+
+    #[test]
+    fn what_is_removed_during_a_collection_is_not_published() {
+        let (_dir, store) = open();
+        let store = Arc::new(store);
+        store.save_library_tracks(&[track("gone")]).unwrap();
+        let pid = playlist_with(&store, &["listed"]);
+        let occurrence = store.list_playlist_occurrences(&pid).unwrap()[0]
+            .occurrence_id
+            .clone();
+        let entry = format!("{pid}/{occurrence}");
+        let (inner, playlist) = (store.clone(), pid.clone());
+        AFTER_SNAPSHOT.set(Some(Box::new(move || {
+            inner
+                .lock_connection()
+                .unwrap()
+                .execute(
+                    "UPDATE catalog_listings SET in_library=0 WHERE id='fixture:gone'",
+                    [],
+                )
+                .unwrap();
+            inner
+                .remove_playlist_occurrences(&playlist, &[occurrence])
+                .unwrap();
+        })));
+        store.sync_collect().unwrap();
+        assert!(store
+            .sync_record(KIND_SAVED_TRACK, "fixture:gone")
+            .unwrap()
+            .is_none());
+        assert!(store.sync_record(KIND_ENTRY, &entry).unwrap().is_none());
     }
 
     fn warm_playlist_entry_collection(store: &Store) -> PlaylistEntryStamp {
