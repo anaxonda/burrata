@@ -7259,8 +7259,8 @@ impl Store {
         if from != to {
             // Device sync must give this entry the new position, not the ones it passed.
             tx.execute(
-                "INSERT OR REPLACE INTO sync_moved_entries
-                 SELECT ?1,?2,json_extract(fp,'$.pos') FROM sync_records
+                "INSERT OR REPLACE INTO sync_moved_entries(rowid,playlist_id,occurrence_id,old_pos)
+                 SELECT abs(random()%9223372036854775807),?1,?2,json_extract(fp,'$.pos') FROM sync_records
                  WHERE kind='playlist_entry' AND deleted=0 AND json_extract(fp,'$.pos') IS NOT NULL
                  AND key=?1||'/'||COALESCE((SELECT entry_id FROM sync_entry_ids WHERE playlist_id=?1 AND occurrence_id=?2),?2)",
                 params![collection_id, moved.occurrence_id],

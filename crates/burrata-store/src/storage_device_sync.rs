@@ -1345,6 +1345,21 @@ impl Store {
             || !skip_playlist_entries
             || (history_stamp.is_some() && !skip_history))
             .then(|| TrimAfterCollect);
+        // Read before the snapshot: only the moves it can see are used up.
+        let moves: Vec<i64> = if skip_playlist_entries {
+            Vec::new()
+        } else {
+            let conn = self.lock_read_connection()?;
+            let mut statement = conn
+                .prepare("SELECT rowid FROM sync_moved_entries")
+                .map_err(err)?;
+            let rows = statement
+                .query_map([], |row| row.get(0))
+                .map_err(err)?
+                .collect::<rusqlite::Result<_>>()
+                .map_err(err)?;
+            rows
+        };
         let snapshot = {
             #[cfg(all(target_os = "android", debug_assertions))]
             let _sync_io =
@@ -1675,15 +1690,13 @@ impl Store {
         if history_stamp.is_some() && !skip_history && self.sync_history_stamp()? == history_stamp {
             *self.sync_history_clean.lock().map_err(err)? = history_stamp;
         }
-        if !skip_playlist_entries {
-            // A move is remembered only until the entry has its new position.
+        // The comparison has used these moves, also one that ended where it began. A move
+        // made since has a row id of its own and stays.
+        if !moves.is_empty() {
             self.lock_connection()?
                 .execute(
-                    "DELETE FROM sync_moved_entries WHERE NOT EXISTS(SELECT 1 FROM sync_records s WHERE s.kind=?1 AND s.deleted=0
-                     AND s.key=(sync_moved_entries.playlist_id || '/' || COALESCE((SELECT entry_id FROM sync_entry_ids m
-                        WHERE m.playlist_id=sync_moved_entries.playlist_id AND m.occurrence_id=sync_moved_entries.occurrence_id),sync_moved_entries.occurrence_id))
-                     AND json_extract(s.fp,'$.pos')=sync_moved_entries.old_pos)",
-                    [KIND_ENTRY],
+                    "DELETE FROM sync_moved_entries WHERE rowid IN (SELECT value FROM json_each(?1))",
+                    [serde_json::to_string(&moves).map_err(err)?],
                 )
                 .map_err(err)?;
         }
@@ -8656,6 +8669,31 @@ mod tests {
             .unwrap()
             .unwrap();
         assert_eq!(saved["track"]["title"], track("a").title);
+    }
+
+    #[test]
+    fn move_evidence_is_used_up_by_one_comparison() {
+        let (_dir, store) = open();
+        let pid = playlist_with(&store, &["A", "B", "C"]);
+        store.sync_collect().unwrap();
+        let marks = || -> i64 {
+            store
+                .lock_connection()
+                .unwrap()
+                .query_row("SELECT count(*) FROM sync_moved_entries", [], |row| {
+                    row.get(0)
+                })
+                .unwrap()
+        };
+        store.move_playlist_occurrence(&pid, 1, 0).unwrap();
+        store.move_playlist_occurrence(&pid, 0, 1).unwrap();
+        assert_eq!(marks(), 1);
+        store.sync_collect().unwrap();
+        assert_eq!(marks(), 0);
+        assert_eq!(store.sync_collect().unwrap(), 0);
+        store.move_playlist_occurrence(&pid, 2, 0).unwrap();
+        assert_eq!(store.sync_collect().unwrap(), 1);
+        assert_eq!(marks(), 0);
     }
 
     #[test]
