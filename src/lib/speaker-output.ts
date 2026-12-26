@@ -1,7 +1,7 @@
 import { NativePlaybackBridge, type NativeCommand, type NativePositionEvent } from "./native-playback";
 import { QUEUE_SAVE_ERROR } from "./playback-queue";
 import type { ClientSession, PlaybackBackend, PlaybackEventName } from "./playback-backend";
-import { claimPlaybackTakeover } from "./playback-claim";
+import { claimPlaybackTakeover, playbackTakeovers } from "./playback-claim";
 import type { NativePlaybackSnapshot } from "./types";
 
 /** What the server says about its own speakers (`speakers_status`). */
@@ -197,7 +197,8 @@ export class OutputController implements PlaybackBackend {
       const session = local.exportSession();
       if (!session.queue.length) throw new Error("Queue something to play on the server speakers first.");
       claimPlaybackTakeover();
-      const commands = this.commands;
+      // The browser's own media buttons reach the player directly, but claim it like this hand-over did.
+      const commands = this.commands, claims = playbackTakeovers();
       await local.command({ action: "pause" });
       let asked = false;
       try {
@@ -210,7 +211,7 @@ export class OutputController implements PlaybackBackend {
       } catch (failure) {
         // Nothing was handed over: go on here, unless the speakers may play after all or the user did something since.
         const taken = asked && await http.callTool<SpeakerStatus>("speakers_status").then((status) => status.owner?.deviceId === deviceId, () => true);
-        if (wasPlaying && !taken && commands === this.commands && local.snapshot().paused) await local.command({ action: "resume" });
+        if (wasPlaying && !taken && commands === this.commands && claims === playbackTakeovers() && local.snapshot().paused) await local.command({ action: "resume" });
         throw failure;
       }
       await this.enterDaemon();

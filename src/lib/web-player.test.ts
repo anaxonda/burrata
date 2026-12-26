@@ -296,6 +296,28 @@ describe("saving the queue for resume", () => {
   });
 });
 
+it.each([[null, false], ["pause", true], ["stop", true]] as const)("after a failed hand-over with the headset's %s, paused is %s", async (button, paused) => {
+  vi.stubGlobal("Audio", FakeAudio);
+  vi.stubGlobal("MediaMetadata", class {});
+  const buttons = new Map<string, () => void>();
+  vi.stubGlobal("navigator", { userAgent: "Chrome/120", mediaSession: { metadata: null, playbackState: "none", setPositionState() {}, setActionHandler: (name: string, handler: () => void) => { buttons.set(name, handler); } } });
+  const http = fakeHttp();
+  let refuse!: () => void;
+  http.callTool.mockImplementation(((tool: string) => tool === "speakers_take" ? new Promise((_, reject) => { refuse = () => reject(new Error("busy")); })
+    : Promise.resolve(tool === "speakers_status" ? { available: true, owner: null } : null)) as never);
+  const probe = async () => new Response(null, { headers: { "content-type": "audio/flac" } });
+  const player = await installWebPlayer(http as never, { guest: false, storage: new MemoryStorage() as never, fetch: probe as never });
+  await player.backend.command({ action: "play", tracks: [track] as never, index: 0 });
+  expect(player.backend.snapshot().paused).toBe(false);
+  const switching = player.output!.useDaemon();
+  await vi.waitFor(() => expect(refuse).toBeTypeOf("function"));
+  if (button) buttons.get(button)!();
+  refuse();
+  await expect(switching).rejects.toThrow("busy");
+  expect(player.backend.snapshot().paused).toBe(paused);
+  player.disconnect();
+});
+
 describe("save order", () => {
   /** A daemon that keeps the newest numbered save, processing requests when the test delivers them. */
   async function ordered(storage = new MemoryStorage()) {
