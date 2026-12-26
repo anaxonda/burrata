@@ -1,4 +1,4 @@
-import { downloadToThisDevice } from "./guest-store";
+import { downloadToThisDevice, isIosHomeScreenApp, type ReadyDownload } from "./guest-store";
 import { allowedFrom, loadMyPermissions, type Allowed, type MyPermissions } from "./my-permissions";
 import { GuestCollections } from "./guest-collections";
 import { getGuestPlaylistStore } from "./guest-playlists";
@@ -43,6 +43,11 @@ class WebDevice {
   error = $state("");
   /** A one-line hint about the last download to this device (plain-http browsers warn about it). */
   downloadHint = $state("");
+  /** The last download to this device that failed, for the shell to offer again. */
+  downloadFailure = $state<{ trackId: string; message: string } | null>(null);
+  /** A finished download that iOS only takes from a new tap. */
+  downloadReady = $state.raw<ReadyDownload | null>(null);
+  private download: AbortController | null = null;
   private dismissed = readDismissals();
   private expiry: ReturnType<typeof setTimeout> | undefined;
   private request = 0;
@@ -129,6 +134,7 @@ class WebDevice {
   detach(): void {
     this.stop?.();
     this.stop = null;
+    this.clearDownload();
     this.active?.player.disconnect?.();
     this.active = null;
     this.request++;
@@ -174,18 +180,40 @@ class WebDevice {
     }
   }
 
+  /** Drop the download being prepared, on the server too, and what is shown about the last one. */
+  clearDownload(): void {
+    this.download?.abort();
+    this.download = null;
+    this.downloadHint = "";
+    this.downloadFailure = null;
+    this.downloadReady = null;
+  }
+
   async downloadTrack(trackId: string): Promise<void> {
     const active = this.active;
     if (!active) return;
     this.error = "";
-    const safari = active.player?.safari === true;
-    // Safari shows nothing until the server has the file, which can mean converting it first.
-    this.downloadHint = [safari ? "Preparing the download; it can take a few seconds to start." : "", insecureDownloadHint()].filter(Boolean).join(" ");
+    this.clearDownload();
+    const download = this.download = new AbortController();
+    const { signal } = download;
+    const current = () => this.download === download;
+    this.downloadHint = "Preparing the download; it can take a few seconds to start.";
     try {
-      await downloadToThisDevice(trackId, { sign: (id) => active.http.signStream(id), safari });
+      const ready = await downloadToThisDevice(trackId, {
+        sign: (id) => active.http.signStream(id, {}, signal),
+        prepare: (url) => active.http.prepareDownload(url, signal),
+        safari: active.player?.safari === true,
+        signal,
+      });
+      if (!current()) return;
+      this.downloadReady = ready;
+      this.downloadHint = ready ? "The download is ready." : isIosHomeScreenApp() ? "" : insecureDownloadHint();
     } catch (failure) {
+      if (!current()) return;
       this.downloadHint = "";
-      this.error = failure instanceof Error ? failure.message : String(failure);
+      this.downloadFailure = { trackId, message: failure instanceof Error ? failure.message : String(failure) };
+    } finally {
+      if (current()) this.download = null;
     }
   }
 }

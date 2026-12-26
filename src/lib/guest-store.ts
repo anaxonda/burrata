@@ -114,31 +114,91 @@ export class GuestStore {
   }
 }
 
+/** A finished download iOS wants a fresh tap for: a link to open, or a sheet to show. */
+export type ReadyDownload = { href: string } | { share: () => void };
+
 /**
- * "Download to this device": ask the daemon for a signed download link (the
- * transcoded or tagged file, named `Artist - Title.ext`) and let the browser
- * save it. Nothing is written on the server.
+ * "Download to this device": ask the daemon for a signed download link and to make the file
+ * (converted or tagged, named `Artist - Title.ext`) ready, and only then hand it to the browser.
+ * The browser never gets a link that may still answer with an error. Returns what is left to do
+ * by a tap, if iOS refused to go on by itself.
  */
 export async function downloadToThisDevice(
   trackId: string,
   deps: {
     sign: (trackId: string) => Promise<{ downloadUrl: string }>;
+    /** Resolves once the file can be fetched without waiting; rejects with words to show. */
+    prepare: (url: string) => Promise<void>;
     save?: (url: string) => void;
     /** Safari asks for a file its own apps can play (`format=safari`). */
     safari?: boolean;
+    /** Leaving or another download: nothing is handed over any more. */
+    signal?: AbortSignal;
   },
-): Promise<void> {
+): Promise<ReadyDownload | null> {
   let { downloadUrl } = await deps.sign(trackId);
+  deps.signal?.throwIfAborted();
   if (deps.safari) downloadUrl += `${downloadUrl.includes("?") ? "&" : "?"}format=safari`;
-  (deps.save ?? saveViaAnchor)(downloadUrl);
+  await deps.prepare(downloadUrl);
+  deps.signal?.throwIfAborted();
+  if (deps.save) deps.save(downloadUrl);
+  else if (isIosHomeScreenApp()) return handOverOutsideApp(downloadUrl, deps.signal);
+  else saveViaAnchor(downloadUrl);
+  return null;
+}
+
+/** Only iOS and iPadOS have `navigator.standalone`. */
+export function isIosHomeScreenApp(): boolean {
+  if (typeof navigator === "undefined" || !("standalone" in navigator)) return false;
+  return navigator.standalone === true
+    || typeof matchMedia === "function" && matchMedia("(display-mode: standalone)").matches;
+}
+
+/**
+ * In an iOS home-screen app a link to an attachment replaces the whole app with an "Open in..."
+ * screen without a way back (WebKit bug 290847). So the file goes through the share sheet, or
+ * on plain http, which has none, through a window outside the app.
+ */
+async function handOverOutsideApp(url: string, signal?: AbortSignal): Promise<ReadyDownload | null> {
+  if (window.isSecureContext && canShareFile(new File([""], "song.m4a", { type: "audio/mp4" }))) {
+    const response = await fetch(url, { signal });
+    if (!response.ok) throw new Error("The song could not be prepared for download.");
+    const type = response.headers.get("content-type") ?? "audio/mp4";
+    const file = new File([await response.blob()], attachmentName(response.headers.get("content-disposition")), { type });
+    signal?.throwIfAborted();
+    const share = () => navigator.share({ files: [file] });
+    try {
+      await share();
+    } catch (failure) {
+      const name = (failure as { name?: string } | null)?.name;
+      // Closing the sheet is an answer too. Anything else needs a tap that is still fresh.
+      if (name !== "AbortError") return { share: () => void share().catch(() => undefined) };
+    }
+    return null;
+  }
+  const opened = window.open(url, "_blank");
+  if (!opened) return { href: url };
+  opened.opener = null;
+  return null;
+}
+
+function canShareFile(file: File): boolean {
+  return typeof navigator.share === "function" && navigator.canShare?.({ files: [file] }) === true;
+}
+
+/** The file name the server gave (`filename*` first, it has every letter). */
+function attachmentName(disposition: string | null): string {
+  const encoded = /filename\*=UTF-8''([^;]+)/i.exec(disposition ?? "")?.[1];
+  if (encoded) try { return decodeURIComponent(encoded); } catch { /* the plain one below */ }
+  return /filename="([^"]+)"/i.exec(disposition ?? "")?.[1] ?? "song.m4a";
 }
 
 function saveViaAnchor(url: string): void {
   const anchor = document.createElement("a");
   anchor.href = url;
   // The response carries Content-Disposition: attachment, which names the file. `download` also
-  // keeps an error response from replacing the app, and asks Safari to save rather than open audio.
-  // A same-window link needs no user gesture, so clicking it after the signature is fine.
+  // keeps a late error from replacing the app, and asks Safari to save rather than open audio.
+  // A same-window link needs no user gesture, so clicking it after the wait is fine.
   anchor.download = "";
   anchor.rel = "noopener";
   anchor.style.display = "none";

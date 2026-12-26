@@ -12897,10 +12897,20 @@ import { radioMarking } from "./lib/radio-marking.svelte";
   {/if}
 {/snippet}
 
+{#snippet deviceDownload()}
+  {#if webDevice.downloadHint}{@const ready = webDevice.downloadReady}<p class="banner" role="status" data-testid="download-hint"><span>{webDevice.downloadHint}</span>
+    {#if ready && "href" in ready}<a href={ready.href} target="_blank" rel="noopener" onclick={() => { setTimeout(() => webDevice.clearDownload()); }}>Open it</a>
+    {:else if ready}<button type="button" onclick={() => { ready.share(); webDevice.clearDownload(); }}>Open it</button>{/if}
+    <button type="button" onclick={() => { webDevice.downloadHint = ""; webDevice.downloadReady = null; }}>Dismiss</button></p>{/if}
+  {#if webDevice.downloadFailure}{@const failed = webDevice.downloadFailure}<p class="banner error" role="alert" data-testid="download-failure"><span>{failed.message}</span> <button type="button" onclick={() => void webDevice.downloadTrack(failed.trackId)}>Try again</button> <button type="button" onclick={() => { webDevice.downloadFailure = null; }}>Dismiss</button></p>{/if}
+{/snippet}
+
 {#snippet notifications(fullscreen: boolean)}
   {@const floatingNotice = notice && !queueUndoInPanel}
-  {#if error || playbackQueueSaveError || floatingNotice || deletedPlaylist || showPlaybackError || missingLibraryRoot || relocateUndoBanner}
+  {@const deviceDownloadShown = fullscreen && Boolean(webDevice.downloadHint || webDevice.downloadFailure)}
+  {#if error || playbackQueueSaveError || floatingNotice || deletedPlaylist || showPlaybackError || missingLibraryRoot || relocateUndoBanner || deviceDownloadShown}
     <section class="notification-stack" class:fullscreen aria-label="Notifications">
+      {#if deviceDownloadShown}{@render deviceDownload()}{/if}
       {#if error || playbackQueueSaveError}
         <div class="banner error" role="alert">
           <span>{cleanErrorText([error, playbackQueueSaveError].filter(Boolean).join(" "))}</span>
@@ -13080,7 +13090,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
       </div>{/if}
     </header>
     {/if}
-    {#if webDevice.downloadHint}<p class="banner" role="status" data-testid="download-hint">{webDevice.downloadHint} <button type="button" onclick={() => { webDevice.downloadHint = ""; }}>Dismiss</button></p>{/if}
+    {#if !showFullNowPlaying}{@render deviceDownload()}{/if}
     {#if webDevice.active?.guest && webDevice.ended}<p class="banner error" role="alert" data-testid="guest-ended">{webDevice.ended}</p>
     {:else if webDevice.active?.guest && webDevice.sharingClosed}<p class="banner error" role="status" data-testid="guest-sharing-closed">{SHARING_CLOSED_TEXT}</p>{/if}
     {#if phoneHomeShown}

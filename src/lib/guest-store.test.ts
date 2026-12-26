@@ -47,21 +47,26 @@ describe("GuestStore", () => {
     expect(storage.map.size).toBe(0);
   });
 
-  it("downloads through a signed download URL the browser saves", async () => {
-    const save = vi.fn();
-    const sign = vi.fn(async (id: string) => ({ downloadUrl: `/v1/stream/${id}/download?dev=d&exp=1&sig=s` }));
-    await downloadToThisDevice("local:x", { sign, save });
+  it("hands the link over only once the file is ready", async () => {
+    const steps: string[] = [];
+    const url = "/v1/stream/local:x/download?dev=d&exp=1&sig=s";
+    const sign = vi.fn(async () => ({ downloadUrl: url }));
+    const prepare = async (asked: string) => { await Promise.resolve(); steps.push(`ready ${asked}`); };
+    const save = vi.fn((given: string) => { steps.push(`save ${given}`); });
+    await downloadToThisDevice("local:x", { sign, prepare, save });
     expect(sign).toHaveBeenCalledWith("local:x");
-    expect(save).toHaveBeenCalledWith("/v1/stream/local:x/download?dev=d&exp=1&sig=s");
-    await expect(downloadToThisDevice("y", { sign: async () => { throw new Error("no"); }, save })).rejects.toThrow("no");
+    expect(steps).toEqual([`ready ${url}`, `save ${url}`]);
+    await expect(downloadToThisDevice("y", { sign, save, prepare: async () => { throw new Error("no"); } })).rejects.toThrow("no");
+    const left = new AbortController();
+    await expect(downloadToThisDevice("z", { sign, save, prepare: async () => left.abort(), signal: left.signal })).rejects.toThrow();
     expect(save).toHaveBeenCalledTimes(1);
   });
 });
 
 it("asks for a file Safari's own apps can play", async () => {
   const saved: string[] = [];
-  const sign = async () => ({ downloadUrl: "/v1/stream/a/download?sig=s" });
-  await downloadToThisDevice("a", { sign, save: (url) => saved.push(url), safari: true });
-  await downloadToThisDevice("a", { sign, save: (url) => saved.push(url) });
+  const deps = { sign: async () => ({ downloadUrl: "/v1/stream/a/download?sig=s" }), prepare: async () => {}, save: (url: string) => { saved.push(url); } };
+  await downloadToThisDevice("a", { ...deps, safari: true });
+  await downloadToThisDevice("a", deps);
   expect(saved).toEqual(["/v1/stream/a/download?sig=s&format=safari", "/v1/stream/a/download?sig=s"]);
 });

@@ -218,6 +218,30 @@ export class HttpTransport implements Transport {
     return { ...body, url: `${this.base}${body.url}`, downloadUrl: `${this.base}${body.downloadUrl}` };
   }
 
+  /**
+   * Have the server make the file behind a signed download link ready (converted if needed).
+   * Rejects with a sentence to show. Aborting stops the work on the server.
+   */
+  async prepareDownload(downloadUrl: string, signal?: AbortSignal): Promise<void> {
+    const response = await this.fetchImpl(`${downloadUrl}${downloadUrl.includes("?") ? "&" : "?"}prepare=1`, {
+      credentials: "same-origin", cache: "no-store", signal,
+    });
+    if (!/json/.test(response.headers.get("content-type") ?? "")) {
+      // A server from before this step sends the file at once.
+      await response.body?.cancel();
+      if (response.ok) return;
+    }
+    // A long preparation starts its answer early, so only the JSON tells whether it worked.
+    const answer = (await response.json().catch(() => null)) as { ok?: boolean; error?: { code?: string } } | null;
+    signal?.throwIfAborted();
+    if (response.ok && answer?.ok === true) return;
+    const code = answer?.error?.code ?? "FAILED";
+    if (code === SHARING_CLOSED) this.options.onSharingClosed?.();
+    const failure = new WebCallError(PREPARE_FAILURES[code] ?? "The song could not be prepared for download.", code, response.status);
+    failure.name = "";
+    throw failure;
+  }
+
   /** A signed artwork URL for OS media controls, which cannot send the cookie. */
   async signArtwork(key: string): Promise<string | null> {
     if (/^(data:|blob:|https:)/.test(key)) return key;
@@ -660,6 +684,16 @@ export const SHARING_CLOSED_TEXT = "Sharing is closed right now";
 export const SHARING_RETRY_MS = 10_000;
 
 /** The daemon's answer to a guest whose host closed sharing: unlike 401, the access itself has not ended. */
+const PREPARE_FAILURES: Record<string, string> = {
+  BUSY: "The server is busy with other downloads.",
+  RATE_LIMITED: "Too many requests in a short time. Wait a moment.",
+  TOO_LARGE: "This song is too large to prepare for download.",
+  LIVE_SOURCE: "A live station cannot be downloaded.",
+  SOURCE_UNAVAILABLE: "No source was found for this song.",
+  TOKEN_SCOPE_DENIED: "The host does not allow downloading this song.",
+  [SHARING_CLOSED]: SHARING_CLOSED_TEXT,
+};
+
 async function sharingClosed(response: Response): Promise<boolean> {
   if (response.status !== 403) return false;
   const body = (await response.clone().json().catch(() => null)) as { error?: { code?: string } } | null;
