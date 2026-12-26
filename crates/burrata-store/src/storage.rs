@@ -279,7 +279,7 @@ fn reject_asset_path_owner(owner: Option<&str>, recording_id: &str) -> Result<()
 
 pub struct Store {
     entity_presence: Mutex<HashMap<String, library::PresenceSlot>>,
-    play_stats: std::sync::OnceLock<Arc<dyn PlayStatsSource>>,
+    play_stats: play_stats::PlayStatsState,
     playback_settings: std::sync::RwLock<Option<Settings>>,
     pub playlist_incremental: Mutex<crate::playlist_incremental::Cache>,
     change_feed: Mutex<crate::change_feed::Ring>,
@@ -1991,6 +1991,7 @@ impl Store {
         )
         .map_err(err)?;
         local_matches::install(&conn)?;
+        play_stats::install(&conn)?;
         crate::playlist_incremental::install(&conn)?;
         crate::change_feed::install(&conn).map_err(err)?;
         // An in-memory database has no shared filename. If a filesystem
@@ -5788,9 +5789,6 @@ impl Store {
         #[cfg(not(test))]
         let batch_hydration = true;
         drop(page_stmt);
-        if play_stats.is_some() {
-            play_stats::clear(&conn)?;
-        }
         // Reuse matching records dependencies on the writer. Release the
         // reader before switching, and only switch for actual hydration.
         let reuse = hydrate_tracks

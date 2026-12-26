@@ -116,6 +116,11 @@ pub struct PlaybackHistoryPage {
 /// One summary row per played track id, so sorting by "Last played" or "My plays" never reads
 /// the history itself. A play is one history row (one successful start), as everywhere else.
 /// Triggers keep it exact for every writer: recording, device sync, restore, delete and clear.
+///
+/// An older history is added to it in batches after launch. `..._state` holds how far that got:
+/// plays up to `done` (by session id, which survives VACUUM) are counted, and the triggers leave
+/// the rest to the batches. Until `complete`, sorting reads the history itself. A missing state
+/// row (new install, or a backup copy that emptied the summary) starts the summary over.
 const TRACK_STATS_TRIGGERS: i64 = 3;
 
 const TRACK_STATS_SQL: &str = "
@@ -124,11 +129,17 @@ CREATE TABLE IF NOT EXISTS playback_track_stats (
   plays INTEGER NOT NULL,
   last_played REAL
 ) WITHOUT ROWID;
+CREATE TABLE IF NOT EXISTS playback_track_stats_state (
+  id INTEGER PRIMARY KEY CHECK(id=1),
+  done TEXT,
+  complete INTEGER NOT NULL
+);
 DROP TRIGGER IF EXISTS playback_track_stats_insert;
 DROP TRIGGER IF EXISTS playback_track_stats_delete;
 DROP TRIGGER IF EXISTS playback_track_stats_update;
 CREATE TRIGGER playback_track_stats_insert AFTER INSERT ON playback_history
 WHEN json_extract(NEW.track_json,'$.id') IS NOT NULL
+  AND EXISTS(SELECT 1 FROM playback_track_stats_state WHERE complete=1 OR NEW.session_id<=done)
 BEGIN
   INSERT INTO playback_track_stats(track_id,plays,last_played)
     SELECT json_extract(NEW.track_json,'$.id'),0,NULL
@@ -139,11 +150,14 @@ BEGIN
 END;
 CREATE TRIGGER playback_track_stats_delete AFTER DELETE ON playback_history
 WHEN json_extract(OLD.track_json,'$.id') IS NOT NULL
+  AND EXISTS(SELECT 1 FROM playback_track_stats_state WHERE complete=1 OR OLD.session_id<=done)
 BEGIN
   UPDATE playback_track_stats SET plays=plays-1,
     last_played=CASE WHEN julianday(OLD.played_at)>=last_played
       THEN (SELECT max(julianday(played_at)) FROM playback_history
-            WHERE json_extract(track_json,'$.id')=json_extract(OLD.track_json,'$.id'))
+            WHERE json_extract(track_json,'$.id')=json_extract(OLD.track_json,'$.id')
+              AND EXISTS(SELECT 1 FROM playback_track_stats_state s
+                         WHERE s.complete=1 OR playback_history.session_id<=s.done))
       ELSE last_played END
     WHERE track_id=json_extract(OLD.track_json,'$.id');
   DELETE FROM playback_track_stats WHERE track_id=json_extract(OLD.track_json,'$.id') AND plays<=0;
@@ -155,41 +169,137 @@ BEGIN
   INSERT INTO playback_track_stats(track_id,plays,last_played)
     SELECT json_extract(track_json,'$.id'),count(*),max(julianday(played_at)) FROM playback_history
     WHERE json_extract(track_json,'$.id') IN (json_extract(OLD.track_json,'$.id'),json_extract(NEW.track_json,'$.id'))
+      AND EXISTS(SELECT 1 FROM playback_track_stats_state s
+                 WHERE s.complete=1 OR playback_history.session_id<=s.done)
     GROUP BY 1;
 END;
 DELETE FROM playback_track_stats;
-INSERT INTO playback_track_stats(track_id,plays,last_played)
-  SELECT json_extract(track_json,'$.id'),count(*),max(julianday(played_at)) FROM playback_history
-  WHERE json_extract(track_json,'$.id') IS NOT NULL GROUP BY 1;
+INSERT OR REPLACE INTO playback_track_stats_state(id,done,complete) VALUES(1,NULL,0);
 ";
 
-/// Builds the summary once: for a new profile, a history from an older build or a restored copy
-/// without it. An up-to-date database is only checked.
+/// Plays added to the summary per batch; each batch is one short transaction.
+const TRACK_STATS_BATCH: usize = 2_000;
+
+/// The same summary read from the history itself, while the stored one is incomplete.
+const TRACK_STATS_FROM_HISTORY: &str = "SELECT json_extract(track_json,'$.id'),count(*),max(julianday(played_at)) FROM playback_history WHERE json_extract(track_json,'$.id') IS NOT NULL GROUP BY 1";
+
+/// Installs the summary for a new profile, a history from an older build or a restored copy
+/// without it. An up-to-date database is only checked. Only one batch is summarized here; a longer
+/// history is finished by [`PlaybackHistory::spawn_stats_backfill`].
 fn install_track_stats(connection: &Connection) -> Result<(), String> {
-    let installed: i64 = connection
+    let triggers: i64 = connection
         .query_row(
             "SELECT count(*) FROM sqlite_master WHERE type='trigger' AND name LIKE 'playback_track_stats_%'",
             [],
             |row| row.get(0),
         )
         .map_err(|e| e.to_string())?;
-    if installed == TRACK_STATS_TRIGGERS {
-        return Ok(());
+    let exists = |sql: &str| -> Result<bool, String> {
+        connection
+            .query_row(sql, [], |row| row.get(0))
+            .map_err(|e| e.to_string())
+    };
+    let tracked = exists(
+        "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='playback_track_stats_state')",
+    )? && exists("SELECT EXISTS(SELECT 1 FROM playback_track_stats_state)")?;
+    if triggers != TRACK_STATS_TRIGGERS || !tracked {
+        let transaction = connection
+            .unchecked_transaction()
+            .map_err(|e| e.to_string())?;
+        transaction
+            .execute_batch(TRACK_STATS_SQL)
+            .map_err(|e| e.to_string())?;
+        transaction.commit().map_err(|e| e.to_string())?;
     }
+    backfill_track_stats(connection, TRACK_STATS_BATCH)?;
+    Ok(())
+}
+
+fn track_stats_complete(connection: &Connection) -> Result<bool, String> {
+    connection
+        .query_row(
+            "SELECT EXISTS(SELECT 1 FROM playback_track_stats_state WHERE complete=1)",
+            [],
+            |row| row.get(0),
+        )
+        .map_err(|e| e.to_string())
+}
+
+/// Adds the next `batch` plays and records how far it got, atomically. True once complete.
+fn backfill_track_stats(connection: &Connection, batch: usize) -> Result<bool, String> {
+    let state: Option<(Option<String>, bool)> = connection
+        .query_row(
+            "SELECT done,complete FROM playback_track_stats_state WHERE id=1",
+            [],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .optional()
+        .map_err(|e| e.to_string())?;
+    let done = match state {
+        Some((done, false)) => done,
+        // A missing row is rebuilt at the next open.
+        _ => return Ok(true),
+    };
     let transaction = connection
         .unchecked_transaction()
         .map_err(|e| e.to_string())?;
-    transaction
-        .execute_batch(TRACK_STATS_SQL)
+    // Every session id sorts at or after ''.
+    let (after, from) = match done {
+        Some(done) => (">", done),
+        None => (">=", String::new()),
+    };
+    let last: Option<String> = transaction
+        .query_row(
+            &format!("SELECT session_id FROM playback_history WHERE session_id{after}?1 ORDER BY session_id LIMIT 1 OFFSET ?2"),
+            params![from, batch.saturating_sub(1) as i64],
+            |row| row.get(0),
+        )
+        .optional()
         .map_err(|e| e.to_string())?;
-    transaction.commit().map_err(|e| e.to_string())
+    let mut range = format!("session_id{after}?1");
+    let mut values = vec![from];
+    if let Some(last) = &last {
+        range.push_str(" AND session_id<=?2");
+        values.push(last.clone());
+    }
+    // `+` keeps SQLite on the session id range instead of scanning the track id index.
+    transaction
+        .execute(
+            &format!(
+                "INSERT INTO playback_track_stats(track_id,plays,last_played)
+                 SELECT json_extract(track_json,'$.id'),count(*),max(julianday(played_at)) FROM playback_history
+                 WHERE {range} AND +json_extract(track_json,'$.id') IS NOT NULL
+                 GROUP BY +json_extract(track_json,'$.id')
+                 ON CONFLICT(track_id) DO UPDATE SET plays=plays+excluded.plays,
+                   last_played=max(coalesce(last_played,excluded.last_played),coalesce(excluded.last_played,last_played))"
+            ),
+            params_from_iter(values.iter()),
+        )
+        .map_err(|e| e.to_string())?;
+    let complete = last.is_none();
+    transaction
+        .execute(
+            "UPDATE playback_track_stats_state SET done=COALESCE(?1,done),complete=?2 WHERE id=1",
+            params![last, complete],
+        )
+        .map_err(|e| e.to_string())?;
+    transaction.commit().map_err(|e| e.to_string())?;
+    Ok(complete)
 }
 
 impl PlayStatsSource for PlaybackHistory {
+    fn play_stats_revision(&self) -> Result<Option<(u64, i64)>, String> {
+        self.mirror_revision().map(Some)
+    }
+
     fn play_stats(&self) -> Result<Vec<PlayStat>, String> {
         let connection = self.lock_connection()?;
         let mut statement = connection
-            .prepare_cached("SELECT track_id,plays,last_played FROM playback_track_stats")
+            .prepare_cached(if track_stats_complete(&connection)? {
+                "SELECT track_id,plays,last_played FROM playback_track_stats"
+            } else {
+                TRACK_STATS_FROM_HISTORY
+            })
             .map_err(|e| e.to_string())?;
         let rows = statement
             .query_map([], |row| {
@@ -264,6 +374,38 @@ impl PlaybackHistory {
             connection: Mutex::new(connection),
             library_barrier,
         })
+    }
+
+    /// Finishes summarizing an older history without delaying launch. Hosts call this once after
+    /// opening; an interrupted run continues at the next launch.
+    pub fn spawn_stats_backfill(self: &Arc<Self>) {
+        if self
+            .lock_connection()
+            .and_then(|connection| track_stats_complete(&connection))
+            .unwrap_or(true)
+        {
+            return;
+        }
+        let history = self.clone();
+        std::thread::spawn(move || loop {
+            match history.backfill_stats_step(TRACK_STATS_BATCH) {
+                Ok(true) => break,
+                // Leave room for playback to record and pages to sort between batches.
+                Ok(false) => std::thread::sleep(std::time::Duration::from_millis(50)),
+                Err(error) => {
+                    eprintln!("playback statistics will finish at the next launch: {error}");
+                    break;
+                }
+            }
+        });
+    }
+
+    fn backfill_stats_step(&self, batch: usize) -> Result<bool, String> {
+        // Not during a restore: it compares the change count taken at its recovery snapshot.
+        let Ok(_writer) = self.library_barrier.try_read() else {
+            return Ok(false);
+        };
+        backfill_track_stats(&*self.lock_connection()?, batch)
     }
 
     pub fn checkpoint_wal_if_large(

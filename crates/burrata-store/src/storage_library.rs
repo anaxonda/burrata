@@ -2023,7 +2023,7 @@ impl Store {
         let play_stats = if is_listening_sort(sort) {
             self.play_stats_snapshot()?
         } else {
-            Vec::new()
+            Default::default()
         };
         let conn = self.lock_connection()?;
         refresh(self.hooks.as_ref(), &conn)?;
@@ -2210,7 +2210,7 @@ impl Store {
         let play_stats = if listening_sort {
             self.play_stats_snapshot()?
         } else {
-            Vec::new()
+            Default::default()
         };
         let conn = self.lock_connection()?;
         refresh_or_serve_previous(self.hooks.as_ref(), &conn)?;
@@ -2384,9 +2384,6 @@ impl Store {
             e.saved_track_ids.clear();
             items.push(e);
         }
-        if listening_sort {
-            play_stats::clear(&conn)?;
-        }
         Ok(LibraryEntityPage { items, total })
     }
 
@@ -2500,7 +2497,7 @@ impl Store {
         let play_stats = if listening_sort.is_some() {
             self.play_stats_snapshot()?
         } else {
-            Vec::new()
+            Default::default()
         };
         let conn = self.lock_connection()?;
         refresh_or_serve_previous(self.hooks.as_ref(), &conn)?;
@@ -2587,9 +2584,6 @@ impl Store {
             .map_err(err)?
             .collect::<rusqlite::Result<Vec<_>>>()
             .map_err(err)?;
-        if listening_sort.is_some() {
-            play_stats::clear(&conn)?;
-        }
         let identities = raws
             .iter()
             .map(|(_, position, id)| (*position, id.clone()))
@@ -4836,7 +4830,7 @@ mod tests {
 fn listening_values(
     conn: &Connection,
     sort: &str,
-    stats: &[play_stats::PlayStat],
+    stats: &play_stats::PlayStatsSnapshot,
     listing_ids: &[String],
 ) -> Result<Option<HashMap<String, f64>>> {
     let Some(value) = play_stats::recording_sort_sql(sort, "l.recording_id") else {
@@ -4859,6 +4853,5 @@ fn listening_values(
             values.insert(id.clone(), played);
         }
     }
-    play_stats::clear(conn)?;
     Ok(Some(values))
 }

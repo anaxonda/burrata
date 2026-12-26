@@ -309,6 +309,136 @@ fn a_play_of_another_listing_of_the_recording_counts() {
     );
 }
 
+#[test]
+fn sorted_pages_follow_every_history_writer() {
+    let tracks = library();
+    let (dir, store, history) = profile(&tracks);
+    let first = || titles(&store, "library", None, "myPlays", "desc")[0].clone();
+    play(&history, "1", &tracks[1], 1);
+    assert_eq!(first(), "Bravo");
+    play(&history, "2", &tracks[2], 2);
+    play(&history, "3", &tracks[2], 3);
+    assert_eq!(first(), "Charlie");
+    history.remove_entry("3").unwrap();
+    history.remove_entry("2").unwrap();
+    assert_eq!(first(), "Bravo");
+    history
+        .sync_apply(
+            "synced",
+            false,
+            &serde_json::json!({"playedAt":"2026-01-07T10:00:00Z","provider":"catalog","track":&tracks[4]}),
+        )
+        .unwrap();
+    history
+        .sync_apply(
+            "synced-2",
+            false,
+            &serde_json::json!({"playedAt":"2026-01-08T10:00:00Z","provider":"catalog","track":&tracks[4]}),
+        )
+        .unwrap();
+    assert_eq!(first(), "Echo");
+    // A restore import writes through its own connection.
+    let other = rusqlite::Connection::open(dir.path().join("history.sqlite")).unwrap();
+    for session in ["i1", "i2", "i3"] {
+        other
+            .execute(
+                "INSERT INTO playback_history VALUES(?1,'2026-01-09T10:00:00Z','catalog',?2,NULL)",
+                params![session, serde_json::to_string(&tracks[0]).unwrap()],
+            )
+            .unwrap();
+    }
+    assert_eq!(first(), "Delta");
+}
+
+/// Puts `history` in the state of a build without the summary, with `plays` plays to add.
+fn legacy_history(history: &PlaybackHistory, track: &Track, plays: usize) {
+    let connection = history.lock_connection().unwrap();
+    connection
+        .execute_batch("DROP TRIGGER playback_track_stats_insert; DROP TRIGGER playback_track_stats_delete; DROP TRIGGER playback_track_stats_update; DROP TABLE playback_track_stats; DROP TABLE playback_track_stats_state; BEGIN")
+        .unwrap();
+    for n in 0..plays {
+        connection
+            .execute(
+                "INSERT INTO playback_history VALUES(?1,'2026-01-02T10:00:00+00:00','catalog',?2,NULL)",
+                params![format!("s{n:06}"), serde_json::to_string(track).unwrap()],
+            )
+            .unwrap();
+    }
+    connection.execute_batch("COMMIT").unwrap();
+}
+
+#[test]
+fn open_summarizes_one_batch_and_an_interrupted_backfill_stays_exact() {
+    let tracks = library();
+    let delta = &tracks[0];
+    let (dir, _store, history) = profile(&tracks);
+    let total = 2 * TRACK_STATS_BATCH + 10;
+    legacy_history(&history, delta, total);
+    drop(history);
+    let path = dir.path().join("history.sqlite");
+    let history = PlaybackHistory::open(&path).unwrap();
+    let summed = |history: &PlaybackHistory| -> i64 {
+        history
+            .lock_connection()
+            .unwrap()
+            .query_row(
+                "SELECT COALESCE(sum(plays),0) FROM playback_track_stats",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap()
+    };
+    let exact = |history: &PlaybackHistory| -> Vec<(i64, f64)> {
+        history
+            .play_stats()
+            .unwrap()
+            .into_iter()
+            .map(|stat| (stat.plays, stat.last_played.unwrap()))
+            .collect()
+    };
+    // Opening did one batch of the work, and sorting is exact all the same.
+    assert_eq!(summed(&history), TRACK_STATS_BATCH as i64);
+    assert_eq!(exact(&history)[0].0, total as i64);
+
+    // Changes on both sides of the cursor, the newest play among them.
+    play(&history, "a-counted", delta, 20); // before "s...": counted by the trigger
+    play(&history, "z-pending", delta, 25); // after: left to a batch
+    assert!(history.remove_entry("s000001").unwrap()); // counted
+    assert!(history.remove_entry(&format!("s{:06}", total - 1)).unwrap()); // pending
+    assert_eq!(summed(&history), TRACK_STATS_BATCH as i64);
+    drop(history);
+
+    // Interrupted: the next open resumes at the cursor.
+    let history = PlaybackHistory::open(&path).unwrap();
+    assert_eq!(summed(&history), 2 * TRACK_STATS_BATCH as i64);
+    // Deleting the newest play while its batch has not run must not leave its date behind.
+    assert!(history.remove_entry("z-pending").unwrap());
+    let before = exact(&history);
+    while !history.backfill_stats_step(TRACK_STATS_BATCH).unwrap() {}
+    assert!(track_stats_complete(&history.lock_connection().unwrap()).unwrap());
+    assert_eq!(summed(&history), history.count().unwrap() as i64);
+    assert_eq!(exact(&history), before);
+    assert_eq!(
+        stats(&history),
+        [("catalog:d".into(), total as i64 - 1, "20".into())]
+    );
+}
+
+#[test]
+fn a_summary_emptied_by_a_backup_copy_is_built_again() {
+    let tracks = library();
+    let (dir, _store, history) = profile(&tracks);
+    play(&history, "1", &tracks[0], 3);
+    history
+        .lock_connection()
+        .unwrap()
+        .execute_batch("DELETE FROM playback_track_stats; DELETE FROM playback_track_stats_state")
+        .unwrap();
+    drop(history);
+    let history = PlaybackHistory::open(&dir.path().join("history.sqlite")).unwrap();
+    assert_eq!(stats(&history), [("catalog:d".into(), 1, "03".into())]);
+}
+
 /// `cargo test -p burrata-engine --lib listening_sort_speed -- --ignored --nocapture`
 #[test]
 #[ignore = "timing on synthetic data"]
@@ -364,7 +494,9 @@ fn listening_sort_speed() {
         .execute_batch("DROP TRIGGER playback_track_stats_insert")
         .unwrap();
     install_track_stats(&history.lock_connection().unwrap()).unwrap();
-    println!("one-time backfill: {:?}", started.elapsed());
+    println!("open, first batch: {:?}", started.elapsed());
+    while !history.backfill_stats_step(TRACK_STATS_BATCH).unwrap() {}
+    println!("whole backfill: {:?}", started.elapsed());
 
     let time = |label: &str, run: &mut dyn FnMut()| {
         run(); // warm caches and one-time work

@@ -9,6 +9,7 @@
 //! The tables are additive schema created on open; `user_version` is unchanged.
 use super::*;
 use serde_json::{json, Value};
+use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -973,7 +974,8 @@ fn is_newer_setting(op: &SyncOp, now: i64) -> bool {
 
 #[derive(Default)]
 struct Snapshot {
-    /// (kind,key) -> payload, for the kinds that were collected.
+    /// (kind,key) -> payload, for the kinds that were collected. What the fingerprint
+    /// ignores (track metadata, entity caches) is left out; `sync_full_payload` adds it.
     records: BTreeMap<(String, String), Value>,
     kinds: BTreeSet<&'static str>,
     /// Factory values: an untouched setting is not a local edit and must not
@@ -1427,9 +1429,12 @@ impl Store {
             {
                 continue;
             }
+            let Some(full) = self.sync_full_payload(k, payload)? else {
+                continue;
+            };
             if k.1.is_empty()
                 || k.1.len() > MAX_KEY_BYTES
-                || payload.to_string().len() > MAX_PAYLOAD_BYTES
+                || full.to_string().len() > MAX_PAYLOAD_BYTES
             {
                 // Keep the live row in the snapshot so it cannot look deleted.
                 oversized.insert(k.clone());
@@ -1478,10 +1483,21 @@ impl Store {
         }
         let mut changed = seeded_assignments;
         for chunk in upserts.chunks(COLLECT_CHUNK) {
+            // Read before taking the writer. One that outgrew the limit since the
+            // check above is left for the next pass to report.
+            let mut full = Vec::with_capacity(chunk.len());
+            for (k, payload, fp) in chunk {
+                let Some(payload) = self.sync_full_payload(k, payload)? else {
+                    continue;
+                };
+                if payload.to_string().len() <= MAX_PAYLOAD_BYTES {
+                    full.push((*k, payload, fp));
+                }
+            }
             let mut conn = self.lock_connection()?;
             let device = sync_device_id_in(&conn)?;
             let tx = conn.transaction().map_err(err)?;
-            for (k, payload, fp) in chunk {
+            for &(k, ref payload, fp) in &full {
                 if materialization_pending(&tx, &k.0, &k.1)? {
                     continue;
                 }
@@ -3527,6 +3543,53 @@ fn unsave_unused_track(conn: &Connection, id: &str) -> Result<()> {
 // ------------------------------------------------------------ adapters: read
 
 impl Store {
+    /// The payload to publish for a snapshot record. Read only for records that
+    /// changed, so memory does not grow with copies of every saved and listed track.
+    /// `None`: the row is gone since the snapshot; the next pass sees the removal.
+    fn sync_full_payload<'a>(
+        &self,
+        (kind, key): &(String, String),
+        payload: &'a Value,
+    ) -> Result<Option<Cow<'a, Value>>> {
+        let mut full = payload.clone();
+        match kind.as_str() {
+            KIND_SAVED_TRACK | KIND_ENTRY => {
+                #[cfg(test)]
+                TRACK_READS.set(TRACK_READS.get() + 1);
+                let conn = self.lock_read_connection()?;
+                let mut stmt = conn
+                    .prepare_cached(
+                        "SELECT l.metadata,r.favorite,r.disposition,r.manual_metadata
+                         FROM catalog_listings l JOIN recordings r ON r.id=l.recording_id WHERE l.id=?1",
+                    )
+                    .map_err(err)?;
+                let mut rows = stmt
+                    .query([payload["trackId"].as_str().unwrap_or_default()])
+                    .map_err(err)?;
+                let Some(row) = rows.next().map_err(err)? else {
+                    return Ok(None);
+                };
+                full["track"] = self.sync_track_metadata(row, 0)?;
+            }
+            KIND_SAVED_ENTITY => {
+                #[cfg(test)]
+                ENTITY_READS.set(ENTITY_READS.get() + 1);
+                let entity: Option<String> = self
+                    .lock_read_connection()?
+                    .prepare_cached("SELECT payload FROM library_entities WHERE id=?1")
+                    .map_err(err)?
+                    .query_row([key], |r| r.get(0))
+                    .optional()
+                    .map_err(err)?;
+                full["entity"] = entity.map_or(Value::Null, |text| {
+                    serde_json::from_str(&text).unwrap_or(Value::Null)
+                });
+            }
+            _ => return Ok(Some(Cow::Borrowed(payload))),
+        }
+        Ok(Some(Cow::Owned(full)))
+    }
+
     fn sync_snapshot(
         &self,
         skip_saved_tracks: bool,
@@ -3594,7 +3657,7 @@ impl Store {
         {
             let conn = self.lock_read_connection()?;
             let mut stmt = conn
-                .prepare("SELECT s.id,s.kind,s.payload,s.explicit_saved,e.payload FROM library_entity_saves s LEFT JOIN library_entities e ON e.id=s.id")
+                .prepare("SELECT id,kind,payload,explicit_saved FROM library_entity_saves")
                 .map_err(err)?;
             let rows = stmt
                 .query_map([], |r| {
@@ -3603,17 +3666,16 @@ impl Store {
                         r.get::<_, String>(1)?,
                         r.get::<_, String>(2)?,
                         r.get::<_, i64>(3)?,
-                        r.get::<_, Option<String>>(4)?,
                     ))
                 })
                 .map_err(err)?;
             for row in rows {
-                let (id, kind, payload, explicit, entity) = row.map_err(err)?;
+                let (id, kind, payload, explicit) = row.map_err(err)?;
                 let parse = |s: &str| serde_json::from_str::<Value>(s).unwrap_or(Value::Null);
                 snap.put(
                     KIND_SAVED_ENTITY,
                     id,
-                    json!({"kind":kind,"save":parse(&payload),"explicit":explicit,"entity":entity.as_deref().map(parse)}),
+                    json!({"kind":kind,"save":parse(&payload),"explicit":explicit}),
                 );
             }
         }
@@ -3625,7 +3687,7 @@ impl Store {
             let conn = self.lock_read_connection()?;
             let mut stmt = conn
                 .prepare(
-                    "SELECT l.id,l.metadata,r.favorite,r.disposition,r.manual_metadata
+                    "SELECT l.id
                  FROM catalog_listings l JOIN recordings r ON r.id=l.recording_id
                  WHERE l.in_library=1 AND l.id=l.recording_id AND l.provider!='local'",
                 )
@@ -3633,12 +3695,7 @@ impl Store {
             let mut rows = stmt.query([]).map_err(err)?;
             while let Some(row) = rows.next().map_err(err)? {
                 let id: String = row.get(0).map_err(err)?;
-                let track = self.sync_track_metadata(row, 1)?;
-                snap.put(
-                    KIND_SAVED_TRACK,
-                    id.clone(),
-                    json!({"trackId":id,"track":track}),
-                );
+                snap.put(KIND_SAVED_TRACK, id.clone(), json!({"trackId":id}));
             }
         }
         snap.kinds.insert(KIND_PLAYBACK_SOURCE);
@@ -4028,7 +4085,7 @@ impl Store {
         let marks = guest_entry_marks(&conn)?;
         let mut entries = conn.prepare(
             "SELECT e.collection_id,COALESCE(m.entry_id,e.occurrence_id),l.id,
-                    json_extract(s.fp,'$.pos'),l.metadata,r.favorite,r.disposition,r.manual_metadata
+                    json_extract(s.fp,'$.pos')
              FROM playlist_ordered_entries e
              JOIN collections c ON c.id=e.collection_id
              JOIN catalog_listings l ON l.id=e.listing_id
@@ -4043,27 +4100,21 @@ impl Store {
             .map_err(err)?;
         let mut playlist = String::new();
         let mut pending = Vec::new();
-        let mut metadata: HashMap<String, Value> = HashMap::new();
         while let Some(row) = rows.next().map_err(err)? {
             let pid: String = row.get(0).map_err(err)?;
             if pid != playlist {
-                Self::snapshot_playlist_entries(snap, &playlist, &mut pending, &metadata, &marks);
+                Self::snapshot_playlist_entries(snap, &playlist, &mut pending, None, &marks);
                 playlist = pid;
             }
             let entry_id: String = row.get(1).map_err(err)?;
             let track_id: String = row.get(2).map_err(err)?;
-            if let std::collections::hash_map::Entry::Vacant(entry) =
-                metadata.entry(track_id.clone())
-            {
-                entry.insert(self.sync_track_metadata(row, 4)?);
-            }
             pending.push((
                 entry_id,
                 track_id,
                 row.get::<_, Option<String>>(3).map_err(err)?,
             ));
         }
-        Self::snapshot_playlist_entries(snap, &playlist, &mut pending, &metadata, &marks);
+        Self::snapshot_playlist_entries(snap, &playlist, &mut pending, None, &marks);
         Ok(())
     }
 
@@ -4071,7 +4122,7 @@ impl Store {
         snap: &mut Snapshot,
         playlist: &str,
         pending: &mut Vec<(String, String, Option<String>)>,
-        metadata: &HashMap<String, Value>,
+        metadata: Option<&HashMap<String, Value>>,
         marks: &HashMap<(String, String), bool>,
     ) {
         let stored: Vec<_> = pending
@@ -4080,7 +4131,10 @@ impl Store {
             .collect();
         let positions = assign_entry_positions(&stored);
         for ((entry_id, track_id, _), pos) in pending.drain(..).zip(positions) {
-            let mut payload = json!({"trackId":track_id,"track":metadata[&track_id],"pos":pos});
+            let mut payload = json!({"trackId":track_id,"pos":pos});
+            if let Some(metadata) = metadata {
+                payload["track"] = metadata[&track_id].clone();
+            }
             if let Some(guest) = marks.get(&(playlist.to_owned(), track_id)) {
                 payload["guest"] = json!(guest);
             }
@@ -4374,7 +4428,7 @@ impl Store {
                         .filter(|id| base_ids.contains(id)));
             }
             let marks = guest_entry_marks(tx)?;
-            Self::snapshot_playlist_entries(&mut snap, pid, &mut pending, &metadata, &marks);
+            Self::snapshot_playlist_entries(&mut snap, pid, &mut pending, Some(&metadata), &marks);
         }
         let prefix = format!("{pid}/");
         let end = format!("{pid}0");
@@ -5885,7 +5939,11 @@ impl Store {
 }
 
 #[cfg(test)]
-thread_local! { static FULL_PASSES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) }; }
+thread_local! {
+    static FULL_PASSES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    static TRACK_READS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    static ENTITY_READS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
 
 #[cfg(test)]
 mod tests {
@@ -8357,6 +8415,97 @@ mod tests {
             .unwrap();
         assert_ne!(before, store.sync_saved_track_stamp().unwrap());
         assert!(store.sync_collect().unwrap() > 0);
+    }
+
+    #[test]
+    fn saved_entity_caches_are_read_only_for_changed_saves() {
+        let (_dir, store) = open();
+        for n in 0..3 {
+            let id = format!("artist:{n}");
+            let record = json!({"kind":"artist","save":{},"explicit":1,"entity":{"cache":n}});
+            store.apply_saved_entity(&id, false, &record).unwrap();
+        }
+        store.sync_collect().unwrap();
+        let key = (KIND_SAVED_ENTITY.to_owned(), "artist:1".to_owned());
+        let published = store.sync_record(KIND_SAVED_ENTITY, "artist:1").unwrap();
+        assert_eq!(published.unwrap().1["entity"], json!({"cache":1}));
+        let snapshot = store.sync_snapshot(true, true, true).unwrap();
+        assert!(snapshot.records[&key].get("entity").is_none());
+        ENTITY_READS.set(0);
+        for _ in 0..10 {
+            assert_eq!(store.sync_collect().unwrap(), 0);
+        }
+        assert_eq!(ENTITY_READS.get(), 0);
+        store
+            .lock_connection()
+            .unwrap()
+            .execute(
+                "UPDATE library_entity_saves SET explicit_saved=0 WHERE id='artist:1'",
+                [],
+            )
+            .unwrap();
+        assert_eq!(store.sync_collect().unwrap(), 1);
+        // Once for the size check and once for the write.
+        assert_eq!(ENTITY_READS.get(), 2);
+        let (_, record) = store
+            .sync_record(KIND_SAVED_ENTITY, "artist:1")
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            record,
+            json!({"kind":"artist","save":{},"explicit":0,"entity":{"cache":1}})
+        );
+    }
+
+    #[test]
+    fn track_metadata_is_read_only_for_changed_records() {
+        let (_dir, store) = open();
+        store
+            .save_library_tracks(&[track("a"), track("b")])
+            .unwrap();
+        let first = playlist_with(&store, &["a", "b", "c"]);
+        playlist_with(&store, &["a", "b", "c"]);
+        store.sync_collect().unwrap();
+        store.sync_collect().unwrap();
+        let snapshot = store.sync_snapshot(false, false, false).unwrap();
+        for kind in [KIND_SAVED_TRACK, KIND_ENTRY] {
+            let mut records = snapshot
+                .records
+                .iter()
+                .filter(|((k, _), _)| k == kind)
+                .peekable();
+            assert!(records.peek().is_some());
+            assert!(records.all(|(_, payload)| payload.get("track").is_none()));
+        }
+        // A full comparison of an unchanged library reads no metadata.
+        let compare_again = || {
+            *store.sync_saved_tracks_clean.lock().unwrap() = None;
+            store
+                .sync_playlist_entries_clean
+                .lock()
+                .unwrap()
+                .invalidate();
+        };
+        TRACK_READS.set(0);
+        compare_again();
+        assert_eq!(store.sync_collect().unwrap(), 0);
+        assert_eq!(TRACK_READS.get(), 0);
+        // One moved entry: its metadata, once for the size check and once to write.
+        store.move_playlist_occurrence(&first, 0, 1).unwrap();
+        assert_eq!(store.sync_collect().unwrap(), 1);
+        assert_eq!(TRACK_READS.get(), 2);
+        for row in store.list_playlist_occurrences(&first).unwrap() {
+            let key = format!("{first}/{}", row.occurrence_id);
+            let (_, payload) = store.sync_record(KIND_ENTRY, &key).unwrap().unwrap();
+            assert_eq!(payload["trackId"], payload["track"]["id"]);
+            assert!(payload["track"]["title"].is_string());
+            assert!(payload["pos"].is_string());
+        }
+        let (_, saved) = store
+            .sync_record(KIND_SAVED_TRACK, &track("a").id)
+            .unwrap()
+            .unwrap();
+        assert_eq!(saved["track"]["title"], track("a").title);
     }
 
     fn warm_playlist_entry_collection(store: &Store) -> PlaylistEntryStamp {

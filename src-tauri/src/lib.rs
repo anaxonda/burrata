@@ -10124,6 +10124,7 @@ pub fn run() {
                 store.library_write_barrier(),
             ).map_err(std::io::Error::other)?);
             store.set_play_stats_source(history.clone());
+            history.spawn_stats_backfill();
             let mut diagnostics=Vec::new();
             if let Err(error) = backup_manager::finalize_pending_restore(&dir) {
                 diagnostics.push(format!("Restore cleanup needs review: {error}"));
