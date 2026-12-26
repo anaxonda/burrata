@@ -27,7 +27,7 @@ function render(result: CurrentTrackLyrics, absolutePosition = 0, extra: Record<
 describe("LyricsPanel", () => {
   it("offers the setting, not a useless Retry, when translation is not set up", async () => {
     for (const openTranslationSettings of [vi.fn(), undefined]) {
-      const { target } = render({ status: "unsynced", provider: "lrclib", sourceHash: "h", lines: [{ id: "a", text: "Una línea" }] }, 0, { openTranslationSettings });
+      const { target } = render({ status: "unsynced", provider: "lrclib", sourceHash: "h", lines: [{ id: "a", timeSeconds: null, text: "Una línea" }] }, 0, { openTranslationSettings });
       await settle();
       target.querySelector<HTMLButtonElement>(".lyrics-open")!.click();
       await settle();

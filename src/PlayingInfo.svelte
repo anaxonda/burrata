@@ -1,4 +1,6 @@
 <script lang="ts">
+  import { limitToGuest } from "./lib/guest-track-actions";
+  import { webDevice } from "./lib/web-device.svelte";
   import { copyText } from "./lib/copy-text";
   import HeartIcon from "./HeartIcon.svelte";
   import ArtworkImage from "./ArtworkImage.svelte";
@@ -195,6 +197,11 @@ import { playingSourceNote } from "./lib/playing-source";
     onCancelLoudnessAnalysis?: () => void;
     onRetryLoudnessAnalysis?: () => void;
   } = $props();
+  /** A browser guest is offered the same actions here as in the song's menu: one rule for both. */
+  const offered = $derived.by(() => {
+    const all = { like: () => {}, play: () => {}, mpv: () => {}, moreInfo: () => {}, playlist: () => {}, radio: () => {}, download: () => {} };
+    return webDevice.active?.guest ? limitToGuest(all, webDevice.allowed) : all;
+  });
   const bookmarksContext = getContext<TrackBookmarksContext | undefined>(TRACK_BOOKMARKS);
   let bookmarkCount = $state(0);
   $effect(() => {
@@ -603,15 +610,15 @@ import { playingSourceNote } from "./lib/playing-source";
     {#if loadArtist && track.artist && (!radioLinks.isRadio || track.provenance && (track.provenance as Record<string, unknown>).radioMetadata)}<ArtistInformation {track} {loadArtist} {onArtist} {onArtistRef} {onArtistName} compact />{/if}
     {#if loadRecording && (!radioLinks.isRadio || track.provenance && (track.provenance as Record<string, unknown>).radioMetadata)}<RecordingInformation catalogEnrichment {onChooseSource} {track} {loadRecording} {contextLookupConfigured} {contextLookupRevision} {contextTargets} onRelease={onRecordingRelease} onArtist={onArtistRef} showSourceDetails={!docked} compact />{/if}
     <div class="actions">
-      {#if onFavorite}<button aria-label={favorite ? "Remove from favorites" : "Add to favorites"} aria-pressed={favorite} onclick={onFavorite}><HeartIcon filled={favorite} /> {favorite ? "Favorited" : "Add to favorites"}</button>{/if}
-      {#if onPlay}<button class="primary" onclick={onPlay}>Play</button>{/if}
-      {#if onOpenMpv}<button onclick={onOpenMpv}>Open in mpv</button>{/if}
+      {#if onFavorite && offered.like}<button aria-label={favorite ? "Remove from favorites" : "Add to favorites"} aria-pressed={favorite} onclick={onFavorite}><HeartIcon filled={favorite} /> {favorite ? "Favorited" : "Add to favorites"}</button>{/if}
+      {#if onPlay && offered.play}<button class="primary" onclick={onPlay}>Play</button>{/if}
+      {#if onOpenMpv && offered.mpv}<button onclick={onOpenMpv}>Open in mpv</button>{/if}
       {#if onIdentifyRadio}<button disabled={identifyingRadio && !onCancelIdentifyRadio} onclick={identifyingRadio ? onCancelIdentifyRadio ?? onIdentifyRadio : onIdentifyRadio}>{identifyingRadio?onCancelIdentifyRadio?`Cancel capture · ${Math.floor(identifyProgress)} / 8 s`:"Identifying…":"Identify song"}</button>{/if}
-      {#if onMoreInfo}<button onclick={onMoreInfo}>Search for more info</button>{/if}
+      {#if onMoreInfo && offered.moreInfo}<button onclick={onMoreInfo}>Search for more info</button>{/if}
       {#if track.localPath && supports("open_in_file_manager")}<button onclick={() => void call("open_in_file_manager", { path: track.localPath })}>Show local file</button>{/if}
-      <button onclick={onPlaylist}>Add to playlist</button>
-      {#if onRadio}<button disabled={radioBusy} onclick={onRadio}>{radioBusy ? "Finding radio…" : "Start song radio"}</button>{/if}
-      <button class="download" onclick={onDownload}>Download</button>
+      {#if offered.playlist}<button onclick={onPlaylist}>Add to playlist</button>{/if}
+      {#if onRadio && offered.radio}<button disabled={radioBusy} onclick={onRadio}>{radioBusy ? "Finding radio…" : "Start song radio"}</button>{/if}
+      {#if offered.download}<button class="download" onclick={onDownload}>Download</button>{/if}
     </div>
   </aside>
 </div>

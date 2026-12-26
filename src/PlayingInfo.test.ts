@@ -9,6 +9,7 @@ vi.mock("svelte", async () => await import("../node_modules/svelte/src/index-cli
 import PlayingInfo from "./PlayingInfo.svelte";
 import PlayingInfoArtworkTestHost from "./PlayingInfoArtworkTestHost.svelte";
 import type { Track } from "./lib/types";
+import { webDevice } from "./lib/web-device.svelte";
 
 const radioTrack: Track = {
   id: "radio:station-1", provider: "internet-radio", providerId: "station-1", title: "Custom Jazz",
@@ -820,4 +821,21 @@ it("says NOW PLAYING only for the track in the player", async () => {
   const playing = render(track);
   await tick();
   expect(playing.querySelector("header .eyebrow")?.textContent).toBe("NOW PLAYING");
+});
+
+describe("PlayingInfo for a browser guest", () => {
+  const buttons = (target: HTMLElement) => Array.from(target.querySelectorAll(".actions button"), button => button.textContent?.trim());
+  afterEach(() => { webDevice.me = null; webDevice.active = null; });
+  it("offers only what the host allows, as the song's menu does", async () => {
+    webDevice.active = { player: {} as never, http: {} as never, guest: true };
+    // Nothing is known about the guest's permissions yet: nothing is offered.
+    const target = render(radioTrack, { onPlay: vi.fn(), onRadio: vi.fn(), onFavorite: vi.fn() });
+    await settle();
+    expect(buttons(target)).toEqual([]);
+  });
+  it("offers the owner everything", async () => {
+    const target = render(radioTrack, { onPlay: vi.fn() });
+    await settle();
+    expect(buttons(target)).toEqual(expect.arrayContaining(["Play", "Add to playlist", "Download"]));
+  });
 });
