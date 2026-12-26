@@ -10165,6 +10165,24 @@ impl Store {
         Ok(files)
     }
 
+    /// A file registered to this track's own recording, never a playback match
+    /// borrowed from another one (see `list_track_files`). Anything that
+    /// removes or repoints a file must look it up here.
+    pub fn owned_track_file(&self, track_id: &str, asset_id: &str) -> Result<Option<LocalAsset>> {
+        let conn = self.lock_connection()?;
+        let raw: Option<String> = conn
+            .query_row(
+                "SELECT a.payload FROM local_assets a JOIN catalog_listings l ON l.recording_id=a.recording_id
+                 WHERE l.id=?1 AND a.id=?2",
+                params![track_id, asset_id],
+                |row| row.get(0),
+            )
+            .optional()
+            .map_err(err)?;
+        raw.map(|raw| hydrate_asset(self.hooks.as_ref(), &conn, decode(raw)?))
+            .transpose()
+    }
+
     /// Confirm a Track Info edit still refers to a missing, registered copy.
     fn missing_track_file(conn: &Connection, track_id: &str, asset_id: &str) -> Result<LocalAsset> {
         let raw: String = conn.query_row(
@@ -10609,12 +10627,35 @@ impl Store {
     }
 
     pub fn remove_missing_track_file_record(&self, track_id: &str, asset_id: &str) -> Result<()> {
+        self.remove_missing_record(track_id, asset_id, None)
+    }
+
+    /// Like `remove_missing_track_file_record`, only while the record still
+    /// names the path the caller checked with the file's host.
+    pub fn remove_checked_missing_track_file_record(
+        &self,
+        track_id: &str,
+        asset_id: &str,
+        checked_path: &str,
+    ) -> Result<()> {
+        self.remove_missing_record(track_id, asset_id, Some(checked_path))
+    }
+
+    fn remove_missing_record(
+        &self,
+        track_id: &str,
+        asset_id: &str,
+        checked_path: Option<&str>,
+    ) -> Result<()> {
         let _permit = self.try_library_write()?;
         let mut conn = self.lock_connection()?;
         let tx = conn
             .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
             .map_err(err)?;
         let asset = Self::missing_track_file(&tx, track_id, asset_id)?;
+        if checked_path.is_some_and(|path| path != asset.path) {
+            return Err("The file record changed. Refresh Track Info.".into());
+        }
         tx.execute("DELETE FROM asset_analyses WHERE asset_id=?1", [asset_id])
             .map_err(err)?;
         tx.execute("DELETE FROM asset_autotags WHERE asset_id=?1", [asset_id])

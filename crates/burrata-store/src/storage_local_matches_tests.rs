@@ -166,6 +166,24 @@ fn exact_cross_provider_file_hydrates_without_merging_recordings() {
 }
 
 #[test]
+fn a_playback_match_is_not_a_file_the_track_owns() {
+    let (dir, store) = db();
+    let requested = request();
+    store.save_track(&requested).unwrap();
+    add_matching_asset(&dir, &store, "baba-file");
+    let listed = store.list_track_files(&requested.id).unwrap();
+    assert!(listed.iter().any(|file| file.id == "baba-file"));
+    assert!(store
+        .owned_track_file(&requested.id, "baba-file")
+        .unwrap()
+        .is_none());
+    assert!(store
+        .owned_track_file("local:asset-baba-file", "baba-file")
+        .unwrap()
+        .is_some());
+}
+
+#[test]
 fn local_and_not_local_filters_include_cross_provider_matches_in_library_and_collection() {
     let (dir, store) = db();
     let requested = request();

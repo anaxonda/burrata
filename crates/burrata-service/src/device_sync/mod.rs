@@ -2,6 +2,7 @@
 //! version-vector exchange over owner-paired connections, hub relay and
 //! end-to-end sealed connection secrets.
 pub mod connections;
+mod revocation;
 mod routes;
 pub mod seal;
 pub mod session_sign_ins;
@@ -349,6 +350,8 @@ pub struct DeviceSyncService {
     embedded_permissions: Mutex<Option<std::sync::Weak<dyn TokenMinter>>>,
     events: std::sync::OnceLock<Arc<dyn burrata_core::event_sink::EventSink>>,
     key_lock: Mutex<()>,
+    /// Guards the stored list of tokens still to be revoked.
+    revocations: Mutex<()>,
     inner: Mutex<Inner>,
     progress: Mutex<BTreeMap<String, Progress>>,
     /// How long confirming a link waits for its first sync (milliseconds).
@@ -716,6 +719,7 @@ impl DeviceSyncService {
             embedded_permissions: Mutex::new(None),
             events: std::sync::OnceLock::new(),
             key_lock: Mutex::new(()),
+            revocations: Mutex::new(()),
             inner: Mutex::new(Inner::default()),
             progress: Mutex::new(BTreeMap::new()),
             wake: tokio::sync::Notify::new(),
@@ -741,6 +745,7 @@ impl DeviceSyncService {
     /// Let this device vouch new members into the group (headless servers).
     pub fn set_token_minter(&self, minter: Arc<dyn TokenMinter>) {
         let _ = self.minter.set(minter);
+        self.flush_revocations();
     }
 
     /// Use the active embedded listener's token store for permission checks
@@ -750,6 +755,7 @@ impl DeviceSyncService {
             *slot = Some(Arc::downgrade(permissions));
             self.wake.notify_one();
         }
+        self.flush_revocations();
     }
 
     /// Run only for a person at this device (its own UI, or an admin token
@@ -801,17 +807,16 @@ impl DeviceSyncService {
     /// back what was sealed for its keys and forget its link before new keys are pinned.
     /// `token` is the one the device uses now.
     fn retire_identity(&self, id: &str, token: Option<&str>) -> Result<(), CommandError> {
-        if let Some(minter) = self.minter.get() {
-            for key in [format!("link:{id}"), format!("admit:{id}")] {
-                let Some(bound) = self.store.sync_meta(&key).map_err(fail)? else {
-                    continue;
-                };
-                let old = bound.split('|').next().unwrap_or_default();
-                if !old.is_empty() && token != Some(old) {
-                    minter.revoke(old).map_err(fail)?;
-                }
+        for key in [format!("link:{id}"), format!("admit:{id}")] {
+            let Some(bound) = self.store.sync_meta(&key).map_err(fail)? else {
+                continue;
+            };
+            let old = bound.split('|').next().unwrap_or_default();
+            if !old.is_empty() && token != Some(old) {
+                self.queue_revocation(old)?;
             }
         }
+        self.flush_revocations();
         let me = self.device_id()?;
         for (key, _, payload) in self.store.sync_records_of_kind(KIND_SEALED).map_err(fail)? {
             if key.ends_with(&format!("/{id}")) && payload["from"].as_str() == Some(me.as_str()) {
@@ -1387,6 +1392,7 @@ impl DeviceSyncService {
     /// A removal counts only with a certificate signed by this device or by a
     /// trusted device that is not a hub. Returns the number of tokens revoked.
     fn apply_removals(&self) -> usize {
+        self.flush_revocations();
         let mut revoked = 0;
         let (Ok(me), Ok(certs), Ok(trusted)) = (
             self.device_id(),
@@ -1453,7 +1459,7 @@ impl DeviceSyncService {
                     }
                 }
             }
-            let Some(minter) = self.minter.get() else {
+            let Some(minter) = self.revoker() else {
                 continue;
             };
             if let Ok(Some(token)) = self.store.sync_meta(&format!("link:{id}")) {
@@ -2359,6 +2365,23 @@ impl DeviceSyncService {
     }
 
     /// The devices this one dials out to (servers and other devices it paired as a client).
+    /// The `get_server_link_status` answer for devices. A damaged pairing list
+    /// is reported, never shown as nothing paired.
+    fn linked_devices_report(&self) -> Result<Value, CommandError> {
+        let problem = self.pairing_error();
+        let devices = self.linked_devices();
+        match problem {
+            Some(error) if devices.is_empty() => Err(fail(error)),
+            Some(error) => Ok(json!({"devices": devices, "pairingError": error})),
+            None => Ok(json!({"devices": devices})),
+        }
+    }
+
+    /// Why the saved pairing list cannot be read, if it cannot.
+    pub fn pairing_error(&self) -> Option<String> {
+        self.peers.check().err()
+    }
+
     pub fn linked_devices(&self) -> Vec<Value> {
         self.peers
             .list()
@@ -2403,7 +2426,7 @@ impl DeviceSyncService {
                     .filter(|p| !p.is_empty())
                     .ok_or_else(|| CommandError::invalid_argument("peer is required"))?,
             ),
-            _ => Ok(json!({"devices": self.linked_devices()})),
+            _ => self.linked_devices_report(),
         }
     }
 
@@ -2694,15 +2717,24 @@ impl DeviceSyncService {
         }
     }
 
+    /// The link named (by id, else by a name only one link has), or every link.
+    fn links_named(&self, peer: Option<&str>) -> Result<Vec<SyncPeer>, CommandError> {
+        let peers = self.store.sync_peers().map_err(fail)?;
+        Ok(match peer {
+            Some(who) => pick(&peers, who, |p| p.peer_id == who, |p| &p.name)?
+                .into_iter()
+                .collect(),
+            None => peers,
+        })
+    }
+
     /// The links an exchange is running on right now (for the one named, or any when `None`).
     pub fn already_syncing(&self, peer: Option<&str>) -> Vec<Value> {
-        let peers = self.store.sync_peers().unwrap_or_default();
+        // A name two links share is left for `sync_now` to refuse.
+        let peers = self.links_named(peer).unwrap_or_default();
         peers
             .into_iter()
-            .filter(|p| {
-                peer.is_none_or(|w| w == p.peer_id || w.eq_ignore_ascii_case(&p.name))
-                    && self.is_syncing(&p.peer_id)
-            })
+            .filter(|p| self.is_syncing(&p.peer_id))
             .map(|p| {
                 json!({"peerId": p.peer_id, "ok": true, "alreadySyncing": true, "error": null,
                     "note": "Already syncing with this device",
@@ -2781,13 +2813,11 @@ impl DeviceSyncService {
         let probe = (cfg!(debug_assertions)
             && std::env::var("BURRATA_SYNC_FIXTURE_TRACE").as_deref() == Ok("1"))
         .then_some(origin);
-        let peers = self.store.sync_peers().map_err(fail)?;
+        // Resolved before anything is contacted: naming a link can resume it.
+        let peers = self.links_named(peer)?;
+        let named = peer.is_some();
         let mut reports = Vec::new();
         'peers: for p in peers {
-            let named = peer.is_some_and(|w| w == p.peer_id || w.eq_ignore_ascii_case(&p.name));
-            if peer.is_some() && !named {
-                continue;
-            }
             if p.role != "initiator" {
                 if named {
                     reports.push(json!({"peerId": p.peer_id, "ok": false,
@@ -3490,6 +3520,7 @@ impl DeviceSyncService {
             .filter(|p| p.state == "active" && self.is_hub(&p.peer_id))
             .map(|p| p.name.clone())
             .collect();
+        let pairing_error = self.pairing_error();
         let mut peers = Vec::new();
         for p in sync_peers {
             let hub = self.is_hub(&p.peer_id);
@@ -3547,7 +3578,8 @@ impl DeviceSyncService {
                 // When this link last moved changes, and why it is not moving right now.
                 "lastAttemptAt": p.last_sync_at,
                 "deliveryWarning": delivery_warning,
-                "blockedReason": blocked_reason.or(delivery_warning.clone()).or_else(|| blocked.map(|(reason, _)| reason.to_owned())),
+                // A link this device dials cannot run without the pairing list.
+                "blockedReason": pairing_error.clone().filter(|_| p.role == "initiator").or(blocked_reason).or(delivery_warning.clone()).or_else(|| blocked.map(|(reason, _)| reason.to_owned())),
                 "blockedFix": blocked.and_then(|(_, fix)| fix),
                 "clockWarning": clock_warning,
                 "connectionsWarning": null,
@@ -3592,6 +3624,7 @@ impl DeviceSyncService {
         Ok(json!({
             "deviceId": self.device_id()?, "name": self.own_name(), "hub": self.hub,
             "peers": peers,
+            "pairingError": pairing_error,
             "knownDevices": known,
             "pendingApproval": self.device_trust().map(|(_, p)| p).unwrap_or_default().iter()
                 .map(|(id, name, fp, hub)| json!({"deviceId": id, "name": name, "fingerprint": fp, "claimsHub": hub})).collect::<Vec<_>>(),

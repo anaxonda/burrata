@@ -13,6 +13,8 @@ use std::{
 };
 
 const FILE: &str = "sync-peers.json";
+/// Held across processes (desktop and daemon) while the list is rewritten.
+const LOCK_FILE: &str = "sync-peers.lock";
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 struct Entry {
@@ -26,6 +28,20 @@ pub struct StoredPeerDirectory {
     data_dir: PathBuf,
     creds: Arc<dyn CredentialStore>,
     write: Mutex<()>,
+    /// The last list that could be read, shown while the file is damaged.
+    known: Mutex<Vec<Entry>>,
+}
+
+/// Both locks of one read, modify and replace of the list.
+struct Writing<'a> {
+    file: std::fs::File,
+    _thread: std::sync::MutexGuard<'a, ()>,
+}
+
+impl Drop for Writing<'_> {
+    fn drop(&mut self) {
+        let _ = self.file.unlock();
+    }
 }
 
 impl StoredPeerDirectory {
@@ -34,7 +50,43 @@ impl StoredPeerDirectory {
             data_dir: data_dir.to_path_buf(),
             creds,
             write: Mutex::new(()),
+            known: Mutex::new(Vec::new()),
         }
+    }
+
+    /// The list for reading: the last good one if the file cannot be read
+    /// now. Changes still go through `entries`, which refuses then.
+    fn view(&self) -> Vec<Entry> {
+        let read = self.entries();
+        let Ok(mut known) = self.known.lock() else {
+            return read.unwrap_or_default();
+        };
+        if let Ok(entries) = read {
+            *known = entries;
+        }
+        known.clone()
+    }
+
+    fn writing(&self) -> Result<Writing<'_>, String> {
+        let thread = self.write.lock().map_err(|_| "busy".to_string())?;
+        let failed =
+            |e: std::io::Error| format!("Cannot lock the list of paired sync devices: {e}");
+        let file = std::fs::OpenOptions::new()
+            .create(true)
+            .truncate(false)
+            .write(true)
+            .open(self.data_dir.join(LOCK_FILE))
+            .map_err(failed)?;
+        match file.lock() {
+            Ok(()) => {}
+            // No file locks on this platform: it also has only one process.
+            Err(e) if e.kind() == std::io::ErrorKind::Unsupported => {}
+            Err(e) => return Err(failed(e)),
+        }
+        Ok(Writing {
+            file,
+            _thread: thread,
+        })
     }
 
     /// Read from disk each time, so a pairing made by another process shows up.
@@ -69,7 +121,7 @@ impl PeerDirectory for StoredPeerDirectory {
         fingerprint: Option<&str>,
         token: &str,
     ) -> Result<String, String> {
-        let _guard = self.write.lock().map_err(|_| "busy".to_string())?;
+        let _guard = self.writing()?;
         let mut entries = self.entries()?;
         let id = uuid::Uuid::new_v4().simple().to_string();
         let credential = format!("sync-peer:{id}");
@@ -89,7 +141,7 @@ impl PeerDirectory for StoredPeerDirectory {
 
     /// The credential goes only after the entry is gone for good.
     fn remove(&self, id: &str) -> Result<(), String> {
-        let _guard = self.write.lock().map_err(|_| "busy".to_string())?;
+        let _guard = self.writing()?;
         let mut entries = self.entries()?;
         let before = entries.len();
         entries.retain(|e| e.id != id);
@@ -100,7 +152,7 @@ impl PeerDirectory for StoredPeerDirectory {
     }
 
     fn set_address(&self, id: &str, address: &str) -> Result<(), String> {
-        let _guard = self.write.lock().map_err(|_| "busy".to_string())?;
+        let _guard = self.writing()?;
         let mut entries = self.entries()?;
         // Only an existing entry changes: an unlinked device is not brought back.
         let Some(entry) = entries.iter_mut().find(|e| e.id == id) else {
@@ -111,8 +163,7 @@ impl PeerDirectory for StoredPeerDirectory {
     }
 
     fn list(&self) -> Vec<DirPeer> {
-        self.entries()
-            .unwrap_or_default()
+        self.view()
             .iter()
             .map(|e| DirPeer {
                 id: e.id.clone(),
@@ -122,7 +173,7 @@ impl PeerDirectory for StoredPeerDirectory {
     }
 
     fn connection(&self, id: &str) -> Option<Connection> {
-        let entry = self.entries().ok()?.into_iter().find(|e| e.id == id)?;
+        let entry = self.view().into_iter().find(|e| e.id == id)?;
         let token = self.creds.get(&format!("sync-peer:{id}")).ok()??;
         Some(Connection {
             address: entry.address,
@@ -234,6 +285,64 @@ mod tests {
         }
         std::fs::write(&file, &whole).unwrap();
         assert_eq!(peers.list().len(), 2);
+    }
+
+    #[test]
+    fn a_list_damaged_while_running_stays_readable() {
+        let dir = tempfile::tempdir().unwrap();
+        let creds = Arc::new(Creds::default());
+        let peers = StoredPeerDirectory::new(dir.path(), creds);
+        let id = peers.add("A", "https://192.168.1.2:1", None, "a").unwrap();
+        assert_eq!(peers.list().len(), 1);
+        std::fs::write(dir.path().join(FILE), b"[{").unwrap();
+        assert!(peers.check().is_err());
+        assert_eq!(peers.list().len(), 1);
+        assert!(peers.connection(&id).is_some());
+        assert_eq!(std::fs::read(dir.path().join(FILE)).unwrap(), b"[{");
+    }
+
+    /// The desktop and the daemon each hold their own directory on one file.
+    #[test]
+    fn two_directories_on_one_file_lose_no_update() {
+        let dir = tempfile::tempdir().unwrap();
+        let creds = Arc::new(Creds::default());
+        let open = || StoredPeerDirectory::new(dir.path(), creds.clone());
+        let start = std::sync::Barrier::new(2);
+        let kept: Vec<String> = std::thread::scope(|scope| {
+            let writers: Vec<_> = ["a", "b"]
+                .map(|name| {
+                    let (peers, start) = (open(), &start);
+                    scope.spawn(move || {
+                        start.wait();
+                        let mut kept = Vec::new();
+                        for i in 0..20 {
+                            let id = peers
+                                .add(name, "https://192.168.1.2:1", None, name)
+                                .unwrap();
+                            if i % 2 == 0 {
+                                peers.set_address(&id, "https://192.168.1.9:1").unwrap();
+                                kept.push(id);
+                            } else {
+                                peers.remove(&id).unwrap();
+                            }
+                        }
+                        kept
+                    })
+                })
+                .into();
+            writers
+                .into_iter()
+                .flat_map(|writer| writer.join().unwrap())
+                .collect()
+        });
+        let listed = open().list();
+        assert_eq!(listed.len(), kept.len());
+        for id in kept {
+            assert_eq!(
+                open().connection(&id).unwrap().address,
+                "https://192.168.1.9:1"
+            );
+        }
     }
 
     /// A write that fails part way (here: the folder takes no new file) keeps the

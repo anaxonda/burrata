@@ -641,3 +641,80 @@ async fn a_granted_document_is_deleted_only_by_the_record_that_still_names_it() 
     assert!(!document.exists());
     h.daemon.shutdown().await;
 }
+
+/// A track with no file of its own lists a matching one for playback. That file
+/// stays the other recording's: nothing destructive may act on it.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_matched_playback_file_is_never_deleted_through_the_other_track() {
+    let h = Harness::start().await;
+    let wanted = Track {
+        id: "spotify:1234567890123456789012".into(),
+        provider: "spotify".into(),
+        provider_id: "1234567890123456789012".into(),
+        source_url: "https://open.spotify.com/track/1234567890123456789012".into(),
+        title: "Baba".into(),
+        artist: "Fixture Artist".into(),
+        duration_seconds: Some(294.2),
+        ..Track::default()
+    };
+    h.store().save_track(&wanted).unwrap();
+    let path = h.dir.path().join("music/baba.flac");
+    let mut owned = h.asset("Baba", &path, b"matched-audio");
+    owned.duration_seconds = Some(294.2);
+    owned.track.duration_seconds = Some(294.2);
+    h.store().save_asset(&owned).unwrap();
+    let listed = h.store().list_track_files(&wanted.id).unwrap();
+    assert!(listed.iter().any(|file| file.id == "Baba"), "not matched");
+
+    let args = json!({"trackId":wanted.id,"assetId":"Baba"});
+    for tool in ["delete_track_file", "remove_missing_track_file_record"] {
+        assert_eq!(
+            h.dry(tool, args.clone()).await.unwrap_err(),
+            "NOT_FOUND",
+            "{tool}"
+        );
+    }
+    assert!(path.exists());
+    assert!(h
+        .store()
+        .owned_track_file(&owned.recording_id, "Baba")
+        .unwrap()
+        .is_some());
+    h.daemon.shutdown().await;
+}
+
+/// A delete confirmation is for the file its preview showed, and no other.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_delete_confirmation_covers_only_the_previewed_file() {
+    let h = Harness::start().await;
+    let music = h.dir.path().join("music");
+    let (one_path, two_path) = (music.join("one.flac"), music.join("two.flac"));
+    let one = h.asset("one", &one_path, b"one-audio");
+    let two = h.asset("two", &two_path, b"two-audio");
+    let del = |asset: &LocalAsset| json!({"trackId":asset.recording_id,"assetId":asset.id});
+    let token = |dry: Value| dry["planned"]["confirmationToken"].clone();
+
+    let mut other = del(&two);
+    other["confirmationToken"] = token(h.dry("delete_track_file", del(&one)).await.unwrap());
+    assert!(h.full("delete_track_file", other).await.is_err());
+
+    // The record is pointed at another file between preview and execution.
+    let mut relinked = del(&one);
+    relinked["confirmationToken"] = token(h.dry("delete_track_file", del(&one)).await.unwrap());
+    let copy = music.join("copy.flac");
+    std::fs::write(&copy, b"one-audio").unwrap();
+    let mut moved = one.clone();
+    moved.path = copy.to_string_lossy().into_owned();
+    moved.track.local_path = Some(moved.path.clone());
+    h.store().save_asset(&moved).unwrap();
+    assert!(h.full("delete_track_file", relinked).await.is_err());
+
+    // The same path holds another file.
+    let mut replaced = del(&two);
+    replaced["confirmationToken"] = token(h.dry("delete_track_file", del(&two)).await.unwrap());
+    std::fs::write(&two_path, b"something else entirely").unwrap();
+    assert!(h.full("delete_track_file", replaced).await.is_err());
+
+    assert!(one_path.exists() && two_path.exists() && copy.exists());
+    h.daemon.shutdown().await;
+}
