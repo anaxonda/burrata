@@ -154,8 +154,11 @@ export class LiveGridLock {
   private missed = 0;
   private conflicts = 0;
   private owner = "";
+  /** When a beat now in doubt was last confirmed: it keeps running until another one is, or for the usual 15 seconds. */
+  private carried = -Infinity;
 
   reset() {
+    this.carried = -Infinity;
     this.accepted = false;
     this.loop.reset();
     this.lastModel = -Infinity;
@@ -178,7 +181,8 @@ export class LiveGridLock {
       }
       if (est.windowEndSeconds != null && Number.isFinite(est.windowEndSeconds)) now = est.windowEndSeconds * 1000;
     }
-    if (this.last && (now < this.last.at || now - this.last.at >= 15000)) {
+    const since = this.last?.at ?? this.carried;
+    if (Number.isFinite(since) && (now < since || now - since >= 15000)) {
       const owner = this.owner;
       this.reset();
       this.owner = owner;
@@ -193,6 +197,7 @@ export class LiveGridLock {
       this.last = obs;
       this.confirmations = 3;
       this.missed = this.conflicts = 0;
+      this.carried = -Infinity;
       this.accepted = true;
       this.loop.reset();
       return this.loop.feed(est, now);
@@ -205,6 +210,10 @@ export class LiveGridLock {
     // observation so one outlier cannot validate the next offbeat.
     if (obs && (this.last ? agrees(this.last, obs, 0.30) : pair)) {
       this.accepted = true;
+      if (Number.isFinite(this.carried)) {
+        this.loop.reset();
+        this.carried = -Infinity;
+      }
       this.last = obs;
       this.lastModel = -Infinity;
       this.confirmations++;
@@ -215,8 +224,13 @@ export class LiveGridLock {
       this.missed++;
       if (obs) this.conflicts++;
       if (!Number.isFinite(this.lastModel) && (this.conflicts >= 2 || (this.confirmations < 3 && this.missed >= 2))) {
-        this.reset();
-        return null;
+        if (this.confirmations < 2) {
+          this.reset();
+          return null;
+        }
+        this.carried = this.last.at;
+        this.last = null;
+        this.confirmations = this.missed = this.conflicts = 0;
       }
     }
     return this.loop.feed(null, now);

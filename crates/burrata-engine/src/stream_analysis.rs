@@ -1354,7 +1354,8 @@ mod tests {
             let save = |id: &str, path: &Path| {
                 let asset = burrata_core::models::LocalAsset {
                     id: id.into(),
-                    recording_id: track.id.clone(),
+                    // A downloaded catalog song: the file's recording is not the track that plays.
+                    recording_id: "catalog:fixture".into(),
                     path: path.to_string_lossy().into_owned(),
                     hash: burrata_core::file_identity::hash_file(path).unwrap(),
                     source_codec: id.into(),
@@ -1373,7 +1374,7 @@ mod tests {
                 store.save_asset(&asset).unwrap();
             };
             save(id, &path);
-            let grid = |id| registered_grid(&store, id, &track.id, None, &|| true);
+            let grid = |id| registered_grid(&store, id, None, &|| true);
             let found = grid(id).unwrap_or_else(|| panic!("{id} has no grid"));
             assert!((55..=62).contains(&found.beat_count), "{id}: {found:?}");
             assert_eq!(grid(id), Some(found), "the second play reads the cache");
@@ -2231,10 +2232,11 @@ fn ffmpeg_mono(
 
 /// Analyze the registered content without changing library metadata. The
 /// caller owns the worker, visibility lease and playback generation fence.
+/// The playing track can carry another ID than the file's recording (a Spotify
+/// row played from its download), so the asset alone names the audio.
 pub fn registered_grid(
     store: &burrata_store::storage::Store,
     asset_id: &str,
-    recording: &str,
     model_context: Option<usize>,
     active: &dyn Fn() -> bool,
 ) -> Option<BeatGridMeasurement> {
@@ -2242,7 +2244,7 @@ pub fn registered_grid(
     use std::io::BufReader;
     let _slot = crate::beat_detection::song_slot(active)?;
     let asset = store.get_asset_by_id(asset_id).ok()??;
-    if asset.recording_id != recording || asset.track.playback_range.is_some() || !active() {
+    if asset.track.playback_range.is_some() || !active() {
         return None;
     }
     if asset
@@ -2328,7 +2330,7 @@ pub fn registered_grid(
         analyzer_version: ANALYZER_VERSION.into(),
         resource: AnalysisResource::RegisteredAsset {
             asset_id: asset_id.into(),
-            recording_id: recording.into(),
+            recording_id: asset.recording_id.clone(),
             file_hash: asset.hash.clone(),
         },
         duration_seconds: duration,
