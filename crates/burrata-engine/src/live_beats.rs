@@ -78,6 +78,7 @@ impl State {
         now: f64,
         have: f64,
         light: Option<&LiveBpmEstimate>,
+        may_analyse: bool,
     ) -> Option<usize> {
         if self.owner != *owner {
             *self = Self {
@@ -109,7 +110,7 @@ impl State {
             .into_iter()
             .rev()
             .find(|s| *s as f64 <= known)?;
-        if self.running || now < self.due {
+        if !may_analyse || self.running || now < self.due {
             return None;
         }
         self.running = true;
@@ -214,6 +215,20 @@ impl LiveBeats {
         samples: &[f32],
         light: Option<&LiveBpmEstimate>,
     ) -> Option<LiveBpmEstimate> {
+        let may_analyse = crate::stream_ahead::beat_visible(owner.generation)
+            && crate::beat_detection::live_model_fits();
+        self.hear_if(may_analyse, owner, received, samples, light)
+    }
+
+    /// Time goes on without an analysis too, so that a beat not heard again ends.
+    fn hear_if(
+        self: &Arc<Self>,
+        may_analyse: bool,
+        owner: &WindowOwner,
+        received: u64,
+        samples: &[f32],
+        light: Option<&LiveBpmEstimate>,
+    ) -> Option<LiveBpmEstimate> {
         let generation = owner.generation;
         let (rate, channels) = (owner.rate, usize::from(owner.channels));
         let second = f64::from(rate) * channels as f64;
@@ -222,12 +237,13 @@ impl LiveBeats {
         }
         let end = received as f64 / second;
         let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
-        if !crate::stream_ahead::beat_visible(generation)
-            || !crate::beat_detection::live_model_fits()
-        {
-            return state.estimate().filter(|_| state.owner == *owner);
-        }
-        let due = state.hear(owner, end, samples.len() as f64 / second, light);
+        let due = state.hear(
+            owner,
+            end,
+            samples.len() as f64 / second,
+            light,
+            may_analyse,
+        );
         let (song, answer) = (state.song, state.estimate());
         drop(state);
         let Some(seconds) = due else { return answer };
@@ -318,7 +334,7 @@ mod tests {
         let mut asked = Vec::new();
         for t in times {
             let now = f64::from(t);
-            if let Some(seconds) = state.hear(&owner(1), now, now.min(12.), quick) {
+            if let Some(seconds) = state.hear(&owner(1), now, now.min(12.), quick, true) {
                 asked.push((t, seconds));
                 state.finish(state.song, now, answer(now), 0.5);
             }
@@ -339,7 +355,7 @@ mod tests {
         assert!((now.bpm - 120.).abs() < 1e-6);
         assert!((now.last_beat_ago_ms.unwrap() - 100.).abs() < 1e-6);
         // Carried forward to now between two analyses.
-        state.hear(&owner(1), 24.2, 12., None);
+        state.hear(&owner(1), 24.2, 12., None, true);
         assert!((state.estimate().unwrap().last_beat_ago_ms.unwrap() - 300.).abs() < 1e-6);
     }
 
@@ -422,7 +438,7 @@ mod tests {
         let mut heard = Vec::new();
         for t in 23..=40 {
             let now = f64::from(t);
-            let due = state.hear(&owner(1), now, 12., Some(&new));
+            let due = state.hear(&owner(1), now, 12., Some(&new), true);
             assert!(state.estimate().is_some(), "no gap at {t} s");
             if let Some(seconds) = due {
                 heard.push((state.song - song, seconds));
@@ -447,19 +463,19 @@ mod tests {
     #[test]
     fn one_analysis_at_a_time_and_slow_devices_get_a_rest() {
         let mut state = State::default();
-        assert_eq!(state.hear(&owner(1), 12., 12., None), Some(12));
+        assert_eq!(state.hear(&owner(1), 12., 12., None, true), Some(12));
         for t in 13..40 {
-            assert_eq!(state.hear(&owner(1), f64::from(t), 12., None), None);
+            assert_eq!(state.hear(&owner(1), f64::from(t), 12., None, true), None);
         }
         // Three seconds of work: the next one starts nine seconds after its samples.
         state.finish(state.song, 40., pulse(120., 0., Trust::Certain), 3.);
-        assert_eq!(state.hear(&owner(1), 48., 12., None), None);
-        assert_eq!(state.hear(&owner(1), 49., 12., None), Some(12));
+        assert_eq!(state.hear(&owner(1), 48., 12., None, true), None);
+        assert_eq!(state.hear(&owner(1), 49., 12., None, true), Some(12));
         // Six seconds: too slow to keep a pulse going, so its answer is not used either.
         state.finish(state.song, 60., pulse(90., 0., Trust::Certain), 6.);
         assert!((state.estimate().unwrap().bpm - 120.).abs() < 1e-6);
-        assert_eq!(state.hear(&owner(1), 170., 12., None), None);
-        assert_eq!(state.hear(&owner(1), 181., 12., None), Some(12));
+        assert_eq!(state.hear(&owner(1), 170., 12., None, true), None);
+        assert_eq!(state.hear(&owner(1), 181., 12., None, true), Some(12));
     }
 
     #[test]
@@ -472,9 +488,27 @@ mod tests {
             segment: 1,
             ..owner(1)
         };
-        assert_eq!(state.hear(&next, 30., 2., None), None);
+        assert_eq!(state.hear(&next, 30., 2., None, true), None);
         assert!(state.estimate().is_none());
-        assert_eq!(state.hear(&next, 34., 6., None), Some(6));
+        assert_eq!(state.hear(&next, 34., 6., None, true), Some(6));
+    }
+
+    #[test]
+    fn without_memory_a_model_beat_ends_and_the_light_method_takes_over() {
+        let beats = Arc::new(LiveBeats::default());
+        {
+            let mut state = beats.state.lock().unwrap();
+            assert_eq!(state.hear(&owner(1), 12., 12., None, true), Some(12));
+            let song = state.song;
+            state.finish(song, 12., pulse(120., 0., Trust::Certain), 0.5);
+        }
+        for t in 13..=60 {
+            // The music changes its tempo meanwhile.
+            let quick = light(if t < 30 { 120. } else { 95. }, 0.);
+            let answer = beats.hear_if(false, &owner(1), t * 100, &[0.; 1200], Some(&quick));
+            assert_eq!(answer.is_some(), t <= 27, "at {t} s");
+            assert!(!beats.state.lock().unwrap().running);
+        }
     }
 
     #[test]
