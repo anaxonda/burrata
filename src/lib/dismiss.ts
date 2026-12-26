@@ -62,6 +62,11 @@ export function escapeLayer(node: EscapeLayer["node"], close: () => void, active
   };
 }
 
+/** Whether something inside `root` still has to take the next Escape first (for views with an Escape handler of their own). */
+export function escapeLayerInside(root: HTMLElement | null | undefined): boolean {
+  return Boolean(root) && escapeLayers.some(layer => (!layer.active || layer.active()) && root!.contains(layer.node() ?? null));
+}
+
 export function dismissable(node: HTMLElement, options: DismissOptions | (() => void)): { destroy(): void } {
   const opts: DismissOptions = typeof options === "function" ? { onDismiss: options } : options;
   const doc = node.ownerDocument;

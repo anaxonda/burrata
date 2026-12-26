@@ -15,4 +15,19 @@ describe("LanguagePicker",()=>{
       const choices=target.querySelectorAll<HTMLButtonElement>('[role="option"]');expect(choices).toHaveLength(1);expect(choices[0]!.textContent).toContain("Bulgarian");choices[0]!.click();await settle();expect(change).toHaveBeenCalledWith("bg");expect(target.querySelector('[role="listbox"]')).toBeNull();
     } finally {await unmount(app);target.remove();}
   });
+  it("closes with its x, with Escape and with a press outside",async()=>{
+    const target=document.createElement("div");document.body.append(target);const app=mount(LanguagePicker,{target,props:{value:"en",onChange:vi.fn()}});
+    const trigger=target.querySelector<HTMLButtonElement>('[aria-label="Translation language"]')!;
+    const ways=[
+      ()=>target.querySelector<HTMLButtonElement>('[aria-label="Close translation languages"]')!.click(),
+      ()=>target.querySelector("input")!.dispatchEvent(new KeyboardEvent("keydown",{key:"Escape",bubbles:true,cancelable:true})),
+      ()=>document.body.dispatchEvent(new MouseEvent("pointerdown",{bubbles:true})),
+    ];
+    try {
+      for(const close of ways){
+        trigger.click();await settle();expect(target.querySelector('[role="listbox"]')).not.toBeNull();
+        close();await settle();expect(target.querySelector('[role="listbox"]')).toBeNull();
+      }
+    } finally {await unmount(app);target.remove();}
+  });
 });
