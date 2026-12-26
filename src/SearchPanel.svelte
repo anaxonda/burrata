@@ -399,6 +399,7 @@
     searchHistory = addSearchHistoryEntry(searchHistory, { query, kind, mode: searchMode, sourceChoice, customSourceIds: [...customSourceIds], savedAt: Date.now() });
     writeSearchHistory(searchHistory);
   }
+  /** A recent search runs at once, with the filters it had. */
   function restoreSearchHistory(entry: SearchHistoryEntry) {
     searchHistoryOpen = false;
     searchHistoryIndex = -1;
@@ -413,6 +414,8 @@
       else if (entry.sourceChoice === "all") { searchMode = "online"; sourceChoice = "all"; }
       else if (sourceEnabled(entry.sourceChoice) && ONLINE_SOURCE_IDS.includes(entry.sourceChoice)) { searchMode = "online"; sourceChoice = entry.sourceChoice; }
     }
+    if (phone) searchInputElement?.blur();
+    submit();
   }
   function removeHistoryEntry(entry: SearchHistoryEntry) {
     searchHistory = removeSearchHistoryEntry(searchHistory, entry.query);
@@ -443,10 +446,7 @@
     event.preventDefault();
     cancelArtistSuggestions();
     searchInputElement?.blur();
-    if (spotifyLink) onOpenSpotifyLink?.(spotifyLink);
-    else if (bandcampPlaylistLink) onOpenBandcampPlaylist?.(bandcampPlaylistLink);
-    else if (youtubePlaylistLink) onOpenYoutubePlaylist?.(youtubePlaylistLink);
-    else if (text.trim() && selectedSourceIds.length) void runSearch();
+    submit();
   }
   function handleSearchInputKeys(event: KeyboardEvent) {
     if (event.isComposing) return;

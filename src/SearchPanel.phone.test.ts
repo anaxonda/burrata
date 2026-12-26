@@ -105,6 +105,18 @@ describe("SearchPanel on a phone", () => {
     expect(menu?.textContent).toContain("aurora");
     expect(menu?.textContent).toContain("Clear history");
   });
+  it("runs a recent search when it is tapped", async () => {
+    storage.set("burrata.discovery.search-history.v1", JSON.stringify({ version: 1, entries: [{ query: "aurora", mode: "online", sourceChoice: "all", kind: "all", customSourceIds: [], savedAt: Date.now() }] }));
+    const searchSource = vi.fn(async ({ sourceIds }: { sourceIds: string[] }) => ({ sourceId: sourceIds[0], complete: true, results: [] }));
+    const { target } = render({ searchSource });
+    await settle();
+    target.querySelector<HTMLInputElement>("input[type=search], input[type=text]")!.focus();
+    await settle();
+    target.querySelector<HTMLButtonElement>("#search-history-item-0")!.click();
+    await settle();
+    expect(searchSource.mock.lastCall?.[0]).toMatchObject({ query: "aurora" });
+    expect(target.querySelector("#search-history-menu")).toBeNull();
+  });
 });
 
 it("groups providers before previewing and sorts whole sections with undated rows last", async () => {

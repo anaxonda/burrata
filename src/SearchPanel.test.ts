@@ -1408,7 +1408,8 @@ describe("SearchPanel", () => {
     expect(secondInput.value).toBe("Nipsey Hussle");
     expect(sourceChoice(target)).toBe("youtube");
     expect([...target.querySelectorAll<HTMLButtonElement>(".filters button")].find(button => button.textContent === "Artists")?.getAttribute("aria-selected")).toBe("true");
-    expect(searchSource).toHaveBeenCalledTimes(1);
+    expect(searchSource).toHaveBeenCalledTimes(2);
+    expect(searchSource.mock.lastCall?.[0]).toMatchObject({ query: "Nipsey Hussle", sourceIds: ["youtube"] });
     secondInput.value = ""; secondInput.dispatchEvent(new Event("input", { bubbles: true })); await settle();
     expect(target.querySelector<HTMLButtonElement>(".clear-search-history")).not.toBeNull();
     target.querySelector<HTMLButtonElement>(".remove-search-history")!.click(); await settle();
