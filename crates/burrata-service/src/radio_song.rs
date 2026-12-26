@@ -13,6 +13,8 @@ pub use burrata_providers::radio_song::{
 };
 
 const MIGRATION_LOG: &str = "radio_song_migrations.v1";
+/// How often the user asked to take the merges back.
+const UNDO_REQUESTS: &str = "radio_song_migration_undos.v1";
 /// Songs a run could not move, in the store's expiring provider cache: the migration runs after every
 /// launch and must not ask the rate-limited catalogs about the same songs each time.
 const FAILED: &str = "radio-song-migration.failed.v1";
@@ -47,18 +49,27 @@ fn remember_failure(store: &Store, radio: &Track, reason: &str) {
     );
 }
 
-/// How many logged merges were undone so far. An undo while a run waits for a catalog ends that run:
+/// An undo while a run waits for a catalog ends that run, also when it had not merged anything yet:
 /// otherwise it would go on merging right after the user took it back.
-fn undone_merges(store: &Store) -> usize {
+fn undo_requests(store: &Store) -> u64 {
     store
-        .get_json_preference(MIGRATION_LOG)
+        .get_json_preference(UNDO_REQUESTS)
         .ok()
         .flatten()
-        .and_then(|log| {
-            log.as_array()
-                .map(|rows| rows.iter().filter(|row| row["state"] == "undone").count())
-        })
+        .and_then(|count| count.as_u64())
         .unwrap_or(0)
+}
+
+/// Songs whose merge the user took back: no later run moves them again.
+fn taken_back(store: &Store) -> std::collections::HashSet<String> {
+    let log = store.get_json_preference(MIGRATION_LOG).ok().flatten();
+    log.as_ref()
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter(|row| row["state"] == "undone")
+        .filter_map(|row| row["from"].as_str().map(str::to_owned))
+        .collect()
 }
 
 /// Saved radio songs that still lack a confident catalog recording (library and favorites).
@@ -95,11 +106,16 @@ where
     Fut: std::future::Future<Output = Resolution>,
 {
     let (mut migrated, mut would, mut needs_source) = (Vec::new(), Vec::new(), Vec::new());
-    let undone = undone_merges(store);
+    let undos = undo_requests(store);
+    let taken_back = taken_back(store);
     for radio in saved_unresolved(store) {
         let label = format!("{} - {}", radio.artist, radio.title);
         if !store.may_merge_automatically(&radio.id).unwrap_or(false) {
             needs_source.push(json!({"trackId": radio.id, "title": label, "reason": "You edited or merged this song; it stays as it is"}));
+            continue;
+        }
+        if taken_back.contains(&radio.id) {
+            needs_source.push(json!({"trackId": radio.id, "title": label, "reason": "You took this change back; the song stays as it is"}));
             continue;
         }
         if !dry_run {
@@ -121,7 +137,7 @@ where
         };
         // No await until the merge is logged and done.
         let _guard = mutations.lock().await;
-        if undone_merges(store) != undone {
+        if undo_requests(store) != undos {
             break;
         }
         let unchanged = store
@@ -183,6 +199,7 @@ where
 
 /// Reverse every logged merge (newest first). The original radio records were never deleted.
 pub fn undo_migration(store: &Store) -> Result<usize, String> {
+    store.set_json_preference(UNDO_REQUESTS, &json!(undo_requests(store) + 1))?;
     let mut log = store
         .get_json_preference(MIGRATION_LOG)?
         .unwrap_or_else(|| json!([]));
@@ -652,5 +669,29 @@ mod tests {
             store.get_track(&edited.id).unwrap().unwrap().bpm,
             Some(98.0)
         );
+        // The next launch leaves the song that was taken back alone; the other one is still moved.
+        let result = migrate_with(&store, &lock, false, &resolver).await;
+        assert_eq!(lookups.load(std::sync::atomic::Ordering::SeqCst), 3);
+        assert_eq!(result["migrated"].as_array().unwrap().len(), 1);
+        let left = saved_unresolved(&store);
+        assert_eq!(left.len(), 2);
+        assert!(left.iter().any(|track| track.id == edited.id));
+    }
+
+    #[tokio::test]
+    async fn an_undo_before_the_first_merge_ends_the_run_too() {
+        let song = saved_radio("Thick As Thieves", "Natalie Merchant");
+        let (_dir, store) = store_with(&[&song]);
+        let found = recording("r1", &song.title, &song.artist, "Ophelia", 250.0);
+        store.cache_track(&found).unwrap();
+        let lock = tokio::sync::Mutex::new(());
+        let result = migrate_with(&store, &lock, false, |track: Track| {
+            assert_eq!(undo_migration(&store).unwrap(), 0);
+            let linked = link_back(&track, found.clone());
+            async move { Resolution::Resolved(Box::new(linked)) }
+        })
+        .await;
+        assert!(result["migrated"].as_array().unwrap().is_empty());
+        assert_eq!(saved_unresolved(&store).len(), 1);
     }
 }

@@ -3685,8 +3685,18 @@ fn write_record(
 /// Follow a replaced track to where it ended up. True when that is another
 /// track saved here, or one the user really deleted. False for a cycle and for
 /// anything this device does not know (yet): the old copy then has to stay.
+/// So does one with details entered here: the replacement does not carry them.
 fn replacement_settled(conn: &Connection, id: &str, target: &str) -> Result<bool> {
     const MAX_STEPS: usize = 64;
+    let edited_here: Option<bool> = conn
+        .prepare_cached("SELECT manual_metadata<>'{}' FROM recordings WHERE id=?1")
+        .map_err(err)?
+        .query_row([id], |r| r.get(0))
+        .optional()
+        .map_err(err)?;
+    if edited_here == Some(true) {
+        return Ok(false);
+    }
     let mut seen = HashSet::from([id.to_owned()]);
     let mut current = target.to_owned();
     while seen.len() <= MAX_STEPS && seen.insert(current.clone()) {
@@ -6699,6 +6709,52 @@ mod tests {
             )
             .unwrap();
         assert_eq!(b.sync_collect().unwrap(), 1);
+    }
+
+    #[test]
+    fn corrections_from_another_device_stop_an_automatic_merge_and_survive_a_replacement() {
+        let edit = |s: &Store, id: &str| {
+            s.lock_connection()
+                .unwrap()
+                .execute(
+                    "UPDATE recordings SET manual_metadata='{\"bpm\":98}' WHERE id=?1",
+                    [id],
+                )
+                .unwrap();
+        };
+        let bpm = |s: &Store, id: &str| s.get_track(id).unwrap().unwrap().bpm;
+        let saved = |s: &Store, id: &str| s.recording_is_in_library(id).unwrap();
+        let [x, y] = ["x", "y"].map(track);
+
+        // Corrected on A, then synced: B holds the correction and may not merge the song by itself.
+        let (_da, a) = open();
+        let (_db, b) = open();
+        a.save_library_tracks(&[x.clone(), y.clone()]).unwrap();
+        assert!(a.may_merge_automatically(&x.id).unwrap());
+        edit(&a, &x.id);
+        settle(&a, &b);
+        assert_eq!(bpm(&b, &x.id), Some(98.0));
+        assert!(b.may_merge_automatically(&y.id).unwrap());
+        assert!(!b.may_merge_automatically(&x.id).unwrap());
+        assert!(b.merge_recording_automatically(&y.id, &x.id).is_err());
+        settle(&a, &b);
+        for s in [&a, &b] {
+            assert!(saved(s, &x.id));
+            assert_eq!(bpm(s, &x.id), Some(98.0));
+        }
+
+        // Corrected on A before it heard of B's automatic merge: A keeps its copy.
+        let (_da, a) = open();
+        let (_db, b) = open();
+        a.save_library_tracks(&[x.clone(), y.clone()]).unwrap();
+        settle(&a, &b);
+        b.merge_recording_automatically(&y.id, &x.id).unwrap();
+        edit(&a, &x.id);
+        settle(&a, &b);
+        settle(&a, &b);
+        assert!(saved(&a, &x.id));
+        assert_eq!(bpm(&a, &x.id), Some(98.0));
+        assert_idle(&[&a, &b]);
     }
 
     #[test]

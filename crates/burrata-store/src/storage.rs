@@ -7724,7 +7724,7 @@ impl Store {
     }
 
     /// Whether an automatic merge may move this listing: it is alone in its own recording and carries no
-    /// details the user entered. A merge keeps the survivor's details, so those corrections would vanish,
+    /// details the user entered, here or on a synced device (those arrive inside the listing). A merge keeps the survivor's details, so those corrections would vanish,
     /// and undo restores only the one listing.
     pub fn may_merge_automatically(&self, listing: &str) -> Result<bool> {
         let conn = self.lock_connection()?;
@@ -7735,6 +7735,7 @@ impl Store {
         conn.query_row(
             "SELECT l.recording_id=l.id AND r.manual_metadata='{}'
                 AND (SELECT COUNT(*) FROM catalog_listings o WHERE o.recording_id=r.id)=1
+                AND NOT EXISTS(SELECT 1 FROM json_each(COALESCE(json_extract(l.metadata,'$.provenance.manualFields'),'{}')) WHERE value=1)
              FROM catalog_listings l JOIN recordings r ON r.id=l.recording_id WHERE l.id=?1",
             [listing],
             |r| r.get(0),

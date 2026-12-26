@@ -5698,7 +5698,7 @@ impl PlaybackService {
         if let Some(entry) = command.get("expectedEntryId").and_then(Value::as_str) {
             let state = self.inner.state.lock().unwrap();
             let index = match action {
-                "next" => Some(state.index),
+                "next" | "resume" => Some(state.index),
                 "remove_many" => command["indices"][0].as_u64().map(|i| i as usize),
                 _ => None,
             };
@@ -5706,6 +5706,13 @@ impl PlaybackService {
                 if state.entries.get(index).map(String::as_str) != Some(entry) {
                     return Err("Queue item changed before moderation".into());
                 }
+            }
+        }
+        // A start nobody pressed is for the silence it was decided on: a stop, a pause or another
+        // start in between wins.
+        if let Some(expected) = command.get("expectedStatus").and_then(Value::as_str) {
+            if self.inner.state.lock().unwrap().status != expected {
+                return Err("Playback changed before this command".into());
             }
         }
         // Compare while holding commands lock, so a stale cancel cannot stop a

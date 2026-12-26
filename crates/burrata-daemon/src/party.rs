@@ -1922,7 +1922,7 @@ impl Party {
         }
         drop(adding);
         if settings.auto_start {
-            if let Some(command) = start_after_add(&before, index, &status) {
+            if let Some(command) = start_after_add(&before, index, &status, entry) {
                 let _ = playback.execute(command).await;
             }
         }
@@ -2275,12 +2275,20 @@ fn compact_track(track: &Value) -> Value {
 
 /// What starts the music after a guest's addition, given the queue before it. Only silence nobody chose
 /// ends this way: a host who paused or stopped keeps it quiet. `ended` is a queue that played to its end;
-/// its last song is still the current one, so the added song is the next.
-fn start_after_add(before: &[String], index: usize, status: &str) -> Option<Value> {
-    if before.is_empty() {
-        return Some(json!({"action": "resume"}));
-    }
-    (status == "ended").then(|| json!({"action": "next", "expectedEntryId": before.get(index)}))
+/// its last song is still the current one, so the added song is the next. The engine compares the current
+/// item and the status again when it runs the command, so a host's command in between wins.
+fn start_after_add(before: &[String], index: usize, status: &str, added: &str) -> Option<Value> {
+    let (action, current) = if before.is_empty() {
+        if !["idle", "ended", "failed"].contains(&status) {
+            return None;
+        }
+        ("resume", added)
+    } else if status == "ended" {
+        ("next", before.get(index)?.as_str())
+    } else {
+        return None;
+    };
+    Some(json!({"action": action, "expectedEntryId": current, "expectedStatus": status}))
 }
 
 #[cfg(test)]
@@ -2500,12 +2508,12 @@ mod tests {
     fn an_added_song_starts_after_the_queue_has_ended_but_not_after_a_stop_or_pause() {
         let queue = ["a".to_owned(), "b".to_owned()];
         assert_eq!(
-            start_after_add(&[], 0, "idle"),
-            Some(json!({"action": "resume"}))
+            start_after_add(&[], 0, "idle", "new"),
+            Some(json!({"action": "resume", "expectedEntryId": "new", "expectedStatus": "idle"}))
         );
         assert_eq!(
-            start_after_add(&queue, 1, "ended"),
-            Some(json!({"action": "next", "expectedEntryId": "b"}))
+            start_after_add(&queue, 1, "ended", "new"),
+            Some(json!({"action": "next", "expectedEntryId": "b", "expectedStatus": "ended"}))
         );
         for status in [
             "idle",
@@ -2515,8 +2523,32 @@ mod tests {
             "resolving",
             "failed",
         ] {
-            assert_eq!(start_after_add(&queue, 1, status), None, "{status}");
+            assert_eq!(start_after_add(&queue, 1, status, "new"), None, "{status}");
         }
+        // A radio station has no queue: a paused one stays paused.
+        assert_eq!(start_after_add(&[], 0, "paused", "new"), None);
+    }
+
+    #[tokio::test]
+    async fn an_automatic_start_gives_way_to_a_host_command_in_between() {
+        let dir = tempfile::tempdir().unwrap();
+        let host = test_host(dir.path()).await;
+        let playback = engine(&host.service.ctx).unwrap();
+        playback
+            .queue_tracks(vec![test_track(); 2], "append", "userQueued")
+            .await
+            .unwrap();
+        let before = playback.queue_position();
+        assert_eq!((before.1, before.2.as_str()), (0, "idle"));
+        // The queue had ended when the guest added a song; the host has pressed Stop since.
+        let start = start_after_add(&before.0[..1], 0, "ended", &before.0[1]).unwrap();
+        let refused = playback.execute(start).await.unwrap_err();
+        assert_eq!(refused, "Playback changed before this command");
+        // The host has moved on to another item.
+        let start = start_after_add(&[], 0, "idle", &before.0[1]).unwrap();
+        assert!(playback.execute(start).await.is_err());
+        assert_eq!(playback.queue_position(), before);
+        host.shutdown().await;
     }
 
     #[tokio::test]

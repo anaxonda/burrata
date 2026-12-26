@@ -221,8 +221,8 @@ pub(crate) async fn resolve_with_discovery(
             Err(reason) => last = reason,
         }
     }
-    // "No match" is only an answer once every catalog was asked.
-    if unreachable && last == NO_MATCH {
+    // "No match" and "several" are only answers once every catalog was asked.
+    if unreachable && (last == NO_MATCH || last == SEVERAL_MATCHES) {
         last = "The catalog could not be reached".into();
     }
     Resolution::Unresolved(last)
