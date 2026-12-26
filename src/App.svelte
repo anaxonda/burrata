@@ -509,7 +509,7 @@ import { ObservedWaveformCache, prepareObservedWaveformBinding, type PreparedObs
   import { activeWebAudio, webBeatKey, watchWebBeats, type BeatReply } from "./lib/web-playback";
   import { setAndroidDisplay } from "./lib/android-bridge";
   import { androidOutputRoute, ensureAndroidMic } from "./lib/android-output";
-  import { estimateClickDelay, playClickTrack, TAPS_WANTED, type MeasureMethod } from "./lib/tap-delay";
+  import { CLICK_ACCENTS, estimateClickDelay, playClickTrack, TAPS_WANTED, type MeasureMethod } from "./lib/tap-delay";
   import TapDelayOverlay from "./TapDelayOverlay.svelte";
   import OutputDelayControl from "./OutputDelayControl.svelte";
   import { loadNpAppearance, artworkBackgroundKey, artworkStyleKey, spinSpeedKey, parseSpinSpeed, backgroundMovementKey, parseBackgroundMovement, sideBySideKey, parseSideBySide, sideBySideActive, type BackgroundMovement, spinRpm, spinSecondsWith, spinMultiplierKey, parseSpinMultiplier, trackTempo, type SpinSpeed, beatEffectKey, parseBeatStrength, type BeatStrength, beatLatencyKey, parseBeatLatency, BEAT_LATENCY_LIMIT_MS, parseGridPlacement, parseGridVertical, gridVerticalKey, type GridPlacement, type GridVertical } from "./lib/np-appearance";
@@ -1581,9 +1581,9 @@ import { radioMarking } from "./lib/radio-marking.svelte";
     const raw = npBeatGrid.origin ? parseBeatGrid(npBeatGrid.raw?.provenance)?.bpm : npLocked?.estimate.bpm;
     return shown && raw && Math.abs(shown / raw - 1) > 0.2 ? shown : null;
   });
-  type TapSession = { mode: "beat" | "clicks"; count: number; waiting: boolean; error: string; /** The song to tap to after the clicks, if any. */ song: string | null; twoSteps: boolean };
+  type TapSession = { mode: "beat" | "clicks"; count: number; waiting: boolean; error: string; /** The song being tapped to (null: clicks). */ song: string | null };
   let tapSession = $state<TapSession | null>(null);
-  let tapTimes: number[] = [], tapStopClicks: (() => void) | null = null, tapResume = false, tapFirstAt = 0, tapDeviceKey = "", tapRun = 0, tapDelayNote = "";
+  let tapTimes: number[] = [], tapStopClicks: (() => void) | null = null, tapResume = false, tapFirstAt = 0, tapDeviceKey = "", tapRun = 0;
   let tapUndo = $state.raw<(() => Promise<void>) | null>(null);
   function tapNow() { return tapSession?.mode === "beat" ? tapClock.at(performance.now()) * 1000 : performance.now(); }
   /** No tap counts before the song can be heard and there is something to fix. */
@@ -1601,20 +1601,10 @@ import { radioMarking } from "./lib/radio-marking.svelte";
     const session = tapSession;
     if (!session) return;
     if (session.mode === "beat") { await finishSongTaps(session); return; }
-    const result = estimateClickDelay(tapTimes, tapFirstAt);
+    const result = estimateClickDelay(tapTimes, tapFirstAt, outputDelay?.kind === "local" ? recordDeviceDelayMs(outputDelay) : null);
     if (!result.ok) { endTap(); tapFailed(result.message); return; }
     const pending = { deviceKey: tapDeviceKey, delayMs: result.delayMs, spreadMs: result.spreadMs, method: "tap-clicks" as const };
-    if (!session.song) { endTap(); outputDelayPending = pending; return; }
-    const run = tapRun;
-    tapStopClicks = null; tapTimes = [];
-    tapSession = { ...session, mode: "beat", count: 0, waiting: true, error: "" };
-    outputDelayPending = pending;
-    await acceptOutputDelay();
-    if (run !== tapRun) return;
-    if (outputDelayError) { const message = outputDelayError; endTap(); tapFailed(message); return; }
-    tapDelayNote = `Delay ${formatSeconds(result.delayMs)}. `;
-    if (tapResume) { tapResume = false; await nativeCommand({ action: "resume" }); }
-    if (run === tapRun && tapSession) tapSession = { ...tapSession, waiting: false };
+    endTap(); outputDelayPending = pending;
   }
   async function finishSongTaps(session: TapSession) {
     const beats = tapBeats(), key = session.song;
@@ -1626,11 +1616,12 @@ import { radioMarking } from "./lib/radio-marking.svelte";
       tapSession = { ...session, count: 0, error: !fit.ok ? fit.message : decision?.message ?? "No beat found for this song" };
       return;
     }
-    const note = tapDelayNote, track = beatAudioTrack;
+    const track = beatAudioTrack;
+    const delayKnown = delayConfirmed(outputDelay) || outputDelay?.systemDelayMs != null || outputDelay?.kind === "local";
     endTap();
     // The sheet is modal: close it, so the message's Undo can be reached and the beat views are seen.
     showTimingMenu = false;
-    if (decision.kind === "fits") { setNotice(note + decision.message); return; }
+    if (decision.kind === "fits") { setNotice(decision.message); return; }
     const correction = fit.correction;
     if (beats.live) {
       const fix = liveFix({ bpm: npLocked!.estimate.bpm, atMs: npLocked!.atMs }, correction)!;
@@ -1638,11 +1629,11 @@ import { radioMarking } from "./lib/radio-marking.svelte";
       liveBeatFix = { key, fix }; applyLiveBeatFix();
       tapUndo = async () => { liveBeatFix = previous; applyLiveBeatFix(); };
     } else {
-      const previous = beatFix?.key === key ? beatFix.correction : null, sessionOnly = beatSessionOnly();
+      const previous = beatFix?.key === key ? beatFix.correction : null, sessionOnly = beatSessionOnly() || !delayKnown;
       if (!(await storeBeatCorrection(track, key, correction, sessionOnly))) return;
       tapUndo = async () => { await storeBeatCorrection(track, key, previous, sessionOnly); };
     }
-    setNotice(note + decision.message, "transient", "beatCorrection");
+    setNotice(decision.message, "transient", "beatCorrection");
   }
   /** Save (null: remove) a track's correction, or only hold it for this session. False when it could not be saved. */
   async function storeBeatCorrection(track: Track | null, key: string, correction: BeatCorrection | null, sessionOnly: boolean) {
@@ -1679,18 +1670,17 @@ import { radioMarking } from "./lib/radio-marking.svelte";
     if (tapBeatNote) return;
     // Inside the click, so the browser lets the clicks sound later.
     void webAudioContext()?.resume().catch(() => {});
-    outputDelayError = ""; outputDelayPending = null; tapDelayNote = "";
+    outputDelayError = ""; outputDelayPending = null;
     const song = beatSongKey;
     if (!(await refreshOutputDelay(true)) || song !== beatSongKey) return;
-    if (delayConfirmed(outputDelay)) {
-      tapRun++; tapTimes = []; tapResume = false;
-      tapSession = { mode: "beat", count: 0, waiting: false, error: "", song, twoSteps: false };
-    } else await startTapClicks(song);
+    // Always along with the playing song. Without a known delay the correction may contain some of it, so it is not saved then.
+    tapRun++; tapTimes = []; tapResume = false;
+    tapSession = { mode: "beat", count: 0, waiting: false, error: "", song };
   }
-  async function startTapClicks(song: string | null = null) {
+  async function startTapClicks() {
     const ctx = webAudioContext();
     if (!ctx) { outputDelayError = "This browser cannot play the clicks — use the slider"; return; }
-    outputDelayError = ""; outputDelayPending = null; tapDelayNote = ""; tapTimes = []; tapDeviceKey = outputDelay?.deviceKey ?? "";
+    outputDelayError = ""; outputDelayPending = null; tapTimes = []; tapDeviceKey = outputDelay?.deviceKey ?? "";
     const run = ++tapRun;
     tapResume = !paused;
     if (tapResume) await nativeCommand({ action: "pause" });
@@ -1700,7 +1690,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
     // The saved delay may be wrong or missing, so nothing here depends on it.
     tapFirstAt = clicks.startMs;
     tapStopClicks = clicks.stop;
-    tapSession = { mode: "clicks", count: 0, waiting: true, error: "", song, twoSteps: song !== null };
+    tapSession = { mode: "clicks", count: 0, waiting: true, error: "", song: null };
     setTimeout(() => { if (run === tapRun && tapSession?.mode === "clicks") tapSession = { ...tapSession, waiting: false }; }, Math.max(0, clicks.startMs - 400 - performance.now()));
     void clicks.done.then(() => setTimeout(() => { if (run === tapRun && tapSession?.mode === "clicks") void finishTap(); }, 3300));
   }
@@ -14130,7 +14120,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
   {#if showPortableHistory}<PortableHistory {call} includeYtdlpSearchDefault={includeYtdlpSearchDefault} onClose={()=>showPortableHistory=false} />{/if}
     {/key}
   </main>
-  {#if tapSession}{@const song = tapSession.mode === "beat"}<TapDelayOverlay title={tapSession.twoSteps ? song ? "Step 2 of 2: the song" : "Step 1 of 2: clicks" : song ? "Tap to the beat" : "Tap along with the clicks you hear"} hint={song ? "Tap, or press Space, on every beat of the song." : tapSession.twoSteps ? "Tap, or press Space, with every click." : "Music is paused. Tap, click or press Space with every click you hear from the speaker."} count={tapSession.count} wanted={song ? TAPS_WANTED : 16} waiting={tapSession.waiting || song && tapSongWaiting} error={tapSession.error} onTap={onTapPressed} onCancel={() => endTap()} />{/if}
+  {#if tapSession}{@const song = tapSession.mode === "beat"}<TapDelayOverlay title={song ? "Tap to the beat" : "Tap to clicks"} hint={song ? "Tap, or press Space, on every beat of the song." : "Music is paused. Count ONE, two, three, four with the clicks and tap, or press Space, only on the high ONE."} count={tapSession.count} wanted={song ? TAPS_WANTED : CLICK_ACCENTS} waiting={tapSession.waiting || song && tapSongWaiting} error={tapSession.error} onTap={onTapPressed} onCancel={() => endTap()} />{/if}
   {#if kioskOpen && (capabilities().tauri || (capabilities().web && !capabilities().guest))}
     <PartyLayer onclose={closeKiosk} onJump={partyJump} {paused} standalone={!playingTrack} onOpenDisplay={playingTrack ? rect => openDisplayMenu(rect) : undefined} onOpenSettings={() => { closeKiosk(); openShareSettings(); }} />
   {/if}

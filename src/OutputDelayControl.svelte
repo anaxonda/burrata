@@ -34,7 +34,7 @@
       <button type="button" disabled={busy || Boolean(measureNote)} onclick={() => onMeasure?.("signal")}>{busy ? "Listening…" : "Measure exactly"}</button>
       <button type="button" disabled={busy || Boolean(measureNote)} onclick={() => onMeasure?.("music")}>Measure with the music</button>
       {#if onTapBeat !== null}<button type="button" disabled={busy || Boolean(tapBeatNote)} title={tapBeatNote || "Tap along with the song to set the beat; no microphone needed"} onclick={() => onTapBeat?.()}>Tap to the beat</button>{/if}
-      <button type="button" disabled={busy} title="Plays a few clicks through the speaker; tap along. No microphone needed" onclick={() => onTapClicks?.()}>Tap to clicks</button>
+      <button type="button" disabled={busy} title="Plays steady clicks through the speaker; tap on every high one. No microphone needed" onclick={() => onTapClicks?.()}>Tap to clicks</button>
       <button type="button" disabled={!canReset || busy} onclick={() => onReset?.()}>Reset</button>
     </div>
   {/if}
