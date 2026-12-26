@@ -65,6 +65,22 @@
 .app-shell.phone .phone-tab-badge { position: absolute; top: 8px; left: calc(50% + 8px); width: 8px; height: 8px; border-radius: 50%; background: var(--accent); }
 .app-shell.phone.phone-np > .phone-tabs { display: none; }
 
+/* Small phones: the tab bar slides out while the page scrolls down (lib/scroll-away) and the mini player takes its place.
+   Only the 56px of the bar move; the safe-area strip below stays covered. Nothing in the list moves. */
+.app-shell.phone { --tabs-shift: 0px; }
+.app-shell.phone.tabs-away:not(.phone-np) { --tabs-shift: 56px; }
+.app-shell.phone.phone-small:not(.phone-np) > :is(.phone-tabs, footer.player) { translate: 0 var(--tabs-shift); transition: translate .2s ease-out; }
+.app-shell.phone.phone-small .phone-tab > * { transition: opacity .2s; }
+.app-shell.phone.tabs-away .phone-tab > * { opacity: 0; }
+/* Where the list scrolls by itself it gets the room at once, and gives it back when the bar has arrived. */
+html:not(.page-scroll) .app-shell.phone.phone-small > main { transition: margin-bottom 0s .2s; }
+html:not(.page-scroll) .app-shell.phone.tabs-away:not(.phone-np) > main { margin-bottom: -56px; transition: none; }
+.app-shell.phone.tabs-away :is(.notification-stack:not(.fullscreen), .phone-notice) { translate: 0 var(--tabs-shift); }
+html.page-scroll .app-shell.phone.tabs-away > main :is(.playlist-selection-actions, .selection-host:has(> .compact), .phone-selection-bar, .remote-import-footer) { translate: 0 var(--tabs-shift); }
+@media (prefers-reduced-motion: reduce) {
+  .app-shell.phone.phone-small > :is(.phone-tabs, footer.player), .app-shell.phone.phone-small .phone-tab > *, html:not(.page-scroll) .app-shell.phone.phone-small > main { transition: none; }
+}
+
 /* ---- Sidebar becomes the "More" sheet ----------------------------------------------- */
 .app-shell.phone > .library-sidebar.library-sidebar {
   position: absolute; width: 0; height: 0; min-width: 0; padding: 0; margin: 0; border: 0; overflow: visible; box-shadow: none; background: transparent;

@@ -1,0 +1,63 @@
+/**
+ * When the phone's bottom tab bar slides away and when it comes back. Pure: the caller feeds it scroll positions.
+ * It goes after a clear movement down and returns on the first small movement up.
+ */
+export interface ScrollAway {
+  away: boolean;
+  /** Where the current direction started: the highest point while shown, the lowest while away. */
+  anchor: number;
+  top: number;
+  max: number;
+}
+
+const TOP_ZONE = 8;
+const HIDE_AFTER = 24;
+const SHOW_AFTER = 5;
+/** Leaving gives the page this much more room; a page or a rest shorter than this keeps the bar. */
+export const TAB_BAR_ROOM = 56;
+
+export const scrollAwayStart = (): ScrollAway => ({ away: false, anchor: 0, top: 0, max: 0 });
+
+/** `top` may lie outside 0..max while Safari rubber-bands: the overshoot is not a movement. */
+export function scrollAway(state: ScrollAway, rawTop: number, rawMax: number, viewport: number): ScrollAway {
+  const max = Math.max(0, rawMax);
+  const top = Math.min(max, Math.max(0, rawTop));
+  if (top <= TOP_ZONE) return { away: false, anchor: top, top, max };
+  // The page changed its length (more rows, the bar's own room, a browser toolbar), or a script jumped: not a swipe.
+  if (Math.abs(max - state.max) > 1 || Math.abs(top - state.top) > viewport) return { ...state, anchor: top, top, max };
+  if (state.away) {
+    const anchor = Math.max(state.anchor, top);
+    return anchor - top >= SHOW_AFTER ? { away: false, anchor: top, top, max } : { away: true, anchor, top, max };
+  }
+  const anchor = Math.min(state.anchor, top);
+  const room = max >= TAB_BAR_ROOM * 2 && max - top > TAB_BAR_ROOM;
+  return room && top - anchor >= HIDE_AFTER ? { away: true, anchor: top, top, max } : { away: false, anchor, top, max };
+}
+
+/** Follow every scroll of `main` (or of the document, where the page itself scrolls). Returns the stop function. */
+export function watchScrollAway(main: HTMLElement, page: { on: () => boolean; top: () => number }, onChange: (away: boolean) => void) {
+  let state = scrollAwayStart();
+  let scroller: EventTarget | null = null;
+  const onScroll = (event: Event) => {
+    const target = event.target;
+    let top: number, max: number, viewport: number;
+    if (page.on()) {
+      if (target !== document) return;
+      const root = document.documentElement;
+      top = page.top(); viewport = window.innerHeight; max = root.scrollHeight - viewport;
+    } else {
+      // Only the page's own list, never a chip row or a small box inside it.
+      if (!(target instanceof HTMLElement) || !main.contains(target) || target.clientHeight < main.clientHeight / 2) return;
+      top = target.scrollTop; viewport = target.clientHeight; max = target.scrollHeight - viewport;
+    }
+    if (target !== scroller) { scroller = target; state = { ...state, anchor: top, top, max }; }
+    const next = scrollAway(state, top, max, viewport);
+    if (next.away !== state.away) onChange(next.away);
+    state = next;
+  };
+  document.addEventListener("scroll", onScroll, { capture: true, passive: true });
+  return {
+    show() { if (state.away) onChange(false); state = { ...state, away: false, anchor: state.top }; },
+    stop() { document.removeEventListener("scroll", onScroll, { capture: true }); },
+  };
+}

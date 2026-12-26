@@ -28,6 +28,14 @@ describe("PhoneTabs", () => {
     expect(target.querySelector('[aria-current="page"]')?.getAttribute("aria-label")).toBe("Library");
   });
 
+  it("reports focus coming in, so that a bar that slid away returns", async () => {
+    const onFocusIn = vi.fn();
+    const target = render({ active: "library", onSelect: vi.fn(), onFocusIn });
+    await tick();
+    target.querySelector<HTMLButtonElement>('[aria-label="Search"]')!.focus();
+    expect(onFocusIn).toHaveBeenCalled();
+  });
+
   it("marks the sheet tab current and shows the update badge", async () => {
     const target = render({ active: "settings", badge: true, onSelect: vi.fn() });
     await tick();
