@@ -1412,7 +1412,7 @@ mod tests {
             .lock_connection()
             .unwrap()
             .execute(
-                "UPDATE playback_history SET track_json='{' WHERE session_id='damaged'",
+                "UPDATE playback_history SET track_json='null' WHERE session_id='damaged'",
                 [],
             )
             .unwrap();
