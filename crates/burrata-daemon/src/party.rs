@@ -397,7 +397,7 @@ pub struct PartySettings {
     pub rate_limit_seconds: u32,
     /// Refuse tracks the provider flags (or labels) explicit; best effort.
     pub explicit_filter: bool,
-    /// Start playback when the first guest adds to an idle, empty queue.
+    /// Start playback when a guest adds to an empty queue, or to one that has played to its end.
     pub auto_start: bool,
     /// What of the host's library guests reach. Nothing by default: guests search online
     /// only, and the server refuses library reads from them.
@@ -1878,7 +1878,6 @@ impl Party {
             }
         }
         let adding = Adding(self);
-        let was_idle = before.is_empty() || status == "idle";
         let receipt = frontend
             .queue_tracks(
                 vec![track_id.clone()],
@@ -1922,8 +1921,10 @@ impl Party {
             }
         }
         drop(adding);
-        if settings.auto_start && was_idle && before.is_empty() {
-            let _ = playback.execute(json!({"action": "resume"})).await;
+        if settings.auto_start {
+            if let Some(command) = start_after_add(&before, index, &status) {
+                let _ = playback.execute(command).await;
+            }
         }
         let title = if settings.library_access.saved_library {
             json!(track.title)
@@ -2272,6 +2273,16 @@ fn compact_track(track: &Value) -> Value {
     Value::Object(out)
 }
 
+/// What starts the music after a guest's addition, given the queue before it. Only silence nobody chose
+/// ends this way: a host who paused or stopped keeps it quiet. `ended` is a queue that played to its end;
+/// its last song is still the current one, so the added song is the next.
+fn start_after_add(before: &[String], index: usize, status: &str) -> Option<Value> {
+    if before.is_empty() {
+        return Some(json!({"action": "resume"}));
+    }
+    (status == "ended").then(|| json!({"action": "next", "expectedEntryId": before.get(index)}))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2483,6 +2494,29 @@ mod tests {
             .unwrap_err();
         assert_eq!(host_call.code, ErrorCode::TokenScopeDenied);
         host.shutdown().await;
+    }
+
+    #[test]
+    fn an_added_song_starts_after_the_queue_has_ended_but_not_after_a_stop_or_pause() {
+        let queue = ["a".to_owned(), "b".to_owned()];
+        assert_eq!(
+            start_after_add(&[], 0, "idle"),
+            Some(json!({"action": "resume"}))
+        );
+        assert_eq!(
+            start_after_add(&queue, 1, "ended"),
+            Some(json!({"action": "next", "expectedEntryId": "b"}))
+        );
+        for status in [
+            "idle",
+            "paused",
+            "playing",
+            "buffering",
+            "resolving",
+            "failed",
+        ] {
+            assert_eq!(start_after_add(&queue, 1, status), None, "{status}");
+        }
     }
 
     #[tokio::test]
