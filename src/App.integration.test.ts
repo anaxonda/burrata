@@ -15088,6 +15088,39 @@ describe("narrow phone navigation", () => {
     await settle();
     expect(document.querySelector(".phone-library-home")).not.toBeNull();
   });
+  it("pages no tracks while the Library home covers the list", async () => {
+    const observed = new Map<Element, () => void>();
+    vi.stubGlobal("IntersectionObserver", class {
+      private nodes: Element[] = [];
+      constructor(private callback: IntersectionObserverCallback) {}
+      observe(node: Element) { this.nodes.push(node); observed.set(node, () => this.callback([{ isIntersecting: true, target: node } as unknown as IntersectionObserverEntry], this as unknown as IntersectionObserver)); }
+      unobserve(node: Element) { observed.delete(node); }
+      disconnect() { for (const node of this.nodes) observed.delete(node); this.nodes = []; }
+    });
+    const originalCall = mocks.call.getMockImplementation()!;
+    mocks.call.mockImplementation(async (command: string, args?: Record<string, unknown>) =>
+      command === "list_tracks_page" && args?.view === "library"
+        ? { tracks: [{ ...savedTrack, id: `paged-${args.offset}` }], total: 500, limit: args.limit, offset: args.offset }
+        : originalCall(command, args));
+    const laterPages = () => mocks.call.mock.calls.filter(([command, args]) =>
+      command === "list_tracks_page" && Number(args?.offset) > 0).length;
+    // Everything the page watches is in view, as it is when nothing is above the sentinel.
+    const reveal = async () => { for (let i = 0; i < 3; i++) { for (const hit of [...observed.values()]) hit(); await settle(); } };
+    await mountPhone();
+    await openHome("Tracks");
+    expect(document.querySelector(".load-more-row")).not.toBeNull();
+    document.querySelector<HTMLButtonElement>('.phone-tab[aria-label="Library"]')!.click();
+    await settle();
+    expect(document.querySelector(".phone-library-home")).not.toBeNull();
+    const before = laterPages();
+    await reveal();
+    expect(laterPages()).toBe(before);
+    expect(document.querySelector(".load-more-row")).toBeNull();
+    // The list still pages by itself once it is open again.
+    await openHome("Tracks");
+    await reveal();
+    expect(laterPages()).toBeGreaterThan(before);
+  });
   it("lists the Library sections as a home list, opens one, and Back, Library re-tap and the remembered section behave", async () => {
     await mountPhone();
     expect(document.querySelector('[aria-label="Library section"]')).toBeNull();
