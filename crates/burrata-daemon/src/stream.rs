@@ -2723,6 +2723,10 @@ async fn transcode(
     };
     let mut guest_reservation = None;
     if guest.is_some() {
+        // Finished guest files hold this budget: delete them, never the host's, for the room.
+        limits
+            .converted
+            .make_guest_room([&limits.guest_output, &limits.output], permits(limit));
         match limits
             .guest_output
             .clone()
@@ -2742,7 +2746,9 @@ async fn transcode(
             }
         }
     }
-    limits.converted.make_room(&limits.output, permits(limit));
+    if guest.is_none() {
+        limits.converted.make_room(&limits.output, permits(limit));
+    }
     let Ok(mut reservation) = limits.output.clone().try_acquire_many_owned(permits(limit)) else {
         let mut response = error(
             StatusCode::SERVICE_UNAVAILABLE,
