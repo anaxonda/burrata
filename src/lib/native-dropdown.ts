@@ -24,6 +24,8 @@ export function installNativeDropdowns(root: HTMLElement): () => void {
   if (!window) return () => {};
 
   let open: OpenDropdown | null = null;
+  // Pressing the label of an open list closes it; the click the label then passes on must not open it again.
+  let closedByLabel: HTMLSelectElement | null = null;
   const forcedColors = window.matchMedia?.("(forced-colors: active)");
   const listeners = new AbortController();
   const { signal } = listeners;
@@ -190,6 +192,10 @@ export function installNativeDropdowns(root: HTMLElement): () => void {
     const select = dropdownTarget(event.target);
     if (!select || event.defaultPrevented || event.button !== 0) return;
     event.preventDefault();
+    if (closedByLabel === select) {
+      closedByLabel = null;
+      return;
+    }
     if (open?.select === select) {
       close();
       return;
@@ -250,7 +256,12 @@ export function installNativeDropdowns(root: HTMLElement): () => void {
     if (open && event.target instanceof Node && event.target !== open.select && !open.menu.contains(event.target)) close();
   }
 
-  document.addEventListener("pointerdown", closeOutside, { capture: true, signal });
+  document.addEventListener("pointerdown", event => {
+    const target = event.target;
+    closedByLabel = open && target instanceof Node && target !== open.select
+      && Array.from(open.select.labels ?? []).some(label => label.contains(target)) ? open.select : null;
+    closeOutside(event);
+  }, { capture: true, signal });
   document.addEventListener("focusin", closeOutside, { capture: true, signal });
   window.addEventListener("resize", close, { signal });
   document.addEventListener("scroll", event => {
