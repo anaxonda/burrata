@@ -19,7 +19,8 @@ export function playingSourceNote(track: Pick<Track, "provider"> | null | undefi
   const label = LABELS[provider] ?? provider;
   const format = candidate?.formats?.[0];
   const codec = quality?.codec?.trim() || format?.extension || "";
-  const lossless = Boolean(format?.lossless) || LOSSLESS.test(codec);
+  // What is playing decides; the row's claim counts only until that is known.
+  const lossless = quality?.codec?.trim() ? LOSSLESS.test(codec) : Boolean(format?.lossless) || LOSSLESS.test(codec);
   const kbps = quality?.bitrateKbps ?? (format as { bitrateKbps?: number } | undefined)?.bitrateKbps;
   const detail = lossless
     ? "lossless"

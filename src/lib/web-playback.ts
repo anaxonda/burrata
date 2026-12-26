@@ -41,6 +41,17 @@ export interface WebPlaybackDeps {
   now?(): number;
 }
 
+/** The codec of what the browser gets (converted or not): the server serves one codec per type. */
+export function servedCodec(mimeType: string | null | undefined): string | undefined {
+  switch (mimeType?.split(";")[0].trim().toLowerCase()) {
+    case "audio/mpeg": return "mp3";
+    case "audio/flac": return "flac";
+    case "audio/ogg": case "audio/webm": return "opus";
+    case "audio/mp4": case "audio/aac": return "aac";
+    default: return undefined;
+  }
+}
+
 interface StreamInfo {
   beatKey?: string;
   analysisSourceId?: string;
@@ -294,7 +305,7 @@ export class WebPlaybackBackend implements PlaybackBackend {
       playerMessage: this.message,
       quality: { ...(this.current.entryId === entryId && this.current.info?.analysisSourceId && /^[a-f0-9]{64}$/.test(this.current.info.analysisSourceId)
         ? { analysisSourceId: this.current.info.analysisSourceId, provider: track?.provider } : {}),
-        mimeType: this.current.info?.mimeType ?? undefined, sourceKind: "stream" },
+        mimeType: this.current.info?.mimeType ?? undefined, codec: this.current.entryId === entryId ? servedCodec(this.current.info?.mimeType) : undefined, sourceKind: "stream" },
       chapter: null,
     };
   }

@@ -10260,6 +10260,18 @@ describe("native playback frontend", () => {
     assertQuality(document.querySelector(".playing-info .playback-quality"));
   });
 
+  it("shows the opened format of a stream, with bit depth, in the player bar and track info", async () => {
+    const track: Track = { ...savedTrack };
+    mountNative(makeNativeSnapshot({ status: "playing", paused: false, trackId: track.id, track,
+      candidate: youtubeCandidate(track), queue: [track], currentIndex: 0,
+      quality: { provider: "monochrome", codec: "flac", lossless: true, sampleRate: 96000, channels: 2, bitDepth: 24 } }));
+    await settle();
+    expect(document.querySelector("footer .playback-quality")?.textContent).toContain("FLAC · 24-bit / 96 kHz");
+    document.querySelector<HTMLButtonElement>('[aria-label="Show playing track information"]')!.click();
+    await settle();
+    expect(document.querySelector(".playing-info .playback-quality")?.textContent?.replace(/\s+/g, " ")).toContain("FLAC · lossless 96 kHz stereo 24-bit");
+  });
+
   it("labels a saved local alternative using retained native quality evidence", async () => {
     const local={...savedTrack,title:"Song (Live)",artist:"Artist",localPath:"/music/live.flac"};
     const matching={assessment:{action:"accept",relationship:"alternative",alternativeKind:"performance"},resolvedRecording:{title:"Song (Live)"},requestedRecording:{title:"Song",artist:"Artist"}};

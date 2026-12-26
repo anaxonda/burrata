@@ -48,6 +48,14 @@ function setup(options: { stationDetails?: WebPlaybackDeps["stationDetails"]; tr
 const settle = () => new Promise((resolve) => setTimeout(resolve, 0));
 
 describe("WebPlaybackBackend", () => {
+  it.each([["audio/flac", false, "flac"], ["audio/webm", true, "opus"], ["audio/mp4", false, "aac"], ["audio/x-other", false, undefined]] as const)("reports the format the browser gets (%s)", async (mimeType, transcoded, codec) => {
+    const { backend } = setup({ mimeType, transcoded });
+    await backend.command({ action: "play", tracks: [track("a")], index: 0 });
+    await settle();
+    expect(backend.snapshot().quality).toMatchObject({ mimeType, sourceKind: "stream" });
+    expect(backend.snapshot().quality.codec).toBe(codec);
+  });
+
   it("follows station songs without changing the queue and ignores late metadata after leaving", async () => {
     vi.useFakeTimers();
     const station = track("radio:main", { provider: "radio", providerId: "main", title: "Main Mix", provenance: { sourceKind: "radio" } });

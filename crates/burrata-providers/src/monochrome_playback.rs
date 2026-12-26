@@ -471,7 +471,8 @@ impl MonochromePlaybackService {
         let quality = json!({
             "provider": "monochrome",
             "delivery": "direct",
-            "lossless": true,
+            // What was asked for. The site names no codec, so only the opened
+            // stream can say what came and whether it is lossless.
             "quality": "lossless",
             "source": PLAY_RESOLVER_SOURCE,
             "protocol": "play",

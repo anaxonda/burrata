@@ -8002,8 +8002,15 @@ impl PlaybackService {
                             s.duration_verified = true;
                         }
                     }
-                    s.quality["sampleRate"] = json!(sample_rate);
-                    s.quality["channels"] = json!(channels);
+                    crate::opened_format::apply(
+                        &mut s.quality,
+                        decoder.as_ref().and_then(|decoder| decoder.opened.as_ref()),
+                        decoder
+                            .as_ref()
+                            .is_some_and(|decoder| decoder.decoder_kind == "ffmpeg"),
+                        sample_rate,
+                        channels,
+                    );
                     if let Some(mut decoder) = decoder {
                         decoder.codec_hint = s.quality["codec"]
                             .as_str()
@@ -14761,6 +14768,7 @@ mod tests {
             failed_native_attempt: None,
             decoder_kind: "ffmpeg".into(),
             codec_hint: None,
+            opened: None,
             content_type: None,
             input_content_length: None,
             content_range_total: None,
@@ -15785,6 +15793,7 @@ mod tests {
             failed_native_attempt: None,
             decoder_kind: "rodio".into(),
             codec_hint: Some("secret codec".into()),
+            opened: None,
             content_type: Some("secret header".into()),
             input_content_length: Some(18_638_054),
             content_range_total: None,

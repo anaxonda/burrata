@@ -36,6 +36,7 @@ pub mod native_resample;
 pub mod native_session_migration;
 pub mod native_storage_fault;
 pub mod observed_analysis;
+pub mod opened_format;
 pub mod opus_decoder_capability;
 #[cfg(feature = "experimental-opus")]
 mod opus_experiment;
