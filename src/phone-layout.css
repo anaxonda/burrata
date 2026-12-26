@@ -1481,3 +1481,14 @@ html.page-scroll .app-shell.phone.server-offline > main { margin-bottom: 0; }
 .app-shell.phone:not(.phone-np) > footer.player > .now-playing { display: flex; align-items: center; }
 .app-shell.phone:not(.phone-np) > footer.player > .now-playing > .now-playing-open { height: auto; margin-block: 0; align-self: center; }
 .app-shell.phone:not(.phone-np) > footer.player .now-playing-open .np-info-open { align-items: center; justify-content: center; min-width: 40px; min-height: 40px; }
+/* Where a whole row is the target (a label around its checkbox or radio button, a row of help links), it is at least
+   a finger high. Only the height changes. */
+.app-shell.phone .settings label:has(> input:is([type="checkbox"], [type="radio"])) { min-height: 40px; align-content: center; }
+.app-shell.phone .settings label:not([class]):has(> input:is([type="checkbox"], [type="radio"])) { display: inline-flex; align-items: center; gap: .4em; }
+.app-shell.phone .settings .tool-links a { display: inline-flex; align-items: center; min-height: 40px; }
+/* Track info: each track-detection switch row is one label; give it the same finger height. */
+.app-shell.phone .detected-tracks :is(.detection-toggle, .detection-queue-toggle, .detection-markers-toggle) { min-height: 40px; }
+/* The loading ring goes round the pause bars instead of through them. */
+.app-shell.phone footer.player .play-button-loading-ring { width: 36px; height: 36px; margin: -18px 0 0 -18px; }
+/* A message with buttons under its text (Undo, Add note): room above the text and below the buttons. */
+.app-shell.phone .notification-stack .banner:not(.player-error):has(> button:not(.notification-close)) { padding-block: 6px; }
