@@ -211,6 +211,65 @@ async fn a_headless_host_lists_the_signed_in_accounts_remote_playlists() {
     daemon.shutdown().await;
 }
 
+/// Matching evidence for a Spotify song asks the signed-in account, but only for the owner.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_spotify_song_is_looked_up_with_the_hosts_account_only_for_the_owner() {
+    use burrata_store::storage::{GuestSearchScope, GUEST_CALLER};
+    let dir = tempfile::tempdir().unwrap();
+    let http = Arc::new(Spotify {
+        token_status: Mutex::new(200),
+        calls: Mutex::new(Vec::new()),
+    });
+    let mut config = DaemonConfig::new(dir.path().to_path_buf());
+    config.use_memory_credentials();
+    config.start_playback = false;
+    config.remote_manage = true;
+    config.provider_http = Some(http.clone());
+    let daemon = start(config).await.unwrap();
+    call(
+        &daemon,
+        "import_provider_session",
+        json!({"provider": "spotify", "cookieHeader": COOKIE}),
+    )
+    .await
+    .unwrap();
+    let track = burrata_core::models::Track {
+        id: "spotify:4uLU6hMCjMI75M1A2tKUQC".into(),
+        provider: "spotify".into(),
+        provider_id: "4uLU6hMCjMI75M1A2tKUQC".into(),
+        title: "Fixture".into(),
+        artist: "Fixture Artist".into(),
+        ..Default::default()
+    };
+    let asked = || http.calls.lock().unwrap().len();
+    let acquisition = daemon.service.ctx.acquisition.clone();
+
+    let before = asked();
+    // In the call itself.
+    let guest = GUEST_CALLER.scope(
+        GuestSearchScope::default(),
+        acquisition.refresh_playback_catalog_track(&track, None),
+    );
+    assert!(guest.await.unwrap().is_none());
+    // In work the call started: the mark is gone there, the handle it was given is not.
+    let ctx = daemon.service.ctx.without_host_accounts();
+    let wanted = track.clone();
+    let spawned = tokio::spawn(async move {
+        let acquisition = ctx.acquisition.as_ref().clone();
+        acquisition
+            .refresh_playback_catalog_track(&wanted, None)
+            .await
+    });
+    assert!(spawned.await.unwrap().unwrap().is_none());
+    assert_eq!(asked(), before, "a guest reached the host's account");
+
+    let _ = acquisition
+        .refresh_playback_catalog_track(&track, None)
+        .await;
+    assert!(asked() > before, "the owner's lookup never asked Spotify");
+    daemon.shutdown().await;
+}
+
 const YT_COOKIE: &str =
     "SAPISID=abcdefghijklmnop; __Secure-3PAPISID=abcdefghijklmnop; SID=abcdefghijklmnop";
 const CHANNEL: &str = "UCabcdefghijklmnopqrstuv";
