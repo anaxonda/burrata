@@ -22,7 +22,8 @@ const group = (label: string) => q(`[role="radiogroup"][aria-label="${label}"]`)
 
 it("shows the sections: presets, background, cover, beat, layout and a More settings link", async () => {
   setup(); await tick();
-  for (const name of ["Presets", "Background", "Cover", "Beat", "Layout"]) expect(q(`section[aria-label="${name}"]`)).toBeTruthy();
+  expect([...document.querySelectorAll("h3")].map(h => h.textContent)).toEqual(["Presets", "Cover", "Background", "Beat effects", "Layout"]);
+  for (const name of ["Presets", "Cover", "Background", "Beat effects", "Layout"]) expect(q(`section[aria-label="${name}"]`)).toBeTruthy();
   // Display items only: nothing about timing, controls, party or settings.
   for (const gone of ["More settings", "Party screen", "Output delay", "Fine adjustment", "Analyzing"]) expect(document.body.textContent).not.toContain(gone);
   expect(byText("Clean").getAttribute("aria-pressed")).toBe("true");
@@ -126,20 +127,18 @@ it("Show full artwork lives in the Display menu", async () => {
   box.click(); expect(onShow).toHaveBeenCalledWith(true);
 });
 
-it("labels each group once: no section heading repeats a row label, and sub-options follow their parent", async () => {
-  setup(); await tick();
-  const headings = [...document.querySelectorAll("h3")].map(h => h.textContent);
-  expect(headings).toEqual(["Presets"]);
-  const labels = [...document.querySelectorAll(".dm-label")].map(l => l.textContent?.trim());
-  expect(new Set(labels).size).toBe(labels.length);
-  for (const name of ["Spin speed", "Record label", "Grid placement", "Grid position"]) expect(document.querySelector(`[aria-label="${name}"]`)).toBeNull();
-  for (const name of ["Background", "Cover", "Beat", "Layout"]) expect(q(`section[aria-label="${name}"]`)).toBeTruthy();
+it("labels each group once: a heading names its first row, and the other names sit above their choices", async () => {
+  setup({ config: { ...DEFAULT_NP_DISPLAY, style: "record", grid: true, gridPlacement: "full" } }); await tick();
+  const names = [...document.querySelectorAll("h3, .dm-label")].map(l => l.textContent?.trim());
+  expect(names).toEqual(["Presets", "Cover", "Spin speed", "Record label", "Background", "Movement", "Tint player", "Beat effects", "Beat grid", "Grid placement", "Grid position", "Pulse", "Ring", "Layout"]);
+  // The first row of a group is named by the heading; the radio group keeps its own name for screen readers.
+  for (const name of ["Cover", "Background"]) expect(group(name).querySelector(".dm-label")).toBeNull();
 });
 
 it("shows a guest without beats only the choices that need no analysis", async () => {
   setup({ beats: false, beatOff: true, config: { ...DEFAULT_NP_DISPLAY, style: "record", spinSpeed: "beat", grid: true } }); await tick();
   for (const name of ["Background", "Cover", "Layout"]) expect(q(`section[aria-label="${name}"]`)).toBeTruthy();
-  for (const gone of ["Presets", "Beat"]) expect(document.querySelector(`section[aria-label="${gone}"]`)).toBeNull();
+  for (const gone of ["Presets", "Beat effects"]) expect(document.querySelector(`section[aria-label="${gone}"]`)).toBeNull();
   const spins = [...group("Spin speed").querySelectorAll("button")].map(b => b.textContent?.trim());
   expect(spins).toEqual(["Still", "33⅓ rpm"]);
   expect(byText("33⅓ rpm", group("Spin speed")).getAttribute("aria-checked")).toBe("true");

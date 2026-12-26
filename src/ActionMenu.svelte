@@ -1,6 +1,7 @@
 <script lang="ts">
   import { restoreFocusTo } from "./lib/restore-focus";
   import { pushLayer } from "./lib/back-stack";
+  import { keepFromLabel } from "./lib/keep-from-label";
   import { onMount, type Snippet } from "svelte";
   import { positionContextMenu, type MenuAnchorRect } from "./lib/menu-geometry";
 
@@ -75,7 +76,7 @@
 </script>
 
 <svelte:window bind:innerWidth={viewportWidth} bind:innerHeight={viewportHeight} onpointerdown={(event) => { if (dialog?.open && !dialog.contains(event.target as Node)) onClose(); }} />
-<dialog bind:this={dialog} bind:clientWidth={menuWidth} bind:clientHeight={menuHeight} class={`action-menu ${className}`} class:context-menu={anchored} class:dropdown-menu={anchored} {role} aria-label={label} aria-modal="true" style:left={anchored ? `${position.left}px` : undefined} style:top={anchored ? `${position.top}px` : undefined} style:max-height={anchored ? `${position.maxHeight}px` : undefined} style:--menu-player-height={`${Math.max(0, playerHeight)}px`} onclose={onClose} oncancel={(event) => { event.preventDefault(); onClose(); }} onclick={(event) => { if (event.target === dialog) onClose(); }} onkeydown={handleKeydown}>
+<dialog bind:this={dialog} bind:clientWidth={menuWidth} bind:clientHeight={menuHeight} class={`action-menu ${className}`} class:context-menu={anchored} class:dropdown-menu={anchored} {role} aria-label={label} aria-modal="true" style:left={anchored ? `${position.left}px` : undefined} style:top={anchored ? `${position.top}px` : undefined} style:max-height={anchored ? `${position.maxHeight}px` : undefined} style:--menu-player-height={`${Math.max(0, playerHeight)}px`} onclose={onClose} oncancel={(event) => { event.preventDefault(); onClose(); }} onclick={(event) => { keepFromLabel(dialog, event); if (event.target === dialog) onClose(); }} onkeydown={handleKeydown}>
   {#if title}<header><div class="action-menu-heading"><strong>{title}</strong>{#if subtitle}<small>{subtitle}</small>{/if}{#if badge}{@render badge()}{/if}</div><button class="action-menu-close" aria-label={closeLabel} onclick={onClose}>×</button></header>{/if}
   {@render children()}
 </dialog>

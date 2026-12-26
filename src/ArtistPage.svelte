@@ -50,7 +50,7 @@ import { compareTrackText } from "./lib/track-sort";
   import { linkedAlbumEditionProofs, sharedAlbumArtwork, splitAlbumEdition } from "./lib/shared-discography";
   import { artistDisplayName, DISPLAY_LINKED_ARTIST_CREDIT } from "./lib/artist-display-name";
   import ProviderLogo from "./ProviderLogo.svelte";
-  import { dismissDetails } from "./lib/dismiss";
+  import { closeOnChoice, dismissDetails } from "./lib/dismiss";
 
   import { musicBrainzCover, trackArtworkSources } from "./lib/catalog-artwork";
   import { artistCatalogKey, artistCatalogUrl, linkedCatalogArtist } from "./lib/artist-catalog";
@@ -2383,7 +2383,7 @@ import { compareTrackText } from "./lib/track-sort";
           {#if !bandcampLabel && (selectedArtist.artist.provider !== "bandcamp" || profile)}
             <SaveArtistButton name={selectedArtist.name} provider={selectedArtist.artist.provider} providerId={selectedArtist.artist.id} sourceUrl={selectedArtist.sourceUrl} artworkUrl={shownProfile?.imageUrl} />
           {/if}
-          <details class="artist-provider-menu" use:dismissDetails><summary aria-label={`More actions for ${selectedArtist.name}`}><MenuIcon name="more" /></summary><div class="release-menu-content">
+          <details class="artist-provider-menu" use:dismissDetails><summary aria-label={`More actions for ${selectedArtist.name}`}><MenuIcon name="more" /></summary><div class="release-menu-content" use:closeOnChoice>
             {#if bandcampTrackOrigin && !bandcampTrackOrigin.label}
               <p class="provider-menu-heading">Track source</p>
               <a class="provider-menu-main" href={bandcampTrackOrigin.url} target="_blank" rel="noreferrer">Bandcamp · {bandcampTrackOrigin.name} ↗︎</a>

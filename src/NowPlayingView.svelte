@@ -17,6 +17,7 @@
   import { highResArtworkSources } from "./lib/artwork-url";
   import { loadCoverPalette } from "./lib/cover-palette";
   import { loadSoftCover, type SoftCover } from "./lib/soft-backdrop";
+  import { lightBackdropOpacity, setNowPlayingPage } from "./lib/page-tone";
   import { pageVisibility } from "./lib/page-visibility.svelte";
   import PlaybackDisplayChoices from "./PlaybackDisplayChoices.svelte";
   import type { PlaybackArtworkMode, PlaybackTitleMode } from "./lib/playback-display";
@@ -145,8 +146,9 @@
     if (url) void loadCoverPalette(url).then(p => { if (current) { backdropBlur = p.blurUrl; backdropLuma = p.luma; } });
     return () => { current = false; };
   });
-  /** Light theme: pastel strength of the backdrop; near-black covers fade to a faint tint instead of a grey slab. */
-  const lightBackdropOpacity = (luma: number) => (0.16 + Math.min(Math.max(luma, 0), 0.5) * 0.84).toFixed(2);
+  /** The page behind the view (Safari paints it under its own bars) takes the colour the view ends in; closing gives the theme's back. */
+  $effect(() => { if (!embedded) setNowPlayingPage({ ambient: ambientBackground, floor: softCover?.floor ?? null, luma: backdropLuma }); });
+  $effect(() => { if (!embedded) return () => setNowPlayingPage(null); });
   /** The backdrop lives beside the app shell content, not inside the (sometimes half-width) view, so it spans the whole screen. */
   function portal(node: HTMLElement) { (node.closest(".app-shell, .party-guest") ?? document.body).appendChild(node); return { destroy() { node.remove(); } }; }
   const reducedMotion = $derived(reducedMotionPref.value);
