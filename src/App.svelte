@@ -13049,7 +13049,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
     {:else if playlistsPageShown}
       {@const needle = phonePlaylistFilter.trim().toLowerCase()}
       {@const shows = (name: string) => !needle || name.toLowerCase().includes(needle)}
-      {@const favoritesRowId = phone ? "favorites" : playlistPreferences.favoritesPlaylistId || "favorites"}
+      {@const favoritesRowId = playlistPreferences.favoritesPlaylistId || "favorites"}
       {@const downloads = namedCollections.find(item => item.id === DOWNLOADS_PLAYLIST_ID)}
       {@const downloadsName = downloads?.name ?? sidebarLayout.names?.[DOWNLOADS_PLAYLIST_ID] ?? "Downloads"}
       {@const ownCollections = organizedPhonePlaylists.ordered.filter(item => item.id !== DOWNLOADS_PLAYLIST_ID && item.id !== playlistPreferences.favoritesPlaylistId && shows(item.name))}
