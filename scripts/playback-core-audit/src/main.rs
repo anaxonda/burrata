@@ -11,6 +11,8 @@ mod audible_clock {
         std::time::Instant::now()
     }
 }
+#[path = "../../../crates/burrata-engine/src/opened_format.rs"]
+mod opened_format;
 #[path = "../../../crates/burrata-engine/src/pcm_tap.rs"]
 mod pcm_tap;
 #[path = "../../../crates/burrata-engine/src/stream_levels.rs"]

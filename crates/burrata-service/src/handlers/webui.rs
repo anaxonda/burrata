@@ -962,7 +962,7 @@ pub(super) fn call<'a>(
                         "At most 500 tracks at a time",
                     ));
                 }
-                // The app supplies the rule that edits a synced playlist through a personal copy; a headless host edits in place.
+                // A synced playlist is edited through its personal copy, in the app and on a server.
                 let edit = ctx.playlist_edit.clone();
                 let unique = name == "add_to_collection";
                 let _guard = ctx.mutations.lock().await;

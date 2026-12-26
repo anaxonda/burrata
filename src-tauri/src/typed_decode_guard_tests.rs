@@ -236,7 +236,7 @@ async fn shared_results_decode_into_the_desktop_structs() {
     // What the desktop calls with: the app's own scope (host paths shown) and its playlist-edit host.
     let mut app_ctx = daemon.service.ctx.clone();
     app_ctx.caller = burrata_service::tracks::CallerScope::LocalApp;
-    app_ctx.playlist_edit = Some(std::sync::Arc::new(crate::automation::PlaylistEdit));
+    app_ctx.playlist_edit = Some(std::sync::Arc::new(burrata_service::PlaylistEdit));
     let ctx = &app_ctx;
     let mut report = Vec::new();
     let mut offenders = Vec::new();

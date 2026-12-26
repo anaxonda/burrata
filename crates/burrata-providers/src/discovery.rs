@@ -412,6 +412,9 @@ pub fn source_registry(connections: &ConnectionManager) -> Result<Vec<SourceCapa
     ])
 }
 
+const SPOTIFY_NOT_CONNECTED: &str =
+    "Spotify is not connected right now. Try again, or check it in Settings > Connections.";
+
 /// Add providers whose availability depends on a live browser account. The
 /// ordinary registry remains synchronous for older callers and tests.
 pub async fn source_registry_with_remote(
@@ -1234,7 +1237,14 @@ impl DiscoveryService {
         } else {
             source_registry(&self.connections)?
         };
-        let capability = sources.into_iter().find(|source| source.id == registered_id)
+        let capability = sources
+            .into_iter()
+            .find(|source| source.id == registered_id);
+        // Offered while it was connected: say what is wrong now, not that it can never be searched.
+        if capability.is_none() && registered_id == "spotify" {
+            return Err(SPOTIFY_NOT_CONNECTED.into());
+        }
+        let capability = capability
             .ok_or_else(|| format!("{source_id} is not a searchable catalog. Use My library to search saved/imported tracks."))?;
         if !capability.enabled {
             return Err(format!("{} is not configured for search", capability.name));
@@ -3201,6 +3211,15 @@ mod tests {
                 Arc::new(FailingYoutubeCatalogTransport),
             ),
         ));
+
+        let spotify: DiscoveryRequest = serde_json::from_value(serde_json::json!({
+            "query": "Fixture Song", "sourceIds": ["spotify"], "kinds": ["track"]
+        }))
+        .unwrap();
+        assert_eq!(
+            service.search_source(spotify, "spotify").await.unwrap_err(),
+            super::SPOTIFY_NOT_CONNECTED
+        );
 
         let page = service
             .search_source(
