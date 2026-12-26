@@ -11,6 +11,7 @@ html.page-scroll {
   overflow-x: clip;
   overflow-y: visible;
   overscroll-behavior-y: none;
+  overflow-anchor: none; /* the lists swap their rows themselves; the browser's own correction would run away on a fast jump */
   scroll-padding-block: calc(var(--sai-top) + 56px) var(--page-bottom);
 }
 html.page-scroll body { height: auto; min-height: 100%; overflow: visible; overscroll-behavior-y: none; }
