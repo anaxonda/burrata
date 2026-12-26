@@ -1588,9 +1588,14 @@ impl DiscoveryService {
                     .await
                     .map_err(|error| format!("Library search stopped: {error}"))??;
                     out.next_cursor = next;
+                    let row = if burrata_store::storage::is_guest_call() {
+                        guest_library_result
+                    } else {
+                        track_result
+                    };
                     out.results = tracks
                         .into_iter()
-                        .map(|track| track_result(source_id, track))
+                        .map(|track| row(source_id, track))
                         .collect();
                 }
             }
@@ -2309,6 +2314,35 @@ fn track_result(source: &str, t: Track) -> DiscoveryResult {
         artwork_url: t.artwork_url.clone(),
         data: json!({"provenance":t.provenance,"providerId":t.provider_id}),
         track: Some(t),
+    }
+}
+
+/// A song of the host's library as a guest's search returns it: what is shown, and the id it
+/// is played by. Everything else stays with the host, whatever it may come to hold.
+fn guest_library_result(source: &str, t: Track) -> DiscoveryResult {
+    let shown = Track {
+        id: t.id,
+        provider: t.provider,
+        title: t.title,
+        artist: t.artist,
+        album: t.album,
+        album_artist: t.album_artist,
+        version: t.version,
+        duration_seconds: t.duration_seconds,
+        track_number: t.track_number,
+        disc_number: t.disc_number,
+        genre: t.genre,
+        release_date: t.release_date,
+        rank: t.rank,
+        local_availability: "none".into(),
+        provenance: json!({}),
+        ..Default::default()
+    };
+    DiscoveryResult {
+        url: None,
+        artwork_url: None,
+        data: json!({}),
+        ..track_result(source, shown)
     }
 }
 
