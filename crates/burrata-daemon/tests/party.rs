@@ -1269,7 +1269,7 @@ async fn a_party_guest_learns_nothing_private_about_the_host() {
         &net.owner(
             &owner,
             "queue_tracks",
-            json!({"trackIds": ["local:imported0"]}),
+            json!({"trackIds": ["local:imported0", "catalog:monochrome:4242"]}),
         )
         .await,
     );
@@ -1278,9 +1278,60 @@ async fn a_party_guest_learns_nothing_private_about_the_host() {
         .await;
     let text = snapshot.to_string();
     assert!(text.contains("local:imported0"), "{text}");
-    for secret in ["hiddentag", "hiddenidentity", "hiddenpeer", "hiddenm3u"] {
+    // A normal public cover stays; no other address does.
+    assert!(text.contains("covers.example.test/public.jpg"), "{text}");
+    let secrets = [
+        "hiddentag",
+        "hiddenidentity",
+        "hiddenpeer",
+        "hiddenm3u",
+        "hiddenkey",
+        "hiddenart",
+    ];
+    for secret in secrets {
         if text.contains(secret) {
             leaks.push(format!("snapshot rows: {secret}"));
+        }
+    }
+    let made = net
+        .owner(&owner, "create_playlist", json!({"name": "Coverslist"}))
+        .await;
+    let covers = result(&made)["playlistId"].as_str().unwrap().to_owned();
+    result(
+        &net.owner(
+            &owner,
+            "add_tracks_to_playlist",
+            json!({"playlistId": covers, "trackIds": ["local:imported0", "catalog:monochrome:4242"]}),
+        )
+        .await,
+    );
+    result(
+        &net.owner(
+            &owner,
+            "set_party_settings",
+            json!({"libraryAccess":{"savedLibrary":true,
+                "playlists":{"mode":"selected","playlists":[covers]}}}),
+        )
+        .await,
+    );
+    // The party state holds the queue and the history.
+    for (tool, args) in [
+        ("get_party_state", json!({})),
+        ("get_playlist_artwork", json!({"collectionIds": [covers]})),
+        ("get_playlist", json!({"playlistId": covers})),
+    ] {
+        let (_, reply) = net.cookie_call(&ann, tool, args).await;
+        let text = reply.to_string();
+        if tool != "get_playlist" {
+            assert!(
+                text.contains("covers.example.test/public.jpg"),
+                "{tool}: {text}"
+            );
+        }
+        for secret in secrets {
+            if text.contains(secret) {
+                leaks.push(format!("{tool}: {secret}"));
+            }
         }
     }
     let extra: Vec<&String> = result(&snapshot)

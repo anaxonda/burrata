@@ -39,6 +39,7 @@ pub mod playlist_hierarchy;
 pub mod playlist_sync_status;
 pub mod portable_playlist;
 pub mod profile_name_evidence;
+pub mod public_url;
 pub mod radio_types;
 pub mod recording_filename;
 pub mod recording_identity;

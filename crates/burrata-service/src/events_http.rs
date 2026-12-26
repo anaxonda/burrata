@@ -107,6 +107,7 @@ impl EventScope {
             // The rows inside are cleaned as a call's are.
             crate::tracks::strip_file_fields(payload);
             crate::tracks::strip_host_track_state(payload);
+            crate::tracks::blank_song_addresses(payload);
             crate::tracks::clear_provenance(payload);
         }
         json

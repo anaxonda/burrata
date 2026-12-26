@@ -135,6 +135,7 @@ pub fn strip_file_fields(value: &mut Value) {
 pub fn strip_host_track_state(value: &mut Value) {
     match value {
         Value::Object(object) => {
+            share_cover(object);
             object.remove("localPath");
             object.remove("accountId");
             // A local file's provider id is its path on the host.
@@ -159,6 +160,12 @@ pub fn strip_host_track_state(value: &mut Value) {
                     "assetId" | "disposition" | "dateAdded" => *field = Value::Null,
                     "favorite" if field.is_boolean() => *field = json!(false),
                     "localAvailability" if field.is_string() => *field = json!("none"),
+                    "sourceUrl" | "previewUrl" if field.is_string() => {
+                        let shared = field
+                            .as_str()
+                            .and_then(burrata_core::public_url::shareable_link);
+                        *field = json!(shared.unwrap_or_default());
+                    }
                     "title" => match field.as_str().and_then(bare_url_host) {
                         Some(host) => *field = json!(host),
                         None => strip_host_track_state(field),
@@ -169,6 +176,39 @@ pub fn strip_host_track_state(value: &mut Value) {
         }
         Value::Array(items) => items.iter_mut().for_each(strip_host_track_state),
         Value::String(text) if url_has_sign_in(text) => text.clear(),
+        _ => {}
+    }
+}
+
+/// Leave a cover in a guest's row only when a guest may be given it: the
+/// server's own cover route, inline image data or a shareable address.
+fn share_cover(object: &mut serde_json::Map<String, Value>) {
+    let Some(raw) = object.get("artworkUrl").and_then(Value::as_str) else {
+        return;
+    };
+    if raw.starts_with("/v1/assets/artwork/track?track=") || raw.starts_with("data:image/") {
+        return;
+    }
+    match burrata_core::public_url::shareable_art(raw) {
+        Some(url) => object.insert("artworkUrl".into(), json!(url)),
+        None => object.remove("artworkUrl"),
+    };
+}
+
+/// Song rows built from what the host has saved or queued give a guest no
+/// address at all: the guest plays them by id.
+pub fn blank_song_addresses(value: &mut Value) {
+    match value {
+        Value::Object(object) => {
+            for (key, field) in object.iter_mut() {
+                if matches!(key.as_str(), "sourceUrl" | "previewUrl") && field.is_string() {
+                    *field = json!("");
+                } else {
+                    blank_song_addresses(field);
+                }
+            }
+        }
+        Value::Array(items) => items.iter_mut().for_each(blank_song_addresses),
         _ => {}
     }
 }
