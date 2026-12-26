@@ -4259,3 +4259,61 @@ async fn a_damaged_pairing_list_shows_in_status_and_linked_devices() {
     assert!(error.message.contains("damaged"), "{}", error.message);
     assert_eq!(std::fs::read(&file).unwrap(), b"[{");
 }
+
+/// A device removed while nothing was listening stays revoked through a
+/// Replace restore; another device keeps its sign-in.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_removal_with_sharing_off_survives_a_replace_restore() {
+    use burrata_daemon::sync_peers::{CredentialSecrets, OwnerMinter, StoredPeerDirectory};
+    use burrata_daemon::tokens::TokenStore;
+    use burrata_service::device_sync::TokenMinter;
+    let dir = tempfile::tempdir().unwrap();
+    let keyring = Arc::new(MemoryKeyring::default());
+    let service = |library: &str| {
+        let store = burrata_store::storage::Store::open(
+            &dir.path().join(library),
+            Arc::new(burrata_store::hooks::NoopStoreHooks),
+        )
+        .unwrap();
+        let store = Arc::new(store);
+        let sync = DeviceSyncService::new(
+            store.clone(),
+            Arc::new(StoredPeerDirectory::new(dir.path(), keyring.clone())),
+            Arc::new(CredentialSecrets(keyring.clone())),
+            Arc::new(burrata_service::device_sync::connections::NoConnections),
+            "Desktop",
+            false,
+        );
+        (store, sync)
+    };
+    let tokens = TokenStore::open(dir.path()).unwrap();
+    let (removed, removed_secret) = tokens.create("Lost phone", Tier::Manage).unwrap();
+    let (_, other_secret) = tokens.create("Kept phone", Tier::Manage).unwrap();
+    drop(tokens);
+
+    let (store, sync) = service("library.db");
+    store
+        .sync_put_local("device", "ghost", &json!({"name": "Ghost"}))
+        .unwrap();
+    store.sync_set_meta("link:ghost", &removed.id).unwrap();
+    let reply = sync.remove_device("ghost").await.unwrap();
+    assert_eq!(reply["tokensRevoked"], 0, "{reply}");
+    assert_eq!(reply["tokensPending"], 1, "{reply}");
+    drop((store, sync));
+
+    // As after a Replace restore: another library, the same device files.
+    for restart in 0..2 {
+        let (_store, sync) = service("restored.db");
+        let tokens = Arc::new(TokenStore::open(dir.path()).unwrap());
+        let listener: Arc<dyn TokenMinter> = Arc::new(OwnerMinter(tokens.clone()));
+        sync.set_embedded_permissions(&listener);
+        assert!(
+            tokens.authenticate(&removed_secret).is_none(),
+            "restart {restart}"
+        );
+        assert!(
+            tokens.authenticate(&other_secret).is_some(),
+            "restart {restart}"
+        );
+    }
+}
