@@ -27,6 +27,8 @@
 import { trackSource } from "./lib/source-link";
 import { playingSourceNote } from "./lib/playing-source";
   import MenuIcon from "./MenuIcon.svelte";
+  import PlaylistOriginLine from "./PlaylistOriginLine.svelte";
+  import type { PlaylistOrigin, PlaylistOriginTarget } from "./lib/playlist-origin";
   import type { Track, Candidate, LocalAsset, LiveBpmEstimate, LiveKeyEstimate, LibraryCopyInfo } from "./lib/types";
   import { escapeLayer } from "./lib/dismiss";
   import type { TrackLibrarySummary } from "./lib/track-library-summary";
@@ -48,6 +50,8 @@ import { playingSourceNote } from "./lib/playing-source";
     track,
     candidate,
     musicVideoVersion,
+    playlistOrigin = null,
+    onOpenPlaylistOrigin,
     artworkDisplayUrl,
     onArtworkError,
     onClose,
@@ -111,6 +115,8 @@ import { playingSourceNote } from "./lib/playing-source";
   }: {
     track: Track;
     candidate?: Candidate | null;
+    playlistOrigin?: PlaylistOrigin | null;
+    onOpenPlaylistOrigin?: (target: PlaylistOriginTarget) => void;
     musicVideoVersion?: string;
     artworkDisplayUrl?: string;
     onArtworkError?: (track: Track, failedUrl: string) => void;
@@ -459,6 +465,7 @@ import { playingSourceNote } from "./lib/playing-source";
       {#if activeChapter}<p class="chapter"><span>From</span><strong>{track.playbackRange?.parentTitle || track.title}</strong></p>{/if}
       </div>
     </div>
+    {#if playlistOrigin}<div class="info-origin"><PlaylistOriginLine origin={playlistOrigin} onOpen={onOpenPlaylistOrigin ? () => onOpenPlaylistOrigin(playlistOrigin.target) : undefined} /></div>{/if}
 
     {#if bookmarksContext && bookmarkCount}
       <section class="track-bookmarks-summary" aria-label="Bookmarks"><dl><div><dt>Bookmarks</dt><dd><button type="button" class="bookmarks-open" onclick={() => bookmarksContext.open(track)}>{bookmarkCount} on this track ›</button></dd></div></dl></section>
@@ -640,6 +647,7 @@ import { playingSourceNote } from "./lib/playing-source";
   img, .cover-placeholder { display: grid; width: 132px; aspect-ratio: 1; object-fit: cover; border-radius: 11px; box-shadow: 0 8px 24px #0004; }
   .cover-placeholder { overflow: hidden; place-items: center; background: var(--raised); color: var(--muted); font-size: 54px; }
   .hero-copy { min-width: 0; }
+  .info-origin { min-width: 0; margin-top: 8px; }
   .hero-copy .eyebrow { margin-bottom: 6px; }
   h2 { margin: 0 0 6px; overflow-wrap: anywhere; font-size: clamp(19px, 2vw, 26px); line-height: 1.15; letter-spacing: -.025em; }
   .bookmarks-open { min-height: 44px; padding: 0 12px; border: 1px solid var(--line); border-radius: var(--button-radius); background: transparent; color: var(--accent); font: inherit; white-space: nowrap; }

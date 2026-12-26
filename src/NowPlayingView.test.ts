@@ -26,6 +26,13 @@ it("keeps missing metadata usable and routes queue, favorites and Escape to the 
  expect(props.onFavorite).toHaveBeenCalledOnce(); expect(props.onQueue).toHaveBeenCalledOnce(); expect(props.onClose).toHaveBeenCalledOnce();
  expect(document.body.textContent).not.toContain("Main Artist");
 });
+it("shows the playlist on one line under the album and opens it", async () => {
+ const target = {kind:"library" as const,id:"p"}; const onOpenPlaylistOrigin=vi.fn();
+ setup({playlistOrigin:{name:"Yust Go Nuts at Christmas",service:"YouTube",target},onOpenPlaylistOrigin}); await tick();
+ const line=document.querySelector<HTMLButtonElement>(".recording .playlist-origin")!;
+ expect(line.title).toBe("From: Yust Go Nuts at Christmas · YouTube");
+ line.click(); expect(onOpenPlaylistOrigin).toHaveBeenCalledWith(target);
+});
 it("shows available biography and next queue occurrence without starting playback",async()=>{
  const profile={artist:{name:"Domna Samiou"},biography:"A performer and researcher.",biographySource:"MusicBrainz"} as ArtistProfile;
  const loader=vi.fn().mockResolvedValue(profile);

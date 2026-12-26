@@ -42,7 +42,7 @@
   let {
     provider, playlistUrl, call, mobileListActions, mobileBack, showBack = true, onBack = () => {}, onImported = () => {}, onBrowseOwner,
     onPlay, onQueue, onNext, onDownload, onFavorite, onPlaylist, onAddSelectedToPlaylist, onArtist, onAlbum, onInfo, onContext,
-    onQueueTracks, playingTrack, bufferingTrack, playingTrackId = "", bufferingTrackId = "", paused = false, knownTitle,
+    onQueueTracks, onTitle, playingTrack, bufferingTrack, playingTrackId = "", bufferingTrackId = "", paused = false, knownTitle,
   }: {
     provider: Provider; playlistUrl: string;
     call: <T = unknown>(command: string, args?: Record<string, unknown>) => Promise<T>;
@@ -57,6 +57,7 @@
     onPlaylist?: (track: Track) => void | Promise<void>; onAddSelectedToPlaylist?: (tracks: Track[]) => void | Promise<void>; onArtist?: (track: Track) => void | Promise<void>; onAlbum?: (track: Track) => void | Promise<void>;
     onInfo?: (track: Track) => void | Promise<void>; onContext?: (track: Track, event: MouseEvent) => void;
     onQueueTracks?: (tracks: Track[], mode: "append" | "next") => void | Promise<void>;
+    /** The loaded playlist's name, for "From: …" under a song played from here. */ onTitle?: (playlistUrl: string, title: string) => void;
     playingTrack?: Track | null; bufferingTrack?: Track | null;
     playingTrackId?: string; bufferingTrackId?: string; paused?: boolean;
     /** The name the opener already showed, for the heading until (or unless) the playlist loads. */
@@ -241,6 +242,8 @@
     } catch (failure) { if (!destroyed && requestGeneration === browseGeneration && (restoreToken === undefined || restoreToken === restoreGeneration)) error = `Could not load playlist tracks: ${String(failure)}`; }
     finally { if (!destroyed && requestGeneration === browseGeneration && (restoreToken === undefined || restoreToken === restoreGeneration)) { loading = false; loadingMore = false; } }
   }
+
+  $effect(() => { if (page?.title && !loading) onTitle?.(playlistUrl, page.title); });
 
   function dedupe(rows: Track[]) {
     const keys = new Set<string>();
