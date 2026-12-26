@@ -9500,6 +9500,13 @@ impl AcquisitionManager {
     fn register_worker_for_test(&self, handle: tokio::task::JoinHandle<()>) {
         self.inner.workers.lock().unwrap().1.push(handle);
     }
+    /// Take up the Soulseek jobs the last stop interrupted, and only then start looking after waiting requests: a
+    /// request whose job is still interrupted would be sent back to waiting and lose the transfer about to resume.
+    pub async fn resume_soulseek_and_watches(&self, settings: Settings) -> Result<usize, String> {
+        let resumed = self.resume_interrupted_soulseek(settings).await;
+        self.start_download_watch_scheduler();
+        resumed
+    }
     pub async fn resume_interrupted_soulseek(&self, settings: Settings) -> Result<usize, String> {
         let _library_write = self.inner.store.try_library_write()?;
         if !settings.music_directory.trim().is_empty() {

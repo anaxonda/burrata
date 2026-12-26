@@ -1372,7 +1372,6 @@ pub async fn start(config: DaemonConfig) -> Result<RunningDaemon, String> {
     burrata_service::folder_index::start_all(&service.ctx);
     autotagger.start_workers();
     service.ctx.downloads.restore(&service.ctx);
-    service.ctx.acquisition.start_download_watch_scheduler();
     if let Some(manager) = share_manager.clone() {
         // Back on after a restart when the owner left it on (needs the earlier acknowledgement).
         tokio::spawn(async move { manager.restore().await });
@@ -1411,7 +1410,7 @@ pub async fn start(config: DaemonConfig) -> Result<RunningDaemon, String> {
     let resume_task = {
         let (ctx, settings) = (service.ctx.clone(), settings.clone());
         tokio::spawn(async move {
-            match ctx.acquisition.resume_interrupted_soulseek(settings).await {
+            match ctx.acquisition.resume_soulseek_and_watches(settings).await {
                 Ok(0) => {}
                 Ok(_) => ctx.downloads.follow_resumed(&ctx),
                 Err(error) => eprintln!("burrata-daemon: Soulseek job recovery failed: {error}"),

@@ -10210,11 +10210,10 @@ pub fn run() {
             }
             let autotag = autotag::AutoTagger::new_with_stamper(app_context::TauriAppContext::new(app.handle().clone()).events(), store.clone(), artists.clone(), connections.clone(), Some(Arc::new(|store: &Store, asset: &mut models::LocalAsset| directory_browser::stamp_registered_asset_fingerprint(store, asset))));
             acquisition_host.set_autotag_manager(autotag.clone());
-            acquisition.start_download_watch_scheduler();
             let recovery_acquisition = acquisition.clone();
             let recovery_settings = settings.clone();
             tauri::async_runtime::spawn(async move {
-                if let Err(error) = recovery_acquisition.resume_interrupted_soulseek(recovery_settings).await {
+                if let Err(error) = recovery_acquisition.resume_soulseek_and_watches(recovery_settings).await {
                     eprintln!("Soulseek job recovery failed: {error}");
                 }
             });
