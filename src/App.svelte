@@ -2718,6 +2718,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
   let lastPlayingTrackDetectionAt = 0;
   let lastPlayingTrackDetectionReadAt = 0;
   let playingTrackDetectionNeedsRead = false;
+  let playingTrackDetectionReads = 0, playingTrackDetectionReadSource = "";
   let nativeIdentifyCaptureId: string | null = null;
   function cancelRadioIdentification(expectedCaptureId?:string) {
     const captureId=radioIdentifyCaptureId;
@@ -2799,10 +2800,17 @@ import { radioMarking } from "./lib/radio-marking.svelte";
       lastPlayingTrackDetectionAt=0;
       lastPlayingTrackDetectionReadAt=0;
       playingTrackDetectionNeedsRead=Boolean(owner);
+      playingTrackDetectionReads=0;
     }
     if(owner&&desktop()&&playingTrackDetectionNeedsRead) {
-      if(Date.now()-lastPlayingTrackDetectionReadAt<1000)return;
+      // A source without a stable identity (a restored, paused queue has none yet) refuses this read
+      // until playback changes: after a few tries ask again on such a change, or rarely while playing.
+      const source=JSON.stringify([nativeSnapshot?.status,nativeSnapshot?.candidate?.provider,nativeSnapshot?.candidate?.id,nativeSnapshot?.quality?.sourceKind,nativeSnapshot?.quality?.assetId]);
+      if(source!==playingTrackDetectionReadSource){playingTrackDetectionReadSource=source;playingTrackDetectionReads=0;}
+      const retryMs=playingTrackDetectionReads<3?1000:trackDetectionCanCapture()?PLAYING_TRACK_DETECTION_INTERVAL_MS:Infinity;
+      if(Date.now()-lastPlayingTrackDetectionReadAt<retryMs)return;
       lastPlayingTrackDetectionReadAt=Date.now();
+      playingTrackDetectionReads++;
       try {
         let result=await call<PlayingTrackDetectionView>("get_playing_track_detections",{...owner});
         if (trackDetectionOwnerIsCurrent(owner) && keepTrackDetectionForQueue && !result.enabled) {

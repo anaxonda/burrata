@@ -11875,6 +11875,35 @@ describe("native playback frontend", () => {
     expect(mocks.call.mock.calls.some(([command])=>command==="set_playing_track_detection_enabled")).toBe(false);
   });
 
+  it("stops asking for detections while paused without a source, and asks again once playback has one", async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(1_000_000);
+    const original=mocks.call.getMockImplementation()!;
+    let ready=false;
+    mocks.call.mockImplementation(async (command:string,args?:Record<string,unknown>) => {
+      if(command==="get_playing_track_detections"&&!ready)throw new Error("This track has no stable saved source identity for detections");
+      return original(command,args);
+    });
+    const reads=()=>mocks.call.mock.calls.filter(([command])=>command==="get_playing_track_detections").length;
+    const snapshot=makeNativeSnapshot({revision:61,generation:14,seekSerial:3,status:"paused",trackId:savedTrack.id,
+      track:savedTrack,candidate:null,queue:[savedTrack],currentIndex:0,paused:true,duration:240});
+    mountNative(snapshot);
+    await settle();
+    await vi.advanceTimersByTimeAsync(5000);
+    const tried=reads();
+    expect(tried).toBeGreaterThan(0);
+    expect(tried).toBeLessThanOrEqual(3);
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(reads()).toBe(tried);
+    ready=true;
+    emitNative({...snapshot,revision:62,status:"playing",candidate:youtubeCandidate(savedTrack),paused:false});
+    await settle();
+    await vi.advanceTimersByTimeAsync(2000);
+    expect(reads()).toBe(tried+1);
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(reads()).toBe(tried+1);
+  });
+
   it("cancels detection at the old seek position and resumes without accepting its stale result", async () => {
     vi.useFakeTimers();
     vi.setSystemTime(1_000_000);
