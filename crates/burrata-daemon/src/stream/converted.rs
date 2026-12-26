@@ -1,9 +1,11 @@
-//! Converted audio with byte ranges, for `format=safari`.
+//! Converted files: audio with byte ranges for `format=safari`, and downloads.
 //!
 //! iOS and macOS media elements ask for byte ranges of a file with a known
 //! length, which a live conversion cannot give. So the whole song is converted
 //! once to AAC (MP4, index first) in `stream-tmp` and served from that file.
 //!
+//! * A download that needs converting (or tagging) is made here too, so that the page can
+//!   have it prepared first and then hand the browser a link to the finished file.
 //! * Requests for the same source share one conversion, including the ones
 //!   that arrive while it runs.
 //! * A conversion nobody waits for any more (the song was skipped) is stopped
@@ -15,7 +17,9 @@
 //! * The cache holds no authorization: every request is authorized and planned
 //!   before it looks here, and the key separates public-source plans (guests)
 //!   from the owner's.
-use super::{ffmpeg_args, input, permits, start_ffmpeg, Origin, Plan, StreamLimits, Target, CHUNK};
+use super::{
+    ffmpeg_args, input, permits, start_ffmpeg, Container, Origin, Plan, StreamLimits, Target, CHUNK,
+};
 use crate::service::DaemonService;
 use sha2::{Digest, Sha256};
 use std::{
@@ -27,6 +31,10 @@ use tokio::sync::{watch, OwnedSemaphorePermit};
 
 const ABANDON_GRACE: Duration = Duration::from_secs(5);
 const IDLE_TTL: Duration = Duration::from_secs(15 * 60);
+/// A prepared download is fetched at once or not at all.
+const SAVE_TTL: Duration = Duration::from_secs(2 * 60);
+/// How long nothing else may push out a download that was just prepared.
+const SAVE_LEASE: Duration = Duration::from_secs(30);
 const MAX_FILES: usize = 12;
 const MAX_BYTES: u64 = 256 * 1024 * 1024;
 /// How long a conversion waits for one of the transcode slots.
@@ -52,6 +60,27 @@ pub(super) enum Failure {
     Source,
 }
 
+/// What to make of a plan's audio.
+#[derive(Clone)]
+pub(super) struct Job {
+    pub(super) plan: Plan,
+    pub(super) start: f64,
+    /// `None`: AAC to play with byte ranges.
+    pub(super) save: Option<Save>,
+}
+
+/// A file for the listener to keep.
+#[derive(Clone)]
+pub(super) struct Save {
+    pub(super) target: Target,
+    /// Keep this container's audio as it is and only write the tags.
+    pub(super) copy: Option<Container>,
+    pub(super) extension: &'static str,
+    pub(super) metadata: Vec<(&'static str, String)>,
+    /// Only made ready: the request for the file itself follows.
+    pub(super) preparing: bool,
+}
+
 type Outcome = Result<Arc<Converted>, Failure>;
 
 struct Entry {
@@ -60,7 +89,15 @@ struct Entry {
     file: Option<Arc<Converted>>,
     waiters: usize,
     used: Instant,
+    /// Prepared and not fetched yet.
+    promised: bool,
     task: Option<tokio::task::AbortHandle>,
+}
+
+impl Entry {
+    fn leased(&self) -> bool {
+        self.promised && self.used.elapsed() < SAVE_LEASE
+    }
 }
 
 #[derive(Default)]
@@ -77,7 +114,7 @@ impl Entries {
             .by_key
             .iter()
             .filter_map(|(key, e)| Some((key, e, e.file.as_ref()?.guest_budget.is_some())))
-            .filter(|(_, _, guest)| guests.is_none_or(|only| only == *guest))
+            .filter(|(_, e, guest)| !e.leased() && guests.is_none_or(|only| only == *guest))
             .min_by_key(|(_, e, guest)| (!*guest, e.used))
             .map(|(key, _, _)| key.clone());
         oldest.is_some_and(|key| self.by_key.remove(&key).is_some())
@@ -94,7 +131,11 @@ impl Entries {
                     .filter_map(|e| e.file.as_ref())
                     .filter(|f| f.guest_budget.is_some() == guests);
                 let (count, bytes) = files.fold((0, 0), |(n, b), f| (n + 1, b + f.len));
-                if (count <= MAX_FILES && bytes <= MAX_BYTES) || !self.evict_one(Some(guests)) {
+                // One file is always kept, however large: its listener is about to read it.
+                if count <= 1
+                    || (count <= MAX_FILES && bytes <= MAX_BYTES)
+                    || !self.evict_one(Some(guests))
+                {
                     break;
                 }
             }
@@ -108,6 +149,11 @@ pub(super) struct Cache(Mutex<Entries>);
 impl Cache {
     fn lock(&self) -> std::sync::MutexGuard<'_, Entries> {
         self.0.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    #[cfg(test)]
+    pub(super) fn clear(&self) {
+        self.lock().by_key.clear();
     }
 
     /// Stop conversions nobody is waiting for any more, without the grace
@@ -157,8 +203,7 @@ impl Cache {
         self: &Arc<Self>,
         service: &Arc<DaemonService>,
         key: String,
-        plan: &Plan,
-        start: f64,
+        job: &Job,
         guest: Option<String>,
     ) -> Outcome {
         let (mut done, _waiter) = {
@@ -184,8 +229,7 @@ impl Cache {
                     service.clone(),
                     key.clone(),
                     serial,
-                    plan.clone(),
-                    start,
+                    job.clone(),
                     guest,
                     send,
                 ));
@@ -197,12 +241,14 @@ impl Cache {
                         file: None,
                         waiters: 0,
                         used: Instant::now(),
+                        promised: false,
                         task: Some(task.abort_handle()),
                     },
                 );
             }
             let entry = entries.by_key.get_mut(&key).expect("just inserted");
             entry.used = Instant::now();
+            entry.promised = job.save.as_ref().is_some_and(|save| save.preparing);
             if let Some(file) = &entry.file {
                 return Ok(file.clone());
             }
@@ -279,15 +325,19 @@ async fn run(
     service: Arc<DaemonService>,
     key: String,
     serial: u64,
-    plan: Plan,
-    start: f64,
+    job: Job,
     guest: Option<String>,
     send: watch::Sender<Option<Outcome>>,
 ) {
-    let outcome = Box::pin(convert(&service.stream, &plan, start, guest.as_deref()))
+    let outcome = Box::pin(convert(&service.stream, &job, guest.as_deref()))
         .await
         .map(Arc::new);
-    drop(service);
+    let ttl = if job.save.is_some() {
+        SAVE_TTL
+    } else {
+        IDLE_TTL
+    };
+    drop((service, job));
     let Some(cache) = cache.upgrade() else { return };
     {
         let mut entries = cache.lock();
@@ -325,34 +375,50 @@ async fn run(
                 return;
             };
             let idle = entry.used.elapsed();
-            if idle >= IDLE_TTL {
+            if idle >= ttl {
                 entries.by_key.remove(&key);
                 return;
             }
-            IDLE_TTL - idle
+            ttl - idle
         };
         tokio::time::sleep(wait).await;
     }
 }
 
-async fn convert(
+pub(super) async fn convert(
     limits: &StreamLimits,
-    plan: &Plan,
-    start: f64,
+    job: &Job,
     guest: Option<&str>,
 ) -> Result<Converted, Failure> {
+    let Job { plan, start, save } = job;
     // A guest converts in the guests' slots, one at a time.
     let _slot = limits.converter(guest, true).await.ok_or(Failure::Busy)?;
-    // 160 kbit/s is 20 kB a second.
-    let estimate = plan
-        .duration
-        .filter(|d| d.is_finite() && *d > 0.0)
-        .map_or(u64::MAX, |d| (d * 30_000.0) as u64);
-    let limit = estimate
-        .max(MIN_RESERVATION)
-        .min(limits.output_cap)
-        .min(limits.output_total);
-    // As for downloads, a guest's file is smaller and comes out of the guests' half.
+    // What this conversion may write, reserved before ffmpeg starts so that several cannot
+    // overshoot the disk budget together, and trimmed to what was written afterwards.
+    let limit = match (save, &plan.origin) {
+        // 160 kbit/s is 20 kB a second.
+        (None, _) => plan
+            .duration
+            .filter(|d| d.is_finite() && *d > 0.0)
+            .map_or(u64::MAX, |d| (d * 30_000.0) as u64)
+            .max(MIN_RESERVATION)
+            .min(limits.output_cap)
+            .min(limits.output_total),
+        // The size of a remote source is unknown.
+        (Some(_), Origin::Http(_)) => limits.output_cap,
+        // A tagged copy is about as large as its file: one that cannot fit is refused at once.
+        (Some(_), Origin::File(path)) => {
+            let len = tokio::fs::metadata(path)
+                .await
+                .map_err(|_| Failure::Source)?
+                .len();
+            if len > limits.output_total / 2 {
+                return Err(Failure::TooLarge);
+            }
+            (len * 2 + 1024 * 1024).min(limits.output_total)
+        }
+    };
+    // A guest's file is smaller and comes out of the guests' half.
     let limit = if guest.is_some() {
         limit.min(limits.output_cap / 2)
     } else {
@@ -380,15 +446,25 @@ async fn convert(
         .try_acquire_many_owned(permits(limit))
         .map_err(|_| Failure::Busy)?;
     let _ = tokio::fs::create_dir_all(&limits.tmp_dir).await;
+    let (prefix, suffix) = match save {
+        Some(save) => ("dl-", format!(".{}", save.extension)),
+        None => ("play-", ".m4a".to_owned()),
+    };
     let temp =
-        input::TempFile::create(&limits.tmp_dir, "play-", ".m4a").map_err(|_| Failure::Source)?;
+        input::TempFile::create(&limits.tmp_dir, prefix, &suffix).map_err(|_| Failure::Source)?;
     let output = temp.to_string_lossy().into_owned();
-    let mut args = ffmpeg_args(plan, Target::Aac, start, &[], false, &output, None, false);
-    let at = args.len() - 1;
-    args.splice(
-        at..at,
-        ["-movflags", "+faststart", "-fs", &limit.to_string()].map(String::from),
+    let (target, copy, metadata) = match save {
+        Some(save) => (save.target, save.copy, save.metadata.as_slice()),
+        None => (Target::Aac, None, [].as_slice()),
+    };
+    let copying = copy.is_some();
+    let mut args = ffmpeg_args(
+        plan, target, *start, metadata, copying, &output, copy, false,
     );
+    let at = args.len() - 1;
+    let index_first = save.is_none().then_some(["-movflags", "+faststart"]);
+    let options = index_first.into_iter().flatten().map(String::from);
+    args.splice(at..at, options.chain(["-fs".to_owned(), limit.to_string()]));
     let finished = tokio::time::timeout(limits.download_timeout, async {
         // `download`: the whole input, so a live source is refused.
         let (mut child, mut pump) = Box::pin(start_ffmpeg(limits, plan, args, false, true)).await?;
@@ -423,7 +499,8 @@ async fn convert(
 
 /// What one converted file is made of. Provider URLs are not part of it: they
 /// change on every resolution while the audio stays the same.
-pub(super) async fn key(id: &str, public_only: bool, plan: &Plan, start: f64) -> String {
+pub(super) async fn key(id: &str, public_only: bool, job: &Job) -> String {
+    let Job { plan, start, save } = job;
     let file = match &plan.origin {
         Origin::File(path) => tokio::fs::metadata(path).await.ok().map(|m| {
             let modified = m
@@ -443,6 +520,12 @@ pub(super) async fn key(id: &str, public_only: bool, plan: &Plan, start: f64) ->
         plan.analysis_source_id,
         plan.beats,
         file,
+        save.as_ref().map(|s| (
+            s.extension,
+            s.target == Target::Aac,
+            s.copy.is_some(),
+            &s.metadata
+        )),
     ]);
     format!("{:x}", Sha256::digest(parts.to_string()))
 }
@@ -465,6 +548,7 @@ mod tests {
             file: Some(Arc::new(file)),
             waiters: 0,
             used: Instant::now(),
+            promised: false,
             task: None,
         };
         cache.lock().by_key.insert(key.into(), entry);

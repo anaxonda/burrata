@@ -23,6 +23,8 @@ fn plan(remote: Remote) -> Plan {
         range: None,
         duration: None,
         gain_db: None,
+        candidate: None,
+        aac: None,
     }
 }
 
@@ -33,6 +35,7 @@ fn station(url: String) -> Remote {
         headers: vec![],
         radio: true,
         hls: false,
+        renew: None,
     }
 }
 
@@ -53,21 +56,22 @@ async fn convert_with(
         artist: "Example".into(),
         ..Default::default()
     };
-    let direct = plan.direct;
-    transcode(
-        limits,
-        &track,
+    if !download {
+        return transcode(limits, plan, Target::Opus, head_only, meta(start), None).await;
+    }
+    let save = save_job(&track, Target::Opus, plan.direct, Some(true));
+    let job = converted::Job {
         plan,
-        Target::Opus,
-        direct,
-        download,
-        Some(true),
-        head_only,
-        meta(start),
-        headers,
-        None,
-    )
-    .await
+        start,
+        save: Some(save),
+    };
+    if head_only {
+        return converted_head(&job, &meta(start));
+    }
+    match converted::convert(limits, &job, None).await {
+        Ok(file) => send_converted(&job, Arc::new(file), headers, false, meta(start)).await,
+        Err(failure) => conversion_failure(failure),
+    }
 }
 
 #[tokio::test]
@@ -692,6 +696,8 @@ async fn a_local_tagged_copy_is_not_capped_at_the_remote_limit() {
         range: None,
         duration: None,
         gain_db: None,
+        candidate: None,
+        aac: None,
     };
     // The output is far larger than 16 KiB.
     let response = convert(&limits, local, true, 0.).await;
@@ -1311,6 +1317,8 @@ async fn a_local_tagged_copy_that_cannot_fit_the_budget_is_refused_before_conver
         range: None,
         duration: None,
         gain_db: None,
+        candidate: None,
+        aac: None,
     };
     let response = convert(&limits, local, true, 0.).await;
     assert_eq!(response.status(), StatusCode::PAYLOAD_TOO_LARGE);
@@ -1402,7 +1410,7 @@ async fn guest_public_download_after_restart_and_rejoin() {
     daemon
         .service
         .stream
-        .remember_plan("fixture:youtube:abcdefghijk", &public, &fake);
+        .remember_plan("fixture:youtube:abcdefghijk", &public, &fake, None);
     let app = router(
         daemon.service.clone(),
         device_authorizer(daemon.devices.clone()),
@@ -1457,10 +1465,12 @@ async fn guest_public_download_after_restart_and_rejoin() {
     let mut slow = plan(station(format!("http://{}/", socket.local_addr().unwrap())));
     slow.direct = Some(Container::WebmOpus);
     let blocked = tokio::spawn(async move { axum::serve(socket, stalled).await.unwrap() });
+    // The copy made for the others would answer at once.
+    daemon.service.stream.converted.clear();
     daemon
         .service
         .stream
-        .remember_plan("true:youtube:abcdefghijk", &public, &slow);
+        .remember_plan("true:youtube:abcdefghijk", &public, &slow, None);
     let grant = GuestPermissions {
         search_online: true,
         save_to_device: true,
@@ -1675,13 +1685,13 @@ async fn guest_public_plan_is_independent_of_host_assets_and_choices() {
             daemon
                 .service
                 .stream
-                .remember_plan(&format!("fixture:{id}"), &expected, &fake);
+                .remember_plan(&format!("fixture:{id}"), &expected, &fake, None);
             let mut host = fake.clone();
             host.origin = Origin::File(private.clone());
             daemon
                 .service
                 .stream
-                .remember_plan(&format!("false:{id}"), &listing, &host);
+                .remember_plan(&format!("false:{id}"), &listing, &host, None);
             let signed = authorize_guest_stream(
                 &daemon.service.ctx,
                 &daemon.devices,
@@ -1857,8 +1867,8 @@ async fn a_public_id_a_guest_saved_is_served_from_the_public_source_only() {
         let mut host = public.clone();
         host.origin = Origin::File(private.clone());
         let stream = &daemon.service.stream;
-        stream.remember_plan(&format!("fixture:{id}"), &expected, &public);
-        stream.remember_plan(&format!("false:{id}"), &listing, &host);
+        stream.remember_plan(&format!("fixture:{id}"), &expected, &public, None);
+        stream.remember_plan(&format!("false:{id}"), &listing, &host, None);
     }
     store
         .save_guest_playlist(
@@ -1956,6 +1966,8 @@ fn stream_analysis_owner_only_and_distinct_transcodes() {
         range: None,
         duration: Some(120.),
         gain_db: None,
+        candidate: None,
+        aac: None,
     };
     assert!(p.analysis_id(true, false, "audio/flac").is_none());
     assert!(p.analysis_id(true, true, "audio/mp4").is_none());
@@ -2099,7 +2111,7 @@ async fn a_guests_safari_conversion_never_takes_the_hosts_slots() {
             daemon
                 .service
                 .stream
-                .remember_plan(&format!("{public}:{id}"), &saved, &fake);
+                .remember_plan(&format!("{public}:{id}"), &saved, &fake, None);
         }
         let response = reqwest::Client::new()
             .get(format!("http://{address}/v1/stream/{id}?format=safari"))
@@ -2153,7 +2165,7 @@ async fn a_guests_safari_conversion_stays_in_the_guests_disk_budget() {
         daemon
             .service
             .stream
-            .remember_plan(&format!("{public}:{id}"), &saved, &fake);
+            .remember_plan(&format!("{public}:{id}"), &saved, &fake, None);
     }
     let app = router(
         daemon.service.clone(),
@@ -2240,7 +2252,7 @@ async fn a_guest_hears_no_host_loudness_for_a_server_song() {
             daemon
                 .service
                 .stream
-                .remember_plan(&format!("{public}:{id}"), &saved, &fake);
+                .remember_plan(&format!("{public}:{id}"), &saved, &fake, None);
         }
     }
     let app = router(
@@ -2318,6 +2330,7 @@ async fn cutting_site(object: Arc<Vec<u8>>) -> (String, Arc<std::sync::Mutex<Vec
         let sent = sent.into_iter().take(if keep < part.len() { 2 } else { 1 });
         Response::builder()
             .status(status)
+            .header(header::LAST_MODIFIED, "Wed, 02 Dec 2026 10:00:00 GMT")
             .header(header::CONTENT_LENGTH, part.len())
             .header(
                 header::CONTENT_RANGE,
@@ -2362,6 +2375,7 @@ async fn a_browser_gets_the_whole_song_from_a_site_that_cuts_long_answers() {
             headers: vec![],
             radio: false,
             hls: false,
+            renew: None,
         };
         // One long request, as before, does not get the song.
         let long = remote.get(None).await.unwrap().bytes().await;
@@ -2401,4 +2415,515 @@ async fn a_browser_gets_the_whole_song_from_a_site_that_cuts_long_answers() {
         );
         assert!(!asked.lock().unwrap().contains(&"whole".to_owned()));
     }
+}
+
+fn song(url: &str) -> Remote {
+    Remote::Web {
+        policy: crate::net_policy::NetPolicy::default().for_station(url),
+        url: url.into(),
+        headers: vec![],
+        radio: false,
+        hls: false,
+        renew: None,
+    }
+}
+
+/// A finite file, answered by `answer(number of the request, first, last byte asked)`.
+async fn site<F>(answer: F) -> (String, Arc<AtomicUsize>)
+where
+    F: Fn(usize, Option<(usize, usize)>) -> Response<Body> + Send + Sync + 'static,
+{
+    let count = Arc::new(AtomicUsize::new(0));
+    let (answer, counted) = (Arc::new(answer), count.clone());
+    let app = Router::new().fallback(get(move |headers: HeaderMap| {
+        let number = counted.fetch_add(1, Ordering::SeqCst);
+        let asked = headers.get(header::RANGE).map(|range| {
+            let range = range.to_str().unwrap().strip_prefix("bytes=").unwrap();
+            let (from, to) = range.split_once('-').unwrap();
+            (from.parse().unwrap(), to.parse().unwrap_or(usize::MAX))
+        });
+        let response = answer(number, asked);
+        async move { response }
+    }));
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}/song", listener.local_addr().unwrap());
+    tokio::spawn(async move { axum::serve(listener, app).await });
+    (url, count)
+}
+
+/// `data[from..=last]` of a file of `total` bytes that has a validator.
+fn part(from: usize, last: usize, total: usize, data: Vec<u8>) -> Response<Body> {
+    Response::builder()
+        .status(206)
+        .header(header::ETAG, "\"one\"")
+        .header(
+            header::CONTENT_RANGE,
+            format!("bytes {from}-{last}/{total}"),
+        )
+        .body(Body::from(data))
+        .unwrap()
+}
+
+async fn whole_direct(url: &str) -> Result<Bytes, axum::Error> {
+    let plan = plan(song(url));
+    let headers = HeaderMap::new();
+    let response = serve_direct(&plan, Container::WebmOpus, &headers, false, meta(0.)).await;
+    assert_eq!(response.status(), StatusCode::OK);
+    axum::body::to_bytes(response.into_body(), usize::MAX).await
+}
+
+#[tokio::test]
+async fn a_file_that_names_no_version_is_read_in_one_answer_and_never_spliced() {
+    const LEN: usize = 2_500_000;
+    // Another file of the same length takes its place after the first request.
+    let (url, _) = site(|number, asked| {
+        let data = vec![number as u8; LEN];
+        let Some((from, to)) = asked else {
+            return Response::new(Body::from(data));
+        };
+        let last = to.min(LEN - 1);
+        let mut response = part(from, last, LEN, data[from..=last].to_vec());
+        response.headers_mut().remove(header::ETAG);
+        response
+    })
+    .await;
+    let body = whole_direct(&url).await.unwrap();
+    assert_eq!(body.len(), LEN);
+    assert!(body.iter().all(|byte| *byte == body[0]), "two files in one");
+}
+
+#[tokio::test]
+async fn an_answer_longer_than_it_declared_is_refused() {
+    const LEN: usize = 2_500_000;
+    let (url, _) = site(|_, asked| {
+        let (from, to) = asked.unwrap();
+        let last = to.min(LEN - 1);
+        let extra = if from > 0 { 5000 } else { 0 };
+        part(from, last, LEN, vec![1; last - from + 1 + extra])
+    })
+    .await;
+    assert!(whole_direct(&url).await.is_err());
+}
+
+#[tokio::test]
+async fn a_site_that_breaks_off_after_every_byte_is_not_asked_forever() {
+    const LEN: usize = 2_500_000;
+    let (url, count) = site(|_, asked| {
+        let (from, _) = asked.unwrap();
+        part(from, from, LEN, vec![1])
+    })
+    .await;
+    let read = tokio::time::timeout(Duration::from_secs(20), whole_direct(&url)).await;
+    assert!(read.expect("still asking").is_err());
+    assert!(count.load(Ordering::SeqCst) < 50, "{count:?}");
+}
+
+const SONG: &str = "youtube:abcdefghijk";
+
+/// A daemon with one public online song and a guest who may keep it.
+struct Guest {
+    dir: tempfile::TempDir,
+    daemon: crate::RunningDaemon,
+    base: String,
+    token: String,
+    id: String,
+    track: Track,
+}
+
+fn may_save(save_to_device: bool) -> crate::guest_access::GuestPermissions {
+    crate::guest_access::GuestPermissions {
+        search_online: true,
+        save_to_device,
+        library_access: Some(Default::default()),
+        ..Default::default()
+    }
+}
+
+impl Guest {
+    async fn new() -> Self {
+        let dir = tempfile::tempdir().unwrap();
+        let mut config = crate::DaemonConfig::new(dir.path().join("data"));
+        config.start_playback = false;
+        config.use_memory_credentials();
+        let daemon = crate::start(config).await.unwrap();
+        let store = &daemon.service.ctx.store;
+        store
+            .cache_track(&Track {
+                id: SONG.into(),
+                provider: "youtube".into(),
+                provider_id: "abcdefghijk".into(),
+                title: "Public song".into(),
+                artist: "Public artist".into(),
+                ..Default::default()
+            })
+            .unwrap();
+        let track = store.public_catalog_track(SONG).unwrap().unwrap();
+        let app = router(
+            daemon.service.clone(),
+            device_authorizer(daemon.devices.clone()),
+            Arc::new(StreamSigner::new(vec![1; 32], daemon.devices.clone())),
+        );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}/v1/stream/{SONG}", listener.local_addr().unwrap());
+        tokio::spawn(async move { axum::serve(listener, app).await });
+        let (guest, token) = daemon
+            .devices
+            .create_guest(
+                "guest-listener",
+                crate::tokens::Tier::Read,
+                None,
+                Some(may_save(true)),
+            )
+            .unwrap();
+        let this = Self {
+            dir,
+            daemon,
+            base,
+            token,
+            id: guest.id,
+            track,
+        };
+        // Without another word a lookup finds nothing. It never asks a real site.
+        let mut nothing = plan(song("http://127.0.0.1:1/"));
+        nothing.duration = Some(-1.0);
+        this.finds(&nothing);
+        this
+    }
+
+    /// What the next lookup of the song finds.
+    fn finds(&self, plan: &Plan) {
+        let stream = &self.daemon.service.stream;
+        stream.remember_plan(&format!("fixture:{SONG}"), &self.track, plan, None);
+    }
+
+    /// What an earlier lookup found.
+    fn knows(&self, plan: &Plan) {
+        let stream = &self.daemon.service.stream;
+        stream.remember_plan(&format!("true:{SONG}"), &self.track, plan, None);
+    }
+
+    fn get(&self, rest: &str) -> reqwest::RequestBuilder {
+        reqwest::Client::new()
+            .get(format!("{}{rest}", self.base))
+            .bearer_auth(&self.token)
+    }
+
+    async fn answer(&self, rest: &str) -> (u16, reqwest::header::HeaderMap, Vec<u8>) {
+        let response = self.get(rest).send().await.unwrap();
+        let (status, headers) = (response.status().as_u16(), response.headers().clone());
+        (status, headers, response.bytes().await.unwrap().to_vec())
+    }
+
+    fn temporary_files(&self) -> usize {
+        std::fs::read_dir(&self.daemon.service.stream.tmp_dir).map_or(0, |dir| dir.count())
+    }
+}
+
+/// Two minutes of Opus, more than one piece, and the same as AAC.
+fn long_songs(dir: &FsPath) -> Option<(Vec<u8>, Vec<u8>)> {
+    let make = |name: &str, args: &[&str]| {
+        let path = dir.join(name);
+        let made = std::process::Command::new("ffmpeg")
+            .args(["-v", "error", "-f", "lavfi", "-i"])
+            .arg("anoisesrc=duration=120:amplitude=0.2:sample_rate=48000")
+            .args(args)
+            .arg(&path)
+            .status()
+            .ok()?;
+        made.success().then(|| std::fs::read(path).unwrap())
+    };
+    Some((
+        make("song.webm", &["-c:a", "libopus", "-b:a", "160k"])?,
+        make(
+            "song.m4a",
+            &["-c:a", "aac", "-b:a", "128k", "-movflags", "+faststart"],
+        )?,
+    ))
+}
+
+fn online(url: &str, direct: Container) -> Plan {
+    let mut plan = plan(song(url));
+    plan.direct = Some(direct);
+    plan.duration = Some(120.);
+    plan
+}
+
+fn seconds(bytes: &[u8], dir: &FsPath) -> f64 {
+    let path = dir.join("answer");
+    std::fs::write(&path, bytes).unwrap();
+    let out = std::process::Command::new("ffmpeg")
+        .args(["-v", "error", "-i"])
+        .arg(&path)
+        .args(["-ar", "8000", "-ac", "1", "-f", "s16le", "pipe:1"])
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    out.stdout.len() as f64 / 16000.
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_conversion_reads_the_whole_song_from_a_site_that_cuts_long_answers() {
+    let guest = Guest::new().await;
+    let Some((opus, _)) = long_songs(guest.dir.path()) else {
+        return;
+    };
+    assert!(opus.len() > 1024 * 1024, "{}", opus.len());
+    let opus = Arc::new(opus);
+    // To keep, and to play in Safari.
+    for rest in ["/download?format=safari", "?format=safari"] {
+        let (url, asked) = cutting_site(opus.clone()).await;
+        guest.knows(&online(&url, Container::WebmOpus));
+        let (status, _, body) = guest.answer(rest).await;
+        assert_eq!(status, 200, "{rest}: {asked:?}");
+        let length = seconds(&body, guest.dir.path());
+        assert!((length - 120.).abs() < 0.5, "{rest}: {length}");
+    }
+    guest.daemon.shutdown().await;
+}
+
+/// Serves `data` in ranges; `refuses` says for which request number (from 0).
+async fn ranged_site(
+    data: Arc<Vec<u8>>,
+    refuses: impl Fn(usize) -> bool + Send + Sync + 'static,
+) -> (String, Arc<AtomicUsize>) {
+    site(move |number, asked| {
+        if refuses(number) {
+            return error(StatusCode::FORBIDDEN, "EXPIRED", "expired");
+        }
+        let (from, to) = asked.unwrap_or((0, usize::MAX));
+        let last = to.min(data.len() - 1);
+        part(from, last, data.len(), data[from..=last].to_vec())
+    })
+    .await
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_refused_address_is_looked_up_again_within_the_same_request() {
+    let guest = Guest::new().await;
+    let Some((opus, _)) = long_songs(guest.dir.path()) else {
+        return;
+    };
+    let opus = Arc::new(opus);
+    let (fresh, _) = ranged_site(opus.clone(), |_| false).await;
+    // The very first request is refused, or only a later piece.
+    for good in [0, 1] {
+        for rest in ["", "?format=safari", "/download?format=safari"] {
+            let (old, _) = ranged_site(opus.clone(), move |number| number >= good).await;
+            guest.knows(&online(&old, Container::WebmOpus));
+            guest.finds(&online(&fresh, Container::WebmOpus));
+            let (status, _, body) = guest.answer(rest).await;
+            assert_eq!(status, 200, "{rest} after {good}");
+            if rest.is_empty() {
+                assert!(body == *opus, "after {good}: {} bytes", body.len());
+            } else {
+                let length = seconds(&body, guest.dir.path());
+                assert!((length - 120.).abs() < 0.5, "{rest} after {good}: {length}");
+            }
+            // The next request makes its own file again.
+            guest.daemon.service.stream.converted.clear();
+        }
+    }
+    guest.daemon.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_download_is_prepared_once_and_then_fetched_without_a_wait() {
+    let guest = Guest::new().await;
+    let Some((opus, _)) = long_songs(guest.dir.path()) else {
+        return;
+    };
+    let (url, count) = ranged_site(Arc::new(opus), |_| false).await;
+    guest.knows(&online(&url, Container::WebmOpus));
+    let link = "/download?format=safari";
+    let (status, headers, body) = guest.answer(&format!("{link}&prepare=1")).await;
+    assert_eq!(
+        (status, body.as_slice()),
+        (200, br#"{"ok":true}"#.as_slice())
+    );
+    assert!(!headers.contains_key("content-disposition"));
+    let asked = count.load(Ordering::SeqCst);
+    let (status, headers, body) = guest.answer(link).await;
+    assert_eq!(status, 200);
+    assert!(headers["content-disposition"]
+        .to_str()
+        .unwrap()
+        .contains(".m4a"));
+    assert_eq!(headers["content-length"], body.len().to_string());
+    assert_eq!(count.load(Ordering::SeqCst), asked, "converted twice");
+    // A withdrawn permission counts for both steps, also with the file at hand.
+    let devices = &guest.daemon.devices;
+    devices
+        .set_guest_permissions(&guest.id, may_save(false))
+        .unwrap();
+    for rest in ["/download?format=safari&prepare=1", link] {
+        assert_eq!(guest.answer(rest).await.0, 403, "{rest}");
+    }
+    guest.daemon.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_failed_preparation_is_an_error_and_leaves_nothing() {
+    let guest = Guest::new().await;
+    let (url, count) = site(|_, _| error(StatusCode::FORBIDDEN, "NO", "no")).await;
+    guest.knows(&online(&url, Container::WebmOpus));
+    guest.finds(&online(&url, Container::WebmOpus));
+    let (status, headers, body) = guest.answer("/download?format=safari&prepare=1").await;
+    assert_eq!(status, 502);
+    assert_eq!(headers["content-type"], "application/json");
+    let body: serde_json::Value = serde_json::from_slice(&body).unwrap();
+    assert_eq!(body["error"]["code"], "SOURCE_FAILED");
+    // Tried again once, not over and over.
+    assert!(count.load(Ordering::SeqCst) <= 8, "{count:?}");
+    assert_eq!(guest.temporary_files(), 0);
+    guest.daemon.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn leaving_a_preparation_stops_it_and_removes_its_file() {
+    let guest = Guest::new().await;
+    // A site that never sends its audio.
+    let (url, _) = site(|_, asked| {
+        let mut response = part(0, 999_999, 1_000_000, vec![]);
+        assert!(asked.is_some());
+        *response.body_mut() =
+            Body::from_stream(futures_util::stream::pending::<Result<Bytes, std::io::Error>>());
+        response
+    })
+    .await;
+    guest.knows(&online(&url, Container::WebmOpus));
+    let request = guest.get("/download?format=safari&prepare=1");
+    // Longer than the first sign of life, so the answer has begun when the page leaves.
+    let mut response = request.send().await.unwrap();
+    assert_eq!(response.status(), 200);
+    assert_eq!(response.chunk().await.unwrap().unwrap().as_ref(), b" ");
+    assert_eq!(guest.temporary_files(), 1);
+    drop(response);
+    for _ in 0..120 {
+        if guest.temporary_files() == 0 {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    assert_eq!(guest.temporary_files(), 0);
+    let stream = &guest.daemon.service.stream;
+    assert_eq!(
+        stream.guest_transcodes.available_permits(),
+        GUEST_TRANSCODES
+    );
+    guest.daemon.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_safari_download_takes_the_aac_version_a_source_offers() {
+    let guest = Guest::new().await;
+    let Some((opus, aac)) = long_songs(guest.dir.path()) else {
+        return;
+    };
+    let aac = Arc::new(aac);
+    let (opus_url, opus_count) = ranged_site(Arc::new(opus), |_| false).await;
+    let (aac_url, _) = ranged_site(aac.clone(), |_| false).await;
+    let mut both = online(&opus_url, Container::WebmOpus);
+    both.aac = Some(Arc::new((aac_url, vec![])));
+    guest.knows(&both);
+    // Without tags the very file, with its length.
+    let (status, headers, body) = guest.answer("/download?format=safari&tags=0").await;
+    assert_eq!(status, 200);
+    assert_eq!(headers["content-type"], "audio/mp4");
+    assert_eq!(headers["content-length"], aac.len().to_string());
+    let name = headers["content-disposition"].to_str().unwrap();
+    assert!(name.contains("Public song.m4a"), "{name}");
+    assert!(body == *aac);
+    // A guest's copy is tagged by default: the same audio, not converted.
+    let (status, _, body) = guest.answer("/download?format=safari").await;
+    assert_eq!(status, 200);
+    assert!(body.windows(11).any(|w| w == b"Public song"));
+    assert!((seconds(&body, guest.dir.path()) - 120.).abs() < 0.5);
+    assert_eq!(
+        opus_count.load(Ordering::SeqCst),
+        0,
+        "the Opus version was read"
+    );
+    // Playback and other browsers keep the version chosen for them.
+    let (_, headers, _) = guest.answer("/download?tags=0").await;
+    assert_eq!(headers["content-type"], "audio/webm");
+    assert!(opus_count.load(Ordering::SeqCst) > 0);
+
+    // An AAC version that is refused does not cost the download.
+    let (refused, _) = site(|_, _| error(StatusCode::FORBIDDEN, "NO", "no")).await;
+    both.aac = Some(Arc::new((refused, vec![])));
+    guest.daemon.service.stream.converted.clear();
+    guest.knows(&both);
+    guest.finds(&both);
+    for rest in ["&prepare=1", ""] {
+        let rest = format!("/download?format=safari{rest}");
+        assert_eq!(guest.answer(&rest).await.0, 200, "{rest}");
+    }
+    guest.daemon.shutdown().await;
+}
+
+#[test]
+fn an_address_is_kept_until_shortly_before_it_expires() {
+    let kept = |query: &str| address_ttl(&format!("https://media.example/a?{query}"), 1000);
+    let minutes = |n: u64| Duration::from_secs(n * 60);
+    assert_eq!(kept("expire=22600&x=1"), minutes(60));
+    assert_eq!(kept(&format!("expire={}", 1000 + 25 * 60)), minutes(20));
+    assert_eq!(kept(&format!("expire={}", 1000 + 5 * 60)), PLAN_TTL);
+    assert_eq!(kept("expire=1030"), Duration::from_secs(30));
+    assert_eq!(kept("expire=900"), Duration::ZERO);
+    for unknown in ["x=1", "expire=soon", "expire=22600&expire=99999"] {
+        assert_eq!(kept(unknown), PLAN_TTL, "{unknown}");
+    }
+}
+
+/// The owner's plan of an online song outlives the 90 seconds, but not a change of what it
+/// was chosen by.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_long_kept_plan_ends_with_a_changed_setting_or_match() {
+    let guest = Guest::new().await;
+    let service = &guest.daemon.service;
+    let store = &service.ctx.store;
+    let expire = chrono::Utc::now().timestamp() + 6 * 3600;
+    let url = format!("https://media.example/a?expire={expire}");
+    let plan = online(&url, Container::WebmOpus);
+    let key = format!("false:{SONG}");
+    let keep = || async {
+        let stamp = source_stamp(service, SONG, false).await;
+        assert!(stamp.is_some());
+        let stream = &service.stream;
+        stream.remember_plan(&key, &guest.track, &plan, stamp);
+        let kept = stream.cached_plan(&key).unwrap();
+        assert!(kept.until > Instant::now() + Duration::from_secs(59 * 60));
+        assert!(kept_plan(service, &key, SONG, None, false).await.is_some());
+    };
+    keep().await;
+    let mut settings = store.settings().unwrap();
+    settings.playback_startup_timeout_seconds = 45;
+    store.save_settings(&settings).unwrap();
+    assert!(kept_plan(service, &key, SONG, None, false).await.is_none());
+    keep().await;
+    let choice = serde_json::json!({"candidateId":"youtube:bbbbbbbbbbb"});
+    store
+        .set_user_chosen_playback_source(SONG, &choice)
+        .unwrap();
+    assert!(kept_plan(service, &key, SONG, None, false).await.is_none());
+    keep().await;
+    // A media server's lease and a local file stay at 90 seconds.
+    let lease = lease_plan(&url, None);
+    service
+        .stream
+        .remember_plan(&key, &guest.track, &lease, Some(["x".into(), "x".into()]));
+    let kept = service.stream.cached_plan(&key).unwrap();
+    assert!(kept.until <= Instant::now() + PLAN_TTL);
+    for n in 0..PLAN_CACHE_MAX * 2 {
+        let stamp = Some(["x".to_owned(), n.to_string()]);
+        service
+            .stream
+            .remember_plan(&format!("false:{n}"), &guest.track, &plan, stamp);
+    }
+    assert_eq!(service.stream.plans("false").len(), PLAN_CACHE_MAX);
+    guest.daemon.shutdown().await;
 }

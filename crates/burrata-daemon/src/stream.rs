@@ -78,7 +78,7 @@ use futures_util::{Stream, StreamExt};
 use hmac::{Hmac, Mac};
 use input::{PumpGuard, Remote};
 use serde::Deserialize;
-use sha2::Sha256;
+use sha2::{Digest, Sha256};
 use std::{
     collections::HashMap,
     path::{Path as FsPath, PathBuf},
@@ -196,7 +196,7 @@ pub struct StreamLimits {
     converted: Arc<converted::Cache>,
     /// Recently resolved plans, so the probe, the stream request and a
     /// repeat play do not each re-resolve the source over a slow upstream.
-    plans: [Mutex<HashMap<String, (Instant, Track, Plan)>>; 2],
+    plans: [Mutex<HashMap<String, KeptPlan>>; 2],
 }
 
 impl StreamLimits {
@@ -260,39 +260,86 @@ impl StreamLimits {
         Ok(())
     }
 
-    fn cached_plan(&self, id: &str) -> Option<(Track, Plan)> {
-        let mut plans = self.plans[usize::from(id.starts_with("true"))]
+    fn plans(&self, id: &str) -> std::sync::MutexGuard<'_, HashMap<String, KeptPlan>> {
+        self.plans[usize::from(id.starts_with("true"))]
             .lock()
-            .unwrap_or_else(|e| e.into_inner());
-        match plans.get(id) {
-            Some((at, track, plan)) if at.elapsed() < PLAN_TTL => {
-                Some((track.clone(), plan.clone()))
+            .unwrap_or_else(|e| e.into_inner())
+    }
+
+    fn cached_plan(&self, id: &str) -> Option<KeptPlan> {
+        let mut plans = self.plans(id);
+        let kept = plans.get(id)?;
+        if kept.until > Instant::now() {
+            return Some(kept.clone());
+        }
+        plans.remove(id);
+        None
+    }
+
+    /// `stamp`: what the choice of this source depended on ([`source_stamp`]). Only with one
+    /// can a plan be kept as long as its address is valid.
+    fn remember_plan(&self, id: &str, track: &Track, plan: &Plan, stamp: Option<Stamp>) {
+        let keep = match (&stamp, &plan.origin) {
+            (Some(_), Origin::Http(Remote::Web { url, radio, .. })) if !radio => {
+                address_ttl(url, chrono::Utc::now().timestamp())
             }
-            Some(_) => {
-                plans.remove(id);
-                None
+            _ => PLAN_TTL,
+        };
+        let now = Instant::now();
+        let mut plans = self.plans(id);
+        if plans.len() >= PLAN_CACHE_MAX && !plans.contains_key(id) {
+            plans.retain(|_, kept| kept.until > now);
+            if plans.len() >= PLAN_CACHE_MAX {
+                let oldest = plans.iter().min_by_key(|(_, kept)| kept.at);
+                if let Some(oldest) = oldest.map(|(key, _)| key.clone()) {
+                    plans.remove(&oldest);
+                }
             }
-            None => None,
+        }
+        let kept = KeptPlan {
+            at: now,
+            until: now + keep,
+            track: track.clone(),
+            plan: plan.clone(),
+            stamp,
+        };
+        plans.insert(id.to_owned(), kept);
+    }
+
+    /// Forget the plan with an address the site refused, unless a new one took its place.
+    fn forget_plan(&self, id: &str, address: &str) {
+        self.plans(id).retain(|key, kept| {
+            let aac = kept.plan.aac.as_ref().map(|aac| aac.0.as_str());
+            key != id || ![kept.plan.address(), aac].contains(&Some(address))
+        });
+    }
+
+    fn without_aac(&self, id: &str) {
+        if let Some(kept) = self.plans(id).get_mut(id) {
+            kept.plan.aac = None;
         }
     }
 
-    fn remember_plan(&self, id: &str, track: &Track, plan: &Plan) {
-        let mut plans = self.plans[usize::from(id.starts_with("true"))]
-            .lock()
-            .unwrap_or_else(|e| e.into_inner());
-        if plans.len() >= PLAN_CACHE_MAX {
-            plans.retain(|_, (at, _, _)| at.elapsed() < PLAN_TTL);
-            if plans.len() >= PLAN_CACHE_MAX {
-                plans.clear();
-            }
+    /// The plan of `id` was just used with success and is about to be used again.
+    fn extend_plan(&self, id: &str) {
+        if let Some(kept) = self.plans(id).get_mut(id) {
+            kept.until = kept.until.max(Instant::now() + PLAN_TTL);
         }
-        plans.insert(id.to_owned(), (Instant::now(), track.clone(), plan.clone()));
     }
 
     /// Transcodes currently running (for tests and diagnostics).
     pub fn active_transcodes(&self, max: usize) -> usize {
         max - self.transcodes.available_permits().min(max)
     }
+}
+
+#[derive(Clone)]
+struct KeptPlan {
+    at: Instant,
+    until: Instant,
+    track: Track,
+    plan: Plan,
+    stamp: Option<Stamp>,
 }
 
 /// Lifetime of a signed stream link.
@@ -436,9 +483,17 @@ struct StreamQuery {
     format: Option<String>,
     start: Option<String>,
     tags: Option<String>,
+    /// A download: make the file ready and say so, instead of sending it.
+    prepare: Option<String>,
     dev: Option<String>,
     exp: Option<String>,
     sig: Option<String>,
+}
+
+impl StreamQuery {
+    fn preparing(&self) -> bool {
+        matches!(self.prepare.as_deref(), Some("1") | Some("true"))
+    }
 }
 
 async fn stream_handler(
@@ -458,7 +513,58 @@ async fn download_handler(
     method: Method,
     headers: HeaderMap,
 ) -> Response<Body> {
+    if query.preparing() {
+        return prepare_download(state, id, query, headers).await;
+    }
     serve(state, id, query, method, headers, true).await
+}
+
+/// How long a preparation may stay silent. Browsers give up on a request that says nothing
+/// for a minute (Safari), proxies often sooner.
+const PREPARE_BEAT: Duration = Duration::from_secs(10);
+
+/// Do everything the download link needs, with the same checks, and answer `{"ok":true}` once
+/// it can be followed: the converted file then waits in the cache, a source that is passed
+/// through has been opened. A failure is the link's own error answer. When it takes longer the
+/// answer starts with spaces, and only its JSON tells a failure. Leaving the request stops it.
+async fn prepare_download(
+    state: StreamState,
+    id: String,
+    query: StreamQuery,
+    headers: HeaderMap,
+) -> Response<Body> {
+    let mut work = Box::pin(async move {
+        let response = serve(state, id, query, Method::GET, headers, true).await;
+        if !response.status().is_success() {
+            return response;
+        }
+        Response::builder()
+            .header(header::CONTENT_TYPE, "application/json")
+            .header(header::CACHE_CONTROL, "no-store")
+            .body(Body::from(r#"{"ok":true}"#))
+            .expect("prepared")
+    });
+    if let Ok(response) = tokio::time::timeout(PREPARE_BEAT, &mut work).await {
+        return response;
+    }
+    let body = futures_util::stream::unfold(Some(work), |work| async move {
+        let mut work = work?;
+        let step = match tokio::time::timeout(PREPARE_BEAT, &mut work).await {
+            Ok(response) => (
+                axum::body::to_bytes(response.into_body(), CHUNK).await,
+                None,
+            ),
+            Err(_) => (Ok(Bytes::from_static(b" ")), Some(work)),
+        };
+        Some(step)
+    });
+    Response::builder()
+        .header(header::CONTENT_TYPE, "application/json")
+        .header(header::CACHE_CONTROL, "no-store")
+        // Compression would hold the spaces back.
+        .header(header::CONTENT_ENCODING, "identity")
+        .body(Body::from_stream(body))
+        .expect("preparing")
 }
 
 // ---------------------------------------------------------------- responses
@@ -637,9 +743,40 @@ struct Plan {
     range: Option<(f64, f64)>,
     duration: Option<f64>,
     gain_db: Option<f64>,
+    /// The online source chosen, to have its address looked up again.
+    candidate: Option<Arc<burrata_core::models::Candidate>>,
+    /// The AAC version the same source offers next to an Opus one: address and headers.
+    aac: Option<Arc<(String, Vec<(String, String)>)>>,
 }
 
 impl Plan {
+    /// The plan for the source's AAC version, where it has one and the song is whole.
+    fn as_aac(mut self) -> Self {
+        let playable = direct_for_format(self.direct, Format::Safari).is_some();
+        if playable || self.range.is_some() {
+            return self;
+        }
+        if let (Some(aac), Origin::Http(Remote::Web { url, headers, .. })) =
+            (self.aac.take(), &mut self.origin)
+        {
+            (*url, *headers) = (*aac).clone();
+            self.direct = Some(Container::Mp4Aac);
+            self.beats = None;
+            self.analysis_source_id = None;
+        }
+        self
+    }
+
+    /// The address of an online song. Not a station's, which does not expire, nor a server's.
+    fn address(&self) -> Option<&str> {
+        match &self.origin {
+            Origin::Http(Remote::Web {
+                url, radio: false, ..
+            }) => Some(url),
+            _ => None,
+        }
+    }
+
     fn analysis_id(&self, guest: bool, transcoded: bool, mime: &str) -> Option<String> {
         if guest || self.range.is_some() {
             return None;
@@ -648,7 +785,6 @@ impl Plan {
         if !transcoded {
             return Some(id.clone());
         }
-        use sha2::{Digest, Sha256};
         let form = if mime == "audio/mp4" {
             "aac-160"
         } else {
@@ -709,7 +845,88 @@ fn resolution_error(
 
 /// How long a resolved plan is reused. Short: upstream URLs and leases expire.
 const PLAN_TTL: Duration = Duration::from_secs(90);
+/// The same for an online song whose address says how long it is valid, at most.
+const ADDRESS_TTL_MAX: Duration = Duration::from_secs(60 * 60);
+/// An address is not reused this shortly before it expires.
+const ADDRESS_MARGIN: Duration = Duration::from_secs(5 * 60);
 const PLAN_CACHE_MAX: usize = 64;
+
+/// How long an online song's address is reused: until shortly before the expiry it names.
+fn address_ttl(address: &str, now: i64) -> Duration {
+    let expiries: Vec<String> = url::Url::parse(address)
+        .map(|url| {
+            url.query_pairs()
+                .filter(|(name, _)| name == "expire")
+                .map(|(_, value)| value.into_owned())
+                .collect()
+        })
+        .unwrap_or_default();
+    let [expiry] = expiries.as_slice() else {
+        return PLAN_TTL;
+    };
+    let Ok(expiry) = expiry.parse::<i64>() else {
+        return PLAN_TTL;
+    };
+    let left = Duration::from_secs(expiry.saturating_sub(now).max(0) as u64);
+    left.saturating_sub(ADDRESS_MARGIN)
+        .max(left.min(PLAN_TTL))
+        .min(ADDRESS_TTL_MAX)
+}
+
+/// First what the owner chose, then what the lookup itself may have added to.
+type Stamp = [String; 2];
+
+/// Everything of the owner's that decides which source a song plays from. A plan
+/// kept for long is only used while this has not changed: another choice of source, a new local
+/// file, a changed setting or sign-in counts at once.
+async fn source_stamp(service: &Arc<DaemonService>, id: &str, public_only: bool) -> Option<Stamp> {
+    let quality = format!("{:?}", burrata_core::audio_quality::current_target());
+    if public_only {
+        // Found without anything of the owner's; the track itself is compared.
+        return Some([quality, String::new()]);
+    }
+    let service = service.clone();
+    let id = id.to_owned();
+    tokio::task::spawn_blocking(move || {
+        use burrata_providers::verified_source::identity_key;
+        let store = &service.ctx.store;
+        let track = store.get_track(&id).ok()?;
+        let verified = match &track {
+            Some(track) => store.verified_source_record(&identity_key(track)).ok()?,
+            None => None,
+        };
+        let sessions = ["youtube", "soundcloud", "bandcamp", "monochrome"].map(|provider| {
+            let stamp = service.ctx.acquisition.playback_provider_stamp(provider);
+            stamp.ok().map(|stamp| stamp.expected)
+        });
+        let found = serde_json::json!([
+            verified.map(|v| [
+                v["current"]["itemId"].clone(),
+                v["current"]["stale"].clone()
+            ]),
+            track.as_ref().map(|t| &t.isrc),
+        ]);
+        let chosen = serde_json::json!([
+            quality,
+            store.playback_settings().ok()?,
+            store.user_chosen_playback_source(&id).ok()?,
+            sessions,
+            track.map(|t| serde_json::json!([
+                t.provider,
+                t.provider_id,
+                t.source_url,
+                t.local_path,
+                t.local_availability,
+                t.asset_id,
+                t.playback_range,
+            ])),
+        ]);
+        Some([chosen, found].map(|part| format!("{:x}", Sha256::digest(part.to_string()))))
+    })
+    .await
+    .ok()
+    .flatten()
+}
 
 /// New online sign requests a guest may make per window; serving a signed link is not counted.
 const GUEST_ONLINE_SIGNS_PER_WINDOW: usize = 60;
@@ -946,6 +1163,28 @@ fn plan_key(
     format!("{public_only}{}:{id}", if skip { "-lossless" } else { "" })
 }
 
+/// The plan an earlier request made, if it still answers this one.
+async fn kept_plan(
+    service: &Arc<DaemonService>,
+    key: &str,
+    id: &str,
+    entitled_track: Option<&Track>,
+    public_only: bool,
+) -> Option<(Track, Plan)> {
+    let hit = service.stream.cached_plan(key)?;
+    let cached = &hit.track;
+    let same = entitled_track.is_none_or(|track| {
+        (!public_only || cached == track)
+            && cached.id == track.id
+            && cached.provider == track.provider
+            && cached.provider_id == track.provider_id
+            && cached.source_url == track.source_url
+    });
+    let current =
+        same && (hit.stamp.is_none() || hit.stamp == source_stamp(service, id, public_only).await);
+    current.then_some((hit.track, hit.plan))
+}
+
 async fn plan_for(
     service: &Arc<DaemonService>,
     id: &str,
@@ -964,15 +1203,8 @@ async fn plan_for(
         id,
         burrata_core::audio_quality::current_target(),
     );
-    if let Some(hit) = service.stream.cached_plan(&key).filter(|(cached, _)| {
-        entitled_track.as_ref().is_none_or(|track| {
-            (!public_only || cached == track)
-                && cached.id == track.id
-                && cached.provider == track.provider
-                && cached.provider_id == track.provider_id
-                && cached.source_url == track.source_url
-        })
-    }) {
+    let entitled = entitled_track.as_ref();
+    if let Some(hit) = kept_plan(service, &key, id, entitled, public_only).await {
         return Ok(hit);
     }
     // Both listeners (including embedded hosts with an externally managed
@@ -1003,6 +1235,7 @@ async fn plan_for(
         })
         .as_ref()
         .map_err(|_| unavailable())?;
+    let before = source_stamp(service, id, public_only).await;
     let ctx = service.clone();
     let listing = id.to_owned();
     let task = pool.spawn(async move {
@@ -1025,8 +1258,105 @@ async fn plan_for(
     }
     let _cancel = Cancel(task.abort_handle());
     let planned = task.await.map_err(|_| unavailable())??;
-    service.stream.remember_plan(&key, &planned.0, &planned.1);
+    let online = planned.1.address().is_some();
+    let stamp = if online {
+        // A choice made while the song was looked up is not in the plan.
+        source_stamp(service, id, public_only)
+            .await
+            .filter(|now| before.is_some_and(|before| before[0] == now[0]))
+    } else {
+        None
+    };
+    service
+        .stream
+        .remember_plan(&key, &planned.0, &planned.1, stamp);
     Ok(planned)
+}
+
+/// How a request had its song looked up, to do it again when the address found is refused.
+#[derive(Clone)]
+struct Lookup {
+    id: String,
+    owner: bool,
+    entitled_track: Option<Track>,
+    public_only: bool,
+    guest: bool,
+    /// A copy for Apple's apps: the song's own AAC version instead of its Opus one.
+    aac: bool,
+}
+
+impl Lookup {
+    async fn plan(&self, service: &Arc<DaemonService>) -> Result<(Track, Plan), PlanError> {
+        let (track, plan) = Box::pin(plan_for(
+            service,
+            &self.id,
+            self.owner,
+            self.entitled_track.clone(),
+            self.public_only,
+            self.guest,
+        ))
+        .await?;
+        Ok((track, if self.aac { plan.as_aac() } else { plan }))
+    }
+
+    fn key(&self) -> String {
+        let target = burrata_core::audio_quality::current_target();
+        plan_key(self.public_only, &self.id, target)
+    }
+
+    /// Let a reader of `plan` look the address up again when a later piece is refused.
+    fn renewable(&self, service: &Arc<DaemonService>, mut plan: Plan) -> Plan {
+        let found = plan.clone();
+        if let Origin::Http(Remote::Web {
+            radio: false,
+            hls: false,
+            renew,
+            ..
+        }) = &mut plan.origin
+        {
+            let (lookup, service) = (self.clone(), Arc::downgrade(service));
+            *renew = Some(input::Renewal(Arc::new(move |refused| {
+                let (lookup, service, found) = (lookup.clone(), service.clone(), found.clone());
+                Box::pin(async move {
+                    let (_, plan) = lookup
+                        .again(&service.upgrade()?, &found, &refused)
+                        .await
+                        .ok()?;
+                    // In the middle of a file only the very same kind of audio can go on.
+                    let same = plan.direct == found.direct
+                        && plan.range == found.range
+                        && plan.analysis_source_id == found.analysis_source_id;
+                    match plan.origin {
+                        Origin::Http(remote) if same => Some(remote),
+                        _ => None,
+                    }
+                })
+            })));
+        }
+        plan
+    }
+
+    /// Look the song up again because its address `refused` did not work.
+    async fn again(
+        &self,
+        service: &Arc<DaemonService>,
+        plan: &Plan,
+        refused: &str,
+    ) -> Result<(Track, Plan), PlanError> {
+        service.stream.forget_plan(&self.key(), refused);
+        if let Some(candidate) = plan.candidate.clone().filter(|_| !self.public_only) {
+            let service = service.clone();
+            // The resolver keeps signed addresses of its own.
+            let _ = tokio::task::spawn_blocking(move || {
+                if let Ok(settings) = service.ctx.store.playback_settings() {
+                    let resolver = &service.ctx.acquisition;
+                    resolver.invalidate_preview_audio(&candidate, &settings);
+                }
+            })
+            .await;
+        }
+        self.plan(service).await
+    }
 }
 
 /// What the browser needs before it starts: whether seeking restarts the
@@ -1190,7 +1520,8 @@ async fn plan_uncached(
     };
     #[cfg(test)]
     if public_only {
-        if let Some((expected, plan)) = service.stream.cached_plan(&format!("fixture:{id}")) {
+        if let Some(kept) = service.stream.cached_plan(&format!("fixture:{id}")) {
+            let (expected, plan) = (kept.track, kept.plan);
             assert_eq!(track, expected);
             // Check the actual store chosen at the extraction boundary.
             assert_eq!(resolver_store.recording_id(id).unwrap(), id);
@@ -1364,6 +1695,7 @@ async fn plan_uncached(
                 hls: hint
                     .and_then(|h| h.mime_type.as_deref())
                     .is_some_and(input::playlist_mime),
+                renew: None,
             }
         };
         (Origin::Http(remote), direct)
@@ -1407,6 +1739,9 @@ async fn plan_uncached(
             range,
             duration,
             gain_db,
+            aac: burrata_providers::acquisition::aac_version(&source.input)
+                .map(|audio| Arc::new((audio.url, audio.headers))),
+            candidate: resolved.candidate.map(Arc::new),
         },
     ))
 }
@@ -1685,27 +2020,20 @@ async fn serve_authorized(
         track: entitled_track,
         public_only,
     } = entitled_track;
-    let (track, plan) = match Box::pin(plan_for(
-        &service,
-        &id,
-        caller.owner_diagnostics,
+    let mut lookup = Lookup {
+        id: id.clone(),
+        owner: caller.owner_diagnostics,
         entitled_track,
         public_only,
-        caller.device.as_ref().is_some_and(Device::is_guest),
-    ))
-    .await
-    {
+        guest: caller.device.as_ref().is_some_and(Device::is_guest),
+        aac: download && format.ranged(),
+    };
+    let (mut track, mut plan) = match lookup.plan(&service).await {
         Ok(planned) => planned,
         Err(PlanError(response)) => return response,
     };
-    // A guest's copy is not named or tagged with an address the host imported.
-    let mut track = track;
-    if caller.device.as_ref().is_some_and(Device::is_guest) {
-        if let Some(host) = burrata_service::tracks::bare_url_host(&track.title) {
-            track.title = host;
-        }
-    }
-    if let Some(device) = &caller.device {
+    let preparing = download && query.preparing();
+    if let Some(device) = caller.device.as_ref().filter(|_| !preparing) {
         service.remote_audit.record(
             device,
             if download {
@@ -1718,13 +2046,99 @@ async fn serve_authorized(
             false,
         );
     }
-    let head_only = method == Method::HEAD;
-    let tags = match query.tags.as_deref() {
-        Some("1") | Some("true") => Some(true),
-        Some("0") | Some("false") => Some(false),
-        _ => None,
+    let request = Request {
+        service: &service,
+        caller: &caller,
+        id: &id,
+        public_only,
+        format,
+        start,
+        tags: match query.tags.as_deref() {
+            Some("1") | Some("true") => Some(true),
+            Some("0") | Some("false") => Some(false),
+            _ => None,
+        },
+        headers: &headers,
+        head_only: method == Method::HEAD,
+        download,
+        preparing,
     };
+    let began = Instant::now();
+    let renewable = lookup.renewable(&service, plan.clone());
+    let mut response = Box::pin(respond(&request, track.clone(), renewable)).await;
+    // An address that expired, or a site that failed once: look the song up again and try once
+    // more, a download from the ordinary version then. Not after a conversion that ran into its
+    // time limit.
+    if response.status() == StatusCode::BAD_GATEWAY
+        && began.elapsed() < service.stream.download_timeout / 2
+    {
+        if let Some(refused) = plan.address().map(str::to_owned) {
+            lookup.aac = false;
+            if let Ok(again) = lookup.again(&service, &plan, &refused).await {
+                (track, plan) = again;
+                let renewable = lookup.renewable(&service, plan.clone());
+                response = Box::pin(respond(&request, track, renewable)).await;
+                if preparing && response.status().is_success() {
+                    // The link that follows must not start with the version that failed.
+                    service.stream.without_aac(&lookup.key());
+                }
+            }
+        }
+    }
+    if preparing && response.status().is_success() {
+        // The conversion may have outlasted the plan, and the link follows at once.
+        service.stream.extend_plan(&lookup.key());
+    }
+    let capture =
+        (!download && !request.head_only && start == 0. && matches!(plan.origin, Origin::Http(_)))
+            .then(|| web_beats::Song::from_plan(&plan, format_for_plan(format, &plan)))
+            .flatten();
+    if let Some(song) = capture {
+        let device = caller
+            .device
+            .as_ref()
+            .map_or(LOOPBACK_DEVICE, |d| d.id.as_str());
+        return service.stream.beats.capture(device, &song, response);
+    }
+    response
+}
 
+/// One authorized request for audio.
+struct Request<'a> {
+    service: &'a Arc<DaemonService>,
+    caller: &'a Caller,
+    id: &'a str,
+    public_only: bool,
+    format: Format,
+    start: f64,
+    tags: Option<bool>,
+    headers: &'a HeaderMap,
+    head_only: bool,
+    download: bool,
+    preparing: bool,
+}
+
+async fn respond(request: &Request<'_>, track: Track, plan: Plan) -> Response<Body> {
+    let &Request {
+        service,
+        caller,
+        id,
+        public_only,
+        format,
+        start,
+        tags,
+        headers,
+        head_only,
+        download,
+        preparing,
+    } = request;
+    // A guest's copy is not named or tagged with an address the host imported.
+    let mut track = track;
+    if caller.device.as_ref().is_some_and(Device::is_guest) {
+        if let Some(host) = burrata_service::tracks::bare_url_host(&track.title) {
+            track.title = host;
+        }
+    }
     // Pass-through when the source already plays in browsers and the client
     // did not ask for the other codec family.
     let format = match format_for_plan(format, &plan) {
@@ -1753,23 +2167,18 @@ async fn serve_authorized(
             && crate::guest_access::is_online_stream_id(&id)
             && matches!(plan.origin, Origin::Http(_))
     });
-    let capture =
-        (!download && !head_only && start == 0. && matches!(plan.origin, Origin::Http(_)))
-            .then(|| web_beats::Song::from_plan(&plan, format))
-            .flatten();
     // A source that ignores `Range` cannot be passed through to Safari.
-    let mut ignored_range = false;
     let passthrough = match direct {
         Some(container) if !(download && wants_tags) => {
             let response = Box::pin(serve_direct(
                 &plan,
                 container,
-                &headers,
+                headers,
                 head_only,
                 meta.clone(),
             ))
             .await;
-            ignored_range = format.ranged()
+            let ignored_range = format.ranged()
                 && !head_only
                 && headers.contains_key(header::RANGE)
                 && !headers.contains_key(header::IF_RANGE)
@@ -1778,7 +2187,7 @@ async fn serve_authorized(
         }
         _ => None,
     };
-    let response = match passthrough {
+    match passthrough {
         Some((container, mut response)) => {
             if head_only && !download && response.status().is_success() {
                 if let Some(value) = plan
@@ -1796,26 +2205,45 @@ async fn serve_authorized(
             }
             response
         }
-        None if format.ranged() && !download && (direct.is_none() || ignored_range) => {
+        None => {
+            let guest = caller.device.as_ref().filter(|d| d.is_guest());
+            let guest = guest.map(|d| d.id.clone());
+            let ranged = format.ranged() && !download;
+            let target = match (format, direct) {
+                (Format::Aac, _) | (Format::Safari | Format::SafariOpus, None) => Target::Aac,
+                (_, Some(container)) => container.family().unwrap_or(Target::Opus),
+                _ => Target::Opus,
+            };
             meta.start = start;
-            let guest = caller.device.as_ref().is_some_and(Device::is_guest);
-            let analysis = plan.analysis_id(guest, true, "audio/mp4");
+            if !ranged && !download {
+                return Box::pin(transcode(
+                    &service.stream,
+                    plan,
+                    target,
+                    head_only,
+                    meta,
+                    guest.as_deref(),
+                ))
+                .await;
+            }
+            let analysis = plan.analysis_id(guest.is_some(), true, "audio/mp4");
+            let save = download.then(|| converted::Save {
+                preparing,
+                ..save_job(&track, target, direct, tags)
+            });
+            let job = converted::Job { plan, start, save };
             let mut response = Box::pin(serve_converted(
-                &service,
-                &id,
+                service,
+                id,
                 public_only,
-                &plan,
-                &headers,
+                &job,
+                headers,
                 head_only,
                 meta,
-                caller
-                    .device
-                    .as_ref()
-                    .filter(|d| d.is_guest())
-                    .map(|d| d.id.clone()),
+                guest,
             ))
             .await;
-            if head_only && response.status().is_success() {
+            if head_only && ranged && response.status().is_success() {
                 if let Some(value) = analysis.and_then(|id| id.parse().ok()) {
                     response
                         .headers_mut()
@@ -1824,41 +2252,7 @@ async fn serve_authorized(
             }
             response
         }
-        None => {
-            let target = match (format, direct) {
-                (Format::Aac, _) | (Format::Safari | Format::SafariOpus, None) => Target::Aac,
-                (_, Some(container)) => container.family().unwrap_or(Target::Opus),
-                _ => Target::Opus,
-            };
-            meta.start = start;
-            Box::pin(transcode(
-                &service.stream,
-                &track,
-                plan,
-                target,
-                direct,
-                download,
-                tags,
-                head_only,
-                meta,
-                &headers,
-                caller
-                    .device
-                    .as_ref()
-                    .filter(|device| device.is_guest())
-                    .map(|device| device.id.as_str()),
-            ))
-            .await
-        }
-    };
-    if let Some(song) = capture {
-        let device = caller
-            .device
-            .as_ref()
-            .map_or(LOOPBACK_DEVICE, |d| d.id.as_str());
-        return service.stream.beats.capture(device, &song, response);
     }
-    response
 }
 
 /// A converted live station: plain AAC frames (ADTS). iPhone Safari plays an endless one without
@@ -2063,15 +2457,6 @@ struct Guarded<S> {
 /// Whatever must live as long as the file is being sent.
 type FileGuard = Arc<dyn std::any::Any + Send + Sync>;
 
-/// A converted download: the file and its share of the disk budget go together.
-struct Held(
-    #[allow(dead_code)] input::TempFile,
-    #[allow(dead_code)] OwnedSemaphorePermit,
-    /// A guest's share of the disk budget, on top of the common one.
-    #[allow(dead_code)]
-    Option<OwnedSemaphorePermit>,
-);
-
 /// A converter slot, from the host's pool or the guests'.
 struct Slot {
     _slot: OwnedSemaphorePermit,
@@ -2148,39 +2533,75 @@ async fn serve_file(
 
 // ---------------------------------------------------------- converted, ranged
 
-/// Serve a source Safari cannot use as it is from one shared AAC file.
+/// Serve a source Safari cannot use as it is, or a download that has to be made, from one
+/// shared converted file.
+#[allow(clippy::too_many_arguments)]
 async fn serve_converted(
     service: &Arc<DaemonService>,
     id: &str,
     public_only: bool,
-    plan: &Plan,
+    job: &converted::Job,
     headers: &HeaderMap,
     head_only: bool,
     meta: Meta,
     guest: Option<String>,
 ) -> Response<Body> {
     let cache = &service.stream.converted;
-    let key = converted::key(id, public_only, plan, meta.start).await;
+    let key = converted::key(id, public_only, job).await;
     let file = if head_only {
         // A probe starts no conversion, so it can only tell a known length.
         match cache.ready(&key) {
             Some(file) => file,
-            None => {
-                let builder = base_headers(Response::builder())
-                    .status(StatusCode::OK)
-                    .header(header::CONTENT_TYPE, "audio/mp4")
-                    .header(header::ACCEPT_RANGES, "bytes");
-                return apply_meta(builder, &meta, "mp4")
-                    .body(Body::empty())
-                    .expect("head");
-            }
+            None => return converted_head(job, &meta),
         }
     } else {
-        match cache.get(service, key, plan, meta.start, guest).await {
+        match cache.get(service, key, job, guest).await {
             Ok(file) => file,
             Err(failure) => return conversion_failure(failure),
         }
     };
+    send_converted(job, file, headers, head_only, meta).await
+}
+
+/// What a converted file is served as: content type, extension, byte ranges. A download is made
+/// again once its file is gone, and two conversions are not the same bytes: no ranges.
+fn converted_form(job: &converted::Job) -> (&'static str, &'static str, bool) {
+    match &job.save {
+        None => ("audio/mp4", "mp4", true),
+        Some(save) => {
+            let content_type = match (save.copy, save.target) {
+                (Some(container), _) => container.content_type(),
+                (None, Target::Opus) => "audio/ogg",
+                (None, Target::Aac) => "audio/mp4",
+            };
+            (content_type, save.extension, false)
+        }
+    }
+}
+
+fn converted_head(job: &converted::Job, meta: &Meta) -> Response<Body> {
+    let (content_type, extension, ranges) = converted_form(job);
+    let builder = base_headers(Response::builder())
+        .status(StatusCode::OK)
+        .header(header::CONTENT_TYPE, content_type)
+        .header(header::ACCEPT_RANGES, if ranges { "bytes" } else { "none" });
+    apply_meta(builder, meta, extension)
+        .body(Body::empty())
+        .expect("head")
+}
+
+async fn send_converted(
+    job: &converted::Job,
+    file: Arc<converted::Converted>,
+    headers: &HeaderMap,
+    head_only: bool,
+    mut meta: Meta,
+) -> Response<Body> {
+    let (content_type, extension, ranges) = converted_form(job);
+    if job.save.is_some() {
+        // The offset and duration describe the whole file.
+        meta.start = 0.0;
+    }
     let range = headers
         .get(header::RANGE)
         .and_then(|v| v.to_str().ok())
@@ -2188,15 +2609,52 @@ async fn serve_converted(
     let path = file.path.to_path_buf();
     serve_file(
         &path,
-        "audio/mp4",
-        "mp4",
+        content_type,
+        extension,
         range,
         head_only,
         meta,
         Some(file),
-        true,
+        ranges,
     )
     .await
+}
+
+/// The file a listener keeps: `direct` is copied with new tags, anything else converted.
+fn save_job(
+    track: &Track,
+    target: Target,
+    direct: Option<Container>,
+    tags: Option<bool>,
+) -> converted::Save {
+    let mut metadata = Vec::new();
+    if tags.unwrap_or(true) {
+        let date = track
+            .recording_date
+            .as_ref()
+            .or(track.release_date.as_ref());
+        let fields = [
+            ("title", Some(track.title.clone())),
+            ("artist", Some(track.artist.clone())),
+            ("album", track.album.clone()),
+            ("album_artist", track.album_artist.clone()),
+            ("track", track.track_number.map(|n| n.to_string())),
+            ("date", date.cloned()),
+            ("genre", track.genre.clone()),
+        ];
+        metadata.extend(fields.into_iter().filter_map(|(k, v)| Some((k, v?))));
+    }
+    converted::Save {
+        target,
+        copy: direct,
+        extension: match (direct, target) {
+            (Some(container), _) => container.extension(),
+            (None, Target::Opus) => "opus",
+            (None, Target::Aac) => "m4a",
+        },
+        metadata,
+        preparing: false,
+    }
 }
 
 fn conversion_failure(failure: converted::Failure) -> Response<Body> {
@@ -2221,7 +2679,7 @@ fn conversion_failure(failure: converted::Failure) -> Response<Body> {
         Failure::Live => error(
             StatusCode::UNPROCESSABLE_ENTITY,
             "LIVE_SOURCE",
-            "A live stream has no end and cannot be converted to a file",
+            "A live stream has no end and cannot be saved or converted to a file",
         ),
         Failure::Source => bad_gateway(),
     }
@@ -2599,33 +3057,20 @@ async fn start_ffmpeg(
     Ok((child, pump))
 }
 
-#[allow(clippy::too_many_arguments)]
+/// Audio converted while it plays.
 async fn transcode(
     limits: &StreamLimits,
-    track: &Track,
     plan: Plan,
     target: Target,
-    direct: Option<Container>,
-    download: bool,
-    tags: Option<bool>,
     head_only: bool,
     meta: Meta,
-    headers: &HeaderMap,
     guest: Option<&str>,
 ) -> Response<Body> {
-    let (content_type, extension) = match (target, download) {
-        (Target::Opus, false) => ("audio/webm", "webm"),
-        (Target::Opus, true) => ("audio/ogg", "opus"),
-        (Target::Aac, false) if is_station(&plan) => (LIVE_AAC, "aac"),
-        (Target::Aac, false) => ("audio/mp4", "mp4"),
-        (Target::Aac, true) => ("audio/mp4", "m4a"),
+    let (content_type, extension) = match target {
+        Target::Opus => ("audio/webm", "webm"),
+        Target::Aac if is_station(&plan) => (LIVE_AAC, "aac"),
+        Target::Aac => ("audio/mp4", "mp4"),
     };
-    // A tag rewrite of a pass-through source keeps its container.
-    let (content_type, extension) = match (download, direct) {
-        (true, Some(container)) => (container.content_type(), container.extension()),
-        _ => (content_type, extension),
-    };
-    let mut meta = meta;
     if head_only {
         let builder = base_headers(Response::builder())
             .status(StatusCode::OK)
@@ -2643,254 +3088,56 @@ async fn transcode(
     if pool.available_permits() == 0 {
         limits.converted.drop_abandoned();
     }
-    // A download is a plain link: the browser cannot retry a busy answer, so
-    // it waits its turn. A live pipe answers at once (the player retries).
-    let permit = limits.converter(guest, download).await;
-    let Some(permit) = permit else {
-        let mut response = error(
-            StatusCode::SERVICE_UNAVAILABLE,
-            "BUSY",
-            "Too many transcodes are running; try again shortly",
-        );
-        response
-            .headers_mut()
-            .insert(header::RETRY_AFTER, HeaderValue::from_static("5"));
-        return response;
+    // The player retries a busy answer; a converted file waits its turn instead.
+    let Some(permit) = limits.converter(guest, false).await else {
+        return conversion_failure(converted::Failure::Busy);
     };
-    let deadline = tokio::time::Instant::now()
-        + if download {
-            limits.download_timeout
-        } else {
-            limits.first_byte_timeout
-        };
-    if !download {
-        let args = ffmpeg_args(&plan, target, meta.start, &[], false, "pipe:1", None, true);
-        let (mut child, pump) = match tokio::time::timeout_at(
-            deadline,
-            Box::pin(start_ffmpeg(limits, &plan, args, true, false)),
-        )
-        .await
-        {
-            Ok(Ok(started)) => started,
-            _ => return bad_gateway(),
-        };
-        let Some(stdout) = child.child().stdout.take() else {
-            return bad_gateway();
-        };
-        let mut stdout = ReaderStream::with_capacity(stdout, CHUNK);
-        // Wait for the first bytes so an immediate ffmpeg failure is a clean
-        // 502 instead of an empty 200.
-        let first = match tokio::time::timeout_at(deadline, stdout.next()).await {
-            Ok(Some(Ok(bytes))) if !bytes.is_empty() => bytes,
-            _ => return bad_gateway(),
-        };
-        let builder = apply_meta(
-            base_headers(Response::builder())
-                .status(StatusCode::OK)
-                .header(header::CONTENT_TYPE, content_type)
-                .header(header::ACCEPT_RANGES, "none"),
-            &meta,
-            extension,
-        );
-        let stream = ChildStream {
-            stdout,
-            child,
-            pump,
-            _permit: permit,
-        };
-        let rest = futures_util::stream::try_unfold(stream, |mut stream| async move {
-            let bytes = tokio::time::timeout(FIRST_BYTE_TIMEOUT, stream.next())
-                .await
-                .map_err(|_| std::io::Error::other("Audio source stalled"))??;
-            Ok::<_, std::io::Error>(bytes.map(|chunk| (chunk, stream)))
-        });
-        return builder
-            .body(Body::from_stream(
-                futures_util::stream::once(async move { Ok(first) }).chain(rest),
-            ))
-            .expect("transcode response");
-    }
-
-    // Download: write a tagged file, then serve it whole. The bytes are
-    // regenerated per request (fresh Ogg serial, timestamps), so two ranges
-    // of separate conversions would not be one file: no Range support. (An
-    // unconverted download is served directly and does resume.)
-    // How much this conversion may write, reserved from the disk budget
-    // before ffmpeg starts (so concurrent conversions cannot overshoot it) and
-    // trimmed to what was written afterwards. A remote source's size is
-    // unknown: it gets the per-download cap. A local file's tagged copy is
-    // about its own size: one that cannot fit is refused up front, clearly.
-    let limit = match &plan.origin {
-        Origin::Http(_) => limits.output_cap,
-        Origin::File(path) => {
-            let Ok(len) = tokio::fs::metadata(path).await.map(|m| m.len()) else {
-                return bad_gateway();
-            };
-            if len > limits.output_total / 2 {
-                return error(
-                    StatusCode::PAYLOAD_TOO_LARGE,
-                    "TOO_LARGE",
-                    &format!(
-                        "A tagged copy of this file would be larger than {} MiB",
-                        limits.output_total / 2 / (1024 * 1024)
-                    ),
-                );
-            }
-            (len * 2 + 1024 * 1024).min(limits.output_total)
-        }
-    };
-    // A guest's copy is smaller and comes out of the guests' half of the disk budget.
-    let limit = if guest.is_some() {
-        limit.min(limits.output_cap / 2)
-    } else {
-        limit
-    };
-    let mut guest_reservation = None;
-    if guest.is_some() {
-        // Finished guest files hold this budget: delete them, never the host's, for the room.
-        limits
-            .converted
-            .make_guest_room([&limits.guest_output, &limits.output], permits(limit));
-        match limits
-            .guest_output
-            .clone()
-            .try_acquire_many_owned(permits(limit))
-        {
-            Ok(held) => guest_reservation = Some(held),
-            Err(_) => {
-                let mut response = error(
-                    StatusCode::SERVICE_UNAVAILABLE,
-                    "BUSY",
-                    "Too many downloads are being delivered; try again shortly",
-                );
-                response
-                    .headers_mut()
-                    .insert(header::RETRY_AFTER, HeaderValue::from_static("5"));
-                return response;
-            }
-        }
-    }
-    if guest.is_none() {
-        limits.converted.make_room(&limits.output, permits(limit));
-    }
-    let Ok(mut reservation) = limits.output.clone().try_acquire_many_owned(permits(limit)) else {
-        let mut response = error(
-            StatusCode::SERVICE_UNAVAILABLE,
-            "BUSY",
-            "Too many downloads are being delivered; try again shortly",
-        );
-        response
-            .headers_mut()
-            .insert(header::RETRY_AFTER, HeaderValue::from_static("5"));
-        return response;
-    };
-    let _ = tokio::fs::create_dir_all(&limits.tmp_dir).await;
-    let temp = match input::TempFile::create(&limits.tmp_dir, "dl-", &format!(".{extension}")) {
-        Ok(file) => file,
-        Err(_) => return bad_gateway(),
-    };
-    let mut metadata: Vec<(&str, String)> = Vec::new();
-    if tags.unwrap_or(true) {
-        metadata.push(("title", track.title.clone()));
-        metadata.push(("artist", track.artist.clone()));
-        if let Some(album) = &track.album {
-            metadata.push(("album", album.clone()));
-        }
-        if let Some(album_artist) = &track.album_artist {
-            metadata.push(("album_artist", album_artist.clone()));
-        }
-        if let Some(number) = track.track_number {
-            metadata.push(("track", number.to_string()));
-        }
-        if let Some(date) = track
-            .recording_date
-            .as_ref()
-            .or(track.release_date.as_ref())
-        {
-            metadata.push(("date", date.clone()));
-        }
-        if let Some(genre) = &track.genre {
-            metadata.push(("genre", genre.clone()));
-        }
-    }
-    let output = temp.to_string_lossy().into_owned();
-    let mut args = ffmpeg_args(
-        &plan,
-        target,
-        meta.start,
-        &metadata,
-        direct.is_some(),
-        &output,
-        direct,
-        false,
-    );
-    // The conversion stops at its reservation; reaching it is a failure, not
-    // a truncated file.
-    {
-        let at = args.len() - 1;
-        args.splice(at..at, ["-fs".to_string(), limit.to_string()]);
-    }
-    let finished = tokio::time::timeout_at(deadline, async {
-        let (mut child, mut pump) =
-            Box::pin(start_ffmpeg(limits, &plan, args, false, true)).await?;
-        if !child.child().wait().await.map_err(|_| ())?.success() {
-            return Err(input::Refused::Failed);
-        }
-        pump.finish().await?;
-        Ok(())
-    })
-    .await;
-    drop(permit);
-    let written = std::fs::metadata(&*temp).map_or(0, |m| m.len());
-    match finished {
-        Ok(Err(input::Refused::Indefinite)) => {
-            return error(
-                StatusCode::UNPROCESSABLE_ENTITY,
-                "LIVE_SOURCE",
-                "A live stream has no end and cannot be downloaded",
-            )
-        }
-        _ if written >= limit => {
-            return error(
-                StatusCode::PAYLOAD_TOO_LARGE,
-                "TOO_LARGE",
-                &format!(
-                    "The converted file would be larger than {} MiB",
-                    limit / (1024 * 1024)
-                ),
-            )
-        }
-        Ok(Ok(())) if written > 0 => {}
-        _ => return bad_gateway(),
-    }
-    // Trim the reservation to what was actually written, held until the
-    // response body is dropped, so a slow reader costs only its own file.
-    let Some(budget) = reservation.split(permits(written).min(permits(limit)) as usize) else {
-        return bad_gateway();
-    };
-    drop(reservation);
-    let guest_budget = guest_reservation
-        .as_mut()
-        .and_then(|held| held.split(permits(written).min(permits(limit)) as usize));
-    drop(guest_reservation);
-    // The file is complete: the offset and duration describe the whole file.
-    meta.start = 0.0;
-    let range = headers
-        .get(header::RANGE)
-        .and_then(|v| v.to_str().ok())
-        .filter(|_| !headers.contains_key(header::IF_RANGE));
-    let path = temp.to_path_buf();
-    serve_file(
-        &path,
-        content_type,
-        extension,
-        range,
-        false,
-        meta,
-        Some(Arc::new(Held(temp, budget, guest_budget))),
-        false,
+    let deadline = tokio::time::Instant::now() + limits.first_byte_timeout;
+    let args = ffmpeg_args(&plan, target, meta.start, &[], false, "pipe:1", None, true);
+    let (mut child, pump) = match tokio::time::timeout_at(
+        deadline,
+        Box::pin(start_ffmpeg(limits, &plan, args, true, false)),
     )
     .await
+    {
+        Ok(Ok(started)) => started,
+        _ => return bad_gateway(),
+    };
+    let Some(stdout) = child.child().stdout.take() else {
+        return bad_gateway();
+    };
+    let mut stdout = ReaderStream::with_capacity(stdout, CHUNK);
+    // Wait for the first bytes so an immediate ffmpeg failure is a clean
+    // 502 instead of an empty 200.
+    let first = match tokio::time::timeout_at(deadline, stdout.next()).await {
+        Ok(Some(Ok(bytes))) if !bytes.is_empty() => bytes,
+        _ => return bad_gateway(),
+    };
+    let builder = apply_meta(
+        base_headers(Response::builder())
+            .status(StatusCode::OK)
+            .header(header::CONTENT_TYPE, content_type)
+            .header(header::ACCEPT_RANGES, "none"),
+        &meta,
+        extension,
+    );
+    let stream = ChildStream {
+        stdout,
+        child,
+        pump,
+        _permit: permit,
+    };
+    let rest = futures_util::stream::try_unfold(stream, |mut stream| async move {
+        let bytes = tokio::time::timeout(FIRST_BYTE_TIMEOUT, stream.next())
+            .await
+            .map_err(|_| std::io::Error::other("Audio source stalled"))??;
+        Ok::<_, std::io::Error>(bytes.map(|chunk| (chunk, stream)))
+    });
+    builder
+        .body(Body::from_stream(
+            futures_util::stream::once(async move { Ok(first) }).chain(rest),
+        ))
+        .expect("transcode response")
 }
 
 // ----------------------------------------------------------------- filename
@@ -3171,11 +3418,14 @@ mod tests {
             range: None,
             duration: None,
             gain_db: None,
+            candidate: None,
+            aac: None,
         };
         let remote = plan(Origin::Http(Remote::Web {
             policy: Default::default(),
             radio: false,
             hls: false,
+            renew: None,
             url: "http://169.254.169.254/latest/meta-data?token=SECRETMARK".into(),
             headers: vec![("Authorization".into(), "Bearer SECRETMARK".into())],
         }));

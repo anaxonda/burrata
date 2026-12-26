@@ -10,14 +10,14 @@
 //!   FFmpeg reads sequentially from byte 0 (so the first audio does not wait
 //!   for the download) and issues a `Range` request only when it seeks (a
 //!   `-ss`, a chapter, an MP4 whose index is at the end). Every request is
-//!   forwarded through the destination policy as an upstream `Range` request
-//!   and stitched across servers that cap each response. No spool file, so
-//!   there is no size cap to hit and nothing to clean up.
+//!   forwarded through the destination policy and read by [`Reader`] in
+//!   pieces that go on after a break. No spool file, so there is no size cap
+//!   to hit and nothing to clean up.
 //!
 //! Separate upstream ranges must describe one object: length, `ETag` and
 //! `Last-Modified` must all match the first response, otherwise the response
-//! fails. A source that does not answer `Range` with a 206 is served
-//! sequentially (`Accept-Ranges: none`).
+//! fails. A web source that names neither, or that does not answer `Range`
+//! with a 206, is read once, front to back (`Accept-Ranges: none`).
 use crate::net_policy::NetPolicy;
 use axum::{
     extract::{ConnectInfo, Path as Route, State},
@@ -56,8 +56,16 @@ pub(super) enum Remote {
         policy: NetPolicy,
         radio: bool,
         hls: bool,
+        /// How to look the address up again once the site refuses it.
+        renew: Option<Renewal>,
     },
 }
+
+type Renewed = std::pin::Pin<Box<dyn std::future::Future<Output = Option<Remote>> + Send>>;
+
+/// Given the refused address, finds the same audio under a fresh one.
+#[derive(Clone)]
+pub(super) struct Renewal(pub(super) Arc<dyn Fn(String) -> Renewed + Send + Sync>);
 
 pub(super) enum Prepared {
     Local,
@@ -207,6 +215,40 @@ impl Remote {
         }
     }
 
+    /// The same audio under a fresh address, after this one was refused.
+    async fn renewed(&self) -> Option<Self> {
+        match self {
+            Self::Web {
+                url,
+                renew: Some(renew),
+                ..
+            } => {
+                let mut fresh = renew.0(url.clone()).await?;
+                if let Self::Web { renew: again, .. } = &mut fresh {
+                    *again = Some(renew.clone());
+                }
+                Some(fresh)
+            }
+            _ => None,
+        }
+    }
+
+    /// Whether later ranges can be checked to belong to the object of `response`. A media
+    /// server's lease names one item; a web address may serve another file a moment later,
+    /// so it needs a validator. A video site's signed address is bound to one file version.
+    fn resumable(&self, response: &Response) -> bool {
+        let headers = response.headers();
+        matches!(self, Self::Lease { .. })
+            || headers.contains_key(header::LAST_MODIFIED)
+            || headers
+                .get(header::ETAG)
+                .is_some_and(|tag| !tag.as_bytes().starts_with(b"W/"))
+            || response
+                .url()
+                .host_str()
+                .is_some_and(|host| host.ends_with(".googlevideo.com"))
+    }
+
     /// What a browser gets that plays the object as it is.
     pub(super) async fn direct(&self, asked: Option<&str>) -> Result<Direct, ()> {
         let finite = matches!(
@@ -226,17 +268,18 @@ impl Remote {
         };
         let first = self.get(Some(&piece(from))).await?;
         if first.status() == StatusCode::PARTIAL_CONTENT {
-            if let Ok((start, _, total)) = bounds(&first) {
-                if start == from {
-                    return Ok(Direct::Pieces(Span {
-                        source: self.clone(),
-                        identity: Identity::of(&first, Some(total)),
-                        first: Some(first),
-                        from,
-                        to: to.min(total - 1),
-                        total,
-                        partial: asked.is_some(),
-                    }));
+            if let Ok((_, _, total)) = bounds(&first) {
+                let to = to.min(total - 1);
+                if self.resumable(&first) {
+                    if let Ok(reader) = Reader::new(self.clone(), Some(first), None, from, to) {
+                        return Ok(Direct::Pieces(Span {
+                            reader,
+                            from,
+                            to,
+                            total,
+                            partial: asked.is_some(),
+                        }));
+                    }
                 }
             }
         } else if first.status() == StatusCode::OK {
@@ -255,8 +298,15 @@ impl Remote {
             .await
             .ok()?
             .ok()?;
+        let mut response = response;
         if response.status() == StatusCode::PARTIAL_CONTENT && first.is_some() {
-            return self.spool_pieces(response, limit).await;
+            if self.resumable(&response) {
+                return self.spool_pieces(response, limit).await;
+            }
+            response = tokio::time::timeout(super::FIRST_BYTE_TIMEOUT, self.get(None))
+                .await
+                .ok()?
+                .ok()?;
         }
         if response.status() != StatusCode::OK {
             return None;
@@ -267,12 +317,11 @@ impl Remote {
             .ok()
     }
 
-    async fn spool_pieces(&self, mut response: Response, limit: &SpoolLimit) -> Option<Spooled> {
+    async fn spool_pieces(&self, response: Response, limit: &SpoolLimit) -> Option<Spooled> {
         let (_, _, len) = bounds(&response).ok()?;
         if len > limit.cap {
             return None;
         }
-        let identity = Identity::of(&response, Some(len));
         let budget = limit
             .budget
             .clone()
@@ -282,38 +331,12 @@ impl Remote {
         let path = TempFile::create(&limit.dir, "in-", "").ok()?;
         let mut file = tokio::fs::File::create(&*path).await.ok()?;
         let mut head = Vec::new();
-        let mut count = 0u64;
-        loop {
-            let (from, last, total) = bounds(&response).ok()?;
-            if from != count || Identity::of(&response, Some(total)) != identity {
-                return None;
+        let mut reader = Reader::new(self.clone(), Some(response), None, 0, len - 1).ok()?;
+        while let Some(bytes) = reader.next().await.ok()? {
+            if head.len() < HEAD {
+                head.extend_from_slice(&bytes[..bytes.len().min(HEAD - head.len())]);
             }
-            while let Some(bytes) = chunk(&mut response).await.ok()? {
-                count += bytes.len() as u64;
-                if count > last + 1 {
-                    return None;
-                }
-                if head.len() < HEAD {
-                    head.extend_from_slice(&bytes[..bytes.len().min(HEAD - head.len())]);
-                }
-                file.write_all(&bytes).await.ok()?;
-            }
-            if count != last + 1 {
-                return None;
-            }
-            if count == len {
-                break;
-            }
-            response = tokio::time::timeout(
-                super::FIRST_BYTE_TIMEOUT,
-                self.get(Some(piece(count).as_str())),
-            )
-            .await
-            .ok()?
-            .ok()?;
-            if response.status() != StatusCode::PARTIAL_CONTENT {
-                return None;
-            }
+            file.write_all(&bytes).await.ok()?;
         }
         file.flush().await.ok()?;
         (!playlist_like(&head)).then_some(Spooled {
@@ -355,9 +378,11 @@ impl Remote {
     ) -> Result<Prepared, Refused> {
         let radio = matches!(self, Self::Web { radio: true, .. });
         let manifest = matches!(self, Self::Web { hls: true, .. });
-        let response = self
-            .get((!radio && !manifest).then_some("bytes=0-"))
-            .await?;
+        let first = match self {
+            Self::Web { .. } => (!radio && !manifest).then(|| piece(0)),
+            Self::Lease { .. } => Some("bytes=0-".to_owned()),
+        };
+        let mut response = self.get(first.as_deref()).await?;
         if !matches!(
             response.status(),
             StatusCode::OK | StatusCode::PARTIAL_CONTENT
@@ -376,6 +401,17 @@ impl Remote {
                 .path()
                 .to_ascii_lowercase()
                 .ends_with(".m3u8");
+        // A playlist is wanted whole, and so is a file whose later pieces could not be
+        // checked to belong to it.
+        if response.status() == StatusCode::PARTIAL_CONTENT
+            && matches!(self, Self::Web { .. })
+            && (playlist || !self.resumable(&response))
+        {
+            response = self.get(None).await?;
+            if response.status() != StatusCode::OK {
+                return Err(Refused::Failed);
+            }
+        }
         let continuous = radio && response.content_length().is_none();
         if continuous && finite {
             return Err(Refused::Indefinite);
@@ -406,7 +442,6 @@ impl Remote {
         // A conversion that must seek (a start offset, a chapter) spools it,
         // and so does an MP4 whose index (`moov`) is not at the front: FFmpeg
         // seeks to the end for it.
-        let mut response = response;
         let mut prefix = bytes::Bytes::new();
         let mut spool_it = seek > 0.0;
         // Declared length, before any byte is read (it shrinks as the body is).
@@ -472,17 +507,143 @@ fn piece(from: u64) -> String {
     format!("bytes={from}-{}", from + PIECE - 1)
 }
 
-/// Part of a finite object for a browser, read from the source in pieces. Video sites send one long answer at a crawl
-/// and cut it off after a while, and Safari asks for a whole file without a range.
+/// Part of a finite object for a browser.
 pub(super) struct Span {
-    source: Remote,
-    identity: Identity,
-    first: Option<Response>,
+    reader: Reader,
     from: u64,
     /// Last byte to deliver.
     to: u64,
     total: u64,
     partial: bool,
+}
+
+/// Reads part of one object from its source in pieces, and goes on at the byte reached when an
+/// answer ends early or breaks. Video sites send one long answer at a crawl and cut it off after
+/// a while. Browsers, conversions and analyses all read through this.
+struct Reader {
+    source: Remote,
+    identity: Identity,
+    /// The answer being read, and the last byte it declared.
+    current: Option<(Response, u64)>,
+    at: u64,
+    /// Last byte wanted.
+    to: u64,
+    /// Failures in a row without a new byte.
+    failures: u32,
+    /// Answers asked for since byte `mark`.
+    opens: u32,
+    mark: u64,
+    renewals: u32,
+}
+
+impl Reader {
+    const TRIES: u32 = 3;
+    /// At most this many answers for every [`Self::PROGRESS`] bytes: a site that breaks off
+    /// after each byte must not be asked forever.
+    const OPENS: u32 = 32;
+    const PROGRESS: u64 = 16 * 1024;
+
+    /// `first`: the answer already opened at `from`. Without one, `identity` says which object
+    /// is meant.
+    fn new(
+        source: Remote,
+        first: Option<Response>,
+        identity: Option<Identity>,
+        from: u64,
+        to: u64,
+    ) -> Result<Self, ()> {
+        let (identity, current) = match first {
+            Some(response) => {
+                let (start, last, total) = bounds(&response)?;
+                let own = Identity::of(&response, Some(total));
+                if start != from || identity.is_some_and(|identity| identity != own) {
+                    return Err(());
+                }
+                (own, Some((response, last)))
+            }
+            None => (identity.ok_or(())?, None),
+        };
+        Ok(Self {
+            source,
+            identity,
+            current,
+            at: from,
+            to,
+            failures: 0,
+            opens: 0,
+            mark: from,
+            renewals: 2,
+        })
+    }
+
+    async fn ask(&self) -> Result<Response, ()> {
+        let to = match self.source {
+            Remote::Web { .. } => self.to.min(self.at + PIECE - 1),
+            Remote::Lease { .. } => self.to,
+        };
+        let range = format!("bytes={}-{to}", self.at);
+        tokio::time::timeout(super::FIRST_BYTE_TIMEOUT, self.source.get(Some(&range)))
+            .await
+            .map_err(|_| ())?
+    }
+
+    async fn open(&mut self) -> Result<(Response, u64), ()> {
+        let mut response = self.ask().await?;
+        let refused = matches!(response.status().as_u16(), 401 | 403 | 404 | 410);
+        if refused && self.renewals > 0 {
+            self.renewals -= 1;
+            self.source = self.source.renewed().await.ok_or(())?;
+            response = self.ask().await?;
+        }
+        if response.status() != StatusCode::PARTIAL_CONTENT {
+            return Err(());
+        }
+        let (first, last, total) = bounds(&response)?;
+        if first != self.at || Identity::of(&response, Some(total)) != self.identity {
+            return Err(());
+        }
+        Ok((response, last))
+    }
+
+    /// The next bytes, `None` once `to` was delivered.
+    async fn next(&mut self) -> Result<Option<bytes::Bytes>, ()> {
+        while self.at <= self.to {
+            if self.current.is_none() {
+                if self.opens >= Self::OPENS {
+                    return Err(());
+                }
+                self.opens += 1;
+                self.current = self.open().await.ok();
+            }
+            if let Some((mut response, last)) = self.current.take() {
+                if let Ok(Some(mut bytes)) = chunk(&mut response).await {
+                    let end = self.at + bytes.len() as u64;
+                    if end > last + 1 {
+                        // More than it declared: these are not the bytes of this place.
+                        return Err(());
+                    }
+                    bytes.truncate((self.to - self.at + 1).min(bytes.len() as u64) as usize);
+                    self.at = end;
+                    self.failures = 0;
+                    if self.at - self.mark >= Self::PROGRESS {
+                        self.mark = self.at;
+                        self.opens = 0;
+                    }
+                    self.current = Some((response, last));
+                    return Ok(Some(bytes));
+                }
+            }
+            // The end of a piece, or a connection that broke.
+            if self.failures > 0 {
+                if self.failures >= Self::TRIES {
+                    return Err(());
+                }
+                tokio::time::sleep(Duration::from_millis(250 << self.failures)).await;
+            }
+            self.failures += 1;
+        }
+        Ok(None)
+    }
 }
 
 pub(super) enum Direct {
@@ -520,57 +681,14 @@ impl Span {
             .then(|| format!("bytes {}-{}/{}", self.from, self.to, self.total))
     }
 
-    async fn open(&self, at: u64) -> Result<Response, ()> {
-        let range = format!("bytes={at}-{}", self.to.min(at + PIECE - 1));
-        let response =
-            tokio::time::timeout(super::FIRST_BYTE_TIMEOUT, self.source.get(Some(&range)))
-                .await
-                .map_err(|_| ())??;
-        if response.status() != StatusCode::PARTIAL_CONTENT {
-            return Err(());
-        }
-        let (first, _, total) = bounds(&response)?;
-        if first != at || Identity::of(&response, Some(total)) != self.identity {
-            return Err(());
-        }
-        Ok(response)
-    }
-
     pub(super) fn stream(
-        mut self,
+        self,
     ) -> impl futures_util::Stream<Item = Result<bytes::Bytes, std::io::Error>> {
-        /// Failures in a row without a new byte.
-        const TRIES: u32 = 3;
-        let first = self.first.take();
-        let state = (self.from, first, 0u32, self);
-        futures_util::stream::unfold(Some(state), |state| async move {
-            let (mut at, mut current, mut failures, span) = state?;
-            loop {
-                if at > span.to {
-                    return None;
-                }
-                let response = match current.take() {
-                    Some(response) => Ok(response),
-                    None => span.open(at).await,
-                };
-                if let Ok(mut response) = response {
-                    if let Ok(Some(mut bytes)) = chunk(&mut response).await {
-                        let room = span.to - at + 1;
-                        if bytes.len() as u64 > room {
-                            bytes.truncate(room as usize);
-                        }
-                        at += bytes.len() as u64;
-                        return Some((Ok(bytes), Some((at, Some(response), 0, span))));
-                    }
-                }
-                // The end of a piece, or a connection that broke: go on at the byte reached.
-                if failures > 0 {
-                    if failures >= TRIES {
-                        return Some((Err(std::io::Error::other("upstream read failed")), None));
-                    }
-                    tokio::time::sleep(Duration::from_millis(250 << failures)).await;
-                }
-                failures += 1;
+        futures_util::stream::unfold(Some(self.reader), |reader| async move {
+            let mut reader = reader?;
+            match reader.next().await {
+                Ok(bytes) => bytes.map(|bytes| (Ok(bytes), Some(reader))),
+                Err(()) => Some((Err(std::io::Error::other("upstream read failed")), None)),
             }
         })
     }
@@ -1176,13 +1294,23 @@ async fn handle(
             builder = builder.header(header::CONTENT_RANGE, format!("bytes {from}-{to}/{total}"));
         }
     }
+    let (reader, current) = if shared.ranges {
+        let identity = Some(shared.identity.clone());
+        let Ok(reader) = Reader::new(shared.source.clone(), current, identity, from, to) else {
+            shared.failed.store(true, Ordering::SeqCst);
+            return empty(StatusCode::BAD_GATEWAY);
+        };
+        (Some(reader), None)
+    } else {
+        (None, current)
+    };
     let state = Body {
         shared,
         offset: from,
         end: to,
+        reader,
         current,
         pending,
-        got: 0,
         head: (from == 0).then(Vec::new),
         done: false,
     };
@@ -1281,35 +1409,18 @@ struct Body {
     offset: u64,
     /// Last byte to deliver; `u64::MAX` when the length is unknown.
     end: u64,
+    /// A source with ranges.
+    reader: Option<Reader>,
+    /// The one answer of a source without them.
     current: Option<Response>,
     /// Sniffed bytes that precede the rest of `current`.
     pending: Option<bytes::Bytes>,
-    /// Bytes taken from `current`; zero at its end means no progress.
-    got: u64,
     /// Held back until the first kilobyte can be classified.
     head: Option<Vec<u8>>,
     done: bool,
 }
 
 impl Body {
-    async fn open(&self) -> Result<Response, ()> {
-        let range = if self.end == u64::MAX {
-            format!("bytes={}-", self.offset)
-        } else {
-            format!("bytes={}-{}", self.offset, self.end)
-        };
-        let response = self.shared.source.get(Some(&range)).await?;
-        if response.status() != StatusCode::PARTIAL_CONTENT {
-            return Err(());
-        }
-        let (first, _, total) = bounds(&response)?;
-        let same = Identity::of(&response, Some(total)) == self.shared.identity;
-        if first != self.offset || !same {
-            return Err(());
-        }
-        Ok(response)
-    }
-
     fn release(&mut self, bytes: bytes::Bytes, last: bool) -> Result<Option<bytes::Bytes>, ()> {
         let Some(head) = &mut self.head else {
             return Ok(Some(bytes));
@@ -1333,14 +1444,10 @@ impl Body {
                 }
                 return Ok(None);
             }
-            if self.current.is_none() {
-                self.current = Some(self.open().await?);
-                self.got = 0;
-            }
-            let response = self.current.as_mut().ok_or(())?;
-            let next = match self.pending.take() {
-                Some(bytes) => Some(bytes),
-                None => chunk(response).await?,
+            let next = match (&mut self.reader, self.pending.take()) {
+                (Some(reader), _) => reader.next().await?,
+                (None, Some(bytes)) => Some(bytes),
+                (None, None) => chunk(self.current.as_mut().ok_or(())?).await?,
             };
             match next {
                 Some(mut bytes) => {
@@ -1349,28 +1456,15 @@ impl Body {
                         bytes.truncate(room as usize + 1);
                     }
                     self.offset += bytes.len() as u64;
-                    self.got += bytes.len() as u64;
                     let last = self.offset > self.end;
                     match self.release(bytes, last)? {
                         Some(out) if out.is_empty() => {}
                         out => return Ok(out),
                     }
                 }
-                None => {
-                    self.current = None;
-                    if self.shared.ranges {
-                        // A server may cap every response: continue from the
-                        // exact byte reached, but only if it made progress.
-                        if self.got == 0 {
-                            return Err(());
-                        }
-                    } else if self.end == u64::MAX && self.offset > 0 {
-                        self.done = true;
-                    } else {
-                        // Sequential with a declared length that was not met.
-                        return Err(());
-                    }
-                }
+                None if self.end == u64::MAX && self.offset > 0 => self.done = true,
+                // A declared length that was not met.
+                None => return Err(()),
             }
         }
     }
