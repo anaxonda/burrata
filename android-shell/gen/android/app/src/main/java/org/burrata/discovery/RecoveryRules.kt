@@ -56,13 +56,19 @@ class WakeLease(private val loadingLimitMs: Long) {
  * Whether playback that is wanted may go on. Without audio focus it may not: focus is asked for once per start, not on
  * every poll. Loading may not go on for longer than [loadingLimitMs] since sound was last heard, however many songs
  * or connections are tried. A refusal holds until [reset] or until playback is no longer wanted, so the next start,
- * the user's Play, gets a new chance.
+ * the user's Play, gets a new chance. That Play may come before a poll saw the pause: a new [allows] start says so.
  */
 class PlaybackGate(private val loadingLimitMs: Long) {
   private var loadingSince = -1L
   private var refused = false
+  private var lastStart = ""
 
-  fun allows(wanted: Boolean, status: String, nowMs: Long, requestFocus: () -> Boolean): Boolean {
+  /** [start] names the user's latest Play when it is known; the engine's own retries and skips have none. */
+  fun allows(wanted: Boolean, status: String, nowMs: Long, requestFocus: () -> Boolean, start: String = ""): Boolean {
+    if (start.isNotEmpty() && start != lastStart) {
+      lastStart = start
+      reset()
+    }
     if (!wanted) {
       reset()
       return false
@@ -72,6 +78,11 @@ class PlaybackGate(private val loadingLimitMs: Long) {
     else if (loadingSince < 0) loadingSince = nowMs
     refused = loadingSince >= 0 && nowMs - loadingSince >= loadingLimitMs || !requestFocus()
     return !refused
+  }
+
+  /** The engine's answer to the pause. It changes nothing when another generation plays by now: still refused then. */
+  fun answered(status: String, playWhenReady: Boolean) {
+    if (!PlaybackIntent.wanted(status, playWhenReady)) reset()
   }
 
   /** The refused playback was paused; what comes next is a new start. */

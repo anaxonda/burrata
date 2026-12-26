@@ -237,6 +237,38 @@ async fn queue_order_snapshots_and_persistence_need_no_device() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn a_pause_for_another_generation_changes_nothing() {
+    let _serial = SERIAL.lock().await;
+    let dir = tempfile::tempdir().unwrap();
+    let daemon = start_daemon(dir.path(), true).await;
+    let a = seed(&daemon, dir.path(), "a", 3);
+    let t = target(&daemon);
+    t.call(&t.full_token, "queue_tracks", json!({"trackIds":[a]}))
+        .await
+        .unwrap();
+    let queued = t
+        .call(&t.read_token, "playback_state", json!({}))
+        .await
+        .unwrap();
+    assert_ne!(queued["status"], "paused", "{queued}");
+    let generation = queued["generation"].as_u64().expect("generation");
+    let command = |command: Value| t.call(&t.full_token, "playback_command", command);
+
+    let newer = json!({"command":{"action":"pause","expectedGeneration":generation + 1}});
+    let state = command(newer).await.unwrap();
+    assert_eq!(state["status"], queued["status"], "{state}");
+    assert_eq!(state["generation"], generation, "{state}");
+    // Only a pause takes the condition; nothing else silently ignores it.
+    let stop = json!({"command":{"action":"stop","expectedGeneration":generation}});
+    assert!(command(stop).await.is_err());
+
+    let same = json!({"command":{"action":"pause","expectedGeneration":generation}});
+    let state = command(same).await.unwrap();
+    assert_eq!(state["status"], "paused", "{state}");
+    daemon.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn playback_tools_are_unsupported_without_the_engine() {
     let _serial = SERIAL.lock().await;
     let dir = tempfile::tempdir().unwrap();

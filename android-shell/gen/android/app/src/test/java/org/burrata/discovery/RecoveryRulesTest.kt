@@ -99,6 +99,29 @@ class RecoveryRulesTest {
     assertFalse(gate.allows(true, "buffering", 11_300, focus))
   }
 
+  @Test fun aRefusalIsNotForAPlayTheUserStartedSince() {
+    val gate = PlaybackGate(loadingLimitMs = 1000)
+    var granted = false
+    val focus = { granted }
+    assertFalse(gate.allows(true, "resolving", 0, focus, "a"))
+    // The engine answers that another generation plays by now, and the engine's own retry has no start of its own.
+    gate.answered("resolving", playWhenReady = true)
+    granted = true
+    assertFalse(gate.allows(true, "resolving", 1, focus, "a"))
+    assertFalse(gate.allows(true, "resolving", 2, focus))
+    // The user's Play is new, also when the pause's answer was lost.
+    assertTrue(gate.allows(true, "resolving", 3, focus, "b"))
+    // Loading time runs on across retries and skips, but starts over for the user's Play.
+    assertTrue(gate.allows(true, "buffering", 900, focus, "b"))
+    assertFalse(gate.allows(true, "resolving", 1100, focus))
+    assertTrue(gate.allows(true, "resolving", 1200, focus, "c"))
+    assertTrue(gate.allows(true, "resolving", 2100, focus, "c"))
+    assertFalse(gate.allows(true, "resolving", 2200, focus, "c"))
+    // Paused as asked: the next start is new.
+    gate.answered("paused", playWhenReady = false)
+    assertTrue(gate.allows(true, "resolving", 2300, focus, "c"))
+  }
+
   @Test fun restartsAreLimitedPerWindow() {
     val budget = RestartBudget(limit = 2, windowMs = 1000)
     assertTrue(budget.allow(0))

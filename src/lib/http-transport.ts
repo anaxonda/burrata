@@ -1,5 +1,6 @@
 import { WEB_EMPTY_RESULTS, supportsOnWeb, toolFor } from "./http-commands";
 import { SHARED_ONLY_TOOLS } from "./shared-tools";
+import { withDeadline } from "./deadline";
 import { pickAndroidBackupFile } from "./android-backup";
 import { CLIENT_HEADER, checkResponse, clientHeaderValue } from "./server-version";
 import type { NativeCommand } from "./native-playback";
@@ -18,6 +19,9 @@ import type { GuestSwitches } from "./my-permissions";
 const GUEST_CALL_SLOTS = 4;
 /** Together longer than the server's 10-second window. */
 const GUEST_RETRY_DELAYS_MS = [1_000, 3_000, 7_000];
+
+/** How long the server may take to list an artist's library for a Play. */
+export const PLAY_LOOKUP_TIMEOUT_MS = 30_000;
 
 export class WebCallError extends Error {
   constructor(
@@ -260,10 +264,21 @@ export class HttpTransport implements Transport {
         let playback = args.command as NativeCommand;
         if (!this.playback.usesDaemonPlayback && playback.action === "play" && playback.fromView?.view === "artistLibrary") {
           const { fromView, ...localPlayback } = playback;
-          const resolved = await this.invoke<{ tracks: Track[]; index: number }>("playback_command", {
-            command: { action: "resolve_artist_library", fromView },
+          const signal = args.signal as AbortSignal | undefined;
+          signal?.throwIfAborted();
+          let drop: (() => void) | undefined;
+          const dropped = new Promise<never>((_, reject) => {
+            drop = () => reject(signal!.reason);
+            signal?.addEventListener("abort", drop, { once: true });
           });
-          playback = { ...localPlayback, ...resolved };
+          try {
+            const resolved = await withDeadline(Promise.race([this.invoke<{ tracks: Track[]; index: number }>("playback_command", {
+              command: { action: "resolve_artist_library", fromView },
+            }), dropped]), PLAY_LOOKUP_TIMEOUT_MS, "Playback startup timed out");
+            // A later Pause, Stop or Play owns the player now.
+            signal?.throwIfAborted();
+            playback = { ...localPlayback, ...resolved };
+          } finally { signal?.removeEventListener("abort", drop!); }
         }
         return (await this.playback.command(playback)) as T;
       }

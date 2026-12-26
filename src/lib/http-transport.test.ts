@@ -1,6 +1,6 @@
 import { mockAndroidPort } from "./mock-android-port";
 import { describe, expect, it, vi } from "vitest";
-import { HttpTransport, WebCallError, fetchSession, pairBrowser } from "./http-transport";
+import { HttpTransport, PLAY_LOOKUP_TIMEOUT_MS, WebCallError, fetchSession, pairBrowser } from "./http-transport";
 import { setTransport, TauriTransport } from "./transport";
 import { webRadioTrack } from "./radio-song-identity";
 import { visibleLyricsTrack } from "./lyrics-request";
@@ -147,6 +147,33 @@ describe("HttpTransport browser playback", () => {
       name: "playback_command", arguments: { command: { action: "resolve_artist_library", fromView } },
     });
     expect(command).toHaveBeenCalledWith({ action: "play", tracks, index: 1 });
+  });
+
+  it("does not start an artist library queue that was dropped or never answered", async () => {
+    const lookups: ((response: Response) => void)[] = [];
+    const http = new HttpTransport({ fetch: vi.fn(() => new Promise<Response>(resolve => { lookups.push(resolve); })) });
+    const command = vi.fn(async () => undefined);
+    http.setPlayback({ command } as never);
+    const play = (signal: AbortSignal) => http.call("playback_command", {
+      command: { action: "play", tracks: [{ id: "t1" }], index: 0, fromView: { view: "artistLibrary", names: ["A"], startTrackId: "t1" } }, signal,
+    });
+    const turn = new AbortController();
+    const dropped = play(turn.signal);
+    await vi.waitFor(() => expect(lookups).toHaveLength(1));
+    turn.abort();
+    // Settles at once, before the server answers.
+    await expect(dropped).rejects.toBe(turn.signal.reason);
+    lookups[0]!(reply(envelope({ tracks: [{ id: "t1" }], index: 0 })));
+    await new Promise(done => setTimeout(done, 0));
+    expect(command).not.toHaveBeenCalled();
+
+    vi.useFakeTimers();
+    try {
+      const silent = expect(play(new AbortController().signal)).rejects.toThrow("Playback startup timed out");
+      await vi.advanceTimersByTimeAsync(PLAY_LOOKUP_TIMEOUT_MS);
+      await silent;
+      expect(command).not.toHaveBeenCalled();
+    } finally { vi.useRealTimers(); }
   });
 
   it("answers player commands and native events from the browser player, not the server", async () => {

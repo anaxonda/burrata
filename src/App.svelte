@@ -223,6 +223,7 @@ import { PLAYING_TRACK_DETECTION_INTERVAL_MS, activeDetectedTrack, playingTrackD
   import { isStreamMediaAnalysisPaused } from "./lib/stream-analysis-policy";
 import { ObservedWaveformCache, prepareObservedWaveformBinding, type PreparedObservedWaveformBinding } from "./lib/observed-waveform-cache";
   import { QueueRadioController, queueRadioSeedKey } from "./lib/queue-radio";
+  import { onPlaybackTakeover } from "./lib/playback-claim";
   import { globalQueueIndex, localQueueIndex, queuePageOffsetForSnapshot } from "./lib/queue-page";
   import { isStationPlaybackTrack, webRadioTrack, radioSongTrackFromSnapshot } from "./lib/radio-song-identity";
   import { previousRadioDetections } from "./lib/radio-queue";
@@ -2992,6 +2993,8 @@ import { radioMarking } from "./lib/radio-marking.svelte";
   let autoQueueRadio = $state(false), queueRadioPreferenceReady = $state(false);
   let nativePlaybackStatus = $state("idle"), nativePlaybackGeneration = $state(0), nativeNaturalQueueEnd = $state(false), nativeEngineEnabled = $state(false);
   let preparedRadioKey = "", consumingRadio = false;
+  /** The Play the player has not answered yet (its claim, 0: none). Queue radio never prepares or starts under it. */
+  let unansweredPlay = $state(0);
   let playbackRunGeneration = 0, playbackQueueGeneration = 0;
   function canonicalQueueRadioSeed(track:Track):Track {
     if(!track.playbackRange)return track;
@@ -3046,9 +3049,11 @@ import { radioMarking } from "./lib/radio-marking.svelte";
     const generation=nativeEngineEnabled?nativePlaybackGeneration:0;
     const playedSource=playingCandidate?.provider==="youtube"?playingCandidate:undefined;
     const key=JSON.stringify([generation,radioQueueKey,seed?queueRadioSeedKey(seed):"",playedSource?.id,playedSource?.url]);
+    const playWaiting=unansweredPlay!==0||pendingArtistPlayback!==null;
     if(!enabled||!seed||repeat!=="off"||index!==queueTotal-1||["idle","failed"].includes(status)){
       untrack(()=>{preparedRadioKey="";queueRadio.cancel();});return;
     }
+    if(playWaiting)return;
     if(status==="playing"&&key!==preparedRadioKey)untrack(()=>{
       preparedRadioKey=key;queueRadio.prepare(seed,queue,historyItems.slice(0,200).map(item=>item.track),playedSource);
     });
@@ -3057,19 +3062,19 @@ import { radioMarking } from "./lib/radio-marking.svelte";
   async function continueQueueRadio(seed:Track,natural:boolean):Promise<boolean> {
     if(!autoQueueRadio||consumingRadio||repeatMode!=="off")return false;
     consumingRadio=true;
+    const intent=playbackIntent;
     const generation=nativePlaybackGeneration;
     const runGeneration=playbackRunGeneration;
     const queueGeneration=playbackQueueGeneration;
     const queueKey=radioQueueKey;
     try{
       const more=await queueRadio.take(seed,queueTracks,historyItems.slice(0,200).map(item=>item.track),natural,repeatMode);
-      if(!more.length||!autoQueueRadio||repeatMode!=="off"||playingTrack?.id!==seed.id||
+      if(!more.length||intent!==playbackIntent||pendingArtistPlayback||!autoQueueRadio||repeatMode!=="off"||playingTrack?.id!==seed.id||
         ((nativePlaybackStatus!=="ended"||!nativeNaturalQueueEnd))||
         generation!==nativePlaybackGeneration||runGeneration!==playbackRunGeneration||queueGeneration!==playbackQueueGeneration||queueKey!==radioQueueKey)return false;
       if(queueTotal>queueTracks.length){
-        const intent=playbackIntent;
         await nativeCommand({action:"queue",tracks:more,mode:"append"});
-        if(intent!==playbackIntent)return false;
+        if(intent!==playbackIntent||pendingArtistPlayback)return false;
         await nativeCommand({action:"next"});
       }else{
         const index=queueTracks.length,list=[...queueTracks,...more];
@@ -3957,11 +3962,12 @@ import { radioMarking } from "./lib/radio-marking.svelte";
   // before it is queued or played (cached per song, so repeated taps are instant).
   const withCatalogRadioSongs = createRadioSongResolver(track => call<{ status: string; track?: Track }>("resolve_radio_song", { track }));
   /** Whose turn it is: a Play still looking up its radio song is dropped by any later transport command. */
-  let playbackIntent = 0, dropWaitingPlay: (() => void) | null = null;
+  let playbackIntent = 0, waitingPlay: AbortController | null = null;
   function claimPlayback() {
-    dropWaitingPlay?.(); dropWaitingPlay = null;
+    waitingPlay?.abort(); waitingPlay = null;
     return ++playbackIntent;
   }
+  onMount(() => onPlaybackTakeover(() => { cancelPendingArtistPlayback(); claimPlayback(); }));
   async function nativeCommand(command: Parameters<NativePlaybackBridge["command"]>[0]) {
     const restoresReplacement = command.action === "restore_queue" && nativeSnapshot?.queueUndo?.token === command.token
       && Boolean(nativeSnapshot?.queueUndo?.droppedCount);
@@ -3970,19 +3976,33 @@ import { radioMarking } from "./lib/radio-marking.svelte";
       || (command.action === "queue" && command.mode === "replace");
     if (claims || command.action === "seek") cancelPendingArtistPlayback();
     const intent = claims ? claimPlayback() : playbackIntent;
+    if (command.action === "play") {
+      // What queue radio prepared belongs to the song before this Play.
+      preparedRadioKey = ""; queueRadio.cancel();
+      unansweredPlay = intent;
+      try { return await sendCommand(command, intent); }
+      finally { if (untrack(() => unansweredPlay) === intent) unansweredPlay = 0; }
+    }
+    return sendCommand(command, intent);
+  }
+  async function sendCommand(command: Parameters<NativePlaybackBridge["command"]>[0], intent: number) {
+    let signal: AbortSignal | undefined;
     if (command.action === "play" && Array.isArray(command.tracks)) {
+      const turn = waitingPlay = new AbortController();
+      if (capabilities().browserAudio && command.fromView) signal = turn.signal;
       // Only the chosen song is waited for. The engine looks up the later ones itself when it prepares them.
-      const dropped = new Promise<null>(done => { dropWaitingPlay = () => done(null); });
-      const tracks = await Promise.race([withCatalogRadioSongs(command.tracks, command.index, false), dropped]);
+      const dropped = new Promise<null>(done => turn.signal.addEventListener("abort", () => done(null), { once: true }));
+      const tracks = await Promise.race([withCatalogRadioSongs(command.tracks, command.index, false, turn.signal), dropped]);
       if (!tracks || intent !== playbackIntent) return false;
       command = { ...command, tracks };
     } else if (command.action === "queue" && command.mode !== "replace" && Array.isArray(command.tracks)) {
       command = { ...command, tracks: await withCatalogRadioSongs(command.tracks) };
     }
     try {
-      await nativeBridge.command(command);
+      await nativeBridge.command(command, signal);
       return true;
     } catch (failure) {
+      if (signal?.aborted) return false;
       error = String(failure);
       return false;
     }
