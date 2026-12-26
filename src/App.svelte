@@ -504,7 +504,7 @@ import { ObservedWaveformCache, prepareObservedWaveformBinding, type PreparedObs
   import { installWakeTap } from "./lib/wake-tap";
   import { measureIdleGroup, type IdleLayout } from "./lib/np-idle-center";
   import { createIdleHide, hideControlsKey, parseHideControls, type IdleHide } from "./lib/idle-hide";
-  import { acceptBlockReason, nativeDelayOutput, recordFromHost, loadWebRecord, saveWebRecord, webDeviceKey, webSystemDelayMs, webAudioContext, formatSeconds, measureInBrowser, canMeasureWithMic, deviceDelayMs as recordDeviceDelayMs, clampManual, heardPosition, INSECURE_MESSAGE, type OutputDelayRecord } from "./lib/output-delay";
+  import { acceptBlockReason, clicksReachOutput, REMOTE_CLICKS_MESSAGE, nativeDelayOutput, recordFromHost, loadWebRecord, saveWebRecord, webDeviceKey, webSystemDelayMs, webAudioContext, formatSeconds, measureInBrowser, canMeasureWithMic, deviceDelayMs as recordDeviceDelayMs, clampManual, heardPosition, INSECURE_MESSAGE, type OutputDelayRecord } from "./lib/output-delay";
   import { humanMessage } from "./lib/user-error";
   import { activeWebAudio, webBeatKey, watchWebBeats, type BeatReply } from "./lib/web-playback";
   import { setAndroidDisplay } from "./lib/android-bridge";
@@ -1550,7 +1550,14 @@ import { radioMarking } from "./lib/radio-marking.svelte";
   const beatSongKey = $derived.by(() => playingTrack ? JSON.stringify([beatAudioTrack?.id, beatAudioTrack?.playbackRange?.startTime ?? null, currentRadioSong?.title ?? null]) : "");
   const beatSessionOnly = () => Boolean(liveRadioPlayback || playingRadioStation || capabilities().guest);
   let beatFix = $state.raw<{ key: string; correction: BeatCorrection } | null>(null);
-  let liveBeatFix: { key: string; fix: LiveFix } | null = null;
+  /** What a live correction belongs to. A station without song titles is one "song" to `beatSongKey`, so there it is the
+   *  connection, the announced song and the tempo change heard in the audio. */
+  let radioBeatEpoch = $state(0);
+  const beatOnRadio = $derived.by(() => Boolean(liveRadioPlayback || playingRadioStation));
+  const beatLiveKey = $derived.by(() => beatOnRadio
+    ? JSON.stringify([beatSongKey, nativeSnapshot?.generation ?? null, radioSessionId, radioOccurrenceId, radioBeatEpoch]) : beatSongKey);
+  /** `bpm`: the uncorrected tempo it was last applied to. */
+  let liveBeatFix: { key: string; fix: LiveFix; bpm: number } | null = null;
   let npFixedLock = $state.raw<{ key: string; estimate: LiveBpmEstimate; atMs: number } | null>(null);
   $effect(() => {
     const key = beatSongKey;
@@ -1560,9 +1567,11 @@ import { radioMarking } from "./lib/radio-marking.svelte";
       .catch(() => {});
   });
   function applyLiveBeatFix() {
-    if (!npLocked || liveBeatFix?.key !== beatSongKey) { npFixedLock = null; return; }
+    // Undelayed radio reports no tempo changes: a jump of the tempo itself is another song.
+    if (beatOnRadio && npLocked && liveBeatFix && Math.abs(npLocked.estimate.bpm / liveBeatFix.bpm - 1) > 0.08) liveBeatFix = null;
+    if (!npLocked || liveBeatFix?.key !== beatLiveKey) { npFixedLock = null; return; }
     const next = followLive(liveBeatFix.fix, { bpm: npLocked.estimate.bpm, atMs: npLocked.atMs });
-    liveBeatFix = { key: liveBeatFix.key, fix: next.fix };
+    liveBeatFix = { key: liveBeatFix.key, fix: next.fix, bpm: npLocked.estimate.bpm };
     npFixedLock = { key: liveBeatFix.key, estimate: { ...npLocked.estimate, bpm: next.lock.bpm }, atMs: next.lock.atMs };
   }
   /** The beats the views follow now (`shown`) and the same without any correction (`raw`). */
@@ -1574,10 +1583,10 @@ import { radioMarking } from "./lib/radio-marking.svelte";
     return npBeatLive && npLocked ? { shown: liveGrid({ bpm: npBeatLive.estimate.bpm, atMs: npBeatLive.atMs }), raw: liveGrid({ bpm: npLocked.estimate.bpm, atMs: npLocked.atMs }), live: true } : null;
   }
   const tapBeatNote = $derived.by(() => !playingTrack ? "Play a song first." : paused ? "Start the song first." : !beatDetectionOn ? "Beat detection is off." : !tapBeats() ? "No beat found for this song yet; use Tap to clicks." : "");
-  const hasBeatCorrection = $derived.by(() => beatDetectionOn && (beatFix?.key === beatSongKey && Boolean(npBeatGrid.origin) || npFixedLock?.key === beatSongKey));
+  const hasBeatCorrection = $derived.by(() => beatDetectionOn && (beatFix?.key === beatSongKey && Boolean(npBeatGrid.origin) || npFixedLock?.key === beatLiveKey));
   /** The corrected tempo, only where the correction changed the beat level (twice, half …). */
   const correctedBpm = $derived.by(() => {
-    const shown = npBeatGrid.origin ? parseBeatGrid(npBeatGrid.track?.provenance)?.bpm : npFixedLock?.key === beatSongKey ? npFixedLock.estimate.bpm : null;
+    const shown = npBeatGrid.origin ? parseBeatGrid(npBeatGrid.track?.provenance)?.bpm : npFixedLock?.key === beatLiveKey ? npFixedLock.estimate.bpm : null;
     const raw = npBeatGrid.origin ? parseBeatGrid(npBeatGrid.raw?.provenance)?.bpm : npLocked?.estimate.bpm;
     return shown && raw && Math.abs(shown / raw - 1) > 0.2 ? shown : null;
   });
@@ -1597,6 +1606,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
     outputDelayError = message;
     setNotice(message);
   }
+  function tapSongChanged() { endTap(); tapFailed("The song changed — the beat was not saved"); }
   async function finishTap() {
     const session = tapSession;
     if (!session) return;
@@ -1607,8 +1617,8 @@ import { radioMarking } from "./lib/radio-marking.svelte";
     endTap(); outputDelayPending = pending;
   }
   async function finishSongTaps(session: TapSession) {
-    const beats = tapBeats(), key = session.song;
-    if (key !== beatSongKey) { endTap(); tapFailed("The song changed — the beat was not saved"); return; }
+    if (session.song !== beatLiveKey) { tapSongChanged(); return; }
+    const beats = tapBeats(), key = beatSongKey;
     const fit = fitTaps(tapTimes, visualDelayMs);
     const decision = fit.ok && beats ? decideCorrection(beats.shown, beats.raw, fit.correction) : null;
     if (!fit.ok || !beats || !decision || decision.kind === "mismatch") {
@@ -1626,7 +1636,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
     if (beats.live) {
       const fix = liveFix({ bpm: npLocked!.estimate.bpm, atMs: npLocked!.atMs }, correction)!;
       const previous = liveBeatFix;
-      liveBeatFix = { key, fix }; applyLiveBeatFix();
+      liveBeatFix = { key: beatLiveKey, fix, bpm: npLocked!.estimate.bpm }; applyLiveBeatFix();
       tapUndo = async () => { liveBeatFix = previous; applyLiveBeatFix(); };
     } else {
       const previous = beatFix?.key === key ? beatFix.correction : null, sessionOnly = beatSessionOnly() || !delayKnown;
@@ -1648,7 +1658,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
   }
   async function removeBeatCorrection() {
     tapUndo = null;
-    if (npFixedLock?.key === beatSongKey) { liveBeatFix = null; npFixedLock = null; }
+    if (npFixedLock?.key === beatLiveKey) { liveBeatFix = null; npFixedLock = null; }
     else if (!(await storeBeatCorrection(beatAudioTrack, beatSongKey, null, beatSessionOnly()))) return;
     setNotice("Beat correction removed");
   }
@@ -1657,6 +1667,10 @@ import { radioMarking } from "./lib/radio-marking.svelte";
     tapUndo = null; setNotice("");
     await undo?.();
   }
+  $effect(() => {
+    if (tapSession?.mode !== "beat" || tapSession.song === beatLiveKey) return;
+    untrack(tapSongChanged);
+  });
   function onTapPressed() {
     const session = tapSession;
     if (!session || session.waiting || session.mode === "beat" && tapSongWaiting) return;
@@ -1671,19 +1685,27 @@ import { radioMarking } from "./lib/radio-marking.svelte";
     // Inside the click, so the browser lets the clicks sound later.
     void webAudioContext()?.resume().catch(() => {});
     outputDelayError = ""; outputDelayPending = null;
-    const song = beatSongKey;
-    if (!(await refreshOutputDelay(true)) || song !== beatSongKey) return;
+    const song = beatLiveKey;
+    if (!(await refreshOutputDelay(true)) || song !== beatLiveKey) return;
     // Always along with the playing song. Without a known delay the correction may contain some of it, so it is not saved then.
     tapRun++; tapTimes = []; tapResume = false;
     tapSession = { mode: "beat", count: 0, waiting: false, error: "", song };
   }
   async function startTapClicks() {
+    // The clicks sound on this device; the delay would be saved for the server's speakers.
+    if (!clicksReachOutput(capabilities())) { outputDelayError = REMOTE_CLICKS_MESSAGE; return; }
     const ctx = webAudioContext();
     if (!ctx) { outputDelayError = "This browser cannot play the clicks — use the slider"; return; }
     outputDelayError = ""; outputDelayPending = null; tapTimes = []; tapDeviceKey = outputDelay?.deviceKey ?? "";
     const run = ++tapRun;
-    tapResume = !paused;
-    if (tapResume) await nativeCommand({ action: "pause" });
+    // Music that is still loading would start in the middle of the clicks.
+    if (!paused || playbackLoading) {
+      tapResume = true;
+      if (!(await nativeCommand({ action: "pause" }))) {
+        if (run === tapRun) { tapResume = false; outputDelayError = "Could not pause the music — try again"; }
+        return;
+      }
+    }
     try { await ctx.resume(); } catch {}
     if (run !== tapRun) return;
     const clicks = playClickTrack(ctx);
@@ -3223,7 +3245,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
   const liveAnalysisWanted = $derived.by(() => settings.liveBpmEnabled === true || settings.liveKeyEnabled === true || beatDemand);
   const liveBpmCanPoll = $derived(liveAnalysisWanted && nativeSnapshot?.engine === "native" && nativeSnapshot.status === "playing" && !paused && Boolean(liveBpmTrackId));
   /** The locked tempo the beat views may follow; none while beat detection is off. */
-  const npBeatLive = $derived.by(() => beatDetectionOn && !npBeatGrid.origin && npLocked && npLocked.estimate.trackId === playingTrack?.id ? npFixedLock?.key === beatSongKey ? npFixedLock : npLocked : null);
+  const npBeatLive = $derived.by(() => beatDetectionOn && !npBeatGrid.origin && npLocked && npLocked.estimate.trackId === playingTrack?.id ? npFixedLock?.key === beatLiveKey ? npFixedLock : npLocked : null);
   function currentLiveMeasurementResource(): LiveMeasurementResource | null {
     const track = playingTrack;
     if (!track || track.playbackRange) return null;
@@ -3390,6 +3412,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
   let npLocked = $state<{ estimate: LiveBpmEstimate; atMs: number } | null>(null);
   let npLockBase: LiveBpmEstimate | null = null;
   function feedTempoLock(estimate: LiveBpmEstimate | null) {
+    if (estimate) radioBeatEpoch = estimate.radioBeatEpoch ?? 0;
     const locked = npTempoLock.feed(estimate, tapClock.at(performance.now()) * 1000);
     if (npTempoLock.measured) npLockBase = estimate;
     npLocked = locked && npLockBase ? lockedAsEstimate(locked, npLockBase) : null;

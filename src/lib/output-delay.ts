@@ -29,6 +29,12 @@ export function nativeDelayOutput(caps: Pick<TransportCapabilities, "tauri" | "r
   return Boolean(caps.tauri || caps.remoteServer || (caps.webPlayback && !caps.browserAudio));
 }
 
+export const REMOTE_CLICKS_MESSAGE = "The clicks would play on this device, not on the server's speakers — use the slider";
+/** Tap to clicks plays through this page. Does the music come out of the same device? */
+export function clicksReachOutput(caps: Pick<TransportCapabilities, "tauri" | "embedded" | "browserAudio">): boolean {
+  return Boolean(caps.tauri || caps.embedded || caps.browserAudio);
+}
+
 export type DelaySource = "measured" | "system" | "none";
 
 export interface OutputDelayRecord {

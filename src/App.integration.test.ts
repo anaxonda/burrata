@@ -13654,6 +13654,39 @@ describe("native playback frontend", () => {
       expect(sent("set_output_delay")).toEqual([]);
     });
 
+    it.each([true, false])("stops at once when the song changes while tapping (next song has beats: %s)", async hasGrid => {
+      const snapshot = await openTiming(gridTrack, 200);
+      button("Tap to the beat")!.click(); await settle();
+      for (let i = 0; i < 4; i++) { now += 500; press(); await tick(); }
+      expect(overlay()).toContain("on every beat of the song");
+      const next: Track = { ...(hasGrid ? gridTrack : savedTrack), id: "next-song", title: "Next song" };
+      emitNative({ ...snapshot, revision: ++revision, generation: 37, track: next, trackId: next.id, queue: [next], position: 0 });
+      await settle();
+      expect(document.querySelector("[data-tap-delay]")).toBeNull();
+      expect(document.body.textContent).toContain("The song changed — the beat was not saved");
+      expect(sent("set_beat_correction")).toEqual([]);
+    });
+
+    it("drops a radio beat correction when the station moves to another song without naming it", async () => {
+      localStorage.setItem("burrata.np-beat-pulse.v1", "subtle");
+      onTestFinished(() => localStorage.removeItem("burrata.np-beat-pulse.v1"));
+      const station: Track = { ...savedTrack, id: "station-radio", provider: "radio", providerId: "station-1", title: "Station", artist: "Radio", provenance: { sourceKind: "radio", stationId: "station-1" } };
+      let radioBeatEpoch = 0;
+      const snapshot = await openTiming(station, 200, command => command === "get_live_playback_estimates"
+        ? { bpm: { generation: 36, seekSerial: 0, trackId: station.id, bpm: 120, confidence: 0.8, windowSeconds: 12, lastBeatAgoMs: 0, beatPhaseConfidence: 0.6, radioBeatEpoch }, key: null } : undefined);
+      await settle();
+      button("Tap to the beat")!.click(); await settle();
+      await tapSong(snapshot);
+      expect(document.body.textContent).toContain("Beat moved by");
+      await openSheet();
+      const polls = () => sent("get_live_playback_estimates").length;
+      const before = polls();
+      await waitFor(() => expect(polls()).toBeGreaterThan(before)); await settle();
+      expect(button("Remove beat correction")).toBeDefined();
+      radioBeatEpoch = 1;
+      await waitFor(() => expect(button("Remove beat correction")).toBeUndefined(), { timeout: 8000 });
+    });
+
     it("asks for better beats of a local file after switching to Accurate, until the engine has none", async () => {
       localStorage.setItem("burrata.np-beat-pulse.v1", "subtle");
       onTestFinished(() => localStorage.removeItem("burrata.np-beat-pulse.v1"));
@@ -13679,12 +13712,22 @@ describe("native playback frontend", () => {
       expect(polls()).toBe(done);
     }, 40_000);
 
-    it("measures the delay with steady clicks and pauses only for those", async () => {
+    it("does not play clicks on a remote control of the server's speakers", async () => {
+      await openTiming(gridTrack, null);
+      mocks.webPhone = true;
+      button("Tap to clicks")!.click(); await settle();
+      expect(document.body.textContent).toContain("The clicks would play on this device");
+      expect(document.querySelector("[data-tap-delay]")).toBeNull();
+      expect(mocks.call).not.toHaveBeenCalledWith("playback_command", { command: { action: "pause" } });
+    });
+
+    it.each(["playing", "buffering"] as const)("measures the delay with steady clicks and pauses only for those (music %s)", async status => {
       let ended: (() => void) | undefined;
       const node = () => ({ frequency: { value: 0 }, gain: { setValueAtTime() {}, exponentialRampToValueAtTime() {} }, connect() {}, start() {}, stop() {}, set onended(f: () => void) { ended = f; } });
       vi.stubGlobal("AudioContext", class { currentTime = 0; destination = {}; resume = async () => {}; createOscillator = node; createGain = node; });
       onTestFinished(() => { vi.unstubAllGlobals(); });
-      await openTiming(gridTrack, null);
+      const snapshot = await openTiming(gridTrack, null);
+      emitNative({ ...snapshot, revision: ++revision, status, paused: status !== "playing" }); await settle();
       button("Tap to clicks")!.click(); await settle();
       expect(mocks.call).toHaveBeenCalledWith("playback_command", { command: { action: "pause" } });
       expect(overlay()).toContain("only on the high ONE");
