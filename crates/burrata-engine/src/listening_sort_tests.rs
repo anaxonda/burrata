@@ -181,7 +181,16 @@ fn summary_follows_sync_delete_clear_and_older_histories() {
         )
         .unwrap();
     assert_eq!(stats(&history), [("catalog:d".into(), 2, "07".into())]);
+    // An older build's deletion carries no mark: the play is kept.
     history.sync_apply("synced", true, &Value::Null).unwrap();
+    assert_eq!(stats(&history), [("catalog:d".into(), 2, "07".into())]);
+    history
+        .sync_apply(
+            "synced",
+            true,
+            &burrata_store::storage::device_sync::explicit_deletion(),
+        )
+        .unwrap();
     assert_eq!(stats(&history), [("catalog:d".into(), 1, "01".into())]);
     history.clear().unwrap();
     assert!(stats(&history).is_empty());

@@ -43,6 +43,21 @@ impl Profile {
         }
     }
 
+    /// The history file is gone and a new, empty one takes its place.
+    fn lose_history(self) -> Self {
+        let Self {
+            dir,
+            store,
+            history,
+        } = self;
+        drop((store, history));
+        for suffix in ["", "-wal", "-shm"] {
+            let _ =
+                std::fs::remove_file(dir.path().join(format!("playback-history.sqlite{suffix}")));
+        }
+        Self::open(dir)
+    }
+
     fn manager(&self) -> BackupManager {
         BackupManager::new(
             self.dir.path().to_path_buf(),
@@ -431,9 +446,58 @@ fn merge_leaves_out_plays_that_were_deleted_for_good() {
     c.store.sync_collect().unwrap();
     let archive = files.path().join("c.burrata-backup");
     c.backup(&archive);
-    c.history.clear().unwrap();
+    let c = c.lose_history();
     let (c, _) = c.restore(&archive, RestoreMode::Merge);
     assert!(c.history.contains_session("lost").unwrap());
+}
+
+#[test]
+fn a_partly_recovered_history_deletes_nothing_on_healthy_devices() {
+    let files = tempfile::tempdir().unwrap();
+    let a = Profile::new();
+    let b = Profile::new();
+    let sessions = ["first", "second", "third", "fourth"];
+    b.play("first");
+    b.play("second");
+    settle(&a, &b);
+    let archive = files.path().join("b.burrata-backup");
+    b.backup(&archive);
+    b.play("third");
+    b.play("fourth");
+    settle(&a, &b);
+    let b = b.lose_history();
+    let (b, _) = b.restore(&archive, RestoreMode::Merge);
+    for _ in 0..3 {
+        settle(&a, &b);
+    }
+    for profile in [&a, &b] {
+        assert!(sessions
+            .iter()
+            .all(|session| profile.history.contains_session(session).unwrap()));
+        assert!(sessions.iter().all(|session| profile
+            .store
+            .sync_record(burrata_store::storage::device_sync::KIND_HISTORY, session)
+            .unwrap()
+            .is_some()));
+    }
+}
+
+#[test]
+fn a_history_cleared_just_before_a_merge_stays_cleared() {
+    let files = tempfile::tempdir().unwrap();
+    let a = Profile::new();
+    let b = Profile::new();
+    b.play("one");
+    b.play("two");
+    settle(&a, &b);
+    let archive = files.path().join("b.burrata-backup");
+    b.backup(&archive);
+    b.history.clear().unwrap();
+    let (b, _) = b.restore(&archive, RestoreMode::Merge);
+    settle(&a, &b);
+    for profile in [&a, &b] {
+        assert_eq!(profile.history.count().unwrap(), 0);
+    }
 }
 
 // Finding 9.

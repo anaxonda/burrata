@@ -789,6 +789,12 @@ fn valid_kind(kind: &str) -> bool {
 pub type RecordVerifier = Arc<dyn Fn(&str, &str, &Value) -> bool + Send + Sync>;
 
 /// A record kind owned by a crate above the store (play history).
+/// Marks a play-history tombstone as the owner's own deletion. A tombstone without it (an
+/// older build's, which may only have lost its history) never removes a play.
+pub fn explicit_deletion() -> Value {
+    json!({"deleted":"explicit"})
+}
+
 pub trait SyncDomain: Send + Sync {
     fn kind(&self) -> &'static str;
     fn category(&self) -> &'static str;
@@ -798,6 +804,11 @@ pub trait SyncDomain: Send + Sync {
     /// cheap to know. Without one the domain is read in full on every collection.
     fn revision(&self) -> Option<(u64, i64)> {
         None
+    }
+    /// Whether the owner deleted this record. `None`: the domain keeps no such evidence, so
+    /// absence from `snapshot` is a deletion. `Some(false)` keeps the record and restores it.
+    fn deletion_recorded(&self, _key: &str) -> std::result::Result<Option<bool>, String> {
+        Ok(None)
     }
     /// Write the winning state of one record.
     fn apply(&self, key: &str, deleted: bool, payload: &Value) -> std::result::Result<(), String>;
@@ -1453,6 +1464,33 @@ impl Store {
             })
             .map(|(k, _)| k)
             .collect();
+        // Missing is not deleted where a domain can tell the two apart: a lost or replaced
+        // history gets its plays back from the replica instead of deleting them everywhere.
+        let history = self
+            .sync_domains
+            .lock()
+            .map_err(err)?
+            .iter()
+            .find(|domain| domain.kind() == KIND_HISTORY)
+            .cloned();
+        let mut explicit_history = false;
+        let mut deletions = Vec::with_capacity(removals.len());
+        for k in removals {
+            if let Some(domain) = history.as_ref().filter(|_| k.0 == KIND_HISTORY) {
+                match domain.deletion_recorded(&k.1)? {
+                    Some(false) => {
+                        if let Some((_, payload)) = self.sync_record(KIND_HISTORY, &k.1)? {
+                            // An unreadable play stays in the replica.
+                            let _ = domain.apply(&k.1, false, &payload);
+                        }
+                        continue;
+                    }
+                    Some(true) => explicit_history = true,
+                    None => {}
+                }
+            }
+            deletions.push(k);
+        }
         let limit_keys = (!oversized.is_empty())
             .then(|| serde_json::to_string(&oversized))
             .transpose()
@@ -1535,7 +1573,7 @@ impl Store {
             drop(conn);
             std::thread::sleep(std::time::Duration::from_millis(1));
         }
-        for chunk in removals.chunks(COLLECT_CHUNK) {
+        for chunk in deletions.chunks(COLLECT_CHUNK) {
             let mut conn = self.lock_connection()?;
             let device = sync_device_id_in(&conn)?;
             let tx = conn.transaction().map_err(err)?;
@@ -1572,6 +1610,9 @@ impl Store {
                             last["replacedBy"] = Value::String(new_id);
                         }
                     }
+                }
+                if explicit_history && k.0 == KIND_HISTORY {
+                    last = explicit_deletion();
                 }
                 extend_lineage(&tx, &k.0, &k.1, &previous)?;
                 write_record(&tx, &k.0, &k.1, &hlc, &device, true, "", &last)?;
@@ -1684,11 +1725,10 @@ impl Store {
             let kind: String = row.get(1).map_err(err)?;
             let key: String = row.get(2).map_err(err)?;
             let deleted: bool = row.get(4).map_err(err)?;
-            let payload: String = if deleted && kind == KIND_HISTORY {
-                "null".into()
-            } else {
-                row.get(5).map_err(err)?
-            };
+            let mut payload: String = row.get(5).map_err(err)?;
+            if deleted && kind == KIND_HISTORY && payload != explicit_deletion().to_string() {
+                payload = "null".into();
+            }
             if payload.len() > MAX_PAYLOAD_BYTES || key.len() > MAX_KEY_BYTES || key.is_empty() {
                 // A pre-upgrade replica may already contain an unsendable record.
                 oversize = true;
@@ -3439,7 +3479,7 @@ fn write_record(
 ) -> Result<()> {
     // History has no Trash restore. Strip even legacy peers' playback
     // details before the deletion enters the replica or relay outbox.
-    let mut body = if deleted && kind == KIND_HISTORY {
+    let mut body = if deleted && kind == KIND_HISTORY && *payload != explicit_deletion() {
         "null".to_owned()
     } else {
         payload.to_string()
