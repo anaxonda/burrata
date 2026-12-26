@@ -96,6 +96,8 @@ export interface OutputControllerOptions {
    * server *is* the device, and native playback keeps going with the screen off).
    */
   preferDaemon?: boolean;
+  /** The next session save number (see `nextSessionRevision`), so a late older save cannot undo the hand-over. */
+  revision?: () => number;
 }
 
 /**
@@ -189,7 +191,8 @@ export class OutputController implements PlaybackBackend {
       const session = local.exportSession();
       if (!session.queue.length) throw new Error("Queue something to play on the server speakers first.");
       await local.command({ action: "pause" });
-      await http.callTool("session_save", { deviceId, deviceName, session });
+      const revision = this.options.revision?.();
+      await http.callTool("session_save", { deviceId, deviceName, session: revision ? { ...session, revision } : session });
       await http.callTool("speakers_take", { deviceId, play: wasPlaying });
       await this.enterDaemon();
     });

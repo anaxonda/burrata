@@ -21,12 +21,12 @@ object PyBundle {
   const val STATUS = "py.status"
 
   /**
-   * [install] on one background thread. The old outcome is removed before this returns, so nothing
-   * started afterwards can take it for this start's; then [STATUS] says "ready" or "failed".
+   * [install] on one background thread; then [STATUS] says "ready [start]" or "failed [start]". [start] names
+   * this process start, so an older outcome that could not be removed is never taken for this one.
    */
-  fun installInBackground(files: File, version: () -> String, open: () -> InputStream, onError: (Exception) -> Unit = {}): Thread {
+  fun installInBackground(files: File, start: String, version: () -> String, open: () -> InputStream, onError: (Exception) -> Unit = {}): Thread {
     val status = File(files, STATUS)
-    status.delete()
+    if (!status.delete() && status.exists()) onError(java.io.IOException("cannot remove the old outcome"))
     return kotlin.concurrent.thread(name = "py-install") {
       val outcome = try {
         install(files, version(), open = open)
@@ -39,8 +39,9 @@ object PyBundle {
       }
       val next = File(files, "$STATUS.tmp")
       try {
-        next.writeText(outcome)
-        next.renameTo(status)
+        next.writeText("$outcome $start")
+        // Written directly where it cannot be renamed: a half-written line matches nothing.
+        if (!next.renameTo(status)) status.writeText("$outcome $start")
       } catch (e: java.io.IOException) {
         onError(e)
       }

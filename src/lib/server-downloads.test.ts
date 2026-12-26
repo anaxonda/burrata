@@ -343,3 +343,23 @@ describe("download startup", () => {
   });
 });
 
+describe("the first download list", () => {
+  it("shows what is running before any details have loaded, and no unfinished verdicts", async () => {
+    const summary = (id: string, state: string) => ({ operationId: id, kind: "album", name: id, createdAt: id, state, counts: { requested: 1 } });
+    let release!: () => void;
+    const details = new Promise<void>((resolve) => (release = resolve));
+    connect(async (tool, args) => {
+      if (tool === "download_jobs") return { items: [] };
+      if (tool === "list_download_operations") return { items: [summary("running", "downloading"), summary("done", "completed")] };
+      await details;
+      return summary(args.operationId as string, args.operationId === "done" ? "completed" : "downloading");
+    });
+    const tracker = new ServerDownloadTracker();
+    const loading = tracker.refresh();
+    await vi.waitFor(() => expect(tracker.items.map((item) => item.title)).toEqual(["running"]));
+    release();
+    await loading;
+    expect(tracker.items.map((item) => item.title)).toEqual(["running", "done"]);
+  });
+});
+

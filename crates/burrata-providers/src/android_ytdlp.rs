@@ -27,6 +27,8 @@ const MAX_ZIPAPP_BYTES: usize = 32 * 1024 * 1024;
 const PYTHON_STATUS_FILE: &str = "py.status";
 /// Far longer than an unpack takes; only so that a lost answer is not waited for forever.
 const PYTHON_WAIT: Duration = Duration::from_secs(180);
+/// Set by the app to a value of this process start; the outcome it writes carries it.
+const PYTHON_START_ENV: &str = "BURRATA_PYTHON_START";
 const PYTHON_MISSING: &str =
     "The Python helper could not be installed. Restart Burrata to try again.";
 
@@ -44,7 +46,7 @@ impl Launch {
     /// Python calls this first.
     pub async fn python_ready(&self) -> Result<(), String> {
         match &self.python_status {
-            Some(status) => wait_for_status(status, PYTHON_WAIT).await,
+            Some(status) => wait_for_start(status).await,
             None => Ok(()),
         }
     }
@@ -52,15 +54,27 @@ impl Launch {
 
 /// As [`Launch::python_ready`], for code that runs the launcher itself.
 pub async fn python_ready(files_dir: &Path) -> Result<(), String> {
-    wait_for_status(&files_dir.join(PYTHON_STATUS_FILE), PYTHON_WAIT).await
+    wait_for_start(&files_dir.join(PYTHON_STATUS_FILE)).await
 }
 
-async fn wait_for_status(status: &Path, limit: Duration) -> Result<(), String> {
-    let deadline = tokio::time::Instant::now() + limit;
+async fn wait_for_start(status: &Path) -> Result<(), String> {
+    // One limit for every caller, from the first wait: a lost answer is waited for once.
+    static DEADLINE: OnceLock<tokio::time::Instant> = OnceLock::new();
+    let deadline = *DEADLINE.get_or_init(|| tokio::time::Instant::now() + PYTHON_WAIT);
+    let start = std::env::var(PYTHON_START_ENV).unwrap_or_default();
+    wait_for_status(status, &start, deadline).await
+}
+
+async fn wait_for_status(
+    status: &Path,
+    start: &str,
+    deadline: tokio::time::Instant,
+) -> Result<(), String> {
+    let (ready, failed) = (format!("ready {start}"), format!("failed {start}"));
     loop {
         match std::fs::read_to_string(status).as_deref() {
-            Ok("ready") => return Ok(()),
-            Ok("failed") => return Err(PYTHON_MISSING.into()),
+            Ok(text) if text == ready => return Ok(()),
+            Ok(text) if text == failed => return Err(PYTHON_MISSING.into()),
             _ if tokio::time::Instant::now() >= deadline => return Err(PYTHON_MISSING.into()),
             _ => tokio::time::sleep(Duration::from_millis(100)).await,
         }
@@ -476,25 +490,35 @@ mod tests {
     async fn python_is_run_only_after_the_app_says_it_is_installed() {
         let dir = tempfile::tempdir().unwrap();
         let status = dir.path().join(PYTHON_STATUS_FILE);
+        let later = tokio::time::Instant::now() + PYTHON_WAIT;
+        // Left by an earlier start.
+        std::fs::write(&status, "ready s0").unwrap();
         let wait = {
             let status = status.clone();
-            tokio::spawn(async move { wait_for_status(&status, PYTHON_WAIT).await })
+            tokio::spawn(async move { wait_for_status(&status, "s1", later).await })
         };
         tokio::time::sleep(Duration::from_millis(250)).await;
         assert!(!wait.is_finished());
-        std::fs::write(&status, "ready").unwrap();
+        std::fs::write(&status, "ready s1").unwrap();
         wait.await.unwrap().unwrap();
-        std::fs::write(&status, "failed").unwrap();
-        assert_eq!(python_ready(dir.path()).await.unwrap_err(), PYTHON_MISSING);
+        std::fs::write(&status, "failed s1").unwrap();
+        assert_eq!(
+            wait_for_status(&status, "s1", later).await.unwrap_err(),
+            PYTHON_MISSING
+        );
+        // Past the shared limit a caller gets its answer at once.
         std::fs::remove_file(&status).unwrap();
-        assert!(wait_for_status(&status, Duration::ZERO).await.is_err());
+        let past = tokio::time::Instant::now();
+        assert!(wait_for_status(&status, "s1", past).await.is_err());
     }
 
     #[tokio::test]
     async fn a_failed_python_install_leaves_the_installed_yt_dlp_alone() {
         let dir = tempfile::tempdir().unwrap();
         let mut m = fixture(dir.path());
-        std::fs::write(dir.path().join(PYTHON_STATUS_FILE), "failed").unwrap();
+        let start = std::env::var(PYTHON_START_ENV).unwrap_or_default();
+        let failed = format!("failed {start}");
+        std::fs::write(dir.path().join(PYTHON_STATUS_FILE), failed).unwrap();
         Arc::get_mut(&mut m).unwrap().launch.python_status =
             Some(dir.path().join(PYTHON_STATUS_FILE));
         install(&m, "active", "exit 3");

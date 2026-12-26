@@ -249,6 +249,11 @@ export class ServerDownloadTracker {
         http.callTool<{ items: OperationSummary[] }>("list_download_operations"),
       ]);
       this.dropChangedDetails(jobs.items);
+      // The first list does not wait for the details. A finished operation's phase needs them, so
+      // only running ones are in it: nothing shown early is wrong.
+      if (!this.items.length) {
+        this.publish(operations.items.filter((op) => !["completed", "partial", "failed", "cancelled"].includes(op.state)), jobs.items);
+      }
       const full: OperationFull[] = new Array(operations.items.length);
       let next = 0;
       await Promise.all(Array.from({ length: Math.min(DETAIL_REQUEST_LIMIT, full.length) }, async () => {
@@ -259,20 +264,24 @@ export class ServerDownloadTracker {
       }));
       const listed = new Set(operations.items.map((op) => op.operationId));
       for (const id of this.details.keys()) if (!listed.has(id)) this.details.delete(id);
-      const grouped = new Set(
-        full.flatMap((op) => (op.tracks ?? []).map((t) => t.jobId).filter((id): id is string => Boolean(id))),
-      );
-      const singles = jobs.items.filter(
-        (job) => !grouped.has(job.id) && !(job.track.provenance as Record<string, unknown>)?.downloadOperationId,
-      );
-      this.items = [
-        ...full.map((op) => operationItem(op, this.reports)),
-        ...singles.map((job) => jobItem(job, this.reports)),
-      ].sort((a, b) => b.createdAt.localeCompare(a.createdAt));
+      this.publish(full, jobs.items);
       this.error = "";
     } catch (failure) {
       this.error = failure instanceof Error ? failure.message : String(failure);
     }
+  }
+
+  private publish(operations: OperationFull[], jobs: ServerJob[]): void {
+    const grouped = new Set(
+      operations.flatMap((op) => (op.tracks ?? []).map((t) => t.jobId).filter((id): id is string => Boolean(id))),
+    );
+    const singles = jobs.filter(
+      (job) => !grouped.has(job.id) && !(job.track.provenance as Record<string, unknown>)?.downloadOperationId,
+    );
+    this.items = [
+      ...operations.map((op) => operationItem(op, this.reports)),
+      ...singles.map((job) => jobItem(job, this.reports)),
+    ].sort((a, b) => b.createdAt.localeCompare(a.createdAt));
   }
 
   /** Forget the cached detail of the finished operations a changed job belongs to, and no others. */
