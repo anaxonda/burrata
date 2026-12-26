@@ -100,6 +100,8 @@ class StreamRefusal extends Error {
 }
 
 const SIGN_REFRESH_MARGIN_MS = 5 * 60_000;
+/** A link this close to its end is renewed rather than handed to an element. */
+const LINK_EXPIRY_MARGIN_MS = 30_000;
 const SIGNED_CACHE_LIMIT = 32;
 const PLAYED_AFTER_SECONDS = 5;
 const SESSION_POSITION_INTERVAL_MS = 5_000;
@@ -784,7 +786,7 @@ export class WebPlaybackBackend implements PlaybackBackend {
   }
 
   private linkExpired(slot: Slot): boolean {
-    return slot.claim !== null && Boolean(slot.audio.src) && slot.expiresAt <= this.now();
+    return slot.claim !== null && Boolean(slot.audio.src) && slot.expiresAt - LINK_EXPIRY_MARGIN_MS <= this.now();
   }
 
   private release(slot: Slot): void {
@@ -815,8 +817,10 @@ export class WebPlaybackBackend implements PlaybackBackend {
     const cached = this.signed.get(track.id);
     if (cached && cached.expiresAt - this.now() > SIGN_REFRESH_MARGIN_MS) return cached;
     const format = this.formatFor(track.id);
+    // The link's life starts when the server signs it, which is before its probe: count from the request.
+    const asked = this.now();
     const fresh = await this.deps.signStream(track.id, { probe: true, ...(format ? { format } : {}) });
-    const entry = { ...fresh, expiresAt: this.now() + fresh.expiresInSeconds * 1000 };
+    const entry = { ...fresh, expiresAt: asked + fresh.expiresInSeconds * 1000 };
     if (fresh.probeError) return entry; // a refusal is not cached: the next attempt asks again
     this.signed.delete(track.id);
     this.signed.set(track.id, entry);

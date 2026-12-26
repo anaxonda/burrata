@@ -453,3 +453,29 @@ it.each([false, true])("repeat one starts the song again after the browser pause
   expect(audios[0].currentTime).toBe(0);
   expect(backend.snapshot()).toMatchObject({ trackId: "a", status: "playing", paused: false });
 });
+
+describe("link expiry", () => {
+  it("counts from the signing request and renews a ranged link in time, keeping the position", async () => {
+    const t = setup({ hold: true });
+    const playing = t.backend.command({ action: "play", tracks: [track("a"), track("b")], index: 0 });
+    await flush();
+    // The server signs at once; its probe then outlasts the renewal margin.
+    await vi.advanceTimersByTimeAsync(40_000);
+    t.pending[0].resolve();
+    await playing;
+    t.current().metadata();
+    t.current().currentTime = 40;
+    await t.backend.command({ action: "pause" });
+    // Past the server's hour, not yet an hour after the answer.
+    await vi.advanceTimersByTimeAsync(HOUR - 35_000);
+    void t.backend.command({ action: "resume" });
+    await flush();
+    expect(t.signStream).toHaveBeenCalledTimes(3); // a, its preload of b, and a again
+    t.pending[t.pending.length - 1].resolve();
+    await flush();
+    t.current().metadata();
+    expect(t.backend.snapshot().currentIndex).toBe(0);
+    expect(t.current().currentTime).toBe(40);
+  });
+});
+
