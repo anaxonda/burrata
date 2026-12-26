@@ -1318,6 +1318,8 @@ impl Store {
         // short transactions of COLLECT_CHUNK records each, so one big local
         // change never holds the writer (and every request behind it) for seconds.
         const COLLECT_CHUNK: usize = 100;
+        // A local change may have released a track another device removed.
+        self.retry_held_removals()?;
         let saved_track_stamp = self.sync_saved_track_stamp()?;
         let skip_saved_tracks =
             *self.sync_saved_tracks_clean.lock().map_err(err)? == Some(saved_track_stamp);
@@ -4663,9 +4665,6 @@ impl Store {
                 );
             }
         }
-        if !of(KIND_SAVED_TRACK).is_empty() {
-            self.retry_kept_replacements()?;
-        }
         for (_, key, dead, payload) in of(KIND_PLAYBACK_SOURCE) {
             note(
                 KIND_PLAYBACK_SOURCE,
@@ -4761,6 +4760,8 @@ impl Store {
         for pid in &playlists {
             self.replay_entry_notes(pid)?;
         }
+        // Last: a playlist, favorite or setting applied above may have released a track.
+        self.retry_held_removals()?;
         Ok(organization_changed)
     }
 
@@ -5240,16 +5241,17 @@ impl Store {
         unsave_unused_track(&conn, id)
     }
 
-    /// Replaced tracks this device kept because their replacement was not here
-    /// yet: look again now that more saved tracks have arrived.
-    fn retry_kept_replacements(&self) -> Result<()> {
+    /// Removals held back because something here still used the track, or a replaced
+    /// track's replacement was not here yet: look again.
+    fn retry_held_removals(&self) -> Result<()> {
         let conn = self.lock_connection()?;
-        let kept: Vec<(String, String)> = conn
+        // A compacted tombstone no longer says whether it was a replacement: keep.
+        let kept: Vec<(String, Option<String>)> = conn
             .prepare_cached(
-                "SELECT p.key,json_extract(r.payload,'$.replacedBy') FROM sync_projection p
+                "SELECT p.key,CASE WHEN json_type(r.payload,'$.replacedBy')='text' THEN json_extract(r.payload,'$.replacedBy') END
+                 FROM sync_projection p
                  JOIN sync_records r ON r.kind=p.kind AND r.key=p.key
-                 WHERE p.kind='saved_track' AND p.fp<>'' AND r.deleted=1
-                 AND json_type(r.payload,'$.replacedBy')='text'",
+                 WHERE p.kind='saved_track' AND p.fp<>'' AND r.deleted=1 AND r.fp<>'compacted'",
             )
             .map_err(err)?
             .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))
@@ -5257,9 +5259,12 @@ impl Store {
             .collect::<rusqlite::Result<_>>()
             .map_err(err)?;
         for (id, target) in kept {
-            if replacement_settled(&conn, &id, &target)? {
-                unsave_unused_track(&conn, &id)?;
+            if let Some(target) = target {
+                if !replacement_settled(&conn, &id, &target)? {
+                    continue;
+                }
             }
+            unsave_unused_track(&conn, &id)?;
         }
         Ok(())
     }
@@ -8610,6 +8615,43 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn a_held_removal_applies_once_the_last_use_is_gone() {
+        let (_da, a) = open();
+        let (_db, b) = open();
+        let has =
+            |s: &Store, id: &str| s.recording_is_in_library(&format!("fixture:{id}")).unwrap();
+        let unsave = |s: &Store, id: &str| {
+            s.lock_connection()
+                .unwrap()
+                .execute(
+                    "UPDATE catalog_listings SET in_library=0 WHERE id=?1",
+                    [format!("fixture:{id}")],
+                )
+                .unwrap();
+        };
+        a.save_library_tracks(&[track("page"), track("later")])
+            .unwrap();
+        let pid = a.create_collection("Keep").unwrap().id;
+        a.replace_playlist_entries(&pid, &[track("page")]).unwrap();
+        settle(&a, &b);
+        // Both removals arrive together; the track leaves as the entry does.
+        a.replace_playlist_entries(&pid, &[]).unwrap();
+        unsave(&a, "page");
+        settle(&a, &b);
+        assert!(!has(&a, "page") && !has(&b, "page"));
+        // Held by a playlist only the receiver has, then released there.
+        let local = b.create_collection("Local").unwrap().id;
+        b.replace_playlist_entries(&local, &[track("later")])
+            .unwrap();
+        unsave(&a, "later");
+        push(&a, &b);
+        assert!(has(&b, "later"));
+        b.replace_playlist_entries(&local, &[]).unwrap();
+        settle(&a, &b);
+        assert!(!has(&a, "later") && !has(&b, "later"));
     }
 
     fn warm_playlist_entry_collection(store: &Store) -> PlaylistEntryStamp {
