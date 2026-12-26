@@ -1235,6 +1235,7 @@ pub async fn search_page(
     // search cursor through this API, so only the Innertube path can continue.
     let mut warnings =
         vec!["YouTube Music community search was unavailable; used yt-dlp search fallback".into()];
+    let _slot = crate::acquisition::guest_listing_slot().await;
     let mut command = Command::new(yt_dlp);
     let js_options = crate::acquisition::configured_ytdlp_supports_js_runtime_options(yt_dlp);
     let output = yt_dlp_stdout(

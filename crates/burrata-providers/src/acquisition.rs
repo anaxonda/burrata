@@ -3591,6 +3591,7 @@ pub async fn search_audio_tracks_page_raw_filtered(
         search_input,
     ]);
     let (_tx, cancel) = idle_cancel();
+    let _slot = guest_listing_slot().await;
     let raw = run_tool(settings, args, cancel, Duration::from_secs(20), |_| {}).await?;
     let info: Value = serde_json::from_str(&raw)
         .map_err(|error| format!("{provider}: invalid metadata: {error}"))?;
@@ -26700,5 +26701,44 @@ mod guest_listing_tests {
             })
             .await;
         assert!(super::guest_listing_slot().await.is_none());
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn guest_searches_run_the_search_tool_two_at_a_time() {
+        use burrata_store::storage::{GuestSearchScope, GUEST_CALLER};
+        use std::os::unix::fs::PermissionsExt;
+        let directory = tempfile::tempdir().unwrap();
+        let dir = directory.path().display();
+        let executable = directory.path().join("fake-yt-dlp");
+        std::fs::write(
+            &executable,
+            format!(
+                "#!/bin/sh\n[ \"$1\" = --help ] && exit 0\n: > '{dir}'/run.$$\nls '{dir}' | grep -c '^run' >> '{dir}'/seen\nsleep 0.5\nrm '{dir}'/run.$$\necho '{{\"entries\":[]}}'\n"
+            ),
+        )
+        .unwrap();
+        std::fs::set_permissions(&executable, std::fs::Permissions::from_mode(0o700)).unwrap();
+        let settings = burrata_core::models::Settings {
+            yt_dlp_path: executable.to_string_lossy().into(),
+            ..Default::default()
+        };
+        let search =
+            || super::search_audio_tracks_page_raw("fixture", "soundcloud", 0, 5, &settings);
+        GUEST_CALLER
+            .scope(GuestSearchScope::default(), async {
+                let (a, b, c, d) = tokio::join!(search(), search(), search(), search());
+                for result in [a, b, c, d] {
+                    result.unwrap();
+                }
+            })
+            .await;
+        let seen = std::fs::read_to_string(directory.path().join("seen")).unwrap();
+        let running: Vec<u32> = seen
+            .lines()
+            .map(|line| line.trim().parse().unwrap())
+            .collect();
+        assert_eq!(running.len(), 4);
+        assert!(running.iter().all(|count| *count <= 2), "{seen}");
     }
 }
