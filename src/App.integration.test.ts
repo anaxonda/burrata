@@ -4977,6 +4977,24 @@ describe("saved recording navigation", () => {
     expect(document.querySelector(".playing-info")).toBeNull();
   });
 
+  it("puts the playlist line under the artist and album on the phone's Now Playing", async () => {
+    mocks.webPhone = true;
+    vi.spyOn(phoneLayout, "isPhone").mockReturnValue(true);
+    vi.stubGlobal("innerWidth", 320);
+    const originalCall = mocks.call.getMockImplementation()!;
+    mocks.call.mockImplementation(async (command: string, args?: Record<string, unknown>) => command === "list_collections"
+      ? [{ id: "christmas", name: "Yust Go Nuts at Christmas", trackCount: 1, sourceProvider: "youtube" }]
+      : originalCall(command, args));
+    nativePlaybackSnapshot = makeNativeSnapshot({ status: "playing", track: savedTrack, trackId: savedTrack.id, queue: [savedTrack], currentIndex: 0, paused: false,
+      queueSource: { playlistId: "christmas", occurrenceId: "occurrence-0" } });
+    const instance = mount(App, { target: document.body });
+    unmountApp = () => { void unmount(instance); };
+    await settle();
+    document.querySelector<HTMLButtonElement>("footer .now-playing-open")!.click();
+    await settle();
+    expect(document.querySelector("footer .np-origin .playlist-origin")?.textContent?.replace(/\s+/g, " ")).toBe("From: Yust Go Nuts at Christmas · YouTube");
+  });
+
   it("names a browsed provider playlist only for songs played from it", async () => {
     const originalCall = mocks.call.getMockImplementation()!;
     const playlistUrl = "https://open.spotify.com/playlist/99887766554433221100bb";
