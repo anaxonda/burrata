@@ -223,6 +223,7 @@ import { PLAYING_TRACK_DETECTION_INTERVAL_MS, activeDetectedTrack, playingTrackD
   import { isStreamMediaAnalysisPaused } from "./lib/stream-analysis-policy";
 import { ObservedWaveformCache, prepareObservedWaveformBinding, type PreparedObservedWaveformBinding } from "./lib/observed-waveform-cache";
   import { QueueRadioController, queueRadioSeedKey } from "./lib/queue-radio";
+  import { onPlaybackTakeover } from "./lib/playback-claim";
   import { globalQueueIndex, localQueueIndex, queuePageOffsetForSnapshot } from "./lib/queue-page";
   import { isStationPlaybackTrack, webRadioTrack, radioSongTrackFromSnapshot } from "./lib/radio-song-identity";
   import { previousRadioDetections } from "./lib/radio-queue";
@@ -3966,6 +3967,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
     waitingPlay?.abort(); waitingPlay = null;
     return ++playbackIntent;
   }
+  onMount(() => onPlaybackTakeover(() => { cancelPendingArtistPlayback(); claimPlayback(); }));
   async function nativeCommand(command: Parameters<NativePlaybackBridge["command"]>[0]) {
     const restoresReplacement = command.action === "restore_queue" && nativeSnapshot?.queueUndo?.token === command.token
       && Boolean(nativeSnapshot?.queueUndo?.droppedCount);

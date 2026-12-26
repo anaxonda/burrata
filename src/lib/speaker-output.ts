@@ -1,5 +1,6 @@
 import { NativePlaybackBridge, type NativeCommand, type NativePositionEvent } from "./native-playback";
 import type { ClientSession, PlaybackBackend, PlaybackEventName } from "./playback-backend";
+import { claimPlaybackTakeover } from "./playback-claim";
 import type { NativePlaybackSnapshot } from "./types";
 
 /** What the server says about its own speakers (`speakers_status`). */
@@ -188,6 +189,7 @@ export class OutputController implements PlaybackBackend {
       const wasPlaying = !local.snapshot().paused;
       const session = local.exportSession();
       if (!session.queue.length) throw new Error("Queue something to play on the server speakers first.");
+      claimPlaybackTakeover();
       await local.command({ action: "pause" });
       await http.callTool("session_save", { deviceId, deviceName, session });
       await http.callTool("speakers_take", { deviceId, play: wasPlaying });
@@ -200,6 +202,7 @@ export class OutputController implements PlaybackBackend {
     if (this.target === "device" || this.busy) return;
     await this.guard(async () => {
       const { local, http, deviceId } = this.options;
+      claimPlaybackTakeover();
       const released = await http.callTool<{ session: ClientSession; wasPlaying: boolean }>("speakers_release", { deviceId });
       this.leaveDaemon();
       await local.adopt(released.session, released.wasPlaying);

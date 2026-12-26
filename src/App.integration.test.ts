@@ -46,6 +46,7 @@ vi.setConfig({ testTimeout: 20_000 });
 import App from "./App.svelte";
 import { chooseSort, direction, moreAction, setDirection, sortRow } from "./test-list-controls";
 import { HttpTransport } from "./lib/http-transport";
+import { claimPlaybackTakeover } from "./lib/playback-claim";
 import * as downloads from "./lib/server-downloads";
 // @ts-expect-error Match Svelte's browser runtime for the reactive breakpoint.
 import { writable, fromStore } from "../node_modules/svelte/src/store/index-client.js";
@@ -13897,6 +13898,14 @@ describe("native playback frontend", () => {
       await play("Radio B"); await play("Radio C");
       release.get("C")!(); await settle(); release.get("B")!(); await settle(); await settle();
       expect(sent("play").map(command => command.tracks[0]!.id)).toEqual(["local-d", "musicbrainz:C"]);
+    });
+
+    it("does not start over a session taken over here or another output", async () => {
+      await openLibrary();
+      await play("Radio A");
+      claimPlaybackTakeover(); await settle();
+      expect(document.querySelector(".player")!.textContent).not.toContain("Finding audio");
+      await expectDropped();
     });
 
     it("does not start into the delay clicks, nor is something else resumed after them", async () => {

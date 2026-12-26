@@ -1,5 +1,6 @@
 // @vitest-environment jsdom
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { onPlaybackTakeover } from "./playback-claim";
 import { browserDeviceId, browserDeviceName, installWebPlayer, SAVE_TIMEOUT_MS } from "./web-player";
 
 class MemoryStorage {
@@ -63,6 +64,17 @@ describe("installWebPlayer", () => {
     const offered = await player.otherSession();
     expect(offered?.deviceName).toBe("Chrome on Android");
     expect(http.calls[http.calls.length - 1]?.args).toEqual({ excludeDeviceId: player.deviceId });
+  });
+
+  it("drops a waiting Play before it takes over another device's session", async () => {
+    vi.stubGlobal("Audio", FakeAudio);
+    const session = { queue: [{ ...track, id: "t2" }], index: 0, position: 20, repeat: "off" as const, shuffle: false, volume: 1 };
+    const player = await installWebPlayer(fakeHttp() as never, { guest: false, storage: new MemoryStorage() as never });
+    const loaded: unknown[] = [];
+    const stop = onPlaybackTakeover(() => { loaded.push(player.backend.snapshot().trackId); });
+    try { await player.continueHere({ deviceId: "phone", deviceName: "Phone", updatedAt: new Date().toISOString(), session } as never); } finally { stop(); }
+    expect(loaded).toEqual([null]);
+    expect(player.backend.snapshot().trackId).toBe("t2");
   });
 
   it("saves owner sessions to the daemon after a short delay", async () => {

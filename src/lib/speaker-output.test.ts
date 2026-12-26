@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import { DaemonSpeakerBackend, OutputController, type LocalPlayer, type SpeakerHttp } from "./speaker-output";
+import { onPlaybackTakeover } from "./playback-claim";
 import type { NativePlaybackSnapshot } from "./types";
 
 const track = (id: string) => ({ id, provider: "local", providerId: id, sourceUrl: id, title: id, artist: "A", favorite: false, provenance: null });
@@ -113,6 +114,21 @@ describe("OutputController", () => {
     const { server, output } = make();
     await output.useDaemon();
     expect(server.calls.find((c) => c.tool === "speakers_take")!.args).toEqual({ deviceId: "dev-1", play: false });
+  });
+
+  it("drops a waiting Play before either switch, and none when nothing is switched", async () => {
+    const { local, server, output } = make();
+    const seen: unknown[] = [];
+    const stop = onPlaybackTakeover(() => { seen.push([output.current, local.commands.length, server.calls.filter(c => c.tool === "speakers_release").length]); });
+    try {
+      const queued = local.exportSession;
+      local.exportSession = () => ({ ...queued.call(local), queue: [] });
+      await expect(output.useDaemon()).rejects.toThrow();
+      expect(seen).toEqual([]);
+      local.exportSession = queued;
+      await output.useDaemon(); await output.useDevice();
+    } finally { stop(); }
+    expect(seen).toEqual([["device", 0, 0], ["daemon", 1, 0]]);
   });
 
   it("refuses an empty queue", async () => {

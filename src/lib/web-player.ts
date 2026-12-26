@@ -2,6 +2,7 @@ import { OFFER_TTL_MS, offerRemaining } from "./handoff";
 import { GuestStore } from "./guest-store";
 import type { HttpTransport } from "./http-transport";
 import type { ClientSession, SavedClientSession } from "./playback-backend";
+import { claimPlaybackTakeover } from "./playback-claim";
 import { OutputController } from "./speaker-output";
 import type { Track } from "./types";
 import { randomUuid } from "./uuid";
@@ -232,6 +233,7 @@ export async function installWebPlayer(
       }
     },
     continueHere: async (saved) => {
+      claimPlaybackTakeover();
       if (!nativeOnly || !output) return backend.adopt(saved.session, true);
       // Native-only: hand the other device's queue to the engine, never to the browser player.
       const s = saved.session;
