@@ -543,6 +543,16 @@ fn public_playlist_request(
     Ok((id, offset))
 }
 
+/// Whether the channel is known to be the performer: a Topic, VEVO or "Official" channel, or one the
+/// caption itself names ("Band - Song" on Band's channel). Any other uploader may be anybody.
+fn channel_is_the_artist(title: &str, channel: &str) -> bool {
+    use burrata_core::{youtube_display_artist as display, youtube_title_parse as caption};
+    matches!(
+        caption::classify_channel(channel),
+        caption::ChannelKind::Topic(_) | caption::ChannelKind::OfficialArtist(_)
+    ) || display::decide(&display::parse_display(title, channel), &[]).is_some()
+}
+
 fn parse_public_playlist(
     raw: &str,
     playlist_id: &str,
@@ -584,12 +594,28 @@ fn parse_public_playlist(
             })?;
             let title = text(&entry["title"])
                 .filter(|title| title != "[Private video]" && title != "[Deleted video]")?;
-            let artist = text(&entry["channel"])
+            let channel = text(&entry["channel"])
                 .or_else(|| text(&entry["uploader"]))
-                .map(|name| name.strip_suffix(" - Topic").unwrap_or(&name).to_owned())
                 .unwrap_or_default();
+            let artist = channel
+                .strip_suffix(" - Topic")
+                .unwrap_or(&channel)
+                .to_owned();
             let position = offset + index + 1;
             let url = format!("https://www.youtube.com/watch?v={id}");
+            let mut provenance = json!({
+                "sourceKind": "youtubePublicPlaylist",
+                "playbackMode": "source",
+                "remoteEntryId": format!("{playlist_id}_{position}"),
+                "position": position,
+                "positionScope": "playlist",
+                "remoteUrl": url,
+            });
+            // The library treats these two fields as "not an artist", so a channel that is one gets neither.
+            if !channel.is_empty() && !channel_is_the_artist(&title, &channel) {
+                provenance["artistSource"] = json!("uploader");
+                provenance["channelName"] = json!(channel);
+            }
             Some(Track {
                 id: format!("youtube:{id}"),
                 provider: "youtube".into(),
@@ -601,14 +627,7 @@ fn parse_public_playlist(
                     seconds.is_finite() && *seconds > 0.0 && *seconds <= 86_400.0
                 }),
                 artwork_url: Some(format!("https://i.ytimg.com/vi/{id}/hqdefault.jpg")),
-                provenance: json!({
-                    "sourceKind": "youtubePublicPlaylist",
-                    "playbackMode": "source",
-                    "remoteEntryId": format!("{playlist_id}_{position}"),
-                    "position": position,
-                    "positionScope": "playlist",
-                    "remoteUrl": url,
-                }),
+                provenance,
                 ..Track::default()
             })
         })
@@ -1017,8 +1036,45 @@ mod tests {
         assert_eq!(page.tracks[0].id, "youtube:abcdefghijk");
         assert_eq!(page.tracks[0].artist, "Band");
         assert!(page.complete && !page.can_edit && page.account_id.is_none());
+        assert!(page.tracks[0].provenance["artistSource"].is_null());
         assert!(parse_public_playlist(&listing("private"), id, 0).is_err());
         assert!(parse_public_playlist(&listing("needs_auth"), id, 0).is_err());
         assert!(parse_public_playlist(&listing("public"), "PLsomethingElse", 0).is_err());
+    }
+
+    #[test]
+    fn a_public_playlist_says_when_the_artist_is_only_the_uploader() {
+        let id = "PLfixturePublic1";
+        let row = |title: &str, channel: &str| {
+            let raw = json!({"id": id, "availability": "public", "entries": [
+                {"id": "abcdefghijk", "title": title, "channel": channel},
+            ]})
+            .to_string();
+            parse_public_playlist(&raw, id, 0).unwrap().tracks.remove(0)
+        };
+        for (title, channel) in [
+            ("Winter Song Some Singer and Another Singer", "uploader1969"),
+            ("Some Singer - Winter Song", "uploader1969"),
+            ("Winter Song", "Example Records"),
+        ] {
+            let track = row(title, channel);
+            assert_eq!(track.artist, channel);
+            assert_eq!(track.provenance["artistSource"], "uploader", "{title}");
+            assert_eq!(track.provenance["channelName"], channel);
+        }
+        for (title, channel, artist) in [
+            ("Winter Song", "Some Singer - Topic", "Some Singer"),
+            ("Winter Song", "SomeSingerVEVO", "SomeSingerVEVO"),
+            (
+                "Some Singer - Winter Song (Official Video)",
+                "Some Singer",
+                "Some Singer",
+            ),
+        ] {
+            let track = row(title, channel);
+            assert_eq!(track.artist, artist);
+            assert!(track.provenance["artistSource"].is_null(), "{title}");
+            assert!(track.provenance["channelName"].is_null(), "{title}");
+        }
     }
 }

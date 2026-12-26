@@ -361,6 +361,8 @@ const CATALOG_MORE_TOOLS: &[&str] = &[
     "get_station_details",
     "search_radio_stations",
     "resolve_youtube_display_artist",
+    // One public video's description, read without any account and stored nowhere.
+    "load_youtube_video_description",
     "get_song_radio",
     "search_albums",
     "search_artists",
@@ -1734,6 +1736,21 @@ mod tests {
             "get_release_tracks",
             json!({"release":{"provider":"spotify","id":"r"}})
         ));
+    }
+
+    #[test]
+    fn a_video_description_needs_only_search_online_and_never_reaches_a_party_guest() {
+        let args = json!({"videoId": "abcdefghijk"});
+        let mut p = GuestPermissions::default();
+        assert!(!ok(&p, "load_youtube_video_description", args.clone()));
+        p.search_online = true;
+        assert!(ok(&p, "load_youtube_video_description", args));
+        assert!(!ok(
+            &p,
+            "enrich_youtube_track",
+            json!({"trackId": "youtube:abcdefghijk"})
+        ));
+        assert!(!crate::party::PARTY_GUEST_TOOLS.contains(&"load_youtube_video_description"));
     }
 
     #[test]

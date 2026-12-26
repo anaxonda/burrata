@@ -139,6 +139,26 @@ describe("double tap detection", () => {
     expect(single).toHaveBeenCalledTimes(3);
   });
 
+  it("says once how each touch ended: lone tap, double tap, or no tap", () => {
+    const settled = vi.fn();
+    const action = touchGestures(node, { onSwipeLeft: vi.fn(), doubleTap: { onDoubleTap: double, onSingleTap: single, onSettled: settled } });
+    tap(150); expect(settled).not.toHaveBeenCalled();
+    vi.advanceTimersByTime(300); expect(settled.mock.calls).toEqual([[1]]);
+    tap(150); tap(150); tap(150); vi.advanceTimersByTime(300);
+    expect(settled.mock.calls).toEqual([[1], [3]]);
+    tap(50); tap(250); vi.advanceTimersByTime(300); // two places: a new lone tap
+    expect(settled).toHaveBeenLastCalledWith(1);
+    settled.mockClear();
+    send("pointerdown", node, 200, 100); send("pointermove", node, 120, 100); // a swipe says so as soon as it is one
+    expect(settled.mock.calls).toEqual([[0]]);
+    send("pointerup", node, 100, 100);
+    send("pointerdown", node, 200, 100); vi.advanceTimersByTime(600); // long press
+    expect(settled.mock.calls).toEqual([[0], [0]]);
+    send("pointerup", node, 200, 100);
+    tap(150); action.destroy();
+    expect(settled.mock.calls).toEqual([[0], [0], [0]]);
+  });
+
   it("leaves clicks alone when there is no single-tap action, and when off", () => {
     const action = touchGestures(node, { doubleTap: { onDoubleTap: double } });
     tap(150);
