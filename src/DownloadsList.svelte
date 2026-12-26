@@ -207,15 +207,15 @@
 </script>
 
 <section class="downloads-list" aria-label="Downloads">
-  <ListHeader dock bind:value={query} listName="Downloads" spec={filterSpec} bind:filter={filterState} resultCount={rows.length} totalCount={Math.max(total, rows.length)} noun="download" />
+  <ListHeader dock bind:value={query} listName="Downloads" spec={filterSpec} bind:filter={filterState} resultCount={loadedOnce ? rows.length : undefined} totalCount={Math.max(total, rows.length)} noun="download" />
   <ListStatusLine spec={filterSpec} bind:filter={filterState} shown={rows.length} total={total > rows.length ? total : undefined} noun="download" />
 
   {#if failure}<PageError message={failure} onRetry={() => void load()} />{/if}
   {#if message}<p class="download-list-note" role="status">{message}</p>{/if}
 
   <div class="download-list-bar">
-    <ListCount shown={rows.length} total={total > items.length ? total : undefined} noun="download" spec={filterSpec} filter={filterState} class="download-list-count"
-      suffix={playlistTracks !== undefined && playlistTracks !== total ? ` · ${countLabel(playlistTracks, "track")} in the Downloads playlist` : ""} />
+    {#if rows.length || loadedOnce && !failure}<ListCount shown={rows.length} total={total > items.length ? total : undefined} noun="download" spec={filterSpec} filter={filterState} class="download-list-count"
+      suffix={playlistTracks !== undefined && playlistTracks !== total ? ` · ${countLabel(playlistTracks, "track")} in the Downloads playlist` : ""} />{:else if loading}<p class="download-list-count" role="status">Loading downloads…</p>{/if}
     <button type="button" onclick={() => { selecting = !selecting; if (!selecting) selected = new Set(); }}>{selecting ? "Done selecting" : "Select"}</button>
     <button type="button" onclick={() => void load()} disabled={loading}>Refresh</button>
     {#if onSavedSearches}<button type="button" onclick={onSavedSearches}>Saved Soulseek searches…</button>{/if}

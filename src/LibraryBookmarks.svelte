@@ -131,9 +131,9 @@ import ListStatusLine from "./ListStatusLine.svelte";
     {#if onEntitySource}<LibrarySourcePicker inline entity value={entitySource} servers={libraryServers} onchange={onEntitySource} />{/if}
   {/snippet}
   <div class="controls">
-    <ListHeader dock bind:value={() => query, onQuery} ariaLabel="Filter bookmarks" listName="bookmarks" spec={filterSpec} bind:filter={filterState} sourceControls={onEntitySource ? entitySourcePicker : undefined} resultCount={visible.length} noun="bookmark" trailing={mobileListActions}
+    <ListHeader dock bind:value={() => query, onQuery} ariaLabel="Filter bookmarks" listName="bookmarks" spec={filterSpec} bind:filter={filterState} sourceControls={onEntitySource ? entitySourcePicker : undefined} resultCount={items.length || !(loading || error) ? visible.length : undefined} noun="bookmark" trailing={mobileListActions}
       activeCount={Number(Boolean(onEntitySource && entitySource))} />
-    <small>{visible.length === items.length ? `${items.length} of ${total}` : `${visible.length} shown · ${items.length} of ${total} loaded`} bookmarks</small>
+    {#if items.length || !(loading || error)}<small>{visible.length === items.length ? `${items.length} of ${total}` : `${visible.length} shown · ${items.length} of ${total} loaded`} bookmarks</small>{/if}
   </div>
   <ListStatusLine spec={filterSpec} bind:filter={filterState} shown={visible.length} total={items.length} noun="bookmark" />
   {#if error}<PageError message={error} onRetry={() => void load(query)} />{/if}

@@ -658,7 +658,8 @@
       {#if page.files.length < page.total}<div class="directory-load-more"><button type="button" disabled={loadingMore} onclick={() => void browseDirectory(page!.relativePath, true)}>{loadingMore ? "Loading…" : `Load more files (${page.total - page.files.length} remaining)`}</button></div>{/if}
       {/if}
     {:else if !error}<p class="directory-empty">Choose a folder to browse.</p>{/if}
-  {:else if !loadingRoots}<div class="directory-empty-state"><p>No folders registered yet.</p>
+  {:else if loadingRoots}<p class="directory-loading" role="status">Loading folders…</p>
+  {:else if !error}<div class="directory-empty-state"><p>No folders registered yet.</p>
     {#if canPickFolder}
       <button type="button" disabled={rootBusy} onclick={() => void chooseRoot()}>Add a folder to browse</button>
     {/if}

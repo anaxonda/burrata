@@ -46,6 +46,18 @@ function renderWithSnapshots(call: (command: string, args?: Record<string, unkno
 }
 
 describe("DirectoryBrowser", () => {
+  it("says it is loading, then shows the error without claiming there are no folders", async () => {
+    let fail!: (reason: Error) => void;
+    const { target } = render(() => new Promise((_, reject) => { fail = reject; }));
+    await settle();
+    expect(target.textContent).toContain("Loading folders…");
+    expect(target.textContent).not.toContain("No folders registered yet");
+    fail(new Error("Server not reachable."));
+    await settle();
+    expect(target.querySelector('[role="alert"]')?.textContent).toContain("Server not reachable.");
+    expect(target.textContent).not.toContain("No folders registered yet");
+    expect(target.textContent).not.toContain("Loading folders…");
+  });
 
   it("indexes the opened folder into the library on its own and shows only a status line", async () => {
     let polls = 0;

@@ -71,8 +71,8 @@
 
 <section class="library-notes" aria-label="Notes">
   <div class="controls">
-    <ListHeader dock bind:value={() => query, onQuery} ariaLabel="Filter notes" listName="notes" spec={SPEC} bind:filter={filterState} resultCount={total} noun="note" trailing={mobileListActions} />
-    <small>{items.length} of {total} notes</small>
+    <ListHeader dock bind:value={() => query, onQuery} ariaLabel="Filter notes" listName="notes" spec={SPEC} bind:filter={filterState} resultCount={items.length || !(loading || error) ? total : undefined} noun="note" trailing={mobileListActions} />
+    {#if items.length || !(loading || error)}<small>{items.length} of {total} notes</small>{/if}
   </div>
   <ListStatusLine spec={SPEC} bind:filter={filterState} shown={total} noun="note" />
   {#if error}<PageError message={error} onRetry={() => void load()} />{/if}

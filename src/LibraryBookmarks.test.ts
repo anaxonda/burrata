@@ -95,3 +95,12 @@ it("uses human labels for origin providers such as import and lastfm in Added fr
   expect(options).not.toContain("import");
   expect(options).not.toContain("lastfm");
 });
+
+it("shows no count and no empty state when bookmarks cannot be loaded", async () => {
+  const call = vi.fn(async () => { throw new Error("Server not reachable."); });
+  instance = mount(LibraryBookmarks, { target: document.body, props: { call, query: "", onQuery: vi.fn(), onPlayBookmark: vi.fn() } });
+  await settle();
+  expect(document.querySelector('[role="alert"]')?.textContent).toContain("Server not reachable.");
+  expect(document.body.textContent).not.toContain("0 of 0");
+  expect(document.body.textContent).not.toContain("No bookmarks yet");
+});

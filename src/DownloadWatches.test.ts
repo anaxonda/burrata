@@ -35,3 +35,10 @@ it("dismisses options with Escape, outside clicks, and after an action",async()=
   menu.open=true;[...menu.querySelectorAll("button")].find(button=>button.textContent==="Pause")!.click();await settle();expect(menu.open).toBe(false);
   expect(call).toHaveBeenCalledWith("control_download_watch",{id:"watch-1",action:"pause"});
 });
+it("does not claim there are no waiting downloads when they cannot be loaded",async()=>{
+  call.mockRejectedValue(new Error("Server not reachable."));
+  instance=mount(DownloadWatches,{target:document.body,props:{onReview:vi.fn()}});await settle();
+  expect(document.body.textContent).toContain("Could not load waiting downloads.");
+  expect(document.body.textContent).not.toContain("No requests match");
+  expect(document.querySelector("h2 small")).toBeNull();
+});

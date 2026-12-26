@@ -40,6 +40,13 @@ function render(extra: Record<string, unknown> = {}, activeState?: { readonly cu
 }
 
 describe('saved library views', () => {
+  it('shows the error with Retry, not a zero count or an empty library, when the list cannot be loaded', async () => {
+    const { target } = render({ call: vi.fn(async () => { throw new Error('Server not reachable.'); }) });
+    await settle();
+    expect(target.textContent).toContain('Server not reachable.');
+    expect(target.textContent).not.toMatch(/\b0 artists\b/);
+    expect(target.textContent).not.toContain('No saved music here yet');
+  });
   it('loads a missing portrait by exact provider ID in the artist list', async () => {
     const id = 'AAAAAAAAAAAAAAAAAAAAAA';
     const portrait = 'https://i.scdn.co/image/library-portrait';

@@ -21,6 +21,15 @@ const root = { id: "root-1", name: "Music", path: "/music" };
 const children = [{ name: "Albums", relativePath: "Albums" }, { name: "Mixes", relativePath: "Mixes" }];
 
 describe("FolderTree", () => {
+  it("does not claim there are no folders while they are still loading", async () => {
+    let answer!: (roots: unknown[]) => void;
+    const target = render({ call: vi.fn(() => new Promise(resolve => { answer = resolve; })) });
+    await settle();
+    expect(target.textContent).not.toContain("No folders registered");
+    answer([]);
+    await settle();
+    expect(target.textContent).toContain("No folders registered");
+  });
   it("loads children lazily and keeps expansion separate from folder selection", async () => {
     const call = vi.fn(async (command: string) => command === "list_directory_browser_roots" ? [root] : { rootId: root.id, relativePath: "", directories: children });
     const onSelectFolder = vi.fn();

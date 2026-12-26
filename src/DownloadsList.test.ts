@@ -65,6 +65,23 @@ describe("DownloadsList", () => {
   }
   const settle = async () => { for (let i = 0; i < 5; i++) { await Promise.resolve(); await tick(); } };
 
+  it("does not claim zero downloads while loading or after loading failed", async () => {
+    let fail!: (reason: Error) => void;
+    const target = render([]);
+    vi.mocked(api.call).mockImplementation((() => new Promise((_, reject) => { fail = reject; })) as typeof api.call);
+    cleanup!(); target.remove();
+    const again = document.createElement("div"); document.body.append(again);
+    const instance = mount(DownloadsList, { target: again, props: {} }); cleanup = () => unmount(instance);
+    await settle();
+    expect(again.textContent).toContain("Loading downloads…");
+    expect(again.textContent).not.toContain("0 downloads");
+    fail(new Error("Server not reachable."));
+    await settle();
+    expect(again.querySelector('[role="alert"]')?.textContent).toContain("Server not reachable.");
+    expect(again.textContent).not.toContain("0 downloads");
+    expect(again.textContent).not.toContain("Your queue is clear");
+  });
+
   it("says what the Downloads playlist holds when it differs from the download records", async () => {
     const target = render([job("a", "completed")], () => ({}), { playlistTracks: 125 });
     await settle();
