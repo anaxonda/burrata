@@ -135,11 +135,16 @@ impl Cache {
         key: String,
         plan: &Plan,
         start: f64,
+        guest: Option<String>,
     ) -> Outcome {
         let (mut done, _waiter) = {
             let mut entries = self.lock();
             let fresh = !entries.by_key.contains_key(&key);
-            if fresh && service.stream.transcodes.available_permits() == 0 {
+            let pool = match guest {
+                Some(_) => &service.stream.guest_transcodes,
+                None => &service.stream.transcodes,
+            };
+            if fresh && pool.available_permits() == 0 {
                 drop(entries);
                 self.drop_abandoned();
                 entries = self.lock();
@@ -157,6 +162,7 @@ impl Cache {
                     serial,
                     plan.clone(),
                     start,
+                    guest,
                     send,
                 ));
                 entries.by_key.insert(
@@ -251,9 +257,10 @@ async fn run(
     serial: u64,
     plan: Plan,
     start: f64,
+    guest: Option<String>,
     send: watch::Sender<Option<Outcome>>,
 ) {
-    let outcome = Box::pin(convert(&service.stream, &plan, start))
+    let outcome = Box::pin(convert(&service.stream, &plan, start, guest.as_deref()))
         .await
         .map(Arc::new);
     drop(service);
@@ -304,11 +311,14 @@ async fn run(
     }
 }
 
-async fn convert(limits: &StreamLimits, plan: &Plan, start: f64) -> Result<Converted, Failure> {
-    let _slot = tokio::time::timeout(SLOT_WAIT, limits.transcodes.clone().acquire_owned())
-        .await
-        .map_err(|_| Failure::Busy)?
-        .map_err(|_| Failure::Busy)?;
+async fn convert(
+    limits: &StreamLimits,
+    plan: &Plan,
+    start: f64,
+    guest: Option<&str>,
+) -> Result<Converted, Failure> {
+    // A guest converts in the guests' slots, one at a time.
+    let _slot = limits.converter(guest, true).await.ok_or(Failure::Busy)?;
     // 160 kbit/s is 20 kB a second.
     let estimate = plan
         .duration

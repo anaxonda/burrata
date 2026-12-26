@@ -1778,6 +1778,11 @@ async fn serve_authorized(
                 &headers,
                 head_only,
                 meta,
+                caller
+                    .device
+                    .as_ref()
+                    .filter(|d| d.is_guest())
+                    .map(|d| d.id.clone()),
             ))
             .await;
             if head_only && response.status().is_success() {
@@ -2104,6 +2109,7 @@ async fn serve_converted(
     headers: &HeaderMap,
     head_only: bool,
     meta: Meta,
+    guest: Option<String>,
 ) -> Response<Body> {
     let cache = &service.stream.converted;
     let key = converted::key(id, public_only, plan, meta.start).await;
@@ -2122,7 +2128,7 @@ async fn serve_converted(
             }
         }
     } else {
-        match cache.get(service, key, plan, meta.start).await {
+        match cache.get(service, key, plan, meta.start, guest).await {
             Ok(file) => file,
             Err(failure) => return conversion_failure(failure),
         }
