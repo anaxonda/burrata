@@ -14,3 +14,48 @@ export function radioSongNeedsSource(track: Pick<Track, "provider" | "provenance
   if ((track.provenance as { catalog?: { verified?: boolean } } | null)?.catalog?.verified === true) return false;
   return radioSongPlayFailed(track);
 }
+
+/** Catalog lookups in flight at once; the providers behind them are rate limited anyway. */
+export const RADIO_SONG_RESOLVE_LIMIT = 4;
+
+/**
+ * Swaps unresolved radio songs for their catalog recordings, keeping the order. The chosen song
+ * (`first`) is asked for before the rest, repeats of one song share one request, and matches are
+ * cached for the life of the resolver. A song with no match stays as it is.
+ */
+export function createRadioSongResolver(resolve: (track: Track) => Promise<{ status: string; track?: Track } | null>) {
+  const resolved = new Map<string, Track>();
+  const pending = new Map<string, Promise<Track | null>>();
+  const waiting: (() => void)[] = [];
+  let active = 0;
+  async function lookup(track: Track): Promise<Track | null> {
+    if (active < RADIO_SONG_RESOLVE_LIMIT) active++;
+    else await new Promise<void>(next => waiting.push(next));
+    try {
+      const result = await resolve(track).catch(() => null);
+      if (result?.status !== "resolved" || !result.track) return null;
+      resolved.set(track.id, result.track);
+      return result.track;
+    } finally {
+      const next = waiting.shift();
+      if (next) next();
+      else active--;
+    }
+  }
+  function one(track: Track): Promise<Track> {
+    if (track.provider !== "radio_song" || (track.provenance as { catalog?: { verified?: boolean } } | null)?.catalog?.verified === true) return Promise.resolve(track);
+    const cached = resolved.get(track.id);
+    if (cached) return Promise.resolve(cached);
+    let request = pending.get(track.id);
+    if (!request) {
+      request = lookup(track).finally(() => pending.delete(track.id));
+      pending.set(track.id, request);
+    }
+    return request.then(match => match ?? track);
+  }
+  return async (tracks: Track[], first = 0): Promise<Track[]> => {
+    if (!tracks.some(track => track.provider === "radio_song")) return tracks;
+    const chosen = tracks[first] ? one(tracks[first]) : null;
+    return Promise.all(tracks.map((track, index) => index === first && chosen ? chosen : one(track)));
+  };
+}

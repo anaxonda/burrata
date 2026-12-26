@@ -658,7 +658,7 @@ import { type LoudnessAnalysisJobStatus, type LoudnessPlaybackStatus, type Loudn
     ChartMembership,
     BrowserStatus, BrowserImportResult, CollectionImportPreview, CandidatePreviewStatus, NativePlaybackSnapshot, NativePlaybackFailure, PlayAnywayOffer, PlaybackTrackFailure, LiveBpmEstimate, LiveKeyEstimate, LivePlaybackEstimates,
   } from "./lib/types";
-import { radioSongPlayFailed } from "./lib/radio-song";
+import { createRadioSongResolver, radioSongPlayFailed } from "./lib/radio-song";
 import { radioMarking } from "./lib/radio-marking.svelte";
   import { projectPlaylistMembershipsForDisplay, type TrackLibrarySummary } from "./lib/track-library-summary";
   type View =
@@ -3942,22 +3942,10 @@ import { radioMarking } from "./lib/radio-marking.svelte";
   }
   // A radio-identified song has no catalog credits; the shared service step resolves it to its catalog recording
   // before it is queued or played (cached per song, so repeated taps are instant).
-  const radioSongResolutions = new Map<string, Track>();
-  async function withCatalogRadioSongs(tracks: Track[]): Promise<Track[]> {
-    if (!tracks.some(track => track.provider === "radio_song")) return tracks;
-    return Promise.all(tracks.map(async track => {
-      if (track.provider !== "radio_song" || (track.provenance as { catalog?: { verified?: boolean } } | null)?.catalog?.verified === true) return track;
-      const cached = radioSongResolutions.get(track.id);
-      if (cached) return cached;
-      const result = await call<{ status: string; track?: Track }>("resolve_radio_song", { track }).catch(() => null);
-      if (result?.status !== "resolved" || !result.track) return track;
-      radioSongResolutions.set(track.id, result.track);
-      return result.track;
-    }));
-  }
+  const withCatalogRadioSongs = createRadioSongResolver(track => call<{ status: string; track?: Track }>("resolve_radio_song", { track }));
   async function nativeCommand(command: Parameters<NativePlaybackBridge["command"]>[0]) {
     if ((command.action === "play" || command.action === "queue") && Array.isArray((command as { tracks?: Track[] }).tracks)) {
-      command = { ...command, tracks: await withCatalogRadioSongs((command as { tracks: Track[] }).tracks) } as typeof command;
+      command = { ...command, tracks: await withCatalogRadioSongs((command as { tracks: Track[] }).tracks, command.action === "play" ? command.index : 0) } as typeof command;
     }
     const restoresReplacement = command.action === "restore_queue" && nativeSnapshot?.queueUndo?.token === command.token
       && Boolean(nativeSnapshot?.queueUndo?.droppedCount);
@@ -5868,6 +5856,8 @@ import { radioMarking } from "./lib/radio-marking.svelte";
       playbackWaveformReason = "";
       return;
     }
+    // A hidden page asks for nothing; showing it again reruns this effect and samples at once.
+    if (pageHidden) return;
     let active = true;
     let inFlight = false;
     const poll = async () => {
@@ -10922,6 +10912,8 @@ import { radioMarking } from "./lib/radio-marking.svelte";
     if (category === "connections") connectionsVisited = true;
     if (!targetId) return;
     await tick();
+    // The sharing controls are drawn once the server has answered.
+    for (let wait = 0; category === "connections" && wait < 12 && !document.getElementById(targetId); wait++) await new Promise(done => setTimeout(done, 50));
     if (view !== "settings" || settingsCategory !== category) return;
     const target = document.getElementById(targetId);
     if (!target?.closest(".settings")) { setNotice("That setting is not available here right now. It may depend on another option or on this screen size."); return; }
@@ -12428,6 +12420,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
     lease.set(true);
     return () => lease.dispose();
   });
+  let pageHidden = $state(document.hidden);
   const waveformDemand = createWaveformDemand({ clientId: randomUuid(), send: (active, clientId) => call("set_waveform_demand", { active, clientId }) });
   $effect(() => { waveformDemand.set(waveformDemandWanted); });
   onDestroy(() => waveformDemand.dispose());
@@ -12728,6 +12721,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
   $effect(() => { void view; untrack(() => { phoneMoreOpen = false; phoneToolsOpen = false; }); });
 </script>
 
+<svelte:document onvisibilitychange={() => { pageHidden = document.hidden; }} />
 <svelte:window onpointerdowncapture={() => { artworkPressWoke = npControlsHidden; }} onmousedown={sideButton} onmouseup={sideButton} onauxclick={sideButton} onpointermove={revealImmersivePlayer} onkeydown={keyboard} onpointerdown={dismissHistoryFiltersOutside} ondragover={preventFileDropNavigation} ondrop={preventFileDropNavigation} bind:innerWidth={screenWidth} />
 {#if serverUnreachable}
   <div class="server-offline-notice" role="status" style="position:fixed;top:0;left:0;right:0;z-index:2000;padding:6px 12px;text-align:center;font-size:0.85rem;background:var(--surface-raised, #2b2b2b);color:var(--text, #fff);border-bottom:1px solid var(--border, #555)">{location.host} not reachable — retrying…</div>

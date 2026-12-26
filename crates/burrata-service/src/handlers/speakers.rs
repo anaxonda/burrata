@@ -7,7 +7,7 @@
 //! playback events). `speakers_release` pauses the engine and writes the
 //! engine's queue and position back into the client's session so the client
 //! resumes exactly there. Control scope: guests (read tier) never reach them.
-use super::webui::{load_sessions, put_session};
+use super::webui::{find_session, put_session};
 use crate::{
     args::str_arg,
     tracks::{strip_file_fields, strip_native_playback_fields},
@@ -65,9 +65,9 @@ fn available(
 }
 
 fn device_name(ctx: &ServiceCtx, device_id: &str) -> Result<(String, Option<Value>), CommandError> {
-    let entry = load_sessions(ctx)?
-        .into_iter()
-        .find(|entry| entry.get("deviceId").and_then(Value::as_str) == Some(device_id));
+    let entry = find_session(ctx, |entry| {
+        entry.get("deviceId").and_then(Value::as_str) == Some(device_id)
+    })?;
     let name = entry
         .as_ref()
         .and_then(|entry| entry.get("deviceName").and_then(Value::as_str))

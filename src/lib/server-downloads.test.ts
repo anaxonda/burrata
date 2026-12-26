@@ -16,6 +16,7 @@ import {
   storeDestination,
 } from "./server-downloads";
 import { jobItem, operationItem, ServerDownloadTracker } from "./server-downloads.svelte";
+import { transport } from "./transport";
 import { webDevice } from "./web-device.svelte";
 
 const GROUP = "0a1b2c3d-4e5f-4a6b-8c7d-9e0f1a2b3c4d";
@@ -277,5 +278,47 @@ describe("download operation refresh", () => {
     expect(details.filter((id) => id === "o1")).toHaveLength(1);
     expect(details.filter((id) => id === "o2")).toHaveLength(2);
     expect(tracker.items).toHaveLength(2);
+  });
+});
+
+describe("download operation refresh after an import verdict", () => {
+  it("asks again only for the operation holding that job", async () => {
+    const summaries = Array.from({ length: 50 }, (_, i) => ({ operationId: `o${i}`, kind: "album", name: `A${i}`, createdAt: `2026-01-01T00:${String(i).padStart(2, "0")}`, state: "completed", counts: { requested: 1, completed: 1 } }));
+    let verdict = "importing";
+    let onStatus: (message: { payload: unknown }) => void = () => {};
+    const http = connect((tool, args) => {
+      if (tool === "download_jobs") return { items: [{ id: "single", state: "completed", createdAt: "2026-01-02", track: { title: "S", artist: "B", provenance: {} } }] };
+      if (tool === "list_download_operations") return { items: summaries };
+      if (tool === "get_download_operation") {
+        const i = Number(String(args.operationId).slice(1));
+        return { ...summaries[i], tracks: [{ jobId: `j${i}`, importStatus: i === 7 ? verdict : "available", jellyfin: "verified" }] };
+      }
+      return {};
+    });
+    vi.spyOn(transport(), "listen").mockImplementation((async (event: string, handler: (message: { payload: unknown }) => void) => {
+      if (event === "server-download-status") onStatus = handler;
+      return () => undefined;
+    }) as never);
+    const tracker = new ServerDownloadTracker();
+    const stop = tracker.start();
+    try {
+      const asked = () => http.callTool.mock.calls.filter(([tool]) => tool === "get_download_operation").length;
+      await tracker.refresh();
+      expect(asked()).toBe(50);
+      expect(tracker.items.find((item) => item.id === "op:o7")!.phase).toBe("importing");
+      verdict = "available";
+      onStatus({ payload: { jobId: "j7", status: "available" } });
+      onStatus({ payload: { jobId: "single", status: "available" } });
+      await tracker.refresh();
+      expect(asked()).toBe(51);
+      expect(tracker.items.find((item) => item.id === "op:o7")!.phase).toBe("available");
+      // A job nothing knows about may belong to any operation.
+      onStatus({ payload: { jobId: "unknown", status: "available" } });
+      await tracker.refresh();
+      expect(asked()).toBe(101);
+    } finally {
+      stop();
+      vi.restoreAllMocks();
+    }
   });
 });

@@ -11943,6 +11943,37 @@ describe("native playback frontend", () => {
     expect(analysisCache.get(cacheKey)).toMatchObject({ key: cacheKey, bins: expect.arrayContaining([[-0.4, 0.5]]) });
   });
 
+  it("asks for no waveform snapshot while the page is hidden and samples at once when it returns", async () => {
+    const track = { ...savedTrack, provider: "youtube", durationSeconds: 240 };
+    const candidate = youtubeCandidate(track);
+    const original = mocks.call.getMockImplementation()!;
+    mocks.call.mockImplementation(async (command: string, args?: Record<string, unknown>) => command === "get_playback_waveform"
+      ? { generation: 14, durationSeconds: 240, bins: Array.from({ length: 1200 }, () => null), complete: false }
+      : original(command, args));
+    localStorage.setItem("burrata.waveform-enabled.v1", "true");
+    mountNative(makeNativeSnapshot({ generation: 14, status: "playing", trackId: track.id, track, candidate,
+      queue: [track], currentIndex: 0, paused: false, duration: 240 }));
+    const requests = () => mocks.call.mock.calls.filter(([command]) => command === "get_playback_waveform").length;
+    await waitFor(() => expect(requests()).toBeGreaterThan(0));
+    let hidden = true;
+    Object.defineProperty(document, "hidden", { configurable: true, get: () => hidden });
+    try {
+      vi.useFakeTimers();
+      document.dispatchEvent(new Event("visibilitychange"));
+      await vi.advanceTimersByTimeAsync(0);
+      const before = requests();
+      await vi.advanceTimersByTimeAsync(60_000);
+      expect(requests()).toBe(before);
+      hidden = false;
+      document.dispatchEvent(new Event("visibilitychange"));
+      await vi.advanceTimersByTimeAsync(0);
+      expect(requests()).toBe(before + 1);
+    } finally {
+      vi.useRealTimers();
+      delete (document as { hidden?: boolean }).hidden;
+    }
+  });
+
   it("displays ahead peaks without storing them as listened audio", async () => {
     const track = { ...savedTrack, provider: "youtube", durationSeconds: 240 };
     const candidate = youtubeCandidate(track);
