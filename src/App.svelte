@@ -494,7 +494,7 @@ import { ObservedWaveformCache, prepareObservedWaveformBinding, type PreparedObs
   import BeatGridSeek from "./BeatGridSeek.svelte";
   import { reducedMotionPref } from "./lib/reduced-motion.svelte";
   import SlimSeekLine from "./SlimSeekLine.svelte";
-  import { createReveal, gridBarKey, gridZoomKey, migrateGridBar, nearBottomEdge, parseBoolSetting, parseGridZoom, slimSeekKey, snapBeatKey, type GridZoom, type Reveal } from "./lib/beat-grid-seek";
+  import { createReveal, gridBarKey, gridZoomKey, migrateGridBar, asksForPlayer, parseBoolSetting, parseGridZoom, slimSeekKey, snapBeatKey, type GridZoom, type Reveal } from "./lib/beat-grid-seek";
   import { plainToolError, toolErrorSummary } from "./lib/tool-errors";
   import { gridTempo, listTempo, loadPlayerTempos, rememberPlayerTempo } from "./lib/preferred-tempo";
   import { liveBeatFrom, parseBeatGrid, PositionClock, type BeatCorrection, type BeatGrid } from "./lib/beat-source";
@@ -1413,7 +1413,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
     };
     const reveal = createReveal({ blocked, onChange: value => { npRevealed = value; } });
     npReveal = reveal;
-    const move = (e: PointerEvent) => { if (e.pointerType !== "mouse") return; if (nearBottomEdge(e.clientY, innerHeight) || (npRevealed && innerHeight - e.clientY < 220)) reveal.poke(); };
+    const move = (e: PointerEvent) => { if (e.pointerType !== "mouse") return; if (asksForPlayer(e.clientY, innerHeight, e.target instanceof Element && Boolean(e.target.closest(".bgs"))) || (npRevealed && innerHeight - e.clientY < 220)) reveal.poke(); };
     const focus = (e: FocusEvent) => { if (e.target instanceof Element && e.target.closest("footer.player")) reveal.poke(); };
     const touch = (e: Event) => { if (npRevealed && e.target instanceof Element && e.target.closest("footer.player, .phone-player-tabs")) reveal.poke(); };
     // Hidden controls cannot take focus, so the keyboard brings them back with Tab.
