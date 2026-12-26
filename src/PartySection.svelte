@@ -1,6 +1,6 @@
 <script lang="ts">
   import { capabilities } from "./lib/api";
-  import { errorText, partyTool, type PartyHostState, type PartyStartWith } from "./lib/party";
+  import { sharingText, errorText, partyTool, type PartyHostState, type PartyStartWith } from "./lib/party";
   import SharingSheet from "./SharingSheet.svelte";
   import PartyPanel from "./PartyPanel.svelte";
   import PartyHat from "./PartyHat.svelte";
@@ -62,7 +62,7 @@
   </div>
   <p class="settings-group-hint">One queue plays on this device.</p>
   {#if party?.settings}
-    <small class="party-summary">See what’s playing · Add to queue<br />{party.settings.shareLibrary ? "Online search and your library" : "Online search only"} · Play next {party.settings.allowPlayNext ? "on" : "off"} · {party.settings.skipMode === "vote" ? "Vote to skip" : party.settings.skipMode === "direct" ? "Skip without voting" : "Skipping off"}</small>
+    <small class="party-summary">See what’s playing · Add to queue<br />{sharingText(party.settings.sharing)} · Play next {party.settings.allowPlayNext ? "on" : "off"} · {party.settings.skipMode === "vote" ? "Vote to skip" : party.settings.skipMode === "direct" ? "Skip without voting" : "Skipping off"}</small>
   {/if}
   <div class="sharing-actions">
     {#if party?.active}

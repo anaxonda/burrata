@@ -1109,3 +1109,191 @@ async fn a_public_id_a_party_guest_queued_says_nothing_about_what_the_host_owns(
         }
     }
 }
+
+/// What a party guest may NOT learn or do, with the host's library shared the old way.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_party_guest_learns_nothing_private_about_the_host() {
+    let source_dir = tempfile::tempdir().unwrap();
+    let share_dir = tempfile::tempdir().unwrap();
+    let source = host_services(source_dir.path()).await;
+    let noted = seed(&source, source_dir.path(), "noted", false);
+    let store = &source.service.ctx.store;
+    store
+        .set_note("track", "local:noted", "Fixture noted", "zebrasecret", None)
+        .ok();
+    let host = share(&source, share_dir.path()).await.unwrap();
+    let net = Net {
+        host: &host,
+        http: client(share_dir.path()),
+    };
+    let owner = owner_token(&host, &net.http).await;
+    let note = net
+        .owner(
+            &owner,
+            "set_note",
+            json!({"targetKind":"track","targetKey":noted,"targetLabel":"Fixture","body":"zebrasecret"}),
+        )
+        .await;
+    for name in ["Keptsecret", "Deletedsecret"] {
+        let made = net
+            .owner(&owner, "create_playlist", json!({"name": name}))
+            .await;
+        let id = result(&made)["playlistId"].as_str().unwrap().to_owned();
+        if name == "Deletedsecret" {
+            source.service.ctx.store.delete_collection(&id).unwrap();
+        }
+    }
+    source
+        .service
+        .ctx
+        .store
+        .cache_missing_tracks(&[Track {
+            id: "youtube:cachedonly0".into(),
+            provider: "youtube".into(),
+            provider_id: "cachedonly0".into(),
+            title: "Cached".into(),
+            artist: "Only".into(),
+            ..Default::default()
+        }])
+        .unwrap();
+    let started = net
+        .owner(
+            &owner,
+            "party_start",
+            json!({"autoStart": false, "shareLibrary": true}),
+        )
+        .await;
+    let code = result(&started)["link"]["code"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let (status, _, ann) = net.join(&code, "Ann", "client-ann-0000001").await;
+    assert_eq!(status, 200);
+    let mine = net
+        .owner(&owner, "search_library", json!({"query":"zebrasecret"}))
+        .await;
+    assert!(mine.to_string().contains("local:noted"), "{note} {mine}");
+
+    let mut leaks = Vec::new();
+    for (tool, args, secret) in [
+        (
+            "search_library",
+            json!({"query":"zebrasecret"}),
+            "local:noted",
+        ),
+        (
+            "search_source",
+            json!({"query":"zebrasecret","sourceIds":["library"],"kinds":["track"]}),
+            "local:noted",
+        ),
+        ("list_deleted_collections", json!({}), "Deletedsecret"),
+        ("list_collections", json!({}), "Keptsecret"),
+        (
+            "list_tracks_page",
+            json!({"view":"library","hasNote":true}),
+            "local:noted",
+        ),
+        ("list_tracks_page", json!({"view":"favorites"}), "\"items\""),
+        ("list_favorite_track_ids", json!({}), "\"result\""),
+    ] {
+        let (_, reply) = net.cookie_call(&ann, tool, args).await;
+        if reply.to_string().contains(secret) {
+            leaks.push(format!("{tool}: {reply}"));
+        }
+    }
+
+    let (_, snapshot) = net
+        .cookie_call(&ann, "get_playback_snapshot", json!({}))
+        .await;
+    let extra: Vec<&String> = result(&snapshot)
+        .as_object()
+        .unwrap()
+        .keys()
+        .filter(|key| {
+            [
+                "radioHistory",
+                "radioQueueHistory",
+                "diagnostics",
+                "queueSource",
+                "queueSources",
+                "queueContextName",
+            ]
+            .contains(&key.as_str())
+        })
+        .collect();
+    if !extra.is_empty() {
+        leaks.push(format!("snapshot: {extra:?}"));
+    }
+
+    for (path, body) in [
+        ("/v1/assets/artwork/sign", json!({"keys":["anything"]})),
+        ("/v1/stream/sign", json!({"trackId":"youtube:cachedonly0"})),
+    ] {
+        let response = net
+            .http
+            .post(net.url(path))
+            .header("x-burrata-request", "1")
+            .header("origin", base(net.host))
+            .header("cookie", &ann)
+            .json(&body)
+            .send()
+            .await
+            .unwrap();
+        if response.status().as_u16() != 403 {
+            leaks.push(format!("{path}: {}", response.status()));
+        }
+    }
+    assert!(leaks.is_empty(), "{}", leaks.join("\n"));
+}
+
+/// A guest gets no radio history, and a saved station answers like any unknown one.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_guest_cannot_tell_which_stations_the_host_saved() {
+    let source_dir = tempfile::tempdir().unwrap();
+    let share_dir = tempfile::tempdir().unwrap();
+    let source = host_services(source_dir.path()).await;
+    let host = share(&source, share_dir.path()).await.unwrap();
+    let net = Net {
+        host: &host,
+        http: client(share_dir.path()),
+    };
+    let owner = owner_token(&host, &net.http).await;
+    let added = net
+        .owner(
+            &owner,
+            "add_custom_radio_station",
+            json!({"name":"Hostsecret","streamUrl":"https://radio.invalid/live"}),
+        )
+        .await;
+    let list = net.owner(&owner, "list_radio_stations", json!({})).await;
+    let saved = result(&list)["stations"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|station| station["name"] == "Hostsecret")
+        .unwrap_or_else(|| panic!("{added} {list}"))["id"]
+        .clone();
+    let invite = host
+        .invite(InviteRequest {
+            role: Role::Guest,
+            ttl: None,
+            network_wide: None,
+        })
+        .unwrap();
+    let (status, _, ann) = net
+        .join(
+            invite["code"].as_str().unwrap(),
+            "Ann",
+            "client-ann-0000001",
+        )
+        .await;
+    assert_eq!(status, 200);
+    let (_, known) = net
+        .cookie_call(&ann, "get_station_details", json!({"stationId": saved}))
+        .await;
+    let (_, unknown) = net
+        .cookie_call(&ann, "get_station_details", json!({"stationId": "nothere"}))
+        .await;
+    assert!(!known.to_string().contains("Hostsecret"), "{known}");
+    assert_eq!(error_message(&known), error_message(&unknown), "{known}");
+}

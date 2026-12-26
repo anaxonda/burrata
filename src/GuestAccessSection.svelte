@@ -1,7 +1,7 @@
 <script lang="ts">
   import { copyText } from "./lib/copy-text";
   import SharingSheet from "./SharingSheet.svelte";
-  import GuestPlaylistPicker from "./GuestPlaylistPicker.svelte";
+  import PlaylistReach from "./PlaylistReach.svelte";
   import { call } from "./lib/api";
   import { confirmDialog } from "./lib/confirm.svelte";
   import { tick } from "svelte";
@@ -242,7 +242,6 @@
     try { await call(tool, args); await refresh(); } catch { error = message; }
   }
   const change = (target: Perms, patch: Partial<Perms>) => ({ ...target, ...patch });
-  const toggle = (list: string[], id: string) => (list.includes(id) ? list.filter((x) => x !== id) : [...list, id]);
 </script>
 
 {#snippet editor(p: Perms, guestId: string | null, onChange?: (next: Perms) => void)}
@@ -254,16 +253,6 @@
   {@const updateAccess = (patch: Partial<LibraryAccess>) => put({
     libraryAccess: { ...access, ...patch }, library: { mode: "none", playlists: [] },
   })}
-  {#snippet reach(label: string, scope: Reach, update: (scope: Reach) => void)}
-    <label><span>{label}</span>
-      <select value={scope.mode} onchange={(e) => update({ mode: e.currentTarget.value as Reach["mode"], playlists: scope.playlists })}>
-        <option value="none">None</option><option value="selected">Selected playlists</option><option value="all">All</option>
-      </select></label>
-    {#if scope.mode === "selected"}
-      <GuestPlaylistPicker {label} verb={label.startsWith("Edit") ? "editable" : "shared"} {playlists} loaded={playlistsLoaded} selected={scope.playlists}
-        onToggle={(id) => update({ mode: "selected", playlists: toggle(scope.playlists, id) })} />
-    {/if}
-  {/snippet}
   {#snippet source(label: string, key: "savedLibrary" | "jellyfin" | "subsonic")}
     <label><span>{label}</span>
       <input type="checkbox" checked={access[key]} onchange={(e) => updateAccess({ [key]: e.currentTarget.checked })} /></label>
@@ -279,9 +268,9 @@
         {@render source("Saved music", "savedLibrary")}
         {@render source("Jellyfin", "jellyfin")}
         {@render source("Subsonic", "subsonic")}
-        {@render reach("Share playlists", access.playlists, (playlists) => updateAccess({ playlists }))}
+        <PlaylistReach label="Share playlists" scope={access.playlists} {playlists} loaded={playlistsLoaded} onUpdate={(playlists) => updateAccess({ playlists })} />
       {:else}
-        {@render reach("Your library", p.library, (library) => put({ library }))}
+        <PlaylistReach label="Your library" scope={p.library} {playlists} loaded={playlistsLoaded} onUpdate={(library) => put({ library })} />
       {/if}
       {@render flag("Search online", "searchOnline")}
     </details>
@@ -299,7 +288,7 @@
       {@render flag("Own playlists in their browser", "browserPlaylists")}
       {@render flag("Save their playlists on your server", "savePlaylistsOnServer")}
       {@render flag("Export playlists", "exportPlaylists")}
-      {@render reach("Edit your playlists", p.editPlaylists, (editPlaylists) => put({ editPlaylists }))}
+      <PlaylistReach label="Edit your playlists" scope={p.editPlaylists} {playlists} loaded={playlistsLoaded} onUpdate={(editPlaylists) => put({ editPlaylists })} />
     </details>
     <details class="permission-group">
       <summary><span>Downloads<small>{enabled([p.saveToDevice && "Their device", p.downloadOnServer && "Your server"])}</small></span></summary>
