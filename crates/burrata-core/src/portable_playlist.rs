@@ -10,6 +10,8 @@ use serde_json::{Map, Value};
 use std::collections::{BTreeMap, HashMap};
 
 const MAX_BYTES: usize = 2 * 1024 * 1024;
+/// `render`'s error for a playlist whose file would be larger than the format allows.
+pub const TOO_LARGE: &str = "Portable playlist exceeds the 2 MB format limit";
 const MAX_ENTRIES: usize = 10_000;
 const MAX_RECORD_BYTES: usize = 32 * 1024;
 const TOKEN_MAX: usize = 64;
@@ -703,7 +705,7 @@ pub fn serialize(input: &PlaylistInput, options: &PlaylistExportOptions) -> Resu
         out.push('\n');
     }
     if out.len() > MAX_BYTES {
-        return Err("Portable playlist exceeds the 2 MB format limit".into());
+        return Err(TOO_LARGE.into());
     }
     Ok(out)
 }

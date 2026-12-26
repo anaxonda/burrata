@@ -4868,6 +4868,35 @@ fn mirror_browser_snapshots(
     Ok(snapshots)
 }
 
+/// Whether the playlist file would be larger than the format allows. One such playlist must not keep the
+/// files of all others from being written. A file in the older format has no limit.
+fn mirror_too_large(
+    store: &Store,
+    id: &str,
+    name: &str,
+    tracks: &[Track],
+    file: &Path,
+    options: &crate::playlist_mirror_options::PlaylistMirrorOptions,
+) -> Result<bool> {
+    // Entries stay well below 2 KB, so shorter playlists need no trial run.
+    if tracks.len() < 1_000
+        || fs::read_to_string(file)
+            .is_ok_and(|text| !crate::portable_playlist::is_portable_playlist(&text))
+    {
+        return Ok(false);
+    }
+    let directory = file.parent().unwrap_or(file);
+    match render_managed_playlist_m3u_with_options(store, id, name, tracks, directory, options) {
+        Ok(_) => Ok(false),
+        Err(error) if error == crate::portable_playlist::TOO_LARGE => Ok(true),
+        Err(error) => Err(error),
+    }
+}
+
+fn mirror_too_large_warning(name: &str) -> String {
+    format!("{name}: this playlist is too large for a playlist file (2 MB); no file was written")
+}
+
 fn write_mirrors(
     store: &Store,
     settings: &Settings,
@@ -4965,6 +4994,19 @@ fn write_mirrors(
                 "{}: mirror was deleted; synchronization is paused until explicitly resumed",
                 original_path.display()
             ));
+            continue;
+        }
+        if mirror_too_large(
+            store,
+            &collection.id,
+            &collection.name,
+            &tracks,
+            original_path,
+            &mirror_render_options,
+        )? {
+            warnings.push(mirror_too_large_warning(&collection.name));
+            // Tried again once the playlist changes, not on every pass.
+            remember_mirror(store, &collection.id, stamp)?;
             continue;
         }
         let edit = apply_mirror_edit_with_options(
@@ -5114,15 +5156,37 @@ fn write_mirrors(
         }
     }
     let favorites_stamp = mirror_stamp(store, state, "favorites", settings)?;
-    if favorites_included && !mirror_is_clean(store, "favorites", &favorites_stamp)? {
-        let favorite_options = mirror_policy
-            .playlists
-            .get("favorites")
-            .cloned()
-            .unwrap_or_default();
-        let favorite_render_options =
-            effective_render_options(settings, state, "favorites", &favorite_options)?;
-        let favorite_tracks = store.list_tracks("favorites", None)?;
+    let favorites_due =
+        favorites_included && !mirror_is_clean(store, "favorites", &favorites_stamp)?;
+    let favorite_options = mirror_policy
+        .playlists
+        .get("favorites")
+        .cloned()
+        .unwrap_or_default();
+    let favorite_render_options =
+        effective_render_options(settings, state, "favorites", &favorite_options)?;
+    let favorite_tracks = if favorites_due {
+        store.list_tracks("favorites", None)?
+    } else {
+        Vec::new()
+    };
+    let favorites_file = state
+        .mirror_paths
+        .get("favorites")
+        .map_or_else(|| dir.join("Liked Songs.m3u8"), PathBuf::from);
+    let favorites_too_large = mirror_too_large(
+        store,
+        "favorites",
+        "Liked Songs",
+        &favorite_tracks,
+        &favorites_file,
+        &favorite_render_options,
+    )?;
+    if favorites_too_large {
+        warnings.push(mirror_too_large_warning("Liked Songs"));
+        remember_mirror(store, "favorites", favorites_stamp.clone())?;
+    }
+    if favorites_due && !favorites_too_large {
         let favorite_relative_dir =
             mirror_relative_directory(store, state, "favorites", &favorite_tracks)?;
         let likes_path = dir.join(favorite_relative_dir).join("Liked Songs.m3u8");
@@ -7042,6 +7106,61 @@ mod tests {
             "exclusion must leave the existing derived mirror in place"
         );
         assert!(!music.join("Playlists/Archives").exists());
+    }
+
+    #[test]
+    fn a_playlist_too_large_for_a_file_does_not_stop_the_others() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = crate::storage_open::open_store(&dir.path().join("db.sqlite")).unwrap();
+        let settings = Settings {
+            music_directory: dir.path().join("Music").to_string_lossy().into_owned(),
+            ..Settings::default()
+        };
+        store.save_settings(&settings).unwrap();
+        let track = |index: usize, title: String| Track {
+            id: format!("fixture:large-{index}"),
+            provider: "fixture".into(),
+            provider_id: format!("large-{index}"),
+            title,
+            artist: "Fixture artist".into(),
+            ..Track::default()
+        };
+        let large = store.create_collection("A large list").unwrap();
+        let songs: Vec<Track> = (0..1_500)
+            .map(|index| track(index, format!("{index} {}", "long title ".repeat(140))))
+            .collect();
+        store.replace_playlist_entries(&large.id, &songs).unwrap();
+        let small = store.create_collection("Z small list").unwrap();
+        store
+            .replace_playlist_entries(&small.id, &[track(9_999, "Short".into())])
+            .unwrap();
+        let mut state = SyncState::default();
+        let mut warnings = Vec::new();
+        write_mirrors(&store, &settings, &mut state, &mut warnings, None).unwrap();
+        assert!(!state.mirror_paths.contains_key(&large.id));
+        assert!(Path::new(&state.mirror_paths[&small.id]).is_file());
+        assert!(state.mirror_paths.contains_key("favorites"));
+        assert_eq!(warnings.len(), 1, "{warnings:?}");
+        assert!(warnings[0].starts_with("A large list: "), "{warnings:?}");
+
+        // Not tried again until it changes; then it is written.
+        warnings.clear();
+        write_mirrors(&store, &settings, &mut state, &mut warnings, None).unwrap();
+        assert!(warnings.is_empty(), "{warnings:?}");
+        store
+            .replace_playlist_entries(&large.id, &songs[..5])
+            .unwrap();
+        write_mirrors(&store, &settings, &mut state, &mut warnings, None).unwrap();
+        assert!(Path::new(&state.mirror_paths[&large.id]).is_file());
+
+        // The same for Liked Songs.
+        for song in &songs {
+            store.set_favorite(song, true).unwrap();
+        }
+        warnings.clear();
+        write_mirrors(&store, &settings, &mut state, &mut warnings, None).unwrap();
+        assert_eq!(warnings.len(), 1, "{warnings:?}");
+        assert!(warnings[0].starts_with("Liked Songs: "), "{warnings:?}");
     }
 
     #[test]
