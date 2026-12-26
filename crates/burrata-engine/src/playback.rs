@@ -5449,6 +5449,12 @@ impl PlaybackService {
         Ok(handle)
     }
 
+    /// Changes with every start and stop, not with queue additions: for `expectedGeneration`.
+    pub fn generation(&self) -> u64 {
+        let state = self.inner.state.lock().unwrap_or_else(|e| e.into_inner());
+        state.generation
+    }
+
     /// The queue's occurrence ids, the current position and the player status,
     /// read together from one locked state (party mode attributes queue
     /// additions by occurrence id).
@@ -5711,7 +5717,11 @@ impl PlaybackService {
         // A start nobody pressed is for the silence it was decided on: a stop, a pause or another
         // start in between wins.
         if let Some(expected) = command.get("expectedStatus").and_then(Value::as_str) {
-            if self.inner.state.lock().unwrap().status != expected {
+            let state = self.inner.state.lock().unwrap();
+            // The generation also tells a stop of something already silent.
+            if state.status != expected
+                || command["expectedGeneration"].as_u64() != Some(state.generation)
+            {
                 return Err("Playback changed before this command".into());
             }
         }

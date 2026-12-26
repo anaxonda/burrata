@@ -1844,6 +1844,8 @@ impl Party {
                         .is_some()
             })
             .ok_or_else(|| err(ErrorCode::NotFound, "That track is not available"))?;
+        // Read first: a command between these two lines then counts as one in between.
+        let generation = playback.generation();
         let (before, index, status) = playback.queue_position();
         let name = {
             let mut state = self.lock();
@@ -1922,7 +1924,8 @@ impl Party {
         }
         drop(adding);
         if settings.auto_start {
-            if let Some(command) = start_after_add(&before, index, &status, entry) {
+            if let Some(mut command) = start_after_add(&before, index, &status, entry) {
+                command["expectedGeneration"] = json!(generation);
                 let _ = playback.execute(command).await;
             }
         }
@@ -2276,7 +2279,7 @@ fn compact_track(track: &Value) -> Value {
 /// What starts the music after a guest's addition, given the queue before it. Only silence nobody chose
 /// ends this way: a host who paused or stopped keeps it quiet. `ended` is a queue that played to its end;
 /// its last song is still the current one, so the added song is the next. The engine compares the current
-/// item and the status again when it runs the command, so a host's command in between wins.
+/// item, the status and the generation again when it runs the command, so a host's command in between wins.
 fn start_after_add(before: &[String], index: usize, status: &str, added: &str) -> Option<Value> {
     let (action, current) = if before.is_empty() {
         if !["idle", "ended", "failed"].contains(&status) {
@@ -2541,13 +2544,26 @@ mod tests {
         let before = playback.queue_position();
         assert_eq!((before.1, before.2.as_str()), (0, "idle"));
         // The queue had ended when the guest added a song; the host has pressed Stop since.
-        let start = start_after_add(&before.0[..1], 0, "ended", &before.0[1]).unwrap();
+        let mut start = start_after_add(&before.0[..1], 0, "ended", &before.0[1]).unwrap();
+        start["expectedGeneration"] = json!(playback.generation());
         let refused = playback.execute(start).await.unwrap_err();
         assert_eq!(refused, "Playback changed before this command");
         // The host has moved on to another item.
-        let start = start_after_add(&[], 0, "idle", &before.0[1]).unwrap();
+        let mut start = start_after_add(&[], 0, "idle", &before.0[1]).unwrap();
+        start["expectedGeneration"] = json!(playback.generation());
         assert!(playback.execute(start).await.is_err());
+        // Stop while nothing plays yet leaves the item and the status as they were.
+        let mut start = start_after_add(&[], 0, "idle", &before.0[0]).unwrap();
+        start["expectedGeneration"] = json!(playback.generation());
+        playback.execute(json!({"action": "stop"})).await.unwrap();
         assert_eq!(playback.queue_position(), before);
+        assert_eq!(playback.execute(start.clone()).await.unwrap_err(), refused);
+        assert_eq!(playback.queue_position(), before);
+        // Without a command in between the start is accepted.
+        start["expectedGeneration"] = json!(playback.generation());
+        let started = playback.execute(start).await;
+        assert_ne!(started.err(), Some(refused));
+        assert_ne!(playback.queue_position().2, "idle");
         host.shutdown().await;
     }
 
