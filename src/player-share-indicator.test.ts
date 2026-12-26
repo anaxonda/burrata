@@ -23,7 +23,7 @@ describe("sharing indicator in the desktop playback bar", () => {
   });
 
   it("shows mobile sharing as a small inline marker beside the cover, positioned by the indicator, with no taller row", () => {
-    expect(app).toMatch(/<div class="now-playing">[\s\S]*?\{#if phone\}\{@render playbackShareIndicator\(\)\}\{\/if\}/);
+    expect(app).toMatch(/<div class="now-playing"[^>]*>[\s\S]*?\{#if phone\}\{@render playbackShareIndicator\(\)\}\{\/if\}/);
     expect(css).toContain('classList.contains("now-playing")');
     expect(phoneLayout).toMatch(/footer\.player \.share-indicator-button \{[^}]*position: absolute;[^}]*min-height: 0; height: 16px;[^}]*border: 0/);
     expect(phoneLayout).not.toMatch(/share-indicator-button \{[^}]*min-height: 44px/);

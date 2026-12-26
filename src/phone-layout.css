@@ -1541,7 +1541,7 @@ html.page-scroll .app-shell.phone.server-offline > main { margin-bottom: 0; }
   .app-shell.phone.phone-np:is(.np-idle, .np-immersed, .np-gridbar:not(.np-reveal)):not(.np-expanded) > footer.player .np-origin { display: none; }
 }
 /* Short landscape has no free band: Track info shows it there. */
-@media (orientation: landscape) and (max-height: 500px) {
+@media (orientation: landscape) and (max-height: PHONE_SHORT_MAX_HEIGHT) {
   .app-shell.phone.phone-np:not(.np-expanded) > footer.player .np-origin { display: none; }
 }
 
