@@ -1,0 +1,11 @@
+// @ts-expect-error Node types are not part of the app config.
+import { readFileSync } from "node:fs";
+import { expect, it } from "vitest";
+
+it("lets every song list flow in the page, so its rows follow the page scroll", () => {
+  const css: string = readFileSync("src/page-scroll.css", "utf8");
+  const rule = css.match(/html\.page-scroll \.app-shell\.phone > main :is\(\s*\.track-scroll,([^{]*)\{([^}]*)\}/);
+  expect(rule?.[1].split(",").map(part => part.trim())).toContain(".track-list-viewport");
+  expect(rule?.[2]).toContain("max-height: none");
+  expect(rule?.[2]).toContain("overflow: visible");
+});
