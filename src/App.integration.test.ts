@@ -15620,6 +15620,57 @@ describe("narrow phone navigation", () => {
     expect(group.open).toBe(before);
   });
 
+  describe("a History answer that comes late on the phone", () => {
+    const held = () => {
+      const original = mocks.call.getMockImplementation()!;
+      let answer!: (fail: boolean) => void;
+      const waiting = new Promise<void>((resolve, reject) => { answer = fail => fail ? reject(new Error("Server not reachable.")) : resolve(); });
+      waiting.catch(() => {});
+      mocks.call.mockImplementation((command: string, ...rest: unknown[]) => command === "search_playback_history"
+        ? waiting.then(() => original(command, ...rest)) : original(command, ...rest));
+      return (fail: boolean) => answer(fail);
+    };
+    const homeShown = () => document.querySelector(".phone-library-home") !== null;
+    const alt = async (key: string) => { document.body.dispatchEvent(new KeyboardEvent("keydown", { key, altKey: true, bubbles: true, cancelable: true })); await settle(); await settle(); };
+
+    it.each([false, true])("does not undo Back (failed: %s)", async failed => {
+      const answer = held();
+      await mountPhone(); await openHome("History");
+      expect(homeShown()).toBe(false);
+      await alt("ArrowLeft");
+      expect(homeShown()).toBe(true);
+      answer(failed); await settle(); await settle();
+      expect(homeShown()).toBe(true);
+      // Forward still leads to History, and nothing lies behind the Library list.
+      await alt("ArrowRight");
+      expect(homeShown()).toBe(false);
+      expect(document.querySelector(".history-page")).not.toBeNull();
+      await alt("ArrowLeft"); await alt("ArrowLeft");
+      expect(homeShown()).toBe(true);
+    });
+
+    it.each([false, true])("restores a saved History page behind the list (failed: %s)", async failed => {
+      localStorage.setItem("burrata.phone.library", "history");
+      const answer = held();
+      await mountPhone();
+      expect(homeShown()).toBe(true);
+      answer(failed); await settle(); await settle();
+      expect(homeShown()).toBe(true);
+    });
+
+    it("lets a page picked during that restore win", async () => {
+      localStorage.setItem("burrata.phone.library", "history");
+      const answer = held();
+      await mountPhone();
+      await openHome("Tracks");
+      expect(homeShown()).toBe(false);
+      answer(false); await settle(); await settle();
+      expect(homeShown()).toBe(false);
+      await alt("ArrowLeft");
+      expect(homeShown()).toBe(true);
+    });
+  });
+
   it("shows the shared list header on the phone: search field plus one sort and filter button that opens a sheet without the query", async () => {
     localStorage.setItem("burrata.phone.library", "tracks");
     await mountPhone();
