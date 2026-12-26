@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import type { NativePlaybackSnapshot, Track } from "./types";
+import { onPlaybackTakeover } from "./playback-claim";
 import { BEAT_MAX_POLLS, BUSY_RETRY_MS, HOST_BUSY_TEXT, WebPlaybackBackend, playsOpus, webBeatKey, watchWebBeats, wantsAac, type WebPlaybackDeps } from "./web-playback";
 
 class FakeAudio {
@@ -422,6 +423,28 @@ describe("WebPlaybackBackend", () => {
     await settle();
     expect(backend.snapshot().position).toBe(12);
     vi.unstubAllGlobals();
+  });
+
+  it("drops a waiting Play for the browser's own buttons, not for what the player does itself", async () => {
+    const handlers = new Map<string, (details?: unknown) => void>();
+    const session = { metadata: null as unknown, playbackState: "none", setActionHandler: (name: string, handler: () => void) => handlers.set(name, handler), setPositionState: vi.fn() };
+    vi.stubGlobal("MediaMetadata", vi.fn());
+    const { backend, audios } = setup({ mediaSession: session });
+    let dropped = 0;
+    const stop = onPlaybackTakeover(() => { dropped++; });
+    try {
+      await backend.command({ action: "play", tracks: [track("a"), track("b"), track("c")], index: 0 });
+      for (const audio of audios) audio.fire("ended");
+      await settle();
+      expect(backend.snapshot().trackId).toBe("b");
+      await backend.command({ action: "pause" });
+      expect(dropped).toBe(0);
+      for (const [at, name] of ["play", "pause", "nexttrack", "previoustrack", "stop"].entries()) {
+        handlers.get(name)!();
+        expect(dropped).toBe(at + 1);
+        await settle();
+      }
+    } finally { stop(); vi.unstubAllGlobals(); }
   });
 
   it("records a play after five seconds and exports/adopts sessions", async () => {

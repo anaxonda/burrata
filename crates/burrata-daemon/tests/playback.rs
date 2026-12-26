@@ -565,11 +565,38 @@ async fn speakers_take_a_client_session_at_its_position_and_hand_it_back_paused(
     )
     .await
     .unwrap();
+    // Another session than the one named never starts.
+    let save = json!({"deviceId":"dev-1","session":{"queue":[{"id":c}],"index":0,"revision":7}});
+    let saved = t.call(&t.full_token, "session_save", save).await.unwrap();
+    assert_eq!(saved["revision"], 7, "{saved}");
+    let mut newer = session_json(&[&a, &b, &c], 1, 10.0);
+    newer["revision"] = json!(8);
+    let saved = t
+        .call(
+            &t.full_token,
+            "session_save",
+            json!({"deviceId":"dev-1","deviceName":"Chrome on Linux","session":newer}),
+        )
+        .await
+        .unwrap();
+    assert_eq!(saved["revision"], 8, "{saved}");
+    let other = json!({"deviceId":"dev-1","play":true,"expectedRevision":7});
+    assert_eq!(
+        t.call(&t.full_token, "speakers_take", other)
+            .await
+            .unwrap_err(),
+        "BUSY"
+    );
+    let state = t
+        .call(&t.read_token, "playback_state", json!({}))
+        .await
+        .unwrap();
+    assert_eq!(state["status"], "idle", "{state}");
     let taken = t
         .call(
             &t.full_token,
             "speakers_take",
-            json!({"deviceId":"dev-1","play":true}),
+            json!({"deviceId":"dev-1","play":true,"expectedRevision":8}),
         )
         .await
         .unwrap();

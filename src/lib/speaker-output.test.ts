@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
 import { DaemonSpeakerBackend, OutputController, type LocalPlayer, type SpeakerHttp } from "./speaker-output";
 import { onPlaybackTakeover } from "./playback-claim";
+import { QUEUE_SAVE_ERROR } from "./playback-queue";
 import type { NativePlaybackSnapshot } from "./types";
 
 const track = (id: string) => ({ id, provider: "local", providerId: id, sourceUrl: id, title: id, artist: "A", favorite: false, provenance: null });
@@ -129,6 +130,68 @@ describe("OutputController", () => {
       await output.useDaemon(); await output.useDevice();
     } finally { stop(); }
     expect(seen).toEqual([["device", 0, 0], ["daemon", 1, 0]]);
+  });
+
+  /** A server whose stored session is replaced by another tab, before or after this save. */
+  function handover(options: { stale?: boolean; competing?: boolean; oldServer?: boolean; takeFails?: "refused" | "unanswered" } = {}) {
+    const local = new FakeLocal();
+    local.state = snapshot({ revision: 40, status: "playing", paused: false });
+    local.command = async (command: unknown) => {
+      local.commands.push(command);
+      const paused = (command as { action: string }).action === "pause";
+      local.state = { ...local.state, paused, status: paused ? "paused" : "playing" };
+    };
+    const server = fakeServer();
+    const saw: unknown[] = [], started: unknown[] = [];
+    let held = 0;
+    const base = server.http.callTool.bind(server.http);
+    server.http.callTool = (async (tool: string, args: Record<string, unknown> = {}) => {
+      if (tool === "session_save") {
+        const revision = (args.session as { revision: number }).revision;
+        if (options.stale) return { stale: true, revision: 99 };
+        held = options.competing ? revision + 1 : revision;
+        return options.oldServer ? {} : { revision };
+      }
+      if (tool === "speakers_take") {
+        if (args.expectedRevision !== undefined && args.expectedRevision !== held) throw new Error("another session");
+        if (options.takeFails === "refused") throw new Error("busy");
+        started.push(args);
+        if (options.takeFails === "unanswered") { await base(tool, args); throw new Error("offline"); }
+      }
+      return base(tool, args);
+    }) as never;
+    const output = new OutputController({ local, http: server.http, deviceId: "dev-1", deviceName: "Chrome", revision: () => 7, sawRevision: (stored) => { saw.push(stored); } });
+    return { local, server, output, saw, started };
+  }
+
+  it.each(["stale", "competing"] as const)("never starts another queue on the speakers and plays on here (%s)", async (kind) => {
+    const run = handover({ [kind]: true });
+    await expect(run.output.useDaemon()).rejects.toThrow();
+    expect(run.started).toEqual([]);
+    expect(run.output.current).toBe("device");
+    expect(run.output.lastError).toBeTruthy();
+    expect(run.local.commands).toEqual([{ action: "pause" }, { action: "resume" }]);
+    if (kind === "stale") expect([run.saw, run.output.lastError]).toEqual([[99], QUEUE_SAVE_ERROR]);
+  });
+
+  it("names the saved session when it hands over, but not to a server that would not know it", async () => {
+    const run = handover();
+    await run.output.useDaemon();
+    expect(run.started).toEqual([{ deviceId: "dev-1", play: true, expectedRevision: 7 }]);
+    const old = handover({ oldServer: true });
+    await old.output.useDaemon();
+    expect(old.started).toEqual([{ deviceId: "dev-1", play: true }]);
+  });
+
+  it("plays on here only when the speakers did not start and nothing else was asked for", async () => {
+    const unanswered = handover({ takeFails: "unanswered" });
+    await expect(unanswered.output.useDaemon()).rejects.toThrow("offline");
+    expect(unanswered.local.commands).toEqual([{ action: "pause" }]);
+    const paused = handover({ takeFails: "refused" });
+    const switching = paused.output.useDaemon();
+    void paused.output.command({ action: "pause" });
+    await expect(switching).rejects.toThrow("busy");
+    expect(paused.local.commands).toEqual([{ action: "pause" }, { action: "pause" }]);
   });
 
   it("refuses an empty queue", async () => {

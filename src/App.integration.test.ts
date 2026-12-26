@@ -13856,7 +13856,7 @@ describe("native playback frontend", () => {
     /** Every lookup is held until released; a paused song is loaded. */
     async function openLibrary(loaded: Partial<Parameters<typeof makeNativeSnapshot>[0]> = {}) {
       release.clear();
-      savedChartTracks = [radioSong("A"), radioSong("B"), radioSong("C"), local];
+      savedChartTracks = [radioSong("A"), radioSong("B"), radioSong("C"), local, { ...local, id: "local-d2", title: "Saved Recording D2" }];
       const original = mocks.call.getMockImplementation()!;
       mocks.call.mockImplementation(async (command: string, args?: Record<string, unknown>) => {
         if (command !== "resolve_radio_song") return original(command, args);
@@ -13946,6 +13946,33 @@ describe("native playback frontend", () => {
       release.get("A")!(); await settle(); await settle();
       expect(sent("play").map(command => command.tracks[command.index]!.id)).toEqual(["musicbrainz:A"]);
       expect([sent("next"), sent("queue")]).toEqual([[], []]);
+    });
+
+    it.each(["pause", "resume", "next", "takeover", "play"] as const)("keeps queue radio going when the player never answers a Play and %s follows", async later => {
+      await openLibrary();
+      const inner = mocks.call.getMockImplementation()!;
+      const answers: ((failure: Error) => void)[] = [];
+      mocks.call.mockImplementation((command: string, args?: Record<string, unknown>) =>
+        command === "playback_command" && (args as { command: { action: string } }).command.action === "play"
+          ? new Promise((_, reject) => { answers.push(reject); }) : inner(command, args));
+      const radios = () => mocks.call.mock.calls.filter(([command]) => command === "get_song_radio").length;
+      await play("Local D");
+      expect(answers).toHaveLength(1);
+      // The player did take it: its state arrives, the answer does not.
+      const seed: Track = { ...savedTrack, id: "started", provenance: { sourceKind: "audioSearch", audioCandidate: youtubeCandidate(savedTrack) } };
+      emitNative(makeNativeSnapshot({ status: "playing", paused: false, revision: 50, generation: 9, trackId: seed.id, track: seed, candidate: youtubeCandidate(seed), queue: [seed], currentIndex: 0, duration: 200 }));
+      await settle();
+      document.querySelector<HTMLButtonElement>('[aria-label="Autoplay radio after queue"]')!.click(); await settle();
+      expect(radios()).toBe(0);
+      if (later === "takeover") claimPlaybackTakeover();
+      else if (later === "play") await play("Saved Recording D2");
+      else await automate({ action: later });
+      await settle();
+      if (later !== "play") expect(radios()).toBe(1);
+      answers[0]!(new Error("late failure of the first Play")); await settle(); await settle();
+      expect(document.body.textContent).not.toContain("late failure of the first Play");
+      // Still waiting for the second Play, whatever the first one answered.
+      expect(radios()).toBe(later === "play" ? 0 : 1);
     });
 
     it("waits only for the chosen song of a list and leaves the later ones, in order, to the engine", async () => {

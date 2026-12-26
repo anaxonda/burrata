@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { onPlaybackTakeover } from "./playback-claim";
+import { QUEUE_SAVE_ERROR } from "./playback-queue";
 import { browserDeviceId, browserDeviceName, installWebPlayer, nextSessionRevision, SAVE_TIMEOUT_MS } from "./web-player";
 
 class MemoryStorage {
@@ -309,7 +310,7 @@ describe("save order", () => {
       if (tool !== "session_save" || session.withdrawOfferId) return Promise.resolve(null);
       if (signal) signals.push(signal);
       return new Promise((answer) => inFlight.push(() => {
-        if (session.revision < server.revision) return answer({ stale: true });
+        if (session.revision < server.revision) return answer({ stale: true, revision: server.revision });
         if (!session.queue && session.queueRef !== server.ref) return answer({ needQueue: true });
         Object.assign(server, { revision: session.revision, ref: session.queueRef, position: session.position, offerClosed: session.offerClosed }, session.queue ? { queue: session.queue } : {});
         answer(session.queue ? { positionUpdates: true } : {});
@@ -350,6 +351,97 @@ describe("save order", () => {
     await run.deliver(0);
     expect(run.ids()).toEqual(["b"]);
     expect(run.server.offerClosed).toBe(true);
+    run.player.disconnect();
+  });
+
+  it.each([["lost", false], ["unwritable", true]] as const)("still saves with the clock set back and the counter %s", async (_name, broken) => {
+    vi.stubGlobal("Audio", FakeAudio);
+    vi.useFakeTimers({ now: Date.now() + 400 * 86_400_000 });
+    const storage = new MemoryStorage();
+    const http = fakeHttp();
+    let held: Record<string, unknown> | null = null;
+    let raise = 0;
+    http.callTool.mockImplementation((async (tool: string, args: Record<string, unknown>) => {
+      if (tool === "session_get") return args.deviceId && held ? { session: held } : null;
+      const session = args.session as Record<string, unknown>;
+      if (tool !== "session_save" || session.withdrawOfferId) return null;
+      http.calls.push({ tool, args });
+      // Another writer took a higher number in the meantime.
+      if (raise) { raise--; held = { ...held, revision: (session.revision as number) + 1000 }; }
+      if (held && (session.revision as number) < (held.revision as number)) return { stale: true, revision: held.revision };
+      if (!session.queue && session.queueRef !== held?.queueRef) return { needQueue: true };
+      held = { ...held, ...session };
+      return session.queue ? { positionUpdates: true } : {};
+    }) as never);
+    const errors: string[] = [];
+    /** A new page: nothing of the old one is in memory. */
+    const open = async () => {
+      vi.resetModules();
+      const page = await import("./web-player");
+      return page.installWebPlayer(http as never, { guest: false, storage: storage as never, onSaveError: (message) => { errors.push(message); } });
+    };
+    const play = async (player: Awaited<ReturnType<typeof open>>, id: string, position: number) => {
+      await player.backend.adopt({ queue: [{ ...track, id }] as never, index: 0, position, repeat: "off", shuffle: false, volume: 1 }, false);
+      await vi.advanceTimersByTimeAsync(2000);
+    };
+    const first = await open();
+    await play(first, "a", 1);
+    first.disconnect();
+    vi.setSystemTime(Date.now() - 800 * 86_400_000);
+    storage.removeItem("burrata.web.sessionRevision.v1");
+    if (broken) {
+      const get = storage.getItem.bind(storage);
+      storage.getItem = (key) => { if (key.includes("Revision")) throw new Error("denied"); return get(key); };
+      storage.setItem = () => { throw new Error("full"); };
+    }
+    const second = await open();
+    http.calls.length = 0;
+    await play(second, "b", 9);
+    // The number known from the start is enough.
+    expect(http.calls).toHaveLength(1);
+    raise = 1;
+    await second.backend.command({ action: "seek", position: 12 });
+    await vi.advanceTimersByTimeAsync(2000);
+    expect(http.calls).toHaveLength(3);
+    expect(errors).toEqual([]);
+    second.disconnect();
+    const third = await open();
+    expect(third.backend.snapshot()).toMatchObject({ trackId: "b", position: 12 });
+    // Never accepted: it gives up after two more tries and says so once.
+    http.calls.length = 0;
+    raise = Infinity;
+    await play(third, "c", 1);
+    expect(http.calls).toHaveLength(3);
+    await play(third, "d", 1);
+    expect(http.calls).toHaveLength(6);
+    expect(errors).toEqual([QUEUE_SAVE_ERROR]);
+    third.disconnect();
+  });
+
+  it("saves nothing else while the session is handed to the speakers", async () => {
+    const run = await ordered();
+    await run.adopt("a");
+    await run.deliver(0);
+    await run.player.backend.command({ action: "seek", position: 5 });
+    const switching = run.player.output!.useDaemon().catch(() => {});
+    await vi.advanceTimersByTimeAsync(10_000);
+    // Only the hand-over's own save, however slow it is.
+    expect(run.inFlight).toHaveLength(1);
+    await run.deliver(0);
+    await switching;
+    await vi.advanceTimersByTimeAsync(2000);
+    expect(run.inFlight).toHaveLength(1);
+    run.player.disconnect();
+  });
+
+  it("does not send an overtaken save again", async () => {
+    const run = await ordered();
+    await run.adopt("a");
+    // A hand-over or a closing page saves in between.
+    nextSessionRevision(new MemoryStorage());
+    run.server.revision = Date.now() + 1e9;
+    await run.deliver(0);
+    expect(run.inFlight).toHaveLength(0);
     run.player.disconnect();
   });
 

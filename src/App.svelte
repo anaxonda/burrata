@@ -598,7 +598,7 @@ import { ObservedWaveformCache, prepareObservedWaveformBinding, type PreparedObs
   import { armPageBack, claimPageStep, handleHostBack, hasOpenLayer, installBackStack, installPageHistory, pageStep, pushLayer, syncPage, uninstallPageHistory } from "./lib/back-stack";
   import { encodeRouteHash, ownsHash, parseRouteHash, type HashTarget } from "./lib/route-hash";
   import AddRadioStationDialog from "./AddRadioStationDialog.svelte";
-  import { PlaybackQueue, savePlaybackQueue, loadPlaybackQueue } from "./lib/playback-queue";
+  import { PlaybackQueue, QUEUE_SAVE_ERROR, savePlaybackQueue, loadPlaybackQueue } from "./lib/playback-queue";
   import { applyPendingBackupPlaybackRestore, type BackupPlaybackRestoreAck } from "./lib/backup-playback-hydration";
   import { consumeStartupPlaybackControls, persistPlaybackControlsWhenOwned, playbackToggleAction } from "./lib/playback-controls";
   import { lyricsTiming } from "./lib/lyrics-timing.svelte";
@@ -3965,6 +3965,8 @@ import { radioMarking } from "./lib/radio-marking.svelte";
   let playbackIntent = 0, waitingPlay: AbortController | null = null;
   function claimPlayback() {
     waitingPlay?.abort(); waitingPlay = null;
+    // The Play before no longer counts, whether or not its answer ever comes.
+    unansweredPlay = 0;
     return ++playbackIntent;
   }
   onMount(() => onPlaybackTakeover(() => { cancelPendingArtistPlayback(); claimPlayback(); }));
@@ -4002,7 +4004,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
       await nativeBridge.command(command, signal);
       return true;
     } catch (failure) {
-      if (signal?.aborted) return false;
+      if (signal?.aborted || command.action === "play" && intent !== playbackIntent) return false;
       error = String(failure);
       return false;
     }
@@ -5421,7 +5423,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
     resetTrackFailureHistoryForQueue(automationQueueProjection.revision, automationQueueProjection.sourceKey);
     playbackQueueSaveError = savePlaybackQueue(playbackQueue)
       ? ""
-      : "Your playback queue couldn't be saved. You can continue listening, but changes may be lost after restarting Burrata.";
+      : QUEUE_SAVE_ERROR;
   }
   async function advanceQueue(direction: number, ended = false, failedSkips = 0, requestId: string | null = null) {
 

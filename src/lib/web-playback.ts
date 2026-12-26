@@ -2,6 +2,7 @@ import { exactYouTubeMusicTrack } from "./album-navigation";
 import { isStationPlaybackTrack } from "./radio-song-identity";
 import type { RadioTrackMetadata } from "../RadioView.svelte";
 import type { NativeCommand } from "./native-playback";
+import { claimPlaybackTakeover } from "./playback-claim";
 import type { ClientSession, PlaybackBackend, PlaybackEventName } from "./playback-backend";
 import type { NativePlaybackSnapshot, Track } from "./types";
 import { randomUuid } from "./uuid";
@@ -1323,11 +1324,12 @@ export class WebPlaybackBackend implements PlaybackBackend {
     const set = (action: MediaSessionAction, handler: MediaSessionActionHandler) => {
       try { session.setActionHandler(action, handler); } catch { /* unsupported action */ }
     };
-    set("play", () => { void this.command({ action: "resume" }); });
-    set("pause", () => this.pause());
-    set("stop", () => this.stop());
-    set("nexttrack", () => { void this.command({ action: "next" }); });
-    set("previoustrack", () => { void this.command({ action: "previous" }); });
+    // The user's buttons, like those in the app: a Play that is still waiting must not start after them.
+    set("play", () => { claimPlaybackTakeover(); void this.command({ action: "resume" }); });
+    set("pause", () => { claimPlaybackTakeover(); this.pause(); });
+    set("stop", () => { claimPlaybackTakeover(); this.stop(); });
+    set("nexttrack", () => { claimPlaybackTakeover(); void this.command({ action: "next" }); });
+    set("previoustrack", () => { claimPlaybackTakeover(); void this.command({ action: "previous" }); });
     set("seekto", (details) => { if (typeof details.seekTime === "number") void this.seek(details.seekTime); });
     set("seekbackward", (details) => { void this.seek(this.position() - (details.seekOffset ?? 10)); });
     set("seekforward", (details) => { void this.seek(this.position() + (details.seekOffset ?? 10)); });
