@@ -172,11 +172,13 @@ export class HttpTransport implements Transport {
   async signStream(
     trackId: string,
     options: { probe?: boolean; format?: string } = {},
+    signal?: AbortSignal,
   ): Promise<{ url: string; downloadUrl: string; expiresInSeconds: number; info?: { transcoded: boolean; duration: number | null; mimeType: string | null }; probeError?: { status: number } }> {
     const response = await this.fetchImpl(`${this.base}/v1/stream/sign`, {
       method: "POST",
       credentials: "same-origin",
       headers: { "Content-Type": "application/json", [CSRF_HEADER]: "1" },
+      signal,
       body: JSON.stringify(options.probe ? { trackId, probe: true, ...(options.format ? { format: options.format } : {}) } : { trackId }),
     });
     if (response.status === 401) this.options.onUnauthorized?.();

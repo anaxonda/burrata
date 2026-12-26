@@ -147,7 +147,7 @@ export async function installWebPlayer(
   const backend = new WebPlaybackBackend({
     stationDetails: (stationId) => http.call("get_station_details", { stationId }),
     streamBeats: request => http.call<import("./web-playback").BeatReply>("get_stream_beats", request),
-    signStream: (trackId, probe) => http.signStream(trackId, probe),
+    signStream: (trackId, probe, signal) => http.signStream(trackId, probe, signal),
     artworkUrl: (track: Track) => (track.artworkUrl ? http.signArtwork(track.artworkUrl) : null),
     preferAac: safari,
     nativeOpus: safari && playsOpus(typeof Audio === "function" ? new Audio() : null),

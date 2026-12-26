@@ -24,7 +24,7 @@ export type BeatRequest = { key: string; clientId: string; mode: "off" | "light"
 export interface WebPlaybackDeps {
   streamBeats?(request: BeatRequest): Promise<BeatReply>;
   stationDetails?(stationId: string): Promise<{ nowPlaying?: RadioTrackMetadata | null }>;
-  signStream(trackId: string, options?: { probe?: boolean; format?: string }): Promise<SignedStream>;
+  signStream(trackId: string, options?: { probe?: boolean; format?: string }, signal?: AbortSignal): Promise<SignedStream>;
   /** A URL the OS media controls can load for this track's artwork, when any. */
   artworkUrl?(track: Track): Promise<string | null> | string | null;
   /** Safari cannot play Opus in WebM: ask the daemon for AAC instead. */
@@ -110,6 +110,9 @@ export const BUSY_RETRY_MS = 2_000;
 const BUSY_RETRIES = 4;
 /** How long to wait for a server to say why a stream failed. */
 export const STATUS_TIMEOUT_MS = 10_000;
+/** How long a signature, or a HEAD, may take: the server itself gives resolving a source 45 seconds. */
+export const SIGN_TIMEOUT_MS = 60_000;
+export const PROBE_TIMEOUT_MS = 60_000;
 /** A fresh beat ticket that is refused too was not just expired: do not ask in a loop. */
 const BEAT_REFRESH_INTERVAL_MS = 60_000;
 /** Beats are usually ready within this many quick polls; a longer wait is polled slowly. */
@@ -253,7 +256,7 @@ export class WebPlaybackBackend implements PlaybackBackend {
     if (!claim || !track || slot.info?.beatKey !== refused || this.now() - slot.beatsAskedAt < BEAT_REFRESH_INTERVAL_MS) return null;
     slot.beatsAskedAt = this.now();
     this.signed.delete(track.id);
-    const beatKey = (await this.urlsFor(track).catch(() => null))?.info?.beatKey;
+    const beatKey = (await this.urlsFor(track, claim.abort.signal).catch(() => null))?.info?.beatKey;
     if (!this.owns(claim) || !slot.info || !beatKey) return null;
     slot.info = { ...slot.info, beatKey };
     this.publish(false);
@@ -813,13 +816,35 @@ export class WebPlaybackBackend implements PlaybackBackend {
     this.release(this.standby);
   }
 
-  private async urlsFor(track: Track): Promise<SignedStream & { expiresAt: number }> {
+  /**
+   * `work` with a signal that aborts when `ended` does or after `limit`, and settling then even if the
+   * work ignores it. A time-out reads as a busy host: the player stays on the song and can ask again.
+   */
+  private bounded<T>(ended: AbortSignal, limit: number, work: (signal: AbortSignal) => Promise<T>): Promise<T> {
+    if (ended.aborted) return Promise.reject(new DOMException("The request was dropped.", "AbortError"));
+    const abort = new AbortController();
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    let cancel = () => {};
+    const stopped = new Promise<never>((_, reject) => {
+      const stop = (reason: unknown) => { reject(reason); abort.abort(); };
+      timer = setTimeout(() => stop(new StreamRefusal(503)), limit);
+      cancel = () => stop(new DOMException("The request was dropped.", "AbortError"));
+      ended.addEventListener("abort", cancel);
+    });
+    return Promise.race([work(abort.signal), stopped]).finally(() => {
+      clearTimeout(timer);
+      ended.removeEventListener("abort", cancel);
+    });
+  }
+
+  private async urlsFor(track: Track, ended: AbortSignal): Promise<SignedStream & { expiresAt: number }> {
     const cached = this.signed.get(track.id);
     if (cached && cached.expiresAt - this.now() > SIGN_REFRESH_MARGIN_MS) return cached;
     const format = this.formatFor(track.id);
     // The link's life starts when the server signs it, which is before its probe: count from the request.
     const asked = this.now();
-    const fresh = await this.deps.signStream(track.id, { probe: true, ...(format ? { format } : {}) });
+    const fresh = await this.bounded(ended, SIGN_TIMEOUT_MS, (signal) =>
+      this.deps.signStream(track.id, { probe: true, ...(format ? { format } : {}) }, signal));
     const entry = { ...fresh, expiresAt: asked + fresh.expiresInSeconds * 1000 };
     if (fresh.probeError) return entry; // a refusal is not cached: the next attempt asks again
     this.signed.delete(track.id);
@@ -847,8 +872,9 @@ export class WebPlaybackBackend implements PlaybackBackend {
     return `${base}${base.includes("?") ? "&" : "?"}${extra.join("&")}`;
   }
 
-  private async probe(base: string, format: string | undefined, signal: AbortSignal): Promise<StreamInfo> {
-    const response = await this.fetchImpl(this.streamUrl(base, 0, format), { method: "HEAD", signal });
+  private async probe(base: string, format: string | undefined, ended: AbortSignal): Promise<StreamInfo> {
+    const response = await this.bounded(ended, PROBE_TIMEOUT_MS, (signal) =>
+      this.fetchImpl(this.streamUrl(base, 0, format), { method: "HEAD", signal }));
     if (!response.ok) throw new StreamRefusal(response.status);
     const duration = Number(response.headers.get("x-burrata-duration"));
     return {
@@ -863,11 +889,11 @@ export class WebPlaybackBackend implements PlaybackBackend {
   private async prepare(claim: Claim, track: Track): Promise<boolean> {
     const { slot } = claim;
     slot.format = this.formatFor(track.id);
-    let urls = await this.urlsFor(track);
+    let urls = await this.urlsFor(track, claim.abort.signal);
     for (let tries = 0; this.owns(claim) && urls.probeError?.status === 503 && tries < BUSY_RETRIES; tries++) {
       await new Promise((resolve) => setTimeout(resolve, BUSY_RETRY_MS));
       if (!this.owns(claim)) return false;
-      urls = await this.urlsFor(track);
+      urls = await this.urlsFor(track, claim.abort.signal);
     }
     if (!this.owns(claim)) return false;
     if (urls.probeError) throw new StreamRefusal(urls.probeError.status);

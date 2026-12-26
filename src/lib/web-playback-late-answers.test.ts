@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { playbackToggleAction } from "./playback-controls";
 import type { NativePlaybackSnapshot, Track } from "./types";
-import { BUSY_RETRY_MS, HOST_BUSY_TEXT, WebPlaybackBackend, watchWebBeats, webBeatKey, type SignedStream, type WebPlaybackDeps } from "./web-playback";
+import { BUSY_RETRY_MS, HOST_BUSY_TEXT, SIGN_TIMEOUT_MS, WebPlaybackBackend, watchWebBeats, webBeatKey, type SignedStream, type WebPlaybackDeps } from "./web-playback";
 
 /** An element that, like a real one, knows its length only after `metadata()`. */
 class FakeAudio extends EventTarget {
@@ -476,6 +476,52 @@ describe("link expiry", () => {
     t.current().metadata();
     expect(t.backend.snapshot().currentIndex).toBe(0);
     expect(t.current().currentTime).toBe(40);
+  });
+});
+
+describe("signing and HEAD that never answer", () => {
+  /** Requests that settle only when aborted; `signals` shows which are still wanted. */
+  function silent(signals: AbortSignal[]) {
+    return (signal: AbortSignal) => {
+      signals.push(signal);
+      return new Promise<never>((_, reject) => signal.addEventListener("abort", () => reject(new DOMException("aborted", "AbortError"))));
+    };
+  }
+  const phases = {
+    "signing": (signals: AbortSignal[]) => ({ deps: { signStream: (_id: string, _options: unknown, signal?: AbortSignal) => silent(signals)(signal!) } as Partial<WebPlaybackDeps> }),
+    "HEAD": (signals: AbortSignal[]) => ({
+      deps: { signStream: async (id: string) => ({ url: `/s/${id}`, downloadUrl: "/d", expiresInSeconds: 3600 }) } as Partial<WebPlaybackDeps>,
+      fetch: ((_url: string, init?: RequestInit) => silent(signals)(init!.signal!)) as unknown as typeof fetch,
+    }),
+  };
+
+  describe.each(Object.entries(phases))("%s", (_, options) => {
+    it("fails on the current song after a limit and can be tried again", async () => {
+      const signals: AbortSignal[] = [];
+      const t = setup(options(signals));
+      void t.backend.command({ action: "play", tracks: [track("a"), track("b")], index: 0 });
+      await vi.advanceTimersByTimeAsync(SIGN_TIMEOUT_MS);
+      expect(signals[0].aborted).toBe(true);
+      expect(t.backend.snapshot()).toMatchObject({ status: "failed", currentIndex: 0, playerMessage: HOST_BUSY_TEXT });
+      void t.backend.command({ action: "resume" });
+      await flush();
+      expect(signals).toHaveLength(2);
+      expect(signals[1].aborted).toBe(false);
+    });
+
+    it.each([
+      ["skip", (backend: WebPlaybackBackend) => backend.command({ action: "next" })],
+      ["removal", (backend: WebPlaybackBackend) => backend.command({ action: "remove", index: 0 })],
+      ["disposal", async (backend: WebPlaybackBackend) => backend.dispose()],
+    ])("is dropped at once on %s", async (_name, end) => {
+      const signals: AbortSignal[] = [];
+      const t = setup(options(signals));
+      void t.backend.command({ action: "play", tracks: [track("a"), track("b")], index: 0 });
+      await flush();
+      void end(t.backend);
+      await flush();
+      expect(signals[0].aborted).toBe(true);
+    });
   });
 });
 
