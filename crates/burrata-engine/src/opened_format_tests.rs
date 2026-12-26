@@ -232,7 +232,12 @@ fn other_containers_and_leading_artwork_are_recognized() {
             Some(16),
         ),
         (
-            Fixture("f.mp4", "44100", &["-c:a", "flac", "-sample_fmt", "s16"]),
+            // FFmpeg 4.4 (Ubuntu 22.04) writes FLAC in MP4 only when asked to be experimental.
+            Fixture(
+                "f.mp4",
+                "44100",
+                &["-c:a", "flac", "-sample_fmt", "s16", "-strict", "-2"],
+            ),
             "flac",
             Some(16),
         ),
