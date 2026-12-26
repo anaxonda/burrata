@@ -331,6 +331,26 @@ impl PlayStatsSource for PlaybackHistory {
     }
 }
 
+fn insert_synced_play(
+    connection: &Connection,
+    session_id: &str,
+    payload: &Value,
+) -> Result<(), String> {
+    connection
+        .execute(
+            "INSERT OR IGNORE INTO playback_history(session_id, played_at, provider, track_json, chapter_json) VALUES (?1, ?2, ?3, ?4, ?5)",
+            params![
+                session_id,
+                payload["playedAt"].as_str().unwrap_or_default(),
+                payload["provider"].as_str().unwrap_or_default(),
+                payload["track"].to_string(),
+                payload["chapter"].as_object().map(|_| payload["chapter"].to_string()),
+            ],
+        )
+        .map_err(|e| e.to_string())?;
+    Ok(())
+}
+
 /// Persistent playback history, stored independently from the library database.
 pub struct PlaybackHistory {
     wal_path: Option<std::path::PathBuf>,
@@ -568,6 +588,24 @@ impl PlaybackHistory {
         Ok(removed)
     }
 
+    /// Put lost plays back in one transaction; returns how many have no readable track.
+    fn restore_plays(&self, plays: &[(String, Value)]) -> Result<usize, String> {
+        let connection = self.lock_connection()?;
+        let transaction = connection
+            .unchecked_transaction()
+            .map_err(|e| e.to_string())?;
+        let mut unreadable = 0;
+        for (session_id, payload) in plays {
+            if payload["track"].is_object() {
+                insert_synced_play(&transaction, session_id, payload)?;
+            } else {
+                unreadable += 1;
+            }
+        }
+        transaction.commit().map_err(|e| e.to_string())?;
+        Ok(unreadable)
+    }
+
     /// Insert or remove one synced play. Existing sessions are left as they are.
     pub fn sync_apply(
         &self,
@@ -601,19 +639,7 @@ impl PlaybackHistory {
         if !payload["track"].is_object() {
             return Err("The play has no readable track".into());
         }
-        connection
-            .execute(
-                "INSERT OR IGNORE INTO playback_history(session_id, played_at, provider, track_json, chapter_json) VALUES (?1, ?2, ?3, ?4, ?5)",
-                params![
-                    session_id,
-                    payload["playedAt"].as_str().unwrap_or_default(),
-                    payload["provider"].as_str().unwrap_or_default(),
-                    payload["track"].to_string(),
-                    payload["chapter"].as_object().map(|_| payload["chapter"].to_string()),
-                ],
-            )
-            .map_err(|e| e.to_string())?;
-        Ok(())
+        insert_synced_play(&connection, session_id, payload)
     }
 
     pub fn record(
@@ -1750,6 +1776,50 @@ mod tests {
     }
 
     #[test]
+    fn a_failed_recovery_is_retried_and_an_unreadable_play_deletes_nothing() {
+        use burrata_store::storage::device_sync::KIND_HISTORY;
+        let directory = tempdir().unwrap();
+        let (store, plays) = synced_profile(directory.path(), "a");
+        for session in ["lost", "damaged"] {
+            plays.record(session, "catalog", &track(), None).unwrap();
+        }
+        store.sync_collect().unwrap();
+        store
+            .lock_connection()
+            .unwrap()
+            .execute(
+                "UPDATE sync_records SET payload='{}' WHERE kind=?1 AND key='damaged'",
+                [KIND_HISTORY],
+            )
+            .unwrap();
+        plays
+            .lock_connection()
+            .unwrap()
+            .execute_batch(
+                "DELETE FROM playback_history;
+                 CREATE TEMP TRIGGER block BEFORE INSERT ON playback_history
+                 BEGIN SELECT RAISE(ABORT,'busy'); END;",
+            )
+            .unwrap();
+        store.sync_collect().unwrap();
+        assert_eq!(plays.count().unwrap(), 0);
+        plays
+            .lock_connection()
+            .unwrap()
+            .execute_batch("DROP TRIGGER temp.block")
+            .unwrap();
+        // Nothing else changed: the failed pass must not have counted as compared.
+        store.sync_collect().unwrap();
+        assert!(plays.contains_session("lost").unwrap());
+        for _ in 0..3 {
+            assert_eq!(store.sync_collect().unwrap(), 0);
+        }
+        for session in ["lost", "damaged"] {
+            assert!(store.sync_record(KIND_HISTORY, session).unwrap().is_some());
+        }
+    }
+
+    #[test]
     fn restore_freeze_rejects_history_writes_and_thaws_on_abort() {
         let directory = tempdir().unwrap();
         let store = crate::open_test_store(&directory.path().join("library.sqlite")).unwrap();
@@ -2858,6 +2928,9 @@ impl burrata_store::storage::device_sync::SyncDomain for HistorySync {
     }
     fn deletion_recorded(&self, key: &str) -> Result<Option<bool>, String> {
         self.0.deletion_recorded(key).map(Some)
+    }
+    fn restore(&self, records: &[(String, Value)]) -> Result<usize, String> {
+        self.0.restore_plays(records)
     }
     fn apply(&self, key: &str, deleted: bool, payload: &Value) -> Result<(), String> {
         self.0.sync_apply(key, deleted, payload)

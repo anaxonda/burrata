@@ -814,6 +814,15 @@ pub trait SyncDomain: Send + Sync {
     fn deletion_recorded(&self, _key: &str) -> std::result::Result<Option<bool>, String> {
         Ok(None)
     }
+    /// Bring back records that went missing without being deleted. Returns how many cannot
+    /// be read; an error is worth retrying and must leave the domain to be compared again.
+    fn restore(&self, records: &[(String, Value)]) -> std::result::Result<usize, String> {
+        let mut unreadable = 0;
+        for (key, payload) in records {
+            unreadable += usize::from(self.apply(key, false, payload).is_err());
+        }
+        Ok(unreadable)
+    }
     /// Write the winning state of one record.
     fn apply(&self, key: &str, deleted: bool, payload: &Value) -> std::result::Result<(), String>;
 }
@@ -1531,14 +1540,14 @@ impl Store {
             }
         }
         let mut explicit_history = false;
+        let mut lost: Vec<(String, Value)> = Vec::new();
         let mut deletions = Vec::with_capacity(removals.len());
         for k in removals {
             if let Some(domain) = history.as_ref().filter(|_| k.0 == KIND_HISTORY) {
                 match domain.deletion_recorded(&k.1)? {
                     Some(false) => {
                         if let Some((_, payload)) = self.sync_record(KIND_HISTORY, &k.1)? {
-                            // An unreadable play stays in the replica.
-                            let _ = domain.apply(&k.1, false, &payload);
+                            lost.push((k.1.clone(), payload));
                         }
                         continue;
                     }
@@ -1547,6 +1556,24 @@ impl Store {
                 }
             }
             deletions.push(k);
+        }
+        let mut recovery_failed = false;
+        if let Some(domain) = &history {
+            let mut unreadable = 0;
+            for chunk in lost.chunks(COLLECT_CHUNK) {
+                match domain.restore(chunk) {
+                    Ok(skipped) => unreadable += skipped,
+                    Err(error) => {
+                        eprintln!("play history recovery will be retried: {error}");
+                        recovery_failed = true;
+                        break;
+                    }
+                }
+            }
+            // They stay in the replica and are tried again only when the history changes.
+            if unreadable > 0 {
+                eprintln!("{unreadable} plays in the sync replica cannot be read");
+            }
         }
         let limit_keys = (!oversized.is_empty())
             .then(|| serde_json::to_string(&oversized))
@@ -1687,7 +1714,11 @@ impl Store {
         if !skip_saved_tracks && self.sync_saved_track_stamp()? == saved_track_stamp {
             *self.sync_saved_tracks_clean.lock().map_err(err)? = Some(saved_track_stamp);
         }
-        if history_stamp.is_some() && !skip_history && self.sync_history_stamp()? == history_stamp {
+        if history_stamp.is_some()
+            && !skip_history
+            && !recovery_failed
+            && self.sync_history_stamp()? == history_stamp
+        {
             *self.sync_history_clean.lock().map_err(err)? = history_stamp;
         }
         // The comparison has used these moves, also one that ended where it began. A move
