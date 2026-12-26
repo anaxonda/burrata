@@ -14664,7 +14664,7 @@ it("closes Now Playing when nothing is left to play, so the page is in reach aga
   const instance = mount(App, { target: document.body }); unmountApp = () => { void unmount(instance); }; await settle();
   document.querySelector<HTMLButtonElement>('[aria-label="Full-screen Now Playing"]')!.click(); await settle();
   expect(document.querySelector<HTMLElement>("#main-content")!.inert).toBe(true);
-  const stopped = makeNativeSnapshot({ status: "stopped", track: null, trackId: null, queue: [], currentIndex: -1, revision: nativePlaybackSnapshot.revision + 1, generation: nativePlaybackSnapshot.generation + 1, queueRevision: (nativePlaybackSnapshot.queueRevision ?? 0) + 1 });
+  const stopped = makeNativeSnapshot({ status: "idle", track: null, trackId: null, queue: [], currentIndex: -1, revision: nativePlaybackSnapshot.revision + 1, generation: nativePlaybackSnapshot.generation + 1, queueRevision: (nativePlaybackSnapshot.queueRevision ?? 0) + 1 });
   nativePlaybackSnapshot = stopped;
   eventHandlers.get("native-playback-state")?.({ event: "native-playback-state", id: stopped.revision, payload: stopped }); await settle();
   expect(document.querySelector<HTMLElement>("#main-content")!.inert, "stays open for a short gap between two songs").toBe(true);

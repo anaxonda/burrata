@@ -1,3 +1,4 @@
+// @ts-expect-error Node types are not part of the app config.
 import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 const read = (name: string) => readFileSync(`src/${name}`, "utf8");
