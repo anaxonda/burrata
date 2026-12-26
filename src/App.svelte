@@ -498,7 +498,7 @@ import { ObservedWaveformCache, prepareObservedWaveformBinding, type PreparedObs
   import { plainToolError, toolErrorSummary } from "./lib/tool-errors";
   import { gridTempo, listTempo, loadPlayerTempos, rememberPlayerTempo } from "./lib/preferred-tempo";
   import { liveBeatFrom, parseBeatGrid, PositionClock, type BeatCorrection, type BeatGrid } from "./lib/beat-source";
-  import { decideCorrection, delayConfirmed, fitTaps, followLive, liveFix, liveGrid, retimedBpm, type LiveFix } from "./lib/beat-correction";
+  import { decideCorrection, delayConfirmed, fitTaps, followLive, liveFix, liveGrid, rebaseLive, retimedBpm, type LiveFix } from "./lib/beat-correction";
   import { preferAhead, streamGridForPlayback, trackWithBeatCorrection, trackWithStreamGrid, keepShownGrid, type ChosenGrid } from "./lib/stream-grid";
   import { LiveGridLock, lockedAsEstimate } from "./lib/tempo-lock";
   import { installWakeTap } from "./lib/wake-tap";
@@ -1557,7 +1557,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
   const beatLiveKey = $derived.by(() => beatOnRadio
     ? JSON.stringify([beatSongKey, nativeSnapshot?.generation ?? null, radioSessionId, radioOccurrenceId, radioBeatEpoch]) : beatSongKey);
   /** `bpm`: the uncorrected tempo it was last applied to. */
-  let liveBeatFix: { key: string; fix: LiveFix; bpm: number } | null = null;
+  let liveBeatFix: { key: string; fix: LiveFix; bpm: number; model: boolean } | null = null;
   let npFixedLock = $state.raw<{ key: string; estimate: LiveBpmEstimate; atMs: number } | null>(null);
   $effect(() => {
     const key = beatSongKey;
@@ -1568,10 +1568,18 @@ import { radioMarking } from "./lib/radio-marking.svelte";
   });
   function applyLiveBeatFix() {
     // Undelayed radio reports no tempo changes: a jump of the tempo itself is another song.
-    if (beatOnRadio && npLocked && liveBeatFix && Math.abs(npLocked.estimate.bpm / liveBeatFix.bpm - 1) > 0.08) liveBeatFix = null;
+    if (npLocked && liveBeatFix) {
+      const { bpm, modelGrid } = npLocked.estimate, model = Boolean(modelGrid);
+      const jump = Math.abs(bpm / liveBeatFix.bpm - 1) > 0.08;
+      if (jump || model !== liveBeatFix.model) {
+        const fix = rebaseLive(liveBeatFix.fix, liveBeatFix.bpm, { bpm, atMs: npLocked.atMs });
+        if (fix) liveBeatFix = { ...liveBeatFix, fix, bpm, model };
+        else if (beatOnRadio) liveBeatFix = null;
+      }
+    }
     if (!npLocked || liveBeatFix?.key !== beatLiveKey) { npFixedLock = null; return; }
     const next = followLive(liveBeatFix.fix, { bpm: npLocked.estimate.bpm, atMs: npLocked.atMs });
-    liveBeatFix = { key: liveBeatFix.key, fix: next.fix, bpm: npLocked.estimate.bpm };
+    liveBeatFix = { ...liveBeatFix, fix: next.fix, bpm: npLocked.estimate.bpm };
     npFixedLock = { key: liveBeatFix.key, estimate: { ...npLocked.estimate, bpm: next.lock.bpm }, atMs: next.lock.atMs };
   }
   /** The beats the views follow now (`shown`) and the same without any correction (`raw`). */
@@ -1636,7 +1644,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
     if (beats.live) {
       const fix = liveFix({ bpm: npLocked!.estimate.bpm, atMs: npLocked!.atMs }, correction)!;
       const previous = liveBeatFix;
-      liveBeatFix = { key: beatLiveKey, fix, bpm: npLocked!.estimate.bpm }; applyLiveBeatFix();
+      liveBeatFix = { key: beatLiveKey, fix, bpm: npLocked!.estimate.bpm, model: Boolean(npLocked!.estimate.modelGrid) }; applyLiveBeatFix();
       tapUndo = async () => { liveBeatFix = previous; applyLiveBeatFix(); };
     } else {
       const previous = beatFix?.key === key ? beatFix.correction : null, sessionOnly = beatSessionOnly() || !delayKnown;

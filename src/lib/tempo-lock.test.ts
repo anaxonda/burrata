@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { LiveGridLock, TempoLock } from "./tempo-lock";
+import { LiveGridLock, LivePhaseClock, TempoLock } from "./tempo-lock";
 import { effectiveStrength, liveBeatFrom, resolveBeatModel } from "./beat-source";
 import { lockedAsEstimate } from "./tempo-lock";
 import type { LiveBpmEstimate } from "./types";
@@ -7,6 +7,9 @@ import type { LiveBpmEstimate } from "./types";
 const P = 500; // 120 BPM
 const est = (bpm: number, now: number, confidence = 0.8, phaseOffset = 0): LiveBpmEstimate => { const p = 60000 / bpm; return { generation: 1, seekSerial: 0, trackId: "t", bpm, confidence, windowSeconds: 12,
   lastBeatAgoMs: (((now - phaseOffset) % p) + p) % p, beatPhaseConfidence: 0.4 }; };
+const grid = (ms: number, bpm = 120, phase = 0) => ({
+  ...est(bpm, ms, 0.8, phase), windowEndSeconds: ms / 1000, trailingGrid: true,
+});
 const onBeat = (anchor: number, period: number, t: number) => { const d = ((t - anchor) % period + period) % period; return Math.min(d, period - d); };
 
 describe("TempoLock", () => {
@@ -132,9 +135,6 @@ it("does not start a pulse from periodic energy without a beat phase", () => {
 });
 
 describe("LiveGridLock", () => {
-  const grid = (ms: number, bpm = 120, phase = 0) => ({
-    ...est(bpm, ms, 0.8, phase), windowEndSeconds: ms / 1000, trailingGrid: true,
-  });
   function steady() {
     const lock = new LiveGridLock();
     for (const t of [9000,12000,15000,18000]) lock.feed(grid(t), t);
@@ -216,7 +216,9 @@ describe("radio model handover", () => {
     expect(lock.feed(gated, 1000)?.bpm).toBe(120);
     expect(lock.feed(null, 2000)?.bpm).toBe(120);
     expect(lock.measured).toBe(false);
-    expect(lock.feed(null, 9100)).toBeNull();
+    expect(lock.feed(null, 9100)?.anchorMs).toBe(9000);
+    expect(lock.feed(null, 15000)?.bpm).toBe(120);
+    expect(lock.feed(null, 16100)).toBeNull();
   });
   it("accepts native phase on the same clock after a missed model deadline", () => {
     const lock = new LiveGridLock();
@@ -225,5 +227,42 @@ describe("radio model handover", () => {
     const next = lock.feed(input, 2000)!;
     expect(lock.measured).toBe(true);
     expect(next.anchorMs - first.anchorMs).toBe(1000);
+  });
+  it("lets the light method take over from a model that went quiet, without a gap", () => {
+    const lock = new LiveGridLock();
+    lock.feed({ ...est(120, 1000), modelGrid: true, trailingGrid: true }, 1000);
+    // The light method hears the beat half a period away.
+    const shown = [4000, 7000, 10000, 13000].map(now => lock.feed(grid(now, 120, 250), now));
+    expect(shown.every(Boolean)).toBe(true);
+    expect(shown[3]!.anchorMs).toBe(12750);
+    expect(lock.measured).toBe(true);
+  });
+  it("goes from the light method to the model without a gap or a jump, whatever the difference", () => {
+    for (const [bpm, ago] of [[120, 60], [120, 250], [60, 500], [200, 100]]) {
+      const lock = new LiveGridLock(), clock = new LivePhaseClock();
+      let locked = null as ReturnType<LiveGridLock["feed"]>;
+      const beats: number[] = [];
+      let count = NaN;
+      for (let now = 9000; now <= 40000; now += 10) {
+        if (now % 3000 === 0) {
+          locked = now < 21000 ? lock.feed(grid(now), now)
+            : lock.feed({ ...grid(now, bpm, 21000 - ago), modelGrid: true }, now);
+        }
+        if (now < 12000) continue;
+        expect(locked).not.toBeNull();
+        const at = Math.floor(clock.at(now, locked!.anchorMs, locked!.bpm) + 1e-6);
+        if (at > count) beats.push(now);
+        // Never back.
+        if (count === count) expect(at).toBeGreaterThanOrEqual(count);
+        count = at;
+      }
+      const gaps = beats.slice(1).map((beat, i) => beat - beats[i]);
+      const [short, long] = [Math.min(500, 60000 / bpm), Math.max(500, 60000 / bpm)];
+      expect(Math.min(...gaps), `${bpm}/${ago}`).toBeGreaterThan(short * 0.75);
+      expect(Math.max(...gaps), `${bpm}/${ago}`).toBeLessThan(long * 1.3);
+      // On the model's beats in the end.
+      const last = beats[beats.length - 1], off = (last - 21000 + ago) % (60000 / bpm);
+      expect(Math.min(off, 60000 / bpm - off)).toBeLessThan(25);
+    }
   });
 });

@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { fitBeatCorrection, gridBeatPosition, gridBeatTimeMs, parseBeatGrid, tempoFactor, type BeatGrid } from "./beat-source";
-import { decideCorrection, delayConfirmed, fitTaps, followLive, liveFix, liveGrid, retimedBpm, TEMPO_MISMATCH_MESSAGE } from "./beat-correction";
+import { decideCorrection, delayConfirmed, fitTaps, followLive, liveFix, liveGrid, rebaseLive, retimedBpm, TEMPO_MISMATCH_MESSAGE } from "./beat-correction";
 import { TAP_ANTICIPATION_MS, TAP_UNEVEN_MESSAGE } from "./tap-delay";
 import { trackWithBeatCorrection } from "./stream-grid";
 import type { Track } from "./types";
@@ -147,6 +147,27 @@ describe("live beats (radio), this session only", () => {
       expect(next.lock.bpm).toBeCloseTo(120);
       expect(errorAt(liveGrid(next.lock), truth(Math.round((at - 20_000) / PERIOD)))).toBeLessThan(30);
     }
+  });
+  it.each([PERIOD, PERIOD * 2, PERIOD / 2])("keeps the tapped beats when another method counts one every %i ms", period => {
+    for (const before of [PERIOD, PERIOD * 2, PERIOD / 2]) {
+      if (Math.max(period / before, before / period) > 2) continue; // counts as another song
+      const old = { bpm: 60000 / before, atMs: 15_130 };
+      let held = followLive(liveFix(old, tapsFor(200))!, { ...old, atMs: 15_130 + 10 * PERIOD }).fix;
+      // The other method is also off, by another amount.
+      const lock = { bpm: 60000 / period * 1.004, atMs: 21_290 };
+      held = rebaseLive(held, old.bpm, lock)!;
+      for (let i = 0; i < 6; i++) {
+        const next = followLive(held, { ...lock, atMs: lock.atMs + i * 60000 / lock.bpm });
+        held = next.fix;
+        expect(Math.abs(next.lock.bpm - 120)).toBeLessThan(1);
+        expect(errorAt(liveGrid(next.lock), truth(Math.round((next.lock.atMs - 20_000) / PERIOD)))).toBeLessThan(40);
+      }
+    }
+  });
+  it("ends with the song: another tempo has nothing to do with the taps", () => {
+    const fix = liveFix({ bpm: 120, atMs: 15_130 }, tapsFor(200))!;
+    expect(rebaseLive(fix, 120, { bpm: 95, atMs: 21_000 })).toBeNull();
+    expect(rebaseLive(fix, 120, { bpm: 170, atMs: 21_000 })).toBeNull();
   });
   it("has no fix for a tempo the lock cannot explain", () => {
     expect(liveFix({ bpm: 60000 / 430, atMs: 0 }, tapsFor(0))).toBeNull();

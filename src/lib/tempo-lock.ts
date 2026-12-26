@@ -202,7 +202,13 @@ export class LiveGridLock {
       this.loop.reset();
       return this.loop.feed(est, now);
     }
-    if (Number.isFinite(this.lastModel) && now - this.lastModel > 8000) this.reset();
+    // The model went quiet: its beat runs on like any other in doubt, until the light method confirms one.
+    if (Number.isFinite(this.lastModel) && now - this.lastModel > 8000) {
+      this.carried = this.lastModel;
+      this.lastModel = -Infinity;
+      this.last = null;
+      this.confirmations = this.missed = this.conflicts = 0;
+    }
     const pair = obs && this.recent.some(a => a && now > a.at && now - a.at <= 7000 && agrees(a, obs, 0.12));
     this.recent.push(obs);
     if (this.recent.length > 2) this.recent.shift();
