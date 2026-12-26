@@ -240,7 +240,7 @@
       selected={selecting && selected.has(job.id)} onmenu={rowGroups(job).length ? point => openMenu(job, point) : undefined} menuLabel={`Actions for ${title}`}>
       {#snippet leading()}{#if selecting}<input type="checkbox" class="download-row-check" aria-label={`Select ${title}`} checked={selected.has(job.id)} onchange={event => toggle(job.id, event.currentTarget.checked)} />{/if}{/snippet}
       {#snippet below()}
-        <span class="download-row-status" data-status={state.kind}>{state.label}{#if serverNote(job)}{" · " + serverNote(job)}{/if}</span>
+        <span class="download-row-status" data-status={importFailed(job) ? "failed" : state.kind}>{state.label}{#if serverNote(job)}{" · " + serverNote(job)}{/if}</span>
         {#if state.kind === "downloading"}<progress max="100" value={job.progress} aria-label={`${title} download progress`}></progress>{/if}
         {#if canRetry(job) || canCancel(job) || importFailed(job)}<span class="download-row-actions">
           {#if canRetry(job)}<button type="button" onclick={() => void each([job], "retry_download")}>Retry</button>{:else if canCancel(job)}<button type="button" onclick={() => void each([job], "cancel_download")}>Cancel</button>{/if}
@@ -290,7 +290,8 @@
   progress { width: 100%; height: 5px; }
   .download-row-actions { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
   .download-row-actions button { min-height: 32px; padding-inline: .6rem; font-size: 12px; }
-  .download-row-status { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  /* Why a download or import failed is read here, in full: nothing else shows it. */
+  .download-row-status { display: block; overflow-wrap: anywhere; }
   .download-row-check { flex: none; margin: 0 4px 0 0; }
   .download-group-head { display: flex; align-items: center; gap: 10px; width: 100%; text-align: left; background: none; border: 0; padding: 8px 6px; border-bottom: 1px solid var(--line); }
   .download-group-name { display: grid; min-width: 0; }

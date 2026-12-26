@@ -20,7 +20,11 @@ const WORKING = new Set(["downloading", "identifying", "validating", "tagging", 
 /** The status a row shows, from the job alone. */
 export function rowStatus(job: DownloadJob): { kind: "queued" | "downloading" | "done" | "failed" | "cancelled" | "missing"; label: string } {
   if (job.fileMissing) return { kind: "missing", label: "File missing" };
-  if (job.state === "completed") return { kind: "done", label: job.import?.status === "failed" ? "Done · Import failed" : "Done" };
+  if (job.state === "completed") {
+    if (job.import?.status !== "failed") return { kind: "done", label: "Done" };
+    const why = job.import.message?.trim();
+    return { kind: "done", label: why ? `Done · Import failed: ${why}` : "Done · Import failed" };
+  }
   if (job.state === "failed" || job.state === "interrupted") {
     const reason = job.error?.trim();
     return { kind: "failed", label: reason ? `Failed: ${reason}` : job.state === "interrupted" ? "Interrupted" : "Failed" };
