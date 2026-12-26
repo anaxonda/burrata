@@ -1765,7 +1765,7 @@ mod tests {
         let youtube =
             json!({"provider":"youtube","playlistId":"PLfixturePublic1","publicOnly":false});
         let spotify = json!({"provider":"spotify","playlistId":"a","publicOnly":true});
-        let mut p = GuestPermissions::guest_defaults();
+        let mut p = GuestPermissions::new_guest_default();
         assert!(ok(&p, "get_remote_playlist", youtube.clone()));
         // Whatever the guest sends, it runs as a read with no account.
         assert_eq!(
@@ -1789,7 +1789,7 @@ mod tests {
 
     #[test]
     fn a_guest_sees_every_public_catalog_it_may_search_and_their_artist_links() {
-        let mut p = GuestPermissions::guest_defaults();
+        let mut p = GuestPermissions::new_guest_default();
         let artist = json!({"artist":{"provider":"youtube-music","id":"UC1"},"name":"x"});
         let rows = |p: &GuestPermissions, name: &str, mut value: Value| {
             project_guest_sources(p, spec("search_source"), name, &mut value);
@@ -1798,9 +1798,9 @@ mod tests {
                 .unwrap()
                 .iter()
                 .map(|row| {
-                    row["id"]
+                    row["provider"]
                         .as_str()
-                        .or(row["provider"].as_str())
+                        .or(row["id"].as_str())
                         .unwrap()
                         .to_owned()
                 })

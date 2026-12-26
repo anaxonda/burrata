@@ -2279,3 +2279,91 @@ async fn a_guest_sees_the_cover_of_a_shared_media_server_track_only() {
     assert_eq!(hidden.status(), 403);
     assert_eq!(unknown.status(), 403);
 }
+
+/// Recorded yt-dlp answers: one public playlist, one private one, and a channel's videos. No network.
+#[cfg(unix)]
+const FAKE_YT_DLP: &str = r#"#!/bin/sh
+for last; do :; done
+case "$last" in
+  *list=PLfixturePublic1) printf '%s' '{"id":"PLfixturePublic1","title":"Open mix","availability":"public","channel":"Someone","entries":[{"id":"abcdefghijk","title":"Listed song","channel":"Band - Topic","duration":61}]}' ;;
+  *list=PLfixtureHidden1) printf '%s' '{"id":"PLfixtureHidden1","title":"Mine","availability":"private","entries":[]}' ;;
+  *UC8TZwtZ17WKFJSmwTZQpBTA*) printf '%s' '{"id":"UC8TZwtZ17WKFJSmwTZQpBTA","channel":"MAJ","channel_id":"UC8TZwtZ17WKFJSmwTZQpBTA","title":"MAJ - Videos","availability":"public","channel_url":"https://www.youtube.com/channel/UC8TZwtZ17WKFJSmwTZQpBTA","webpage_url":"https://www.youtube.com/channel/UC8TZwtZ17WKFJSmwTZQpBTA/videos","entries":[{"id":"lmnopqrstuv","title":"Uploaded set","duration":120}]}' ;;
+  *) exit 1 ;;
+esac
+"#;
+
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread")]
+async fn youtube_playlists_and_channels_open_with_no_youtube_sign_in() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = tempfile::tempdir().unwrap();
+    let source = host_services(&dir.path().join("src")).await;
+    let tool = dir.path().join("yt-dlp");
+    std::fs::write(&tool, FAKE_YT_DLP).unwrap();
+    std::fs::set_permissions(&tool, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let store = &source.service.ctx.store;
+    let mut settings = store.settings().unwrap();
+    settings.yt_dlp_path = tool.to_string_lossy().into_owned();
+    store.save_settings(&settings).unwrap();
+
+    let share_dir = dir.path().join("share");
+    std::fs::create_dir_all(&share_dir).unwrap();
+    let host = share(&source, &share_dir).await.unwrap();
+    let net = Net {
+        host: &host,
+        http: client(&share_dir),
+    };
+    let owner = owner_token(&host, &net.http).await;
+    let invite = host
+        .invite(InviteRequest {
+            role: Role::Guest,
+            ttl: None,
+            network_wide: None,
+        })
+        .unwrap();
+    let (status, _, cookie) = net
+        .join(invite["code"].as_str().unwrap(), "Ann", "web")
+        .await;
+    assert_eq!(status, 200);
+
+    let playlist = |id: &str| json!({"provider":"youtube","playlistId":id});
+    let channel = json!({"ownerId":"UC8TZwtZ17WKFJSmwTZQpBTA"});
+    for who in ["guest", "owner"] {
+        let ask = |name: &'static str, args: Value| {
+            let (net, owner, cookie) = (&net, &owner, &cookie);
+            async move {
+                if who == "guest" {
+                    net.cookie_call(cookie, name, args).await.1
+                } else {
+                    net.owner(owner, name, args).await
+                }
+            }
+        };
+        let sources = ask("list_search_sources", json!({})).await;
+        let youtube = result(&sources)
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|source| source["id"] == "youtube")
+            .unwrap_or_else(|| panic!("{who}: {sources}"));
+        for kind in ["playlist", "channel"] {
+            assert!(
+                youtube["kinds"].as_array().unwrap().contains(&json!(kind)),
+                "{who}: {youtube}"
+            );
+        }
+        let opened = ask("get_remote_playlist", playlist("PLfixturePublic1")).await;
+        assert_eq!(
+            result(&opened)["tracks"][0]["id"],
+            "youtube:abcdefghijk",
+            "{who}: {opened}"
+        );
+        let hidden = ask("get_remote_playlist", playlist("PLfixtureHidden1")).await;
+        assert_eq!(hidden["isError"], true, "{who}: {hidden}");
+        let videos = ask("browse_youtube_channel_videos", channel.clone()).await;
+        assert!(
+            videos.to_string().contains("youtube:lmnopqrstuv"),
+            "{who}: {videos}"
+        );
+    }
+}
