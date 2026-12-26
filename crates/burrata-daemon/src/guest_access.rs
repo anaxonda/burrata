@@ -1491,6 +1491,26 @@ mod tests {
     }
 
     #[test]
+    fn moving_an_entry_needs_the_view_grant_as_well_as_the_edit_grant() {
+        let chosen = || PlaylistAccess {
+            mode: Reach::Selected,
+            playlists: vec!["p1".into()],
+        };
+        let guest = |view: PlaylistAccess| GuestPermissions {
+            library_access: Some(GuestLibraryAccess {
+                playlists: view,
+                ..Default::default()
+            }),
+            edit_playlists: chosen(),
+            ..Default::default()
+        };
+        let args = json!({"collectionId":"p1","from":0,"to":1});
+        let edit_only = guest(PlaylistAccess::default());
+        assert!(!ok(&edit_only, "move_playlist_entry", args.clone()));
+        assert!(ok(&guest(chosen()), "move_playlist_entry", args));
+    }
+
+    #[test]
     fn edit_playlists_is_none_selected_or_all_and_never_deletes() {
         let mut p = GuestPermissions::default();
         assert!(!ok(
