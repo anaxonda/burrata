@@ -21,7 +21,8 @@ export const RADIO_SONG_RESOLVE_LIMIT = 4;
 /**
  * Swaps unresolved radio songs for their catalog recordings, keeping the order. The chosen song
  * (`first`) is asked for before the rest, repeats of one song share one request, and matches are
- * cached for the life of the resolver. A song with no match stays as it is.
+ * cached for the life of the resolver. A song with no match stays as it is. Without `rest` only the
+ * chosen song is asked for; the others are swapped when their match is already known.
  */
 export function createRadioSongResolver(resolve: (track: Track) => Promise<{ status: string; track?: Track } | null>) {
   const resolved = new Map<string, Track>();
@@ -53,9 +54,13 @@ export function createRadioSongResolver(resolve: (track: Track) => Promise<{ sta
     }
     return request.then(match => match ?? track);
   }
-  return async (tracks: Track[], first = 0): Promise<Track[]> => {
+  return async (tracks: Track[], first = 0, rest = true): Promise<Track[]> => {
     if (!tracks.some(track => track.provider === "radio_song")) return tracks;
     const chosen = tracks[first] ? one(tracks[first]) : null;
+    if (!rest) {
+      const match = await chosen;
+      return tracks.map((track, index) => index === first && match ? match : resolved.get(track.id) ?? track);
+    }
     return Promise.all(tracks.map((track, index) => index === first && chosen ? chosen : one(track)));
   };
 }

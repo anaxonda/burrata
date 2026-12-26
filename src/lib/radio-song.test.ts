@@ -59,6 +59,18 @@ describe("radio song resolver", () => {
     expect(h.asked).toEqual(["a", "none", "none"]);
   });
 
+  it("waits only for the chosen song when the rest is left for later, and swaps the ones it knows", async () => {
+    const h = held();
+    const known = h.resolve([song("b")]);
+    await h.drain(); await known;
+    const tracks = [song("a"), song("b"), song("chosen"), song("a"), song("chosen")];
+    const done = h.resolve(tracks, 2, false);
+    expect(h.asked).toEqual(["b", "chosen"]);
+    await h.drain();
+    expect((await done).map(t => t.id)).toEqual(["a", "mb:b", "mb:chosen", "a", "mb:chosen"]);
+    expect(h.asked).toEqual(["b", "chosen"]);
+  });
+
   it("keeps the song when the request fails", async () => {
     const resolve = createRadioSongResolver(async () => { throw new Error("offline"); });
     expect((await resolve([song("a")]))[0].id).toBe("a");
