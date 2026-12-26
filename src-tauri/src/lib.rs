@@ -3971,7 +3971,9 @@ async fn migrate_radio_songs(
     dry_run: Option<bool>,
     undo: Option<bool>,
 ) -> Result<serde_json::Value> {
+    let ctx = state.automation.service_ctx_local();
     if undo == Some(true) {
+        let _guard = ctx.mutations.lock().await;
         let undone = burrata_service::radio_song::undo_migration(&state.store)?;
         return Ok(serde_json::json!({"undone": undone}));
     }
@@ -3980,6 +3982,7 @@ async fn migrate_radio_songs(
         &state.artists,
         &state.acquisition,
         &state.connections,
+        &ctx.mutations,
         dry_run == Some(true),
     )
     .await)
