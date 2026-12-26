@@ -109,7 +109,7 @@ fn a_link_must_name_the_article_it_opens() {
 #[tokio::test]
 async fn a_cached_result_needs_no_request() {
     let directory = tempfile::tempdir().unwrap();
-    let store = Arc::new(crate::Store::open(&directory.path().join("db")).unwrap());
+    let store = Arc::new(crate::test_support::open_store(&directory.path().join("db")).unwrap());
     let service = ArtistService::new(store.clone()).unwrap();
     let cached =
         json!([{"text":"Ana","name":"Ana Ruiz","artist":{"provider":"discogs","id":"42"}}]);

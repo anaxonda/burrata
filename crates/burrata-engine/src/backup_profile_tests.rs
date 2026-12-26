@@ -6,6 +6,7 @@ use burrata_store::storage::{
     device_sync::{SyncOp, ALL_CATEGORIES},
     locators::AssetLocator,
 };
+use rusqlite::Connection;
 
 struct Profile {
     dir: tempfile::TempDir,
