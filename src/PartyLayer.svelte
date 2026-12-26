@@ -421,8 +421,12 @@
   :global(.app-shell.np-gridbar:not(.phone):not(.np-gvtop):has(.pl:not(.standalone))) { --npg-top: calc(max(1.6vmin, var(--sai-top)) + 52px); }
   :global(.app-shell.app-shell:not(.phone):not(.np-gridbar):has(.pl:not(.standalone)) .now-playing-view .artwork-stage) { padding-block-start: calc(max(1.6vmin, var(--sai-top)) + 52px); --cover-height: max(0px, calc(var(--stage-height) - max(1.6vmin, var(--sai-top)) - 52px - var(--cover-gutter))); }
 
-  /* While the party screen is up: no app notices over its header (errors move to a reserved spot at the bottom), and no stray scrollbar on the view behind. */
-  :global(.app-shell:has([data-testid="party-layer"]) .notification-stack) { position: fixed; z-index: 80; inset-block-start: auto; inset-block-end: calc(64px + var(--sai-bottom)); inset-inline: 12px; margin: 0 auto; max-width: 34rem; }
+  /* While the party screen is up: errors lie over the top of the cover (never over the header, the title, the join code or Up next), no
+     other app notices, and no stray scrollbar on the view behind. */
+  :global(.app-shell.app-shell.app-shell:has([data-testid="party-layer"]) .notification-stack) { position: fixed; z-index: 80; inset-block: calc(max(1.6vmin, var(--sai-top)) + 60px) auto; inset-inline: calc(max(2.4vw, var(--sai-left), var(--sai-right)) + clamp(10rem, 20vw, 24rem) + 2vw); width: auto; margin: 0 auto; max-width: 34rem; }
+  :global(.app-shell.app-shell.app-shell:has([data-testid="party-layer"]:not([data-layout="wide"])) .notification-stack) { inset-block-start: calc(max(1.6vmin, var(--sai-top)) + 100px); inset-inline: 12px; }
+  /* Phone landscape: cover and title share a row, so the error goes below the title. */
+  :global(.app-shell.app-shell.app-shell:has(.pl[data-phone-landscape="true"]) .notification-stack) { inset-block: auto max(8px, var(--sai-bottom)); inset-inline: calc(max(2.4vw, var(--sai-left)) + min(30vw, 16rem) + 12px) max(2.4vw, var(--sai-right)); }
   :global(.app-shell:has([data-testid="party-layer"]) .notification-stack .banner.notice) { display: none; }
   :global(.app-shell:has([data-testid="party-layer"]) .now-playing-view) { scrollbar-width: none; }
   :global(.app-shell:has([data-testid="party-layer"]) .now-playing-view::-webkit-scrollbar) { display: none; }
