@@ -15511,6 +15511,23 @@ describe("narrow phone navigation", () => {
     expect(sheet.querySelector('[aria-label="Sort by"]')).toBeNull();
   });
 
+  it("keeps the tab bar on a phone held sideways, also after a turn while it is away", async () => {
+    const sideways = writable(false);
+    const landscape = fromStore(sideways);
+    vi.spyOn(phoneLayout, "isSmallPhone").mockReturnValue(true);
+    vi.spyOn(phoneLayout, "isPhoneLandscape").mockImplementation(() => landscape.current);
+    await mountPhone();
+    const main = document.querySelector<HTMLElement>("main")!, shell = document.querySelector(".app-shell")!;
+    Object.defineProperties(main, { clientHeight: { configurable: true, value: 300 }, scrollHeight: { configurable: true, value: 3000 } });
+    const scrollDown = async () => { for (const top of [0, 20, 60, 120]) { main.scrollTop = top; main.dispatchEvent(new Event("scroll")); } await tick(); };
+    await scrollDown();
+    expect(shell.classList.contains("tabs-away")).toBe(true);
+    sideways.set(true); await settle();
+    expect(shell.classList.contains("tabs-away")).toBe(false);
+    await scrollDown();
+    expect(shell.classList.contains("tabs-away")).toBe(false);
+  });
+
   it("preserves desktop Tracks and Back to Search when the window narrows", async () => {
     const width = writable(false);
     const narrow = fromStore(width);

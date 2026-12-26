@@ -12575,11 +12575,11 @@ import { radioMarking } from "./lib/radio-marking.svelte";
   const pageIdentity = $derived(JSON.stringify([view, collectionId, phoneHome, phoneListing, settingsHome, settingsCategory, spotifyArtistId, spotifyAlbumId,
     view === "artist" ? activeArtistName : "", Boolean(searchRelease), remotePlaylistUrl, directoryLocation?.relativePath, libraryBrowser.tab, libraryBrowser.entity]));
   $effect.pre(() => { pageIdentity; untrack(() => { if (pageScrollOn()) pageScrollTo(0); }); });
-  /** Small phones: the tab bar makes room while the page scrolls down (lib/scroll-away). */
+  /** Small phones held upright: the tab bar makes room while the page scrolls down (lib/scroll-away). Sideways it is a rail beside the page. */
   let tabsAway = $state(false);
   let tabBar: ReturnType<typeof watchScrollAway> | undefined;
   $effect(() => {
-    if (!mainElement || !isSmallPhone()) return;
+    if (!mainElement || !isSmallPhone() || isPhoneLandscape()) return;
     const bar = watchScrollAway(mainElement, { on: pageScrollOn, top: pageTop }, away => {
       // Keyboard focus in the bar keeps it.
       if (away && document.querySelector(".phone-tabs :focus-visible")) bar.show(); else tabsAway = away;
