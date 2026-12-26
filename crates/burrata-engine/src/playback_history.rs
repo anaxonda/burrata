@@ -1723,6 +1723,33 @@ mod tests {
     }
 
     #[test]
+    fn an_older_history_copy_loses_deleted_plays_and_recovers_lost_ones() {
+        let directory = tempdir().unwrap();
+        let (store, plays) = synced_profile(directory.path(), "a");
+        for session in ["deleted", "lost"] {
+            plays.record(session, "catalog", &track(), None).unwrap();
+        }
+        store.sync_collect().unwrap();
+        plays.remove_entry("deleted").unwrap();
+        store.sync_collect().unwrap();
+        // The file as it was before the deletion, and short of one play.
+        plays
+            .lock_connection()
+            .unwrap()
+            .execute_batch(
+                "DELETE FROM playback_history_deletions;
+                 UPDATE playback_history SET session_id='deleted' WHERE session_id='lost';",
+            )
+            .unwrap();
+        for _ in 0..3 {
+            store.sync_collect().unwrap();
+        }
+        assert!(!plays.contains_session("deleted").unwrap());
+        assert!(plays.contains_session("lost").unwrap());
+        assert!(plays.deletion_recorded("deleted").unwrap());
+    }
+
+    #[test]
     fn restore_freeze_rejects_history_writes_and_thaws_on_abort() {
         let directory = tempdir().unwrap();
         let store = crate::open_test_store(&directory.path().join("library.sqlite")).unwrap();

@@ -1483,6 +1483,38 @@ impl Store {
             .iter()
             .find(|domain| domain.kind() == KIND_HISTORY)
             .cloned();
+        // The other way round: an older copy of the history can hold a play the owner has
+        // deleted since. Its peers have the deletion already and will not send it again.
+        if let Some(domain) = history
+            .as_ref()
+            .filter(|_| snapshot.kinds.contains(KIND_HISTORY))
+        {
+            let deleted: Vec<String> = {
+                let conn = self.lock_read_connection()?;
+                let mut statement = conn
+                    .prepare(
+                        "SELECT key FROM sync_records WHERE kind=?1 AND deleted=1 AND payload=?2",
+                    )
+                    .map_err(err)?;
+                let keys = statement
+                    .query_map(
+                        params![KIND_HISTORY, explicit_deletion().to_string()],
+                        |row| row.get(0),
+                    )
+                    .map_err(err)?
+                    .collect::<rusqlite::Result<_>>()
+                    .map_err(err)?;
+                keys
+            };
+            for key in deleted {
+                if snapshot
+                    .records
+                    .contains_key(&(KIND_HISTORY.to_owned(), key.clone()))
+                {
+                    domain.apply(&key, true, &explicit_deletion())?;
+                }
+            }
+        }
         let mut explicit_history = false;
         let mut deletions = Vec::with_capacity(removals.len());
         for k in removals {

@@ -4249,6 +4249,28 @@ fn merge_history(
             summary.skipped_conflicts += 1
         }
     }
+    // The history merged into can itself be an older copy that still holds a deleted play.
+    let marked = replica
+        .prepare("SELECT key FROM sync_records WHERE kind=?1 AND deleted=1 AND payload=?2")
+        .map_err(err)?
+        .query_map(
+            params![
+                burrata_store::storage::device_sync::KIND_HISTORY,
+                burrata_store::storage::device_sync::explicit_deletion().to_string()
+            ],
+            |row| row.get::<_, String>(0),
+        )
+        .map_err(err)?
+        .collect::<rusqlite::Result<Vec<_>>>()
+        .map_err(err)?;
+    for session in marked {
+        deleted += tx
+            .execute(
+                "DELETE FROM playback_history WHERE session_id=?1",
+                [session],
+            )
+            .map_err(err)?;
+    }
     tx.commit().map_err(err)?;
     if deleted > 0 {
         summary.warnings.push(format!(
