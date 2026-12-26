@@ -5083,6 +5083,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
   $effect(() => { if (restoringRoute) navHistory = null; });
 
   async function restoreRoute(route: Route, fromWorkspaceTab = false): Promise<boolean> {
+    route = likedRoute(route);
     const restorationEpoch = ++routeRestorationEpoch;
     let expectedNavigationRequest = navigationRequest + 1;
     restoringRoute = true;
@@ -6393,13 +6394,22 @@ import { radioMarking } from "./lib/radio-marking.svelte";
   function saveViewContext() {
     contexts.set(activeContext, { tracks, selected, filter, sort, descending, scroll: table ? getScrollTop(table) : 0 });
   }
+  /** The playlist behind Liked Songs. Empty: not known yet, or a server without one. */
+  const likedPlaylistId = $derived(playlistPreferences.favoritesPlaylistId === "favorites" ? "" : playlistPreferences.favoritesPlaylistId);
+  /** Liked Songs is one page however it is opened: its playlist, with Play and Shuffle. */
+  const likedRoute = (route: Route): Route => route.view === "favorites" && likedPlaylistId ? { ...route, view: "collections", collectionId: likedPlaylistId } : route;
+  // Opened before the preferences had arrived (app start on this page).
+  $effect(() => { if (view === "favorites" && likedPlaylistId && !restoringRoute) untrack(() => void navigate("favorites", false)); });
   async function navigate(next: View, recordRoute = true, cacheCurrent = true,
     { waitForSearchSources = true, localRoute }: { waitForSearchSources?: boolean; localRoute?: Route } = {},
   ) {
     downloadsRedownloadConfirmation = null;
     cancelAlbumLookup();
+    const liked = next === "favorites" ? likedPlaylistId : "";
+    const likedOpen = Boolean(liked) && view === "collections" && collectionId === liked;
+    if (liked) next = "collections";
     if (recordRoute) leaveNowPlaying();
-    if (recordRoute && (next !== view || !["library", "favorites", "history", "downloads", "settings"].includes(next))) rememberRoute();
+    if (recordRoute && !likedOpen && (next !== view || !["library", "favorites", "history", "downloads", "settings"].includes(next))) rememberRoute();
     if (next !== "search") clearSearchPanelInstance();
     if (next !== "artist") clearNativeArtistInstance();
     if (next === "search" && !restoringRoute) {
@@ -6409,6 +6419,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
     if(next!=="search")searchReleaseRequest++;
     setNotice("");
     if (cacheCurrent) saveViewContext();
+    if (liked) collectionId = liked;
     if (next === "collections" && !collectionId && collections.length) {
       collectionId = [...collections].sort((a, b) => b.trackCount - a.trackCount)[0].id;
     }
@@ -11307,8 +11318,8 @@ import { radioMarking } from "./lib/radio-marking.svelte";
         const target = request.target;
         const destination = target.kind === "catalog_artist" ? (target.catalogArtist?.id ?? "") : target.kind === "catalog_release" ? (target.catalogRelease?.id ?? "") : target.kind === "view" ? target.view : target.kind === "spotify_artist" ? target.spotifyArtistId : target.kind === "spotify_profile" ? target.spotifyProfileId : target.kind === "spotify_playlist" ? target.spotifyPlaylistId : target.kind === "local_playlist" ? target.collectionId : target.historyDirection;
         const historyStack = target.kind === "history" ? (target.historyDirection === "back" ? backRoutes : forwardRoutes) : [];
-        const historyRoute = historyStack[historyStack.length - 1];
-        const targetView = target.kind === "view" ? target.view : target.kind === "local_playlist" ? "collections" : (target.kind === "spotify_artist" || target.kind === "catalog_artist") ? "artist" : target.kind === "catalog_release" ? "search" : target.kind === "history" ? historyRoute?.view : "source-browser";
+        const lastRoute = historyStack[historyStack.length - 1], historyRoute = lastRoute && likedRoute(lastRoute);
+        const targetView = target.kind === "view" ? (target.view === "favorites" && likedPlaylistId ? "collections" : target.view) : target.kind === "local_playlist" ? "collections" : (target.kind === "spotify_artist" || target.kind === "catalog_artist") ? "artist" : target.kind === "catalog_release" ? "search" : target.kind === "history" ? historyRoute?.view : "source-browser";
         const hasSettingsControl = "settingsControl" in target;
         const before = navigationRequest;
         let expectedNavigation = before + 1;

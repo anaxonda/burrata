@@ -275,9 +275,9 @@ html.page-scroll .app-shell.phone.tabs-away > main :is(.playlist-selection-actio
 :is(.app-shell, .party-guest).phone .phone-sheet-scrim { display: block; position: fixed; z-index: 58; inset: 0; width: auto; height: auto; padding: 0; border: 0; border-radius: 0; background: #0009; }
 @keyframes phone-sheet-up { from { transform: translate3d(0, 100%, 0); } to { transform: translate3d(0, 0, 0); } }
 /* Sheets settle with a short spring (fast start, soft landing) without overshooting past the screen edge. */
-.app-shell.phone { --sheet-ease: cubic-bezier(0.2, 0.9, 0.3, 1); --snap-ease: cubic-bezier(0.34, 1.4, 0.64, 1); }
-.app-shell.phone .phone-actions[open] { animation: phone-sheet-up 240ms var(--sheet-ease); }
-.app-shell.phone .phone-actions[open]::backdrop { animation: phone-fade-in 200ms ease-out; }
+:is(.app-shell, .party-guest).phone { --sheet-ease: cubic-bezier(0.2, 0.9, 0.3, 1); --snap-ease: cubic-bezier(0.34, 1.4, 0.64, 1); }
+:is(.app-shell, .party-guest).phone .phone-actions[open] { animation: phone-sheet-up 240ms var(--sheet-ease); }
+:is(.app-shell, .party-guest).phone .phone-actions[open]::backdrop { animation: phone-fade-in 200ms ease-out; }
 @keyframes phone-fade-in { from { opacity: 0; } to { opacity: 1; } }
 /* Now Playing opens from the mini-player with a slide up; it closes by dragging down (the sheet follows the finger). */
 .app-shell.phone .now-playing-view:where(:not(.embedded)) { animation: phone-sheet-up 240ms var(--sheet-ease); will-change: transform; }
@@ -391,12 +391,12 @@ html.page-scroll .app-shell.phone.tabs-away > main :is(.playlist-selection-actio
 .app-shell.phone .playback-queue-panel summary { min-height: 44px; }
 
 /* Context menus and dialogs never extend under the tab bar. */
-.app-shell.phone dialog { max-width: calc(100vw - 16px); }
+:is(.app-shell, .party-guest).phone dialog { max-width: calc(100vw - 16px); }
 @media (prefers-reduced-motion: reduce) {
   .app-shell.phone .table-tools.phone-sheet-open,
   .app-shell.phone .player-panel-host,
-  .app-shell.phone .phone-actions[open],
-  .app-shell.phone .phone-actions[open]::backdrop,
+  :is(.app-shell, .party-guest).phone .phone-actions[open],
+  :is(.app-shell, .party-guest).phone .phone-actions[open]::backdrop,
   .app-shell.phone .now-playing-view:where(:not(.embedded)) { animation: none; }
   .app-shell.phone .track-list-viewport li,
   .app-shell.phone .playback-queue-panel article,
@@ -642,17 +642,17 @@ html:has(.app-shell.phone) { -webkit-text-size-adjust: 100%; text-size-adjust: 1
 /* Nested folders sit indented under their parent; names are shown exactly as stored. */
 .app-shell.phone .phone-source-group .phone-source-group { margin-inline-start: 14px; border-inline-start: 1px solid var(--line, rgba(255,255,255,.08)); padding-inline-start: 6px; }
 .app-shell.phone .phone-page-list > button:first-child { color: var(--accent); }
-.app-shell.phone .phone-actions {
+:is(.app-shell, .party-guest).phone .phone-actions {
   position: fixed; inset: auto 0 0; margin: 0 auto; width: 100%; box-sizing: border-box;
   padding: 16px 20px calc(12px + var(--sai-bottom)); max-height: 85dvh;
   background: var(--surface); color: var(--text); border: 1px solid var(--line); border-radius: 18px 18px 0 0;
 }
-.app-shell.phone .phone-actions::backdrop { background: #0008; }
-.app-shell.phone .phone-actions button, .app-shell.phone .phone-actions select { min-height: 48px; width: 100%; margin-top: 6px; }
-.app-shell.phone .phone-actions .filter-panel :is(.fp-chip, .fp-dir, .fp-reset) { width: auto; margin-top: 0; min-height: 40px; }
-.app-shell.phone .phone-actions .filter-panel .fp-chips { gap: 8px; }
-.app-shell.phone .phone-actions .filter-panel { gap: 12px; }
-.app-shell.phone .phone-actions h2 { margin: 0 0 12px; font-size: 20px; }
+:is(.app-shell, .party-guest).phone .phone-actions::backdrop { background: #0008; }
+:is(.app-shell, .party-guest).phone .phone-actions button, :is(.app-shell, .party-guest).phone .phone-actions select { min-height: 48px; width: 100%; margin-top: 6px; }
+:is(.app-shell, .party-guest).phone .phone-actions .filter-panel :is(.fp-chip, .fp-dir, .fp-reset) { width: auto; margin-top: 0; min-height: 40px; }
+:is(.app-shell, .party-guest).phone .phone-actions .filter-panel .fp-chips { gap: 8px; }
+:is(.app-shell, .party-guest).phone .phone-actions .filter-panel { gap: 12px; }
+:is(.app-shell, .party-guest).phone .phone-actions h2 { margin: 0 0 12px; font-size: 20px; }
 .app-shell.phone .share-panel { position: fixed; inset: 64px 5vw auto; max-height: 70dvh; overflow: auto; box-sizing: border-box; }
 .app-shell.phone.phone-np .now-playing .player-heart { width: 48px; height: 48px; flex: none; font-size: 22px; }
 /* Portrait: the heart sits on the title's first line instead of floating between the title and the artist. */
@@ -831,7 +831,7 @@ html:has(.app-shell.phone) { -webkit-text-size-adjust: 100%; text-size-adjust: 1
   .app-shell.phone > main > header { min-height: 44px; max-height: 48px; padding-top: 0; }
   .app-shell.phone > main > header h1 { font-size: 18px; }
   /* Sheets: centred, capped at 560px, never taller than the screen. */
-  .app-shell.phone .phone-actions { inset: var(--sai-top) 0 0; margin: auto; width: min(560px, calc(100% - 24px - var(--sai-left) - var(--sai-right))); max-height: calc(100dvh - 16px - var(--sai-top)); height: fit-content; overflow-y: auto; border-radius: 18px; }
+  :is(.app-shell, .party-guest).phone .phone-actions { inset: var(--sai-top) 0 0; margin: auto; width: min(560px, calc(100% - 24px - var(--sai-left) - var(--sai-right))); max-height: calc(100dvh - 16px - var(--sai-top)); height: fit-content; overflow-y: auto; border-radius: 18px; }
   /* Grids use the 3-4 column rules; long headers do not eat the height. */
 }
 /* Landscape album page: hero (art, title, actions) in a left column, tracks on the right, from 700px wide. */
@@ -867,16 +867,16 @@ html:has(.app-shell.phone) { -webkit-text-size-adjust: 100%; text-size-adjust: 1
 .app-shell.phone .phone-tab-editor [data-dragging] { position: relative; z-index: 2; background: var(--raised); box-shadow: 0 6px 18px #0009; }
 
 /* ---- Bottom action sheets (PhoneSheet): plain rows, nothing expands inline ----------------------------------- */
-.app-shell.phone .phone-actions.phone-sheet .sheet-row { margin: 0; min-height: 48px; background: transparent; border: 0; box-shadow: none; }
-.app-shell.phone .phone-actions.phone-sheet select { width: auto; min-width: 0; margin: 0; max-width: 55%; }
-.app-shell.phone .phone-actions.phone-sheet input[type="checkbox"]:not(.setting-switch) { width: 22px; height: 22px; margin: 0; }
-.app-shell.phone .phone-actions.phone-sheet .phone-sheet-title button { margin: 0; width: 44px; min-height: 44px; }
+:is(.app-shell, .party-guest).phone .phone-actions.phone-sheet .sheet-row { margin: 0; min-height: 48px; background: transparent; border: 0; box-shadow: none; }
+:is(.app-shell, .party-guest).phone .phone-actions.phone-sheet select { width: auto; min-width: 0; margin: 0; max-width: 55%; }
+:is(.app-shell, .party-guest).phone .phone-actions.phone-sheet input[type="checkbox"]:not(.setting-switch) { width: 22px; height: 22px; margin: 0; }
+:is(.app-shell, .party-guest).phone .phone-actions.phone-sheet .phone-sheet-title button { margin: 0; width: 44px; min-height: 44px; }
 .app-shell.phone .album-detail .phone-list-tools { padding-inline: 4px; }
 .app-shell.phone :is(.library-browser) .phone-list-tools { display: flex; align-items: center; gap: 4px; min-height: 44px; }
 .app-shell.phone .library-browser .phone-list-count { flex: none; color: var(--muted); font-size: .9rem; }
 .app-shell.phone .library-browser .phone-list-tools button { display: grid; place-items: center; width: 44px; min-height: 44px; padding: 0; background: transparent; border: 0; }
-.app-shell.phone .phone-actions.phone-sheet .controls { display: grid; gap: 10px; }
-.app-shell.phone .phone-actions.phone-sheet .controls > * { width: 100%; max-width: none; margin: 0; }
+:is(.app-shell, .party-guest).phone .phone-actions.phone-sheet .controls { display: grid; gap: 10px; }
+:is(.app-shell, .party-guest).phone .phone-actions.phone-sheet .controls > * { width: 100%; max-width: none; margin: 0; }
 .app-shell.phone .phone-recent-empty { margin: 0; padding: 16px 12px; color: var(--muted); font-size: 14px; }
 .app-shell.phone > .phone-notice.failed-notice { display: flex; align-items: center; left: 10px; right: 10px; padding: 0; overflow: hidden; }
 .app-shell.phone > .phone-notice.failed-notice .failed-notice-open { flex: 1; min-height: 44px; background: none; border: 0; color: inherit; text-align: left; padding: 0 14px; }
