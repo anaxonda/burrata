@@ -414,6 +414,9 @@
   .pl-join.chip.open { grid-template-columns: auto; padding: 10px; border-radius: 14px; background: rgba(10,10,16,.78); backdrop-filter: blur(8px); text-align: left; justify-items: stretch; }
   .pl-join.chip.open .pl-qr { width: clamp(6rem, 30vw, 9rem); justify-self: center; }
   .pl[data-phone-landscape="true"] .pl-next { top: 50%; bottom: auto; transform: translateY(-50%); }
+  /* Over Now Playing the list ends above the waveform and the seek bar, and scrolls. */
+  .pl[data-phone-landscape="true"]:not(.standalone) .pl-next { top: calc(max(1.6vmin, var(--sai-top)) + 52px); bottom: calc(128px + var(--sai-bottom)); transform: none; }
+  .pl[data-phone-landscape="true"]:not(.standalone) .pl-next-list { min-height: 0; max-height: none; }
 
   /* Phone: the title keeps left of Now Playing's collapse handle (96 px wide), in two lines rather than under it. */
   .pl[data-layout="phone"]:not([data-phone-landscape="true"]) .pl-name { max-width: calc(50vw - 52px - max(2.4vw, var(--sai-left))); white-space: normal; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; line-clamp: 2; font-size: .9rem; line-height: 1.2; }
