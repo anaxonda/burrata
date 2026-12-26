@@ -331,6 +331,11 @@ impl PlayStatsSource for PlaybackHistory {
     }
 }
 
+/// The history page fails as a whole on one track it cannot read.
+fn readable_play(payload: &Value) -> bool {
+    Track::deserialize(&payload["track"]).is_ok()
+}
+
 fn insert_synced_play(
     connection: &Connection,
     session_id: &str,
@@ -596,7 +601,7 @@ impl PlaybackHistory {
             .map_err(|e| e.to_string())?;
         let mut unreadable = 0;
         for (session_id, payload) in plays {
-            if payload["track"].is_object() {
+            if readable_play(payload) {
                 insert_synced_play(&transaction, session_id, payload)?;
             } else {
                 unreadable += 1;
@@ -636,7 +641,7 @@ impl PlaybackHistory {
         let connection = self.lock_connection()?;
         // Not applied: reporting success would make the next collection read the
         // missing play as a deletion and send it to every device.
-        if !payload["track"].is_object() {
+        if !readable_play(payload) {
             return Err("The play has no readable track".into());
         }
         insert_synced_play(&connection, session_id, payload)
@@ -1816,6 +1821,45 @@ mod tests {
         }
         for session in ["lost", "damaged"] {
             assert!(store.sync_record(KIND_HISTORY, session).unwrap().is_some());
+        }
+    }
+
+    #[test]
+    fn recovery_leaves_out_plays_the_history_page_could_not_read() {
+        use burrata_store::storage::device_sync::KIND_HISTORY;
+        let directory = tempdir().unwrap();
+        let (store, plays) = synced_profile(directory.path(), "a");
+        for session in ["valid", "empty", "wrong"] {
+            plays.record(session, "catalog", &track(), None).unwrap();
+        }
+        store.sync_collect().unwrap();
+        for (session, broken) in [
+            ("empty", "json_set(payload,'$.track',json('{}'))"),
+            ("wrong", "json_set(payload,'$.track.title',5)"),
+        ] {
+            store
+                .lock_connection()
+                .unwrap()
+                .execute(
+                    &format!("UPDATE sync_records SET payload={broken} WHERE kind=?1 AND key=?2"),
+                    params![KIND_HISTORY, session],
+                )
+                .unwrap();
+        }
+        plays
+            .lock_connection()
+            .unwrap()
+            .execute("DELETE FROM playback_history", [])
+            .unwrap();
+        for _ in 0..3 {
+            store.sync_collect().unwrap();
+        }
+        let page = plays.list(10, 0).unwrap();
+        assert_eq!(page.len(), 1);
+        assert_eq!(page[0].session_id, "valid");
+        for session in ["valid", "empty", "wrong"] {
+            let (_, payload) = store.sync_record(KIND_HISTORY, session).unwrap().unwrap();
+            assert!(payload["track"].is_object());
         }
     }
 
