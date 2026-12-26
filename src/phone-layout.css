@@ -65,6 +65,22 @@
 .app-shell.phone .phone-tab-badge { position: absolute; top: 8px; left: calc(50% + 8px); width: 8px; height: 8px; border-radius: 50%; background: var(--accent); }
 .app-shell.phone.phone-np > .phone-tabs { display: none; }
 
+/* Small phones: the tab bar slides out while the page scrolls down (lib/scroll-away) and the mini player takes its place.
+   Only the 56px of the bar move; the safe-area strip below stays covered. Nothing in the list moves. */
+.app-shell.phone { --tabs-shift: 0px; }
+.app-shell.phone.tabs-away:not(.phone-np) { --tabs-shift: 56px; }
+.app-shell.phone.phone-small:not(.phone-np) > :is(.phone-tabs, footer.player) { translate: 0 var(--tabs-shift); transition: translate .2s ease-out; }
+.app-shell.phone.phone-small .phone-tab > * { transition: opacity .2s; }
+.app-shell.phone.tabs-away .phone-tab > * { opacity: 0; }
+/* Where the list scrolls by itself it gets the room at once, and gives it back when the bar has arrived. */
+html:not(.page-scroll) .app-shell.phone.phone-small > main { transition: margin-bottom 0s .2s; }
+html:not(.page-scroll) .app-shell.phone.tabs-away:not(.phone-np) > main { margin-bottom: -56px; transition: none; }
+.app-shell.phone.tabs-away :is(.notification-stack:not(.fullscreen), .phone-notice) { translate: 0 var(--tabs-shift); }
+html.page-scroll .app-shell.phone.tabs-away > main :is(.playlist-selection-actions, .selection-host:has(> .compact), .phone-selection-bar, .remote-import-footer) { translate: 0 var(--tabs-shift); }
+@media (prefers-reduced-motion: reduce) {
+  .app-shell.phone.phone-small > :is(.phone-tabs, footer.player), .app-shell.phone.phone-small .phone-tab > *, html:not(.page-scroll) .app-shell.phone.phone-small > main { transition: none; }
+}
+
 /* ---- Sidebar becomes the "More" sheet ----------------------------------------------- */
 .app-shell.phone > .library-sidebar.library-sidebar {
   position: absolute; width: 0; height: 0; min-width: 0; padding: 0; margin: 0; border: 0; overflow: visible; box-shadow: none; background: transparent;
@@ -410,7 +426,11 @@
 .app-shell.phone .phone-filters-open .phone-filters-badge { position: absolute; top: 2px; right: 0; min-width: 18px; height: 18px; font-size: 11px; }
 .app-shell.phone .search-panel .source-count { color: var(--muted); }
 .app-shell.phone .catalog-coverage { margin: 0 12px; }
-.app-shell.phone .catalog-coverage > summary { display: inline-flex; align-items: center; min-height: 32px; padding: 0 12px; border: 1px solid var(--line); font-size: 13px; color: var(--muted); }
+/* One quiet line; it takes touches a little above and below itself. */
+.app-shell.phone > main .catalog-coverage.catalog-coverage > summary { position: relative; display: flex; align-items: center; gap: 6px; min-height: 28px; padding: 0; font-size: 13px; color: var(--muted); }
+.app-shell.phone .catalog-coverage > summary::before { content: ""; position: absolute; inset: -8px 0; }
+.app-shell.phone .catalog-coverage > summary::after { content: "›"; font-size: 16px; line-height: 1; }
+.app-shell.phone .catalog-coverage[open] > summary::after { rotate: 90deg; }
 .app-shell.phone .search-content > .search-form input { width: 100%; min-height: 44px; padding-inline: 6px; box-sizing: border-box; font-size: 16px; }
 .app-shell.phone .search-content > .search-form > button { min-height: 44px; min-width: 44px; padding: 0 6px; }
 .app-shell.phone .phone-filters-open { display: inline-flex; align-items: center; gap: 6px; }
@@ -687,6 +707,9 @@ html:has(.app-shell.phone) { -webkit-text-size-adjust: 100%; text-size-adjust: 1
 /* ---- Album/artist cards: long titles wrap inside the card instead of widening the grid ----------------- */
 .app-shell.phone .library-browser .entity-grid > *,
 .app-shell.phone .library-browser .entity-card { min-width: 0; max-width: 100%; }
+/* The artist stands directly under the title; its touch area reaches down instead. */
+.app-shell.phone > main .entity-grid:not(.entity-list) .compact-album-card.compact-album-card button.album-artist.album-artist { position: relative; min-height: 0; overflow: visible; }
+.app-shell.phone .entity-grid:not(.entity-list) .compact-album-card button.album-artist::after { content: ""; position: absolute; inset: 0 0 -14px; }
 .app-shell.phone .library-browser .entity-card :is(.album-title, .album-artist, .album-card-meta) { max-width: 100%; min-width: 0; white-space: normal; overflow-wrap: anywhere; text-align: left; }
 .app-shell.phone .library-browser { overflow-x: hidden; }
 
@@ -947,12 +970,15 @@ html:has(.app-shell.phone) { -webkit-text-size-adjust: 100%; text-size-adjust: 1
 /* Parts that do not fit are dropped whole (lib/fit-subtitle), and the artist takes the room they leave. */
 .app-shell.phone .shared-track-list li .track-subtitle[data-drop~="album"] > .album,
 .app-shell.phone .shared-track-list li .track-subtitle[data-drop~="source"] > .row-meta { display: none; }
-.app-shell.phone .shared-track-list .track-subtitle[data-drop] > .row-artist { flex: 0 1 auto; max-width: none; min-width: 0; }
+.app-shell.phone .shared-track-list .track-subtitle > span.row-artist { flex: 0 1 auto; max-width: none; min-width: 0; }
 /* With nothing after it, the album is the last span: it must still give way, or the row edge cuts it mid-letter. */
 .app-shell.phone .shared-track-list .track-subtitle > span.album:last-of-type { flex: 0 1 auto; max-width: none; }
-/* A classical row has many short parts; shrinking each one left only initials. One line, cut once at the end. */
+/* Classical: composer, movement, length, read as one line that is cut once at its end. A long name leaves room for the movement. */
 .app-shell.phone .track-list-viewport li .track-subtitle:has(> .classical-movement) { display: block; }
-.app-shell.phone .track-list-viewport li .track-subtitle:has(> .classical-movement) > :is(span, .artist-link) { display: inline; max-width: none; overflow: visible; }
+.app-shell.phone .shared-track-list .track-subtitle:has(> .classical-movement) > span { display: inline; max-width: none; overflow: visible; }
+.app-shell.phone .shared-track-list .track-subtitle > span.track-composer { display: inline-block; max-width: 65%; overflow: hidden; vertical-align: bottom; }
+/* "Downloaded" is in the row's menu; only a file that is missing still says so in the list. */
+.app-shell.phone .track-list-viewport li .track-subtitle > .local-asset-status:not(.local-asset-missing) { display: none; }
 .app-shell.phone .library-browser .phone-list-tools .list-filter { flex: 1 1 auto; }
 .app-shell.phone .library-browser .phone-list-tools .list-filter input { min-height: 44px; }
 .app-shell.phone .library-browser .phone-list-tools .list-filter-close,
@@ -1246,8 +1272,16 @@ html:has(.app-shell.phone) { -webkit-text-size-adjust: 100%; text-size-adjust: 1
 .app-shell.phone .remote-detail-tools .mobile-list-options { display: none; }
 
 /* Phone Downloads opens the same download list (statuses, filters) as desktop "Download activity"; the saved-tracks playlist stays one tap away. */
-.app-shell.phone .phone-downloads-intro { display: flex; justify-content: flex-end; padding: 4px 14px 0; }
-.app-shell.phone .phone-downloads-saved { min-height: 40px; padding: 0 12px; }
+.app-shell.phone .phone-downloads-saved { position: relative; flex: none; margin-inline-start: auto; min-height: 36px !important; /* !important: beats the 44px button rule; ::after keeps the touch area */ padding: 0 12px; white-space: nowrap; }
+.app-shell.phone.phone-small > main > header:has(> .phone-downloads-saved) h1 { font-size: 19px; }
+.app-shell.phone .phone-downloads-saved::after { content: ""; position: absolute; inset: -4px 0; }
+.app-shell.phone.phone-small .phone-downloads-saved { padding: 0 8px; font-size: 12px; }
+/* The requests' heading, info and filter share one row. */
+.app-shell.phone .download-watches { padding: 0 14px 8px; }
+.app-shell.phone .download-watches > article:first-of-type { margin-top: 2px; }
+.app-shell.phone .download-watches > header { flex-wrap: nowrap; gap: 4px; }
+.app-shell.phone .download-watches > header > .watch-filter { flex: none; }
+.app-shell.phone .download-watches > header .list-header { width: auto; }
 
 /* One page-header rule on phone: "← Title" on the first line (the title was screen-reader-only on list pages), the filter / sort / options row below it. */
 .app-shell.phone :is(.phone-list-filter-with-actions, .list-header, .library-filter-bar, .album-filter-bar, .artist-list-controls, .controls, .mobile-list-prelude, .phone-playlists-header, .history-filters):has(> .mobile-list-title):has(> .mobile-list-back) { flex-wrap: wrap; row-gap: 0; }
@@ -1326,6 +1360,11 @@ html:has(.app-shell.phone) { -webkit-text-size-adjust: 100%; text-size-adjust: 1
   .app-shell.phone.phone-np:not(.np-expanded, .np-gridbar) > footer.player > * { pointer-events: auto; }
   .app-shell.phone.phone-np:not(.np-expanded, .np-gridbar) > footer.player > .now-playing { box-sizing: border-box; width: auto; min-height: var(--np-art); margin-inline-start: calc(var(--np-art) + 14px); }
   .app-shell.phone.phone-np:not(.np-expanded, .np-gridbar) > footer.player .player-track-title:not(.np-return *) { display: -webkit-box; white-space: normal; -webkit-line-clamp: 3; line-clamp: 3; }
+  /* The text takes the full width beside the cover; only the title leaves room for the heart. */
+  .app-shell.phone.phone-np:not(.np-expanded, .np-gridbar) > footer.player > .now-playing { position: relative; }
+  .app-shell.phone.phone-np:not(.np-expanded, .np-gridbar) > footer.player > .now-playing > .player-track-copy { flex: 1 1 100%; min-width: 0; }
+  .app-shell.phone.phone-np:not(.np-expanded, .np-gridbar) > footer.player > .now-playing > .player-heart { position: absolute; top: -4px; right: 0; }
+  .app-shell.phone.phone-np:not(.np-expanded, .np-gridbar) > footer.player > .now-playing:has(> .player-heart) .player-track-title:not(.np-return *) { padding-inline-end: 44px; }
 }
 /* Portrait with the controls hidden: the artwork takes the room they leave (title and seek line stay below it). */
 @media (orientation: portrait) {
@@ -1369,3 +1408,31 @@ html:has(.app-shell.phone) { -webkit-text-size-adjust: 100%; text-size-adjust: 1
 @media (max-height: 600px) {
   .app-shell.phone:not(.phone-np):not(.phone-landscape) > footer.player.player-idle { display: none; }
 }
+
+/* ---- Small phones (lib/phone.svelte isSmallPhone): one-row headers and tighter tabs ------------------------------ */
+/* Back, filter field, sort, filter and more share one row. The field says which list it is; the title stays for screen readers. */
+.app-shell.phone.phone-small :is(.phone-list-filter-with-actions, .list-header, .library-filter-bar, .album-filter-bar, .controls, .history-filters):has(> .mobile-list-title):has(> .mobile-list-back):has(input) { flex-wrap: nowrap; }
+.app-shell.phone.phone-small :is(.phone-list-filter-with-actions, .list-header, .library-filter-bar, .album-filter-bar, .controls, .history-filters):has(> .mobile-list-back):has(input) > .mobile-list-title { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+.app-shell.phone.phone-small :is(.phone-list-filter-with-actions, .library-filter-bar, .album-filter-bar, .controls, .history-filters):has(> .mobile-list-title) > :is(.list-header, .list-header-filter, .list-header-wrap) { flex: 1 1 0; min-width: 0; }
+/* The field is drawn lower than its touch area, so it does not touch the edge of the screen. */
+.app-shell.phone > main .phone-playlists-header.phone-playlists-header .list-header-filter,
+.app-shell.phone.phone-small :is(.phone-list-filter-with-actions, .list-header, .library-filter-bar, .album-filter-bar, .controls, .history-filters):has(> .mobile-list-back):has(input) .list-header-filter { height: 36px; min-height: 0; box-sizing: border-box; align-self: center; }
+.app-shell.phone.phone-small .library-browser > .list-count { padding-block: 0; margin-block: -8px; }
+.app-shell.phone.phone-small .library-composers > small { padding-inline: 8px; color: var(--muted); margin-block: -8px; }
+/* Artist page: back, picture, name, Play and more in one row. */
+.app-shell.phone .artist-banner.artist-heading.one-row { gap: 8px; padding: 4px 4px 4px 0; }
+.app-shell.phone .artist-banner.one-row > .hero-back { position: static; flex: none; }
+.app-shell.phone .artist-banner.artist-heading.one-row .portrait { width: 48px; }
+.app-shell.phone .artist-banner.one-row .identity { display: flex; align-items: center; gap: 4px; }
+.app-shell.phone .artist-banner.one-row :is(.eyebrow, .original-name) { display: none; }
+.app-shell.phone .artist-banner.artist-heading.one-row .artist-name { flex: 1 1 0; min-width: 0; margin: 0; font-size: 17px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.app-shell.phone .artist-banner.one-row .artist-actions { flex: none; margin: 0; }
+.app-shell.phone .artist-banner.one-row .collection-play { width: 44px; height: 44px; min-width: 44px; }
+/* The longer menu ends above the player and scrolls by itself. */
+.app-shell.phone .artist-banner.one-row .artist-provider-menu > .release-menu-content { max-height: calc(100dvh - 64px - var(--phone-tabs-height) - var(--phone-mini-height)); overflow-y: auto; overscroll-behavior: contain; }
+.app-shell.phone .list-header-lead .section-switcher { gap: 4px; padding-inline: 0; }
+.app-shell.phone.phone-small .list-header-lead .section-switcher { gap: 2px; }
+.app-shell.phone.phone-small .list-header-lead .section-switcher > * { padding-inline: 11px; }
+.app-shell.phone.phone-small nav.tabs.section-switcher { padding-block: 0; }
+.app-shell.phone.phone-small nav.tabs.section-switcher > * { min-height: 36px !important; padding-block: 0; } /* !important: beats the 44px button rule */
+.app-shell.phone.phone-small .artist-page:has(> .one-row) { gap: 8px; padding-inline: 10px; }

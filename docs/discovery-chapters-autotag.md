@@ -105,7 +105,7 @@ Chrome checks confirmed the scope switch and selector at desktop and narrow widt
 ## October 13 search and chapter updates
 
 YouTube mixed results rank by query matches in titles and structured artist metadata,
-rather than promoting all YouTube Music tracks ahead of videos. Videos / Sets requests
+rather than promoting all YouTube Music tracks ahead of videos. Videos requests
 skip YouTube Music tracks; Tracks requests skip raw video search.
 
 The download chooser no longer requires the recording/mix confirmation checkbox.
@@ -123,4 +123,4 @@ Exact source-ID checks and public HTTPS provider CDN restrictions still apply;
 YouTube video streams and arbitrary media hosts remain rejected.
 
 Live search verification after rebuild returned ten relevant Gia Fu salsa videos
-in the top ten for both All and Videos / Sets, with no unrelated YouTube Music songs.
+in the top ten for both All and Videos, with no unrelated YouTube Music songs.

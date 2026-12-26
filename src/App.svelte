@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { coveredBottom, getScrollTop, flowsInPage, offsetWithin, onPageScroll, pageScrollOn, pageScrollTo, setOffsetWithin, setScrollTop, viewportHeightOf, viewportTopOf } from "./lib/page-scroll";
+  import { coveredBottom, getScrollTop, flowsInPage, offsetWithin, onPageScroll, pageScrollOn, pageScrollTo, pageTop, setOffsetWithin, setScrollTop, viewportHeightOf, viewportTopOf } from "./lib/page-scroll";
   import { releaseYear } from "./lib/release-year";
   import EmptyState from "./EmptyState.svelte";
   import PageError from "./PageError.svelte";
@@ -593,7 +593,8 @@ import { ObservedWaveformCache, prepareObservedWaveformBinding, type PreparedObs
   import ActionSheet from "./ActionSheet.svelte";
   import { SET_TRACKS, NO_SET_ENTRIES, isSetLike, mergeSetEntries, type SetEntry, type SetTracksContext } from "./lib/set-tracks";
   import { dragToDismiss, pullToRefresh, swipeUp, touchGestures } from "./lib/touch-gestures";
-  import { isPhone, isPhoneLandscape } from "./lib/phone.svelte";
+  import { isPhone, isPhoneLandscape, isSmallPhone } from "./lib/phone.svelte";
+  import { watchScrollAway } from "./lib/scroll-away";
   import { foldHold, foldState, setAllFolds } from "./lib/playlist-fold";
   import { armPageBack, claimPageStep, handleHostBack, hasOpenLayer, installBackStack, installPageHistory, pageStep, pushLayer, syncPage, uninstallPageHistory } from "./lib/back-stack";
   import { encodeRouteHash, ownsHash, parseRouteHash, type HashTarget } from "./lib/route-hash";
@@ -12574,6 +12575,19 @@ import { radioMarking } from "./lib/radio-marking.svelte";
   const pageIdentity = $derived(JSON.stringify([view, collectionId, phoneHome, phoneListing, settingsHome, settingsCategory, spotifyArtistId, spotifyAlbumId,
     view === "artist" ? activeArtistName : "", Boolean(searchRelease), remotePlaylistUrl, directoryLocation?.relativePath, libraryBrowser.tab, libraryBrowser.entity]));
   $effect.pre(() => { pageIdentity; untrack(() => { if (pageScrollOn()) pageScrollTo(0); }); });
+  /** Small phones: the tab bar makes room while the page scrolls down (lib/scroll-away). */
+  let tabsAway = $state(false);
+  let tabBar: ReturnType<typeof watchScrollAway> | undefined;
+  $effect(() => {
+    if (!mainElement || !isSmallPhone()) return;
+    const bar = watchScrollAway(mainElement, { on: pageScrollOn, top: pageTop }, away => {
+      // Keyboard focus in the bar keeps it.
+      if (away && document.querySelector(".phone-tabs :focus-visible")) bar.show(); else tabsAway = away;
+    });
+    tabBar = bar;
+    return () => { bar.stop(); tabBar = undefined; tabsAway = false; };
+  });
+  $effect(() => { pageIdentity; phoneNowPlaying; untrack(() => tabBar?.show()); });
   /** A sub-page with no history behind it (pasted link, restored session): Back goes to its tab's first page, never nowhere. */
   const orphanSubPage = $derived(phone && backRoutes.length === 0 && (Boolean(searchRelease) || view === "artist"));
   const canPageBack = $derived(backRoutes.length > 0 || remotePlaylistOpen || orphanSubPage ||
@@ -12883,7 +12897,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
   {/if}
 {/snippet}
 <!-- Keep the compact rail and 280px pane minimums in sync with the 624px docking rule in desktop-layout.css. -->
-<div class:light={settings.theme === "light" || settings.theme === "system" && systemLight} class:has-player-panel={showPlayingInfo || showQueue} class:phone class:phone-np={phoneNowPlaying} class:np-idle={npControlsHidden} class:np-immersed={immersedNowPlaying && !playerRevealed && !showQueue && !showPlayingInfo} style:--np-idle-shift={npIdleLayout ? `${npIdleLayout.shift}px` : null} class:np-open={showFullNowPlaying} class:np-gridbar={npGridMode} class:np-across={npGridMode && npGridPlacement === "across"} class:np-side={npGridMode && !npNoLyrics && sideBySideActive(npSideLyrics, phone, screenWidth)} class:np-gbar={npGridMode && npGridPlacement === "bar"} class:np-gvtop={npGridMode && npGridPlacement === "full" && npGridVertical === "top"} class:np-gflow={npGridMode && (npGridPlacement === "bar" || (npGridPlacement === "full" && npGridVertical === "bottom"))} class:np-reveal={npRevealed} class:phone-art-full={phone && immersedNowPlaying} class:phone-landscape={phone && isPhoneLandscape()} class:seek-top={phone && landscapeSeek === "top"} class:seek-full={phone && landscapeSeekFull} class:np-expanded={phoneNowPlaying && Boolean(phonePanel)} class:phone-more={phone && phoneMoreOpen} class="app-shell" inert={startupPending} aria-busy={startupPending} style={`--player-height: ${playerHeight}px; --library-sidebar-width:${sidebarLayoutWidth}px; --info-panel-width:clamp(280px, calc(${screenWidth - MAIN_PANE_KEEP_WIDTH}px - var(--library-sidebar-width)), ${infoPanelWidth}px)`}>
+<div class:light={settings.theme === "light" || settings.theme === "system" && systemLight} class:has-player-panel={showPlayingInfo || showQueue} class:phone class:phone-small={phone && isSmallPhone()} class:tabs-away={tabsAway} class:phone-np={phoneNowPlaying} class:np-idle={npControlsHidden} class:np-immersed={immersedNowPlaying && !playerRevealed && !showQueue && !showPlayingInfo} style:--np-idle-shift={npIdleLayout ? `${npIdleLayout.shift}px` : null} class:np-open={showFullNowPlaying} class:np-gridbar={npGridMode} class:np-across={npGridMode && npGridPlacement === "across"} class:np-side={npGridMode && !npNoLyrics && sideBySideActive(npSideLyrics, phone, screenWidth)} class:np-gbar={npGridMode && npGridPlacement === "bar"} class:np-gvtop={npGridMode && npGridPlacement === "full" && npGridVertical === "top"} class:np-gflow={npGridMode && (npGridPlacement === "bar" || (npGridPlacement === "full" && npGridVertical === "bottom"))} class:np-reveal={npRevealed} class:phone-art-full={phone && immersedNowPlaying} class:phone-landscape={phone && isPhoneLandscape()} class:seek-top={phone && landscapeSeek === "top"} class:seek-full={phone && landscapeSeekFull} class:np-expanded={phoneNowPlaying && Boolean(phonePanel)} class:phone-more={phone && phoneMoreOpen} class="app-shell" inert={startupPending} aria-busy={startupPending} style={`--player-height: ${playerHeight}px; --library-sidebar-width:${sidebarLayoutWidth}px; --info-panel-width:clamp(280px, calc(${screenWidth - MAIN_PANE_KEEP_WIDTH}px - var(--library-sidebar-width)), ${infoPanelWidth}px)`}>
   {#if !showFullNowPlaying}<a class="skip-navigation" href="#main-content" onclick={() => { mainElement?.setAttribute("data-skipped", ""); }}>Skip to main content</a>{/if}
   <LibrarySidebar bind:drawerRequested={phoneMoreOpen} sheetMode={phoneSheetMode} restrictedLibrary={!hostTools} hideSearch={Boolean(webDevice.active?.guest) && !webDevice.allowed.search} onSettingsCategory={(category) => void phoneSettings(category)} inert={showFullNowPlaying} call={!hostTools || (startupPending && !startupError) ? undefined : call} signedInSources={signedInSidebarSources} showAccountPlaylists={sidebarAccountPlaylists} onRemotePlaylist={(source,url) => void openRemotePlaylist(source,url)} compact={sidebarCompact} drawerMode={sidebarNarrow} onToggleCollapsed={toggleSidebarCollapsed} favoritesPlaylistId={playlistPreferences.favoritesPlaylistId} playlistNames={sidebarLayout.names??{}} onRadioContext={(station,event)=>radioActions={station,anchor:{x:event.clientX,y:event.clientY}}} {radioStations} activeRadioStationId={selectedRadioStationId} {playingRadioStationId} radioPaused={paused} onRadioStation={selectRadioStation} onAddRadio={()=>{showAddRadio=true;}} width={sidebarWidth} onWidthChange={(width)=>saveLayoutWidth("sidebar",width)} {view} collections={namedCollections} organization={playlistOrganization} browserImports={sidebarImports} {localPlaylistIds} activeSource="all" activeCollectionId={view === "collections" || view === "charts" ? collectionId : ""}
     onDirectoryBrowser={() => { directoryBrowserVisited = true; if (view !== "directory-browser") void navigate("directory-browser"); }}
@@ -12970,6 +12984,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
         {/if}
       </div>
       {/if}
+      {#if phone && view === "downloads" && !phoneHomeShown && !showQueue}<button type="button" class="phone-downloads-saved" onclick={() => void openPlaylist(DOWNLOADS_PLAYLIST_ID)}>Downloaded tracks <span aria-hidden="true">›</span></button>{/if}
       {#if phone && phonePage && !showQueue && !phoneHomeShown && view !== "directory-browser" && view !== "artist"}
         <button type="button" aria-label="Page options" aria-haspopup="dialog" onclick={openPageOptions}><MenuIcon name="more" /></button>
       {/if}
@@ -13653,9 +13668,6 @@ import { radioMarking } from "./lib/radio-marking.svelte";
         {#if historyHasMore}<button disabled={historyBusy} onclick={()=>void loadHistory(!historyOptionsPending)}>{historyOptionsPending ? "Apply filters and reload" : "Show earlier plays"}</button>{/if}
       </section>
     {:else if view === "downloads"}
-      {#if phone}<div class="phone-downloads-intro">
-        <button type="button" class="phone-downloads-saved" onclick={() => void openPlaylist(DOWNLOADS_PLAYLIST_ID)}>Downloaded tracks <span aria-hidden="true">›</span></button>
-      </div>{/if}
       <LinkedDownloads play={(track) => void playArtistTrack(track)} />
       <DownloadWatches onCount={(count)=>activeDownloadWatchCount=count} onReview={(track)=>openDownloadChooser(track,undefined,undefined,undefined,"slskd")} />
       {#if webDevice.active && !webDevice.active.guest}<ServerDownloads refreshKey={jobs} />{/if}
@@ -14533,7 +14545,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
     <NavHistoryMenu title={navHistory.direction === "back" ? "Back to" : "Forward to"} entries={navHistoryEntries} anchor={navHistory.anchor}
       onPick={n => { const direction = navHistory!.direction; navHistory = null; void stepRoute(direction, n); }} onClose={() => navHistory = null} />
   {/if}
-  <PhoneTabs tabs={hostTools ? phoneTabs : phoneTabs.filter(tab => tab.id === "search" ? webDevice.allowed.search : !sectionIds.includes(tab.id as Section) || page.views!.includes(tab.id as Section))} active={phoneTab} badge={ytSupportBadge} onSelect={(tab) => void selectPhoneTab(tab)} />
+  <PhoneTabs tabs={hostTools ? phoneTabs : phoneTabs.filter(tab => tab.id === "search" ? webDevice.allowed.search : !sectionIds.includes(tab.id as Section) || page.views!.includes(tab.id as Section))} active={phoneTab} badge={ytSupportBadge} onSelect={(tab) => void selectPhoneTab(tab)} onFocusIn={() => tabBar?.show()} />
   <footer use:touchGestures={{ accepts: () => phone && !showFullNowPlaying && Boolean(playingTrack),
     onSwipeLeft: () => void advanceQueue(1), onSwipeRight: () => void advanceQueue(-1), threshold: 56 }} use:swipeUp={{ enabled: phone && !showFullNowPlaying && Boolean(playingTrack), onSwipeUp: openPhonePlayer }} id="burrata-playback-controls" inert={npControlsInert} class:immersive-hidden={immersedNowPlaying && !playerRevealed && !showQueue && !showPlayingInfo} aria-label="Playback controls" class="player" class:player-idle={!playingTrack && !preview && !loadingPlaybackTrack && !queueTracks.length} class:has-offer={!phone && Boolean(webDevice.other)} class:has-share-indicator={!phone && (capabilities().tauri || (capabilities().web && !capabilities().guest))} class:share-party={sharing === "party"} class:compact={settings.compactPlaybackBar !== false} class:radio-live={liveRadioPlayback} data-tier={playbarLayout} bind:offsetHeight={playerHeight} bind:clientWidth={playerWidth}>
     {#if !phone}<WebOfferBanner />{/if}

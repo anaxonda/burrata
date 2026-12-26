@@ -5006,7 +5006,8 @@ describe("saved recording navigation", () => {
     const spotify = sourceGroup("spotify"); spotify.open = true;
     spotify.querySelector<HTMLButtonElement>('[aria-label="Search Spotify playlists"]')!.click(); await settle();
     expect(selectedSearchSource()).toBe("spotify");
-    const profilesKind = [...document.querySelectorAll<HTMLButtonElement>(".filters button")].find(button => button.textContent?.trim() === "Profiles")!;
+    // Profiles are listed with the channels.
+    const profilesKind = [...document.querySelectorAll<HTMLButtonElement>(".filters button")].find(button => button.textContent?.trim() === "Channels")!;
     profilesKind.click(); await settle();
     const profileQuery = document.querySelector<HTMLInputElement>('[aria-label="Search music"]')!;
     profileQuery.value = "DJ Fixture"; profileQuery.dispatchEvent(new Event("input", { bubbles: true })); await settle(); submitSearch(); await settle();
@@ -6072,7 +6073,8 @@ describe("saved recording navigation", () => {
 
     const openArtist = document.querySelector<HTMLButtonElement>(".open-result")!;
     expect(openArtist.textContent).toContain("Explore artist");
-    expect(openArtist.closest('[aria-label="Spotify results"]')).not.toBeNull();
+    expect(openArtist.closest('[aria-label="Artists results"]')).not.toBeNull();
+    expect(openArtist.closest(".result-row")?.textContent).toContain("Spotify");
     openArtist.click(); await settle();
     await openSpotifyProviderFromSharedArtist();
 
@@ -6769,7 +6771,7 @@ describe("saved recording navigation", () => {
     eventHandlers.get("automation-search-ui")?.({ event: "automation-search-ui", id: 81,
       payload: { requestId, query: "Fixture", sourceId: "spotify", kind: "profiles" } });
     await settle(); await settle();
-    expect(mocks.call).toHaveBeenCalledWith("search_source", expect.objectContaining({ sourceIds: ["spotify"], kinds: ["profile"] }));
+    expect(mocks.call).toHaveBeenCalledWith("search_source", expect.objectContaining({ sourceIds: ["spotify"], kinds: expect.arrayContaining(["profile"]) }));
     expect(mocks.call).toHaveBeenCalledWith("automation_search_ui_complete", expect.objectContaining({ requestId, status: "complete", resultCounts: { spotify: 1 } }));
     expect(document.body.textContent).toContain("Fixture Profile");
   });

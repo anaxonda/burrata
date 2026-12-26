@@ -47,13 +47,74 @@ export function orderResults(rows: SearchRow[], field: TrackSortField, direction
   return rows.map(row => row.track ? ordered[index++]!.row : row);
 }
 
-export function groupPhoneResults(rows: SearchRow[], field: TrackSortField, direction: SortDirection) {
-  const groups: Record<string, SearchRow[]> = { Tracks: [], Albums: [], Artists: [], Online: [] };
-  for (const row of rows) {
-    const name = row.kind === "track" ? "Tracks" : row.kind === "album" ? "Albums"
-      : ["artist", "profile", "channel"].includes(row.kind) ? "Artists" : "Online";
-    groups[name]!.push(row);
+/** The result types, in the order of the tabs and of the blocks under "All". */
+export const RESULT_TYPES = [
+  { id: "tracks", label: "Tracks" }, { id: "albums", label: "Albums" }, { id: "artists", label: "Artists" },
+  { id: "playlists", label: "Playlists" }, { id: "videos", label: "Videos" }, { id: "channels", label: "Channels" },
+] as const;
+export type ResultType = (typeof RESULT_TYPES)[number]["id"];
+
+/** What the sources are asked for: concerts and DJ sets are videos, a profile is a channel. */
+const SOURCE_KINDS: Record<ResultType, readonly string[]> = {
+  tracks: ["track"], albums: ["album"], artists: ["artist"], playlists: ["playlist"],
+  videos: ["video", "set"], channels: ["channel", "profile"],
+};
+export function sourceKindsOf(type: ResultType | "all"): string[] {
+  return type === "all" ? ["track", "artist", "album", "video", "set", "playlist", "profile", "channel"] : [...SOURCE_KINDS[type]];
+}
+
+/** The type a saved search, a preset or an automation request means; older versions also had other names. */
+export function currentKind(saved: string): ResultType | "all" {
+  if (saved === "profiles") return "channels";
+  if (saved === "sets" || saved === "online") return "videos";
+  return RESULT_TYPES.find(type => type.id === saved)?.id ?? "all";
+}
+
+/** Every row has a type; one a source names differently is listed with the videos, never dropped. */
+export function resultType(row: Pick<SearchRow, "kind">): ResultType {
+  return RESULT_TYPES.find(type => SOURCE_KINDS[type.id].includes(row.kind))?.id ?? "videos";
+}
+
+/** The first row of every source, then the second of every source, and so on. */
+function interleave(lists: readonly SearchRow[][]): SearchRow[] {
+  const rows: SearchRow[] = [];
+  const longest = Math.max(0, ...lists.map(list => list.length));
+  for (let rank = 0; rank < longest; rank++) for (const list of lists) if (rank < list.length) rows.push(list[rank]!);
+  return rows;
+}
+
+/**
+ * Sources answer at different times. Until `hold`, every answer may reorder the list; after it, rows already in
+ * `places` stay where they are and new ones follow them. `places` is updated.
+ */
+export function keepPlaces(rows: SearchRow[], places: Map<string, number>, hold: boolean, key: (row: SearchRow) => string): SearchRow[] {
+  if (!hold) {
+    rows.forEach((row, index) => places.set(key(row), index));
+    return rows;
   }
-  return Object.entries(groups).filter(([, items]) => items.length).map(([name, items]) =>
-    ({ id: "phone-" + name, name, rows: orderResults(items, field, direction) }));
+  const known = rows.filter(row => places.has(key(row))).sort((a, b) => places.get(key(a))! - places.get(key(b))!);
+  const added = rows.filter(row => !places.has(key(row)));
+  for (const row of added) places.set(key(row), places.size);
+  return [...known, ...added];
+}
+
+export interface ResultGroup { id: string; name: string; rows: SearchRow[] }
+export interface ResultSection extends ResultGroup { id: ResultType; groups?: ResultGroup[] }
+
+/** One block per type that has rows. With `bySource`, each block also lists its rows source by source. */
+export function resultSections(sources: readonly ResultGroup[], { field = "sourceOrder", direction = "asc", bySource = false, arrange = rows => rows, shown = () => true }: {
+  field?: TrackSortField; direction?: SortDirection; bySource?: boolean; arrange?: (rows: SearchRow[]) => SearchRow[];
+  /** The page's text filter; applied last, so that it never changes the order. */
+  shown?: (row: SearchRow) => boolean;
+} = {}): ResultSection[] {
+  return RESULT_TYPES.flatMap(({ id, label }) => {
+    const lists = sources.map(source => ({ ...source, rows: source.rows.filter(row => resultType(row) === id) })).filter(source => source.rows.length);
+    if (!lists.length) return [];
+    if (!bySource) {
+      const rows = arrange(interleave(lists.map(list => list.rows))).filter(shown);
+      return rows.length ? [{ id, name: label, rows: orderResults(rows, field, direction) }] : [];
+    }
+    const groups = lists.map(list => ({ ...list, rows: orderResults(list.rows.filter(shown), field, direction) })).filter(list => list.rows.length);
+    return !groups.length ? [] : [{ id, name: label, rows: groups.flatMap(group => group.rows), groups }];
+  });
 }

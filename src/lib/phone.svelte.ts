@@ -15,6 +15,17 @@ export function isPhone(): boolean {
   return query.current;
 }
 
+/** A small phone (iPhone SE and the like): narrow, or a short screen. The screen's own height counts, not the window's,
+    so that the layout does not change when Safari puts its toolbar away; a desktop window has only its own height. */
+export const SMALL_PHONE_QUERY = "(max-width: 340px), (max-width: 500px) and (max-device-height: 700px), (max-width: 500px) and (max-height: 600px) and (pointer: fine)";
+let smallQuery: MediaQuery | undefined;
+/** Reactive: true on a small phone. */
+export function isSmallPhone(): boolean {
+  if (!isPhone()) return false;
+  smallQuery ??= new MediaQuery(SMALL_PHONE_QUERY);
+  return smallQuery.current;
+}
+
 /** Phone landscape: a short, wide screen (CSS: PHONE_SHORT_MAX_HEIGHT in orientation: landscape blocks). */
 export const PHONE_LANDSCAPE_MAX_HEIGHT = PHONE_SHORT_MAX_HEIGHT;
 export const PHONE_LANDSCAPE_QUERY = `(orientation: landscape) and (max-height: ${PHONE_LANDSCAPE_MAX_HEIGHT}px)`;

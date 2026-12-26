@@ -23,6 +23,13 @@
     onchange(next.id);
     queueMicrotask(() => list?.querySelector<HTMLElement>(`[data-tab-id="${CSS.escape(next.id)}"]`)?.focus());
   }
+  // A strip that scrolls sideways shows its selected tab whole.
+  $effect(() => {
+    const strip = list, tab = [...strip?.children ?? []].find(child => child instanceof HTMLElement && child.dataset.tabId === value);
+    if (!strip || !tab || strip.scrollWidth <= strip.clientWidth) return;
+    const outer = strip.getBoundingClientRect(), inner = tab.getBoundingClientRect();
+    if (inner.left < outer.left || inner.right > outer.right) strip.scrollLeft += inner.left - outer.left - (outer.width - inner.width) / 2;
+  });
   const focusable = $derived(items.some(item => item.id === value && !item.disabled) ? value : enabled[0]?.id);
 </script>
 

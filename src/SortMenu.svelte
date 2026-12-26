@@ -7,7 +7,9 @@
   import PhoneSheet from "./PhoneSheet.svelte";
   import { placePopover, popoverBottom } from "./lib/popover-place";
   import { sortDirectionLabels, sortGroupOf, SORT_GROUPS, type SortMenuOption } from "./lib/sort-menu";
-  let { options, field, dir, defaultField, defaultDir = "asc", onchange, label = "Sort" }: {
+  let { options, field, dir, defaultField, defaultDir = "asc", onchange, label = "Sort", showOrder = false }: {
+    /** Also write the current order beside the icon. */
+    showOrder?: boolean;
     options: SortMenuOption[]; field: string; dir: "asc" | "desc"; defaultField?: string; defaultDir?: "asc" | "desc";
     onchange: (field: string, dir: "asc" | "desc") => void; label?: string;
   } = $props();
@@ -99,8 +101,9 @@
 {/snippet}
 
 <span class="sort-menu">
-  <button type="button" class="icon-button sort-menu-button" class:active={changed} aria-label={summary} title={summary} aria-haspopup="dialog" aria-expanded={open} bind:this={trigger} onkeydown={triggerKey} onclick={() => open = !open}>
+  <button type="button" class="icon-button sort-menu-button" class:with-order={showOrder} class:active={changed} aria-label={summary} title={summary} aria-haspopup="dialog" aria-expanded={open} bind:this={trigger} onkeydown={triggerKey} onclick={() => open = !open}>
     <svg aria-hidden="true" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M8 19V5M4 9l4-4 4 4" class:quiet={!oneWay && dir === "desc"} /><path d="M16 5v14M12 15l4 4 4-4" class:quiet={!oneWay && dir === "asc"} /></svg>
+    {#if showOrder}<span class="sort-menu-order">{current?.label ?? field}{oneWay && changed && field === defaultField ? ", reversed" : ""}</span>{/if}
   </button>
   {#if !phone}
     <div class="sm-popover" class:floating bind:this={menu} popover={canPopover ? "manual" : undefined} role="dialog" aria-label={label} hidden={!open}
@@ -112,6 +115,8 @@
 <style>
   .sort-menu { position: relative; flex: none; display: inline-flex; }
   .sort-menu-button { position: relative; --btn-height: 44px; height: 44px; }
+  .sort-menu-button.with-order { display: inline-flex; align-items: center; width: auto; gap: 6px; padding-inline: 10px; }
+  .sort-menu-order { white-space: nowrap; font-size: .8rem; }
   .sort-menu-button.active { color: var(--accent); border-color: var(--accent); }
   .sort-menu-button .quiet { opacity: .3; } /* the other direction: the strong arrow is the one in use */
   .sm-popover[hidden] { display: none; }

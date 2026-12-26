@@ -29,7 +29,8 @@ describe("phone track rows are a single play target", () => {
     await tick();
     expect(target.querySelector(".artist-link, .album-link")).toBeNull();
     expect(target.textContent).toContain("The Velvet Underground");
-    expect(target.textContent).toContain("VU");
+    // The second line is artist and length; the album is in the row's menu.
+    expect(target.querySelector("li .track-subtitle")?.textContent?.replace(/\s+/g, " ").trim()).toBe("The Velvet Underground · 3:20");
     expect(onArtist).not.toHaveBeenCalled();
     expect(onAlbum).not.toHaveBeenCalled();
   });
