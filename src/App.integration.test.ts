@@ -14659,6 +14659,23 @@ it("shows newly resolved artwork in the open fullscreen player", async () => {
   expect(fullscreen.querySelector(".hero-art img")?.getAttribute("src")).toBe("https://i.ytimg.com/vi/0123456789A/maxresdefault.jpg");
 });
 
+it("opens the Liked Songs playlist page for the navigation tool, an address and the way back", async () => {
+  playlistPreferences = { ...playlistPreferences, favoritesPlaylistId: "favorite-collection-42" };
+  mutableFavoritesCollection = { id: "favorite-collection-42", name: "Liked Songs", trackCount: 1 };
+  const instance = mount(App, { target: document.body }); unmountApp = () => { void unmount(instance); }; await settle(); await settle();
+  const navigate = async (requestId: string, target: unknown) => { eventHandlers.get("automation-ui-navigation")!({ event: "automation-ui-navigation", id: 1, payload: { requestId, target } }); await settle(); await settle(); };
+  const liked = () => { expect(document.querySelector("#main-content")!.getAttribute("data-view")).toBe("collections"); expect(document.querySelector('[aria-label="More playlist actions for Liked Songs"]')).not.toBeNull(); };
+  const completed = (requestId: string) => mocks.call.mock.calls.find(([command, args]) => command === "automation_ui_navigation_complete" && (args as { requestId: string }).requestId === requestId)?.[1];
+  await navigate("liked", { kind: "view", view: "favorites" });
+  liked();
+  expect(completed("liked")).toMatchObject({ destination: "favorites", status: "complete" });
+  await navigate("library", { kind: "view", view: "library" });
+  expect(document.querySelector("#main-content")!.getAttribute("data-view")).toBe("library");
+  await navigate("back", { kind: "history", historyDirection: "back" });
+  liked();
+  expect(completed("back")).toMatchObject({ status: "complete" });
+});
+
 it("closes Now Playing when nothing is left to play, so the page is in reach again", async () => {
   nativePlaybackSnapshot = makeNativeSnapshot({ status: "playing", track: savedTrack, trackId: savedTrack.id, queue: [savedTrack], currentIndex: 0 });
   const instance = mount(App, { target: document.body }); unmountApp = () => { void unmount(instance); }; await settle();
