@@ -65,6 +65,8 @@
   let loadingMore = $state(false);
   let rootBusy = $state(false);
   let error = $state("");
+  // Loading the folder list failed. Kept apart from a failed add, whose form must stay for a corrected path.
+  let loadError = $state("");
   let query = $state("");
   let rootNameQuery = $state("");
   let subfolderNameQuery = $state("");
@@ -201,7 +203,7 @@
   async function loadRoots(preferredId = selectedRootId, preferredPath = selectedRelativePath) {
     const revision = ++rootsRequestRevision;
     loadingRoots = true;
-    error = "";
+    error = loadError = "";
     try {
       const next = await call<DirectoryBrowserRoot[]>("list_directory_browser_roots");
       if (destroyed || revision !== rootsRequestRevision) return;
@@ -217,7 +219,7 @@
         if (hadLocation) onLocationChange(null, { reason: "registry", previousSnapshot });
       }
     } catch (cause) {
-      if (!destroyed && revision === rootsRequestRevision) error = String(cause);
+      if (!destroyed && revision === rootsRequestRevision) loadError = String(cause);
     } finally {
       if (!destroyed && revision === rootsRequestRevision) loadingRoots = false;
     }
@@ -226,6 +228,7 @@
   async function registerRoot(path: string) {
     const root = await call<DirectoryBrowserRoot>("add_directory_browser_root", { path });
     if (destroyed) return;
+    loadError = "";
     roots = [...roots.filter(item => item.id !== root.id), root];
     onRootsChanged();
     await selectLocation({rootId:root.id,relativePath:""}, true, "user");
@@ -634,7 +637,7 @@
   </div>{/if}
   {#if indexStatus?.state === "indexing" && indexStatus.total > 0}<p class="directory-scan-note directory-index-status" role="status">Indexing {indexStatus.done} of {indexStatus.total}…</p>{:else if indexStatus && indexStatus.state !== "indexing" && indexStatus.failed > 0}<p class="directory-scan-note directory-index-status" role="status">{indexStatus.failed} {indexStatus.failed === 1 ? "file" : "files"} in this folder could not be read.</p>{/if}
 
-  {#if error}<PageError message={error} onRetry={() => void loadRoots()} />{/if}
+  {#if error || loadError}<PageError message={error || loadError} onRetry={() => void loadRoots()} />{/if}
   {#if scan?.state === "running"}<div class="directory-scan-status" role="status"><span>{formatScanProgress(scan)}</span><button type="button" onclick={() => void cancelScan()}>Cancel scan</button></div>{/if}
   {#if scanError}<p class="directory-scan-note" role={scan?.state === "failed" ? "alert" : "status"}>{scanError}</p>{/if}
 
@@ -659,7 +662,7 @@
       {/if}
     {:else if !error}<p class="directory-empty">Choose a folder to browse.</p>{/if}
   {:else if loadingRoots}<p class="directory-loading" role="status">Loading folders…</p>
-  {:else if !error}<div class="directory-empty-state"><p>No folders registered yet.</p>
+  {:else if !loadError}<div class="directory-empty-state"><p>No folders registered yet.</p>
     {#if canPickFolder}
       <button type="button" disabled={rootBusy} onclick={() => void chooseRoot()}>Add a folder to browse</button>
     {/if}

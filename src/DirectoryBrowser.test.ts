@@ -733,3 +733,35 @@ describe("DirectoryBrowser", () => {
     });
   });
 });
+
+describe("DirectoryBrowser first folder", () => {
+  let cleanupTransport = () => {};
+  it("keeps the path form after a rejected folder, so a corrected path can be sent", async () => {
+    const call = vi.fn(async (command: string, args?: Record<string, unknown>) => {
+      if (command === "list_directory_browser_roots") return [];
+      if (command === "add_directory_browser_root") {
+        if (args?.path === "/wrong") throw new Error("That folder does not exist.");
+        return { id: "r1", name: "Music", path: "/music" };
+      }
+      return null;
+    });
+    const previous = transport();
+    setTransport(new HttpTransport());
+    cleanupTransport = () => setTransport(previous);
+    const { target } = render(call);
+    await settle();
+    const send = async (path: string) => {
+      const input = target.querySelector<HTMLInputElement>(".directory-empty-state form input")!;
+      input.value = path; input.dispatchEvent(new Event("input", { bubbles: true }));
+      target.querySelector(".directory-empty-state form")!.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
+      await settle();
+    };
+    await send("/wrong");
+    expect(target.textContent).toContain("That folder does not exist.");
+    expect(target.querySelector(".directory-empty-state form")).not.toBeNull();
+    await send("/music");
+    expect(call).toHaveBeenCalledWith("add_directory_browser_root", { path: "/music" });
+    expect(call.mock.calls.filter(([command]) => command === "list_directory_browser_roots")).toHaveLength(1);
+    cleanupTransport();
+  });
+});
