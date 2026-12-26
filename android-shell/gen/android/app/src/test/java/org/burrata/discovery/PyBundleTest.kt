@@ -115,4 +115,29 @@ class PyBundleTest {
     PyBundle.install(files, "2", open = source(whole))
     assertEquals("three", files.module("c.py").readText())
   }
+
+  @Test fun installingDoesNotBlockTheCallerAndTellsTheOutcome() {
+    val files = temp.root
+    val status = File(files, PyBundle.STATUS)
+    status.writeText("ready") // left by the last start
+    val gate = java.util.concurrent.CountDownLatch(1)
+    val bytes = zip("lib/a.py" to "one")
+    val worker = PyBundle.installInBackground(files, { "1" }, { gate.await(); ByteArrayInputStream(bytes) })
+    // The caller is back while the archive is still unread, and the old outcome is gone.
+    assertFalse(status.exists())
+    assertFalse(File(files, "py").exists())
+    gate.countDown()
+    worker.join(10_000)
+    assertEquals("ready", status.readText())
+
+    var failures = 0
+    PyBundle.installInBackground(files, { "2" }, { throw IOException("disk full") }, { failures++ }).join(10_000)
+    assertEquals("failed", status.readText())
+    assertEquals(1, failures)
+    assertFalse(File(files, "py.staging").exists())
+    // The next start tries again.
+    PyBundle.installInBackground(files, { "2" }, source(bytes)).join(10_000)
+    assertEquals("ready", status.readText())
+    assertEquals("2", File(files, "py.version").readText())
+  }
 }

@@ -17,6 +17,36 @@ object PyBundle {
     null
   }
 
+  /** Where the outcome of this start's install is told; the Rust side waits for it (`android_ytdlp`). */
+  const val STATUS = "py.status"
+
+  /**
+   * [install] on one background thread. The old outcome is removed before this returns, so nothing
+   * started afterwards can take it for this start's; then [STATUS] says "ready" or "failed".
+   */
+  fun installInBackground(files: File, version: () -> String, open: () -> InputStream, onError: (Exception) -> Unit = {}): Thread {
+    val status = File(files, STATUS)
+    status.delete()
+    return kotlin.concurrent.thread(name = "py-install") {
+      val outcome = try {
+        install(files, version(), open = open)
+        "ready"
+      } catch (e: Exception) {
+        onError(e)
+        // Free the space again: the disk may be why it failed.
+        File(files, "py.staging").deleteRecursively()
+        "failed"
+      }
+      val next = File(files, "$STATUS.tmp")
+      try {
+        next.writeText(outcome)
+        next.renameTo(status)
+      } catch (e: java.io.IOException) {
+        onError(e)
+      }
+    }
+  }
+
   /** Makes `files/py` hold bundle `version`. On failure the previous helper stays and the next start retries. */
   fun install(files: File, version: String, rename: (File, File) -> Boolean = File::renameTo, open: () -> InputStream) {
     val dest = File(files, "py")
