@@ -200,12 +200,7 @@ pub struct OwnerMinter(pub Arc<crate::tokens::TokenStore>);
 
 impl burrata_service::device_sync::TokenMinter for OwnerMinter {
     fn revoke(&self, token_id: &str) -> Result<(), String> {
-        match self.0.revoke(token_id) {
-            Ok(_) => Ok(()),
-            // Already gone is as good as revoked.
-            Err(e) if e.starts_with("no token") => Ok(()),
-            Err(e) => Err(e),
-        }
+        self.0.revoke_id(token_id)
     }
 
     fn mint_owner(&self, name: &str) -> Result<(String, String), String> {
@@ -380,5 +375,43 @@ mod tests {
         assert_eq!(peers.list().len(), 2);
         let left: Vec<_> = std::fs::read_dir(dir.path()).unwrap().collect();
         assert!(left.len() <= 2, "no temporary files stay behind");
+    }
+
+    /// A revocation whose write failed is not done until the file says so,
+    /// and it never reaches a device by its name.
+    #[cfg(unix)]
+    #[test]
+    fn a_revoke_succeeds_only_once_the_token_is_off_the_disk() {
+        use crate::tokens::{Tier, TokenStore};
+        use burrata_service::device_sync::TokenMinter;
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let mode = |mode| {
+            std::fs::set_permissions(dir.path(), std::fs::Permissions::from_mode(mode)).unwrap()
+        };
+        let store = Arc::new(TokenStore::open(dir.path()).unwrap());
+        let (info, token) = store.create("phone", Tier::Manage).unwrap();
+        let (_, namesake) = store.create(&info.id, Tier::Read).unwrap();
+        let minter = OwnerMinter(store);
+        mode(0o500);
+        // Root ignores the mode; there is nothing to observe then.
+        if std::fs::write(dir.path().join("probe"), b"").is_ok() {
+            mode(0o700);
+            return;
+        }
+        for _ in 0..3 {
+            assert!(minter.revoke(&info.id).is_err());
+        }
+        drop(minter);
+        // Stopped before any write worked: the old file still knows the token.
+        let store = Arc::new(TokenStore::open(dir.path()).unwrap());
+        assert!(store.authenticate(&token).is_some());
+        mode(0o700);
+        let minter = OwnerMinter(store);
+        minter.revoke(&info.id).unwrap();
+        minter.revoke(&info.id).unwrap();
+        let reopened = TokenStore::open(dir.path()).unwrap();
+        assert!(reopened.authenticate(&token).is_none());
+        assert!(reopened.authenticate(&namesake).is_some());
     }
 }
