@@ -43,6 +43,7 @@ const waitFor: typeof vi.waitFor = (callback, options) =>
 // 5 s default (measured 4-6.4 s) although they take far less on an idle machine.
 vi.setConfig({ testTimeout: 20_000 });
 
+import { answerConfirm, confirmState } from "./lib/confirm.svelte";
 import App from "./App.svelte";
 import { chooseSort, direction, moreAction, setDirection, sortRow } from "./test-list-controls";
 import { HttpTransport } from "./lib/http-transport";
@@ -1379,6 +1380,8 @@ beforeEach(() => {
 });
 
 afterEach(async () => {
+  // A question a test left open would stay on top of the next test's page.
+  while (confirmState.current) answerConfirm(false);
   unmountApp?.();
   unmountApp = undefined;
   const pendingUnmounts = pendingSvelteUnmounts.splice(0);
