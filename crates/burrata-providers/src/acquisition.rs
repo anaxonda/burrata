@@ -9536,7 +9536,7 @@ impl AcquisitionManager {
         }
         let mut resumed = 0;
         for job in self.inner.store.list_jobs()? {
-            if resumable_soulseek_job(&job) {
+            if resumable_soulseek_job(&job) && self.request_wants_job(&job)? {
                 match self.retry(&job.id, settings.clone()).await {
                     Ok(_) => resumed += 1,
                     Err(error) => eprintln!("Soulseek job {} recovery failed: {error}", job.id),
@@ -12299,6 +12299,7 @@ impl AcquisitionManager {
         let library_write = self.inner.store.try_library_write()?;
         let mut job = self.inner.store.get_job(job_id)?;
         let prior = job.clone();
+        self.detach_from_ended_request(&mut job)?;
         if !crate::verification_staging::legacy_inventory(
             Path::new(&settings.music_directory),
             job_id,
