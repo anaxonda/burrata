@@ -1,5 +1,6 @@
 import type { ArtistProfile, ArtistProvider, ArtistRef, ArtistSearchPage } from "./artist-types";
 import type { Track } from "./types";
+import { artistIsOnlyChannel } from "./channel-artist";
 import type { RecordingInformationResult } from "./recording-information";
 import { normalizeRecordingIsrc } from "./recording-information";
 
@@ -212,6 +213,8 @@ export function createTrackArtistInformationLoader(options: TrackArtistInformati
 
   return {
     async load(track) {
+      // An uploader is not an artist: a same-named one would be a stranger.
+      if (artistIsOnlyChannel(track)) return null;
       const lookupTrack = artistLookupTrack(track);
       if (!lookupTrack) return null;
       track = lookupTrack;

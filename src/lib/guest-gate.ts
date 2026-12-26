@@ -18,7 +18,7 @@ export const GUEST_TOOL_LISTS = {
   CATALOG_MORE_TOOLS: [
     "catalog_artist_crosswalk", "resolve_classical_work_composer", "catalog_search_identity_links", "catalog_search_release_links",
     "resolve_bandcamp_artist_alias", "browse_youtube_channel_videos", "get_station_details",
-    "search_radio_stations", "resolve_youtube_display_artist",
+    "search_radio_stations", "resolve_youtube_display_artist", "load_youtube_video_description",
     "get_song_radio", "search_albums", "search_artists",
     "search_tracks", "youtube_upload_dates",
   ],

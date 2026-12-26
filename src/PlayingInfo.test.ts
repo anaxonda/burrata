@@ -10,6 +10,8 @@ import PlayingInfo from "./PlayingInfo.svelte";
 import PlayingInfoArtworkTestHost from "./PlayingInfoArtworkTestHost.svelte";
 import type { Track } from "./lib/types";
 import { webDevice } from "./lib/web-device.svelte";
+// @ts-expect-error Exercise parent prop updates with Svelte's reactive proxy.
+import { proxy } from "../node_modules/svelte/src/internal/client/proxy.js";
 
 const radioTrack: Track = {
   id: "radio:station-1", provider: "internet-radio", providerId: "station-1", title: "Custom Jazz",
@@ -39,6 +41,28 @@ it.each([
   await settle();
   expect(target.querySelector("h2")?.textContent).toBe(title);
   expect(target.querySelector(".track-version")?.textContent).toBe(expected);
+});
+
+it("has no artist section for a video whose artist is only its uploader", async () => {
+  const video: Track = { ...radioTrack, id: "youtube:abcdefghijk", provider: "youtube", providerId: "abcdefghijk", title: "Winter Song", artist: "uploader1969" };
+  const loadArtist = vi.fn(async () => null);
+  const uploaded = render({ ...video, provenance: { artistSource: "uploader", channelName: "uploader1969" } }, { loadArtist });
+  await settle();
+  expect(uploaded.textContent).not.toContain("About the artist");
+  expect(loadArtist).not.toHaveBeenCalled();
+  destroy!();
+  const topic = render({ ...video, artist: "Some Singer", provenance: { channelName: "Some Singer - Topic" } }, { loadArtist });
+  await settle();
+  expect(topic.textContent).toContain("About the artist");
+});
+
+it("shows why a source page did not open without the error class", async () => {
+  callMock.mockRejectedValue(new Error("No browser is installed"));
+  const target = render({ ...radioTrack, provider: "traxsource", sourceUrl: "https://www.traxsource.com/track/15124845/song", provenance: {} });
+  await settle();
+  const link = [...target.querySelectorAll<HTMLElement>("dd a, dd button")].find(node => /traxsource/i.test(node.textContent ?? ""))!;
+  link.click(); await settle();
+  expect(target.textContent).toContain("source: No browser is installed");
 });
 
 describe("PlayingInfo metadata source", () => {
@@ -779,17 +803,81 @@ it("shows the selected music video runtime", async () => {
 describe("PlayingInfo video description", () => {
   const video: Track = { id: "yt-1", provider: "youtube", providerId: "FixtureA_01", title: "Video song", artist: "Artist", sourceUrl: "", favorite: false, provenance: { youtubeDescription: "Credits\nhttps://example.test/credits" } };
 
-  it("shows the video description in Track info only when one exists", async () => {
+  it("shows a description the song already carries without asking for it", async () => {
     const target = render(video);
     await settle();
     const section = target.querySelector<HTMLElement>(".video-description-info");
     expect(section?.querySelector("summary")?.textContent).toBe("Video description");
     expect(section?.querySelector("p")?.textContent).toBe("Credits\nhttps://example.test/credits");
     expect(section?.querySelector("a")?.href).toBe("https://example.test/credits");
-    destroy?.(); document.body.innerHTML = "";
-    const without = render({ ...video, provenance: {} });
+    await open(target);
+    expect(callMock).not.toHaveBeenCalled();
+  });
+
+  async function open(target: HTMLElement) {
+    const fold = target.querySelector<HTMLDetailsElement>(".video-description-info")!;
+    fold.open = true; fold.dispatchEvent(new Event("toggle")); await settle();
+    return fold;
+  }
+  const descriptionCalls = () => callMock.mock.calls.filter(([command]) => command === "load_youtube_video_description");
+  const asGuest = (searchOnline: boolean) => {
+    webDevice.active = { player: {} as never, http: {} as never, guest: true };
+    webDevice.me = { kind: "guest", permissions: { library: { mode: "none" }, searchOnline } as never };
+  };
+  afterEach(() => { webDevice.me = null; webDevice.active = null; });
+
+  it.each([["host", "FixtureHost"], ["guest", "FixtureGues"]])("is not requested until opened, then once per video (%s)", async (who, providerId) => {
+    if (who === "guest") asGuest(true);
+    callMock.mockResolvedValue({ kind: "available", text: "Recorded in one take" });
+    let target = render({ ...video, providerId, provenance: {} });
     await settle();
-    expect(without.querySelector(".video-description-info")).toBeNull();
+    const fold = target.querySelector<HTMLDetailsElement>(".video-description-info")!;
+    expect(fold.open).toBe(false);
+    expect(descriptionCalls()).toHaveLength(0);
+    await open(target);
+    expect(descriptionCalls()).toEqual([["load_youtube_video_description", { videoId: providerId, requestId: expect.any(String) }]]);
+    expect(fold.textContent).toContain("Recorded in one take");
+    destroy?.(); document.body.innerHTML = "";
+    target = render({ ...video, providerId, provenance: {} });
+    expect((await open(target)).textContent).toContain("Recorded in one take");
+    expect(descriptionCalls()).toHaveLength(1);
+  });
+
+  it("says when it is loading, missing or failed, and tries again", async () => {
+    let answer!: (value: unknown) => void;
+    callMock.mockImplementationOnce(() => new Promise(resolve => { answer = resolve; }));
+    const fold = await open(render({ ...video, providerId: "FixtureFail", provenance: {} }));
+    expect(fold.textContent).toContain("Loading the description…");
+    callMock.mockRejectedValueOnce(new Error("yt-dlp exited with 1"));
+    answer({ kind: "timeout" }); await settle();
+    expect(fold.textContent).toContain("The description could not be loaded.");
+    fold.querySelector("button")!.click(); await settle();
+    expect(fold.textContent).not.toContain("yt-dlp");
+    callMock.mockResolvedValueOnce({ kind: "missing" });
+    fold.querySelector("button")!.click(); await settle();
+    expect(fold.textContent).toContain("This video has no description.");
+    expect(descriptionCalls()).toHaveLength(3);
+  });
+
+  it("cancels the read when the song changes and leaves the next one closed", async () => {
+    callMock.mockImplementation(() => new Promise(() => {}));
+    const props = proxy({ track: { ...video, providerId: "FixtureOne1", provenance: {} }, onClose: vi.fn(), onArtist: vi.fn(), onDownload: vi.fn(), onPlaylist: vi.fn() });
+    const target = document.createElement("div"); document.body.append(target);
+    const instance = mount(PlayingInfo, { target, props } as never);
+    destroy = () => unmount(instance);
+    await settle(); await open(target);
+    const { requestId } = descriptionCalls()[0]![1] as { requestId: string };
+    props.track = { ...video, providerId: "FixtureTwo2", provenance: {} }; await settle();
+    expect(callMock).toHaveBeenCalledWith("cancel_remote_read", { requestId });
+    expect(target.querySelector<HTMLDetailsElement>(".video-description-info")!.open).toBe(false);
+    expect(descriptionCalls()).toHaveLength(1);
+  });
+
+  it("is not offered to a guest who may not search online, nor for an invalid id", async () => {
+    asGuest(false);
+    expect(render({ ...video, providerId: "FixtureShut", provenance: {} }).querySelector(".video-description-info")).toBeNull();
+    destroy?.(); webDevice.active = null; webDevice.me = null;
+    expect(render({ ...video, providerId: "short", provenance: {} }).querySelector(".video-description-info")).toBeNull();
   });
 });
 

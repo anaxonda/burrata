@@ -22,6 +22,14 @@ function profile(artist: ArtistRef): ArtistProfile {
 }
 
 describe("track artist information loader", () => {
+  it("never looks up a same-named stranger for an uploader", async () => {
+    const searchArtists = vi.fn(async () => page([result(faithMb)]));
+    const loader = createTrackArtistInformationLoader({ searchArtists, getArtistProfile: async artist => profile(artist) });
+    expect(await loader.load(track({ artistSource: "uploader", channelName: "Faith Evans" }))).toBeNull();
+    expect(searchArtists).not.toHaveBeenCalled();
+    expect(await loader.load(track({ channelName: "Faith Evans - Topic" }))).not.toBeNull();
+  });
+
   it.each(isrcNormalization)("validates radio recognition evidence before artist lookup ($input)", async ({ input, expected }) => {
     const lookupRecordingArtist = vi.fn(async (_track: Track) => faithMb);
     const loader = createTrackArtistInformationLoader({
