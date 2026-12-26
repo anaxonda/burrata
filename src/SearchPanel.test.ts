@@ -3528,3 +3528,33 @@ it("pages merged results through one sentinel and waits for each provider before
     expect(new Set(pages)).toEqual(new Set(ids));
   } finally { vi.unstubAllGlobals(); }
 });
+
+/** Two pages of tracks and one album under "All", then "See all" of the tracks. */
+async function seeAllTracks(props: Record<string, unknown> = {}, before: (target: HTMLElement) => Promise<void> | void = () => {}) {
+  const row = (id: string) => ({ id, kind: "track", sourceId: "bandcamp", title: `Song ${id}`, url: "",
+    track: { id, provider: "bandcamp", providerId: id, sourceUrl: "", artist: "Artist", title: `Song ${id}`, favorite: false } });
+  const album = { id: "album", kind: "release", sourceId: "bandcamp", title: "Album", url: "https://example.org/album" };
+  const first = ["1", "2", "3", "4", "5", "6"].map(row);
+  const searchSource = vi.fn(async ({ query, cursor }: { query: string; cursor?: string | null }) => query !== "first words"
+    ? { sourceId: "bandcamp", complete: true, results: [row("of another search")] }
+    : cursor ? { sourceId: "bandcamp", complete: true, results: [row("only on page two")] }
+    : { sourceId: "bandcamp", complete: false, nextCursor: "two", results: [...first, album] });
+  const target = render({ query: "first words", initialSources: ["bandcamp"],
+    availableSources: [{ id: "bandcamp", name: "Bandcamp", kinds: ["track", "release"] }], searchSource, ...props });
+  await settle();
+  if (!searchSource.mock.calls.length) target.querySelector<HTMLFormElement>(".search-form")!.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
+  await settle(); await settle();
+  await before(target);
+  const calls = searchSource.mock.calls.length;
+  target.querySelector<HTMLButtonElement>('.see-all-results[aria-label$="tracks"]')!.click();
+  await settle(); await settle();
+  expect(searchSource.mock.calls.length).toBeGreaterThan(calls);
+  return { target, requests: searchSource.mock.calls.slice(calls).map(([request]) => request) };
+}
+const loadMore = async (target: HTMLElement) => { target.querySelector<HTMLButtonElement>(".catalog-coverage li button")!.click(); await settle(); };
+
+it("keeps the rows that were already loaded when See all reads the first page again", async () => {
+  const { target } = await seeAllTracks({ onQueueTracks: vi.fn() }, loadMore);
+  expect(target.querySelector(".source-results")?.textContent).toContain("Song only on page two");
+  expect(target.querySelectorAll(".source-results .compact-track")).toHaveLength(7);
+});

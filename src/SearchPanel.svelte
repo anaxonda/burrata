@@ -939,7 +939,7 @@
     if (statuses[sourceId] === "Searching Soulseek…") statuses = { ...statuses, [sourceId]: "Cancelled" };
     await call("cancel_slskd_search", { searchId: id }).catch(() => {});
   }
-  async function runSearch(appendSource?: string, collection = false, collectionRun = collectionRequest, automationRequestId: string | null = null, collectionBudget?: { used: number }) {
+  async function runSearch(appendSource?: string, collection = false, collectionRun = collectionRequest, automationRequestId: string | null = null, collectionBudget?: { used: number }, expand = false) {
     if (!appendSource) cancelSearchTrackSelection();
     if (activeAutomationSearchId && activeAutomationSearchId !== automationRequestId) cancelAutomationSearch();
     const term = (appendSource ? submitted : text).trim();
@@ -1040,7 +1040,8 @@
               warnings: [...(page.warnings ?? []), "The source repeated a page cursor. Loaded results are incomplete; start a new search to retry."] };
           }
         }
-        let append = Boolean(appendSource);
+        // Rows kept by "See all" stay, unless a date filter now decides what the source returns.
+        let append = Boolean(appendSource) || expand && !(uploadApplicable && sourceId === "youtube" && uploadedRequestValue(uploadedFilter));
         const pollUntil = Date.now() + SOULSEEK_DEADLINE_MS;
         while (true) {
           incompleteSources = { ...incompleteSources, [sourceId]: page.complete === false };
@@ -1631,15 +1632,15 @@
   function openType(type: ResultType) {
     const known = Object.fromEntries(Object.entries(rowsBySource).map(([id, rows]) => [id, rows.filter(row => resultType(row) === type)]));
     const places = rowPlaces;
-    chooseKind(type);
+    chooseKind(type, true);
     rowsBySource = known; rowPlaces = places; holdPlaces = true;
     if (searchElement) setScrollTop(searchElement, 0);
     void tick().then(() => searchElement?.querySelector<HTMLElement>(`.filters [data-tab-id="${type}"]`)?.focus({ preventScroll: true }));
   }
-  function chooseKind(next: SearchKind) {
+  function chooseKind(next: SearchKind, expand = false) {
     if (kind !== next) cancelSearchTrackSelection();
     kind = next;
-    if (submitted) void runSearch();
+    if (submitted) void runSearch(undefined, false, undefined, null, undefined, expand);
   }
   function isSearchTrackSelected(row: SearchRow) {
     if (selectedTrackRows.includes(row)) return true;
