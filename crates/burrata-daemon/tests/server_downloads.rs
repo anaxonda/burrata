@@ -2001,37 +2001,14 @@ async fn operations_survive_a_daemon_restart_and_can_be_retried() {
     assert_eq!(finished["tracks"].as_array().unwrap().len(), 2);
     assert_eq!(finished["counts"]["completed"], 2);
 
-    // The interrupted download shows as not finished and retries to completion.
-    // Shutdown stopped the old worker, so the track is already settled.
-    let interrupted = h
-        .read_only("get_download_operation", json!({"operationId": held_id}))
-        .await
-        .unwrap();
-    assert!(
-        ["failed", "partial"].contains(&interrupted["state"].as_str().unwrap()),
-        "{interrupted}"
-    );
-    // The job underneath is resumable, and the status says so.
-    assert_eq!(
-        interrupted["tracks"][0]["interrupted"], true,
-        "{interrupted}"
-    );
-    assert_eq!(interrupted["counts"]["interrupted"], 1, "{interrupted}");
-    // The track says why, and is not left looking queued.
-    assert_eq!(interrupted["tracks"][0]["state"], "failed", "{interrupted}");
-    assert!(
-        !interrupted["tracks"][0]["reason"]
-            .as_str()
-            .unwrap_or("")
-            .is_empty(),
-        "{interrupted}"
-    );
+    // The interrupted Soulseek transfer is taken up again without a retry, and its operation
+    // follows it to the end.
+    let resumed = h.wait_operation(&held_id, &["downloading"]).await;
+    assert_eq!(resumed["tracks"][0]["interrupted"], false, "{resumed}");
     h.slskd.mode.store(OK, Ordering::SeqCst);
-    h.full("retry_download_operation", json!({"operationId": held_id}))
-        .await
-        .unwrap();
-    let retried = h.wait_operation(&held_id, &["completed"]).await;
-    assert_eq!(retried["counts"]["completed"], 1);
+    let finished = h.wait_operation(&held_id, &["completed"]).await;
+    assert_eq!(finished["counts"]["completed"], 1);
+    assert_eq!(finished["tracks"][0]["state"], "completed", "{finished}");
     assert_eq!(h.music_files(), 3);
 
     // The same operation id is still recognised as the same request.
@@ -2043,6 +2020,83 @@ async fn operations_survive_a_daemon_restart_and_can_be_retried() {
         .await
         .unwrap();
     assert_eq!(again["reused"], true);
+    h.finish().await;
+}
+
+/// "Wait for Soulseek" on a server: a due request is searched for and downloaded, also one
+/// that was being checked when the daemon stopped.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_waiting_soulseek_request_is_checked_and_downloaded() {
+    use burrata_providers::acquisition::DownloadWatchRequest;
+    let h = Harness::start().await;
+    let track = h.save_track(1, "Track One");
+    let mut settings = h.store().settings().unwrap();
+    settings.soulseek_wait_for_source = true;
+    h.store().save_settings(&settings).unwrap();
+    let acquisition = h.daemon.service.ctx.acquisition.clone();
+    let request = DownloadWatchRequest {
+        track,
+        output_profile: "source".into(),
+        playlist_context: None,
+        requires_lossless: false,
+    };
+    let watch = acquisition
+        .queue_download_watch(request, &settings)
+        .await
+        .unwrap();
+    // Stop while it is due and half checked, as a crash leaves it.
+    h.daemon.service.ctx.shutdown_workers().await;
+    let key = "soulseekDownloadWatches.v1";
+    let mut saved = h.store().get_json_preference(key).unwrap().unwrap();
+    saved[0]["state"] = json!("checking");
+    saved[0]["nextCheck"] = json!(0);
+    h.store().set_json_preference(key, &saved).unwrap();
+    drop(acquisition);
+
+    let h = h.restart().await;
+    let until = tokio::time::Instant::now() + Duration::from_secs(60);
+    let job = loop {
+        let watches = h.daemon.service.ctx.acquisition.list_download_watches();
+        let current = watches.unwrap().into_iter().find(|w| w.id == watch.id);
+        if let Some(job) = current.and_then(|w| w.job_id) {
+            break job;
+        }
+        assert!(tokio::time::Instant::now() < until, "never checked");
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    };
+    h.wait_job(&job, "completed").await;
+    assert_eq!(h.slskd.enqueued.load(Ordering::SeqCst), 1);
+    assert_eq!(h.music_files(), 1);
+    h.finish().await;
+}
+
+/// A download a guest started keeps away from the host's sign-ins, also when a restart takes it up.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_guests_download_is_marked_to_leave_the_hosts_accounts_alone() {
+    use burrata_store::storage::{GuestSearchScope, GUEST_CALLER};
+    let h = Harness::start().await;
+    let tracks = h.album();
+    let request = |track: &Track| burrata_service::Request {
+        name: "download_on_server".into(),
+        arguments: json!({"kind": "track", "trackId": track.id}),
+        principal: burrata_service::Principal::Full,
+        dry_run: false,
+        idempotency_key: None,
+    };
+    let service = &h.daemon.service;
+    let registry = burrata_service::catalog::registry();
+    let owner = registry.dispatch(service.as_ref(), &service.idempotency, request(&tracks[0]));
+    let owner = op_id(&owner.await.unwrap());
+    let guest = registry.dispatch(service.as_ref(), &service.idempotency, request(&tracks[1]));
+    let guest = GUEST_CALLER.scope(GuestSearchScope::default(), guest).await;
+    let guest = op_id(&guest.unwrap());
+    h.wait_operation(&guest, &["completed"]).await;
+    h.wait_operation(&owner, &["completed"]).await;
+    let h = h.restart().await;
+    for (id, _, saved) in h.store().list_download_operations().unwrap() {
+        let saved: Value = serde_json::from_str(&saved).unwrap();
+        assert_eq!(saved["withholdAccounts"], json!(id == guest), "{saved}");
+    }
     h.finish().await;
 }
 

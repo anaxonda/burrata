@@ -51,6 +51,7 @@ pub mod session_http;
 pub mod share_sync;
 pub mod shared;
 mod spec;
+pub mod startup_recovery;
 pub mod storage_export;
 pub mod support;
 pub mod tracks;
