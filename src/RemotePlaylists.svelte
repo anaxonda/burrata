@@ -9,6 +9,7 @@
   import { safeArtworkUrl } from "./lib/artwork-url";
   import { appendPageWithinLimit } from "./remote-playlist-paging";
   import TrackList from "./TrackList.svelte";
+  import { isPhone } from "./lib/phone.svelte";
   import type { RemoteYoutubeChannelVideosPage, Track } from "./lib/types";
   type Provider = "spotify" | "youtube";
   type RemotePlaylist = {
@@ -661,7 +662,7 @@
         {#if channelLoading}<p class="remote-loading" role="status">Loading channel videos…</p>{/if}
         {#if channelError}<p class="remote-error" role="alert">{channelError}</p>{/if}
         {#if channelNotice}<p class="remote-notice" role="status">{channelNotice}</p>{/if}
-        {#if channelTracks.length}<TrackList presentation="playlist" tracks={channelTracks} showUpcomingAvailability selectionContext={`youtube-channel:${channelPage?.channelId || profileUrl}`} listLabel={`${channelPage?.title || "YouTube channel"} videos`} meta={(track) => {
+        {#if channelTracks.length}<TrackList presentation="playlist" tracks={channelTracks} showUpcomingAvailability selectionContext={`youtube-channel:${channelPage?.channelId || profileUrl}`} listLabel={`${channelPage?.title || "YouTube channel"} videos`} meta={isPhone() ? undefined : (track) => {
           const provenance = track.provenance && typeof track.provenance === "object" ? track.provenance as Record<string, unknown> : {};
           const uploader = typeof provenance.uploaderChannelTitle === "string" ? provenance.uploaderChannelTitle : "YouTube channel";
           return `Uploaded by ${uploader} · recording artist unverified`;
