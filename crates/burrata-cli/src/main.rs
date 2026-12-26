@@ -987,7 +987,7 @@ data commands (read-only):
           [--min-duration S] [--max-duration S]
   radio | radio search <q> [--country C] [--tag T] | radio info <id>
   servers [status|list [library|downloads|device]] | servers link <library|downloads|device> <link-or-number> | --tailnet <name> [--name N] [--fingerprint SHA256:..] | servers unlink <library|downloads> | servers unlink device <peer> | servers access <peer>   (device: sync with a server; this device only dials out)
-  sync status | sync pair <address> [code] [--fingerprint SHA256:..] | sync start <device> [--categories library,history,settings,connections] [--dry-run] | sync accept|decline [device] | sync confirm <device> [code] | sync approve <device-id-or-fingerprint> | sync allow-hub <hub> <provider>... | sync forget-removal <device> | sync now | sync stop <device> | sync remove <device> | sync restore <kind> <key> | sync use-connections <provider>...
+  sync status | sync pair <address> [code] [--fingerprint SHA256:..] | sync start <device> [--categories library,history,settings,connections] [--dry-run] | sync accept|decline [device] [--replace-identity] | sync confirm <device> [code] [--replace-identity] | sync approve <device-id-or-fingerprint> | sync allow-hub <hub> <provider>... | sync forget-removal <device> | sync now | sync stop <device> | sync remove <device> | sync restore <kind> <key> | sync use-connections <provider>...
   download --on-server [--source S] [--album|--playlist] ID...  use the desktop download link (S: best, slskd, youtube, bandcamp, soundcloud, monochrome)
   downloads [--on-server] [--status queued|downloading|completed|failed|cancelled|interrupted|missing] [--source P] [--artist A] [--album A] [--format EXT] [--since RFC3339] [--query TEXT] | downloads clean [--dry-run]   download jobs or linked operations; clean removes the records of failed, cancelled and missing downloads (files are kept)
   soulseek-share [off|library|chosen [TRACK_ID...]|add TRACK_ID...|remove TRACK_ID...] [--dry-run]   what is shared on Soulseek (hard links; default off)
@@ -3378,7 +3378,7 @@ fn parse_sync(rest: &[String]) -> Result<Action, String> {
             mutating("start_device_sync", args)
         }
         Some("accept") | Some("decline") => {
-            let o = parse_opts(tail, &["--categories"], &[])?;
+            let o = parse_opts(tail, &["--categories"], &["--replace-identity"])?;
             let mut extra = json!({});
             if let Some(peer) = o.pos.first() {
                 extra["peer"] = json!(peer);
@@ -3386,17 +3386,24 @@ fn parse_sync(rest: &[String]) -> Result<Action, String> {
             if let Some(list) = o.val("--categories") {
                 extra["categories"] = json!(list.split(',').map(str::trim).collect::<Vec<_>>());
             }
+            if o.flags.contains("--replace-identity") {
+                extra["replaceIdentity"] = json!(true);
+            }
             step(sub.unwrap_or("accept"), extra)
         }
         Some("confirm") => {
-            let o = parse_opts(tail, &[], &[])?;
+            let o = parse_opts(tail, &[], &["--replace-identity"])?;
             let Some(peer) = o.pos.first() else {
                 return Err(
                     "sync confirm needs a device name (the code is read from stdin)".into(),
                 );
             };
             let code = secret_arg(o.pos.get(1), "the confirmation code")?;
-            step("confirm", json!({"peer": peer, "code": code}))
+            let mut extra = json!({"peer": peer, "code": code});
+            if o.flags.contains("--replace-identity") {
+                extra["replaceIdentity"] = json!(true);
+            }
+            step("confirm", extra)
         }
         Some("pair") => {
             let o = parse_opts(tail, &["--fingerprint"], &[])?;

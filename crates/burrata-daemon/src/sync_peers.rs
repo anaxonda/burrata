@@ -12,6 +12,8 @@ use std::{
     sync::{Arc, Mutex},
 };
 
+const FILE: &str = "sync-peers.json";
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 struct Entry {
     id: String,
@@ -36,15 +38,30 @@ impl StoredPeerDirectory {
     }
 
     /// Read from disk each time, so a pairing made by another process shows up.
-    fn entries(&self) -> Vec<Entry> {
-        std::fs::read(self.data_dir.join("sync-peers.json"))
-            .ok()
-            .and_then(|b| serde_json::from_slice(&b).ok())
-            .unwrap_or_default()
+    /// Only a missing file means that nothing is paired.
+    fn entries(&self) -> Result<Vec<Entry>, String> {
+        match std::fs::read(self.data_dir.join(FILE)) {
+            Ok(bytes) => serde_json::from_slice(&bytes).map_err(|_| {
+                format!("The list of paired sync devices ({FILE} in Burrata's data folder) is damaged. It was left as it is. Restore that file from a backup, or move it away and pair your devices again.")
+            }),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(Vec::new()),
+            Err(error) => Err(format!(
+                "Cannot read the list of paired sync devices ({FILE}): {error}"
+            )),
+        }
+    }
+
+    fn save(&self, entries: &[Entry]) -> Result<(), String> {
+        let bytes = serde_json::to_vec(entries).map_err(|e| e.to_string())?;
+        crate::tokens::write_atomic(&self.data_dir.join(FILE), &bytes)
     }
 }
 
 impl PeerDirectory for StoredPeerDirectory {
+    fn check(&self) -> Result<(), String> {
+        self.entries().map(|_| ())
+    }
+
     fn add(
         &self,
         name: &str,
@@ -52,51 +69,50 @@ impl PeerDirectory for StoredPeerDirectory {
         fingerprint: Option<&str>,
         token: &str,
     ) -> Result<String, String> {
-        let id = uuid::Uuid::new_v4().simple().to_string();
-        self.creds.set(&format!("sync-peer:{id}"), token)?;
         let _guard = self.write.lock().map_err(|_| "busy".to_string())?;
-        let mut entries = self.entries();
+        let mut entries = self.entries()?;
+        let id = uuid::Uuid::new_v4().simple().to_string();
+        let credential = format!("sync-peer:{id}");
+        self.creds.set(&credential, token)?;
         entries.push(Entry {
             id: id.clone(),
             name: name.into(),
             address: address.into(),
             fingerprint: fingerprint.map(str::to_owned),
         });
-        std::fs::write(
-            self.data_dir.join("sync-peers.json"),
-            serde_json::to_vec(&entries).map_err(|e| e.to_string())?,
-        )
-        .map_err(|e| e.to_string())?;
+        if let Err(error) = self.save(&entries) {
+            let _ = self.creds.delete(&credential);
+            return Err(error);
+        }
         Ok(id)
     }
 
-    fn remove(&self, id: &str) {
-        let _guard = self.write.lock();
-        let mut entries = self.entries();
+    /// The credential goes only after the entry is gone for good.
+    fn remove(&self, id: &str) -> Result<(), String> {
+        let _guard = self.write.lock().map_err(|_| "busy".to_string())?;
+        let mut entries = self.entries()?;
+        let before = entries.len();
         entries.retain(|e| e.id != id);
-        if let Ok(bytes) = serde_json::to_vec(&entries) {
-            let _ = std::fs::write(self.data_dir.join("sync-peers.json"), bytes);
+        if entries.len() != before {
+            self.save(&entries)?;
         }
-        let _ = self.creds.delete(&format!("sync-peer:{id}"));
+        self.creds.delete(&format!("sync-peer:{id}"))
     }
 
     fn set_address(&self, id: &str, address: &str) -> Result<(), String> {
         let _guard = self.write.lock().map_err(|_| "busy".to_string())?;
-        let mut entries = self.entries();
+        let mut entries = self.entries()?;
         // Only an existing entry changes: an unlinked device is not brought back.
         let Some(entry) = entries.iter_mut().find(|e| e.id == id) else {
             return Err("that device is not paired with this one".into());
         };
         entry.address = address.into();
-        std::fs::write(
-            self.data_dir.join("sync-peers.json"),
-            serde_json::to_vec(&entries).map_err(|e| e.to_string())?,
-        )
-        .map_err(|e| e.to_string())
+        self.save(&entries)
     }
 
     fn list(&self) -> Vec<DirPeer> {
         self.entries()
+            .unwrap_or_default()
             .iter()
             .map(|e| DirPeer {
                 id: e.id.clone(),
@@ -106,7 +122,7 @@ impl PeerDirectory for StoredPeerDirectory {
     }
 
     fn connection(&self, id: &str) -> Option<Connection> {
-        let entry = self.entries().into_iter().find(|e| e.id == id)?;
+        let entry = self.entries().ok()?.into_iter().find(|e| e.id == id)?;
         let token = self.creds.get(&format!("sync-peer:{id}")).ok()??;
         Some(Connection {
             address: entry.address,
@@ -169,5 +185,91 @@ impl burrata_service::device_sync::TokenMinter for OwnerMinter {
             .into_iter()
             .find(|t| t.id == token_id)
             .map(|t| (chrono::Utc::now() - t.created_at).num_seconds())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::collections::HashMap;
+
+    #[derive(Default)]
+    struct Creds(Mutex<HashMap<String, String>>);
+    impl CredentialStore for Creds {
+        fn get(&self, p: &str) -> Result<Option<String>, String> {
+            Ok(self.0.lock().unwrap().get(p).cloned())
+        }
+        fn set(&self, p: &str, s: &str) -> Result<(), String> {
+            self.0.lock().unwrap().insert(p.into(), s.into());
+            Ok(())
+        }
+        fn delete(&self, p: &str) -> Result<(), String> {
+            self.0.lock().unwrap().remove(p);
+            Ok(())
+        }
+    }
+
+    /// Audit 14: a damaged list is reported and left alone, never replaced.
+    #[test]
+    fn a_damaged_peer_list_is_never_treated_as_empty() {
+        let dir = tempfile::tempdir().unwrap();
+        let creds = Arc::new(Creds::default());
+        let peers = StoredPeerDirectory::new(dir.path(), creds.clone());
+        let first = peers.add("A", "https://192.168.1.2:1", None, "a").unwrap();
+        peers.add("B", "https://192.168.1.3:1", None, "b").unwrap();
+        let file = dir.path().join("sync-peers.json");
+        let whole = std::fs::read(&file).unwrap();
+        for damaged in [&whole[..whole.len() / 2], b"".as_slice()] {
+            std::fs::write(&file, damaged).unwrap();
+            assert!(peers.add("C", "https://192.168.1.4:1", None, "c").is_err());
+            assert!(peers.set_address(&first, "https://192.168.1.9:1").is_err());
+            assert!(peers.remove(&first).is_err());
+            assert!(peers.check().unwrap_err().contains("damaged"));
+            assert_eq!(std::fs::read(&file).unwrap(), damaged, "left as it was");
+            assert_eq!(
+                creds.0.lock().unwrap().len(),
+                2,
+                "no token lost or orphaned"
+            );
+        }
+        std::fs::write(&file, &whole).unwrap();
+        assert_eq!(peers.list().len(), 2);
+    }
+
+    /// A write that fails part way (here: the folder takes no new file) keeps the
+    /// complete old list and reports the failure.
+    #[cfg(unix)]
+    #[test]
+    fn a_failed_write_keeps_every_peer_and_its_token() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let creds = Arc::new(Creds::default());
+        let peers = StoredPeerDirectory::new(dir.path(), creds.clone());
+        let ids: Vec<String> = ["A", "B", "C"]
+            .iter()
+            .map(|n| peers.add(n, "https://192.168.1.2:1", None, n).unwrap())
+            .collect();
+        let mode = |mode| {
+            std::fs::set_permissions(dir.path(), std::fs::Permissions::from_mode(mode)).unwrap()
+        };
+        mode(0o500);
+        // Root ignores the mode; there is nothing to observe then.
+        if std::fs::write(dir.path().join("probe"), b"").is_err() {
+            assert!(peers.set_address(&ids[1], "https://192.168.1.9:1").is_err());
+            assert!(peers.add("D", "https://192.168.1.5:1", None, "d").is_err());
+            assert!(peers.remove(&ids[0]).is_err());
+        }
+        mode(0o700);
+        assert_eq!(peers.list().len(), 3);
+        assert_eq!(creds.0.lock().unwrap().len(), 3);
+        assert_eq!(
+            peers.connection(&ids[1]).unwrap().address,
+            "https://192.168.1.2:1"
+        );
+        peers.set_address(&ids[1], "https://192.168.1.9:1").unwrap();
+        peers.remove(&ids[0]).unwrap();
+        assert_eq!(peers.list().len(), 2);
+        let left: Vec<_> = std::fs::read_dir(dir.path()).unwrap().collect();
+        assert!(left.len() <= 2, "no temporary files stay behind");
     }
 }

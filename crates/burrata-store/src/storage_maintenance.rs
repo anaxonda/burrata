@@ -16,6 +16,9 @@ pub const CACHE_MAINTENANCE_KEY: &str = "cacheMaintenance.v1";
 pub const DEFAULT_PROVIDER_CACHE_MAX_BYTES: u64 = 128 * 1024 * 1024;
 const PERMANENT: &str = "9999-12-31T23:59:59Z";
 const CACHE_MAINTENANCE_INTERVAL_SECONDS: i64 = 24 * 60 * 60;
+const MAINTENANCE_PAUSE: std::time::Duration = std::time::Duration::from_millis(250);
+const ANALYSIS_CHECK_INTERVAL: std::time::Duration = std::time::Duration::from_secs(60 * 60);
+const ANALYSIS_PRUNE_BATCH: usize = 64;
 
 /// Replace a large `contents` string by `contentsZ` (base64 of deflate). Small snapshots and
 /// snapshots already compressed are returned unchanged.
@@ -503,9 +506,39 @@ impl Store {
         Ok(report)
     }
 
+    /// Evict the least recently used evictable analyses, at most `limit` in one short
+    /// transaction. Returns whether the cache is still above its budget.
+    pub fn prune_analysis_cache_batch(&self, limit: usize) -> Result<bool> {
+        // The usual answer comes from a reader and never waits for a write.
+        if analysis_cache_within_budget(&*self.lock_read_connection()?)? {
+            return Ok(false);
+        }
+        let conn = self.lock_connection()?;
+        let tx = conn.unchecked_transaction().map_err(err)?;
+        let mut evicted = 0;
+        while evicted < limit && !analysis_cache_within_budget(&tx)? {
+            let deleted = tx
+                .execute(
+                    "DELETE FROM analysis_cache_records WHERE (namespace,cache_key) IN
+                     (SELECT namespace,cache_key FROM analysis_cache_records WHERE protected=0
+                      ORDER BY last_used_at ASC,updated_at ASC LIMIT 1)",
+                    [],
+                )
+                .map_err(err)?;
+            if deleted == 0 {
+                break;
+            }
+            evicted += deleted;
+        }
+        let over = evicted > 0 && !analysis_cache_within_budget(&tx)?;
+        tx.commit().map_err(err)?;
+        Ok(over)
+    }
+
     /// Low-priority housekeeping after the app is ready: lossless compression of existing
     /// playlist snapshots in small batches, then the daily provider-cache prune. Never runs
-    /// inside store opening. Progress is visible through [`maintenance_status`].
+    /// inside store opening. While the store stays open, the analysis cache is checked every
+    /// hour: songs that leave the library can put it over its budget at any time. Progress is visible through [`maintenance_status`].
     pub fn spawn_background_maintenance(self: &std::sync::Arc<Self>, delay: std::time::Duration) {
         // A weak handle: the sleeping worker must not keep a stopped daemon's database open.
         let store = std::sync::Arc::downgrade(self);
@@ -514,14 +547,26 @@ impl Store {
             .name("burrata-maintenance".into())
             .spawn(move || {
                 std::thread::sleep(delay);
-                if let Some(store) = store.upgrade() {
-                    store.run_background_maintenance();
+                match store.upgrade() {
+                    Some(store) => store.run_background_maintenance(),
+                    None => return,
+                }
+                loop {
+                    let pause = match store
+                        .upgrade()
+                        .map(|store| store.prune_analysis_cache_batch(ANALYSIS_PRUNE_BATCH))
+                    {
+                        Some(Ok(true)) => MAINTENANCE_PAUSE,
+                        Some(_) => ANALYSIS_CHECK_INTERVAL,
+                        None => return,
+                    };
+                    std::thread::sleep(pause);
                 }
             });
     }
 
     pub fn run_background_maintenance(&self) {
-        let pause = std::time::Duration::from_millis(250);
+        let pause = MAINTENANCE_PAUSE;
         if self
             .read_json_preference_raw(SNAPSHOT_MARKER)
             .ok()
@@ -556,6 +601,16 @@ impl Store {
                 self.playlist_snapshot_retention(),
                 SnapshotRun::default(),
             );
+        }
+        loop {
+            match self.prune_analysis_cache_batch(ANALYSIS_PRUNE_BATCH) {
+                Ok(true) => std::thread::sleep(pause),
+                Ok(false) => break,
+                Err(error) => {
+                    eprintln!("[maintenance] analysis cache pruning failed: {error}");
+                    break;
+                }
+            }
         }
         let now = chrono::Utc::now().timestamp();
         let last = self
@@ -635,6 +690,7 @@ impl Store {
             );
         }
         if options.prune_caches {
+            while self.prune_analysis_cache_batch(ANALYSIS_PRUNE_BATCH)? {}
             report.cache = self.prune_provider_cache(DEFAULT_PROVIDER_CACHE_MAX_BYTES)?;
         }
         if options.vacuum {
@@ -663,6 +719,63 @@ mod tests {
         )
         .unwrap();
         (dir, store)
+    }
+
+    /// Audit 13: records whose songs left the library count against the budget
+    /// although no analysis is ever written again.
+    #[test]
+    fn released_analyses_return_within_budget_without_another_write() {
+        const RELEASED: i64 = ANALYSIS_CACHE_MAX_RECORDS + 1_000;
+        let (_dir, store) = store();
+        {
+            let conn = store.lock_connection().unwrap();
+            conn.execute(
+                "WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i<?1)
+                 INSERT INTO analysis_cache_records(namespace,cache_key,payload,payload_bytes,updated_at,last_used_at,protected)
+                 SELECT 'live-analysis-v1',printf('%064d',i),'1',1,printf('%010d',i),printf('%010d',i),1 FROM n",
+                [RELEASED],
+            )
+            .unwrap();
+            conn.execute("UPDATE analysis_cache_records SET protected=0", [])
+                .unwrap();
+        }
+        let records = || -> i64 {
+            store
+                .lock_connection()
+                .unwrap()
+                .query_row(
+                    "SELECT records FROM analysis_cache_usage WHERE protected=0",
+                    [],
+                    |r| r.get(0),
+                )
+                .unwrap()
+        };
+        assert_eq!(records(), RELEASED);
+        // A foreground write does not pay for the whole backlog.
+        store
+            .write_analysis_cache_record(
+                "live-analysis-v1",
+                &"f".repeat(64),
+                &serde_json::json!(1),
+                None,
+            )
+            .unwrap();
+        assert!(
+            records() > ANALYSIS_CACHE_MAX_RECORDS + 500,
+            "{}",
+            records()
+        );
+        store.run_background_maintenance();
+        assert_eq!(records(), ANALYSIS_CACHE_MAX_RECORDS);
+        // The oldest went first.
+        assert!(store
+            .read_analysis_cache_record("live-analysis-v1", &format!("{:064}", 1))
+            .unwrap()
+            .is_none());
+        assert!(store
+            .read_analysis_cache_record("live-analysis-v1", &format!("{RELEASED:064}"))
+            .unwrap()
+            .is_some());
     }
 
     fn snapshot_key(n: usize) -> String {
