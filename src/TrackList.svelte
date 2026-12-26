@@ -756,6 +756,8 @@
     {@const jellyfinMatch = downloadLink.match(track)}
     <!-- The second line on a phone says who and how long; album and source are in the row's menu. -->
     {@const rowTail = metaTail?.(track, index) ?? (phoneLayout && duration !== null ? clock(duration) : null)}
+    <!-- The length also has a column; the second line shows it only where that column is hidden. -->
+    {@const tailInColumn = !phoneLayout && duration !== null && rowTail === clock(duration)}
     {@const rowHead = phoneRows && artistName ? null : meta?.(track, index)}
     {@const rowMeta = [rowHead, rowTail].filter(Boolean).join(" · ")}
     {@const occurrencePosition = playlistPosition(track)}
@@ -822,7 +824,7 @@
             {:else if classicalRow.performers.length}<span aria-hidden="true">{" · "}</span><span class="credits">{#each classicalRow.performers as performer, performerIndex (performer)}{@const name = displayLinkedCredit?.(performer) ?? performer}{#if performerIndex > 0}<span aria-hidden="true">{", "}</span>{/if}{#if onArtist || openCreditArtist}<button class="artist-link" aria-label={`Find recordings by ${performer}`} title={performer} onclick={() => openPerformer(track, performer)}>{name}</button>{:else}<span title={performer}>{name}</span>{/if}{/each}</span>{/if}
             {#if albumName}<span class="album">{" · "}{#if onAlbum && !phoneRows}<button class="album-link" aria-label={`Open album ${albumName}`} aria-busy={albumLookupPending?.(track.id) ?? false} onclick={(event) => { if (albumLookupPending?.(track.id)) return; event.currentTarget.focus({ preventScroll: true }); onAlbum?.(track); }}>{#if albumLookupPending?.(track.id)}Finding album…{:else}{albumName}{/if}</button>{:else}{albumName}{/if}{#if noteSets.get(noteKey(track, notePosition(track)))?.album}<NoteMark kind="album" {track} playlistId={notesPlaylistId} position={notePosition(track)} />{/if}</span>{/if}
             {#if availabilityLabel}<span class="local-asset-status" class:local-asset-missing={availabilityLabel === "Not available"}>{availabilityLabel}</span>{/if}
-            {#if rowHead}<span class="row-meta">{" · "}{rowHead}</span>{/if}{#if rowTail}<span class="row-meta-tail">{" · "}{rowTail}</span>{/if}
+            {#if rowHead}<span class="row-meta">{" · "}{rowHead}</span>{/if}{#if rowTail}<span class="row-meta-tail" class:in-column={tailInColumn}>{" · "}{rowTail}</span>{/if}
             {#if !queueOnly}<SetTracks {track} />{/if}
           </div>
         {:else}
@@ -835,7 +837,7 @@
           {:else if artistName}{@const shownArtist = shortArtistCredit(artistName)}{@const creditNames = [...new Map(artistCreditNames(artistName).map(name => [name.toLowerCase(), name])).values()]}{#if onArtist && !phoneRows && creditNames.length > 1 && !shownArtist.truncated}<span class="credits row-artist">{#each creditNames as creditName, creditIndex (creditIndex)}{#if creditIndex > 0}<span aria-hidden="true">, </span>{/if}<button class="artist-link" aria-label={`Find recordings by ${creditName}`} onclick={() => onArtist?.(performerNameTrack(track, creditName))}>{creditName}</button>{/each}</span>{:else if onArtist && !phoneRows}<button class="artist-link row-artist" aria-label={`Find recordings by ${artistName}`} title={featuredArtist ? "Featured artist from the video title" : shownArtist.truncated ? shownArtist.full : undefined} onclick={() => onArtist?.(track)}>{shownArtist.text}</button>{:else}<span class="row-artist" title={featuredArtist ? "Featured artist from the video title" : shownArtist.truncated ? shownArtist.full : undefined}>{shownArtist.text}</span>{/if}{#if noteSets.get(noteKey(track, notePosition(track)))?.artist}<NoteMark kind="artist" {track} playlistId={notesPlaylistId} position={notePosition(track)} />{/if}{/if}
           {#if albumName}<span class="album">{artistName || classical?.credits.length ? " · " : ""}{#if onAlbum && !phoneRows}<button class="album-link" aria-label={`Open album ${albumName}`} aria-busy={albumLookupPending?.(track.id) ?? false} onclick={(event) => { if (albumLookupPending?.(track.id)) return; event.currentTarget.focus({ preventScroll: true }); onAlbum?.(track); }}>{#if albumLookupPending?.(track.id)}Finding album…{:else}{albumName}{/if}</button>{:else}{albumName}{/if}{#if noteSets.get(noteKey(track, notePosition(track)))?.album}<NoteMark kind="album" {track} playlistId={notesPlaylistId} position={notePosition(track)} />{/if}</span>{/if}
           {#if availabilityLabel}<span class="local-asset-status" class:local-asset-missing={availabilityLabel === "Not available"}>{availabilityLabel}</span>{/if}
-          {#if rowHead}<span class="row-meta">{artistName || albumName ? " · " : ""}{rowHead}</span>{/if}{#if rowTail}<span class="row-meta-tail">{rowHead || artistName || albumName ? " · " : ""}{rowTail}</span>{/if}
+          {#if rowHead}<span class="row-meta">{artistName || albumName ? " · " : ""}{rowHead}</span>{/if}{#if rowTail}<span class="row-meta-tail" class:in-column={tailInColumn}>{rowHead || artistName || albumName ? " · " : ""}{rowTail}</span>{/if}
           {#if upcomingYoutube}<span>{artistName || albumName || rowMeta ? " · " : ""}Upcoming on YouTube</span>{/if}
           {#if phoneLayout && showPlayCounts}{@const phonePlays = trackPlayCount(track)}{#if phonePlays !== null}<span class="plays-inline" title={`${phonePlays.toLocaleString("en-US")} plays`}>{artistName || albumName || rowMeta ? " · " : ""}{formatPlayCount(phonePlays)}</span>{/if}{/if}
           {#if !queueOnly}<SetTracks {track} />{/if}
@@ -952,9 +954,10 @@
     .playlist .playlist-time{flex:0 1 190px;min-width:0;text-align:right;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;font-size:10px}.playlist .duration{font-size:11px}
   }
   .playlist li.buffering .position-play{display:grid}
-  @media(max-width:640px){.shared-track-list li{gap:7px}.track-position{flex-basis:18px;font-size:10px}.artwork{flex-basis:36px;width:36px;height:36px}.duration{display:none}.track-title strong{font-size:12px}.track-subtitle{font-size:10px}.row-actions{gap:2px}.playlist .row-actions>.play{display:none}}
+  .row-meta-tail.in-column{display:none}
+  @media(max-width:640px){.shared-track-list li{gap:7px}.track-position{flex-basis:18px;font-size:10px}.artwork{flex-basis:36px;width:36px;height:36px}.duration{display:none}.row-meta-tail.in-column{display:inline}.track-title strong{font-size:12px}.track-subtitle{font-size:10px}.row-actions{gap:2px}.playlist .row-actions>.play{display:none}}
   @media(max-width:450px){.artwork{flex-basis:32px;width:32px;height:32px}.shared-track-list li{gap:5px}.icon-action,.more-trigger{font-size:12px}}
-  @container (max-width: 560px){.shared-track-list li{gap:7px}.track-title strong{line-height:1.35}.track-subtitle{line-height:1.35}.duration{display:none}}
+  @container (max-width: 560px){.shared-track-list li{gap:7px}.track-title strong{line-height:1.35}.track-subtitle{line-height:1.35}.duration{display:none}.row-meta-tail.in-column{display:inline}}
   @container (max-width: 560px){.playlist .playlist-time{display:none}.playlist .track-copy{flex:1 1 0;min-width:0}.playlist .track-title strong,.playlist .track-subtitle{line-height:1.5}.playlist .row-actions{flex:0 0 auto}}
   @container (max-width: 430px){.shared-track-list li{gap:5px}.track-position,.artwork{display:none}.playlist .track-position{display:block}.playback-state.status-buffering-has-play{position:relative;width:22px;height:auto;padding:0;margin:0;overflow:visible;clip:auto;white-space:normal;border:0;display:grid}.row-actions>.icon-action{display:none}.more-trigger{width:40px;height:40px}.row-actions{gap:2px}.track-copy{flex-basis:0}}
   @media (pointer: fine), (pointer: none) {

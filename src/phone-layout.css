@@ -1272,8 +1272,16 @@ html:has(.app-shell.phone) { -webkit-text-size-adjust: 100%; text-size-adjust: 1
 .app-shell.phone .remote-detail-tools .mobile-list-options { display: none; }
 
 /* Phone Downloads opens the same download list (statuses, filters) as desktop "Download activity"; the saved-tracks playlist stays one tap away. */
-.app-shell.phone .phone-downloads-intro { display: flex; justify-content: flex-end; padding: 4px 14px 0; }
-.app-shell.phone .phone-downloads-saved { min-height: 40px; padding: 0 12px; }
+.app-shell.phone .phone-downloads-saved { position: relative; flex: none; margin-inline-start: auto; min-height: 36px !important; /* !important: beats the 44px button rule; ::after keeps the touch area */ padding: 0 12px; white-space: nowrap; }
+.app-shell.phone.phone-small > main > header:has(> .phone-downloads-saved) h1 { font-size: 19px; }
+.app-shell.phone .phone-downloads-saved::after { content: ""; position: absolute; inset: -4px 0; }
+.app-shell.phone.phone-small .phone-downloads-saved { padding: 0 8px; font-size: 12px; }
+/* The requests' heading, info and filter share one row. */
+.app-shell.phone .download-watches { padding: 0 14px 8px; }
+.app-shell.phone .download-watches > article:first-of-type { margin-top: 2px; }
+.app-shell.phone .download-watches > header { flex-wrap: nowrap; gap: 4px; }
+.app-shell.phone .download-watches > header > .watch-filter { flex: none; }
+.app-shell.phone .download-watches > header .list-header { width: auto; }
 
 /* One page-header rule on phone: "← Title" on the first line (the title was screen-reader-only on list pages), the filter / sort / options row below it. */
 .app-shell.phone :is(.phone-list-filter-with-actions, .list-header, .library-filter-bar, .album-filter-bar, .artist-list-controls, .controls, .mobile-list-prelude, .phone-playlists-header, .history-filters):has(> .mobile-list-title):has(> .mobile-list-back) { flex-wrap: wrap; row-gap: 0; }
