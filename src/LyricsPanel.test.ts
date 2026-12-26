@@ -25,6 +25,24 @@ function render(result: CurrentTrackLyrics, absolutePosition = 0, extra: Record<
 }
 
 describe("LyricsPanel", () => {
+  it("offers the setting, not a useless Retry, when translation is not set up", async () => {
+    for (const openTranslationSettings of [vi.fn(), undefined]) {
+      const { target } = render({ status: "unsynced", provider: "lrclib", sourceHash: "h", lines: [{ id: "a", text: "Una línea" }] }, 0, { openTranslationSettings });
+      await settle();
+      target.querySelector<HTMLButtonElement>(".lyrics-open")!.click();
+      await settle();
+      target.querySelector<HTMLButtonElement>('[aria-label="Show translation"]')!.click();
+      await settle();
+      const notice = target.querySelector(".translation-notice")!;
+      expect(notice.textContent).toContain("Configure lyric translation in Settings → Connections.");
+      expect(target.textContent).not.toContain("Retry translation");
+      const link = notice.querySelector("button");
+      expect(link?.textContent).toBe(openTranslationSettings ? "Open settings" : undefined);
+      link?.click();
+      if (openTranslationSettings) expect(openTranslationSettings).toHaveBeenCalledOnce();
+      destroy?.(); destroy = undefined; document.body.innerHTML = ""; lyricsTranslationChoice.set(false);
+    }
+  });
   it("follows synchronized lines in the phone tab itself", async () => {
     const { target } = render({ status: "synced", provider: "lrclib",
       lines: [{ id: "a", timeSeconds: 10, text: "Current cue" }] }, 15, { inlineRequested: true });

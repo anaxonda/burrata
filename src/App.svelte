@@ -12289,6 +12289,12 @@ import { radioMarking } from "./lib/radio-marking.svelte";
     if (phone) void phoneSettings("connections", "devices-sharing-title");
     else void navigate("settings").then(() => openSettingsCategory("connections", "devices-sharing-title"));
   }
+  function openTranslationSettings() {
+    showFullscreenLyrics = false;
+    if (showFullNowPlaying) closePhonePlayer();
+    if (phone) void phoneSettings("connections", "ai-connection");
+    else void navigate("settings").then(() => openSettingsCategory("connections", "ai-connection"));
+  }
   const sidebarAccountPlaylists = $derived(webDevice.active?.guest
     ? { spotify: webDevice.me?.permissions?.spotify === "playlists", youtube: webDevice.me?.permissions?.youtube === "playlists" }
     : sidebarLayout.showAccountPlaylists);
@@ -14426,7 +14432,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
   {#if playingTrack}
     <LyricsPanel outputDelayMs={visualDelayMs} sample={visualSample} playing={!paused && !bufferingAudio} playbackIdentity={lyricsClockIdentity} transcriptTrack={playingTrack} bottomInset={playerHeight} onSeek={seekChapter} track={currentLyricsTrack ?? playingTrack} absolutePosition={chapterAbsolutePosition(playingTrack, position)} fullscreenRequested={!inline} inlineRequested={inline} onFullscreenClose={()=>{showFullscreenLyrics=false;void tick().then(()=>lyricsButton?.focus());}}
       loadLyrics={loadCurrentLyrics} findLyrics={hostTools || webDevice.allowed.search ? ()=>call("search_current_track_lyric_candidates",{visibleTrack:currentVisibleLyricsTrack()}) : undefined} chooseLyrics={hostTools || webDevice.allowed.search ? chooseCurrentLyrics : undefined} saveLyrics={hostTools ? async(sourceHash)=>{const result=await call("save_current_track_lyrics_to_file",{visibleTrack:currentVisibleLyricsTrack(),sourceHash});await refreshCurrentAssetFiles();return result;} : undefined} exportLyrics={(sourceHash,text)=>call("export_current_track_lyrics_text",{visibleTrack:currentVisibleLyricsTrack(),sourceHash,text})} translationLanguage={lyricsTranslationLanguage} changeTranslationLanguage={hostTools ? changeLyricsTranslationLanguage : undefined}
-      translationEnabled={lyricsTranslationEnabled} translationCredentialPresent={lyricsTranslationCredentialPresent} translateLyrics={hostTools ? translateCurrentTrackLyrics : null} />
+      translationEnabled={lyricsTranslationEnabled} translationCredentialPresent={lyricsTranslationCredentialPresent} translateLyrics={hostTools ? translateCurrentTrackLyrics : null} openTranslationSettings={hostTools ? openTranslationSettings : undefined} />
   {/if}
   {/snippet}
   {#if showFullscreenLyrics}{@render playerLyrics(false)}{/if}
