@@ -1270,10 +1270,11 @@ async fn check_guest_download(
     Ok(gate)
 }
 
-/// A started download answers with its id, state and counts only; a plan loses raw errors.
+/// A started download answers with its id, state and counts only. A plan names the host's folder,
+/// sources and own titles, so a guest only learns that the request would be accepted.
 fn project_guest_download(device: &str, result: &mut Value) {
     let Some(id) = result["operationId"].as_str().map(str::to_owned) else {
-        remove_keys(result, &["reason", "error"]);
+        *result = json!({"dryRun": true});
         return;
     };
     if let Ok(mut map) = GUEST_DOWNLOADS.lock() {

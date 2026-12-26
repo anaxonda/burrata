@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { webDevice } from "./lib/web-device.svelte";
   import { getScrollTop, onPageScroll, setScrollTop } from "./lib/page-scroll";
   import { durationRange } from "./lib/list-filters";
   import ListHeader from "./ListHeader.svelte";
@@ -360,7 +361,7 @@
       </div>
     </div>
     <CollectionActions class="remote-detail-actions header-actions" name={page?.title || "playlist"} disabled={!visibleTracks.length} playTitle={`Play ${actionScope}`} onPlay={playAll} onShuffle={shuffleAll}
-      save={{ saved: false, label: "Add to library", disabled: adding, onToggle: () => void addToLibrary() }}
+      save={webDevice.active?.guest ? undefined : { saved: false, label: "Add to library", disabled: adding, onToggle: () => void addToLibrary() }}
       onMore={tracks.length ? button => { button.focus(); queueAnchor = button.getBoundingClientRect(); } : undefined} moreLabel="More playlist actions" />
     {#if playlistBackdrop}<img class="playlist-ambient" src={playlistBackdrop} alt="" aria-hidden="true" />{/if}
   </header>

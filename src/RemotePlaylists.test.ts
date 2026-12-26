@@ -5,6 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 // @ts-expect-error Match the browser runtime used by the direct import above.
 vi.mock("svelte", async () => await import("../node_modules/svelte/src/index-client.js"));
 import RemotePlaylists from "./RemotePlaylists.svelte";
+import { webDevice } from "./lib/web-device.svelte";
 import { providerNavigationSnapshots } from "./lib/provider-navigation-snapshots";
 import { appendPageWithinLimit } from "./remote-playlist-paging";
 
@@ -36,6 +37,22 @@ describe("RemotePlaylists", () => {
     sourceUrl: `https://www.youtube.com/watch?v=${id}`, artist: "", title,
     favorite: false, durationSeconds: 2836, artworkUrl: null,
     provenance: { sourceKind: "youtubeChannelUpload", playbackMode: "source", identity: "direct YouTube upload; recording artist unverified", uploaderChannelId: channelId, uploaderChannelTitle: "MAJ" },
+  });
+
+  it.each([true, false])("offers to import selected playlists only where the server accepts it (guest %s)", async guest => {
+    webDevice.active = { player: {} as never, http: {} as never, guest };
+    try {
+      const call = vi.fn(async (command: string) => command === "list_remote_playlists"
+        ? { items: [{ id: "mix-a", name: "Late Set", ownerName: "DJ Example", trackCount: 14, visibility: "Public" }], nextCursor: null }
+        : command === "list_remote_playlist_bindings" ? [] : {});
+      const target = render(call);
+      await settle();
+      target.querySelector<HTMLInputElement>('[aria-label="Select Late Set"]')!.click();
+      await settle();
+      expect(Boolean(target.querySelector(".remote-import-footer .primary"))).toBe(!guest);
+    } finally {
+      webDevice.active = null;
+    }
   });
 
   it("lists a channel's videos with no YouTube sign-in, for a guest or the owner", async () => {

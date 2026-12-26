@@ -5539,7 +5539,7 @@ impl PlaybackService {
             .output
             .tap()
             .radio_delay
-            .configure(s.generation, 0);
+            .configure(s.generation, 0, false);
         s.output_ready = false;
         s.crossfade_transition = None;
         s.opus_decoder_capability = None;
