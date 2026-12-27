@@ -11378,20 +11378,19 @@ fn update_captured_songs(
     tracks: &[Track],
     complete: bool,
 ) -> Result<SourceSongs> {
-    let captured = captured_songs(tx, tracks)?;
-    let mut seen = std::collections::HashSet::new();
-    let repeats = !captured
-        .iter()
-        .all(|(recording, _)| seen.insert(recording.as_str()));
-    let was_ordered: bool = tx
+    let mut captured = captured_songs(tx, tracks)?;
+    let ordered: bool = tx
         .query_row(
             "SELECT EXISTS(SELECT 1 FROM playlist_ordered_collections WHERE collection_id=?1)",
             [collection_id],
             |row| row.get(0),
         )
         .map_err(err)?;
-    // Members alone cannot repeat a song.
-    let ordered = was_ordered || repeats;
+    if !ordered {
+        // Members alone cannot repeat a song.
+        let mut seen = std::collections::HashSet::new();
+        captured.retain(|(recording, _)| seen.insert(recording.clone()));
+    }
     let read = |sql: &str| -> Result<Vec<CapturedSong>> {
         let mut statement = tx.prepare(sql).map_err(err)?;
         let rows = statement
@@ -11461,9 +11460,13 @@ fn update_captured_songs(
     let mut place_of = vec![None; old.len()];
     let mut new = Vec::with_capacity(captured.len());
     for (place, (recording, listing)) in captured.iter().enumerate() {
-        let known = free
-            .get_mut(recording.as_str())
-            .and_then(|songs| songs.pop_front());
+        let known = free.get_mut(recording.as_str()).and_then(|songs| {
+            // After a merge the entries of one song can have different listings.
+            let same = songs.iter().position(|index| {
+                old[*index].from_source && old[*index].listing.as_ref() == Some(listing)
+            });
+            songs.remove(same.unwrap_or(0))
+        });
         if let Some(index) = known {
             place_of[index] = Some(place);
         }
@@ -11510,9 +11513,8 @@ fn update_captured_songs(
     if ordered {
         let songs =
             SourceSongs::Occurrences(from_source.map(|song| song.occurrence.clone()).collect());
-        let unchanged = was_ordered
-            && entries == before.len()
-            && rows.iter().map(|song| &song.occurrence).eq(&before);
+        let unchanged =
+            entries == before.len() && rows.iter().map(|song| &song.occurrence).eq(&before);
         if !unchanged {
             write_ordered_playlist_rows(
                 tx,
