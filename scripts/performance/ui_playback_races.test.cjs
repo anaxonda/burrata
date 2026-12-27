@@ -44,6 +44,7 @@ function context() {
     preparedNoLocalArtistMatches: new Map(), queueRadio: { cancel() {} }, preparedRadioKey: "",
     normalizeArtistLookup: value => value.toLowerCase().trim(),
     matchArtistPlaybackSources: async tracks => tracks, selected: null,
+    remotePlaylistOrigins: new Map(), rememberRemoteOrigins: known => known,
     playViewOverride: null, capabilities: () => ({}), classicalOnly: false, localPageOptions: () => ({}), historySearchOptions: () => ({}),
   };
   vm.createContext(value);

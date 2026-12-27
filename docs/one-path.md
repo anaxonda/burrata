@@ -13,8 +13,8 @@ Goal: each feature exists once in the shared crates (burrata-service handlers an
 | Desktop command still has its own copy of the logic | 0 of 316 |
 | Own copy, reason recorded below | 0 |
 | Own copy, no reason recorded | 0 |
-| Browser-local or empty result | 13 |
-| Desktop-only by nature | 78 |
+| Browser-local or empty result | 12 |
+| Desktop-only by nature | 77 |
 | Open (no shared tool yet) | 0 |
 <!-- one-path-summary:end -->
 

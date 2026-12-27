@@ -190,7 +190,7 @@ describe("the save window", () => {
   it.each([
     ["what the server says", () => { answers.ticket = [() => json({ state: "failed", error: { code: "NO_ROOM", message: "No room.", shown: true } })]; }, 0, "No room."],
     ["a song the host does not allow", () => { answers.ticket = [() => json({ state: "ready", downloadUrl: LINK })]; answers.prepare = [() => json({ error: { code: "TOKEN_SCOPE_DENIED", message: "x" } }, 403)]; }, 0, "The host does not allow downloading this song."],
-    ["an app that never said", () => {}, 30_000, "Burrata did not say what to save."],
+    ["an app that never said", () => {}, 95_000, "Burrata did not say what to save."],
     ["a server out of reach", () => { answers.ticket = [() => Promise.reject(new TypeError("network"))]; }, 90_000, "Burrata cannot be reached."],
     ["a link to somewhere else", () => { answers.ticket = [() => json({ state: "ready", downloadUrl: "https://elsewhere.example/x" })]; }, 0, "Something went wrong on the server."],
   ])("tells %s, and the way back, and starts no file", async (_name, prepare, wait, words) => {
