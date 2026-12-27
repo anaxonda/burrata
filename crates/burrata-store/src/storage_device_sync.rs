@@ -9669,14 +9669,18 @@ mod tests {
         }
     }
 
+    /// The entries of merged songs have different listings; a capture keeps the one that the source names.
     #[test]
-    fn repeats_of_a_first_capture_are_there_at_once() {
-        let (_da, a) = open();
-        let (_db, b) = open();
-        let pid = capture(&a, &["1", "2", "1"], true);
-        assert_eq!(entry_titles(&a, &pid), songs(&["1", "2", "1"]));
-        settle(&a, &b);
-        assert_eq!(entry_titles(&b, &pid), songs(&["1", "2", "1"]));
+    fn a_capture_after_a_merge_keeps_the_entries_of_the_source() {
+        let (_dir, store) = open();
+        let pid = capture(&store, &["1", "2"], true);
+        store.ensure_playlist_occurrence_ids(&pid).unwrap();
+        capture(&store, &["1", "2", "1"], true);
+        store
+            .merge_recordings("fixture:1", &["fixture:2".into()])
+            .unwrap();
+        capture(&store, &["1", "2", "1"], true);
+        assert_eq!(entry_titles(&store, &pid), songs(&["1", "1"]));
     }
 
     /// Without entries of its own a playlist follows the same rule.
