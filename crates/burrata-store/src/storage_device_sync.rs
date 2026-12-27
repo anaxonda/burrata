@@ -9683,6 +9683,172 @@ mod tests {
         assert_eq!(entry_titles(&store, &pid), songs(&["1", "1"]));
     }
 
+    /// Write a note on an entry.
+    fn note_on(store: &Store, pid: &str, occurrence: &str, body: &str) {
+        let key = notes::entry_note_key(pid, occurrence);
+        store
+            .set_note("playlist_entry", &key, "", body, None)
+            .unwrap();
+    }
+
+    /// The notes on the entries of a playlist with their songs. Listing all notes drops those without an entry.
+    fn noted(store: &Store, pid: &str) -> Vec<(String, String)> {
+        store.list_notes(None, None, 100, 0).unwrap();
+        let rows = store.list_playlist_occurrences(pid).unwrap();
+        let mut noted = store
+            .list_playlist_entry_notes(pid)
+            .unwrap()
+            .into_iter()
+            .map(|note| {
+                let row = rows
+                    .iter()
+                    .find(|row| note.target_key == notes::entry_note_key(pid, &row.occurrence_id))
+                    .unwrap();
+                (row.listing_id.clone(), note.body)
+            })
+            .collect::<Vec<_>>();
+        noted.sort();
+        noted
+    }
+
+    #[test]
+    fn a_capture_after_a_merge_keeps_the_notes_of_both_entries() {
+        let (dir, store) = open();
+        let pid = capture(&store, &["1", "2"], true);
+        store.ensure_playlist_occurrence_ids(&pid).unwrap();
+        capture(&store, &["1", "2", "3"], true);
+        for (row, body) in store
+            .list_playlist_occurrences(&pid)
+            .unwrap()
+            .iter()
+            .zip(["one", "two"])
+        {
+            note_on(&store, &pid, &row.occurrence_id, body);
+        }
+        store
+            .merge_recordings("fixture:1", &["fixture:2".into()])
+            .unwrap();
+        let mut store = store;
+        for _ in 0..3 {
+            capture(&store, &["1", "2", "3", "4"], true);
+            store = reopened(&dir, store);
+            assert_eq!(
+                noted(&store, &pid),
+                [
+                    ("fixture:1".to_owned(), "one".to_owned()),
+                    ("fixture:2".to_owned(), "two".to_owned())
+                ]
+            );
+            assert_eq!(entry_titles(&store, &pid), songs(&["1", "2", "3", "4"]));
+        }
+    }
+
+    /// The first capture does not know entries yet. The person adds a copy of song 1 and puts it first.
+    #[test]
+    fn a_noted_copy_made_before_the_second_capture_is_not_taken_for_that_of_the_source() {
+        let (dir, desktop) = open();
+        let (phone_dir, phone) = open();
+        let pid = capture(&desktop, &["1", "2"], true);
+        desktop.ensure_playlist_occurrence_ids(&pid).unwrap();
+        settle(&desktop, &phone);
+        phone.append_playlist_entries(&pid, &[track("1")]).unwrap();
+        phone.move_playlist_occurrence(&pid, 2, 0).unwrap();
+        let own = phone.list_playlist_occurrences(&pid).unwrap()[0]
+            .occurrence_id
+            .clone();
+        note_on(&phone, &pid, &own, "mine");
+        settle(&desktop, &phone);
+        let desktop = reopened(&dir, desktop);
+        let phone = reopened(&phone_dir, phone);
+        capture(&desktop, &["2"], true);
+        settle(&desktop, &phone);
+        for store in [&desktop, &phone] {
+            assert_eq!(entry_titles(store, &pid), songs(&["1", "2"]));
+            assert_eq!(
+                noted(store, &pid),
+                [("fixture:1".to_owned(), "mine".to_owned())]
+            );
+        }
+        let left = phone.list_playlist_occurrences(&pid).unwrap();
+        assert_eq!(left[0].occurrence_id, own);
+    }
+
+    /// A song of the source with a note stays when the source drops it, once, until the note is gone.
+    #[test]
+    fn a_noted_song_outlives_its_source() {
+        let (dir, mut desktop) = open();
+        let (phone_dir, mut phone) = open();
+        let pid = capture(&desktop, &["1", "2", "3"], true);
+        desktop.ensure_playlist_occurrence_ids(&pid).unwrap();
+        settle(&desktop, &phone);
+        let on_phone = phone.list_playlist_occurrences(&pid).unwrap()[1]
+            .occurrence_id
+            .clone();
+        note_on(&phone, &pid, &on_phone, "mine");
+        settle(&desktop, &phone);
+        for (ids, expected) in [
+            (&["1", "3"][..], &["1", "2", "3"][..]),
+            (&["1", "3"][..], &["1", "2", "3"][..]),
+            (&["1", "3", "2"][..], &["1", "3", "2"][..]),
+            (&["1", "4"][..], &["1", "2", "4"][..]),
+        ] {
+            desktop = reopened(&dir, desktop);
+            phone = reopened(&phone_dir, phone);
+            capture(&desktop, ids, true);
+            settle(&desktop, &phone);
+            for store in [&desktop, &phone] {
+                assert_eq!(entry_titles(store, &pid), songs(expected));
+                assert_eq!(
+                    noted(store, &pid),
+                    [("fixture:2".to_owned(), "mine".to_owned())]
+                );
+            }
+        }
+        phone
+            .delete_note("playlist_entry", &notes::entry_note_key(&pid, &on_phone))
+            .unwrap();
+        settle(&desktop, &phone);
+        capture(&desktop, &["1", "4"], true);
+        settle(&desktop, &phone);
+        for store in [&desktop, &phone] {
+            assert_eq!(entry_titles(store, &pid), songs(&["1", "4"]));
+        }
+    }
+
+    /// Cue points and a playback range of an entry are only in the layout of the playlist.
+    #[test]
+    fn an_entry_with_cue_points_or_a_range_stays_too() {
+        for field in ["note", "cuePoints", "playbackRange"] {
+            let (dir, store) = open();
+            let pid = capture(&store, &["1", "2"], true);
+            store.ensure_playlist_occurrence_ids(&pid).unwrap();
+            let occurrence = annotate(&store, &pid, "2", "");
+            let mut hierarchy = store
+                .get_json_preference("playlistHierarchy.v1")
+                .unwrap()
+                .unwrap();
+            let value = match field {
+                "note" => json!("mine"),
+                "cuePoints" => json!([1.5]),
+                _ => json!({"startSeconds": 1.0, "endSeconds": 2.0}),
+            };
+            for entry in hierarchy["playlists"][0]["occurrences"]
+                .as_array_mut()
+                .unwrap()
+            {
+                if entry["id"] == json!(occurrence) {
+                    entry[field] = value.clone();
+                }
+            }
+            store
+                .set_json_preference("playlistHierarchy.v1", &hierarchy)
+                .unwrap();
+            let store = reopened(&dir, store);
+            capture(&store, &["1"], true);
+            assert_eq!(annotation(&store, &pid, &occurrence)[field], value);
+        }
+    }
+
     /// Without entries of its own a playlist follows the same rule.
     #[test]
     fn a_complete_capture_keeps_songs_added_to_an_unordered_playlist() {
