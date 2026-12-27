@@ -459,6 +459,9 @@ html.page-scroll .app-shell.phone.tabs-away > main :is(.playlist-selection-actio
 :is(.app-shell, .party-guest).phone .search-toolbar.phone-sheet-open .sources-toggle { width: 100%; }
 :is(.app-shell, .party-guest).phone .search-toolbar.phone-sheet-open .source-field { display: flex; align-items: center; gap: 12px; }
 
+:is(.app-shell, .party-guest).phone .search-content > .search-form .search-input-wrap.has-text input { padding-right: 44px; }
+:is(.app-shell, .party-guest).phone .search-content > .search-form .search-input-clear { width: 44px; min-width: 44px; font-size: 18px; color: var(--text); }
+
 /* ---- Rows: long titles end in a single-line ellipsis ----------------------- */
 .app-shell.phone .track-list-viewport li .track-title strong,
 .app-shell.phone .track-list-viewport li .track-subtitle {

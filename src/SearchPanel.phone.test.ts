@@ -43,6 +43,21 @@ describe("SearchPanel on a phone", () => {
     expect(input.getAttribute("enterkeyhint")).toBe("search");
   });
 
+  it("empties the box with its ✕ and keeps it ready for typing", async () => {
+    const { target } = render();
+    await settle();
+    const input = target.querySelector<HTMLInputElement>('[aria-label="Search music"]')!;
+    const clear = () => target.querySelector<HTMLButtonElement>('[aria-label="Clear search text"]');
+    expect(clear()).toBeNull();
+    input.value = "night"; input.dispatchEvent(new Event("input", { bubbles: true }));
+    await settle();
+    input.blur();
+    clear()!.click();
+    await settle();
+    expect(input.value).toBe("");
+    expect(document.activeElement).toBe(input);
+    expect(clear()).toBeNull();
+  });
   it("focuses the search box on open", async () => {
     const { target } = render();
     await settle();

@@ -39,7 +39,7 @@
   event.preventDefault();
   if (results[0]) openSetting(results[0]);
 }}>
-  <label>
+  <label class:has-text={Boolean(query)}>
     <span class="sr-only">Search settings</span>
     <input type="search" bind:this={searchInput} bind:value={query} placeholder="Find a setting" autocomplete="off"
       onkeydown={event => {
@@ -50,6 +50,8 @@
         }
       }} />
   </label>
+  {#if query}<button type="button" class="settings-search-clear" aria-label="Clear settings search" title="Clear"
+    onmousedown={event => event.preventDefault()} onclick={() => { query = ""; searchInput?.focus(); }}>✕</button>{/if}
   {#if query}
     <button class="clear-search" type="button" onclick={() => { query = ""; searchInput.focus(); }}>Clear</button>
   {/if}
@@ -98,9 +100,11 @@
 {/if}
 
 <style>
-  .settings-search { display: flex; align-items: end; gap: 8px; margin: 0 0 12px; max-width: 34rem; }
+  .settings-search { position: relative; display: flex; align-items: end; gap: 8px; margin: 0 0 12px; max-width: 34rem; }
   .settings-search label { flex: 1; min-width: 0; margin: 0; }
   .settings-search input { min-height: 38px; width: 100%; }
+  .settings-search .has-text input { padding-right: 44px; }
+  .settings-search-clear { position: absolute; bottom: 0; right: 0; width: 44px; height: 100%; min-height: 0; padding: 0; border: 0; background: transparent; color: var(--muted); }
   .clear-search { min-height: 38px; }
   .settings-search-results {
     display: grid;
