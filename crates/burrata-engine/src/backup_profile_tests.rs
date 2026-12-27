@@ -717,3 +717,61 @@ fn a_backup_written_by_an_older_version_still_restores() {
         assert!(restored.store.sync_peers().unwrap().is_empty());
     }
 }
+
+#[test]
+fn restoring_the_same_backup_again_keeps_the_queue() {
+    let dir = tempfile::tempdir().unwrap();
+    let archive = dir.path().join("same.burrata-backup");
+    let profile = Profile::new();
+    let checkpoint = |ids: &[&str]| {
+        let tracks: Vec<_> = ids.iter().map(|id| track(id)).collect();
+        let queue = serde_json::json!({"tracks":tracks,"entryIds":ids,"queueRevision":7});
+        let session = serde_json::json!({"index":1,"currentEntryId":ids[1],"queueRevision":7,
+            "position":12.5,"volume":0.4,"repeat":"off","shuffle":false,"finished":false});
+        (queue, session)
+    };
+    let save = |profile: &Profile, ids: &[&str]| {
+        let (queue, session) = checkpoint(ids);
+        profile
+            .store
+            .save_playback_checkpoint_and_engine(
+                Some(&queue),
+                Some(&session),
+                Some(&serde_json::json!("native")),
+            )
+            .unwrap();
+    };
+    let entries = |profile: &Profile| {
+        profile
+            .store
+            .get_json_preference("nativePlaybackQueue.v1")
+            .unwrap()
+            .map(|queue| queue["entryIds"].clone())
+    };
+    save(&profile, &["fixture:one", "fixture:two"]);
+    profile.backup(&archive);
+    let (profile, _) = profile.restore(&archive, RestoreMode::Merge);
+    assert_eq!(
+        entries(&profile),
+        Some(serde_json::json!(["fixture:one", "fixture:two"]))
+    );
+
+    // Nothing is imported the second time, so what is queued here now stays, paused.
+    save(&profile, &["fixture:one", "fixture:two", "fixture:three"]);
+    let (profile, _) = profile.restore(&archive, RestoreMode::Merge);
+    assert_eq!(
+        entries(&profile),
+        Some(serde_json::json!([
+            "fixture:one",
+            "fixture:two",
+            "fixture:three"
+        ]))
+    );
+    let session = profile
+        .store
+        .get_json_preference("nativePlaybackSession.v1")
+        .unwrap()
+        .unwrap();
+    assert_eq!(session["currentEntryId"], "fixture:two");
+    assert_eq!(session["position"], 12.5);
+}

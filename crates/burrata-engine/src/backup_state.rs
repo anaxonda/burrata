@@ -1304,6 +1304,15 @@ fn apply_components(
     }
     if snapshot_already_applied(library_target, &options.snapshot_id)? {
         summary.already_applied = true;
+        // Nothing is imported again; the merge base left the current queue out.
+        if options.mode == RestoreMode::Merge {
+            if let Some(path) = options.current_playback_snapshot.as_deref() {
+                let mut target = Connection::open(library_target).map_err(err)?;
+                let tx = target.transaction().map_err(err)?;
+                preserve_current_playback_component(&tx, path)?;
+                tx.commit().map_err(err)?;
+            }
+        }
         return Ok(());
     }
     let mut transaction = Connection::open(library_target).map_err(err)?;

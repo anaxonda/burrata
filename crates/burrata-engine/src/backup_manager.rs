@@ -3599,9 +3599,7 @@ impl BackupManager {
                 backup_state::current_asset_paths_from_snapshot(&current.source_library_snapshot)?;
             options.current_music_root =
                 backup_state::current_music_root_from_snapshot(&current.source_library_snapshot)?;
-            if !options.include_playback {
-                options.current_playback_snapshot = Some(current.playback_json.clone());
-            }
+            options.current_playback_snapshot = Some(current.playback_json.clone());
         }
         let archive = &record.archive;
         // This check is intentionally adjacent to staged library reconstruction:
