@@ -9338,6 +9338,131 @@ mod tests {
         assert!(b.list_collections().unwrap().is_empty());
     }
 
+    /// A playlist captured again after it was played, which gives its entries ids of their own.
+    #[test]
+    fn a_new_capture_shows_in_a_playlist_with_ordered_entries_and_on_other_devices() {
+        let capture = |store: &Store, ids: &[&str], complete: bool| {
+            let snapshot: BrowserSnapshot = serde_json::from_value(json!({
+                "schemaVersion": 1, "provider": "fixture", "kind": "playlist",
+                "title": "Captured", "sourceUrl": "https://example.test/playlist",
+                "capturedAt": "2026-12-26T00:00:00Z", "complete": complete,
+                "expectedTotal": ids.len() + usize::from(!complete),
+                "entries": ids.iter().enumerate().map(|(index, id)| json!({
+                    "providerId": id, "artist": "Artist", "title": format!("Song {id}"),
+                    "position": index + 1, "rank": index + 1
+                })).collect::<Vec<_>>()
+            }))
+            .unwrap();
+            store
+                .import_browser_chart(
+                    &Chart {
+                        id: uuid::Uuid::new_v4().to_string(),
+                        provider: snapshot.provider.clone(),
+                        title: snapshot.title.clone(),
+                        source_url: snapshot.source_url.clone(),
+                        fetched_at: snapshot.captured_at.clone(),
+                        tracks: ids.iter().map(|id| track(id)).collect(),
+                        stale: false,
+                        warning: None,
+                    },
+                    &snapshot,
+                )
+                .unwrap()
+                .collection_id
+        };
+        let songs = |ids: &[&str]| {
+            ids.iter()
+                .map(|id| format!("fixture:{id}"))
+                .collect::<Vec<_>>()
+        };
+        for repeated in [false, true] {
+            let (_da, a) = open();
+            let (_db, b) = open();
+            let (_dc, unordered) = open();
+            let pid = capture(&a, &["1", "2", "3"], true);
+            let other = capture(&unordered, &["1", "2", "3"], true);
+            a.ensure_playlist_occurrence_ids(&pid).unwrap();
+            if repeated {
+                let tracks = ["1", "2", "3", "1"].map(track);
+                a.replace_playlist_entries(&pid, &tracks).unwrap();
+            }
+            let before = a.list_playlist_occurrences(&pid).unwrap();
+            // A section and a note on song 1.
+            let mut hierarchy = a
+                .get_json_preference("playlistHierarchy.v1")
+                .unwrap()
+                .unwrap();
+            let section = uuid::Uuid::new_v4().to_string();
+            hierarchy["playlists"][0]["sections"] =
+                json!([{"id": section, "name": "Part", "position": 0}]);
+            hierarchy["playlists"][0]["occurrences"][0]["sectionId"] = json!(section);
+            hierarchy["playlists"][0]["occurrences"][0]["note"] = json!("mine");
+            a.set_json_preference("playlistHierarchy.v1", &hierarchy)
+                .unwrap();
+            settle(&a, &b);
+
+            for (ids, complete, expected, with_repeat) in [
+                // Only adds, at the end.
+                (
+                    &["4", "2"][..],
+                    false,
+                    &["1", "2", "3", "4"][..],
+                    &["1", "2", "3", "1", "4"][..],
+                ),
+                // One more, one gone and another order. The repeat stays behind the song it followed.
+                (
+                    &["5", "3", "1", "4"][..],
+                    true,
+                    &["5", "3", "1", "4"][..],
+                    &["5", "3", "1", "1", "4"][..],
+                ),
+            ] {
+                assert_eq!(capture(&a, ids, complete), pid);
+                capture(&unordered, ids, complete);
+                let what = format!("complete {complete}, repeated {repeated}");
+                let expected = songs(if repeated { with_repeat } else { expected });
+                assert_eq!(entry_titles(&a, &pid), expected, "{what}");
+                let shown = |store: &Store, id: &str| {
+                    store
+                        .list_tracks("collection", Some(id))
+                        .unwrap()
+                        .into_iter()
+                        .map(|track| track.id)
+                        .collect::<Vec<_>>()
+                };
+                assert_eq!(shown(&a, &pid), expected, "{what}");
+                if !repeated {
+                    assert_eq!(shown(&unordered, &other), expected, "{what}");
+                }
+                settle(&a, &b);
+                assert_eq!(entry_titles(&b, &pid), expected, "{what}");
+                assert_eq!(entry_titles(&a, &pid), expected, "{what}");
+            }
+
+            let after = a.list_playlist_occurrences(&pid).unwrap();
+            for old in &before {
+                let stays = after
+                    .iter()
+                    .any(|new| new.occurrence_id == old.occurrence_id);
+                assert_eq!(stays, old.listing_id != "fixture:2");
+            }
+            let hierarchy = a
+                .get_json_preference("playlistHierarchy.v1")
+                .unwrap()
+                .unwrap();
+            let playlist = &hierarchy["playlists"][0];
+            assert_eq!(playlist["sections"][0]["name"], "Part");
+            let entry = playlist["occurrences"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|entry| entry["id"] == json!(before[0].occurrence_id))
+                .unwrap();
+            assert_eq!(entry["sectionId"], json!(section));
+            assert_eq!(entry["note"], "mine");
+        }
+    }
+
     #[test]
     fn playlist_source_groups_sync_without_source_bindings() {
         let (_da, a) = open();
