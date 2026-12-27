@@ -29,7 +29,9 @@ describe("room for text and actions on small screens", () => {
   it("ends Up next above the seek bar on a phone on its side", () => {
     expect(read("PartyLayer.svelte")).toMatch(/\[data-phone-landscape="true"\]:not\(\.standalone\) \.pl-next \{ top: [^;]+; bottom: calc\(128px/);
   });
-  it("puts a failed song's message under the title block on short portrait screens", () => {
-    expect(read("phone-layout.css")).toMatch(/max-height: 480px\) \{\s*\.app-shell\.phone\.phone-np:not\(\.np-expanded\) \.notification-stack\.fullscreen \{ inset-block-start: min\(/);
+  it("puts a failed song's message over the cover on short portrait screens too: the title and the seek bar stay readable", () => {
+    const css = read("phone-layout.css");
+    expect(css).toContain(".app-shell.phone .notification-stack.fullscreen { inset-block-start: calc(var(--sai-top) + 48px);");
+    expect(css).not.toContain("(orientation: portrait) and (max-height: 480px)");
   });
 });

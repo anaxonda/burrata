@@ -323,6 +323,7 @@ html.page-scroll .app-shell.phone.tabs-away > main :is(.playlist-selection-actio
  */
 .app-shell.phone {
   --np-tabs: 48px;
+  --np-play: clamp(48px, 100vw - 268px, 64px);
   --np-art: max(48px, min(calc(100vw - 40px), 46dvh, 100dvh - 382px));
   --np-stage: calc(var(--sai-top) + 60px + var(--np-art));
 }
@@ -356,7 +357,7 @@ html.page-scroll .app-shell.phone.tabs-away > main :is(.playlist-selection-actio
 .app-shell.phone.phone-np > footer.player .player-scrubber .seek { height: auto; min-height: 28px; }
 .app-shell.phone.phone-np > footer.player .player-transport { grid-column: 2; grid-row: 3; display: flex; width: 100%; justify-content: space-around; align-items: center; gap: 0; }
 .app-shell.phone.phone-np > footer.player .player-transport > button { display: inline-grid; min-width: 44px; }
-.app-shell.phone.phone-np > footer.player .player-transport .play-button { width: clamp(48px, 100vw - 268px, 64px); height: auto; aspect-ratio: 1; min-width: 48px; }
+.app-shell.phone.phone-np > footer.player .player-transport .play-button { width: var(--np-play); height: auto; aspect-ratio: 1; min-width: 48px; }
 .app-shell.phone.phone-np > footer.player .player-transport .play-button-icon svg { width: 30px; height: 30px; }
 /* Output and more flank the transport, sharing its grid row. */
 .app-shell.phone.phone-np > footer.player .device-chip { grid-column: 1; grid-row: 3; width: 44px; height: 48px; }
@@ -531,7 +532,6 @@ html:has(.app-shell.phone) { -webkit-text-size-adjust: 100%; text-size-adjust: 1
   position: fixed; inset: 0 0 auto; height: var(--np-stage); box-sizing: border-box;
   padding: var(--sai-top) 10px 0; background: var(--surface);
 }
-.app-shell.phone.phone-np.np-expanded > footer.player .player-transport .play-button { width: var(--np-play); }
 /* The share marker is an item of the mini header row (besideCover's coordinates are for the bottom bar). */
 .app-shell.phone.phone-np.np-expanded > footer.player > .now-playing > .share-indicator-button {
   position: relative !important; left: auto !important; top: auto !important; right: auto !important; transform: none !important;
@@ -1146,13 +1146,13 @@ html:has(.app-shell.phone) { -webkit-text-size-adjust: 100%; text-size-adjust: 1
   .app-shell.phone.phone-np > footer.player .player-scrubber > .time { grid-row: 2; margin-inline: 8px; }
   .app-shell.phone.phone-np > footer.player .player-scrubber > .time:first-child { grid-column: 1; justify-self: start; }
   .app-shell.phone.phone-np > footer.player .player-scrubber > .time:last-child { grid-column: 2; justify-self: end; text-align: right; }
-  /* With a panel open they stand beside it: one row less. */
-  .app-shell.phone.phone-np.np-expanded > footer.player .player-scrubber { grid-template-columns: 40px minmax(0, 1fr) 40px; column-gap: 8px; height: 44px; }
-  .app-shell.phone.phone-np.np-expanded > footer.player .player-scrubber > :is(.seek-control, .seek, .waveform-seek-frame) { grid-column: 2; }
-  .app-shell.phone.phone-np.np-expanded > footer.player .player-scrubber > .time { grid-row: 1; margin-inline: 0; }
-  .app-shell.phone.phone-np.np-expanded > footer.player .player-scrubber > .time:first-child { justify-self: end; text-align: right; }
-  .app-shell.phone.phone-np.np-expanded > footer.player .player-scrubber > .time:last-child { grid-column: 3; justify-self: start; text-align: left; }
-  .app-shell.phone.phone-np.np-expanded > footer.player .player-live-pill { grid-row: 2; min-height: 44px; }
+  /* With a panel open, and on a small phone, they stand beside it: one row less. */
+  .app-shell.phone.phone-np:is(.np-expanded, .phone-small) > footer.player .player-scrubber { grid-template-columns: 40px minmax(0, 1fr) 40px; column-gap: 8px; height: 44px; }
+  .app-shell.phone.phone-np:is(.np-expanded, .phone-small) > footer.player .player-scrubber > :is(.seek-control, .seek, .waveform-seek-frame) { grid-column: 2; }
+  .app-shell.phone.phone-np:is(.np-expanded, .phone-small) > footer.player .player-scrubber > .time { grid-row: 1; margin-inline: 0; }
+  .app-shell.phone.phone-np:is(.np-expanded, .phone-small) > footer.player .player-scrubber > .time:first-child { justify-self: end; text-align: right; }
+  .app-shell.phone.phone-np:is(.np-expanded, .phone-small) > footer.player .player-scrubber > .time:last-child { grid-column: 3; justify-self: start; text-align: left; }
+  .app-shell.phone.phone-np:is(.np-expanded, .phone-small) > footer.player .player-live-pill { grid-row: 2; min-height: 44px; }
 }
 
 
@@ -1373,34 +1373,51 @@ html:has(.app-shell.phone) { -webkit-text-size-adjust: 100%; text-size-adjust: 1
 .app-shell.phone .radio-page .station-hero ~ .radio-now-playing { margin-top: 12px; }
 
 /* ---- Very small windows: a small phone whose browser bars take part of the screen. ---- */
-/* Short portrait Now Playing: the artwork shares its row with the title and artist, so it can stay a good size. */
-@media (orientation: portrait) and (max-height: 480px) {
-  .app-shell.phone.phone-np:not(.np-expanded) > footer.player { padding-inline: max(14px, var(--np-side)); }
-  .app-shell.phone.phone-np:not(.np-expanded) > footer.player .player-track-title { display: block; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 17px; }
-  .app-shell.phone.phone-np .now-playing-view:where(:not(.embedded)) .artwork-stage { padding-bottom: 4px; }
-  /* Beat grid: np-layout.css already limits the artwork to the free height. With the controls showing it is the layout below. */
-  .app-shell.phone.phone-np.np-gridbar:not(.np-expanded, .np-reveal) { --np-art: calc(100vw - 2 * max(14px, var(--np-side))); }
-  .app-shell.phone.phone-np:not(.np-expanded, .np-gridbar:not(.np-reveal)) { --np-art: max(64px, min(42vw, 100dvh - 246px - var(--sai-top) - var(--sai-bottom))); }
-  .app-shell.phone.phone-np:not(.np-expanded, .np-gridbar:not(.np-reveal), .np-idle, .np-immersed) .now-playing-view:where(:not(.embedded)) .artwork-stage { justify-items: start; padding-inline: max(14px, var(--np-side)); }
-  /* The device and More buttons lie in the row below: the transport row is centred on the whole width, as with a panel open. */
-  .app-shell.phone.phone-np:not(.np-expanded) > footer.player .player-transport { grid-column: 1 / -1; justify-content: center; }
-  /* Two covers share that one place beside the title. */
-  .app-shell.phone.phone-np:not(.np-expanded, .np-gridbar:not(.np-reveal), .np-idle, .np-immersed) .now-playing-view:where(:not(.embedded)) .hero-art.both-art { width: var(--np-art); gap: 6px; }
-  /* The player lies over the artwork: only its controls take touches. */
-  .app-shell.phone.phone-np:not(.np-expanded, .np-gridbar:not(.np-reveal)) > footer.player { top: calc(var(--sai-top) + 48px); align-content: space-between; pointer-events: none; }
-  .app-shell.phone.phone-np:not(.np-expanded, .np-gridbar:not(.np-reveal)) > footer.player > * { pointer-events: auto; }
-  .app-shell.phone.phone-np:not(.np-expanded, .np-gridbar:not(.np-reveal)) > footer.player > .now-playing { box-sizing: border-box; width: auto; min-height: var(--np-art); margin-inline-start: calc(var(--np-art) + 14px); }
-  .app-shell.phone.phone-np:not(.np-expanded, .np-gridbar:not(.np-reveal)) > footer.player .player-track-title:not(.np-return *) { display: -webkit-box; white-space: normal; -webkit-line-clamp: 3; line-clamp: 3; }
-  /* The text takes the full width beside the cover; only the title leaves room for the heart. */
-  .app-shell.phone.phone-np:not(.np-expanded, .np-gridbar:not(.np-reveal)) > footer.player > .now-playing { position: relative; }
-  .app-shell.phone.phone-np:not(.np-expanded, .np-gridbar:not(.np-reveal)) > footer.player > .now-playing > .player-track-copy { flex: 1 1 100%; min-width: 0; }
-  .app-shell.phone.phone-np:not(.np-expanded, .np-gridbar:not(.np-reveal)) > footer.player > .now-playing > .player-heart { position: absolute; top: -4px; right: 0; }
-  .app-shell.phone.phone-np:not(.np-expanded, .np-gridbar:not(.np-reveal)) > footer.player > .now-playing:has(> .player-heart) .player-track-title:not(.np-return *) { padding-inline-end: 44px; }
-}
-/* The same screen with a failed song: the message lies between the title block and the seek bar, so both can be read. */
-@media (orientation: portrait) and (max-height: 480px) {
-  .app-shell.phone.phone-np:not(.np-expanded) .notification-stack.fullscreen { inset-block-start: min(var(--sai-top) + 48px + var(--np-art), 100dvh - 268px - var(--sai-bottom)); margin: 0; padding-block: 0; }
-  .app-shell.phone.phone-np:not(.np-expanded) .notification-stack.fullscreen .player-error > span { -webkit-line-clamp: 1; line-clamp: 1; padding-top: 2px; }
+/* Small phones held upright, cover view: the cover is as large as the controls leave room for, with the close button on it.
+   Title and artist take one line each; the seek bar has its times beside it (shared with the open panel, above).
+   --np-shown is the cover with the controls showing. The controls keep that place while they fade, whatever the cover does. */
+@media not ((orientation: landscape) and (max-height: PHONE_SHORT_MAX_HEIGHT)) {
+  .app-shell.phone.phone-small.phone-np:not(.np-expanded) {
+    --np-side: clamp(2px, 50vw - 164px, 12px);
+    --np-shown: max(120px, min(100vw - 24px, 100dvh - 192px - var(--np-play) - var(--np-extra, 0px) - var(--sai-top) - var(--sai-bottom)));
+    --np-art: var(--np-shown);
+    --np-stage: calc(var(--sai-top) + 16px + var(--np-art));
+  }
+  .app-shell.phone.phone-small.phone-np:has(.np-origin) { --np-extra: 34px; }
+  .app-shell.phone.phone-small.phone-np:not(.np-expanded, .np-gridbar, .phone-art-full) .now-playing-view:where(:not(.embedded)) .artwork-stage { padding: 8px var(--np-side); }
+  .app-shell.phone.phone-small.phone-np:not(.np-expanded) > footer.player {
+    top: calc(var(--sai-top) + 8px + var(--np-shown)); align-content: space-between; padding: 12px 12px calc(50px + var(--sai-bottom));
+  }
+  .app-shell.phone.phone-small.phone-np:not(.np-expanded) > footer.player .player-scrubber { margin-inline: 0; }
+  .app-shell.phone.phone-small.phone-np:not(.np-expanded) > footer.player .player-transport { grid-column: 1 / -1; justify-content: space-evenly; }
+  .app-shell.phone.phone-small.phone-np:not(.np-expanded) > footer.player .player-track-copy { gap: 1px; }
+  /* A cut name keeps its beginning, also when it is written from right to left. */
+  .app-shell.phone.phone-small.phone-np:not(.np-expanded) > footer.player :is(.player-track-title, .phone-recording-links button) {
+    display: block; white-space: nowrap; text-overflow: ellipsis; unicode-bidi: plaintext; text-align: left;
+  }
+  .app-shell.phone.phone-small.phone-np:not(.np-expanded) > footer.player .player-track-title { font-size: 18px; }
+  /* Lines of 24px whose touch areas, a finger high, reach over the title and into the gap below. */
+  .app-shell.phone.phone-small.phone-np:not(.np-expanded) > footer.player .phone-recording-links { flex-wrap: nowrap; height: 24px; }
+  .app-shell.phone.phone-small.phone-np:not(.np-expanded) > footer.player .phone-recording-links button { flex: 0 1 auto; min-width: 0; height: 44px; line-height: 44px; }
+  /* A long album name gives way first; the artist keeps up to two thirds of the line. */
+  .app-shell.phone.phone-small.phone-np:not(.np-expanded) > footer.player .phone-recording-links .artist-link:not(:last-child) { flex-shrink: 0; max-width: 66%; }
+  .app-shell.phone.phone-small.phone-np:not(.np-expanded) > footer.player .np-origin { height: 24px; }
+  .app-shell.phone.phone-small.phone-np:not(.np-expanded) > footer.player .np-origin .playlist-origin { box-sizing: border-box; height: 44px; padding-bottom: 20px; }
+  .app-shell.phone.phone-small.phone-np:not(.np-expanded):has(.np-origin) > footer.player .phone-recording-links button { margin-top: -20px; padding-top: 20px; line-height: 24px; }
+  /* The share marker follows the heart: there is no free middle between the times. */
+  .app-shell.phone.phone-small.phone-np:not(.np-expanded) > footer.player > .now-playing > .share-indicator-button {
+    position: relative !important; left: auto !important; top: auto !important; right: auto !important; transform: none !important;
+    order: 2; min-width: 24px; justify-content: center; margin: 5px 0 0 6px;
+  }
+  /* The close button lies on the cover: white on a dark disc reads on any picture. It takes no more of the cover than itself. */
+  .app-shell.phone.phone-small.phone-np:not(:has(.continue-chip)) .phone-np-handle { top: calc(var(--sai-top) + 6px); left: calc(50% - 48px); right: auto; width: 96px; }
+  .app-shell.phone.phone-small.phone-np .phone-np-handle button { filter: none; }
+  .app-shell.phone.phone-small.phone-np .phone-np-handle svg { box-sizing: content-box; padding: 4px; border-radius: 50%; background: rgba(8, 8, 12, .6); box-shadow: 0 0 0 1px rgba(255, 255, 255, .3); color: #fff; }
+  .app-shell.phone.phone-small.phone-np:not(.np-expanded) .notification-stack.fullscreen { inset-block-start: calc(var(--sai-top) + 54px); }
+  /* Beat grid: the same place for the cover; without the controls the grid's own title and lines limit it (np-layout.css). */
+  .app-shell.phone.phone-small.phone-np.np-gridbar { --npg-g: 8px; }
+  .app-shell.phone.phone-small.phone-np.np-gridbar:not(.np-gvtop:not(.np-reveal)) { --npg-top: 0px; }
+  .app-shell.phone.phone-small.phone-np.np-gridbar:not(.np-reveal) { --np-art: calc(100vw - 24px); }
 }
 /* Portrait with the controls hidden: the artwork takes the room they leave (title and seek line stay below it). */
 @media (orientation: portrait) {
@@ -1527,14 +1544,9 @@ html.page-scroll .app-shell.phone.server-offline > main { margin-bottom: 0; }
 /* "From: <playlist>" under the artist and album. */
 .app-shell.phone.phone-np > footer.player .np-origin { min-width: 0; }
 .app-shell.phone.phone-np > footer.player .np-origin .playlist-origin { min-height: 32px; }
-/* Short portrait, controls shown: across the full width, in the free band between the cover row and the seek bar.
-   Out of the flow, so nothing else moves. */
-@media (orientation: portrait) and (max-height: 480px) {
-  .app-shell.phone.phone-np:not(.np-expanded, .np-gridbar:not(.np-reveal)) > footer.player .np-origin { position: absolute; top: 100%; left: calc(-1 * (var(--np-art) + 14px)); right: 0; }
-}
-/* Taller portrait: the line is in the flow, and a height-limited cover gives up its height, so seek and buttons stay put. */
-@media (orientation: portrait) and (min-height: 481px) {
-  .app-shell.phone.phone-np:has(.np-origin):not(.np-expanded, .np-idle, .np-immersed, .np-gridbar) { --np-art: max(48px, min(calc(100vw - 40px), 46dvh, 100dvh - 414px)); }
+/* Portrait: the line is in the flow, and a height-limited cover gives up its height, so seek and buttons stay put (small phones: --np-extra). */
+@media (orientation: portrait) {
+  .app-shell.phone.phone-np:has(.np-origin):not(.phone-small, .np-expanded, .np-idle, .np-immersed, .np-gridbar) { --np-art: max(48px, min(calc(100vw - 40px), 46dvh, 100dvh - 414px)); }
 }
 /* Controls hidden or slim: no room. */
 @media (orientation: portrait) {

@@ -26,6 +26,16 @@ export function isSmallPhone(): boolean {
   return smallQuery.current;
 }
 
+/** Any phone held upright in a short window (split screen). */
+export const SHORT_PHONE_QUERY = `(orientation: portrait) and (max-height: ${PHONE_SHORT_MAX_HEIGHT}px)`;
+let shortQuery: MediaQuery | undefined;
+/** Reactive: true when Now Playing needs the small-phone layout whatever the phone. */
+export function isShortPhone(): boolean {
+  if (!isPhone()) return false;
+  shortQuery ??= new MediaQuery(SHORT_PHONE_QUERY);
+  return shortQuery.current;
+}
+
 /** Phone landscape: a short, wide screen (CSS: PHONE_SHORT_MAX_HEIGHT in orientation: landscape blocks). */
 export const PHONE_LANDSCAPE_MAX_HEIGHT = PHONE_SHORT_MAX_HEIGHT;
 export const PHONE_LANDSCAPE_QUERY = `(orientation: landscape) and (max-height: ${PHONE_LANDSCAPE_MAX_HEIGHT}px)`;
