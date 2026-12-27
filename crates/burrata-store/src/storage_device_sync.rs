@@ -9499,6 +9499,186 @@ mod tests {
         }
     }
 
+    /// The person adds song 9 with a note. Then the source has it for a while, and drops it again.
+    #[test]
+    fn a_song_added_by_a_person_stays_theirs_while_the_source_has_it_too() {
+        for on_phone in [true, false] {
+            for partial in [false, true] {
+                let what = format!("on phone {on_phone}, partial {partial}");
+                let (dir, mut desktop) = open();
+                let (phone_dir, mut phone) = open();
+                let pid = capture(&desktop, &["1", "2"], true);
+                desktop.ensure_playlist_occurrence_ids(&pid).unwrap();
+                settle(&desktop, &phone);
+                let owner = if on_phone { &phone } else { &desktop };
+                owner.append_playlist_entries(&pid, &[track("9")]).unwrap();
+                let occurrence = annotate(owner, &pid, "9", "mine");
+                settle(&desktop, &phone);
+                let mut steps = vec![(&["1", "2", "9"][..], true), (&["1", "2", "4"][..], true)];
+                if partial {
+                    steps.insert(1, (&["9"][..], false));
+                    steps.insert(1, (&["2"][..], false));
+                }
+                steps.push((&["1", "4"][..], true));
+                for (ids, complete) in steps {
+                    desktop = reopened(&dir, desktop);
+                    phone = reopened(&phone_dir, phone);
+                    capture(&desktop, ids, complete);
+                    settle(&desktop, &phone);
+                    let owner = if on_phone { &phone } else { &desktop };
+                    let entry = annotation(owner, &pid, &occurrence);
+                    assert_eq!(entry["note"], "mine", "{what} {ids:?}");
+                    assert!(entry["sectionId"].is_string(), "{what} {ids:?}");
+                }
+                for store in [&desktop, &phone] {
+                    let mut left = entry_titles(store, &pid);
+                    left.sort();
+                    assert_eq!(left, songs(&["1", "4", "9"]), "{what}");
+                }
+                // Removed by the person it is gone, and nothing brings it back.
+                let owner = if on_phone { &phone } else { &desktop };
+                owner
+                    .remove_playlist_occurrences(&pid, &[occurrence])
+                    .unwrap();
+                settle(&desktop, &phone);
+                desktop = reopened(&dir, desktop);
+                capture(&desktop, &["1", "5"], true);
+                settle(&desktop, &phone);
+                for store in [&desktop, &phone] {
+                    assert_eq!(entry_titles(store, &pid), songs(&["1", "5"]), "{what}");
+                }
+                // From the source it comes and goes like any other song.
+                capture(&desktop, &["1", "9"], true);
+                assert_eq!(entry_titles(&desktop, &pid), songs(&["1", "9"]), "{what}");
+                capture(&desktop, &["1"], true);
+                assert_eq!(entry_titles(&desktop, &pid), songs(&["1"]), "{what}");
+            }
+        }
+    }
+
+    /// A second copy added by a person, put before that of the source, is the one that stays.
+    #[test]
+    fn a_copy_added_by_a_person_stays_when_the_source_drops_the_song() {
+        let (_dir, store) = open();
+        let pid = capture(&store, &["1", "2"], true);
+        store.ensure_playlist_occurrence_ids(&pid).unwrap();
+        capture(&store, &["1", "2"], true);
+        store.append_playlist_entries(&pid, &[track("1")]).unwrap();
+        store.move_playlist_occurrence(&pid, 2, 0).unwrap();
+        let own = store.list_playlist_occurrences(&pid).unwrap()[0]
+            .occurrence_id
+            .clone();
+        capture(&store, &["1", "2", "1"], true);
+        capture(&store, &["2"], true);
+        let left = store.list_playlist_occurrences(&pid).unwrap();
+        // The source had put it behind song 2.
+        assert_eq!(entry_titles(&store, &pid), songs(&["2", "1"]));
+        assert_eq!(left[1].occurrence_id, own);
+    }
+
+    /// Captures of earlier versions do not tell which entries they brought.
+    #[test]
+    fn a_capture_after_an_upgrade_tells_songs_of_the_source_by_the_earlier_captures() {
+        for ordered in [false, true] {
+            let (dir, store) = open();
+            let pid = capture(&store, &["1", "2", "3"], true);
+            capture(&store, &["4"], false);
+            if ordered {
+                store.ensure_playlist_occurrence_ids(&pid).unwrap();
+            }
+            store.add_to_collection(&pid, &[track("9")]).unwrap();
+            let changed = store
+                .lock_connection()
+                .unwrap()
+                .execute(
+                    "UPDATE browser_imports SET payload=json_remove(payload,'$.sourceSongs')
+                     WHERE json_extract(payload,'$.sourceSongs') IS NOT NULL",
+                    [],
+                )
+                .unwrap();
+            assert_eq!(changed, 2);
+            let store = reopened(&dir, store);
+            for (ids, expected) in [
+                (&["1", "9", "2"][..], &["1", "9", "2"][..]),
+                (&["2"][..], &["9", "2"][..]),
+            ] {
+                capture(&store, ids, true);
+                let shown = store.list_tracks("collection", Some(&pid)).unwrap();
+                let shown = shown.into_iter().map(|track| track.id).collect::<Vec<_>>();
+                assert_eq!(shown, songs(expected), "ordered {ordered}");
+            }
+        }
+    }
+
+    /// The listing a recording is named after can be gone, or all of its listings.
+    #[test]
+    fn a_member_without_its_first_listing_does_not_stop_a_capture() {
+        for ordered in [false, true] {
+            for complete in [false, true] {
+                let what = format!("ordered {ordered}, complete {complete}");
+                let (_dir, store) = open();
+                let pid = capture(&store, &["1"], true);
+                if ordered {
+                    store.ensure_playlist_occurrence_ids(&pid).unwrap();
+                }
+                store.save_track(&track("alias")).unwrap();
+                let members = |store: &Store| {
+                    let conn = store.lock_connection().unwrap();
+                    let mut statement = conn
+                        .prepare("SELECT recording_id FROM collection_members WHERE collection_id=?1 ORDER BY recording_id")
+                        .unwrap();
+                    let rows = statement
+                        .query_map([&pid], |row| row.get::<_, String>(0))
+                        .unwrap();
+                    rows.collect::<std::result::Result<Vec<_>, _>>().unwrap()
+                };
+                {
+                    let conn = store.lock_connection().unwrap();
+                    for id in ["fixture:kept", "fixture:bare"] {
+                        conn.execute(
+                            "INSERT INTO recordings(id,work_id,version) SELECT ?1,work_id,'' FROM recordings WHERE id='fixture:alias'",
+                            [id],
+                        )
+                        .unwrap();
+                        conn.execute(
+                            "INSERT INTO collection_members(collection_id,recording_id,position) VALUES(?1,?2,50)",
+                            params![pid, id],
+                        )
+                        .unwrap();
+                    }
+                    conn.execute(
+                        "UPDATE catalog_listings SET recording_id='fixture:kept' WHERE id='fixture:alias'",
+                        [],
+                    )
+                    .unwrap();
+                }
+                for _ in 0..2 {
+                    capture(&store, &["1", "3"], complete);
+                    assert_eq!(
+                        members(&store),
+                        songs(&["1", "3", "bare", "kept"]),
+                        "{what}"
+                    );
+                    if ordered {
+                        let mut left = entry_titles(&store, &pid);
+                        left.sort();
+                        assert_eq!(left, songs(&["1", "3", "alias"]), "{what}");
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn repeats_of_a_first_capture_are_there_at_once() {
+        let (_da, a) = open();
+        let (_db, b) = open();
+        let pid = capture(&a, &["1", "2", "1"], true);
+        assert_eq!(entry_titles(&a, &pid), songs(&["1", "2", "1"]));
+        settle(&a, &b);
+        assert_eq!(entry_titles(&b, &pid), songs(&["1", "2", "1"]));
+    }
+
     /// Without entries of its own a playlist follows the same rule.
     #[test]
     fn a_complete_capture_keeps_songs_added_to_an_unordered_playlist() {
