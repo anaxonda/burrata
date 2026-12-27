@@ -9338,43 +9338,246 @@ mod tests {
         assert!(b.list_collections().unwrap().is_empty());
     }
 
+    /// Capture a playlist of these songs, one that is there more than once included.
+    fn capture(store: &Store, ids: &[&str], complete: bool) -> String {
+        let snapshot: BrowserSnapshot = serde_json::from_value(json!({
+            "schemaVersion": 1, "provider": "fixture", "kind": "playlist",
+            "title": "Captured", "sourceUrl": "https://example.test/playlist",
+            "capturedAt": "2026-12-26T00:00:00Z", "complete": complete,
+            "expectedTotal": ids.len() + usize::from(!complete),
+            "entries": ids.iter().enumerate().map(|(index, id)| json!({
+                "providerId": id, "artist": "Artist", "title": format!("Song {id}"),
+                "position": index + 1, "rank": index + 1
+            })).collect::<Vec<_>>()
+        }))
+        .unwrap();
+        let mut tracks = Vec::<Track>::new();
+        for (index, id) in ids.iter().enumerate() {
+            if let Some(known) = tracks.iter_mut().find(|known| known.provider_id == *id) {
+                known.provenance["occurrencePositions"]
+                    .as_array_mut()
+                    .unwrap()
+                    .push(json!(index + 1));
+                continue;
+            }
+            tracks.push(Track {
+                provenance: json!({
+                    "sourceKind": "playlist", "playlistPosition": index + 1,
+                    "occurrencePositions": [index + 1]
+                }),
+                ..track(id)
+            });
+        }
+        store
+            .import_browser_chart(
+                &Chart {
+                    id: uuid::Uuid::new_v4().to_string(),
+                    provider: snapshot.provider.clone(),
+                    title: snapshot.title.clone(),
+                    source_url: snapshot.source_url.clone(),
+                    fetched_at: snapshot.captured_at.clone(),
+                    tracks,
+                    stale: false,
+                    warning: None,
+                },
+                &snapshot,
+            )
+            .unwrap()
+            .collection_id
+    }
+
+    fn songs(ids: &[&str]) -> Vec<String> {
+        ids.iter().map(|id| format!("fixture:{id}")).collect()
+    }
+
+    fn reopened(dir: &tempfile::TempDir, store: Store) -> Store {
+        drop(store);
+        Store::open(
+            &dir.path().join("l.sqlite"),
+            Arc::new(crate::hooks::NoopStoreHooks),
+        )
+        .unwrap()
+    }
+
+    /// Give the only entry of this song a section and a note.
+    fn annotate(store: &Store, pid: &str, id: &str, note: &str) -> String {
+        let occurrence = store
+            .list_playlist_occurrences(pid)
+            .unwrap()
+            .into_iter()
+            .find(|row| row.listing_id == format!("fixture:{id}"))
+            .unwrap()
+            .occurrence_id;
+        let mut hierarchy = store
+            .get_json_preference("playlistHierarchy.v1")
+            .unwrap()
+            .unwrap();
+        let section = uuid::Uuid::new_v4().to_string();
+        let playlist = hierarchy["playlists"]
+            .as_array_mut()
+            .unwrap()
+            .iter_mut()
+            .find(|playlist| playlist["collectionId"] == json!(pid))
+            .unwrap();
+        playlist["sections"] = json!([{"id": section, "name": "Part", "position": 0}]);
+        for entry in playlist["occurrences"].as_array_mut().unwrap() {
+            if entry["id"] == json!(occurrence) {
+                entry["sectionId"] = json!(section);
+                entry["note"] = json!(note);
+            }
+        }
+        store
+            .set_json_preference("playlistHierarchy.v1", &hierarchy)
+            .unwrap();
+        occurrence
+    }
+
+    fn annotation(store: &Store, pid: &str, occurrence: &str) -> Value {
+        let hierarchy = store
+            .get_json_preference("playlistHierarchy.v1")
+            .unwrap()
+            .unwrap();
+        hierarchy["playlists"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|playlist| playlist["collectionId"] == json!(pid))
+            .unwrap()["occurrences"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|entry| entry["id"] == json!(occurrence))
+            .cloned()
+            .unwrap_or_default()
+    }
+
+    /// The person adds song 9 on one of two devices; the source drops song 2 and gets song 4.
+    #[test]
+    fn a_complete_capture_keeps_songs_added_by_a_person_on_any_device() {
+        for on_phone in [true, false] {
+            for known_before in [true, false] {
+                let what = format!("on phone {on_phone}, synced before the capture {known_before}");
+                let (dir, desktop) = open();
+                let (phone_dir, phone) = open();
+                let pid = capture(&desktop, &["1", "2", "3"], true);
+                desktop.ensure_playlist_occurrence_ids(&pid).unwrap();
+                settle(&desktop, &phone);
+                let owner = if on_phone { &phone } else { &desktop };
+                owner.append_playlist_entries(&pid, &[track("9")]).unwrap();
+                let occurrence = annotate(owner, &pid, "9", "mine");
+                if known_before {
+                    settle(&desktop, &phone);
+                }
+                let desktop = reopened(&dir, desktop);
+                let phone = reopened(&phone_dir, phone);
+
+                capture(&desktop, &["4", "3", "1"], true);
+                settle(&desktop, &phone);
+                for store in [&desktop, &phone] {
+                    let mut left = entry_titles(store, &pid);
+                    if known_before {
+                        // It followed song 3.
+                        assert_eq!(left, songs(&["4", "3", "9", "1"]), "{what}");
+                    }
+                    left.sort();
+                    assert_eq!(left, songs(&["1", "3", "4", "9"]), "{what}");
+                }
+                let owner = if on_phone { &phone } else { &desktop };
+                let entry = annotation(owner, &pid, &occurrence);
+                assert_eq!(entry["note"], "mine", "{what}");
+                assert!(entry["sectionId"].is_string(), "{what}");
+
+                // Nothing the source dropped comes back, also not with the next capture.
+                capture(&desktop, &["4", "1"], true);
+                settle(&phone, &desktop);
+                for store in [&desktop, &phone] {
+                    let mut left = entry_titles(store, &pid);
+                    left.sort();
+                    assert_eq!(left, songs(&["1", "4", "9"]), "{what}");
+                }
+            }
+        }
+    }
+
+    /// Without entries of its own a playlist follows the same rule.
+    #[test]
+    fn a_complete_capture_keeps_songs_added_to_an_unordered_playlist() {
+        let (_dir, store) = open();
+        let pid = capture(&store, &["1", "2", "3"], true);
+        store.add_to_collection(&pid, &[track("9")]).unwrap();
+        // The partial capture says nothing about songs 1 and 2, which are still from the source.
+        capture(&store, &["3", "4"], false);
+        capture(&store, &["3", "1"], true);
+        let shown = store.list_tracks("collection", Some(&pid)).unwrap();
+        let shown = shown.into_iter().map(|track| track.id).collect::<Vec<_>>();
+        assert_eq!(shown, songs(&["3", "9", "1"]));
+    }
+
+    /// Earlier versions put the songs of a new capture only into the members of an ordered playlist.
+    #[test]
+    fn songs_an_earlier_version_only_made_members_are_not_lost() {
+        for complete in [false, true] {
+            let (dir, store) = open();
+            let pid = capture(&store, &["1"], true);
+            store.ensure_playlist_occurrence_ids(&pid).unwrap();
+            for id in ["2", "9"] {
+                store.save_track(&track(id)).unwrap();
+                store
+                    .lock_connection()
+                    .unwrap()
+                    .execute(
+                        "INSERT INTO collection_members(collection_id,recording_id,position)
+                         SELECT ?1,recording_id,50 FROM catalog_listings WHERE id=?2",
+                        params![pid, format!("fixture:{id}")],
+                    )
+                    .unwrap();
+            }
+            let store = reopened(&dir, store);
+            let expected = if complete {
+                capture(&store, &["3", "1", "2"], true);
+                songs(&["3", "1", "2", "9"])
+            } else {
+                capture(&store, &["3"], false);
+                songs(&["1", "2", "9", "3"])
+            };
+            assert_eq!(entry_titles(&store, &pid), expected);
+            let members: i64 = store
+                .lock_connection()
+                .unwrap()
+                .query_row(
+                    "SELECT COUNT(*) FROM collection_members WHERE collection_id=?1",
+                    [&pid],
+                    |row| row.get(0),
+                )
+                .unwrap();
+            assert_eq!(members, 4);
+        }
+    }
+
+    #[test]
+    fn repeats_in_the_source_come_and_go_with_it() {
+        let (_da, a) = open();
+        let (_db, b) = open();
+        let pid = capture(&a, &["1", "2"], true);
+        a.ensure_playlist_occurrence_ids(&pid).unwrap();
+        settle(&a, &b);
+        for (ids, complete, expected) in [
+            (&["1", "2", "1"][..], true, &["1", "2", "1"][..]),
+            (&["1", "2", "1"][..], true, &["1", "2", "1"][..]),
+            (&["2", "1"][..], true, &["2", "1"][..]),
+            (&["2", "2"][..], false, &["2", "1", "2"][..]),
+        ] {
+            capture(&a, ids, complete);
+            assert_eq!(entry_titles(&a, &pid), songs(expected));
+            settle(&a, &b);
+            assert_eq!(entry_titles(&a, &pid), songs(expected));
+            assert_eq!(entry_titles(&b, &pid), songs(expected));
+        }
+    }
+
     /// A playlist captured again after it was played, which gives its entries ids of their own.
     #[test]
     fn a_new_capture_shows_in_a_playlist_with_ordered_entries_and_on_other_devices() {
-        let capture = |store: &Store, ids: &[&str], complete: bool| {
-            let snapshot: BrowserSnapshot = serde_json::from_value(json!({
-                "schemaVersion": 1, "provider": "fixture", "kind": "playlist",
-                "title": "Captured", "sourceUrl": "https://example.test/playlist",
-                "capturedAt": "2026-12-26T00:00:00Z", "complete": complete,
-                "expectedTotal": ids.len() + usize::from(!complete),
-                "entries": ids.iter().enumerate().map(|(index, id)| json!({
-                    "providerId": id, "artist": "Artist", "title": format!("Song {id}"),
-                    "position": index + 1, "rank": index + 1
-                })).collect::<Vec<_>>()
-            }))
-            .unwrap();
-            store
-                .import_browser_chart(
-                    &Chart {
-                        id: uuid::Uuid::new_v4().to_string(),
-                        provider: snapshot.provider.clone(),
-                        title: snapshot.title.clone(),
-                        source_url: snapshot.source_url.clone(),
-                        fetched_at: snapshot.captured_at.clone(),
-                        tracks: ids.iter().map(|id| track(id)).collect(),
-                        stale: false,
-                        warning: None,
-                    },
-                    &snapshot,
-                )
-                .unwrap()
-                .collection_id
-        };
-        let songs = |ids: &[&str]| {
-            ids.iter()
-                .map(|id| format!("fixture:{id}"))
-                .collect::<Vec<_>>()
-        };
         for repeated in [false, true] {
             let (_da, a) = open();
             let (_db, b) = open();
