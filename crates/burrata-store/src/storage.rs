@@ -11359,6 +11359,59 @@ fn songs_from_source(tx: &Transaction<'_>, source_url: &str) -> Result<HashMap<S
     Ok(known)
 }
 
+/// The entries of a playlist a person did something with, and whether that is lost with the entry: a note, cue points or
+/// a playback range. A place in a section alone is not.
+fn entries_of_a_person(tx: &Transaction<'_>, collection_id: &str) -> Result<HashMap<String, bool>> {
+    let mut entries = HashMap::new();
+    let hierarchy: Option<String> = tx
+        .query_row(
+            "SELECT value FROM settings WHERE key='playlistHierarchy.v1'",
+            [],
+            |row| row.get(0),
+        )
+        .optional()
+        .map_err(err)?;
+    let hierarchy = hierarchy
+        .map(decode::<serde_json::Value>)
+        .transpose()?
+        .unwrap_or_default();
+    for entry in hierarchy["playlists"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|playlist| playlist["collectionId"] == collection_id)
+        .filter_map(|playlist| playlist["occurrences"].as_array())
+        .flatten()
+    {
+        let written = entry["note"]
+            .as_str()
+            .is_some_and(|note| !note.trim().is_empty())
+            || entry["cuePoints"]
+                .as_array()
+                .is_some_and(|cues| !cues.is_empty())
+            || !entry["playbackRange"].is_null();
+        if let Some(id) = entry["id"].as_str() {
+            if written || !entry["sectionId"].is_null() {
+                entries.insert(id.to_owned(), written);
+            }
+        }
+    }
+    let prefix = notes::entry_note_key(collection_id, "");
+    let mut statement = tx
+        .prepare(
+            "SELECT substr(target_key,length(?1)+1) FROM notes
+             WHERE target_kind='playlist_entry' AND substr(target_key,1,length(?1))=?1",
+        )
+        .map_err(err)?;
+    let noted = statement
+        .query_map([prefix], |row| row.get(0))
+        .map_err(err)?;
+    for id in noted {
+        entries.insert(id.map_err(err)?, true);
+    }
+    Ok(entries)
+}
+
 struct CapturedSong {
     recording: String,
     /// Not there if all listings of the recording are gone.
@@ -11370,7 +11423,7 @@ struct CapturedSong {
 /// Bring a captured playlist in line with a new capture of its source, and tell which of its songs are from there. A
 /// partial capture only adds songs at the end. A complete one decides the order and removes the songs that left the
 /// source. Songs that a person added, here or on another device, stay behind the song that they followed, also when
-/// the source has them for a while.
+/// the source has them for a while. So does any song that a person wrote something on.
 fn update_captured_songs(
     tx: &Transaction<'_>,
     collection_id: &str,
@@ -11432,6 +11485,7 @@ fn update_captured_songs(
         song.occurrence = uuid::Uuid::new_v4().to_string();
         old.push(song);
     }
+    let of_a_person = entries_of_a_person(tx, collection_id)?;
     match source_songs(tx, source_url)? {
         SourceSongs::Occurrences(known) => {
             for song in &mut old {
@@ -11439,10 +11493,24 @@ fn update_captured_songs(
             }
         }
         SourceSongs::Recordings(mut known) => {
-            for song in &mut old {
-                if let Some(count) = known.get_mut(&song.recording).filter(|count| **count > 0) {
-                    *count -= 1;
-                    song.from_source = true;
+            // Which copy of a song is from the source is a guess: the first one, but if the source has dropped the
+            // song rather one that a person did nothing with.
+            let listed = captured
+                .iter()
+                .map(|(recording, _)| recording)
+                .collect::<std::collections::HashSet<_>>();
+            for later in [false, true] {
+                for song in &mut old {
+                    let touched = of_a_person.contains_key(&song.occurrence);
+                    let dropped = complete && !listed.contains(&song.recording);
+                    if (touched && dropped) != later {
+                        continue;
+                    }
+                    if let Some(count) = known.get_mut(&song.recording).filter(|count| **count > 0)
+                    {
+                        *count -= 1;
+                        song.from_source = true;
+                    }
                 }
             }
         }
@@ -11494,7 +11562,7 @@ fn update_captured_songs(
             if let Some(place) = place {
                 last = Some(place);
                 at[place].push(song);
-            } else if !song.from_source {
+            } else if !song.from_source || of_a_person.get(&song.occurrence) == Some(&true) {
                 last.map_or(&mut first, |last: usize| &mut after[last])
                     .push(song);
             }
