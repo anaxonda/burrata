@@ -2710,7 +2710,8 @@ fn separatorless_request_roster(track: &Track) -> Vec<String> {
 
 /// A caption that is exactly the requested full title followed by one complete
 /// requested performer name, or by the complete roster, with no separator and
-/// nothing else. Returns the title as captioned. This is only a shape: it
+/// nothing else. Returns the title as captioned, or the requested one when the
+/// caption leaves out its closing bracket. This is only a shape: it
 /// proves neither the other performers nor the recording.
 fn title_then_performer_caption(track: &Track, caption: &str) -> Option<String> {
     if caption.len() > 512
@@ -2728,6 +2729,12 @@ fn title_then_performer_caption(track: &Track, caption: &str) -> Option<String> 
     let title = fold_title(track.title.trim());
     let roster = separatorless_request_roster(track);
     let roster_keys = caption_roster_keys(&roster)?;
+    // With two or more performers the description must name them all, so the
+    // caption may leave out the title's closing bracket.
+    let short_title = (roster_keys.len() > 1)
+        .then(|| title_without_closing_gloss(&track.title))
+        .flatten()
+        .map(fold_title);
     let names = roster_keys.iter().collect::<Vec<_>>();
     // One-word titles and names split too many ways, and a title that itself
     // ends in a performer's name cannot be told apart from an appended credit.
@@ -2759,11 +2766,57 @@ fn title_then_performer_caption(track: &Track, caption: &str) -> Option<String> 
                     || matches!(c, '.' | '\'' | '’' | '-' | '&' | ',')
             })
             && !left.ends_with([':', '|', ',', '-', '–', '—', '/'])
-            && fold_title(&left) == title)
-            .then_some(left)
+            && (fold_title(&left) == title || short_title.as_ref() == Some(&fold_title(&left))))
+        .then(|| {
+            if fold_title(&left) == title {
+                left
+            } else {
+                track.title.trim().to_owned()
+            }
+        })
     });
     let found = matches.next()?;
     matches.next().is_none().then_some(found)
+}
+
+/// The title before a closing bracket that is plain title text, such as the
+/// name of the tune a parody uses. Versions, guests and labels are not.
+fn title_without_closing_gloss(title: &str) -> Option<&str> {
+    let title = title.trim();
+    let (base, _) = crate::matching::split_balanced_trailing_parenthetical(title)?;
+    let base = base.trim();
+    let parsed = parse_recording_text_for_match(title);
+    (base.split_whitespace().count() >= 4
+        && !base.contains(['(', '['])
+        && matches!(parsed.annotations.as_slice(), [only] if only.kind == AnnotationKind::Unresolved))
+    .then_some(base)
+}
+
+/// A caption that is the requested full title and nothing else. The complete
+/// roster then has to come from the description alone.
+fn exact_title_caption(track: &Track, caption: &str) -> Option<String> {
+    let fold = crate::recording_identity::title_search_fold;
+    let caption = strip_caption_presentation(caption.trim()).trim();
+    let title = fold(track.title.trim());
+    let roster = separatorless_request_roster(track);
+    (caption.len() <= 512
+        && track
+            .version
+            .as_deref()
+            .is_none_or(|version| version.trim().is_empty())
+        && !request_has_version_marker(track)
+        && guest_from_title(&track.title).is_empty()
+        && track.title.split_whitespace().count() >= 4
+        && roster.len() > 1
+        // Such a title may be another one with a performer appended.
+        && !roster.iter().any(|name| {
+            format!(" {title}").ends_with(&format!(
+                " {}",
+                crate::recording_identity::artist_search_fold(name)
+            ))
+        })
+        && fold(caption) == title)
+        .then(|| caption.to_owned())
 }
 
 /// The one caption a source offers, or None when its fields disagree.
@@ -2817,7 +2870,9 @@ fn separatorless_provider_caption(
     {
         return None;
     }
-    let title = title_then_performer_caption(track, single_provider_caption(candidate, meta)?)?;
+    let caption = single_provider_caption(candidate, meta)?;
+    let title = title_then_performer_caption(track, caption)
+        .or_else(|| exact_title_caption(track, caption))?;
     let roster = caption_roster_keys(&separatorless_request_roster(track))?;
     let corroborated = if roster.len() == 1 {
         uploader_corroborates

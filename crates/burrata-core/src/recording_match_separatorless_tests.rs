@@ -165,10 +165,11 @@ fn ambiguous_splits_and_single_performers_are_refused() {
         ),
         // A title that lost or gained words is not the requested title.
         (TITLE, ARTIST, "I Yust Go Nuts Stan Boreson"),
+        // Three words are too few to stand without the closing bracket.
         (
-            "Uncle Sven Is Coming To Town (Santa Claus Is Coming To Town)",
+            "Yingle Bells Again (Jingle Bells)",
             ARTIST,
-            "Uncle Sven Is Coming To Town Stan Boreson",
+            "Yingle Bells Again Stan Boreson",
         ),
     ] {
         let lines: &[&str] = if artist == ARTIST {
@@ -246,4 +247,62 @@ fn bracketed_titles_with_catalog_credits_are_accepted() {
             );
         }
     }
+}
+
+#[test]
+fn a_caption_may_omit_the_closing_gloss_or_every_performer() {
+    for (title, seconds, text, uploaded) in [
+        (
+            "Uncle Sven Is Coming To Town (Santa Claus Is Coming To Town)",
+            154.0,
+            "Uncle Sven is Coming to Town Stan Boreson",
+            155.0,
+        ),
+        (
+            "Where To Go, Where To Go, Where To Go (Let It Snow, Let It Snow, Let It Snow)",
+            109.0,
+            "Where To Go, Where To Go, Where To Go Stan Boreson",
+            111.0,
+        ),
+        (
+            "I Was Santa Claus At The Schoolhouse (For The PTA)",
+            219.0,
+            "I Was Santa Claus At The Schoolhouse (For The PTA)",
+            221.0,
+        ),
+    ] {
+        let mut track = request(title, ARTIST);
+        track.duration_seconds = Some(seconds);
+        track.provenance = json!({"catalogProvider":"discogs","artistCredits":[
+            {"creditedAs":"Stan Boreson","joinPhrase":" And ","name":"Stan Boreson","role":"Artist"},
+            {"creditedAs":"Doug Setterberg","joinPhrase":"","name":"Doug Setterberg","role":"Artist"},
+        ]});
+        let a = resolved(&track, &upload(text, uploaded, &[ROSTER_LINE]));
+        assert_eq!(a.action, MatchAction::Accept, "{title}: {a:?}");
+        for line in ["Stan Boreson", "Stan Boreson and Yogi Yorgesson"] {
+            refused(&track, upload(text, uploaded, &[line]));
+        }
+        refused(&track, upload(text, uploaded, &[]));
+        refused(&track, upload(text, uploaded + 12.0, &[ROSTER_LINE]));
+        // The full roster does not make another song's title this one.
+        refused(
+            &track,
+            upload(
+                "Santa Claus Is Coming To Town Stan Boreson",
+                uploaded,
+                &[ROSTER_LINE],
+            ),
+        );
+    }
+    // A bracket that names a version is never left out.
+    let mut live = request("Uncle Sven Is Coming To Town (Live)", ARTIST);
+    live.duration_seconds = Some(154.0);
+    refused(
+        &live,
+        upload(
+            "Uncle Sven is Coming to Town Stan Boreson",
+            155.0,
+            &[ROSTER_LINE],
+        ),
+    );
 }

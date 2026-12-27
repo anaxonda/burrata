@@ -1341,7 +1341,7 @@ pub async fn start(config: DaemonConfig) -> Result<RunningDaemon, String> {
             .save_settings(&settings)
             .map_err(|e| e.to_string())?;
         eprintln!(
-            "burrata-daemon: no music directory was set; downloads go to {} until you choose another (set it in Settings or with the set_settings tool)",
+            "burrata-daemon: no music directory was set; downloads go to {} until you choose another (set it in Settings or with the update_settings tool)",
             resolved.display()
         );
     }
