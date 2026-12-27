@@ -140,8 +140,10 @@ describe("WebPlaybackBackend", () => {
       await vi.advanceTimersByTimeAsync(0);
       expect(backend.snapshot().paused).toBe(true);
       expect(silence.paused).toBe(true);
-      // The same after a song that cannot be played.
-      await play("bad1");
+      // The same when a song breaks off, while the silence still sounds.
+      await play("a");
+      await (backend as unknown as { onFailure(message: string): Promise<void> }).onFailure("broken");
+      expect(silence.paused).toBe(false);
       keys.pause();
       keys.pause();
       await vi.advanceTimersByTimeAsync(0);
