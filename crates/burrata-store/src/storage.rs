@@ -1822,6 +1822,10 @@ impl Store {
         hooks: Arc<dyn crate::hooks::StoreHooks>,
     ) -> Result<Self> {
         let mut conn = Connection::open(path).map_err(err)?;
+        // The desktop app rebuilds the artist and album lists over a connection of its own.
+        // A transaction that reads before it writes fails at once with "database is locked"
+        // when that one is writing; taking the write lock first waits for it instead.
+        conn.set_transaction_behavior(rusqlite::TransactionBehavior::Immediate);
         // Room for the statements a sync applies per record. With the default 16 they
         // evict each other and are prepared, triggers and all, again for every record.
         conn.set_prepared_statement_cache_capacity(64);
@@ -25583,6 +25587,33 @@ mod tests {
         assert!(reused, "deferred hydration pinned the available WAL reader");
         assert_eq!(hydrated.len(), 1);
         assert_eq!(hydrated[0].id, request.id);
+    }
+
+    #[test]
+    fn a_change_waits_while_the_list_rebuild_writes_over_its_own_connection() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("l.sqlite");
+        let store = Store::open_for_test(&path).unwrap();
+        let playlist = store.create_collection("Mix").unwrap();
+        let (writing, is_writing) = std::sync::mpsc::channel();
+        let rebuild = std::thread::spawn(move || {
+            let writer = Connection::open(&path).unwrap();
+            writer.execute_batch("BEGIN IMMEDIATE").unwrap();
+            writer
+                .execute(
+                    "INSERT INTO settings(key,value) VALUES('rebuild.test','1')",
+                    [],
+                )
+                .unwrap();
+            writing.send(()).unwrap();
+            std::thread::sleep(std::time::Duration::from_millis(400));
+            writer.execute_batch("COMMIT").unwrap();
+        });
+        is_writing.recv().unwrap();
+        // Reads the playlist first, then writes.
+        store.ensure_playlist_occurrence_ids(&playlist.id).unwrap();
+        rebuild.join().unwrap();
+        assert!(store.json_preference_exists("rebuild.test").unwrap());
     }
 
     #[test]
