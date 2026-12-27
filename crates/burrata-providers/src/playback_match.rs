@@ -974,8 +974,13 @@ fn title_performer_lead_admissible(
     track: &Track,
     candidate: &Candidate,
 ) -> bool {
+    // The matcher marks a longer upload it could accept once the description
+    // confirms every performer.
+    let longer = assessment
+        .reasons
+        .contains(&recording_match::MatchReason::RuntimeVarianceAccepted);
     recording_match::youtube_title_performer_inspection_hint(track, candidate)
-        && title_conflict_lead_admissible(assessment, track, candidate)
+        && title_conflict_lead_admissible_with_runtime(assessment, track, candidate, longer)
 }
 
 /// Search-gate admission of a truncated-title lead. Only a title conflict may
@@ -995,6 +1000,15 @@ fn title_conflict_lead_admissible(
     track: &Track,
     candidate: &Candidate,
 ) -> bool {
+    title_conflict_lead_admissible_with_runtime(assessment, track, candidate, false)
+}
+
+fn title_conflict_lead_admissible_with_runtime(
+    assessment: &MatchAssessment,
+    track: &Track,
+    candidate: &Candidate,
+    runtime_accepted: bool,
+) -> bool {
     assessment.action == MatchAction::Reject
         && assessment
             .reasons
@@ -1009,15 +1023,18 @@ fn title_conflict_lead_admissible(
                     | crate::recording_match::MatchReason::GuestConflict
                     | crate::recording_match::MatchReason::VersionConflict
                     | crate::recording_match::MatchReason::IsrcConflict
-                    | crate::recording_match::MatchReason::RuntimeConflict
                     | crate::recording_match::MatchReason::ConflictingRequestVersions
                     | crate::recording_match::MatchReason::ConflictingCandidateVersions
-            )
+            ) || *reason == crate::recording_match::MatchReason::RuntimeConflict
+                && !runtime_accepted
         })
-        && track
-            .duration_seconds
-            .zip(candidate.duration_seconds)
-            .is_some_and(|(expected, observed)| recording_match::runtime_close(expected, observed))
+        && (runtime_accepted
+            || track
+                .duration_seconds
+                .zip(candidate.duration_seconds)
+                .is_some_and(|(expected, observed)| {
+                    recording_match::runtime_close(expected, observed)
+                }))
         && (recording_match::request_has_version_marker(track)
             || !recording_match::candidate_has_version_marker(track, candidate))
 }

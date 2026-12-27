@@ -202,9 +202,21 @@ pub(super) fn call<'a>(
                 let manager = backups.manager.clone();
                 let store = ctx.store.clone();
                 let permit = tokio::task::spawn_blocking(move || {
-                    let permit = store.try_restore_permit().map_err(|_| {
-                        "Wait for library tasks to finish before resetting Burrata.".to_owned()
-                    })?;
+                    // A short library write, such as an automatic playlist check, ends in moments.
+                    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+                    let permit =
+                        loop {
+                            match store.try_restore_permit() {
+                                Ok(permit) => break permit,
+                                Err(_) if std::time::Instant::now() >= deadline => return Err(
+                                    "Wait for library tasks to finish before resetting Burrata."
+                                        .to_owned(),
+                                ),
+                                Err(_) => {
+                                    std::thread::sleep(std::time::Duration::from_millis(100));
+                                }
+                            }
+                        };
                     manager.stage_factory_reset(&protected)?;
                     Ok::<_, String>(permit)
                 })

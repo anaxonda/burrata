@@ -5197,6 +5197,8 @@ fn write_mirrors(
         }
         let mirror_render_options =
             effective_render_options(settings, state, &collection.id, &mirror_options)?;
+        // Before the songs are read: an edit of the file may only replace what was read.
+        let entries_read = store.playlist_listing_ids(&collection.id)?;
         let browser_snapshots = mirror_browser_snapshots(store, &collection.id, &dir)?;
         let tracks =
             current_collection_tracks_from_snapshots(store, &collection.id, &browser_snapshots)?;
@@ -5237,9 +5239,14 @@ fn write_mirrors(
             original_path,
             &dir,
             &tracks,
+            &entries_read,
             warnings,
             &mirror_render_options,
         )?;
+        if edit.playlist_changed_meanwhile {
+            // The next pass sees both changes and keeps both.
+            continue;
+        }
         if state.preserve_mirrors.contains(&collection.id) {
             if has_bound_section_mirror(state, &collection.id) {
                 write_section_mirrors(
@@ -5558,7 +5565,8 @@ fn write_mirrors(
                     // With changes on both sides the file cannot tell a removed song from one liked since.
                     let app_changed = written.is_none();
                     archive_mirror(state, &dir, "Favorites", "favorites", &contents)?;
-                    store.replace_favorites(&tracks, app_changed)?;
+                    let known: &[Track] = if app_changed { &[] } else { &favorite_tracks };
+                    store.replace_favorites(&tracks, known)?;
                     if app_changed {
                         warnings.push(format!(
                             "{}: app and file both changed; the songs of both were kept in Liked Songs",
@@ -5986,6 +5994,8 @@ fn archive_chart_snapshot(
 struct MirrorEditOutcome {
     personal_collection_id: Option<String>,
     original_collection_changed: bool,
+    /// Nothing was applied: the playlist changed after its songs were read.
+    playlist_changed_meanwhile: bool,
     /// Digest of the text whose contents are now in the library, so the file may be written again.
     accepted: Option<String>,
 }
@@ -6006,6 +6016,7 @@ fn apply_mirror_edit(
         path,
         mirror_root,
         current_tracks,
+        &store.playlist_listing_ids(collection_id)?,
         warnings,
         &crate::playlist_mirror_options::PlaylistMirrorOptions::default(),
     )
@@ -6018,6 +6029,7 @@ fn apply_mirror_edit_with_options(
     path: &Path,
     mirror_root: &Path,
     current_tracks: &[Track],
+    entries_read: &[String],
     warnings: &mut Vec<String>,
     mirror_options: &crate::playlist_mirror_options::PlaylistMirrorOptions,
 ) -> Result<MirrorEditOutcome> {
@@ -6158,6 +6170,7 @@ fn apply_mirror_edit_with_options(
                 personal_collection_id: Some(personal_id),
                 original_collection_changed: false,
                 accepted,
+                ..Default::default()
             });
         }
         let conflict_name = format!(
@@ -6180,6 +6193,20 @@ fn apply_mirror_edit_with_options(
         return Ok(MirrorEditOutcome::default());
     }
     let target_id = ensure_editable_collection(store, collection_id)?;
+    if target_id == collection_id
+        && !replace_mirror_entries_if_unchanged(
+            store,
+            collection_id,
+            &tracks,
+            portable_sections.as_ref(),
+            entries_read,
+        )?
+    {
+        return Ok(MirrorEditOutcome {
+            playlist_changed_meanwhile: true,
+            ..Default::default()
+        });
+    }
     if let Some(name) = playlist_title(&contents) {
         if name != collection.name {
             store.rename_collection(&target_id, &name)?;
@@ -6198,8 +6225,8 @@ fn apply_mirror_edit_with_options(
                 .insert(collection_id.to_owned(), target_id.clone());
         }
     }
-    replace_mirror_entries(store, &target_id, &tracks, portable_sections.as_ref())?;
     if target_id != collection_id {
+        replace_mirror_entries(store, &target_id, &tracks, portable_sections.as_ref())?;
         let known = accepted.iter().cloned().collect::<Vec<_>>();
         if let Some(reason) = foreign_file(path, &known, &generated) {
             keep_file(state, warnings, collection_id, path, &reason);
@@ -6213,12 +6240,14 @@ fn apply_mirror_edit_with_options(
             personal_collection_id: Some(target_id),
             original_collection_changed: false,
             accepted: None,
+            ..Default::default()
         })
     } else {
         Ok(MirrorEditOutcome {
             personal_collection_id: None,
             original_collection_changed: true,
             accepted,
+            ..Default::default()
         })
     }
 }
@@ -6250,6 +6279,26 @@ fn validate_mirror_section_tokens(input: &crate::portable_playlist::PlaylistInpu
 struct ResolvedMirrorSections {
     sections: Vec<crate::portable_playlist::NamedItem>,
     entry_sections: Vec<Option<String>>,
+}
+
+fn replace_mirror_entries_if_unchanged(
+    store: &Store,
+    collection_id: &str,
+    tracks: &[Track],
+    sections: Option<&ResolvedMirrorSections>,
+    entries_read: &[String],
+) -> Result<bool> {
+    if let Some(sections) = sections {
+        store.replace_playlist_sections_if_unchanged(
+            collection_id,
+            tracks,
+            &sections.sections,
+            &sections.entry_sections,
+            Some(entries_read),
+        )
+    } else {
+        store.replace_playlist_entries_if_unchanged(collection_id, tracks, entries_read)
+    }
 }
 
 fn replace_mirror_entries(
@@ -8334,6 +8383,65 @@ mod tests {
 
     fn force_sync(store: &Store, settings: &Settings) -> PlaylistSyncStatus {
         sync_incremental(store, settings, None, true).unwrap()
+    }
+
+    #[test]
+    fn a_file_edit_never_overwrites_a_playlist_changed_since_it_was_read() {
+        let temp = tempfile::tempdir().unwrap();
+        let store = crate::storage_open::open_store(&temp.path().join("db.sqlite")).unwrap();
+        let song = |name: &str| {
+            let audio = temp.path().join(format!("{name}.mp3"));
+            save_local(&store, &audio, name, "Artist", name)
+        };
+        let (a, b, c) = (song("one"), song("two"), song("three"));
+        let playlist = store.create_collection("Race").unwrap();
+        store
+            .replace_playlist_entries(&playlist.id, &[a.clone(), b.clone()])
+            .unwrap();
+        let read = store.playlist_listing_ids(&playlist.id).unwrap();
+        store
+            .replace_playlist_entries(&playlist.id, &[a.clone(), b.clone(), c.clone()])
+            .unwrap();
+        let now = store.playlist_listing_ids(&playlist.id).unwrap();
+        let sections = ResolvedMirrorSections {
+            sections: vec![],
+            entry_sections: vec![None],
+        };
+        for sections in [None, Some(&sections)] {
+            let edit = std::slice::from_ref(&a);
+            assert!(!replace_mirror_entries_if_unchanged(
+                &store,
+                &playlist.id,
+                edit,
+                sections,
+                &read
+            )
+            .unwrap());
+            assert_eq!(store.playlist_listing_ids(&playlist.id).unwrap(), now);
+        }
+        assert!(replace_mirror_entries_if_unchanged(
+            &store,
+            &playlist.id,
+            &[b.clone()],
+            None,
+            &now
+        )
+        .unwrap());
+        assert_eq!(
+            store.playlist_listing_ids(&playlist.id).unwrap(),
+            [b.id.clone()]
+        );
+        // Liked Songs: a song liked after reading stays liked.
+        store
+            .replace_favorites(&[a.clone(), b.clone(), c.clone()], &[])
+            .unwrap();
+        store
+            .replace_favorites(&[a.clone()], &[a.clone(), b.clone()])
+            .unwrap();
+        let liked = store.list_tracks("favorites", None).unwrap();
+        let mut liked = liked.into_iter().map(|t| t.title).collect::<Vec<_>>();
+        liked.sort();
+        assert_eq!(liked, ["one", "three"]);
     }
 
     /// Give a playlist one section that holds all of its songs.

@@ -6587,8 +6587,10 @@ impl Store {
         .map_err(err)?;
         tx.commit().map_err(err)
     }
-    /// Make `tracks` the favorites, all or nothing. With `keep_others` earlier favorites stay favorites.
-    pub fn replace_favorites(&self, tracks: &[Track], keep_others: bool) -> Result<()> {
+    /// Make `tracks` favorites, all or nothing. Of the favorites the caller had
+    /// read (`known`), those not in `tracks` stop being favorites; a song liked
+    /// since then stays one.
+    pub fn replace_favorites(&self, tracks: &[Track], known: &[Track]) -> Result<()> {
         let mut conn = self.lock_connection()?;
         let tx = conn.transaction().map_err(err)?;
         let mut wanted = std::collections::HashSet::new();
@@ -6609,17 +6611,21 @@ impl Store {
             .map_err(err)?;
             wanted.insert(recording);
         }
-        if !keep_others {
-            let favorites = tx
-                .prepare("SELECT id FROM recordings WHERE favorite=1")
-                .map_err(err)?
-                .query_map([], |row| row.get::<_, String>(0))
-                .map_err(err)?
-                .collect::<rusqlite::Result<Vec<_>>>()
+        for track in known {
+            let recording: Option<String> = tx
+                .query_row(
+                    "SELECT recording_id FROM catalog_listings WHERE id=?1",
+                    [&track.id],
+                    |row| row.get(0),
+                )
+                .optional()
                 .map_err(err)?;
-            for recording in favorites.iter().filter(|id| !wanted.contains(*id)) {
-                tx.execute("UPDATE recordings SET favorite=0 WHERE id=?1", [recording])
-                    .map_err(err)?;
+            if let Some(recording) = recording.filter(|id| !wanted.contains(id)) {
+                tx.execute(
+                    "UPDATE recordings SET favorite=0 WHERE id=?1 AND favorite!=0",
+                    [recording],
+                )
+                .map_err(err)?;
             }
         }
         tx.commit().map_err(err)
@@ -7373,6 +7379,30 @@ impl Store {
         tracks: &[Track],
         reviewed_sources: &HashMap<usize, serde_json::Value>,
     ) -> Result<()> {
+        self.replace_playlist_entries_inner(collection_id, tracks, reviewed_sources, None)
+            .map(|_| ())
+    }
+    /// The listings of a playlist in order, to compare with later.
+    pub fn playlist_listing_ids(&self, collection_id: &str) -> Result<Vec<String>> {
+        listing_ids(&*self.lock_connection()?, collection_id)
+    }
+    /// As `replace_playlist_entries`, but only while the playlist still lists
+    /// exactly `expected`. Returns false and changes nothing otherwise.
+    pub fn replace_playlist_entries_if_unchanged(
+        &self,
+        collection_id: &str,
+        tracks: &[Track],
+        expected: &[String],
+    ) -> Result<bool> {
+        self.replace_playlist_entries_inner(collection_id, tracks, &HashMap::new(), Some(expected))
+    }
+    fn replace_playlist_entries_inner(
+        &self,
+        collection_id: &str,
+        tracks: &[Track],
+        reviewed_sources: &HashMap<usize, serde_json::Value>,
+        expected: Option<&[String]>,
+    ) -> Result<bool> {
         validate_reviewed_portable_sources(tracks, reviewed_sources)?;
         let mut conn = self.lock_connection()?;
         let tx = conn.transaction().map_err(err)?;
@@ -7385,6 +7415,9 @@ impl Store {
             .map_err(err)?;
         if !exists {
             return Err("Collection not found".into());
+        }
+        if expected.is_some_and(|ids| listing_ids(&tx, collection_id).as_deref() != Ok(ids)) {
+            return Ok(false);
         }
         for track in tracks {
             ensure_track(&tx, track)?;
@@ -7405,7 +7438,8 @@ impl Store {
                 .zip(&occurrence_ids)
                 .map(|(track, occurrence)| (track.id.as_str(), occurrence.as_str())),
         )?;
-        tx.commit().map_err(err)
+        tx.commit().map_err(err)?;
+        Ok(true)
     }
     /// Replace ordered entries and apply reviewed portable section names/assignments in the
     /// same transaction. Portable IDs are sN tokens; they are never accepted as local UUIDs.
@@ -7416,6 +7450,25 @@ impl Store {
         sections: &[burrata_core::portable_playlist::NamedItem],
         assignments: &[Option<String>],
     ) -> Result<()> {
+        self.replace_playlist_sections_if_unchanged(
+            collection_id,
+            tracks,
+            sections,
+            assignments,
+            None,
+        )
+        .map(|_| ())
+    }
+    /// The same, but with `expected` only while the playlist still lists
+    /// exactly those entries. Returns false and changes nothing otherwise.
+    pub fn replace_playlist_sections_if_unchanged(
+        &self,
+        collection_id: &str,
+        tracks: &[Track],
+        sections: &[burrata_core::portable_playlist::NamedItem],
+        assignments: &[Option<String>],
+        expected: Option<&[String]>,
+    ) -> Result<bool> {
         const MAX_SECTIONS: usize = 256;
         if sections.len() > MAX_SECTIONS
             || assignments.len() != tracks.len()
@@ -7460,6 +7513,9 @@ impl Store {
             .map_err(err)?;
         if !exists {
             return Err("Collection not found".into());
+        }
+        if expected.is_some_and(|ids| listing_ids(&tx, collection_id).as_deref() != Ok(ids)) {
+            return Ok(false);
         }
         for track in tracks {
             ensure_track(&tx, track)?;
@@ -7534,7 +7590,8 @@ impl Store {
             "INSERT INTO settings(key,value) VALUES('playlistHierarchy.v1',?1) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
             [encoded],
         ).map_err(err)?;
-        tx.commit().map_err(err)
+        tx.commit().map_err(err)?;
+        Ok(true)
     }
     /// Remove selected recordings from one collection while preserving their catalog entries
     /// and memberships in every other collection.
@@ -11150,6 +11207,13 @@ fn db_wait_metrics_enabled() -> bool {
     std::env::var("BURRATA_DB_METRICS").is_ok_and(|value| value == "1")
         || std::env::var("BURRATA_STARTUP_TRACE").is_ok_and(|value| value == "1")
         || std::env::var("BURRATA_PLAYBACK_TRACE").is_ok_and(|value| value == "1")
+}
+
+fn listing_ids(conn: &Connection, collection_id: &str) -> Result<Vec<String>> {
+    Ok(ordered_occurrence_rows(conn, collection_id)?
+        .into_iter()
+        .map(|row| row.listing_id)
+        .collect())
 }
 
 fn ordered_occurrence_rows(

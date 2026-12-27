@@ -507,6 +507,11 @@ pub(super) fn call<'a>(
                         }
                         let store = ctx.store.clone();
                         let copied = blocking(move || {
+                            // The folder may have been changed or cleared while the check ran.
+                            let settings = store.settings().map_err(|e| e.to_string())?;
+                            if settings.playlist_folder_id != folder_id {
+                                return Ok(Default::default());
+                            }
                             crate::saf_library::copy_playlist_files(
                                 &store,
                                 host.as_ref(),

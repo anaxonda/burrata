@@ -208,7 +208,7 @@ fn a_search_row_is_only_an_inspection_lead() {
     row.source_metadata.as_mut().unwrap()["sourceMetadataOrigin"] = json!("ytDlpCandidateMetadata");
     refused(&track, row.clone());
     assert!(youtube_title_performer_inspection_hint(&track, &row));
-    row.duration_seconds = Some(195.0);
+    row.duration_seconds = Some(170.0);
     assert!(!youtube_title_performer_inspection_hint(&track, &row));
 }
 
@@ -250,27 +250,13 @@ fn bracketed_titles_with_catalog_credits_are_accepted() {
 }
 
 #[test]
-fn a_caption_may_omit_the_closing_gloss_or_every_performer() {
-    for (title, seconds, text, uploaded) in [
-        (
-            "Uncle Sven Is Coming To Town (Santa Claus Is Coming To Town)",
-            154.0,
-            "Uncle Sven is Coming to Town Stan Boreson",
-            155.0,
-        ),
-        (
-            "Where To Go, Where To Go, Where To Go (Let It Snow, Let It Snow, Let It Snow)",
-            109.0,
-            "Where To Go, Where To Go, Where To Go Stan Boreson",
-            111.0,
-        ),
-        (
-            "I Was Santa Claus At The Schoolhouse (For The PTA)",
-            219.0,
-            "I Was Santa Claus At The Schoolhouse (For The PTA)",
-            221.0,
-        ),
-    ] {
+fn a_caption_may_omit_only_a_tune_gloss() {
+    for (title, seconds, text, uploaded) in [(
+        "Uncle Sven Is Coming To Town (Santa Claus Is Coming To Town)",
+        154.0,
+        "Uncle Sven is Coming to Town Stan Boreson",
+        155.0,
+    )] {
         let mut track = request(title, ARTIST);
         track.duration_seconds = Some(seconds);
         track.provenance = json!({"catalogProvider":"discogs","artistCredits":[
@@ -294,15 +280,114 @@ fn a_caption_may_omit_the_closing_gloss_or_every_performer() {
             ),
         );
     }
-    // A bracket that names a version is never left out.
-    let mut live = request("Uncle Sven Is Coming To Town (Live)", ARTIST);
-    live.duration_seconds = Some(154.0);
-    refused(
-        &live,
-        upload(
-            "Uncle Sven is Coming to Town Stan Boreson",
-            155.0,
-            &[ROSTER_LINE],
+    // Any other bracket may tell two recordings apart.
+    for bracket in [
+        "Live",
+        "Take 3",
+        "Part 2",
+        "Reprise",
+        "Swedish",
+        "Rehearsal",
+        "Original Demo",
+        "1973",
+        "Santa Claus Is Coming To Town 2",
+        "Is Coming To Town",
+        "Let It Snow",
+    ] {
+        let mut track = request(&format!("Uncle Sven Is Coming To Town ({bracket})"), ARTIST);
+        track.duration_seconds = Some(154.0);
+        refused(
+            &track,
+            upload(
+                "Uncle Sven is Coming to Town Stan Boreson",
+                155.0,
+                &[ROSTER_LINE],
+            ),
+        );
+    }
+}
+
+#[test]
+fn a_title_alone_is_no_performer_evidence() {
+    // A description can name the original performers of a cover.
+    let title = "I Was Santa Claus At The Schoolhouse (For The PTA)";
+    for (title, artist, line) in [
+        (title, ARTIST, ROSTER_LINE),
+        (
+            "The Sound Of Silence",
+            "Simon & Garfunkel",
+            "Simon & Garfunkel",
         ),
+    ] {
+        refused(&request(title, artist), upload(title, 183.0, &[line]));
+    }
+}
+
+#[test]
+fn only_the_proven_roster_is_handed_over() {
+    let row = |name: &str, role: &str| json!({"creditedAs":name,"name":name,"role":role});
+    let mut track = request(TITLE, ARTIST);
+    track.provenance = json!({"catalogProvider":"discogs","artistCredits":[
+        row("Stan Boreson", "Artist"), row("Doug Setterberg", "Artist"),
+        row("Yogi Yorgesson", "Artist"), row("A Writer", "Written-By"),
+    ]});
+    let candidate = upload(&caption(TITLE), 184.0, &[ROSTER_LINE]);
+    let meta = candidate.source_metadata.clone().unwrap();
+    let read = separatorless_provider_caption(&track, &candidate, &meta, false).unwrap();
+    assert_eq!(read.artist, ARTIST);
+}
+
+#[test]
+fn a_fully_credited_upload_may_run_a_little_longer_in_flexible_only() {
+    let track = request(TITLE, ARTIST);
+    let at = |seconds: f64, lines: &[&str]| upload(&caption(TITLE), seconds, lines);
+    let check = |candidate: &Candidate, level, options: &FlexibleMatchingOptions| {
+        assess_with_options(&track, candidate, level, MatchStage::Resolved, options).action
+    };
+    let mut options = FlexibleMatchingOptions::default();
+    let flexible = MatchLevel::Flexible;
+    assert_eq!(
+        check(&at(190.0, &[ROSTER_LINE]), flexible, &options),
+        MatchAction::Accept
     );
+    for (candidate, level) in [
+        (at(190.5, &[ROSTER_LINE]), flexible),
+        (at(174.0, &[ROSTER_LINE]), flexible),
+        (at(190.0, &["Stan Boreson"]), flexible),
+        (at(190.0, &[]), flexible),
+        (at(190.0, &[ROSTER_LINE]), MatchLevel::Balanced),
+        (at(190.0, &[ROSTER_LINE]), MatchLevel::Exact),
+    ] {
+        assert_ne!(
+            check(&candidate, level, &options),
+            MatchAction::Accept,
+            "{candidate:?}"
+        );
+    }
+    // The user's own limit applies when it is larger, and never narrows this.
+    options.allow_different_lengths = true;
+    options.max_longer_by_seconds = 12;
+    assert_eq!(
+        check(&at(194.0, &[ROSTER_LINE]), flexible, &options),
+        MatchAction::Accept
+    );
+    assert_ne!(
+        check(&at(195.0, &[ROSTER_LINE]), flexible, &options),
+        MatchAction::Accept
+    );
+    options.max_longer_by_seconds = 0;
+    assert_eq!(
+        check(&at(190.0, &[ROSTER_LINE]), flexible, &options),
+        MatchAction::Accept
+    );
+    // A search row in range is marked, so the source gets opened and checked.
+    let mut row = at(190.0, &[]);
+    row.source_metadata.as_mut().unwrap()["sourceMetadataOrigin"] = json!("ytDlpCandidateMetadata");
+    let marked = |level| {
+        assess(&track, &row, level, MatchStage::Search)
+            .reasons
+            .contains(&MatchReason::RuntimeVarianceAccepted)
+    };
+    assert!(marked(flexible));
+    assert!(!marked(MatchLevel::Balanced));
 }

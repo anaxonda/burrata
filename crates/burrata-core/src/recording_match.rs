@@ -185,6 +185,9 @@ fn close(a: f64, b: f64) -> bool {
     (a - b).abs() <= 2.0_f64.max(a.min(b) * 0.02)
 }
 
+/// How much longer a fully credited "Title Performer" upload may run.
+const LONGER_ROSTER_UPLOAD_SECONDS: f64 = 8.0;
+
 pub fn runtime_close(a: f64, b: f64) -> bool {
     a.is_finite() && b.is_finite() && a > 0.0 && b > 0.0 && close(a, b)
 }
@@ -2711,9 +2714,10 @@ fn separatorless_request_roster(track: &Track) -> Vec<String> {
 /// A caption that is exactly the requested full title followed by one complete
 /// requested performer name, or by the complete roster, with no separator and
 /// nothing else. Returns the title as captioned, or the requested one when the
-/// caption leaves out its closing bracket. This is only a shape: it
-/// proves neither the other performers nor the recording.
-fn title_then_performer_caption(track: &Track, caption: &str) -> Option<String> {
+/// caption leaves out its closing bracket, and whether the caption has the
+/// full title. This is only a shape: it proves neither the other performers
+/// nor the recording.
+fn title_then_performer_caption(track: &Track, caption: &str) -> Option<(String, bool)> {
     if caption.len() > 512
         || track
             .version
@@ -2769,9 +2773,9 @@ fn title_then_performer_caption(track: &Track, caption: &str) -> Option<String> 
             && (fold_title(&left) == title || short_title.as_ref() == Some(&fold_title(&left))))
         .then(|| {
             if fold_title(&left) == title {
-                left
+                (left, true)
             } else {
-                track.title.trim().to_owned()
+                (track.title.trim().to_owned(), false)
             }
         })
     });
@@ -2779,44 +2783,44 @@ fn title_then_performer_caption(track: &Track, caption: &str) -> Option<String> 
     matches.next().is_none().then_some(found)
 }
 
-/// The title before a closing bracket that is plain title text, such as the
-/// name of the tune a parody uses. Versions, guests and labels are not.
+/// The title before a closing bracket that names the tune a parody uses:
+/// "Uncle Sven Is Coming To Town (Santa Claus Is Coming To Town)". The shared
+/// ending is what shows this. Any other bracket, such as a take, a part or a
+/// language, may tell two recordings apart and has to be in the caption.
 fn title_without_closing_gloss(title: &str) -> Option<&str> {
     let title = title.trim();
-    let (base, _) = crate::matching::split_balanced_trailing_parenthetical(title)?;
+    let (base, gloss) = crate::matching::split_balanced_trailing_parenthetical(title)?;
     let base = base.trim();
     let parsed = parse_recording_text_for_match(title);
-    (base.split_whitespace().count() >= 4
+    let fold = crate::recording_identity::title_search_fold;
+    let (base_key, gloss_key) = (fold(base), fold(gloss));
+    let (left, right) = (
+        base_key.split_whitespace().collect::<Vec<_>>(),
+        gloss_key.split_whitespace().collect::<Vec<_>>(),
+    );
+    let shared = left
+        .iter()
+        .rev()
+        .zip(right.iter().rev())
+        .take_while(|(a, b)| a == b)
+        .count();
+    (left.len() >= 4
+        && shared >= 3
+        && shared < left.len()
+        && shared < right.len()
+        && !gloss.chars().any(|c| c.is_ascii_digit())
         && !base.contains(['(', '['])
         && matches!(parsed.annotations.as_slice(), [only] if only.kind == AnnotationKind::Unresolved))
     .then_some(base)
 }
 
-/// A caption that is the requested full title and nothing else. The complete
-/// roster then has to come from the description alone.
-fn exact_title_caption(track: &Track, caption: &str) -> Option<String> {
-    let fold = crate::recording_identity::title_search_fold;
-    let caption = strip_caption_presentation(caption.trim()).trim();
-    let title = fold(track.title.trim());
-    let roster = separatorless_request_roster(track);
-    (caption.len() <= 512
-        && track
-            .version
-            .as_deref()
-            .is_none_or(|version| version.trim().is_empty())
-        && !request_has_version_marker(track)
-        && guest_from_title(&track.title).is_empty()
-        && track.title.split_whitespace().count() >= 4
-        && roster.len() > 1
-        // Such a title may be another one with a performer appended.
-        && !roster.iter().any(|name| {
-            format!(" {title}").ends_with(&format!(
-                " {}",
-                crate::recording_identity::artist_search_fold(name)
-            ))
-        })
-        && fold(caption) == title)
-        .then(|| caption.to_owned())
+/// The candidate runs longer than requested by more than ordinary matching
+/// allows. `assess` decides by mode and options whether that is acceptable.
+fn runs_longer(track: &Track, candidate_seconds: Option<f64>) -> bool {
+    track
+        .duration_seconds
+        .zip(candidate_seconds)
+        .is_some_and(|(a, b)| a > 0.0 && b.is_finite() && b > a && !runtime_close(a, b))
 }
 
 /// The one caption a source offers, or None when its fields disagree.
@@ -2838,13 +2842,17 @@ pub fn youtube_title_performer_inspection_hint(track: &Track, candidate: &Candid
     let meta = candidate.source_metadata.as_ref().unwrap_or(&empty);
     candidate.provider == "youtube"
         && field_artist_names(meta).is_empty()
-        && track
-            .duration_seconds
-            .zip(candidate.duration_seconds)
-            .is_some_and(|(a, b)| runtime_close(a, b))
         && single_provider_caption(candidate, meta)
             .and_then(|caption| title_then_performer_caption(track, caption))
-            .is_some()
+            .is_some_and(|(_, full_title)| {
+                track
+                    .duration_seconds
+                    .zip(candidate.duration_seconds)
+                    .is_some_and(|(a, b)| runtime_close(a, b))
+                    || full_title
+                        && separatorless_request_roster(track).len() > 1
+                        && runs_longer(track, candidate.duration_seconds)
+            })
 }
 
 /// Separator-less "Title Performer" uploads. The caption names one performer;
@@ -2863,17 +2871,20 @@ fn separatorless_provider_caption(
             crate::recording_identity::artist_search_fold(name)
                 == crate::recording_identity::artist_search_fold(&track.artist)
         })
-        || !track
-            .duration_seconds
-            .zip(candidate.duration_seconds.or(meta["duration"].as_f64()))
-            .is_some_and(|(a, b)| runtime_close(a, b))
     {
         return None;
     }
     let caption = single_provider_caption(candidate, meta)?;
-    let title = title_then_performer_caption(track, caption)
-        .or_else(|| exact_title_caption(track, caption))?;
+    let (title, full_title) = title_then_performer_caption(track, caption)?;
     let roster = caption_roster_keys(&separatorless_request_roster(track))?;
+    let seconds = candidate.duration_seconds.or(meta["duration"].as_f64());
+    let close = track
+        .duration_seconds
+        .zip(seconds)
+        .is_some_and(|(a, b)| runtime_close(a, b));
+    if !close && !(full_title && roster.len() > 1 && runs_longer(track, seconds)) {
+        return None;
+    }
     let corroborated = if roster.len() == 1 {
         uploader_corroborates
     } else {
@@ -2889,16 +2900,19 @@ fn separatorless_provider_caption(
     };
     corroborated.then(|| {
         // A catalog that credits each performer separately is compared name by
-        // name, so the proven roster is handed over the same way.
+        // name, so the proven roster is handed over the same way, but only
+        // when those credits are exactly the names the description proved.
         let credits = structured_primary_credits(track, &track.artist);
+        let proven = caption_roster_keys(&separatorless_roster(&credits)).as_ref() == Some(&roster);
         TitleFirstCaption {
             title,
-            artist: if credits.len() > 1 {
+            artist: if proven && credits.len() > 1 {
                 credits.join(", ")
             } else {
                 track.artist.trim().to_owned()
             },
             corroborated: true,
+            description_roster_and_longer: !close,
         }
     })
 }
@@ -2983,6 +2997,9 @@ struct TitleFirstCaption {
     title: String,
     artist: String,
     corroborated: bool,
+    /// Read from a separator-less caption of an upload that runs longer than
+    /// ordinary matching allows.
+    description_roster_and_longer: bool,
 }
 
 /// Pre-extraction plausibility of an already-inspectable candidate, lower is
@@ -3352,6 +3369,7 @@ fn title_first_provider_caption(
             title: left.to_owned(),
             artist: roster_artist.unwrap_or_else(|| right.to_owned()),
             corroborated,
+            description_roster_and_longer: false,
         });
     }
     if allow_hint && matches.iter().any(|caption| caption.corroborated) {
@@ -3418,6 +3436,10 @@ fn explicit_original_cover(caption: &str, original: &str, performers: &[String])
 #[derive(Debug, Clone)]
 struct ComparisonFacts {
     dimensions: MatchDimensions,
+    /// The artist evidence is a longer upload's description roster.
+    longer_roster_caption: bool,
+    /// Such an upload, or a search row that may turn out to be one.
+    longer_roster_lead: bool,
     uncorroborated_title_first_caption: bool,
     proof_strength: ProofStrength,
     artists_exact: Comparison,
@@ -5704,6 +5726,11 @@ fn build_comparison(
         uncorroborated_title_first_caption: provider_caption
             .as_ref()
             .is_some_and(|caption| !caption.corroborated),
+        longer_roster_caption: provider_caption
+            .as_ref()
+            .is_some_and(|caption| caption.description_roster_and_longer),
+        longer_roster_lead: runs_longer(track, candidate.duration_seconds)
+            && youtube_title_performer_inspection_hint(track, candidate),
         topic_credit_superset_official,
         topic_credit_superset_credits_covered,
         generated_title_version_proof,
@@ -6027,6 +6054,21 @@ fn assess_prepared_inner(
                     delta <= f64::from(options.max_longer_by_seconds)
                 }
             });
+    // A caption with the full title and a description naming the complete
+    // roster may run a little longer: such uploads often keep silence or an
+    // announcement. Flexible only; a larger limit set by the user applies.
+    let longer_roster_allowed = level == MatchLevel::Flexible
+        && facts.longer_roster_lead
+        && target_runtime
+            .zip(candidate_runtime)
+            .is_some_and(|(requested, candidate)| {
+                let configured = if options.allow_different_lengths {
+                    f64::from(options.max_longer_by_seconds)
+                } else {
+                    0.0
+                };
+                candidate - requested <= LONGER_ROSTER_UPLOAD_SECONDS.max(configured)
+            });
     // `allow_different_lengths` only widens Flexible: its bounds add to the
     // usual tolerance and never remove a candidate the mode accepts with the
     // option off.
@@ -6283,7 +6325,7 @@ fn assess_prepared_inner(
     }
     if runtime == Comparison::Conflict {
         reasons.push(MatchReason::RuntimeConflict);
-        if balanced_runtime_variance {
+        if balanced_runtime_variance || longer_roster_allowed {
             reasons.push(MatchReason::RuntimeVarianceAccepted);
         }
     }
@@ -6380,6 +6422,7 @@ fn assess_prepared_inner(
         || facts.restricted
         || preview_too_short
         || configured_length_conflict
+        || facts.longer_roster_caption && !longer_roster_allowed
         || explicit_edition_length_conflict
         || title == Comparison::Conflict
         || work == Comparison::Conflict
