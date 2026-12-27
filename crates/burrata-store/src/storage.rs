@@ -11359,10 +11359,13 @@ fn songs_from_source(tx: &Transaction<'_>, source_url: &str) -> Result<HashMap<S
     Ok(known)
 }
 
-/// The entries of a playlist a person did something with, and whether that is lost with the entry: a note, cue points or
-/// a playback range. A place in a section alone is not.
-fn entries_of_a_person(tx: &Transaction<'_>, collection_id: &str) -> Result<HashMap<String, bool>> {
-    let mut entries = HashMap::new();
+/// The entries of a playlist a person wrote something on that is lost with the entry: a note, cue points or a playback
+/// range. A place in a section alone is not.
+fn entries_written_on(
+    tx: &Transaction<'_>,
+    collection_id: &str,
+) -> Result<std::collections::HashSet<String>> {
+    let mut entries = std::collections::HashSet::new();
     let hierarchy: Option<String> = tx
         .query_row(
             "SELECT value FROM settings WHERE key='playlistHierarchy.v1'",
@@ -11390,10 +11393,8 @@ fn entries_of_a_person(tx: &Transaction<'_>, collection_id: &str) -> Result<Hash
                 .as_array()
                 .is_some_and(|cues| !cues.is_empty())
             || !entry["playbackRange"].is_null();
-        if let Some(id) = entry["id"].as_str() {
-            if written || !entry["sectionId"].is_null() {
-                entries.insert(id.to_owned(), written);
-            }
+        if let Some(id) = entry["id"].as_str().filter(|_| written) {
+            entries.insert(id.to_owned());
         }
     }
     let prefix = notes::entry_note_key(collection_id, "");
@@ -11407,7 +11408,7 @@ fn entries_of_a_person(tx: &Transaction<'_>, collection_id: &str) -> Result<Hash
         .query_map([prefix], |row| row.get(0))
         .map_err(err)?;
     for id in noted {
-        entries.insert(id.map_err(err)?, true);
+        entries.insert(id.map_err(err)?);
     }
     Ok(entries)
 }
@@ -11485,33 +11486,23 @@ fn update_captured_songs(
         song.occurrence = uuid::Uuid::new_v4().to_string();
         old.push(song);
     }
-    let of_a_person = entries_of_a_person(tx, collection_id)?;
+    let written_on = entries_written_on(tx, collection_id)?;
     match source_songs(tx, source_url)? {
         SourceSongs::Occurrences(known) => {
             for song in &mut old {
                 song.from_source = known.contains(&song.occurrence);
             }
         }
-        SourceSongs::Recordings(mut known) => {
-            // Which copy of a song is from the source is a guess: the first one, but if the source has dropped the
-            // song rather one that a person did nothing with.
-            let listed = captured
-                .iter()
-                .map(|(recording, _)| recording)
-                .collect::<std::collections::HashSet<_>>();
-            for later in [false, true] {
-                for song in &mut old {
-                    let touched = of_a_person.contains_key(&song.occurrence);
-                    let dropped = complete && !listed.contains(&song.recording);
-                    if (touched && dropped) != later {
-                        continue;
-                    }
-                    if let Some(count) = known.get_mut(&song.recording).filter(|count| **count > 0)
-                    {
-                        *count -= 1;
-                        song.from_source = true;
-                    }
-                }
+        SourceSongs::Recordings(known) => {
+            // With more copies than the source had it is not known which ones a person added, so none may go.
+            let mut copies = HashMap::<String, usize>::new();
+            for song in &old {
+                *copies.entry(song.recording.clone()).or_default() += 1;
+            }
+            for song in &mut old {
+                song.from_source = known
+                    .get(&song.recording)
+                    .is_some_and(|count| copies[&song.recording] <= *count);
             }
         }
     }
@@ -11562,7 +11553,7 @@ fn update_captured_songs(
             if let Some(place) = place {
                 last = Some(place);
                 at[place].push(song);
-            } else if !song.from_source || of_a_person.get(&song.occurrence) == Some(&true) {
+            } else if !song.from_source || written_on.contains(&song.occurrence) {
                 last.map_or(&mut first, |last: usize| &mut after[last])
                     .push(song);
             }
