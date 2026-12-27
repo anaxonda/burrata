@@ -127,6 +127,12 @@ fn classify(method: &Method, path: &str) -> Access {
         (true, p) if p.starts_with("/v1/stream/") && p.ends_with("/download") => {
             Access::GuestDownload
         }
+        // Several songs as one file: started, watched and cancelled by the same guests.
+        (false, "/v1/zip") if *method == Method::POST => Access::GuestDownload,
+        (true, p) if p.starts_with("/v1/zip/") => Access::GuestDownload,
+        (false, p) if p.starts_with("/v1/zip/") && *method == Method::DELETE => {
+            Access::GuestDownload
+        }
         (true, p) if p.starts_with("/v1/stream/") => Access::PartyGuest,
         // The UI itself; the API namespaces are never a page.
         (true, p) if !p.starts_with("/v1/") && !p.starts_with("/automation/") => Access::Open,
@@ -448,6 +454,13 @@ mod tests {
             Access::GuestDownload
         );
         assert_eq!(classify(&post, "/v1/stream/abc/download"), Access::Never);
+        assert_eq!(classify(&post, "/v1/zip"), Access::GuestDownload);
+        assert_eq!(classify(&get, "/v1/zip/abc"), Access::GuestDownload);
+        assert_eq!(
+            classify(&Method::DELETE, "/v1/zip/abc"),
+            Access::GuestDownload
+        );
+        assert_eq!(classify(&get, "/v1/zip"), Access::Never);
         for never in [
             (&post, "/v1/pair/device"),
             (&post, "/v1/web/invitations"),

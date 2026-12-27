@@ -566,3 +566,8 @@ The API lacks a reason for an unsupported route or a size limit. It also cannot 
 - [api] A beat ticket is only issued with `stream/sign`, so switching beats on during a song takes effect from the next load → let a client ask for the ticket of the song it is playing.
 - `burrata-cli call compact_database` gives up after 60 s ("operation would block") while the compaction keeps running and finishes. Long operations need a longer client limit or an operation id to follow (seen 2026-12-25, 2.7 GB database).
 - [playback] `paused` in the playback snapshot is also true while a song loads. The new `playWhenReady` says whether that loading leads to sound; `playback_state` has it as well. `get_live_playback_estimates` names the mode its `beatGrid` is final for (`beatGridFor`), absent while better beats are being made.
+
+## Download as zip (claude-zip-download, 2026-12-26)
+
+- [api] Zip files exist only as web routes (`/v1/zip`, see `docs/daemon.md`). There is no tool or `burrata-cli` command to save an album or playlist from the server to the calling machine.
+- [api] A page that was reloaded cannot find the zip file its device started: the job is known by its id only.

@@ -9,6 +9,7 @@
   import ListHeader from "./ListHeader.svelte";
   import SelectionBar from "./SelectionBar.svelte";
   import type { TrackActionId } from "./lib/track-actions";
+  import { webDevice } from "./lib/web-device.svelte";
   import { searchFold } from "./lib/search-fold";
   const QUEUE_FILTERS: ListFilterSpec = { id: "queue", show: ["downloaded", "not-downloaded"] };
   let queueFilterState = $state(loadState(QUEUE_FILTERS));
@@ -274,6 +275,7 @@
       if (hostActions) {
         actions.like = () => onSelectionAction("like", picked());
         actions.download = () => onSelectionAction("download", picked());
+        if (webDevice.canZip) actions.zip = () => void webDevice.downloadSelection(picked());
       }
     }
     actions.invert = () => invertQueueRows();

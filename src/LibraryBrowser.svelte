@@ -1,4 +1,6 @@
 <script lang="ts">
+  import { ZIP_LABEL } from "./lib/track-actions";
+  import { webDevice } from "./lib/web-device.svelte";
   import { onPageScroll, setOffsetWithin, setScrollTop } from "./lib/page-scroll";
   import { heroRow } from './lib/hero-row';
   import { releaseYear } from "./lib/release-year";
@@ -684,7 +686,7 @@
             open: () => open(edition),
             artist: onOpenAlbumArtist && edition.provider !== 'jellyfin' && edition.provider !== 'subsonic' ? () => void openAlbumArtist(edition, isCurrent => readListedEditionTracks(edition, isCurrent)) : undefined,
             source: edition.sourceUrl ? () => { window.open(edition.sourceUrl!, '_blank', 'noopener,noreferrer'); } : undefined,
-            download: onDownloadAlbum ? { run: () => void runListedAlbumAction(group, edition, rows => onDownloadAlbum?.(rows)), disabled: cannotAct } : undefined,
+            download: onDownloadAlbum ? { label: webDevice.active?.guest && webDevice.canZip ? ZIP_LABEL : undefined, run: () => void runListedAlbumAction(group, edition, rows => onDownloadAlbum?.(rows)), disabled: cannotAct } : undefined,
             soulseek: onSearchAlbumSoulseek && soulseekSearchAvailable ? () => void onSearchAlbumSoulseek?.(edition) : undefined,
             searchYouTube: onSearchAlbumYouTube ? () => onSearchAlbumYouTube?.(edition) : undefined,
           }}

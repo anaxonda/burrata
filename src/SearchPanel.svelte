@@ -16,6 +16,7 @@
   import { observeHeight } from "./lib/observe-height";
   import SelectionBar from "./SelectionBar.svelte";
   import type { TrackActionId } from "./lib/track-actions";
+  import { webDevice } from "./lib/web-device.svelte";
   let downloadAvailability = $state<"all"|"downloaded"|"not-downloaded">("all");
   import { getContext, onDestroy, onMount, setContext, tick, untrack } from "svelte";
   import { SET_TRACKS, mergeEntryLists, mergeSetEntries, type SetEntry, type SetTracksContext } from "./lib/set-tracks";
@@ -1825,6 +1826,7 @@
     if (onQueueTracks) actions.queue = () => onQueueTracks(selectedLoadedSearchRows.flatMap(row => row.track ? [queueSearchTrack(row.track, row)] : []), "append");
     if (onPlaylistTracks) actions.playlist = () => onPlaylistTracks(selectedSearchTracks);
     if (onDownloadTracks) actions.download = () => onDownloadTracks(selectedSearchTracks);
+    if (webDevice.canZip && !webDevice.active?.guest) actions.zip = () => void webDevice.downloadSelection(selectedSearchTracks);
     actions.selectAll = () => { selectedTrackRows = loadedSearchTrackRows; };
     actions.invert = () => { selectedTrackRows = loadedSearchTrackRows.filter(row => !isSearchTrackSelected(row)); };
     return actions;

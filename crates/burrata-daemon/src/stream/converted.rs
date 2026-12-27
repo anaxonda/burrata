@@ -79,6 +79,8 @@ pub(super) struct Save {
     pub(super) metadata: Vec<(&'static str, String)>,
     /// Only made ready: the request for the file itself follows.
     pub(super) preparing: bool,
+    /// A song for a zip file, in that job's own time: it waits for the zips' converter.
+    pub(super) zip: bool,
 }
 
 type Outcome = Result<Arc<Converted>, Failure>;
@@ -391,8 +393,17 @@ pub(super) async fn convert(
     guest: Option<&str>,
 ) -> Result<Converted, Failure> {
     let Job { plan, start, save } = job;
-    // A guest converts in the guests' slots, one at a time.
-    let _slot = limits.converter(guest, true).await.ok_or(Failure::Busy)?;
+    let zip = save.as_ref().is_some_and(|save| save.zip);
+    // A guest converts in the guests' slots, one at a time; zip files have a converter apart.
+    let _slot = if zip {
+        let slot = limits.zip_transcodes.clone().acquire_owned().await;
+        super::Slot {
+            _slot: slot.map_err(|_| Failure::Busy)?,
+            _each: None,
+        }
+    } else {
+        limits.converter(guest, true).await.ok_or(Failure::Busy)?
+    };
     // What this conversion may write, reserved before ffmpeg starts so that several cannot
     // overshoot the disk budget together, and trimmed to what was written afterwards.
     let limit = match (save, &plan.origin) {
@@ -407,7 +418,7 @@ pub(super) async fn convert(
         // The size of a remote source is unknown.
         (Some(_), Origin::Http(_)) => limits.output_cap,
         // A tagged copy is about as large as its file: one that cannot fit is refused at once.
-        (Some(_), Origin::File(path)) => {
+        (Some(save), Origin::File(path)) => {
             let len = tokio::fs::metadata(path)
                 .await
                 .map_err(|_| Failure::Source)?
@@ -415,11 +426,24 @@ pub(super) async fn convert(
             if len > limits.output_total / 2 {
                 return Err(Failure::TooLarge);
             }
-            (len * 2 + 1024 * 1024).min(limits.output_total)
+            let copied = len * 2 + 1024 * 1024;
+            // Another format has a size of its own, for a file of a low bitrate many times larger.
+            // 320 kbit/s is 40 kB a second.
+            let converted = match save.copy {
+                Some(_) => 0,
+                None => plan
+                    .duration
+                    .filter(|d| d.is_finite() && *d > 0.0)
+                    .map_or(0, |d| (d * 45_000.0) as u64)
+                    .max(MIN_RESERVATION)
+                    .min(limits.output_cap),
+            };
+            copied.max(converted).min(limits.output_total)
         }
     };
-    // A guest's file is smaller and comes out of the guests' half.
-    let limit = if guest.is_some() {
+    // A guest's file is smaller and comes out of the guests' half. A zip runs for long, so its
+    // song leaves room for what others convert meanwhile.
+    let limit = if guest.is_some() || zip {
         limit.min(limits.output_cap / 2)
     } else {
         limit

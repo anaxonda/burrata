@@ -4,7 +4,10 @@ import type { MenuIconName } from "./menu-icon";
  * The one list of track actions. The per-track menu (TrackMenu) and the multi-select bar (SelectionBar) both
  * draw their ids, wording and order from here, so a change to a label or to the order shows up in both.
  */
-export type TrackActionId = "play" | "next" | "queue" | "playlist" | "like" | "download" | "selectAll" | "invert" | "remove" | "bookmark" | "note" | "share" | "merge";
+export type TrackActionId = "play" | "next" | "queue" | "playlist" | "like" | "download" | "zip" | "selectAll" | "invert" | "remove" | "bookmark" | "note" | "share" | "merge";
+
+/** One file with all songs, for the browser's own device. */
+export const ZIP_LABEL = "Download as zip";
 
 export type TrackActionSpec = { id: TrackActionId; label: string; icon: MenuIconName; shortLabel: string };
 
@@ -16,6 +19,7 @@ export const TRACK_ACTIONS: readonly TrackActionSpec[] = [
   { id: "playlist", label: "Add to playlist…", shortLabel: "Playlist", icon: "playlist-add" },
   { id: "like", label: "Like", shortLabel: "Like", icon: "heart" },
   { id: "download", label: "Download…", shortLabel: "Download", icon: "download" },
+  { id: "zip", label: ZIP_LABEL, shortLabel: "Zip", icon: "device" },
   { id: "selectAll", label: "Select all", shortLabel: "All", icon: "list-check" },
   { id: "invert", label: "Invert selection", shortLabel: "Invert", icon: "invert" },
   { id: "remove", label: "Remove", shortLabel: "Remove", icon: "trash" },
@@ -28,7 +32,7 @@ export const TRACK_ACTIONS: readonly TrackActionSpec[] = [
 
 /** Shown directly on the bar; the rest live under the overflow menu. */
 export const PRIMARY_ACTIONS: readonly TrackActionId[] = ["play", "next", "queue", "playlist", "like", "download"];
-export const OVERFLOW_ACTIONS: readonly TrackActionId[] = ["selectAll", "invert", "remove", "bookmark", "note", "merge", "share"];
+export const OVERFLOW_ACTIONS: readonly TrackActionId[] = ["zip", "selectAll", "invert", "remove","bookmark", "note", "merge", "share"];
 
 export function trackActionLabel(id: TrackActionId): string {
   return TRACK_ACTIONS.find(action => action.id === id)!.label;
@@ -114,6 +118,7 @@ const ALBUM: readonly ActionDef[] = [
   d("select", "Select tracks", "select", "info"),
   d("source", "Open album source", "external", "info"),
   d("download", "Download album", "download", "download", { showDisabled: "Download is not available here." }),
+  d("zip", ZIP_LABEL, "device", "download"),
   d("soulseek", "Search on Soulseek", "search", "download"),
   d("searchYouTube", "Search on YouTube", "video", "download"),
   d("analyze", "Measure the whole album now", "list-check", "info"),
@@ -148,6 +153,7 @@ const PLAYLIST: readonly ActionDef[] = [
   d("source", "Open original", "external", "info"),
   d("download", "Download playlist", "download", "download"),
   d("downloadServer", "Download playlist on server", "download", "download"),
+  d("zip", ZIP_LABEL, "device", "download"),
   d("file", "Playlist file…", "export", "download"),
   d("export", "Save as file…", "export", "download", { contexts: ["file"] }),
   d("mirror", "Keep a copy up to date…", "swap", "download", { contexts: ["file"] }),
@@ -226,7 +232,7 @@ export function buildActionGroups(type: ItemType, handlers: ActionHandlers, opti
 
 /** Selection overflow/multi-menu grouping: Select, Info, Share, Remove. Same ids, labels and icons as the bar and the row menu. */
 const SELECTION_GROUP: Partial<Record<TrackActionId, ActionGroupId>> = {
-  play: "play", next: "queue", queue: "queue", playlist: "library", like: "library", download: "download",
+  play: "play", next: "queue", queue: "queue", playlist: "library", like: "library", download: "download", zip: "download",
   selectAll: "info", invert: "info", note: "info", bookmark: "info", merge: "library", share: "download", remove: "remove",
 };
 /** Build the grouped list of selection actions for the shared ActionSheet. `ids` limits and orders the entries. */
