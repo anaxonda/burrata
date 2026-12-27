@@ -20,6 +20,7 @@ export const WEAK_MESSAGE = "Too quiet or too noisy — try again";
 export const INSECURE_MESSAGE = "Measuring needs a secure connection — use the slider";
 const CORRELATION_RATE = 8000;
 
+import { audioSessionType } from "./audio-session";
 import type { MeasureMethod } from "./tap-delay";
 import type { TransportCapabilities } from "./transport";
 
@@ -303,7 +304,9 @@ export async function measureInBrowser(audio: HTMLMediaElement, method: "signal"
     await routed.setSinkId(sink);
   }
   const initialSrc = audio.src;
-  const stream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: false, noiseSuppression: false, autoGainControl: false } });
+  audioSessionType("auto");
+  const stream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: false, noiseSuppression: false, autoGainControl: false } })
+    .catch((refused: unknown) => { audioSessionType("playback"); throw refused; });
   try {
     if (audio.src !== initialSrc || (audio.sinkId ?? "") !== sink) throw Error("Playback changed during measurement");
     let tap = tapped.get(audio);
@@ -380,6 +383,7 @@ export async function measureInBrowser(audio: HTMLMediaElement, method: "signal"
     return await (method === "signal" ? withMusicPaused(audio, capture, stillPlaying) : capture());
   } finally {
     for (const t of stream.getTracks()) t.stop();
+    audioSessionType("playback");
   }
 }
 

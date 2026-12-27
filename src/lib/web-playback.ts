@@ -1,4 +1,5 @@
 import { exactYouTubeMusicTrack } from "./album-navigation";
+import { audioSessionType } from "./audio-session";
 import { isStationPlaybackTrack } from "./radio-song-identity";
 import type { RadioTrackMetadata } from "../RadioView.svelte";
 import type { NativeCommand } from "./native-playback";
@@ -246,6 +247,14 @@ export function watchWebBeats(key: string, mode: "light" | "balanced" | "accurat
 /** The browser audio element that is playing, if this client plays in the browser. */
 export function activeWebAudio(): HTMLAudioElement | null { return activeBackend?.currentAudioElement() ?? null; }
 
+/**
+ * iOS can leave a loaded song "playing" while its time stands still: seen at the change to the next song with
+ * the screen off, without any event. Seconds of standstill before each try to get it going again.
+ */
+export const FROZEN_SECONDS = [3, 4, 8, 15, 30] as const;
+/** With the screen off, the element of the song that ended is left alone until the next one plays safely. */
+export const HANDOVER_SETTLE_MS = 3000;
+
 export class WebPlaybackBackend implements PlaybackBackend {
   private queue: Track[] = [];
   private entryIds: string[] = [];
@@ -278,6 +287,10 @@ export class WebPlaybackBackend implements PlaybackBackend {
   /** Songs whose unconverted Opus did not start: they are asked for as AAC. */
   private readonly needsAac = new Set<string>();
   private recordedGeneration = -1;
+  /** Seconds the current song has stood still, and the tries since it last moved. */
+  private frozen = { entryId: null as string | null, time: -1, seconds: 0, tries: 0 };
+  private frozenTimer: ReturnType<typeof setInterval> | undefined;
+  private settling: ReturnType<typeof setTimeout> | undefined;
   private lastSessionEmit = 0;
   private readonly listeners = new Map<PlaybackEventName, Set<(payload: unknown) => void>>();
   private readonly signed = new Map<string, SignedStream & { expiresAt: number }>();
@@ -549,6 +562,8 @@ export class WebPlaybackBackend implements PlaybackBackend {
   }
 
   dispose(): void {
+    clearInterval(this.frozenTimer);
+    clearTimeout(this.settling);
     this.disposed = true;
     this.stopRadioPoll?.();
     this.stopAudio();
@@ -807,6 +822,8 @@ export class WebPlaybackBackend implements PlaybackBackend {
     audio.addEventListener("ended", () => { if (slot === this.current && slot.entryId) void this.onEnded(); });
     audio.addEventListener("waiting", () => { if (slot === this.current && slot.entryId && !this.paused) this.setStatus("buffering"); });
     audio.addEventListener("playing", () => {
+      // iOS itself starts the prepared song when the current one hangs: another song than the one shown.
+      if (slot !== this.current && slot.entryId && !audio.paused) { void this.startedBySystem(slot); return; }
       if (slot !== this.current || !slot.entryId || audio.paused) return;
       this.consecutiveFailures = 0;
       this.renewedEntry = null;
@@ -967,7 +984,7 @@ export class WebPlaybackBackend implements PlaybackBackend {
 
   private async preloadNext(): Promise<void> {
     // A preload would compete for the conversion the current track is waiting for.
-    if (this.disposed || this.busyRetries) return;
+    if (this.disposed || this.busyRetries || this.settling) return;
     const planned = this.plannedNext;
     if (!planned || planned === this.entryIds[this.index]) return;
     if (this.standby.entryId === planned && !this.linkExpired(this.standby)) return;
@@ -1013,7 +1030,8 @@ export class WebPlaybackBackend implements PlaybackBackend {
       // The preloaded element becomes current: no gap.
       claim = this.standby.claim;
       [this.current, this.standby] = [this.standby, this.current];
-      this.release(this.standby);
+      if (this.standby.audio.ended && typeof document !== "undefined" && document.hidden) this.letSettle(this.standby);
+      else this.release(this.standby);
     } else {
       const slot = this.current;
       claim = this.claim(slot, entryId);
@@ -1055,8 +1073,70 @@ export class WebPlaybackBackend implements PlaybackBackend {
     await this.load(this.index, { position, autoplay: !this.paused, renew: true });
   }
 
+  /** Counts the page's own ticks, not the clock: a page iOS put to sleep has not been standing still. */
+  private watchFrozen(): void {
+    this.frozenTimer ??= setInterval(() => {
+      const { audio, entryId } = this.current;
+      const state = this.frozen;
+      if (this.disposed || this.paused) {
+        clearInterval(this.frozenTimer);
+        this.frozenTimer = undefined;
+        state.seconds = 0;
+        return;
+      }
+      if (state.entryId !== entryId) Object.assign(state, { entryId, time: -1, seconds: 0, tries: 0 });
+      // Without data it is loading, and paused by the system it is not ours to start.
+      if (!entryId || !audio.src || audio.paused || audio.seeking || audio.readyState < 3) { state.seconds = 0; return; }
+      if (audio.currentTime !== state.time) {
+        // A reload starts at the same place: only real progress ends the tries.
+        if (state.time >= 0 && audio.currentTime > state.time && audio.currentTime - state.time < 5) state.tries = 0;
+        state.time = audio.currentTime;
+        state.seconds = 0;
+        return;
+      }
+      if (++state.seconds < (FROZEN_SECONDS[state.tries] ?? Infinity)) return;
+      state.seconds = 0;
+      state.tries++;
+      void this.unfreeze(state.tries);
+    }, 1000);
+  }
+
+  /** Emptying an element at the moment another one starts can take the sound away from both on iOS. */
+  private letSettle(slot: Slot): void {
+    slot.claim?.abort.abort();
+    slot.claim = null;
+    slot.entryId = null;
+    clearTimeout(this.settling);
+    this.settling = setTimeout(() => { this.settling = undefined; void this.preloadNext(); }, HANDOVER_SETTLE_MS);
+  }
+
+  private async startedBySystem(slot: Slot): Promise<void> {
+    slot.audio.pause();
+    if (this.paused) { slot.audio.currentTime = 0; await this.resume(); }
+    // That element has the sound now, so the current song goes on there.
+    else await this.unfreeze(2);
+  }
+
+  private async unfreeze(attempt: number): Promise<void> {
+    const slot = this.current;
+    if (attempt === 1 && slot.claim) {
+      const at = slot.audio.currentTime;
+      slot.audio.pause();
+      slot.audio.currentTime = at;
+      await this.play(slot.claim);
+      return;
+    }
+    // The element itself hangs: the other one goes on at the same place.
+    const position = this.position();
+    [this.current, this.standby] = [this.standby, this.current];
+    this.release(this.standby);
+    await this.renew(position);
+  }
+
   private async play(claim: Claim): Promise<void> {
     const { slot } = claim;
+    this.watchFrozen();
+    audioSessionType("playback");
     try {
       await slot.audio.play();
     } catch (failure) {

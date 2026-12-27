@@ -32,6 +32,8 @@ const track = (id: string, extra: Partial<Track> = {}): Track =>
   ({ id, provider: "local", providerId: id, sourceUrl: id, title: id, artist: "Artist", favorite: false, provenance: null, durationSeconds: 100, ...extra }) as Track;
 const flush = () => vi.advanceTimersByTimeAsync(0);
 const HOUR = 3_600_000;
+/** Time passes while the fake's own clock stands still; without data that does not look like a song that hangs. */
+const passes = async (audio: FakeAudio, ms: number) => { audio.readyState = 2; await vi.advanceTimersByTimeAsync(ms); audio.readyState = 4; };
 
 type Pending = { id: string; resolve(extra?: Partial<SignedStream>): void; reject(error: Error): void };
 
@@ -286,7 +288,7 @@ describe("finding 8: links that ran out", () => {
     old.fire("timeupdate");
     const before = signStream.mock.calls.filter(([id]) => id === "a").length;
     const oldSrc = old.src;
-    await vi.advanceTimersByTimeAsync(HOUR + 60_000);
+    await passes(old, HOUR + 60_000);
     await backend.command({ action: "seek", position: 40 });
     await flush();
     current().metadata();
@@ -333,7 +335,7 @@ describe("finding 8: links that ran out", () => {
     await backend.command({ action: "play", tracks: [track("a"), track("b")], index: 0 });
     audios[0].metadata();
     audios[0].currentTime = 50;
-    await vi.advanceTimersByTimeAsync(HOUR);
+    await passes(audios[0], HOUR);
     current().playError = new DOMException("no", "NotSupportedError");
     current().fire("error");
     await flush();

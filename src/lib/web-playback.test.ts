@@ -1,4 +1,4 @@
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import type { NativePlaybackSnapshot, Track } from "./types";
 import { onPlaybackTakeover } from "./playback-claim";
 import { BEAT_MAX_POLLS, BUSY_RETRY_MS, HOST_BUSY_TEXT, LOOKUP_SLOW_TEXT, WebPlaybackBackend, playsOpus, webBeatKey, watchWebBeats, wantsAac, type WebPlaybackDeps } from "./web-playback";
@@ -55,6 +55,103 @@ describe("WebPlaybackBackend", () => {
     await settle();
     expect(backend.snapshot().quality).toMatchObject({ mimeType, sourceKind: "stream" });
     expect(backend.snapshot().quality.codec).toBe(codec);
+  });
+
+  describe("a loaded song that stands still while it plays", () => {
+    const start = async () => {
+      vi.useFakeTimers();
+      const made = setup();
+      await made.backend.command({ action: "play", tracks: [track("a"), track("b")], index: 0 });
+      await vi.advanceTimersByTimeAsync(0);
+      const active = () => made.audios.find(audio => audio.src.includes("/a?") && !audio.paused)!;
+      return { ...made, active };
+    };
+    afterEach(() => { vi.useRealTimers(); });
+
+    it("gets a push first, and goes on in the other element at the same place if that does not help", async () => {
+      const { backend, audios, active } = await start();
+      const first = active();
+      first.currentTime = 0.28;
+      const play = vi.spyOn(first, "play");
+      await vi.advanceTimersByTimeAsync(3000);
+      expect(play).not.toHaveBeenCalled();
+      await vi.advanceTimersByTimeAsync(1000);
+      expect(play).toHaveBeenCalledTimes(1);
+      expect(first.currentTime).toBe(0.28);
+      await vi.advanceTimersByTimeAsync(5000);
+      const second = active();
+      expect(second).not.toBe(first);
+      expect(first.src).not.toContain("/a?");
+      second.fire("loadedmetadata");
+      expect(second.currentTime).toBe(0.28);
+      expect(backend.snapshot()).toMatchObject({ trackId: "a", paused: false });
+      // It plays: nothing more happens, and the next song is prepared again.
+      for (let time = 1; time < 40; time++) { second.currentTime = time; await vi.advanceTimersByTimeAsync(1000); }
+      expect(active()).toBe(second);
+      expect(audios.some(audio => audio.src.includes("/b?"))).toBe(true);
+      backend.dispose();
+    });
+
+    it("is left alone while it loads, is paused, or the system paused it", async () => {
+      const { backend, active } = await start();
+      const audio = active();
+      audio.currentTime = 5;
+      audio.readyState = 2;
+      const play = vi.spyOn(audio, "play");
+      await vi.advanceTimersByTimeAsync(20_000);
+      audio.readyState = 4; audio.paused = true;
+      await vi.advanceTimersByTimeAsync(20_000);
+      audio.paused = false;
+      await backend.command({ action: "pause" });
+      await vi.advanceTimersByTimeAsync(20_000);
+      expect(play).not.toHaveBeenCalled();
+      expect(vi.getTimerCount()).toBe(0);
+      backend.dispose();
+    });
+
+    it("changes songs with the screen off without touching the ended element at once", async () => {
+      const { backend, audios, active } = await start();
+      const page = Object.assign(new EventTarget(), { hidden: true });
+      vi.stubGlobal("document", page);
+      try {
+        const first = active(), other = audios.find(audio => audio !== first)!;
+        expect(other.src).toContain("/b?");
+        await backend.command({ action: "queue", mode: "append", tracks: [track("c")] });
+        Object.assign(first, { paused: true, ended: true });
+        first.fire("ended");
+        await vi.advanceTimersByTimeAsync(0);
+        expect(backend.snapshot()).toMatchObject({ trackId: "b", paused: false });
+        expect(first.src).toContain("/a?");
+        for (let time = 1; time < 6; time++) { other.currentTime = time; await vi.advanceTimersByTimeAsync(1000); }
+        expect(first.src).toContain("/c?");
+        expect(other.paused).toBe(false);
+      } finally { vi.unstubAllGlobals(); backend.dispose(); }
+    });
+
+    it("keeps the shown song when the system starts the prepared one instead", async () => {
+      const { backend, audios, active } = await start();
+      const first = active(), other = audios.find(audio => audio !== first)!;
+      first.currentTime = 7;
+      await other.play();
+      await vi.advanceTimersByTimeAsync(0);
+      other.fire("loadedmetadata");
+      expect(backend.snapshot()).toMatchObject({ trackId: "a", paused: false });
+      expect(active()).toBe(other);
+      expect(other.currentTime).toBe(7);
+      expect(first.paused).toBe(true);
+      backend.dispose();
+    });
+
+    it("is given up after a few tries", async () => {
+      const { backend, signStream, active } = await start();
+      active().currentTime = 5;
+      await vi.advanceTimersByTimeAsync(120_000);
+      const asked = signStream.mock.calls.length;
+      await vi.advanceTimersByTimeAsync(600_000);
+      expect(signStream.mock.calls.length).toBe(asked);
+      expect(asked).toBeLessThan(14);
+      backend.dispose();
+    });
   });
 
   it("keeps each entry's playlist: songs added later do not claim it", async () => {
