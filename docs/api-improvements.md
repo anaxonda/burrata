@@ -571,3 +571,10 @@ The API lacks a reason for an unsupported route or a size limit. It also cannot 
 
 - [api] Zip files exist only as web routes (`/v1/zip`, see `docs/daemon.md`). There is no tool or `burrata-cli` command to save an album or playlist from the server to the calling machine.
 - [api] A page that was reloaded cannot find the zip file its device started: the job is known by its id only.
+
+## Release checks (2026-12-27)
+
+- [api] `create_backup` returns no path a device tool can read back (on Android the file is in the app's private storage), so a script cannot inspect the backup it just made.
+- [api] Nothing records what started playback (person, agent, remote device), so "who started this song?" cannot be answered from history.
+- [api] `search_tracks` ignores an unknown argument such as `source` instead of refusing it.
+- [cli] `burrata` has no `--version` flag; it starts the app.
