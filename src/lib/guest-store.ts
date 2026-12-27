@@ -114,8 +114,8 @@ export class GuestStore {
   }
 }
 
-/** A finished download iOS wants a fresh tap for: a link to open, or a sheet to show. */
-export type ReadyDownload = { href: string } | { share: () => void };
+/** A finished download iOS wants a fresh tap for: a sheet to show. */
+export type ReadyDownload = { share: () => void };
 
 /**
  * "Download to this device": ask the daemon for a signed download link and to make the file
@@ -154,31 +154,35 @@ export function isIosHomeScreenApp(): boolean {
     || typeof matchMedia === "function" && matchMedia("(display-mode: standalone)").matches;
 }
 
+/** The share sheet needs https. */
+const sharesFiles = () => window.isSecureContext && canShareFile(new File([""], "song.m4a", { type: "audio/mp4" }));
+
 /**
- * In an iOS home-screen app a link to an attachment replaces the whole app with an "Open in..."
- * screen without a way back (WebKit bug 290847). So the file goes through the share sheet, or
- * on plain http, which has none, through a window outside the app.
+ * Why this page cannot save files at all, or null. An iOS home-screen app has no download list: a link to
+ * an attachment replaces the app or leaves a page without a way back (WebKit bug 290847, and tried on an
+ * iPhone with iOS 27), so without the share sheet only Safari itself can do it. Ask before preparing anything.
  */
+export function downloadsBlocked(): string | null {
+  return isIosHomeScreenApp() && !sharesFiles()
+    ? "iPhone and iPad can't save files from a home-screen app. Open Burrata in Safari to download."
+    : null;
+}
+
+/** In an iOS home-screen app the file goes through the share sheet. */
 async function handOverOutsideApp(url: string, signal?: AbortSignal): Promise<ReadyDownload | null> {
-  if (window.isSecureContext && canShareFile(new File([""], "song.m4a", { type: "audio/mp4" }))) {
-    const response = await fetch(url, { signal });
-    if (!response.ok) throw new Error("The song could not be prepared for download.");
-    const type = response.headers.get("content-type") ?? "audio/mp4";
-    const file = new File([await response.blob()], attachmentName(response.headers.get("content-disposition")), { type });
-    signal?.throwIfAborted();
-    const share = () => navigator.share({ files: [file] });
-    try {
-      await share();
-    } catch (failure) {
-      const name = (failure as { name?: string } | null)?.name;
-      // Closing the sheet is an answer too. Anything else needs a tap that is still fresh.
-      if (name !== "AbortError") return { share: () => void share().catch(() => undefined) };
-    }
-    return null;
+  const response = await fetch(url, { signal });
+  if (!response.ok) throw new Error("The song could not be prepared for download.");
+  const type = response.headers.get("content-type") ?? "audio/mp4";
+  const file = new File([await response.blob()], attachmentName(response.headers.get("content-disposition")), { type });
+  signal?.throwIfAborted();
+  const share = () => navigator.share({ files: [file] });
+  try {
+    await share();
+  } catch (failure) {
+    const name = (failure as { name?: string } | null)?.name;
+    // Closing the sheet is an answer too. Anything else needs a tap that is still fresh.
+    if (name !== "AbortError") return { share: () => void share().catch(() => undefined) };
   }
-  const opened = window.open(url, "_blank");
-  if (!opened) return { href: url };
-  opened.opener = null;
   return null;
 }
 

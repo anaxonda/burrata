@@ -82,17 +82,14 @@ it("another download stops the one being prepared", async () => {
   expect(webDevice.downloadFailure).toBeNull();
 });
 
-it("the home-screen app on plain http opens the file outside itself and never follows the link", async () => {
+it("the home-screen app on plain http says at once that only Safari can save files", async () => {
   attach(true); homeScreen(true); secure(false);
-  const open = vi.spyOn(window, "open").mockReturnValue({} as Window);
+  const open = vi.spyOn(window, "open");
   await webDevice.downloadTrack("a");
-  expect(open).toHaveBeenCalledWith(`${LINK}&format=safari`, "_blank");
-  expect(webDevice.downloadHint).toBe("");
-  // Refused because the tap is too long ago: a link to tap.
-  open.mockReturnValue(null);
-  await webDevice.downloadTrack("a");
-  expect(webDevice.downloadReady).toEqual({ href: `${LINK}&format=safari` });
-  expect(webDevice.downloadHint).toBe("The download is ready.");
+  expect(webDevice.downloadHint).toMatch(/Open Burrata in Safari to download/);
+  expect(webDevice.downloadReady).toBeNull();
+  expect(prepare).not.toHaveBeenCalled();
+  expect(open).not.toHaveBeenCalled();
   expect(clicked).toEqual([]);
 });
 
