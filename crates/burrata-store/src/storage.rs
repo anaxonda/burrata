@@ -7939,33 +7939,16 @@ impl Store {
             }
         };
         let complete = snapshot_complete(snapshot);
-        if complete {
-            tx.execute(
-                "DELETE FROM collection_members WHERE collection_id=?1",
-                [&collection_id],
-            )
-            .map_err(err)?;
-        }
-        let mut position: i64 = tx
-            .query_row(
-                "SELECT COALESCE(MAX(position),0) FROM collection_members WHERE collection_id=?1",
-                [&collection_id],
-                |r| r.get(0),
-            )
-            .map_err(err)?;
-        // The adapter retains capture order and deduplicates listings. Distinct listings
-        // may already have been manually merged, so membership also deduplicates recordings.
         for track in &saved.tracks {
             upsert_track(&tx, track, true)?;
-            position += 1;
-            tx.execute(
-                "INSERT OR IGNORE INTO collection_members(collection_id,recording_id,position)
-                SELECT ?1,recording_id,?3 FROM catalog_listings WHERE id=?2",
-                params![collection_id, track.id, position],
-            )
-            .map_err(err)?;
         }
-        update_captured_entries(&tx, &collection_id, &saved.tracks, complete)?;
+        update_captured_songs(
+            &tx,
+            &collection_id,
+            &saved.source_url,
+            &saved.tracks,
+            complete,
+        )?;
         tx.execute("INSERT INTO chart_snapshots(id,provider,source_url,fetched_at,payload) VALUES(?1,?2,?3,?4,?5)",
             params![saved.id,saved.provider,saved.source_url,saved.fetched_at,encode(&saved)?]).map_err(err)?;
         for track in &saved.tracks {
@@ -11274,13 +11257,80 @@ fn write_ordered_playlist_rows<'a>(
     )
 }
 
-/// Bring the entries of an ordered playlist in line with a new capture, as its membership is: a complete capture
-/// decides the songs and their order, a partial one only adds songs at the end. The entries of a song that stays are
-/// kept, also when it is there more than once: the others stay behind the song that they followed.
-fn update_captured_entries(
+/// The recordings of a capture and a listing of each, in the order of the source and repeated as they are there.
+/// Listings that were merged into one recording count as one song.
+fn captured_songs(tx: &Transaction<'_>, tracks: &[Track]) -> Result<Vec<(String, String)>> {
+    let mut listings = burrata_core::browser_import::expand_playlist_occurrences(tracks.to_vec())
+        .into_iter()
+        .map(|track| track.id)
+        .collect::<Vec<_>>();
+    // Without its position a song is not expanded.
+    let expanded = listings.iter().collect::<std::collections::HashSet<_>>();
+    if tracks.iter().any(|track| !expanded.contains(&track.id)) {
+        listings = tracks.iter().map(|track| track.id.clone()).collect();
+    }
+    let mut statement = tx
+        .prepare_cached("SELECT recording_id FROM catalog_listings WHERE id=?1")
+        .map_err(err)?;
+    let mut listing_of = HashMap::<String, String>::new();
+    let mut songs = Vec::new();
+    for listing in listings {
+        let recording: Option<String> = statement
+            .query_row([&listing], |row| row.get(0))
+            .optional()
+            .map_err(err)?;
+        let Some(recording) = recording else {
+            continue;
+        };
+        if *listing_of
+            .entry(recording.clone())
+            .or_insert_with(|| listing.clone())
+            == listing
+        {
+            songs.push((recording, listing));
+        }
+    }
+    Ok(songs)
+}
+
+/// How often each recording was in the source, as far as the earlier captures tell: the last complete one, and the
+/// partial ones since. Songs of the playlist beyond that were added by a person.
+fn songs_from_source(tx: &Transaction<'_>, source_url: &str) -> Result<HashMap<String, usize>> {
+    let mut statement = tx
+        .prepare(
+            "SELECT s.payload,b.payload FROM chart_snapshots s JOIN browser_imports b ON b.snapshot_id=s.id
+             WHERE s.source_url=?1 ORDER BY s.id=(SELECT latest_snapshot_id FROM browser_sources
+                 WHERE source_url=?1) DESC,s.rowid DESC",
+        )
+        .map_err(err)?;
+    let mut rows = statement.query([source_url]).map_err(err)?;
+    let mut known = HashMap::new();
+    while let Some(row) = rows.next().map_err(err)? {
+        let chart: Chart = decode(row.get(0).map_err(err)?)?;
+        let import: BrowserImportResult = decode(row.get(1).map_err(err)?)?;
+        let mut counts = HashMap::<String, usize>::new();
+        for (recording, _) in captured_songs(tx, &chart.tracks)? {
+            *counts.entry(recording).or_default() += 1;
+        }
+        for (recording, count) in counts {
+            let known = known.entry(recording).or_default();
+            *known = count.max(*known);
+        }
+        if import.complete {
+            break;
+        }
+    }
+    Ok(known)
+}
+
+/// Bring a captured playlist in line with a new capture of its source. A partial capture only adds songs at the end. A
+/// complete one decides the order and removes the songs that left the source. Songs that did not come from the source
+/// were added by a person, here or on another device: they stay, behind the song that they followed.
+fn update_captured_songs(
     tx: &Transaction<'_>,
     collection_id: &str,
-    captured: &[Track],
+    source_url: &str,
+    tracks: &[Track],
     complete: bool,
 ) -> Result<()> {
     let ordered: bool = tx
@@ -11290,74 +11340,131 @@ fn update_captured_entries(
             |row| row.get(0),
         )
         .map_err(err)?;
-    if !ordered {
-        return Ok(());
-    }
-    let mut statement = tx
-        .prepare_cached("SELECT recording_id FROM catalog_listings WHERE id=?1")
-        .map_err(err)?;
-    let mut recording = |listing: &str| -> Result<String> {
-        statement
-            .query_row([listing], |row| row.get(0))
-            .map_err(err)
+    let read = |sql: &str| -> Result<Vec<(String, String, String)>> {
+        let mut statement = tx.prepare(sql).map_err(err)?;
+        let rows = statement
+            .query_map([collection_id], |row| {
+                Ok((row.get(0)?, row.get(1)?, row.get(2)?))
+            })
+            .map_err(err)?;
+        rows.collect::<std::result::Result<_, _>>().map_err(err)
     };
-    let mut songs = Vec::new();
-    let mut places = HashMap::new();
-    for track in captured {
-        let id = recording(&track.id)?;
-        if !places.contains_key(&id) {
-            places.insert(id, songs.len());
-            songs.push(track.id.clone());
+    // Recording, listing and occurrence of each song that is there.
+    let mut old = if ordered {
+        read("SELECT l.recording_id,e.listing_id,e.occurrence_id FROM playlist_ordered_entries e
+              JOIN catalog_listings l ON l.id=e.listing_id WHERE e.collection_id=?1 ORDER BY e.position")?
+    } else {
+        Vec::new()
+    };
+    let entries = old.len();
+    let mut captured = captured_songs(tx, tracks)?;
+    if !ordered {
+        let mut seen = std::collections::HashSet::new();
+        captured.retain(|(recording, _)| seen.insert(recording.clone()));
+    }
+    // Earlier versions added the songs of a capture to the members of an ordered playlist only.
+    let mut listed = old
+        .iter()
+        .map(|(recording, _, _)| recording.clone())
+        .collect::<std::collections::HashSet<_>>();
+    for (recording, listing, _) in read(
+        "SELECT recording_id,recording_id,'' FROM collection_members WHERE collection_id=?1 ORDER BY position,rowid",
+    )? {
+        if listed.insert(recording.clone()) {
+            let occurrence = uuid::Uuid::new_v4().to_string();
+            old.push((recording, listing, occurrence));
         }
     }
-    let old = ordered_occurrence_rows(tx, collection_id)?;
-    let mut first = vec![None; songs.len()];
-    let mut after = vec![Vec::new(); songs.len()];
-    let mut last = 0;
-    for row in &old {
-        let Some(place) = places.get(&recording(&row.listing_id)?).copied() else {
-            continue;
-        };
-        let entry = (row.listing_id.clone(), row.occurrence_id.clone());
-        if first[place].is_none() {
-            first[place] = Some(entry);
-            last = place;
-        } else {
-            after[last].push(entry);
-        }
+
+    let mut left = HashMap::<&str, std::collections::VecDeque<usize>>::new();
+    for (index, (recording, _, _)) in old.iter().enumerate() {
+        left.entry(recording).or_default().push_back(index);
     }
-    let new_entry = |listing: String| (listing, uuid::Uuid::new_v4().to_string());
+    // The places of the captured songs, each with the song that is there already.
+    let places = captured
+        .iter()
+        .map(|(recording, _)| {
+            left.get_mut(recording.as_str())
+                .and_then(|songs| songs.pop_front())
+        })
+        .collect::<Vec<_>>();
+    let entry = |index: usize| (old[index].1.clone(), old[index].2.clone());
+    let new = |place: usize| (captured[place].1.clone(), uuid::Uuid::new_v4().to_string());
     let rows = if complete {
-        let mut rows = Vec::new();
-        for ((song, first), after) in songs.into_iter().zip(first).zip(after) {
-            rows.push(first.unwrap_or_else(|| new_entry(song)));
+        let mut now = HashMap::<&str, usize>::new();
+        for (recording, _) in &captured {
+            *now.entry(recording).or_default() += 1;
+        }
+        let known = songs_from_source(tx, source_url)?;
+        let mut place_of = vec![None; old.len()];
+        for (place, index) in places.iter().enumerate() {
+            if let Some(index) = index {
+                place_of[*index] = Some(place);
+            }
+        }
+        let mut stays = vec![false; old.len()];
+        for (recording, songs) in left {
+            let known = known.get(recording).copied().unwrap_or_default();
+            let gone = known.saturating_sub(now.get(recording).copied().unwrap_or_default());
+            for index in songs.into_iter().skip(gone) {
+                stays[index] = true;
+            }
+        }
+        let mut first = Vec::new();
+        let mut after = vec![Vec::new(); captured.len()];
+        let mut last = None;
+        for index in 0..old.len() {
+            if place_of[index].is_some() {
+                last = place_of[index];
+            } else if stays[index] {
+                last.map_or(&mut first, |last: usize| &mut after[last])
+                    .push(entry(index));
+            }
+        }
+        let mut rows = first;
+        for (place, (index, after)) in places.into_iter().zip(after).enumerate() {
+            rows.push(index.map_or_else(|| new(place), entry));
             rows.extend(after);
         }
         rows
     } else {
-        let added = songs
-            .into_iter()
-            .zip(first)
-            .filter(|(_, first)| first.is_none())
-            .map(|(song, _)| new_entry(song));
-        old.iter()
-            .map(|row| (row.listing_id.clone(), row.occurrence_id.clone()))
-            .chain(added)
-            .collect()
+        let added = places
+            .iter()
+            .enumerate()
+            .filter(|(_, index)| index.is_none())
+            .map(|(place, _)| new(place));
+        (0..old.len()).map(entry).chain(added).collect()
     };
-    if rows
-        .iter()
-        .map(|(_, occurrence)| occurrence)
-        .eq(old.iter().map(|row| &row.occurrence_id))
-    {
-        return Ok(());
+    if ordered {
+        let unchanged = entries == old.len()
+            && rows
+                .iter()
+                .map(|(_, occurrence)| occurrence)
+                .eq(old.iter().map(|(_, _, occurrence)| occurrence));
+        if unchanged {
+            return Ok(());
+        }
+        return write_ordered_playlist_rows(
+            tx,
+            collection_id,
+            rows.iter()
+                .map(|(listing, occurrence)| (listing.as_str(), occurrence.as_str())),
+        );
     }
-    write_ordered_playlist_rows(
-        tx,
-        collection_id,
-        rows.iter()
-            .map(|(listing, occurrence)| (listing.as_str(), occurrence.as_str())),
+    tx.execute(
+        "DELETE FROM collection_members WHERE collection_id=?1",
+        [collection_id],
     )
+    .map_err(err)?;
+    for (position, (listing, _)) in rows.iter().enumerate() {
+        tx.execute(
+            "INSERT OR IGNORE INTO collection_members(collection_id,recording_id,position)
+             SELECT ?1,recording_id,?3 FROM catalog_listings WHERE id=?2",
+            params![collection_id, listing, position as i64 + 1],
+        )
+        .map_err(err)?;
+    }
+    Ok(())
 }
 
 /// Reconcile the annotation overlay inside the same SQLite transaction as an
