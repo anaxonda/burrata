@@ -408,7 +408,6 @@ pub fn preview_playlist_tracks(
     let mut tracks = Vec::new();
     let mut unmatched = 0;
     let mut metadata_only = 0;
-    let mut names = NewNames::default();
     let base = canonical_file
         .parent()
         .ok_or("Playlist has no parent directory")?;
@@ -417,7 +416,7 @@ pub fn preview_playlist_tracks(
             .and_then(|candidate| fs::canonicalize(candidate).ok())
             .and_then(|real| by_path.get(&real));
         if let Some(track) = matched {
-            tracks.push(track.clone());
+            tracks.push(ReadSong::Known(track.clone()));
         } else {
             unmatched += 1;
             let is_uri_entry = is_uri_entry(entry) && !is_placeholder_link(entry);
@@ -445,12 +444,12 @@ pub fn preview_playlist_tracks(
                     track.provenance["identity"] =
                         serde_json::json!("unverified filename metadata");
                 }
-                tracks.push(names.imported(store, track)?);
+                tracks.push(ReadSong::New(track));
                 metadata_only += 1;
             }
         }
     }
-    Ok((tracks, unmatched, metadata_only))
+    Ok((name_read_songs(store, tracks)?, unmatched, metadata_only))
 }
 
 fn preview_portable_playlist_tracks(
@@ -473,7 +472,6 @@ fn preview_portable_playlist_tracks(
         .parent()
         .ok_or("Playlist has no parent directory")?;
     let rich = !playlist.id.is_empty();
-    let mut names = NewNames::default();
     let mut tracks = Vec::with_capacity(playlist.entries.len());
     let mut unmatched = 0;
     let mut metadata_only = 0;
@@ -490,7 +488,7 @@ fn preview_portable_playlist_tracks(
                 track.provenance["portableIdentity"] =
                     serde_json::to_value(&entry.track).map_err(|error| error.to_string())?;
             }
-            tracks.push(track);
+            tracks.push(ReadSong::Known(track));
             continue;
         }
         unmatched += 1;
@@ -506,10 +504,10 @@ fn preview_portable_playlist_tracks(
         }
         track.provenance["importFormat"] =
             serde_json::json!(if rich { "burrata-m3u-v1" } else { "m3u" });
-        tracks.push(names.imported(store, track)?);
+        tracks.push(ReadSong::New(track));
         metadata_only += 1;
     }
-    Ok((tracks, unmatched, metadata_only))
+    Ok((name_read_songs(store, tracks)?, unmatched, metadata_only))
 }
 
 /// Return only explicit directory components below a configured playlist root.
@@ -918,7 +916,7 @@ fn filename_track(entry: &str) -> Option<Track> {
         .next()
 }
 
-use crate::playlist_sync::NewNames;
+use crate::playlist_sync::{name_read_songs, ReadSong};
 use burrata_core::portable_playlist::is_placeholder_link;
 pub(crate) use burrata_providers::playlist_audio_candidate::attach_playlist_audio_candidate;
 use burrata_providers::playlist_audio_candidate::is_uri_entry;
