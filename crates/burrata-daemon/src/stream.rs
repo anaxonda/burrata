@@ -2563,8 +2563,9 @@ async fn serve_direct(
             .await
         }
         Origin::Http(remote) => {
+            let save = meta.filename.is_some();
             let upstream =
-                match tokio::time::timeout(FIRST_BYTE_TIMEOUT, remote.direct(range)).await {
+                match tokio::time::timeout(FIRST_BYTE_TIMEOUT, remote.direct(range, save)).await {
                     Ok(Ok(input::Direct::Whole(response))) => response,
                     Ok(Ok(input::Direct::Pieces(span))) => {
                         let mut builder = base_headers(Response::builder())

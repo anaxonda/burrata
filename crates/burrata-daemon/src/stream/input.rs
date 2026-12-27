@@ -249,8 +249,8 @@ impl Remote {
                 .is_some_and(|host| host.ends_with(".googlevideo.com"))
     }
 
-    /// What a browser gets that plays the object as it is.
-    pub(super) async fn direct(&self, asked: Option<&str>) -> Result<Direct, ()> {
+    /// What a browser gets that plays the object as it is, or saves it.
+    pub(super) async fn direct(&self, asked: Option<&str>, save: bool) -> Result<Direct, ()> {
         let finite = matches!(
             self,
             Self::Web {
@@ -264,9 +264,9 @@ impl Remote {
             Some(asked) => plain_range(asked),
         };
         let Some((from, to)) = wanted.filter(|(from, to)| finite && to - from >= PIECE) else {
-            return not_a_page(self.get(asked).await?).map(Direct::Whole);
+            return audio(self.get(asked).await?, save).map(Direct::Whole);
         };
-        let first = not_a_page(self.get(Some(&piece(from))).await?)?;
+        let first = audio(self.get(Some(&piece(from))).await?, save)?;
         if first.status() == StatusCode::PARTIAL_CONTENT {
             if let Ok((_, _, total)) = bounds(&first) {
                 let to = to.min(total - 1);
@@ -286,7 +286,7 @@ impl Remote {
             // No ranges here: this is the whole object, whatever was asked.
             return Ok(Direct::Whole(first));
         }
-        not_a_page(self.get(asked).await?).map(Direct::Whole)
+        audio(self.get(asked).await?, save).map(Direct::Whole)
     }
 
     /// The whole finite object in a temporary file, for an analysis that must
@@ -653,8 +653,9 @@ pub(super) enum Direct {
 }
 
 /// Media servers and web hosts answer some errors with success and a page or a message instead
-/// of the audio. Any other type, or none, is left to the player: many hosts name a wrong one.
-fn not_a_page(response: Response) -> Result<Response, ()> {
+/// of the audio. That is not saved as a song. A player finds out by itself, and some hosts name
+/// such a type for good audio, so playback gets everything.
+fn audio(response: Response, save: bool) -> Result<Response, ()> {
     let kind = response.headers().get(header::CONTENT_TYPE);
     let kind = kind.and_then(|kind| kind.to_str().ok()).unwrap_or_default();
     let kind = kind.split(';').next().unwrap_or_default().trim();
@@ -666,7 +667,7 @@ fn not_a_page(response: Response) -> Result<Response, ()> {
         "application/xml",
     ];
     let refused =
-        response.status().is_success() && page.iter().any(|p| kind.eq_ignore_ascii_case(p));
+        save && response.status().is_success() && page.iter().any(|p| kind.eq_ignore_ascii_case(p));
     if refused {
         Err(())
     } else {

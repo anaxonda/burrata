@@ -7,7 +7,7 @@
   var zip = given.get("kind") === "zip";
   var el = function (id) { return document.getElementById(id); };
   var pause = function (ms) { return new Promise(function (done) { setTimeout(done, ms); }); };
-  var AGAIN = 500, UNASKED = 40, UNREACHABLE = 60;
+  var AGAIN = 500, UNASKED = 180, UNREACHABLE = 60;
   var WORDS = {
     BUSY: "The server is busy with other downloads.",
     LOOKUP_TIMEOUT: "Finding this song is taking longer than usual.",

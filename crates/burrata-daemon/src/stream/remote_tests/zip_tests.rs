@@ -484,9 +484,16 @@ async fn an_error_page_is_never_saved_as_a_song() {
                 headers.insert(header::RANGE, HeaderValue::from_static(asked));
             }
             let plan = plan(song(&url));
-            let answer = serve_direct(&plan, Container::Mp3, &headers, false, meta(0.)).await;
-            assert_eq!(answer.status().is_success(), served, "{status} {kind}");
-            assert!(served || answer.status() == 502);
+            // Playback gets good audio under any type; the browser finds out about a page.
+            let played = serve_direct(&plan, Container::Mp3, &headers, false, meta(0.)).await;
+            assert!(played.status().is_success(), "{status} {kind}");
+            let save = Meta {
+                filename: Some(("Example".into(), "Marker".into())),
+                ..meta(0.)
+            };
+            let saved = serve_direct(&plan, Container::Mp3, &headers, false, save).await;
+            assert_eq!(saved.status().is_success(), served, "{status} {kind}");
+            assert!(served || saved.status() == 502);
         }
     }
     host.guest.daemon.shutdown().await;
