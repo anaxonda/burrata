@@ -4978,6 +4978,22 @@ describe("saved recording navigation", () => {
     expect(document.querySelector(".playing-info")).toBeNull();
   });
 
+  it("uses the small-phone layout for Now Playing in a short window on any phone, and only there", async () => {
+    mocks.webPhone = true;
+    vi.spyOn(phoneLayout, "isPhone").mockReturnValue(true);
+    vi.spyOn(phoneLayout, "isSmallPhone").mockReturnValue(false);
+    vi.spyOn(phoneLayout, "isShortPhone").mockReturnValue(true);
+    nativePlaybackSnapshot = makeNativeSnapshot({ status: "playing", track: savedTrack, trackId: savedTrack.id, queue: [savedTrack], currentIndex: 0, paused: false });
+    const instance = mount(App, { target: document.body });
+    unmountApp = () => { void unmount(instance); };
+    await settle();
+    const small = () => document.querySelector(".app-shell")!.classList.contains("phone-small");
+    expect(small()).toBe(false);
+    document.querySelector<HTMLButtonElement>("footer .now-playing-open")!.click();
+    await settle();
+    expect(small()).toBe(true);
+  });
+
   it("puts the playlist line under the artist and album on the phone's Now Playing", async () => {
     mocks.webPhone = true;
     vi.spyOn(phoneLayout, "isPhone").mockReturnValue(true);

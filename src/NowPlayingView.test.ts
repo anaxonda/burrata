@@ -297,11 +297,6 @@ it("draws both artworks as two covers, not as one record",async()=>{
  expect(art.classList.contains("record")).toBe(false);
  expect(document.querySelector(".record-sheen, .record-shadow")).toBeNull();
 });
-it("keeps two covers inside the cover's place on a short phone",async()=>{
- // @ts-expect-error Node types are not part of the app config.
- const {readFileSync}=await import("node:fs");
- expect(readFileSync("src/phone-layout.css","utf8")).toContain(".hero-art.both-art { width: var(--np-art); gap: 6px; }");
-});
 it("has no artist card for a video whose artist is only its uploader", async () => {
   const video: Track = { ...track, id: "youtube:abcdefghijk", provider: "youtube", providerId: "abcdefghijk", title: "Winter Song", artist: "uploader1969", provenance: { artistSource: "uploader", channelName: "uploader1969" } };
   const props = setup({ track: video, title: video.title }); await tick(); await tick();
