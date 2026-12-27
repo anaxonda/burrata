@@ -2557,3 +2557,128 @@ async fn youtube_playlists_and_channels_open_with_no_youtube_sign_in() {
         );
     }
 }
+
+/// Several songs as one file over the web page's own routes: with the session's checks, for a
+/// guest and for the owner. The songs are real local files, converted for Safari where needed.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_zip_file_is_made_over_the_web_routes_and_holds_only_shared_songs() {
+    let dir = tempfile::tempdir().unwrap();
+    let source = host_services(&dir.path().join("src")).await;
+    let share_dir = dir.path().join("share");
+    let mut managed = config(&share_dir);
+    managed.remote_manage = true;
+    let host = start_embedded(source.service.ctx.clone(), source.bus.clone(), managed)
+        .await
+        .unwrap();
+    let net = Net {
+        host: &host,
+        http: client(&share_dir),
+    };
+    let owner = owner_token(&host, &net.http).await;
+    let shared = seed(&source, dir.path(), "shared", false);
+    let hidden = seed(&source, dir.path(), "hidden", false);
+    let created = net
+        .owner(&owner, "create_playlist", json!({"name":"Shared"}))
+        .await;
+    let playlist = result(&created)["playlistId"].as_str().unwrap();
+    let added = json!({"playlistId":playlist,"trackIds":[&shared]});
+    result(&net.owner(&owner, "add_tracks_to_playlist", added).await);
+    let allow = |save: bool| {
+        json!({"permissions":{"saveToDevice":save,
+            "libraryAccess":{"playlists":{"mode":"selected","playlists":[playlist]}}}})
+    };
+    result(&net.owner(&owner, "set_guest_access", allow(true)).await);
+    let invite = host
+        .invite(InviteRequest {
+            role: Role::Guest,
+            ttl: None,
+            network_wide: None,
+        })
+        .unwrap();
+    let code = invite["code"].as_str().unwrap();
+    let (status, _, cookie) = net.join(code, "Zip Guest", "web").await;
+    assert_eq!(status, 200);
+
+    let wanted = json!({"name":"Mix","kind":"playlist","format":"safari",
+        "tracks":[{"id":&shared,"title":"One"},{"id":&hidden,"title":"Two"}]});
+    let page = |method: reqwest::Method, path: &str| {
+        net.http
+            .request(method, net.url(path))
+            .header("x-burrata-request", "1")
+            .header("origin", base(&host))
+    };
+    // Without a session, or from another site's page.
+    let nobody = page(reqwest::Method::POST, "/v1/zip").json(&wanted);
+    assert_eq!(nobody.send().await.unwrap().status(), 401);
+    let foreign = net
+        .http
+        .post(net.url("/v1/zip"))
+        .header("origin", "https://elsewhere.example")
+        .header("cookie", &cookie)
+        .json(&wanted);
+    assert_eq!(foreign.send().await.unwrap().status(), 403);
+
+    for guest in [true, false] {
+        let own = |request: reqwest::RequestBuilder| match guest {
+            true => request.header("cookie", &cookie),
+            false => request.bearer_auth(&owner),
+        };
+        let started = own(page(reqwest::Method::POST, "/v1/zip").json(&wanted));
+        let started = started.send().await.unwrap();
+        assert_eq!(started.status(), 202);
+        let started: Value = started.json().await.unwrap();
+        let path = format!("/v1/zip/{}", started["id"].as_str().unwrap());
+        let mut progress = started;
+        for _ in 0..200 {
+            if progress["state"] != "running" {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+            let asked = own(page(reqwest::Method::GET, &path)).send().await.unwrap();
+            progress = asked.json().await.unwrap();
+        }
+        assert_eq!(progress["state"], "ready", "{progress}");
+        assert_eq!(progress["failed"], i32::from(guest), "{progress}");
+        // The link alone is enough, and is sent as it is: with its length, in ranges.
+        let link = net.url(progress["downloadUrl"].as_str().unwrap());
+        let whole = net.http.get(&link).header("accept-encoding", "gzip, br");
+        let whole = whole.send().await.unwrap();
+        assert_eq!(whole.status(), 200);
+        assert_eq!(whole.headers()["content-type"], "application/zip");
+        assert!(whole.headers().get("content-encoding").is_none());
+        assert_eq!(
+            whole.headers()["content-length"],
+            progress["size"].to_string()
+        );
+        let bytes = whole.bytes().await.unwrap();
+        let has = |text: &str| bytes.windows(text.len()).any(|w| w == text.as_bytes());
+        assert!(has("01 Fixture Artist - Fixture shared.m4a"));
+        assert_eq!(has("Fixture hidden"), !guest);
+        assert_eq!(has("Songs not included.txt"), guest);
+        let part = net.http.get(&link).header("range", "bytes=0-3");
+        let part = part.send().await.unwrap();
+        assert_eq!(part.status(), 206);
+        assert_eq!(part.bytes().await.unwrap(), &b"PK\x03\x04"[..]);
+        // The other one cannot see it.
+        let other = page(reqwest::Method::GET, &path);
+        let other = match guest {
+            true => other.bearer_auth(&owner),
+            false => other.header("cookie", &cookie),
+        };
+        assert_eq!(other.send().await.unwrap().status(), 404);
+        if guest {
+            let ended = own(page(reqwest::Method::DELETE, &path)).send().await;
+            assert_eq!(ended.unwrap().status(), 200);
+            assert_eq!(net.http.get(&link).send().await.unwrap().status(), 404);
+        }
+    }
+    result(&net.owner(&owner, "set_guest_access", allow(false)).await);
+    let refused = page(reqwest::Method::POST, "/v1/zip").header("cookie", &cookie);
+    let refused = refused.json(&wanted).send().await.unwrap();
+    assert_eq!(refused.status(), 403);
+    let refused: Value = refused.json().await.unwrap();
+    assert_eq!(refused["error"]["code"], "TOKEN_SCOPE_DENIED");
+    drop(net);
+    host.stop().await;
+    source.shutdown().await;
+}

@@ -4,6 +4,8 @@ use burrata_providers::{
 };
 use tokio::io::AsyncWriteExt;
 
+mod zip_tests;
+
 fn meta(start: f64) -> Meta {
     Meta {
         duration: None,

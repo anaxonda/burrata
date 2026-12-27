@@ -79,6 +79,8 @@ pub(super) struct Save {
     pub(super) metadata: Vec<(&'static str, String)>,
     /// Only made ready: the request for the file itself follows.
     pub(super) preparing: bool,
+    /// A song for a zip file, in that job's own time: it waits for the zips' converter.
+    pub(super) zip: bool,
 }
 
 type Outcome = Result<Arc<Converted>, Failure>;
@@ -391,8 +393,17 @@ pub(super) async fn convert(
     guest: Option<&str>,
 ) -> Result<Converted, Failure> {
     let Job { plan, start, save } = job;
-    // A guest converts in the guests' slots, one at a time.
-    let _slot = limits.converter(guest, true).await.ok_or(Failure::Busy)?;
+    let zip = save.as_ref().is_some_and(|save| save.zip);
+    // A guest converts in the guests' slots, one at a time; zip files have a converter apart.
+    let _slot = if zip {
+        let slot = limits.zip_transcodes.clone().acquire_owned().await;
+        super::Slot {
+            _slot: slot.map_err(|_| Failure::Busy)?,
+            _each: None,
+        }
+    } else {
+        limits.converter(guest, true).await.ok_or(Failure::Busy)?
+    };
     // What this conversion may write, reserved before ffmpeg starts so that several cannot
     // overshoot the disk budget together, and trimmed to what was written afterwards.
     let limit = match (save, &plan.origin) {
@@ -418,8 +429,9 @@ pub(super) async fn convert(
             (len * 2 + 1024 * 1024).min(limits.output_total)
         }
     };
-    // A guest's file is smaller and comes out of the guests' half.
-    let limit = if guest.is_some() {
+    // A guest's file is smaller and comes out of the guests' half. A zip runs for long, so its
+    // song leaves room for what others convert meanwhile.
+    let limit = if guest.is_some() || zip {
         limit.min(limits.output_cap / 2)
     } else {
         limit

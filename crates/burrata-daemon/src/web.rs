@@ -1445,6 +1445,7 @@ pub(crate) fn compressed(app: Router) -> Router {
             DefaultPredicate::new()
                 .and(NotForContentType::const_new("audio/"))
                 .and(NotForContentType::const_new("video/"))
+                .and(NotForContentType::const_new("application/zip"))
                 .and(NotForContentType::const_new("application/octet-stream")),
         ),
     )
@@ -1517,7 +1518,9 @@ fn build_router(
         .route("/v1/assets/artwork", get(artwork))
         .route("/v1/assets/artwork/track", get(track_artwork))
         .route("/v1/assets/artwork/sign", post(sign_artwork))
-        .route("/v1/stream/sign", post(sign_stream));
+        .route("/v1/stream/sign", post(sign_stream))
+        .route("/v1/zip", post(start_zip))
+        .route("/v1/zip/{id}", get(zip_progress).delete(cancel_zip));
     if loopback.is_some() {
         router = router.route("/v1/web/invitations", post(create_invitation));
     }
@@ -2501,6 +2504,88 @@ async fn sign_stream(
         );
     }
     json_response(StatusCode::OK, answer)
+}
+
+/// The device of a caller that passed the reader check; `None` is the local discovery token.
+fn zip_caller(state: &WebState, headers: &HeaderMap) -> crate::stream::Caller {
+    let device = session_device(state, headers);
+    let key = device
+        .as_ref()
+        .map_or(crate::stream::LOOPBACK_DEVICE, |device| device.id.as_str());
+    crate::stream::Caller::listener(key.to_owned(), device)
+}
+
+/// Start making one zip file of several songs. Every song is checked and fetched like a single
+/// download; see [`crate::stream::zip`].
+async fn start_zip(
+    State(state): State<WebState>,
+    headers: HeaderMap,
+    body: Result<Json<crate::stream::zip::Wanted>, axum::extract::rejection::JsonRejection>,
+) -> Response {
+    if let Err(refusal) = reader_for_post(&state, &headers) {
+        return refusal;
+    }
+    let Ok(Json(wanted)) = body else {
+        return error_response(
+            StatusCode::BAD_REQUEST,
+            "INVALID_ARGUMENT",
+            "expected {\"name\":\"...\",\"kind\":\"album\",\"tracks\":[{\"id\":\"...\"}]}",
+        );
+    };
+    let caller = zip_caller(&state, &headers);
+    let service = state.remote.service().clone();
+    match crate::stream::zip::start(service, state.remote.signer().clone(), caller, wanted) {
+        Ok(started) => json_response(StatusCode::ACCEPTED, started),
+        Err(refusal) => error_response(refusal.status, refusal.code, &refusal.message),
+    }
+}
+
+async fn zip_progress(
+    State(state): State<WebState>,
+    headers: HeaderMap,
+    axum::extract::Path(id): axum::extract::Path<String>,
+) -> Response {
+    if state.remote.closed_session(&headers) {
+        return error_response(
+            StatusCode::FORBIDDEN,
+            "GUEST_SHARING_CLOSED",
+            "Guest sharing is closed",
+        );
+    }
+    if !any_reader(&state, &headers) {
+        return error_response(StatusCode::UNAUTHORIZED, "UNAUTHORIZED", "Unauthorized");
+    }
+    let caller = zip_caller(&state, &headers);
+    let zips = &state.remote.service().stream.zips;
+    let Some(mut answer) = zips.progress(&id, &caller) else {
+        return error_response(
+            StatusCode::NOT_FOUND,
+            "ZIP_GONE",
+            "This zip file is no longer there. Try again.",
+        );
+    };
+    if answer["state"] == "ready" {
+        let device = caller
+            .device
+            .as_ref()
+            .map_or(crate::stream::LOOPBACK_DEVICE, |device| device.id.as_str());
+        let id = format!("{}{id}", crate::stream::zip::ID_PREFIX);
+        answer["downloadUrl"] = json!(state.remote.signer().sign(&id, device, true, now_unix()));
+    }
+    json_response(StatusCode::OK, answer)
+}
+
+async fn cancel_zip(
+    State(state): State<WebState>,
+    headers: HeaderMap,
+    axum::extract::Path(id): axum::extract::Path<String>,
+) -> Response {
+    if let Err(refusal) = reader_for_post(&state, &headers) {
+        return refusal;
+    }
+    let caller = zip_caller(&state, &headers);
+    state.remote.service().stream.zips.cancel(&id, &caller);
+    json_response(StatusCode::OK, json!({"ok": true}))
 }
 
 /// Cached artwork by its source key: only files the artwork cache itself

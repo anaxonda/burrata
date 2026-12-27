@@ -42,6 +42,7 @@
 //!   killed when the client disconnects, download temp files live in
 //!   `<data>/stream-tmp` and are removed with the response (stale ones are
 //!   swept at start).
+//! * Several songs as one file: see [`zip`]. Its link is a download link of the id `zip:<job>`.
 //! * `?format=safari-opus`: the same for a Safari that reports it plays Opus;
 //!   Opus (Ogg or WebM) sources then pass through as well. The web client
 //!   falls back to `safari` for a song that does not start.
@@ -61,6 +62,7 @@ mod lookups;
 #[cfg(test)]
 mod remote_tests;
 pub(crate) mod web_beats;
+pub(crate) mod zip;
 use crate::{service::DaemonService, tokens::Device};
 use axum::{
     body::Body,
@@ -178,6 +180,8 @@ pub struct StreamLimits {
     pub(crate) beats: Arc<web_beats::Jobs>,
     transcodes: Arc<Semaphore>,
     guest_transcodes: Arc<Semaphore>,
+    /// The one converter for songs of zip files, so that none of them takes a player's.
+    zip_transcodes: Arc<Semaphore>,
     /// One converter per guest.
     guest_each: Mutex<HashMap<String, Arc<Semaphore>>>,
     /// Guests' converted files together: half of the disk budget.
@@ -198,6 +202,8 @@ pub struct StreamLimits {
     /// Recently resolved plans, so the probe, the stream request and a
     /// repeat play do not each re-resolve the source over a slow upstream.
     plans: [Mutex<HashMap<String, KeptPlan>>; 2],
+    /// Downloads of several songs as one file.
+    pub(crate) zips: Arc<zip::Zips>,
     /// Lookups under way of exact YouTube songs.
     lookups: lookups::Lookups<(Track, Plan)>,
     /// How long a fixture's lookup takes, and how many were begun and finished.
@@ -206,8 +212,9 @@ pub struct StreamLimits {
 }
 
 impl StreamLimits {
-    /// The server is ending: no lookup outlives it.
+    /// The server is ending: no lookup or zip file outlives it.
     pub(crate) fn close(&self) {
+        self.zips.close();
         self.lookups.close();
     }
 
@@ -221,10 +228,12 @@ impl StreamLimits {
         Self {
             transcodes: Arc::new(Semaphore::new(transcodes)),
             guest_transcodes: Arc::new(Semaphore::new(GUEST_TRANSCODES)),
+            zip_transcodes: Arc::new(Semaphore::new(1)),
             guest_each: Mutex::default(),
             guest_output: Arc::new(Semaphore::new((DOWNLOAD_BUDGET / 2 / 1024) as usize)),
             per_window,
             windows: Mutex::new(HashMap::new()),
+            zips: Arc::new(zip::Zips::new(tmp_dir.clone())),
             tmp_dir,
             policy: crate::net_policy::NetPolicy::default(),
             first_byte_timeout: FIRST_BYTE_TIMEOUT,
@@ -499,6 +508,9 @@ struct StreamQuery {
     tags: Option<String>,
     /// A download: make the file ready and say so, instead of sending it.
     prepare: Option<String>,
+    /// A song for a zip file; never from a request.
+    #[serde(skip)]
+    zip: bool,
     dev: Option<String>,
     exp: Option<String>,
     sig: Option<String>,
@@ -1000,12 +1012,14 @@ const GUEST_ONLINE_WINDOW: Duration = Duration::from_secs(60);
 
 /// Rate-limit how many public online tracks one guest can have the host resolve and proxy.
 fn guest_online_budget(device_id: &str, signing: bool) -> bool {
+    !signing || guest_online_turn(device_id, GUEST_ONLINE_SIGNS_PER_WINDOW)
+}
+
+/// Count one online song of a guest, unless `limit` were counted in this window already.
+fn guest_online_turn(device_id: &str, limit: usize) -> bool {
     use std::collections::{HashMap, VecDeque};
     static SIGNS: std::sync::OnceLock<Mutex<HashMap<String, VecDeque<std::time::Instant>>>> =
         std::sync::OnceLock::new();
-    if !signing {
-        return true;
-    }
     let mut map = SIGNS
         .get_or_init(Default::default)
         .lock()
@@ -1025,7 +1039,7 @@ fn guest_online_budget(device_id: &str, signing: bool) -> bool {
     {
         times.pop_front();
     }
-    if times.len() >= GUEST_ONLINE_SIGNS_PER_WINDOW {
+    if times.len() >= limit {
         return false;
     }
     times.push_back(now);
@@ -1976,10 +1990,26 @@ async fn serve(
             }
         }
     };
+    let signed = query.sig.is_some();
+    serve_as(state, caller, signed, id, query, method, headers, download).await
+}
+
+/// [`serve`] for a caller already known: every check of the song itself.
+#[allow(clippy::too_many_arguments)]
+async fn serve_as(
+    state: StreamState,
+    caller: Caller,
+    signed: bool,
+    id: String,
+    query: StreamQuery,
+    method: Method,
+    headers: HeaderMap,
+    download: bool,
+) -> Response<Body> {
     // Signed links and ordinary sessions must both belong to a live guest.
     if let Some(device) = &caller.device {
         if device.is_party_guest() && !state.service.party.touch(&device.id) {
-            return if query.sig.is_some() {
+            return if signed {
                 error(StatusCode::FORBIDDEN, "FORBIDDEN", "invalid link")
             } else {
                 error(StatusCode::UNAUTHORIZED, "UNAUTHORIZED", "Unauthorized")
@@ -2091,6 +2121,13 @@ async fn serve_authorized(
             .insert(header::RETRY_AFTER, HeaderValue::from(wait));
         return response;
     }
+    if let Some(zip) = id.strip_prefix(zip::ID_PREFIX).filter(|_| download) {
+        return service
+            .stream
+            .zips
+            .send(zip, &caller, &method, &headers)
+            .await;
+    }
     let Some(format) = parse_format(query.format.as_deref()) else {
         return error(
             StatusCode::BAD_REQUEST,
@@ -2142,7 +2179,7 @@ async fn serve_authorized(
         public_only,
         guest: caller.device.as_ref().is_some_and(Device::is_guest),
         listener: caller.key.clone(),
-        patient: download && query.preparing(),
+        patient: download && (query.preparing() || query.zip),
         aac: download && format.ranged(),
     };
     let (mut track, mut plan) = match lookup.plan(&service).await {
@@ -2179,6 +2216,7 @@ async fn serve_authorized(
         head_only: method == Method::HEAD,
         download,
         preparing,
+        zip: query.zip,
     };
     let began = Instant::now();
     let renewable = lookup.renewable(&service, plan.clone());
@@ -2233,6 +2271,8 @@ struct Request<'a> {
     head_only: bool,
     download: bool,
     preparing: bool,
+    /// The song goes into a zip file.
+    zip: bool,
 }
 
 async fn respond(request: &Request<'_>, track: Track, plan: Plan) -> Response<Body> {
@@ -2248,7 +2288,11 @@ async fn respond(request: &Request<'_>, track: Track, plan: Plan) -> Response<Bo
         head_only,
         download,
         preparing,
+        zip,
     } = request;
+    if zip && is_station(&plan) {
+        return conversion_failure(converted::Failure::Live);
+    }
     // A guest's copy is not named or tagged with an address the host imported.
     let mut track = track;
     if caller.device.as_ref().is_some_and(Device::is_guest) {
@@ -2346,6 +2390,7 @@ async fn respond(request: &Request<'_>, track: Track, plan: Plan) -> Response<Bo
             let analysis = plan.analysis_id(guest.is_some(), true, "audio/mp4");
             let save = download.then(|| converted::Save {
                 preparing,
+                zip,
                 ..save_job(&track, target, direct, tags)
             });
             let job = converted::Job { plan, start, save };
@@ -2428,10 +2473,16 @@ fn apply_meta(
         builder = builder.header("x-burrata-gain-db", format!("{gain:.2}"));
     }
     if let Some((artist, title)) = &meta.filename {
-        builder = builder.header(
-            header::CONTENT_DISPOSITION,
-            content_disposition(artist, title, extension),
-        );
+        builder = builder
+            .header(
+                header::CONTENT_DISPOSITION,
+                content_disposition(artist, title, extension),
+            )
+            .extension(zip::SavedAs {
+                artist: artist.clone(),
+                title: title.clone(),
+                extension: extension.to_owned(),
+            });
     }
     builder
 }
@@ -2663,6 +2714,13 @@ async fn serve_converted(
     meta: Meta,
     guest: Option<String>,
 ) -> Response<Body> {
+    if job.save.as_ref().is_some_and(|save| save.zip) {
+        // It is copied into the zip at once and never asked for again.
+        return match Box::pin(converted::convert(&service.stream, job, guest.as_deref())).await {
+            Ok(file) => send_converted(job, Arc::new(file), headers, head_only, meta).await,
+            Err(failure) => conversion_failure(failure),
+        };
+    }
     let cache = &service.stream.converted;
     let key = converted::key(id, public_only, job).await;
     let file = if head_only {
@@ -2771,6 +2829,7 @@ fn save_job(
         },
         metadata,
         preparing: false,
+        zip: false,
     }
 }
 
