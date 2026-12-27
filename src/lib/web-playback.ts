@@ -304,6 +304,8 @@ export class WebPlaybackBackend implements PlaybackBackend {
   private settling: ReturnType<typeof setTimeout> | undefined;
   private silence: HTMLAudioElement | undefined;
   private silenceRest: ReturnType<typeof setTimeout> | undefined;
+  /** Paused with the screen off, and kept awake for the lock screen's Play. */
+  private awake = false;
   private lastSessionEmit = 0;
   private readonly listeners = new Map<PlaybackEventName, Set<(payload: unknown) => void>>();
   private readonly signed = new Map<string, SignedStream & { expiresAt: number }>();
@@ -430,6 +432,7 @@ export class WebPlaybackBackend implements PlaybackBackend {
 
   /** Take over a session from another device (or a saved one), optionally playing it. */
   async adopt(session: ClientSession, play: boolean): Promise<void> {
+    if (!play) this.stopSilence();
     const queue = Array.isArray(session.queue) ? session.queue : [];
     this.queue = queue;
     this.entryIds = queue.map(randomUuid);
@@ -1111,7 +1114,7 @@ export class WebPlaybackBackend implements PlaybackBackend {
         return;
       }
       const atEnd = audio.currentTime >= audio.duration - 0.5;
-      if (++state.seconds < (atEnd ? FROZEN_AT_END_SECONDS : FROZEN_SECONDS[state.tries] ?? Infinity)) return;
+      if (++state.seconds < (state.tries >= FROZEN_SECONDS.length ? Infinity : atEnd ? FROZEN_AT_END_SECONDS : FROZEN_SECONDS[state.tries])) return;
       state.seconds = 0;
       state.tries++;
       void this.unfreeze(state.tries);
@@ -1362,6 +1365,7 @@ export class WebPlaybackBackend implements PlaybackBackend {
 
   private playSilence(): void {
     if (!this.deps.createSilence) return;
+    this.awake = false;
     clearTimeout(this.silenceRest);
     this.silenceRest = undefined;
     this.silence ??= this.deps.createSilence();
@@ -1370,6 +1374,7 @@ export class WebPlaybackBackend implements PlaybackBackend {
   }
 
   private stopSilence(): void {
+    this.awake = false;
     clearTimeout(this.silenceRest);
     this.silenceRest = undefined;
     this.silence?.pause();
@@ -1379,13 +1384,20 @@ export class WebPlaybackBackend implements PlaybackBackend {
     if (!this.silence || this.silence.paused || this.silenceRest) return;
     this.silenceRest = setTimeout(() => {
       this.silenceRest = undefined;
-      if (this.paused) this.silence?.pause();
+      if (!this.paused) return;
+      this.awake = false;
+      this.silence?.pause();
     }, after);
   }
 
   private pause(): void {
     this.current.audio.pause();
-    if (typeof document !== "undefined" && document.hidden && this.silence && !this.silence.paused) this.restSilence(PAUSED_AWAKE_MS);
+    if (typeof document !== "undefined" && document.hidden && this.silence && !this.silence.paused) {
+      clearTimeout(this.silenceRest);
+      this.silenceRest = undefined;
+      this.restSilence(PAUSED_AWAKE_MS);
+      this.awake = true;
+    }
     else this.stopSilence();
     this.paused = true;
     if (this.status === "playing" || this.status === "buffering" || this.status === "resolving") this.status = "paused";
@@ -1483,7 +1495,7 @@ export class WebPlaybackBackend implements PlaybackBackend {
     // The user's buttons, like those in the app: a Play that is still waiting must not start after them.
     set("play", () => { claimPlaybackTakeover(); void this.command({ action: "resume" }); });
     // While the silence keeps the app awake, the lock screen may still offer Pause: then it means Play.
-    set("pause", () => { claimPlaybackTakeover(); if (this.paused && this.silenceRest) void this.command({ action: "resume" }); else this.pause(); });
+    set("pause", () => { claimPlaybackTakeover(); if (this.paused && this.awake) void this.command({ action: "resume" }); else this.pause(); });
     set("stop", () => { claimPlaybackTakeover(); this.stop(); });
     set("nexttrack", () => { claimPlaybackTakeover(); void this.command({ action: "next" }); });
     set("previoustrack", () => { claimPlaybackTakeover(); void this.command({ action: "previous" }); });

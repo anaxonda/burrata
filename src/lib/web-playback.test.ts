@@ -57,8 +57,11 @@ describe("WebPlaybackBackend", () => {
         if (id.startsWith("bad")) throw new Error("no source");
         return { url: `/v1/stream/${id}?sig=s`, downloadUrl: "", expiresInSeconds: 3600 };
       });
+      const keys: Record<string, () => void> = {};
+      const mediaSession = { setActionHandler: (name: string, handler: () => void) => { keys[name] = handler; }, metadata: null, playbackState: "none" } as unknown as MediaSession;
+      vi.stubGlobal("MediaMetadata", class {});
       const backend = new WebPlaybackBackend({
-        signStream, mediaSession: null,
+        signStream, mediaSession,
         createAudio: () => { const audio = new FakeAudio(); songs.push(audio); return audio as unknown as HTMLAudioElement; },
         createSilence: () => silence as unknown as HTMLAudioElement,
         fetch: (async () => new Response(null, { headers: { "accept-ranges": "bytes", "x-burrata-duration": "100" } })) as unknown as typeof fetch,
@@ -70,9 +73,9 @@ describe("WebPlaybackBackend", () => {
         playing.paused = true; playing.fire("ended");
         await vi.advanceTimersByTimeAsync(0);
       };
-      return { backend, silence, pauses, plays, play, end };
+      return { backend, silence, pauses, plays, play, end, keys };
     };
-    afterEach(() => { vi.useRealTimers(); });
+    afterEach(() => { vi.useRealTimers(); vi.unstubAllGlobals(); });
 
     it("goes on through every change of song and rests when the queue has ended", async () => {
       const { backend, silence, pauses, plays, play, end } = await start();
@@ -120,6 +123,29 @@ describe("WebPlaybackBackend", () => {
         expect(silence.paused).toBe(true);
         backend.dispose();
       } finally { vi.unstubAllGlobals(); }
+    });
+
+    it("takes the lock screen's Pause for Play only after a pause of the user", async () => {
+      const { backend, play, end, keys } = await start();
+      vi.stubGlobal("document", { hidden: true });
+      await play("a");
+      keys.pause();
+      keys.pause();
+      await vi.advanceTimersByTimeAsync(0);
+      expect(backend.snapshot().paused).toBe(false);
+      // The queue ended: the silence still sounds for a moment, but nothing may start.
+      await end();
+      keys.pause();
+      await vi.advanceTimersByTimeAsync(0);
+      expect(backend.snapshot().paused).toBe(true);
+      // Another device's paused queue takes the place of the paused song.
+      await play("a");
+      keys.pause();
+      await backend.adopt({ ...backend.exportSession(), queue: [track("z")], index: 0 }, false);
+      keys.pause();
+      await vi.advanceTimersByTimeAsync(0);
+      expect(backend.snapshot()).toMatchObject({ trackId: "z", paused: true });
+      backend.dispose();
     });
 
     it("does not break off while a song without a source is skipped, but rests when nothing plays", async () => {
@@ -190,6 +216,9 @@ describe("WebPlaybackBackend", () => {
       expect(play).not.toHaveBeenCalled();
       await vi.advanceTimersByTimeAsync(3000);
       expect(play).toHaveBeenCalledTimes(1);
+      const renewals = vi.spyOn(backend as unknown as { unfreeze(attempt: number): Promise<void> }, "unfreeze").mockResolvedValue();
+      await vi.advanceTimersByTimeAsync(3_600_000);
+      expect(renewals).toHaveBeenCalledTimes(4);
       backend.dispose();
     });
 
