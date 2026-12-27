@@ -15,7 +15,7 @@ use serde_json::Value;
 mod beatport_release;
 pub use beatport_release::soundcloud_purchase_release_id;
 
-pub const EVALUATOR_VERSION: &str = "62";
+pub const EVALUATOR_VERSION: &str = "63";
 // Repeated whitespace is also a common uploader artist/title separator.
 const CAPTION_SEPARATORS: [&str; 8] = [" - ", " – ", " — ", " | ", "  ", "－", "｜", "："];
 
@@ -2832,10 +2832,19 @@ fn separatorless_provider_caption(
                     })
                 })
     };
-    corroborated.then(|| TitleFirstCaption {
-        title,
-        artist: track.artist.trim().to_owned(),
-        corroborated: true,
+    corroborated.then(|| {
+        // A catalog that credits each performer separately is compared name by
+        // name, so the proven roster is handed over the same way.
+        let credits = structured_primary_credits(track, &track.artist);
+        TitleFirstCaption {
+            title,
+            artist: if credits.len() > 1 {
+                credits.join(", ")
+            } else {
+                track.artist.trim().to_owned()
+            },
+            corroborated: true,
+        }
     })
 }
 

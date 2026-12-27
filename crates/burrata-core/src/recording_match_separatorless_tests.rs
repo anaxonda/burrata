@@ -210,3 +210,40 @@ fn a_search_row_is_only_an_inspection_lead() {
     row.duration_seconds = Some(195.0);
     assert!(!youtube_title_performer_inspection_hint(&track, &row));
 }
+
+#[test]
+fn bracketed_titles_with_catalog_credits_are_accepted() {
+    let credit = |name: &str, role: &str, join: &str| json!({"artist":{"id":name,"provider":"discogs"},"creditedAs":name,"joinPhrase":join,"name":name,"role":role});
+    for (title, seconds, performer, uploaded) in [
+        (
+            "All I Want For Christmas (Is My Upper Plate)",
+            114.0,
+            "Stan Boreson",
+            114.0,
+        ),
+        ("Christmas Goose (Snowbird)", 126.0, ROSTER_LINE, 126.0),
+    ] {
+        let mut track = request(title, ARTIST);
+        track.duration_seconds = Some(seconds);
+        track.release_date = Some("1970".into());
+        track.provenance = json!({"catalogProvider":"discogs","artistCredits":[
+            credit("Stan Boreson", "Artist", " And "),
+            credit("Doug Setterberg", "Artist", ""),
+            credit("Donald Yetter Gardner", "Written-By", ""),
+        ]});
+        let candidate = upload(&format!("{title} {performer}"), uploaded, &[ROSTER_LINE]);
+        assert!(
+            youtube_title_performer_inspection_hint(&track, &candidate),
+            "{title}"
+        );
+        let a = resolved(&track, &candidate);
+        assert_eq!(a.action, MatchAction::Accept, "{title}: {a:?}");
+        // Separate catalog credits do not loosen the description's proof.
+        for line in ["Stan Boreson", "Stan Boreson and Yogi Yorgesson"] {
+            refused(
+                &track,
+                upload(&format!("{title} {performer}"), uploaded, &[line]),
+            );
+        }
+    }
+}

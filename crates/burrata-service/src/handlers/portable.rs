@@ -471,7 +471,12 @@ pub(super) fn call<'a>(
                     .get("onlyChanges")
                     .and_then(Value::as_bool)
                     .unwrap_or(false);
-                let _guard = ctx.mutations.lock().await;
+                // An automatic check runs beside other changes, as the desktop's folder watcher does: on a phone
+                // it takes seconds, and adding a song must not wait for it.
+                let mut guard = None;
+                if !only_changes {
+                    guard = Some(ctx.mutations.lock().await);
+                }
                 let store = ctx.store.clone();
                 let history = ctx.history.clone();
                 let (status, folder_id, changed) = blocking(move || {
@@ -497,6 +502,9 @@ pub(super) fn call<'a>(
                 // Android: copy the managed playlist files into the chosen granted folder, one way.
                 if !folder_id.is_empty() {
                     if let (Some(host), Some(dir)) = (crate::saf_library::host(), mirrors) {
+                        if guard.is_none() {
+                            guard = Some(ctx.mutations.lock().await);
+                        }
                         let store = ctx.store.clone();
                         let copied = blocking(move || {
                             crate::saf_library::copy_playlist_files(
@@ -525,6 +533,7 @@ pub(super) fn call<'a>(
                         }
                     }
                 }
+                drop(guard);
                 Ok(value)
             }
             "resume_playlist_mirror" => {
