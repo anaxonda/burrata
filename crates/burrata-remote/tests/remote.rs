@@ -393,9 +393,11 @@ async fn burrata_daemon_pair_prints_a_link_the_app_can_redeem() {
     assert!(!printed.contains("Burrata app (Settings"), "{printed}");
     // The pasted block (as a user copies it) parses to a payload that pairs.
     let payload = PairingPayload::parse(&printed).unwrap();
-    assert_eq!(payload.fingerprint, Some(server.fingerprint));
+    // Paired at the link's own address: under a host name the server may already serve its CA-issued
+    // certificate, and then the link carries that one's pin instead of the self-signed one's.
+    assert!(payload.fingerprint.is_some());
     let device = RemoteClient::pair(
-        &server.address,
+        &payload.addresses[0],
         payload.fingerprint,
         &payload.code,
         "Test app",
