@@ -2313,9 +2313,9 @@ const LARGE_SYNC_PLAYLISTS: usize = if cfg!(all(windows, debug_assertions)) {
     100
 };
 /// A hosted Windows runner needs about 9 s for each batch of a debug build, the same for the first batch and
-/// the 24th, so the whole library takes it over five minutes. Elsewhere it takes about two.
+/// the 24th, so the whole library takes it nearly ten minutes. Elsewhere it takes two to four.
 const LARGE_SYNC_LIMIT: std::time::Duration =
-    std::time::Duration::from_secs(if cfg!(windows) { 600 } else { 300 });
+    std::time::Duration::from_secs(if cfg!(windows) { 900 } else { 300 });
 
 /// A phone pairs with a desktop that already holds a large library; the first sync, a second sync
 /// started at the same moment, the desktop's own loop and ordinary local writes on both devices all
@@ -2774,7 +2774,7 @@ async fn a_first_sync_that_outlasts_the_wait_continues_in_the_background() {
             break;
         }
         // Slow Windows machines in CI: see LARGE_SYNC_PLAYLISTS.
-        let limit = if cfg!(windows) { 600 } else { 240 };
+        let limit = if cfg!(windows) { 900 } else { 240 };
         assert!(
             started.elapsed() < std::time::Duration::from_secs(limit),
             "the background loop never finished the first sync"
