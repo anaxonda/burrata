@@ -34,6 +34,8 @@ export interface WebPlaybackDeps {
   /** This Safari says it plays Opus, so such sources need no conversion (AAC if a song then fails). */
   nativeOpus?: boolean;
   createAudio?(): HTMLAudioElement;
+  /** A silent, looping element that plays under the songs (iOS, see `silent-track.ts`). */
+  createSilence?(): HTMLAudioElement;
   fetch?: typeof fetch;
   mediaSession?: MediaSession | null;
   /** A track has played for a few seconds (guests record it in their own browser). */
@@ -254,6 +256,8 @@ export function activeWebAudio(): HTMLAudioElement | null { return activeBackend
 export const FROZEN_SECONDS = [3, 4, 8, 15, 30] as const;
 /** With the screen off, the element of the song that ended is left alone until the next one plays safely. */
 export const HANDOVER_SETTLE_MS = 3000;
+/** A song that cannot play is skipped within this time: the silence goes on until the next one starts. */
+export const SILENCE_REST_MS = 1000;
 
 export class WebPlaybackBackend implements PlaybackBackend {
   private queue: Track[] = [];
@@ -291,6 +295,8 @@ export class WebPlaybackBackend implements PlaybackBackend {
   private frozen = { entryId: null as string | null, time: -1, seconds: 0, tries: 0 };
   private frozenTimer: ReturnType<typeof setInterval> | undefined;
   private settling: ReturnType<typeof setTimeout> | undefined;
+  private silence: HTMLAudioElement | undefined;
+  private silenceRest: ReturnType<typeof setTimeout> | undefined;
   private lastSessionEmit = 0;
   private readonly listeners = new Map<PlaybackEventName, Set<(payload: unknown) => void>>();
   private readonly signed = new Map<string, SignedStream & { expiresAt: number }>();
@@ -567,6 +573,8 @@ export class WebPlaybackBackend implements PlaybackBackend {
     this.disposed = true;
     this.stopRadioPoll?.();
     this.stopAudio();
+    this.stopSilence();
+    if (this.silence?.src.startsWith("blob:")) URL.revokeObjectURL(this.silence.src);
     this.listeners.clear();
     const session = this.mediaSession();
     if (session) {
@@ -639,6 +647,7 @@ export class WebPlaybackBackend implements PlaybackBackend {
   /** Publish a state change; `queueChanged` is implied by `queueRevision` bumps. */
   private publish(sessionChange = true): void {
     this.followRadio();
+    if (this.paused) this.restSilence();
     this.revision++;
     this.emit("native-playback-state", this.snapshot());
     this.updateMediaSession();
@@ -1138,6 +1147,7 @@ export class WebPlaybackBackend implements PlaybackBackend {
     const { slot } = claim;
     this.watchFrozen();
     audioSessionType("playback");
+    this.playSilence();
     try {
       await slot.audio.play();
     } catch (failure) {
@@ -1342,8 +1352,32 @@ export class WebPlaybackBackend implements PlaybackBackend {
     await this.load(target, { position: 0, autoplay: true });
   }
 
+  private playSilence(): void {
+    if (!this.deps.createSilence) return;
+    clearTimeout(this.silenceRest);
+    this.silenceRest = undefined;
+    this.silence ??= this.deps.createSilence();
+    // Refused like the song itself: the next play asks again.
+    if (this.silence.paused) void this.silence.play().catch(() => {});
+  }
+
+  private stopSilence(): void {
+    clearTimeout(this.silenceRest);
+    this.silenceRest = undefined;
+    this.silence?.pause();
+  }
+
+  private restSilence(): void {
+    if (!this.silence || this.silence.paused || this.silenceRest) return;
+    this.silenceRest = setTimeout(() => {
+      this.silenceRest = undefined;
+      if (this.paused) this.silence?.pause();
+    }, SILENCE_REST_MS);
+  }
+
   private pause(): void {
     this.current.audio.pause();
+    this.stopSilence();
     this.paused = true;
     if (this.status === "playing" || this.status === "buffering" || this.status === "resolving") this.status = "paused";
     this.lastPosition = this.position();
@@ -1379,6 +1413,7 @@ export class WebPlaybackBackend implements PlaybackBackend {
 
   private stop(): void {
     this.stopAudio();
+    this.stopSilence();
     this.paused = true;
     this.status = "idle";
     this.lastPosition = 0;

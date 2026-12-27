@@ -4,6 +4,7 @@ import type { HttpTransport } from "./http-transport";
 import type { ClientSession, SavedClientSession } from "./playback-backend";
 import { claimPlaybackTakeover } from "./playback-claim";
 import { QUEUE_SAVE_ERROR } from "./playback-queue";
+import { createSilentTrack, isIos } from "./silent-track";
 import { OutputController } from "./speaker-output";
 import type { Track } from "./types";
 import { randomUuid } from "./uuid";
@@ -207,7 +208,7 @@ export async function installWebPlayer(
     artworkUrl: (track: Track) => (track.artworkUrl ? http.signArtwork(track.artworkUrl) : null),
     preferAac: safari,
     nativeOpus: safari && playsOpus(typeof Audio === "function" ? new Audio() : null),
-    ...(options.createAudio ? { createAudio: options.createAudio } : {}),
+    ...(options.createAudio ? { createAudio: options.createAudio } : isIos() ? { createSilence: createSilentTrack } : {}),
     ...(options.fetch ? { fetch: options.fetch } : {}),
     onPlayed: (track) => {
       if (options.guest) { guestStore.recordPlay(track.id); return; }

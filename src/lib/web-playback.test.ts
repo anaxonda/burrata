@@ -49,6 +49,76 @@ function setup(options: { stationDetails?: WebPlaybackDeps["stationDetails"]; tr
 const settle = () => new Promise((resolve) => setTimeout(resolve, 0));
 
 describe("WebPlaybackBackend", () => {
+  describe("the silence under the songs on iOS", () => {
+    const start = async () => {
+      vi.useFakeTimers();
+      const silence = new FakeAudio(), songs: FakeAudio[] = [];
+      const signStream = vi.fn(async (id: string) => {
+        if (id.startsWith("bad")) throw new Error("no source");
+        return { url: `/v1/stream/${id}?sig=s`, downloadUrl: "", expiresInSeconds: 3600 };
+      });
+      const backend = new WebPlaybackBackend({
+        signStream, mediaSession: null,
+        createAudio: () => { const audio = new FakeAudio(); songs.push(audio); return audio as unknown as HTMLAudioElement; },
+        createSilence: () => silence as unknown as HTMLAudioElement,
+        fetch: (async () => new Response(null, { headers: { "accept-ranges": "bytes", "x-burrata-duration": "100" } })) as unknown as typeof fetch,
+      });
+      const pauses = vi.spyOn(silence, "pause"), plays = vi.spyOn(silence, "play");
+      const play = async (...ids: string[]) => { await backend.command({ action: "play", tracks: ids.map(id => track(id)), index: 0 }); await vi.advanceTimersByTimeAsync(0); };
+      const end = async () => {
+        const playing = songs.find(audio => !audio.paused)!;
+        playing.paused = true; playing.fire("ended");
+        await vi.advanceTimersByTimeAsync(0);
+      };
+      return { backend, silence, pauses, plays, play, end };
+    };
+    afterEach(() => { vi.useRealTimers(); });
+
+    it("goes on through every change of song and rests when the queue has ended", async () => {
+      const { backend, silence, pauses, plays, play, end } = await start();
+      await play("a", "b", "c");
+      expect(silence.paused).toBe(false);
+      await end(); await end();
+      await vi.advanceTimersByTimeAsync(5000);
+      expect(backend.snapshot()).toMatchObject({ trackId: "c", paused: false });
+      expect(plays).toHaveBeenCalledTimes(1);
+      expect(pauses).not.toHaveBeenCalled();
+      await end();
+      await vi.advanceTimersByTimeAsync(1000);
+      expect(silence.paused).toBe(true);
+      backend.dispose();
+    });
+
+    it("stops at once with a pause and starts again with the song", async () => {
+      const { backend, silence, play } = await start();
+      await play("a");
+      await backend.command({ action: "pause" });
+      expect(silence.paused).toBe(true);
+      await backend.command({ action: "resume" });
+      expect(silence.paused).toBe(false);
+      await backend.command({ action: "stop" });
+      expect(silence.paused).toBe(true);
+      await vi.advanceTimersByTimeAsync(5000);
+      expect(silence.paused).toBe(true);
+      backend.dispose();
+    });
+
+    it("does not break off while a song without a source is skipped, but rests when nothing plays", async () => {
+      const { backend, silence, pauses, play, end } = await start();
+      await play("a", "bad1", "b", "bad2", "bad3");
+      await end();
+      expect(backend.snapshot()).toMatchObject({ trackId: "b", paused: false });
+      await vi.advanceTimersByTimeAsync(5000);
+      expect(pauses).not.toHaveBeenCalled();
+      expect(silence.paused).toBe(false);
+      await end();
+      await vi.advanceTimersByTimeAsync(5000);
+      expect(backend.snapshot().paused).toBe(true);
+      expect(silence.paused).toBe(true);
+      backend.dispose();
+    });
+  });
+
   it.each([["audio/flac", false, "flac"], ["audio/webm", true, "opus"], ["audio/mp4", false, "aac"], ["audio/x-other", false, undefined]] as const)("reports the format the browser gets (%s)", async (mimeType, transcoded, codec) => {
     const { backend } = setup({ mimeType, transcoded });
     await backend.command({ action: "play", tracks: [track("a")], index: 0 });
