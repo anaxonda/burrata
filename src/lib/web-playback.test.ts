@@ -162,6 +162,18 @@ describe("WebPlaybackBackend", () => {
       backend.dispose();
     });
 
+    it("is left alone longer at the end of a song whose length Safari guessed too short", async () => {
+      const { backend, active } = await start();
+      const audio = active();
+      audio.duration = audio.currentTime = 56.9;
+      const play = vi.spyOn(audio, "play");
+      await vi.advanceTimersByTimeAsync(14_000);
+      expect(play).not.toHaveBeenCalled();
+      await vi.advanceTimersByTimeAsync(3000);
+      expect(play).toHaveBeenCalledTimes(1);
+      backend.dispose();
+    });
+
     it("is left alone while it loads, is paused, or the system paused it", async () => {
       const { backend, active } = await start();
       const audio = active();

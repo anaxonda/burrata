@@ -254,6 +254,8 @@ export function activeWebAudio(): HTMLAudioElement | null { return activeBackend
  * the screen off, without any event. Seconds of standstill before each try to get it going again.
  */
 export const FROZEN_SECONDS = [3, 4, 8, 15, 30] as const;
+/** Safari guesses the length of some files too short: its clock then stands at the end while the song still sounds. */
+export const FROZEN_AT_END_SECONDS = 15;
 /** With the screen off, the element of the song that ended is left alone until the next one plays safely. */
 export const HANDOVER_SETTLE_MS = 3000;
 /** A song that cannot play is skipped within this time: the silence goes on until the next one starts. */
@@ -1103,7 +1105,8 @@ export class WebPlaybackBackend implements PlaybackBackend {
         state.seconds = 0;
         return;
       }
-      if (++state.seconds < (FROZEN_SECONDS[state.tries] ?? Infinity)) return;
+      const atEnd = audio.currentTime >= audio.duration - 0.5;
+      if (++state.seconds < (atEnd ? FROZEN_AT_END_SECONDS : FROZEN_SECONDS[state.tries] ?? Infinity)) return;
       state.seconds = 0;
       state.tries++;
       void this.unfreeze(state.tries);
