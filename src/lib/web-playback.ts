@@ -1392,7 +1392,8 @@ export class WebPlaybackBackend implements PlaybackBackend {
 
   private pause(): void {
     this.current.audio.pause();
-    if (typeof document !== "undefined" && document.hidden && this.silence && !this.silence.paused) {
+    // Only music that was playing: after the end of the queue or a failure, a second Pause must not start anything.
+    if (!this.paused && typeof document !== "undefined" && document.hidden && this.silence && !this.silence.paused) {
       clearTimeout(this.silenceRest);
       this.silenceRest = undefined;
       this.restSilence(PAUSED_AWAKE_MS);

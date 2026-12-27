@@ -126,7 +126,7 @@ describe("WebPlaybackBackend", () => {
     });
 
     it("takes the lock screen's Pause for Play only after a pause of the user", async () => {
-      const { backend, play, end, keys } = await start();
+      const { backend, silence, play, end, keys } = await start();
       vi.stubGlobal("document", { hidden: true });
       await play("a");
       keys.pause();
@@ -135,6 +135,14 @@ describe("WebPlaybackBackend", () => {
       expect(backend.snapshot().paused).toBe(false);
       // The queue ended: the silence still sounds for a moment, but nothing may start.
       await end();
+      keys.pause();
+      keys.pause();
+      await vi.advanceTimersByTimeAsync(0);
+      expect(backend.snapshot().paused).toBe(true);
+      expect(silence.paused).toBe(true);
+      // The same after a song that cannot be played.
+      await play("bad1");
+      keys.pause();
       keys.pause();
       await vi.advanceTimersByTimeAsync(0);
       expect(backend.snapshot().paused).toBe(true);
