@@ -11,7 +11,7 @@ use sha2::{Digest, Sha256};
 use std::{
     collections::HashMap,
     fs,
-    path::{Component, Path, PathBuf},
+    path::{Component, Path, PathBuf, Prefix},
     time::UNIX_EPOCH,
 };
 
@@ -927,11 +927,13 @@ fn resolve_entry(base: &Path, entry: &str) -> Option<PathBuf> {
         return None;
     }
     let path = Path::new(entry);
-    if path
-        .components()
-        .any(|part| matches!(part, Component::Prefix(_)))
-    {
-        return None;
+    // On Windows, full paths on a local drive only: opening a share or device named by a file could contact
+    // another computer.
+    if let Some(Component::Prefix(prefix)) = path.components().next() {
+        let drive = matches!(prefix.kind(), Prefix::Disk(_) | Prefix::VerbatimDisk(_));
+        if !drive || !path.is_absolute() {
+            return None;
+        }
     }
     let candidate = if path.is_absolute() {
         path.to_path_buf()
@@ -944,6 +946,24 @@ fn resolve_entry(base: &Path, entry: &str) -> Option<PathBuf> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(windows)]
+    #[test]
+    fn entries_name_files_on_local_drives_but_no_shares_or_devices() {
+        let base = Path::new(r"C:\Lists");
+        for entry in [r"D:\Music\a.mp3", r"\\?\D:\Music\a.mp3"] {
+            assert_eq!(resolve_entry(base, entry), Some(PathBuf::from(entry)));
+        }
+        assert_eq!(resolve_entry(base, "a.mp3"), Some(base.join("a.mp3")));
+        for entry in [
+            r"\\host\share\a.mp3",
+            r"\\?\UNC\host\share\a.mp3",
+            r"\\.\pipe\a",
+            "D:a.mp3",
+        ] {
+            assert_eq!(resolve_entry(base, entry), None, "{entry}");
+        }
+    }
 
     #[cfg(target_os = "linux")]
     fn isolated_profile() -> (tempfile::TempDir, PathBuf) {

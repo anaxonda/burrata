@@ -20,10 +20,11 @@ pub(super) const LOOKUP_WAIT: Duration = Duration::from_secs(30);
 /// How long a lookup may take, whoever waits for it.
 #[cfg(not(test))]
 pub(super) const LOOKUP_BUDGET: Duration = Duration::from_secs(75);
+// Hosted Windows runners are slow.
 #[cfg(test)]
-pub(super) const LOOKUP_WAIT: Duration = Duration::from_secs(4);
+pub(super) const LOOKUP_WAIT: Duration = Duration::from_secs(if cfg!(windows) { 12 } else { 4 });
 #[cfg(test)]
-pub(super) const LOOKUP_BUDGET: Duration = Duration::from_secs(12);
+pub(super) const LOOKUP_BUDGET: Duration = Duration::from_secs(if cfg!(windows) { 36 } else { 12 });
 /// Lookups at one time; guests' own have a smaller limit where they are made.
 const MAX_LOOKUPS: usize = 32;
 

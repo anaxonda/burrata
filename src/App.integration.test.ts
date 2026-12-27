@@ -8636,7 +8636,7 @@ describe("saved recording navigation", () => {
       collectionId: "collection-full",
       options: expect.objectContaining({ included: true, includeDjXml: true }),
     });
-    expect(mocks.call).toHaveBeenCalledWith("sync_playlists");
+    expect(mocks.call.mock.calls.some(([command, args]) => command === "sync_playlists" && args === undefined)).toBe(true);
     dialog.querySelector<HTMLButtonElement>('[aria-label="Close playlist file settings"]')!.click();
 
     document.querySelector<HTMLButtonElement>('[aria-label="Library"]')!.click();
@@ -13750,6 +13750,27 @@ describe("native playback frontend", () => {
     expect(playerHeart.getAttribute("aria-pressed")).toBe("false");
     expect(document.body.textContent).toContain("Favorites write failed");
     expect(favoriteTrackIds.has(savedTrack.id)).toBe(false);
+  });
+
+  it("answers a burst of library changes with one playlist file check at a time, of changes only", async () => {
+    const original = mocks.call.getMockImplementation()!;
+    const finish: (() => void)[] = [];
+    mocks.call.mockImplementation((command, args) => command === "playlist_watcher_running" ? Promise.resolve(false)
+      : command === "sync_playlists" ? new Promise(resolve => finish.push(() => resolve({ synchronized: 0, warnings: [], sources: [] })))
+      : original(command, args));
+    mountNative(makeNativeSnapshot());
+    await settle();
+    mocks.call.mockClear();
+    const syncs = () => mocks.call.mock.calls.filter(([command]) => command === "sync_playlists");
+    const changed = () => eventHandlers.get("automation-library-changed")!({ event: "automation-library-changed", id: 1, payload: null });
+    changed(); changed(); changed();
+    await settle();
+    expect(syncs()).toEqual([["sync_playlists", { onlyChanges: true }]]);
+    finish.forEach(done => done());
+    await settle();
+    changed();
+    await settle();
+    expect(syncs()).toHaveLength(1);
   });
 
   it("ignores an older favorites read that finishes after a newer save", async () => {

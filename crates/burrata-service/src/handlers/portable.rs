@@ -467,18 +467,31 @@ pub(super) fn call<'a>(
                         json!({"action":"rescan the playlist folders and rewrite the managed mirrors"}),
                     ));
                 }
+                let only_changes = a
+                    .get("onlyChanges")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false);
                 let _guard = ctx.mutations.lock().await;
                 let store = ctx.store.clone();
                 let history = ctx.history.clone();
-                let (status, folder_id) = blocking(move || {
+                let (status, folder_id, changed) = blocking(move || {
                     let settings = store.settings().map_err(|e| e.to_string())?;
-                    let status = playlist_sync::force_sync_playlists_with_history(
-                        &store, &settings, &history,
-                    )?;
-                    Ok((status, settings.playlist_folder_id.clone()))
+                    let before = store.playlist_sync_revisions()?.generation;
+                    let sync = if only_changes {
+                        playlist_sync::sync_playlists_with_history
+                    } else {
+                        playlist_sync::force_sync_playlists_with_history
+                    };
+                    let status = sync(&store, &settings, &history)?;
+                    let changed = store.playlist_sync_revisions()?.generation != before;
+                    Ok((status, settings.playlist_folder_id.clone(), changed))
                 })
                 .await?;
-                ctx.notify_library();
+                // Pages answer this event with another sync where no watcher runs: one that changed nothing
+                // must stay silent, or it would never end.
+                if changed {
+                    ctx.notify_library();
+                }
                 let mirrors = status.mirrors_directory.clone();
                 let mut value = encode(ctx, &status)?;
                 // Android: copy the managed playlist files into the chosen granted folder, one way.

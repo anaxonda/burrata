@@ -1851,11 +1851,19 @@ fn playlist_watcher_running(state: State<'_, AppState>) -> bool {
 }
 
 #[tauri::command]
-async fn sync_playlists(state: State<'_, AppState>) -> Result<playlist_sync::PlaylistSyncStatus> {
+async fn sync_playlists(
+    state: State<'_, AppState>,
+    only_changes: Option<bool>,
+) -> Result<playlist_sync::PlaylistSyncStatus> {
     let store = state.store.clone();
     let history = state.history.clone();
     tokio::task::spawn_blocking(move || {
-        playlist_sync::force_sync_playlists_with_history(&store, &store.settings()?, &history)
+        let sync = if only_changes.unwrap_or(false) {
+            playlist_sync::sync_playlists_with_history
+        } else {
+            playlist_sync::force_sync_playlists_with_history
+        };
+        sync(&store, &store.settings()?, &history)
     })
     .await
     .map_err(|e| e.to_string())?

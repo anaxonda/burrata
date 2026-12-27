@@ -464,3 +464,22 @@ async fn remote_bindings_list_and_write_sync_work_without_a_provider_session() {
     );
     h.daemon.shutdown().await;
 }
+
+#[tokio::test]
+async fn a_playlist_file_sync_announces_only_what_it_changed() {
+    let h = Harness::start().await;
+    h.full("create_playlist", json!({"name":"Quiet"}))
+        .await
+        .unwrap();
+    h.full("sync_playlists", json!({})).await.unwrap();
+    let mut events = h.daemon.bus.subscribe(
+        Some(h.daemon.bus.last_seq()),
+        burrata_service::events::NameFilter::parse(Some("automation-library-changed")),
+    );
+    // A page without a folder watcher answers every announcement with another sync.
+    for arguments in [json!({}), json!({"onlyChanges":true}), json!({})] {
+        h.full("sync_playlists", arguments).await.unwrap();
+    }
+    let event = tokio::time::timeout(std::time::Duration::from_millis(300), events.next()).await;
+    assert!(event.is_err(), "nothing changed");
+}
