@@ -103,6 +103,25 @@ describe("WebPlaybackBackend", () => {
       backend.dispose();
     });
 
+    it("keeps a locked iPhone awake for ten minutes after a pause", async () => {
+      vi.stubGlobal("document", { hidden: true });
+      try {
+        const { backend, silence, play } = await start();
+        await play("a");
+        await backend.command({ action: "pause" });
+        await vi.advanceTimersByTimeAsync(9 * 60_000);
+        expect(silence.paused).toBe(false);
+        expect(backend.snapshot().paused).toBe(true);
+        await backend.command({ action: "resume" });
+        await vi.advanceTimersByTimeAsync(2 * 60_000);
+        expect(silence.paused).toBe(false);
+        await backend.command({ action: "pause" });
+        await vi.advanceTimersByTimeAsync(10 * 60_000);
+        expect(silence.paused).toBe(true);
+        backend.dispose();
+      } finally { vi.unstubAllGlobals(); }
+    });
+
     it("does not break off while a song without a source is skipped, but rests when nothing plays", async () => {
       const { backend, silence, pauses, play, end } = await start();
       await play("a", "bad1", "b", "bad2", "bad3");

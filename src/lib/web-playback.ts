@@ -260,6 +260,11 @@ export const FROZEN_AT_END_SECONDS = 15;
 export const HANDOVER_SETTLE_MS = 3000;
 /** A song that cannot play is skipped within this time: the silence goes on until the next one starts. */
 export const SILENCE_REST_MS = 1000;
+/**
+ * iOS puts a home-screen app to sleep seconds after its sound stops, and the lock screen's Play then reaches it only
+ * when it is opened (WebKit bug 243258). The silence keeps it awake this long after a pause with the screen off.
+ */
+export const PAUSED_AWAKE_MS = 10 * 60_000;
 
 export class WebPlaybackBackend implements PlaybackBackend {
   private queue: Track[] = [];
@@ -1370,17 +1375,18 @@ export class WebPlaybackBackend implements PlaybackBackend {
     this.silence?.pause();
   }
 
-  private restSilence(): void {
+  private restSilence(after = SILENCE_REST_MS): void {
     if (!this.silence || this.silence.paused || this.silenceRest) return;
     this.silenceRest = setTimeout(() => {
       this.silenceRest = undefined;
       if (this.paused) this.silence?.pause();
-    }, SILENCE_REST_MS);
+    }, after);
   }
 
   private pause(): void {
     this.current.audio.pause();
-    this.stopSilence();
+    if (typeof document !== "undefined" && document.hidden && this.silence && !this.silence.paused) this.restSilence(PAUSED_AWAKE_MS);
+    else this.stopSilence();
     this.paused = true;
     if (this.status === "playing" || this.status === "buffering" || this.status === "resolving") this.status = "paused";
     this.lastPosition = this.position();
@@ -1476,7 +1482,8 @@ export class WebPlaybackBackend implements PlaybackBackend {
     };
     // The user's buttons, like those in the app: a Play that is still waiting must not start after them.
     set("play", () => { claimPlaybackTakeover(); void this.command({ action: "resume" }); });
-    set("pause", () => { claimPlaybackTakeover(); this.pause(); });
+    // While the silence keeps the app awake, the lock screen may still offer Pause: then it means Play.
+    set("pause", () => { claimPlaybackTakeover(); if (this.paused && this.silenceRest) void this.command({ action: "resume" }); else this.pause(); });
     set("stop", () => { claimPlaybackTakeover(); this.stop(); });
     set("nexttrack", () => { claimPlaybackTakeover(); void this.command({ action: "next" }); });
     set("previoustrack", () => { claimPlaybackTakeover(); void this.command({ action: "previous" }); });
