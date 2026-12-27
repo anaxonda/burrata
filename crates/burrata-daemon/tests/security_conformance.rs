@@ -223,6 +223,10 @@ const NETWORK_ROUTES: &[Row] = &[
         "/v1/stream/sign",
         [401, 400, 400],
     ),
+    // Several songs as one file. Any reader may ask; a job is known only to the device that started it.
+    ("POST", "/v1/zip", "/v1/zip", [401, 400, 400]),
+    ("GET", "/v1/zip/{id}", "/v1/zip/none", [401, 404, 404]),
+    ("DELETE", "/v1/zip/{id}", "/v1/zip/none", [401, 200, 200]),
     // The static UI fallback: the app shell and its assets.
     ("GET", "(fallback)", "/", [200, 200, 200]),
     ("GET", "(fallback)", "/assets/app.js", [200, 200, 200]),
@@ -236,6 +240,13 @@ const LOOPBACK_ONLY_ROUTES: &[(&str, &str)] = &[
     ("DELETE", "/v1/tokens/{id}"),
     ("POST", "/v1/web/invitations"),
 ];
+
+/// Routes only the plain-HTTP guest listener mounts, for signed-in guests (`plain_http.rs` pins its surface).
+const LAN_GUEST_ONLY_ROUTES: &[(&str, &str)] = &[("POST", "/v1/save-window")];
+
+/// The save window's own listener next to it: a static page, and what a ticket is for. It never reads a credential
+/// (`save_window.rs` pins its surface).
+const SAVE_WINDOW_ROUTES: &[&str] = &["/", "/window.js", "/window.css", "/v1/save-window/{ticket}"];
 
 /// Every route with a first-column status other than 401/403: the entire unauthenticated surface.
 /// Each is the web client, the pairing/join flow or a public status/CA document.
@@ -298,6 +309,7 @@ fn every_route_is_in_the_inventory_and_unauthenticated_routes_are_allowlisted() 
         "crates/burrata-daemon/src/web.rs",
         "crates/burrata-daemon/src/stream.rs",
         "crates/burrata-daemon/src/plain_http.rs",
+        "crates/burrata-daemon/src/save_window.rs",
         "crates/burrata-daemon/src/party.rs",
         "crates/burrata-daemon/src/embedded.rs",
         "crates/burrata-daemon/src/lib.rs",
@@ -310,6 +322,8 @@ fn every_route_is_in_the_inventory_and_unauthenticated_routes_are_allowlisted() 
         .map(|row| row.1.to_owned())
         .collect();
     known.extend(LOOPBACK_ONLY_ROUTES.iter().map(|r| r.1.to_owned()));
+    known.extend(LAN_GUEST_ONLY_ROUTES.iter().map(|r| r.1.to_owned()));
+    known.extend(SAVE_WINDOW_ROUTES.iter().map(|r| (*r).to_owned()));
     // `/v1/tokens` and `/v1/tokens/{id}` are one registration each; invitations too.
     let unknown: Vec<_> = found.difference(&known).collect();
     assert!(
@@ -441,8 +455,13 @@ async fn every_route_enforces_its_status_without_credentials_as_a_guest_and_as_a
             );
         }
     }
-    // Loopback-only management routes are not mounted on the network listener.
-    for (method, path) in LOOPBACK_ONLY_ROUTES {
+    // Management routes (loopback only) and the save window (guest listener only) are not mounted on the network
+    // listener.
+    for (method, path) in LOOPBACK_ONLY_ROUTES
+        .iter()
+        .chain(LAN_GUEST_ONLY_ROUTES)
+        .chain(&[("GET", "/v1/save-window/{id}")])
+    {
         let path = path.replace("{id}", "x");
         for token in [None, Some(net.guest.as_str()), Some(net.control.as_str())] {
             let status = status_of(&net, method, &path, token).await;
