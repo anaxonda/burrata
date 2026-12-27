@@ -6331,6 +6331,31 @@ fn replace_mirror_entries(
 ///
 /// `written` is the text Burrata last wrote there for exactly these songs, if that is still known. A file that lost
 /// Burrata's own records is read with it: its placeholders mean something in that text only.
+/// Someone who removes a song by its `#EXTINF` line and path leaves Burrata's two lines about it behind. Followed by the
+/// next song they are leftovers; at the end of the file they can also mean that it is not written completely yet, so
+/// they stay there and the file is refused.
+fn without_removed_songs(text: &str) -> String {
+    let mut kept: Vec<&str> = Vec::new();
+    // Where the lines about a song start that has no `#EXTINF` line or path yet.
+    let mut open = None;
+    for line in text.lines() {
+        let content = line.trim();
+        if content.starts_with("#BURRATA-TRACK:") {
+            if let Some(start) = open {
+                let entry = |line: &&str| line.trim().starts_with("#BURRATA-ENTRY:");
+                if kept[start..].iter().any(entry) {
+                    kept.truncate(start);
+                }
+            }
+            open = Some(kept.len());
+        } else if !content.is_empty() && !content.starts_with("#BURRATA-ENTRY:") {
+            open = None;
+        }
+        kept.push(line);
+    }
+    kept.join("\n")
+}
+
 fn resolve_mirror_edit(
     store: &Store,
     text: &str,
@@ -6342,7 +6367,7 @@ fn resolve_mirror_edit(
     let mut files = LibraryFiles::new(store);
     let root = fs::canonicalize(mirror_root).unwrap_or_else(|_| mirror_root.to_path_buf());
     if crate::portable_playlist::is_portable_playlist(text) {
-        let parsed = crate::portable_playlist::parse(text)
+        let parsed = crate::portable_playlist::parse(&without_removed_songs(text))
             .map_err(|error| format!("Invalid portable playlist: {error}"))?;
         validate_mirror_section_tokens(&parsed)?;
         let sections = ResolvedMirrorSections {
@@ -8643,6 +8668,37 @@ mod tests {
         assert!(force_sync(&store, &settings).warnings.is_empty());
     }
 
+    #[test]
+    fn a_song_taken_out_by_its_two_standard_lines_leaves_the_playlist() {
+        let (_dir, store, settings, playlists, songs) = liked_fixture();
+        let playlist = store.create_collection("Set").unwrap();
+        store
+            .replace_playlist_entries(&playlist.id, &songs)
+            .unwrap();
+        force_sync(&store, &settings);
+        let liked = playlists.join("Liked Songs.m3u8");
+        let set = PathBuf::from(&read_state(&store).unwrap().mirror_paths[&playlist.id]);
+        for file in [&liked, &set] {
+            let text = fs::read_to_string(file).unwrap();
+            let mut lines = text.lines().collect::<Vec<_>>();
+            let info = lines
+                .iter()
+                .position(|line| line.starts_with("#EXTINF:") && line.contains("Song 2"))
+                .unwrap();
+            assert!(!lines[info + 1].starts_with('#'));
+            lines.drain(info..info + 2);
+            fs::write(file, lines.join("\n") + "\n").unwrap();
+        }
+        let status = force_sync(&store, &settings);
+        assert!(status.warnings.is_empty(), "{:?}", status.warnings);
+        assert_eq!(
+            song_ids(&store, "collection", Some(&playlist.id)),
+            ["spotify:song-1", "spotify:song-3"]
+        );
+        assert_eq!(song_ids(&store, "favorites", None).len(), 2);
+        assert!(force_sync(&store, &settings).warnings.is_empty());
+    }
+
     /// Take the entries for which `drop` holds out of a playlist file, as a person does in an editor.
     fn edit_file(
         file: &Path,
@@ -9187,6 +9243,26 @@ mod tests {
         assert_eq!(ids[0], imported.id);
         assert_eq!(ids[1], ids[3]);
         assert_eq!(ids.iter().collect::<HashSet<_>>().len(), 3, "{ids:?}");
+    }
+
+    #[test]
+    fn a_song_removed_without_burratas_own_lines_is_removed() {
+        let one = "#BURRATA-TRACK:{1}\n#BURRATA-ENTRY:{1}\n#EXTINF:1,One\none.flac\n";
+        let two = "#BURRATA-TRACK:{2}\n#BURRATA-ENTRY:{2}\n";
+        let three = "#BURRATA-TRACK:{3}\n#BURRATA-ENTRY:{3}\n#EXTINF:3,Three\nthree.flac";
+        let head = "#EXTM3U\n";
+        assert_eq!(
+            without_removed_songs(&format!("{head}{one}{two}\n{two}{three}")),
+            format!("{head}{one}{three}")
+        );
+        // A song that lost only one of its lines, one of Burrata's lines alone, and an unfinished end are not touched.
+        for text in [
+            format!("{head}{one}{two}#EXTINF:2,Two\n{three}"),
+            format!("{head}{one}#BURRATA-TRACK:{{2}}\n{three}"),
+            format!("{head}{one}{}", two.trim_end()),
+        ] {
+            assert_eq!(without_removed_songs(&text), text);
+        }
     }
 
     /// Replace a song by another one of the same name in the files, or add that one; playlist and favorites.

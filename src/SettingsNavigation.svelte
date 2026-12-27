@@ -52,9 +52,6 @@
   </label>
   {#if query}<button type="button" class="settings-search-clear" aria-label="Clear settings search" title="Clear"
     onmousedown={event => event.preventDefault()} onclick={() => { query = ""; searchInput?.focus(); }}>✕</button>{/if}
-  {#if query}
-    <button class="clear-search" type="button" onclick={() => { query = ""; searchInput.focus(); }}>Clear</button>
-  {/if}
 </form>
 {/if}
 {#if query.trim()}
@@ -105,7 +102,7 @@
   .settings-search input { min-height: 38px; width: 100%; }
   .settings-search .has-text input { padding-right: 44px; }
   .settings-search-clear { position: absolute; bottom: 0; right: 0; width: 44px; height: 100%; min-height: 0; padding: 0; border: 0; background: transparent; color: var(--muted); }
-  .clear-search { min-height: 38px; }
+  .settings-search input::-webkit-search-cancel-button { display: none; }
   .settings-search-results {
     display: grid;
     /* One column no wider than the list, so long labels wrap instead of running out of view. */
@@ -160,7 +157,7 @@
   .settings-page-header h2 { margin: 0; font-size: 18px; }
   @media (max-height: PHONE_SHORT_MAX_HEIGHT) {
     .settings-search { margin-bottom: 6px; max-width: none; }
-    .settings-search input, .clear-search { min-height: 34px; }
+    .settings-search input { min-height: 34px; }
     .settings-home { grid-template-columns: repeat(auto-fit, minmax(max(180px, calc(50% - 2px)), 1fr)); }
     .settings-home-row { min-height: 52px; }
   }

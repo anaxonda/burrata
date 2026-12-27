@@ -311,6 +311,7 @@ fn emit_sync(
     watcher_warnings: &[String],
     previous_payload: &mut Option<serde_json::Value>,
 ) {
+    let before = store.playlist_sync_generation().ok();
     let payload = match store
         .settings()
         .and_then(|settings| playlist_sync::sync_playlists_with_history(store, &settings, history))
@@ -331,6 +332,10 @@ fn emit_sync(
     let Ok(value) = serde_json::to_value(payload) else {
         return;
     };
+    // An edited file can change a playlist and leave the status the same: the page still has to read it again.
+    if store.playlist_sync_generation().ok() != before {
+        *previous_payload = None;
+    }
     publish_sync_payload(events, value, previous_payload);
 }
 
