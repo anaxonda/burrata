@@ -9760,12 +9760,11 @@ mod tests {
         settle(&desktop, &phone);
         let desktop = reopened(&dir, desktop);
         let phone = reopened(&phone_dir, phone);
-        // Which copy is from the source is not known, so both stay. Another refresh does not add more.
         for _ in 0..2 {
             capture(&desktop, &["2"], true);
             settle(&desktop, &phone);
             for store in [&desktop, &phone] {
-                assert_eq!(entry_titles(store, &pid), songs(&["1", "1", "2"]));
+                assert_eq!(entry_titles(store, &pid), songs(&["1", "2"]));
                 assert_eq!(
                     noted(store, &pid),
                     [("fixture:1".to_owned(), "mine".to_owned())]
@@ -9794,7 +9793,8 @@ mod tests {
         let before = phone.list_playlist_occurrences(&pid).unwrap();
         let mut desktop = reopened(&dir, desktop);
         let mut phone = reopened(&phone_dir, phone);
-        for noted_still in [true, false] {
+        // The song of the source stays for its note only.
+        for (noted_still, expected) in [(true, &["1", "2", "1"][..]), (false, &["2", "1"][..])] {
             if !noted_still {
                 phone
                     .delete_note("playlist_entry", &notes::entry_note_key(&pid, &first))
@@ -9807,11 +9807,11 @@ mod tests {
                 desktop = reopened(&dir, desktop);
                 phone = reopened(&phone_dir, phone);
                 for store in [&desktop, &phone] {
-                    assert_eq!(entry_titles(store, &pid), songs(&["1", "2", "1"]));
+                    assert_eq!(entry_titles(store, &pid), songs(expected));
                     assert_eq!(noted(store, &pid).len(), usize::from(noted_still));
                 }
                 let after = phone.list_playlist_occurrences(&pid).unwrap();
-                assert!(before
+                assert!(before[usize::from(!noted_still)..]
                     .iter()
                     .map(|row| &row.occurrence_id)
                     .eq(after.iter().map(|row| &row.occurrence_id)));
@@ -9845,6 +9845,103 @@ mod tests {
                 capture(&store, ids, true);
                 let left = store.list_playlist_occurrences(&pid).unwrap();
                 assert!(left.iter().any(|row| row.occurrence_id == own), "{ids:?}");
+            }
+        }
+    }
+
+    /// The person replaces the song of the source with a copy of their own before the second capture.
+    #[test]
+    fn an_own_copy_in_place_of_the_song_of_the_source_stays() {
+        let (dir, desktop) = open();
+        let (phone_dir, phone) = open();
+        let pid = capture(&desktop, &["1", "2"], true);
+        desktop.ensure_playlist_occurrence_ids(&pid).unwrap();
+        settle(&desktop, &phone);
+        let first = phone.list_playlist_occurrences(&pid).unwrap()[0]
+            .occurrence_id
+            .clone();
+        phone.append_playlist_entries(&pid, &[track("1")]).unwrap();
+        phone.remove_playlist_occurrences(&pid, &[first]).unwrap();
+        settle(&desktop, &phone);
+        let ids = |store: &Store| {
+            let rows = store.list_playlist_occurrences(&pid).unwrap();
+            rows.into_iter()
+                .map(|row| row.occurrence_id)
+                .collect::<Vec<_>>()
+        };
+        let (on_desktop, on_phone) = (ids(&desktop), ids(&phone));
+        let mut desktop = reopened(&dir, desktop);
+        let mut phone = reopened(&phone_dir, phone);
+        for _ in 0..2 {
+            capture(&desktop, &["2"], true);
+            settle(&desktop, &phone);
+            desktop = reopened(&dir, desktop);
+            phone = reopened(&phone_dir, phone);
+            for (store, before) in [(&desktop, &on_desktop), (&phone, &on_phone)] {
+                assert_eq!(entry_titles(store, &pid), songs(&["2", "1"]));
+                assert_eq!(&ids(store), before);
+            }
+        }
+    }
+
+    /// Whatever gives a captured playlist entries, those of the source are known from then on.
+    #[test]
+    fn an_own_copy_stays_however_the_playlist_got_its_entries() {
+        for complete in [true, false] {
+            for way in ["ensure", "append", "replace", "guest"] {
+                let (_dir, store) = open();
+                let pid = capture(&store, &["1", "2", "3"], complete);
+                match way {
+                    "ensure" => store.ensure_playlist_occurrence_ids(&pid).unwrap(),
+                    "guest" => store
+                        .mark_guest_playlist_entries(&pid, &["fixture:1".into()])
+                        .unwrap(),
+                    "replace" => store
+                        .replace_playlist_entries(&pid, &["1", "2", "3", "1"].map(track))
+                        .unwrap(),
+                    _ => {}
+                }
+                if way != "replace" {
+                    store.append_playlist_entries(&pid, &[track("1")]).unwrap();
+                }
+                let rows = store.list_playlist_occurrences(&pid).unwrap();
+                assert_eq!(entry_titles(&store, &pid), songs(&["1", "2", "3", "1"]));
+                store
+                    .remove_playlist_occurrences(&pid, &[rows[0].occurrence_id.clone()])
+                    .unwrap();
+                capture(&store, &["2"], true);
+                // Song 3 was from the source.
+                assert_eq!(
+                    entry_titles(&store, &pid),
+                    songs(&["2", "1"]),
+                    "{way}, complete {complete}"
+                );
+                let left = store.list_playlist_occurrences(&pid).unwrap();
+                assert_eq!(left[1].occurrence_id, rows[3].occurrence_id);
+            }
+        }
+    }
+
+    /// The first capture knows recordings. One that is another recording by now is rather kept than lost.
+    #[test]
+    fn an_own_copy_stays_when_songs_were_merged_before_the_playlist_got_entries() {
+        for (kept, merged) in [("1", "2"), ("2", "1")] {
+            let (_dir, store) = open();
+            let pid = capture(&store, &["1", "2", "3"], true);
+            store
+                .merge_recordings(&format!("fixture:{kept}"), &[format!("fixture:{merged}")])
+                .unwrap();
+            store.append_playlist_entries(&pid, &[track(kept)]).unwrap();
+            let rows = store.list_playlist_occurrences(&pid).unwrap();
+            assert_eq!(entry_titles(&store, &pid), songs(&[kept, "3", kept]));
+            store
+                .remove_playlist_occurrences(&pid, &[rows[0].occurrence_id.clone()])
+                .unwrap();
+            for _ in 0..2 {
+                capture(&store, &["3"], true);
+                assert_eq!(entry_titles(&store, &pid), songs(&["3", kept]));
+                let left = store.list_playlist_occurrences(&pid).unwrap();
+                assert_eq!(left[1].occurrence_id, rows[2].occurrence_id);
             }
         }
     }
