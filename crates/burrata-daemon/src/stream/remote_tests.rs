@@ -1305,6 +1305,41 @@ fn only_an_owner_typed_station_gets_more_than_its_exact_origin() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_local_file_of_a_low_bitrate_may_grow_when_it_is_converted() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("low.opus");
+    let made = std::process::Command::new("ffmpeg")
+        .args(["-v", "error", "-f", "lavfi", "-i"])
+        .arg("anoisesrc=duration=200:sample_rate=48000")
+        .args(["-c:a", "libopus", "-b:a", "8k"])
+        .arg(&path)
+        .status();
+    if !made.is_ok_and(|status| status.success()) {
+        return;
+    }
+    let len = std::fs::metadata(&path).unwrap().len();
+    let limits = StreamLimits::new(dir.path());
+    let local = Plan {
+        beats: None,
+        analysis_source_id: None,
+        origin: Origin::File(path),
+        ffmpeg: "ffmpeg".into(),
+        direct: None,
+        range: None,
+        duration: Some(200.),
+        gain_db: None,
+        candidate: None,
+        aac: None,
+    };
+    let response = convert(&limits, local, true, 0.).await;
+    assert_eq!(response.status(), StatusCode::OK);
+    let saved = axum::body::to_bytes(response.into_body(), usize::MAX)
+        .await
+        .unwrap();
+    assert!(saved.len() as u64 > len * 2 + 1024 * 1024, "{len}");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_local_tagged_copy_that_cannot_fit_the_budget_is_refused_before_converting() {
     let dir = tempfile::tempdir().unwrap();
     let Some(_) = wav(dir.path()) else { return };

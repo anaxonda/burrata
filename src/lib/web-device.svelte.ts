@@ -217,7 +217,7 @@ class WebDevice {
     await this.zip.start(active.http, request, {
       safari: active.player?.safari === true,
       onReady: ready => { this.downloadReady = ready; this.downloadHint = "The download is ready."; },
-      doneHint: () => isIosHomeScreenApp() ? "" : insecureDownloadHint(),
+      doneHint: () => isIosHomeScreenApp() || active.player?.safari ? "" : insecureDownloadHint(),
     });
   }
 
@@ -241,7 +241,7 @@ class WebDevice {
       });
       if (!current()) return;
       this.downloadReady = ready;
-      this.downloadHint = ready ? "The download is ready." : isIosHomeScreenApp() ? "" : insecureDownloadHint();
+      this.downloadHint = ready ? "The download is ready." : isIosHomeScreenApp() || active.player?.safari ? "" : insecureDownloadHint();
     } catch (failure) {
       if (!current()) return;
       this.downloadHint = "";

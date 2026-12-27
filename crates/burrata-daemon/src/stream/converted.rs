@@ -418,7 +418,7 @@ pub(super) async fn convert(
         // The size of a remote source is unknown.
         (Some(_), Origin::Http(_)) => limits.output_cap,
         // A tagged copy is about as large as its file: one that cannot fit is refused at once.
-        (Some(_), Origin::File(path)) => {
+        (Some(save), Origin::File(path)) => {
             let len = tokio::fs::metadata(path)
                 .await
                 .map_err(|_| Failure::Source)?
@@ -426,7 +426,19 @@ pub(super) async fn convert(
             if len > limits.output_total / 2 {
                 return Err(Failure::TooLarge);
             }
-            (len * 2 + 1024 * 1024).min(limits.output_total)
+            let copied = len * 2 + 1024 * 1024;
+            // Another format has a size of its own, for a file of a low bitrate many times larger.
+            // 320 kbit/s is 40 kB a second.
+            let converted = match save.copy {
+                Some(_) => 0,
+                None => plan
+                    .duration
+                    .filter(|d| d.is_finite() && *d > 0.0)
+                    .map_or(0, |d| (d * 45_000.0) as u64)
+                    .max(MIN_RESERVATION)
+                    .min(limits.output_cap),
+            };
+            copied.max(converted).min(limits.output_total)
         }
     };
     // A guest's file is smaller and comes out of the guests' half. A zip runs for long, so its
