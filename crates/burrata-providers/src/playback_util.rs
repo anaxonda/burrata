@@ -94,7 +94,30 @@ pub fn free_bytes_available(path: &std::path::Path) -> Option<u64> {
         .checked_mul(u64::try_from(stats.f_frsize).ok()?)
 }
 
-#[cfg(not(unix))]
+#[cfg(windows)]
+pub fn free_bytes_available(path: &std::path::Path) -> Option<u64> {
+    use std::os::windows::ffi::OsStrExt;
+    use windows_sys::Win32::Storage::FileSystem::GetDiskFreeSpaceExW;
+
+    let mut path = path.as_os_str().encode_wide().collect::<Vec<_>>();
+    if path.contains(&0) {
+        return None;
+    }
+    path.push(0);
+    let mut available = 0;
+    // SAFETY: `path` is NUL-terminated and `available` points to writable u64 storage.
+    (unsafe {
+        GetDiskFreeSpaceExW(
+            path.as_ptr(),
+            &mut available,
+            std::ptr::null_mut(),
+            std::ptr::null_mut(),
+        )
+    } != 0)
+        .then_some(available)
+}
+
+#[cfg(not(any(unix, windows)))]
 pub fn free_bytes_available(_path: &std::path::Path) -> Option<u64> {
     None
 }

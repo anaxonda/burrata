@@ -1040,6 +1040,29 @@ fn guest_online_budget(device_id: &str, signing: bool) -> bool {
     !signing || guest_online_turn(device_id, GUEST_ONLINE_SIGNS_PER_WINDOW)
 }
 
+/// Count a song a guest asks to save, by the rule of `/v1/stream/sign`: an online one the host
+/// has not shared. False: too many in this window.
+pub(crate) async fn count_saved_song(
+    ctx: &burrata_service::ServiceCtx,
+    devices: &crate::tokens::TokenStore,
+    device: Option<&crate::tokens::Device>,
+    id: &str,
+) -> bool {
+    let Some(guest) = device.filter(|device| device.is_guest()) else {
+        return true;
+    };
+    if !crate::guest_access::is_online_stream_id(id) {
+        return true;
+    }
+    match devices.listening_guest_permissions(&guest.id) {
+        // The older policy without switches: signing does not count these either.
+        Some(None) => return true,
+        Some(Some(perms)) if guest_has_shared_listing(ctx, &perms, id).await => return true,
+        _ => {}
+    }
+    guest_online_budget(&guest.id, true)
+}
+
 /// Count one online song of a guest, unless `limit` were counted in this window already.
 fn guest_online_turn(device_id: &str, limit: usize) -> bool {
     use std::collections::{HashMap, VecDeque};

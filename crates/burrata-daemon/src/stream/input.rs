@@ -264,9 +264,9 @@ impl Remote {
             Some(asked) => plain_range(asked),
         };
         let Some((from, to)) = wanted.filter(|(from, to)| finite && to - from >= PIECE) else {
-            return self.get(asked).await.map(Direct::Whole);
+            return not_a_page(self.get(asked).await?).map(Direct::Whole);
         };
-        let first = self.get(Some(&piece(from))).await?;
+        let first = not_a_page(self.get(Some(&piece(from))).await?)?;
         if first.status() == StatusCode::PARTIAL_CONTENT {
             if let Ok((_, _, total)) = bounds(&first) {
                 let to = to.min(total - 1);
@@ -286,7 +286,7 @@ impl Remote {
             // No ranges here: this is the whole object, whatever was asked.
             return Ok(Direct::Whole(first));
         }
-        self.get(asked).await.map(Direct::Whole)
+        not_a_page(self.get(asked).await?).map(Direct::Whole)
     }
 
     /// The whole finite object in a temporary file, for an analysis that must
@@ -650,6 +650,28 @@ pub(super) enum Direct {
     Pieces(Span),
     /// The answer of a source that is passed on as it is.
     Whole(Response),
+}
+
+/// Media servers and web hosts answer some errors with success and a page or a message instead
+/// of the audio. Any other type, or none, is left to the player: many hosts name a wrong one.
+fn not_a_page(response: Response) -> Result<Response, ()> {
+    let kind = response.headers().get(header::CONTENT_TYPE);
+    let kind = kind.and_then(|kind| kind.to_str().ok()).unwrap_or_default();
+    let kind = kind.split(';').next().unwrap_or_default().trim();
+    let page = [
+        "text/html",
+        "application/xhtml+xml",
+        "application/json",
+        "text/xml",
+        "application/xml",
+    ];
+    let refused =
+        response.status().is_success() && page.iter().any(|p| kind.eq_ignore_ascii_case(p));
+    if refused {
+        Err(())
+    } else {
+        Ok(response)
+    }
 }
 
 /// First and last byte of one plain range; `None` for anything else.

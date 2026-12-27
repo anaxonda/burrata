@@ -2723,3 +2723,59 @@ async fn a_zip_file_is_made_over_the_web_routes_and_holds_only_shared_songs() {
     host.stop().await;
     source.shutdown().await;
 }
+
+/// Switching sharing off, or quitting the app, in the middle of a zip file.
+#[tokio::test(flavor = "multi_thread")]
+async fn stopping_the_share_ends_its_zip_files_and_it_can_start_again() {
+    let dir = tempfile::tempdir().unwrap();
+    let source = host_services(&dir.path().join("src")).await;
+    let share_dir = dir.path().join("share");
+    let song = seed(&source, dir.path(), "shared", false);
+    let zips = || {
+        let files = std::fs::read_dir(share_dir.join("stream-tmp"));
+        let files = files.into_iter().flatten().flatten();
+        files
+            .filter(|file| file.file_name().to_string_lossy().starts_with("zip-"))
+            .count()
+    };
+    for songs in [200, 2] {
+        let host = share(&source, &share_dir).await.unwrap();
+        let http = client(&share_dir);
+        let owner = owner_token(&host, &http).await;
+        let tracks: Vec<_> = (0..songs).map(|_| json!({"id": &song})).collect();
+        let send = |method: reqwest::Method, path: &str| {
+            http.request(method, format!("{}{path}", base(&host)))
+                .header("x-burrata-request", "1")
+                .bearer_auth(&owner)
+        };
+        let started = send(reqwest::Method::POST, "/v1/zip")
+            .json(&json!({"name": "Mix", "format": "safari", "tracks": tracks}));
+        let started = started.send().await.unwrap();
+        assert_eq!(started.status(), 202);
+        let started: Value = started.json().await.unwrap();
+        let path = format!("/v1/zip/{}", started["id"].as_str().unwrap());
+        let progress = || async {
+            let asked = send(reqwest::Method::GET, &path).send().await.unwrap();
+            asked.json::<Value>().await.unwrap()
+        };
+        let mut now = progress().await;
+        // The first is stopped in the middle, the second is made to its end.
+        while now["state"] == "running" && (songs == 2 || now["done"] == 0) {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+            now = progress().await;
+        }
+        assert_eq!(zips(), 1);
+        let state = if songs == 2 { "ready" } else { "running" };
+        assert_eq!(now["state"], state, "{now}");
+        assert_eq!(now["failed"], 0, "{now}");
+        host.stop().await;
+        assert_eq!(zips(), 0);
+        // The host's own service is another one and goes on.
+        let own = reqwest::Client::new()
+            .get(format!("http://{}/v1/stream/{song}/download", source.addr))
+            .bearer_auth(&source.tokens.full)
+            .send();
+        assert_eq!(own.await.unwrap().status(), 200);
+    }
+    source.shutdown().await;
+}

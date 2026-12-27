@@ -13,7 +13,8 @@
 //! * A job may not get in the way of listening: it has a converter of its own, counts its
 //!   requests apart from the player's, and leaves a guest half of the online songs per minute.
 //! * The file lives in `stream-tmp`: deleted when the job is cancelled, fails, is left alone or
-//!   was not fetched for [`Limits::keep`]; when the device's permissions change; when the server
+//!   was not fetched for [`Limits::keep`], and [`Limits::life`] after it was made at the latest
+//!   (a transfer that is running may finish); when the device's permissions change; when the server
 //!   stops, and at its next start.
 use super::{
     content_disposition, error, guest_online_turn, input, parse_format, sanitize_part, serve_as,
@@ -46,13 +47,15 @@ use tokio::io::{AsyncSeekExt, AsyncWriteExt, BufWriter};
 pub(crate) const ID_PREFIX: &str = "zip:";
 const LIST_NAME: &str = "Songs not included.txt";
 const GB: u64 = 1024 * 1024 * 1024;
+/// All files together where the system does not tell how much of the disk is free.
+const UNKNOWN_DISK: u64 = GB;
 /// How much is written between two looks at the free disk space.
 const DISK_STEP: u64 = 8 * 1024 * 1024;
 
 #[derive(Clone)]
 pub(super) struct Limits {
     pub(super) songs: usize,
-    /// One file, and all files on the disk together.
+    /// One file, and all files on the disk together; guests' have at most half of that.
     pub(super) bytes: u64,
     pub(super) all_bytes: u64,
     /// Always left free on the disk.
@@ -65,6 +68,8 @@ pub(super) struct Limits {
     pub(super) total: Duration,
     /// How long a finished file waits to be fetched.
     pub(super) keep: Duration,
+    /// How long it is there at all, however often it is fetched.
+    pub(super) life: Duration,
     /// How long one song waits for a busy server.
     pub(super) patience: Duration,
     /// A song that sends nothing for this long has failed.
@@ -84,6 +89,7 @@ impl Default for Limits {
             idle: Duration::from_secs(5 * 60),
             total: Duration::from_secs(2 * 60 * 60),
             keep: Duration::from_secs(5 * 60),
+            life: Duration::from_secs(60 * 60),
             patience: Duration::from_secs(3 * 60),
             stall: Duration::from_secs(60),
         }
@@ -170,20 +176,39 @@ fn unwritable(_: std::io::Error) -> Problem {
 
 /// Bytes of zip files on the disk, returned when dropped.
 struct Space {
-    used: Arc<AtomicU64>,
+    used: Arc<Used>,
+    guest: bool,
     held: u64,
+}
+
+/// Of everybody, and of guests.
+#[derive(Default)]
+struct Used {
+    all: AtomicU64,
+    guests: AtomicU64,
 }
 
 impl Space {
     fn take(&mut self, bytes: u64) {
-        self.used.fetch_add(bytes, Ordering::SeqCst);
+        self.used.all.fetch_add(bytes, Ordering::SeqCst);
+        if self.guest {
+            self.used.guests.fetch_add(bytes, Ordering::SeqCst);
+        }
         self.held += bytes;
+    }
+
+    fn give_back(&mut self, bytes: u64) {
+        self.used.all.fetch_sub(bytes, Ordering::SeqCst);
+        if self.guest {
+            self.used.guests.fetch_sub(bytes, Ordering::SeqCst);
+        }
+        self.held -= bytes;
     }
 }
 
 impl Drop for Space {
     fn drop(&mut self) {
-        self.used.fetch_sub(self.held, Ordering::SeqCst);
+        self.give_back(self.held);
     }
 }
 
@@ -210,7 +235,7 @@ struct Job {
     done: usize,
     failed: usize,
     phase: Phase,
-    /// When the page last asked, or the file was last being sent.
+    /// When the page last asked about a running job, or the file was last being sent.
     seen: Instant,
     task: tokio::task::AbortHandle,
 }
@@ -231,7 +256,7 @@ struct Jobs {
 pub(crate) struct Zips {
     jobs: Mutex<Jobs>,
     dir: PathBuf,
-    used: Arc<AtomicU64>,
+    used: Arc<Used>,
     limits: Mutex<Limits>,
 }
 
@@ -280,25 +305,33 @@ impl Zips {
 
     #[cfg(test)]
     pub(super) fn used(&self) -> u64 {
-        self.used.load(Ordering::SeqCst)
+        self.used.all.load(Ordering::SeqCst)
     }
 
     /// Whether `more` bytes fit beside the other zip files and leave the reserve free.
-    fn has_room(&self, limits: &Limits, more: u64) -> bool {
+    pub(super) fn has_room(&self, limits: &Limits, more: u64, guest: bool) -> bool {
         let free = burrata_providers::playback_util::free_bytes_available(&self.dir)
             .or_else(|| burrata_providers::playback_util::free_bytes_available(self.dir.parent()?));
-        self.used.load(Ordering::SeqCst) + more <= limits.all_bytes
+        let all = match free {
+            Some(_) => limits.all_bytes,
+            None => limits.all_bytes.min(UNKNOWN_DISK),
+        };
+        self.used.all.load(Ordering::SeqCst) + more <= all
+            && (!guest || self.used.guests.load(Ordering::SeqCst) + more <= all / 2)
             && free.is_none_or(|free| free >= limits.reserve.saturating_add(more))
     }
 
-    /// How far a job is; asking keeps it going. `None`: not there, or another device's.
+    /// How far a job is; asking keeps it going, but not a finished file: only fetching it does.
+    /// `None`: not there, or another device's.
     pub(crate) fn progress(&self, id: &str, caller: &Caller) -> Option<serde_json::Value> {
         let mut jobs = self.lock();
         let job = jobs
             .by_id
             .get_mut(id)
             .filter(|job| job.owner == owner(caller))?;
-        job.seen = Instant::now();
+        if matches!(job.phase, Phase::Running) {
+            job.seen = Instant::now();
+        }
         let mut answer =
             serde_json::json!({"total": job.total, "done": job.done, "failed": job.failed});
         match &job.phase {
@@ -354,17 +387,19 @@ impl Zips {
         method: &Method,
         headers: &HeaderMap,
     ) -> Response<Body> {
-        let file = self.lock().by_id.get_mut(id).and_then(|job| {
-            job.seen = Instant::now();
-            match &job.phase {
+        let file = self
+            .lock()
+            .by_id
+            .get_mut(id)
+            .and_then(|job| match &job.phase {
                 Phase::Ready(file)
                     if job.owner == owner(caller) && unchanged(devices, &job.device) =>
                 {
+                    job.seen = Instant::now();
                     Some(file.clone())
                 }
                 _ => None,
-            }
-        });
+            });
         let Some(file) = file else {
             return error(
                 StatusCode::NOT_FOUND,
@@ -488,7 +523,7 @@ pub(crate) fn start(
         ));
     }
     jobs.by_id.retain(|_, job| job.owner != owner(&caller));
-    if !zips.has_room(&limits, 0) {
+    if !zips.has_room(&limits, 0, guest) {
         return Err(no_room());
     }
     let id = uuid::Uuid::new_v4().simple().to_string();
@@ -537,7 +572,7 @@ async fn run(
 ) {
     let zips = service.stream.zips.clone();
     let devices = signer.devices.clone();
-    let tick = (limits.idle.min(limits.keep) / 4).min(Duration::from_secs(1));
+    let tick = (limits.idle.min(limits.keep).min(limits.life) / 4).min(Duration::from_secs(1));
     let ended = async {
         loop {
             tokio::time::sleep(tick).await;
@@ -586,6 +621,7 @@ async fn run(
         };
         job.seen = Instant::now();
     }
+    let ready = Instant::now();
     let zips = {
         let weak = Arc::downgrade(&zips);
         drop(zips);
@@ -601,7 +637,11 @@ async fn run(
         if matches!(&job.phase, Phase::Ready(file) if Arc::strong_count(file) > 1) {
             job.seen = Instant::now();
         }
-        if job.seen.elapsed() >= limits.keep || !unchanged(&devices, &device) {
+        // A response that is being sent keeps the file until it is through.
+        if job.seen.elapsed() >= limits.keep
+            || ready.elapsed() >= limits.life
+            || !unchanged(&devices, &device)
+        {
             jobs.by_id.remove(&id);
             return;
         }
@@ -648,7 +688,8 @@ async fn make(
 ) -> Result<Finished, Problem> {
     let _ = tokio::fs::create_dir_all(&zips.dir).await;
     let path = input::TempFile::create(&zips.dir, "zip-", ".zip").map_err(unwritable)?;
-    let mut writer = Writer::new(&path, zips, limits).await?;
+    let guest = caller.device.as_ref().is_some_and(Device::is_guest);
+    let mut writer = Writer::new(&path, zips, limits, guest).await?;
     let total = wanted.tracks.len();
     let width = total.to_string().len().max(2);
     let mut failed = Vec::new();
@@ -905,6 +946,7 @@ impl<'a> Writer<'a> {
         path: &Path,
         zips: &'a Zips,
         limits: &'a Limits,
+        guest: bool,
     ) -> Result<Self, Problem> {
         let file = tokio::fs::OpenOptions::new().write(true).open(path).await;
         Ok(Self {
@@ -913,6 +955,7 @@ impl<'a> Writer<'a> {
             limits,
             space: Space {
                 used: zips.used.clone(),
+                guest,
                 held: 0,
             },
             at: 0,
@@ -945,7 +988,7 @@ impl<'a> Writer<'a> {
         self.unchecked += more;
         if self.unchecked >= DISK_STEP {
             self.unchecked = 0;
-            if !self.zips.has_room(self.limits, more) {
+            if !self.zips.has_room(self.limits, more, self.space.guest) {
                 return Err(no_room());
             }
         }
@@ -1012,8 +1055,7 @@ impl<'a> Writer<'a> {
             self.file.get_mut().set_len(entry.at).await
         };
         cut.await.map_err(unwritable)?;
-        self.space.held -= taken;
-        self.space.used.fetch_sub(taken, Ordering::SeqCst);
+        self.space.give_back(taken);
         Ok(())
     }
 

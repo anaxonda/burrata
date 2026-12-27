@@ -1350,8 +1350,10 @@ impl EmbeddedHost {
     }
 
     /// Stop listening, give open streams [`SHUTDOWN_GRACE`], release the
-    /// data-dir lock.
+    /// data-dir lock. Lookups and zip files of this server end first; the host's own
+    /// playback and downloads have a service apart.
     pub async fn stop(self) {
+        self.inner.remote.service().stream.close();
         let _ = self.stop.send(true);
         self.inner.stop_plain().await;
         let _ = self.server.await;

@@ -2658,6 +2658,22 @@ async fn name_ticket(
     let service = state.remote.service().clone();
     let mut refusal = None;
     let wanted = match (body.track_id, body.zip) {
+        (Some(id), None)
+            if !crate::stream::count_saved_song(
+                &service.ctx,
+                &state.web.devices,
+                caller.device.as_ref(),
+                &id,
+            )
+            .await =>
+        {
+            let (code, message) = (
+                "RATE_LIMITED",
+                "Too many requests in a short time. Wait a moment.",
+            );
+            refusal = Some(error_response(StatusCode::TOO_MANY_REQUESTS, code, message));
+            save_window::Wanted::Nothing(code, message.into())
+        }
         (Some(id), None) => save_window::Wanted::Song {
             id,
             format: body.format,

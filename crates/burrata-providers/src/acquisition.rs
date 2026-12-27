@@ -1750,36 +1750,7 @@ pub fn owned_helper_temp_dir(root: Option<&Path>) -> Result<tempfile::TempDir, S
     helper_temp_dir_with(root, &std::env::temp_dir(), helper_free_bytes)
 }
 
-#[cfg(unix)]
-use crate::playback_util::free_bytes_available as helper_free_bytes;
-
-#[cfg(windows)]
-pub fn helper_free_bytes(path: &Path) -> Option<u64> {
-    use std::os::windows::ffi::OsStrExt;
-    use windows_sys::Win32::Storage::FileSystem::GetDiskFreeSpaceExW;
-
-    let mut path = path.as_os_str().encode_wide().collect::<Vec<_>>();
-    if path.contains(&0) {
-        return None;
-    }
-    path.push(0);
-    let mut available = 0;
-    // The path is NUL-terminated and available points to writable u64 storage.
-    (unsafe {
-        GetDiskFreeSpaceExW(
-            path.as_ptr(),
-            &mut available,
-            std::ptr::null_mut(),
-            std::ptr::null_mut(),
-        )
-    } != 0)
-        .then_some(available)
-}
-
-#[cfg(not(any(unix, windows)))]
-pub fn helper_free_bytes(_: &Path) -> Option<u64> {
-    None
-}
+pub use crate::playback_util::free_bytes_available as helper_free_bytes;
 
 pub fn helper_temp_dir_with(
     root: Option<&Path>,

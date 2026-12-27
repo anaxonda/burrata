@@ -1701,6 +1701,23 @@ async fn the_save_window_has_its_own_port_beside_the_guest_listener() {
     assert_eq!(name(&cookie, nothing).await.unwrap().status(), 202);
     assert_eq!(ask(&ticket(3)).await["error"]["code"], "NO_SONGS");
 
+    // Online songs count like signing one for listening; nothing is looked up for a name.
+    let mut counted = 0;
+    let refused = loop {
+        let online = json!({"ticket": ticket(100 + counted), "trackId": "youtube:fixture0001"});
+        let answer = name(&other, online).await.unwrap();
+        if answer.status() != 202 {
+            break answer;
+        }
+        counted += 1;
+    };
+    assert_eq!((counted, refused.status().as_u16()), (60, 429));
+    let told = ask(&ticket(160)).await;
+    assert_eq!(told["error"]["code"], "RATE_LIMITED", "{told}");
+    // A song the host shared does not.
+    let shared = json!({"ticket": ticket(200), "trackId": song});
+    assert_eq!(name(&other, shared).await.unwrap().status(), 202);
+
     // Switched off by the host: the link given before stops, and so does a new ticket.
     let guests = call(&https, &host, &owner, "get_guest_access", json!({})).await;
     for guest in result(&guests)["guests"].as_array().unwrap() {

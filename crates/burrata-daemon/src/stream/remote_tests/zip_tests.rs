@@ -372,6 +372,127 @@ async fn a_file_not_fetched_is_deleted_and_one_being_sent_is_not() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_finished_file_ends_although_somebody_asks_or_fetches() {
+    let host = Host::new(1).await;
+    // Asking how far it is does not keep a finished file.
+    host.zips()
+        .limit(|limits| limits.keep = Duration::from_millis(600));
+    let id = host.start(&["local:0"]);
+    host.ended(&id).await;
+    let mut asked = 0;
+    while host.zips().progress(&id, &host.caller()).is_some() {
+        asked += 1;
+        assert!(asked < 100, "asking kept it");
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    host.gone().await;
+
+    // Nor does fetching it, in the end; what is being sent then is sent to its end.
+    std::fs::write(host.guest.dir.path().join("0.mp3"), vec![7; 31_000_000]).unwrap();
+    host.zips().limit(|limits| {
+        limits.keep = Duration::from_secs(60);
+        limits.life = Duration::from_millis(1500);
+    });
+    let id = host.start(&["local:0"]);
+    let size = host.ended(&id).await["size"].as_u64().unwrap();
+    // "Save again" shortly after.
+    for _ in 0..2 {
+        let again = host.fetch(&id).await;
+        assert_eq!(again.bytes().await.unwrap().len() as u64, size);
+    }
+    let mut response = host.fetch(&id).await;
+    let mut read = response.chunk().await.unwrap().unwrap().len() as u64;
+    tokio::time::sleep(Duration::from_millis(2500)).await;
+    assert!(host.zips().progress(&id, &host.caller()).is_none());
+    assert_eq!(host.fetch(&id).await.status(), 404);
+    assert_eq!(host.guest.temporary_files(), 1);
+    while let Some(bytes) = response.chunk().await.unwrap() {
+        read += bytes.len() as u64;
+    }
+    assert_eq!(read, size);
+    host.gone().await;
+    host.guest.daemon.shutdown().await;
+}
+
+#[tokio::test]
+async fn guests_leave_half_of_the_room_to_the_owner() {
+    let dir = tempfile::tempdir().unwrap();
+    let zips = Zips::new(dir.path().to_path_buf());
+    let limits = Limits {
+        all_bytes: 10_000,
+        reserve: 0,
+        ..Limits::default()
+    };
+    let path = dir.path().join("guest.zip");
+    std::fs::write(&path, b"").unwrap();
+    let mut writer = zip::Writer::new(&path, &zips, &limits, true).await.unwrap();
+    writer.begin("song").await.unwrap();
+    writer.write(&[7; 4000]).await.unwrap();
+    assert!(zips.has_room(&limits, 500, true));
+    assert!(!zips.has_room(&limits, 1500, true));
+    assert!(zips.has_room(&limits, 5500, false));
+    writer.drop_entry().await.unwrap();
+    assert!(zips.has_room(&limits, 5000, true));
+    drop(writer);
+    assert_eq!(zips.used(), 0);
+}
+
+/// Media servers and web hosts answer some errors with success and a page.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_error_page_is_never_saved_as_a_song() {
+    let host = Host::new(1).await;
+    let typed = |status: u16, kind: &'static str| {
+        site(move |_, _| {
+            let mut response = match status {
+                206 => part(0, 999_999, 3_000_000, vec![b'<'; 1_000_000]),
+                _ => Response::new(Body::from("<html>Sign in</html>")),
+            };
+            let headers = response.headers_mut();
+            headers.insert(header::CONTENT_TYPE, HeaderValue::from_static(kind));
+            response
+        })
+    };
+    let (url, _) = typed(200, "text/html; charset=utf-8").await;
+    host.guest.knows(&online(&url, Container::Mp3));
+    let (status, headers, _) = host.guest.answer("/download?format=safari").await;
+    assert_eq!(status, 502);
+    assert!(!headers.contains_key("content-disposition"));
+    // A refused address is forgotten and looked up once more, which finds nothing here.
+    host.guest.knows(&online(&url, Container::Mp3));
+    let id = host.start(&["local:0", SONG]);
+    assert_eq!(host.ended(&id).await["failed"], 1);
+    let path = host.guest.dir.path().join("got.zip");
+    std::fs::write(&path, host.fetch(&id).await.bytes().await.unwrap()).unwrap();
+    if let Some(found) = read_zip(&path) {
+        assert_eq!(found.len(), 2);
+        let list = String::from_utf8(found[1].1.clone()).unwrap();
+        assert!(list.contains("its audio could not be read"), "{list}");
+    }
+    for (status, kind, served) in [
+        (200, "Application/JSON", false),
+        (200, "text/xml", false),
+        (206, "application/xml", false),
+        (206, "application/xhtml+xml", false),
+        (200, "text/plain", true),
+        (200, "application/octet-stream", true),
+        (206, "audio/mpeg", true),
+    ] {
+        let (url, _) = typed(status, kind).await;
+        for asked in [None, Some("bytes=0-99")] {
+            let mut headers = HeaderMap::new();
+            if let Some(asked) = asked {
+                headers.insert(header::RANGE, HeaderValue::from_static(asked));
+            }
+            let plan = plan(song(&url));
+            let answer = serve_direct(&plan, Container::Mp3, &headers, false, meta(0.)).await;
+            assert_eq!(answer.status().is_success(), served, "{status} {kind}");
+            assert!(served || answer.status() == 502);
+        }
+    }
+    host.guest.daemon.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn limits_are_told_in_plain_words() {
     let host = Host::new(3).await;
     let all = ["local:0", "local:1", "local:2"];
@@ -460,7 +581,9 @@ async fn a_file_beyond_four_gigabytes_uses_zip64() {
     // A hole takes no room on the disk. The small one uses zip64 for its list only.
     for (hole, zip64_from) in [(5 << 30, u32::MAX as u64), (0, 40), (0, u32::MAX as u64)] {
         std::fs::write(&path, b"").unwrap();
-        let mut writer = zip::Writer::new(&path, &zips, &limits).await.unwrap();
+        let mut writer = zip::Writer::new(&path, &zips, &limits, false)
+            .await
+            .unwrap();
         writer.zip64_from = zip64_from;
         for (at, text) in [(0, "first"), (hole, "second")] {
             if at > 0 {
