@@ -3840,6 +3840,20 @@ fn checkpoint_restore_database(path: &Path) -> Result<(), String> {
     Ok(())
 }
 
+/// Set up on this device and never part of an archive, so a restore would otherwise lose them.
+/// Sign-ins and keys are kept in the credential store, not here.
+const DEVICE_PREFERENCES: &[&str] = &[
+    "deviceName",
+    "networkShare.v1",
+    "party.settings.v1",
+    "libraryConnectors.v1",
+    "soulseekShare",
+    "playlistEnrichment.v1",
+    "youtubeEnrichment.backfill.v1",
+    "outputDelay.v1",
+    "outputDelay.v2",
+];
+
 /// Restore imports portable library state but keeps trusted machine-local
 /// configuration from the profile that initiated the restore. Never copy
 /// arbitrary preference rows: several of them contain credentials, tokens,
@@ -3849,18 +3863,8 @@ fn preserve_current_machine_state(
     staged: &Store,
     hooks: &BackupHooks,
 ) -> Result<(), String> {
-    let current_settings = current.settings()?;
-    let mut staged_settings = staged.settings()?;
-    staged_settings.music_directory = current_settings.music_directory;
-    staged_settings.yt_dlp_path = current_settings.yt_dlp_path;
-    staged_settings.ffmpeg_path = current_settings.ffmpeg_path;
-    staged_settings.ffprobe_path = current_settings.ffprobe_path;
-    staged_settings.js_runtime_path = current_settings.js_runtime_path;
-    staged_settings.playlist_directories = current_settings.playlist_directories;
-    staged_settings.dj_xml_target_music_root = current_settings.dj_xml_target_music_root;
-    staged_settings.download_audio_verification_enabled =
-        current_settings.download_audio_verification_enabled;
-    staged_settings.playback_diagnostics_enabled = current_settings.playback_diagnostics_enabled;
+    let staged_settings =
+        backup_state::device_settings_with_restored(&current.settings()?, &staged.settings()?)?;
     staged.save_settings(&staged_settings)?;
 
     if let Some(raw) = current.get_json_preference("connections")? {
@@ -3912,6 +3916,11 @@ fn preserve_current_machine_state(
     if let Some(raw) = current.get_json_preference("automation.permissions.v1")? {
         if let Some(safe) = sanitize_current_automation_permissions(&raw) {
             staged.set_json_preference("automation.permissions.v1", &safe)?;
+        }
+    }
+    for key in DEVICE_PREFERENCES {
+        if let Some(raw) = current.get_json_preference(key)? {
+            staged.set_json_preference(key, &raw)?;
         }
     }
     for key in ["releaseSetupComplete.v1", "radioRecognitionEnabled.v1"] {

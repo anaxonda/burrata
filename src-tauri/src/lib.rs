@@ -10564,7 +10564,7 @@ pub fn run() {
                         }
                         if rebuild_store.is_none() {
                             let path = rebuild_database.clone();
-                            rebuild_store = tokio::task::spawn_blocking(move || crate::storage_open::open_store(&path).map(Arc::new))
+                            rebuild_store = tokio::task::spawn_blocking(move || crate::storage_open::open_store_alongside(&path).map(Arc::new))
                                 .await
                                 .ok()
                                 .and_then(|opened| opened.ok());
@@ -10573,6 +10573,10 @@ pub fn run() {
                         let rebuilt = tokio::task::spawn_blocking(move || { let rebuilt = worker_store.refresh_library_entities_if_dirty(); worker_store.release_read_snapshots(); rebuilt }).await;
                         last_rebuild = Some(std::time::Instant::now());
                         stale_ticks = 0;
+                        if let Ok(Err(error)) = &rebuilt {
+                            // The lists stay marked as outdated, so the next round tries again.
+                            eprintln!("burrata: artist and album lists not rebuilt yet: {error}");
+                        }
                         if matches!(rebuilt, Ok(Ok(true))) {
                             let _ = app_handle.emit("library-entities-refreshed", ());
                         }

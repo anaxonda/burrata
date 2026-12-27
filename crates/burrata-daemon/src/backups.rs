@@ -55,11 +55,37 @@ impl RestoreHost for DaemonRestoreHost {
     }
 }
 
-/// No webview, no media-server connection to carry over, no enrichment worker.
+/// No webview and no enrichment worker.
 pub fn hooks() -> BackupHooks {
     BackupHooks {
         app_version: env!("BURRATA_APP_VERSION"),
         headless: true,
+        preserve_connection: Arc::new(burrata_service::media_server::preserve_current_connection),
         ..BackupHooks::default()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use serde_json::json;
+
+    #[test]
+    fn a_restore_keeps_the_media_server_connections() {
+        let dir = tempfile::tempdir().unwrap();
+        let open =
+            |name: &str| burrata_engine::storage_open::open_store(&dir.path().join(name)).unwrap();
+        let (current, staged) = (open("current.sqlite"), open("staged.sqlite"));
+        let keys = ["jellyfin.connection.v1", "subsonic.connection.v1"];
+        for key in keys {
+            let connection = json!({"endpoint": "http://music.test", "username": "me",
+                "account": "a", "visible": true, "allowFallback": false});
+            current.set_json_preference(key, &connection).unwrap();
+        }
+        (super::hooks().preserve_connection)(&current, &staged).unwrap();
+        for key in keys {
+            let kept = staged.get_json_preference(key).unwrap().unwrap();
+            assert_eq!(kept["endpoint"], "http://music.test", "{key}");
+            assert_eq!(kept["visible"], true, "{key}");
+        }
     }
 }

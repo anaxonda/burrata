@@ -1398,14 +1398,17 @@ async fn album_files_use_the_real_track_number_and_no_scratch_is_left_behind() {
             "{title} should be numbered {prefix}: {names:?}"
         );
     }
-    // Let background analysis and tagging settle, then look for scratch. It is
-    // in-flight work until then (a loaded machine takes far longer than 5 s), so
-    // this polls and returns as soon as it is gone.
-    let deadline = tokio::time::Instant::now() + Duration::from_secs(60);
-    while !h.scratch_leftovers().is_empty() && tokio::time::Instant::now() < deadline {
+    // Let background analysis and tagging settle. The songs are tagged one after another, so the
+    // folder is also free of scratch for a moment between two of them: wait until it stays so.
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(120);
+    let mut clear = 0;
+    let mut scratch = Vec::new();
+    while clear < 6 && tokio::time::Instant::now() < deadline {
+        scratch = h.scratch_leftovers();
+        clear = if scratch.is_empty() { clear + 1 } else { 0 };
         tokio::time::sleep(Duration::from_millis(500)).await;
     }
-    assert_eq!(h.scratch_leftovers(), Vec::<String>::new());
+    assert_eq!(clear, 6, "scratch left behind: {scratch:?}");
     assert_eq!(h.music_names().len(), 3);
     h.finish().await;
 }

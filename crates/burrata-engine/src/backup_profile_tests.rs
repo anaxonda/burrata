@@ -258,6 +258,57 @@ fn merge_keeps_the_files_of_a_granted_folder() {
     );
 }
 
+#[test]
+fn a_restore_keeps_what_was_set_up_on_this_device() {
+    let files = tempfile::tempdir().unwrap();
+    let archive = unrelated_archive(files.path());
+    let song_file = "preferredAsset.fixture:mine";
+    for mode in [RestoreMode::Merge, RestoreMode::Replace] {
+        let merge = mode == RestoreMode::Merge;
+        let device = Profile::new();
+        device.store.save_library_tracks(&[track("mine")]).unwrap();
+        let mut settings = device.store.settings().unwrap();
+        settings.hide_library_duplicates = !settings.hide_library_duplicates;
+        settings.artist_image_source_order.reverse();
+        settings.flexible_matching_notice_pending = !settings.flexible_matching_notice_pending;
+        device.store.save_settings(&settings).unwrap();
+        let own = DEVICE_PREFERENCES
+            .iter()
+            .copied()
+            .chain(["radioStationStreamUrls.v1", song_file]);
+        for key in own.clone() {
+            device
+                .store
+                .set_json_preference(key, &serde_json::json!({"of": key}))
+                .unwrap();
+        }
+        let (device, _) = device.restore(&archive, mode);
+        // No backup holds these, so there is nothing to replace them with.
+        let after = device.store.settings().unwrap();
+        assert_eq!(
+            after.hide_library_duplicates,
+            settings.hide_library_duplicates
+        );
+        assert_eq!(
+            after.artist_image_source_order,
+            settings.artist_image_source_order
+        );
+        assert_eq!(
+            after.flexible_matching_notice_pending,
+            settings.flexible_matching_notice_pending
+        );
+        for key in own {
+            // Replacing the library also replaces its stations and songs.
+            let kept = merge || DEVICE_PREFERENCES.contains(&key);
+            assert_eq!(
+                device.store.get_json_preference(key).unwrap(),
+                kept.then(|| serde_json::json!({"of": key})),
+                "{key}"
+            );
+        }
+    }
+}
+
 // Finding 3.
 #[test]
 fn an_archive_holds_no_sync_state_document_locators_or_deleted_text() {

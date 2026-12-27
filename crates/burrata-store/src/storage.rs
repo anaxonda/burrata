@@ -1818,6 +1818,22 @@ impl Store {
 
     pub fn open_observed(
         path: &Path,
+        mark: impl FnMut(crate::startup_phases::Phase),
+        hooks: Arc<dyn crate::hooks::StoreHooks>,
+    ) -> Result<Self> {
+        let store = Self::connect(path, mark, hooks)?;
+        store.interrupt_unfinished_jobs()?;
+        Ok(store)
+    }
+
+    /// A further connection to a library this process already has open. Its downloads are running,
+    /// so they are not marked as interrupted.
+    pub fn open_alongside(path: &Path, hooks: Arc<dyn crate::hooks::StoreHooks>) -> Result<Self> {
+        Self::connect(path, |_| {}, hooks)
+    }
+
+    fn connect(
+        path: &Path,
         mut mark: impl FnMut(crate::startup_phases::Phase),
         hooks: Arc<dyn crate::hooks::StoreHooks>,
     ) -> Result<Self> {
@@ -2062,7 +2078,12 @@ impl Store {
             checkpoint_pending: std::sync::atomic::AtomicBool::new(false),
             hooks,
         };
-        for mut job in store.list_unfinished_jobs()? {
+        Ok(store)
+    }
+
+    /// Downloads that were under way when the previous process ended.
+    fn interrupt_unfinished_jobs(&self) -> Result<()> {
+        for mut job in self.list_unfinished_jobs()? {
             if !matches!(
                 job.state.as_str(),
                 "completed" | "failed" | "cancelled" | "interrupted"
@@ -2078,10 +2099,10 @@ impl Store {
                         .into()
                     },
                 );
-                store.save_job(&job)?;
+                self.save_job(&job)?;
             }
         }
-        Ok(store)
+        Ok(())
     }
     pub fn library_write_barrier(&self) -> LibraryWriteBarrier {
         self.library_barrier.clone()
@@ -2502,7 +2523,10 @@ impl Store {
     ) -> Result<Option<serde_json::Value>> {
         validate_analysis_cache_key(namespace, cache_key)?;
         let mut conn = self.lock_connection()?;
-        let tx = conn.transaction().map_err(err)?;
+        // Only reads (as a rule), so it does not wait for another connection that is writing.
+        let tx = conn
+            .transaction_with_behavior(rusqlite::TransactionBehavior::Deferred)
+            .map_err(err)?;
         let payload: Option<String> = tx
             .query_row(
                 "SELECT payload FROM analysis_cache_records WHERE namespace=?1 AND cache_key=?2",
@@ -2512,11 +2536,11 @@ impl Store {
             .optional()
             .map_err(err)?;
         if payload.is_some() {
-            tx.execute(
+            // The time of use only orders clean-up; the record counts even if it cannot be noted now.
+            let _ = tx.execute(
                 "UPDATE analysis_cache_records SET last_used_at=?1 WHERE namespace=?2 AND cache_key=?3 AND (julianday(?1)-julianday(last_used_at))*86400 >= 60",
                 params![chrono::Utc::now().to_rfc3339(), namespace, cache_key],
-            )
-            .map_err(err)?;
+            );
         }
         tx.commit().map_err(err)?;
         drop(conn);
@@ -3847,7 +3871,10 @@ impl Store {
         provider: &str,
     ) -> Result<Option<VerifiedPlaybackSource>> {
         let mut connection = self.lock_connection()?;
-        let transaction = connection.transaction().map_err(err)?;
+        // Only reads (as a rule), so it does not wait for another connection that is writing.
+        let transaction = connection
+            .transaction_with_behavior(rusqlite::TransactionBehavior::Deferred)
+            .map_err(err)?;
         let recording_id: Option<String> = transaction
             .query_row(
                 "SELECT recording_id FROM catalog_listings WHERE id=?1",
@@ -3875,11 +3902,12 @@ impl Store {
         if expires <= chrono::Utc::now()
             || !stable_playback_source_matches(provider, &provider_id, &permanent_url)
         {
-            transaction.execute(
+            // An expired row left behind is ignored again next time.
+            let _ = transaction.execute(
                 "DELETE FROM verified_playback_sources WHERE recording_id=?1 AND fingerprint=?2 AND provider=?3",
                 params![recording_id, fingerprint.to_ascii_lowercase(), provider],
-            ).map_err(err)?;
-            transaction.commit().map_err(err)?;
+            );
+            let _ = transaction.commit();
             return Ok(None);
         }
         transaction.commit().map_err(err)?;
@@ -3921,7 +3949,10 @@ impl Store {
         provider: &str,
     ) -> Result<Option<String>> {
         let mut connection = self.lock_connection()?;
-        let transaction = connection.transaction().map_err(err)?;
+        // Only reads (as a rule), so it does not wait for another connection that is writing.
+        let transaction = connection
+            .transaction_with_behavior(rusqlite::TransactionBehavior::Deferred)
+            .map_err(err)?;
         let recording_id: Option<String> = transaction
             .query_row(
                 "SELECT recording_id FROM catalog_listings WHERE id=?1 AND recording_id=?1 AND in_library=1",
@@ -24726,6 +24757,25 @@ mod tests {
     }
 
     #[test]
+    fn a_further_connection_leaves_running_downloads_alone() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("l.sqlite");
+        let store = Store::open_for_test(&path).unwrap();
+        let job: burrata_core::models::DownloadJob = serde_json::from_value(serde_json::json!({
+            "id": "running", "track": track("fixture:running", "Original Mix"), "candidate": Candidate::default(),
+            "state": "downloading", "progress": 40.0, "error": null, "outputPath": null,
+            "createdAt": "2026-01-01T00:00:00Z", "outputProfile": "source",
+        }))
+        .unwrap();
+        store.save_job(&job).unwrap();
+        Store::open_alongside(&path, Arc::new(crate::hooks::NoopStoreHooks)).unwrap();
+        assert_eq!(store.list_unfinished_jobs().unwrap().len(), 1);
+        // The next start finds a download nobody is working on any more.
+        Store::open_for_test(&path).unwrap();
+        assert!(store.list_unfinished_jobs().unwrap().is_empty());
+    }
+
+    #[test]
     fn list_unfinished_jobs_excludes_terminal_states() {
         let (_directory, store) = db();
         for (id, state) in [
@@ -25587,6 +25637,41 @@ mod tests {
         assert!(reused, "deferred hydration pinned the available WAL reader");
         assert_eq!(hydrated.len(), 1);
         assert_eq!(hydrated[0].id, request.id);
+    }
+
+    #[test]
+    fn lookups_do_not_wait_for_a_connection_that_is_writing() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("l.sqlite");
+        let store = Store::open_for_test(&path).unwrap();
+        let key = "a".repeat(64);
+        store
+            .write_analysis_cache_record("test", &key, &serde_json::json!({"bpm": 90}), None)
+            .unwrap();
+        let writer = Connection::open(&path).unwrap();
+        writer
+            .execute(
+                "UPDATE analysis_cache_records SET last_used_at='2020-01-01T00:00:00Z'",
+                [],
+            )
+            .unwrap();
+        writer.execute_batch("BEGIN IMMEDIATE").unwrap();
+        store
+            .lock_connection()
+            .unwrap()
+            .busy_timeout(std::time::Duration::from_millis(50))
+            .unwrap();
+        let record = store.read_analysis_cache_record("test", &key).unwrap();
+        assert_eq!(record.unwrap()["bpm"], 90);
+        let print = "b".repeat(64);
+        assert!(store
+            .verified_playback_source("youtube:x", &print, "youtube")
+            .unwrap()
+            .is_none());
+        assert!(store
+            .verified_playback_source_mapping_fingerprint("youtube:x", &print, "youtube")
+            .unwrap()
+            .is_none());
     }
 
     #[test]

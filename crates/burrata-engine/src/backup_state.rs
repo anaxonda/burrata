@@ -568,6 +568,8 @@ const MERGE_KEPT_PREFERENCES: &[&str] = &[
     "backupRestore.appliedSnapshots.v1",
     // Which files in the chosen playlist folder this device wrote.
     "playlistFolderCopies.v1",
+    // Addresses entered for radio stations.
+    "radioStationStreamUrls.v1",
 ];
 
 // Durable, user-authored settings. Unknown settings are excluded by design.
@@ -646,6 +648,22 @@ const PORTABLE_APPLICATION_FIELDS: &[&str] = &[
     "soulseekLosslessUpgrades",
     "embedLyricsOnDownload",
 ];
+
+/// The settings after a restore: this device's own, with the ones a backup carries taken from the
+/// restored profile. A setting no backup holds, or one bound to this device, stays as it is here.
+pub(crate) fn device_settings_with_restored(
+    device: &Settings,
+    restored: &Settings,
+) -> Result<Settings> {
+    let mut settings = serde_json::to_value(device).map_err(err)?;
+    let restored = serde_json::to_value(restored).map_err(err)?;
+    for key in PORTABLE_APPLICATION_FIELDS {
+        if let Some(value) = restored.get(*key) {
+            settings[*key] = value.clone();
+        }
+    }
+    serde_json::from_value(settings).map_err(err)
+}
 
 pub fn reset_application_preferences(current: Settings) -> Settings {
     Settings {
@@ -1738,8 +1756,9 @@ pub fn prepare_merge_base(
             kept.push(("playlistSync.v1".into(), mirrors));
         }
     }
+    // Playlist snapshots, and which file plays for a song that has several.
     let snapshots = tx
-        .prepare("SELECT key,value FROM settings WHERE key GLOB 'playlistSnapshot.v1.*'")
+        .prepare("SELECT key,value FROM settings WHERE key GLOB 'playlistSnapshot.v1.*' OR key GLOB 'preferredAsset.*'")
         .map_err(err)?
         .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))
         .map_err(err)?
