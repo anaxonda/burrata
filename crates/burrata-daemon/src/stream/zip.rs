@@ -203,6 +203,8 @@ enum Phase {
 
 struct Job {
     owner: String,
+    /// The device, and the state of its permissions when the job was started.
+    device: Option<(String, u64)>,
     guest: bool,
     total: usize,
     done: usize,
@@ -348,13 +350,18 @@ impl Zips {
         &self,
         id: &str,
         caller: &Caller,
+        devices: &TokenStore,
         method: &Method,
         headers: &HeaderMap,
     ) -> Response<Body> {
         let file = self.lock().by_id.get_mut(id).and_then(|job| {
             job.seen = Instant::now();
             match &job.phase {
-                Phase::Ready(file) if job.owner == owner(caller) => Some(file.clone()),
+                Phase::Ready(file)
+                    if job.owner == owner(caller) && unchanged(devices, &job.device) =>
+                {
+                    Some(file.clone())
+                }
                 _ => None,
             }
         });
@@ -486,18 +493,20 @@ pub(crate) fn start(
     }
     let id = uuid::Uuid::new_v4().simple().to_string();
     let owner = owner(&caller).to_owned();
+    let device = caller.device.as_ref().map(|d| d.id.clone()).zip(revision);
     // The job is in the list before its task can look for it: that takes this lock.
     let task = tokio::spawn(run(
         service.clone(),
         signer,
         caller,
-        revision,
+        device.clone(),
         id.clone(),
         wanted,
         limits,
     ));
     let job = Job {
         owner,
+        device,
         guest,
         total,
         done: 0,
@@ -521,14 +530,13 @@ async fn run(
     service: Arc<DaemonService>,
     signer: Arc<StreamSigner>,
     caller: Caller,
-    revision: Option<u64>,
+    device: Option<(String, u64)>,
     id: String,
     wanted: Wanted,
     limits: Limits,
 ) {
     let zips = service.stream.zips.clone();
     let devices = signer.devices.clone();
-    let device = caller.device.as_ref().map(|d| d.id.clone()).zip(revision);
     let tick = (limits.idle.min(limits.keep) / 4).min(Duration::from_secs(1));
     let ended = async {
         loop {

@@ -349,6 +349,7 @@ async fn cancelling_and_leaving_stop_the_work_and_delete_its_files() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_file_not_fetched_is_deleted_and_one_being_sent_is_not() {
     let host = Host::new(1).await;
+    std::fs::write(host.guest.dir.path().join("0.mp3"), vec![7; 31_000_000]).unwrap();
     host.zips()
         .limit(|limits| limits.keep = Duration::from_millis(400));
     let id = host.start(&["local:0"]);

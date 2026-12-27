@@ -2125,7 +2125,7 @@ async fn serve_authorized(
         return service
             .stream
             .zips
-            .send(zip, &caller, &method, &headers)
+            .send(zip, &caller, &state.signer.devices, &method, &headers)
             .await;
     }
     let Some(format) = parse_format(query.format.as_deref()) else {

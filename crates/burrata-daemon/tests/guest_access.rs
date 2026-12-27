@@ -2672,7 +2672,29 @@ async fn a_zip_file_is_made_over_the_web_routes_and_holds_only_shared_songs() {
             assert_eq!(net.http.get(&link).send().await.unwrap().status(), 404);
         }
     }
-    result(&net.owner(&owner, "set_guest_access", allow(false)).await);
+    // The host switches this guest's downloads off: that ends a finished file too.
+    let again = page(reqwest::Method::POST, "/v1/zip").header("cookie", &cookie);
+    let mut progress: Value = again
+        .json(&wanted)
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let path = format!("/v1/zip/{}", progress["id"].as_str().unwrap());
+    while progress["state"] == "running" {
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        let asked = page(reqwest::Method::GET, &path).header("cookie", &cookie);
+        progress = asked.send().await.unwrap().json().await.unwrap();
+    }
+    let link = net.url(progress["downloadUrl"].as_str().unwrap());
+    let guests = net.owner(&owner, "get_guest_access", json!({})).await;
+    let mut off = allow(false);
+    off["guestId"] = result(&guests)["guests"][0]["id"].clone();
+    result(&net.owner(&owner, "set_guest_access", off).await);
+    let late = net.http.get(&link).send().await.unwrap();
+    assert!(!late.status().is_success(), "{}", late.status());
     let refused = page(reqwest::Method::POST, "/v1/zip").header("cookie", &cookie);
     let refused = refused.json(&wanted).send().await.unwrap();
     assert_eq!(refused.status(), 403);
