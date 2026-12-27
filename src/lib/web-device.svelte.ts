@@ -3,7 +3,9 @@ import { allowedFrom, loadMyPermissions, type Allowed, type MyPermissions } from
 import { GuestCollections } from "./guest-collections";
 import { getGuestPlaylistStore } from "./guest-playlists";
 import { offerRemaining } from "./handoff";
-import { SHARING_CLOSED, SHARING_RETRY_MS, type HttpTransport } from "./http-transport";
+import { SHARING_CLOSED, SHARING_RETRY_MS, type HttpTransport, type ZipRequest } from "./http-transport";
+import { inAndroidApp } from "./android-app";
+import { ZipDownload } from "./zip-download.svelte";
 import type { SavedClientSession } from "./playback-backend";
 import type { WebPlayer } from "./web-player";
 
@@ -35,6 +37,11 @@ class WebDevice {
     // Until a guest's permissions are known (or when they cannot be fetched) nothing is allowed.
     return allowedFrom(this.me ?? (this.active?.guest ? { kind: "guest", permissions: null } : null));
   }
+  /** Whether "Download as zip" works here: in a web page whose listener may keep songs. */
+  get canZip(): boolean {
+    return Boolean(this.active) && this.allowed.saveToDevice && this.me?.kind !== "party" && !inAndroidApp()
+      && !(typeof window !== "undefined" && window.__TAURI__?.core);
+  }
   /** Set once a guest's access has ended (expired or revoked); the shell shows it instead of reloading. */
   ended = $state("");
   /** The host closed sharing: the access still stands, so keep what is shown and try again. */
@@ -47,6 +54,8 @@ class WebDevice {
   downloadFailure = $state<{ trackId: string; message: string } | null>(null);
   /** A finished download that iOS only takes from a new tap. */
   downloadReady = $state.raw<ReadyDownload | null>(null);
+  /** Several songs as one file. */
+  readonly zip = new ZipDownload();
   private download: AbortController | null = null;
   private dismissed = readDismissals();
   private expiry: ReturnType<typeof setTimeout> | undefined;
@@ -135,6 +144,7 @@ class WebDevice {
     this.stop?.();
     this.stop = null;
     this.clearDownload();
+    this.zip.clear();
     this.active?.player.disconnect?.();
     this.active = null;
     this.request++;
@@ -187,6 +197,30 @@ class WebDevice {
     this.downloadHint = "";
     this.downloadFailure = null;
     this.downloadReady = null;
+  }
+
+  /** The selected songs: one as it is, several as a zip file. */
+  async downloadSelection(tracks: ZipRequest["tracks"]): Promise<void> {
+    if (tracks.length === 1) return this.downloadTrack(tracks[0].id);
+    await this.downloadZip({ kind: "tracks", name: "Selected songs", tracks });
+  }
+
+  /** Why no zip file can be made now, asked before the server starts any work. */
+  private zipRefusal(): string | null {
+    return this.zip.running ? "A zip file is already being prepared. Wait for it or cancel it first." : null;
+  }
+
+  /** Several songs as one zip file. */
+  async downloadZip(request: ZipRequest): Promise<void> {
+    const active = this.active;
+    if (!active || !request.tracks.length) return;
+    this.error = this.zipRefusal() ?? "";
+    if (this.error) return;
+    await this.zip.start(active.http, request, {
+      safari: active.player?.safari === true,
+      onReady: ready => { this.downloadReady = ready; this.downloadHint = "The download is ready."; },
+      doneHint: () => isIosHomeScreenApp() ? "" : insecureDownloadHint(),
+    });
   }
 
   async downloadTrack(trackId: string): Promise<void> {

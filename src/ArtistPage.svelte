@@ -1,4 +1,6 @@
 <script lang="ts">
+  import { ZIP_LABEL } from "./lib/track-actions";
+  import { webDevice } from "./lib/web-device.svelte";
   import { getScrollTop, onPageScroll, setScrollTop } from "./lib/page-scroll";
   import { releaseYear } from "./lib/release-year";
   import { gridCardPrefs } from "./lib/grid-card-prefs.svelte";
@@ -1765,7 +1767,7 @@ import { compareTrackText } from "./lib/track-sort";
       if (result?.status === "failed" || result?.status === "busy" || result?.status === "empty") {
         throw new Error(result.failed?.[0]?.reason || (result.status === "busy" ? "Another album batch is already running." : "No album tracks could be prepared."));
       }
-      albumActionState = { ...albumActionState, [release.sourceUrl]: { busy: false, message: result ? `Album request finished: ${result.queuedJobs?.length ?? 0} queued${result.skipped?.length ? `, ${result.skipped.length} need review` : ""}.` : "Album download request sent." } };
+      albumActionState = { ...albumActionState, [release.sourceUrl]: { busy: false, message: result?.status === "cancelled" ? "" : result ? `Album request finished: ${result.queuedJobs?.length ?? 0} queued${result.skipped?.length ? `, ${result.skipped.length} need review` : ""}.` : "Album download request sent." } };
     } catch (failure) {
       if (generation === requestGeneration) {
         const message = failure instanceof IncompleteAlbumTracklistError
@@ -2622,7 +2624,7 @@ import { compareTrackText } from "./lib/track-sort";
             checkOwnership: !ownership.label(release.sourceUrl) && !releaseTrackCache[release.sourceUrl] && getReleaseTracks ? { run: () => { ownershipVisibility.mark(release.sourceUrl); void loadReleaseTracks(release); }, disabled: loadingRelease[release.sourceUrl] } : undefined,
             details: activeTrack ? { run: () => void inspectRelease(release), disabled: busy, label: "Review metadata" } : undefined,
             source: () => { window.open(release.sourceUrl, "_blank", "noopener,noreferrer"); },
-            download: onDownloadAlbum ? { ariaLabel: `Download album ${release.title}`, run: () => void downloadRelease(release, playbackEditions), disabled: !getReleaseTracks || albumLoading || Boolean(albumActionState[release.sourceUrl]?.busy) || !playbackEditions.length } : undefined,
+            download: onDownloadAlbum ? { ariaLabel: `Download album ${release.title}`, label: webDevice.active?.guest && webDevice.canZip ? ZIP_LABEL : undefined, run: () => void downloadRelease(release, playbackEditions), disabled: !getReleaseTracks || albumLoading || Boolean(albumActionState[release.sourceUrl]?.busy) || !playbackEditions.length } : undefined,
             soulseek: onSearchAlbumSoulseek && soulseekSearchAvailable ? { ariaLabel: `Search album ${release.title} on Soulseek`, run: () => void searchReleaseSoulseek(release), disabled: Boolean(albumActionState[release.sourceUrl]?.busy) } : undefined,
             searchYouTube: onSearchAlbumYouTube ? () => onSearchAlbumYouTube?.(release) : undefined,
           }} ownershipVisibility={{ key: release.sourceUrl, observe: ownershipVisibility.observe }} layout={discographyLayout} quietMeta={releaseYear(String(releaseDate ?? ""))} title={displayTitle}

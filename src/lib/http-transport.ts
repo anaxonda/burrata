@@ -53,6 +53,28 @@ export function reachableFetch(fetchImpl: typeof fetch = (...args) => fetch(...a
   };
 }
 
+/** Songs to download as one zip file, in order. */
+export interface ZipRequest {
+  name: string;
+  kind: "album" | "playlist" | "tracks";
+  tracks: readonly { id: string; title?: string; artist?: string }[];
+}
+
+interface ZipProgress {
+  id: string;
+  state: "running" | "ready" | "failed";
+  done: number;
+  total: number;
+  failed: number;
+  size?: number;
+  downloadUrl?: string;
+  error?: { code?: string; message?: string };
+}
+
+const ZIP_POLL_MS = 1000;
+/** How long the server may be out of reach before a zip file is given up. */
+const ZIP_UNREACHABLE_MS = 60_000;
+
 export interface DeletionConfirmation {
   tool: string;
   /** The server's dry-run preview of what would be deleted (shape varies by tool). */
@@ -240,6 +262,54 @@ export class HttpTransport implements Transport {
     const failure = new WebCallError(PREPARE_FAILURES[code] ?? "The song could not be prepared for download.", code, response.status);
     failure.name = "";
     throw failure;
+  }
+
+  /**
+   * Have the server put the songs into one zip file; resolves with the link of the finished file.
+   * Rejects with a sentence to show. Aborting stops the work on the server.
+   */
+  async makeZip(
+    { name, kind, tracks }: ZipRequest, onProgress: (done: number) => void, signal: AbortSignal, safari = false,
+  ): Promise<{ downloadUrl: string; total: number; failed: number; size: number }> {
+    const body = JSON.stringify({ name, kind, ...(safari ? { format: "safari" } : {}), tracks: tracks.map(({ id, title, artist }) => ({ id, title, artist })) });
+    // Not aborted on the way: the server's answer names the work there is to stop.
+    let progress = await this.zipCall("POST", "", undefined, body);
+    const path = `/${encodeURIComponent(progress.id)}`;
+    try {
+      let reached = Date.now();
+      while (progress.state === "running") {
+        await pause(ZIP_POLL_MS, signal);
+        try {
+          progress = await this.zipCall("GET", path, signal);
+          reached = Date.now();
+        } catch (failure) {
+          // A phone that wakes up has no network for a moment.
+          if ((failure as { code?: string }).code !== "UNREACHABLE" || Date.now() - reached > ZIP_UNREACHABLE_MS) throw failure;
+          continue;
+        }
+        onProgress(progress.done);
+      }
+      signal.throwIfAborted();
+      if (progress.state !== "ready" || !progress.downloadUrl) throw zipFailure(progress.error, 200);
+      return { downloadUrl: `${this.base}${progress.downloadUrl}`, total: progress.total, failed: progress.failed, size: progress.size ?? 0 };
+    } catch (failure) {
+      if (signal.aborted) void this.zipCall("DELETE", path).catch(() => undefined);
+      throw failure;
+    }
+  }
+
+  private async zipCall(method: string, path: string, signal?: AbortSignal, body?: string): Promise<ZipProgress> {
+    const response = await this.fetchImpl(`${this.base}/v1/zip${path}`, {
+      method, body, signal, credentials: "same-origin", cache: "no-store",
+      // The page may be closing.
+      keepalive: method === "DELETE",
+      headers: { [CSRF_HEADER]: "1", ...(body ? { "Content-Type": "application/json" } : {}) },
+    });
+    if (response.status === 401) this.options.onUnauthorized?.();
+    const answer = (await response.json().catch(() => null)) as ZipProgress | null;
+    if (response.ok && answer) return answer;
+    if (answer?.error?.code === SHARING_CLOSED) this.options.onSharingClosed?.();
+    throw zipFailure(answer?.error, response.status);
   }
 
   /** A signed artwork URL for OS media controls, which cannot send the cookie. */
@@ -694,6 +764,24 @@ const PREPARE_FAILURES: Record<string, string> = {
   TOKEN_SCOPE_DENIED: "The host does not allow downloading this song.",
   [SHARING_CLOSED]: SHARING_CLOSED_TEXT,
 };
+
+/** The server's sentences about zip files are written for the page. */
+function zipFailure(error: { code?: string; message?: string } | undefined, status: number): WebCallError {
+  const code = error?.code ?? "FAILED";
+  const words = code === SHARING_CLOSED ? SHARING_CLOSED_TEXT : code === "UNAUTHORIZED" ? undefined : error?.message;
+  const failure = new WebCallError(words ?? "The zip file could not be made.", code, status);
+  failure.name = "";
+  return failure;
+}
+
+function pause(ms: number, signal: AbortSignal): Promise<void> {
+  return new Promise((resolve, reject) => {
+    const stop = () => { clearTimeout(timer); reject(signal.reason); };
+    const timer = setTimeout(() => { signal.removeEventListener("abort", stop); resolve(); }, ms);
+    if (signal.aborted) stop();
+    else signal.addEventListener("abort", stop, { once: true });
+  });
+}
 
 async function sharingClosed(response: Response): Promise<boolean> {
   if (response.status !== 403) return false;

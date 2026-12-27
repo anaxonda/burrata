@@ -19,6 +19,22 @@ afterEach(() => {
 });
 
 describe("PlaylistMenu", () => {
+  it("offers the playlist as a zip file only where that works", async () => {
+    vi.stubGlobal("ResizeObserver", class { observe() {} unobserve() {} disconnect() {} });
+    originalShowModal = Object.getOwnPropertyDescriptor(HTMLDialogElement.prototype, "showModal");
+    Object.defineProperty(HTMLDialogElement.prototype, "showModal", { configurable: true, value(this: HTMLDialogElement) { this.setAttribute("open", ""); } });
+    for (const onZip of [vi.fn(), undefined]) {
+      const target = document.createElement("div"); document.body.append(target);
+      const instance = mount(PlaylistMenu, { target, props: { name: "Mix", anchor: { x: 1, y: 1 }, onClose: vi.fn(), onZip } as never });
+      await tick();
+      const entry = [...target.querySelectorAll<HTMLButtonElement>("button")].find(button => button.textContent?.trim() === "Download as zip");
+      expect(Boolean(entry)).toBe(Boolean(onZip));
+      entry?.click();
+      if (onZip) expect(onZip).toHaveBeenCalledOnce();
+      unmount(instance);
+    }
+  });
+
   it("offers the separate Move to folder action when the playlist can be organized", async () => {
     vi.stubGlobal("ResizeObserver", class { observe() {} unobserve() {} disconnect() {} });
     originalShowModal = Object.getOwnPropertyDescriptor(HTMLDialogElement.prototype, "showModal");

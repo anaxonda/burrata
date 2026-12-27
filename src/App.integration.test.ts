@@ -9405,6 +9405,36 @@ describe("saved recording navigation", () => {
     } finally { webDevice.active = null; webDevice.me = null; download.mockRestore(); }
   });
 
+  it("shows a zip file's progress with Cancel, and a failure with Try again", async () => {
+    const { webDevice } = await import("./lib/web-device.svelte");
+    const again = vi.spyOn(webDevice, "downloadZip").mockResolvedValue();
+    const instance = mount(App, { target: document.body });
+    unmountApp = () => { void unmount(instance); };
+    await settle();
+    const zip = webDevice.zip;
+    const banner = () => document.querySelector<HTMLElement>('[data-testid="zip-download"]');
+    const button = (label: string) => [...banner()!.querySelectorAll<HTMLElement>("button, a")].find(item => item.textContent === label);
+    try {
+      expect(banner()).toBeNull();
+      zip.hint = "Preparing the zip file: 7 of 12 songs"; zip.running = true;
+      await settle();
+      expect(banner()!.textContent).toContain("7 of 12 songs");
+      expect(banner()!.getAttribute("role")).toBe("status");
+      button("Cancel")!.click();
+      await settle();
+      expect(banner()).toBeNull();
+      const request = { kind: "album" as const, name: "A", tracks: [{ id: "a" }] };
+      zip.failure = { request, message: "The server is busy." };
+      await settle();
+      expect(banner()!.getAttribute("role")).toBe("alert");
+      button("Try again")!.click();
+      expect(again).toHaveBeenCalledWith(request);
+      button("Dismiss")!.click();
+      await settle();
+      expect(banner()).toBeNull();
+    } finally { zip.clear(); again.mockRestore(); }
+  });
+
   it("does not join or publish a stale legacy artist inventory read after invalidation", async () => {
     unsupportedArtistCommands = true;
     artistProfileTopTracks = [savedTrack];

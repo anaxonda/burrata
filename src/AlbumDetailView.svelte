@@ -339,6 +339,7 @@
     playlist: onAddAlbumToPlaylist ? { run: () => void runAlbumCallback("Could not add album to playlist", items => onAddAlbumToPlaylist?.(items, metadata.title)), disabled: actionTrackCount < 1 || loading } : undefined,
     save: saveAlbum ? { run: () => void runAlbumCallback("Could not save album", items => onSaveAlbum?.(items)), label: saveAlbumLabel === "Save album" ? "Save to Library" : saveAlbumLabel, disabled: actionTrackCount < 1 || loading || saving } : undefined,
     download: downloadAllowed ? { run: () => void downloadAlbum(), label: serverAlbum ? `Download ${serverLabel().replace(/^On/, "on")}` : downloadAlbumLabel, disabled: actionTrackCount < 1 || loading, className: "download-album-action" } : undefined,
+    zip: webDevice.canZip ? { run: () => void runAlbumCallback("Could not download album", items => { void webDevice.downloadZip({ kind: "album", name: metadata.title, tracks: items }); }), disabled: actionTrackCount < 1 || loading } : undefined,
     select: listProps.tracks.length ? () => { selectRequest++; } : undefined,
     searchYouTube: youtubeSearch ? () => youtubeSearch?.() : undefined,
     soulseek: soulseekSearch ? { run: () => void searchSoulseek(), ariaLabel: `Search album ${metadata.title} on Soulseek` } : undefined,

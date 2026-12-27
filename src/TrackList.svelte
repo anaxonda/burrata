@@ -359,6 +359,13 @@
     try { for (const track of tracksInOrder) await callback(track); }
     catch (failure) { queueSelectedError = failure instanceof Error ? failure.message : String(failure); }
   }
+  /** The selection as one file. For a guest that is what "Download" means. */
+  function addZip(actions: Partial<Record<TrackActionId, () => void | Promise<void>>>, picked: () => Track[], done = (run: () => void): (() => void | Promise<void>) => run) {
+    if (!webDevice.canZip) return;
+    const run = done(() => { const tracks = picked(); if (tracks.length) void webDevice.downloadSelection(tracks); });
+    if (webDevice.active?.guest) actions.download = run;
+    else actions.zip = run;
+  }
   /** The shared "Share on Soulseek" action: offered when sharing is available and some selected tracks are sharable. */
   function shareAction(picked: Track[]): (() => void | Promise<void>) | undefined {
     return soulseekShare.available && picked.some(sharable) ? () => runShare(picked) : undefined;
@@ -381,6 +388,7 @@
     else if (onFavorite) actions.like = done(() => eachSelected(onFavorite, picked().filter(track => !(favoriteMembership?.(track) ?? track.favorite))));
     if (onSelectionAction && onDownload) actions.download = done(() => onSelectionAction("download", picked()));
     else if (onDownload) actions.download = done(() => eachSelected(onDownload));
+    addZip(actions, picked, done);
     actions.selectAll = () => selectAllPlaylistRows();
     actions.invert = () => { if (onInvertSelection) onInvertSelection(selectionScopeKeys, selectionScopeTracks); else selectedForPlaylist = invertSelection(selectionScopeKeys, selectedForPlaylist); };
     if (onRemoveSelected) actions.remove = done(() => { const sel = picked(); if (sel.length) return onRemoveSelected(sel); });
@@ -575,6 +583,7 @@
       actions.playlist = run("playlist");
       if (!webDevice.active?.guest) actions.like = run("like");
       if (onDownload) actions.download = run("download");
+      addZip(actions, picked);
       if (onSwipeRemove || onRemoveSelected) actions.remove = onRemoveSelected ? () => { const sel = picked(); if (sel.length) return onRemoveSelected(sel); } : run("remove");
       if (canMerge && picked().length > 1) actions.merge = run("merge");
     } else {
@@ -583,6 +592,7 @@
       if (onQueueSelected) actions.queue = () => { const sel = picked(); if (sel.length) return onQueueSelected(sel); };
       else if (onQueue) actions.queue = () => eachSelected(onQueue, picked());
       if (onFavorite) actions.like = () => eachSelected(onFavorite, picked());
+      addZip(actions, picked);
     }
     if (onSelectAllSelection) actions.selectAll = () => onSelectAllSelection(selectionScopeKeys, selectionScopeTracks);
     if (onInvertSelection) actions.invert = () => onInvertSelection(selectionScopeKeys, selectionScopeTracks);
