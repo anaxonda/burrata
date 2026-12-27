@@ -6945,23 +6945,8 @@ impl Store {
             promote_track(&tx, &track.id)?;
         }
         apply_reviewed_portable_sources(&tx, tracks, reviewed_sources)?;
-        let initialized = tx
-            .execute(
-                "INSERT OR IGNORE INTO playlist_ordered_collections(collection_id) VALUES(?1)",
-                [collection_id],
-            )
-            .map_err(err)?;
-        if initialized > 0 {
-            // Match the existing legacy read order once; subsequent appends never rewrite entries.
-            tx.execute(
-                "INSERT INTO playlist_ordered_entries(collection_id,position,listing_id)
-                SELECT ?1,ROW_NUMBER() OVER (ORDER BY m.position,l.rowid)-1,l.id
-                FROM collection_members m JOIN catalog_listings l ON l.recording_id=m.recording_id
-                WHERE m.collection_id=?1 AND l.id=l.recording_id",
-                [collection_id],
-            )
-            .map_err(err)?;
-        }
+        // Subsequent appends never rewrite entries.
+        Self::ensure_playlist_occurrence_ids_in(&tx, collection_id)?;
         let mut position: i64 = tx.query_row(
             "SELECT COALESCE(MAX(position),-1) FROM playlist_ordered_entries WHERE collection_id=?1", [collection_id], |row| row.get(0),
         ).map_err(err)?;
@@ -7031,6 +7016,7 @@ impl Store {
             )
             .map_err(err)?;
         if inserted > 0 {
+            // The order in which the members were shown until now.
             tx.execute(
                 "INSERT INTO playlist_ordered_entries(collection_id,position,listing_id)
                  SELECT ?1,ROW_NUMBER() OVER (ORDER BY m.position,l.rowid)-1,l.id
@@ -7040,6 +7026,7 @@ impl Store {
             )
             .map_err(err)?;
             let rows = ordered_occurrence_rows(tx, collection_id)?;
+            remember_source_entries(tx, collection_id, &rows)?;
             sync_hierarchy_occurrences(tx, collection_id, &rows)?;
         }
         Ok(())
@@ -7404,6 +7391,7 @@ impl Store {
             promote_track(&tx, &track.id)?;
         }
         apply_reviewed_portable_sources(&tx, tracks, reviewed_sources)?;
+        Self::ensure_playlist_occurrence_ids_in(&tx, collection_id)?;
         let occurrence_ids = reused_occurrence_ids(
             &tx,
             collection_id,
@@ -7477,6 +7465,7 @@ impl Store {
             ensure_track(&tx, track)?;
             promote_track(&tx, &track.id)?;
         }
+        Self::ensure_playlist_occurrence_ids_in(&tx, collection_id)?;
         let occurrence_ids = reused_occurrence_ids(
             &tx,
             collection_id,
@@ -11329,6 +11318,41 @@ fn source_songs(tx: &Transaction<'_>, source_url: &str) -> Result<SourceSongs> {
     }
 }
 
+/// When a captured playlist gets entries, keep which of them are from the source, before a person adds or removes any.
+fn remember_source_entries(
+    tx: &Transaction<'_>,
+    collection_id: &str,
+    entries: &[OrderedPlaylistOccurrence],
+) -> Result<()> {
+    let mut statement = tx
+        .prepare("SELECT source_url,latest_snapshot_id FROM browser_sources WHERE collection_id=?1")
+        .map_err(err)?;
+    let sources = statement
+        .query_map([collection_id], |row| Ok((row.get(0)?, row.get(1)?)))
+        .map_err(err)?
+        .collect::<std::result::Result<Vec<(String, String)>, _>>()
+        .map_err(err)?;
+    for (source_url, snapshot_id) in sources {
+        let SourceSongs::Recordings(known) = source_songs(tx, &source_url)? else {
+            continue;
+        };
+        // The listing of a new entry has the id of its recording.
+        let songs = SourceSongs::Occurrences(
+            entries
+                .iter()
+                .filter(|entry| known.get(&entry.listing_id).is_some_and(|count| *count > 0))
+                .map(|entry| entry.occurrence_id.clone())
+                .collect(),
+        );
+        tx.execute(
+            "UPDATE browser_imports SET payload=json_set(payload,'$.'||?2,json(?3)) WHERE snapshot_id=?1",
+            params![snapshot_id, SOURCE_SONGS, encode(&songs)?],
+        )
+        .map_err(err)?;
+    }
+    Ok(())
+}
+
 /// How often each recording was in the source, as far as the earlier captures tell: the last complete one, and the
 /// partial ones since.
 fn songs_from_source(tx: &Transaction<'_>, source_url: &str) -> Result<HashMap<String, usize>> {
@@ -11494,6 +11518,7 @@ fn update_captured_songs(
             }
         }
         SourceSongs::Recordings(known) => {
+            // Not ordered, or since a version that did not keep the entries of the source (before 0.1.68).
             // With more copies than the source had it is not known which ones a person added, so none may go.
             let mut copies = HashMap::<String, usize>::new();
             for song in &old {
