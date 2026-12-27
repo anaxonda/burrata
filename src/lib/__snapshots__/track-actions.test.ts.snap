@@ -43,6 +43,7 @@ exports[`buildActionGroups > snapshot of the full album menu 1`] = `
   {
     "entries": [
       "Download album [download]",
+      "Download as zip [device]",
       "Search on Soulseek [search]",
       "Search on YouTube [video]",
     ],
@@ -225,6 +226,7 @@ exports[`buildActionGroups > snapshot of the full playlist menu 1`] = `
     "entries": [
       "Download playlist [download]",
       "Download playlist on server [download]",
+      "Download as zip [device]",
       "Playlist file… [export]",
       "Save as file… [export]",
       "Keep a copy up to date… [swap]",
