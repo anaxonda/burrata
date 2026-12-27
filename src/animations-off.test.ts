@@ -21,8 +21,8 @@ beforeEach(() => {
 });
 afterEach(() => { store.clear(); animationPrefs.reload(); document.body.innerHTML = ""; vi.unstubAllGlobals(); });
 
-const files = (readdirSync("src", { recursive: true }) as string[]).filter(name => !/__|\.test\./.test(name));
-const source = (name: string) => readFileSync(`src/${name}`, "utf8") as string;
+const files = (readdirSync("src", { recursive: true }) as string[]).map(name => name.replaceAll("\\", "/")).filter(name => !/__|\.test\./.test(name));
+const source = (name: string) => (readFileSync(`src/${name}`, "utf8") as string).replaceAll("\r\n", "\n");
 const css = source("animations-off.css").replace(/\/\*[\s\S]*?\*\//g, "");
 const stopped = css.slice(0, css.indexOf("{")).split(/,\n/).map(selector => selector.trim());
 

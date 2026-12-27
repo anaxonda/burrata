@@ -2,7 +2,7 @@
 import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 
-const css = readFileSync("src/phone-layout.css", "utf8");
+const css = readFileSync("src/phone-layout.css", "utf8").replaceAll("\r\n", "\n");
 const start = css.indexOf("/* Small phones held upright, cover view");
 const block = css.slice(start, css.indexOf("\n}\n", start));
 const small = ".app-shell.phone.phone-small.phone-np";
