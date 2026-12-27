@@ -1,4 +1,4 @@
-import { downloadToThisDevice, isIosHomeScreenApp, type ReadyDownload } from "./guest-store";
+import { downloadsBlocked, downloadToThisDevice, isIosHomeScreenApp, type ReadyDownload } from "./guest-store";
 import { allowedFrom, loadMyPermissions, type Allowed, type MyPermissions } from "./my-permissions";
 import { GuestCollections } from "./guest-collections";
 import { getGuestPlaylistStore } from "./guest-playlists";
@@ -228,6 +228,8 @@ class WebDevice {
     if (!active) return;
     this.error = "";
     this.clearDownload();
+    const blocked = downloadsBlocked();
+    if (blocked) { this.downloadHint = blocked; return; }
     const download = this.download = new AbortController();
     const { signal } = download;
     const current = () => this.download === download;
