@@ -1112,7 +1112,8 @@ export class WebPlaybackBackend implements PlaybackBackend {
 
   private async startedBySystem(slot: Slot): Promise<void> {
     slot.audio.pause();
-    if (this.paused) { slot.audio.currentTime = 0; await this.resume(); }
+    // A pause stays a pause: the user's own Play comes through the media keys.
+    if (this.paused) slot.audio.currentTime = 0;
     // That element has the sound now, so the current song goes on there.
     else await this.unfreeze(2);
   }

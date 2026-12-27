@@ -142,6 +142,17 @@ describe("WebPlaybackBackend", () => {
       backend.dispose();
     });
 
+    it("stays paused when the system starts the prepared song", async () => {
+      const { backend, audios, active } = await start();
+      const first = active(), other = audios.find(audio => audio !== first)!;
+      await backend.command({ action: "pause" });
+      await other.play();
+      await vi.advanceTimersByTimeAsync(5000);
+      expect(backend.snapshot()).toMatchObject({ trackId: "a", paused: true });
+      expect([first.paused, other.paused]).toEqual([true, true]);
+      backend.dispose();
+    });
+
     it("is given up after a few tries", async () => {
       const { backend, signStream, active } = await start();
       active().currentTime = 5;
