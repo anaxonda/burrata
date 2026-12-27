@@ -9760,17 +9760,93 @@ mod tests {
         settle(&desktop, &phone);
         let desktop = reopened(&dir, desktop);
         let phone = reopened(&phone_dir, phone);
-        capture(&desktop, &["2"], true);
-        settle(&desktop, &phone);
-        for store in [&desktop, &phone] {
-            assert_eq!(entry_titles(store, &pid), songs(&["1", "2"]));
-            assert_eq!(
-                noted(store, &pid),
-                [("fixture:1".to_owned(), "mine".to_owned())]
-            );
+        // Which copy is from the source is not known, so both stay. Another refresh does not add more.
+        for _ in 0..2 {
+            capture(&desktop, &["2"], true);
+            settle(&desktop, &phone);
+            for store in [&desktop, &phone] {
+                assert_eq!(entry_titles(store, &pid), songs(&["1", "1", "2"]));
+                assert_eq!(
+                    noted(store, &pid),
+                    [("fixture:1".to_owned(), "mine".to_owned())]
+                );
+            }
+            let left = phone.list_playlist_occurrences(&pid).unwrap();
+            assert_eq!(left[0].occurrence_id, own);
         }
-        let left = phone.list_playlist_occurrences(&pid).unwrap();
-        assert_eq!(left[0].occurrence_id, own);
+    }
+
+    /// The first capture does not know entries yet. The note is on the song of the source here, and the copy of the
+    /// person has none.
+    #[test]
+    fn a_plain_copy_made_before_the_second_capture_stays_next_to_a_noted_song() {
+        let (dir, desktop) = open();
+        let (phone_dir, phone) = open();
+        let pid = capture(&desktop, &["1", "2"], true);
+        desktop.ensure_playlist_occurrence_ids(&pid).unwrap();
+        settle(&desktop, &phone);
+        let first = phone.list_playlist_occurrences(&pid).unwrap()[0]
+            .occurrence_id
+            .clone();
+        note_on(&phone, &pid, &first, "mine");
+        phone.append_playlist_entries(&pid, &[track("1")]).unwrap();
+        settle(&desktop, &phone);
+        let before = phone.list_playlist_occurrences(&pid).unwrap();
+        let mut desktop = reopened(&dir, desktop);
+        let mut phone = reopened(&phone_dir, phone);
+        for noted_still in [true, false] {
+            if !noted_still {
+                phone
+                    .delete_note("playlist_entry", &notes::entry_note_key(&pid, &first))
+                    .unwrap();
+                settle(&desktop, &phone);
+            }
+            for _ in 0..2 {
+                capture(&desktop, &["2"], true);
+                settle(&desktop, &phone);
+                desktop = reopened(&dir, desktop);
+                phone = reopened(&phone_dir, phone);
+                for store in [&desktop, &phone] {
+                    assert_eq!(entry_titles(store, &pid), songs(&["1", "2", "1"]));
+                    assert_eq!(noted(store, &pid).len(), usize::from(noted_still));
+                }
+                let after = phone.list_playlist_occurrences(&pid).unwrap();
+                assert!(before
+                    .iter()
+                    .map(|row| &row.occurrence_id)
+                    .eq(after.iter().map(|row| &row.occurrence_id)));
+            }
+        }
+    }
+
+    /// The source had the song twice and has it once now. The person's copy, put first, is not one of those.
+    #[test]
+    fn a_plain_copy_stays_when_the_source_has_the_song_less_often() {
+        for next in [&["1", "2"][..], &["2"][..]] {
+            let (_dir, store) = open();
+            let pid = capture(&store, &["1", "2", "1"], true);
+            store
+                .replace_playlist_entries(&pid, &["1", "2", "1", "1"].map(track))
+                .unwrap();
+            store.move_playlist_occurrence(&pid, 3, 0).unwrap();
+            let own = store.list_playlist_occurrences(&pid).unwrap()[0]
+                .occurrence_id
+                .clone();
+            // As a capture of an earlier version, which only tells how often a song was in the source.
+            store
+                .lock_connection()
+                .unwrap()
+                .execute(
+                    "UPDATE browser_imports SET payload=json_remove(payload,'$.sourceSongs')",
+                    [],
+                )
+                .unwrap();
+            for ids in [&["1", "2"][..], next, &["2"][..]] {
+                capture(&store, ids, true);
+                let left = store.list_playlist_occurrences(&pid).unwrap();
+                assert!(left.iter().any(|row| row.occurrence_id == own), "{ids:?}");
+            }
+        }
     }
 
     /// A song of the source with a note stays when the source drops it, once, until the note is gone.
