@@ -30,6 +30,7 @@ pub mod playback;
 pub mod provider_session_stores;
 pub mod remote;
 pub mod remote_http;
+mod save_window;
 pub mod secrets;
 pub mod service;
 pub mod stream;
@@ -1219,6 +1220,7 @@ pub async fn start(config: DaemonConfig) -> Result<RunningDaemon, String> {
                         remote.clone(),
                         Some(stop.clone()),
                     );
+                    let remote_for_window = remote.clone();
                     let app = if config.allow_ordinary_lan_guests {
                         let app = api.merge(web::lan_guest_router(web.clone(), remote.clone()));
                         plain_http::lan_guest_scope(app, remote)
@@ -1233,8 +1235,20 @@ pub async fn start(config: DaemonConfig) -> Result<RunningDaemon, String> {
                         web.set_ordinary_lan_url(Some(url.clone()));
                     }
                     web.set_plain_url(Some(url));
-                    guest_server_pending =
-                        Some(plain_http::serve(listener, app, stop.clone(), true));
+                    // Party guests may not download, so their own listener needs no window.
+                    let window = if config.allow_ordinary_lan_guests {
+                        save_window::open(&remote_for_window, address, Some(bound.port())).await
+                    } else {
+                        None
+                    };
+                    web.set_save_window_port(window.as_ref().map(|(.., port)| *port));
+                    guest_server_pending = Some(plain_http::serve_with_window(
+                        listener,
+                        app,
+                        window,
+                        stop.clone(),
+                        true,
+                    ));
                     guest_http_addr = Some(address);
                 }
                 Err(error) => eprintln!("burrata: cannot open the guest page on {wanted}: {error}"),

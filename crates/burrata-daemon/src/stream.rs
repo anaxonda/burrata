@@ -204,6 +204,8 @@ pub struct StreamLimits {
     plans: [Mutex<HashMap<String, KeptPlan>>; 2],
     /// Downloads of several songs as one file.
     pub(crate) zips: Arc<zip::Zips>,
+    /// What the save windows of home-screen apps are waiting for.
+    pub(crate) save_tickets: crate::save_window::Tickets,
     /// Lookups under way of exact YouTube songs.
     lookups: lookups::Lookups<(Track, Plan)>,
     /// How long a fixture's lookup takes, and how many were begun and finished.
@@ -234,6 +236,7 @@ impl StreamLimits {
             per_window,
             windows: Mutex::new(HashMap::new()),
             zips: Arc::new(zip::Zips::new(tmp_dir.clone())),
+            save_tickets: Default::default(),
             tmp_dir,
             policy: crate::net_policy::NetPolicy::default(),
             first_byte_timeout: FIRST_BYTE_TIMEOUT,
@@ -392,6 +395,10 @@ impl StreamSigner {
         Self::new(key, devices)
     }
 
+    pub(crate) fn devices(&self) -> &crate::tokens::TokenStore {
+        &self.devices
+    }
+
     fn mac(&self, id: &str, device: &str, download: bool, exp: u64) -> Hmac<Sha256> {
         let mut mac = Hmac::<Sha256>::new_from_slice(&self.key).expect("HMAC accepts any key");
         for part in [
@@ -497,6 +504,20 @@ pub fn router(service: Arc<DaemonService>, auth: Authorizer, signer: Arc<StreamS
         .with_state(StreamState {
             service,
             auth,
+            signer,
+        })
+}
+
+/// Download links and nothing else: a request without a valid signature is refused.
+pub(crate) fn signed_download_router(
+    service: Arc<DaemonService>,
+    signer: Arc<StreamSigner>,
+) -> Router {
+    Router::new()
+        .route("/v1/stream/{id}/download", get(download_handler))
+        .with_state(StreamState {
+            service,
+            auth: Arc::new(|_| None),
             signer,
         })
 }
@@ -685,6 +706,10 @@ impl Format {
     fn ranged(self) -> bool {
         matches!(self, Format::Safari | Format::SafariOpus)
     }
+}
+
+pub(crate) fn known_format(format: Option<&str>) -> bool {
+    parse_format(format).is_some()
 }
 
 fn parse_format(value: Option<&str>) -> Option<Format> {

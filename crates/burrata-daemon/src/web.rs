@@ -761,6 +761,8 @@ pub struct Web {
     plain_url: std::sync::RwLock<Option<String>>,
     /// The ordinary Guest link is advertised only on the opt-in LAN listener.
     ordinary_lan_url: std::sync::RwLock<Option<String>>,
+    /// The port of the save window ([`crate::save_window`]) beside the LAN guest listener.
+    save_window_port: std::sync::RwLock<Option<u16>>,
     /// Why there is no plain-HTTP guest link although it was asked for.
     plain_note: std::sync::RwLock<Option<String>>,
     /// Who is signed in to this machine's Tailscale account; set when same-account pairing is on.
@@ -810,6 +812,7 @@ impl Web {
             setup: std::sync::RwLock::new(json!({"state":"pending"})),
             plain_url: std::sync::RwLock::new(None),
             ordinary_lan_url: std::sync::RwLock::new(None),
+            save_window_port: std::sync::RwLock::new(None),
             plain_note: std::sync::RwLock::new(None),
             tailnet: OnceLock::new(),
             url_key,
@@ -952,6 +955,13 @@ impl Web {
             .ordinary_lan_url
             .write()
             .unwrap_or_else(|p| p.into_inner()) = url;
+    }
+
+    pub(crate) fn set_save_window_port(&self, port: Option<u16>) {
+        *self
+            .save_window_port
+            .write()
+            .unwrap_or_else(|p| p.into_inner()) = port;
     }
 
     pub(crate) fn ordinary_lan_url(&self) -> Option<String> {
@@ -1524,6 +1534,9 @@ fn build_router(
     if loopback.is_some() {
         router = router.route("/v1/web/invitations", post(create_invitation));
     }
+    if listener.lan_guest() {
+        router = router.route("/v1/save-window", post(name_ticket));
+    }
     if serves_ui {
         router = router.fallback(static_files);
     }
@@ -1635,9 +1648,18 @@ async fn session(State(state): State<WebState>, headers: HeaderMap) -> Response 
     // `party` flag selects the party view.
     let party = role == Role::Party;
     let display = party.then(|| state.remote.service().party.guest_name(&device.id));
+    // Only for those who may use it: the guests of the plain listener, except party guests.
+    let window = (state.listener.lan_guest() && device.is_lan_guest() && !party).then(|| {
+        *state
+            .web
+            .save_window_port
+            .read()
+            .unwrap_or_else(|p| p.into_inner())
+    });
     json_response(
         StatusCode::OK,
         json!({
+            "saveWindowPort": window.flatten(),
             "role": if party { "guest" } else { role.as_str() },
             "party": party,
             "displayName": display.flatten(),
@@ -2586,6 +2608,94 @@ async fn cancel_zip(
     let caller = zip_caller(&state, &headers);
     state.remote.service().stream.zips.cancel(&id, &caller);
     json_response(StatusCode::OK, json!({"ok": true}))
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct NameTicketBody {
+    ticket: String,
+    /// One song, with the `format` of its download link.
+    track_id: Option<String>,
+    format: Option<String>,
+    /// Or several, as for `POST /v1/zip`.
+    zip: Option<crate::stream::zip::Wanted>,
+    // Neither: the page could not load the songs.
+}
+
+/// Say what the save window an app has just opened is to save; see [`crate::save_window`]. What
+/// is wrong is told in the window too, as the app behind it may not be running.
+async fn name_ticket(
+    State(state): State<WebState>,
+    headers: HeaderMap,
+    body: Result<Json<NameTicketBody>, axum::extract::rejection::JsonRejection>,
+) -> Response {
+    use crate::{save_window, stream::zip};
+    if let Err(refusal) = reader_for_post(&state, &headers) {
+        return refusal;
+    }
+    let bad = |message| error_response(StatusCode::BAD_REQUEST, "INVALID_ARGUMENT", message);
+    let Ok(Json(body)) = body else {
+        return bad("expected {\"ticket\":\"...\",\"trackId\":\"...\"}");
+    };
+    if !save_window::valid(&body.ticket) {
+        return bad("a ticket is 32 lowercase hex digits");
+    }
+    if body
+        .track_id
+        .as_ref()
+        .is_some_and(|id| id.is_empty() || id.len() > 300 || id.chars().any(char::is_control))
+        || !crate::stream::known_format(body.format.as_deref())
+    {
+        return bad("unknown song or format");
+    }
+    let caller = zip_caller(&state, &headers);
+    let device = caller.device.as_ref().map(|device| device.id.clone());
+    let Some((device, revision)) =
+        device.and_then(|id| Some((id.clone(), state.web.devices.transfer_revision(&id)?)))
+    else {
+        return error_response(StatusCode::UNAUTHORIZED, "UNAUTHORIZED", "Unauthorized");
+    };
+    let service = state.remote.service().clone();
+    let mut refusal = None;
+    let wanted = match (body.track_id, body.zip) {
+        (Some(id), None) => save_window::Wanted::Song {
+            id,
+            format: body.format,
+        },
+        (None, Some(songs)) => {
+            match zip::start(
+                service.clone(),
+                state.remote.signer().clone(),
+                caller,
+                songs,
+            ) {
+                Ok(started) => {
+                    save_window::Wanted::Zip(started["id"].as_str().unwrap_or_default().to_owned())
+                }
+                Err(problem) => {
+                    refusal = Some(error_response(
+                        problem.status,
+                        problem.code,
+                        &problem.message,
+                    ));
+                    save_window::Wanted::Nothing(problem.code, problem.message)
+                }
+            }
+        }
+        _ => save_window::Wanted::Nothing("NO_SONGS", "The songs could not be loaded.".into()),
+    };
+    if !service
+        .stream
+        .save_tickets
+        .put(body.ticket, device, revision, wanted)
+    {
+        return error_response(
+            StatusCode::CONFLICT,
+            "TICKET_TAKEN",
+            "this window was already told what to save",
+        );
+    }
+    refusal.unwrap_or_else(|| json_response(StatusCode::ACCEPTED, json!({"ok": true})))
 }
 
 /// Cached artwork by its source key: only files the artwork cache itself

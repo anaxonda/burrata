@@ -893,6 +893,7 @@ impl Inner {
     async fn stop_locked(&self, plain: &mut Plain) {
         self.web.set_plain_url(None);
         self.web.set_ordinary_lan_url(None);
+        self.web.set_save_window_port(None);
         plain.addr = None;
         if let Some(stop) = plain.stop.take() {
             let _ = stop.send(true);
@@ -962,9 +963,18 @@ impl Inner {
         )
         .merge(web::lan_guest_router(self.web.clone(), remote.clone()))
         .layer(axum::middleware::from_fn(crate::version::negotiate));
+        let window = crate::save_window::open(&remote, addr, Some(self.port)).await;
+        self.web
+            .set_save_window_port(window.as_ref().map(|(.., port)| *port));
         let app = plain_http::lan_guest_scope(app, remote);
         let app = web::guard_host(app, addr, None);
-        let task = tokio::spawn(plain_http::serve(listener, app, stop_rx, self.lan_only));
+        let task = tokio::spawn(plain_http::serve_with_window(
+            listener,
+            app,
+            window,
+            stop_rx,
+            self.lan_only,
+        ));
         plain.addr = Some(addr);
         plain.stop = Some(stop_tx);
         plain.task = Some(task);

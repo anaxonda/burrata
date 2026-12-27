@@ -18,8 +18,13 @@ use std::{path::Path, sync::Arc, time::Duration};
 /// The "host": a standalone daemon used only as a source of services (its
 /// own listener is never used), standing in for the desktop's ServiceCtx.
 async fn host_services(dir: &Path) -> RunningDaemon {
+    services(dir, false).await
+}
+
+async fn services(dir: &Path, remote_manage: bool) -> RunningDaemon {
     let mut config = DaemonConfig::new(dir.to_path_buf());
     config.use_memory_credentials();
+    config.remote_manage = remote_manage;
     burrata_engine::native_output::use_null_output_for_tests();
     config.start_playback = true;
     start(config).await.unwrap()
@@ -1296,9 +1301,10 @@ async fn e2e_serve() {
     let out = std::path::PathBuf::from(std::env::var("BURRATA_E2E_OUT").expect("BURRATA_E2E_OUT"));
     let source_dir = tempfile::tempdir().unwrap();
     let share_dir = tempfile::tempdir().unwrap();
-    let source = host_services(source_dir.path()).await;
+    let source = services(source_dir.path(), true).await;
     let id = seed(&source, source_dir.path(), "guestsong", false);
     let mut options = config(share_dir.path());
+    options.remote_manage = true;
     options.ui_assets = None;
     options.ui_dir = Some(ui.into());
     let host = start_embedded(source.service.ctx.clone(), source.bus.clone(), options)
@@ -1315,6 +1321,16 @@ async fn e2e_serve() {
     )
     .await;
     let link = result(&started)["link"].clone();
+    // Ordinary guests may come in at `<plain>/#guest`, see one playlist and save its songs.
+    let owned = |name: &'static str, args| call(&https, &host, &owner, name, args);
+    let created = owned("create_playlist", json!({"name": "Guest mix"})).await;
+    let playlist = result(&created)["playlistId"].clone();
+    let songs = [&id, &seed(&source, source_dir.path(), "second", false)].map(Clone::clone);
+    let added = json!({"playlistId": playlist, "trackIds": songs});
+    result(&owned("add_tracks_to_playlist", added).await);
+    let access = json!({"admission": "start", "permissions": {"requireCode": false, "saveToDevice": true,
+        "libraryAccess": {"playlists": {"mode": "selected", "playlists": [playlist]}}}});
+    result(&owned("set_guest_access", access).await);
     let owner_invite = host
         .invite(InviteRequest {
             role: Role::Owner,
@@ -1520,4 +1536,206 @@ async fn the_plain_listener_serves_the_guest_entry_and_the_link_points_at_it() {
     let access = call(&https, &host, &owner, "get_guest_access", json!({})).await;
     assert!(result(&access)["lanGuestLink"].is_null());
     host.stop().await;
+}
+
+/// The save window of an iPhone's home-screen app: a second port that comes and goes with the
+/// guest listener, knows no session, and gives a guest's songs to that guest's window only.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_save_window_has_its_own_port_beside_the_guest_listener() {
+    let dir = tempfile::tempdir().unwrap();
+    let share_dir = dir.path().join("share");
+    let source = services(&dir.path().join("src"), true).await;
+    let mut managed = config(&share_dir);
+    managed.remote_manage = true;
+    let host = start_embedded(source.service.ctx.clone(), source.bus.clone(), managed)
+        .await
+        .unwrap();
+    wait_for_tls(&host).await;
+    let https = client(&share_dir);
+    let (_, owner) = host
+        .devices()
+        .create("Guest admin", burrata_daemon::tokens::Tier::Manage)
+        .unwrap();
+    let song = seed(&source, dir.path(), "song", false);
+    let allow = |save: bool| {
+        json!({"permissions": {"requireCode": false, "saveToDevice": save,
+            "libraryAccess": {"playlists": {"mode": "all"}, "library": true}}, "admission": "start"})
+    };
+    let created = call(
+        &https,
+        &host,
+        &owner,
+        "create_playlist",
+        json!({"name": "Shared"}),
+    )
+    .await;
+    let playlist = result(&created)["playlistId"].as_str().unwrap().to_owned();
+    let added = json!({"playlistId": playlist, "trackIds": [&song]});
+    result(&call(&https, &host, &owner, "add_tracks_to_playlist", added).await);
+    let mut open = allow(true);
+    open["permissions"]["libraryAccess"] =
+        json!({"playlists": {"mode": "selected", "playlists": [playlist]}});
+    result(&call(&https, &host, &owner, "set_guest_access", open.clone()).await);
+
+    let plain = plain_base(&host).await;
+    let http = Client::new();
+    let join = || async {
+        let joined = http
+            .post(format!("{plain}/v1/web/pair"))
+            .header("x-burrata-request", "1")
+            .header("origin", &plain)
+            .json(&json!({"guest_entry": true, "code": null}))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(joined.status(), 200);
+        let cookie = joined.headers()["set-cookie"].to_str().unwrap();
+        cookie.split(';').next().unwrap().to_owned()
+    };
+    let cookie = join().await;
+    let session: Value = http
+        .get(format!("{plain}/v1/web/session"))
+        .header("cookie", &cookie)
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let port = session["saveWindowPort"].as_u64().expect("a port") as u16;
+    let guest_port = host.plain_addr().await.unwrap().port();
+    assert!(port > guest_port && port != host.addr().port());
+    let window = format!("http://127.0.0.1:{port}");
+    let get = |path: &str| http.get(format!("{window}{path}")).send();
+
+    // The page, with a policy that allows its own files only and no cookie.
+    let page = get("/").await.unwrap();
+    assert_eq!(page.status(), 200);
+    let policy = page.headers()["content-security-policy"].to_str().unwrap();
+    assert!(policy.starts_with("default-src 'none'; script-src 'self';"));
+    assert!(!policy.contains("unsafe") && policy.contains("frame-ancestors 'none'"));
+    assert!(page.headers().get("set-cookie").is_none());
+    for path in ["/window.js", "/window.css"] {
+        assert_eq!(get(path).await.unwrap().status(), 200, "{path}");
+    }
+    // Nothing of the guest listener, even with the guest's own cookie.
+    for path in [
+        "/index.html",
+        "/v1/web/session",
+        "/v1/web/status",
+        "/v1/tools",
+        "/v1/zip/x",
+    ] {
+        let asked = http
+            .get(format!("{window}{path}"))
+            .header("cookie", &cookie);
+        assert_eq!(asked.send().await.unwrap().status(), 404, "{path}");
+    }
+    let asked = http
+        .post(format!("{window}/v1/call"))
+        .header("cookie", &cookie)
+        .header("x-burrata-request", "1")
+        .header("origin", &window)
+        .json(&json!({"name": "get_my_permissions", "arguments": {}}));
+    assert_eq!(asked.send().await.unwrap().status(), 404);
+    // Another host name (DNS rebinding) and a proxy.
+    let renamed = http
+        .get(&window)
+        .header("host", format!("evil.example:{port}"));
+    assert_eq!(renamed.send().await.unwrap().status(), 421);
+    let proxied = http.get(&window).header("x-forwarded-for", "8.8.8.8");
+    assert_eq!(proxied.send().await.unwrap().status(), 403);
+
+    let name = |cookie: &str, body: Value| {
+        http.post(format!("{plain}/v1/save-window"))
+            .header("x-burrata-request", "1")
+            .header("origin", &plain)
+            .header("cookie", cookie)
+            .json(&body)
+            .send()
+    };
+    let ask = |ticket: &str| {
+        let asked = get(&format!("/v1/save-window/{ticket}"));
+        async move { asked.await.unwrap().json::<Value>().await.unwrap() }
+    };
+    let ticket = |n: u8| format!("{n:032x}");
+    // The window is open before the app has said what it is for.
+    assert_eq!(ask(&ticket(1)).await["state"], "waiting");
+    let body = json!({"ticket": ticket(1), "trackId": song, "format": "safari"});
+    assert_eq!(name("", body.clone()).await.unwrap().status(), 401);
+    let foreign_page = http
+        .post(format!("{plain}/v1/save-window"))
+        .header("origin", &window)
+        .header("x-burrata-request", "1")
+        .header("cookie", &cookie)
+        .json(&body);
+    assert_eq!(foreign_page.send().await.unwrap().status(), 403);
+    assert_eq!(name(&cookie, body.clone()).await.unwrap().status(), 202);
+    // Another guest cannot put something else into the window.
+    let other = join().await;
+    assert_eq!(name(&other, body.clone()).await.unwrap().status(), 409);
+    let answer = ask(&ticket(1)).await;
+    let link = answer["downloadUrl"].as_str().expect("a link").to_owned();
+    assert!(link.ends_with("&format=safari"), "{link}");
+    assert_eq!(ask(&ticket(1)).await["state"], "waiting", "told once");
+    let prepared = get(&format!("{link}&prepare=1")).await.unwrap();
+    assert_eq!(prepared.json::<Value>().await.unwrap(), json!({"ok": true}));
+    let file = get(&link).await.unwrap();
+    assert_eq!(file.status(), 200);
+    let saved_as = file.headers()["content-disposition"].to_str().unwrap();
+    assert!(saved_as.starts_with("attachment"), "{saved_as}");
+    // Another device's name in the link, and the listening link of the same song.
+    let (head, tail) = link.split_once("dev=").unwrap();
+    let forged = format!("{head}dev=other&{}", tail.split_once('&').unwrap().1);
+    assert_eq!(get(&forged).await.unwrap().status(), 403);
+    let listening = link.replace("/download?", "?");
+    assert_eq!(get(&listening).await.unwrap().status(), 404);
+
+    // A refused zip file is explained in the window as well.
+    let many: Vec<_> = (0..201).map(|n| json!({"id": format!("x:{n}")})).collect();
+    let refused = json!({"ticket": ticket(2), "zip": {"name": "Big", "tracks": many}});
+    assert_eq!(name(&cookie, refused).await.unwrap().status(), 413);
+    let told = ask(&ticket(2)).await;
+    assert_eq!(told["error"]["code"], "TOO_MANY_SONGS", "{told}");
+    let nothing = json!({"ticket": ticket(3)});
+    assert_eq!(name(&cookie, nothing).await.unwrap().status(), 202);
+    assert_eq!(ask(&ticket(3)).await["error"]["code"], "NO_SONGS");
+
+    // Switched off by the host: the link given before stops, and so does a new ticket.
+    let guests = call(&https, &host, &owner, "get_guest_access", json!({})).await;
+    for guest in result(&guests)["guests"].as_array().unwrap() {
+        let mut off = open.clone();
+        off["permissions"]["saveToDevice"] = json!(false);
+        off["guestId"] = guest["id"].clone();
+        off.as_object_mut().unwrap().remove("admission");
+        result(&call(&https, &host, &owner, "set_guest_access", off).await);
+    }
+    assert_eq!(get(&link).await.unwrap().status(), 403);
+    let late = json!({"ticket": ticket(4), "trackId": song});
+    assert_eq!(name(&cookie, late).await.unwrap().status(), 202);
+    let late = ask(&ticket(4)).await["downloadUrl"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let late = get(&format!("{late}&prepare=1")).await.unwrap();
+    assert_eq!(late.status(), 403);
+    // A removed device: its ticket and links are over.
+    let body = json!({"ticket": ticket(5), "trackId": song});
+    assert_eq!(name(&cookie, body).await.unwrap().status(), 202);
+    for guest in result(&guests)["guests"].as_array().unwrap() {
+        host.devices()
+            .revoke(guest["id"].as_str().unwrap())
+            .unwrap();
+    }
+    assert_eq!(ask(&ticket(5)).await["state"], "failed");
+    assert_eq!(get(&link).await.unwrap().status(), 403);
+
+    // Off, on and gone together with the guest listener.
+    host.set_plain_http(false, 0).await.unwrap();
+    assert!(get("/").await.is_err());
+    host.set_plain_http(true, guest_port).await.unwrap();
+    assert_eq!(get("/").await.unwrap().status(), 200, "the same port again");
+    host.stop().await;
+    assert!(get("/").await.is_err());
+    source.shutdown().await;
 }

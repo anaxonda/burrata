@@ -1422,6 +1422,24 @@ async fn lan_guest_listener_follows_code_changes_and_audits_attempts() {
         "{party}"
     );
 
+    // The save window of iPhone home-screen apps is up beside this listener.
+    let session: Value = http
+        .get(url("/v1/web/session"))
+        .header("cookie", cookie)
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let port = session["saveWindowPort"].as_u64().expect("a port") as u16;
+    assert!(port > guest.port() && Some(port) != daemon.network_addr.map(|a| a.port()));
+    let window = format!("http://{ip}:{port}/");
+    // This machine's own address is a loopback one where there is no local network.
+    if !ip.is_loopback() {
+        assert_eq!(http.get(&window).send().await.unwrap().status(), 200);
+    }
+
     // Requiring a code again replaces the code: the old one stops working, the new one works.
     manage(json!({"permissions": {"requireCode": true}, "admission": "start"})).await;
     let second = current_code().await.expect("a code");
@@ -1462,6 +1480,7 @@ async fn lan_guest_listener_follows_code_changes_and_audits_attempts() {
         assert!(!log.contains(secret.as_str()));
     }
     daemon.shutdown().await;
+    assert!(http.get(&window).send().await.is_err());
 }
 
 #[tokio::test(flavor = "multi_thread")]

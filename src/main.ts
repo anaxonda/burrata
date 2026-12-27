@@ -115,6 +115,7 @@ async function startWeb(): Promise<boolean> {
   if (session.role === "guest") useGuestManifest();
   try { if (session.role === "guest") sessionStorage.setItem("burrata.guest.active", "1"); } catch { /* storage unavailable */ }
   http.setEmbedded(session.embedded === true);
+  http.saveWindowPort = session.saveWindowPort ?? null;
   try { localStorage.setItem(PAIRED_HINT_KEY, "1"); } catch { /* storage unavailable: no prefetch next time */ }
   const owner = session.role === "owner";
   const playerReady = loadPlayer();

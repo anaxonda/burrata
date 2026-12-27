@@ -9416,7 +9416,7 @@ describe("saved recording navigation", () => {
       expect(arrow).not.toBeNull();
       arrow.click();
       await settle();
-      expect(download).toHaveBeenCalledWith(savedTrack.id);
+      expect(download).toHaveBeenCalledWith(savedTrack.id, savedTrack.title);
       expect(document.body.textContent).not.toContain("Guests cannot download");
     } finally { webDevice.active = null; webDevice.me = null; download.mockRestore(); }
   });

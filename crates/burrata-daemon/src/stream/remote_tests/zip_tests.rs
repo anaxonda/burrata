@@ -484,3 +484,73 @@ async fn a_file_beyond_four_gigabytes_uses_zip64() {
     }
     assert_eq!(zips.used(), 0);
 }
+
+/// The save window's own port: signed links only, and a ticket that tells its link once.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_save_window_port_takes_live_links_only_and_a_ticket_works_once() {
+    use crate::save_window::Wanted;
+    let host = Host::new(2).await;
+    let service = host.guest.daemon.service.clone();
+    let router = signed_download_router(service.clone(), host.signer.clone());
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base = format!("http://{}", listener.local_addr().unwrap());
+    tokio::spawn(async move { axum::serve(listener, router).await });
+    let status = |link: String| {
+        let url = format!("{base}{link}");
+        async move { reqwest::get(url).await.unwrap() }
+    };
+    let now = chrono::Utc::now().timestamp() as u64;
+    let link = |id: &str, at: u64| host.signer.sign(id, &host.guest.id, true, at);
+    let good = status(link("local:0", now)).await;
+    assert_eq!(good.status(), 200);
+    assert_eq!(good.bytes().await.unwrap(), "ID3 audio of 0");
+    let old = status(link("local:0", now - 2 * SIGNED_TTL.as_secs())).await;
+    assert_eq!(old.status(), 403);
+    assert!(old.text().await.unwrap().contains("LINK_EXPIRED"));
+    assert_eq!(status(link("local:hidden", now)).await.status(), 403);
+    let unsigned = status("/v1/stream/local%3A0/download".into()).await;
+    assert_eq!(unsigned.status(), 401);
+    let foreign = StreamSigner::new(vec![2; 32], host.guest.daemon.devices.clone());
+    let foreign = foreign.sign("local:0", &host.guest.id, true, now);
+    assert_eq!(status(foreign).await.status(), 403);
+
+    let devices = &host.guest.daemon.devices;
+    let tickets = &service.stream.save_tickets;
+    let ask = |ticket: &str| tickets.ask(ticket, devices, host.zips(), &host.signer, now);
+    let put = |ticket: &str, wanted: Wanted| {
+        let revision = devices.transfer_revision(&host.guest.id).unwrap();
+        assert!(tickets.put(ticket.into(), host.guest.id.clone(), revision, wanted));
+    };
+    assert_eq!(ask("t1"), json!({"state": "waiting"}));
+    let id = host.start(&["local:0", "local:hidden", "local:1"]);
+    put("t1", Wanted::Zip(id.clone()));
+    let mut answer = ask("t1");
+    while answer["state"] == "running" {
+        assert_eq!(answer["total"], 3);
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        answer = ask("t1");
+    }
+    assert_eq!(
+        (&answer["state"], &answer["failed"]),
+        (&json!("ready"), &json!(1))
+    );
+    let file = status(answer["downloadUrl"].as_str().unwrap().into()).await;
+    assert_eq!(file.headers()["content-type"], "application/zip");
+    assert_eq!(ask("t1"), json!({"state": "waiting"}), "used");
+
+    // The host takes the permission back: neither a ticket nor a link given before still works.
+    put(
+        "t2",
+        Wanted::Song {
+            id: "local:0".into(),
+            format: None,
+        },
+    );
+    let before = link("local:0", now);
+    devices
+        .set_guest_permissions(&host.guest.id, may_save(false))
+        .unwrap();
+    assert_eq!(ask("t2")["error"]["code"], "TOKEN_SCOPE_DENIED");
+    assert_eq!(status(before).await.status(), 403);
+    host.guest.daemon.shutdown().await;
+}
