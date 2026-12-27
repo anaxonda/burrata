@@ -35,7 +35,7 @@ describe("scrollAway", () => {
 describe("watchScrollAway", () => {
   function box(clientHeight: number, scrollHeight: number) {
     const node = document.createElement("div");
-    Object.defineProperties(node, { clientHeight: { value: clientHeight }, scrollHeight: { value: scrollHeight } });
+    Object.defineProperties(node, { clientHeight: { value: clientHeight }, scrollHeight: { value: scrollHeight, configurable: true } });
     return node;
   }
   const scroll = (node: HTMLElement, top: number) => { node.scrollTop = top; node.dispatchEvent(new Event("scroll")); };
@@ -111,6 +111,17 @@ describe("watchScrollAway", () => {
       touch("touchstart", list); touch("touchmove", list);
       for (const top of [310, 340]) scroll(list, top);
       expect(seen).toEqual([true]);
+      done();
+    });
+    it("brings the bar back when the list became too short to scroll", () => {
+      const { list, seen, done } = panel();
+      touch("touchstart", list); touch("touchmove", list);
+      for (const top of [10, 60]) scroll(list, top);
+      expect(seen).toEqual([true]);
+      scrollByApp(list, { top: 0 });
+      Object.defineProperty(list, "scrollHeight", { value: 380, configurable: true });
+      scroll(list, 0);
+      expect(seen).toEqual([true, false]);
       done();
     });
     it("changes nothing while another finger is on the bar", () => {

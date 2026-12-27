@@ -12957,7 +12957,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
 
 {#snippet deviceDownload()}
   {#if webDevice.downloadHint}{@const ready = webDevice.downloadReady}<p class="banner" role="status" data-testid="download-hint"><span>{webDevice.downloadHint}</span>
-    {#if ready}<button type="button" onclick={() => { ready.share(); webDevice.clearDownload(); }}>Save</button>{/if}
+    {#if ready}<button type="button" onclick={() => void ready.share().then(done => { if (done && webDevice.downloadReady === ready) webDevice.clearDownload(); })}>Save</button>{/if}
     <button type="button" onclick={() => { webDevice.downloadHint = ""; webDevice.downloadReady = null; }}>Dismiss</button></p>{/if}
   {#if webDevice.downloadFailure}{@const failed = webDevice.downloadFailure}<p class="banner error" role="alert" data-testid="download-failure"><span>{failed.message}</span> <button type="button" onclick={() => void webDevice.downloadTrack(failed.trackId)}>Try again</button> <button type="button" onclick={() => { webDevice.downloadFailure = null; }}>Dismiss</button></p>{/if}
 {/snippet}

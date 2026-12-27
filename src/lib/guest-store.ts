@@ -114,8 +114,8 @@ export class GuestStore {
   }
 }
 
-/** A finished download iOS wants a fresh tap for: a sheet to show. */
-export type ReadyDownload = { share: () => void };
+/** A finished download iOS wants a fresh tap for: a sheet to show. False: it failed again, the file is still there. */
+export type ReadyDownload = { share: () => Promise<boolean> };
 
 /**
  * "Download to this device": ask the daemon for a signed download link and to make the file
@@ -181,7 +181,7 @@ async function handOverOutsideApp(url: string, signal?: AbortSignal): Promise<Re
   } catch (failure) {
     const name = (failure as { name?: string } | null)?.name;
     // Closing the sheet is an answer too. Anything else needs a tap that is still fresh.
-    if (name !== "AbortError") return { share: () => void share().catch(() => undefined) };
+    if (name !== "AbortError") return { share: () => share().then(() => true, (again: { name?: string } | null) => again?.name === "AbortError") };
   }
   return null;
 }

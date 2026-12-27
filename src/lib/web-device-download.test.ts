@@ -109,9 +109,13 @@ it("the home-screen app on https shares the file under its name", async () => {
   share.mockRejectedValueOnce(new DOMException("no tap", "NotAllowedError"));
   await webDevice.downloadTrack("a");
   expect(webDevice.downloadFailure).toBeNull();
-  const ready = webDevice.downloadReady as unknown as { share: () => void };
-  ready.share();
-  expect(share).toHaveBeenCalledTimes(4);
+  const ready = webDevice.downloadReady as unknown as { share: () => Promise<boolean> };
+  // Refused again: the file is kept for the next tap.
+  share.mockRejectedValueOnce(new DOMException("no tap", "NotAllowedError"));
+  expect(await ready.share()).toBe(false);
+  expect(webDevice.downloadReady).not.toBeNull();
+  expect(await ready.share()).toBe(true);
+  expect(share).toHaveBeenCalledTimes(5);
   expect(open).not.toHaveBeenCalled();
   expect(clicked).toEqual([]);
 });

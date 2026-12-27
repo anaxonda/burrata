@@ -76,7 +76,13 @@ export function watchScrollAway(main: HTMLElement, page: { on: () => boolean; to
     if (target !== scroller) { scroller = target; state = { ...state, anchor: top, top, max }; }
     if (fingerOnly) {
       runOn();
-      if (!byFinger || appScrolled === target) { state = { ...state, anchor: top, top, max }; return; }
+      if (!byFinger || appScrolled === target) {
+        // A list that became too short to scroll (queue cleared) leaves no way to bring the bar back.
+        const stuck = state.away && max <= TOP_ZONE;
+        state = { away: state.away && !stuck, anchor: top, top, max };
+        if (stuck) onChange(false);
+        return;
+      }
     }
     const next = scrollAway(state, top, max, viewport);
     const changed = next.away !== state.away;
