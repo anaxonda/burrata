@@ -139,13 +139,26 @@ it("keeps one zip file at a time, and saving a single song beside it", async () 
   await work;
 });
 
-it("the home-screen app goes through the shared hand-over and never follows the link", async () => {
+it("the home-screen app on plain http says so before the server starts any work", async () => {
   attach(true); homeScreen(false);
-  vi.spyOn(window, "open").mockReturnValue(null);
+  await webDevice.downloadZip(album);
+  expect(webDevice.downloadHint).toMatch(/Open Burrata in Safari to download/);
+  expect(webDevice.zip.shown).toBe(false);
+  expect(calls).toEqual([]);
+  expect(clicked).toEqual([]);
+});
+
+it("the home-screen app on https goes through the shared hand-over and never follows the link", async () => {
+  attach(true); homeScreen(true);
+  const share = vi.fn(async (_data: { files: File[] }): Promise<void> => { throw new DOMException("no tap", "NotAllowedError"); });
+  Object.assign(navigator, { share, canShare: () => true });
+  vi.stubGlobal("fetch", async () => new Response("zip", { headers: { "content-type": "application/zip", "content-disposition": "attachment; filename=\"Album.zip\"" } }));
   answers = [() => json(ready({ failed: 1 }))];
   await webDevice.downloadZip(album);
+  expect(share.mock.calls[0][0].files[0]).toMatchObject({ name: "Album.zip", type: "application/zip" });
   // What is left to do is offered like that of a single download.
-  expect(webDevice.downloadReady).toEqual({ href: LINK });
+  expect(webDevice.downloadReady).toHaveProperty("share");
+  expect(webDevice.downloadHint).toBe("The download is ready.");
   expect(webDevice.zip.hint).toMatch(/1 of 3 songs could not be added/);
   expect(clicked).toEqual([]);
 });

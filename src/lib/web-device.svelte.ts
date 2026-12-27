@@ -205,17 +205,15 @@ class WebDevice {
     await this.downloadZip({ kind: "tracks", name: "Selected songs", tracks });
   }
 
-  /** Why no zip file can be made now, asked before the server starts any work. */
-  private zipRefusal(): string | null {
-    return this.zip.running ? "A zip file is already being prepared. Wait for it or cancel it first." : null;
-  }
-
   /** Several songs as one zip file. */
   async downloadZip(request: ZipRequest): Promise<void> {
     const active = this.active;
     if (!active || !request.tracks.length) return;
-    this.error = this.zipRefusal() ?? "";
+    this.error = this.zip.running ? "A zip file is already being prepared. Wait for it or cancel it first." : "";
     if (this.error) return;
+    // Asked before the server starts any work.
+    const blocked = downloadsBlocked();
+    if (blocked) { this.clearDownload(); this.downloadHint = blocked; return; }
     await this.zip.start(active.http, request, {
       safari: active.player?.safari === true,
       onReady: ready => { this.downloadReady = ready; this.downloadHint = "The download is ready."; },
