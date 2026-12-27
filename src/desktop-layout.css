@@ -429,7 +429,9 @@ section .sticky-toolbar.compact-track-filter-bar > select { flex: 0 1 128px; min
 .app-shell > main > header button.header-collection-play { display:grid; place-items:center; min-width:36px; min-height:36px; padding:0; border-radius:50%; }
 
 /* One top row on wide layouts: Back / Forward / New tab, title, the page's search field (docked by ListHeader), page actions. */
-.header-search-slot { display: none; }
+/* Its own layer: WebKitGTK often leaves the bar undrawn, until the pointer passes over it, when it moves in here while the
+   list scrolls (2.54: missing in 48 of 200 pictures, with the layer in none). */
+.header-search-slot { display: none; will-change: transform; }
 .header-search-slot:has(> .list-header) { display: flex; flex: 1 1 280px; order: 1; min-width: min(260px, 100%); align-items: center; }
 .app-shell > main > header:has(.header-search-slot > .list-header) .header-actions { order: 2; flex: 0 0 auto; }
 .app-shell > main > header:has(.header-search-slot > .list-header) > div:nth-child(2):not(.header-search-slot) { flex: 0 1 auto; }
