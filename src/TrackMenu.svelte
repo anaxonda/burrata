@@ -100,7 +100,7 @@
       h.removeRecord = onRemoveFileRecord;
       h.mpv = onOpenMpv;
       if (!group) {
-        if (webDevice.active && webDevice.allowed.saveToDevice && !inAndroidApp()) h.deviceDownload = () => void webDevice.downloadTrack(track.id);
+        if (webDevice.active && webDevice.allowed.saveToDevice && !inAndroidApp()) h.deviceDownload = () => void webDevice.downloadTrack(track.id, track.title);
         h.share = onShare ? { run: onShare, label: shareLabel } : undefined;
         h.source = onOpenSource ? { run: onOpenSource, className: "source-action" } : source ? { run: openSource, keepOpen: true, label: `Open on ${source.label}`, ariaLabel: `Open ${track.title} on ${source.label}`, className: "source-action" } : undefined;
       }

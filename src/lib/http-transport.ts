@@ -60,6 +60,9 @@ export interface ZipRequest {
   tracks: readonly { id: string; title?: string; artist?: string }[];
 }
 
+const zipBody = ({ name, kind, tracks }: ZipRequest, safari: boolean) =>
+  ({ name, kind, ...(safari ? { format: "safari" } : {}), tracks: tracks.map(({ id, title, artist }) => ({ id, title, artist })) });
+
 interface ZipProgress {
   id: string;
   state: "running" | "ready" | "failed";
@@ -212,7 +215,27 @@ export class HttpTransport implements Transport {
 
   /** Ask the daemon where this browser's session stands (null: it has ended). */
   probeSession(): Promise<WebSession | null> {
-    return fetchSession(this.base, this.fetchImpl);
+    return fetchSession(this.base, this.fetchImpl).then(session => {
+      if (session) this.saveWindowPort = session.saveWindowPort ?? null;
+      return session;
+    });
+  }
+
+  /** The port of the server's save window (see save-window.ts); null: it has none. */
+  saveWindowPort: number | null = null;
+
+  /** Tell the server what an open save window is to save; neither: the songs could not be loaded. */
+  async nameSaveWindow(ticket: string, what: { trackId?: string; zip?: ZipRequest }, safari = false): Promise<void> {
+    const format = safari ? { format: "safari" } : {};
+    const body = JSON.stringify({ ticket, ...(what.trackId ? { trackId: what.trackId, ...format } : what.zip ? { zip: zipBody(what.zip, safari) } : {}) });
+    const response = await this.fetchImpl(`${this.base}/v1/save-window`, {
+      method: "POST", body, credentials: "same-origin", cache: "no-store",
+      // The window already covers this page. Browsers take up to 64 KB this way.
+      keepalive: body.length < 20_000,
+      headers: { [CSRF_HEADER]: "1", "Content-Type": "application/json" },
+    });
+    if (response.status === 401) this.options.onUnauthorized?.();
+    else if (await sharingClosed(response)) this.options.onSharingClosed?.();
   }
 
   /** Mint signed stream/download URLs for a track (`<audio src>` cannot send headers). */
@@ -269,9 +292,9 @@ export class HttpTransport implements Transport {
    * Rejects with a sentence to show. Aborting stops the work on the server.
    */
   async makeZip(
-    { name, kind, tracks }: ZipRequest, onProgress: (done: number) => void, signal: AbortSignal, safari = false,
+    request: ZipRequest, onProgress: (done: number) => void, signal: AbortSignal, safari = false,
   ): Promise<{ downloadUrl: string; total: number; failed: number; size: number }> {
-    const body = JSON.stringify({ name, kind, ...(safari ? { format: "safari" } : {}), tracks: tracks.map(({ id, title, artist }) => ({ id, title, artist })) });
+    const body = JSON.stringify(zipBody(request, safari));
     // Not aborted on the way: the server's answer names the work there is to stop.
     let progress = await this.zipCall("POST", "", undefined, body);
     const path = `/${encodeURIComponent(progress.id)}`;
@@ -734,6 +757,8 @@ export interface WebSession {
   displayName?: string | null;
   /** The app's own embedded session (see `HttpTransportOptions.embedded`). */
   embedded?: boolean;
+  /** The port of the save window for iOS home-screen apps, for guests of the plain-HTTP listener. */
+  saveWindowPort?: number | null;
 }
 
 export interface WebStatus {

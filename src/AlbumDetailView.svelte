@@ -331,6 +331,12 @@
     catch (failure) { if (!destroyed) localActionStatus = `${label}: ${failure instanceof Error ? failure.message : String(failure)}`; }
   }
 
+  async function zipAlbum() {
+    localActionStatus = "";
+    try { await webDevice.downloadZipOf({ kind: "album", name: metadata.title }, resolveActionTracks); }
+    catch (failure) { if (!destroyed) localActionStatus = `Could not download album: ${failure instanceof Error ? failure.message : String(failure)}`; }
+  }
+
   const hasMoreActions = $derived(Boolean(metadata.sourceUrl || moreActions || onSearchAlbumYouTube || (onSearchAlbumSoulseek && soulseekSearchAvailable) || true));
   const albumGroups = $derived(buildActionGroups("album", {
     // The one-row header of a small phone has no room for it.
@@ -339,7 +345,7 @@
     playlist: onAddAlbumToPlaylist ? { run: () => void runAlbumCallback("Could not add album to playlist", items => onAddAlbumToPlaylist?.(items, metadata.title)), disabled: actionTrackCount < 1 || loading } : undefined,
     save: saveAlbum ? { run: () => void runAlbumCallback("Could not save album", items => onSaveAlbum?.(items)), label: saveAlbumLabel === "Save album" ? "Save to Library" : saveAlbumLabel, disabled: actionTrackCount < 1 || loading || saving } : undefined,
     download: downloadAllowed ? { run: () => void downloadAlbum(), label: serverAlbum ? `Download ${serverLabel().replace(/^On/, "on")}` : downloadAlbumLabel, disabled: actionTrackCount < 1 || loading, className: "download-album-action" } : undefined,
-    zip: webDevice.canZip ? { run: () => void runAlbumCallback("Could not download album", items => { void webDevice.downloadZip({ kind: "album", name: metadata.title, tracks: items }); }), disabled: actionTrackCount < 1 || loading } : undefined,
+    zip: webDevice.canZip ? { run: () => void zipAlbum(), disabled: actionTrackCount < 1 || loading } : undefined,
     select: listProps.tracks.length ? () => { selectRequest++; } : undefined,
     searchYouTube: youtubeSearch ? () => youtubeSearch?.() : undefined,
     soulseek: soulseekSearch ? { run: () => void searchSoulseek(), ariaLabel: `Search album ${metadata.title} on Soulseek` } : undefined,

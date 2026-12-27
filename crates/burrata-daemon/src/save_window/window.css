@@ -1,0 +1,34 @@
+/* The colours of src/guest-tokens.css. */
+:root {
+  --base: #101412; --raised: #202723; --text: #e5ebe7; --muted: #94a399; --accent: #b8ec8c; --accent-ink: #10140f; --danger: #f08a78;
+  color-scheme: dark;
+  font-family: Inter, ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", "Noto Sans Arabic", sans-serif;
+  color: var(--text); background: var(--base);
+}
+@media (prefers-color-scheme: light) {
+  :root { --base: #f6f8f4; --raised: #dfe7da; --text: #233229; --muted: #617265; --accent: #42792e; --accent-ink: #ffffff; --danger: #a62c29; color-scheme: light; }
+}
+* { box-sizing: border-box; }
+[hidden] { display: none !important; }
+body { margin: 0; background: var(--base); }
+main {
+  max-width: 480px; margin: 0 auto; font-size: 17px; line-height: 1.45; overflow-wrap: anywhere;
+  padding: calc(28px + env(safe-area-inset-top, 0px)) calc(20px + env(safe-area-inset-right, 0px)) calc(28px + env(safe-area-inset-bottom, 0px)) calc(20px + env(safe-area-inset-left, 0px));
+}
+p { margin: 0 0 16px; }
+p:empty { display: none; }
+.brand { margin-bottom: 20px; color: var(--accent); font-size: 15px; font-weight: 700; }
+h1 { margin: 0 0 8px; font-size: 24px; line-height: 1.25; font-weight: 700; }
+#name { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 3; overflow: hidden; color: var(--muted); }
+#note { color: var(--muted); }
+.failed h1 { color: var(--danger); }
+.failed #note { color: var(--text); }
+a {
+  display: flex; align-items: center; justify-content: center; min-height: 48px; margin-top: 24px; padding: 10px 16px; border-radius: 8px;
+  background: var(--accent); color: var(--accent-ink); font-weight: 650; text-decoration: none;
+}
+a:focus-visible { outline: 2px solid var(--text); outline-offset: 2px; }
+.busy { height: 4px; margin: 4px 0 20px; border-radius: 2px; background: var(--raised); overflow: hidden; }
+.busy::after { content: ""; display: block; width: 35%; height: 100%; border-radius: 2px; background: var(--accent); animation: along 1.4s ease-in-out infinite alternate; }
+@keyframes along { to { transform: translateX(186%); } }
+@media (prefers-reduced-motion: reduce) { .busy::after { width: 100%; animation: none; opacity: .6; } }

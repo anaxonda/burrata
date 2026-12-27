@@ -1953,7 +1953,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
     add("queue", { id: "queue", icon: "☰", label: "Queue and chapters", pressed: showQueue, onSelect: () => openPlayerPanel(showQueue ? null : "queue") });
     add("lyrics", { id: "lyrics", icon: "🎤", label: "Fullscreen lyrics", disabled: !playingTrack, onSelect: () => { showFullscreenLyrics = true; } });
     add("info", { id: "info", icon: "ⓘ", label: "Track info", disabled: !playingTrack, onSelect: () => openPlayerPanel("info") });
-    if (webDevice.active && webDevice.allowed.saveToDevice && !inAndroidApp() && playingTrack && !playingRadioStation) { const id = playingTrack.id; items.push({ id: "downloadHere", icon: "↓", label: "Download to this device", onSelect: () => { void webDevice.downloadTrack(id); } }); }
+    if (webDevice.active && webDevice.allowed.saveToDevice && !inAndroidApp() && playingTrack && !playingRadioStation) { const { id, title } = playingTrack; items.push({ id: "downloadHere", icon: "↓", label: "Download to this device", onSelect: () => { void webDevice.downloadTrack(id, title); } }); }
     if (playingTrack && !liveRadioPlayback && !playingRadioStation && playingBookmarks.length) {
       const here = playerPosition;
       const previous = [...playingBookmarks].reverse().find(item => item.positionSeconds < here - 2);
@@ -9016,7 +9016,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
       return;
     }
     // The same path as the track menu's "Download to this device".
-    if (!destination && webDevice.active && webDevice.allowed.saveToDevice && !inAndroidApp()) return webDevice.downloadTrack(track.id);
+    if (!destination && webDevice.active && webDevice.allowed.saveToDevice && !inAndroidApp()) return webDevice.downloadTrack(track.id, track.title);
     if (!destination) { setNotice("Guests cannot download. Pair this device to download on the server."); return; }
     downloadDestination = destination;
     // With automatic picking on, a download to the server needs no source picker.
@@ -9334,7 +9334,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
 
   const albumDownloadOwnership = createAlbumDownloadOwnership(call);
   const downloadForGuest = (items: Track[], kind: ZipRequest["kind"], name: string) => guestBatchDownload(items, webDevice.allowed.saveToDevice,
-    id => webDevice.downloadTrack(id), webDevice.canZip ? tracks => webDevice.downloadZip({ kind, name, tracks }) : undefined, setNotice);
+    id => webDevice.downloadTrack(id, items[0]?.title), webDevice.canZip ? tracks => webDevice.downloadZip({ kind, name, tracks }) : undefined, setNotice);
   async function queueAlbumWithOwnership(items: Track[], queue = (tracks: Track[]) => queueSelected(tracks)) {
     if (destinationAvailability().server) return downloadAlbumToServer(items);
     if (webDevice.active?.guest) return downloadForGuest(items, "album", items[0]?.album || "Album");
@@ -9692,9 +9692,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
   /** The whole playlist as one file, in its order, for this browser's device. */
   async function zipPlaylist({ id, name }: Collection) {
     try {
-      const items = await wholePlaylist(id);
-      if (items.length) void webDevice.downloadZip({ kind: "playlist", name, tracks: items });
-      else setNotice("This playlist has no saved tracks to download.");
+      if (!await webDevice.downloadZipOf({ kind: "playlist", name }, () => wholePlaylist(id))) setNotice("This playlist has no saved tracks to download.");
     } catch (failure) { error = String(failure); }
   }
   async function queueSavedPlaylist(id: string) {

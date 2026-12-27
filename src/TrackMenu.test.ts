@@ -67,7 +67,7 @@ describe("TrackMenu", () => {
     destroy = () => unmount(second); await tick();
     const item = [...document.querySelectorAll<HTMLButtonElement>(".track-menu button")].find(button => button.textContent?.includes("Download to this device"))!;
     item.click(); await tick();
-    expect(download).toHaveBeenCalledWith("t1");
+    expect(download).toHaveBeenCalledWith("t1", "Song");
     expect(onClose).toHaveBeenCalled();
   });
 

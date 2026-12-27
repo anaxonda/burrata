@@ -5,6 +5,7 @@ import { getGuestPlaylistStore } from "./guest-playlists";
 import { offerRemaining } from "./handoff";
 import { SHARING_CLOSED, SHARING_RETRY_MS, type HttpTransport, type ZipRequest } from "./http-transport";
 import { inAndroidApp } from "./android-app";
+import { neededSaveWindow, openSaveWindow } from "./save-window";
 import { ZipDownload } from "./zip-download.svelte";
 import type { SavedClientSession } from "./playback-backend";
 import type { WebPlayer } from "./web-player";
@@ -201,7 +202,7 @@ class WebDevice {
 
   /** The selected songs: one as it is, several as a zip file. */
   async downloadSelection(tracks: ZipRequest["tracks"]): Promise<void> {
-    if (tracks.length === 1) return this.downloadTrack(tracks[0].id);
+    if (tracks.length === 1) return this.downloadTrack(tracks[0].id, tracks[0].title);
     await this.downloadZip({ kind: "tracks", name: "Selected songs", tracks });
   }
 
@@ -211,6 +212,8 @@ class WebDevice {
     if (!active || !request.tracks.length) return;
     this.error = this.zip.running ? "A zip file is already being prepared. Wait for it or cancel it first." : "";
     if (this.error) return;
+    const port = neededSaveWindow(active.http.saveWindowPort);
+    if (port) return this.saveInWindow(port, "zip", request.name, () => ({ zip: request }));
     // Asked before the server starts any work.
     const blocked = downloadsBlocked();
     if (blocked) { this.clearDownload(); this.downloadHint = blocked; return; }
@@ -221,11 +224,50 @@ class WebDevice {
     });
   }
 
-  async downloadTrack(trackId: string): Promise<void> {
+  /** Songs that still have to be loaded, as one zip file. Call it directly in the tap. False: there are none. */
+  async downloadZipOf({ kind, name }: Pick<ZipRequest, "kind" | "name">, load: () => Promise<ZipRequest["tracks"]>): Promise<boolean> {
+    const port = this.zip.running ? null : neededSaveWindow(this.active?.http.saveWindowPort);
+    let tracks: ZipRequest["tracks"] = [];
+    const zip = async () => {
+      tracks = await load();
+      return tracks.length ? { zip: { kind, name, tracks } } : {};
+    };
+    if (port) await this.saveInWindow(port, "zip", name, zip);
+    else {
+      const wanted = await zip();
+      if (wanted.zip) void this.downloadZip(wanted.zip);
+      return Boolean(wanted.zip);
+    }
+    return tracks.length > 0 || Boolean(this.downloadReady);
+  }
+
+  /** From here on the window shows how it goes, also what goes wrong. */
+  private async saveInWindow(port: number, kind: "song" | "zip", name: string, what: () => SaveWanted | Promise<SaveWanted>): Promise<void> {
+    const active = this.active;
+    this.clearDownload();
+    if (!active) return;
+    const ticket = openSaveWindow(port, kind, name);
+    if (!ticket) {
+      // The tap was too long ago for iOS; a new one is needed.
+      this.downloadReady = { share: async () => { void this.saveInWindow(port, kind, name, what); return true; } };
+      this.downloadHint = "Tap Save to start the download.";
+      return;
+    }
+    const tell = (wanted: SaveWanted) => active.http.nameSaveWindow(ticket, wanted, active.player?.safari === true).catch(() => undefined);
+    let wanted: SaveWanted;
+    try { wanted = await what(); }
+    catch (failure) { void tell({}); throw failure; }
+    await tell(wanted);
+  }
+
+  /** `title` is what the save window shows. */
+  async downloadTrack(trackId: string, title = ""): Promise<void> {
     const active = this.active;
     if (!active) return;
     this.error = "";
     this.clearDownload();
+    const port = neededSaveWindow(active.http.saveWindowPort);
+    if (port) return this.saveInWindow(port, "song", title, () => ({ trackId }));
     const blocked = downloadsBlocked();
     if (blocked) { this.downloadHint = blocked; return; }
     const download = this.download = new AbortController();
@@ -251,6 +293,9 @@ class WebDevice {
     }
   }
 }
+
+/** What a save window is to save; nothing: the songs could not be loaded. */
+type SaveWanted = { trackId?: string; zip?: ZipRequest };
 
 /** Chrome warns "File can't be downloaded securely" for downloads from a plain-http page (local links are not https). */
 export function insecureDownloadHint(protocol: string = typeof location === "undefined" ? "https:" : location.protocol): string {

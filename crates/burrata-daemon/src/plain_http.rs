@@ -91,6 +91,11 @@ fn refuse(status: StatusCode, code: &str, message: &str) -> Response {
         .into_response()
 }
 
+/// Whether a reverse proxy or tunnel passed the request on.
+pub(crate) fn proxied(headers: &axum::http::HeaderMap) -> bool {
+    PROXY_HEADERS.iter().any(|name| headers.contains_key(*name))
+}
+
 /// What a request may reach over plain HTTP.
 #[derive(Debug, PartialEq, Eq)]
 enum Access {
@@ -128,7 +133,8 @@ fn classify(method: &Method, path: &str) -> Access {
             Access::GuestDownload
         }
         // Several songs as one file: started, watched and cancelled by the same guests.
-        (false, "/v1/zip") if *method == Method::POST => Access::GuestDownload,
+        // The same songs in the window of a home-screen app.
+        (false, "/v1/zip" | "/v1/save-window") if *method == Method::POST => Access::GuestDownload,
         (true, p) if p.starts_with("/v1/zip/") => Access::GuestDownload,
         (false, p) if p.starts_with("/v1/zip/") && *method == Method::DELETE => {
             Access::GuestDownload
@@ -211,10 +217,7 @@ fn scope_with(app: Router, remote: RemoteState, scope: GuestScope) -> Router {
             let remote = remote.clone();
             async move {
                 let mut request = request;
-                if PROXY_HEADERS
-                    .iter()
-                    .any(|name| request.headers().contains_key(*name))
-                {
+                if proxied(request.headers()) {
                     return refuse(
                         StatusCode::FORBIDDEN,
                         "PLAIN_HTTP_SCOPE",
@@ -330,6 +333,24 @@ impl Drop for PeerSlot {
                 map.remove(&self.ip);
             }
         }
+    }
+}
+
+/// The guest listener and, on its own port, the save window that goes with it: one task, so that
+/// both end together. `window` is what [`crate::save_window::open`] gave.
+pub(crate) async fn serve_with_window(
+    listener: TcpListener,
+    app: Router,
+    window: Option<(TcpListener, Router, u16)>,
+    stop: watch::Receiver<bool>,
+    lan_only: bool,
+) {
+    let guests = serve(listener, app, stop.clone(), lan_only);
+    match window {
+        Some((listener, app, _)) => {
+            tokio::join!(guests, serve(listener, app, stop, lan_only));
+        }
+        None => guests.await,
     }
 }
 
@@ -461,6 +482,9 @@ mod tests {
             Access::GuestDownload
         );
         assert_eq!(classify(&get, "/v1/zip"), Access::Never);
+        assert_eq!(classify(&post, "/v1/save-window"), Access::GuestDownload);
+        assert_eq!(classify(&get, "/v1/save-window"), Access::Never);
+        assert_eq!(classify(&get, "/v1/save-window/abc"), Access::Never);
         for never in [
             (&post, "/v1/pair/device"),
             (&post, "/v1/web/invitations"),

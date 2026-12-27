@@ -155,12 +155,13 @@ export function isIosHomeScreenApp(): boolean {
 }
 
 /** The share sheet needs https. */
-const sharesFiles = () => window.isSecureContext && canShareFile(new File([""], "song.m4a", { type: "audio/mp4" }));
+export const sharesFiles = () => window.isSecureContext && canShareFile(new File([""], "song.m4a", { type: "audio/mp4" }));
 
 /**
  * Why this page cannot save files at all, or null. An iOS home-screen app has no download list: a link to
  * an attachment replaces the app or leaves a page without a way back (WebKit bug 290847, and tried on an
- * iPhone with iOS 27), so without the share sheet only Safari itself can do it. Ask before preparing anything.
+ * iPhone with iOS 27), so without the share sheet only Safari itself can do it, or a window on another port
+ * (save-window.ts, asked first). Ask before preparing anything.
  */
 export function downloadsBlocked(): string | null {
   return isIosHomeScreenApp() && !sharesFiles()
