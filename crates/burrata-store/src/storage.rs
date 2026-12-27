@@ -7382,12 +7382,12 @@ impl Store {
         self.replace_playlist_entries_inner(collection_id, tracks, reviewed_sources, None)
             .map(|_| ())
     }
-    /// The listings of a playlist in order, to compare with later.
-    pub fn playlist_listing_ids(&self, collection_id: &str) -> Result<Vec<String>> {
-        listing_ids(&*self.lock_connection()?, collection_id)
+    /// The songs and sections of a playlist, to compare with later.
+    pub fn playlist_contents(&self, collection_id: &str) -> Result<Vec<String>> {
+        playlist_contents(&*self.lock_connection()?, collection_id)
     }
-    /// As `replace_playlist_entries`, but only while the playlist still lists
-    /// exactly `expected`. Returns false and changes nothing otherwise.
+    /// As `replace_playlist_entries`, but only while `playlist_contents`
+    /// is still `expected`. Returns false and changes nothing otherwise.
     pub fn replace_playlist_entries_if_unchanged(
         &self,
         collection_id: &str,
@@ -7416,7 +7416,7 @@ impl Store {
         if !exists {
             return Err("Collection not found".into());
         }
-        if expected.is_some_and(|ids| listing_ids(&tx, collection_id).as_deref() != Ok(ids)) {
+        if expected.is_some_and(|ids| playlist_contents(&tx, collection_id).as_deref() != Ok(ids)) {
             return Ok(false);
         }
         for track in tracks {
@@ -7459,8 +7459,8 @@ impl Store {
         )
         .map(|_| ())
     }
-    /// The same, but with `expected` only while the playlist still lists
-    /// exactly those entries. Returns false and changes nothing otherwise.
+    /// The same, but with `expected` only while `playlist_contents` is still
+    /// that. Returns false and changes nothing otherwise.
     pub fn replace_playlist_sections_if_unchanged(
         &self,
         collection_id: &str,
@@ -7514,7 +7514,7 @@ impl Store {
         if !exists {
             return Err("Collection not found".into());
         }
-        if expected.is_some_and(|ids| listing_ids(&tx, collection_id).as_deref() != Ok(ids)) {
+        if expected.is_some_and(|ids| playlist_contents(&tx, collection_id).as_deref() != Ok(ids)) {
             return Ok(false);
         }
         for track in tracks {
@@ -11209,11 +11209,63 @@ fn db_wait_metrics_enabled() -> bool {
         || std::env::var("BURRATA_PLAYBACK_TRACE").is_ok_and(|value| value == "1")
 }
 
-fn listing_ids(conn: &Connection, collection_id: &str) -> Result<Vec<String>> {
-    Ok(ordered_occurrence_rows(conn, collection_id)?
-        .into_iter()
-        .map(|row| row.listing_id)
-        .collect())
+/// Everything a playlist file can replace: the songs in order, the section
+/// names and which entry is in which section.
+fn playlist_contents(conn: &Connection, collection_id: &str) -> Result<Vec<String>> {
+    let ordered: bool = conn
+        .query_row(
+            "SELECT EXISTS(SELECT 1 FROM playlist_ordered_collections WHERE collection_id=?1)",
+            [collection_id],
+            |row| row.get(0),
+        )
+        .map_err(err)?;
+    let mut contents = if ordered {
+        ordered_occurrence_rows(conn, collection_id)?
+            .into_iter()
+            .map(|row| row.listing_id)
+            .collect::<Vec<_>>()
+    } else {
+        // Not ordered yet: the members, in the order an ordered playlist starts with.
+        conn.prepare(
+            "SELECT l.id FROM collection_members m JOIN catalog_listings l ON l.recording_id=m.recording_id
+             WHERE m.collection_id=?1 AND l.id=l.recording_id ORDER BY m.position,l.rowid",
+        )
+        .map_err(err)?
+        .query_map([collection_id], |row| row.get(0))
+        .map_err(err)?
+        .collect::<rusqlite::Result<Vec<String>>>()
+        .map_err(err)?
+    };
+    let hierarchy: Option<String> = conn
+        .query_row(
+            "SELECT value FROM settings WHERE key='playlistHierarchy.v1'",
+            [],
+            |row| row.get(0),
+        )
+        .optional()
+        .map_err(err)?;
+    if let Some(raw) = hierarchy {
+        let hierarchy: burrata_core::playlist_hierarchy::PlaylistHierarchy =
+            serde_json::from_str(&raw).map_err(err)?;
+        for placement in hierarchy
+            .playlists
+            .iter()
+            .filter(|playlist| playlist.collection_id == collection_id)
+        {
+            for section in &placement.sections {
+                contents.push(format!(
+                    "section {} {} {}",
+                    section.position, section.id, section.name
+                ));
+            }
+            for (index, occurrence) in placement.occurrences.iter().enumerate() {
+                if let Some(section) = &occurrence.section_id {
+                    contents.push(format!("entry {index} {section}"));
+                }
+            }
+        }
+    }
+    Ok(contents)
 }
 
 fn ordered_occurrence_rows(

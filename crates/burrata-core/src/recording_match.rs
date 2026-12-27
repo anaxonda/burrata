@@ -2882,7 +2882,13 @@ fn separatorless_provider_caption(
         .duration_seconds
         .zip(seconds)
         .is_some_and(|(a, b)| runtime_close(a, b));
-    if !close && !(full_title && roster.len() > 1 && runs_longer(track, seconds)) {
+    // A longer upload whose caption has a separator is read by that instead.
+    if !close
+        && !(full_title
+            && roster.len() > 1
+            && runs_longer(track, seconds)
+            && caption_splits(caption, true).next().is_none())
+    {
         return None;
     }
     let corroborated = if roster.len() == 1 {
@@ -6430,6 +6436,7 @@ fn assess_prepared_inner(
         || (guests == Comparison::Conflict && !alternative)
         || (runtime == Comparison::Conflict
             && !alternative
+            && !(facts.longer_roster_caption && longer_roster_allowed)
             && !flexible_runtime_close
             && !balanced_runtime_variance
             && !balanced_search_variance

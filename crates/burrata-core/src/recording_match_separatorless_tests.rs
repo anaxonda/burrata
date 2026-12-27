@@ -375,11 +375,28 @@ fn a_fully_credited_upload_may_run_a_little_longer_in_flexible_only() {
         check(&at(195.0, &[ROSTER_LINE]), flexible, &options),
         MatchAction::Accept
     );
+    options.max_longer_by_seconds = 60;
+    assert_eq!(
+        check(&at(240.0, &[ROSTER_LINE]), flexible, &options),
+        MatchAction::Accept
+    );
+    assert_ne!(
+        check(&at(243.0, &[ROSTER_LINE]), flexible, &options),
+        MatchAction::Accept
+    );
     options.max_longer_by_seconds = 0;
     assert_eq!(
         check(&at(190.0, &[ROSTER_LINE]), flexible, &options),
         MatchAction::Accept
     );
+    // A caption with a separator keeps its ordinary reading and tolerance.
+    let ampersand = request(TITLE, "Stan Boreson & Doug Setterberg");
+    let spaced = upload(
+        &format!("{TITLE}  Stan Boreson & Doug Setterberg"),
+        195.0,
+        &[ROSTER_LINE],
+    );
+    assert_eq!(resolved(&ampersand, &spaced).action, MatchAction::Accept);
     // A search row in range is marked, so the source gets opened and checked.
     let mut row = at(190.0, &[]);
     row.source_metadata.as_mut().unwrap()["sourceMetadataOrigin"] = json!("ytDlpCandidateMetadata");

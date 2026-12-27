@@ -5198,7 +5198,7 @@ fn write_mirrors(
         let mirror_render_options =
             effective_render_options(settings, state, &collection.id, &mirror_options)?;
         // Before the songs are read: an edit of the file may only replace what was read.
-        let entries_read = store.playlist_listing_ids(&collection.id)?;
+        let entries_read = store.playlist_contents(&collection.id)?;
         let browser_snapshots = mirror_browser_snapshots(store, &collection.id, &dir)?;
         let tracks =
             current_collection_tracks_from_snapshots(store, &collection.id, &browser_snapshots)?;
@@ -6016,7 +6016,7 @@ fn apply_mirror_edit(
         path,
         mirror_root,
         current_tracks,
-        &store.playlist_listing_ids(collection_id)?,
+        &store.playlist_contents(collection_id)?,
         warnings,
         &crate::playlist_mirror_options::PlaylistMirrorOptions::default(),
     )
@@ -8398,11 +8398,11 @@ mod tests {
         store
             .replace_playlist_entries(&playlist.id, &[a.clone(), b.clone()])
             .unwrap();
-        let read = store.playlist_listing_ids(&playlist.id).unwrap();
+        let read = store.playlist_contents(&playlist.id).unwrap();
         store
             .replace_playlist_entries(&playlist.id, &[a.clone(), b.clone(), c.clone()])
             .unwrap();
-        let now = store.playlist_listing_ids(&playlist.id).unwrap();
+        let now = store.playlist_contents(&playlist.id).unwrap();
         let sections = ResolvedMirrorSections {
             sections: vec![],
             entry_sections: vec![None],
@@ -8417,7 +8417,7 @@ mod tests {
                 &read
             )
             .unwrap());
-            assert_eq!(store.playlist_listing_ids(&playlist.id).unwrap(), now);
+            assert_eq!(store.playlist_contents(&playlist.id).unwrap(), now);
         }
         assert!(replace_mirror_entries_if_unchanged(
             &store,
@@ -8428,9 +8428,28 @@ mod tests {
         )
         .unwrap());
         assert_eq!(
-            store.playlist_listing_ids(&playlist.id).unwrap(),
+            store.playlist_contents(&playlist.id).unwrap(),
             [b.id.clone()]
         );
+        // A playlist that never got an order, filled one song at a time.
+        let loose = store.create_collection("Loose").unwrap();
+        let empty = store.playlist_contents(&loose.id).unwrap();
+        store.add_to_collection(&loose.id, &[c.clone()]).unwrap();
+        assert!(
+            !replace_mirror_entries_if_unchanged(&store, &loose.id, &[], None, &empty).unwrap()
+        );
+        assert_eq!(store.playlist_contents(&loose.id).unwrap(), [c.id.clone()]);
+        // A new section counts as a change, too.
+        let now = store.playlist_contents(&playlist.id).unwrap();
+        add_section(&store, &playlist.id);
+        assert!(!replace_mirror_entries_if_unchanged(
+            &store,
+            &playlist.id,
+            &[a.clone()],
+            None,
+            &now
+        )
+        .unwrap());
         // Liked Songs: a song liked after reading stays liked.
         store
             .replace_favorites(&[a.clone(), b.clone(), c.clone()], &[])
