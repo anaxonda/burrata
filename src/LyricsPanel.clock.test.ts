@@ -170,6 +170,47 @@ describe("lyrics on radio", () => {
     expect(view.target.textContent).toContain("First");
   });
 
+  it("only highlights the current equal-length recording, even after late and failed answers", async () => {
+    const version = (shazamId: string) => ({ ...recording, clock, shazamId });
+    const answer = (text: string) => ({ ...synced, lines: [{ timeSeconds: 8, text }] });
+    let late!: (value: ReturnType<typeof answer>) => void;
+    const loadLyrics = vi.fn().mockResolvedValueOnce(synced)
+      .mockImplementationOnce(() => new Promise(resolve => { late = resolve; }))
+      .mockResolvedValueOnce(answer("Current")).mockRejectedValueOnce(new Error("offline"))
+      .mockResolvedValueOnce({ status: "notFound" });
+    const view = await render({ initialTrack: station, initialPosition: 502, initialRadio: version("1"), loadLyrics });
+    await view.show();
+    expect(view.active()).toBe("First");
+    view.instance.replaceRadio({ ...version("2"), durationSeconds: null }); await settle();
+    expect(view.active()).toBeUndefined();
+    expect(loadLyrics).toHaveBeenCalledTimes(1);
+    view.instance.replaceRadio(version("2")); await settle();
+    expect(view.active()).toBeUndefined();
+    expect(view.target.textContent).toContain("First");
+    view.instance.replaceRadio(version("3")); await settle();
+    expect(view.active()).toBe("Current");
+    late(answer("Stale")); await settle();
+    expect(view.active()).toBe("Current");
+    for (const id of ["4", "5"]) {
+      view.instance.replaceRadio(version(id)); await settle();
+      expect(view.active()).toBeUndefined();
+      expect(view.target.textContent).toContain("Current");
+    }
+    expect(loadLyrics).toHaveBeenCalledTimes(5);
+  });
+
+  it("replaces an unfinished initial lookup when the recording changes", async () => {
+    let late!: (value: typeof synced) => void;
+    const loadLyrics = vi.fn().mockImplementationOnce(() => new Promise(resolve => { late = resolve; }))
+      .mockResolvedValue({ ...synced, lines: [{ timeSeconds: 8, text: "New" }] });
+    const view = await render({ initialTrack: station, initialPosition: 502, initialRadio: { ...recording, clock, shazamId: "1" }, loadLyrics });
+    await view.show();
+    view.instance.replaceRadio({ ...recording, clock, shazamId: "2" }); await settle();
+    expect(view.active()).toBe("New");
+    late(synced); await settle();
+    expect(view.active()).toBe("New");
+  });
+
   it("is told by the app that a station plays, in every lyrics view", () => {
     const app = readFileSync("src/App.svelte", "utf8");
     expect(app).toContain("const stationPlaying = $derived(isStationPlaybackTrack(playingTrack));");

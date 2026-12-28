@@ -10,6 +10,8 @@ export interface RadioSongClock {
   easeOver: number;
 }
 export interface RadioLyrics {
+  shazamId?: string | null;
+  isrc?: string | null;
   artist: string;
   title: string;
   /** Length of the recognized recording; synced lyrics must fit it. Unknown until a catalog named it. */
@@ -25,5 +27,5 @@ export function radioSongPosition(clock: RadioSongClock, position: number): numb
 
 /** The recording's identity: lyrics are loaded again when it, or its length, becomes known. */
 export function radioRecordingKey(radio: RadioLyrics | null | undefined): string {
-  return radio?.durationSeconds ? JSON.stringify([radio.artist, radio.title, radio.durationSeconds]) : "";
+  return radio && (radio.durationSeconds || radio.shazamId || radio.isrc) ? JSON.stringify([radio.artist, radio.title, radio.shazamId, radio.isrc, radio.durationSeconds]) : "";
 }

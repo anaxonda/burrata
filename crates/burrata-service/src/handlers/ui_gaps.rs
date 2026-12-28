@@ -471,11 +471,16 @@ async fn run(ctx: &ServiceCtx, name: &str, a: Value) -> Result<Value, CommandErr
             if let Some(playback) = ctx.playback.as_ref().filter(|p| p.native_enabled()) {
                 if let Some(metadata) = playback.delayed_radio_metadata(&station_id) {
                     if recognize && enabled && metadata.now_playing.is_none() {
-                        return playback
-                            .identify_radio(&station_id)
-                            .await
-                            .map(|m| json!(m))
-                            .map_err(failed);
+                        let settings = ctx.store.playback_settings().map_err(failed)?;
+                        burrata_providers::recognition_pause::set_pause_minutes(
+                            settings.recognition_pause_minutes,
+                        );
+                        return delayed_poll(
+                            metadata,
+                            burrata_providers::recognition_pause::automatic_pause(),
+                            playback.poll_delayed_radio(&station_id),
+                        )
+                        .await;
                     }
                     return Ok(json!(metadata));
                 }
@@ -868,6 +873,19 @@ fn autotag(ctx: &ServiceCtx) -> Result<Arc<dyn crate::AutoTagHost>, CommandError
         .ok_or_else(|| CommandError::failed("Autotag manager is not configured"))
 }
 
+// During a refusal, return the delayed station report without starting a capture job.
+// The recognizer checks again after waiting for its gate.
+async fn delayed_poll(
+    metadata: burrata_providers::radio::RadioMetadata,
+    pause: Option<std::time::Duration>,
+    identify: impl std::future::Future<Output = Result<burrata_providers::radio::RadioMetadata, String>>,
+) -> Result<Value, CommandError> {
+    if pause.is_some() {
+        return Ok(json!(metadata));
+    }
+    identify.await.map(|m| json!(m)).map_err(failed)
+}
+
 /// A station poll must not overlap a playback change; when the station is what plays, the
 /// played-radio metadata is reconciled against the generation it was read for.
 fn reconcile_poll(
@@ -908,6 +926,20 @@ mod poll_race_tests {
             history: Vec::new(),
             history_available: false,
             note: String::new(),
+        }
+    }
+
+    #[tokio::test]
+    async fn a_paused_delayed_poll_does_not_start_identification() {
+        let mut calls = 0;
+        for pause in [Some(std::time::Duration::from_secs(60)), None] {
+            delayed_poll(meta(), pause, async {
+                calls += 1;
+                Ok(meta())
+            })
+            .await
+            .unwrap();
+            assert_eq!(calls, if pause.is_some() { 0 } else { 1 });
         }
     }
 

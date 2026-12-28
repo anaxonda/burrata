@@ -401,10 +401,22 @@ async fn public_lyrics_at(request: &LyricsRequest, mut url: Url, search: &Url) -
 }
 
 pub async fn get_current_track_lyrics(request: LyricsRequest) -> LyricsResponse {
+    cached_track_lyrics(request, None).await
+}
+
+fn track_cache_key(request: &LyricsRequest, radio: Option<&Value>) -> String {
+    let key = request_key(request);
+    match radio {
+        Some(ids) => format!("radio-timed\0{}\0{}\0{key}", ids["shazamId"], ids["isrc"]),
+        None => key,
+    }
+}
+
+async fn cached_track_lyrics(request: LyricsRequest, radio: Option<&Value>) -> LyricsResponse {
     if !valid_request(&request) {
         return response("invalidRequest");
     }
-    let key = request_key(&request);
+    let key = track_cache_key(&request, radio);
     if let Ok(mut cache) = cache().lock() {
         cache.retain(|_, value| value.inserted.elapsed() < CACHE_TTL);
         if let Some(value) = cache.get(&key) {
@@ -709,7 +721,7 @@ pub async fn get_current_track_lyrics_with_catalog(
     }
     if let Some(request) = radio_request(snapshot, visible.as_ref()) {
         if let Some(recording) = radio_recording_request(snapshot) {
-            let timed = get_current_track_lyrics(recording).await;
+            let timed = cached_track_lyrics(recording, Some(&snapshot["radioLyrics"])).await;
             if timed.status == "synced" {
                 return timed;
             }
@@ -2692,6 +2704,13 @@ mod tests {
         assert!(radio_recording_request(&serde_json::json!({})).is_none());
         snapshot["radioLyrics"]["durationSeconds"] = serde_json::json!(200.4);
         let request = radio_recording_request(&snapshot).unwrap();
+        snapshot["radioLyrics"]["shazamId"] = serde_json::json!("1");
+        let key = track_cache_key(&request, Some(&snapshot["radioLyrics"]));
+        snapshot["radioLyrics"]["shazamId"] = serde_json::json!("2");
+        assert_ne!(
+            key,
+            track_cache_key(&request, Some(&snapshot["radioLyrics"]))
+        );
         let record = |duration: f64| -> ApiRecord {
             serde_json::from_value(serde_json::json!({"trackName":"Song","artistName":"Performer","duration":duration,"instrumental":false,"syncedLyrics":"[00:01]Line"})).unwrap()
         };

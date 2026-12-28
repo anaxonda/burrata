@@ -148,7 +148,9 @@ pub fn settle_identification(
     match established {
         Some(known) if same_song(known, &identified) => {
             if has_qualifier(&known.title) && !has_qualifier(&identified.title) {
-                known.clone()
+                let mut qualified = known.clone();
+                qualified.identifiers = identified.identifiers;
+                qualified
             } else {
                 identified
             }
@@ -228,9 +230,13 @@ pub fn hold_played_radio_evidence(station_id: &str, generation: u64, lasts: Dura
     }
 }
 
-/// Same performer and same base title, whatever the qualifier says. Names are (artist, title).
+/// A missing qualifier is common in fingerprints. Two explicit versions must agree.
 pub fn same_radio_recording(a: (&str, &str), b: (&str, &str)) -> bool {
-    same_artist(a.0, b.0) && base_title(a.1) == base_title(b.1)
+    same_artist(a.0, b.0)
+        && base_title(a.1) == base_title(b.1)
+        && (!has_qualifier(a.1)
+            || !has_qualifier(b.1)
+            || burrata_core::matching::normalize(a.1) == burrata_core::matching::normalize(b.1))
 }
 
 #[derive(Clone)]
@@ -883,10 +889,7 @@ where
             station.id.clone(),
             RecognitionState {
                 attempted_at: now,
-                live: matches!(
-                    mode,
-                    RecognitionMode::LiveAutomatic | RecognitionMode::LivePlanned
-                ),
+                live: mode == RecognitionMode::LivePlanned,
                 in_flight: true,
                 cached: None,
             },
@@ -1250,7 +1253,17 @@ where
     Fut: Future<Output = Result<std::path::PathBuf, String>>,
 {
     let mode = RecognitionMode::LivePlanned;
-    recognize_played_windows(station, mode, &[seconds], cancel, wanted, capture).await
+    recognize_played_windows(
+        station,
+        mode,
+        &[seconds],
+        cancel,
+        wanted,
+        capture,
+        service(),
+        || find_executable(&["songrec", "SongRec"]),
+    )
+    .await
 }
 
 /// Manual requests bypass automatic cooldowns while retaining serial bounded attempts.
@@ -1270,6 +1283,8 @@ where
         cancel,
         &|| true,
         capture,
+        service(),
+        || find_executable(&["songrec", "SongRec"]),
     )
     .await?;
     Ok((found.map(|found| found.metadata), note))
@@ -1282,6 +1297,8 @@ async fn recognize_played_windows<F, Fut>(
     cancel: watch::Receiver<bool>,
     wanted: &(dyn Fn() -> bool + Sync),
     mut capture: F,
+    recognizer: &Service,
+    executable: impl Fn() -> Option<std::path::PathBuf>,
 ) -> Result<(Option<SongRecRecognition>, Option<String>), String>
 where
     F: FnMut(f64) -> Fut,
@@ -1292,7 +1309,11 @@ where
     let mut found = None;
     let full = &mut found;
     let (_, note) = recognize_station_track_with(station, mode, || async move {
+        let paused = recognizer.admit(true).is_err();
         for (index, &seconds) in windows.iter().enumerate() {
+            // Only the first sample is an explicit request. A retry must respect any new refusal too.
+            if index > 0 && (paused || recognizer.admit(true).is_err()) { break; }
+            let guarded = automatic || index > 0;
             if *cancel.borrow() { return Err("Audio identification was cancelled".into()); }
             // SongRec defaults to ten seconds between its live requests. Keep
             // retries similarly bounded rather than hammering the service.
@@ -1303,12 +1324,12 @@ where
                     _ = tokio::time::sleep(Duration::from_secs(10)) => {},
                 }
             }
-            service().admit(automatic)?;
-            let Some(songrec) = find_executable(&["songrec", "SongRec"]) else {
+            recognizer.admit(guarded)?;
+            let Some(songrec) = executable() else {
                 return Err("SongRec is not installed".into());
             };
             let path = capture(seconds).await?;
-            let output = run_songrec_cancellable(&songrec, &path, cancel.clone(), service(), automatic, wanted, Duration::from_secs(12)).await?;
+            let output = run_songrec_cancellable(&songrec, &path, cancel.clone(), recognizer, guarded, wanted, Duration::from_secs(12)).await?;
             if let Some(recognized) = parse_songrec_output_with_offset(station, output)? {
                 let track = recognized.metadata.clone();
                 *full = Some(recognized);
@@ -1675,6 +1696,45 @@ mod tests {
         );
         std::fs::remove_file(&wav).unwrap();
         assert!(service.gate.try_lock().is_ok());
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn paused_played_audio_sends_one_manual_sample_and_no_poll_sample() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let script = dir.path().join("fake-songrec");
+        let calls = dir.path().join("calls");
+        fs::write(&script, "#!/bin/sh\necho request >> \"$3\"\n").unwrap();
+        fs::set_permissions(&script, fs::Permissions::from_mode(0o700)).unwrap();
+        let service = Service::default();
+        let _ = service.note(crate::recognition_pause::Answer::RateLimited(Some(
+            Duration::from_secs(600),
+        )));
+        let (_keep, cancel) = watch::channel(false);
+        for mode in [RecognitionMode::LivePlanned, RecognitionMode::Manual] {
+            let mut station = station();
+            station.id = uuid::Uuid::new_v4().to_string();
+            let result = recognize_played_windows(
+                &station,
+                mode,
+                &crate::radio::RECOGNITION_CAPTURE_WINDOWS,
+                cancel.clone(),
+                &|| true,
+                |_| std::future::ready(Ok(calls.clone())),
+                &service,
+                || Some(script.clone()),
+            )
+            .await;
+            if mode == RecognitionMode::LivePlanned {
+                assert_eq!(result.unwrap_err(), crate::recognition_pause::BUSY);
+                assert!(!calls.exists());
+            } else {
+                assert!(result.unwrap().0.is_none());
+                assert_eq!(fs::read_to_string(&calls).unwrap(), "request\n");
+            }
+            assert!(service.admit(true).is_err());
+        }
     }
 
     /// No match, refusal and failure of the recognizer are three different things.

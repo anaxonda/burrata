@@ -379,6 +379,19 @@ mod tests {
     }
 
     #[test]
+    fn default_can_miss_a_short_recognizable_passage() {
+        let station = Station {
+            items: vec![(60.0, false), (10.0, true), (3600.0, false)],
+            cut: 0.0,
+            ..Station::songs(false)
+        };
+        assert!(before(&station).requests.contains(&63.0));
+        let hour = station.hour(USUAL, false);
+        assert_eq!(&hour.requests[..5], &[3.0, 13.0, 23.0, 53.0, 83.0]);
+        assert!(hour.found_after.is_empty());
+    }
+
+    #[test]
     fn automatic_requests_stay_apart_and_knowing_the_end_needs_fewer_of_them() {
         let talk = || Station {
             items: vec![(231.0, true), (600.0, false), (187.0, true), (300.0, false)],

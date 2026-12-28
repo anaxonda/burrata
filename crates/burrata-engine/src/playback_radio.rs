@@ -74,6 +74,8 @@ pub fn spawn(
         let mut checks = Checks::default();
         let mut clock = SongClock::default();
         let mut clock_shown = Value::Null;
+        // Freeze the evidence deadline at the answer. A refusal or network failure cannot renew it.
+        let mut evidence_until = None;
         let started = Instant::now();
         let seconds = move |at: Instant| at.saturating_duration_since(started).as_secs_f64();
         // What the last poll or recognition said is playing, and the station's own last words.
@@ -107,6 +109,7 @@ pub fn spawn(
                 report = None;
                 next_poll = Instant::now();
                 checks.interrupted();
+                evidence_until = None;
                 clock.interrupted();
                 let shown = !clock_shown.is_null();
                 show_clock(&events, generation, &clock, &mut clock_shown, shown);
@@ -133,6 +136,7 @@ pub fn spawn(
             checks.paused_until = burrata_providers::recognition_pause::automatic_pause()
                 .map_or(0.0, |left| seconds(Instant::now() + left) + 0.1);
             checks.lyrics = follow_song && tap.radio_lyrics.wanted();
+            expire_timing(&mut clock, &mut evidence_until, seconds(Instant::now()));
             show_clock(&events, generation, &clock, &mut clock_shown, follow_song);
 
             let mut changed_display = false;
@@ -170,13 +174,16 @@ pub fn spawn(
                     now,
                 );
                 let title = reported.as_ref().map(names);
-                if title.is_some() && title != station_title {
-                    // The sound may have said so before the station did.
-                    let known = title
-                        .as_ref()
-                        .is_some_and(|(artist, title)| clock.is(artist, title));
-                    if station_title.is_some() && !known {
-                        checks.station_title_changed(seconds(now));
+                if let Some(next) = title.as_ref().filter(|_| title != station_title) {
+                    if station_change(
+                        &mut checks,
+                        &mut clock,
+                        station_title.as_ref(),
+                        next,
+                        seconds(now),
+                    ) {
+                        evidence_until = None;
+                        show_clock(&events, generation, &clock, &mut clock_shown, follow_song);
                     }
                     station_title = title;
                 }
@@ -275,13 +282,14 @@ pub fn spawn(
                             Some(found.metadata),
                         );
                         metadata = identified.or(station_reported);
-                        hold_name(&checks, &station, generation, seconds(now));
+                        evidence_until = hold_name(&checks, &station, generation, seconds(now));
                         changed_display = true;
                         show_clock(&events, generation, &clock, &mut clock_shown, follow_song);
                     }
                     Listened::NoMatch => {
-                        checks.no_match(seconds(now));
-                        hold_name(&checks, &station, generation, seconds(now));
+                        missed(&mut checks, &mut clock, seconds(now));
+                        evidence_until = hold_name(&checks, &station, generation, seconds(now));
+                        show_clock(&events, generation, &clock, &mut clock_shown, follow_song);
                     }
                     // The pause is the service's; it is read before every look.
                     Listened::Refused => {}
@@ -383,7 +391,7 @@ pub fn spawn(
                     let ends_in = sample_end.and_then(|end| clock.remaining(end));
                     checks.ends(ends_in.map(|left| seconds(captured_at) + left));
                     let now = seconds(Instant::now());
-                    hold_name(&checks, &station, generation, now);
+                    evidence_until = hold_name(&checks, &station, generation, now);
                     show_clock(&events, generation, &clock, &mut clock_shown, follow_song);
                 }
             }
@@ -395,6 +403,7 @@ pub fn spawn(
                 None => None,
             }
             .into_iter()
+            .chain(evidence_until.map(|until| started + Duration::from_secs_f64(until)))
             .chain(poll.is_none().then_some(next_poll))
             .min()
             // Settings are read again at least this often.
@@ -505,7 +514,7 @@ enum Listened {
     Failed,
 }
 
-fn recognition_allowed(store: &Store) -> bool {
+pub(crate) fn recognition_allowed(store: &Store) -> bool {
     store
         .get_json_preference("radioRecognitionEnabled.v1")
         .ok()
@@ -583,14 +592,50 @@ async fn listen(
 }
 
 /// The audible song keeps its name until the next planned look at the stream.
-fn hold_name(checks: &Checks, station: &RadioStation, generation: u64, now: f64) {
-    if let Some(until) = checks.name_holds_until() {
-        radio::hold_played_radio_evidence(
-            &station.id,
-            generation,
-            Duration::from_secs_f64((until - now).max(0.0)),
-        );
+fn hold_name(checks: &Checks, station: &RadioStation, generation: u64, now: f64) -> Option<f64> {
+    let until = checks.name_holds_until()?;
+    radio::hold_played_radio_evidence(
+        &station.id,
+        generation,
+        Duration::from_secs_f64((until - now).max(0.0)),
+    );
+    Some(until)
+}
+
+fn missed(checks: &mut Checks, clock: &mut SongClock, now: f64) {
+    checks.no_match(now);
+    if checks.name_holds_until().is_none() {
+        clock.interrupted();
     }
+}
+
+fn expire_timing(clock: &mut SongClock, until: &mut Option<f64>, now: f64) {
+    if until.is_some_and(|end| now >= end) {
+        *until = None;
+        clock.interrupted();
+    }
+}
+
+fn station_change(
+    checks: &mut Checks,
+    clock: &mut SongClock,
+    previous: Option<&(String, String)>,
+    next: &(String, String),
+    now: f64,
+) -> bool {
+    // A fingerprint can precede the station report or omit the version named by both tags.
+    let versions_conflict = previous.is_some_and(|old| {
+        clock.is(&old.0, &old.1)
+            && !radio::same_radio_recording((&old.0, &old.1), (&next.0, &next.1))
+    });
+    if !versions_conflict
+        && (clock.is(&next.0, &next.1) || (previous.is_none() && !clock.running()))
+    {
+        return false;
+    }
+    checks.station_title_changed(now);
+    clock.interrupted();
+    true
 }
 
 fn show_clock(
@@ -779,6 +824,56 @@ mod tests {
     }
 
     #[test]
+    fn timing_needs_fresh_evidence_after_misses_expiry_or_conflicting_station_versions() {
+        let mut checks = Checks::default();
+        let mut clock = SongClock::default();
+        let song = Recording {
+            artist: "Artist".into(),
+            title: "Song".into(),
+            duration: Some(180.0),
+            identifiers: None,
+        };
+        let confirm = |checks: &mut Checks, clock: &mut SongClock, now: f64| {
+            checks.tried(now);
+            take_match(
+                checks,
+                clock,
+                now,
+                &song,
+                Some(Anchor {
+                    stream: now,
+                    song: now,
+                }),
+                Some((now, 0.0)),
+            );
+            assert!(clock.position(now).is_some());
+        };
+        confirm(&mut checks, &mut clock, 3.0);
+        for now in [30.0, 40.0, 50.0] {
+            checks.tried(now);
+            missed(&mut checks, &mut clock, now);
+            assert_eq!(clock.position(now).is_some(), now < 50.0);
+        }
+        confirm(&mut checks, &mut clock, 60.0);
+        let live = names(&track("Artist", "Song (Live)"));
+        let edit = names(&track("Artist", "Song (Radio Edit)"));
+        assert!(station_change(
+            &mut checks,
+            &mut clock,
+            Some(&live),
+            &edit,
+            61.0
+        ));
+        assert!(clock.to_json()["clock"].is_null());
+        confirm(&mut checks, &mut clock, 70.0);
+        let mut until = checks.name_holds_until();
+        checks.paused_until = 600.0;
+        let deadline = until.unwrap();
+        expire_timing(&mut clock, &mut until, deadline);
+        assert!(clock.to_json()["clock"].is_null());
+    }
+
+    #[test]
     fn metadata_gaps_keep_occurrence_but_a_real_song_return_starts_another() {
         let song = track("Artist", "Song");
         let other = track("Artist", "Other");
@@ -913,6 +1008,7 @@ mod tests {
             if paused || reconnects {
                 // The worker's gap: a fresh three seconds are needed.
                 checks.interrupted();
+                evidence_until = None;
                 clock.interrupted();
                 (since, answer, settled) = (now, None, 0);
                 assert!(clock.to_json()["clock"].is_null());

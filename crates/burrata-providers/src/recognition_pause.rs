@@ -84,7 +84,11 @@ impl Service {
                         retry_after.is_some()
                     )
                 });
-                *self.refused() = Some((now, retry_after.unwrap_or_default()));
+                let mut refused = self.refused();
+                let remaining = refused.as_ref().map_or(Duration::ZERO, |(at, asked)| {
+                    (*at + (*asked).min(LONGEST_PAUSE)).saturating_duration_since(now)
+                });
+                *refused = Some((now, remaining.max(retry_after.unwrap_or_default())));
                 Err(BUSY.into())
             }
             Answer::Failed => Err(FAILED.into()),
@@ -171,6 +175,17 @@ mod tests {
         for (asked, pause) in [(90, 300), (600, 600), (86_400, 1800)] {
             let _ = service.note_at(Answer::RateLimited(Some(S * asked)), now);
             assert_eq!(service.pause_left(now, five), Some(S * pause));
+        }
+    }
+
+    #[test]
+    fn later_refusals_never_shorten_the_service_deadline() {
+        let service = Service::default();
+        let now = Instant::now();
+        let _ = service.note_at(Answer::RateLimited(Some(S * 600)), now);
+        for (after, wait) in [(10, Some(S * 60)), (20, None)] {
+            let _ = service.note_at(Answer::RateLimited(wait), now + S * after);
+            assert_eq!(service.pause_left(now, S * 300), Some(S * 600));
         }
     }
 

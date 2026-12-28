@@ -105,7 +105,8 @@ async fn a_live_station_is_followed_through_its_songs() {
             state["radioNowPlaying"]["title"]
         ]);
         if name != shown {
-            report("name", &name);
+            // The whole song as the screens get it, so that a run can be replayed through them.
+            report("song", &state["radioNowPlaying"]);
             shown = name;
         }
         if state["radioLyrics"] != last {

@@ -1885,7 +1885,11 @@ impl State {
         };
         let ((artist, title), (shown_artist, shown_title)) =
             (names(clock)?, names(&self.radio_now)?);
+        let shown = &self.radio_now["metadata"]["identifiers"];
         if *generation != self.generation
+            || ["shazamId", "isrc"]
+                .iter()
+                .any(|&field| shown[field].is_string() && shown[field] != clock[field])
             || !burrata_providers::radio::same_radio_recording(
                 (&artist, &title),
                 (&shown_artist, &shown_title),
@@ -10004,11 +10008,36 @@ impl PlaybackService {
         self.identify_radio_for(station_id, None).await
     }
 
+    pub async fn poll_delayed_radio(
+        &self,
+        station_id: &str,
+    ) -> Result<burrata_providers::radio::RadioMetadata, String> {
+        self.identify_radio_inner(station_id, None, true).await
+    }
+
     pub async fn identify_radio_for(
         &self,
         station_id: &str,
         caller_id: Option<String>,
     ) -> Result<burrata_providers::radio::RadioMetadata, String> {
+        self.identify_radio_inner(station_id, caller_id, false)
+            .await
+    }
+
+    async fn identify_radio_inner(
+        &self,
+        station_id: &str,
+        caller_id: Option<String>,
+        automatic: bool,
+    ) -> Result<burrata_providers::radio::RadioMetadata, String> {
+        if !automatic {
+            burrata_providers::recognition_pause::set_pause_minutes(
+                self.inner
+                    .store
+                    .playback_settings()?
+                    .recognition_pause_minutes,
+            );
+        }
         let (generation, station, session) = {
             let state = self.inner.state.lock().unwrap();
             let station = state
@@ -10044,37 +10073,55 @@ impl PlaybackService {
         let worker = tokio::spawn(async move {
             let _job = job;
             let _cleanup = cleanup;
-            let work = burrata_providers::radio::recognize_played_samples_progressively_manual(
-                &worker_station,
-                cancelled.clone(),
-                move |seconds| {
-                    let path = path.clone();
-                    let tap = tap.clone();
-                    let cleanup = capture_cleanup.clone();
-                    let cancelled = capture_cancelled.clone();
-                    async move {
-                        while tap.available_seconds(generation) < seconds {
-                            if *cancelled.borrow() {
-                                return Err("Audio identification was cancelled".into());
-                            }
-                            tokio::time::sleep(Duration::from_millis(25)).await;
-                        }
+            let capture = move |seconds| {
+                let path = path.clone();
+                let tap = tap.clone();
+                let cleanup = capture_cleanup.clone();
+                let cancelled = capture_cancelled.clone();
+                async move {
+                    while tap.available_seconds(generation) < seconds {
                         if *cancelled.borrow() {
                             return Err("Audio identification was cancelled".into());
                         }
-                        burrata_core::rt::spawn_blocking(move || {
-                            let _cleanup = cleanup;
-                            tap.capture_wav(generation, &path, seconds)?;
-                            Ok::<_, String>(path)
-                        })
-                        .await
-                        .map_err(|error| error.to_string())?
+                        tokio::time::sleep(Duration::from_millis(25)).await;
                     }
-                },
-            );
+                    if *cancelled.borrow() {
+                        return Err("Audio identification was cancelled".into());
+                    }
+                    burrata_core::rt::spawn_blocking(move || {
+                        let _cleanup = cleanup;
+                        tap.capture_wav(generation, &path, seconds)?;
+                        Ok::<_, String>(path)
+                    })
+                    .await
+                    .map_err(|error| error.to_string())?
+                }
+            };
+            let work = async {
+                if automatic {
+                    let wanted =
+                        || crate::playback_radio::recognition_allowed(&service.inner.store);
+                    let (found, note) = burrata_providers::radio::recognize_played_samples_once(
+                        &worker_station,
+                        crate::pcm_tap::RECOGNITION_CAPTURE_WINDOWS[0],
+                        cancelled.clone(),
+                        &wanted,
+                        capture,
+                    )
+                    .await?;
+                    Ok((found.map(|item| item.metadata), note))
+                } else {
+                    burrata_providers::radio::recognize_played_samples_progressively_manual(
+                        &worker_station,
+                        cancelled.clone(),
+                        capture,
+                    )
+                    .await
+                }
+            };
             let mut work = Box::pin(work);
             let mut invalidated = Box::pin(wait_for_native_radio_identification_invalidation(
-                cancelled,
+                cancelled.clone(),
                 updates,
                 worker_station.id.clone(),
                 generation,
@@ -10391,7 +10438,16 @@ impl PlaybackService {
             // larger excerpt. SongRec calls remain serial and share its gate.
             let mut last_attempt = None;
             let capture_started = std::time::Instant::now();
-            for seconds in crate::pcm_tap::RECOGNITION_CAPTURE_WINDOWS {
+            let paused = burrata_providers::recognition_pause::automatic_pause().is_some();
+            for (index, seconds) in crate::pcm_tap::RECOGNITION_CAPTURE_WINDOWS
+                .into_iter()
+                .enumerate()
+            {
+                if index > 0
+                    && (paused || burrata_providers::recognition_pause::automatic_pause().is_some())
+                {
+                    break;
+                }
                 loop {
                     if *recognition_cancelled.borrow() {
                         return Err("Audio identification was cancelled".into());
@@ -10427,7 +10483,7 @@ impl PlaybackService {
                         &station,
                         &capture,
                         recognition_cancelled.clone(),
-                        automatic,
+                        automatic || index > 0,
                     )
                     .await?;
                 if identified.is_some() {
@@ -20474,6 +20530,25 @@ mod tests {
         state.queue[0].artwork_url = Some("https://example.com/own.jpg".into());
         let own = state.snapshot(true, false);
         assert_eq!(own["track"]["artworkUrl"], "https://example.com/own.jpg");
+    }
+
+    #[test]
+    fn radio_snapshot_rejects_a_clock_for_another_version() {
+        let mut state = State::default();
+        state.queue.push(Track::default());
+        state.status = "playing".into();
+        state.radio_now =
+            json!({"artist":"A","title":"Song (Live)","metadata":{"identifiers":{"shazamId":"1"}}});
+        state.radio_lyrics = (
+            state.generation,
+            json!({"artist":"A","title":"Song (Live)","shazamId":"1","durationSeconds":180,"clock":{"position":1}}),
+        );
+        assert_eq!(state.snapshot(true, false)["radioLyrics"]["shazamId"], "1");
+        state.radio_now["metadata"]["identifiers"]["shazamId"] = json!("2");
+        assert!(state.snapshot(true, false)["radioLyrics"].is_null());
+        state.radio_now["metadata"] = json!({});
+        state.radio_now["title"] = json!("Song (Radio Edit)");
+        assert!(state.snapshot(true, false)["radioLyrics"].is_null());
     }
 
     #[test]

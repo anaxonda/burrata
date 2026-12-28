@@ -45,8 +45,9 @@ impl Recording {
             }
         }
         let ids = |of: fn(&RecognitionIdentifiers) -> Option<&String>| {
-            let (a, b) = (self.identifiers.as_ref(), other.identifiers.as_ref());
-            Some(of(a?)? == of(b?)?)
+            // A newly supplied ID must reach the snapshot even if the names are unchanged.
+            let incoming = of(other.identifiers.as_ref()?)?;
+            Some(self.identifiers.as_ref().and_then(of) == Some(incoming))
         };
         match (ids(|i| i.isrc.as_ref()), ids(|i| i.shazam_id.as_ref())) {
             (None, None) => {
@@ -54,10 +55,10 @@ impl Recording {
                 plain(&self.artist) == plain(&other.artist)
                     && plain(&self.title) == plain(&other.title)
             }
-            (isrc, shazam) => isrc == Some(true) || shazam == Some(true),
+            (isrc, shazam) => isrc != Some(false) && shazam != Some(false),
         }
     }
-    /// The song by its names, whatever the version.
+    /// The names agree and do not specify conflicting versions.
     pub fn is(&self, artist: &str, title: &str) -> bool {
         same_radio_recording((&self.artist, &self.title), (artist, title))
     }
@@ -261,6 +262,10 @@ impl SongClock {
         self.line.map(|line| line.at(stream))
     }
 
+    pub fn running(&self) -> bool {
+        self.line.is_some()
+    }
+
     pub fn is(&self, artist: &str, title: &str) -> bool {
         self.recording.as_ref().is_some_and(|r| r.is(artist, title))
     }
@@ -285,6 +290,8 @@ impl SongClock {
         json!({
             "artist": recording.artist,
             "title": recording.title,
+            "shazamId": recording.identifiers.as_ref().and_then(|ids| ids.shazam_id.as_deref()),
+            "isrc": recording.identifiers.as_ref().and_then(|ids| ids.isrc.as_deref()),
             "durationSeconds": recording.duration,
             "clock": self.line.map(|line| json!({
                 "position": line.from.stream,
@@ -482,14 +489,23 @@ mod tests {
     #[test]
     fn another_version_of_the_song_is_another_clock() {
         let mut clock = SongClock::default();
-        clock.hears(&version("Song", "1"));
+        clock.hears(&song("Song"));
+        assert!(!clock.hears(&version("Song", "1")));
         clock.set_duration(Some(180.0));
         clock.observe(at(0.0, 10.0));
         // The same recording under another spelling.
         assert!(clock.hears(&version("Song (Remastered)", "1")));
         assert!(clock.remaining(1.0).is_some());
         // Another version, first without a position: nothing of the short one may stay.
+        assert_eq!(clock.to_json()["shazamId"], "1");
+        let with_isrc = |id: &str| {
+            let mut recording = version("Song", id);
+            recording.identifiers.as_mut().unwrap().isrc = Some("USABC1234567".into());
+            recording
+        };
+        assert!(!with_isrc("1").same(&with_isrc("2")));
         assert!(!clock.hears(&version("Song", "2")));
+        assert_eq!(clock.to_json()["shazamId"], "2");
         assert_eq!((clock.duration(), clock.position(1.0)), (None, None));
         clock.set_duration(Some(420.0));
         assert!(clock.hears(&version("Song", "2")));
