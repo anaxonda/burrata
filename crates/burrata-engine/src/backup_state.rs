@@ -613,6 +613,9 @@ const PORTABLE_APPLICATION_FIELDS: &[&str] = &[
     "liveKeyEnabled",
     "analyzeStreamsAhead",
     "radioBeatDelaySeconds",
+    "radioCheckSeconds",
+    "recognitionPauseMinutes",
+    "radioLyricsTiming",
     "matchingLevel",
     "crossfadeEnabled",
     "crossfadeSeconds",
@@ -6044,11 +6047,14 @@ fn safe_setting_value(key: &str, value: &Value) -> bool {
                     .is_ok()
         }
         "radioBeatDelaySeconds" => matches!(value.as_u64(), Some(0 | 5 | 10)),
+        "radioCheckSeconds" => matches!(value.as_u64(), Some(8 | 15 | 30)),
+        "recognitionPauseMinutes" => matches!(value.as_u64(), Some(1 | 5 | 15 | 30)),
         "autoPreview"
         | "playRadioOnClick"
         | "liveBpmEnabled"
         | "liveKeyEnabled"
         | "analyzeStreamsAhead"
+        | "radioLyricsTiming"
         | "showProviderCounts"
         | "searchSuggestionsEnabled"
         | "showLibraryCatalogFilter"

@@ -128,3 +128,28 @@ async fn an_invalid_position_is_refused() {
         .is_err());
     assert!(stub.0.lock().unwrap().is_empty());
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_fresh_host_uses_the_chosen_pause_after_a_refusal() {
+    let (_dir, daemon, _stub, t) = setup().await;
+    t.call(
+        &t.full_token,
+        "set_track_detection_enabled",
+        json!({"trackId":"youtube:mix1","generation":1,"seekSerial":0,"enabled":true}),
+    )
+    .await
+    .unwrap();
+    let store = &daemon.service.ctx.store;
+    for minutes in [1, 15, 30, 5] {
+        let mut settings = store.settings().unwrap();
+        settings.recognition_pause_minutes = minutes;
+        store.save_settings(&settings).unwrap();
+        let _ = t
+            .call(&t.full_token, "detect_playing_track_segment", detect(300.0))
+            .await;
+        assert_eq!(
+            burrata_providers::recognition_pause::chosen_pause().as_secs(),
+            60 * u64::from(minutes)
+        );
+    }
+}

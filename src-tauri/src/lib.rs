@@ -8719,11 +8719,12 @@ async fn get_settings(state: State<'_, AppState>) -> Result<serde_json::Value> {
 async fn get_live_playback_estimates(
     state: State<'_, AppState>,
     beats: Option<bool>,
+    lyrics: Option<bool>,
 ) -> Result<serde_json::Value> {
     shared_tool(
         &state,
         "get_live_playback_estimates",
-        serde_json::json!({ "beats": beats.unwrap_or(false) }),
+        serde_json::json!({ "beats": beats.unwrap_or(false), "lyrics": lyrics.unwrap_or(false) }),
     )
     .await
 }

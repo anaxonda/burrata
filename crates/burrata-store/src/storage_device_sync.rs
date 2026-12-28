@@ -213,7 +213,7 @@ pub const MAX_BATCH_BYTES: usize = 512 * 1024;
 
 /// Fields of the `application` settings object that sync. Everything else
 /// (audio device, paths, window, tab bar, secrets) is device-specific.
-pub const SYNCED_SETTING_KEYS: [&str; 23] = [
+pub const SYNCED_SETTING_KEYS: [&str; 26] = [
     // The group's one Liked Songs playlist (its id): see `apply_setting`.
     "favoritesPlaylistId",
     "theme",
@@ -231,6 +231,9 @@ pub const SYNCED_SETTING_KEYS: [&str; 23] = [
     "liveKeyEnabled",
     "analyzeStreamsAhead",
     "radioBeatDelaySeconds",
+    "radioCheckSeconds",
+    "recognitionPauseMinutes",
+    "radioLyricsTiming",
     "embedLyricsOnDownload",
     "pauseOnSourceOpen",
     "sourceOpenAtPosition",

@@ -2,7 +2,11 @@
 use super::{
     get_radio_metadata, get_radio_stations_saved, RadioMetadata, RadioStation, RadioTrackMetadata,
 };
-use crate::{storage::Store, tools};
+use crate::{
+    recognition_pause::{read_answer, service, Service},
+    storage::Store,
+    tools,
+};
 use scraper::{Html, Selector};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -16,7 +20,9 @@ use std::{
     time::{Duration, Instant},
 };
 use tokio::io::AsyncReadExt;
-use tokio::sync::{watch, Mutex};
+use tokio::sync::watch;
+#[cfg(test)]
+use tokio::sync::Mutex;
 
 const HISTORY_KEY: &str = "radioHistory.v1";
 const HISTORY_STATION_LIMIT: usize = 200;
@@ -25,10 +31,11 @@ const MAX_HOME_PAGE_BYTES: usize = 256 * 1024;
 const MAX_ICY_BYTES: usize = 1024 * 1024;
 const SONGREC_CAPTURE_SECONDS: u8 = 12;
 const RECOGNITION_COOLDOWN: Duration = Duration::from_secs(90);
+/// The engine plans its looks at a playing station at least 8 s apart; this only guards that.
+const PLANNED_SPACING: Duration = Duration::from_millis(7500);
 const RECOGNITION_CACHE_LIMIT: usize = 128;
 const MAX_SHAZAM_OFFSET_SECONDS: f64 = 24.0 * 60.0 * 60.0;
 const MAX_SHAZAM_SYNC_SKEW: f64 = 0.001;
-static SONGREC_GATE: std::sync::OnceLock<Mutex<()>> = std::sync::OnceLock::new();
 static RECOGNITION_STATE: std::sync::OnceLock<std::sync::Mutex<HashMap<String, RecognitionState>>> =
     std::sync::OnceLock::new();
 
@@ -37,6 +44,19 @@ struct PlayedRadioEvidence {
     last_station_pair: Option<(String, String)>,
     rejected_station_pair: Option<(String, String)>,
     audio: Option<(RadioTrackMetadata, Instant)>,
+    /// The audible song is expected to last until then.
+    lasts_until: Option<Instant>,
+}
+impl PlayedRadioEvidence {
+    fn audible(&self) -> Option<&RadioTrackMetadata> {
+        self.audio
+            .as_ref()
+            .filter(|(_, at)| {
+                at.elapsed() <= Duration::from_secs(45)
+                    || self.lasts_until.is_some_and(|until| Instant::now() < until)
+            })
+            .map(|(track, _)| track)
+    }
 }
 static PLAYED_RADIO_EVIDENCE: std::sync::OnceLock<
     std::sync::Mutex<HashMap<(String, u64), PlayedRadioEvidence>>,
@@ -49,6 +69,9 @@ static PLAYED_RADIO_EVIDENCE: std::sync::OnceLock<
 #[derive(Debug, Clone, PartialEq)]
 pub struct SongRecRecognition {
     pub metadata: RadioTrackMetadata,
+    /// Where in the reference recording the sample starts, whatever the skew: a station may play a
+    /// song a little faster, and its real speed comes from two of these.
+    pub reference_offset_seconds: Option<f64>,
     pub match_offset_seconds: Option<f64>,
     pub match_time_skew: Option<f64>,
 }
@@ -87,6 +110,7 @@ pub fn record_played_radio_identification(
         }
     }
     state.audio = Some((identified.clone(), Instant::now()));
+    state.lasts_until = None;
 }
 /// The title without its mix, edit, live or version qualifier: "(Kascade mix)", "[Live]" or " - Radio Edit".
 fn base_title(title: &str) -> String {
@@ -124,7 +148,9 @@ pub fn settle_identification(
     match established {
         Some(known) if same_song(known, &identified) => {
             if has_qualifier(&known.title) && !has_qualifier(&identified.title) {
-                known.clone()
+                let mut qualified = known.clone();
+                qualified.identifiers = identified.identifiers;
+                qualified
             } else {
                 identified
             }
@@ -190,16 +216,34 @@ pub fn reconcile_played_radio_metadata(
             return Some(reported.clone());
         }
     }
-    state
-        .audio
-        .as_ref()
-        .filter(|(_, at)| at.elapsed() <= Duration::from_secs(45))
-        .map(|(track, _)| track.clone())
+    state.audible().cloned()
+}
+
+/// Keep showing the last audible match until the next planned look at the stream.
+pub fn hold_played_radio_evidence(station_id: &str, generation: u64, lasts: Duration) {
+    if let Some(state) = played_radio_evidence()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .get_mut(&(station_id.to_owned(), generation))
+    {
+        state.lasts_until = Some(Instant::now() + lasts);
+    }
+}
+
+/// A missing qualifier is common in fingerprints. Two explicit versions must agree.
+pub fn same_radio_recording(a: (&str, &str), b: (&str, &str)) -> bool {
+    same_artist(a.0, b.0)
+        && base_title(a.1) == base_title(b.1)
+        && (!has_qualifier(a.1)
+            || !has_qualifier(b.1)
+            || burrata_core::matching::normalize(a.1) == burrata_core::matching::normalize(b.1))
 }
 
 #[derive(Clone)]
 struct RecognitionState {
     attempted_at: Instant,
+    /// Burrata's own look at the playing stream: it never makes a person wait.
+    live: bool,
     in_flight: bool,
     cached: Option<(RadioTrackMetadata, Instant)>,
 }
@@ -214,7 +258,8 @@ enum RecognitionPolicy {
 enum RecognitionMode {
     Automatic,
     Manual,
-    LiveAutomatic,
+    /// One planned look at the playing stream; the caller keeps the times.
+    LivePlanned,
 }
 
 fn recognition_policy_for(
@@ -226,13 +271,13 @@ fn recognition_policy_for(
         return RecognitionPolicy::Capture;
     };
     match mode {
-        RecognitionMode::LiveAutomatic => {
+        RecognitionMode::LivePlanned => {
             if state.in_flight {
                 return RecognitionPolicy::Skip(
                     "Song recognition is already running for this station.",
                 );
             }
-            if now.saturating_duration_since(state.attempted_at) < Duration::from_secs(30) {
+            if now.saturating_duration_since(state.attempted_at) < PLANNED_SPACING {
                 return RecognitionPolicy::Skip("Song recognition will retry after its cooldown.");
             }
         }
@@ -259,7 +304,9 @@ fn recognition_policy_for(
                     "Song identification is already running for this station.",
                 );
             }
-            if now.saturating_duration_since(state.attempted_at) < RECOGNITION_COOLDOWN {
+            if !state.live
+                && now.saturating_duration_since(state.attempted_at) < RECOGNITION_COOLDOWN
+            {
                 return RecognitionPolicy::Skip(
                     "Song identification was tried recently; wait for its cooldown before retrying.",
                 );
@@ -446,7 +493,7 @@ pub async fn identify_radio_station(
     let station = find_station(&station_id, store)?;
     let (now_playing, note) =
         recognize_station_track_with(&station, RecognitionMode::Manual, || {
-            recognize_station_track_uncached(&station, store)
+            recognize_station_track_uncached(&station, store, false)
         })
         .await?;
     let note = note.unwrap_or_else(|| {
@@ -803,7 +850,7 @@ async fn recognize_station_track(
     store: &Store,
 ) -> Result<(Option<RadioTrackMetadata>, Option<String>), String> {
     recognize_station_track_with(station, RecognitionMode::Automatic, || {
-        recognize_station_track_uncached(station, store)
+        recognize_station_track_uncached(station, store, true)
     })
     .await
 }
@@ -842,6 +889,7 @@ where
             station.id.clone(),
             RecognitionState {
                 attempted_at: now,
+                live: mode == RecognitionMode::LivePlanned,
                 in_flight: true,
                 cached: None,
             },
@@ -873,13 +921,17 @@ where
 async fn recognize_station_track_uncached(
     station: &RadioStation,
     store: &Store,
+    automatic: bool,
 ) -> Result<Option<RadioTrackMetadata>, String> {
     let Some(songrec) = find_executable(&["songrec", "SongRec"]) else {
         return Err("SongRec is not installed. Burrata will not install recognition software automatically.".into());
     };
     let settings = store.settings()?;
-    let gate = SONGREC_GATE.get_or_init(|| Mutex::new(()));
-    let _permit = gate.lock().await;
+    crate::recognition_pause::set_pause_minutes(settings.recognition_pause_minutes);
+    let service = service();
+    let _permit = service.gate.lock().await;
+    // Nothing is fetched for a request that may not go out.
+    service.admit(automatic)?;
     let wav = env::temp_dir().join(format!("burrata-radio-{}.wav", uuid::Uuid::new_v4()));
     // FFmpeg never opens the station URL: the body is fetched through the
     // destination policy and piped in, and only audio containers are demuxed.
@@ -969,7 +1021,7 @@ async fn recognize_station_track_uncached(
         let _ = fs::remove_file(&wav);
         return Err(capture_failed());
     }
-    let output = run_songrec(&songrec, &wav).await;
+    let output = run_songrec(&songrec, &wav, service).await;
     let _ = fs::remove_file(&wav);
     parse_songrec_output(station, output?)
 }
@@ -997,7 +1049,7 @@ pub async fn recognize_captured_sample_uncached(
 }
 
 async fn with_checked_songrec_gate<T>(
-    gate: &Mutex<()>,
+    gate: &tokio::sync::Mutex<()>,
     check: impl Fn() -> Result<(), String>,
     operation: impl std::future::Future<Output = Result<T, String>>,
 ) -> Result<T, String> {
@@ -1016,8 +1068,12 @@ pub async fn recognize_captured_sample_guarded(
     let Some(songrec) = find_executable(&["songrec", "SongRec"]) else {
         return Err("SongRec is not installed. Burrata will not install recognition software automatically.".into());
     };
-    let gate = SONGREC_GATE.get_or_init(|| Mutex::new(()));
-    let output = with_checked_songrec_gate(gate, check, run_songrec(&songrec, wav_path)).await?;
+    let service = service();
+    let output = with_checked_songrec_gate(&service.gate, check, async {
+        service.admit(true)?;
+        run_songrec(&songrec, wav_path, service).await
+    })
+    .await?;
     parse_songrec_output(station, output)
 }
 
@@ -1031,9 +1087,16 @@ pub async fn recognize_captured_sample_cancellable(
     let Some(songrec) = find_executable(&["songrec", "SongRec"]) else {
         return Err("SongRec is not installed. Burrata will not install recognition software automatically.".into());
     };
-    let gate = SONGREC_GATE.get_or_init(|| Mutex::new(()));
-    let output =
-        run_songrec_cancellable(&songrec, wav_path, cancel, gate, Duration::from_secs(45)).await?;
+    let output = run_songrec_cancellable(
+        &songrec,
+        wav_path,
+        cancel,
+        service(),
+        false,
+        &|| true,
+        Duration::from_secs(45),
+    )
+    .await?;
     parse_songrec_output(station, output)
 }
 
@@ -1043,13 +1106,21 @@ pub async fn recognize_captured_sample_with_offset_cancellable(
     station: &RadioStation,
     wav_path: &Path,
     cancel: watch::Receiver<bool>,
+    automatic: bool,
 ) -> Result<Option<SongRecRecognition>, String> {
     let Some(songrec) = find_executable(&["songrec", "SongRec"]) else {
         return Err("SongRec is not installed. Burrata will not install recognition software automatically.".into());
     };
-    let gate = SONGREC_GATE.get_or_init(|| Mutex::new(()));
-    let output =
-        run_songrec_cancellable(&songrec, wav_path, cancel, gate, Duration::from_secs(45)).await?;
+    let output = run_songrec_cancellable(
+        &songrec,
+        wav_path,
+        cancel,
+        service(),
+        automatic,
+        &|| true,
+        Duration::from_secs(45),
+    )
+    .await?;
     parse_songrec_output_with_offset(station, output)
 }
 
@@ -1068,18 +1139,24 @@ async fn run_songrec_cancellable(
     songrec: &Path,
     wav: &Path,
     mut cancel: watch::Receiver<bool>,
-    gate: &Mutex<()>,
+    service: &Service,
+    automatic: bool,
+    wanted: &(dyn Fn() -> bool + Sync),
     deadline: Duration,
 ) -> Result<Vec<u8>, String> {
     let expires = tokio::time::Instant::now() + deadline;
     let _permit = tokio::select! {
         biased;
         _ = recognition_cancelled(&mut cancel) => return Err("Audio identification was cancelled".into()),
-        permit = tokio::time::timeout_at(expires, gate.lock()) => permit
+        permit = tokio::time::timeout_at(expires, service.gate.lock()) => permit
             .map_err(|_| "SongRec was busy for too long".to_owned())?,
     };
     if *cancel.borrow() {
         return Err("Audio identification was cancelled".into());
+    }
+    service.admit(automatic)?;
+    if !wanted() {
+        return Err("Song recognition was turned off".into());
     }
     let mut child = tokio::process::Command::new(songrec);
     tools::configure_no_console_tokio(&mut child);
@@ -1089,11 +1166,12 @@ async fn run_songrec_cancellable(
         .arg(wav)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
-        .stderr(Stdio::null())
+        .stderr(Stdio::piped())
         .kill_on_drop(true)
         .spawn()
         .map_err(|_| "SongRec could not start recognition.".to_owned())?;
     let stdout = child.stdout.take().ok_or("SongRec output is unavailable")?;
+    let stderr = child.stderr.take().ok_or("SongRec output is unavailable")?;
     // Recognition JSON is small. Bound hostile/broken recognizer output while
     // reading concurrently so a full pipe cannot prevent child completion.
     let work = async {
@@ -1105,14 +1183,16 @@ async fn run_songrec_cancellable(
             }
             Ok(bytes)
         };
-        tokio::try_join!(child.wait(), read)
+        tokio::try_join!(child.wait(), read, read_stderr(stderr))
     };
     let result = tokio::select! {
         biased;
         _ = recognition_cancelled(&mut cancel) => Err("Audio identification was cancelled".to_owned()),
         result = tokio::time::timeout_at(expires, work) => match result {
-            Ok(Ok((status, bytes))) if status.success() => Ok(bytes),
-            Ok(_) => Err("SongRec could not recognize this audio excerpt.".to_owned()),
+            Ok(Ok((status, bytes, errors))) => service
+                .note(read_answer(status.code(), &bytes, &errors))
+                .map(|()| bytes),
+            Ok(Err(_)) => Err(crate::recognition_pause::FAILED.to_owned()),
             Err(_) => Err("SongRec did not return a recognition result in time.".to_owned()),
         },
     };
@@ -1149,32 +1229,39 @@ where
         let Some(songrec) = find_executable(&["songrec", "SongRec"]) else {
             return Err("SongRec is not installed. Burrata will not install recognition software automatically.".into());
         };
-        let gate = SONGREC_GATE.get_or_init(|| Mutex::new(()));
-        let _permit = gate.lock().await;
+        let service = service();
+        let _permit = service.gate.lock().await;
+        service.admit(!manual)?;
         let wav_path = capture().await?;
-        let output = run_songrec(&songrec, &wav_path).await;
+        let output = run_songrec(&songrec, &wav_path, service).await;
         parse_songrec_output(station, output?)
     })
     .await
 }
 
-/// One bounded live-audio cycle. Unlike metadata prewarming, a playing stream
-/// never reuses a ninety-second-old fingerprint result as its current song.
-/// Clean no-match responses grow the sample; provider/process errors stop retries.
-pub async fn recognize_played_samples_progressively<F, Fut>(
+/// One planned look at the playing stream with one window of `seconds`. `wanted` is asked again
+/// right before the request goes out.
+pub async fn recognize_played_samples_once<F, Fut>(
     station: &RadioStation,
+    seconds: f64,
     cancel: watch::Receiver<bool>,
+    wanted: &(dyn Fn() -> bool + Sync),
     capture: F,
-) -> Result<(Option<RadioTrackMetadata>, Option<String>), String>
+) -> Result<(Option<SongRecRecognition>, Option<String>), String>
 where
     F: FnMut(f64) -> Fut,
     Fut: Future<Output = Result<std::path::PathBuf, String>>,
 {
-    recognize_played_samples_progressively_with_mode(
+    let mode = RecognitionMode::LivePlanned;
+    recognize_played_windows(
         station,
-        RecognitionMode::LiveAutomatic,
+        mode,
+        &[seconds],
         cancel,
+        wanted,
         capture,
+        service(),
+        || find_executable(&["songrec", "SongRec"]),
     )
     .await
 }
@@ -1189,27 +1276,44 @@ where
     F: FnMut(f64) -> Fut,
     Fut: Future<Output = Result<std::path::PathBuf, String>>,
 {
-    recognize_played_samples_progressively_with_mode(
+    let (found, note) = recognize_played_windows(
         station,
         RecognitionMode::Manual,
+        &crate::radio::RECOGNITION_CAPTURE_WINDOWS,
         cancel,
+        &|| true,
         capture,
+        service(),
+        || find_executable(&["songrec", "SongRec"]),
     )
-    .await
+    .await?;
+    Ok((found.map(|found| found.metadata), note))
 }
 
-async fn recognize_played_samples_progressively_with_mode<F, Fut>(
+async fn recognize_played_windows<F, Fut>(
     station: &RadioStation,
     mode: RecognitionMode,
+    windows: &[f64],
     cancel: watch::Receiver<bool>,
+    wanted: &(dyn Fn() -> bool + Sync),
     mut capture: F,
-) -> Result<(Option<RadioTrackMetadata>, Option<String>), String>
+    recognizer: &Service,
+    executable: impl Fn() -> Option<std::path::PathBuf>,
+) -> Result<(Option<SongRecRecognition>, Option<String>), String>
 where
     F: FnMut(f64) -> Fut,
     Fut: Future<Output = Result<std::path::PathBuf, String>>,
 {
-    recognize_station_track_with(station, mode, || async move {
-        for (index, seconds) in crate::radio::RECOGNITION_CAPTURE_WINDOWS.into_iter().enumerate() {
+    let automatic = mode != RecognitionMode::Manual;
+    // These modes never answer from the cache, so a track always has its recognition beside it.
+    let mut found = None;
+    let full = &mut found;
+    let (_, note) = recognize_station_track_with(station, mode, || async move {
+        let paused = recognizer.admit(true).is_err();
+        for (index, &seconds) in windows.iter().enumerate() {
+            // Only the first sample is an explicit request. A retry must respect any new refusal too.
+            if index > 0 && (paused || recognizer.admit(true).is_err()) { break; }
+            let guarded = automatic || index > 0;
             if *cancel.borrow() { return Err("Audio identification was cancelled".into()); }
             // SongRec defaults to ten seconds between its live requests. Keep
             // retries similarly bounded rather than hammering the service.
@@ -1220,19 +1324,33 @@ where
                     _ = tokio::time::sleep(Duration::from_secs(10)) => {},
                 }
             }
-            let Some(songrec) = find_executable(&["songrec", "SongRec"]) else {
+            recognizer.admit(guarded)?;
+            let Some(songrec) = executable() else {
                 return Err("SongRec is not installed".into());
             };
             let path = capture(seconds).await?;
-            let gate = SONGREC_GATE.get_or_init(|| Mutex::new(()));
-            let output = run_songrec_cancellable(&songrec, &path, cancel.clone(), gate, Duration::from_secs(12)).await?;
-            if let Some(track) = parse_songrec_output(station, output)? { return Ok(Some(track)); }
+            let output = run_songrec_cancellable(&songrec, &path, cancel.clone(), recognizer, guarded, wanted, Duration::from_secs(12)).await?;
+            if let Some(recognized) = parse_songrec_output_with_offset(station, output)? {
+                let track = recognized.metadata.clone();
+                *full = Some(recognized);
+                return Ok(Some(track));
+            }
         }
         Ok(None)
-    }).await
+    }).await?;
+    Ok((found, note))
 }
 
-async fn run_songrec(songrec: &Path, wav: &Path) -> Result<Vec<u8>, String> {
+/// Keep the start of the error text and read the rest, so that a full pipe cannot stop the child.
+async fn read_stderr(mut stderr: tokio::process::ChildStderr) -> std::io::Result<Vec<u8>> {
+    let mut kept = Vec::new();
+    (&mut stderr).take(16 * 1024).read_to_end(&mut kept).await?;
+    tokio::io::copy(&mut stderr, &mut tokio::io::sink()).await?;
+    Ok(kept)
+}
+
+/// The caller holds the gate and was admitted.
+async fn run_songrec(songrec: &Path, wav: &Path, service: &Service) -> Result<Vec<u8>, String> {
     let mut command = tokio::process::Command::new(songrec);
     tools::configure_no_console_tokio(&mut command);
     let command = command
@@ -1241,15 +1359,17 @@ async fn run_songrec(songrec: &Path, wav: &Path) -> Result<Vec<u8>, String> {
         .arg(wav)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
-        .stderr(Stdio::null())
+        .stderr(Stdio::piped())
         .kill_on_drop(true);
     let output = tokio::time::timeout(Duration::from_secs(45), command.output()).await;
     let Ok(Ok(output)) = output else {
         return Err("SongRec did not return a recognition result in time.".into());
     };
-    if !output.status.success() {
-        return Err("SongRec could not recognize this audio excerpt.".into());
-    }
+    service.note(read_answer(
+        output.status.code(),
+        &output.stdout,
+        &output.stderr,
+    ))?;
     Ok(output.stdout)
 }
 
@@ -1327,10 +1447,12 @@ fn parse_songrec_output_with_offset(
     let match_time_skew = first_match
         .and_then(|matched| matched["timeskew"].as_f64())
         .and_then(finite_songrec_time_skew);
+    let reference_offset_seconds = match_offset_seconds;
     let match_offset_seconds = match_offset_seconds
         .filter(|_| match_time_skew.is_some_and(|skew| skew.abs() <= MAX_SHAZAM_SYNC_SKEW));
     Ok(Some(SongRecRecognition {
         metadata,
+        reference_offset_seconds,
         match_offset_seconds,
         match_time_skew,
     }))
@@ -1507,15 +1629,17 @@ mod tests {
         .unwrap();
         std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o700)).unwrap();
         let (tx, rx) = watch::channel(false);
-        let gate = std::sync::Arc::new(Mutex::new(()));
-        let owned_gate = gate.clone();
+        let service = std::sync::Arc::new(Service::default());
+        let owned_service = service.clone();
         let owned_wav = wav.clone();
         let work = tokio::spawn(async move {
             run_songrec_cancellable(
                 &script,
                 &owned_wav,
                 rx,
-                &owned_gate,
+                &owned_service,
+                false,
+                &|| true,
                 if cancel_after_ready {
                     Duration::from_secs(2)
                 } else {
@@ -1571,7 +1695,125 @@ mod tests {
             Some(libc::ECHILD)
         );
         std::fs::remove_file(&wav).unwrap();
-        assert!(gate.try_lock().is_ok());
+        assert!(service.gate.try_lock().is_ok());
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn paused_played_audio_sends_one_manual_sample_and_no_poll_sample() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let script = dir.path().join("fake-songrec");
+        let calls = dir.path().join("calls");
+        fs::write(&script, "#!/bin/sh\necho request >> \"$3\"\n").unwrap();
+        fs::set_permissions(&script, fs::Permissions::from_mode(0o700)).unwrap();
+        let service = Service::default();
+        let _ = service.note(crate::recognition_pause::Answer::RateLimited(Some(
+            Duration::from_secs(600),
+        )));
+        let (_keep, cancel) = watch::channel(false);
+        for mode in [RecognitionMode::LivePlanned, RecognitionMode::Manual] {
+            let mut station = station();
+            station.id = uuid::Uuid::new_v4().to_string();
+            let result = recognize_played_windows(
+                &station,
+                mode,
+                &crate::radio::RECOGNITION_CAPTURE_WINDOWS,
+                cancel.clone(),
+                &|| true,
+                |_| std::future::ready(Ok(calls.clone())),
+                &service,
+                || Some(script.clone()),
+            )
+            .await;
+            if mode == RecognitionMode::LivePlanned {
+                assert_eq!(result.unwrap_err(), crate::recognition_pause::BUSY);
+                assert!(!calls.exists());
+            } else {
+                assert!(result.unwrap().0.is_none());
+                assert_eq!(fs::read_to_string(&calls).unwrap(), "request\n");
+            }
+            assert!(service.admit(true).is_err());
+        }
+    }
+
+    /// No match, refusal and failure of the recognizer are three different things.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn only_a_refusal_pauses_automatic_recognition() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let script = dir.path().join("fake-songrec");
+        let service = Service::default();
+        let run = async |body: &str, automatic: bool| {
+            // Written beside and moved in place: a file being written cannot be run.
+            let next = dir.path().join("next");
+            std::fs::write(&next, format!("#!/bin/sh\n{body}\n")).unwrap();
+            std::fs::set_permissions(&next, std::fs::Permissions::from_mode(0o700)).unwrap();
+            std::fs::rename(&next, &script).unwrap();
+            let (_keep, cancel) = watch::channel(false);
+            let wav = Path::new("unused.wav");
+            let limit = Duration::from_secs(5);
+            run_songrec_cancellable(&script, wav, cancel, &service, automatic, &|| true, limit)
+                .await
+        };
+        // No match: a normal answer.
+        assert_eq!(run("exit 0", true).await.unwrap(), b"");
+        // A technical failure is no refusal; the next check goes out.
+        let failed = run("echo 'error sending request' >&2; exit 2", true).await;
+        assert_eq!(failed.unwrap_err(), crate::recognition_pause::FAILED);
+        assert!(run("exit 0", true).await.is_ok());
+        // Refused: automatic checks stop before the program is started, a person may try.
+        let refusal = r#"echo '{"error":"rateLimited","retryAfter":"60"}'; exit 75"#;
+        assert_eq!(
+            run(refusal, true).await.unwrap_err(),
+            crate::recognition_pause::BUSY
+        );
+        let marker = dir.path().join("ran");
+        let touch = format!("touch '{}'", marker.display());
+        assert_eq!(
+            run(&touch, true).await.unwrap_err(),
+            crate::recognition_pause::BUSY
+        );
+        assert!(!marker.exists());
+        assert!(run(&touch, false).await.is_ok());
+        assert!(marker.exists());
+        // Answered, and the automatic checks still wait.
+        assert!(run("exit 0", true).await.is_err());
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn turning_recognition_off_stops_a_request_that_was_waiting() {
+        use std::os::unix::fs::PermissionsExt;
+        use std::sync::atomic::{AtomicBool, Ordering};
+        let dir = tempfile::tempdir().unwrap();
+        let (script, calls) = (dir.path().join("fake"), dir.path().join("calls"));
+        std::fs::write(
+            &script,
+            format!("#!/bin/sh\necho >> '{}'\n", calls.display()),
+        )
+        .unwrap();
+        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o700)).unwrap();
+        let (service, on) = (Service::default(), AtomicBool::new(true));
+        let (_keep, cancel) = watch::channel(false);
+        let wanted = || on.load(Ordering::Relaxed);
+        let ask = || {
+            let (wav, limit) = (Path::new("unused.wav"), Duration::from_secs(5));
+            run_songrec_cancellable(&script, wav, cancel.clone(), &service, true, &wanted, limit)
+        };
+        assert!(ask().await.is_ok());
+        let busy = service.gate.lock().await;
+        let mut waiting = std::pin::pin!(ask());
+        assert!(
+            tokio::time::timeout(Duration::from_millis(20), &mut waiting)
+                .await
+                .is_err()
+        );
+        on.store(false, Ordering::Relaxed);
+        drop(busy);
+        assert!(waiting.await.is_err());
+        assert_eq!(std::fs::read_to_string(&calls).unwrap().lines().count(), 1);
     }
 
     #[cfg(unix)]
@@ -1588,14 +1830,16 @@ mod tests {
 
     #[tokio::test]
     async fn cancelled_songrec_gate_wait_never_spawns_or_unlocks_other_owner() {
-        let gate = Mutex::new(());
-        let permit = gate.lock().await;
+        let service = Service::default();
+        let permit = service.gate.lock().await;
         let (tx, rx) = watch::channel(false);
         let work = run_songrec_cancellable(
             Path::new("nonexistent-owned-fixture"),
             Path::new("unused"),
             rx,
-            &gate,
+            &service,
+            false,
+            &|| true,
             Duration::from_secs(1),
         );
         tokio::pin!(work);
@@ -1613,7 +1857,7 @@ mod tests {
             .unwrap()
             .unwrap_err()
             .contains("cancelled"));
-        assert!(gate.try_lock().is_err());
+        assert!(service.gate.try_lock().is_err());
         drop(permit);
     }
 
@@ -1899,6 +2143,7 @@ mod tests {
         let now = Instant::now();
         let cached = RecognitionState {
             attempted_at: now - Duration::from_secs(31),
+            live: false,
             in_flight: false,
             cached: Some((
                 icy_track_metadata(&station(), "Artist - Old Song"),
@@ -1906,7 +2151,7 @@ mod tests {
             )),
         };
         assert!(matches!(
-            recognition_policy_for(Some(&cached), now, RecognitionMode::LiveAutomatic),
+            recognition_policy_for(Some(&cached), now, RecognitionMode::LivePlanned),
             RecognitionPolicy::Capture
         ));
     }
@@ -1984,6 +2229,7 @@ mod tests {
         let now = Instant::now();
         let recent_match = RecognitionState {
             attempted_at: now,
+            live: false,
             in_flight: false,
             cached: Some((
                 icy_track_metadata(&station(), "Artist - Song"),
@@ -2027,10 +2273,31 @@ mod tests {
     }
 
     #[test]
+    fn a_planned_look_every_eight_seconds_never_makes_a_person_wait() {
+        let now = Instant::now();
+        let live = |ago| RecognitionState {
+            attempted_at: now - Duration::from_secs(ago),
+            live: true,
+            in_flight: false,
+            cached: None,
+        };
+        let allowed = |state: &RecognitionState, mode| {
+            matches!(
+                recognition_policy_for(Some(state), now, mode),
+                RecognitionPolicy::Capture
+            )
+        };
+        assert!(!allowed(&live(7), RecognitionMode::LivePlanned));
+        assert!(allowed(&live(8), RecognitionMode::LivePlanned));
+        assert!(allowed(&live(1), RecognitionMode::Manual));
+    }
+
+    #[test]
     fn recognition_policy_skips_overlapping_capture() {
         let now = Instant::now();
         let in_flight = RecognitionState {
             attempted_at: now,
+            live: false,
             in_flight: true,
             cached: None,
         };
@@ -2142,6 +2409,7 @@ mod tests {
                 station.id.clone(),
                 RecognitionState {
                     attempted_at: Instant::now(),
+                    live: false,
                     in_flight: false,
                     cached: None,
                 },
@@ -2225,6 +2493,7 @@ mod tests {
                 station.id.clone(),
                 RecognitionState {
                     attempted_at: now - RECOGNITION_COOLDOWN,
+                    live: false,
                     in_flight: false,
                     cached: Some((stale, now + RECOGNITION_COOLDOWN)),
                 },

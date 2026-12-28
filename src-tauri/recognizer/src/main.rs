@@ -62,6 +62,38 @@ fn wav_mono_16k(path: &Path) -> Result<Vec<f32>, Box<dyn Error>> {
     Ok(resampled)
 }
 
+/// Exit code for "too many requests" (EX_TEMPFAIL): the caller must wait before it asks again.
+const EXIT_RATE_LIMITED: i32 = 75;
+
+/// The service answered 429. Printed as one JSON object on standard output.
+#[derive(Debug)]
+struct RateLimited {
+    /// The `Retry-After` header as sent: seconds or an HTTP date.
+    retry_after: Option<String>,
+}
+
+impl std::fmt::Display for RateLimited {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Shazam rate limited the recognition request")
+    }
+}
+impl Error for RateLimited {}
+
+impl RateLimited {
+    fn from_header(value: Option<&reqwest::header::HeaderValue>) -> Self {
+        Self {
+            retry_after: value
+                .and_then(|value| value.to_str().ok())
+                .map(str::trim)
+                .filter(|value| !value.is_empty() && value.len() <= 64)
+                .map(str::to_owned),
+        }
+    }
+    fn to_json(&self) -> Value {
+        json!({"error": "rateLimited", "retryAfter": self.retry_after})
+    }
+}
+
 async fn run(path: &Path) -> Result<Value, Box<dyn Error>> {
     let samples = wav_mono_16k(path)?;
     let signature_samples: Vec<f32> = if samples.len() < 12 * 16_000 {
@@ -96,7 +128,9 @@ async fn run(path: &Path) -> Result<Value, Box<dyn Error>> {
         .send()
         .await?;
     if response.status() == reqwest::StatusCode::TOO_MANY_REQUESTS {
-        return Err("Shazam rate limited the recognition request".into());
+        return Err(Box::new(RateLimited::from_header(
+            response.headers().get(reqwest::header::RETRY_AFTER),
+        )));
     }
     let response = response.error_for_status()?.json::<Value>().await?;
     Ok(response)
@@ -106,6 +140,10 @@ async fn run(path: &Path) -> Result<Value, Box<dyn Error>> {
 async fn main() {
     if let Err(err) = entry().await {
         eprintln!("burrata-recognize: {err}");
+        if let Some(limited) = err.downcast_ref::<RateLimited>() {
+            println!("{}", limited.to_json());
+            std::process::exit(EXIT_RATE_LIMITED);
+        }
         std::process::exit(2);
     }
 }
@@ -194,6 +232,21 @@ mod tests {
             .unwrap()
             .join()
             .unwrap();
+    }
+
+    #[test]
+    fn too_many_requests_is_machine_readable_with_and_without_retry_after() {
+        let header = reqwest::header::HeaderValue::from_static("120");
+        assert_eq!(
+            RateLimited::from_header(Some(&header)).to_json(),
+            json!({"error": "rateLimited", "retryAfter": "120"})
+        );
+        assert_eq!(
+            RateLimited::from_header(None).to_json(),
+            json!({"error": "rateLimited", "retryAfter": null})
+        );
+        let error: Box<dyn Error> = Box::new(RateLimited::from_header(None));
+        assert!(error.downcast_ref::<RateLimited>().is_some());
     }
 
     #[test]

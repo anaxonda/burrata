@@ -24,6 +24,8 @@ type Setting = {
   wideOnly?: boolean;
   /** Only drawn where the native engine plays (not for guests or the browser player). */
   nativeOnly?: boolean;
+  /** Needs the playback engine: not for a browser that plays by itself. */
+  engineOnly?: boolean;
   /** Only drawn in the desktop app itself: a server cannot do it for a browser or the phone app. */
   appOnly?: boolean;
 };
@@ -39,6 +41,7 @@ const settings: Setting[] = [
   { category: "general", label: "Hide controls in artwork view", target: "np-hide-controls-setting", keywords: "now playing display fade playback controls idle" },
   { category: "general", label: "Keep a slim seek bar when controls hide", target: "np-slim-keep-setting", keywords: "now playing display seek line bookmarks" },
   { category: "general", label: "Artwork and lyrics side by side", target: "np-side-lyrics-setting", keywords: "now playing display wide window synced lyrics", wideOnly: true },
+  { category: "playback", label: "Time lyrics on radio", target: "radio-lyrics-timing-setting", keywords: "synced lyrics radio station follow song shazam recognition karaoke", engineOnly: true },
   { category: "general", label: "Search suggestions", target: "search-suggestions-setting", keywords: "artist autocomplete typeahead completion" },
   { category: "playback", label: "Play from", target: "preferred-streaming-source", keywords: "primary preferred streaming source fallback order priority alternatives audio provider youtube soundcloud bandcamp monochrome" },
   { category: "playback", label: "Audio quality", target: "audio-quality-settings-title", keywords: "streaming quality best lossless high data saver hi-res bitrate mobile data fallback" },
@@ -52,6 +55,8 @@ const settings: Setting[] = [
   { category: "playback", label: "Output buffer", target: "output-buffer", keywords: "latency airplay network sink stutter choppy dropouts underrun buffer size audio device" },
   { category: "playback", label: "Play on arrow-key selection", target: "auto-preview-setting", keywords: "auto preview keyboard arrow keys selected songs" },
   { category: "playback", label: "Recognize songs on radio", target: "radio-recognition-setting", keywords: "radio recognition identify track song shazam" },
+  { category: "playback", label: "Check for a new song", target: "radio-check-seconds-setting", keywords: "radio recognition faster interval seconds shazam how often identify" },
+  { category: "playback", label: "Pause after Shazam refuses", target: "recognition-pause-setting", keywords: "radio recognition too many requests busy limit wait minutes 429" },
   { category: "playback", label: "Play radio stations on click", target: "radio-on-click-setting", keywords: "autoplay" },
   { category: "playback", label: "Include radio songs in playback history", target: "radio-history-setting", keywords: "listening history save" },
   { category: "playback", label: "Playback startup timeout", target: "playback-startup-timeout", keywords: "advanced playback startup time delay seconds slow start" },
@@ -111,7 +116,7 @@ function words(value: string): string[] {
   return value.toLowerCase().match(/[\p{L}\p{N}]+/gu) ?? [];
 }
 
-export function findSettings(query: string, desktop: boolean, phone = false, native = true, app = true): Setting[] {
+export function findSettings(query: string, desktop: boolean, phone = false, native = true, app = true, engine = true): Setting[] {
   const terms = words(query);
   if (!terms.length) return [];
 
@@ -121,6 +126,7 @@ export function findSettings(query: string, desktop: boolean, phone = false, nat
     if (setting.wideOnly && phone) continue;
     if (setting.nativeOnly && !native) continue;
     if (setting.appOnly && !app) continue;
+    if (setting.engineOnly && !engine) continue;
     const label = words(setting.label);
     const searchable = [...label, ...words(setting.keywords ?? "")];
     const matchesTerms = (tokens: string[]) => terms.every(term => tokens.some(token => token.startsWith(term)));

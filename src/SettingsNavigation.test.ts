@@ -105,6 +105,17 @@ it("names the audio quality levels and has no separate hi-res limit setting", as
   expect(findSettings("hi-res limit", true).some(setting => setting.target === "hi-res-cap-setting")).toBe(false);
 });
 
+it("finds the radio recognition choices, and timed radio lyrics only where an engine plays", async () => {
+  const { findSettings } = await import("./lib/settings-search");
+  const found = (query: string, engine = true) => findSettings(query, true, false, true, true, engine).map(setting => setting.target);
+  expect(found("check new song")).toContain("radio-check-seconds-setting");
+  expect(found("shazam refuses")).toContain("recognition-pause-setting");
+  expect(found("time lyrics radio")).toContain("radio-lyrics-timing-setting");
+  expect(found("time lyrics radio", false)).not.toContain("radio-lyrics-timing-setting");
+  const app = (await import("./App.svelte?raw")).default;
+  for (const id of ["radio-check-seconds-setting", "recognition-pause-setting", "radio-lyrics-timing-setting"]) expect(app).toContain(`id="${id}"`);
+});
+
 describe("settings search results layout", () => {
   // jsdom does no layout, so the rules that keep long results in view are checked in the source.
   const style = readFileSync("src/SettingsNavigation.svelte", "utf8").split("<style>")[1];

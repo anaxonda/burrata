@@ -27,6 +27,8 @@ pub mod preview_audio;
 pub mod provider_read_requests;
 pub mod provider_transport;
 pub mod providers;
+pub mod recognition_pause;
+pub mod recognized_length;
 pub mod recording_match;
 pub mod spotify_role_diagnostics;
 pub mod store_hooks;

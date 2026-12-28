@@ -325,6 +325,86 @@ mod tests {
             beat_phase_confidence: Some(0.9),
         }
     }
+    /// The BPM number on radio, by both methods, for songs of known tempo:
+    /// BURRATA_TEMPO_SET=<dir with refset-local.json and pcm/*.raw> cargo test --release ... -- --ignored --nocapture
+    #[test]
+    #[ignore = "needs a local set of songs"]
+    fn radio_number_for_songs_of_known_tempo() {
+        let dir = std::env::var("BURRATA_TEMPO_SET").expect("BURRATA_TEMPO_SET");
+        let refs: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(format!("{dir}/refset-local.json")).unwrap())
+                .unwrap();
+        let (rate, step) = (22050usize, 1usize);
+        let level = |bpm: f64, truth: f64| {
+            [(1.0_f64, 0), (0.5, 1), (2., 2)]
+                .into_iter()
+                .find(|(factor, _)| (bpm / truth / factor - 1.0_f64).abs() < 0.04)
+                .map_or(3, |(_, name)| name)
+        };
+        for song in refs["tracks"].as_array().unwrap() {
+            let (Some(id), Some(truth)) = (song["id"].as_str(), song["bpm"].as_f64()) else {
+                continue;
+            };
+            let Ok(raw) = std::fs::read(format!("{dir}/pcm/{id}.raw")) else {
+                continue;
+            };
+            let pcm: Vec<f32> = raw
+                .chunks_exact(2)
+                .map(|c| i16::from_le_bytes([c[0], c[1]]) as f32 / 32768.)
+                .collect();
+            let owner = WindowOwner {
+                generation: 1,
+                rate: rate as u32,
+                channels: 1,
+                ..Default::default()
+            };
+            let (beats, mut history) =
+                (LiveBeats::default(), crate::live_bpm::RollingBpm::default());
+            // Seconds right, half, double, other, none; and the last number.
+            let mut counts = [[0; 5]; 2];
+            let mut last = [None; 2];
+            for now in (12..=(pcm.len() / rate).min(60)).step_by(step) {
+                let samples = &pcm[(now - 12) * rate..now * rate];
+                let light = crate::beat_detection::detect_live_tempo(
+                    burrata_core::models::BeatDetectionMode::Light,
+                    None,
+                    &mut history,
+                    owner.clone(),
+                    (now * rate) as u64,
+                    samples,
+                );
+                let fitted = light.estimate.as_ref().filter(|_| light.fitted);
+                let due = {
+                    let mut state = beats.state.lock().unwrap();
+                    state.hear(&owner, now as f64, 12., fitted, true)
+                };
+                if let Some(seconds) = due {
+                    let song = beats.state.lock().unwrap().song;
+                    let window = &samples[(12 - seconds) * rate..];
+                    let found = beats.analyse(window, rate as u32, 1, seconds, &|| true);
+                    beats
+                        .state
+                        .lock()
+                        .unwrap()
+                        .finish(song, now as f64, found, 0.1);
+                }
+                let small = beats.state.lock().unwrap().estimate();
+                let light = light
+                    .estimate
+                    .filter(|e| light.fitted && e.confidence >= 0.63);
+                for (k, estimate) in [light, small].into_iter().enumerate() {
+                    let index = estimate.as_ref().map_or(4, |e| level(e.bpm, truth));
+                    counts[k][index] += 1;
+                    last[k] = estimate.map(|e| e.bpm.round()).or(last[k]);
+                }
+            }
+            println!(
+                "TEMPO {}",
+                serde_json::json!({"id": id, "genre": song["cg"], "truth": truth, "light": counts[0], "small0": counts[1], "last": last})
+            );
+        }
+    }
+
     fn pulse(bpm: f64, age_ms: f64, trust: Trust) -> Option<Option<Pulse>> {
         Some(Some(Pulse {
             period_ms: 60000. / bpm,

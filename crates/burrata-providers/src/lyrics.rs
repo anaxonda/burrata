@@ -401,10 +401,22 @@ async fn public_lyrics_at(request: &LyricsRequest, mut url: Url, search: &Url) -
 }
 
 pub async fn get_current_track_lyrics(request: LyricsRequest) -> LyricsResponse {
+    cached_track_lyrics(request, None).await
+}
+
+fn track_cache_key(request: &LyricsRequest, radio: Option<&Value>) -> String {
+    let key = request_key(request);
+    match radio {
+        Some(ids) => format!("radio-timed\0{}\0{}\0{key}", ids["shazamId"], ids["isrc"]),
+        None => key,
+    }
+}
+
+async fn cached_track_lyrics(request: LyricsRequest, radio: Option<&Value>) -> LyricsResponse {
     if !valid_request(&request) {
         return response("invalidRequest");
     }
-    let key = request_key(&request);
+    let key = track_cache_key(&request, radio);
     if let Ok(mut cache) = cache().lock() {
         cache.retain(|_, value| value.inserted.elapsed() < CACHE_TTL);
         if let Some(value) = cache.get(&key) {
@@ -477,6 +489,19 @@ pub fn radio_request(
         && valid_text(&request.artist_name)
         && request.album_name.as_deref().is_none_or(valid_text))
     .then_some(request)
+}
+
+/// The recording the radio song was recognized as, with its catalog length. Its synced lyrics must
+/// fit that length by the rule of every other song; the engine then knows the position in it.
+fn radio_recording_request(snapshot: &Value) -> Option<LyricsRequest> {
+    let recording = &snapshot["radioLyrics"];
+    let request = LyricsRequest {
+        track_name: recording["title"].as_str()?.to_owned(),
+        artist_name: recording["artist"].as_str()?.to_owned(),
+        album_name: None,
+        duration_seconds: recording["durationSeconds"].as_f64()?,
+    };
+    valid_request(&request).then_some(request)
 }
 
 async fn get_radio_track_lyrics(request: LyricsRequest) -> LyricsResponse {
@@ -695,6 +720,12 @@ pub async fn get_current_track_lyrics_with_catalog(
         return get_radio_track_lyrics(request).await;
     }
     if let Some(request) = radio_request(snapshot, visible.as_ref()) {
+        if let Some(recording) = radio_recording_request(snapshot) {
+            let timed = cached_track_lyrics(recording, Some(&snapshot["radioLyrics"])).await;
+            if timed.status == "synced" {
+                return timed;
+            }
+        }
         return get_radio_track_lyrics(request).await;
     }
     let native = snapshot["engine"] == "native"
@@ -2664,6 +2695,27 @@ mod tests {
             crate::lyrics_discovery::context(&next, None).unwrap().0,
             old
         );
+    }
+
+    #[test]
+    fn synced_radio_lyrics_need_the_length_of_the_recognized_recording() {
+        let mut snapshot = serde_json::json!({"radioLyrics":{"artist":"Performer","title":"Song","durationSeconds":null,"clock":null}});
+        assert!(radio_recording_request(&snapshot).is_none());
+        assert!(radio_recording_request(&serde_json::json!({})).is_none());
+        snapshot["radioLyrics"]["durationSeconds"] = serde_json::json!(200.4);
+        let request = radio_recording_request(&snapshot).unwrap();
+        snapshot["radioLyrics"]["shazamId"] = serde_json::json!("1");
+        let key = track_cache_key(&request, Some(&snapshot["radioLyrics"]));
+        snapshot["radioLyrics"]["shazamId"] = serde_json::json!("2");
+        assert_ne!(
+            key,
+            track_cache_key(&request, Some(&snapshot["radioLyrics"]))
+        );
+        let record = |duration: f64| -> ApiRecord {
+            serde_json::from_value(serde_json::json!({"trackName":"Song","artistName":"Performer","duration":duration,"instrumental":false,"syncedLyrics":"[00:01]Line"})).unwrap()
+        };
+        assert_eq!(classify_record(&request, record(202.0)).status, "synced");
+        assert_eq!(classify_record(&request, record(206.0)).status, "unmatched");
     }
 
     #[test]

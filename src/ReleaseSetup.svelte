@@ -321,6 +321,7 @@
     <input type="checkbox" class="setting-switch" role="switch" checked={radioRecognition} disabled={busy || loading} onchange={(event) => void saveRecognition(event.currentTarget.checked)} />
   </SettingRow>
   {#if radioRecognition && setup?.recognizerAvailable === false}<p class="release-setup-note" id="radio-recognizer-missing">Song recognition is turned on, but the SongRec recognizer is not installed on the device that listens to the stream, so radio songs cannot be identified yet.</p>{/if}
+  {#if radioRecognition}{@render children?.()}{/if}
   {#if error && !loading}<p class="release-setup-error" role="alert">{error}</p>{/if}
 {:else if !onboarding && (category === "integrations" || category === "connections")}
   <!-- The daemon's setup carries no browser host or assistant command: a web client (the phone included) can set up neither. -->

@@ -164,6 +164,11 @@ async fn detect_from_source(
             "Track detection is turned off for this recording",
         ));
     }
+    let settings = ctx
+        .store
+        .playback_settings()
+        .map_err(|error| failed(error.to_string()))?;
+    burrata_providers::recognition_pause::set_pause_minutes(settings.recognition_pause_minutes);
     let start = (position - SLICE_SECONDS).max(0.0);
     let path = std::env::temp_dir().join(format!("burrata-slice-{}.wav", uuid::Uuid::new_v4()));
     let _cleanup = TempSlice(path.clone());
@@ -189,7 +194,7 @@ async fn detect_from_source(
     // Dropped with this request: the recogniser stops when the caller gives up.
     let (_cancel, cancelled) = tokio::sync::watch::channel(false);
     let recognized = burrata_providers::radio::recognize_captured_sample_with_offset_cancellable(
-        &station, &path, cancelled,
+        &station, &path, cancelled, true,
     )
     .await
     .map_err(failed)?;
