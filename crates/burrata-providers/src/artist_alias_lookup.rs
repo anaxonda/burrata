@@ -122,25 +122,51 @@ fn has_known_names(store: &Store, track: &Track, trace: &TraceHandle) -> bool {
         || !known.tracks().is_empty()
 }
 
-/// `last_resort` starts only when the alias lookup is over and left nothing to use.
+/// `last_resort` starts only when the alias lookup is over and left nothing to use, and it ends at
+/// `until`. Without a time it never starts.
 async fn unless_known(
     lookup: impl std::future::Future<Output = Result<(), String>>,
     found: impl FnOnce() -> bool,
+    until: Option<tokio::time::Instant>,
     last_resort: impl std::future::Future<Output = ()>,
 ) -> Result<(), String> {
     let result = lookup.await;
-    if !found() {
-        last_resort.await;
+    if let Some(until) = until.filter(|until| *until > tokio::time::Instant::now()) {
+        if !found() {
+            let _ = tokio::time::timeout_at(until, last_resort).await;
+        }
     }
     result
 }
 
+/// When the original names have to be known: within the 20 seconds a playback started with, also
+/// when a slow device got more time for its extraction.
+fn original_names_until(deadline: PlaybackDeadline, elapsed: Duration) -> tokio::time::Instant {
+    deadline.cap(crate::playback_sources::PLAYBACK_RESOLUTION_DEADLINE.saturating_sub(elapsed))
+}
+
+/// Find the other names of a track that is about to be played.
 pub async fn lookup(
     acquisition: &AcquisitionManager,
     track: &Track,
     cancel: watch::Receiver<bool>,
     deadline: PlaybackDeadline,
     trace: &dyn SourceTraceSink,
+) -> Result<(), String> {
+    let elapsed = Duration::from_millis(trace.elapsed_ms().min(u64::MAX as u128) as u64);
+    let until = original_names_until(deadline, elapsed);
+    lookup_names(acquisition, track, cancel, deadline, trace, Some(until)).await
+}
+
+/// `original_names_until` is `None` when the result cannot use original names: they only play a
+/// song, they never prove a file.
+async fn lookup_names(
+    acquisition: &AcquisitionManager,
+    track: &Track,
+    cancel: watch::Receiver<bool>,
+    deadline: PlaybackDeadline,
+    trace: &dyn SourceTraceSink,
+    original_names_until: Option<tokio::time::Instant>,
 ) -> Result<(), String> {
     let store = acquisition.alias_store();
     let hash = fingerprint(track);
@@ -162,6 +188,10 @@ pub async fn lookup(
     // A lookup without the host's sign-ins finds less; the owner never waits for that one.
     if acquisition.withholds_host_accounts() {
         key.push_str(":guest");
+    }
+    // A playback must not join a download's lookup, which leaves the original names out.
+    if original_names_until.is_none() {
+        key.push_str(":download");
     }
     let acquisition = acquisition.clone();
     let track = track.clone();
@@ -253,7 +283,7 @@ pub async fn lookup(
                     let native = crate::native_names::discover(&store, &track).await;
                     worker_trace.event("native_names_end",&track.provider,json!({"ok":native.is_ok()}));
                 };
-                unless_known(known_names, || has_known_names(&store, &track, &worker_trace), original_names).await
+                unless_known(known_names, || has_known_names(&store, &track, &worker_trace), original_names_until, original_names).await
                 }).await;
                 worker_trace.event("alias_discovery_work",&track.provider,json!({"metadataRequests":stats.requests,"bytes":stats.bytes,"queueMs":stats.queue_ms,"httpMs":stats.http_ms,"lastStatus":stats.last_status,"ok":result.is_ok()}));
                 result
@@ -360,7 +390,7 @@ pub async fn prepare_download_match_identity(
         return Ok(());
     }
     let deadline = PlaybackDeadline::after(Duration::from_secs(8));
-    let _ = lookup(acquisition, track, cancel.clone(), deadline, trace).await;
+    let _ = lookup_names(acquisition, track, cancel.clone(), deadline, trace, None).await;
     if *cancel.borrow() {
         return Err("Download identity preparation cancelled".into());
     }
@@ -486,7 +516,8 @@ mod tests {
     #[tokio::test]
     async fn original_names_are_only_looked_up_when_nothing_else_was_found() {
         // A stalled lookup never holds back an alias that is already known.
-        let known = unless_known(async { Ok(()) }, || true, std::future::pending());
+        let soon = Some(tokio::time::Instant::now() + Duration::from_secs(5));
+        let known = unless_known(async { Ok(()) }, || true, soon, std::future::pending());
         let known = tokio::time::timeout(Duration::from_secs(1), known).await;
         assert_eq!(known, Ok(Ok(())));
         for result in [Ok(()), Err("offline".to_owned())] {
@@ -494,9 +525,37 @@ mod tests {
             let last_resort = async { started.set(true) };
             let answer = result.clone();
             let lookup = async { answer };
-            assert_eq!(unless_known(lookup, || false, last_resort).await, result);
+            assert_eq!(
+                unless_known(lookup, || false, soon, last_resort).await,
+                result
+            );
             assert!(started.get());
         }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn original_names_never_hold_up_a_download_or_pass_the_first_20_seconds() {
+        // Preparing a download: a stalled page is not even asked for.
+        let started = tokio::time::Instant::now();
+        let stalled = std::future::pending;
+        let prepared = unless_known(async { Ok(()) }, || false, None, stalled());
+        assert_eq!(prepared.await, Ok(()));
+        assert!(started.elapsed().is_zero());
+        // A slow device has 30 seconds. The lookup starts after 15 of them.
+        let deadline = PlaybackDeadline::after(Duration::from_secs(30));
+        tokio::time::advance(Duration::from_secs(15)).await;
+        let until = original_names_until(deadline, started.elapsed());
+        let late = unless_known(async { Ok(()) }, || false, Some(until), stalled());
+        assert_eq!(late.await, Ok(()));
+        let ended = started.elapsed();
+        assert!(ended >= Duration::from_secs(20) && ended < Duration::from_secs(21));
+        // Too late to begin, and never past a shorter deadline.
+        let until = original_names_until(deadline, started.elapsed());
+        let over = unless_known(async { Ok(()) }, || false, Some(until), stalled());
+        assert_eq!(over.await, Ok(()));
+        assert!(started.elapsed() < Duration::from_secs(21));
+        let short = PlaybackDeadline::after(Duration::from_secs(2));
+        assert_eq!(original_names_until(short, Duration::ZERO), short.instant());
     }
 
     #[test]

@@ -141,7 +141,8 @@ fn explicit_preview_authority_rejects_nonselected_wrong_proof_and_constraints() 
         &candidate,
         &audio,
         Some(VerifiedRecordingProof {
-            kind: RecordingProofKind::Recording
+            kind: RecordingProofKind::Recording,
+                playback_only: false,
         }),
         true,
         true,
@@ -479,7 +480,8 @@ fn explicit_preview_disabled_production_policy_rejects_without_global_env_mutati
         &candidate,
         &audio,
         Some(VerifiedRecordingProof {
-            kind: RecordingProofKind::ExplicitSource
+            kind: RecordingProofKind::ExplicitSource,
+                playback_only: false,
         }),
         true,
         true,

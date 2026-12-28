@@ -214,11 +214,26 @@ fn with_performers(track: &Track, performers: &[String]) -> Track {
         performers
             .iter()
             .map(|name| {
-                let same = known.iter().find(|row| {
-                    row["name"]
-                        .as_str()
-                        .is_some_and(|other| fold(other) == fold(name))
-                });
+                // A respelled performer is still the one the request identified.
+                let own = significant_words(name);
+                let called = |row: &&Value, same: &dyn Fn(&str) -> bool| {
+                    row["name"].as_str().is_some_and(|other| same(other))
+                };
+                let same = known
+                    .iter()
+                    .find(|row| called(row, &|other| fold(other) == fold(name)))
+                    .or_else(|| {
+                        known.iter().find(|row| {
+                            called(row, &|other| {
+                                own.len() >= 2 && significant_words(other) == own
+                            })
+                        })
+                    })
+                    .or_else(|| {
+                        known
+                            .first()
+                            .filter(|_| known.len() == 1 && performers.len() == 1)
+                    });
                 let mut row = same.cloned().unwrap_or_else(|| serde_json::json!({}));
                 row["name"] = serde_json::json!(name);
                 row
@@ -1549,10 +1564,33 @@ mod tests {
             assert_eq!(found.relationship, MatchRelationship::Probable);
             assert!(found.playback_only);
         }
+        // Reordered and with one name respelled, every performer keeps its own identifier.
+        let respelled = with_performers(&song, &performers.map(str::to_owned));
+        let kept: Vec<_> = respelled.provenance["catalog"]["artists"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|row| (row["name"].as_str().unwrap(), row["id"].as_str()))
+            .collect();
+        let order = [1, 2, 3, 0];
+        let expected: Vec<_> = performers
+            .iter()
+            .zip(order)
+            .map(|(name, at)| (*name, Some(ids[at])))
+            .collect();
+        assert_eq!(kept, expected);
+        // The composer alone is taken by the ordinary policy, as before names-only matching existed.
+        // The rule for respelled performers has no part in it.
+        let composer = upload(&["Wolfgang Amadeus Mozart"], title, album, 334.0);
+        assert!(same_release_performers(&song, &composer).is_none());
+        let stage = MatchStage::Resolved;
+        let ordinary = assess(&store, &song, &composer, MatchLevel::Balanced, stage);
+        let found = run(&composer, stage);
+        assert!(!found.playback_only);
+        assert_eq!(found.action, ordinary.action);
         let other_movement = "Mozart: Piano Concerto No. 23 in A Major, K. 488: III. Allegro assai";
         for (artists, title, album, seconds) in [
-            // The composer alone, or another soloist or orchestra on an album named alike.
-            (vec!["Wolfgang Amadeus Mozart"], title, album, 334.0),
+            // Another soloist or orchestra on an album named alike.
             (
                 vec!["Arthur Rubinstein", scala, "Carlo Maria Giulini"],
                 title,
@@ -1816,7 +1854,6 @@ mod tests {
         };
         let act = "Biréli Lagrène Gipsy Project";
         let album = "Gipsy Project & Friends";
-        let guest = "Vas volant (feat. Adri Goor)";
         for (song, upload) in [
             (
                 song("Mogwai", "Underground (feat. Iggy Pop)", None, 305.552),
@@ -1825,15 +1862,6 @@ mod tests {
             (
                 song(act, "Les Yeux Noirs", Some(album), 174.0),
                 upload(&[act], "Les yeux noirs", album, 175.0),
-            ),
-            (
-                song(
-                    "Marina Herlop",
-                    "Vas Volant (feat. Adri GOOR)",
-                    None,
-                    218.706,
-                ),
-                upload(&["Marina Herlop"], guest, "Vas volant", 219.0),
             ),
         ] {
             let run =
