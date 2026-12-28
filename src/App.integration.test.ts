@@ -8865,6 +8865,11 @@ describe("saved recording navigation", () => {
       unmountApp = () => { void unmount(instance); };
       await settle();
       const entry = (name: string) => [...document.querySelectorAll<HTMLButtonElement>("aside button.playlist-card, nav button.playlist-card, .built-in-playlists button")].find(button => button.querySelector("strong")?.textContent === name)!;
+      // With nothing shared, Library still opens on the tab that has something: Playlists.
+      const library = () => document.querySelector<HTMLButtonElement>('.library-sidebar [aria-label="Library"]')!;
+      library().click();
+      await settle();
+      expect([...document.querySelectorAll('.library-view-tabs [role=tab][aria-selected="true"]')].map(tab => tab.textContent?.trim())).toEqual(["Playlists"]);
       entry("History").click();
       await waitFor(() => expect(document.querySelector(".history-page")?.textContent).toContain("My own play"));
       expect(document.querySelector(".history-page")?.textContent).not.toContain("Export history");

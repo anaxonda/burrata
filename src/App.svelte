@@ -286,6 +286,10 @@ import { ObservedWaveformCache, prepareObservedWaveformBinding, type PreparedObs
       if (view === "library" || view === "collections" || view === "favorites") void loadLocalPage();
     });
   });
+  // Library opens on Tracks. A guest with no shared music has only Playlists (its History and Liked Songs).
+  $effect(() => {
+    if (guestGrant && view === "library" && libraryBrowser.tab !== "playlists" && !page.library && page.views?.includes("playlists")) libraryBrowser = { ...initialLibraryBrowserState(), tab: "playlists" };
+  });
   // A guest's own likes, from this browser: at once, and again when another tab changed them.
   $effect(() => {
     if (!webDevice.active?.guest) return;
