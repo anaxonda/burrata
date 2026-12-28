@@ -252,7 +252,6 @@ enum RecognitionPolicy {
 enum RecognitionMode {
     Automatic,
     Manual,
-    LiveAutomatic,
     /// One planned look at the playing stream; the caller keeps the times.
     LivePlanned,
 }
@@ -266,18 +265,13 @@ fn recognition_policy_for(
         return RecognitionPolicy::Capture;
     };
     match mode {
-        RecognitionMode::LiveAutomatic | RecognitionMode::LivePlanned => {
-            let spacing = if mode == RecognitionMode::LivePlanned {
-                PLANNED_SPACING
-            } else {
-                Duration::from_secs(30)
-            };
+        RecognitionMode::LivePlanned => {
             if state.in_flight {
                 return RecognitionPolicy::Skip(
                     "Song recognition is already running for this station.",
                 );
             }
-            if now.saturating_duration_since(state.attempted_at) < spacing {
+            if now.saturating_duration_since(state.attempted_at) < PLANNED_SPACING {
                 return RecognitionPolicy::Skip("Song recognition will retry after its cooldown.");
             }
         }
@@ -1096,6 +1090,7 @@ pub async fn recognize_captured_sample_cancellable(
         cancel,
         service(),
         false,
+        &|| true,
         Duration::from_secs(45),
     )
     .await?;
@@ -1119,6 +1114,7 @@ pub async fn recognize_captured_sample_with_offset_cancellable(
         cancel,
         service(),
         automatic,
+        &|| true,
         Duration::from_secs(45),
     )
     .await?;
@@ -1142,6 +1138,7 @@ async fn run_songrec_cancellable(
     mut cancel: watch::Receiver<bool>,
     service: &Service,
     automatic: bool,
+    wanted: &(dyn Fn() -> bool + Sync),
     deadline: Duration,
 ) -> Result<Vec<u8>, String> {
     let expires = tokio::time::Instant::now() + deadline;
@@ -1155,6 +1152,9 @@ async fn run_songrec_cancellable(
         return Err("Audio identification was cancelled".into());
     }
     service.admit(automatic)?;
+    if !wanted() {
+        return Err("Song recognition was turned off".into());
+    }
     let mut child = tokio::process::Command::new(songrec);
     tools::configure_no_console_tokio(&mut child);
     let mut child = child
@@ -1236,11 +1236,13 @@ where
     .await
 }
 
-/// One planned look at the playing stream with one window of `seconds`.
+/// One planned look at the playing stream with one window of `seconds`. `wanted` is asked again
+/// right before the request goes out.
 pub async fn recognize_played_samples_once<F, Fut>(
     station: &RadioStation,
     seconds: f64,
     cancel: watch::Receiver<bool>,
+    wanted: &(dyn Fn() -> bool + Sync),
     capture: F,
 ) -> Result<(Option<SongRecRecognition>, Option<String>), String>
 where
@@ -1248,29 +1250,7 @@ where
     Fut: Future<Output = Result<std::path::PathBuf, String>>,
 {
     let mode = RecognitionMode::LivePlanned;
-    recognize_played_windows(station, mode, &[seconds], cancel, capture).await
-}
-
-/// One bounded live-audio cycle. Unlike metadata prewarming, a playing stream
-/// never reuses a ninety-second-old fingerprint result as its current song.
-/// Clean no-match responses grow the sample; provider/process errors stop retries.
-pub async fn recognize_played_samples_progressively<F, Fut>(
-    station: &RadioStation,
-    cancel: watch::Receiver<bool>,
-    capture: F,
-) -> Result<(Option<SongRecRecognition>, Option<String>), String>
-where
-    F: FnMut(f64) -> Fut,
-    Fut: Future<Output = Result<std::path::PathBuf, String>>,
-{
-    recognize_played_windows(
-        station,
-        RecognitionMode::LiveAutomatic,
-        &crate::radio::RECOGNITION_CAPTURE_WINDOWS,
-        cancel,
-        capture,
-    )
-    .await
+    recognize_played_windows(station, mode, &[seconds], cancel, wanted, capture).await
 }
 
 /// Manual requests bypass automatic cooldowns while retaining serial bounded attempts.
@@ -1288,6 +1268,7 @@ where
         RecognitionMode::Manual,
         &crate::radio::RECOGNITION_CAPTURE_WINDOWS,
         cancel,
+        &|| true,
         capture,
     )
     .await?;
@@ -1299,6 +1280,7 @@ async fn recognize_played_windows<F, Fut>(
     mode: RecognitionMode,
     windows: &[f64],
     cancel: watch::Receiver<bool>,
+    wanted: &(dyn Fn() -> bool + Sync),
     mut capture: F,
 ) -> Result<(Option<SongRecRecognition>, Option<String>), String>
 where
@@ -1326,7 +1308,7 @@ where
                 return Err("SongRec is not installed".into());
             };
             let path = capture(seconds).await?;
-            let output = run_songrec_cancellable(&songrec, &path, cancel.clone(), service(), automatic, Duration::from_secs(12)).await?;
+            let output = run_songrec_cancellable(&songrec, &path, cancel.clone(), service(), automatic, wanted, Duration::from_secs(12)).await?;
             if let Some(recognized) = parse_songrec_output_with_offset(station, output)? {
                 let track = recognized.metadata.clone();
                 *full = Some(recognized);
@@ -1636,6 +1618,7 @@ mod tests {
                 rx,
                 &owned_service,
                 false,
+                &|| true,
                 if cancel_after_ready {
                     Duration::from_secs(2)
                 } else {
@@ -1711,7 +1694,8 @@ mod tests {
             let (_keep, cancel) = watch::channel(false);
             let wav = Path::new("unused.wav");
             let limit = Duration::from_secs(5);
-            run_songrec_cancellable(&script, wav, cancel, &service, automatic, limit).await
+            run_songrec_cancellable(&script, wav, cancel, &service, automatic, &|| true, limit)
+                .await
         };
         // No match: a normal answer.
         assert_eq!(run("exit 0", true).await.unwrap(), b"");
@@ -1734,7 +1718,42 @@ mod tests {
         assert!(!marker.exists());
         assert!(run(&touch, false).await.is_ok());
         assert!(marker.exists());
-        assert!(run("exit 0", true).await.is_ok());
+        // Answered, and the automatic checks still wait.
+        assert!(run("exit 0", true).await.is_err());
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn turning_recognition_off_stops_a_request_that_was_waiting() {
+        use std::os::unix::fs::PermissionsExt;
+        use std::sync::atomic::{AtomicBool, Ordering};
+        let dir = tempfile::tempdir().unwrap();
+        let (script, calls) = (dir.path().join("fake"), dir.path().join("calls"));
+        std::fs::write(
+            &script,
+            format!("#!/bin/sh\necho >> '{}'\n", calls.display()),
+        )
+        .unwrap();
+        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o700)).unwrap();
+        let (service, on) = (Service::default(), AtomicBool::new(true));
+        let (_keep, cancel) = watch::channel(false);
+        let wanted = || on.load(Ordering::Relaxed);
+        let ask = || {
+            let (wav, limit) = (Path::new("unused.wav"), Duration::from_secs(5));
+            run_songrec_cancellable(&script, wav, cancel.clone(), &service, true, &wanted, limit)
+        };
+        assert!(ask().await.is_ok());
+        let busy = service.gate.lock().await;
+        let mut waiting = std::pin::pin!(ask());
+        assert!(
+            tokio::time::timeout(Duration::from_millis(20), &mut waiting)
+                .await
+                .is_err()
+        );
+        on.store(false, Ordering::Relaxed);
+        drop(busy);
+        assert!(waiting.await.is_err());
+        assert_eq!(std::fs::read_to_string(&calls).unwrap().lines().count(), 1);
     }
 
     #[cfg(unix)]
@@ -1760,6 +1779,7 @@ mod tests {
             rx,
             &service,
             false,
+            &|| true,
             Duration::from_secs(1),
         );
         tokio::pin!(work);
@@ -2071,7 +2091,7 @@ mod tests {
             )),
         };
         assert!(matches!(
-            recognition_policy_for(Some(&cached), now, RecognitionMode::LiveAutomatic),
+            recognition_policy_for(Some(&cached), now, RecognitionMode::LivePlanned),
             RecognitionPolicy::Capture
         ));
     }
@@ -2209,7 +2229,6 @@ mod tests {
         };
         assert!(!allowed(&live(7), RecognitionMode::LivePlanned));
         assert!(allowed(&live(8), RecognitionMode::LivePlanned));
-        assert!(!allowed(&live(8), RecognitionMode::LiveAutomatic));
         assert!(allowed(&live(1), RecognitionMode::Manual));
     }
 

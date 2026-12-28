@@ -2,8 +2,9 @@
 //!
 //! A recognition says: the sample that began at this second of the played stream is that second of
 //! the reference recording. Between two of them the song runs on with the station's speed; some
-//! stations play a song up to two percent faster than the reference. The stream clock is the
+//! stations play a song up to three percent faster than the reference. The stream clock is the
 //! engine's own (played samples), so the station delay and the output buffer are already in it.
+use burrata_core::recording_identity::RecognitionIdentifiers;
 use burrata_providers::radio::same_radio_recording;
 use serde_json::{json, Value};
 use std::{
@@ -13,8 +14,9 @@ use std::{
 
 /// Two recognitions this far apart give a speed.
 const SPEED_BASELINE: f64 = 25.0;
-/// Stations were measured between 1.000 and 1.018. Anything else is an edit, not a speed.
-const SPEEDS: std::ops::RangeInclusive<f64> = 0.995..=1.022;
+/// Stations were measured between 1.000 and 1.018, and three percent is known to be used. Anything
+/// else is an edit, not a speed.
+const SPEEDS: std::ops::RangeInclusive<f64> = 0.995..=1.031;
 /// Two measured speeds this close are one speed; a recognition is right within 10 ms.
 const SAME_SPEED: f64 = 0.003;
 /// Further off than this the station jumped, or the recognizer took another chorus for this one.
@@ -30,9 +32,32 @@ pub struct Recording {
     pub title: String,
     /// Length of the recognized recording, once a catalog named it.
     pub duration: Option<f64>,
+    /// What the recognizer calls this recording. Versions of one song have different ones.
+    pub identifiers: Option<RecognitionIdentifiers>,
 }
 
 impl Recording {
+    /// The very same recording: a mix or a live version has other places and another length.
+    fn same(&self, other: &Self) -> bool {
+        if let (Some(a), Some(b)) = (self.duration, other.duration) {
+            if (a - b).abs() > 2.0 {
+                return false;
+            }
+        }
+        let ids = |of: fn(&RecognitionIdentifiers) -> Option<&String>| {
+            let (a, b) = (self.identifiers.as_ref(), other.identifiers.as_ref());
+            Some(of(a?)? == of(b?)?)
+        };
+        match (ids(|i| i.isrc.as_ref()), ids(|i| i.shazam_id.as_ref())) {
+            (None, None) => {
+                let plain = |text: &str| text.trim().to_lowercase();
+                plain(&self.artist) == plain(&other.artist)
+                    && plain(&self.title) == plain(&other.title)
+            }
+            (isrc, shazam) => isrc == Some(true) || shazam == Some(true),
+        }
+    }
+    /// The song by its names, whatever the version.
     pub fn is(&self, artist: &str, title: &str) -> bool {
         same_radio_recording((&self.artist, &self.title), (artist, title))
     }
@@ -105,10 +130,10 @@ impl SongClock {
         }
     }
 
-    /// Which song is heard. Another one than before clears everything about the old one, also when
-    /// this recognition has no position. Returns whether it is the same song.
+    /// Which recording is heard. Another one than before clears everything about the old one, also when
+    /// this recognition has no position. Returns whether it is the same one.
     pub fn hears(&mut self, heard: &Recording) -> bool {
-        let same = self.is(&heard.artist, &heard.title);
+        let same = self.recording.as_ref().is_some_and(|r| r.same(heard));
         if !same {
             *self = Self {
                 recording: Some(heard.clone()),
@@ -310,6 +335,16 @@ mod tests {
             artist: "Artist".into(),
             title: title.into(),
             duration: None,
+            identifiers: None,
+        }
+    }
+    fn version(title: &str, id: &str) -> Recording {
+        Recording {
+            identifiers: Some(RecognitionIdentifiers {
+                shazam_id: Some(id.into()),
+                ..Default::default()
+            }),
+            ..song(title)
         }
     }
     fn at(stream: f64, song: f64) -> Anchor {
@@ -340,7 +375,7 @@ mod tests {
         assert!(clock.speed_known);
         for (stream, noise) in [(194.0, 0.01), (234.0, -0.01), (274.0, 0.0)] {
             assert!((clock.position(stream).unwrap() - truth(stream)).abs() < 0.05);
-            assert!(clock.hears(&song("A (Remastered)")));
+            assert!(clock.hears(&song("a ")));
             assert_eq!(
                 clock.observe(at(stream, truth(stream) + noise)),
                 Outcome::Agrees
@@ -353,13 +388,13 @@ mod tests {
 
     #[test]
     fn an_edit_before_the_speed_is_known_does_not_become_the_speed() {
-        for edit in [0.5, 1.0, 7.7] {
-            for speed in [1.0, 1.0067, 1.018] {
+        for edit in [0.0, 0.5, 0.8, 1.0, 7.7] {
+            for speed in [1.0, 1.005, 1.0067, 1.01, 1.018, 1.025, 1.03] {
                 let mut clock = hearing("A");
                 let truth = |t: f64| 20.0 + t * speed + if t > 10.0 { edit } else { 0.0 };
                 clock.observe(at(0.0, truth(0.0)));
                 let mut now = 0.0;
-                for _ in 0..5 {
+                for _ in 0..6 {
                     // As planned: soon after a doubt, else for the speed.
                     now += if clock.doubt.is_some() { 9.0 } else { 27.0 };
                     clock.observe(at(now, truth(now)));
@@ -442,6 +477,35 @@ mod tests {
         assert_eq!(clock.observe(at(167.0, 187.0)), Outcome::Jumped);
         assert_eq!(clock.position(168.0), Some(188.0));
         assert!(clock.speed_known);
+    }
+
+    #[test]
+    fn another_version_of_the_song_is_another_clock() {
+        let mut clock = SongClock::default();
+        clock.hears(&version("Song", "1"));
+        clock.set_duration(Some(180.0));
+        clock.observe(at(0.0, 10.0));
+        // The same recording under another spelling.
+        assert!(clock.hears(&version("Song (Remastered)", "1")));
+        assert!(clock.remaining(1.0).is_some());
+        // Another version, first without a position: nothing of the short one may stay.
+        assert!(!clock.hears(&version("Song", "2")));
+        assert_eq!((clock.duration(), clock.position(1.0)), (None, None));
+        clock.set_duration(Some(420.0));
+        assert!(clock.hears(&version("Song", "2")));
+        assert_eq!(clock.observe(at(30.0, 40.0)), Outcome::Agrees);
+        assert_eq!(clock.remaining(30.0), Some(380.0));
+        // Without identifiers the length tells, and else only the same name.
+        let long = Recording {
+            duration: Some(420.0),
+            ..song("Song")
+        };
+        let short = Recording {
+            duration: Some(180.0),
+            ..song("Song")
+        };
+        assert!(!long.same(&short) && long.same(&song("song")));
+        assert!(!song("Song").same(&song("Song (Dub Mix)")));
     }
 
     #[test]

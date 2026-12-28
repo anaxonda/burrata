@@ -123,18 +123,15 @@ pub fn spawn(
             opening = false;
             let since = *audible_since.get_or_insert_with(Instant::now);
 
-            let should_recognize = store
-                .get_json_preference("radioRecognitionEnabled.v1")
-                .ok()
-                .flatten()
-                .and_then(|v| v.as_bool().map(|enabled| enabled.to_owned()))
-                .unwrap_or(true);
+            let should_recognize = recognition_allowed(&store);
             let settings = store.playback_settings().unwrap_or_default();
             burrata_providers::recognition_pause::set_pause_minutes(
                 settings.recognition_pause_minutes,
             );
             let follow_song = settings.radio_lyrics_timing && should_recognize;
             checks.interval = f64::from(settings.radio_check_seconds);
+            checks.paused_until = burrata_providers::recognition_pause::automatic_pause()
+                .map_or(0.0, |left| seconds(Instant::now() + left) + 0.1);
             checks.lyrics = follow_song && tap.radio_lyrics.wanted();
             show_clock(&events, generation, &clock, &mut clock_shown, follow_song);
 
@@ -201,9 +198,10 @@ pub fn spawn(
             let mut identifiers = None;
             if due && ready && should_recognize {
                 let station_reported = metadata.clone();
-                let windows = checks.windows();
+                let window = checks.window();
                 checks.tried(seconds(Instant::now()));
-                let recognition = listen(&station, generation, &tap, cancel.clone(), windows);
+                let recognition =
+                    listen(&station, generation, &tap, &store, cancel.clone(), window);
                 let recognized = tokio::select! {
                     biased;
                     changed = cancel.changed() => {
@@ -225,7 +223,7 @@ pub fn spawn(
                 let category = match &recognized {
                     Listened::Match { .. } => "audio_match",
                     Listened::NoMatch => "no_match",
-                    Listened::Refused(_) => "refused",
+                    Listened::Refused => "refused",
                     Listened::Failed => "unavailable",
                 };
                 eprintln!(
@@ -244,6 +242,7 @@ pub fn spawn(
                             artist: found.metadata.artist.clone(),
                             title: found.metadata.title.clone(),
                             duration: None,
+                            identifiers: found.metadata.identifiers.clone(),
                         };
                         let anchor = timing
                             .and_then(|timing| timing.start_position_seconds)
@@ -276,16 +275,18 @@ pub fn spawn(
                             Some(found.metadata),
                         );
                         metadata = identified.or(station_reported);
+                        hold_name(&checks, &station, generation, seconds(now));
                         changed_display = true;
                         show_clock(&events, generation, &clock, &mut clock_shown, follow_song);
                     }
-                    Listened::NoMatch => checks.no_match(seconds(now)),
-                    Listened::Refused(wait) => {
-                        checks.no_answer(seconds(now), wait.as_secs_f64() + 1.0)
+                    Listened::NoMatch => {
+                        checks.no_match(seconds(now));
+                        hold_name(&checks, &station, generation, seconds(now));
                     }
+                    // The pause is the service's; it is read before every look.
+                    Listened::Refused => {}
                     Listened::Failed => checks.no_answer(seconds(now), RETRY_AFTER_FAILURE),
                 }
-                hold_name(&checks, &station, generation, seconds(now));
             }
 
             if changed_display {
@@ -500,8 +501,17 @@ enum Listened {
         captured_at: Instant,
     },
     NoMatch,
-    Refused(Duration),
+    Refused,
     Failed,
+}
+
+fn recognition_allowed(store: &Store) -> bool {
+    store
+        .get_json_preference("radioRecognitionEnabled.v1")
+        .ok()
+        .flatten()
+        .and_then(|value| value.as_bool())
+        .unwrap_or(true)
 }
 
 /// Recognize the last seconds that were heard.
@@ -509,8 +519,9 @@ async fn listen(
     station: &RadioStation,
     generation: u64,
     tap: &Arc<PcmTap>,
+    store: &Arc<Store>,
     cancel: watch::Receiver<bool>,
-    windows: &'static [f64],
+    window: f64,
 ) -> Listened {
     let path =
         std::env::temp_dir().join(format!("burrata-played-radio-{}.wav", uuid::Uuid::new_v4()));
@@ -549,13 +560,10 @@ async fn listen(
             .map_err(|error| format!("PCM capture worker stopped: {error}"))?
         }
     };
-    let result = match windows {
-        [seconds] => {
-            radio::recognize_played_samples_once(station, *seconds, cancel.clone(), capture).await
-        }
-        _ => radio::recognize_played_samples_progressively(station, cancel.clone(), capture).await,
-    };
-    match result {
+    let wanted = || recognition_allowed(store);
+    match radio::recognize_played_samples_once(station, window, cancel.clone(), &wanted, capture)
+        .await
+    {
         Ok((Some(found), _)) => {
             let captured = *captured.lock().unwrap_or_else(|e| e.into_inner());
             Listened::Match {
@@ -567,10 +575,10 @@ async fn listen(
         Ok((None, None)) => Listened::NoMatch,
         // Another recognition of this station is running or has just ended.
         Ok((None, Some(_))) => Listened::Failed,
-        Err(_) => match burrata_providers::recognition_pause::automatic_pause() {
-            Some(wait) => Listened::Refused(wait),
-            None => Listened::Failed,
-        },
+        Err(_) if burrata_providers::recognition_pause::automatic_pause().is_some() => {
+            Listened::Refused
+        }
+        Err(_) => Listened::Failed,
     }
 }
 
@@ -884,6 +892,7 @@ mod tests {
             artist: "Artist".into(),
             title: ["First", "Second", "Third"][index].into(),
             duration: None,
+            identifiers: None,
         };
         let (mut checks, mut clock) = (Checks::default(), SongClock::default());
         (checks.interval, checks.lyrics) = (8.0, true);

@@ -35,7 +35,7 @@ pub fn set_pause_minutes(minutes: u8) {
     PAUSE_MINUTES.store(minutes, Ordering::Relaxed);
 }
 
-fn chosen_pause() -> Duration {
+pub fn chosen_pause() -> Duration {
     Duration::from_secs(60 * u64::from(PAUSE_MINUTES.load(Ordering::Relaxed)))
 }
 
@@ -73,10 +73,8 @@ impl Service {
 
     fn note_at(&self, answer: Answer, now: Instant) -> Result<(), String> {
         match answer {
-            Answer::Done => {
-                *self.refused() = None;
-                Ok(())
-            }
+            // The pause belongs to the automatic checks: an answer to a person does not end it.
+            Answer::Done => Ok(()),
             Answer::RateLimited(retry_after) => {
                 // Whether the service names a time has never been observed; log it once.
                 static LOGGED: std::sync::Once = std::sync::Once::new();
@@ -165,9 +163,10 @@ mod tests {
         assert_eq!(service.pause_left(now + five, S * 900), Some(S * 600));
         assert_eq!(service.admit(true), Err(BUSY.into()));
         assert!(service.admit(false).is_ok());
-        // That try was answered: the service is there again.
-        service.note_at(Answer::Done, now).unwrap();
-        assert!(service.admit(true).is_ok());
+        // That try was answered, with or without a song: the pause stays what it was.
+        service.note_at(Answer::Done, now + S).unwrap();
+        assert_eq!(service.pause_left(now + S, five), Some(S * 299));
+        assert_eq!(service.admit(true), Err(BUSY.into()));
         // The service's own wait wins when it is longer, up to half an hour.
         for (asked, pause) in [(90, 300), (600, 600), (86_400, 1800)] {
             let _ = service.note_at(Answer::RateLimited(Some(S * asked)), now);

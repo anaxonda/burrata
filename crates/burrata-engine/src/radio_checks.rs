@@ -3,10 +3,12 @@
 
 /// Never two automatic recognitions closer than this.
 const SPACING: f64 = 8.0;
-/// Today's cadence; at this choice an unknown song gets the three growing samples.
+/// The slowest choice, and the cadence for music nobody can name.
 const USUAL: f64 = 30.0;
 /// This many tries without a match (talk, news, unknown music) slow the checks down.
 const TRIES: u32 = 5;
+/// The first misses are tried again this soon: the sample may have spanned a change.
+const RETRY: f64 = 10.0;
 /// A place in the song that does not fit is asked about again this soon, twice at most.
 const CONFIRM_AFTER: f64 = 9.0;
 /// Listen this long after the expected end: the sample is then all new song.
@@ -31,7 +33,10 @@ pub struct Checks {
     /// The station counts its song down, which is evidence enough.
     pub counted: bool,
     last_try: Option<f64>,
-    /// Not before: a refusal or a failure.
+    /// Until when automatic checks are paused for the whole process; the service's pause decides,
+    /// this is only its present answer.
+    pub paused_until: f64,
+    /// Not before: a technical failure.
     not_before: f64,
     misses: u32,
     song: Option<Known>,
@@ -50,6 +55,7 @@ impl Default for Checks {
             tagged: false,
             counted: false,
             last_try: None,
+            paused_until: 0.0,
             not_before: 0.0,
             misses: 0,
             song: None,
@@ -112,8 +118,8 @@ impl Checks {
     /// A normal answer without a song.
     pub fn no_match(&mut self, now: f64) {
         self.misses += 1;
-        // One miss inside a song may be somebody talking over it.
-        if self.misses > 1
+        // Two misses inside a song may be somebody talking over it.
+        if self.misses > 2
             || self
                 .song
                 .is_some_and(|k| k.end.is_none_or(|end| now >= end))
@@ -122,16 +128,20 @@ impl Checks {
         }
     }
 
-    /// The service refused or did not work: that says nothing about the song.
+    /// The service did not work: that says nothing about the song.
     pub fn no_answer(&mut self, now: f64, wait: f64) {
         self.not_before = now + wait;
     }
 
     /// When to listen next.
     pub fn due(&self) -> Option<f64> {
+        Some(self.planned()?.max(self.not_before).max(self.paused_until))
+    }
+
+    /// When the song asks for it, whether or not a request may go out then.
+    fn planned(&self) -> Option<f64> {
         let Some(tried) = self.last_try else {
-            let wanted = !self.counted || self.lyrics;
-            return wanted.then_some(self.not_before);
+            return (!self.counted || self.lyrics).then_some(0.0);
         };
         let detection = (!self.counted).then(|| self.detection(tried));
         let lyrics =
@@ -140,19 +150,25 @@ impl Checks {
             (Some(a), Some(b)) => a.min(b),
             (a, b) => a.or(b)?,
         };
-        Some(due.max(tried + SPACING).max(self.not_before))
+        Some(due.max(tried + SPACING))
+    }
+
+    /// The wait after a miss. A longer choice never asks more often than a shorter one.
+    fn again(&self) -> f64 {
+        match self.misses {
+            0 => self.interval,
+            1..=2 => self.interval.min(RETRY),
+            TRIES.. => USUAL,
+            _ => self.interval,
+        }
     }
 
     fn detection(&self, tried: f64) -> f64 {
         let regular = match self.song {
             // The tag names the song; the audio only has to confirm it now and then.
-            None if self.tagged => match self.misses {
-                1..=2 if self.fast() => tried + self.interval,
-                _ => tried + 90.0,
-            },
-            None if self.misses >= TRIES => tried + USUAL,
-            None => tried + self.interval,
-            Some(_) if self.misses > 0 => tried + self.interval,
+            None if self.tagged && !(1..=2).contains(&self.misses) => tried + 90.0,
+            None => tried + self.again(),
+            Some(_) if self.misses > 0 => tried + self.again(),
             Some(Known { at, matches, end }) => match end {
                 // One light confirmation in between, then right after the end. A station that names
                 // its songs confirms them itself.
@@ -197,21 +213,25 @@ impl Checks {
         }
     }
 
-    /// Seconds of sound for this check; several are tried one after the other.
-    pub fn windows(&self) -> &'static [f64] {
-        if !self.fast() && self.song.is_none() && !self.lyrics {
-            &burrata_core::playback_policy::RECOGNITION_CAPTURE_WINDOWS
-        } else if self.misses % 2 == 1 {
-            &[6.0]
-        } else {
-            &[3.0]
+    /// Seconds of sound for this check. A miss makes the next sample longer.
+    pub fn window(&self) -> f64 {
+        let [short, middle, long] = burrata_core::playback_policy::RECOGNITION_CAPTURE_WINDOWS;
+        match self.misses {
+            0 => short,
+            1 => middle,
+            n if self.fast() && n % 2 == 0 => short,
+            n if self.fast() || n % 2 == 1 => middle,
+            _ => long,
         }
     }
 
-    /// Until when the name of the audible song may stay on screen without another match.
+    /// Until when the name of the audible song may stay on screen without another match. A pause of
+    /// the requests does not make a song longer.
     pub fn name_holds_until(&self) -> Option<f64> {
-        self.song?;
-        self.due().map(|due| due + 15.0)
+        let song = self.song?;
+        let next = self.planned()?;
+        let ends = song.end.filter(|_| self.misses == 0);
+        Some(ends.map_or(next, |end| next.max(end + AFTER_END)) + 15.0)
     }
 }
 
@@ -296,16 +316,8 @@ mod tests {
                 }
                 if checks.due().is_some_and(|due| now >= due) {
                     checks.tried(now);
-                    let mut answer = None;
-                    for (n, window) in checks.windows().iter().enumerate() {
-                        now += if n > 0 { 10.0 } else { 0.0 };
-                        hour.requests.push(now);
-                        answer = self.hear(now, *window);
-                        if answer.is_some() {
-                            break;
-                        }
-                    }
-                    checks.tried(now);
+                    hour.requests.push(now);
+                    let answer = self.hear(now, checks.window());
                     match answer {
                         Some((song, ends_in)) => {
                             checks.matched(
@@ -411,6 +423,60 @@ mod tests {
     }
 
     #[test]
+    fn a_longer_choice_never_asks_more_often_than_a_shorter_one() {
+        let hours = |known: bool, lengths_known: bool, tagged: bool, lyrics: bool| {
+            let endless = Station {
+                items: vec![(10_000.0, known)],
+                lengths_known,
+                ..Station::songs(tagged)
+            };
+            [8.0, 15.0, 30.0].map(|interval| endless.hour(interval, lyrics).requests.len())
+        };
+        // Nobody can name it: three, four or five early tries, then every 30 s; with titles 90 s.
+        assert_eq!(hours(false, false, false, false), [123, 123, 122]);
+        assert_eq!(hours(false, false, true, false), [42, 42, 42]);
+        // One long song of unknown length: every 30, 30 and 60 s; with titles 90 s.
+        assert_eq!(hours(true, false, false, false), [120, 120, 60]);
+        assert_eq!(hours(true, false, true, false), [40, 40, 40]);
+        // Timed lyrics: after 27 and 54 s, then every 40 s.
+        assert_eq!(hours(true, true, true, true), [91, 91, 91]);
+        // At no moment of an unknown hour is a longer choice ahead.
+        let unknown = Station {
+            items: vec![(10_000.0, false)],
+            ..Station::songs(false)
+        };
+        let [a, b, c] = [8.0, 15.0, 30.0].map(|interval| unknown.hour(interval, false).requests);
+        assert!(a.iter().zip(&b).all(|(a, b)| a <= b) && b.iter().zip(&c).all(|(b, c)| b <= c));
+        // Ordinary programmes too.
+        for tagged in [false, true] {
+            let [a, b, c] = [8.0, 15.0, 30.0]
+                .map(|interval| Station::songs(tagged).hour(interval, false).requests.len());
+            assert!(a >= b && b >= c, "{a} {b} {c}");
+        }
+    }
+
+    #[test]
+    fn an_expired_song_loses_its_name_while_the_requests_stay_paused() {
+        for ends_in in [Some(200.0), None] {
+            let mut checks = Checks {
+                interval: 8.0,
+                ..Checks::default()
+            };
+            checks.tried(3.0);
+            checks.matched(3.0, false, ends_in);
+            let held = checks.name_holds_until().unwrap();
+            assert_eq!(held, ends_in.map_or(48.0, |_| 222.0));
+            // Refused for half an hour: the next request waits, the name does not.
+            checks.paused_until = 1803.0;
+            assert_eq!(checks.due(), Some(1803.0));
+            assert_eq!(checks.name_holds_until(), Some(held));
+            // The pause of the process ended earlier (another choice in Settings).
+            checks.paused_until = 0.0;
+            assert!(checks.due().unwrap() < 200.0);
+        }
+    }
+
+    #[test]
     fn the_next_check_is_due_right_after_the_expected_end_with_one_in_between() {
         let mut checks = Checks {
             interval: 8.0,
@@ -442,12 +508,12 @@ mod tests {
             assert_eq!(checks.due(), Some(now + expected));
             now += expected;
         }
-        assert_eq!(checks.windows(), [3.0]);
+        assert_eq!(checks.window(), 3.0);
         checks.station_title_changed(now + 1.0);
         assert_eq!(checks.due(), Some(now + 5.0));
         checks.tried(now + 5.0);
         checks.no_match(now + 5.0);
-        assert_eq!(checks.windows(), [6.0]);
+        assert_eq!(checks.window(), 6.0);
         assert_eq!(checks.due(), Some(now + 13.0));
     }
 
@@ -460,9 +526,10 @@ mod tests {
         checks.tried(0.0);
         checks.matched(0.0, false, Some(40.0));
         checks.tried(44.0);
-        checks.no_answer(44.0, 300.0);
+        checks.paused_until = 344.0;
         assert_eq!(checks.due(), Some(344.0));
-        assert_eq!(checks.windows(), [3.0]);
+        assert_eq!(checks.window(), 3.0);
+        checks.paused_until = 0.0;
         checks.no_answer(44.0, 30.0);
         assert_eq!(checks.due(), Some(74.0));
     }
@@ -486,7 +553,7 @@ mod tests {
             assert_eq!(checks.due(), Some(now + wait), "{now}");
         }
         checks.place(false);
-        checks.no_answer(now, 300.0);
+        checks.paused_until = now + 300.0;
         assert_eq!(checks.due(), Some(now + 300.0));
     }
 
