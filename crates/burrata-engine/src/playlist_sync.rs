@@ -120,6 +120,9 @@ struct SyncState {
     mirror_snapshot_refs: HashMap<String, Vec<SnapshotReference>>,
     #[serde(default)]
     protected_copies: HashMap<String, String>,
+    /// What each personal copy held when a file edit of its original was last put into it.
+    #[serde(default, skip_serializing_if = "HashMap::is_empty")]
+    personal_baselines: HashMap<String, String>,
     /// Full-backup source/mirror history is deliberately inert after restore.
     /// It contains only portable snapshots and basename relink hints; keeping it
     /// here prevents ordinary runtime state writes from discarding it.
@@ -6139,6 +6142,104 @@ struct MirrorEditOutcome {
     accepted: Option<String>,
 }
 
+/// The sections of a playlist and what is written on each of its entries, by entry position, and whether there are
+/// entry notes.
+fn playlist_annotations(store: &Store, collection_id: &str) -> Result<(String, bool)> {
+    let hierarchy = crate::playlist_hierarchy::load(store)?;
+    let placement = hierarchy
+        .playlists
+        .iter()
+        .find(|playlist| playlist.collection_id == collection_id);
+    let mut sections = placement.map_or_else(Vec::new, |placement| placement.sections.clone());
+    sections.sort_by_key(|section| section.position);
+    let notes = store
+        .list_playlist_entry_notes(collection_id)?
+        .into_iter()
+        .map(|note| (note.target_key, note.body))
+        .collect::<HashMap<_, _>>();
+    let mut entries = Vec::new();
+    for (index, row) in store
+        .list_playlist_occurrences(collection_id)?
+        .into_iter()
+        .enumerate()
+    {
+        let metadata = placement.and_then(|placement| {
+            placement
+                .occurrences
+                .iter()
+                .find(|occurrence| occurrence.id == row.occurrence_id)
+        });
+        let section = metadata
+            .and_then(|metadata| metadata.section_id.as_ref())
+            .and_then(|id| sections.iter().position(|section| &section.id == id));
+        let note = metadata.and_then(|metadata| metadata.note.as_ref());
+        let cue_points = metadata.map_or(&[][..], |metadata| metadata.cue_points.as_slice());
+        let range = metadata.and_then(|metadata| metadata.playback_range.as_ref());
+        let entry_note = notes.get(&format!("{collection_id}/{}", row.occurrence_id));
+        if section.is_some()
+            || note.is_some()
+            || !cue_points.is_empty()
+            || range.is_some()
+            || entry_note.is_some()
+        {
+            entries.push((index, section, note, cue_points, range, entry_note));
+        }
+    }
+    let names = sections
+        .iter()
+        .map(|section| section.name.as_str())
+        .collect::<Vec<_>>();
+    let text = serde_json::to_string(&(names, entries)).map_err(|error| error.to_string())?;
+    Ok((text, !notes.is_empty()))
+}
+
+fn playlist_song_ids(store: &Store, collection_id: &str) -> Result<Vec<String>> {
+    Ok(store
+        .list_tracks("collection", Some(collection_id))?
+        .into_iter()
+        .map(|track| track.id)
+        .collect())
+}
+
+fn personal_copy_fingerprint(store: &Store, collection_id: &str, name: &str) -> Result<String> {
+    let songs = playlist_song_ids(store, collection_id)?;
+    let (annotations, _) = playlist_annotations(store, collection_id)?;
+    let value =
+        serde_json::to_vec(&(name, songs, annotations)).map_err(|error| error.to_string())?;
+    Ok(digest(&value))
+}
+
+/// Whether a file edit of `original` may replace what is in its personal copy: the copy still holds what such an edit
+/// last put there, or is still a plain copy of the original. Anything else was changed in Burrata.
+fn personal_copy_is_untouched(
+    store: &Store,
+    state: &SyncState,
+    original: &crate::models::Collection,
+    original_tracks: &[Track],
+    copy_id: &str,
+) -> Result<bool> {
+    let Some(copy) = store
+        .list_collections()?
+        .into_iter()
+        .find(|item| item.id == copy_id)
+    else {
+        return Ok(false);
+    };
+    if state.personal_baselines.get(copy_id)
+        == Some(&personal_copy_fingerprint(store, copy_id, &copy.name)?)
+    {
+        return Ok(true);
+    }
+    let (annotations, has_entry_notes) = playlist_annotations(store, copy_id)?;
+    Ok(!has_entry_notes
+        && (copy.name == original.name
+            || copy.name == format!("{} (Personal copy)", original.name))
+        && playlist_song_ids(store, copy_id)?
+            .iter()
+            .eq(original_tracks.iter().map(|track| &track.id))
+        && annotations == playlist_annotations(store, &original.id)?.0)
+}
+
 fn apply_mirror_edit(
     store: &Store,
     state: &mut SyncState,
@@ -6294,24 +6395,18 @@ fn apply_mirror_edit_with_options(
     let baseline = state.mirror_hashes.get(collection_id);
     let app_changed = baseline.is_some_and(|hash| digest(generated.as_bytes()) != *hash);
     let mirror_changed = baseline.is_some_and(|hash| digest(contents.as_bytes()) != *hash);
-    if app_changed && mirror_changed {
-        if source_changed {
-            let personal_id = ensure_editable_collection(store, collection_id)?;
-            replace_mirror_entries(store, &personal_id, &tracks, portable_sections.as_ref())?;
-            state
-                .mirror_hashes
-                .insert(collection_id.to_owned(), digest(contents.as_bytes()));
-            warnings.push(format!(
-                "{}: source and mirror both changed; preserved the mirror edit in a personal copy",
-                path.display()
-            ));
-            return Ok(MirrorEditOutcome {
-                personal_collection_id: Some(personal_id),
-                original_collection_changed: false,
-                accepted,
-                ..Default::default()
-            });
+    // The personal copy as it is now: it is only replaced while it stays like this.
+    let copy = match existing_editable_collection(store, collection_id)? {
+        Some(id) => {
+            let read = store.playlist_contents(&id)?;
+            let untouched =
+                personal_copy_is_untouched(store, state, &collection, current_tracks, &id)?;
+            Some((read, untouched))
         }
+        None => None,
+    };
+    let copy_changed = copy.as_ref().is_some_and(|(_, untouched)| !untouched);
+    if copy_changed || (app_changed && mirror_changed && !source_changed) {
         let conflict_name = format!(
             "{} (conflict {})",
             collection.name,
@@ -6332,17 +6427,40 @@ fn apply_mirror_edit_with_options(
         return Ok(MirrorEditOutcome::default());
     }
     let target_id = ensure_editable_collection(store, collection_id)?;
-    if target_id == collection_id
-        && !replace_mirror_entries_if_unchanged(
-            store,
-            collection_id,
-            &tracks,
-            portable_sections.as_ref(),
-            entries_read,
-        )?
-    {
+    let read = match copy {
+        Some((read, _)) => read,
+        None if target_id != collection_id => {
+            remember_personal_copy(store, state, collection_id, &target_id)?;
+            store.playlist_contents(&target_id)?
+        }
+        None => entries_read.to_vec(),
+    };
+    if !replace_mirror_entries_if_unchanged(
+        store,
+        &target_id,
+        &tracks,
+        portable_sections.as_ref(),
+        &read,
+    )? {
         return Ok(MirrorEditOutcome {
             playlist_changed_meanwhile: true,
+            ..Default::default()
+        });
+    }
+    if app_changed && mirror_changed {
+        remember_personal_copy(store, state, collection_id, &target_id)?;
+        remember_personal_baseline(store, state, &target_id)?;
+        state
+            .mirror_hashes
+            .insert(collection_id.to_owned(), digest(contents.as_bytes()));
+        warnings.push(format!(
+            "{}: source and mirror both changed; preserved the mirror edit in a personal copy",
+            path.display()
+        ));
+        return Ok(MirrorEditOutcome {
+            personal_collection_id: Some(target_id),
+            original_collection_changed: false,
+            accepted,
             ..Default::default()
         });
     }
@@ -6352,20 +6470,8 @@ fn apply_mirror_edit_with_options(
         }
     }
     if target_id != collection_id {
-        if let Some(source) = state
-            .sources
-            .values_mut()
-            .find(|source| source.collection_id.as_deref() == Some(collection_id))
-        {
-            source.personal_collection_id = Some(target_id.clone());
-        } else if store.is_browser_source_collection(collection_id)? {
-            state
-                .protected_copies
-                .insert(collection_id.to_owned(), target_id.clone());
-        }
-    }
-    if target_id != collection_id {
-        replace_mirror_entries(store, &target_id, &tracks, portable_sections.as_ref())?;
+        remember_personal_copy(store, state, collection_id, &target_id)?;
+        remember_personal_baseline(store, state, &target_id)?;
         let known = accepted.iter().cloned().collect::<Vec<_>>();
         if let Some(reason) = foreign_file(path, &known, &generated) {
             keep_file(state, warnings, collection_id, path, &reason);
@@ -6389,6 +6495,40 @@ fn apply_mirror_edit_with_options(
             ..Default::default()
         })
     }
+}
+
+fn remember_personal_copy(
+    store: &Store,
+    state: &mut SyncState,
+    collection_id: &str,
+    personal_id: &str,
+) -> Result<()> {
+    if let Some(source) = state
+        .sources
+        .values_mut()
+        .find(|source| source.collection_id.as_deref() == Some(collection_id))
+    {
+        source.personal_collection_id = Some(personal_id.to_owned());
+    } else if store.is_browser_source_collection(collection_id)? {
+        state
+            .protected_copies
+            .insert(collection_id.to_owned(), personal_id.to_owned());
+    }
+    Ok(())
+}
+
+fn remember_personal_baseline(store: &Store, state: &mut SyncState, copy_id: &str) -> Result<()> {
+    let name = store
+        .list_collections()?
+        .into_iter()
+        .find(|item| item.id == copy_id)
+        .ok_or("Collection not found")?
+        .name;
+    let fingerprint = personal_copy_fingerprint(store, copy_id, &name)?;
+    state
+        .personal_baselines
+        .insert(copy_id.to_owned(), fingerprint);
+    Ok(())
 }
 
 fn validate_mirror_section_tokens(input: &crate::portable_playlist::PlaylistInput) -> Result<()> {
