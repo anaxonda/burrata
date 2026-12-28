@@ -123,7 +123,7 @@ fn native_artist(requested: &str, search: &Value) -> Option<String> {
         let swapped = sort_name
             .split_once(',')
             .map(|(family, given)| format!("{given} {family}"));
-        hit["name"]
+        let owns = hit["name"]
             .as_str()
             .into_iter()
             .chain([sort_name])
@@ -136,7 +136,8 @@ fn native_artist(requested: &str, search: &Value) -> Option<String> {
                     .filter(|alias| alias["type"].as_str() != Some("Search hint"))
                     .filter_map(|alias| alias["name"].as_str()),
             )
-            .any(|name| compact(name) == requested)
+            .any(|name| compact(name) == requested);
+        owns
     });
     let owner = owners.next()?;
     if owners.next().is_some() {
