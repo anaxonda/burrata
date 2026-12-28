@@ -3272,3 +3272,49 @@ async fn a_download_never_uses_the_album_match_playback_kept() {
     // What the download found is good for playback too.
     assert_eq!(plan(false).await, "https://media.example/own");
 }
+
+/// "Not the right song" counts for a plan playback kept, and a better source found during a play
+/// waits for the next one.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_kept_album_match_ends_with_a_refusal_and_changes_only_between_plays() {
+    use burrata_providers::{album_fallback, verified_source};
+    let guest = Guest::new().await;
+    let service = &guest.daemon.service;
+    let store = &service.ctx.store;
+    let mut track = store.get_track(SONG).unwrap().unwrap();
+    track.artist = "The Fixtures".into();
+    track.album = Some("Umbrella Weather".into());
+    store.save_track(&track).unwrap();
+    let track = store.get_track(SONG).unwrap().unwrap();
+    let video = album_fallback::remember_for_test(store, &track, "abcdefg0000");
+    let mut album = online("https://media.example/album", Container::WebmOpus);
+    album.candidate = Some(Arc::new(video));
+    let key = format!("false:{SONG}");
+    let keep = || async {
+        let stamp = source_stamp(service, SONG, false).await;
+        assert!(stamp.is_some());
+        service.stream.remember_plan(&key, &track, &album, stamp);
+    };
+    let kept = || async { kept_plan(service, &key, SONG, None, false).await.is_some() };
+
+    keep().await;
+    assert!(kept().await);
+    let better = burrata_core::models::Candidate {
+        id: "youtube:hijklmn0000".into(),
+        provider: "youtube".into(),
+        url: "https://www.youtube.com/watch?v=hijklmn0000".into(),
+        ..Default::default()
+    };
+    verified_source::save(store, &track, &better, false);
+    assert!(kept().await, "the play that is running keeps its source");
+    forget_outdated(service, &key, SONG, false).await;
+    assert!(!kept().await, "the next one gets the better source");
+
+    keep().await;
+    // Kept without a stamp too, as after a first lookup.
+    service.stream.remember_plan(&key, &track, &album, None);
+    assert!(kept().await);
+    album_fallback::decide(store, &track, "test-list", "refuse").unwrap();
+    assert!(!kept().await);
+    guest.daemon.shutdown().await;
+}

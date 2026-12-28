@@ -3219,6 +3219,45 @@ async fn library_copy_of(
     .await
 }
 
+/// The remembered source of a song, unless the listener or the ordinary rules have one by now.
+fn album_source_first(store: &Store, track: &Track) -> Option<Candidate> {
+    (user_chosen_candidate(store, track).is_none()
+        && crate::verified_source::replay_candidate(store, track).is_none())
+    .then(|| crate::album_fallback::remembered(store, track))
+    .flatten()
+}
+
+/// The ordinary search for a song that plays from its album, for the next play. A source it
+/// verifies is saved like any other; everything else is dropped.
+fn search_again(
+    store: Arc<Store>,
+    acquisition: AcquisitionManager,
+    track: Track,
+) -> futures_util::future::BoxFuture<'static, ()> {
+    Box::pin(async move {
+        let (_keep, cancel) = watch::channel(false);
+        let trace = SourceTrace::new(Some("preparation:album-recheck".into()), None, None);
+        let found = Box::pin(resolve_inner(
+            &store,
+            &acquisition,
+            &track,
+            None,
+            cancel,
+            &trace,
+            &[],
+            PlaybackDeadline::after(Duration::from_secs(45)),
+            2,
+            false,
+        ))
+        .await;
+        trace.event(
+            "album_fallback_recheck",
+            &track.provider,
+            json!({"ok":found.is_ok()}),
+        );
+    })
+}
+
 /// The ordinary rules, and for a song they refuse a playlist or video of its whole album.
 async fn resolve_with_album(
     store: &Store,
@@ -3264,11 +3303,8 @@ async fn resolve_with_album(
             .any(|known| known.provider == candidate.provider && known.id == candidate.id)
     };
     let mut tried = false;
-    if eligible
-        && user_chosen_candidate(store, track).is_none()
-        && crate::verified_source::replay_candidate(store, track).is_none()
-    {
-        if let Some(candidate) = album_fallback::remembered(store, track).filter(&untried) {
+    if eligible {
+        if let Some(candidate) = album_source_first(store, track).filter(&untried) {
             tried = true;
             let own = library_copy_of(
                 store,
@@ -3284,7 +3320,14 @@ async fn resolve_with_album(
                 return Ok(source);
             }
             match from_album(candidate).await {
-                Ok(source) => return Ok(source),
+                Ok(source) => {
+                    if let Some((shared, _)) = acquisition.album_lookup() {
+                        let search =
+                            search_again(shared.clone(), acquisition.clone(), track.clone());
+                        album_fallback::recheck(&shared, track, search);
+                    }
+                    return Ok(source);
+                }
                 Err(error) if *cancel.borrow() || error == "Cancelled" => return Err(error),
                 Err(_) => {}
             }
@@ -14605,6 +14648,7 @@ async fn recover_inner(
         )
         .await;
     }
+    let album_source = crate::album_fallback::marked(store, track, candidate);
     let pinned = !strict_recording_verification
         || crate::album_fallback::is_source_of(store, track, candidate)
         || source_resolution_is_pinned(track, false, &settings, true);
@@ -14688,6 +14732,9 @@ async fn recover_inner(
     );
     if proof.is_none() {
         return Err("The refreshed audio source identity does not match this recording".into());
+    }
+    if let Some(source) = &album_source {
+        crate::album_fallback::mark(Some(&mut candidate), source);
     }
     let audio = if direct_validated {
         audio

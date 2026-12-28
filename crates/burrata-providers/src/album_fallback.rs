@@ -24,7 +24,7 @@ use futures_util::future::BoxFuture;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::{
-    collections::HashSet,
+    collections::{HashMap, HashSet},
     sync::{Arc, Mutex, OnceLock},
     time::Duration,
 };
@@ -33,14 +33,25 @@ const DAY: u64 = 24 * 60 * 60;
 /// How long found sources are used, and how long a refused song skips the ordinary search.
 const FOUND_TTL: u64 = 30 * DAY;
 const NOTHING_TTL: u64 = 3 * DAY;
-/// The user's word stays.
-const DECIDED_TTL: u64 = 3650 * DAY;
+/// No second look for the same album this soon after a failed one, and for no album at all after
+/// YouTube answered neither search.
+const PAUSE_TTL: u64 = 10 * 60;
+const YOUTUBE_PAUSE_TTL: u64 = 2 * 60;
+const YOUTUBE: &str = "pause:youtube";
+/// The user's word is no cache: a preference survives clean-up and is part of a backup.
+const DECISIONS: &str = "albumSourceDecisions.v1";
+const MAX_DECIDED_ALBUMS: usize = 20_000;
+const MAX_REFUSED: usize = 50;
 /// One look at an album. The song that led here has given up waiting long before.
 const BUDGET: Duration = Duration::from_secs(90);
 /// Left for getting the audio once the album has been found.
 const EXTRACTION_RESERVE: Duration = Duration::from_secs(8);
 const MAX_PLAYLISTS: usize = 3;
 const MAX_ALBUM_VIDEOS: usize = 3;
+/// Also when filtering leaves less than a full page of videos.
+const MAX_PAGES: usize = 4;
+/// The daily search for a better source waits until the song has started.
+const RECHECK_DELAY: Duration = Duration::from_secs(20);
 /// A song asked for by another catalog may be this much longer or shorter than the album's.
 const SAME_SONG_SECONDS: f64 = 4.0;
 const METADATA: &str = "albumSongSource";
@@ -98,9 +109,16 @@ pub struct Album {
 }
 
 #[derive(Default, Serialize, Deserialize)]
+#[serde(default)]
 struct Decided {
     chosen: Option<String>,
     refused: Vec<String>,
+}
+
+/// The ordinary rules refused a song, last at `checked` (Unix seconds).
+#[derive(Serialize, Deserialize)]
+struct Refusal {
+    checked: i64,
 }
 
 fn album_key(track: &Track) -> Option<String> {
@@ -125,9 +143,36 @@ fn read<T: serde::de::DeserializeOwned>(store: &Store, key: &str) -> Option<T> {
 }
 
 fn decided(store: &Store, track: &Track) -> Decided {
+    let all = store.get_json_preference(DECISIONS).ok().flatten();
     album_key(track)
-        .and_then(|key| read(store, &format!("decided:{key}")))
+        .and_then(|key| serde_json::from_value(all?.get(&key)?.clone()).ok())
         .unwrap_or_default()
+}
+
+/// What of `value` may come from a backup: IDs of playlists and videos by album.
+pub fn clean_decisions(value: Value) -> Option<Value> {
+    let id = |id: &String| {
+        (1..=80).contains(&id.len())
+            && id
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+    };
+    let clean: serde_json::Map<String, Value> = value
+        .as_object()?
+        .iter()
+        .take(MAX_DECIDED_ALBUMS)
+        .filter(|(key, _)| {
+            key.starts_with("album:") && key.len() <= 2048 && !key.chars().any(char::is_control)
+        })
+        .filter_map(|(key, value)| {
+            let mut decided: Decided = serde_json::from_value(value.clone()).ok()?;
+            decided.chosen = decided.chosen.filter(id);
+            decided.refused.retain(id);
+            decided.refused.truncate(MAX_REFUSED);
+            Some((key.clone(), json!(decided)))
+        })
+        .collect();
+    Some(Value::Object(clean))
 }
 
 /// What is known about the album of a song; `None` when nobody has looked.
@@ -217,7 +262,9 @@ fn unsure(store: &Store, track: &Track) -> bool {
 /// `choose` a source for the songs of this album that have none, `refuse` it ("Not the right
 /// song"), or `clear` either.
 pub fn decide(store: &Store, track: &Track, id: &str, decision: &str) -> Result<(), String> {
+    static WRITING: Mutex<()> = Mutex::new(());
     let key = album_key(track).ok_or("This song has no album")?;
+    let _writing = WRITING.lock().unwrap_or_else(|e| e.into_inner());
     let mut decided = decided(store, track);
     let known = known_album(store, track)
         .is_some_and(|album| album.sources.iter().any(|source| source.id == id));
@@ -232,16 +279,25 @@ pub fn decide(store: &Store, track: &Track, id: &str, decision: &str) -> Result<
         "clear" => {}
         _ => return Err("decision must be choose, refuse or clear".into()),
     }
-    store.set_provider_cache(
-        CACHE,
-        &format!("decided:{key}"),
-        &json!(decided),
-        DECIDED_TTL,
-    )
+    let extra = decided.refused.len().saturating_sub(MAX_REFUSED);
+    decided.refused.drain(..extra);
+    let mut all = match store.get_json_preference(DECISIONS)? {
+        Some(Value::Object(all)) => all,
+        _ => Default::default(),
+    };
+    if decided.chosen.is_none() && decided.refused.is_empty() {
+        all.remove(&key);
+    } else {
+        if all.len() >= MAX_DECIDED_ALBUMS && !all.contains_key(&key) {
+            return Err("Too many albums have a source of their own".into());
+        }
+        all.insert(key, json!(decided));
+    }
+    store.set_json_preference(DECISIONS, &Value::Object(all))
 }
 
 fn candidate(source: &AlbumSource, song: &SongSource) -> Candidate {
-    Candidate {
+    let mut candidate = Candidate {
         id: format!("youtube:{}", song.video_id),
         provider: "youtube".into(),
         url: format!("https://www.youtube.com/watch?v={}", song.video_id),
@@ -255,7 +311,9 @@ fn candidate(source: &AlbumSource, song: &SongSource) -> Candidate {
             "videoId": song.video_id, "section": song.section,
         }})),
         ..Candidate::default()
-    }
+    };
+    crate::radio_song::mark_unverified(&mut candidate);
+    candidate
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -290,8 +348,40 @@ fn refused_key(track: &Track) -> String {
 /// The source of a song that the ordinary rules refused not long ago, so that they need not run
 /// again first.
 pub(crate) fn remembered(store: &Store, track: &Track) -> Option<Candidate> {
-    read::<bool>(store, &refused_key(track))?;
+    read::<Refusal>(store, &refused_key(track))?;
     chosen_source(store, track).map(|(source, song)| candidate(&source, &song))
+}
+
+fn note_checked(store: &Store, track: &Track) {
+    let refusal = Refusal {
+        checked: chrono::Utc::now().timestamp(),
+    };
+    let _ = store.set_provider_cache(CACHE, &refused_key(track), &json!(refusal), FOUND_TTL);
+}
+
+/// Whether the ordinary rules last refused this song more than a day ago. Says so once a day.
+fn take_daily_check(store: &Store, track: &Track) -> bool {
+    let due = read::<Refusal>(store, &refused_key(track))
+        .is_some_and(|last| chrono::Utc::now().timestamp() - last.checked >= DAY as i64);
+    if due {
+        note_checked(store, track);
+    }
+    due
+}
+
+/// A remembered source plays at once, but must not keep a better one away: once a day, after such
+/// a play has started, `search` runs beside it. What it verifies is saved as the song's source and
+/// plays from the next time on.
+pub(crate) fn recheck<F>(store: &Store, track: &Track, search: F)
+where
+    F: std::future::Future<Output = ()> + Send + 'static,
+{
+    if take_daily_check(store, track) {
+        burrata_core::rt::spawn(async move {
+            tokio::time::sleep(RECHECK_DELAY).await;
+            search.await;
+        });
+    }
 }
 
 /// The same, as text that changes with the source.
@@ -315,10 +405,14 @@ pub(crate) async fn find(
     track: &Track,
     remaining: Duration,
 ) -> Option<Candidate> {
-    let _ = store.set_provider_cache(CACHE, &refused_key(track), &json!(true), FOUND_TTL);
+    note_checked(store, track);
     if known_album(store, track).is_none() {
+        if paused(store, &found_key(store, track)?) {
+            return None;
+        }
         let (store, track) = (store.clone(), track.clone());
-        let look = burrata_core::rt::spawn(async move { look(&store, lookup, &track).await });
+        let look =
+            burrata_core::rt::spawn(async move { look(&store, lookup, &track, false).await });
         let patience = remaining.saturating_sub(EXTRACTION_RESERVE);
         tokio::time::timeout(patience, look)
             .await
@@ -365,6 +459,22 @@ pub(crate) fn mark(candidate: Option<&mut Candidate>, chosen: &Candidate) {
         *metadata = json!({});
     }
     metadata[METADATA] = source[METADATA].clone();
+    crate::radio_song::mark_unverified(candidate);
+}
+
+/// `candidate` with its mark, when it came from here: a refreshed address replaces what is known
+/// about a candidate but proves nothing new about it.
+pub(crate) fn marked(store: &Store, track: &Track, playing: &Candidate) -> Option<Candidate> {
+    if is_unverified(playing) {
+        return Some(playing.clone());
+    }
+    let (source, song) = chosen_source(store, track)?;
+    Some(candidate(&source, &song)).filter(|source| source.id == playing.id)
+}
+
+/// Whether `candidate` may still play for this song: not after the user refused its source.
+pub fn still_used(store: &Store, track: &Track, candidate: &Candidate) -> bool {
+    !is_unverified(candidate) || is_source_of(store, track, candidate)
 }
 
 /// Whether this is what the song plays from here, so that a refreshed address needs no proof that
@@ -410,20 +520,53 @@ pub fn section_range(
 // ---------------------------------------------------------------------------------------------
 // The look for an album
 
+fn paused(store: &Store, key: &str) -> bool {
+    [YOUTUBE.to_owned(), format!("pause:{key}")]
+        .iter()
+        .any(|key| read::<bool>(store, key).is_some())
+}
+
+/// One look per album at a time: the second song of an album waits for the answer of the first,
+/// songs of other albums do not.
+fn album_turn(key: &str) -> Arc<tokio::sync::Mutex<()>> {
+    type Turns = HashMap<String, Arc<tokio::sync::Mutex<()>>>;
+    static TURNS: OnceLock<Mutex<Turns>> = OnceLock::new();
+    let turns = TURNS.get_or_init(Default::default);
+    let mut turns = turns.lock().unwrap_or_else(|e| e.into_inner());
+    turns.retain(|_, turn| Arc::strong_count(turn) > 1);
+    turns.entry(key.to_owned()).or_default().clone()
+}
+
 /// Look for the album of a song, once, and keep the answer. An incomplete look that found nothing
-/// is no answer.
+/// is no answer; the next one waits a while, unless the user asked for it (`asked`).
 pub async fn look(
     store: &Store,
     lookup: Arc<dyn AlbumLookup>,
     track: &Track,
+    asked: bool,
 ) -> Result<Album, String> {
-    // One at a time: the second song of an album finds the answer of the first.
-    static ONE: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
-    let _one = ONE.lock().await;
+    let key = found_key(store, track).ok_or("This song has no album")?;
+    let turn = album_turn(&key);
+    let _turn = turn.lock().await;
     if let Some(album) = known_album(store, track) {
         return Ok(album);
     }
-    let key = found_key(store, track).ok_or("This song has no album")?;
+    if !asked && paused(store, &key) {
+        return Err("YouTube could not be searched for the album a moment ago".into());
+    }
+    let found = look_now(store, lookup, track, &key).await;
+    if found.is_err() {
+        let _ = store.set_provider_cache(CACHE, &format!("pause:{key}"), &json!(true), PAUSE_TTL);
+    }
+    found
+}
+
+async fn look_now(
+    store: &Store,
+    lookup: Arc<dyn AlbumLookup>,
+    track: &Track,
+    key: &str,
+) -> Result<Album, String> {
     let look = async {
         let Some(facts) = lookup.album_of(track.clone()).await? else {
             return Ok((Album::default(), true));
@@ -452,7 +595,17 @@ pub async fn look(
         if !(0..songs.len()).all(certain) {
             match video(store, &names, &songs).await {
                 Ok(found) => album.sources.extend(found),
-                Err(_) => complete = false,
+                Err(_) => {
+                    if !complete {
+                        let _ = store.set_provider_cache(
+                            CACHE,
+                            YOUTUBE,
+                            &json!(true),
+                            YOUTUBE_PAUSE_TTL,
+                        );
+                    }
+                    complete = false;
+                }
             }
         }
         Ok::<_, String>((album, complete))
@@ -468,7 +621,7 @@ pub async fn look(
     } else {
         FOUND_TTL
     };
-    store.set_provider_cache(CACHE, &key, &json!(album), keep)?;
+    store.set_provider_cache(CACHE, key, &json!(album), keep)?;
     Ok(album)
 }
 
@@ -573,24 +726,37 @@ async fn read_playlist(
     id: &str,
     settings: &crate::models::Settings,
 ) -> Result<(PlaylistText, Vec<Track>), String> {
+    read_pages(|cursor| async move {
+        crate::youtube_channel::browse_public_youtube_playlist(id, cursor.as_deref(), settings)
+            .await
+    })
+    .await
+}
+
+async fn read_pages<F, Fut>(mut page: F) -> Result<(PlaylistText, Vec<Track>), String>
+where
+    F: FnMut(Option<String>) -> Fut,
+    Fut: std::future::Future<
+        Output = Result<crate::remote_playlists::RemotePlaylistBrowsePage, String>,
+    >,
+{
     let mut text = PlaylistText::default();
     let mut videos = Vec::new();
     let mut cursor = None;
-    loop {
-        let page =
-            crate::youtube_channel::browse_public_youtube_playlist(id, cursor.as_deref(), settings)
-                .await?;
-        if cursor.is_none() {
-            text.title = page.title.unwrap_or_default();
-            text.owner = page.owner_name.unwrap_or_default();
+    for number in 0..MAX_PAGES {
+        let read = page(cursor.take()).await?;
+        if number == 0 {
+            text.title = read.title.unwrap_or_default();
+            text.owner = read.owner_name.unwrap_or_default();
         }
-        videos.extend(page.tracks);
-        cursor = page.next_cursor;
+        videos.extend(read.tracks);
+        cursor = read.next_cursor;
         if cursor.is_none() || videos.len() >= MAX_VIDEOS {
-            videos.truncate(MAX_VIDEOS);
-            return Ok((text, videos));
+            break;
         }
     }
+    videos.truncate(MAX_VIDEOS);
+    Ok((text, videos))
 }
 
 fn playlist_source(
@@ -670,7 +836,7 @@ async fn video(
     });
     for video in fitting.take(MAX_ALBUM_VIDEOS) {
         let url = format!("https://www.youtube.com/watch?v={}", video.video_id);
-        if let Ok(candidate) = crate::ui_gaps::inspect_source(store, &url).await {
+        if let Ok(candidate) = crate::source_inspection::inspect_source(store, &url).await {
             if let Some(source) = video_source(&video.video_id, &candidate, songs) {
                 return Ok(Some(source));
             }
@@ -714,6 +880,41 @@ fn video_source(id: &str, video: &Candidate, songs: &[AlbumSong]) -> Option<Albu
             })
             .collect(),
     })
+}
+
+/// Makes `video_id`, in the playlist `test-list`, the remembered source of `track`.
+#[cfg(any(test, feature = "test-support"))]
+pub fn remember_for_test(store: &Store, track: &Track, video_id: &str) -> Candidate {
+    let source = AlbumSource {
+        kind: "playlist".into(),
+        id: "test-list".into(),
+        title: "Whole album".into(),
+        owner: None,
+        songs: vec![SongSource {
+            song: 0,
+            sure: true,
+            video_id: video_id.into(),
+            video_title: "A video".into(),
+            video_owner: None,
+            video_seconds: track.duration_seconds,
+            section: None,
+        }],
+    };
+    let album = Album {
+        songs: vec![(
+            track.id.clone(),
+            track.title.clone(),
+            track.duration_seconds,
+        )],
+        sources: vec![source],
+        ..Album::default()
+    };
+    let key = found_key(store, track).unwrap();
+    store
+        .set_provider_cache(CACHE, &key, &json!(album), 600)
+        .unwrap();
+    note_checked(store, track);
+    remembered(store, track).unwrap()
 }
 
 #[cfg(test)]

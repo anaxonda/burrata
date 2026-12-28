@@ -264,3 +264,25 @@ fn another_version_is_left_out() {
     assert!(!names_other_version("Song (Album Version)", "Song", ""));
     assert!(names_other_version("Song (Her Version)", "Song", ""));
 }
+
+#[test]
+fn titles_win_over_position_among_equally_long_videos() {
+    let mut album = umbrella();
+    album.songs.truncate(5);
+    for song in &mut album.songs {
+        song.seconds = Some(180.0);
+    }
+    for order in [[4, 3, 2, 1, 0], [2, 0, 4, 1, 3]] {
+        let listed = rip(&album, true, |s| s);
+        let mut videos: Vec<ListedVideo> = order.iter().map(|i| listed[*i].clone()).collect();
+        videos.insert(0, video("The Fixtures - Intro", Some(12.0)));
+        for (song, video) in sure(&album, NAME, &videos, NORMAL) {
+            assert_eq!(order[video - 1], song, "{order:?}");
+        }
+        // Without titles, nothing.
+        for video in &mut videos {
+            video.title = "The Fixtures".into();
+        }
+        assert_eq!(sure(&album, NAME, &videos, NORMAL), []);
+    }
+}

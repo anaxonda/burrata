@@ -23,7 +23,7 @@ pub(super) fn call<'a>(
         let lookup = Arc::new(crate::album_fallback::Lookup::new(move || {
             Some(own.clone())
         }));
-        let album = album_fallback::look(&ctx.store, lookup, &track)
+        let album = album_fallback::look(&ctx.store, lookup, &track, true)
             .await
             .map_err(CommandError::failed)?;
         Ok(album_fallback::sources_of(&ctx.store, &track, &album))

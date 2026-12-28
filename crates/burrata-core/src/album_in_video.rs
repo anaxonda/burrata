@@ -103,38 +103,115 @@ fn total(songs: &[AlbumSong]) -> Option<f64> {
     (songs.len() >= 2 && sum > 0.0).then_some(sum)
 }
 
+/// The songs each mark names. "Love Song" does not name "Love" when both are on the album.
+fn named_by(marks: &[TimeMark], songs: &[AlbumSong]) -> Vec<Vec<usize>> {
+    marks
+        .iter()
+        .map(|mark| {
+            let held: Vec<usize> = (0..songs.len())
+                .filter(|&i| mentions(&mark.title, &songs[i].title))
+                .collect();
+            if held.is_empty() {
+                // Shortened or slightly misspelt.
+                return (0..songs.len())
+                    .filter(|&i| same_song(&mark.title, &songs[i].title))
+                    .collect();
+            }
+            held.iter()
+                .copied()
+                .filter(|&i| {
+                    !held.iter().any(|&other| {
+                        songs[other].title.len() > songs[i].title.len()
+                            && mentions(&songs[other].title, &songs[i].title)
+                    })
+                })
+                .collect()
+        })
+        .collect()
+}
+
+fn length_room(seconds: f64) -> f64 {
+    (seconds * 0.05).max(8.0)
+}
+
+/// How many clearly different lengths the songs have. Songs of one length say nothing about
+/// their order.
+fn different_lengths(songs: &[AlbumSong]) -> usize {
+    let mut lengths: Vec<f64> = songs.iter().filter_map(|song| song.seconds).collect();
+    lengths.sort_by(f64::total_cmp);
+    let mut count = 0;
+    let mut last = f64::NEG_INFINITY;
+    for seconds in lengths {
+        if seconds - last > length_room(seconds) {
+            count += 1;
+            last = seconds;
+        }
+    }
+    count
+}
+
+/// Marks that name every song, in whatever order they come.
+fn from_titles(
+    songs: &[AlbumSong],
+    video_seconds: f64,
+    marks: &[TimeMark],
+    named: &[Vec<usize>],
+) -> Option<Vec<(f64, f64)>> {
+    let end = |j: usize| marks.get(j + 1).map_or(video_seconds, |mark| mark.seconds);
+    let mut used = std::collections::BTreeSet::new();
+    songs
+        .iter()
+        .enumerate()
+        .map(|(i, song)| {
+            let need = song.seconds?;
+            // Two versions of one song tell themselves apart by length, or not at all.
+            let mut hits = (0..marks.len()).filter(|&j| {
+                let room = end(j) - marks[j].seconds;
+                named[j].contains(&i) && (room - need).abs() <= length_room(need)
+            });
+            let hit = hits.next().filter(|_| hits.next().is_none())?;
+            used.insert(hit).then(|| (marks[hit].seconds, end(hit)))
+        })
+        .collect()
+}
+
 /// Check marks against the track list: as many marks in a row as the album has songs, each long
-/// enough for its song. A mark may run on over the pause where a record is turned.
+/// enough for its song. A mark may run on over the pause where a record is turned, but none may
+/// name another song of the album than the one in its place.
 fn from_marks(
     songs: &[AlbumSong],
     video_seconds: f64,
     marks: &[TimeMark],
+    named: &[Vec<usize>],
 ) -> Option<Vec<(f64, f64)>> {
     if songs.len() < 2 || marks.len() < songs.len() || marks.len() > songs.len() + 6 {
         return None;
     }
     let end = |j: usize| marks.get(j + 1).map_or(video_seconds, |mark| mark.seconds);
+    let telling = songs.len() >= 5 && different_lengths(songs) >= (songs.len() / 2).max(3);
     let mut fitting = (0..=marks.len() - songs.len()).filter(|first| {
         let (mut lengths, mut titles) = (0, 0);
         for (i, song) in songs.iter().enumerate() {
             let room = end(first + i) - marks[first + i].seconds;
-            let named = same_song(&marks[first + i].title, &song.title);
-            titles += usize::from(named);
+            let names = &named[first + i];
+            if !names.is_empty() && !names.contains(&i) {
+                return false;
+            }
+            titles += usize::from(!names.is_empty());
             let Some(need) = song.seconds else {
                 continue;
             };
             let spare = room - need;
-            if spare < -(need * 0.05).max(8.0) {
+            if spare < -length_room(need) {
                 return false;
             }
-            if spare <= (need * 0.05).max(8.0) {
+            if spare <= length_room(need) {
                 lengths += 1;
-            } else if !named && i + 1 < songs.len() {
+            } else if names.is_empty() && i + 1 < songs.len() {
                 return false;
             }
         }
-        let most = |count: usize| count * 3 >= songs.len() * 2;
-        most(titles) || songs.len() >= 5 && lengths + 1 >= songs.len()
+        titles * 3 >= songs.len() * 2 || telling && lengths + 1 >= songs.len()
     });
     let first = fitting.next()?;
     if fitting.next().is_some() {
@@ -156,30 +233,6 @@ fn from_marks(
     )
 }
 
-/// Marks that name every song but in another order, as on another pressing.
-fn from_titles(
-    songs: &[AlbumSong],
-    video_seconds: f64,
-    marks: &[TimeMark],
-) -> Option<Vec<(f64, f64)>> {
-    let end = |j: usize| marks.get(j + 1).map_or(video_seconds, |mark| mark.seconds);
-    let mut used = std::collections::BTreeSet::new();
-    songs
-        .iter()
-        .map(|song| {
-            let need = song.seconds?;
-            // Two versions of one song tell themselves apart by length.
-            let hit = (0..marks.len())
-                .filter(|&j| same_song(&marks[j].title, &song.title))
-                .map(|j| (j, (end(j) - marks[j].seconds - need).abs()))
-                .min_by(|a, b| a.1.total_cmp(&b.1))
-                .filter(|(_, off)| *off <= (need * 0.05).max(8.0))?
-                .0;
-            used.insert(hit).then(|| (marks[hit].seconds, end(hit)))
-        })
-        .collect()
-}
-
 /// Start and end of every song, in album order.
 pub fn album_starts(
     songs: &[AlbumSong],
@@ -192,7 +245,9 @@ pub fn album_starts(
     }
     let listed = time_list(description);
     let from = |marks: &[TimeMark]| {
-        from_marks(songs, video_seconds, marks).or_else(|| from_titles(songs, video_seconds, marks))
+        let named = named_by(marks, songs);
+        from_titles(songs, video_seconds, marks, &named)
+            .or_else(|| from_marks(songs, video_seconds, marks, &named))
     };
     from(chapters).or_else(|| from(&listed))
 }

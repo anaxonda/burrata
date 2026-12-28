@@ -124,3 +124,87 @@ fn the_caption_has_to_name_artist_and_album() {
         &album
     ));
 }
+
+fn five_of_one_length() -> Vec<AlbumSong> {
+    songs(&[
+        ("Orchard", 180.0),
+        ("Low Tide", 180.0),
+        ("Nine Lamps", 180.0),
+        ("Glass Harbour", 180.0),
+        ("Long Field", 180.0),
+    ])
+}
+
+/// The songs of `five_of_one_length` as chapters in the order given, after `intro` seconds.
+fn in_order(order: [usize; 5], intro: f64) -> Vec<TimeMark> {
+    let songs = five_of_one_length();
+    let first = (intro > 0.0).then(|| TimeMark {
+        seconds: 0.0,
+        title: "Intro".into(),
+    });
+    let rest = order.iter().enumerate().map(|(at, song)| TimeMark {
+        seconds: intro + 180.0 * at as f64,
+        title: songs[*song].title.clone(),
+    });
+    first.into_iter().chain(rest).collect()
+}
+
+#[test]
+fn titles_win_over_position_when_all_songs_are_equally_long() {
+    for intro in [0.0, 12.0] {
+        for order in [[0, 1, 2, 3, 4], [4, 3, 2, 1, 0], [2, 0, 4, 1, 3]] {
+            let chapters = in_order(order, intro);
+            let found = album_starts(&five_of_one_length(), 900.0 + intro, &chapters, "").unwrap();
+            for (at, song) in order.iter().enumerate() {
+                let start = intro + 180.0 * at as f64;
+                assert_eq!(found[*song], (start, start + 180.0), "{order:?} {intro}");
+            }
+        }
+    }
+}
+
+#[test]
+fn a_mark_that_names_another_song_refuses_the_list() {
+    // One title cannot be read, so the others cannot be put in order; they are not guessed.
+    let mut chapters = in_order([4, 3, 2, 1, 0], 0.0);
+    chapters[1].title = "???".into();
+    assert_eq!(
+        album_starts(&five_of_one_length(), 900.0, &chapters, ""),
+        None
+    );
+}
+
+#[test]
+fn equal_lengths_without_titles_say_nothing() {
+    let mut chapters = in_order([0, 1, 2, 3, 4], 0.0);
+    for (i, mark) in chapters.iter_mut().enumerate() {
+        mark.title = format!("Part {}", i + 1);
+    }
+    assert_eq!(
+        album_starts(&five_of_one_length(), 900.0, &chapters, ""),
+        None
+    );
+    // Different lengths in the album's order do.
+    let mut at = 0.0;
+    let chapters: Vec<TimeMark> = koray()
+        .iter()
+        .enumerate()
+        .map(|(i, song)| {
+            let mark = TimeMark {
+                seconds: at,
+                title: format!("Part {}", i + 1),
+            };
+            at += song.seconds.unwrap();
+            mark
+        })
+        .collect();
+    assert!(album_starts(&koray(), at, &chapters, "").is_some());
+}
+
+#[test]
+fn a_title_inside_a_longer_one_is_not_that_song() {
+    let album = songs(&[("Love", 180.0), ("Love Song", 180.0), ("Rain", 180.0)]);
+    let chapters = marks(&[(0.0, "Love Song"), (180.0, "Love"), (360.0, "Rain")]);
+    let found = album_starts(&album, 540.0, &chapters, "").unwrap();
+    assert_eq!((found[0].0, found[1].0), (180.0, 0.0));
+}

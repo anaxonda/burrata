@@ -1429,9 +1429,40 @@ async fn kept_plan(
             && cached.provider_id == track.provider_id
             && cached.source_url == track.source_url
     });
-    let current =
-        same && (hit.stamp.is_none() || hit.stamp == source_stamp(service, id, public_only).await);
+    if !same {
+        return None;
+    }
+    if hit.plan.is_unverified() && !public_only {
+        // A refusal counts at once. A better source found meanwhile counts from the next play on
+        // ([`forget_outdated`]): the rest of this one comes from where it began.
+        let (store, track) = (service.ctx.store.clone(), hit.track.clone());
+        let candidate = hit.plan.candidate.clone()?;
+        let used = tokio::task::spawn_blocking(move || {
+            burrata_providers::album_fallback::still_used(&store, &track, &candidate)
+        });
+        if !used.await.unwrap_or(false) {
+            return None;
+        }
+        let choices = |stamp: &Option<Stamp>| stamp.as_ref().map(|stamp| stamp[0].clone());
+        let current = hit.stamp.is_none()
+            || choices(&hit.stamp) == choices(&source_stamp(service, id, public_only).await);
+        return current.then_some((hit.track, hit.plan));
+    }
+    let current = hit.stamp.is_none() || hit.stamp == source_stamp(service, id, public_only).await;
     current.then_some((hit.track, hit.plan))
+}
+
+/// A play begins: what was found through the song's album gives way to a source verified since.
+async fn forget_outdated(service: &Arc<DaemonService>, key: &str, id: &str, public_only: bool) {
+    let Some(kept) = service.stream.cached_plan(key) else {
+        return;
+    };
+    if kept.plan.is_unverified()
+        && kept.stamp.is_some()
+        && kept.stamp != source_stamp(service, id, public_only).await
+    {
+        service.stream.plans(key).remove(key);
+    }
 }
 
 async fn plan_for(
@@ -1688,6 +1719,8 @@ pub async fn probe(
             "format must be auto, source, opus, aac, safari or safari-opus",
         ));
     };
+    let target = burrata_core::audio_quality::current_target();
+    forget_outdated(service, &plan_key(public_only, id, target), id, public_only).await;
     let (_, plan) = Box::pin(plan_for(
         service,
         id,

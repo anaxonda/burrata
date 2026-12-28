@@ -215,9 +215,175 @@ fn a_playlist_gives_the_videos_of_the_songs() {
     assert_eq!(found.songs[4].video_id, "video-00004");
 }
 
-/// Marks `track` as refused by the ordinary rules a moment ago.
-pub(crate) fn note_refused(store: &Store, track: &Track) {
+/// Marks `track` as refused by the ordinary rules so many hours ago.
+pub(crate) fn note_refused(store: &Store, track: &Track, hours: i64) {
+    let refusal = Refusal {
+        checked: chrono::Utc::now().timestamp() - hours * 3600,
+    };
     store
-        .set_provider_cache(CACHE, &refused_key(track), &json!(true), 60)
+        .set_provider_cache(CACHE, &refused_key(track), &json!(refusal), 60)
         .unwrap();
+}
+
+#[test]
+fn a_decision_is_no_cache_and_travels_in_a_backup() {
+    let (_dir, store) = store(vec![source("playlist", "abcdefg", &[(0, true)])]);
+    let track = song("dz:1", "Low Tide", 214.0);
+    let (list, first) = chosen_source(&store, &track).unwrap();
+    let playing = candidate(&list, &first);
+    assert!(crate::radio_song::is_playback_only(&playing));
+    assert!(still_used(&store, &track, &playing));
+    decide(&store, &track, "abcdefg", "refuse").unwrap();
+    // At once, whoever still holds the candidate.
+    assert!(!still_used(&store, &track, &playing));
+    store.prune_provider_cache(0).unwrap();
+    assert!(known_album(&store, &track).is_none());
+    assert_eq!(decided(&store, &track).refused, ["abcdefg"]);
+
+    let saved = store.get_json_preference(DECISIONS).unwrap().unwrap();
+    assert_eq!(clean_decisions(saved.clone()), Some(saved.clone()));
+    let mut foreign = saved.clone();
+    foreign["other"] = json!({"chosen": "abc"});
+    foreign["album:x|y"] = json!({"chosen": "https://a.example/", "refused": ["ok_id", "a b"]});
+    let clean = clean_decisions(foreign).unwrap();
+    assert!(clean.get("other").is_none());
+    assert_eq!(
+        clean["album:x|y"],
+        json!({"chosen": null, "refused": ["ok_id"]})
+    );
+    // Taken back, nothing is left.
+    decide(&store, &track, "abcdefg", "clear").unwrap();
+    assert_eq!(
+        store.get_json_preference(DECISIONS).unwrap(),
+        Some(json!({}))
+    );
+}
+
+#[test]
+fn a_refreshed_address_keeps_the_mark() {
+    let (_dir, store) = store(vec![source("video", "whole-a", &[(0, true)])]);
+    let track = song("dz:1", "Low Tide", 214.0);
+    let (whole, part) = chosen_source(&store, &track).unwrap();
+    let playing = candidate(&whole, &part);
+    // Read again, the video only says what it is itself.
+    let mut fresh = Candidate {
+        source_metadata: Some(json!({"channel": "Somebody"})),
+        ..playing.clone()
+    };
+    for known in [playing.clone(), fresh.clone()] {
+        let source = marked(&store, &track, &known).unwrap();
+        let mut again = fresh.clone();
+        mark(Some(&mut again), &source);
+        assert!(is_unverified(&again) && crate::radio_song::is_playback_only(&again));
+        assert_eq!(
+            again.source_metadata.as_ref().unwrap()["channel"],
+            "Somebody"
+        );
+        assert_eq!(section_range(Some(&again), None).unwrap().start_time, 200.0);
+    }
+    fresh.id = "youtube:another".into();
+    assert!(marked(&store, &track, &fresh).is_none());
+}
+
+#[test]
+fn the_ordinary_search_gets_another_chance_once_a_day() {
+    let (_dir, store) = store(vec![source("playlist", "abcdefg", &[(0, true)])]);
+    let track = song("dz:1", "Low Tide", 214.0);
+    assert!(!take_daily_check(&store, &track));
+    note_refused(&store, &track, 23);
+    assert!(!take_daily_check(&store, &track));
+    note_refused(&store, &track, 25);
+    assert!(take_daily_check(&store, &track));
+    assert!(!take_daily_check(&store, &track));
+    assert!(remembered(&store, &track).is_some());
+}
+
+struct Failing(AtomicUsize);
+impl AlbumLookup for Failing {
+    fn album_of(&self, _: Track) -> BoxFuture<'static, Result<Option<AlbumFacts>, String>> {
+        self.0.fetch_add(1, Ordering::SeqCst);
+        Box::pin(async {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+            Err("HTTP 429".into())
+        })
+    }
+}
+
+#[tokio::test]
+async fn songs_of_one_album_share_a_failed_look_and_wait_before_the_next() {
+    let (_dir, store) = store(Vec::new());
+    let lookup = Arc::new(Failing(AtomicUsize::new(0)));
+    let wait = Duration::from_secs(20);
+    let of = |id: &str| {
+        let mut track = song(id, "Low Tide", 214.0);
+        track.album = Some("Refused album".into());
+        track
+    };
+    let (a, b, c) = (of("dz:a"), of("dz:b"), of("dz:c"));
+    let found = tokio::join!(
+        find(&store, lookup.clone(), &a, wait),
+        find(&store, lookup.clone(), &b, wait),
+        find(&store, lookup.clone(), &c, wait),
+    );
+    assert!(found.0.is_none() && found.1.is_none() && found.2.is_none());
+    assert!(find(&store, lookup.clone(), &a, wait).await.is_none());
+    assert_eq!(lookup.0.load(Ordering::SeqCst), 1);
+    // The user may ask again.
+    assert!(look(&store, lookup.clone(), &a, true).await.is_err());
+    assert_eq!(lookup.0.load(Ordering::SeqCst), 2);
+}
+
+/// Answers only when two albums are looked for at the same time.
+struct Waiting(Arc<tokio::sync::Barrier>);
+impl AlbumLookup for Waiting {
+    fn album_of(&self, _: Track) -> BoxFuture<'static, Result<Option<AlbumFacts>, String>> {
+        let both = self.0.clone();
+        Box::pin(async move {
+            both.wait().await;
+            Ok(None)
+        })
+    }
+}
+
+#[tokio::test]
+async fn unrelated_albums_do_not_wait_for_each_other() {
+    let (_dir, store) = store(Vec::new());
+    let lookup = Arc::new(Waiting(Arc::new(tokio::sync::Barrier::new(2))));
+    let (mut a, mut b) = (song("a", "A", 100.0), song("b", "B", 100.0));
+    a.album = Some("First".into());
+    b.album = Some("Second".into());
+    let both = async {
+        tokio::join!(
+            look(&store, lookup.clone(), &a, false),
+            look(&store, lookup.clone(), &b, false),
+        )
+    };
+    let (first, second) = tokio::time::timeout(Duration::from_secs(10), both)
+        .await
+        .expect("one album waits for the other");
+    assert!(first.is_ok() && second.is_ok());
+}
+
+#[tokio::test]
+async fn empty_pages_end_the_reading_too() {
+    let mut pages = 0;
+    let (text, videos) = read_pages(|cursor| {
+        assert_eq!(cursor.is_none(), pages == 0);
+        pages += 1;
+        async {
+            serde_json::from_value(json!({
+                "provider": "youtube", "playlistId": "list", "url": "", "title": "Whole album",
+                "ownerId": null, "ownerName": null, "ownerUrl": null, "visibility": null,
+                "accountId": null, "canEdit": false, "tracks": [], "nextCursor": "public:50",
+                "total": null, "complete": false,
+            }))
+            .map_err(|error| error.to_string())
+        }
+    })
+    .await
+    .unwrap();
+    assert_eq!(
+        (pages, text.title.as_str(), videos.len()),
+        (MAX_PAGES, "Whole album", 0)
+    );
 }

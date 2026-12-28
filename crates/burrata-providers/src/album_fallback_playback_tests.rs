@@ -13,7 +13,7 @@ async fn only_playback_uses_an_album_match_and_nothing_records_it_as_verified() 
     settings.streaming_fallback_enabled = false;
     store.save_settings(&settings).unwrap();
     let track = album::song("deezer:1", "Low Tide", 214.0);
-    album::note_refused(&store, &track);
+    album::note_refused(&store, &track, 1);
     let deadline = PlaybackDeadline::after(Duration::from_secs(20));
     let fixture = Arc::new(acquisition::RecoveryAcquisitionFixture {
         audio: acquisition::PreviewAudio {
@@ -63,11 +63,14 @@ async fn only_playback_uses_an_album_match_and_nothing_records_it_as_verified() 
         ))
     };
 
-    // A download, a measurement: the ordinary rules only. No time is left for their search here.
-    assert!(resolve(PlaybackDeadline::after(Duration::ZERO))
-        .await
-        .is_err());
+    // A download, a measurement: the ordinary rules only, with all the time playback has. Their
+    // search answers "nothing" from its cache, so only the purpose keeps the album away.
+    manager
+        .seed_empty_playback_search_for_test(&track, &settings)
+        .await;
+    assert!(resolve(deadline).await.is_err());
     assert_eq!(fixture.extractions.load(Ordering::SeqCst), 0);
+    assert!(!deadline.remaining().is_zero());
 
     let played = album_fallback::for_playback(resolve(deadline))
         .await
@@ -78,4 +81,25 @@ async fn only_playback_uses_an_album_match_and_nothing_records_it_as_verified() 
     assert_eq!(fixture.extractions.load(Ordering::SeqCst), 1);
     assert!(crate::verified_source::replay_candidate(&store, &track).is_none());
     assert!(user_chosen_candidate(&store, &track).is_none());
+}
+
+/// What the daily search verifies plays from the next time on.
+#[test]
+fn a_source_verified_since_comes_before_the_remembered_one() {
+    let (_dir, store) = album::store(vec![album::source("playlist", "abcdefg", &[(0, true)])]);
+    let track = album::song("deezer:1", "Low Tide", 214.0);
+    album::note_refused(&store, &track, 1);
+    let playing = album_source_first(&store, &track).unwrap();
+    assert_eq!(playing.id, format!("youtube:{VIDEO}"));
+    let better = Candidate {
+        id: "youtube:hijklmn0000".into(),
+        provider: "youtube".into(),
+        url: "https://www.youtube.com/watch?v=hijklmn0000".into(),
+        ..Candidate::default()
+    };
+    crate::verified_source::save(&store, &track, &better, false);
+    assert!(album_source_first(&store, &track).is_none());
+    // The play that is running stays with its own video.
+    assert!(album_fallback::still_used(&store, &track, &playing));
+    assert!(album_fallback::is_source_of(&store, &track, &playing));
 }
