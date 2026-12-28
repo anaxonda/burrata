@@ -15,6 +15,7 @@
   import type { Track } from "./lib/types";
   import { call } from "./lib/api";
   import { lyricsPlaybackPosition } from "./lib/lyrics-request";
+  import { radioRecordingKey, radioSongPosition, type RadioLyrics } from "./lib/radio-lyrics";
   import { projected, scheduleCue, type PositionSample } from "./lib/visual-time";
   import { validateLyricsTranslation, validateLyricsTranslationProgress, type LyricsTranslationResult } from "./lib/lyrics-translation";
 
@@ -35,7 +36,7 @@
   type Loader = () => Promise<CurrentTrackLyrics>;
   type TranslationLine = { id: string; timeSeconds: number | null; text: string };
   type Translator = (sourceHash: string, lines: TranslationLine[], progress?: (result: LyricsTranslationResult)=>void, signal?:AbortSignal, options?:{useFallback?:boolean}) => Promise<LyricsTranslationResult>;
-  let { sample, inlineRequested = false, fullscreenRequested = false, onFullscreenClose, track, transcriptTrack, absolutePosition, loadLyrics, findLyrics, chooseLyrics, syncLyrics, syncScope = "", saveLyrics, exportLyrics, translationLanguage = "en", changeTranslationLanguage, translationEnabled = false, translationCredentialPresent = false, translateLyrics, bottomInset = 0, outputDelayMs = 0, playing = false, playbackIdentity = "", onSeek, onNoLyrics, playbackControlsId = "burrata-playback-controls", pinned = false, openTranslationSettings }: { sample?: PositionSample; inlineRequested?: boolean; fullscreenRequested?: boolean; onFullscreenClose?: () => void; track: Track; transcriptTrack?: Track; absolutePosition: number; loadLyrics: Loader; findLyrics?: () => Promise<LyricCandidates>; chooseLyrics?: (scopeId: string, candidateId: string) => Promise<CurrentTrackLyrics>; syncLyrics?: () => Promise<LyricsSyncResult | null>; syncScope?: string; saveLyrics?: (sourceHash: string) => Promise<unknown>; exportLyrics?: (sourceHash: string, text: string) => Promise<{cancelled?: boolean}>; translationLanguage?: string; changeTranslationLanguage?: (language: string) => Promise<unknown>; translationEnabled?: boolean; translationCredentialPresent?: boolean; translateLyrics?: Translator | null; bottomInset?: number; outputDelayMs?: number; playing?: boolean; playbackIdentity?: string; onSeek?: (seconds:number) => void; /** Told whether the opened panel found that this track has nothing to read. */ onNoLyrics?: (none: boolean) => void; playbackControlsId?:string; /** Lyrics beside the artwork: open for every song until the layout is switched off. */ pinned?: boolean; /** Opens the translation connection in Settings, where this client can change it. */ openTranslationSettings?: () => void } = $props();
+  let { radio, onRadioLyricsShown, sample, inlineRequested = false, fullscreenRequested = false, onFullscreenClose, track, transcriptTrack, absolutePosition, loadLyrics, findLyrics, chooseLyrics, syncLyrics, syncScope = "", saveLyrics, exportLyrics, translationLanguage = "en", changeTranslationLanguage, translationEnabled = false, translationCredentialPresent = false, translateLyrics, bottomInset = 0, outputDelayMs = 0, playing = false, playbackIdentity = "", onSeek, onNoLyrics, playbackControlsId = "burrata-playback-controls", pinned = false, openTranslationSettings }: { /** The recognized radio song; undefined: nothing times lyrics on this radio song. */ radio?: RadioLyrics | null; /** Said again and again while radio lyrics are on screen and could be timed. */ onRadioLyricsShown?: () => void; sample?: PositionSample; inlineRequested?: boolean; fullscreenRequested?: boolean; onFullscreenClose?: () => void; track: Track; transcriptTrack?: Track; absolutePosition: number; loadLyrics: Loader; findLyrics?: () => Promise<LyricCandidates>; chooseLyrics?: (scopeId: string, candidateId: string) => Promise<CurrentTrackLyrics>; syncLyrics?: () => Promise<LyricsSyncResult | null>; syncScope?: string; saveLyrics?: (sourceHash: string) => Promise<unknown>; exportLyrics?: (sourceHash: string, text: string) => Promise<{cancelled?: boolean}>; translationLanguage?: string; changeTranslationLanguage?: (language: string) => Promise<unknown>; translationEnabled?: boolean; translationCredentialPresent?: boolean; translateLyrics?: Translator | null; bottomInset?: number; outputDelayMs?: number; playing?: boolean; playbackIdentity?: string; onSeek?: (seconds:number) => void; /** Told whether the opened panel found that this track has nothing to read. */ onNoLyrics?: (none: boolean) => void; playbackControlsId?:string; /** Lyrics beside the artwork: open for every song until the layout is switched off. */ pinned?: boolean; /** Opens the translation connection in Settings, where this client can change it. */ openTranslationSettings?: () => void } = $props();
 
   let open = $state(false);
   let fullscreen = $state(false);
@@ -226,13 +227,14 @@
     const target=translationLanguage.trim().toLowerCase(), cached=translation;
     if (cached && cached.targetLanguage.trim().toLowerCase()!==target) {translationAbort?.abort(); translationEpoch++;translation=null;translating=false;translationMessage="Translation language changed. Retry translation.";}
   });
-  const unidentifiedRadio = $derived(["radio", "radioparadise", "internet-radio"].includes(track.provider) && (track.provenance as {radioMetadata?: unknown} | null)?.radioMetadata === null);
+  const onRadio = $derived(["radio", "radioparadise", "internet-radio"].includes(track.provider));
+  const unidentifiedRadio = $derived(onRadio && (track.provenance as {radioMetadata?: unknown} | null)?.radioMetadata === null);
   const recordingScope = $derived([unidentifiedRadio, track.id, track.provider, track.providerId, track.sourceUrl, track.artist, track.assetId ?? "", track.localPath ?? "", track.title, track.version ?? "", track.album ?? ""].join("\0"));
   const scope = $derived(`${recordingScope}\0${track.durationSeconds ?? ""}\0${transcriptVideoId ?? ""}`);
   const timingMismatch = $derived(lyrics?.status === "synced" && lyrics?.match?.durationDeltaSeconds != null && Number.isFinite(lyrics.match.durationDeltaSeconds) && Math.abs(lyrics.match.durationDeltaSeconds) > 2);
   const canSeekLyricLines = $derived.by(() => {
     const provenance=track.provenance && typeof track.provenance==="object" ? track.provenance as Record<string,unknown> : {};
-    return Boolean(onSeek && lyrics?.status==="synced" && !timingMismatch && !lyrics.selectionNotice
+    return Boolean(onSeek && !onRadio && lyrics?.status==="synced" && !timingMismatch && !lyrics.selectionNotice
       && (transcriptOpen || (!provenance.activeLyricsDetection && !provenance.approximateExcerpt)));
   });
   function seekToLyricLine(time:unknown) {
@@ -289,12 +291,20 @@
     const song = track, transcriptMode = transcriptOpen;
     const now = performance.now();
     const anchor = sample ?? { at: now, received: now, rate: 1, stamped: false };
-    const cueTime = (position: number) => (transcriptMode ? position : lyricsPlaybackPosition(song, position)) + offset;
+    const live = onRadio && !transcriptMode, clock = radio?.clock;
+    // A station's own position says nothing about its song.
+    if (live && !clock) { lyricsClock = NaN; return; }
+    const cueTime = (position: number) => (live ? radioSongPosition(clock!, position) : transcriptMode ? position : lyricsPlaybackPosition(song, position)) + offset;
+    const speed = live ? clock!.speed : 1;
     return scheduleCue(absolutePosition, anchor, playing, position => {
       const current = cueTime(position);
       const next = lines.find(line => typeof line.timeSeconds === "number" && line.timeSeconds > current);
-      return next?.timeSeconds == null ? undefined : position + (next.timeSeconds - current);
-    }, position => { lyricsClock = cueTime(position); });
+      return next?.timeSeconds == null ? undefined : position + (next.timeSeconds - current) / speed;
+    }, position => {
+      // Past the end of the recording: the next song plays, and it is not known yet.
+      const over = live && radio?.durationSeconds != null && radioSongPosition(clock!, position) - outputDelaySec > radio.durationSeconds;
+      lyricsClock = over ? NaN : cueTime(position);
+    });
   });
   const nextTimedLine=$derived(lyrics?.status==="synced" ? lyrics.lines?.find(line=>typeof line.timeSeconds==="number"&&line.timeSeconds>lyricsClock) : undefined);
   const activeLine = $derived.by(() => {
@@ -316,7 +326,7 @@
     const wasOpen = untrack(() => open);
     const keepOpen = wasOpen && sameRecording;
     const stays = untrack(() => pinned);
-    const reload = !stays && (keepOpen || wasOpen && ["radio", "radioparadise", "internet-radio"].includes(track.provider));
+    const reload = !stays && (keepOpen || wasOpen && onRadio);
     requestedScope = currentScope;
     requestedRecordingScope = recordingScope;
     requestEpoch++;
@@ -330,7 +340,7 @@
     transcript = null; transcriptOpen = false; transcriptBusy = false; transcriptMessage = "";
     pairAlternatingLines = false; sourceTranslationEnabled = true; showTranslation = false; saveMessage = "";
     candidatePage = null; candidatesOpen = false; candidatesBusy = false; candidateMessage = "";
-    failure = "";
+    failure = ""; radioLoadedFor = ""; radioGaveUp = false;
     temporaryTimingOffset = 0;
     anchorOffset = null;
     translationAbort?.abort(); translationEpoch++;
@@ -392,6 +402,42 @@
       if (epoch === requestEpoch) loading = false;
     }
   }
+
+  // Radio lyrics load at once as plain text. When the recognized recording and its length are known, synced lyrics of
+  // that length take their place, once; without them the plain text stays.
+  let radioLoadedFor = $state(""), radioGaveUp = $state(false);
+  const radioCanTime = $derived(radio !== undefined && onRadio && open && visible && !transcriptOpen && !unidentifiedRadio
+    && (!radioGaveUp || Boolean(radioRecordingKey(radio))) && (lyrics?.status === "synced" || !radioLoadedFor || radioLoadedFor !== radioRecordingKey(radio)));
+  $effect(() => {
+    const key = radioRecordingKey(radio);
+    if (!key || !open || !onRadio || loading || !songLyrics) return;
+    untrack(() => {
+      if (radioLoadedFor === key) return;
+      if (songLyrics?.status === "synced") { radioLoadedFor = key; return; }
+      const epoch = requestEpoch, expected = scope;
+      void loadLyrics().then(result => {
+        if (epoch !== requestEpoch || expected !== scope || destroyed) return;
+        const lines = result?.status === "synced" ? (result.lines ?? []).filter(line => typeof line?.timeSeconds === "number" && line.timeSeconds >= 0 && line.text?.trim()).sort((a, b) => a.timeSeconds! - b.timeSeconds!) : [];
+        if (lines.length) {
+          translationAbort?.abort(); translationEpoch++; translation = null; translating = false;
+          songLyrics = { ...result, lines }; pairAlternatingLines = false;
+        }
+        radioLoadedFor = key;
+      }, () => { if (epoch === requestEpoch) radioLoadedFor = key; });
+    });
+  });
+  $effect(() => {
+    if (!radioCanTime || !onRadioLyricsShown) return;
+    // A song nobody recognizes, or without a known length, cannot be timed: asking for it stops after a while.
+    let without = 0;
+    const say = () => {
+      without = untrack(() => radioRecordingKey(radio)) ? 0 : without + 1;
+      if (without > 6) radioGaveUp = true; else onRadioLyricsShown?.();
+    };
+    say();
+    const timer = setInterval(say, 12000);
+    return () => clearInterval(timer);
+  });
 
   async function toggleYoutubeTranscript() {
     if (transcriptOpen) {
@@ -493,7 +539,8 @@
   }
   function alignTimingToLine(index:number) {
     const time=lyrics?.lines?.[index]?.timeSeconds;
-    const lyricPosition = lyricsPlaybackPosition(track, sample ? projected(absolutePosition, sample, playing, performance.now()) : absolutePosition);
+    const position = sample ? projected(absolutePosition, sample, playing, performance.now()) : absolutePosition;
+    const lyricPosition = onRadio ? (radio?.clock ? radioSongPosition(radio.clock, position) : NaN) : lyricsPlaybackPosition(track, position);
     if(!timingFromLine || lyrics?.status!=="synced" || typeof time!=="number" || !Number.isFinite(time) || !Number.isFinite(lyricPosition))return;
     const next=Math.round((time-(lyricPosition-outputDelaySec)-sourceTimingOffset()-(anchorOffset??0))*10)/10;
     if(Math.abs(next)>30){timingNotice="Choose a line within 30 seconds of the current playback position.";return;}
@@ -607,7 +654,7 @@
         <button type="button" aria-label="Shift lyrics earlier by 0.1 seconds" title="Shift lyrics earlier by 0.1 seconds" disabled={timingOffset >= 30} onclick={() => setTimingOffset(Math.min(30, Math.round((timingOffset + 0.1) * 10) / 10))}>Earlier</button></div>
         {#if anchorOffset !== null}<span>Audio anchor {anchorOffset >= 0 ? "+" : ""}{anchorOffset.toFixed(1)} s</span>{/if}
         <button type="button" class="lyrics-reset" disabled={timingOffset === 0 && anchorOffset === null} onclick={resetTiming}>Reset</button>
-        <small class="lyrics-timing-preview">{#if nextTimedLine && typeof nextTimedLine.timeSeconds==="number"}Next line in {Math.max(0,nextTimedLine.timeSeconds-lyricsClock).toFixed(1)} s{:else}Last timed line{/if}</small>
+        <small class="lyrics-timing-preview">{#if nextTimedLine && typeof nextTimedLine.timeSeconds==="number"}Next line in {Math.max(0,nextTimedLine.timeSeconds-lyricsClock).toFixed(1)} s{:else if Number.isFinite(lyricsClock)}Last timed line{/if}</small>
         {#if timingKey && timingOffset!==0}<small>Remembered for this song and lyric source.</small>{/if}
       </div>
         {/if}
@@ -628,6 +675,7 @@
     {/if}
   </div>
   {#if open}
+    {#if radioCanTime && !radio?.clock && playing && (lyrics?.status === "synced" || lyrics?.status === "unsynced")}<p class="lyrics-status" role="status">Timing lyrics…</p>{/if}
     {#if transcriptBusy}<p class="lyrics-status" role="status">Loading YouTube transcript…</p>{/if}
     {#if transcriptMessage}<p class="lyrics-status" role="status">{transcriptMessage}</p>{/if}
     {#if transcriptOpen && transcript}<p class="lyrics-status">{transcript.automatic ? "Automatic captions" : "Creator captions"} · {transcript.language}</p>{/if}

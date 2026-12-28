@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 // @ts-expect-error Exercise Svelte's browser runtime in jsdom.
-import { mount, tick, unmount } from "../node_modules/svelte/src/index-client.js";
+import { createRawSnippet, mount, tick, unmount } from "../node_modules/svelte/src/index-client.js";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 const { callMock, listenMock } = vi.hoisted(() => ({ callMock: vi.fn(), listenMock: vi.fn(async (_event: string, _callback: (event: { payload: unknown }) => void) => () => {}) }));
@@ -61,6 +61,20 @@ describe("ReleaseSetup", () => {
     expect(callMock).toHaveBeenCalledWith("set_radio_recognition", { enabled: false });
     expect(target.textContent).toContain("Radio recognition setting saved.");
     expect(changed).toHaveBeenCalledOnce();
+  });
+
+  it("shows the recognition choices only while recognition is on", async () => {
+    let on = true;
+    callMock.mockImplementation(async (command: string) => {
+      if (command === "get_release_setup") return setup({ setupComplete: true, radioRecognition: on });
+      if (command === "set_radio_recognition") { on = false; return undefined; }
+      throw new Error(`Unexpected command ${command}`);
+    });
+    const children = createRawSnippet(() => ({ render: () => '<p id="choices">choices</p>' }));
+    const target = render({ category: "playback", children }); await settle();
+    expect(target.querySelector("#choices")).not.toBeNull();
+    target.querySelector<HTMLInputElement>('input[type="checkbox"]')!.click(); await settle();
+    expect(target.querySelector("#choices")).toBeNull();
   });
 
   it("loads YouTube support only for relevant categories", async () => {

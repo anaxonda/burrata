@@ -174,6 +174,8 @@ export interface NativePlaybackSnapshot {
   radioQueueHistory?: { id: string; occurrenceId: string; sessionId: string; stationId: string; track: Track; playedAt: string; stationName: string }[];
   radioSessionId?: string | null;
   radioOccurrenceId?: string | null;
+  /** Only while the setting is on and the song on screen was recognized. */
+  radioLyrics?: import("./radio-lyrics").RadioLyrics | null;
 }
 export interface LiveBpmEstimate {
   /** False for an abstaining grid with fallback BPM. Absent on older engines. */
@@ -392,6 +394,9 @@ export interface Settings {
   beatDetectionMode?: "off" | "light" | "balanced" | "accurate";
   analyzeStreamsAhead?: boolean;
   radioBeatDelaySeconds?: 0 | 5 | 10;
+  radioCheckSeconds?: 8 | 15 | 30;
+  recognitionPauseMinutes?: 1 | 5 | 15 | 30;
+  radioLyricsTiming?: boolean;
   matchingLevel?: "exact" | "balanced" | "flexible";
   flexibleMatching?: FlexibleMatching;
   flexibleMatchingNoticePending?: boolean;

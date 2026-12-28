@@ -84,3 +84,78 @@ describe("lyrics clock", () => {
     expect(readFileSync("src/App.svelte", "utf8")).toContain("<LyricsPanel outputDelayMs={visualDelayMs}");
   });
 });
+
+describe("lyrics on radio", () => {
+  const station = { ...track, id: "radio:station", provider: "radio", durationSeconds: undefined, provenance: { sourceKind: "radio" } };
+  const plain = { status: "unsynced" as const, provider: "lrclib" as const, plainLyrics: "First", lines: [{ id: "p", timeSeconds: null, text: "First" }] };
+  const synced = { status: "synced" as const, provider: "lrclib" as const, lines };
+  const recording = { artist: "Synthetic", title: "Clock", durationSeconds: 180, clock: null };
+  // Stream second 500 is song second 7.
+  const clock = { position: 500, songSeconds: 7, speed: 1.018, easeSeconds: 0, easeOver: 5 };
+
+  it("replaces plain text by the recording's synced lyrics and follows the station's speed", async () => {
+    const loadLyrics = vi.fn().mockResolvedValueOnce(plain).mockResolvedValue(synced), onRadioLyricsShown = vi.fn(), onSeek = vi.fn();
+    const view = await render({ initialTrack: station, loadLyrics, initialPosition: 499, initialPlaying: true, initialRadio: null, onRadioLyricsShown, onSeek });
+    expect(onRadioLyricsShown).not.toHaveBeenCalled();
+    await view.show();
+    expect(onRadioLyricsShown).toHaveBeenCalled();
+    expect(view.target.textContent).toContain("Timing lyrics…");
+    view.instance.replaceRadio(recording); await settle();
+    expect(loadLyrics).toHaveBeenCalledTimes(2);
+    expect(view.target.textContent).toContain("Second");
+    // Readable and unmoving until the place in the song is known.
+    expect(view.active()).toBeUndefined();
+    view.instance.replaceRadio({ ...recording, clock }); view.instance.seek(500.5); await settle();
+    expect(view.target.textContent).not.toContain("Timing lyrics…");
+    // Line one: (8 - 7) / 1.018 = 0.982 s after second 500.
+    await advance(470);
+    expect(view.active()).toBeUndefined();
+    await advance(30);
+    expect(view.active()).toBe("First");
+    // Line two: 3 / 1.018 = 2.947 s after second 500.
+    view.instance.seek(502.5); await settle();
+    await advance(435);
+    expect(view.active()).toBe("First");
+    await advance(30);
+    expect(view.active()).toBe("Second");
+    expect(view.target.querySelector(".lyrics-seek-line")).toBeNull();
+    // The recording is over and the next song not known yet: no line is current.
+    view.instance.seek(500 + 174 / 1.018); await settle();
+    expect(view.active()).toBeUndefined();
+    // Two conflicting recognitions: the timing goes, the text stays.
+    view.instance.replaceRadio(recording); await settle();
+    expect(view.active()).toBeUndefined();
+    expect(view.target.textContent).toContain("Second");
+    expect(loadLyrics).toHaveBeenCalledTimes(2);
+  });
+
+  it("keeps plain text without fitting synced lyrics and then asks for nothing more", async () => {
+    vi.useFakeTimers({ toFake: ["performance", "setTimeout", "clearTimeout", "setInterval", "clearInterval"] });
+    const loadLyrics = vi.fn().mockResolvedValue(plain), onRadioLyricsShown = vi.fn();
+    const view = await render({ initialTrack: station, loadLyrics, initialPlaying: true, initialRadio: { ...recording, clock }, onRadioLyricsShown });
+    await view.show(); await settle();
+    expect(loadLyrics).toHaveBeenCalledTimes(2);
+    expect(view.target.textContent).toContain("First");
+    expect(view.target.textContent).not.toContain("Timing lyrics…");
+    const asked = onRadioLyricsShown.mock.calls.length;
+    await advance(60000);
+    expect(onRadioLyricsShown).toHaveBeenCalledTimes(asked);
+  });
+
+  it("asks nothing while the setting is off, and gives up on a song nobody recognizes", async () => {
+    vi.useFakeTimers({ toFake: ["performance", "setTimeout", "clearTimeout", "setInterval", "clearInterval"] });
+    const onRadioLyricsShown = vi.fn(), loadLyrics = vi.fn().mockResolvedValue(plain);
+    let view = await render({ initialTrack: station, loadLyrics, initialPlaying: true, onRadioLyricsShown });
+    await view.show();
+    expect(onRadioLyricsShown).not.toHaveBeenCalled();
+    expect(view.target.textContent).not.toContain("Timing lyrics…");
+    destroy?.(); document.body.innerHTML = "";
+    view = await render({ initialTrack: station, loadLyrics, initialPlaying: true, initialRadio: null, onRadioLyricsShown });
+    await view.show();
+    await advance(12000 * 8); await settle();
+    expect(view.target.textContent).not.toContain("Timing lyrics…");
+    const asked = onRadioLyricsShown.mock.calls.length;
+    await advance(60000);
+    expect(onRadioLyricsShown).toHaveBeenCalledTimes(asked);
+  });
+});
