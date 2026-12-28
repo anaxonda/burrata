@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import { HttpTransport } from "./http-transport";
-import { GUEST_TOOL_LISTS, LIBRARY_READ_TOOLS, NAMED_TRACK_TOOLS, SHARED_LIBRARY_TOOLS, refusedLocally } from "./guest-gate";
+import { GUEST_TOOL_LISTS, LIBRARY_READ_TOOLS, NAMED_TRACK_TOOLS, NO_ARTIST_ALBUM, NO_ARTIST_LYRICS, SHARED_LIBRARY_TOOLS, refusedLocally } from "./guest-gate";
 import { cleanErrorText, isSilentRefusal, NOT_SHARED_ACTION, NOT_SHARED_BACKGROUND } from "./not-shared";
 import type { GuestSwitches } from "./my-permissions";
 
@@ -66,11 +66,35 @@ describe("guest library gate", () => {
     expect(refusedLocally("get_stream_beats", {}, jellyfinOnly)).toBe(true);
     expect(refusedLocally("get_stream_beats", {}, { ...jellyfinOnly, beats: true })).toBe(false);
   });
+  it("searches the public station directory with Search online, and asks nothing of the host's radio", () => {
+    expect(refusedLocally("search_radio_stations", { query: "jazz", country: null, tag: null, limit: 20 }, jellyfinOnly)).toBe(false);
+    expect(refusedLocally("search_radio_stations", { query: "jazz" }, { ...jellyfinOnly, searchOnline: false })).toBe(true);
+    for (const tool of ["list_radio_stations", "add_radio_station", "add_custom_radio_station", "edit_radio_station_url", "remove_radio_station", "rename_radio_station",
+      "poll_radio_station", "identify_radio_station", "resolve_radio_station_artwork", "resolve_radio_station_artwork_large", "get_radio_playlist_option",
+      "set_radio_playlist_option", "list_radio_playlist_targets", "get_radio_song_track", "search_playback_history", "record_playback"]) {
+      expect(refusedLocally(tool, { stationId: "main" }, jellyfinOnly), tool).toBe(true);
+    }
+  });
   it("turns a server refusal into friendly text for a guest, never the raw message", async () => {
     const fetchMock = vi.fn().mockResolvedValue(new Response(JSON.stringify({ isError: true, structuredContent: { error: { code: "TOKEN_SCOPE_DENIED", message: "The host has not shared that library view with guests" } } }), { status: 403 }));
     const http = new HttpTransport({ fetch: fetchMock, guest: true });
     const action = (await http.callTool("save_library_tracks", {}).catch(error => error)) as Error;
     expect(action.message).toBe(NOT_SHARED_ACTION);
+  });
+  it("does not ask for the album or lyrics of a song without an artist, and says why", async () => {
+    const fetchMock = vi.fn(async () => new Response(JSON.stringify({ structuredContent: { result: {} } })));
+    const http = new HttpTransport({ fetch: fetchMock as never, guest: true });
+    http.setGuestPermissions(jellyfinOnly);
+    const message = async (command: string, args: Record<string, unknown>) => ((await http.call(command, args).catch(error => error)) as Error).message;
+    expect(await message("resolve_track_album", { track: { id: "youtube:x", title: "T", artist: " " } })).toBe(NO_ARTIST_ALBUM);
+    for (const command of ["get_current_track_lyrics", "search_current_track_lyric_candidates"]) {
+      expect(await message(command, { visibleTrack: { trackName: "T", artistName: "", durationSeconds: 1 } })).toBe(NO_ARTIST_LYRICS);
+    }
+    expect(fetchMock).not.toHaveBeenCalled();
+    // The host says the same.
+    for (const text of [NO_ARTIST_ALBUM, NO_ARTIST_LYRICS]) expect(source("guest_access")).toContain(`"${text}"`);
+    await http.call("resolve_track_album", { track: { id: "youtube:x", title: "T", artist: "A" } });
+    expect(fetchMock).toHaveBeenCalledTimes(1);
   });
   it("strips class prefixes from any shown error", () => {
     expect(cleanErrorText("WebCallError: Nope")).toBe("Nope");

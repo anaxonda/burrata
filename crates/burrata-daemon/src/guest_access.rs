@@ -409,16 +409,29 @@ pub fn track_ids_of(args: &Value) -> Vec<String> {
 /// The argument object a guest names a track with, when it is complete enough to use.
 fn named_track<'a>(name: &str, args: &'a Value) -> Option<&'a Value> {
     let key = NAMED_TRACK_TOOLS.iter().find(|(tool, _)| *tool == name)?.1;
-    let object = args.get(key)?.as_object()?;
-    let text = |keys: &[&str]| {
-        keys.iter().any(|k| {
-            object
-                .get(*k)
-                .and_then(Value::as_str)
-                .is_some_and(|v| !v.trim().is_empty())
-        })
-    };
-    (text(&["title", "trackName"]) && text(&["artist", "artistName"])).then(|| &args[key])
+    let track = args.get(key)?;
+    (names(track, &["title", "trackName"]) && names(track, &["artist", "artistName"]))
+        .then_some(track)
+}
+
+fn names(track: &Value, keys: &[&str]) -> bool {
+    keys.iter()
+        .any(|key| track[*key].as_str().is_some_and(|v| !v.trim().is_empty()))
+}
+
+/// The refusal for a call that names its song by title only. It is about the arguments alone:
+/// nothing is looked up, so it says nothing about what the host has.
+fn missing_artist(name: &str, args: &Value) -> Option<CommandError> {
+    let key = NAMED_TRACK_TOOLS.iter().find(|(tool, _)| *tool == name)?.1;
+    let track = args.get(key)?;
+    if !names(track, &["title", "trackName"]) || names(track, &["artist", "artistName"]) {
+        return None;
+    }
+    Some(CommandError::invalid_argument(if key == "track" {
+        "This song has no artist, so its album can't be looked up."
+    } else {
+        "This song has no artist, so its lyrics can't be looked up."
+    }))
 }
 
 /// Rewrite a guest's arguments so a handler never reads a host track or the host's playback:
@@ -918,10 +931,13 @@ pub fn gate(
         return Err(not_shared(name));
     }
     if NAMED_TRACK_TOOLS.iter().any(|(tool, _)| *tool == name) {
-        return if perms.search_online && named_track(name, args).is_some() {
+        if !perms.search_online {
+            return Err(not_shared(name));
+        }
+        return if named_track(name, args).is_some() {
             Ok(())
         } else {
-            Err(not_shared(name))
+            Err(missing_artist(name, args).unwrap_or_else(|| not_shared(name)))
         };
     }
     if CATALOG_PAGE_TOOLS.contains(&name) || CATALOG_MORE_TOOLS.contains(&name) {
@@ -999,6 +1015,19 @@ pub fn is_online_stream_id(track_id: &str) -> bool {
 /// A guest with Search online may stream (and, with Save to device, keep) a public online result.
 pub fn may_stream_online(perms: &GuestPermissions, track_id: &str, download: bool) -> bool {
     perms.search_online && is_online_stream_id(track_id) && (!download || perms.save_to_device)
+}
+
+/// The public directory ID of a station's track ID (`radio:rb:<uuid>`). The host's custom and
+/// built-in stations have none.
+pub fn directory_station(track_id: &str) -> Option<&str> {
+    track_id
+        .strip_prefix("radio:")
+        .filter(|id| burrata_providers::radio::is_directory_station_id(id))
+}
+
+/// A guest with Search online may listen to a station of the public directory, never save it.
+pub fn may_stream_station(perms: &GuestPermissions, track_id: &str, download: bool) -> bool {
+    perms.search_online && !download && directory_station(track_id).is_some()
 }
 
 /// Whether a permissioned guest may stream (or, with `download`, keep a copy of) `track_id`.
@@ -2084,6 +2113,45 @@ mod tests {
     }
 
     #[test]
+    fn a_song_without_an_artist_is_refused_with_the_reason() {
+        let p = junco();
+        for artist in [json!(null), json!(""), json!("  ")] {
+            for (name, args, what) in [
+                (
+                    "resolve_track_album",
+                    json!({"trackId": "local:1", "track": {"title": "T", "artist": artist}}),
+                    "album",
+                ),
+                (
+                    "get_lyrics",
+                    json!({"visibleTrack": {"trackName": "T", "artistName": artist, "trackId": "local:1"}}),
+                    "lyrics",
+                ),
+            ] {
+                let error = gate(&p, spec(name), &args).unwrap_err();
+                assert_eq!(error.code, ErrorCode::InvalidArgument);
+                assert_eq!(
+                    error.message,
+                    format!("This song has no artist, so its {what} can't be looked up.")
+                );
+                // Without the switch the answer stays the plain refusal.
+                let mut off = p.clone();
+                off.search_online = false;
+                let error = gate(&off, spec(name), &args).unwrap_err();
+                assert_eq!(error.code, ErrorCode::TokenScopeDenied);
+            }
+        }
+        // An id alone names no song: nothing about it is confirmed.
+        let error = gate(
+            &p,
+            spec("resolve_track_album"),
+            &json!({"trackId": "local:1", "track": {}}),
+        )
+        .unwrap_err();
+        assert_eq!(error.code, ErrorCode::TokenScopeDenied);
+    }
+
+    #[test]
     fn server_download_queue_is_never_readable_by_a_guest() {
         let mut p = junco();
         p.download_on_server = true;
@@ -2147,6 +2215,49 @@ mod tests {
         let mut off = junco();
         off.search_online = false;
         assert!(!may_stream_online(&off, "youtube:abc", false));
+    }
+
+    #[test]
+    fn a_guest_searches_stations_and_reaches_nothing_of_the_hosts() {
+        let p = junco();
+        assert!(ok(&p, "search_radio_stations", json!({"query": "jazz"})));
+        for tool in [
+            "list_radio_stations",
+            "add_radio_station",
+            "add_custom_radio_station",
+            "edit_radio_station_url",
+            "remove_radio_station",
+            "rename_radio_station",
+            "poll_radio_station",
+            "identify_radio_station",
+            "resolve_radio_station_artwork",
+            "resolve_radio_station_artwork_large",
+            "get_radio_history_setting",
+            "get_radio_playlist_option",
+            "list_radio_playlist_targets",
+            "set_radio_playlist_option",
+            "get_radio_song_track",
+            "search_playback_history",
+            "record_playback",
+        ] {
+            assert!(!ok(&p, tool, json!({"stationId": "main"})), "{tool}");
+        }
+        let id = "radio:rb:960e57c5-0601-11e8-ae97-52543be04c81";
+        assert!(may_stream_station(&p, id, false));
+        assert!(!may_stream_station(&p, id, true), "a station is not saved");
+        for id in [
+            "radio:main",
+            "radio:custom:960e57c5-0601-11e8-ae97-52543be04c81",
+            "radio:rb:unknown",
+            "radio:http://192.168.0.1/",
+            "rb:960e57c5-0601-11e8-ae97-52543be04c81",
+        ] {
+            assert!(!may_stream_station(&p, id, false), "{id}");
+        }
+        let mut off = junco();
+        off.search_online = false;
+        assert!(!may_stream_station(&off, id, false));
+        assert!(!ok(&off, "search_radio_stations", json!({"query": "jazz"})));
     }
 
     #[test]

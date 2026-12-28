@@ -202,7 +202,8 @@ export async function installWebPlayer(
     }
   };
   const backend = new WebPlaybackBackend({
-    stationDetails: (stationId) => http.call("get_station_details", { stationId }),
+    // The host tells a guest nothing about a directory station: do not ask every few seconds.
+    stationDetails: async (stationId) => options.guest && stationId.startsWith("rb:") ? {} : http.call("get_station_details", { stationId }),
     streamBeats: request => http.call<import("./web-playback").BeatReply>("get_stream_beats", request),
     signStream: (trackId, probe, signal) => http.signStream(trackId, probe, signal),
     artworkUrl: (track: Track) => (track.artworkUrl ? http.signArtwork(track.artworkUrl) : null),

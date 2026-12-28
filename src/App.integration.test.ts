@@ -4942,6 +4942,35 @@ describe("saved recording navigation", () => {
     expect(mocks.call.mock.calls.some(([command]) => ["play_tracks", "resolve_preview", "resolve_audio"].includes(String(command)))).toBe(false);
   });
 
+  it("draws the party over Now Playing, never over the library, when #kiosk is opened directly and the server speakers are controlled here", async () => {
+    let browserAudio = true;
+    // The page's own player at first, then the remote control of the server speakers.
+    mocks.http = { capabilities: () => ({ tauri: true, fileDialogs: true, fileDrop: true, assetUrls: true, uiBridge: true, browserAudio }), supports: () => true } as unknown as HttpTransport;
+    const party = { active: true, connected: 1, guests: [], recentAdds: [], queue: [], nowPlaying: { entryId: "entry-0", track: { id: savedTrack.id, title: "Party song" }, addedBy: "Ann" } };
+    const original = mocks.call.getMockImplementation()!;
+    mocks.call.mockImplementation(async (command: string, args?: Record<string, unknown>) => command === "get_party" ? party : original(command, args));
+    const playing = (revision: number, track: Track) => makeNativeSnapshot({ revision, status: "playing", track, trackId: track.id, queue: [track], queueEntryIds: ["entry-0"], entryId: "entry-0", currentIndex: 0, paused: false });
+    nativePlaybackSnapshot = playing(1, savedTrack);
+    history.replaceState(null, "", "#kiosk");
+    try {
+      const instance = mount(App, { target: document.body });
+      unmountApp = () => { void unmount(instance); };
+      await settle(); await settle();
+      const layer = () => document.querySelector<HTMLElement>('[data-testid="party-layer"]')!;
+      expect(layer().classList.contains("standalone")).toBe(true);
+      // The page finds that it controls the server speakers: its player is now the party's.
+      browserAudio = false;
+      nativePlaybackSnapshot = playing(2, { ...savedTrack, id: "party-song", title: "Party song" });
+      eventHandlers.get("native-playback-state")?.({ event: "native-playback-state", id: 2, payload: nativePlaybackSnapshot });
+      await settle(); await settle();
+      expect(layer().classList.contains("standalone")).toBe(false);
+      expect(document.querySelector(".now-playing-view, .now-playing-load-state")).not.toBeNull();
+    } finally {
+      history.replaceState(null, "", location.pathname);
+      mocks.http = undefined;
+    }
+  });
+
   it("shows which playlist the playing entry came from and opens it, only for a playlist this device can see", async () => {
     const originalCall = mocks.call.getMockImplementation()!;
     mocks.call.mockImplementation(async (command: string, args?: Record<string, unknown>) => command === "list_collections"
@@ -9401,6 +9430,33 @@ describe("saved recording navigation", () => {
     } finally { webDevice.active = null; }
   });
 
+  it("shows a web guest the linked source's top tracks without the host's link corrections", async () => {
+    const { webDevice } = await import("./lib/web-device.svelte");
+    const linked = { provider: "youtube-music", id: "UC-linked" };
+    const originalCall = mocks.call.getMockImplementation()!;
+    mocks.call.mockImplementation(async (command: string, args?: Record<string, unknown>) => {
+      if (command === "get_artist_overrides") throw new Error("The host has not shared that with you");
+      if (command === "catalog_artist_crosswalk") return [linked];
+      if (command === "get_artist_top_tracks") return { artist: linked, items: [{ ...savedTrack, title: "Linked Top Song" }], nextCursor: null, source: "YouTube Music", warnings: [] };
+      return originalCall(command, args);
+    });
+    try {
+      const instance = mount(App, { target: document.body });
+      unmountApp = () => { void unmount(instance); };
+      await settle();
+      const row = [...document.querySelectorAll(".shared-track-list > li")].find(item => item.textContent?.includes("Saved Recording"))!;
+      row.querySelector<HTMLButtonElement>('[aria-label="Find recordings by Visible Artist"]')!.click();
+      await settle();
+      webDevice.active = { player: {} as never, http: {} as never, guest: true };
+      mocks.call.mockClear();
+      await settle();
+      document.querySelector<HTMLButtonElement>(".artist-result")!.click();
+      await settle(); await settle();
+      await vi.waitFor(() => expect(document.querySelector(".top-tracks")?.textContent).toContain("Linked Top Song"));
+      expect(mocks.call).not.toHaveBeenCalledWith("get_artist_overrides", expect.anything());
+    } finally { webDevice.active = null; }
+  });
+
   it("saves to the device from a row's download arrow for a guest allowed to", async () => {
     artistProfileTopTracks = [savedTrack];
     const { webDevice } = await import("./lib/web-device.svelte");
@@ -11575,6 +11631,45 @@ describe("native playback frontend", () => {
     [...empty.querySelectorAll("button")].find(button => button.textContent === "Clear filter")!.click(); await settle(); await settle();
     expect(filter.value).toBe("");
     expect(document.querySelector(".shared-track-list")?.textContent).toContain(savedTrack.title);
+  });
+
+  it("tells a guest that a song without an artist has no album lookup, and asks the host nothing", async () => {
+    const { webDevice } = await import("./lib/web-device.svelte");
+    webDevice.active = { player: {} as never, http: {} as never, guest: true };
+    webDevice.me = { kind: "guest", permissions: { library: { mode: "none" }, searchOnline: true, playback: "none", browserPlaylists: false, savePlaylistsOnServer: false, exportPlaylists: false, editPlaylists: { mode: "none" }, saveToDevice: false, downloadOnServer: false } };
+    try {
+      const track = { ...savedTrack, provider: "youtube", artist: "", albumArtist: "Someone", album: "Some Album" };
+      mountNative(makeNativeSnapshot({ status: "playing", trackId: track.id, track, queue: [track], currentIndex: 0, paused: false }));
+      await settle();
+      document.querySelector<HTMLButtonElement>('.player [title="Open album: Some Album"]')!.click();
+      await settle(); await settle();
+      expect(document.body.textContent).toContain("This song has no artist, so its album can't be looked up.");
+      expect(mocks.call.mock.calls.filter(([name]) => name === "resolve_track_album")).toEqual([]);
+    } finally { webDevice.active = null; webDevice.me = null; }
+  });
+
+  it.each([true, false])("offers to connect Jellyfin after an empty filter to the owner only (guest: %s)", async guest => {
+    const { webDevice } = await import("./lib/web-device.svelte");
+    const original = mocks.call.getMockImplementation()!;
+    mocks.call.mockImplementation(async (command, args) => {
+      if (command === "list_tracks_page" && args?.view === "library") return String(args.query ?? "")
+        ? { tracks: [], total: 0, offset: 0, limit: 200 }
+        : { tracks: [savedTrack], total: 1, offset: 0, limit: 200 };
+      return original(command, args);
+    });
+    if (guest) {
+      webDevice.active = { player: {} as never, http: {} as never, guest: true };
+      webDevice.me = { kind: "guest", permissions: { library: { mode: "none" }, libraryAccess: { savedLibrary: false, jellyfin: true }, searchOnline: false, playback: "none", browserPlaylists: false, savePlaylistsOnServer: false, exportPlaylists: false, editPlaylists: { mode: "none" }, saveToDevice: false, downloadOnServer: false } };
+    }
+    try {
+      const instance = mount(App, { target: document.body }); unmountApp = () => { void unmount(instance); }; await settle(); await settle();
+      const filter = document.querySelector<HTMLInputElement>('[aria-label="Filter tracks"]')!;
+      filter.value = "nothing like this"; filter.dispatchEvent(new Event("input", { bubbles: true })); await settle(); await settle();
+      const empty = document.querySelector(".empty-state")!;
+      expect(empty.textContent).toContain("No matching recordings");
+      expect(empty.textContent).toContain("Clear filter");
+      expect(Boolean(empty.querySelector('[data-testid="jellyfin-not-connected"]'))).toBe(!guest);
+    } finally { webDevice.active = null; webDevice.me = null; }
   });
 
   it("shows the short playback message for an expired stream address, never the tool output", async () => {

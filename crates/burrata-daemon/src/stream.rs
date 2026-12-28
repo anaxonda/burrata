@@ -1173,6 +1173,15 @@ pub(crate) async fn authorize_guest_stream(
             public_only: false,
         });
     };
+    // A station of the public directory is the same for every guest, whether the host saved it or not.
+    if crate::guest_access::may_stream_station(&perms, id, download) {
+        return guest_online_budget(&device.id, signing)
+            .then(|| StreamGrant {
+                track: Some(directory_station_track(id)),
+                public_only: true,
+            })
+            .ok_or(());
+    }
     // Apply legacy playlist selections at sign time too. Signing must not
     // resolve an arbitrary private listing before serve-time authorization.
     let scope = explicit_scope(&perms);
@@ -1205,6 +1214,18 @@ pub(crate) async fn authorize_guest_stream(
             public_only: false,
         })
         .ok_or(())
+}
+
+/// A directory station as a guest's track: its ID and nothing of the host's.
+fn directory_station_track(id: &str) -> Track {
+    Track {
+        id: id.to_owned(),
+        provider: "radio".into(),
+        provider_id: id.trim_start_matches("radio:").to_owned(),
+        title: "Radio station".into(),
+        artist: "Internet Radio".into(),
+        ..Track::default()
+    }
 }
 
 /// Whether the host shared this exact listing with the guest (never a public
@@ -1685,6 +1706,16 @@ async fn plan_uncached(
     } else {
         None
     };
+    if let Some(station_id) = crate::guest_access::directory_station(id).filter(|_| public_only) {
+        // The address comes from the directory's own answer, never from the guest.
+        let station = burrata_providers::radio::directory_station(station_id)
+            .await
+            .map_err(|_| unavailable())?;
+        let settings = ctx.store.playback_settings().map_err(|_| unavailable())?;
+        let ffmpeg = burrata_providers::tools::executable(&settings.ffmpeg_path, "ffmpeg");
+        let plan = directory_station_plan(&service.stream.policy, station, ffmpeg);
+        return Ok((track, plan));
+    }
     let isolated = if public_only {
         let listing = track.clone();
         Some(
@@ -1938,6 +1969,34 @@ async fn plan_uncached(
             candidate: resolved.candidate.map(Arc::new),
         },
     ))
+}
+
+/// How a guest hears a directory station: like a saved one, but from public addresses only. The
+/// host saved nothing here, so no address on its network is trusted.
+fn directory_station_plan(
+    policy: &crate::net_policy::NetPolicy,
+    station: burrata_core::radio_types::RadioStation,
+    ffmpeg: PathBuf,
+) -> Plan {
+    Plan {
+        beats: None,
+        analysis_source_id: None,
+        origin: Origin::Http(Remote::Web {
+            url: station.stream_url,
+            headers: Vec::new(),
+            policy: policy.clone().public_only(),
+            radio: true,
+            hls: false,
+            renew: None,
+        }),
+        ffmpeg,
+        direct: None,
+        range: None,
+        duration: None,
+        gain_db: None,
+        candidate: None,
+        aac: None,
+    }
 }
 
 /// What a resolver-selected saved station may reach beyond public addresses.

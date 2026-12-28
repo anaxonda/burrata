@@ -295,6 +295,7 @@ pub(crate) mod output_delay;
 mod settings;
 mod slskd_admin;
 mod speakers;
+pub use speakers::take_as_they_are as take_speakers_as_they_are;
 mod ui;
 pub(crate) mod ui_gaps;
 mod watches;

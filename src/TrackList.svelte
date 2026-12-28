@@ -809,7 +809,7 @@
           {/each}
         {/snippet}
         {#snippet titleButton(label: string)}
-          <span class="title-line"><button class="track-title" disabled={upcomingYoutube} aria-label={upcomingYoutube ? `Upcoming YouTube video: ${track.title}` : onPlay ? `Play ${track.title}` : track.title} title={trackTitle?.(track, index) ?? track.title} onclick={(event) => { if (event.shiftKey || event.ctrlKey || event.metaKey) onRowSelect?.(track, event, index); else onPlay?.(track, tracks, index); }}>
+          <span class="title-line"><button class="track-title" disabled={upcomingYoutube} aria-label={upcomingYoutube ? `Upcoming YouTube video: ${track.title}` : onPlay ? `Play ${track.title}` : queueOnly && onQueue ? `Add ${track.title} to queue` : track.title} title={trackTitle?.(track, index) ?? track.title} onclick={(event) => { if (event.shiftKey || event.ctrlKey || event.metaKey) onRowSelect?.(track, event, index); else if (onPlay) onPlay(track, tracks, index); else if (queueOnly) void onQueue?.(track); }}>
             <strong class="bidi bidi-line" dir="auto">{readableTitle(label)}{#if displayVersion}<small>{" "}({displayVersion})</small>{/if}</strong>
           </button>
           {#if jellyfinMatch}

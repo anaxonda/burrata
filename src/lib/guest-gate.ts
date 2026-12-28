@@ -37,6 +37,16 @@ export const NAMED_TRACK_TOOLS: Readonly<Record<string, string>> = {
   resolve_track_album: "track", get_cached_track_album: "track", get_lyrics: "visibleTrack", search_lyric_candidates: "visibleTrack",
   select_lyric_candidate: "visibleTrack",
 };
+export const NO_ARTIST_ALBUM = "This song has no artist, so its album can't be looked up.";
+export const NO_ARTIST_LYRICS = "This song has no artist, so its lyrics can't be looked up.";
+/** Mirrors guest_access.rs `missing_artist`: why a guest's lookup of a song named by title only is not sent. */
+export function missingArtist(tool: string, args: Record<string, unknown>): string | null {
+  const key = Object.prototype.hasOwnProperty.call(NAMED_TRACK_TOOLS, tool) ? NAMED_TRACK_TOOLS[tool]! : "";
+  const track = args[key] as Record<string, unknown> | null | undefined;
+  const names = (...keys: string[]) => keys.some((name) => typeof track?.[name] === "string" && (track[name] as string).trim() !== "");
+  if (!key || !names("title", "trackName") || names("artist", "artistName")) return null;
+  return key === "track" ? NO_ARTIST_ALBUM : NO_ARTIST_LYRICS;
+}
 /** The library reads an explicit library share answers (guest_access.rs `explicit_library_gate`). */
 export const SHARED_LIBRARY_TOOLS: readonly string[] = [
   "list_playlists", "list_collections", "get_playlist", "get_playlist_artwork", "get_track", "get_tracks", "list_tracks_page", "ui_list_tracks_page", "ui_list_library_entities", "list_library_entity_tracks", "get_library_entity"];

@@ -1,6 +1,7 @@
 <script lang="ts">
   import { capabilities } from "./lib/api";
   import { sharingText, errorText, partyTool, type PartyHostState, type PartyStartWith } from "./lib/party";
+  import { confirmEndParty } from "./lib/party-confirm";
   import SharingSheet from "./SharingSheet.svelte";
   import PartyPanel from "./PartyPanel.svelte";
   import PartyHat from "./PartyHat.svelte";
@@ -42,6 +43,7 @@
     finally { starting = false; }
   }
   async function end(): Promise<void> {
+    if (!(await confirmEndParty(party?.partyName))) return;
     error = "";
     try { await partyTool("party_end"); party = null; await refresh(); }
     catch (failure) { error = errorText(failure, "Could not end the party."); }

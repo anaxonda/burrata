@@ -158,6 +158,15 @@ impl NetPolicy {
         self
     }
 
+    /// Public addresses only, without the owner's trusted hosts: for an address the owner neither
+    /// typed nor saved.
+    pub(crate) fn public_only(mut self) -> Self {
+        self.trusted_hosts.clear();
+        self.station = None;
+        self.catalog = None;
+        self
+    }
+
     /// Vet one URL and return the addresses a connection may use.
     pub async fn vet(&self, url: &url::Url) -> Result<Vec<SocketAddr>, Refusal> {
         if !matches!(url.scheme(), "http" | "https") {
@@ -401,6 +410,20 @@ mod tests {
             // No other host gets the grant.
             let other = url::Url::parse("http://192.168.0.99:8787/").unwrap();
             assert!(station.vet(&other).await.is_err());
+        }
+    }
+
+    #[tokio::test]
+    async fn a_public_only_policy_drops_every_grant() {
+        let names: &[(&str, &[&str])] = &[("station.test", &["100.80.1.2"])];
+        let url = url::Url::parse("http://station.test:8787/radio").unwrap();
+        for granted in [
+            policy(names, &["station.test"]),
+            policy(names, &[]).for_station(url.as_str()),
+            policy(names, &[]).for_catalog_station(url.as_str()),
+        ] {
+            assert!(granted.vet(&url).await.is_ok());
+            assert!(granted.public_only().vet(&url).await.is_err());
         }
     }
 

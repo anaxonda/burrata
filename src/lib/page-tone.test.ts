@@ -2,7 +2,7 @@
 // @ts-expect-error The app's TypeScript config carries no Node types; this runs in Node.
 import { readFileSync } from "node:fs";
 import { beforeEach, expect, it, vi } from "vitest";
-import { cachedPageTheme, pageColour, PAGE_THEME_KEY, resetPageTone, setNowPlayingPage, setPageControls, setPageTheme } from "./page-tone";
+import { darkBackdropVeil, cachedPageTheme, pageColour, PAGE_THEME_KEY, resetPageTone, setNowPlayingPage, setPageControls, setPageTheme } from "./page-tone";
 
 const meta = () => document.querySelector('meta[name="theme-color"]')!.getAttribute("content");
 const shown = () => [document.documentElement.style.backgroundColor, document.body.style.backgroundColor, meta()];
@@ -66,4 +66,12 @@ it("sets a light page before the app loads only when the last theme was light", 
   matches.mockReturnValue({ matches: true });
   expect(boot("system")).toEqual([rgb("#f6f8f4"), "#f6f8f4"]);
   vi.unstubAllGlobals();
+});
+
+it("lifts the veil for a dark cover only, so its colour shows and white text keeps its contrast on a bright one", () => {
+  expect(darkBackdropVeil(0.9)).toEqual({ opacity: 0.5, top: 0.45, bottom: 0.85 });
+  const dark = darkBackdropVeil(0.03);
+  expect(dark.opacity).toBeGreaterThan(0.7);
+  expect(dark.bottom).toBeLessThan(0.65);
+  expect(darkBackdropVeil(0.15).opacity).toBeLessThan(dark.opacity);
 });
