@@ -46,7 +46,7 @@
 {/if}
 
 <style>
-  .add-dictionary { display: flex; flex-wrap: wrap; gap: 8px; justify-content: flex-end; }
-  .add-dictionary select { flex: 1 1 150px; min-width: 0; }
+  .add-dictionary { display: flex; align-items: center; gap: 8px; }
+  .add-dictionary select { flex: 0 1 auto; width: auto; min-width: 0; margin: 0; }
   .lookup-failure { margin: 4px 0; color: var(--danger, #e79a93); font-size: 13px; }
 </style>
