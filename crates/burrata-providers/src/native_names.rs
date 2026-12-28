@@ -239,6 +239,17 @@ fn apple_page(id: u64, answer: &Value) -> Result<Value, String> {
     }))
 }
 
+/// Whether a Deezer song says enough to be found at Apple. Deezer repeats a version in the title;
+/// one that is missing there cannot be compared.
+fn comparable(track: &Track) -> bool {
+    let title = words(&track.title);
+    let version = words(track.version.as_deref().unwrap_or_default());
+    !title.is_empty()
+        && !compact(&track.artist).is_empty()
+        && !words(track.album.as_deref().unwrap_or_default()).is_empty()
+        && (version.is_empty() || format!(" {title} ").contains(&format!(" {version} ")))
+}
+
 /// The one Apple song with the title, artist, album and length of a Deezer song.
 fn apple_counterpart(track: &Track, search: &Value) -> Result<Option<u64>, String> {
     let rows = search["results"]
@@ -247,10 +258,7 @@ fn apple_counterpart(track: &Track, search: &Value) -> Result<Option<u64>, Strin
     let title = words(&track.title);
     let artist = compact(&track.artist);
     let album = words(track.album.as_deref().unwrap_or_default());
-    // Deezer repeats a version in the title. One that is missing there cannot be compared.
-    let version = words(track.version.as_deref().unwrap_or_default());
-    let has_version = format!(" {title} ").contains(&format!(" {version} ").replace("  ", " "));
-    if title.is_empty() || artist.is_empty() || album.is_empty() || !has_version {
+    if !comparable(track) {
         return Ok(None);
     }
     let is = |value: &Value, wanted: &str| value.as_str().is_some_and(|v| words(v) == wanted);
@@ -341,13 +349,12 @@ where
     ]
     .iter()
     .any(|field| manual[*field] == true);
-    let album = track.album.as_deref().unwrap_or_default();
-    if edited || words(album).is_empty() {
+    if edited || !comparable(track) {
         return unknown_yet();
     }
     let term = format!("{} {}", track.title.trim(), track.artist.trim());
     if term.len() > 400 || term.chars().any(char::is_control) {
-        return Ok((NativeNames::default(), true));
+        return unknown_yet();
     }
     crate::artist_alias_discovery::charge_request_budget()?;
     let search = fetch(
@@ -999,6 +1006,20 @@ mod tests {
         no_album.album = None;
         let run_offline = |track| run(track, apple_search());
         assert_eq!(run_offline(no_album).await, (nothing(false), 0));
+        // Nor with a version the title does not have, or without a usable title. Nothing is
+        // remembered then, so the corrected song is looked up at once.
+        let mut version = deezer.clone();
+        version.version = Some("Live".into());
+        assert_eq!(run_offline(version.clone()).await, (nothing(false), 0));
+        let mut title = deezer.clone();
+        title.title = "?".into();
+        assert_eq!(run_offline(title).await, (nothing(false), 0));
+        let mut long = deezer.clone();
+        long.title = "Red ".repeat(120);
+        assert_eq!(run_offline(long).await, (nothing(false), 0));
+        version.version = None;
+        let ((names, complete), requests) = run_offline(version).await;
+        assert_eq!((names.titles.len(), complete, requests), (1, true, 4));
         for field in ["title", "artist", "artistCredits", "album"] {
             let mut edited = deezer.clone();
             edited.provenance = json!({"manualFields":{field:true}});
