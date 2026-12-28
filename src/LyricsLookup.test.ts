@@ -368,7 +368,7 @@ describe("looking up words in lyrics", () => {
     const { target } = await show({ translateLyrics, changeTranslationLanguage }, ENGLISH);
     window.dispatchEvent(new Event("burrata:toggle-lyrics-translation")); await settle();
     expect(translateLyrics).not.toHaveBeenCalled();
-    expect(target.querySelector(".same-language")!.textContent).toBe("These lyrics are already in English.");
+    expect(target.querySelector(".translation-ask span")!.textContent).toBe("These lyrics are already in English.");
     await click(target.querySelector<HTMLElement>("[aria-label='Translate into']")!);
     await click([...target.querySelectorAll<HTMLElement>("[role=option]")].find(node => node.textContent!.includes("Swedish"))!);
     expect(changeTranslationLanguage).toHaveBeenCalledWith("sv");

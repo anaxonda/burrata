@@ -159,7 +159,7 @@
     const source = displaySourceLines(lyrics).filter(line => letters(line.text));
     return source.length > 0 && source.every(line => letters(translated.get(line.id ?? "") ?? "") === letters(line.text));
   });
-  const translationColumns = $derived(showTranslation && !sameLanguage);
+  const translationColumns = $derived(showTranslation && !sameLanguage && Boolean(target || translation));
   function languageName(code: string): string {
     try { return new Intl.DisplayNames(["en"], { type: "language" }).of(code) ?? code; } catch { return code; }
   }
@@ -797,7 +797,9 @@
     <!-- In the heading, which stays in view: the lyrics scroll to the current line on their own. -->
     {#if open}
       {#if timingFromLine || timingNotice}<div class="lyrics-timing-notice" role="status"><span>{timingNotice || "Click a line when you hear it start."}</span>{#if timingFromLine}<button type="button" onclick={()=>{timingFromLine=false;timingNotice="";}}>Cancel timing adjustment</button>{/if}</div>{/if}
-      {#if showTranslation && (translating || translationFailed || !translation) && !(pairAlternatingLines && sourceTranslationEnabled)}
+      {#if showTranslation && !target && !translationSetupMissing}
+        <div class="translation-ask"><span role="status">These lyrics are already in {languageName(translationLanguage)}.</span><LanguagePicker label="Translate into" value="" first={firstLanguages} onChange={chooseTarget} /></div>
+      {:else if showTranslation && (translating || translationFailed || !translation) && !(pairAlternatingLines && sourceTranslationEnabled)}
         <div class="translation-notice" role="status">{#if translating}<span>Translating…</span>{:else if translationMessage}<span>{translationMessage}</span>{#if !translationSetupMissing}<button type="button" onclick={() => void translateLoadedLyrics()}>Retry translation</button>{:else if openTranslationSettings}<button type="button" onclick={openTranslationSettings}>Open settings</button>{/if}{/if}</div>
       {/if}
     {/if}
@@ -814,7 +816,6 @@
         <button type="button" aria-label="Next lyric match" title="Next match" disabled={!lyricsSearchMatches.length} onclick={()=>void navigateLyricsSearch(1)}>↓</button>
       </div>
     {/if}
-    {#if showTranslation && !target && !translationSetupMissing}<p class="lyrics-status same-language" role="status">These lyrics are already in {languageName(translationLanguage)}.</p><LanguagePicker label="Translate into" value="" first={firstLanguages} onChange={chooseTarget} />{/if}
     {#if showTranslation && sameLanguage && translation}<p class="lyrics-status same-language" role="status">These lyrics are already in {languageName(translation.targetLanguage)}.</p>{/if}
     {#if candidatesOpen || (lyrics?.candidates?.length && !lyrics?.lines?.length)}
       <div class="lyric-candidates" class:results-only={!lyrics?.lines?.length} aria-label="Lyric results">
@@ -906,7 +907,7 @@
   .fullscreen .lyrics-scroll,.fullscreen .lyrics-unsynced{flex:1;min-height:0;max-height:none;font-size:clamp(18px,2.5vw,32px)}
   .fullscreen .lyrics-scroll p{font-size:clamp(18px,2.5vw,32px)}
   .lyrics-actions{display:flex;align-items:center;gap:.5rem;flex-shrink:0}.lyrics-actions .lyrics-translation-controls{padding:0}
-.lyrics-heading{display:flex;flex-wrap:wrap;align-items:start;justify-content:space-between;gap:0 1rem}.lyrics-heading > h2{flex:1 1 0;min-width:0}.lyrics-heading > :is(.translation-notice,.lyrics-timing-notice){flex:1 0 100%;box-sizing:border-box;padding-block:.2rem}
+.lyrics-heading{display:flex;flex-wrap:wrap;align-items:start;justify-content:space-between;gap:0 1rem}.lyrics-heading > h2{flex:1 1 0;min-width:0}.translation-ask{display:grid;gap:4px;font-size:13px;color:var(--muted)}.lyrics-heading > :is(.translation-ask,.translation-notice,.lyrics-timing-notice){flex:1 0 100%;box-sizing:border-box;padding-block:.2rem}
   /* The toolbar (search, translation, options) stays in view while the lyrics scroll or auto-scroll: sticky to the top of whatever scrolls. */
   .lyrics-panel:not(.fullscreen) .lyrics-heading{position:sticky;top:0;z-index:4;margin:0 -.45rem;padding:.2rem .45rem;background:color-mix(in srgb,var(--surface,#18221d) 82%,transparent);backdrop-filter:blur(10px);-webkit-backdrop-filter:blur(10px);border-radius:10px}
   .lyrics-panel:not(.fullscreen) .lyrics-heading .lyrics-translation-controls{padding-top:0}

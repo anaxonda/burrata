@@ -205,7 +205,8 @@
   </select></label>{/if}
 {/snippet}
 {#snippet targetChoice(closeable: boolean)}
-  <section><h3><small>Translate into</small></h3><LanguageList value={target ?? ""} first={[main, last].filter((code): code is string => Boolean(code))} {closeable} onChange={code => onTarget?.(code)} onClose={() => { choosing = false; }} /></section>
+  <section><h3><small>Translate into</small></h3>
+    <LanguageList value={target ?? ""} first={[main, last].filter((code): code is string => Boolean(code))} {closeable} onChange={code => onTarget?.(code)} onClose={() => { choosing = false; }} /></section>
 {/snippet}
 
 {#snippet body()}
@@ -215,12 +216,11 @@
     {#if choosing}
       {#if translate && onTarget}{@render targetChoice(true)}{/if}
       {@render songChoice()}
-    {/if}
-    {#if request.kind === "phrase"}
+    {:else if request.kind === "phrase"}
       {#if !translationReady}
         <p>Configure lyric translation in Settings → Connections.</p>
         {#if openTranslationSettings}<button type="button" class="lookup-button" onclick={() => { openTranslationSettings(); onClose(); }}>Open settings</button>{/if}
-      {:else if !target}{#if !choosing}{@render targetChoice(false)}{/if}
+      {:else if !target}{@render targetChoice(false)}
       {:else if translated}<p class="translation">{translated.text}</p>
         <p class="credit">{language ? `${nameOf(language)} to ${nameOf(translated.targetLanguage)}` : `To ${nameOf(translated.targetLanguage)}`} · Machine translation by {service(translated)}</p>
       {:else if !machineWords && !lyricsLookup.phraseModel}
@@ -267,7 +267,7 @@
         {/if}
       {:else if failure}<p role="alert">{trouble(failure)}</p><button type="button" class="lookup-button" onclick={() => void look()}>Retry</button>
       {:else if busy && !asking}<p class="quiet">Looking up…</p>
-      {:else if !busy && !language}<p class="quiet">Choose the language of the lyrics to see the entry of this word.</p>{#if !choosing}{@render songChoice()}{/if}
+      {:else if !busy && !language}<p class="quiet">Choose the language of the lyrics to see the entry of this word.</p>{@render songChoice()}
       {:else if !busy && !translated && !refused}
         {#if translate || answer?.installed}<p>There is no entry for this word.</p>
         {:else}<p>The host has no {languageLabel} dictionary.</p>{/if}
@@ -294,7 +294,7 @@
     {/if}
     {#if below}<div class="below"><button type="button" aria-label="Show more" title="Show more" onclick={() => box?.scrollBy({ top: box.clientHeight * .8, behavior: "smooth" })}>⌄</button></div>{/if}
   </div>
-  {#if request.kind === "word" && !inner}
+  {#if request.kind === "word" && !inner && !choosing}
     {@const time = onSeek ? request.time : undefined}
     {@const explains = explain && !told && !explaining}
     {#if explains || time !== undefined}<div class="lookup-tools">
@@ -321,7 +321,7 @@
   :global(.action-menu.lookup-menu) { width: min(400px, calc(100vw - 16px)); }
   :global(.action-menu.lookup-menu .action-menu-heading) { display: flex; flex-wrap: wrap; align-items: baseline; gap: 0 12px; }
   :global(.action-menu.lookup-menu .action-menu-heading strong) { font-size: 17px; color: var(--context-menu-text, var(--text)); user-select: text; }
-  .lookup { display: grid; grid-template-columns: minmax(0, 1fr); gap: 10px; padding: 2px 8px 8px; overflow-y: auto; overscroll-behavior: contain; font-size: 14px; line-height: 1.45; user-select: text; overflow-wrap: anywhere; }
+  .lookup { --language-list: 160px; display: grid; grid-template-columns: minmax(0, 1fr); gap: 10px; padding: 2px 8px 8px; overflow-y: auto; overscroll-behavior: contain; font-size: 14px; line-height: 1.45; user-select: text; overflow-wrap: anywhere; }
   .lookup p, .lookup h3, .lookup ol, .lookup ul { margin: 0; }
   .lookup h3 { font-size: 14px; font-weight: 650; }
   .lookup h3 small, .form, .quiet, .credit { color: var(--context-menu-muted, var(--muted)); font-weight: 400; font-size: 13px; }
@@ -361,8 +361,9 @@
   .lookup-tools .lookup-button { display: inline-flex; align-items: center; gap: 6px; width: auto; margin: 0; padding: 4px 10px; font-size: 13px; white-space: nowrap; }
   .lookup-tools :global(svg) { width: 14px; height: 14px; flex: none; }
   .lookup-language { flex: none; width: auto; min-width: 0; margin: 0; padding: 2px 0; background: transparent; border: 0; box-shadow: none; color: var(--context-menu-muted, var(--muted)); font-size: 13px; font-weight: 400; white-space: nowrap; }
-  :global(.phone-sheet .phone-sheet-title .lookup-language) { width: auto; font-size: 13px; }
-  .song-language { display: flex; align-items: center; gap: 10px; font-size: 13px; }
+  :global(:is(.app-shell, .party-guest).phone .phone-actions.phone-sheet .phone-sheet-title button.lookup-language) { width: auto; font-size: 13px; }
+  :global(:is(.app-shell, .party-guest).phone .phone-actions.phone-sheet .lookup .song-language select) { width: auto; margin: 0; }
+  .lookup .song-language { display: flex; flex-direction: row; justify-content: flex-start; margin: 0; align-items: center; gap: 10px; font-size: 13px; }
   .song-language select { width: auto; margin: 0; }
   .lookup-button { justify-self: start; }
   .lookup-link { justify-self: start; padding: 4px 0; background: transparent; border: 0; color: var(--accent); }
@@ -374,7 +375,7 @@
     :global(.phone-sheet) .lookup > * .lookup-link, :global(.phone-sheet) .lookup > .lookup-link { width: auto; }
     .lookup-tools { padding: 8px 3px 0; }
     :global(.phone-sheet) .lookup-tools .lookup-button { width: auto; margin: 0; padding: 4px 9px; }
-    .lookup { --language-list: 168px; }
+    .lookup { --language-list: 128px; }
   }
   @media (max-width: 340px) {
     .lookup-tools { gap: 6px; }
