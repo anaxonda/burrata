@@ -4956,7 +4956,6 @@ mod tests {
             artist: "Synthetic artist".into(),
             ..Default::default()
         };
-        assert!(current.spend_ai_request("song-matching", 1).unwrap());
         current.remember_guest_songs(["spotify:guest"]).unwrap();
         current
             .save_library_tracks(std::slice::from_ref(&current_track))
@@ -4984,7 +4983,14 @@ mod tests {
             vec![current_dir.path().join("playlists").display().to_string()];
         current_settings.download_audio_verification_enabled = true;
         current_settings.playback_diagnostics_enabled = true;
+        current_settings.ai_matching.enabled = true;
         current.save_settings(&current_settings).unwrap();
+        assert_eq!(
+            current
+                .spend_ai_match_request("spotify:paid", "service", true, 2)
+                .unwrap(),
+            Some(true)
+        );
         current
             .set_json_preference(
                 "connections",
@@ -5048,10 +5054,12 @@ mod tests {
         .unwrap();
         let staged =
             crate::storage_open::open_store(&stage_dir.path().join("burrata.sqlite")).unwrap();
-        // A backup holds neither; this device's own go on.
+        // The device keeps its guest songs and spending records across replacement.
         assert!(!staged.is_guest_song("spotify:guest").unwrap());
         preserve_current_machine_state(&current, &staged, &BackupHooks::default()).unwrap();
-        assert!(!staged.spend_ai_request("song-matching", 1).unwrap());
+        drop(staged);
+        let staged =
+            crate::storage_open::open_store(&stage_dir.path().join("burrata.sqlite")).unwrap();
         assert!(staged.is_guest_song("spotify:guest").unwrap());
 
         assert!(staged
@@ -5125,6 +5133,20 @@ mod tests {
                 .unwrap(),
             Some(serde_json::json!(false))
         );
+
+        let mut enabled = staged.settings().unwrap();
+        enabled.ai_matching.enabled = true;
+        staged.save_settings(&enabled).unwrap();
+        for scheduled in [true, false] {
+            assert_eq!(
+                staged
+                    .spend_ai_match_request("spotify:paid", "service", scheduled, 2)
+                    .unwrap(),
+                None
+            );
+        }
+        assert!(!staged.spend_ai_request("song-matching", 1).unwrap());
+        assert!(staged.spend_ai_request("song-matching", 2).unwrap());
     }
 
     #[test]

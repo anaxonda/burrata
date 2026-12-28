@@ -379,6 +379,11 @@ async fn disabling_matching_during_search_prevents_dispatch_and_debit() {
 
 #[tokio::test]
 async fn a_rejected_next_upload_is_never_paid_for_twice() {
+    rejected_upload_requests(AiUse::Next(Arc::new(|_| true))).await;
+    rejected_upload_requests(AiUse::Ask).await;
+}
+
+async fn rejected_upload_requests(first: AiUse) {
     let (directory, initial) = store();
     let (address, asked) = service(json!({"match":1,"artist":"한서빈"})).await;
     let mut settings = initial.settings().unwrap();
@@ -387,12 +392,22 @@ async fn a_rejected_next_upload_is_never_paid_for_twice() {
     let track = named("wrong-length");
     let next = AiUse::Next(Arc::new(|_| true));
     let mut store = initial;
-    for restart in [false, true] {
+    let scheduled_first = matches!(&first, AiUse::Next(_));
+    let mut attempts = vec![first];
+    for (restart, restore) in [(false, false), (true, false), (true, true)] {
         if restart {
+            let path = directory.path().join(if restore {
+                "restored.sqlite"
+            } else {
+                "ai.sqlite"
+            });
+            if restore {
+                let staged = crate::test_support::open_store(&path).unwrap();
+                staged.save_settings(&settings).unwrap();
+                store.carry_ai_limits_into(&staged).unwrap();
+            }
             drop(store);
-            store = Arc::new(
-                crate::test_support::open_store(&directory.path().join("ai.sqlite")).unwrap(),
-            );
+            store = Arc::new(crate::test_support::open_store(&path).unwrap());
         }
         let deadline = PlaybackDeadline::after(Duration::from_secs(30));
         let fixture = extraction(&track, deadline, 500.);
@@ -400,7 +415,11 @@ async fn a_rejected_next_upload_is_never_paid_for_twice() {
             .with_recovery_fixture_for_test(fixture.clone());
         let trace = SourceTrace::new(None, None, None);
         trace.remember_found_uploads(&[right()]);
-        for ai in [next.clone(), next.clone(), AiUse::Ask] {
+        attempts.push(next.clone());
+        if scheduled_first {
+            attempts.push(AiUse::Ask);
+        }
+        for ai in attempts.drain(..) {
             let (_stop, cancel) = watch::channel(false);
             let lookup = ask_for_playback(
                 &store,
@@ -416,7 +435,11 @@ async fn a_rejected_next_upload_is_never_paid_for_twice() {
             assert!(matches!(allowing(ai, lookup).await, Help::Nothing));
             let record = store.ai_match_record(&track.id).unwrap();
             assert!(record["match"].is_null(), "{record}");
-            assert_eq!(record["rejected"], json!([right().id]));
+            if restore {
+                assert!(record["rejected"].is_null());
+            } else {
+                assert_eq!(record["rejected"], json!([right().id]));
+            }
             assert_eq!(asked.load(Ordering::SeqCst), 1);
         }
         if !restart {

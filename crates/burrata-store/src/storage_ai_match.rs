@@ -160,18 +160,18 @@ impl Store {
             .map_err(err)
     }
 
-    /// A profile restored on this device goes on with what was spent today and with the songs
-    /// guests queued: a backup holds neither.
+    /// Keep this device's daily usage, per-song requests and guest songs across a restore.
+    /// None of them travel with a backup.
     pub fn carry_ai_limits_into(&self, restored: &Store) -> Result<()> {
         let rows = {
             let conn = self.lock_read_connection()?;
             let mut statement = conn
                 .prepare(
-                    "SELECT namespace,key,payload,expires_at FROM provider_cache WHERE namespace IN (?1,?2)",
+                    "SELECT namespace,key,payload,expires_at FROM provider_cache WHERE namespace IN (?1,?2,?3)",
                 )
                 .map_err(err)?;
             let rows = statement
-                .query_map(params![REQUESTS, GUEST_SONGS], |row| {
+                .query_map(params![REQUESTS, GUEST_SONGS, NEXT_REQUESTS], |row| {
                     Ok((
                         row.get::<_, String>(0)?,
                         row.get::<_, String>(1)?,
@@ -231,10 +231,13 @@ impl Store {
         if !ai.enabled || ai.validate().is_err() {
             return Ok(None);
         }
+        // Any previous request rules out scheduled spending. Only a scheduled request
+        // (payload 1) blocks foreground use, which can ask again after finding original names.
         let asked: bool = tx
             .query_row(
-                "SELECT EXISTS(SELECT 1 FROM provider_cache WHERE namespace=?1 AND key=?2)",
-                params![NEXT_REQUESTS, key],
+                "SELECT EXISTS(SELECT 1 FROM provider_cache WHERE namespace=?1 AND key=?2
+                 AND (?3 OR payload<>'0'))",
+                params![NEXT_REQUESTS, key, scheduled],
                 |row| row.get(0),
             )
             .map_err(err)?;
@@ -242,10 +245,12 @@ impl Store {
             return Ok(None);
         }
         let spent = Self::debit_ai_request(&tx, "song-matching", maximum)?;
-        if scheduled && spent {
+        if spent {
+            let marker = if scheduled { "1" } else { "0" };
             tx.execute(
-                "INSERT INTO provider_cache(namespace,key,payload,expires_at) VALUES(?1,?2,'1',?3)",
-                params![NEXT_REQUESTS, key, PERMANENT],
+                "INSERT INTO provider_cache(namespace,key,payload,expires_at) VALUES(?1,?2,?3,?4)
+                 ON CONFLICT(namespace,key) DO NOTHING",
+                params![NEXT_REQUESTS, key, marker, PERMANENT],
             )
             .map_err(err)?;
         }
@@ -420,7 +425,8 @@ mod tests {
             .lock_connection()
             .unwrap()
             .execute(
-                "UPDATE settings SET value='broken' WHERE key='application'",
+                "UPDATE settings SET value=json_set(value,'$.aiMatching.enabled','broken')
+                 WHERE key='application'",
                 [],
             )
             .unwrap();
