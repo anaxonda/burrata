@@ -152,6 +152,9 @@ struct File_ {
     guest_policy: Option<GuestPermissions>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     guest_restart: Option<GuestRestart>,
+    /// Tells this host from any other a browser meets at the same address. Not a secret.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    host_id: Option<String>,
 }
 
 /// Present only when the owner opts in. The entry may still be closed.
@@ -379,6 +382,7 @@ impl TokenStore {
                 tokens: Vec::new(),
                 guest_policy: None,
                 guest_restart: None,
+                host_id: None,
             },
             Err(error) => return Err(format!("cannot read {}: {error}", path.display())),
         };
@@ -842,6 +846,18 @@ impl TokenStore {
         }
         self.revoked.send_modify(|g| *g += 1);
         saved
+    }
+
+    /// Made on first use and kept with the sessions.
+    pub(crate) fn host_id(&self) -> Option<String> {
+        let mut state = self.lock().ok()?;
+        if state.file.host_id.is_none() {
+            state.file.host_id = Some(random_hex(1));
+            state.dirty = true;
+            // A failed write stays dirty and is tried again by the next flush.
+            let _ = self.persist(&mut state);
+        }
+        state.file.host_id.clone()
     }
 
     /// A live listening guest can carry explicit switches or the legacy policy.
@@ -1426,6 +1442,22 @@ mod tests {
             .unwrap();
         // Unknown ids count as revoked.
         store.wait_revoked("nope").await;
+    }
+
+    #[test]
+    fn the_host_id_stays_across_restarts() {
+        let dir = tempfile::tempdir().unwrap();
+        let first = TokenStore::open(dir.path()).unwrap().host_id().unwrap();
+        assert!(!first.is_empty());
+        assert_eq!(
+            TokenStore::open(dir.path()).unwrap().host_id(),
+            Some(first.clone())
+        );
+        let other = tempfile::tempdir().unwrap();
+        assert_ne!(
+            TokenStore::open(other.path()).unwrap().host_id(),
+            Some(first)
+        );
     }
 
     #[test]

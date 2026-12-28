@@ -462,7 +462,8 @@ async fn guests_read_but_cannot_change_the_server() {
     assert_eq!(b1["role"], "guest");
     assert_eq!(b1["tier"], "read");
     let cookie = cookie_pair(&c1.unwrap());
-    assert_ne!(cookie, cookie_pair(&c2.unwrap()));
+    let c2 = c2.unwrap();
+    assert_ne!(cookie, cookie_pair(&c2));
 
     let session: Value = w
         .req(Method::GET, "/v1/web/session")
@@ -474,6 +475,32 @@ async fn guests_read_but_cannot_change_the_server() {
         .await
         .unwrap();
     assert_eq!(session["role"], "guest");
+    // Every guest of this host is told the same id: the browser keeps history and likes under it.
+    let other: Value = w
+        .req(Method::GET, "/v1/web/session")
+        .header(header::COOKIE, cookie_pair(&c2))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert!(!session["hostId"].as_str().unwrap().is_empty());
+    assert_eq!(session["hostId"], other["hostId"]);
+
+    // What the browser remembers is shown only if this guest may still hear it.
+    let asked = |cookie: &str| {
+        w.req(Method::POST, "/v1/web/records/visible")
+            .header(header::COOKIE, cookie)
+            .header(header::ORIGIN, w.base.clone())
+            .header("X-Burrata-Request", "1")
+            .json(&json!({"trackIds":["local:gone"]}))
+            .send()
+    };
+    let answer: Value = asked(&cookie).await.unwrap().json().await.unwrap();
+    assert_eq!(answer, json!({"visible":[],"tracks":[]}));
+    let owner = w.pair("owner", json!({})).await;
+    assert_eq!(asked(&owner).await.unwrap().status(), 403);
 
     // Nothing is shared yet: the host's own counts are not a guest's to read.
     let (_, refused) = w.call(&cookie, "library_stats", json!({})).await;

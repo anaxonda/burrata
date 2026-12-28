@@ -121,11 +121,14 @@ fn classify(method: &Method, path: &str) -> Access {
         (true, "/v1/web/session" | "/v1/tools" | "/v1/events" | "/v1/events/ws") => {
             Access::PartyGuest
         }
-        (false, "/v1/web/logout" | "/v1/call" | "/v1/assets/artwork/sign" | "/v1/stream/sign")
-            if *method == Method::POST =>
-        {
-            Access::PartyGuest
-        }
+        (
+            false,
+            "/v1/web/logout"
+            | "/v1/call"
+            | "/v1/assets/artwork/sign"
+            | "/v1/stream/sign"
+            | "/v1/web/records/visible",
+        ) if *method == Method::POST => Access::PartyGuest,
         // Signed artwork links, covers of listings (the handler applies the
         // per-track rules of streaming) and streams of queued items.
         (true, "/v1/assets/artwork" | "/v1/assets/artwork/track") => Access::PartyGuest,
@@ -544,6 +547,7 @@ mod tests {
             (&post, "/v1/call"),
             (&post, "/v1/assets/artwork/sign"),
             (&post, "/v1/stream/sign"),
+            (&post, "/v1/web/records/visible"),
             (&get, "/v1/assets/artwork"),
             (&get, "/v1/assets/artwork/track"),
             (&get, "/v1/stream/track"),

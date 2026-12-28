@@ -94,7 +94,13 @@ describe("PortableHistory", () => {
     expect(names).toEqual(["Listening History 1 of 2.m3u8", "Listening History 2 of 2.m3u8"]);
     expect(call.mock.calls.filter(([command]) => command === "render_history_playlist_export").map(([, args]) => [args?.file, args?.snapshot])).toEqual([[1, "5940-abc"], [2, "5940-abc"]]);
     expect(target.textContent).toContain("5940 tracks in 2 files");
-    expect(target.textContent).toContain("Listening history saved as 2 playlist files.");
+    // A browser does not say whether the downloads arrived: nothing is claimed, and each part can be asked for.
+    expect(target.textContent).not.toContain("history saved");
+    expect(target.textContent).toContain("Your browser may have blocked some");
+    await button(target, "Save file 2 of 2").click(); await settle(); await settle();
+    expect(names).toEqual(["Listening History 1 of 2.m3u8", "Listening History 2 of 2.m3u8", "Listening History 2 of 2.m3u8"]);
+    expect(call.mock.calls.filter(([command]) => command === "render_history_playlist_export").slice(-1)[0]![1]).toMatchObject({ file: 2, snapshot: "5940-abc" });
+    expect(target.textContent).toContain("Download of file 2 of 2 started.");
     openAdvanced(target); await settle();
     await button(target, "Copy playlist file contents").click(); await settle();
     expect(target.textContent).toContain("too long to copy");

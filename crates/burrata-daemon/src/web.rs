@@ -1541,6 +1541,7 @@ fn build_router(
     let mut router = Router::new()
         .route("/v1/web/status", get(status))
         .route("/v1/web/session", get(session))
+        .route("/v1/web/records/visible", post(visible_records))
         .route("/v1/web/pair", post(pair))
         .route("/v1/pair/device", post(pair_device))
         .route("/v1/web/logout", post(logout))
@@ -1568,6 +1569,83 @@ fn build_router(
         loopback,
         secure,
     })
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct VisibleRecordsBody {
+    track_ids: Vec<String>,
+}
+
+/// A guest's history and likes live in its browser. It asks here which of those songs it may still
+/// be shown; the others stay there, hidden.
+async fn visible_records(
+    State(state): State<WebState>,
+    headers: HeaderMap,
+    body: Result<Json<VisibleRecordsBody>, axum::extract::rejection::JsonRejection>,
+) -> Response {
+    if let Err(refusal) = reader_for_post(&state, &headers) {
+        return refusal;
+    }
+    let ids = match body {
+        Ok(Json(body))
+            if body.track_ids.len() <= 500
+                && body
+                    .track_ids
+                    .iter()
+                    .all(|id| !id.is_empty() && id.len() <= 2000) =>
+        {
+            body.track_ids
+        }
+        _ => {
+            return error_response(
+                StatusCode::BAD_REQUEST,
+                "INVALID_ARGUMENT",
+                "expected up to 500 trackIds",
+            )
+        }
+    };
+    let visible = match session_device(&state, &headers) {
+        Some(device) => {
+            let asked = crate::stream::guest_record_visibility(
+                &state.remote.service().ctx,
+                &state.web.devices,
+                &device,
+                &ids,
+            );
+            match state.remote.within_guest_budget(&device.id, asked).await {
+                Some(visible) => visible,
+                None => {
+                    return error_response(
+                        StatusCode::TOO_MANY_REQUESTS,
+                        "RATE_LIMITED",
+                        "Guest request limit reached. Try again shortly.",
+                    )
+                }
+            }
+        }
+        None => None,
+    };
+    let Some(visible) = visible else {
+        return error_response(
+            StatusCode::FORBIDDEN,
+            "TOKEN_SCOPE_DENIED",
+            "for listening guests only",
+        );
+    };
+    let (ids, tracks): (Vec<String>, Vec<Option<_>>) = visible.into_iter().unzip();
+    let rows = tracks
+        .into_iter()
+        .flatten()
+        .map(|track| json!(track))
+        .collect();
+    json_response(
+        StatusCode::OK,
+        json!({
+            "visible": ids,
+            "tracks": crate::remote_http::guest_track_rows(rows)["items"],
+        }),
+    )
 }
 
 /// The setup screen's data: which TLS option the daemon picked and the one
@@ -1685,6 +1763,8 @@ async fn session(State(state): State<WebState>, headers: HeaderMap) -> Response 
             "party": party,
             "displayName": display.flatten(),
             "name": device.name,
+            // A guest's browser keeps its history and likes under this host.
+            "hostId": state.web.devices.host_id(),
             "tier": device.tier.as_str(),
             "remoteManage": state.web.remote_manage,
             // The shell re-pairs an older session that predates the embedded role.
@@ -2471,7 +2551,14 @@ async fn sign_stream(
     .await
     {
         Ok(track) => track,
-        Err(()) => {
+        Err(crate::stream::Refused::TryAgain) => {
+            return error_response(
+                StatusCode::SERVICE_UNAVAILABLE,
+                "BUSY",
+                "The server is busy. Try again in a moment.",
+            )
+        }
+        Err(crate::stream::Refused::NotAllowed) => {
             return error_response(
                 StatusCode::FORBIDDEN,
                 "TOKEN_SCOPE_DENIED",

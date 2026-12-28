@@ -1,5 +1,7 @@
 // @vitest-environment jsdom
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { GuestStore } from "./guest-store";
+import { HttpTransport } from "./http-transport";
 import { onPlaybackTakeover } from "./playback-claim";
 import { QUEUE_SAVE_ERROR } from "./playback-queue";
 import { browserDeviceId, browserDeviceName, installWebPlayer, nextSessionRevision, SAVE_TIMEOUT_MS } from "./web-player";
@@ -22,6 +24,7 @@ function fakeHttp(saved: unknown = null, other: unknown = null) {
     calls,
     setPlayback: vi.fn(),
     setGuestPersonal: vi.fn(),
+    visibleRecords: vi.fn(async (ids: string[]) => ({ visible: ids.filter(id => id !== "hidden"), tracks: [] })),
     signStream: vi.fn(async (id: string) => ({ url: `/v1/stream/${id}`, downloadUrl: `/d/${id}`, expiresInSeconds: 3600 })),
     signArtwork: vi.fn(async () => null),
     callTool: vi.fn(async (tool: string, args: Record<string, unknown>) => {
@@ -102,6 +105,75 @@ describe("installWebPlayer", () => {
     }
   });
 
+  it("restores guest records without AbortSignal.timeout and recovers after cancellation", async () => {
+    vi.stubGlobal("Audio", FakeAudio);
+    vi.stubGlobal("AbortSignal", {});
+    vi.useFakeTimers();
+    const storage = new MemoryStorage();
+    const store = new GuestStore(storage, "one");
+    const song = { ...track, provenance: {} };
+    store.recordPlay(song);
+    store.setLiked(song, true);
+    storage.setItem("burrata.guest.session.v1.one", JSON.stringify({
+      queue: [song], index: 0, position: 7, repeat: "off", shuffle: false, volume: 1,
+    }));
+    const signals: AbortSignal[] = [];
+    let stall = false;
+    const http = new HttpTransport({ guest: true, fetch: async (url, init) => {
+      expect(String(url)).toContain("/records/visible");
+      const signal = init!.signal!;
+      signals.push(signal);
+      if (stall) return new Promise<Response>((_, reject) => {
+        signal.addEventListener("abort", () => reject(new Error("cancelled")));
+      });
+      return Response.json({ visible: [song.id], tracks: [] });
+    } });
+    const player = await installWebPlayer(http, { guest: true, hostId: "one", storage });
+    expect(player.backend.snapshot()).toMatchObject({ trackId: song.id, position: 7 });
+    expect(await http.call("search_playback_history")).toMatchObject({ items: [{ track: { id: song.id } }] });
+    expect(await http.call("list_tracks_page", { view: "favorites" })).toMatchObject({ tracks: [{ id: song.id }] });
+    stall = true;
+    const timedOut = expect(http.call("list_favorite_track_ids")).rejects.toThrow("cancelled");
+    await vi.advanceTimersByTimeAsync(15_000);
+    await timedOut;
+    expect(signals.map(signal => signal.aborted)).toEqual([false, false, false, true]);
+    stall = false;
+    expect(await http.call("list_favorite_track_ids")).toEqual([song.id]);
+    player.disconnect();
+  });
+
+  it("drops a revoked preload and its signed link, and skips a refused current stream", async () => {
+    vi.stubGlobal("Audio", FakeAudio);
+    const signed: string[] = [];
+    const http = new HttpTransport({ guest: true, fetch: async (url, init) => {
+      const body = JSON.parse(String(init?.body));
+      if (String(url).endsWith("/records/visible")) {
+        return Response.json({ visible: body.trackIds.filter((id: string) => id !== "hidden"), tracks: [] });
+      }
+      expect(String(url)).toContain("/stream/sign");
+      signed.push(body.trackId);
+      return Response.json({ url: `/v1/stream/${body.trackId}`, downloadUrl: "/d", expiresInSeconds: 3600,
+        info: { transcoded: false, duration: 50, mimeType: "audio/mpeg" } });
+    } });
+    const storage = new MemoryStorage();
+    const player = await installWebPlayer(http, { guest: true, hostId: "one", storage });
+    const queue = [track, { ...track, id: "hidden" }, { ...track, id: "last" }];
+    const session = { queue: queue as never, index: 0, position: 0, repeat: "off" as const, shuffle: false, volume: 1 };
+    await player.backend.adopt(session, true);
+    await vi.waitFor(() => expect(player.backend.diagnostics().standbySrc).toContain("/hidden"));
+    await player.refreshGuestQueue!();
+    expect(player.backend.snapshot().queue.map(t => t.id)).toEqual(["t1", "last"]);
+    expect(player.backend.diagnostics().standbySrc).not.toContain("/hidden");
+    expect(storage.getItem("burrata.guest.session.v1.one")).not.toContain("hidden");
+    await player.backend.command({ action: "next" });
+    expect(player.backend.snapshot().trackId).toBe("last");
+    await player.backend.adopt({ ...session, index: 1 }, true);
+    expect(signed.filter(id => id === "hidden")).toHaveLength(2);
+    await player.refreshGuestQueue!();
+    expect(player.backend.snapshot()).toMatchObject({ trackId: "last", paused: false });
+    player.disconnect();
+  });
+
   it.each([false, true])("keeps guest playback local, without randomUUID: %s", async (plainHttp) => {
     if (plainHttp) {
       vi.stubGlobal("crypto", { getRandomValues: crypto.getRandomValues.bind(crypto) });
@@ -110,15 +182,25 @@ describe("installWebPlayer", () => {
     vi.useFakeTimers();
     const storage = new MemoryStorage();
     const http = fakeHttp();
-    const player = await installWebPlayer(http as never, { guest: true, storage: storage as never });
-    await player.backend.adopt({ queue: [track] as never, index: 0, position: 3, repeat: "off", shuffle: false, volume: 1 }, false);
+    const player = await installWebPlayer(http as never, { guest: true, hostId: "one", storage: storage as never });
+    await player.backend.adopt({ queue: [{ ...track, id: "hidden" }, track] as never, index: 1, position: 3, repeat: "off", shuffle: false, volume: 1 }, false);
     await vi.advanceTimersByTimeAsync(2000);
     expect(http.callTool).not.toHaveBeenCalled();
-    expect(JSON.parse(storage.getItem("burrata.guest.session.v1")!).queue).toHaveLength(1);
+    expect(JSON.parse(storage.getItem("burrata.guest.session.v1.one")!).queue).toHaveLength(2);
     expect(await player.otherSession()).toBeNull();
-    // A reload restores the guest's own queue.
-    const again = await installWebPlayer(fakeHttp() as never, { guest: true, storage: storage as never });
-    expect(again.backend.snapshot().trackId).toBe("t1");
+    // A reload checks before publishing, even if the visibility request is slow.
+    const resume = fakeHttp();
+    let finish!: (response: { visible: string[]; tracks: never[] }) => void;
+    resume.visibleRecords.mockImplementationOnce(() => new Promise(resolve => { finish = resolve; }));
+    const restoring = installWebPlayer(resume as never, { guest: true, hostId: "one", storage });
+    expect(resume.setPlayback.mock.calls[0][0].snapshot().queue).toEqual([]);
+    finish({ visible: ["t1"], tracks: [] });
+    const again = await restoring;
+    expect(again.backend.snapshot()).toMatchObject({ trackId: "t1", position: 3, queue: [track] });
+    const other = fakeHttp();
+    const second = await installWebPlayer(other as never, { guest: true, hostId: "two", storage: storage as never });
+    expect(second.backend.snapshot().queue).toEqual([]);
+    expect(other.visibleRecords).not.toHaveBeenCalled();
   });
 });
 

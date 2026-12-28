@@ -876,6 +876,23 @@ async fn each_listener_ignores_the_other_listeners_cookie() {
     assert!(party_cookie.starts_with("burrata_party="));
     let party_token = party_cookie.trim_start_matches("burrata_party=").to_owned();
 
+    // The route of a guest's history and likes is reached, and refuses a party guest.
+    let records = reqwest::Client::new()
+        .post(format!("{plain}/v1/web/records/visible"))
+        .header("cookie", &party_cookie)
+        .header("x-burrata-request", "1")
+        .header("origin", &plain)
+        .json(&json!({"trackIds":["local:x"]}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(records.status(), 403);
+    assert!(records
+        .text()
+        .await
+        .unwrap()
+        .contains("listening guests only"));
+
     // An owner browser session (cookie from HTTPS pairing).
     let invite = host
         .invite(InviteRequest {

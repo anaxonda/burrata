@@ -284,6 +284,7 @@ impl Http for Youtube {
     async fn send(&self, request: HttpRequest) -> Result<HttpResponse, String> {
         let ok = |body: String| {
             Ok(HttpResponse {
+                retry_after: None,
                 status: 200,
                 body: body.into_bytes(),
             })

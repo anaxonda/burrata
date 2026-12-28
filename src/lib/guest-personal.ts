@@ -1,7 +1,8 @@
 /**
  * A web guest's listening history and likes, answered from this browser in the shape of the host's commands, so
  * the normal History page, Liked Songs page and heart work unchanged. The host refuses guests its own history
- * and favorites, and none of this is sent to it.
+ * and favorites, and stores none of this. It is only asked, with the ids of the remembered songs, which of
+ * them this guest may still be shown.
  */
 import { GuestStore } from "./guest-store";
 import { filterTracks, sortTracks, type SortDirection, type TrackSortField } from "./track-sort";
@@ -14,8 +15,20 @@ const COMMANDS: ReadonlySet<string> = new Set([
 const text = (value: unknown) => (typeof value === "string" ? value : "");
 const number = (value: unknown) => (typeof value === "number" ? value : undefined);
 
+/** The host's answer about remembered songs: the ids this guest may still be shown, and listings for some. */
+export type VisibleRecords = (ids: string[]) => Promise<{ visible: string[]; tracks: Track[] }>;
+
 export class GuestPersonal {
-  constructor(private readonly store: GuestStore) {}
+  constructor(private readonly store: GuestStore, private readonly visible: VisibleRecords) {}
+
+  isLikeKey(key: string | null): boolean {
+    return this.store.isLikeKey(key);
+  }
+
+  /** Every play kept, also those not shown: Clear history removes them all. */
+  storedPlays(): number {
+    return this.store.history().length;
+  }
 
   handles(command: string, args: Record<string, unknown> = {}): boolean {
     // Liked Songs is also read as a track list.
@@ -23,24 +36,68 @@ export class GuestPersonal {
     return COMMANDS.has(command);
   }
 
-  run(command: string, args: Record<string, unknown>): unknown {
+  private pending = new Map<string, ReturnType<GuestPersonal["readVisibility"]>>();
+
+  permissionsChanged(): void {
+    this.pending = new Map();
+  }
+
+  /** Share only outstanding reads, and only within this grant. */
+  visibility(trackIds: string[]) {
+    const ids = [...new Set(trackIds)].sort();
+    const key = JSON.stringify(ids);
+    const pending = this.pending;
+    const existing = pending.get(key);
+    if (existing) return existing;
+    const request = this.readVisibility(ids, () => pending === this.pending).finally(() => pending.delete(key));
+    pending.set(key, request);
+    return request;
+  }
+
+  private async readVisibility(ids: string[], current: () => boolean) {
+    const allowed = new Set<string>(), listings = new Map<string, Track>();
+    for (let from = 0; from < ids.length; from += 500) {
+      const answer = await this.visible(ids.slice(from, from + 500));
+      if (!current()) return null;
+      answer.visible.forEach((id) => allowed.add(id));
+      answer.tracks.forEach((track) => listings.set(track.id, track));
+    }
+    return { allowed, listings };
+  }
+
+  private async shown<T extends { trackId: string; track?: Track }>(records: T[]): Promise<(T & { track: Track })[]> {
+    const result = await this.visibility(records.map(record => record.trackId));
+    if (!result) return [];
+    const { allowed, listings } = result;
+    return records.flatMap((record) => {
+      if (!allowed.has(record.trackId)) return [];
+      const track = record.track ?? listings.get(record.trackId);
+      if (!track) return [];
+      // Sorting maps each track object back to one occurrence, even for a shared listing.
+      return [{ ...record, track: { ...track } }];
+    });
+  }
+
+  async run(command: string, args: Record<string, unknown>): Promise<unknown> {
     switch (command) {
       case "search_playback_history": return this.history((args.options ?? {}) as Record<string, unknown>);
       case "remove_playback_history_entry": return void this.store.removePlay(text(args.sessionId));
       case "clear_playback_history": return void this.store.clearHistory();
-      case "list_favorite_track_ids": return this.store.read().likes.map((like) => like.trackId);
-      case "set_favorite": return void this.store.setLiked(args.track as Track, args.value === true);
-      case "list_tracks": return this.liked();
+      case "list_favorite_track_ids": return (await this.shown(this.store.likes())).map((like) => like.trackId);
+      case "set_favorite":
+        if (!this.store.setLiked(args.track as Track, args.value === true)) throw new Error("This browser's storage is full or blocked, so the like was not saved.");
+        return;
+      case "list_tracks": return await this.liked();
       case "list_tracks_page": {
-        const all = this.arranged(this.liked(), args, args.direction === "desc");
+        const all = this.arranged(await this.liked(), args, args.direction === "desc");
         const offset = Number(args.offset ?? 0);
         return { tracks: all.slice(offset, offset + Number(args.limit ?? all.length)), total: all.length };
       }
     }
   }
 
-  private liked(): Track[] {
-    return this.store.read().likes.map((like) => ({ ...like.track, favorite: true }));
+  private async liked(): Promise<Track[]> {
+    return (await this.shown(this.store.likes())).map((like) => ({ ...like.track, favorite: true }));
   }
 
   /** Text and length filters and the sorts, as the host applies them. "Play order" / "Original order" keep the given one. */
@@ -55,12 +112,11 @@ export class GuestPersonal {
     return sortTracks(found, field as TrackSortField, (options.direction ?? "asc") as SortDirection);
   }
 
-  private history(options: Record<string, unknown>) {
+  private async history(options: Record<string, unknown>) {
     const provider = text(options.provider), station = text(options.stationId);
     const from = Date.parse(text(options.from)), to = Date.parse(text(options.to));
-    const rows = this.store.read().history.flatMap((entry) => {
+    const rows = (await this.shown(this.store.history())).flatMap((entry) => {
       const track = entry.track;
-      if (!track || !entry.sessionId) return [];
       const provenance = (track.provenance ?? {}) as Record<string, unknown>;
       const radio = track.provider === "radio" || typeof provenance.radioStationName === "string";
       if (provider === "radio" ? !radio : provider === "non-radio" ? radio : provider && track.provider !== provider) return [];

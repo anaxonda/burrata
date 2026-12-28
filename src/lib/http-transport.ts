@@ -185,6 +185,20 @@ export class HttpTransport implements Transport {
     this.guestPersonal = personal;
   }
 
+  guestPermissionsChanged(): void {
+    this.guestPersonal?.permissionsChanged();
+  }
+
+  /** Whether another tab's `storage` event changed this guest's likes. */
+  isGuestLikeKey(key: string | null): boolean {
+    return Boolean(this.guestPersonal?.isLikeKey(key));
+  }
+
+  /** The plays this browser keeps for the guest, shown or not; null for anyone else. */
+  guestStoredPlays(): number | null {
+    return this.guestPersonal?.storedPlays() ?? null;
+  }
+
   /** What the host shares with this guest; reads it will certainly refuse are not sent. */
   setGuestPermissions(perms: GuestSwitches | null): void {
     this.guestSwitches = perms;
@@ -265,10 +279,38 @@ export class HttpTransport implements Transport {
         this.options.onSharingClosed?.();
         throw new WebCallError(SHARING_CLOSED_TEXT, SHARING_CLOSED, response.status);
       }
-      throw new WebCallError("Could not authorize audio for this track.", "FAILED", response.status);
+      const refusal = response.status === 403 ? "The host has not allowed you to play this song."
+        : response.status === 503 ? "The host is busy. Try again in a moment." : null;
+      throw new WebCallError(this.guest && refusal ? refusal : "Could not authorize audio for this track.", "FAILED", response.status);
     }
     const body = (await response.json()) as { url: string; downloadUrl: string; expiresInSeconds: number; info?: { transcoded: boolean; duration: number | null; mimeType: string | null }; probeError?: { status: number; code?: string } };
     return { ...body, url: `${this.base}${body.url}`, downloadUrl: `${this.base}${body.downloadUrl}` };
+  }
+
+  /** Which of a guest's remembered songs the host would still let it hear. */
+  async visibleRecords(trackIds: string[]): Promise<{ visible: string[]; tracks: Track[] }> {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 15_000);
+    try {
+      const response = await this.fetchImpl(`${this.base}/v1/web/records/visible`, {
+        method: "POST",
+        credentials: "same-origin",
+        headers: { "Content-Type": "application/json", [CSRF_HEADER]: "1" },
+        signal: controller.signal,
+        body: JSON.stringify({ trackIds }),
+      });
+      if (response.status === 401) this.options.onUnauthorized?.();
+      if (!response.ok) {
+        if (await sharingClosed(response)) {
+          this.options.onSharingClosed?.();
+          throw new WebCallError(SHARING_CLOSED_TEXT, SHARING_CLOSED, response.status);
+        }
+        throw new WebCallError("Could not load your history and likes.", "FAILED", response.status);
+      }
+      return (await response.json()) as { visible: string[]; tracks: Track[] };
+    } finally {
+      clearTimeout(timer);
+    }
   }
 
   /**
@@ -760,6 +802,8 @@ export class HttpTransport implements Transport {
 /** The browser session as the daemon reports it. */
 export interface WebSession {
   role: "owner" | "guest";
+  /** The host's own id, under which a guest's browser keeps its records (older servers do not send it). */
+  hostId?: string;
   name: string;
   tier: string;
   remoteManage: boolean;

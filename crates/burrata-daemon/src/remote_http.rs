@@ -101,6 +101,27 @@ impl RemoteState {
     }
 }
 
+impl RemoteState {
+    /// Runs `work` in one slot of a guest's request budget, the same one its tool calls use.
+    /// None: the guest has no slot left.
+    pub(crate) async fn within_guest_budget<T>(
+        &self,
+        device_id: &str,
+        work: impl std::future::Future<Output = T>,
+    ) -> Option<T> {
+        let _slot = self.budgets.acquire(device_id, false).await?;
+        Some(work.await)
+    }
+}
+
+/// Track rows as a guest is given them: no file paths and none of the host's state.
+pub(crate) fn guest_track_rows(rows: Vec<Value>) -> Value {
+    let mut projected = json!({ "items": rows });
+    project_scoped_guest_library_response("list_tracks_page", &mut projected);
+    strip_host_track_state(&mut projected);
+    projected
+}
+
 pub fn router(bus: Arc<EventBus>, state: RemoteState) -> Router {
     router_with_shutdown(bus, state, None)
 }
@@ -804,6 +825,17 @@ async fn gated_call(
             "Guest permissions changed",
         ));
     }
+    // An exact Spotify lookup counts toward the same per-guest limit as `get_track`.
+    if call.name == "get_remote_track"
+        && device.is_guest()
+        && !dry_run
+        && !crate::stream::guest_spotify_ask(&device.id)
+    {
+        return Err(CommandError::new(
+            ErrorCode::RateLimited,
+            "Guest request limit reached. Try again shortly.",
+        ));
+    }
     if let Some(perms) = guest_perms
         .as_ref()
         .filter(|_| matches!(call.name.as_str(), "get_track" | "get_tracks"))
@@ -816,6 +848,18 @@ async fn gated_call(
                 "The host has not shared this with guests",
             ));
         }
+        // A Spotify song may have to be looked up. Each one asked for counts, cached or not, so
+        // the limit tells nothing about what was asked before.
+        for id in &ids {
+            if crate::guest_access::may_stream_spotify(perms, id, false)
+                && !crate::stream::guest_spotify_ask(&device.id)
+            {
+                return Err(CommandError::new(
+                    ErrorCode::RateLimited,
+                    "Guest request limit reached. Try again shortly.",
+                ));
+            }
+        }
         let mut rows = Vec::new();
         for id in ids {
             let track = crate::stream::authorize_guest_stream(
@@ -827,14 +871,20 @@ async fn gated_call(
                 false,
             )
             .await
-            .map_err(|_| CommandError::new(ErrorCode::TokenScopeDenied, "Track not shared"))?
+            .map_err(|refused| match refused {
+                crate::stream::Refused::NotAllowed => {
+                    CommandError::new(ErrorCode::TokenScopeDenied, "Track not shared")
+                }
+                crate::stream::Refused::TryAgain => CommandError::new(
+                    ErrorCode::Busy,
+                    "This song could not be looked up just now. Try again in a moment.",
+                ),
+            })?
             .track
             .ok_or_else(|| CommandError::new(ErrorCode::TokenScopeDenied, "Track not shared"))?;
             rows.push(json!(track));
         }
-        let mut projected = json!({"items":rows});
-        project_scoped_guest_library_response("list_tracks_page", &mut projected);
-        strip_host_track_state(&mut projected);
+        let mut projected = guest_track_rows(rows);
         if state.devices.guest_permissions(&device.id).as_ref() != Some(perms) {
             return Err(CommandError::new(
                 ErrorCode::TokenScopeDenied,

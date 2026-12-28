@@ -756,7 +756,7 @@ async fn add_song(
 ) -> Result<(), Stop> {
     let limits = writer.limits;
     let guest = caller.device.as_ref().filter(|device| device.is_guest());
-    let guest = guest.filter(|_| crate::guest_access::is_online_stream_id(&song.id));
+    let guest = guest.filter(|_| crate::guest_access::is_guest_online_song(&song.id));
     let (mut waited, mut broken) = (Duration::ZERO, false);
     loop {
         if let Some(guest) = guest {

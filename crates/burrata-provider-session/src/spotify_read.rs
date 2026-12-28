@@ -810,7 +810,14 @@ impl SpotifyReader<'_> {
             }),
             429 => Err(ReadError {
                 code: "RATE_LIMITED",
-                message: "Spotify is rate limiting requests. Try again shortly.".into(),
+                // The number is read back by the caller's cooldown.
+                message: match response.retry_after {
+                    Some(seconds) => format!(
+                        "Spotify is rate limiting requests. Try again in {} seconds.",
+                        seconds.clamp(1, 3600)
+                    ),
+                    None => "Spotify is rate limiting requests. Try again shortly.".into(),
+                },
             }),
             404 => Err(ReadError {
                 code: "API_DENIED",

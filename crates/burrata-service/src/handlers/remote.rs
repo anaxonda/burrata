@@ -44,6 +44,18 @@ fn read_id(a: &Value) -> Result<String, CommandError> {
     Ok(optional_str_arg(a, "requestId", 64)?.unwrap_or_else(|| uuid::Uuid::new_v4().to_string()))
 }
 
+/// Why a guest's Spotify lookup failed, without the host's account details.
+fn guest_spotify_error(error: &str) -> CommandError {
+    if burrata_providers::remote_playlists::spotify_lookup_may_succeed_later(error) {
+        CommandError::new(
+            ErrorCode::Busy,
+            "Spotify could not be asked just now. Try again in a moment.",
+        )
+    } else {
+        CommandError::failed("Spotify could not give details for this song.")
+    }
+}
+
 /// A public playlist read with no account at all; its songs are cached the way search results are.
 async fn public_youtube_playlist(
     ctx: &ServiceCtx,
@@ -154,10 +166,18 @@ pub(super) fn call<'a>(
                 let service = remote_service(ctx)?;
                 let provider = str_arg(&a, "provider", 16)?;
                 let track_id = str_arg(&a, "trackId", 22)?;
-                let track = service
-                    .get_remote_track(&provider, &track_id)
-                    .await
-                    .map_err(CommandError::failed)?;
+                // A guest gets what Spotify answers, never the host's saved copy.
+                let track = if provider == "spotify" && burrata_store::storage::is_guest_call() {
+                    service
+                        .get_public_spotify_track(&track_id)
+                        .await
+                        .map_err(|error| guest_spotify_error(&error))?
+                } else {
+                    service
+                        .get_remote_track(&provider, &track_id)
+                        .await
+                        .map_err(CommandError::failed)?
+                };
                 json!({"track":safe_track(track)})
             }
             "prepare_bandcamp_playback_source" => {

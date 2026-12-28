@@ -221,6 +221,15 @@ describe("HttpTransport browser playback", () => {
     expect(await http.signArtwork("https://img.example/x.jpg")).toBe("https://img.example/x.jpg");
   });
 
+  it("tells a guest why a refused song does not play", async () => {
+    const refused = vi.fn(async () => new Response("{}", { status: 403 }));
+    await expect(new HttpTransport({ guest: true, fetch: refused }).signStream("spotify:x")).rejects.toThrow("The host has not allowed you to play this song.");
+    await expect(new HttpTransport({ fetch: refused }).signStream("x")).rejects.toThrow("Could not authorize audio for this track.");
+    // A lookup that could not be made just now is not a refusal; the player keeps the 503.
+    const busy = vi.fn(async () => new Response("{}", { status: 503 }));
+    await expect(new HttpTransport({ guest: true, fetch: busy }).signStream("spotify:x")).rejects.toMatchObject({ message: "The host is busy. Try again in a moment.", status: 503 });
+  });
+
   it("calls registry tools directly for session sync", async () => {
     const fetchMock = vi.fn().mockImplementation(async () => reply(envelope({ deviceId: "d" })));
     const http = new HttpTransport({ fetch: fetchMock });

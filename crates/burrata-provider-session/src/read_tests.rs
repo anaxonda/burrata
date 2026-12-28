@@ -26,6 +26,7 @@ impl Http for Spotify {
             .push((request.url.clone(), body.clone()));
         let ok = |v: Value| {
             Ok(HttpResponse {
+                retry_after: None,
                 status: 200,
                 body: v.to_string().into_bytes(),
             })
@@ -36,6 +37,7 @@ impl Http for Spotify {
         }
         if request.url.contains("spotify-gql-hashes") {
             return Ok(HttpResponse {
+                retry_after: None,
                 status: 404,
                 body: Vec::new(),
             });
@@ -367,6 +369,7 @@ impl Http for Live {
             .unwrap_or_default();
         let ok = |v: Value| {
             Ok(HttpResponse {
+                retry_after: None,
                 status: 200,
                 body: v.to_string().into_bytes(),
             })
@@ -378,6 +381,7 @@ impl Http for Live {
         }
         if request.url.contains("spotify-gql-hashes") {
             return Ok(HttpResponse {
+                retry_after: None,
                 status: 404,
                 body: Vec::new(),
             });
@@ -522,4 +526,39 @@ fn a_reviewed_plan_that_no_longer_matches_writes_nothing() {
         "CONFLICT"
     );
     assert_eq!(*live.writes.lock().unwrap(), 0);
+}
+
+struct Limited(Option<u64>);
+
+#[async_trait::async_trait]
+impl Http for Limited {
+    async fn send(&self, _request: HttpRequest) -> Result<HttpResponse, String> {
+        Ok(HttpResponse {
+            retry_after: self.0,
+            status: 429,
+            body: Vec::new(),
+        })
+    }
+}
+
+#[test]
+fn a_rate_limited_catalog_read_says_how_long_to_wait() {
+    let verifier = SpotifyVerifier::default();
+    for (header, said) in [
+        (Some(42), "Try again in 42 seconds."),
+        (Some(999_999), "Try again in 3600 seconds."),
+        (None, "Try again shortly."),
+    ] {
+        let http = Limited(header);
+        let reader = SpotifyReader {
+            verifier: &verifier,
+            http: &http,
+            cookie_header: COOKIE,
+            now_ms: 1_800_000_000_000,
+        };
+        let error =
+            block(reader.catalog("token", "https://api.spotify.com/v1/tracks/x")).unwrap_err();
+        assert_eq!(error.code, "RATE_LIMITED");
+        assert!(error.message.ends_with(said), "{}", error.message);
+    }
 }

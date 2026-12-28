@@ -262,7 +262,6 @@ import { ObservedWaveformCache, prepareObservedWaveformBinding, type PreparedObs
   $effect(() => { if (!webDevice.active?.guest) return; let saved: string | null = null; try { saved = localStorage.getItem("burrata.guest.theme"); } catch { /* storage unavailable */ } settings.theme = saved === "dark" || saved === "light" ? saved : "system"; });
   import { cleanErrorText, isSilentRefusal } from "./lib/not-shared";
   import { NO_ARTIST_ALBUM } from "./lib/guest-gate";
-  import { GUEST_DATA_KEY } from "./lib/guest-store";
   // Browser-kept playlists appear beside shared ones in every picker.
   $effect(() => {
     if (!webDevice.active?.guest) return;
@@ -272,10 +271,16 @@ import { ObservedWaveformCache, prepareObservedWaveformBinding, type PreparedObs
     return () => window.removeEventListener("burrata:guest-playlists-changed", load);
   });
   // What a guest may see arrives after the page and can change while it is open: show the lists anew.
+  let guestPermissionRevision = 0;
   const guestGrant = $derived(webDevice.active?.guest && webDevice.me?.kind === "guest" ? JSON.stringify(webDevice.me.permissions) : "");
   $effect(() => {
     if (!guestGrant) return;
     untrack(() => {
+      localPageRequest++;
+      localPageLoading = false;
+      guestPermissionRevision++;
+      webDevice.active?.http.guestPermissionsChanged?.();
+      void webDevice.active?.player.refreshGuestQueue?.();
       const views = page.views ? pageViews.map(section => section.id) : [];
       if (view === "library" && !libraryBrowser.entity && views.length && !views.includes(libraryBrowser.tab as SectionId)) switchLibraryTab(views[0] as LibraryBrowserState["tab"]);
       else if (!page.library && libraryBrowser.entity) switchLibraryTab("tracks");
@@ -283,17 +288,34 @@ import { ObservedWaveformCache, prepareObservedWaveformBinding, type PreparedObs
       tracks = [];
       localPageTotal = 0;
       forgetLibraryFirstPage(typeof localStorage === "undefined" ? undefined : localStorage);
+      // History and hearts name songs that may have just been unshared: empty them, then ask again.
+      historyRequest++;
+      historyItems = []; historyTotal = 0; historyHasMore = false;
+      savedFavoriteIds = new Set();
+      void refreshFavorites().catch(() => {});
+      if (view === "history") void loadHistory();
       if (view === "library" || view === "collections" || view === "favorites") void loadLocalPage();
     });
   });
-  // A guest's own likes, from this browser: at once, and again when another tab changed them.
+  // Library opens on Tracks. A guest with no shared music has only Playlists (its History and Liked Songs).
+  $effect(() => {
+    if (guestGrant && view === "library" && libraryBrowser.tab !== "playlists" && !page.library && page.views?.includes("playlists")) libraryBrowser = { ...initialLibraryBrowserState(), tab: "playlists" };
+  });
+  // Refresh this browser's likes when another tab changes them.
   $effect(() => {
     if (!webDevice.active?.guest) return;
-    const load = () => untrack(() => void refreshFavorites().catch(() => {}));
-    load();
-    const changed = (event: StorageEvent) => { if (event.key === GUEST_DATA_KEY) load(); };
+    // Each read asks the host about every like, so a burst of changes reads once.
+    let pending: ReturnType<typeof setTimeout> | undefined;
+    const changed = (event: StorageEvent) => {
+      if (!webDevice.active?.http?.isGuestLikeKey(event.key)) return;
+      clearTimeout(pending);
+      pending = setTimeout(() => {
+        void refreshFavorites().catch(() => {});
+        if (view === "favorites") { localPageRequest++; void loadLocalPage(); }
+      }, 100);
+    };
     window.addEventListener("storage", changed);
-    return () => window.removeEventListener("storage", changed);
+    return () => { clearTimeout(pending); window.removeEventListener("storage", changed); };
   });
   // A background read the host refused is not a failure the guest can act on.
   $effect(() => { if (error && isSilentRefusal(error)) error = ""; });
@@ -3952,6 +3974,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
     }
   }
   function persistNativeQueueCheckpoint(snapshot: NativePlaybackSnapshot) {
+    if (capabilities().guest) return;
     // The host owns durable manifest queues. Never checkpoint a single page as the whole queue.
     if ((snapshot.queueTotal ?? snapshot.queue.length) > snapshot.queue.length) return;
     if (snapshot.engine !== "native" ||
@@ -3983,7 +4006,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
     };
   }
   function persistNativePositionBookmark(snapshot: NativePlaybackSnapshot, previous: NativePlaybackSnapshot | null = nativeSnapshot) {
-    if (snapshot.engine !== "native" || !snapshot.track || playingRadioStation || snapshot.radioNowPlaying ||
+    if (capabilities().guest || snapshot.engine !== "native" || !snapshot.track || playingRadioStation || snapshot.radioNowPlaying ||
         typeof snapshot.entryId !== "string" || !snapshot.entryId) return;
     const track = snapshot.track;
     // Native chapter positions are relative to their chapter; the WebView
@@ -5528,7 +5551,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
     repeatMode = playbackQueue.repeat;
     playbackQueueGeneration++;
     resetTrackFailureHistoryForQueue(automationQueueProjection.revision, automationQueueProjection.sourceKey);
-    playbackQueueSaveError = savePlaybackQueue(playbackQueue)
+    playbackQueueSaveError = capabilities().guest || savePlaybackQueue(playbackQueue)
       ? ""
       : QUEUE_SAVE_ERROR;
   }
@@ -7240,11 +7263,15 @@ import { radioMarking } from "./lib/radio-marking.svelte";
       }),
     ]);
   }
-  async function refreshFavorites() {
+  async function refreshFavorites(retryGuestRead = true): Promise<void> {
     const request = ++favoriteReadRequest;
     const revision = favoriteWriteRevision;
     const isCurrent = () => request === favoriteReadRequest && revision === favoriteWriteRevision;
     const ids = await call<string[]>("list_favorite_track_ids");
+    // Guest writes update one heart locally. Recover the other hearts if a write overtook this read.
+    if (retryGuestRead && webDevice.active?.guest && request === favoriteReadRequest && revision !== favoriteWriteRevision) {
+      return refreshFavorites(false);
+    }
     if (!isCurrent()) return;
     savedFavoriteIds = new Set(ids);
     // Liking changes none of a guest's playlists.
@@ -7254,7 +7281,9 @@ import { radioMarking } from "./lib/radio-marking.svelte";
   }
   /** A guest's Liked Songs is not a playlist on the host: play it from the browser's list. */
   async function playGuestLikes(shuffle: boolean) {
+    const revision = guestPermissionRevision;
     const list = await call<Track[]>("list_tracks", { view: "favorites" });
+    if (revision !== guestPermissionRevision) return;
     if (shuffle) for (let i = list.length - 1; i > 0; i--) { const j = Math.floor(Math.random() * (i + 1)); [list[i], list[j]] = [list[j]!, list[i]!]; }
     if (list.length) void startPreview(list[0]!, false, false, list, 0);
   }
@@ -7266,9 +7295,12 @@ import { radioMarking } from "./lib/radio-marking.svelte";
   function historySearchOptions() {
     return {availability:historyDownloadAvailability,query:historyQuery,provider:historyProvider||null,stationId:historyStationId||null,from:historyFrom?new Date(`${historyFrom}T00:00:00`).toISOString():null,to:historyTo?new Date(`${historyTo}T23:59:59.999`).toISOString():null,sort:historySortField==="sourceOrder"&&historySortDirection==="asc"?"oldest":"newest",sortField:historySortField,direction:historySortDirection,minDurationSeconds:durationRange(historyMinDuration, historyMaxDuration).minDurationSeconds ?? null,maxDurationSeconds:durationRange(historyMinDuration, historyMaxDuration).maxDurationSeconds ?? null};
   }
+  /** A guest's kept plays, shown or not. Null for the host, whose list says it. */
+  let historyStored = $state<number | null>(null);
   const historyOptionsPending = $derived(historyAppliedOptions !== JSON.stringify(historySearchOptions()));
   async function loadHistory(append=false) {
     const request=++historyRequest; historyBusy=true; historyError="";
+    historyStored = webDevice.active?.http?.guestStoredPlays?.() ?? null;
     if (!append) historyScroll=0;
     try {
       const searchOptions = historySearchOptions();
@@ -7351,13 +7383,14 @@ import { radioMarking } from "./lib/radio-marking.svelte";
     pendingFavorites = remaining;
     if (changed) {
       // A guest's like changes nothing on the host: only its own Liked Songs page reads again.
-      if (webDevice.active?.guest) { if (view === "favorites") void loadLocalPage(); }
-      else {
+      if (webDevice.active?.guest) {
+        if (view === "favorites") { localPageRequest++; void loadLocalPage(); }
+      } else {
         window.dispatchEvent(new Event("library-changed"));
         requestLocalPrefixRefresh(undefined, true);
       }
     }
-    void refreshFavorites().catch(() => { /* Keep the last confirmed write. */ });
+    if (!webDevice.active?.guest) void refreshFavorites().catch(() => { /* Keep the last confirmed write. */ });
   }
   /** Batch Like: one write per recording, and only for recordings that are not liked right now, so a duplicate never un-likes. */
   async function likeTracks(picked: Track[]) {
@@ -11160,9 +11193,11 @@ import { radioMarking } from "./lib/radio-marking.svelte";
     let disposed = false;
     // Restore local playback state first, then start native playback restore
     // before any other startup reads: it is the only IPC the shell waits on.
-    const restored = loadPlaybackQueue(backupStartupReadStorage);
+    // Guest queues and positions come only from the host-scoped, visibility-checked web session.
+    const guest = capabilities().guest;
+    const restored = guest ? null : loadPlaybackQueue(backupStartupReadStorage);
     if (restored) { playbackQueue.restore(restored.snapshot()); repeatMode = playbackQueue.repeat; refreshQueue(); playingTrack = playbackQueue.current; }
-    restorePlaybackPosition();
+    if (!guest) restorePlaybackPosition();
     try {
       const controls = consumeStartupPlaybackControls(backupStartupReadStorage);
       if (controls) { volume = controls.volume; shuffleEnabled = controls.shuffle; }
@@ -12434,15 +12469,16 @@ import { radioMarking } from "./lib/radio-marking.svelte";
   async function clearListeningHistory() {
     pinPage = null;
     let total = 0, totalKnown = false;
+    const stored = webDevice.active?.http?.guestStoredPlays?.() ?? null;
     try {
-      const all = await call<{ total: number }>("search_playback_history", { options: { limit: 1, offset: 0 } });
+      const all = stored === null ? await call<{ total: number }>("search_playback_history", { options: { limit: 1, offset: 0 } }) : { total: stored };
       total = all.total; totalKnown = true;
     } catch { /* the unfiltered total is unknown: the dialog says so instead of showing a filtered count */ }
     const filtered = Boolean(historyQuery || historyProvider || historyStationId || historyFrom || historyTo || historyDownloadAvailability !== "all");
     // Without the unfiltered total, never show the filtered number as if it were everything.
     const count = totalKnown ? (total === 1 ? "1 play" : `${total.toLocaleString()} plays`) : "";
     const confirmed = await confirmDialog(
-      `This permanently deletes ALL of ${hostTools ? "your listening history" : "the listening history kept in this browser"}${count ? ` (${count})` : ""}${filtered ? ", including plays hidden by the current search and filters" : ""}. It cannot be undone.${hostTools ? " Export the history first if you may want it back." : ""}`,
+      `This permanently deletes ALL of ${hostTools ? "your listening history" : "the listening history kept in this browser"}${count ? ` (${count})` : ""}${filtered ? ", including plays hidden by the current search and filters" : ""}${stored === null ? "" : ", including any not shown because the song is no longer shared with you"}. It cannot be undone.${hostTools ? " Export the history first if you may want it back." : ""}`,
       { title: "Delete all listening history?", confirmLabel: count ? `Delete ${count}` : "Delete all history", danger: true, ...(hostTools ? { extra: { label: "Export first…", run: () => { showPortableHistory = true; } } } : {}) },
     );
     if (!confirmed) return;
@@ -13936,7 +13972,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
             moreLabel="More history actions" onMore={button => { const r = button.getBoundingClientRect(); historyMenuAnchor = { left: r.left, right: r.right, top: r.top, bottom: r.bottom }; }} />{#if historyItems.length || !(historyBusy || historyError)}<small class="history-count">{historyTotal.toLocaleString("en-US")} {historyTotal === 1 ? "play" : "plays"}</small>{/if}</div>{/if}
         {#if historyMenuAnchor}<ActionSheet label="History actions" title="Listening history" anchorRect={historyMenuAnchor} onClose={() => historyMenuAnchor = null} groups={[
           ...(hostTools ? [{ id: "download" as const, title: "Download and share", entries: [{ id: "export-history", label: "Export history…", icon: "download" as const, destructive: false, primary: false, disabled: false, run: () => { showPortableHistory = true; } }] }] : []),
-          { id: "remove", title: "Remove", entries: [{ id: "clear-history", label: "Clear history", icon: "remove", destructive: true, primary: false, disabled: !historyItems.length || !supports("clear_playback_history"), run: clearListeningHistory }] },
+          { id: "remove", title: "Remove", entries: [{ id: "clear-history", label: "Clear history", icon: "remove", destructive: true, primary: false, disabled: !(historyStored ?? historyItems.length) || !supports("clear_playback_history"), run: clearListeningHistory }] },
         ]} />{/if}
         {#if displayedHistoryItems.length}<TrackList {playbackFailed} {playingFromStream} onAlbum={(track) => void openTrackAlbum(track)} virtualizationThreshold={50} orderedRows={displayedHistoryItems.map((item,index)=>({kind:"track" as const,key:item.sessionId,trackIndex:index}))} focusedRowKey={historyFocusedSessionId} tracks={displayedHistoryItems.map(item=>item.track)} listLabel="Playback history tracks" presentation="playlist" playingTrack={playingTrack} bufferingTrack={loadingPlaybackTrack} playingTrackId={playingTrack?.id??""} bufferingTrackId={loadingPlaybackTrack?.id ?? ""} {paused} position={(_,index)=>index+1} meta={historySource} timestamp={(_,index)=>({label:new Date(displayedHistoryItems[index].playedAt).toLocaleString(undefined,{dateStyle:"medium",timeStyle:"short"}),full:new Date(displayedHistoryItems[index].playedAt).toString()})} onPlay={async (track,list,index)=>{ await startPreview(track,false,false,list,index); }} onDownload={(track)=>openDownloadChooser(track)} onFavorite={favorite} onArtist={(track)=>discoverArtist(track)} onNext={(track)=>queueArtistTracks([track],"next")} onQueue={(track)=>queueArtistTracks([track],"append")} onPlaylist={addArtistTrack} onInfo={(track)=>openPlayerPanel("info",track)} onContextRow={(track,rowIndex)=>{actionRow={track,index:rowIndex};}} onContext={(track,event)=>{actionTrack=track;actionAnchor={x:event.clientX,y:event.clientY};}} removeContext={capabilities().tauri ? "history" : undefined} onRemoveRow={(_track,index)=>removeHistoryEntry(index)} initialScroll={historyScroll} scrollContainer={phone ? mainElement : historyPage} onScroll={(value)=>historyScroll=value}/>
         {:else if historyBusy}<EmptyState icon="none" role="status"><span class="empty-title">Loading history…</span></EmptyState>
@@ -14800,7 +14836,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
           <button type="button" class="sheet-row" disabled={!displayedHistoryItems.length} onclick={() => { pinPage = null; playHistoryList(false); }}><MenuIcon name="play" /><span>Play history · {historyTotal.toLocaleString("en-US")} {historyTotal === 1 ? "play" : "plays"}</span></button>
           <button type="button" class="sheet-row" disabled={!displayedHistoryItems.length} onclick={() => { pinPage = null; playHistoryList(true); }}><MenuIcon name="shuffle" /><span>Shuffle history</span></button>
           {#if hostTools}<button type="button" class="sheet-row" onclick={() => { pinPage = null; showPortableHistory = true; }}><MenuIcon name="download" /><span>Export history…</span></button>{/if}
-          {#if supports("clear_playback_history")}<button type="button" class="sheet-row danger" disabled={!historyItems.length} onclick={clearListeningHistory}><MenuIcon name="remove" /><span>Clear history</span></button>{/if}
+          {#if supports("clear_playback_history")}<button type="button" class="sheet-row danger" disabled={!(historyStored ?? historyItems.length)} onclick={clearListeningHistory}><MenuIcon name="remove" /><span>Clear history</span></button>{/if}
         </div>
       {:else if (view === "radio" || phoneRoot === "radio") || listPage || libraryPage}
         <div class="sheet-group">

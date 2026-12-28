@@ -812,6 +812,9 @@ pub fn guest_search_scope() -> Option<GuestSearchScope> {
 }
 const GUEST_CATALOG_TRACKS: &str = "guest.public-catalog-track.v1";
 const GUEST_CATALOG_TTL: u64 = 365 * 24 * 60 * 60;
+/// Public details of Spotify songs looked up for guests. A cache only: it permits nothing.
+const GUEST_SPOTIFY_TRACKS: &str = "guest.spotify-track.v1";
+const GUEST_SPOTIFY_TTL: u64 = 24 * 60 * 60;
 
 /// The `catalog:` id forms public album pages hand out (MusicBrainz, Discogs,
 /// Monochrome). Bandcamp and YouTube Music album pages use their provider ids.
@@ -3656,6 +3659,32 @@ impl Store {
         };
         let value = serde_json::to_value(public).map_err(err)?;
         self.set_provider_cache(GUEST_CATALOG_TRACKS, &track.id, &value, GUEST_CATALOG_TTL)
+    }
+
+    /// Keep a looked-up Spotify song for a while, with its public details only; gives that copy.
+    pub fn cache_guest_spotify_track(&self, track: &Track) -> Result<Track> {
+        let item = &track.provider_id;
+        let public = Track {
+            id: format!("spotify:{item}"),
+            provider: "spotify".into(),
+            provider_id: item.clone(),
+            source_url: format!("https://open.spotify.com/track/{item}"),
+            title: track.title.clone(),
+            artist: track.artist.clone(),
+            album: track.album.clone(),
+            duration_seconds: track.duration_seconds,
+            artwork_url: track.artwork_url.clone(),
+            ..Default::default()
+        };
+        let value = serde_json::to_value(&public).map_err(err)?;
+        self.set_provider_cache(GUEST_SPOTIFY_TRACKS, &public.id, &value, GUEST_SPOTIFY_TTL)?;
+        Ok(public)
+    }
+
+    pub fn guest_spotify_track(&self, id: &str) -> Result<Option<Track>> {
+        self.get_provider_cache(GUEST_SPOTIFY_TRACKS, id)?
+            .map(|value| serde_json::from_value(value).map_err(err))
+            .transpose()
     }
 
     fn public_listing(conn: &Connection, id: &str) -> Result<Option<Track>> {
@@ -17008,6 +17037,34 @@ mod tests {
             .public_catalog_track("local:secret")
             .unwrap()
             .is_none());
+    }
+
+    #[test]
+    fn a_looked_up_spotify_song_is_cached_with_public_fields_only() {
+        let (_dir, store) = db();
+        let item = "A".repeat(22);
+        let id = format!("spotify:{item}");
+        assert!(store.guest_spotify_track(&id).unwrap().is_none());
+        store
+            .cache_guest_spotify_track(&Track {
+                id: id.clone(),
+                provider: "spotify".into(),
+                provider_id: item.clone(),
+                source_url: "https://example.invalid/?token=fake".into(),
+                title: "Song".into(),
+                provenance: serde_json::json!({"remotePlaylist":true}),
+                ..Default::default()
+            })
+            .unwrap();
+        let kept = store.guest_spotify_track(&id).unwrap().unwrap();
+        assert_eq!(
+            kept.source_url,
+            format!("https://open.spotify.com/track/{item}")
+        );
+        assert_eq!(kept.title, "Song");
+        assert!(kept.provenance.is_null());
+        // It is no public catalog listing for anything else.
+        assert!(store.public_catalog_track(&id).unwrap().is_none());
     }
 
     #[test]

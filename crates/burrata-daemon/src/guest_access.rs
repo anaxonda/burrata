@@ -1002,6 +1002,27 @@ pub const ONLINE_STREAM_PROVIDERS: &[&str] = &[
     "deezer",
 ];
 
+/// A guest with Search online at a Spotify level that allows `get_remote_track` may play (and, with
+/// Save to device, keep) any public Spotify song, from public audio: never from the host's account.
+pub fn may_stream_spotify(perms: &GuestPermissions, track_id: &str, download: bool) -> bool {
+    perms.search_online
+        && perms.spotify >= SpotifyAccess::Search
+        && is_spotify_song_id(track_id)
+        && (!download || perms.save_to_device)
+}
+
+/// `spotify:` and Spotify's 22 letters or digits.
+pub fn is_spotify_song_id(track_id: &str) -> bool {
+    track_id
+        .strip_prefix("spotify:")
+        .is_some_and(|item| item.len() == 22 && item.bytes().all(|b| b.is_ascii_alphanumeric()))
+}
+
+/// A song a guest gets from the internet, not from the host's library.
+pub fn is_guest_online_song(track_id: &str) -> bool {
+    is_online_stream_id(track_id) || is_spotify_song_id(track_id)
+}
+
 /// Whether `track_id` is a public online catalog id. A `catalog:` id (an album
 /// page row) additionally has to have been shown to a guest: see
 /// `Store::remember_guest_catalog_track`.
@@ -2193,6 +2214,35 @@ mod tests {
             json!({"collectionIds": ["a", "b"]})
         ));
         assert!(!ok(&p, "search_library", json!({"query": "x"})));
+    }
+
+    #[test]
+    fn a_spotify_song_plays_only_with_search_online_and_the_hosts_spotify_grant() {
+        let mut p = GuestPermissions::default();
+        let song = format!("spotify:{}", "a1".repeat(11));
+        for (search_online, spotify, allowed) in [
+            (true, SpotifyAccess::Off, false),
+            (true, SpotifyAccess::Matching, false),
+            (false, SpotifyAccess::Playlists, false),
+            (true, SpotifyAccess::Search, true),
+            (true, SpotifyAccess::Playlists, true),
+        ] {
+            (p.search_online, p.spotify) = (search_online, spotify);
+            assert_eq!(may_stream_spotify(&p, &song, false), allowed);
+            assert!(!may_stream_spotify(&p, &song, true), "no save to device");
+            // The same levels as the tool that looks a song up.
+            let lookup = ok(&p, "get_remote_track", json!({"provider":"spotify"}));
+            assert_eq!(lookup, spotify >= SpotifyAccess::Search);
+            for other in [
+                "spotify:short",
+                "local:x",
+                "spotify:../../aaaaaaaaaaaaaaaaaa",
+            ] {
+                assert!(!may_stream_spotify(&p, other, false));
+            }
+        }
+        p.save_to_device = true;
+        assert!(may_stream_spotify(&p, &song, true));
     }
 
     #[test]

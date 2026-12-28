@@ -1424,6 +1424,35 @@ async fn lan_guest_listener_follows_code_changes_and_audits_attempts() {
         "{party}"
     );
 
+    // A listening guest asks about its remembered songs over plain HTTP, within its request budget.
+    let records = |cookie: String| {
+        http.post(url("/v1/web/records/visible"))
+            .header("x-burrata-request", "1")
+            .header("origin", format!("http://{guest}"))
+            .header("cookie", cookie)
+            .json(&json!({"trackIds":["local:gone"]}))
+            .send()
+    };
+    let another = || async {
+        let joined = pair(None, true).await.unwrap();
+        assert_eq!(joined.status().as_u16(), 200);
+        joined.headers()["set-cookie"]
+            .to_str()
+            .unwrap()
+            .split(';')
+            .next()
+            .unwrap()
+            .to_owned()
+    };
+    let (flooding, quiet) = (another().await, another().await);
+    for _ in 0..60 {
+        assert_eq!(records(flooding.clone()).await.unwrap().status(), 200);
+    }
+    let refused = records(flooding.clone()).await.unwrap();
+    assert_eq!(refused.status(), 429);
+    assert!(refused.text().await.unwrap().contains("RATE_LIMITED"));
+    assert_eq!(records(quiet).await.unwrap().status(), 200);
+
     // The save window of iPhone home-screen apps is up beside this listener.
     let session: Value = http
         .get(url("/v1/web/session"))

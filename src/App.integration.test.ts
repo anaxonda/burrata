@@ -517,6 +517,8 @@ beforeEach(() => {
     getItem: (key: string) => localStorageValues.get(key) ?? null,
     setItem: (key: string, value: string) => localStorageValues.set(key, value),
     removeItem: (key: string) => localStorageValues.delete(key),
+    get length() { return localStorageValues.size; },
+    key: (index: number) => [...localStorageValues.keys()][index] ?? null,
   });
   Object.defineProperty(HTMLDialogElement.prototype, "showModal", { configurable: true, value: function(this: HTMLDialogElement) { this.setAttribute("open", ""); } });
   Object.defineProperty(HTMLDialogElement.prototype, "show", { configurable: true, value: function(this: HTMLDialogElement) { this.setAttribute("open", ""); } });
@@ -8841,23 +8843,96 @@ describe("saved recording navigation", () => {
     }
   });
 
+  it.each(["B", "A"])("ignores shared checkpoints while guest playback initializes on host %s", async hostId => {
+    const { webDevice } = await import("./lib/web-device.svelte");
+    const { installWebPlayer } = await import("./lib/web-player");
+    const hidden = { ...savedTrack, id: "private", title: "Private on A", artworkUrl: "https://example.test/private.jpg" };
+    const queue = JSON.stringify({ tracks: [hidden], entryIds: ["old"], currentIndex: 0, repeat: "off" });
+    const bookmark = JSON.stringify({ trackId: hidden.id, entryId: "old", position: 37, savedAt: Date.now() });
+    localStorage.setItem("burrata.playback-queue.v1", queue);
+    localStorage.setItem("burrata.playback-position.v1", bookmark);
+    localStorage.setItem("burrata.guest.session.v1.A", JSON.stringify({ queue: [hidden], index: 0, position: 37 }));
+    const fetch = vi.fn(async () => Response.json({ visible: [], tracks: [] }));
+    const http = new HttpTransport({ guest: true, fetch });
+    const player = await installWebPlayer(http, { guest: true, hostId });
+    expect(fetch).toHaveBeenCalledTimes(hostId === "A" ? 1 : 0);
+    expect(player.backend.snapshot().queue).toEqual([]);
+    mocks.http = http;
+    webDevice.active = { player, http, guest: true };
+    const original = mocks.call.getMockImplementation()!;
+    let release!: () => void;
+    const gate = new Promise<void>(resolve => { release = resolve; });
+    mocks.call.mockImplementation(async (command, args) => {
+      if (command !== "get_playback_snapshot") return original(command, args);
+      await gate;
+      return player.backend.snapshot();
+    });
+    const checkPrivate = () => {
+      expect(document.body.textContent).not.toContain(hidden.title);
+      expect(document.body.innerHTML).not.toContain(hidden.artworkUrl);
+      expect(mocks.call).not.toHaveBeenCalledWith("cache_artwork", { url: hidden.artworkUrl });
+    };
+    try {
+      const instance = mount(App, { target: document.body });
+      unmountApp = () => { void unmount(instance); };
+      await settle();
+      expect(mocks.call.mock.calls.some(([command]) => command === "get_playback_snapshot")).toBe(true);
+      checkPrivate();
+      release();
+      await settle();
+      checkPrivate();
+      const payload = makeNativeSnapshot({ revision: 10, status: "paused", track: savedTrack, trackId: savedTrack.id,
+        entryId: "new", queue: [savedTrack], queueEntryIds: ["new"], currentIndex: 0, position: 12, duration: 100 });
+      eventHandlers.get("native-playback-state")!({ event: "native-playback-state", id: 10, payload });
+      await settle();
+      expect(document.querySelector(".player")?.textContent).toContain(savedTrack.title);
+      expect(localStorage.getItem("burrata.playback-queue.v1")).toBe(queue);
+      expect(localStorage.getItem("burrata.playback-position.v1")).toBe(bookmark);
+    } finally {
+      release();
+      player.disconnect();
+      mocks.http = undefined;
+      webDevice.active = null;
+    }
+  });
+
   it("gives a web guest its own History, Liked Songs and heart without asking the host for either", async () => {
     const { webDevice } = await import("./lib/web-device.svelte");
     const { GuestStore } = await import("./lib/guest-store");
     const { GuestPersonal } = await import("./lib/guest-personal");
     const sent: string[] = [];
-    const http = new HttpTransport({ guest: true, fetch: async (_url, init) => {
+    let unshared = false;
+    let reads = 0;
+    const http = new HttpTransport({ guest: true, fetch: async (url, init) => {
+      if (String(url).endsWith("/v1/web/records/visible")) {
+        reads++;
+        return Response.json({ visible: unshared ? [] : JSON.parse(String(init?.body)).trackIds, tracks: [] });
+      }
       sent.push((JSON.parse(String(init?.body ?? "{}")) as { name?: string }).name ?? "");
       return Response.json({ structuredContent: { result: {} } });
     } });
-    const store = new GuestStore(localStorage);
+    const store = new GuestStore(localStorage, "host");
     store.recordPlay({ ...savedTrack, id: "youtube:mine", title: "My own play" });
+    store.recordPlay({ ...savedTrack, id: "youtube:liked", title: "My liked song" });
     store.setLiked({ ...savedTrack, id: "youtube:liked", title: "My liked song" }, true);
-    http.setGuestPersonal(new GuestPersonal(store));
+    const personal = new GuestPersonal(store, ids => http.visibleRecords(ids));
+    http.setGuestPersonal(personal);
     mocks.http = http;
     const original = mocks.call.getMockImplementation()!;
-    const personal = new GuestPersonal(store);
-    mocks.call.mockImplementation(async (command, args) => personal.handles(command, args) ? http.call(command, args) : original(command, args));
+    let finishMembership!: () => void;
+    const membership = new Promise<void>(resolve => { finishMembership = resolve; });
+    let delayPage = false;
+    let release: (() => void) | undefined;
+    mocks.call.mockImplementation(async (command, args) => {
+      if (!personal.handles(command, args)) return original(command, args);
+      const answer = await http.call(command, args);
+      if (command === "list_favorite_track_ids") await membership;
+      if (delayPage && command === "list_tracks_page") {
+        delayPage = false;
+        await new Promise<void>(resolve => { release = resolve; });
+      }
+      return answer;
+    });
     webDevice.active = { player: {} as never, http, guest: true };
     webDevice.me = { kind: "guest", permissions: { library: { mode: "none" }, searchOnline: true, playback: "none", browserPlaylists: false, savePlaylistsOnServer: false, exportPlaylists: false, editPlaylists: { mode: "none" }, saveToDevice: false, downloadOnServer: false } };
     try {
@@ -8865,13 +8940,25 @@ describe("saved recording navigation", () => {
       unmountApp = () => { void unmount(instance); };
       await settle();
       const entry = (name: string) => [...document.querySelectorAll<HTMLButtonElement>("aside button.playlist-card, nav button.playlist-card, .built-in-playlists button")].find(button => button.querySelector("strong")?.textContent === name)!;
+      // With nothing shared, Library still opens on the tab that has something: Playlists.
+      const library = () => document.querySelector<HTMLButtonElement>('.library-sidebar [aria-label="Library"]')!;
+      library().click();
+      await settle();
+      expect([...document.querySelectorAll('.library-view-tabs [role=tab][aria-selected="true"]')].map(tab => tab.textContent?.trim())).toEqual(["Playlists"]);
       entry("History").click();
       await waitFor(() => expect(document.querySelector(".history-page")?.textContent).toContain("My own play"));
       expect(document.querySelector(".history-page")?.textContent).not.toContain("Export history");
-      // The heart on a row of the guest's history keeps the song in this browser.
+      // The heart on a row of the guest's history needs no read of every like.
+      const beforeHeart = reads;
       document.querySelector<HTMLButtonElement>('.history-page [aria-label="Add My own play to favorites"]')!.click();
       await settle();
       expect(store.isLiked("youtube:mine")).toBe(true);
+      expect(reads).toBe(beforeHeart);
+      finishMembership();
+      await settle();
+      for (const title of ["My own play", "My liked song"]) {
+        expect(document.querySelector(`.history-page [aria-label="Remove ${title} from favorites"]`)).not.toBeNull();
+      }
       entry("Liked Songs").click();
       await waitFor(() => expect(document.querySelector(".track-area")?.textContent).toContain("My liked song"));
       expect(document.querySelector(".track-area")?.textContent).toContain("My own play");
@@ -8879,8 +8966,26 @@ describe("saved recording navigation", () => {
       document.querySelector<HTMLButtonElement>('.track-area [aria-label="Remove My liked song from favorites"]')!.click();
       await waitFor(() => expect(document.querySelector(".track-area")?.textContent).not.toContain("My liked song"));
       expect(store.isLiked("youtube:liked")).toBe(false);
+      // A like made in another tab reaches the open list, not only its count.
+      store.setLiked({ ...savedTrack, id: "youtube:other", title: "Liked in another tab" }, true);
+      window.dispatchEvent(new StorageEvent("storage", { key: "burrata.guest.v3.host.like.youtube:other" }));
+      await waitFor(() => expect(document.querySelector(".track-area")?.textContent).toContain("Liked in another tab"));
       expect(sent.filter(name => /history|favorite/.test(name))).toEqual([]);
       expect(mocks.call).not.toHaveBeenCalledWith("record_playback", expect.anything());
+      // Hold an already evaluated page while a second grant change denies both remaining songs.
+      delayPage = true;
+      webDevice.me = { kind: "guest", permissions: { ...webDevice.me!.permissions!, searchOnline: false } };
+      await waitFor(() => expect(release).toBeDefined());
+      const before = reads;
+      unshared = true;
+      webDevice.me = { kind: "guest", permissions: { ...webDevice.me!.permissions!, saveToDevice: true } };
+      await settle();
+      expect(reads).toBe(before + 1);
+      release!();
+      await settle();
+      for (const title of ["My own play", "Liked in another tab"]) expect(document.querySelector(".track-area")?.textContent).not.toContain(title);
+      for (const action of ["Play", "Shuffle"]) expect(document.querySelector<HTMLButtonElement>(`[aria-label="${action} Liked Songs"]`)?.disabled).toBe(true);
+      expect(store.likes()).toHaveLength(2);
     } finally {
       mocks.call.mockImplementation(original);
       mocks.http = undefined;

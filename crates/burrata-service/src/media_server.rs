@@ -1224,6 +1224,26 @@ impl Service {
         }
     }
 
+    /// The listing of this ID in the current account's cached catalog. Never asks the server.
+    pub fn cached_track(&self, id: &str) -> Result<Option<Track>, String> {
+        let provider = self.protocol.provider();
+        let Some((account, item)) = id
+            .strip_prefix(&format!("{provider}:"))
+            .and_then(reference_id)
+        else {
+            return Ok(None);
+        };
+        if self
+            .configuration()?
+            .is_none_or(|config| config.account() != account)
+        {
+            return Ok(None);
+        }
+        Ok(self
+            .with_cache(|conn| subsonic_cache::catalog_song(conn, account, &item))?
+            .map(|song| server_track(provider, account, &song)))
+    }
+
     /// The catalog track for a `<provider>:<account>.<id>` this app has not saved: from the
     /// cached snapshot, else read from the server. `None` when the id is not this connection's.
     pub async fn catalog_track(self: &Arc<Self>, id: &str) -> Result<Option<Track>, String> {
@@ -2289,6 +2309,12 @@ mod tests {
             .await
             .unwrap()
             .is_none());
+        // A listing comes from the current account's cache alone.
+        assert_eq!(
+            service.cached_track(&track.id).unwrap().unwrap().title,
+            "Title"
+        );
+        assert!(service.cached_track(&off_account.id).unwrap().is_none());
         server.abort();
     }
 
