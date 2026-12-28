@@ -1303,50 +1303,81 @@ fn directory_station_track(id: &str) -> Track {
 }
 
 /// Which of the songs a guest's browser remembers (its history and likes) this guest may still hear,
-/// each with the listing when the host has one to give. None: not a listening guest.
-/// Only reads: nothing is resolved, fetched or counted.
+/// each with the listing when the host has one to give. The ids are used for this answer and not
+/// stored. None: not a listening guest. Only reads: nothing is resolved, fetched or counted.
 pub(crate) async fn guest_record_visibility(
     ctx: &burrata_service::ServiceCtx,
-    devices: &TokenStore,
+    devices: &crate::tokens::TokenStore,
     device: &Device,
     ids: &[String],
 ) -> Option<Vec<(String, Option<Track>)>> {
-    let switches = devices.listening_guest_permissions(&device.id)?;
-    let listing = |id: &str, public: bool| {
-        let store = ctx.store.clone();
-        let id = id.to_owned();
-        tokio::task::spawn_blocking(move || {
-            if public {
-                store.public_catalog_track(&id)
-            } else {
-                store.get_track(&id)
-            }
-            .ok()
-            .flatten()
-        })
-    };
-    let mut visible = Vec::new();
-    for id in ids {
-        let Some(perms) = &switches else {
-            // A guest without switches hears everything.
-            visible.push((id.clone(), listing(id, false).await.ok()?));
-            continue;
-        };
-        let server = id.split_once(':').map_or("", |(provider, _)| provider);
-        if perms.shares_media_server(server) {
-            // The server itself is not asked: that would be a request for every remembered song.
-            visible.push((id.clone(), listing(id, false).await.ok()?));
-        } else if let Ok(track) =
-            explicit_guest_stream_track(ctx, &explicit_scope(perms), id, false).await
-        {
-            visible.push((id.clone(), Some(track)));
-        } else if crate::guest_access::may_stream_station(perms, id, false)
-            || crate::guest_access::may_stream_online(perms, id, false)
-        {
-            visible.push((id.clone(), listing(id, true).await.ok()?));
+    let perms = devices.listening_guest_permissions(&device.id).flatten()?;
+    let scope = explicit_scope(&perms);
+    let store = ctx.store.clone();
+    let acquisition = ctx.acquisition.clone();
+    let asked = ids.to_vec();
+    let checked = perms.clone();
+    // One job for all of them: hundreds of ids must not be hundreds of jobs.
+    let visible = tokio::task::spawn_blocking(move || {
+        asked
+            .into_iter()
+            .filter_map(|id| {
+                let server = id.split_once(':').map_or("", |(provider, _)| provider);
+                if checked.shares_media_server(server) {
+                    // Only the current account's cached copy: the stored listing may carry the
+                    // host's own edits or belong to another account, and the server is not asked.
+                    let listing =
+                        burrata_service::media_server::media_server_service(&acquisition, server)
+                            .and_then(|service| service.cached_track(&id).ok().flatten());
+                    return Some((id, listing));
+                }
+                if let Some(Ok(Some(track))) = scope
+                    .library_access
+                    .as_ref()
+                    .map(|access| shared_store_listing(&store, access, &id))
+                {
+                    return (track.id == id).then_some((id, Some(track)));
+                }
+                if crate::guest_access::may_stream_station(&checked, &id, false)
+                    || crate::guest_access::may_stream_online(&checked, &id, false)
+                {
+                    let listing = store.public_catalog_track(&id).ok().flatten();
+                    return Some((id, listing));
+                }
+                None
+            })
+            .collect()
+    })
+    .await
+    .ok()?;
+    (devices.listening_guest_permissions(&device.id).flatten()? == perms).then_some(visible)
+}
+
+/// The host's stored listing of a song in its shared library or a shared playlist.
+fn shared_store_listing(
+    store: &burrata_store::storage::Store,
+    access: &crate::guest_access::GuestLibraryAccess,
+    id: &str,
+) -> Result<Option<Track>, String> {
+    use crate::guest_access::Reach;
+
+    if access.saved_library {
+        if let Some(track) = store.get_library_track(id)? {
+            return Ok(Some(track));
         }
     }
-    (devices.listening_guest_permissions(&device.id)? == switches).then_some(visible)
+    let shared = match access.playlists.mode {
+        Reach::None => false,
+        Reach::Selected => {
+            store.track_in_shared_playlists(id, Some(&access.playlists.playlists))?
+        }
+        Reach::All => store.track_in_shared_playlists(id, None)?,
+    };
+    if shared {
+        store.get_track(id)
+    } else {
+        Ok(None)
+    }
 }
 
 /// Whether the host shared this exact listing with the guest (never a public
@@ -1384,38 +1415,18 @@ async fn explicit_guest_stream_track(
     id: &str,
     download: bool,
 ) -> Result<Track, ()> {
-    use crate::guest_access::Reach;
-
     let access = perms.library_access.as_ref().ok_or(())?;
     if download && !perms.save_to_device {
         return Err(());
     }
     let store = ctx.store.clone();
-    let saved = access.saved_library;
-    let playlists = access.playlists.clone();
+    let access = access.clone();
     let listing = id.to_owned();
-    let track = tokio::task::spawn_blocking(move || {
-        if saved {
-            if let Some(track) = store.get_library_track(&listing)? {
-                return Ok(Some(track));
-            }
-        }
-        let shared = match playlists.mode {
-            Reach::None => false,
-            Reach::Selected => {
-                store.track_in_shared_playlists(&listing, Some(&playlists.playlists))?
-            }
-            Reach::All => store.track_in_shared_playlists(&listing, None)?,
-        };
-        if shared {
-            store.get_track(&listing)
-        } else {
-            Ok(None)
-        }
-    })
-    .await
-    .map_err(|_| ())?
-    .map_err(|_| ())?;
+    let track =
+        tokio::task::spawn_blocking(move || shared_store_listing(&store, &access, &listing))
+            .await
+            .map_err(|_| ())?
+            .map_err(|_| ())?;
     if let Some(track) = track {
         return (track.id == id).then_some(track).ok_or(());
     }

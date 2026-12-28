@@ -1675,6 +1675,31 @@ async fn a_guests_remembered_songs_show_only_while_it_may_hear_them() {
     assert_eq!(visible(grant(false, true)).await, ["youtube:x"]);
     assert!(visible(grant(false, false)).await.is_empty());
     assert_eq!(visible(grant(true, false)).await, ["local:mine"]);
+
+    daemon
+        .service
+        .ctx
+        .store
+        .save_track(&Track {
+            id: "jellyfin:account.one".into(),
+            provider: "jellyfin".into(),
+            provider_id: "account.one".into(),
+            title: "The host's own edit".into(),
+            ..Default::default()
+        })
+        .unwrap();
+    let mut shares_server = grant(true, false);
+    shares_server.library_access.as_mut().unwrap().jellyfin = true;
+    daemon
+        .devices
+        .set_guest_permissions(&record.id, shares_server)
+        .unwrap();
+    let asked = ["jellyfin:account.one".to_owned()];
+    let answer = guest_record_visibility(&daemon.service.ctx, &daemon.devices, &device, &asked)
+        .await
+        .unwrap();
+    assert_eq!(answer.len(), 1);
+    assert!(answer[0].1.is_none(), "no cached server copy: no listing");
     daemon.shutdown().await;
 }
 

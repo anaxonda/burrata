@@ -382,6 +382,7 @@ impl TokenStore {
                 tokens: Vec::new(),
                 guest_policy: None,
                 guest_restart: None,
+                host_id: None,
             },
             Err(error) => return Err(format!("cannot read {}: {error}", path.display())),
         };

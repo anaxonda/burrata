@@ -1607,13 +1607,22 @@ async fn visible_records(
     };
     let visible = match session_device(&state, &headers) {
         Some(device) => {
-            crate::stream::guest_record_visibility(
+            let asked = crate::stream::guest_record_visibility(
                 &state.remote.service().ctx,
                 &state.web.devices,
                 &device,
                 &ids,
-            )
-            .await
+            );
+            match state.remote.within_guest_budget(&device.id, asked).await {
+                Some(visible) => visible,
+                None => {
+                    return error_response(
+                        StatusCode::TOO_MANY_REQUESTS,
+                        "RATE_LIMITED",
+                        "Guest request limit reached. Try again shortly.",
+                    )
+                }
+            }
         }
         None => None,
     };

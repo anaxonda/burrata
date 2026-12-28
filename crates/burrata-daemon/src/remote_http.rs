@@ -101,6 +101,19 @@ impl RemoteState {
     }
 }
 
+impl RemoteState {
+    /// Runs `work` in one slot of a guest's request budget, the same one its tool calls use.
+    /// None: the guest has no slot left.
+    pub(crate) async fn within_guest_budget<T>(
+        &self,
+        device_id: &str,
+        work: impl std::future::Future<Output = T>,
+    ) -> Option<T> {
+        let _slot = self.budgets.acquire(device_id, false).await?;
+        Some(work.await)
+    }
+}
+
 /// Track rows as a guest is given them: no file paths and none of the host's state.
 pub(crate) fn guest_track_rows(rows: Vec<Value>) -> Value {
     let mut projected = json!({ "items": rows });
