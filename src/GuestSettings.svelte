@@ -1,6 +1,7 @@
 <script lang="ts">
   import AnimationSetting from "./AnimationSetting.svelte";
   import ArtworkGestureSettings from "./ArtworkGestureSettings.svelte";
+  import LyricsLookupSettings from "./LyricsLookupSettings.svelte";
   /** A browser guest's settings: only what is stored in this browser. Nothing is sent to the host. */
   let { theme, onTheme }: { theme: string; onTheme: (value: "dark" | "light" | "system") => void } = $props();
   const nameKey = "burrata.guest.deviceName";
@@ -21,6 +22,7 @@
     <input aria-label="Device name" bind:value={name} maxlength="60" onchange={saveName} />
   </label>
   <ArtworkGestureSettings />
+  <LyricsLookupSettings />
 </section>
 
 <style>

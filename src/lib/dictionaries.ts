@@ -1,0 +1,38 @@
+import { call } from "./api";
+
+/** The offline dictionaries of the host (crates/burrata-providers/src/dictionaries.rs). */
+export type DictionaryListing = { language: string; name: string; bytes: number; installed: boolean; download?: { received: number; total: number; error?: string } };
+export type FormGroup = { name: string; met: boolean; singular: string[][]; plural: string[][]; any: string[] };
+export type FormTable = { word: string; kind: string; tenses: FormGroup[]; others: FormGroup[]; met: string[] };
+export type FoundWord = {
+  word: string;
+  entries: { word: string; kind: string; gender?: string; base?: string; forms: string[] }[];
+  senses: { word: string; kind: string; gender?: string; meanings: string[]; of?: string }[];
+  tables: FormTable[];
+  /** Every second piece of a text is the word itself. */
+  examples: { kind: string; text: string[]; translation?: string[] }[];
+  page: string;
+};
+export type WordAnswer = { language: string; name: string; installed: boolean; bytes?: number; found: FoundWord | null };
+
+export const listDictionaries = async (): Promise<DictionaryListing[]> => (await call<{ dictionaries: DictionaryListing[] }>("list_dictionaries")).dictionaries;
+export const lookupWord = (language: string, word: string, longer: string[], startsLine: boolean): Promise<WordAnswer> =>
+  call<WordAnswer>("lookup_dictionary_word", { language, word, ...(longer.length ? { longer } : {}), ...(startsLine ? { startsLine } : {}) });
+export const removeDictionary = (language: string): Promise<unknown> => call("remove_dictionary", { language });
+export const translatePhrase = (text: string, context: string): Promise<{ text: string; targetLanguage: string }> =>
+  call("translate_lyrics_phrase", { text, ...(context ? { context } : {}) });
+
+const pause = (ms: number) => new Promise<void>(done => setTimeout(done, ms));
+/** Downloads a dictionary and tells how far it is (0 to 1). It goes on in the host when `signal` ends the waiting. */
+export async function downloadDictionary(language: string, progress: (part: number) => void, signal?: AbortSignal, every = 500): Promise<void> {
+  await call("download_dictionary", { language });
+  while (!signal?.aborted) {
+    const one = (await listDictionaries()).find(item => item.language === language);
+    if (one?.installed) return;
+    if (!one?.download) throw new Error("The download was stopped");
+    if (one.download.error) throw new Error(one.download.error);
+    progress(one.download.total > 0 ? Math.min(1, one.download.received / one.download.total) : 0);
+    await pause(every);
+  }
+}
+export const megabytes = (bytes: number): string => `${Math.max(1, Math.round(bytes / 1e6))} MB`;

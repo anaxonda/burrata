@@ -39,6 +39,7 @@ const settings: Setting[] = [
   { category: "general", label: "Hide controls in artwork view", target: "np-hide-controls-setting", keywords: "now playing display fade playback controls idle" },
   { category: "general", label: "Keep a slim seek bar when controls hide", target: "np-slim-keep-setting", keywords: "now playing display seek line bookmarks" },
   { category: "general", label: "Artwork and lyrics side by side", target: "np-side-lyrics-setting", keywords: "now playing display wide window synced lyrics", wideOnly: true },
+  { category: "general", label: "Look up words in lyrics", target: "lyrics-lookup-setting", keywords: "now playing display dictionary dictionaries wiktionary word meaning translate phrase conjugation download language" },
   { category: "general", label: "Search suggestions", target: "search-suggestions-setting", keywords: "artist autocomplete typeahead completion" },
   { category: "playback", label: "Play from", target: "preferred-streaming-source", keywords: "primary preferred streaming source fallback order priority alternatives audio provider youtube soundcloud bandcamp monochrome" },
   { category: "playback", label: "Audio quality", target: "audio-quality-settings-title", keywords: "streaming quality best lossless high data saver hi-res bitrate mobile data fallback" },
