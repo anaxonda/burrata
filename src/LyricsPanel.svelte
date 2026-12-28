@@ -159,7 +159,7 @@
     const source = displaySourceLines(lyrics).filter(line => letters(line.text));
     return source.length > 0 && source.every(line => letters(translated.get(line.id ?? "") ?? "") === letters(line.text));
   });
-  const translationColumns = $derived(showTranslation && !sameLanguage && Boolean(target || translation));
+  const translationColumns = $derived.by(() => showTranslation && !sameLanguage && Boolean(target || translation));
   function languageName(code: string): string {
     try { return new Intl.DisplayNames(["en"], { type: "language" }).of(code) ?? code; } catch { return code; }
   }
