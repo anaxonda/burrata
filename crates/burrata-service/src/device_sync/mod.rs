@@ -16,8 +16,8 @@ pub use burrata_store::android_sync_io::enable_android_sync_io;
 use crate::{CommandError, ErrorCode};
 use burrata_remote::{Connection, RemoteClient};
 use burrata_store::storage::device_sync::{
-    SyncOp, SyncPeer, ALL_CATEGORIES, CATEGORY_CONNECTIONS, KIND_DEVICE, KIND_REMOVAL, KIND_SEALED,
-    LIBRARY_ENABLED,
+    SyncOp, SyncPeer, ALL_CATEGORIES, CATEGORY_CONNECTIONS, CATEGORY_LIBRARY, KIND_DEVICE,
+    KIND_REMOVAL, KIND_SEALED, LIBRARY_ENABLED,
 };
 use burrata_store::storage::Store;
 use connections::{ConnItem, ConnectionsHost};
