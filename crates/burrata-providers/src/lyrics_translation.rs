@@ -460,17 +460,53 @@ pub async fn translate_current_chunk(
     Ok(result)
 }
 
+/// Clients read their settings again on this answer.
+const MODEL_CHANGED: &str = "The AI connection was changed. Allow it again to use it";
+
+/// When a person let an AI model have picked words.
+#[derive(Debug, Clone, Copy, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub enum ModelUse {
+    /// Only after the free service failed.
+    Fallback,
+    /// Every time.
+    Direct,
+}
+
+/// The AI model that a person allowed, and what for.
+#[derive(Debug, Clone, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct AllowedModel {
+    #[serde(rename = "use")]
+    pub when: ModelUse,
+    pub base_url: String,
+    pub model: String,
+}
+
+impl AllowedModel {
+    fn covers(&self, connection: &LyricsTranslationConnection) -> bool {
+        let when = match connection.provider {
+            LyricsTranslationProvider::Auto => ModelUse::Fallback,
+            LyricsTranslationProvider::OpenaiCompatible => ModelUse::Direct,
+            LyricsTranslationProvider::GoogleFree => return false,
+        };
+        self.when == when
+            && self.base_url.trim() == connection.base_url.trim()
+            && self.model.trim() == connection.model.trim()
+    }
+}
+
 /// Translates words picked from a song. An AI model is also given `context`, the lines
 /// they are from; Google is sent the words alone. `meanings` also asks what a single word
-/// can mean otherwise, by kind of word. Only with `allow_model` may an AI model, which can
-/// cost money, be asked; otherwise it is the free service or nothing.
+/// can mean otherwise, by kind of word. An AI model, which can cost money, is asked only when
+/// `allowed` is about this connection; without it, it is the free service or nothing.
 pub async fn translate_phrase(
     connection: LyricsTranslationConnection,
     phrase: &str,
     context: &str,
     language: Option<&str>,
     meanings: bool,
-    allow_model: bool,
+    allowed: Option<&AllowedModel>,
 ) -> Result<LyricsTranslationResponse, String> {
     let lines: Vec<_> = phrase
         .lines()
@@ -495,6 +531,12 @@ pub async fn translate_phrase(
         passage: Some(context.trim()).filter(|passage| !passage.is_empty()),
         meanings,
         ..Around::default()
+    };
+    let allow_model = match allowed {
+        Some(_) if connection.provider == LyricsTranslationProvider::GoogleFree => false,
+        // Allowed for another model, or for another moment: the person is asked again.
+        Some(allowed) if !allowed.covers(&connection) => return Err(MODEL_CHANGED.into()),
+        allowed => allowed.is_some(),
     };
     if allow_model {
         return translate_validated_document(connection, source_hash, lines, around).await;
@@ -1110,7 +1152,7 @@ mod tests {
         };
         for (text, meanings) in [(" \n ", false), ("two words", true), ("two\nlines", true)] {
             assert!(
-                translate_phrase(connection.clone(), text, "a line", None, meanings, false)
+                translate_phrase(connection.clone(), text, "a line", None, meanings, None)
                     .await
                     .is_err()
             );
@@ -1220,6 +1262,14 @@ mod tests {
         );
     }
 
+    fn allowed(when: ModelUse, connection: &LyricsTranslationConnection) -> AllowedModel {
+        AllowedModel {
+            when,
+            base_url: connection.base_url.clone(),
+            model: connection.model.clone(),
+        }
+    }
+
     #[tokio::test]
     async fn a_model_tells_a_few_meanings_only_when_asked() {
         let (_, word) = song(&["volver"]);
@@ -1229,6 +1279,7 @@ mod tests {
             {"kind": "noun", "words": []}
         ]);
         let (connection, server) = model(vec![with.clone(), with]);
+        let direct = allowed(ModelUse::Direct, &connection);
         let ask = |meanings| {
             translate_phrase(
                 connection.clone(),
@@ -1236,7 +1287,7 @@ mod tests {
                 "Quiero volver",
                 Some("es"),
                 meanings,
-                true,
+                Some(&direct),
             )
         };
         let done = ask(true).await.unwrap();
@@ -1289,33 +1340,59 @@ mod tests {
     async fn a_phrase_never_reaches_a_model_before_that_is_allowed() {
         let (_, lines) = song(&["dos palabras"]);
         let (mut connection, server) = model(vec![answer(&lines)]);
-        let ask = |connection: &LyricsTranslationConnection, allowed| {
-            translate_phrase(
-                connection.clone(),
-                "dos palabras",
-                "Quiero dos palabras",
-                Some("es"),
-                false,
-                allowed,
-            )
+        let ask = |connection: &LyricsTranslationConnection, allowed: Option<AllowedModel>| {
+            let connection = connection.clone();
+            async move {
+                translate_phrase(
+                    connection,
+                    "dos palabras",
+                    "Quiero dos palabras",
+                    Some("es"),
+                    false,
+                    allowed.as_ref(),
+                )
+                .await
+            }
         };
         // Only a model is set up: refused without a request.
-        assert!(ask(&connection, false).await.is_err());
+        assert!(ask(&connection, None).await.is_err());
+        let fallback = allowed(ModelUse::Fallback, &connection);
+        let direct = allowed(ModelUse::Direct, &connection);
+        let changed = |result: Result<LyricsTranslationResponse, String>| {
+            assert_eq!(result.unwrap_err(), MODEL_CHANGED);
+        };
+        // Allowed for when the free service fails: not for every phrase.
+        changed(ask(&connection, Some(fallback.clone())).await);
         connection.provider = LyricsTranslationProvider::Auto;
-        let limited = GOOGLE_FAILS.scope(Some("Google is rate limited"), ask(&connection, false));
+        changed(ask(&connection, Some(direct)).await);
+        for (base_url, model) in [
+            ("https://elsewhere.test/v1", fallback.model.as_str()),
+            (fallback.base_url.as_str(), "a-dearer-model"),
+        ] {
+            let other = AllowedModel {
+                when: ModelUse::Fallback,
+                base_url: base_url.into(),
+                model: model.into(),
+            };
+            changed(ask(&connection, Some(other)).await);
+        }
+        let limited = GOOGLE_FAILS.scope(Some("Google is rate limited"), ask(&connection, None));
         assert_eq!(limited.await.unwrap_err(), "Google is rate limited");
         tokio::time::pause();
-        let hanging = GOOGLE_FAILS.scope(None, ask(&connection, false));
+        let hanging = GOOGLE_FAILS.scope(None, ask(&connection, None));
         assert!(hanging.await.unwrap_err().contains("too long"));
         tokio::time::resume();
         *free_cooldown().lock().unwrap() = Some(Instant::now() + Duration::from_secs(60));
-        let cooling = GOOGLE_FAILS.scope(Some("asked"), ask(&connection, false));
+        let cooling = GOOGLE_FAILS.scope(Some("asked"), ask(&connection, None));
         assert!(cooling.await.unwrap_err().contains("in a minute"));
         *free_cooldown().lock().unwrap() = None;
         assert!(!server.is_finished());
 
-        let allowed = GOOGLE_FAILS.scope(Some("Google is rate limited"), ask(&connection, true));
-        let done = allowed.await.unwrap();
+        let after = GOOGLE_FAILS.scope(
+            Some("Google is rate limited"),
+            ask(&connection, Some(fallback)),
+        );
+        let done = after.await.unwrap();
         *free_cooldown().lock().unwrap() = None;
         assert_eq!(
             (done.lines[0].text.as_str(), done.fallback_used),

@@ -8,7 +8,8 @@ use crate::{
 use burrata_providers::{
     connections::{ConnectionManager, LyricsTranslationConnection},
     dictionaries::{language, Dictionaries},
-    lyrics_translation, wiktionary,
+    lyrics_translation::{self, AllowedModel},
+    wiktionary,
 };
 use serde_json::{json, Value};
 
@@ -149,10 +150,7 @@ pub(super) fn call<'a>(
                 let language = song_language(&a, "language")?;
                 let meanings = a.get("meanings").and_then(Value::as_bool).unwrap_or(false);
                 // Words are also translated without a press of a button; that must not cost anything.
-                let allow_model = a
-                    .get("allowModel")
-                    .and_then(Value::as_bool)
-                    .unwrap_or(false);
+                let allowed = allowed_model(&a)?;
                 let manager = ctx.connections.clone();
                 let connection = on_disk(move || manager.lyrics_translation())
                     .await?
@@ -167,7 +165,7 @@ pub(super) fn call<'a>(
                     &context,
                     language.as_deref(),
                     meanings,
-                    allow_model,
+                    allowed.as_ref(),
                 )
                 .await
                 .map_err(|e| CommandError::failed(super::library_files::safe_message(&e)))?;
@@ -222,9 +220,36 @@ fn word_explanation_connection(
     manager.media_context_connection()
 }
 
+/// The AI model that the person allowed for picked words, if any.
+fn allowed_model(a: &Value) -> Result<Option<AllowedModel>, CommandError> {
+    let Some(value) = a.get("allowModel").filter(|value| !value.is_null()) else {
+        return Ok(None);
+    };
+    serde_json::from_value(value.clone())
+        .map(Some)
+        .map_err(|_| CommandError::invalid_argument("allowModel must name use, baseUrl and model"))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_model_is_allowed_by_name_and_use_only() {
+        let read = |value: Value| allowed_model(&json!({"allowModel": value}));
+        let named = json!({"use": "fallback", "baseUrl": "https://ai.test/v1", "model": "m"});
+        let allowed = read(named).unwrap().unwrap();
+        assert_eq!(allowed.when, lyrics_translation::ModelUse::Fallback);
+        assert_eq!(read(Value::Null).unwrap(), None);
+        assert_eq!(allowed_model(&json!({})).unwrap(), None);
+        for wrong in [
+            json!(true),
+            json!({"use": "direct"}),
+            json!({"use": "always", "baseUrl": "", "model": ""}),
+        ] {
+            assert!(read(wrong).is_err());
+        }
+    }
 
     #[test]
     fn a_song_may_be_in_a_language_without_a_dictionary() {

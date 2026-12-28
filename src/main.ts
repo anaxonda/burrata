@@ -10,6 +10,7 @@ import { fetchSession, HttpTransport, SHARING_CLOSED, SHARING_CLOSED_TEXT, SHARI
 import { partyCodeFromHash } from "./lib/party";
 import { webDevice } from "./lib/web-device.svelte";
 import type { RemoteStatus } from "./lib/remote-server";
+import { setLyricsHost } from "./lib/lyrics-lookup.svelte";
 import { setTransport } from "./lib/transport";
 import { beginBackupStartupReads } from "./lib/backup-startup-reads";
 import { followSystemPageTone, resetPageTone } from "./lib/page-tone";
@@ -177,6 +178,7 @@ async function startRemote(): Promise<"local" | "remote" | "blocked"> {
       void bridge.invoke("remote_set_enabled", { enabled: false }).finally(() => location.reload());
     });
     webDevice.attach(remote.player, remote.http, false);
+    setLyricsHost(`remote ${status.fingerprint ?? status.address ?? status.deviceId ?? ""}`);
     return "remote";
   } catch (failure) {
     const { default: RemoteUnavailable } = await import("./RemoteUnavailable.svelte");

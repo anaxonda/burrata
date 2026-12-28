@@ -15,18 +15,18 @@
   import { isPhone } from "./lib/phone.svelte";
   import { downloadDictionary, explainWord, listDictionaries, lookupWord, lookupWordOnline, megabytes, translatePhrase, type DictionaryListing, type FormGroup, type FormTable, type FoundWord, type PhraseAnswer, type WordAnswer, type WordExplanation } from "./lib/dictionaries";
   import MenuIcon from "./MenuIcon.svelte";
-  import { lyricsLookup, TRANSLATES_KNOWN_WORDS } from "./lib/lyrics-lookup.svelte";
+  import { lyricsLookup, modelProvider, TRANSLATES_KNOWN_WORDS, type PhraseModel } from "./lib/lyrics-lookup.svelte";
   import { pieces } from "./lib/lyrics-words";
   import { sameLanguage } from "./lib/translation-target";
   import { personRows, wordSenses, type WordSense } from "./lib/word-forms";
-  let { request, language: songs, onLanguage, target = "en", main = "en", last = null, onTarget, manage = false, translate = false, explain = false, machineWords = false, playerHeight = 0, translationReady = false, openTranslationSettings, onSeek, onClose }: {
+  let { request, language: songs, onLanguage, target = "en", main = "en", last = null, onTarget, manage = false, translate = false, explain = false, machineWords = false, ai = null, reload, playerHeight = 0, translationReady = false, openTranslationSettings, onSeek, onClose }: {
     request: LookupRequest;
     /** Of the word in the song; null when the song did not tell. */
     language: string | null; onLanguage: (language: string) => void;
     /** What this song is translated into; null when that must be asked. `main`: what the host translates into by itself. */
     target?: string | null; main?: string; last?: string | null; onTarget?: (language: string) => Promise<unknown> | void;
     /** May download dictionaries to the host. */
-    manage?: boolean; /** May use the translation connection of the host, and its AI model. */ translate?: boolean; explain?: boolean; /** Words may go to the translation service without asking. */ machineWords?: boolean; playerHeight?: number; translationReady?: boolean; openTranslationSettings?: () => void;
+    manage?: boolean; /** May use the translation connection of the host, and its AI model. */ translate?: boolean; explain?: boolean; /** Words may go to the translation service without asking. */ machineWords?: boolean; /** The AI model of the connection, unless only the free service is set up. */ ai?: PhraseModel | null; /** Reads the connection settings of the host again. */ reload?: () => Promise<unknown>; playerHeight?: number; translationReady?: boolean; openTranslationSettings?: () => void;
     onSeek?: (seconds: number) => void; onClose: () => void;
   } = $props();
   let known = $state<DictionaryListing[]>([]);
@@ -81,7 +81,12 @@
     if (isPhone()) return Math.max(120, viewportHeight - bottom - 8 - SHEET_TITLE);
     return Math.min(400, Math.max(180, viewportHeight - playerHeight - bottom - 16, top - 16)) - TITLE;
   });
-  const text = (error: unknown) => cleanErrorText(error instanceof Error ? error.message : String(error));
+  const text = (error: unknown) => {
+    const message = cleanErrorText(error instanceof Error ? error.message : String(error));
+    return /^(Google|Free translation).*(fallback|rate limited|temporarily|took too long)/i.test(message) ? "Google Translate isn't available right now. Try again later." : message;
+  };
+  /** Another device changed the connection: with the settings of now, the person is asked again. */
+  const changed = async (message: string) => { if (/^The AI connection was changed/.test(message)) await reload?.().catch(() => {}); };
 
   const listing = listDictionaries().then(list => { known = list; return list; }, () => null /* the lookup says what is wrong */);
   async function look() {
@@ -89,9 +94,9 @@
     waiting?.abort(); progress = null; failure = ""; undone = ""; answer = null; page = null; opened = []; allSenses = false; translated = null; asking = false; refused = ""; choosing = false; explaining = false; told = null; untold = "";
     try {
       if (request.kind === "phrase") {
-        if (!translationReady || !target || !(machineWords || lyricsLookup.phraseModel)) return;
+        if (!translationReady || !target || !(machineWords || lyricsLookup.allowsModel(ai))) return;
         busy = true;
-        const result = await translatePhrase({ text: request.text, context: request.context, language, into, model: lyricsLookup.phraseModel });
+        const result = await translatePhrase({ text: request.text, context: request.context, language, into, model: lyricsLookup.allowsModel(ai) ? ai! : undefined });
         if (mine === epoch) translated = result;
       } else {
         busy = true;
@@ -111,7 +116,7 @@
         }
         if (!page && online && target && !native && !translated && machineWords) await translateWord();
       }
-    } catch (error) { if (mine === epoch) { failure = text(error); } }
+    } catch (error) { if (mine === epoch) { failure = text(error); await changed(failure); } }
     finally { if (mine === epoch) busy = false; }
   }
   $effect(() => { void language; void word; void request; void target; untrack(() => void look()); });
@@ -126,8 +131,8 @@
     if (request.kind !== "word" || asking) return;
     const mine = epoch;
     asking = true; refused = "";
-    try { const result = await translatePhrase({ text: word, context: inner ? "" : request.line, language, into, meanings: true, model: !machineWords }); if (mine === epoch) translated = result; }
-    catch (error) { if (mine === epoch) refused = text(error); }
+    try { const result = await translatePhrase({ text: word, context: inner ? "" : request.line, language, into, meanings: true, model: machineWords ? undefined : ai ?? undefined }); if (mine === epoch) translated = result; }
+    catch (error) { if (mine === epoch) { refused = text(error); await changed(refused); } }
     finally { if (mine === epoch) asking = false; }
   }
   let explaining = $state(false);
@@ -206,8 +211,8 @@
       {/if}
 {/snippet}
 {#snippet allowModel()}
-  <p>{machineWords ? "Your AI model can translate them instead. When the free service fails, the words you select, with their lines, then go to it." : "Words you select, with their lines, go to your AI model."} This is asked once.</p>
-  <button type="button" class="lookup-button" onclick={() => { lyricsLookup.setPhraseModel(true); void look(); }}>Translate with AI</button>
+  {#if ai}<p>{ai.use === "fallback" ? "AI can translate them instead. When Google Translate fails, " : ""}{ai.use === "fallback" ? "the" : "The"} words you select and their lines go to {modelProvider(ai)}. This can cost money. You can change this in Settings.</p>
+  <button type="button" class="lookup-button" onclick={() => { lyricsLookup.allowModel(ai, true); void look(); }}>Translate with AI</button>{/if}
 {/snippet}
 {#snippet songChoice()}
   {#if known.length}<label class="song-language"><span>{inner ? "Word is in" : "Lyrics are in"}</span><select aria-label={inner ? "Language of the word" : "Language of the lyrics"} value={language ?? ""} onchange={event => { const code = event.currentTarget.value; if (code && inner) trail = [...trail.slice(0, -1), { ...inner, language: code }]; else if (code) onLanguage(code); }}>
@@ -236,10 +241,10 @@
       {:else if !target}{@render targetChoice(false)}
       {:else if translated}<p class="translation">{translated.text}</p>
         <p class="credit">{language ? `${nameOf(language)} to ${nameOf(translated.targetLanguage)}` : `To ${nameOf(translated.targetLanguage)}`} · Machine translation by {service(translated)}</p>
-      {:else if !machineWords && !lyricsLookup.phraseModel}{@render allowModel()}
+      {:else if !machineWords && !lyricsLookup.allowsModel(ai)}{@render allowModel()}
       {:else if busy}<p class="quiet">Translating…</p>
       {:else if failure}<p role="alert">{failure}</p><button type="button" class="lookup-button" onclick={() => void look()}>Retry</button>
-        {#if explain && machineWords && !lyricsLookup.phraseModel}{@render allowModel()}{/if}{/if}
+        {#if explain && ai?.use === "fallback" && !lyricsLookup.allowsModel(ai)}{@render allowModel()}{/if}{/if}
     {:else}
       {#if inner && !isPhone()}<button type="button" class="lookup-link" onclick={back}>← Back</button>{/if}
       {#if foreign}{@render machine()}

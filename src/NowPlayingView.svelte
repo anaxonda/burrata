@@ -64,7 +64,7 @@
     saveLyrics?: (sourceHash: string) => Promise<unknown>; exportLyrics?: (sourceHash: string,text:string) => Promise<{cancelled?:boolean}>; translationLanguage?:string; translationOthers?: { second?: string | null; last?: string | null }; changeTranslationLanguage?: (language:string)=>Promise<unknown>;
     lyricsTrack?: Track; absolutePosition?: number; loadLyrics?: () => Promise<CurrentTrackLyrics>; findLyrics?: () => Promise<LyricCandidates>; chooseLyrics?: (scopeId: string, id: string) => Promise<CurrentTrackLyrics>; syncLyrics?: () => Promise<LyricsSyncResult | null>; syncScope?: string;
     openTranslationSettings?: () => void;
-    translationEnabled?: boolean; translationCredentialPresent?: boolean; wordLookup?: { manage: boolean; translate: boolean; explain?: boolean; words?: boolean } | null; translateLyrics?: null | ((sourceHash: string, lines: {id:string;timeSeconds:number|null;text:string}[]) => Promise<import("./lib/lyrics-translation").LyricsTranslationResult>);
+    translationEnabled?: boolean; translationCredentialPresent?: boolean; wordLookup?: { manage: boolean; translate: boolean; explain?: boolean; words?: boolean; ai?: import("./lib/lyrics-lookup.svelte").PhraseModel | null; reload?: () => Promise<unknown> } | null; translateLyrics?: null | ((sourceHash: string, lines: {id:string;timeSeconds:number|null;text:string}[]) => Promise<import("./lib/lyrics-translation").LyricsTranslationResult>);
     loadArtist?: (track: Track) => Promise<ArtistProfile | null>;
     loadRecording?: (track: Track) => Promise<RecordingInformationResult>;
     onChooseSource?: (track: Track) => void;

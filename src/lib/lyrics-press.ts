@@ -10,6 +10,8 @@ export type LyricsPressOptions = {
   canHold: (target: HTMLElement) => boolean;
   /** The press is held long enough (true), or that is over (false). */
   holding: (target: HTMLElement, on: boolean, touch: boolean) => void;
+  /** A held touch that then moved or scrolled: nothing is to come of it. */
+  dropped?: (target: HTMLElement) => void;
   /** `cancelled`: the finger was held long enough, but the browser took the touch over, as for its own selection or to scroll. */
   act: (target: HTMLElement, held: boolean, touch: boolean, cancelled?: boolean) => void;
 };
@@ -35,6 +37,7 @@ export function lyricsPress(node: HTMLElement, options: LyricsPressOptions) {
     if (last.held) options.holding(last.target, false, last.touch);
     // A finger that rests on text gives the browser's own selection, which cancels the press instead of ending it.
     if (last.held && !last.moved && (completed || last.touch)) options.act(last.target, true, last.touch, !completed);
+    else if (last.held && last.touch) options.dropped?.(last.target);
     else if (completed && last.selected && !last.moved) window.getSelection()?.removeAllRanges();
   };
   const down = (event: PointerEvent) => {

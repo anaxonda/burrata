@@ -2,10 +2,11 @@
   import SettingRow from "./SettingRow.svelte";
   import { onDestroy } from "svelte";
   import { cleanErrorText } from "./lib/not-shared";
-  import { lyricsLookup } from "./lib/lyrics-lookup.svelte";
+  import { lyricsLookup, modelProvider, type PhraseModel } from "./lib/lyrics-lookup.svelte";
   import { downloadDictionary, listDictionaries, megabytes, removeDictionary, type DictionaryListing } from "./lib/dictionaries";
   /** `manage`: this client may add and remove dictionaries of the host. */
-  let { manage = false }: { manage?: boolean } = $props();
+  /** `ai`: the AI model that the translation connection of the host uses; null without one. */
+  let { manage = false, ai = null }: { manage?: boolean; ai?: PhraseModel | null } = $props();
   let list = $state<DictionaryListing[]>([]);
   let chosen = $state("");
   let busy = $state("");
@@ -28,6 +29,11 @@
 <SettingRow label="Look up words in lyrics" hint="See what a word in the lyrics means, or translate the words you select." infoLabel="About looking up words in lyrics" info="Meanings of a word come from a dictionary on the host, or else from Wiktionary online. They are in English. If you use a free lyrics translation service, a word that neither has goes to it. When you translate into another language than English, every word you look up goes to it, also when its dictionary is installed. Words you select together are translated with your lyrics translation connection; an AI model gets them with their lines, and only after you allow it. It is never sent which song it is. Each dictionary is a separate download (1 to 39 MB) that adds all forms of a word and finds meanings without a connection. It is kept until you remove it. Dictionary texts are from Wiktionary, CC BY-SA 4.0.">
   <input type="checkbox" id="lyrics-lookup-setting" aria-label="Look up words in lyrics" checked={lyricsLookup.on} onchange={event => lyricsLookup.set(event.currentTarget.checked)} />
 </SettingRow>
+{#if ai}
+  <SettingRow indent label="Translate selected lyrics with AI" hint={`${ai.use === "fallback" ? "Only when Google Translate fails. " : ""}Sends the words you select and their lines to ${modelProvider(ai)}. This can cost money.`}>
+    <input type="checkbox" id="lyrics-ai-setting" aria-label="Translate selected lyrics with AI" checked={lyricsLookup.allowsModel(ai)} onchange={event => lyricsLookup.allowModel(ai, event.currentTarget.checked)} />
+  </SettingRow>
+{/if}
 {#if lyricsLookup.on}
   <SettingRow indent wrap={false} label="Click or tap in lyrics" hint={lyricsLookup.click === "jump" ? "Press and hold a word to look it up." : "Press and hold a word to jump to its line."}>
     <select id="lyrics-click-setting" aria-label="Click or tap in lyrics" value={lyricsLookup.click} onchange={event => lyricsLookup.setClick(event.currentTarget.value === "word" ? "word" : "jump")}>

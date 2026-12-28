@@ -8,7 +8,7 @@ const call = vi.fn();
 vi.mock("./lib/api", async original => ({ ...await original<object>(), call: (...args: unknown[]) => call(...args) }));
 import LyricsPanel from "./LyricsPanel.svelte";
 import LyricsLookupSettings from "./LyricsLookupSettings.svelte";
-import { lyricsLookup } from "./lib/lyrics-lookup.svelte";
+import { lyricsLookup, phraseModelsKey, setLyricsHost, type PhraseModel } from "./lib/lyrics-lookup.svelte";
 import { lyricsTranslationChoice } from "./lib/lyrics-translation-choice.svelte";
 
 const track = { id: "s", provider: "youtube", providerId: "s", sourceUrl: "https://youtube.test/s", title: "Song", artist: "Artist", album: "Album", durationSeconds: 180, favorite: false, provenance: {} };
@@ -20,6 +20,7 @@ const found = {
   tables: [{ word: "aimer", kind: "Verb", met: ["aime"], others: [{ name: "infinitive", met: false, singular: [], plural: [], any: ["aimer"] }], tenses: [{ name: "present", met: true, singular: [["aime"], ["aimes"], ["aime"]], plural: [], any: [] }] }],
   examples: [{ kind: "Verb", text: ["J'", "aime", " bien."], translation: ["I ", "like", " it."] }],
 };
+const FALLBACK: PhraseModel = { use: "fallback", baseUrl: "https://openrouter.ai/api/v1", model: "fixture" }, DIRECT: PhraseModel = { ...FALLBACK, use: "direct" };
 let installed = true;
 let answers: Record<string, (args: never) => unknown>;
 let destroy: (() => void) | undefined;
@@ -43,12 +44,12 @@ beforeEach(() => {
   call.mockReset();
   call.mockImplementation(async (name: string, args: never) => { if (!answers[name]) throw new Error(`no answer for ${name}`); return answers[name](args); });
 });
-afterEach(() => { destroy?.(); destroy = undefined; document.body.innerHTML = ""; localStorage.removeItem("burrata.lyrics-song-languages.v1"); lyricsTranslationChoice.set(false); lyricsLookup.set(false); window.getSelection()?.removeAllRanges(); });
+afterEach(() => { destroy?.(); destroy = undefined; document.body.innerHTML = ""; localStorage.removeItem("burrata.lyrics-song-languages.v1"); setLyricsHost("here"); for (const model of [FALLBACK, DIRECT]) lyricsLookup.allowModel(model, false); lyricsTranslationChoice.set(false); lyricsLookup.set(false); window.getSelection()?.removeAllRanges(); });
 
 async function show(props: Record<string, unknown> = {}, lyrics: Record<string, unknown> = { status: "synced", lines: LINES }) {
   const target = document.createElement("div"); document.body.append(target);
   const onSeek = vi.fn();
-  const instance = mount(LyricsPanel, { target, props: { track, absolutePosition: 0, pinned: true, onSeek, loadLyrics: async () => ({ provider: "lrclib", sourceHash: "h", ...lyrics }), wordLookup: { manage: true, translate: true, explain: true, words: true }, translateLyrics: vi.fn(), translationEnabled: true, translationCredentialPresent: true, ...props } as never });
+  const instance = mount(LyricsPanel, { target, props: { track, absolutePosition: 0, pinned: true, onSeek, loadLyrics: async () => ({ provider: "lrclib", sourceHash: "h", ...lyrics }), wordLookup: { manage: true, translate: true, explain: true, words: true, ai: FALLBACK }, translateLyrics: vi.fn(), translationEnabled: true, translationCredentialPresent: true, ...props } as never });
   destroy = () => unmount(instance);
   await settle();
   return { target, onSeek };
@@ -146,7 +147,7 @@ describe("looking up words in lyrics", () => {
     expect(call).toHaveBeenLastCalledWith("translate_lyrics_phrase", { text: "sais", context: LINES[0]!.text, language: "fr", meanings: true });
     for (const part of ["I love you", "love, like", "Machine translation by Google Translate"]) expect(popup()!.textContent).toContain(part);
     destroy?.(); document.body.innerHTML = ""; call.mockClear();
-    await show({ wordLookup: { manage: true, translate: true, words: false } });
+    await show({ wordLookup: { manage: true, translate: true, words: false, ai: DIRECT } });
     await click(word("sais"));
     expect(asked()).toEqual(["lookup_dictionary_word", "lookup_word_online"]);
     expect(popup()!.textContent).toContain("There is no entry for this word.");
@@ -271,36 +272,88 @@ describe("looking up words in lyrics", () => {
 
   it("asks an AI model for a phrase only on the button", async () => {
     lyricsLookup.set(true);
-    await show({ wordLookup: { manage: true, translate: true, words: false } });
+    await show({ wordLookup: { manage: true, translate: true, words: false, ai: DIRECT } });
     window.getSelection()!.selectAllChildren(document.querySelector("[data-lyric-line]")!);
     document.dispatchEvent(new Event("selectionchange")); await rest(350); await settle();
     expect(asked()).toEqual([]);
     await click(button(/^Translate with AI$/));
     expect(popup()!.textContent).toContain("I love you");
     // Once agreed, the next phrase is translated at once.
-    expect(localStorage.getItem("burrata.lyrics-phrase-model.v1")).toBe("1");
-    expect(phrases()).toEqual([expect.objectContaining({ allowModel: true })]);
-    lyricsLookup.setPhraseModel(false);
+    expect(phrases()).toEqual([expect.objectContaining({ allowModel: DIRECT })]);
   });
 
   it("asks before a phrase may cost money when the free service fails", async () => {
     lyricsLookup.set(true);
-    answers.translate_lyrics_phrase = ({ allowModel }: { allowModel?: boolean }) => { if (!allowModel) throw new Error("Google Translate is temporarily rate limited"); return { text: "from the model", targetLanguage: "en", provider: "openRouter", model: "fixture" }; };
+    answers.translate_lyrics_phrase = ({ allowModel }: { allowModel?: object }) => { if (!allowModel) throw new Error("Google Translate is temporarily rate limited; try again later or retry with fallback"); return { text: "from the model", targetLanguage: "en", provider: "openRouter", model: "fixture" }; };
     await show();
     await select(document.querySelector("[data-lyric-line]")!);
     expect(phrases()).toHaveLength(1); expect(phrases()[0]).not.toHaveProperty("allowModel");
-    expect(popup()!.querySelector("[role=alert]")!.textContent).toContain("rate limited");
+    expect(popup()!.querySelector("[role=alert]")!.textContent).toBe("Google Translate isn't available right now. Try again later.");
     await click(button(/^Retry$/));
     expect(phrases()[1]).not.toHaveProperty("allowModel");
     await click(button(/^Translate with AI$/));
-    expect(phrases()).toHaveLength(3); expect(phrases()[2]).toHaveProperty("allowModel", true);
+    expect(phrases()).toHaveLength(3); expect(phrases()[2]).toHaveProperty("allowModel", FALLBACK);
     expect(popup()!.textContent).toContain("from the model");
-    lyricsLookup.setPhraseModel(false);
     // Without an AI service there is nothing to allow.
     destroy!(); document.body.innerHTML = "";
-    await show({ wordLookup: { manage: true, translate: true, explain: false, words: true } });
+    await show({ wordLookup: { manage: true, translate: true, explain: false, words: true, ai: null } });
     await select(document.querySelector("[data-lyric-line]")!);
     expect(button(/^Retry$/)).toBeDefined(); expect(button(/^Translate with AI$/)).toBeUndefined();
+  });
+
+  it("asks again for another use, model or host, and when the host knows better", async () => {
+    lyricsLookup.set(true); setLyricsHost("here");
+    lyricsLookup.allowModel(FALLBACK, true);
+    const open = async (ai: PhraseModel, more = {}) => {
+      destroy?.(); document.body.innerHTML = ""; window.getSelection()!.removeAllRanges(); call.mockClear();
+      await show({ wordLookup: { manage: true, translate: true, explain: true, words: ai.use === "fallback", ai, ...more } });
+      await select(document.querySelector("[data-lyric-line]")!);
+    };
+    await open(FALLBACK);
+    expect(phrases()).toEqual([expect.objectContaining({ allowModel: FALLBACK })]);
+    // Allowed for a failure of the free service: not for every phrase.
+    await open(DIRECT);
+    expect(phrases()).toEqual([]); expect(button(/^Translate with AI$/)).toBeDefined();
+    expect(popup()!.textContent).toContain("go to OpenRouter. This can cost money.");
+    await open({ ...FALLBACK, model: "dearer" });
+    expect(phrases()).toHaveLength(1); expect(phrases()[0]).not.toHaveProperty("allowModel");
+    setLyricsHost("elsewhere"); await open(FALLBACK);
+    expect(phrases()[0]).not.toHaveProperty("allowModel");
+    setLyricsHost("here");
+    // Changed on another device: the settings are read again.
+    answers.translate_lyrics_phrase = () => { throw new Error("The AI connection was changed. Allow it again to use it"); };
+    const reload = vi.fn(async () => {});
+    await open(FALLBACK, { reload });
+    expect(reload).toHaveBeenCalledTimes(1); expect(phrases()).toHaveLength(1);
+    expect(localStorage.getItem(phraseModelsKey)).not.toContain("key");
+  });
+
+  it("does not translate a bilingual song when only the target changes", async () => {
+    lyricsLookup.set(true);
+    const lines = ["Светлая заря", "The morning shines", "Тихое море", "The sea is calm", "Раннее лето", "The summer is warm", "Синее небо", "The sky is blue"].map((text, index) => ({ id: `b${index}`, timeSeconds: null, text }));
+    const translateLyrics = vi.fn(async (sourceHash: string) => ({ sourceHash, targetLanguage: "sv", provider: "openRouter", model: "fixture", fallbackUsed: false, lines: lines.map(line => ({ id: line.id, text: "sv" })) }));
+    const { target } = await show({ translateLyrics, wordLookup: { manage: true, translate: true, explain: true, words: false, ai: DIRECT } }, { status: "unsynced", plainLyrics: lines.map(line => line.text).join("\n"), lines });
+    expect(target.querySelector(".translated-line")!.textContent).toBe("The morning shines");
+    await click(word("заря")); await click(popup()!.querySelector<HTMLElement>(".lookup-language")!); await choose("Swedish");
+    expect(popup()!.querySelector(".lookup-language")!.textContent).toContain("Swedish");
+    expect(translateLyrics).not.toHaveBeenCalled(); expect(phrases()).toEqual([]);
+    expect(target.querySelector(".translated-line")!.textContent).toBe("The morning shines");
+    // Switched on by hand (first off, because the lyrics' own translation is shown).
+    for (let i = 0; i < 2; i++) { window.dispatchEvent(new Event("burrata:toggle-lyrics-translation")); await settle(); }
+    expect(translateLyrics).toHaveBeenCalledTimes(1);
+  });
+
+  it("asks again for the same words at another place", async () => {
+    lyricsLookup.set(true);
+    const lines = ["Oh ma vie", "Tu es dans la nuit", "Oh ma vie"].map((text, index) => ({ id: `p${index}`, timeSeconds: 10 + index, text }));
+    await show({}, { status: "synced", lines });
+    const at = (index: number) => document.querySelectorAll("[data-lyric-line]")[index]!;
+    await select(at(0)); await select(at(0));
+    expect(phrases()).toHaveLength(1);
+    const first = popup();
+    await select(at(2));
+    expect(phrases()).toHaveLength(2); expect(first).not.toBeNull();
+    expect(at(2).querySelectorAll(".asked")).toHaveLength(3); expect(at(0).querySelector(".asked")).toBeNull();
   });
 
   it("looks up a single word that is selected by dragging", async () => {
@@ -375,7 +428,7 @@ describe("looking up words in lyrics", () => {
       pointer(word("sais"), "down", touch); await rest(500);
       expect(document.querySelector(".held")).not.toBeNull();
       if (scrolls) target.querySelector(".lyrics-scroll")!.dispatchEvent(new Event("scroll"));
-      pointer(word("sais"), "cancel", touch); await settle();
+      pointer(word("sais"), "cancel", touch); document.dispatchEvent(new Event("selectionchange")); await rest(350); await settle();
       expect(onSeek, `${click} ${scrolls}`).not.toHaveBeenCalled();
       expect(document.querySelector(".held")).toBeNull();
       // Holding for a lookup is what the browser's own selection takes over.
@@ -580,6 +633,30 @@ describe("looking up words in lyrics", () => {
 });
 
 describe("the setting", () => {
+  it("allows AI for the connection of now, whether lookup is on or not", async () => {
+    setLyricsHost("here");
+    const at = async (ai: PhraseModel | null) => {
+      destroy?.(); document.body.innerHTML = "";
+      const target = document.createElement("div"); document.body.append(target);
+      const instance = mount(LyricsLookupSettings, { target, props: { ai } });
+      destroy = () => unmount(instance);
+      await settle();
+      return target.querySelector<HTMLInputElement>("#lyrics-ai-setting");
+    };
+    expect(await at(null)).toBeNull();
+    const box = (await at(FALLBACK))!;
+    expect(box.checked).toBe(false);
+    expect(document.body.textContent).toContain("Only when Google Translate fails. Sends the words you select and their lines to OpenRouter. This can cost money.");
+    box.click(); await settle();
+    expect(lyricsLookup.allowsModel(FALLBACK)).toBe(true);
+    expect((await at(DIRECT))!.checked).toBe(false);
+    expect(document.body.textContent).not.toContain("Only when Google Translate fails.");
+    const again = (await at(FALLBACK))!;
+    expect(again.checked).toBe(true);
+    again.click(); await settle();
+    expect(lyricsLookup.allowsModel(FALLBACK)).toBe(false);
+  });
+
   const open = async (manage: boolean) => {
     const target = document.createElement("div"); document.body.append(target);
     const instance = mount(LyricsLookupSettings, { target, props: { manage } });

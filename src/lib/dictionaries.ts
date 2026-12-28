@@ -1,4 +1,5 @@
 import { call } from "./api";
+import type { PhraseModel } from "./lyrics-lookup.svelte";
 
 /** The offline dictionaries of the host (crates/burrata-providers/src/dictionaries.rs). */
 export type DictionaryListing = { language: string; name: string; bytes: number; installed: boolean; download?: { received: number; total: number; error?: string } };
@@ -23,9 +24,9 @@ export const lookupWordOnline = (language: string, word: string, longer: string[
   call("lookup_word_online", { language, word, ...(longer.length ? { longer } : {}), ...(startsLine ? { startsLine } : {}) });
 export const removeDictionary = (language: string): Promise<unknown> => call("remove_dictionary", { language });
 export type PhraseAnswer = { text: string; targetLanguage: string; provider: string; model?: string; meanings?: { kind: string; words: string[] }[] };
-/** `meanings` also asks what a single word can mean otherwise. `into`: another language than the main one of the host. `model`: an AI model may be asked, which can cost money; without it the host asks only the free service. */
-export const translatePhrase = ({ text, context, language, into, meanings, model }: { text: string; context?: string; language?: string | null; into?: string; meanings?: boolean; model?: boolean }): Promise<PhraseAnswer> =>
-  call("translate_lyrics_phrase", { text, ...(context ? { context } : {}), ...(language ? { language } : {}), ...(into ? { targetLanguage: into } : {}), ...(meanings ? { meanings } : {}), ...(model ? { allowModel: true } : {}) });
+/** `meanings` also asks what a single word can mean otherwise. `into`: another language than the main one of the host. `model`: the AI model that may be asked, which can cost money; without it the host asks only the free service. */
+export const translatePhrase = ({ text, context, language, into, meanings, model }: { text: string; context?: string; language?: string | null; into?: string; meanings?: boolean; model?: PhraseModel }): Promise<PhraseAnswer> =>
+  call("translate_lyrics_phrase", { text, ...(context ? { context } : {}), ...(language ? { language } : {}), ...(into ? { targetLanguage: into } : {}), ...(meanings ? { meanings } : {}), ...(model ? { allowModel: { use: model.use, baseUrl: model.baseUrl, model: model.model } } : {}) });
 export type WordExplanation = { meaning: string; base: string; grammar: string; idiom: string; model: string };
 /** Asks the configured AI model about a word; it gets these lines and nothing else about the song. */
 export const explainWord = (word: string, lines: { line: string; before: string[]; after: string[] }, language: string | null, into?: string): Promise<WordExplanation> =>
