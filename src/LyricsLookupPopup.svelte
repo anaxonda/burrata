@@ -213,6 +213,7 @@
   <!-- svelte-ignore a11y_click_events_have_key_events a11y_no_static_element_interactions -- words inside are an extra for a pointer; the buttons do the rest -->
   <div class="lookup-window" style:max-height={`${room}px`}>
   <div class="lookup" bind:this={box} onscroll={measure} onclick={lookInside} aria-live="polite" aria-busy={busy}>
+    {#if request.kind === "phrase" && isPhone()}<div class="phrase-languages">{@render languageChoice()}</div>{/if}
     {#if choosing}
       {#if translate && onTarget}{@render targetChoice(true)}{/if}
       {@render songChoice()}
@@ -312,7 +313,7 @@
 
 <svelte:window bind:innerHeight={viewportHeight} />
 {#if isPhone()}
-  <PhoneSheet label={request.kind === "word" ? "Dictionary" : "Translation"} {title} closeX footer={false} page={request.page} badge={languageChoice} onBack={inner ? back : undefined} {onClose}>{@render body()}</PhoneSheet>
+  <PhoneSheet label={request.kind === "word" ? "Dictionary" : "Translation"} {title} closeX footer={false} page={request.page} badge={request.kind === "word" ? languageChoice : undefined} onBack={inner ? back : undefined} {onClose}>{@render body()}</PhoneSheet>
 {:else}
   <ActionMenu class="lookup-menu" label={request.kind === "word" ? "Dictionary" : "Translation"} {title} closeLabel="Close" anchorRect={request.rect} anchorAlign="start" page={request.page} badge={languageChoice} {playerHeight} {onClose}>{@render body()}</ActionMenu>
 {/if}
@@ -361,7 +362,7 @@
   .lookup-tools .lookup-button { display: inline-flex; align-items: center; gap: 6px; width: auto; margin: 0; padding: 4px 10px; font-size: 13px; white-space: nowrap; }
   .lookup-tools :global(svg) { width: 14px; height: 14px; flex: none; }
   .lookup-language { flex: none; width: auto; min-width: 0; margin: 0; padding: 2px 0; background: transparent; border: 0; box-shadow: none; color: var(--context-menu-muted, var(--muted)); font-size: 13px; font-weight: 400; white-space: nowrap; }
-  :global(:is(.app-shell, .party-guest).phone .phone-actions.phone-sheet .phone-sheet-title button.lookup-language) { width: auto; font-size: 13px; }
+  :global(:is(.app-shell, .party-guest).phone .phone-actions.phone-sheet :is(.phone-sheet-title, .phrase-languages) button.lookup-language) { width: auto; font-size: 13px; }
   :global(:is(.app-shell, .party-guest).phone .phone-actions.phone-sheet .lookup .song-language select) { width: auto; margin: 0; }
   .lookup .song-language { display: flex; flex-direction: row; justify-content: flex-start; margin: 0; align-items: center; gap: 10px; font-size: 13px; }
   .song-language select { width: auto; margin: 0; }
