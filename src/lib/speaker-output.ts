@@ -193,21 +193,23 @@ export class OutputController implements PlaybackBackend {
     if (this.target === "daemon" || this.busy) return;
     await this.guard(async () => {
       const { local, http, deviceId, deviceName } = this.options;
+      // A party's queue belongs to the party: take control of it as it is and hand nothing over. The server refuses to replace it too.
+      const party = await http.callTool<{ active?: boolean } | null>("get_party").then((state) => state?.active === true, () => false);
       const wasPlaying = !local.snapshot().paused;
       const session = local.exportSession();
-      if (!session.queue.length) throw new Error("Queue something to play on the server speakers first.");
+      if (!party && !session.queue.length) throw new Error("Queue something to play on the server speakers first.");
       claimPlaybackTakeover();
       // The browser's own media buttons reach the player directly, but claim it like this hand-over did.
       const commands = this.commands, claims = playbackTakeovers();
       await local.command({ action: "pause" });
       let asked = false;
       try {
-        const revision = this.options.revision?.();
-        const saved = await http.callTool<{ stale?: boolean; revision?: number } | null>("session_save", { deviceId, deviceName, session: revision ? { ...session, revision } : session });
+        const revision = party ? undefined : this.options.revision?.();
+        const saved = party ? null : await http.callTool<{ stale?: boolean; revision?: number } | null>("session_save", { deviceId, deviceName, session: revision ? { ...session, revision } : session });
         if (saved?.stale) { this.options.sawRevision?.(saved.revision); throw new Error(QUEUE_SAVE_ERROR); }
         asked = true;
         // Exactly this session, not one saved since. A server that does not name the number knows no such condition.
-        await http.callTool("speakers_take", { deviceId, play: wasPlaying, ...(revision && saved?.revision === revision ? { expectedRevision: revision } : {}) });
+        await http.callTool("speakers_take", { deviceId, play: !party && wasPlaying, ...(revision && saved?.revision === revision ? { expectedRevision: revision } : {}) });
       } catch (failure) {
         // Nothing was handed over: go on here, unless the speakers may play after all or the user did something since.
         const taken = asked && await http.callTool<SpeakerStatus>("speakers_status").then((status) => status.owner?.deviceId === deviceId, () => true);
