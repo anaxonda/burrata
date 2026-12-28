@@ -185,6 +185,16 @@ export class HttpTransport implements Transport {
     this.guestPersonal = personal;
   }
 
+  /** Whether another tab's `storage` event changed this guest's likes. */
+  isGuestLikeKey(key: string | null): boolean {
+    return Boolean(this.guestPersonal?.isLikeKey(key));
+  }
+
+  /** The plays this browser keeps for the guest, shown or not; null for anyone else. */
+  guestStoredPlays(): number | null {
+    return this.guestPersonal?.storedPlays() ?? null;
+  }
+
   /** What the host shares with this guest; reads it will certainly refuse are not sent. */
   setGuestPermissions(perms: GuestSwitches | null): void {
     this.guestSwitches = perms;

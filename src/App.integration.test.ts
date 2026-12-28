@@ -8855,7 +8855,8 @@ describe("saved recording navigation", () => {
     const store = new GuestStore(localStorage, "host");
     store.recordPlay({ ...savedTrack, id: "youtube:mine", title: "My own play" });
     store.setLiked({ ...savedTrack, id: "youtube:liked", title: "My liked song" }, true);
-    const allowed = async (ids: string[]) => ({ visible: ids, tracks: [] });
+    let unshared = false;
+    const allowed = async (ids: string[]) => ({ visible: unshared ? [] : ids, tracks: [] });
     http.setGuestPersonal(new GuestPersonal(store, allowed));
     mocks.http = http;
     const original = mocks.call.getMockImplementation()!;
@@ -8893,6 +8894,11 @@ describe("saved recording navigation", () => {
       await waitFor(() => expect(document.querySelector(".track-area")?.textContent).toContain("Liked in another tab"));
       expect(sent.filter(name => /history|favorite/.test(name))).toEqual([]);
       expect(mocks.call).not.toHaveBeenCalledWith("record_playback", expect.anything());
+      // The host takes the songs back: the open list empties at once, and what is kept stays.
+      unshared = true;
+      webDevice.me = { kind: "guest", permissions: { ...webDevice.me!.permissions!, searchOnline: false } };
+      await waitFor(() => expect(document.querySelector(".track-area")?.textContent ?? "").not.toContain("My liked song"));
+      expect(store.likes()).toHaveLength(2);
     } finally {
       mocks.call.mockImplementation(original);
       mocks.http = undefined;

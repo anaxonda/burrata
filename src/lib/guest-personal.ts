@@ -1,7 +1,8 @@
 /**
  * A web guest's listening history and likes, answered from this browser in the shape of the host's commands, so
  * the normal History page, Liked Songs page and heart work unchanged. The host refuses guests its own history
- * and favorites, and none of this is sent to it.
+ * and favorites, and stores none of this. It is only asked, with the ids of the remembered songs, which of
+ * them this guest may still be shown.
  */
 import { GuestStore } from "./guest-store";
 import { filterTracks, sortTracks, type SortDirection, type TrackSortField } from "./track-sort";
@@ -19,6 +20,15 @@ export type VisibleRecords = (ids: string[]) => Promise<{ visible: string[]; tra
 
 export class GuestPersonal {
   constructor(private readonly store: GuestStore, private readonly visible: VisibleRecords) {}
+
+  isLikeKey(key: string | null): boolean {
+    return this.store.isLikeKey(key);
+  }
+
+  /** Every play kept, also those not shown: Clear history removes them all. */
+  storedPlays(): number {
+    return this.store.history().length;
+  }
 
   handles(command: string, args: Record<string, unknown> = {}): boolean {
     // Liked Songs is also read as a track list.
