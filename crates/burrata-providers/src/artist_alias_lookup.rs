@@ -3,7 +3,8 @@ use crate::{
     acquisition::AcquisitionManager,
     models::Track,
     playback_util::{wait_for_cancellation, PlaybackDeadline},
-    trace_sink::SourceTraceSink,
+    storage::Store,
+    trace_sink::{SourceTraceSink, TraceHandle},
 };
 use serde_json::json;
 use sha2::{Digest, Sha256};
@@ -110,6 +111,30 @@ pub fn enabled() -> bool {
     std::env::var("BURRATA_ARTIST_ALIAS_DISCOVERY").as_deref() != Ok("0")
 }
 
+fn has_known_names(store: &Store, track: &Track, trace: &TraceHandle) -> bool {
+    let known = crate::artist_credit_aliases::cached_verified_playback_artist_aliases_with_fresh_exact_track(
+        store,
+        track,
+        trace.fresh_exact_alias_track(track).as_ref(),
+    );
+    crate::artist_alias_discovery::has_cached_request_scoped_discogs_lexical_alias(store, track)
+        || known.has_verified_credit_sets()
+        || !known.tracks().is_empty()
+}
+
+/// `last_resort` starts only when the alias lookup is over and left nothing to use.
+async fn unless_known(
+    lookup: impl std::future::Future<Output = Result<(), String>>,
+    found: impl FnOnce() -> bool,
+    last_resort: impl std::future::Future<Output = ()>,
+) -> Result<(), String> {
+    let result = lookup.await;
+    if !found() {
+        last_resort.await;
+    }
+    result
+}
+
 pub async fn lookup(
     acquisition: &AcquisitionManager,
     track: &Track,
@@ -155,7 +180,6 @@ pub async fn lookup(
                 // A failed lexical lookup must not reset the 24-request cap
                 // when the existing hydration/recording route runs afterward.
                 let (result, stats): (Result<(), String>, _) = crate::artist_alias_discovery::with_discovery_budget(async {
-                let native_names = crate::native_names::discover(&store, &track);
                 let known_names = async {
                 if track.provider == "spotify" {
                     if crate::artist_alias_discovery::has_cached_request_scoped_discogs_lexical_alias(&store, &track) {
@@ -225,10 +249,11 @@ pub async fn lookup(
                 }
                 Ok(())
                 };
-                let (native, known): (Result<(), String>, Result<(), String>) =
-                    tokio::join!(native_names, known_names);
-                worker_trace.event("native_names_end",&track.provider,json!({"ok":native.is_ok()}));
-                known
+                let original_names = async {
+                    let native = crate::native_names::discover(&store, &track).await;
+                    worker_trace.event("native_names_end",&track.provider,json!({"ok":native.is_ok()}));
+                };
+                unless_known(known_names, || has_known_names(&store, &track, &worker_trace), original_names).await
                 }).await;
                 worker_trace.event("alias_discovery_work",&track.provider,json!({"metadataRequests":stats.requests,"bytes":stats.bytes,"queueMs":stats.queue_ms,"httpMs":stats.http_ms,"lastStatus":stats.last_status,"ok":result.is_ok()}));
                 result
@@ -456,6 +481,22 @@ mod tests {
                 "artistRefs":[{"provider":"spotify","id":artist_id,"name":"Example artist"}]}
         });
         track
+    }
+
+    #[tokio::test]
+    async fn original_names_are_only_looked_up_when_nothing_else_was_found() {
+        // A stalled lookup never holds back an alias that is already known.
+        let known = unless_known(async { Ok(()) }, || true, std::future::pending());
+        let known = tokio::time::timeout(Duration::from_secs(1), known).await;
+        assert_eq!(known, Ok(Ok(())));
+        for result in [Ok(()), Err("offline".to_owned())] {
+            let started = std::cell::Cell::new(false);
+            let last_resort = async { started.set(true) };
+            let answer = result.clone();
+            let lookup = async { answer };
+            assert_eq!(unless_known(lookup, || false, last_resort).await, result);
+            assert!(started.get());
+        }
     }
 
     #[test]

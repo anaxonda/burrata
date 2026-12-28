@@ -147,6 +147,28 @@ fn native_artist(requested: &str, search: &Value) -> Option<String> {
     (latin_only(name) == Some(false)).then(|| name.to_owned())
 }
 
+/// The original titles of `track`. Each page counts towards the shared request budget.
+async fn native_titles<F, Fut>(track: &Track, fetch: F) -> Result<Vec<String>, String>
+where
+    F: Fn(&'static str) -> Fut,
+    Fut: std::future::Future<Output = Result<Value, String>>,
+{
+    let pages = futures_util::future::join_all(LANGUAGES.map(|language| {
+        let page = crate::artist_alias_discovery::charge_request_budget().map(|()| fetch(language));
+        async move { page?.await }
+    }))
+    .await;
+    let mut titles = Vec::new();
+    for page in pages {
+        if let Some(title) = native_title(track, &page?) {
+            if !titles.contains(&title) {
+                titles.push(title);
+            }
+        }
+    }
+    Ok(titles)
+}
+
 /// Look the original names up once, after the Latin ones found nothing playable.
 pub(crate) async fn discover(store: &Store, track: &Track) -> Result<(), String> {
     if track.provider != "spotify"
@@ -162,19 +184,10 @@ pub(crate) async fn discover(store: &Store, track: &Track) -> Result<(), String>
         if !wants_title(track) {
             return Ok(Vec::new());
         }
-        let pages = futures_util::future::join_all(LANGUAGES.map(|language| {
+        native_titles(track, |language| {
             crate::remote_playlists::anonymous_spotify_embed_track(&track.provider_id, language)
-        }))
-        .await;
-        let mut titles = Vec::new();
-        for page in pages {
-            if let Some(title) = native_title(track, &page?) {
-                if !titles.contains(&title) {
-                    titles.push(title);
-                }
-            }
-        }
-        Ok::<_, String>(titles)
+        })
+        .await
     };
     let artists = async {
         if !wants_artist(track) {
@@ -275,6 +288,32 @@ mod tests {
             ),
             None
         );
+    }
+
+    #[tokio::test]
+    async fn every_page_counts_towards_the_shared_request_budget() {
+        use crate::artist_alias_discovery::{charge_request_budget, with_discovery_budget};
+        let fetched = std::cell::Cell::new(0);
+        let song = song();
+        let titles = || {
+            native_titles(&song, |_| {
+                fetched.set(fetched.get() + 1);
+                async { Ok(json!({"title":"그래 걷자","duration":228893})) }
+            })
+        };
+        let (found, stats) = with_discovery_budget(titles()).await;
+        assert_eq!(found.unwrap(), ["그래 걷자"]);
+        assert_eq!((stats.requests, fetched.get()), (3, 3));
+        fetched.set(0);
+        let (found, stats) = with_discovery_budget(async {
+            for _ in 0..23 {
+                charge_request_budget().unwrap();
+            }
+            titles().await
+        })
+        .await;
+        assert!(found.is_err());
+        assert_eq!((stats.requests, fetched.get()), (24, 1));
     }
 
     #[test]
