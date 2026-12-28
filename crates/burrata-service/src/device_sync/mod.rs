@@ -167,6 +167,10 @@ pub trait TokenMinter: Send + Sync {
     fn sync_permissions(&self, _token_id: &str) -> SyncPermissions {
         SyncPermissions::default()
     }
+    /// Current tier and switches for a live, non-guest sync token. Fail closed.
+    fn wait_permissions(&self, _token_id: &str) -> Option<(u8, SyncPermissions)> {
+        None
+    }
     /// Seconds since this device token was issued (`None` when unknown). A token issued a moment
     /// ago by redeeming a pairing code shows an owner added this device on purpose.
     fn token_age_seconds(&self, _token_id: &str) -> Option<i64> {
@@ -290,14 +294,45 @@ fn incomplete_key(peer: &str) -> String {
 /// Tells open pages that a sync changed something. The first change is told at once; while
 /// more keep coming the gap doubles, so a first sync of many pages causes few reloads.
 struct ShownChanges {
+    library: Arc<ShownPage>,
+    history: Arc<ShownPage>,
+}
+
+impl ShownChanges {
+    fn new(events: Arc<dyn burrata_core::event_sink::EventSink>) -> Self {
+        let page = |name| {
+            Arc::new(ShownPage {
+                name,
+                events: events.clone(),
+                state: Mutex::default(),
+            })
+        };
+        Self {
+            library: page("automation-library-changed"),
+            history: page("play-history-changed"),
+        }
+    }
+
+    fn note(&self, change: ShownChange) {
+        if change.library {
+            self.library.note();
+        }
+        if change.history {
+            self.history.note();
+        }
+    }
+}
+
+// A long playlist import must not delay the first history notification.
+struct ShownPage {
+    name: &'static str,
     events: Arc<dyn burrata_core::event_sink::EventSink>,
     state: Mutex<ShownState>,
 }
 
 #[derive(Default)]
 struct ShownState {
-    waiting: ShownChange,
-    /// A task is sleeping that will tell what waits.
+    /// A notification is pending for this page.
     scheduled: bool,
     last: Option<Instant>,
     gap: Duration,
@@ -306,26 +341,23 @@ struct ShownState {
 const SHOWN_GAP: Duration = Duration::from_secs(1);
 const SHOWN_GAP_MAX: Duration = Duration::from_secs(16);
 
-impl ShownChanges {
-    fn note(self: &Arc<Self>, change: ShownChange) {
-        if !change.any() {
-            return;
-        }
+impl ShownPage {
+    fn note(self: &Arc<Self>) {
         let wait = {
             let Ok(mut state) = self.state.lock() else {
                 return;
             };
-            state.waiting.library |= change.library;
-            state.waiting.history |= change.history;
             if state.scheduled {
                 return;
             }
             let since = state.last.map(|at| at.elapsed());
-            if since.is_none_or(|since| since >= state.gap * 2) {
+            // After a full quiet interval, a new burst starts at the minimum
+            // gap even if the previous large sync reached the maximum.
+            if since.is_none_or(|since| since >= (state.gap * 2).min(SHOWN_GAP_MAX)) {
                 state.gap = Duration::ZERO;
             }
             let wait = since.map_or(Duration::ZERO, |since| state.gap.saturating_sub(since));
-            state.scheduled = !wait.is_zero();
+            state.scheduled = true;
             wait
         };
         let runtime = tokio::runtime::Handle::try_current();
@@ -342,28 +374,20 @@ impl ShownChanges {
     }
 
     fn tell(&self) {
-        let change = {
+        {
             let Ok(mut state) = self.state.lock() else {
                 return;
             };
             state.scheduled = false;
             state.last = Some(Instant::now());
             state.gap = (state.gap * 2).clamp(SHOWN_GAP, SHOWN_GAP_MAX);
-            std::mem::take(&mut state.waiting)
-        };
-        // No names or ids: guests with a shared library receive the first event too.
-        for (changed, name) in [
-            (change.library, "automation-library-changed"),
-            (change.history, "play-history-changed"),
-        ] {
-            if changed {
-                let _ = burrata_core::event_sink::try_emit(
-                    self.events.as_ref(),
-                    name,
-                    json!({"at": chrono::Utc::now().to_rfc3339(), "source": "sync"}),
-                );
-            }
         }
+        // No names or ids: guests with a shared library receive library events too.
+        let _ = burrata_core::event_sink::try_emit(
+            self.events.as_ref(),
+            self.name,
+            json!({"at": chrono::Utc::now().to_rfc3339(), "source": "sync"}),
+        );
     }
 }
 
@@ -445,7 +469,12 @@ const FIRST_SYNC_WAIT_MS: u64 = 20_000;
 /// Store preference holding the owner's chosen name for this device.
 const DEVICE_NAME_KEY: &str = "deviceName";
 
+mod fast;
+#[cfg(target_os = "android")]
+pub use fast::mobile_state;
+
 pub struct DeviceSyncService {
+    fast: fast::Fast,
     store: Arc<Store>,
     peers: Arc<dyn PeerDirectory>,
     secrets: Arc<dyn SecretStore>,
@@ -984,6 +1013,7 @@ impl DeviceSyncService {
             }
         }));
         Arc::new(Self {
+            fast: fast::Fast::new(),
             store,
             peers,
             secrets,
@@ -1006,10 +1036,7 @@ impl DeviceSyncService {
     }
 
     pub fn set_event_sink(&self, events: Arc<dyn burrata_core::event_sink::EventSink>) {
-        let _ = self.shown.set(Arc::new(ShownChanges {
-            events,
-            state: Mutex::default(),
-        }));
+        let _ = self.shown.set(Arc::new(ShownChanges::new(events)));
     }
 
     /// Let this device vouch new members into the group (headless servers).
@@ -1502,7 +1529,7 @@ impl DeviceSyncService {
                 .map_err(fail)?;
         }
         self.publish_device()?;
-        self.wake.notify_one();
+        self.connections_changed();
         Ok(json!({"connectionsEnabled": enabled}))
     }
 
@@ -1510,7 +1537,9 @@ impl DeviceSyncService {
     /// (Sign-in and credential saves signal this themselves through
     /// `burrata_providers::connections::connections_changed`.)
     pub fn connections_changed(&self) {
-        self.wake.notify_one();
+        if fast::eligible() {
+            self.wake.notify_one();
+        }
     }
 
     /// Let this device itself use these connections (hubs only relay by default).
@@ -1816,6 +1845,7 @@ impl DeviceSyncService {
             "request_v4" => self.peer_request(&caller, &args),
             "confirm_v4" => self.peer_confirm(&caller, &args),
             "exchange_v4" => self.peer_exchange(&caller, &args).await,
+            "wait" => self.peer_wait(&caller, &args).await,
             "beats" => self.peer_beats(&caller, &args).await,
             "hubs" => self.peer_hubs(&caller, &args).await,
             "admit" => self.peer_admit(&caller, &args),
@@ -1841,6 +1871,7 @@ impl DeviceSyncService {
                 // then says it again later.
                 let _gate = exchange_slot(&self.gate, Duration::from_secs(30)).await?;
                 inline(stop);
+                inline(|| self.finish_pages(Some(id)));
                 Ok(json!({"ok": true}))
             }
             _ => Err(CommandError::invalid_argument(
@@ -2437,11 +2468,24 @@ impl DeviceSyncService {
         let categories = peer_categories(&link, &peer_vv, permissions);
         let peer = id.clone();
         let shown = self.shown.get().cloned();
+        let more_in = a["more"] == true;
+        let mut cleanup = fast::Finish::new(&self.fast, &id);
+        let step = running.clone();
         let (outcome, next) = on_store_gated(&self.store, gate, move |s| {
             #[cfg(all(target_os = "android", debug_assertions))]
             let _sync_io = android_sync_io::sample("responder_apply");
-            let outcome =
-                s.sync_apply_peer_with(&peer, permissions.connections, &ops, &categories, collect)?;
+            step.check()?;
+            if first {
+                s.sync_admit_peer(&peer)?;
+            }
+            let outcome = s.sync_apply_page(
+                &peer,
+                permissions.connections,
+                &ops,
+                &categories,
+                collect,
+                more_in,
+            )?;
             if let Some(shown) = &shown {
                 shown.note(outcome.shown);
             }
@@ -2449,7 +2493,9 @@ impl DeviceSyncService {
         })
         .await?;
         gate = next;
+        self.fast.rebuild.notify_one();
         let outcome = outcome.map_err(fail)?;
+        running.check().map_err(fail)?;
         let applied = began.elapsed();
         if sealed_in {
             // Secrets sealed for this device are stored: open them now, not at the next tick.
@@ -2457,7 +2503,9 @@ impl DeviceSyncService {
         }
         {
             let (id, peer_vv) = (id.clone(), peer_vv.clone());
+            let step = running.clone();
             let (progress, next) = on_store_gated(&self.store, gate, move |s| {
+                step.check()?;
                 s.sync_peer_progress(&id, Some(&peer_vv), outcome.conflicts as i64, None)
             })
             .await?;
@@ -2480,8 +2528,19 @@ impl DeviceSyncService {
         let permissions = self.peer_permissions(&id)?;
         let send_categories = peer_categories(&link, &peer_vv, permissions);
         let peer = id.clone();
+        running.check().map_err(fail)?;
+        let at = self.fast.snapshot(
+            &running,
+            send_categories.clone(),
+            self.store.sync_restore_epoch(),
+        );
+        let can_wait = self.fast.ready()
+            && self.wait_rights(caller, &running).is_ok()
+            && send_categories.iter().any(|c| c != CATEGORY_CONNECTIONS);
         let beats = shares_beats(&send_categories);
+        let step = running.clone();
         let (served, _gate) = on_store_gated(&self.store, gate, move |s| {
+            step.check()?;
             #[cfg(all(target_os = "android", debug_assertions))]
             let _sync_io = android_sync_io::sample("responder_select");
             let (out, more) = s.sync_ops_for_peer(&peer, &peer_vv, &send_categories, BATCH)?;
@@ -2498,10 +2557,15 @@ impl DeviceSyncService {
             );
         }
         let mut reply = json!({"protocol":PROTOCOL,"vv": vv, "ops": out, "more": more});
+        if can_wait {
+            reply["at"] = json!(at);
+            reply["wait"] = json!(true);
+        }
         if beats {
             // This version answers `beats`; one without it is never asked.
             reply["beats"] = json!(true);
         }
+        cleanup.done();
         Ok(reply)
     }
 
@@ -3171,6 +3235,15 @@ impl DeviceSyncService {
         peer: Option<&str>,
         origin: &'static str,
     ) -> Result<Value, CommandError> {
+        self.run_links(peer, origin, None).await
+    }
+
+    async fn run_links(
+        &self,
+        peer: Option<&str>,
+        origin: &'static str,
+        signal: Option<Vec<Running>>,
+    ) -> Result<Value, CommandError> {
         let probe = (cfg!(debug_assertions)
             && std::env::var("BURRATA_SYNC_FIXTURE_TRACE").as_deref() == Ok("1"))
         .then_some(origin);
@@ -3179,150 +3252,26 @@ impl DeviceSyncService {
         let peers: Vec<_> = self
             .links_named(peer)?
             .into_iter()
-            .map(|p| (self.stops.admit(&p.peer_id), p))
+            .filter_map(|p| {
+                let asked = match &signal {
+                    Some(links) => links.iter().find(|r| r.peer == p.peer_id)?.clone(),
+                    None => self.stops.admit(&p.peer_id),
+                };
+                Some((asked, p))
+            })
             .collect();
         let named = peer.is_some();
         let mut reports = Vec::new();
         let mut beats = Vec::new();
         let mut unfinished = false;
-        'peers: for (asked, p) in peers {
-            if p.role != "initiator" {
-                if named {
-                    reports.push(json!({"peerId": p.peer_id, "ok": false,
-                        "error": format!("{} connects to this device; it syncs when it next does", p.name)}));
-                }
-                continue;
-            }
-            if origin == "background" && self.store.sync_backing_off(&p.peer_id) {
-                continue;
-            }
-            if !named && p.state != "active" {
-                continue;
-            }
-            // One exchange per link at a time: wait for the one that is running (the
-            // `syncNow` tool answers "already syncing" at once instead, see `already_syncing`).
-            let waited = Instant::now();
-            if let Some(origin) = probe {
-                eprintln!("[sync-fixture] origin={origin} claim_start");
-            }
-            let _active = loop {
-                if let Some(active) = self.claim_exchange(&p.peer_id)? {
-                    if let Some(origin) = probe {
-                        eprintln!(
-                            "[sync-fixture] origin={origin} claimed wait_ms={}",
-                            waited.elapsed().as_millis()
-                        );
-                    }
-                    break active;
-                }
-                if waited.elapsed() >= Duration::from_secs(900) {
-                    reports.push(json!({"peerId": p.peer_id, "ok": false, "error": "This device is still syncing."}));
-                    continue 'peers;
-                }
-                tokio::time::sleep(Duration::from_millis(100)).await;
-            };
-            // A cancelled exchange may still be committing its cursor.
-            let (link, mut running) = {
-                let _gate = Arc::clone(&self.gate).lock_owned().await;
-                let running = if named {
-                    asked
-                } else {
-                    self.stops.admit(&p.peer_id)
-                };
-                (self.store.sync_peer(&p.peer_id).map_err(fail)?, running)
-            };
-            let Some(link) = link else { continue };
-            if running.check().is_err() {
-                reports.push(json!({"peerId": link.peer_id, "ok": false, "error": STOPPED}));
-                continue;
-            }
-            let stopped = link.state != "active";
-            running.active = !stopped;
-            if stopped
-                && (!named
-                    || self
-                        .store
-                        .sync_device_removed(&link.peer_id)
-                        .map_err(fail)?)
-            {
-                if named {
-                    reports.push(json!({"peerId": link.peer_id, "ok": false,
-                        "error": "this device was removed from the sync group; link it again"}));
-                }
-                continue;
-            }
-            // For a stopped link the other end must still hold it: its "exchange" answers
-            // "link is not active" when it does not.
-            let result = self
-                .exchange_with(&link, &running, probe, origin == "explicit")
-                .await;
-            if let Some(origin) = probe {
-                eprintln!(
-                    "[sync-fixture] origin={origin} exchange_end ok={}",
-                    result.is_ok()
-                );
-            }
-            let _gate = Arc::clone(&self.gate).lock_owned().await;
-            let gone = running.step(&self.store).is_err();
-            let error = if gone {
-                Some(STOPPED.to_owned())
-            } else {
-                result.as_ref().err().map(|e| e.message.clone())
-            };
-            if gone {
-                // Stopped while it ran: the link keeps the state and reason it was given.
-            } else if let Some(message) = &error {
-                if (message.contains("link is not active")
-                    || message.contains("no longer accepts this device"))
-                    && !stopped
-                {
-                    let why = if message.contains("removed from the group")
-                        || message.contains("no longer accepts this device")
-                    {
-                        "removed"
-                    } else {
-                        "them"
-                    };
-                    let _ = self
-                        .store
-                        .sync_set_meta(&format!("stopped-by:{}", p.peer_id), why);
-                    self.stop_link(&p.peer_id, message);
-                } else if stopped {
-                    let reason = if message.contains("link is not active") {
-                        format!("{} no longer has this link; link the devices again", p.name)
-                    } else {
-                        message.clone()
-                    };
-                    let _ = self
-                        .store
-                        .sync_peer_progress(&p.peer_id, None, 0, Some(&reason));
-                } else {
-                    self.store
-                        .sync_peer_progress(&p.peer_id, None, 0, Some(message))
-                        .map_err(fail)?;
-                }
-            } else if stopped {
-                self.resume_link(&running).map_err(fail)?;
-                // A stop it has not heard of yet is no longer true.
-                let _ = self
-                    .store
-                    .sync_delete_meta(&format!("stop-notice:{}", p.peer_id));
-            }
-            let (turn, left) = result.unwrap_or((None, Left::Nothing));
-            beats.extend(turn.filter(|_| !gone).map(|mut turn| {
-                // Resumed by now, if it had been stopped.
-                turn.running.active = true;
-                turn
-            }));
-            let mut report = json!({"peerId": p.peer_id, "ok": error.is_none(), "error": error,
-                "resumed": stopped && error.is_none(),
-                "complete": error.is_none() && left == Left::Nothing});
-            if left != Left::Nothing {
-                report["note"] = json!("Not everything is synced yet. It continues by itself.");
-            }
-            reports.push(report);
-            // The other devices have their turn first, then this one goes on.
-            unfinished |= left == Left::More && !gone;
+        let jobs = peers
+            .into_iter()
+            .map(|(asked, p)| self.run_link(asked, p, named, origin, probe));
+        for result in futures_util::future::join_all(jobs).await {
+            let (report, beat, more) = result?;
+            reports.extend(report);
+            beats.extend(beat);
+            unfinished |= more;
         }
         if reports.is_empty() {
             if let Some(name) = peer {
@@ -3344,6 +3293,214 @@ impl DeviceSyncService {
             self.exchange_beats(beats, BEATS_BUDGET).await;
         }
         Ok(json!({"peers": reports}))
+    }
+
+    async fn run_link(
+        &self,
+        asked: Running,
+        p: SyncPeer,
+        named: bool,
+        origin: &'static str,
+        probe: Option<&'static str>,
+    ) -> Result<(Option<Value>, Option<BeatTurn>, bool), CommandError> {
+        let mut report = None;
+        if p.role != "initiator" {
+            if named {
+                report = Some(json!({"peerId": p.peer_id, "ok": false,
+                        "error": format!("{} connects to this device; it syncs when it next does", p.name)}));
+            }
+            return Ok((report, None, false));
+        }
+
+        if !named && self.store.sync_backing_off(&p.peer_id) {
+            return Ok((report, None, false));
+        }
+        if !named && p.state != "active" {
+            return Ok((report, None, false));
+        }
+        let queue = self.fast.queue(&p.peer_id);
+        let mut count = asked.count.clone();
+        // A cancelled turn still belongs to this link. An empty report would
+        // tell a named caller that the link did not exist.
+        let cancelled = || {
+            let report = json!({"peerId": p.peer_id, "ok": false, "error": STOPPED});
+            Ok((Some(report), None, false))
+        };
+        // A queued turn will read current receipts, so automatic wakes can
+        // coalesce. Explicit and pairing callers need their own result (and
+        // may be resuming a link). Wait here before claiming a global permit.
+        let queued = if matches!(origin, "background" | "signal") {
+            let Ok(queued) = queue.next.try_lock() else {
+                return Ok((None, None, false));
+            };
+            queued
+        } else {
+            tokio::select! {
+                biased;
+                _ = count.wait_for(|n| *n != asked.admitted) => return cancelled(),
+                queued = queue.next.lock() => queued,
+            }
+        };
+        let _turn = tokio::select! {
+            biased;
+            _ = count.wait_for(|n| *n != asked.admitted) => return cancelled(),
+            turn = queue.turn.lock() => turn,
+        };
+        drop(queued);
+        if matches!(origin, "background" | "signal") && queue.cooling() {
+            return Ok((None, None, false));
+        }
+        let Some(_active) = self.claim_exchange(&p.peer_id)? else {
+            return Ok((None, None, false));
+        };
+        let _permit = tokio::select! {
+            biased;
+            _ = count.wait_for(|n| *n != asked.admitted) => return cancelled(),
+            permit = self.fast.permit() => permit?,
+        };
+        if origin == "signal" && (!fast::eligible() || queue.polling()) {
+            return Ok((None, None, false));
+        }
+        // A cancelled exchange may still be committing its cursor.
+        let (link, mut running) = {
+            let _gate = tokio::select! {
+                biased;
+                _ = count.wait_for(|n| *n != asked.admitted) => return cancelled(),
+                gate = self.gate.lock() => gate,
+            };
+            let running = asked;
+            (self.store.sync_peer(&p.peer_id).map_err(fail)?, running)
+        };
+        let Some(link) = link else {
+            return Ok((report, None, false));
+        };
+        if running.check().is_err() {
+            return cancelled();
+        }
+        if origin == "signal"
+            && self
+                .store
+                .sync_device_removed(&link.peer_id)
+                .map_err(fail)?
+        {
+            return Ok((None, None, false));
+        }
+        let stopped = link.state != "active";
+        running.active = !stopped;
+        if stopped
+            && (!named
+                || self
+                    .store
+                    .sync_device_removed(&link.peer_id)
+                    .map_err(fail)?)
+        {
+            if named {
+                report = Some(json!({"peerId": link.peer_id, "ok": false,
+                        "error": "this device was removed from the sync group; link it again"}));
+            }
+            return Ok((report, None, false));
+        }
+        // For a stopped link the other end must still hold it: its "exchange" answers
+        // "link is not active" when it does not.
+        queue.start();
+        let mut cleanup = fast::Finish::new(&self.fast, &link.peer_id);
+        let result = tokio::select! {
+            _ = self.fast.stalled(&queue) => Err(fail("Sync timed out.")),
+            _ = count.wait_for(|n| *n != running.admitted) => Err(fail(STOPPED)),
+            result = self.exchange_with(&link, &running, probe, origin == "explicit") => result,
+        };
+        drop(_permit);
+        if let Some(origin) = probe {
+            eprintln!(
+                "[sync-fixture] origin={origin} exchange_end ok={}",
+                result.is_ok()
+            );
+        }
+        let _gate = Arc::clone(&self.gate).lock_owned().await;
+        inline(|| self.finish_pages(Some(&link.peer_id)));
+        cleanup.done();
+        let gone = running.step(&self.store).is_err();
+        if !gone {
+            let advanced = self
+                .store
+                .sync_peer(&link.peer_id)
+                .ok()
+                .flatten()
+                .is_some_and(|now| {
+                    now.vv.iter().any(|(key, v)| {
+                        v.parse::<i64>().unwrap_or(0)
+                            > link
+                                .vv
+                                .get(key)
+                                .and_then(|v| v.parse::<i64>().ok())
+                                .unwrap_or(0)
+                    })
+                });
+            queue.progress(
+                origin == "signal",
+                advanced || queue.accepted.load(std::sync::atomic::Ordering::Relaxed),
+            );
+        }
+        let error = if gone {
+            Some(STOPPED.to_owned())
+        } else {
+            result.as_ref().err().map(|e| e.message.clone())
+        };
+        if gone {
+            // Stopped while it ran: the link keeps the state and reason it was given.
+        } else if let Some(message) = &error {
+            if (message.contains("link is not active")
+                || message.contains("no longer accepts this device"))
+                && !stopped
+            {
+                let why = if message.contains("removed from the group")
+                    || message.contains("no longer accepts this device")
+                {
+                    "removed"
+                } else {
+                    "them"
+                };
+                let _ = self
+                    .store
+                    .sync_set_meta(&format!("stopped-by:{}", p.peer_id), why);
+                self.stop_link(&p.peer_id, message);
+            } else if stopped {
+                let reason = if message.contains("link is not active") {
+                    format!("{} no longer has this link; link the devices again", p.name)
+                } else {
+                    message.clone()
+                };
+                let _ = self
+                    .store
+                    .sync_peer_progress(&p.peer_id, None, 0, Some(&reason));
+            } else {
+                self.store
+                    .sync_peer_progress(&p.peer_id, None, 0, Some(message))
+                    .map_err(fail)?;
+            }
+        } else if stopped {
+            self.resume_link(&running).map_err(fail)?;
+            // A stop it has not heard of yet is no longer true.
+            let _ = self
+                .store
+                .sync_delete_meta(&format!("stop-notice:{}", p.peer_id));
+        }
+        let (turn, left) = result.unwrap_or((None, Left::Nothing));
+        let beat = turn.filter(|_| !gone).map(|mut turn| {
+            // Resumed by now, if it had been stopped.
+            turn.running.active = true;
+            turn
+        });
+        let mut report = json!({"peerId": p.peer_id, "ok": error.is_none(), "error": error,
+                "resumed": stopped && error.is_none(),
+                "complete": error.is_none() && left == Left::Nothing});
+        if left != Left::Nothing {
+            report["note"] = json!("Not everything is synced yet. It continues by itself.");
+        }
+        if !gone && (error.is_some() || left == Left::Stuck) {
+            queue.failed();
+        }
+        Ok::<_, CommandError>((Some(report), beat, left == Left::More && !gone))
     }
 
     async fn exchange_with(
@@ -3435,6 +3592,11 @@ impl DeviceSyncService {
                     running.step(s)?;
                     #[cfg(all(target_os = "android", debug_assertions))]
                     let _sync_io = android_sync_io::sample_initiator(first);
+                    if first {
+                        s.sync_admit_peer(&peer)?;
+                    }
+                    // Local edits can land while this link waits for a permit.
+                    // Collect on its first page, even if another link already collected.
                     let outcome = s.sync_apply_peer_with(
                         &peer,
                         permissions.connections,
@@ -3460,7 +3622,7 @@ impl DeviceSyncService {
             };
             finish_sync_fixture_phase(prepare_probe, round, "collect_select");
             let ops_sent = ops.len();
-            let message = json!({"op":"exchange_v4","protocol":PROTOCOL,"from": me,"vv": our_vv,"ops": ops,"continue":!first});
+            let message = json!({"op":"exchange_v4","protocol":PROTOCOL,"from": me,"vv": our_vv,"ops": ops,"continue":!first,"more":more_out});
             let called = Instant::now();
             let request_probe = sync_fixture_phase(sample, round, "request");
             let reply = running
@@ -3504,25 +3666,29 @@ impl DeviceSyncService {
             let categories = peer_categories(link, &vv, permissions);
             takes_beats = reply["beats"] == true && shares_beats(&categories);
             let shown = self.shown.get().cloned();
-            let running = running.clone();
+            self.fast
+                .snapshot(running, categories.clone(), self.store.sync_restore_epoch());
+            let step = running.clone();
             let more_in = reply["more"].as_bool() == Some(true);
             let more = more_out || more_in;
             // On the first page this side has not looked yet whether it has more to send.
             let known_more = more_in || (more_out && !first);
             let (result, gate) = on_store_gated(&self.store, gate, move |s| {
-                running.step(s)?;
+                step.step(s)?;
                 #[cfg(all(target_os = "android", debug_assertions))]
                 let _sync_io = android_sync_io::sample("initiator_apply_progress");
-                let outcome = s.sync_apply_peer_with(
+                let outcome = s.sync_apply_page(
                     &peer_id,
                     permissions.connections,
                     &incoming,
                     &categories,
                     false,
+                    more_in,
                 )?;
                 if let Some(shown) = &shown {
                     shown.note(outcome.shown);
                 }
+                step.step(s)?;
                 s.sync_peer_progress(&peer_id, Some(&vv), outcome.conflicts as i64, None)?;
                 // Kept in the store, so it also shows after a lost connection or a restart.
                 let key = incomplete_key(&peer_id);
@@ -3531,10 +3697,34 @@ impl DeviceSyncService {
                     Some(_) if !more => s.sync_delete_meta(&key)?,
                     _ => {}
                 }
-                Ok::<_, String>((outcome.skewed > 0, s.sync_vv_for(&peer_id)?))
+                Ok::<_, String>((
+                    outcome.skewed > 0,
+                    s.sync_vv_for(&peer_id)?,
+                    outcome.applied > 0,
+                ))
             })
             .await?;
-            let (skewed, taken) = result.map_err(fail)?;
+            self.fast.rebuild.notify_one();
+            let (skewed, taken, accepted) = result.map_err(fail)?;
+            let receipt_moved = taken.iter().any(|(key, v)| {
+                key.starts_with("@2:")
+                    && v.parse::<i64>().unwrap_or(0)
+                        > our_vv
+                            .get(key)
+                            .and_then(|s| s.parse::<i64>().ok())
+                            .unwrap_or(0)
+            });
+            if accepted || receipt_moved {
+                self.fast
+                    .queue(&link.peer_id)
+                    .accepted
+                    .store(true, std::sync::atomic::Ordering::Relaxed);
+            }
+            self.fast.queue(&link.peer_id).page();
+            if !more && running.step(&self.store).is_ok() {
+                self.fast
+                    .offer(running, &reply, self.store.sync_restore_epoch());
+            }
             inline(|| self.note_skew(&link.peer_id, skewed));
             // Never held across the network or into another step.
             drop(gate);
@@ -4020,6 +4210,7 @@ impl DeviceSyncService {
                 .sync_set_meta(&format!("stopped-by:{}", link.peer_id), "us");
             self.stop_link(&link.peer_id, reason);
         });
+        inline(|| self.finish_pages(Some(&link.peer_id)));
         drop(gate);
         self.send_stop_notices().await;
         Ok(json!({"state": "stopped", "peerId": link.peer_id, "deleted": 0}))
@@ -4220,21 +4411,7 @@ impl DeviceSyncService {
 
     /// Background loop: periodic exchange on every initiator link.
     pub fn spawn(self: &Arc<Self>) -> tokio::task::JoinHandle<()> {
-        let service = Arc::clone(self);
-        tokio::spawn(async move {
-            let (mut changed, mut changed_any) =
-                burrata_providers::connections::watch_connections_changed(&service.store);
-            loop {
-                tokio::select! {
-                    _ = tokio::time::sleep(TICK) => {}
-                    _ = service.wake.notified() => {}
-                    _ = changed.changed() => {}
-                    _ = changed_any.changed() => {}
-                }
-                inline(|| service.flush_revocations());
-                let _ = service.sync_now_from(None, "background").await;
-            }
-        })
+        self.background()
     }
 }
 
@@ -4467,6 +4644,24 @@ mod tailnet_tests {
 #[cfg(test)]
 mod exchange_tests {
     use super::*;
+
+    #[tokio::test]
+    async fn pending_library_reload_does_not_delay_the_first_play() {
+        let bus = crate::events::EventBus::new(None);
+        let shown = ShownChanges::new(bus.clone());
+        let library = ShownChange {
+            library: true,
+            history: false,
+        };
+        shown.note(library);
+        shown.note(library);
+        assert_eq!(bus.last_seq(), 1);
+        shown.note(ShownChange {
+            library: false,
+            history: true,
+        });
+        assert_eq!(bus.last_seq(), 2);
+    }
 
     #[tokio::test(start_paused = true)]
     async fn stalled_candidate_probes_keep_status_bounded_and_ordered() {

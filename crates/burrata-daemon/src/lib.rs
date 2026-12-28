@@ -1111,9 +1111,13 @@ pub async fn start(config: DaemonConfig) -> Result<RunningDaemon, String> {
         tls_fingerprint = Some(identity.fingerprint.clone());
         web.set_fingerprint(identity.fingerprint.clone());
         web.set_identity(identity.clone());
-        let remote_app = remote_http::router(bus.clone(), remote_state.clone())
-            .merge(web::router(web.clone(), remote_state.clone(), None, true))
-            .layer(axum::middleware::from_fn(version::negotiate));
+        let remote_app = remote_http::router_with_shutdown(
+            bus.clone(),
+            remote_state.clone(),
+            Some(stop.clone()),
+        )
+        .merge(web::router(web.clone(), remote_state.clone(), None, true))
+        .layer(axum::middleware::from_fn(version::negotiate));
         let remote_app = web::guard_host(
             remote_app,
             bound,
@@ -1142,10 +1146,14 @@ pub async fn start(config: DaemonConfig) -> Result<RunningDaemon, String> {
                 Err(error) => return Err(format!("cannot listen on {bind} (plain HTTP): {error}")),
             };
             plain_http_addr = Some(plain.local_addr().map_err(|error| error.to_string())?);
-            let plain_app = remote_http::router(bus.clone(), remote_state.clone())
-                .merge(web::router(web.clone(), remote_state.clone(), None, false))
-                .layer(axum::middleware::from_fn(version::negotiate))
-                .layer(axum::middleware::from_fn(web::loopback_only));
+            let plain_app = remote_http::router_with_shutdown(
+                bus.clone(),
+                remote_state.clone(),
+                Some(stop.clone()),
+            )
+            .merge(web::router(web.clone(), remote_state.clone(), None, false))
+            .layer(axum::middleware::from_fn(version::negotiate))
+            .layer(axum::middleware::from_fn(web::loopback_only));
             let plain_app =
                 web::guard_host(plain_app, plain_http_addr.expect("bound listener"), None);
             let mut plain_stop = stop.clone();

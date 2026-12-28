@@ -632,8 +632,48 @@ class MainActivity : TauriActivity() {
     }
   }
 
+  private external fun syncNetwork(visible: Boolean, unmetered: Boolean)
+  private var syncVisible = false
+  private val connectivity by lazy { getSystemService(android.net.ConnectivityManager::class.java) }
+  private val refreshSync = object : Runnable {
+    override fun run() {
+      if (!syncVisible) return
+      val unmetered = runCatching {
+        val manager = connectivity ?: return@runCatching false
+        val caps = manager.getNetworkCapabilities(manager.activeNetwork) ?: return@runCatching false
+        caps.hasCapability(android.net.NetworkCapabilities.NET_CAPABILITY_NOT_METERED) &&
+          !caps.hasTransport(android.net.NetworkCapabilities.TRANSPORT_CELLULAR) &&
+          !manager.isActiveNetworkMetered
+      }.getOrDefault(false)
+      syncNetwork(true, unmetered)
+      ui.removeCallbacks(this)
+      ui.postDelayed(this, 10_000)
+    }
+  }
+  private val syncCallback = object : android.net.ConnectivityManager.NetworkCallback() {
+    override fun onLost(network: android.net.Network) = changed()
+    override fun onAvailable(network: android.net.Network) = changed()
+    override fun onCapabilitiesChanged(network: android.net.Network, caps: android.net.NetworkCapabilities) = changed()
+    private fun changed() {
+      syncNetwork(false, false)
+      ui.post(refreshSync)
+    }
+  }
+
+  override fun onPause() {
+    syncVisible = false
+    syncNetwork(false, false)
+    ui.removeCallbacks(refreshSync)
+    runCatching { connectivity?.unregisterNetworkCallback(syncCallback) }
+    super.onPause()
+  }
+
   override fun onResume() {
     super.onResume()
+    syncVisible = true
+    runCatching { connectivity?.registerDefaultNetworkCallback(syncCallback) }
+      .onSuccess { refreshSync.run() }
+      .onFailure { syncNetwork(true, false) }
     // The service is not sticky and stops itself when idle: (re)start it whenever the UI is shown.
     try {
       startForegroundService(android.content.Intent(this, PlaybackService::class.java))

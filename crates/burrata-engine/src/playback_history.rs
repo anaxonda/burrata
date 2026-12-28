@@ -2958,6 +2958,12 @@ mod tests {
 pub struct HistorySync(pub Arc<PlaybackHistory>);
 
 impl burrata_store::storage::device_sync::SyncDomain for HistorySync {
+    fn watch_writes(&self, wake: Arc<dyn Fn(bool) + Send + Sync>) -> Result<(), String> {
+        self.0.lock_connection()?.update_hook(Some(
+            move |_: rusqlite::hooks::Action, _: &str, _: &str, _: i64| wake(false),
+        ));
+        Ok(())
+    }
     fn kind(&self) -> &'static str {
         burrata_store::storage::device_sync::KIND_HISTORY
     }

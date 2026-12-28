@@ -2,12 +2,17 @@
 //!
 //! Per-record last-writer-wins with hybrid logical clocks and tombstones. Local
 //! changes are found by diffing the live tables against the last synced state
-//! (`sync_collect`), so no existing write path is hooked. Remote changes are
-//! merged into `sync_records` and then materialised into the live tables.
+//! (`sync_collect`). Replicated playlist renames also publish at write time.
+//! Remote changes are merged into `sync_records` and then materialised into
+//! the live tables.
 //! Every accepted op is appended to an oplog that peers pull by cursor.
 //!
 //! The tables are additive schema created on open; `user_version` is unchanged.
 use super::*;
+#[path = "storage_sync_fast.rs"]
+mod fast;
+pub use fast::Changes;
+pub(super) use fast::Deferred;
 use serde_json::{json, Value};
 use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet, HashSet};
@@ -333,7 +338,7 @@ pub struct SyncPeer {
 
 pub(super) fn initialize(conn: &Connection) -> Result<()> {
     conn.execute_batch(
-        "CREATE TABLE IF NOT EXISTS sync_meta(key TEXT PRIMARY KEY,value TEXT NOT NULL);
+        "CREATE TEMP TABLE IF NOT EXISTS sync_source(peer TEXT); CREATE TABLE IF NOT EXISTS sync_meta(key TEXT PRIMARY KEY,value TEXT NOT NULL);
          CREATE TABLE IF NOT EXISTS sync_records(
             kind TEXT NOT NULL,key TEXT NOT NULL,hlc TEXT NOT NULL,origin TEXT NOT NULL,
             deleted INTEGER NOT NULL DEFAULT 0,fp TEXT NOT NULL DEFAULT '',payload TEXT NOT NULL DEFAULT 'null',
@@ -828,6 +833,9 @@ pub fn explicit_deletion() -> Value {
 }
 
 pub trait SyncDomain: Send + Sync {
+    fn watch_writes(&self, _wake: Arc<dyn Fn(bool) + Send + Sync>) -> Result<()> {
+        Ok(())
+    }
     fn kind(&self) -> &'static str;
     fn category(&self) -> &'static str;
     /// Everything that currently exists, by record key.
@@ -2233,7 +2241,7 @@ impl Store {
             let touched = if kind == "entries" || kind == KIND_ENTRY {
                 // Entries are written by rebuilding their playlist.
                 let pid = key.split_once('/').map(|(p, _)| p).unwrap_or(key);
-                if !rebuilt.insert(pid.to_owned()) {
+                if self.postponed(pid) || !rebuilt.insert(pid.to_owned()) {
                     continue;
                 }
                 // On failure the transaction retains the original markers.
@@ -2537,6 +2545,13 @@ impl Store {
         })
     }
 
+    pub fn sync_admit_peer(&self, peer: &str) -> Result<()> {
+        if self.sync_backing_off(peer) {
+            return Err("Repeated sync changes. Retrying after a short pause.".into());
+        }
+        Ok(())
+    }
+
     /// `collect` folds local edits into the change log first. A session that pages through a large
     /// library collects once, on its first batch: diffing the whole library for every 500 records
     /// made a first sync O(library x batches).
@@ -2552,8 +2567,8 @@ impl Store {
     ) -> Result<ApplyOutcome> {
         // Refuse a new session before collecting or accepting any records.
         // Always let in-flight pages finish. No receipt advances on backoff.
-        if collect && self.sync_backing_off(peer) {
-            return Err("Repeated sync changes. Retrying after a short pause.".into());
+        if collect {
+            self.sync_admit_peer(peer)?;
         }
         let includes_connections = categories.iter().any(|c| c == CATEGORY_CONNECTIONS);
         if !includes_connections {
@@ -2676,6 +2691,16 @@ impl Store {
                 .unwrap_or_default();
             let mut precollected = HashSet::new();
             let mut bindings = None;
+            // A quarantined prefix has no delivery tag. The authenticated
+            // page following it still identifies the immediate sender.
+            let source = ops
+                .iter()
+                .find_map(|op| op.delivery.as_ref())
+                .map(|(peer, _)| peer);
+            if let Some(peer) = source {
+                tx.execute("INSERT INTO temp.sync_source VALUES(?1)", [peer])
+                    .map_err(err)?;
+            }
             for op in chunk {
                 let name = stream(&op.kind, &op.key, op.deleted);
                 if stream_allowed(name, categories) && is_newer_setting(op, now) {
@@ -2949,9 +2974,10 @@ impl Store {
                             let base =
                                 serde_json::to_string(&local_entry_list(&tx, pid)?).map_err(err)?;
                             meta_set(&tx, &format!("entries-base|{pid}"), &base)?;
+                            let state = if self.postponed(pid) { "deferred" } else { "1" };
+                            meta_set(&tx, &marker, state)?;
                         }
-                    }
-                    if matches!(op.kind.as_str(), KIND_NOTE | KIND_BOOKMARK) {
+                    } else if matches!(op.kind.as_str(), KIND_NOTE | KIND_BOOKMARK) {
                         Self::schedule_text(&tx, &op.kind, &op.key, &op.payload)?;
                     } else {
                         meta_set(&tx, &marker, "1")?;
@@ -2962,6 +2988,10 @@ impl Store {
                 }
                 outcome.applied += 1;
                 touched.push((op.kind.clone(), op.key.clone()));
+            }
+            if source.is_some() {
+                tx.execute("DELETE FROM temp.sync_source", [])
+                    .map_err(err)?;
             }
             tx.commit().map_err(err)?;
             drop(conn);
@@ -3810,6 +3840,10 @@ fn still_present(
             .map_err(err)
     };
     match kind.as_str() {
+        KIND_PLAYLIST => exists(
+            "SELECT EXISTS(SELECT 1 FROM collections WHERE id=?1 AND deleted_at IS NULL AND name=?2)",
+            &[key, payload["name"].as_str().unwrap_or_default()],
+        ),
         KIND_SAVED_TRACK => exists(
             "SELECT EXISTS(SELECT 1 FROM catalog_listings WHERE id=?1 AND id=recording_id AND in_library=1 AND provider<>'local')",
             &[key],
@@ -4033,6 +4067,11 @@ impl Store {
         hierarchy: &burrata_core::playlist_hierarchy::PlaylistHierarchy,
     ) -> Result<()> {
         use burrata_core::playlist_hierarchy::PlaylistHierarchy;
+        if self.sync_next_rebuild().is_some() {
+            for list in &hierarchy.playlists {
+                self.before_playlist_edit(&list.collection_id)?;
+            }
+        }
         let mut conn = self.lock_connection()?;
         let tx = conn.transaction().map_err(err)?;
         let prior: PlaylistHierarchy = read_playlist_hierarchy(&tx)?;
@@ -4313,6 +4352,23 @@ impl Store {
                 collection,
             })
             .collect())
+    }
+
+    // Publish a rename of a replicated playlist in the same transaction as
+    // the live edit. A reply selected before the edit can arrive at any time.
+    pub(super) fn record_playlist_rename(conn: &Connection, id: &str, name: &str) -> Result<()> {
+        let payload = json!({"name": name});
+        let fp = fingerprint(KIND_PLAYLIST, &payload);
+        let changed: bool = conn.query_row(
+            "SELECT EXISTS(SELECT 1 FROM sync_records WHERE kind=?1 AND key=?2 AND (deleted<>0 OR fp<>?3))",
+            params![KIND_PLAYLIST, id, fp], |r| r.get(0),
+        ).map_err(err)?;
+        if changed {
+            let device = sync_device_id_in(conn)?;
+            let hlc = Self::next_hlc(conn, &device)?;
+            write_record(conn, KIND_PLAYLIST, id, &hlc, &device, false, &fp, &payload)?;
+        }
+        Ok(())
     }
 
     fn snapshot_playlists(&self, snap: &mut Snapshot, skip_entries: bool) -> Result<()> {
@@ -4959,7 +5015,7 @@ impl Store {
             }
         }
         for pid in &playlists {
-            if self.rebuild_playlist_entries(pid).is_err() {
+            if !self.postponed(pid) && self.rebuild_playlist_entries(pid).is_err() {
                 self.sync_set_meta(&format!("unmat:entries|{pid}"), "1")?;
             }
         }
@@ -5786,17 +5842,22 @@ impl Store {
             .take(120)
             .collect::<String>();
         let conn = self.lock_connection()?;
+        // The batch was read before acquiring this writer. Only apply the
+        // selected version if a rename hasn't superseded it in the meantime.
         if dead {
             conn.execute(
-                "UPDATE collections SET deleted_at=COALESCE(deleted_at,?1) WHERE id=?2",
-                params![chrono::Utc::now().to_rfc3339(), id],
+                "UPDATE collections SET deleted_at=COALESCE(deleted_at,?1) WHERE id=?2
+                 AND EXISTS(SELECT 1 FROM sync_records WHERE kind=?3 AND key=?2 AND deleted=1)",
+                params![chrono::Utc::now().to_rfc3339(), id, KIND_PLAYLIST],
             )
             .map_err(err)?;
             return Ok(());
         }
         conn.execute(
-            "INSERT INTO collections(id,name) VALUES(?1,?2) ON CONFLICT(id) DO UPDATE SET name=?2,deleted_at=NULL",
-            params![id, name],
+            "INSERT INTO collections(id,name)
+             SELECT key,?2 FROM sync_records WHERE kind=?3 AND key=?1 AND deleted=0 AND fp=?4
+             ON CONFLICT(id) DO UPDATE SET name=?2,deleted_at=NULL",
+            params![id, name, KIND_PLAYLIST, fingerprint(KIND_PLAYLIST, p)],
         )
         .map_err(err)?;
         Ok(())
@@ -6295,6 +6356,102 @@ mod tests {
         for _ in 0..3 {
             push(a, b);
             push(b, a);
+        }
+    }
+
+    #[test]
+    fn only_new_untouched_lists_defer_and_an_empty_final_page_flushes() {
+        let (_da, a) = open();
+        let (_db, b) = open();
+        let old = a.create_collection("old").unwrap().id;
+        push(&a, &b);
+        let new = a.create_collection("new").unwrap().id;
+        let edited = a.create_collection("edited").unwrap().id;
+        for id in [&new, &old, &edited] {
+            a.replace_playlist_entries(id, &[track("a"), track("b"), track("a")])
+                .unwrap();
+        }
+        a.sync_collect().unwrap();
+        let (ops, _) = a.sync_ops_for(&b.sync_vv().unwrap(), &all(), 500).unwrap();
+        let peer = a.sync_device_id().unwrap();
+        b.sync_apply_page(&peer, true, &ops, &all(), true, true)
+            .unwrap();
+        let end = b.sync_next_rebuild().unwrap();
+        assert_eq!(
+            b.sync_meta(&format!("unmat:entries|{new}"))
+                .unwrap()
+                .as_deref(),
+            Some("deferred")
+        );
+        b.sync_collect().unwrap();
+        b.sync_compact().unwrap();
+        b.sync_retry_unmaterialized().unwrap();
+        assert_eq!(b.sync_next_rebuild(), Some(end));
+        assert_eq!(b.list_playlist_occurrences(&old).unwrap().len(), 3);
+        assert!(b.list_playlist_occurrences(&new).unwrap().is_empty());
+        for prefix in ["entries-base|", "unmat:entries|"] {
+            assert!(b.sync_meta(&format!("{prefix}{new}")).unwrap().is_some());
+        }
+        b.append_playlist_entries(&edited, &[track("c")]).unwrap();
+        assert_eq!(b.list_playlist_occurrences(&edited).unwrap().len(), 4);
+        b.sync_apply_page(&peer, true, &[], &all(), false, false)
+            .unwrap();
+        assert_eq!(b.list_playlist_occurrences(&new).unwrap().len(), 3);
+        assert!(b.sync_next_rebuild().is_none());
+        assert!(b
+            .sync_meta(&format!("unmat:entries|{new}"))
+            .unwrap()
+            .is_none());
+    }
+
+    #[test]
+    fn pending_entries_survive_restart_and_old_pages_materialize_immediately() {
+        let (_da, a) = open();
+        let (dir, b) = open();
+        let pid = a.create_collection("recover").unwrap().id;
+        a.replace_playlist_entries(&pid, &[track("one"), track("one")])
+            .unwrap();
+        a.sync_collect().unwrap();
+        let (ops, _) = a.sync_ops_for(&b.sync_vv().unwrap(), &all(), 500).unwrap();
+        b.sync_apply_page("sender", true, &ops, &all(), true, true)
+            .unwrap();
+        assert!(b.list_playlist_occurrences(&pid).unwrap().is_empty());
+        drop(b);
+        let b = Store::open_for_test(&dir.path().join("l.sqlite")).unwrap();
+        b.sync_collect().unwrap();
+        assert_eq!(b.list_playlist_occurrences(&pid).unwrap().len(), 2);
+        let (_dc, c) = open();
+        c.sync_apply_page("sender", true, &ops, &all(), true, false)
+            .unwrap();
+        assert_eq!(c.list_playlist_occurrences(&pid).unwrap().len(), 2);
+        assert!(c.sync_next_rebuild().is_none());
+    }
+
+    #[test]
+    fn committed_outbox_excludes_the_immediate_relay_and_acknowledged_streams() {
+        let (_da, a) = open();
+        let (_db, b) = open();
+        let (_dc, c) = open();
+        a.create_collection("relay").unwrap();
+        push(&a, &b);
+        c.sync_watch_writes(Arc::new(|_| {})).unwrap();
+        let relay = b.sync_device_id().unwrap();
+        let (ops, _) = b.sync_ops_for(&c.sync_vv().unwrap(), &all(), 500).unwrap();
+        c.sync_apply_peer_with(&relay, true, &ops, &all(), false)
+            .unwrap();
+        let changes = c.sync_take_changes().unwrap();
+        for id in [relay.as_str(), "other"] {
+            c.sync_peer_activate(id, id, &all(), "responder").unwrap();
+            let mut link = c.sync_peer(id).unwrap().unwrap();
+            assert_eq!(changes.pending(&link, &all()), id == "other");
+            assert!(!changes.pending(&link, &[]));
+            link.vv = c.sync_vv().unwrap();
+            assert!(!changes.pending(&link, &all()));
+            c.sync_peer_progress(id, Some(&link.vv), 0, None).unwrap();
+            assert!(!c
+                .sync_take_changes()
+                .unwrap()
+                .pending(&c.sync_peer(id).unwrap().unwrap(), &all()));
         }
     }
 
@@ -7641,6 +7798,28 @@ mod tests {
         // And it travels back to the peer.
         settle(&a, &b);
         assert_eq!(entry_titles(&b, &pid).len(), 5);
+    }
+
+    #[test]
+    fn a_rename_survives_a_stale_materialization_and_collection_snapshot() {
+        let (_da, a, _db, b, pid) = synced_playlist_pair();
+        b.rename_collection(&pid, "Incoming").unwrap();
+        let (ops, _) = b.sync_ops_for(&a.sync_vv().unwrap(), &all(), 100).unwrap();
+        let (_, touched) = a.sync_apply_records(&ops, &all(), false).unwrap();
+        let (_, selected) = a.sync_record(KIND_PLAYLIST, &pid).unwrap().unwrap();
+        assert_eq!(selected["name"], "Incoming");
+        a.rename_collection(&pid, "Local").unwrap();
+        a.apply_playlist(&pid, false, &selected).unwrap();
+        assert_eq!(a.list_collections().unwrap()[0].name, "Local");
+        assert!(!still_present(
+            &a.lock_connection().unwrap(),
+            &(KIND_PLAYLIST.to_owned(), pid.clone()),
+            &selected
+        )
+        .unwrap());
+        a.sync_materialize(&touched).unwrap();
+        settle(&a, &b);
+        assert_eq!(b.list_collections().unwrap()[0].name, "Local");
     }
 
     #[test]
