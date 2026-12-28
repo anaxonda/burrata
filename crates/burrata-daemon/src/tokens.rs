@@ -850,6 +850,21 @@ impl TokenStore {
         switches(record)
     }
 
+    /// Withdraw a temporary party stream grant without cancelling guest listening.
+    pub(crate) fn end_party_streams(&self, id: &str) {
+        let Ok(mut state) = self.lock() else { return };
+        if let Some(record) = state
+            .file
+            .tokens
+            .iter_mut()
+            .find(|r| r.id == id && guest_name(&r.name))
+        {
+            record.revision += 1;
+            self.revoked.send_modify(|generation| *generation += 1);
+            let _ = self.persist(&mut state);
+        }
+    }
+
     /// Ends what party guests have open (streams, signed links' bodies); their sessions stay.
     pub(crate) fn bump_party_guests(&self) {
         let Ok(mut state) = self.lock() else { return };

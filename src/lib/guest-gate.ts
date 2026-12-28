@@ -91,7 +91,7 @@ function mayCall(tool: string, args: Record<string, unknown>, perms: GuestSwitch
     const server = tool === "get_jellyfin_track_artwork" ? access.jellyfin : access.subsonic;
     return Boolean(perms.libraryAccess) && (server === true || sharesSaved || playlists.mode === "all" || (playlists.mode === "selected" && Boolean(playlists.playlists?.length)));
   }
-  if (tool === "party_start") return Boolean(perms.canStartParty);
+  if (tool === "party_start" || tool === "party_control") return Boolean(perms.canStartParty);
   // One public YouTube playlist needs only Search online; the server then reads it with no account.
   if (tool === "get_remote_playlist" && args.provider === "youtube" && perms.searchOnline) return true;
   // Spotify search needs the search grant; lists and contents need the playlists one.

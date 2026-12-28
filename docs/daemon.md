@@ -134,3 +134,34 @@ When resolution fails, the full local caller and authenticated owners with contr
 - Files live in `DATA_DIR/stream-tmp`. They are deleted on cancel and failure, 5 minutes after they were last fetched (asking about a finished file does not keep it), at the latest 1 hour after they were made (a transfer that is running then may finish), as soon as the device is revoked or its permissions change, when the server stops or the desktop app's sharing is switched off, and at its next start. Party guests cannot make zip files.
 
 The web client in Safari asks for `format=safari`, or `format=safari-opus` when the browser reports that it plays Opus. MP3, FLAC and AAC/MP4 (and for `safari-opus` also Opus) pass through with ranges. Anything else is converted once to a complete AAC file and served with byte ranges (`206`, `Content-Range` with the total): parallel requests share the conversion, the first response waits for it, and finished files live in the size-capped `stream-tmp` cache. Radio stays a live pipe. A download with `format=safari` keeps MP3/FLAC/AAC sources and converts others to M4A. At most two ffmpeg conversions run: a `safari` conversion or a download waits up to 20 s for a slot, a live pipe answers `503`.
+
+### Party control and speaker sessions
+
+The running install holds the party. Restart ends it. Guests need a fresh
+invitation after restart. There is no server transfer operation.
+
+Use `party_control` with `{"action":"state"}` to read your roles, playback,
+`partyId` and `revision`. Include both values with every change. Refresh after
+a conflict. The actor comes from the calling session. A guest host receives
+the invitation and member list, never an owner token.
+
+- `give` names a member in `target`. `request` asks to take over. `approve`
+  names the pending requester, `refuse` clears the request, and the owner
+  can `reclaim`. Missing host contact for 60 seconds triggers the departure
+  policy when the party is next checked. The local server remains present.
+- `settings` takes a party-only settings patch. `block` and `remove` take a
+  member ID. `end` ends without saving a playlist. `drop` takes an entry ID.
+  `pause` takes `paused` and the current entry ID. A listening starter uses
+  `add` with `trackId` and optional `playNext`.
+- `move` takes `entryId` and an optional target member, defaulting to the
+  caller. The target starts muted and sends `ready` or `cancel`. Preparation
+  expires after 20 seconds. The previous browser pauses before sending
+  `released`. Only the current speaker sends `report` with position in seconds
+  or `ended`. Include the occurrence's `entryId` with each of these messages.
+- The owner can persist `hostControl` and `speakerControl` (host or everyone),
+  `takeover` (ask or immediate), and `hostLeaves` (longest, anyone or end).
+  The first value in each list is the default for existing settings.
+
+Browser handoff is experimental. After moving off native output the server
+maintains the remaining queue separately. Returning that queue to the native
+player and recovering an interrupted final speaker change are open issues.

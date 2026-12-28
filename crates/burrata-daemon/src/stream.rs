@@ -1117,7 +1117,24 @@ pub(crate) async fn authorize_stream(
     download: bool,
     signing: bool,
 ) -> Result<StreamGrant, ()> {
-    let Some(guest) = device.filter(|d| d.is_party_guest() && party.guest_only(ctx, id)) else {
+    let starter = device.is_some_and(|d| {
+        !download
+            && d.is_guest()
+            && !d.is_party_guest()
+            && party.starter_stream(d, id)
+            && devices
+                .guest_permissions(&d.id)
+                .is_some_and(|p| p.can_start_party)
+    });
+    if starter && crate::party::party_shares(ctx, &crate::party::current_settings(ctx), id) {
+        return Ok(StreamGrant {
+            track: None,
+            public_only: false,
+        });
+    }
+    let Some(guest) =
+        device.filter(|d| starter || (d.is_party_guest() && party.guest_only(ctx, id)))
+    else {
         return authorize_guest_stream(ctx, devices, device, id, download, signing).await;
     };
     if !crate::guest_access::is_online_stream_id(id) || !guest_online_budget(&guest.id, signing) {
@@ -2066,12 +2083,13 @@ async fn serve_as(
     }
     // A party guest streams queued tracks only (any track while the host
     // shares the library), whether by session or by signed link.
-    if caller
-        .device
-        .as_ref()
-        .is_some_and(|device| device.is_party_guest())
-        && !crate::party::guest_may_stream(&state.service.ctx, &id)
-    {
+    if caller.device.as_ref().is_some_and(|device| {
+        device.is_party_guest()
+            && !state
+                .service
+                .party
+                .stream_allowed(&state.service.ctx, device, &id)
+    }) {
         return error(
             StatusCode::FORBIDDEN,
             "TOKEN_SCOPE_DENIED",

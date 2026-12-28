@@ -578,3 +578,15 @@ The API lacks a reason for an unsupported route or a size limit. It also cannot 
 - [api] Nothing records what started playback (person, agent, remote device), so "who started this song?" cannot be answered from history.
 - [api] `search_tracks` ignores an unknown argument such as `source` instead of refusing it.
 - [cli] `burrata` has no `--version` flag; it starts the app.
+
+## Party roles
+
+- Paired sync authenticates a linked peer for sync operations. A live party
+  needs an exclusive change of server with recovery after a lost commit
+  reply, process death, or a revoked pairing. No transfer command is exposed.
+- Browser handoff needs confirmation of audible output after unmuting and
+  recovery if that confirmation never reaches the server. The native player
+  also needs a way to prepare a party queue silently without replacing the
+  install owner's queue. The current switch supports browser targets only.
+- The control tool exposes host actions. An integrated host panel and a shared
+  settings screen are still pending.

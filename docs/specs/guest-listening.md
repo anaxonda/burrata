@@ -155,3 +155,18 @@ which networks can reach the link. Party admission and paired devices keep their
 Selected playlists are filtered before pagination and in the sidebar list. Guests can page tracks in a shared
 playlist and stream tracks belonging to one. The Spotify and YouTube playlist switches also expose the
 corresponding account playlist sections in the guest sidebar.
+
+## Party roles
+
+See [Party roles](party-roles.md) for the authority table and handoff protocol.
+A listening guest with `canStartParty` can open an empty party on this server.
+The starter keeps their listening session and its original permissions. Ending
+the party removes the additional party access. Starting again while a party
+is active neither joins it nor changes who controls it.
+
+A party host uses `party_control` with the current party ID and revision.
+Only the server owner can change `libraryAccess` or its older spelling
+`shareLibrary`. Host edits last for this party. A host can end a party without
+saving anything to the owner's playlists. Removing a party member also
+withdraws their party streams. Queue occurrence IDs added by guests are
+remembered across parties without retaining guest names in that preference.

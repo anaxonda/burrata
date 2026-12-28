@@ -163,6 +163,8 @@
   import { classicalWorkPlacement, composerIdentity } from "./lib/classical-works";
   import type { ComposerArtistTarget } from "./lib/classical-library";
   import LazyView from "./LazyView.svelte";
+  import PartySpeaker from "./PartySpeaker.svelte";
+  let startedGuestParty = $state(false);
   import GuestStartParty from "./GuestStartParty.svelte";
   import {
     applyBackupFrontendPreferences,
@@ -12984,11 +12986,14 @@ import { radioMarking } from "./lib/radio-marking.svelte";
     {:else}<p>{backupHydrationReady ? "Restoring saved playback…" : "Starting Burrata…"}</p>{/if}
   </div>
 {/if}
+{#if startedGuestParty && guestCanStartParty}
+  <div class="banner"><PartySpeaker starter trackId={playingTrack?.id} beforePlay={() => { if (nativeSnapshot?.status === "playing") togglePlayback(); }} /></div>
+{/if}
 {#snippet startPartyEntry(buttonClass: string)}
   {#if webDevice.active?.guest}
     {@const guestTransport = webDevice.active.http}
     {#key guestTransport}
-      <GuestStartParty allowed={guestCanStartParty} {buttonClass} start={() => guestTransport.callTool<{ active: boolean }>("party_start", {})} notify={(text, failed) => { if (failed) error = text; else setNotice(text); }} />
+      <GuestStartParty allowed={guestCanStartParty} {buttonClass} start={async () => { const result = await guestTransport.callTool<{ active: boolean }>("party_start", {}); startedGuestParty = result.active; return result; }} notify={(text, failed) => { if (failed) error = text; else setNotice(text); }} />
     {/key}
   {/if}
 {/snippet}

@@ -5486,6 +5486,25 @@ impl PlaybackService {
             .collect()
     }
 
+    /// Snapshot the paused party at one occurrence, including all upcoming
+    /// rows. Public playback pages are capped and cannot serve as a handoff.
+    pub fn paused_party_queue(&self, entry: &str) -> Option<(f64, Vec<(String, Track)>)> {
+        let state = self.inner.state.lock().unwrap_or_else(|e| e.into_inner());
+        if state.status != "paused" || state.entries.get(state.index)?.as_str() != entry {
+            return None;
+        }
+        Some((
+            state.position,
+            state
+                .entries
+                .iter()
+                .zip(&state.queue)
+                .skip(state.index)
+                .map(|(id, row)| (id.clone(), state.display_track(row).into_owned()))
+                .collect(),
+        ))
+    }
+
     pub fn snapshot_page(&self, offset: usize, limit: usize) -> Value {
         let state = self.inner.state.lock().unwrap_or_else(|e| e.into_inner());
         let mut value = state.snapshot_page(self.native_enabled(), offset, limit);
@@ -5704,7 +5723,7 @@ impl PlaybackService {
         if let Some(entry) = command.get("expectedEntryId").and_then(Value::as_str) {
             let state = self.inner.state.lock().unwrap();
             let index = match action {
-                "next" | "resume" => Some(state.index),
+                "next" | "resume" | "pause" => Some(state.index),
                 "remove_many" => command["indices"][0].as_u64().map(|i| i as usize),
                 _ => None,
             };

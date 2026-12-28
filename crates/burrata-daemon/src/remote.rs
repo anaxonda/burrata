@@ -210,7 +210,9 @@ impl RemotePolicy {
         }
         // Party tools (item 73c): only a party guest may add or vote, whatever
         // its read-only token tier; nobody else may call them over the network.
-        if crate::party::is_guest_tool(&spec.name) {
+        if crate::party::is_guest_tool(&spec.name)
+            && (spec.name != "party_control" || device.is_party_guest())
+        {
             return if device.is_party_guest() {
                 Ok(Verdict::Allow)
             } else {
@@ -1263,6 +1265,7 @@ mod tests {
         "list_playlists",
         "list_tracks_page",
         "party_add_to_queue",
+        "party_control",
         "party_rename_self",
         "party_set_paused",
         "party_vote_skip",

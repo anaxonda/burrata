@@ -760,6 +760,10 @@ pub fn gate(
             Err(denied("The host has not shared artwork for this track"))
         };
     }
+    if name == "party_control" && perms.can_start_party {
+        // Only the session that actually started this party can pass the membership check.
+        return Ok(());
+    }
     if name == "party_start" {
         if !perms.can_start_party {
             return Err(denied(

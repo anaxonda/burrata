@@ -1,0 +1,154 @@
+import { createSilentTrack } from "./silent-track";
+import type { PartyItem, PauseControl } from "./party";
+
+export interface PartyRoles {
+  partyId: string;
+  revision: number;
+  isSpeaker: boolean;
+  isHost: boolean;
+  speakerControl: PauseControl;
+  output: { prepare: boolean; release: boolean; remote: boolean; target: string | null };
+  playback?: { nowPlaying: PartyItem | null };
+}
+
+type Command = (args: Record<string, unknown>) => Promise<PartyRoles>;
+
+/** One element per browser. A candidate must play muted before acknowledging readiness. */
+export class PartySpeaker {
+  private audio?: HTMLAudioElement;
+  private entry?: string;
+  private stopped = false;
+  private unlock?: Promise<void>;
+  private busy = false;
+  private deadline?: ReturnType<typeof setTimeout>;
+  constructor(
+    private send: Command,
+    private sign: (id: string) => Promise<{ url: string }>,
+    private changed: (state: PartyRoles) => void,
+    private failed: () => void,
+    private create = () => new Audio(),
+  ) {}
+
+  private stop() {
+    this.audio?.pause();
+    this.audio?.removeAttribute("src");
+    this.audio = undefined;
+    this.entry = undefined;
+    clearTimeout(this.deadline);
+  }
+
+  destroy() {
+    this.stopped = true;
+    this.stop();
+  }
+
+  /** Start a silent element inside the click, before any request can use up Safari's gesture. */
+  playHere() {
+    if (this.busy || this.stopped) return;
+    if (!this.audio) {
+      const audio = createSilentTrack();
+      const url = audio.src;
+      this.audio = audio;
+      this.unlock = audio.play().then(() => {
+        audio.loop = false;
+        audio.pause();
+      }).finally(() => URL.revokeObjectURL(url));
+    }
+    return this.poll(true);
+  }
+
+  async decline(state: PartyRoles) {
+    if (!state.output.prepare || state.isSpeaker || this.busy) return;
+    this.stop();
+    try {
+      this.changed(await this.send({ action: "cancel", partyId: state.partyId, revision: state.revision }));
+    } catch {
+      this.failed();
+    }
+  }
+
+  async poll(tap = false, trackId?: string) {
+    if (this.busy || this.stopped) return;
+    this.busy = true;
+    let state: PartyRoles | undefined;
+    const command = (action: string, extra = {}) => this.send({
+      partyId: state!.partyId, revision: state!.revision, action,
+      entryId: state!.playback?.nowPlaying?.entryId, ...extra,
+    });
+    try {
+      if (this.unlock) {
+        const unlock = this.unlock;
+        this.unlock = undefined;
+        await unlock;
+      }
+      state = await this.send({ action: "state" });
+      if (this.stopped) return;
+      if (trackId) { await command("add", { trackId }); return; }
+      const item = state.playback?.nowPlaying;
+      this.changed(state);
+      if (!item) { this.stop(); return; }
+      if (tap && !state.isSpeaker && !state.output.prepare) {
+        await command("move");
+        state = await this.send({ action: "state" });
+        if (this.stopped || state.playback?.nowPlaying?.entryId !== item.entryId) return;
+      }
+      if (!state.isSpeaker && !state.output.prepare) { this.stop(); return; }
+      if (state.output.release) {
+        this.audio?.pause();
+        await command("released");
+        this.stop();
+        return;
+      }
+      if (!this.audio && !tap) return;
+      if (this.entry !== item.entryId) {
+        const audio = this.audio ??= this.create();
+        audio.muted = true;
+        audio.pause();
+        const { url } = await this.sign(item.track.id);
+        if (this.stopped) return;
+        audio.src = url;
+        audio.currentTime = item.position ?? 0;
+        if (!item.paused || state.output.prepare) await audio.play();
+        this.entry = item.entryId;
+        if (this.stopped) return;
+        if (state.output.prepare) {
+          state = await command("ready");
+          if (this.stopped) return;
+        }
+      }
+      const audio = this.audio;
+      if (!audio || !state.isSpeaker) return;
+      if (audio.ended) { await command("ended"); return; }
+      if (item.paused && !tap) { audio.pause(); return; }
+      if (item.paused && tap) {
+        if (!state.isHost && !state.output.prepare) return;
+        if (state.isHost) state = await command("pause", { paused: false });
+      }
+      if (audio.paused) await audio.play();
+      if (this.stopped) return;
+      if (audio.muted) {
+        // Signing and buffering can outlast a handoff. Recheck before making sound.
+        state = await this.send({ action: "state" });
+        if (this.stopped || !state.isSpeaker || state.playback?.nowPlaying?.entryId !== this.entry) {
+          this.stop();
+          return;
+        }
+        const position = state.playback?.nowPlaying?.position;
+        if (position != null && Math.abs(position - audio.currentTime) > 0.6) audio.currentTime = position;
+        audio.muted = false;
+      }
+      clearTimeout(this.deadline);
+      this.deadline = setTimeout(() => this.stop(), 10000);
+      if (!state.output.target) await command("report", { position: audio.currentTime });
+    } catch {
+      if (!this.entry) this.stop();
+      if (state?.output.prepare && !state.isSpeaker) {
+        this.stop();
+        await command("cancel").catch(() => {});
+      }
+      if (!this.stopped) this.failed();
+    } finally {
+      this.busy = false;
+    }
+  }
+}

@@ -99,6 +99,7 @@ export interface PartyYou {
 
 /** `get_party_state`: what a guest sees. */
 export interface PartyGuestState {
+  speakerAvailable?: boolean;
   active: boolean;
   settings?: { allowPlayNext: boolean; skipMode: SkipMode; voteThreshold: number; queueLimit: number; rateLimitSeconds: number; explicitFilter: boolean; shareLibrary?: boolean; sharing?: PartySharing; pauseControl?: PauseControl; hostName?: string };
   guests?: number;

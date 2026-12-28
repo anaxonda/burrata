@@ -1,4 +1,5 @@
 <script lang="ts">
+  import PartySpeaker from "./PartySpeaker.svelte";
   import { tick } from "svelte";
   import { installBackStack, uninstallPageHistory } from "./lib/back-stack";
   import { pageScrollOn, pageScrollTo, pageTop } from "./lib/page-scroll";
@@ -239,6 +240,7 @@
   <header>
     <h1 data-testid="party-guest-title">{view?.settings?.hostName || "Party"}</h1>
     {#if you && !renaming && view?.active !== false}<span class="limits" data-testid="party-queued">{limitText(you)}</span>{/if}
+    {#if view?.speakerAvailable}<PartySpeaker />{/if}
     {#if renaming}
       <form class="who-edit" data-testid="party-who-form" onsubmit={(event) => { event.preventDefault(); void saveName(); }}>
         <input aria-label="Your name" maxlength="24" bind:value={draftName} onkeydown={(event) => { if (event.key === "Escape") renaming = false; }} />

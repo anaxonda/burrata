@@ -31,9 +31,12 @@ use std::{
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
+mod output;
+mod roles;
 pub const SETTINGS_KEY: &str = "party.settings.v1";
 /// How long a party link stays valid (the host can refresh it with `get_party`).
 pub const LINK_TTL: Duration = Duration::from_secs(12 * 60 * 60);
+const PROVENANCE: &str = "party.guestOccurrences.v1";
 const MAX_GUESTS: usize = 100;
 const MAX_NAME_CHARS: usize = 24;
 /// A guest counts as connected while it has called the server this recently.
@@ -46,6 +49,7 @@ pub const GUEST_TOOLS: &[&str] = &[
     "party_add_to_queue",
     "party_vote_skip",
     "party_set_paused",
+    "party_control",
     "party_rename_self",
 ];
 /// Every party tool the daemon handles.
@@ -59,6 +63,7 @@ pub const TOOLS: &[&str] = &[
     "party_add_to_queue",
     "party_vote_skip",
     "party_set_paused",
+    "party_control",
     "party_rename_self",
     "get_party_state",
 ];
@@ -100,6 +105,7 @@ pub const PARTY_GUEST_TOOLS: &[&str] = &[
     "get_party_state",
     "get_playback_snapshot",
     "party_add_to_queue",
+    "party_control",
     "party_rename_self",
     "party_set_paused",
     "party_vote_skip",
@@ -357,6 +363,22 @@ pub enum PauseControl {
     Everyone,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum Takeover {
+    #[default]
+    Ask,
+    Immediate,
+}
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum HostLeaves {
+    #[default]
+    Longest,
+    Anyone,
+    End,
+}
+
 /// Where the queue starts when a party opens.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum StartWith {
@@ -404,6 +426,10 @@ pub struct PartySettings {
     pub library_access: GuestLibraryAccess,
     /// Who may pause and resume: the host only, or every guest.
     pub pause_control: PauseControl,
+    pub host_control: PauseControl,
+    pub speaker_control: PauseControl,
+    pub takeover: Takeover,
+    pub host_leaves: HostLeaves,
     /// The name shown on the party screen and the guest page; empty means
     /// "<this machine>'s party".
     pub host_name: String,
@@ -421,6 +447,10 @@ impl Default for PartySettings {
             auto_start: true,
             library_access: GuestLibraryAccess::default(),
             pause_control: PauseControl::Host,
+            host_control: PauseControl::Host,
+            speaker_control: PauseControl::Host,
+            takeover: Takeover::Ask,
+            host_leaves: HostLeaves::Longest,
             host_name: String::new(),
         }
     }
@@ -451,6 +481,22 @@ impl PartySettings {
                     access.jellyfin = false;
                     access.subsonic = false;
                     self.library_access = access;
+                }
+                "hostControl" => {
+                    self.host_control = serde_json::from_value(value.clone())
+                        .map_err(|_| CommandError::invalid_argument("Invalid hostControl"))?
+                }
+                "speakerControl" => {
+                    self.speaker_control = serde_json::from_value(value.clone())
+                        .map_err(|_| CommandError::invalid_argument("Invalid speakerControl"))?
+                }
+                "takeover" => {
+                    self.takeover = serde_json::from_value(value.clone())
+                        .map_err(|_| CommandError::invalid_argument("Invalid takeover"))?
+                }
+                "hostLeaves" => {
+                    self.host_leaves = serde_json::from_value(value.clone())
+                        .map_err(|_| CommandError::invalid_argument("Invalid hostLeaves"))?
                 }
                 "pauseControl" => {
                     self.pause_control = match value.as_str() {
@@ -711,6 +757,7 @@ fn now_unix() -> u64 {
 struct GuestRec {
     name: String,
     client: Option<String>,
+    joined: Instant,
     joined_at: u64,
     last_seen: Instant,
     last_add: Option<Instant>,
@@ -734,11 +781,21 @@ struct Added {
 #[derive(Default)]
 struct Active {
     id: String,
+    starter: Option<String>,
+    transfer: Option<output::Transfer>,
+    output: Option<output::Output>,
+    request: Option<String>,
+    rules: PartySettings,
+    revision: u64,
+    host: Option<String>,
+    speaker: Option<String>,
     started_at: u64,
     code: String,
     code_expires_at: u64,
     qr_cache: Option<(String, String)>,
     guests: HashMap<String, GuestRec>,
+    // Prior parties retain only occurrence provenance, never member identities.
+    earlier: HashSet<String>,
     /// Queue occurrence id -> who added it.
     items: HashMap<String, Item>,
     /// The track a guest is adding now, with the entries queued before it: the
@@ -779,6 +836,8 @@ struct LogState {
     log: Vec<Logged>,
     /// Queue occurrence id -> index in `log`.
     index: HashMap<String, usize>,
+    detached: bool,
+    earlier: HashSet<String>,
 }
 
 impl LogState {
@@ -812,9 +871,27 @@ impl LogState {
 }
 
 impl Active {
+    fn roles(&self, actor: &str) -> Value {
+        json!({"partyId":self.id,"revision":self.revision,
+        "isHost": self.host.as_deref()==Some(actor),
+        "isSpeaker":self.speaker.as_deref()==Some(actor),
+        "output":self.output_roles(actor),"request":self.request,"hostControl":self.rules.host_control,"speakerControl":self.rules.speaker_control,"takeover":self.rules.takeover,
+        "host":self.host,"speaker":self.speaker})
+    }
+
+    fn check_revision(&self, args: &Value) -> Result<(), CommandError> {
+        if args["partyId"].as_str() != Some(&self.id)
+            || args["revision"].as_u64() != Some(self.revision)
+        {
+            return Err(err(ErrorCode::Busy, "Party changed. Refresh and try again"));
+        }
+        Ok(())
+    }
+
     /// Whether a guest, not the host, queued this entry.
     fn guest_entry(&self, entry_id: &str, track_id: &str) -> bool {
-        self.items.contains_key(entry_id)
+        self.earlier.contains(entry_id)
+            || self.items.contains_key(entry_id)
             || self
                 .adding
                 .as_ref()
@@ -839,7 +916,7 @@ fn observe_playing(engine: &burrata_engine::playback::PlaybackService, log: &Mut
         return;
     }
     if let (Some(entry), Ok(state)) = (entries.get(index), log.lock()) {
-        if state.index.contains_key(entry) {
+        if state.detached || state.index.contains_key(entry) {
             return;
         }
     }
@@ -852,7 +929,10 @@ fn observe_playing(engine: &burrata_engine::playback::PlaybackService, log: &Mut
         return;
     };
     if let Ok(mut state) = log.lock() {
-        state.remember(entry, &compact_track(track), None);
+        if !state.detached {
+            let prior = state.earlier.contains(entry).then(|| "Guest".to_owned());
+            state.remember(entry, &compact_track(track), prior);
+        }
     }
 }
 
@@ -980,6 +1060,10 @@ const SETTING_KEYS: &[&str] = &[
     "shareLibrary",
     "libraryAccess",
     "pauseControl",
+    "hostControl",
+    "speakerControl",
+    "takeover",
+    "hostLeaves",
     "hostName",
 ];
 
@@ -1016,7 +1100,9 @@ impl Party {
     }
 
     pub fn is_active(&self) -> bool {
-        self.lock().is_some()
+        let mut state = self.lock();
+        self.expire_roles(&mut state);
+        state.is_some()
     }
 
     pub fn guest_count(&self) -> usize {
@@ -1041,6 +1127,7 @@ impl Party {
 
     pub(crate) fn touch(&self, id: &str) -> bool {
         let mut state = self.lock();
+        self.expire_roles(&mut state);
         let Some(active) = state.as_mut() else {
             return false;
         };
@@ -1091,6 +1178,7 @@ impl Party {
             GuestRec {
                 name: name.clone(),
                 client: sanitize_client(client),
+                joined: Instant::now(),
                 joined_at: now_unix(),
                 last_seen: Instant::now(),
                 last_add: None,
@@ -1116,7 +1204,16 @@ impl Party {
             .filter(|info| info.expires_at.is_none_or(|at| at > now))
             .map(|info| &info.id)
             .collect();
+        let starter = active.starter.as_ref();
         active.guests.retain(|id, guest| {
+            if starter == Some(id) {
+                return live.contains(id)
+                    && bound
+                        .devices
+                        .listening_guest_permissions(id)
+                        .flatten()
+                        .is_some_and(|p| p.can_start_party);
+            }
             if !live.contains(id) {
                 return false;
             }
@@ -1179,6 +1276,16 @@ impl Party {
         if party_shares(ctx, &current_settings(ctx), track_id) {
             return false;
         }
+        if let Some(a) = self.lock().as_ref().filter(|a| a.output.is_some()) {
+            return a
+                .output
+                .as_ref()
+                .unwrap()
+                .rows
+                .iter()
+                .filter(|r| r["track"]["id"] == track_id)
+                .all(|r| a.guest_entry(r["entryId"].as_str().unwrap_or_default(), track_id));
+        }
         let entries = ctx
             .playback
             .as_ref()
@@ -1197,6 +1304,12 @@ impl Party {
     /// (candidate, quality, loudness, diagnostics) is left out.
     pub fn redact_for_guest(&self, ctx: &ServiceCtx, value: &mut Value) {
         if !CALLER.try_with(Device::is_guest).unwrap_or(false) {
+            return;
+        }
+        if CALLER.try_with(Device::is_party_guest).unwrap_or(false)
+            && self.lock().as_ref().is_some_and(|a| a.output.is_some())
+        {
+            *value = json!({});
             return;
         }
         // Every guest gets the listed fields only, whatever the library setting.
@@ -1281,6 +1394,9 @@ impl Party {
         active: &Active,
         host: bool,
     ) -> Result<Value, CommandError> {
+        if let Some(out) = &active.output {
+            return Ok(out.view(active, ctx, host));
+        }
         let playback = engine(ctx)?;
         let (entries, index, _) = playback.queue_position();
         let offset = if entries.is_empty() { 0 } else { index };
@@ -1309,7 +1425,7 @@ impl Party {
                     "entryId": entry,
                     "track": track,
                     // Guests see tracks the host queued as added by "Host".
-                    "addedBy": item.map(|i| i.name.clone()).or_else(|| (!host).then(|| HOST_ADDER.to_owned())),
+                    "addedBy": item.map(|i| i.name.clone()).or_else(|| active.earlier.contains(entry).then(|| "Guest".to_string())).or_else(|| (!host).then(|| HOST_ADDER.to_owned())),
                 });
                 if host {
                     view["addedById"] = json!(item.map(|i| i.device_id.clone()));
@@ -1381,7 +1497,29 @@ impl Party {
         name: &str,
         arguments: &Value,
     ) -> Result<Value, CommandError> {
+        self.expire_roles(&mut self.lock());
         match name {
+            "party_control" => {
+                let _gate = self.gate.lock().await;
+                let actor = Self::actor()?;
+                let actor = actor.as_str();
+                if actor != "server" && !self.touch(actor) {
+                    return Err(no_party());
+                }
+                match arguments["action"].as_str().unwrap_or_default() {
+                    "pause" | "drop"
+                        if self.lock().as_ref().is_some_and(|a| a.output.is_none()) =>
+                    {
+                        self.native_control(ctx, actor, arguments).await
+                    }
+                    "ready" if self.lock().as_ref().is_some_and(|a| a.output.is_none()) => {
+                        self.move_from_engine(ctx, actor, arguments).await
+                    }
+                    "move" | "cancel" | "ready" | "released" | "ended" | "report" | "pause"
+                    | "drop" | "add" => self.output_action(ctx, actor, arguments),
+                    _ => self.control(Some(ctx), arguments),
+                }
+            }
             "party_start" => {
                 let _gate = self.gate.lock().await;
                 match CALLER.try_with(|device| device.is_guest().then(|| device.clone())) {
@@ -1402,7 +1540,10 @@ impl Party {
                 object(arguments, &[])?;
                 self.host_view(ctx)
             }
-            "set_party_settings" => self.set_settings(ctx, arguments),
+            "set_party_settings" => {
+                let _gate = self.gate.lock().await;
+                self.set_settings(ctx, arguments)
+            }
             "party_block_guest" => self.block(ctx, arguments).await,
             "party_remove_queue_item" => self.remove_item(ctx, arguments).await,
             "get_party_state" => {
@@ -1474,7 +1615,7 @@ impl Party {
                 }
             }
         }
-        self.open(ctx, bound, settings, false)
+        self.open(ctx, bound, settings, None)
     }
 
     fn start_for_listening_guest(
@@ -1497,7 +1638,7 @@ impl Party {
                 "The host has not allowed this guest to start a Party",
             ));
         }
-        self.open(ctx, bound, load_settings(ctx)?, true)
+        self.open(ctx, bound, load_settings(ctx)?, Some(&guest.id))
     }
 
     fn open(
@@ -1505,13 +1646,16 @@ impl Party {
         ctx: &ServiceCtx,
         bound: &Bound,
         settings: PartySettings,
-        for_guest: bool,
+        starter: Option<&str>,
     ) -> Result<Value, CommandError> {
         let mut state = self.lock();
         if let Some(active) = state.as_mut() {
-            return if for_guest {
+            return if starter.is_some() {
                 Ok(json!({"active": true}))
             } else {
+                active.rules = settings.clone();
+                active.revision += 1;
+                active.request = None;
                 self.active_host_view(ctx, active, settings)
             };
         }
@@ -1519,17 +1663,49 @@ impl Party {
         // Publish a Party only after its invitation is ready.
         let mut active = Active {
             id: uuid::Uuid::new_v4().simple().to_string(),
+            rules: settings.clone(),
+            host: Some("server".into()),
+            speaker: Some("server".into()),
+            earlier: serde_json::from_value(
+                ctx.store
+                    .get_json_preference(PROVENANCE)
+                    .map_err(CommandError::failed)?
+                    .unwrap_or(json!([])),
+            )
+            .map_err(|e| CommandError::failed(e.to_string()))?,
             started_at: now_unix(),
             ..Active::default()
         };
-        let result = if for_guest {
+        let result = if let Some(id) = starter {
+            active.starter = Some(id.into());
+            active.host = active.starter.clone();
+            active.speaker = active.starter.clone();
+            active.output = Some(Default::default());
+            active.guests.insert(
+                id.into(),
+                GuestRec {
+                    name: "Guest".into(),
+                    client: None,
+                    joined: Instant::now(),
+                    joined_at: now_unix(),
+                    last_seen: Instant::now(),
+                    last_add: None,
+                    last_pause: None,
+                    adds: 0,
+                },
+            );
             self.link(&bound.web, &mut active)
                 .map(|_| json!({"active": true}))
         } else {
             self.active_host_view(ctx, &mut active, settings)
         };
         if result.is_ok() {
-            watch_playback(playback.clone(), &active.log);
+            if starter.is_none() {
+                if let Ok(mut log) = active.log.lock() {
+                    log.earlier.clone_from(&active.earlier);
+                }
+                watch_playback(playback.clone(), &active.log);
+            }
             *state = Some(active);
         } else {
             bound.web.invites.revoke_role(Role::Party);
@@ -1594,11 +1770,19 @@ impl Party {
     }
 
     fn end(&self, ctx: Option<&ServiceCtx>, save: bool) -> Result<Value, CommandError> {
-        let bound = self.bound()?;
         let mut state = self.lock();
         let Some(active) = state.take() else {
             return Ok(json!({"active": false, "ended": false, "revoked": 0}));
         };
+        self.finish(active, ctx, save)
+    }
+    fn finish(
+        &self,
+        active: Active,
+        ctx: Option<&ServiceCtx>,
+        save: bool,
+    ) -> Result<Value, CommandError> {
+        let bound = self.bound()?;
         let playlist = if let (true, false, Some(ctx)) = (save, active.history().is_empty(), ctx) {
             Some(
                 Self::save_playlist(ctx, &active)
@@ -1610,6 +1794,10 @@ impl Party {
         bound.web.invites.revoke_role(Role::Party);
         let mut revoked = 0;
         let mut ids: HashSet<String> = active.guests.keys().cloned().collect();
+        if let Some(id) = &active.starter {
+            bound.devices.end_party_streams(id);
+            ids.remove(id);
+        }
         // Also any party token the registry lost track of.
         for info in bound.devices.list().unwrap_or_default() {
             if info.name.starts_with(PARTY_GUEST_PREFIX) {
@@ -1630,6 +1818,11 @@ impl Party {
         let before = settings.library_access.clone();
         settings.apply(&map)?;
         self.save_sharing(ctx, &before, &settings)?;
+        if let Some(a) = self.lock().as_mut() {
+            a.rules = settings.clone();
+            a.request = None;
+            a.revision += 1;
+        }
         if self.is_active() {
             self.host_view(ctx)
         } else {
@@ -1650,6 +1843,9 @@ impl Party {
         if *before != settings.library_access {
             if let Ok(bound) = self.bound() {
                 bound.devices.bump_party_guests();
+                if let Some(id) = self.lock().as_ref().and_then(|a| a.starter.as_ref()) {
+                    bound.devices.end_party_streams(id);
+                }
             }
         }
         Ok(())
@@ -1661,7 +1857,7 @@ impl Party {
         let Some(active) = state.as_mut() else {
             return Ok(json!({"active": false, "settings": settings_view(ctx, &settings)}));
         };
-        self.active_host_view(ctx, active, settings)
+        self.active_host_view(ctx, active, active.rules.clone())
     }
 
     fn active_host_view(
@@ -1674,7 +1870,7 @@ impl Party {
         let link = self.link(&bound.web, active)?;
         self.prune(active);
         let connected = active.guests.len();
-        let (entries, index, status) = engine(ctx)?.queue_position();
+        let (entries, index, status) = active.position(ctx)?;
         let view = self.queue_view(ctx, active, true)?;
         Self::sync_votes(active, view["currentEntryId"].as_str(), &entries);
         let needed = votes_needed(&settings, connected);
@@ -1701,6 +1897,7 @@ impl Party {
         Ok(json!({
             "active": true,
             "partyId": active.id,
+            "roles":active.roles("server"),
             "startedAt": active.started_at,
             "settings": settings_view(ctx, &settings),
             "partyName": settings.display_name(&device_label(ctx)),
@@ -1720,13 +1917,13 @@ impl Party {
 
     /// What a guest (or any read caller) may see.
     fn guest_view(&self, ctx: &ServiceCtx) -> Result<Value, CommandError> {
-        let settings = load_settings(ctx)?;
         let caller = CALLER.try_with(|d| d.clone()).ok();
         let mut state = self.lock();
         let Some(active) = state.as_mut() else {
             return Ok(json!({"active": false}));
         };
-        let (entries, index, status) = engine(ctx)?.queue_position();
+        let (entries, index, status) = active.position(ctx)?;
+        let settings = active.rules.clone();
         let view = self.queue_view(ctx, active, false)?;
         if view["status"] != "paused" && view["nowPlaying"]["paused"] != true {
             active.paused_by = None;
@@ -1779,6 +1976,16 @@ impl Party {
                 } else {
                     None
                 };
+                // The legacy guest view is stable across sessions. Only the
+                // explicit, authenticated control read needs the party nonce.
+                let roles = active.roles(&device.id);
+                if roles["isHost"] == true
+                    || roles["isSpeaker"] == true
+                    || roles["output"]["prepare"] == true
+                    || active.rules.speaker_control == PauseControl::Everyone
+                {
+                    out["speakerAvailable"] = json!(true);
+                }
                 out["you"] = json!({
                     "name": guest.name,
                     "queued": pending,
@@ -1821,8 +2028,11 @@ impl Party {
             Some(_) => return Err(CommandError::invalid_argument("playNext must be a boolean")),
         };
         let _gate = self.gate.lock().await;
-        let settings = load_settings(ctx)?;
+        let settings = self.lock().as_ref().ok_or_else(no_party)?.rules.clone();
         let playback = engine(ctx)?;
+        if let Some(a) = self.lock().as_mut().filter(|a| a.output.is_some()) {
+            return a.add_remote(ctx, &device.id, &track_id, play_next);
+        }
         let frontend = ctx
             .playback_frontend
             .as_ref()
@@ -1900,6 +2110,11 @@ impl Party {
                         name: name.clone(),
                     },
                 );
+                active.earlier.retain(|id| before.contains(id));
+                let provenance: Vec<_> = active.earlier.iter().chain(active.items.keys()).collect();
+                ctx.store
+                    .set_json_preference(PROVENANCE, &json!(provenance))
+                    .map_err(CommandError::failed)?;
                 if let Some(guest) = active.guests.get_mut(&device.id) {
                     guest.last_add = Some(Instant::now());
                     guest.adds += 1;
@@ -1993,7 +2208,7 @@ impl Party {
             .and_then(Value::as_bool)
             .ok_or_else(|| CommandError::invalid_argument("paused must be a boolean"))?;
         let _gate = self.gate.lock().await;
-        let settings = load_settings(ctx)?;
+        let settings = self.lock().as_ref().ok_or_else(no_party)?.rules.clone();
         if settings.pause_control != PauseControl::Everyone {
             return Err(err(
                 ErrorCode::PermissionDenied,
@@ -2001,7 +2216,7 @@ impl Party {
             ));
         }
         let playback = engine(ctx)?;
-        let (entries, index, status) = playback.queue_position();
+        let (entries, index, status) = self.lock().as_ref().ok_or_else(no_party)?.position(ctx)?;
         if entries.get(index).is_none() || status == "idle" {
             return Err(err(ErrorCode::NotFound, "Nothing is playing"));
         }
@@ -2028,6 +2243,10 @@ impl Party {
             guest.last_pause = Some(Instant::now());
             guest.name.clone()
         };
+        if let Some(out) = self.lock().as_mut().and_then(|a| a.output.as_mut()) {
+            out.paused = paused;
+            return Ok(json!({"paused":paused,"by":name}));
+        }
         let is_paused = status == "paused";
         if is_paused != paused {
             playback
@@ -2048,9 +2267,9 @@ impl Party {
     async fn vote_skip(&self, ctx: &ServiceCtx) -> Result<Value, CommandError> {
         let device = self.caller_guest()?;
         let _gate = self.gate.lock().await;
-        let settings = load_settings(ctx)?;
+        let settings = self.lock().as_ref().ok_or_else(no_party)?.rules.clone();
         let playback = engine(ctx)?;
-        let (entries, index, status) = playback.queue_position();
+        let (entries, index, status) = self.lock().as_ref().ok_or_else(no_party)?.position(ctx)?;
         let current = entries
             .get(index)
             .filter(|_| status != "idle")
@@ -2088,6 +2307,10 @@ impl Party {
             }
         };
         if skip {
+            if let Some(a) = self.lock().as_mut().filter(|a| a.output.is_some()) {
+                a.remove_remote(current)?;
+                return Ok(json!({"skipped":true,"votes":votes,"needed":needed}));
+            }
             // Give the regression test a deterministic poll boundary before dispatch.
             #[cfg(test)]
             tokio::task::yield_now().await;
@@ -2137,26 +2360,19 @@ impl Party {
         let (name, entries) = {
             let mut state = self.lock();
             let active = state.as_mut().ok_or_else(no_party)?;
-            let guest = active
-                .guests
-                .remove(&id)
-                .ok_or_else(|| err(ErrorCode::NotFound, "No such guest in this party"))?;
-            if let Some(client) = guest.client {
-                active.blocked_clients.insert(client);
-            }
-            active.blocked += 1;
-            active.votes.remove(&id);
+            let guest = active.remove_member(&bound.devices, &id, true)?;
             let entries: Vec<String> = active
                 .items
                 .iter()
                 .filter(|(_, item)| item.device_id == id)
                 .map(|(entry, _)| entry.clone())
                 .collect();
-            (guest.name, entries)
+            let name = guest.name;
+            self.expire_roles(&mut state);
+            (name, entries)
         };
-        bound.devices.revoke(&id).map_err(CommandError::failed)?;
         let mut removed = 0;
-        if remove_queued {
+        if remove_queued && self.is_active() {
             for entry in entries {
                 if self.remove_entry(ctx, &entry).await.is_ok() {
                     removed += 1;
@@ -2170,6 +2386,9 @@ impl Party {
     async fn remove_entry(&self, ctx: &ServiceCtx, entry: &str) -> Result<(), CommandError> {
         let playback = engine(ctx)?;
         let (entries, index, status) = playback.queue_position();
+        if let Some(a) = self.lock().as_mut().filter(|a| a.output.is_some()) {
+            return a.remove_remote(entry);
+        }
         let position = entries
             .iter()
             .position(|e| e == entry)
@@ -2298,7 +2517,40 @@ fn start_after_add(before: &[String], index: usize, status: &str, added: &str) -
 mod tests {
     use super::*;
 
-    fn fixture(dir: &std::path::Path) -> Arc<Party> {
+    #[test]
+    fn legacy_role_settings_and_validation() {
+        let mut settings: PartySettings = serde_json::from_value(json!({"queueLimit":8})).unwrap();
+        assert_eq!(
+            settings,
+            PartySettings {
+                queue_limit: 8,
+                ..Default::default()
+            }
+        );
+        for key in ["speakerControl", "hostControl", "takeover", "hostLeaves"] {
+            assert!(settings
+                .apply(json!({key:"other"}).as_object().unwrap())
+                .is_err());
+        }
+    }
+    #[test]
+    fn role_revision_is_bound_to_party_and_session() {
+        let mut a = Active {
+            id: "one".into(),
+            host: Some("a".into()),
+            ..Default::default()
+        };
+        let v = a.roles("b");
+        assert_eq!(v["isHost"], false);
+        assert!(a.check_revision(&v).is_ok());
+        a.revision += 1;
+        assert!(a.check_revision(&v).is_err());
+        a.revision = 0;
+        a.id = "two".into();
+        assert!(a.check_revision(&v).is_err());
+    }
+
+    pub(super) fn fixture(dir: &std::path::Path) -> Arc<Party> {
         let devices = Arc::new(TokenStore::open(dir).unwrap());
         let party = Party::new();
         party.bind(
@@ -2312,7 +2564,7 @@ mod tests {
         party
     }
 
-    async fn test_host(dir: &std::path::Path) -> crate::RunningDaemon {
+    pub(super) async fn test_host(dir: &std::path::Path) -> crate::RunningDaemon {
         burrata_engine::native_output::use_null_output_for_tests();
         let mut config = crate::DaemonConfig::new(dir.to_owned());
         config.secrets_file = Some(dir.join("test-secrets"));
@@ -2664,6 +2916,9 @@ mod tests {
             assert!(grant.public_only);
             assert!(grant.track.unwrap().local_path.is_none());
         }
+        party.end(None, false).unwrap();
+        party.start(ctx, &json!({})).await.unwrap();
+        assert!(party.guest_only(ctx, "deezer:111"));
         // Once the host queues it too, it plays as before; so it does while the
         // library is shared.
         engine(ctx)

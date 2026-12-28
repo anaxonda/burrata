@@ -2423,11 +2423,14 @@ async fn sign_stream(
         .and_then(|d| state.web.devices.transfer_revision(&d.id));
     // A party guest gets links for queued tracks only (any track while the
     // host shares the library); the stream endpoint checks the same rule.
-    if device
-        .as_ref()
-        .is_some_and(|device| device.is_party_guest())
-        && !crate::party::guest_may_stream(&state.remote.service().ctx, &body.track_id)
-    {
+    if device.as_ref().is_some_and(|device| {
+        device.is_party_guest()
+            && !state.remote.service().party.stream_allowed(
+                &state.remote.service().ctx,
+                device,
+                &body.track_id,
+            )
+    }) {
         return error_response(
             StatusCode::FORBIDDEN,
             "TOKEN_SCOPE_DENIED",
@@ -2801,11 +2804,14 @@ async fn track_artwork(
     {
         return error_response(StatusCode::UNAUTHORIZED, "UNAUTHORIZED", "Unauthorized");
     }
-    if device
-        .as_ref()
-        .is_some_and(|device| device.is_party_guest())
-        && !crate::party::guest_may_stream(ctx, &query.track)
-    {
+    if device.as_ref().is_some_and(|device| {
+        device.is_party_guest()
+            && !state
+                .remote
+                .service()
+                .party
+                .stream_allowed(ctx, device, &query.track)
+    }) {
         return error_response(StatusCode::FORBIDDEN, "TOKEN_SCOPE_DENIED", "not shared");
     }
     let grant = crate::stream::authorize_stream(
