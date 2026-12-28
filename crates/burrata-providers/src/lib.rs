@@ -41,6 +41,7 @@ pub mod youtube_web_search;
 pub mod artist_alias_discovery;
 pub mod artist_alias_lookup;
 pub mod artist_credit_aliases;
+pub mod artist_text;
 pub mod artists;
 pub mod bandcamp;
 pub mod bandcamp_artist_catalog;

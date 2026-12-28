@@ -1,0 +1,339 @@
+//! What the AI fallback for song matching remembers. Kept apart from verified sources: nothing
+//! else reads these records, and they are neither synced nor backed up.
+use super::{err, params, OptionalExtension, Result, Store};
+use burrata_core::models::Track;
+use serde_json::{json, Value};
+
+/// `library.` records are never evicted with the ordinary provider caches.
+const NAMESPACE: &str = "library.ai-match.v1";
+const GUEST_SONGS: &str = "ai.guest-songs.v1";
+const NOTHING: &str = "playback.ai-match-nothing.v1";
+const REQUESTS: &str = "ai.requests.v1";
+const PERMANENT: &str = "9999-12-31T23:59:59Z";
+const MAX_REJECTED: usize = 20;
+
+/// Another track of the same album: title, length and track number.
+#[derive(Debug, Clone, PartialEq)]
+pub struct AlbumNeighbour {
+    pub title: String,
+    pub seconds: f64,
+    pub number: Option<u32>,
+}
+
+impl Store {
+    /// `{"match": {...} | null, "rejected": ["youtube:..."]}` for one song.
+    pub fn ai_match_record(&self, track_id: &str) -> Result<Value> {
+        Ok(self
+            .get_provider_cache(NAMESPACE, track_id)?
+            .unwrap_or_else(|| json!({})))
+    }
+
+    fn change_ai_match_record(
+        &self,
+        track_id: &str,
+        change: impl FnOnce(&mut Value),
+    ) -> Result<()> {
+        if track_id.is_empty() || track_id.len() > 512 {
+            return Err("A bounded recording ID is required".into());
+        }
+        let conn = self.lock_connection()?;
+        let saved: Option<String> = conn
+            .query_row(
+                "SELECT payload FROM provider_cache WHERE namespace=?1 AND key=?2",
+                params![NAMESPACE, track_id],
+                |row| row.get(0),
+            )
+            .optional()
+            .map_err(err)?;
+        let mut record = saved
+            .and_then(|text| serde_json::from_str::<Value>(&text).ok())
+            .filter(Value::is_object)
+            .unwrap_or_else(|| json!({}));
+        change(&mut record);
+        conn.execute(
+            "INSERT INTO provider_cache(namespace,key,payload,expires_at) VALUES(?1,?2,?3,?4) ON CONFLICT(namespace,key) DO UPDATE SET payload=excluded.payload",
+            params![NAMESPACE, track_id, record.to_string(), PERMANENT],
+        )
+        .map_err(err)?;
+        Ok(())
+    }
+
+    /// Remember the AI's choice, unless that upload was rejected in the meantime.
+    pub fn remember_ai_match(
+        &self,
+        track_id: &str,
+        candidate_id: &str,
+        found: &Value,
+    ) -> Result<()> {
+        self.change_ai_match_record(track_id, |record| {
+            let rejected = record["rejected"]
+                .as_array()
+                .is_some_and(|ids| ids.iter().any(|id| id == candidate_id));
+            if !rejected {
+                record["match"] = found.clone();
+            }
+        })
+    }
+
+    /// Forget the AI's choice and never let it choose that upload for this song again.
+    /// `by_user`: the listener said it is not the right song, so the normal rules leave it out too.
+    pub fn reject_ai_match(&self, track_id: &str, candidate_id: &str, by_user: bool) -> Result<()> {
+        self.change_ai_match_record(track_id, |record| {
+            if record["match"]["id"] == candidate_id {
+                record["match"] = Value::Null;
+            }
+            for field in ["rejected", "rejectedByUser"] {
+                if field == "rejectedByUser" && !by_user {
+                    continue;
+                }
+                let mut ids = record[field].as_array().cloned().unwrap_or_default();
+                ids.retain(|id| id != candidate_id);
+                ids.push(json!(candidate_id));
+                let extra = ids.len().saturating_sub(MAX_REJECTED);
+                record[field] = json!(ids[extra..]);
+            }
+        })
+    }
+
+    /// The AI service (`service`) already answered that nothing fits this song.
+    pub fn ai_match_found_nothing(&self, track_id: &str, service: &str) -> Result<bool> {
+        Ok(self
+            .get_provider_cache(NOTHING, track_id)?
+            .is_some_and(|saved| saved["service"] == service))
+    }
+
+    pub fn remember_ai_match_nothing(
+        &self,
+        track_id: &str,
+        service: &str,
+        ttl_seconds: u64,
+    ) -> Result<()> {
+        self.set_provider_cache(NOTHING, track_id, &json!({"service":service}), ttl_seconds)
+    }
+
+    /// These songs were put in the host's queue by a guest: playing them asks no AI service, which
+    /// the host pays for.
+    pub fn remember_guest_songs<'a>(&self, ids: impl IntoIterator<Item = &'a str>) -> Result<()> {
+        let expires = (chrono::Utc::now() + chrono::Duration::days(2)).to_rfc3339();
+        let mut conn = self.lock_connection()?;
+        let transaction = conn.transaction().map_err(err)?;
+        for id in ids {
+            transaction
+                .execute(
+                    "INSERT INTO provider_cache(namespace,key,payload,expires_at) VALUES(?1,?2,'1',?3)
+                     ON CONFLICT(namespace,key) DO UPDATE SET expires_at=excluded.expires_at",
+                    params![GUEST_SONGS, id, expires],
+                )
+                .map_err(err)?;
+        }
+        transaction.commit().map_err(err)
+    }
+
+    pub fn is_guest_song(&self, track_id: &str) -> Result<bool> {
+        Ok(self.get_provider_cache(GUEST_SONGS, track_id)?.is_some())
+    }
+
+    /// Count one automatic request of `task` against today's maximum; false when it is used up.
+    pub fn spend_ai_request(&self, task: &str, maximum: u32) -> Result<bool> {
+        let day = format!("{task} {}", chrono::Utc::now().format("%Y-%m-%d"));
+        let expires = (chrono::Utc::now() + chrono::Duration::days(2)).to_rfc3339();
+        // One statement, so two songs at once cannot both take the last request.
+        let changed = self
+            .lock_connection()?
+            .execute(
+                "INSERT INTO provider_cache(namespace,key,payload,expires_at) SELECT ?1,?2,'1',?3 WHERE ?4>0
+                 ON CONFLICT(namespace,key) DO UPDATE SET payload=CAST(CAST(payload AS INTEGER)+1 AS TEXT)
+                 WHERE CAST(payload AS INTEGER)<?4",
+                params![REQUESTS, day, expires, maximum],
+            )
+            .map_err(err)?;
+        Ok(changed == 1)
+    }
+
+    /// Up to `limit` other tracks of this track's album that are already known here, nearest
+    /// track number first. Nothing is looked up.
+    pub fn album_neighbours(&self, track: &Track, limit: usize) -> Result<Vec<AlbumNeighbour>> {
+        let Some(album) = track
+            .album
+            .as_deref()
+            .filter(|album| !album.trim().is_empty())
+        else {
+            return Ok(Vec::new());
+        };
+        let conn = self.lock_read_connection()?;
+        let mut statement = conn
+            .prepare(
+                "SELECT json_extract(metadata,'$.title'),json_extract(metadata,'$.durationSeconds'),
+                        json_extract(metadata,'$.trackNumber'),json_extract(metadata,'$.artist'),
+                        json_extract(metadata,'$.albumArtist')
+                 FROM catalog_listings
+                 WHERE provider=?1 AND id<>?2 AND instr(metadata,?4)>0
+                   AND json_valid(metadata) AND json_extract(metadata,'$.album')=?3
+                 LIMIT 200",
+            )
+            .map_err(err)?;
+        // The album's name as it stands in the stored JSON: cheaper than reading every row's JSON.
+        let quoted = serde_json::to_string(album).map_err(|e| e.to_string())?;
+        let rows = statement
+            .query_map(params![track.provider, track.id, album, quoted], |row| {
+                Ok((
+                    row.get::<_, Option<String>>(0)?,
+                    row.get::<_, Option<f64>>(1)?,
+                    row.get::<_, Option<u32>>(2)?,
+                    row.get::<_, Option<String>>(3)?,
+                    row.get::<_, Option<String>>(4)?,
+                ))
+            })
+            .map_err(err)?;
+        // Many albums share a name ("Greatest Hits"): the artist must be the same.
+        let first = |names: &str| {
+            burrata_core::recording_identity::search_fold(
+                names.split([',', '&', ';', '/']).next().unwrap_or(names),
+            )
+        };
+        let wanted = [Some(track.artist.as_str()), track.album_artist.as_deref()]
+            .into_iter()
+            .flatten()
+            .map(first)
+            .filter(|name| !name.is_empty())
+            .collect::<Vec<_>>();
+        let mut found = Vec::<AlbumNeighbour>::new();
+        for row in rows.filter_map(|row| row.ok()) {
+            let (Some(title), Some(seconds), number, artist, album_artist) = row else {
+                continue;
+            };
+            let same_artist = [artist, album_artist]
+                .iter()
+                .flatten()
+                .any(|name| wanted.contains(&first(name)));
+            if same_artist
+                && seconds.is_finite()
+                && seconds > 0.
+                && !title.trim().is_empty()
+                && !found.iter().any(|known| known.title == title)
+            {
+                found.push(AlbumNeighbour {
+                    title,
+                    seconds,
+                    number,
+                });
+            }
+        }
+        found.sort_by_key(|row| {
+            row.number
+                .zip(track.track_number)
+                .map_or(u32::MAX, |(a, b)| a.abs_diff(b))
+        });
+        found.truncate(limit);
+        Ok(found)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn store() -> (tempfile::TempDir, Store) {
+        let directory = tempfile::tempdir().unwrap();
+        let store = Store::open(
+            &directory.path().join("ai.sqlite"),
+            std::sync::Arc::new(crate::hooks::NoopStoreHooks),
+        )
+        .unwrap();
+        (directory, store)
+    }
+
+    #[test]
+    fn songs_from_guests_are_known() {
+        let (_directory, store) = store();
+        store.remember_guest_songs(["spotify:1"]).unwrap();
+        store.remember_guest_songs(["spotify:1"]).unwrap();
+        assert!(store.is_guest_song("spotify:1").unwrap());
+        assert!(!store.is_guest_song("spotify:2").unwrap());
+    }
+
+    #[test]
+    fn a_rejected_upload_is_forgotten_and_not_remembered_again() {
+        let (_directory, store) = store();
+        let found = json!({"id":"youtube:aaaaaaaaaaa"});
+        store
+            .remember_ai_match("spotify:1", "youtube:aaaaaaaaaaa", &found)
+            .unwrap();
+        assert_eq!(store.ai_match_record("spotify:1").unwrap()["match"], found);
+        store
+            .reject_ai_match("spotify:1", "youtube:aaaaaaaaaaa", false)
+            .unwrap();
+        store
+            .remember_ai_match("spotify:1", "youtube:aaaaaaaaaaa", &found)
+            .unwrap();
+        let record = store.ai_match_record("spotify:1").unwrap();
+        assert!(record["match"].is_null());
+        assert_eq!(record["rejected"], json!(["youtube:aaaaaaaaaaa"]));
+        assert!(record["rejectedByUser"].is_null());
+        assert_eq!(store.ai_match_record("spotify:2").unwrap(), json!({}));
+        // Nothing of it counts as a verified or chosen source.
+        assert!(store
+            .user_chosen_playback_source("spotify:1")
+            .unwrap()
+            .is_none());
+        assert!(store.verified_source_record("spotify:1").unwrap().is_none());
+    }
+
+    #[test]
+    fn requests_stop_at_the_daily_maximum() {
+        let (_directory, store) = store();
+        assert!(!store.spend_ai_request("a", 0).unwrap());
+        assert!(store.spend_ai_request("a", 2).unwrap());
+        assert!(store.spend_ai_request("a", 2).unwrap());
+        assert!(!store.spend_ai_request("a", 2).unwrap());
+        assert!(store.spend_ai_request("b", 2).unwrap());
+    }
+
+    #[test]
+    fn no_match_answers_belong_to_one_service_and_expire() {
+        let (_directory, store) = store();
+        store
+            .remember_ai_match_nothing("spotify:1", "a", 60)
+            .unwrap();
+        assert!(store.ai_match_found_nothing("spotify:1", "a").unwrap());
+        assert!(!store.ai_match_found_nothing("spotify:1", "b").unwrap());
+        store
+            .remember_ai_match_nothing("spotify:2", "a", 0)
+            .unwrap();
+        assert!(!store.ai_match_found_nothing("spotify:2", "a").unwrap());
+    }
+
+    #[test]
+    fn neighbours_come_from_the_same_artists_album_nearest_first() {
+        let (_directory, store) = store();
+        let song = |id: &str, artist: &str, title: &str, number: u32| Track {
+            id: format!("spotify:{id}"),
+            provider: "spotify".into(),
+            provider_id: id.into(),
+            source_url: format!("https://open.spotify.com/track/{id}"),
+            artist: artist.into(),
+            title: title.into(),
+            album: Some("Greatest \"Hits\"".into()),
+            track_number: Some(number),
+            duration_seconds: Some(200.0 + f64::from(number)),
+            ..Track::default()
+        };
+        let wanted = song("1", "Band", "One", 1);
+        store
+            .cache_missing_tracks(&[
+                wanted.clone(),
+                song("4", "Band, Guest", "Four", 4),
+                song("2", "Band", "Two", 2),
+                song("9", "Others", "Nine", 2),
+            ])
+            .unwrap();
+        let found = store.album_neighbours(&wanted, 4).unwrap();
+        let titles = found
+            .iter()
+            .map(|row| row.title.as_str())
+            .collect::<Vec<_>>();
+        assert_eq!(titles, ["Two", "Four"]);
+        assert_eq!(found[0].seconds, 202.0);
+        assert_eq!(store.album_neighbours(&wanted, 1).unwrap().len(), 1);
+    }
+}

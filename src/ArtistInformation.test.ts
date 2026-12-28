@@ -56,3 +56,47 @@ it("renders Discogs biography links safely and preserves paragraph breaks", asyn
   expect(callMock).toHaveBeenCalledWith("open_external_url", {url:"https://en.wikipedia.org/wiki/Little_Jimmy_Dickens"});
   await unmount(instance); target.remove();
 });
+
+it("asks for an AI text only when the sources know nothing, and labels it", async () => {
+  const note = {text:"A singer from Lyon.",model:"test/info"};
+  callMock.mockReset();
+  callMock.mockImplementation(async (command: string) => command === "get_artist_ai_text" ? note : undefined);
+  const settle = async () => { for (let i = 0; i < 8; i++) await tick(); };
+  const show = async (loadArtist: () => Promise<unknown>, track: Record<string, unknown> = {}) => {
+    const target = document.createElement("div"); document.body.append(target);
+    const instance = mount(ArtistInformation, {target, props:{track:{id:"radio:1",artist:"Annelise",title:"Paper Lantern",album:null,...track},loadArtist,onArtist:()=>{}}});
+    await settle();
+    const text = target.textContent!;
+    await unmount(instance); target.remove();
+    return text;
+  };
+  const asked = () => callMock.mock.calls.filter(([command]) => command === "get_artist_ai_text");
+  const written = await show(async () => null);
+  expect(written).toContain("A singer from Lyon.");
+  expect(written).toContain("Written by AI, may contain mistakes · test/info");
+  expect(asked()).toEqual([["get_artist_ai_text", {track:{title:"Paper Lantern",artist:"Annelise",album:null,releaseDate:null,genre:null,label:null}}]]);
+  // A biography, a busy source or a missing title: no request.
+  expect(await show(async () => ({artist:{name:"Annelise"},biography:"Real.",links:[]}))).not.toContain("Written by AI");
+  await show(async () => { throw new Error("busy"); });
+  await show(async () => null, {title:""});
+  expect(asked()).toHaveLength(1);
+  // The AI does not know the artist either.
+  note.text = null as never;
+  expect(await show(async () => null, {id:"radio:2"})).toContain("Artist information is not available for this recording.");
+});
+
+it("links artists in the AI text through the lookup by name, and shows older texts without names", async () => {
+  callMock.mockReset();
+  callMock.mockImplementation(async (command: string) => command === "get_artist_ai_text" ? {text:"She sang in Harbour Nine.",names:["Harbour Nine"],model:"test/info"} : undefined);
+  const target = document.createElement("div"); document.body.append(target);
+  const onArtistName = vi.fn();
+  const props = {track:{id:"radio:9",artist:"Annelise",title:"Paper Lantern",album:null},loadArtist:async()=>null,onArtist:()=>{},onArtistName};
+  const instance = mount(ArtistInformation, {target, props});
+  for (let i = 0; i < 8; i++) await tick();
+  const link = [...target.querySelectorAll<HTMLButtonElement>("button.biography-link")].find(button => button.textContent === "Harbour Nine")!;
+  link.click();
+  expect(onArtistName).toHaveBeenCalledWith("Harbour Nine");
+  // Nothing was looked up before the click.
+  expect(callMock.mock.calls.map(([command]) => command)).toEqual(["get_artist_ai_text"]);
+  await unmount(instance); target.remove();
+});

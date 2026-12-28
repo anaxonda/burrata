@@ -11,6 +11,7 @@ pub(super) const NAMES: &[&str] = &[
     "resolve_classical_work_composer",
     "resolve_recording_metadata",
     "lookup_media_context",
+    "get_artist_ai_text",
     "cached_spotify_artist_ref",
     "catalog_artist_suggestions",
     "catalog_artist_corroborate",
@@ -370,6 +371,32 @@ async fn lookup(ctx: &ServiceCtx, name: &str, a: Value) -> Result<Value, Command
             )
             .await
             .map_err(unavailable)?)
+        }
+        "get_artist_ai_text" => {
+            use burrata_providers::artist_text;
+            // The visible names only: an ID could name the radio station instead of its song.
+            let mut track = listing(&ctx.store, &json!({"track": a["track"]}))?;
+            let fact = |key: &str| {
+                a["track"][key]
+                    .as_str()
+                    .map(|v| v.trim().chars().take(160).collect::<String>())
+                    .filter(|v| !v.is_empty())
+            };
+            track.release_date = fact("releaseDate");
+            track.genre = fact("genre");
+            track.label = fact("label");
+            json!(if burrata_store::storage::is_guest_call() {
+                artist_text::stored(&ctx.store, &track)
+            } else {
+                artist_text::write(
+                    &ctx.store,
+                    &ctx.connections,
+                    &track,
+                    &burrata_providers::lyrics_translation::ReqwestChatCompletionTransport,
+                )
+                .await
+                .map_err(unavailable)?
+            })
         }
         "cached_spotify_artist_ref" => {
             let store = ctx.store.clone();

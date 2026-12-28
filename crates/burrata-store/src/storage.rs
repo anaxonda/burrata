@@ -18,6 +18,8 @@ use std::{
 };
 use tokio::sync::{OwnedRwLockReadGuard, OwnedRwLockWriteGuard, RwLock};
 
+#[path = "storage_ai_match.rs"]
+pub mod ai_match;
 #[path = "storage_artist_links.rs"]
 pub mod artist_links;
 #[path = "storage_beat_corrections.rs"]

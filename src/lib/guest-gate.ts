@@ -12,7 +12,7 @@ export const GUEST_TOOL_LISTS = {
   CATALOG_PAGE_TOOLS: [
     "get_release_tracks", "get_release_editions", "get_remote_album_tracks", "get_remote_track", "get_remote_artist",
     "get_artist_profile", "get_artist_discography", "get_artist_releases", "get_artist_top_tracks", "get_artist_tracks",
-    "get_artist_artwork", "get_artist_collaborations", "browse_remote_artist_tracks", "lookup_recording_artwork",
+    "get_artist_artwork", "get_artist_ai_text", "get_artist_collaborations", "browse_remote_artist_tracks", "lookup_recording_artwork",
   ],
   SPOTIFY_ACCOUNT_TOOLS: ["browse_remote_artist_tracks", "get_remote_album_tracks", "get_remote_artist", "get_remote_track"],
   CATALOG_MORE_TOOLS: [
