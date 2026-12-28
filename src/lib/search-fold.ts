@@ -1,6 +1,8 @@
 /** Accent-insensitive search folding. Mirrors `burrata_core::text_fold::search_fold`; keep both in step. */
 const SPECIAL: Record<string, string> = {
   "ß": "ss", "ẞ": "ss", "æ": "ae", "œ": "oe", "ø": "o", "ł": "l", "đ": "d", "ð": "d", "þ": "th", "ħ": "h", "ı": "i",
+  // The same letter at the end of a word.
+  "ς": "σ",
 };
 const MARK = /[̀-ͯ᪰-᫿᷀-᷿⃐-⃿︠-︯]/g;
 // Latin, Greek and fullwidth/ligature compatibility forms only: Cyrillic, kana, Hangul and CJK keep their identity.

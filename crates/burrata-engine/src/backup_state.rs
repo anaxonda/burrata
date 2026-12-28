@@ -1362,7 +1362,13 @@ fn apply_components(
 
     if options.include_history {
         if let Some(source_path) = archive_history {
-            merge_history(source_path, history_target, library_target, summary)?;
+            merge_history(
+                source_path,
+                history_target,
+                library_target,
+                &listing_id_mapping,
+                summary,
+            )?;
         }
     }
     let mut checkpoint = Connection::open(library_target).map_err(err)?;
@@ -2808,12 +2814,40 @@ fn merge_library(
     let mut recording_mapping = HashMap::<String, String>::new();
 
     merge_simple_table(source, target, "works", &LIBRARY_TABLES[0], &[], summary)?;
-    merge_recordings(source, target, summary)?;
-    let listing_rows = read_rows(source, "catalog_listings", LIBRARY_TABLES[2].columns)?;
-    for row in listing_rows {
+    let other_songs = other_imported_songs(source, target)?;
+    merge_recordings(source, target, &other_songs.recordings, summary)?;
+    let mut listing_rows = read_rows(source, "catalog_listings", LIBRARY_TABLES[2].columns)?;
+    // A recording that moves to another ID leads the listings it has to that one.
+    listing_rows.sort_by_key(|row| {
+        !text(row, "id").is_some_and(|id| other_songs.listings.contains_key(id))
+    });
+    for mut row in listing_rows {
         let source_id = text(&row, "id")
             .ok_or("Catalog listing ID is missing")?
             .clone();
+        let source_recording = text(&row, "recording_id")
+            .ok_or("Catalog listing recording ID is missing")?
+            .clone();
+        if let Some(own_id) = other_songs.listings.get(&source_id) {
+            let mut metadata = parse_bounded_json(
+                text(&row, "metadata").ok_or("Catalog listing metadata is missing")?,
+            )?;
+            name_import(&mut metadata, own_id);
+            for (column, value) in [
+                ("id", own_id.clone()),
+                ("provider_id", own_id["import:".len()..].to_owned()),
+                ("metadata", serde_json::to_string(&metadata).map_err(err)?),
+            ] {
+                row.insert(column.into(), SqlValue::Text(value));
+            }
+        }
+        let new_recording = other_songs
+            .recordings
+            .get(&source_recording)
+            .unwrap_or(&source_recording)
+            .clone();
+        row.insert("recording_id".into(), SqlValue::Text(new_recording.clone()));
+        let new_id = text(&row, "id").cloned().unwrap_or_default();
         let provider = text(&row, "provider")
             .map(String::as_str)
             .unwrap_or("")
@@ -2822,10 +2856,7 @@ fn merge_library(
             .map(String::as_str)
             .unwrap_or("")
             .to_owned();
-        let source_recording = text(&row, "recording_id")
-            .ok_or("Catalog listing recording ID is missing")?
-            .clone();
-        let existing = target.query_row("SELECT id,recording_id FROM catalog_listings WHERE id=?1 OR (provider=?2 AND provider_id=?3) ORDER BY CASE WHEN id=?1 THEN 0 ELSE 1 END LIMIT 1", params![source_id,provider,provider_id], |r| Ok((r.get::<_,String>(0)?,r.get::<_,String>(1)?))).optional().map_err(err)?;
+        let existing = target.query_row("SELECT id,recording_id FROM catalog_listings WHERE id=?1 OR (provider=?2 AND provider_id=?3) ORDER BY CASE WHEN id=?1 THEN 0 ELSE 1 END LIMIT 1", params![new_id,provider,provider_id], |r| Ok((r.get::<_,String>(0)?,r.get::<_,String>(1)?))).optional().map_err(err)?;
         let (dest_id, dest_recording) = if let Some(pair) = existing {
             summary.skipped_conflicts += 1;
             pair
@@ -2838,7 +2869,7 @@ fn merge_library(
                 .collect::<Vec<_>>();
             insert_values(target, "catalog_listings", &cols, &row, false)?;
             summary.imported_catalog_listings += 1;
-            (source_id.clone(), source_recording.clone())
+            (new_id, new_recording)
         };
         listing_id_mapping.insert(source_id, dest_id);
         recording_mapping
@@ -3206,6 +3237,7 @@ fn merge_library(
         target,
         options,
         &recording_mapping,
+        &other_songs.listings,
         asset_id_mapping,
         summary,
     )?;
@@ -3337,13 +3369,254 @@ fn merge_simple_table(
     Ok(())
 }
 
+/// The imported songs of a backup whose ID belongs to another recording here, with the IDs they
+/// get instead. Two devices give one ID to two recordings of the same names when each of them has
+/// imported only one.
+#[derive(Default)]
+struct OtherSongs {
+    listings: HashMap<String, String>,
+    recordings: HashMap<String, String>,
+}
+
+/// An imported song as its list told it, and as it is with what the user wrote about it.
+struct ImportedSong {
+    told: crate::models::Track,
+    now: crate::models::Track,
+    manual: Map<String, Value>,
+}
+
+impl ImportedSong {
+    /// What tells one song from another.
+    const FIELDS: [&'static str; 5] = ["artist", "title", "version", "isrc", "durationSeconds"];
+
+    fn read(library: &Connection, id: &str) -> Result<Option<Self>> {
+        let rows: Option<(String, String)> = library
+            .query_row(
+                "SELECT l.metadata,r.manual_metadata FROM catalog_listings l JOIN recordings r ON r.id=l.recording_id WHERE l.id=?1",
+                [id],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .optional()
+            .map_err(err)?;
+        let Some((told, manual)) = rows else {
+            return Ok(None);
+        };
+        let mut metadata = parse_bounded_json(&told)?;
+        let mut manual = parse_bounded_json(&manual)?
+            .as_object()
+            .cloned()
+            .unwrap_or_default();
+        manual.retain(|field, _| Self::FIELDS.contains(&field.as_str()));
+        let Ok(told) = serde_json::from_value(metadata.clone()) else {
+            return Ok(None);
+        };
+        for (field, value) in &manual {
+            metadata[field.as_str()] = value.clone();
+        }
+        Ok(serde_json::from_value(metadata)
+            .ok()
+            .map(|now| Self { told, now, manual }))
+    }
+
+    /// Whether the listing itself holds what the user wrote instead of what the list told.
+    fn wrote_over(&self, field: &str) -> bool {
+        self.told.provenance["manualFields"][field] == true
+    }
+
+    /// Whether the lists already told two recordings.
+    fn told_apart(&self, other: &Self) -> bool {
+        use crate::imports::RecordingEvidence;
+        let edited = |song: &Self| song.wrote_over("isrc") || song.wrote_over("durationSeconds");
+        !edited(self)
+            && !edited(other)
+            && RecordingEvidence::of(&self.told).contradicts(&RecordingEvidence::of(&other.told))
+    }
+
+    /// Whether the two are different songs by now.
+    fn differs(&self, other: &Self) -> bool {
+        use crate::imports::{same_names, RecordingEvidence};
+        !same_names(&self.now, &other.now)
+            || RecordingEvidence::of(&self.now).contradicts(&RecordingEvidence::of(&other.now))
+    }
+
+    // Matching manual keys alone cannot establish that one correction replaced the other.
+    fn conflicting_corrections(&self, other: &Self) -> bool {
+        use crate::imports::RecordingEvidence;
+        let both =
+            |field: &str| self.manual.contains_key(field) && other.manual.contains_key(field);
+        if both("isrc") {
+            let left = RecordingEvidence::of(&self.now);
+            let right = RecordingEvidence::of(&other.now);
+            if left.code.is_some() && right.code.is_some() && left.code != right.code {
+                return true;
+            }
+        }
+        both("title") && (both("artist") || both("durationSeconds")) && self.differs(other)
+    }
+
+    /// Whether this can be an earlier state of the other one, as in an older backup of the same
+    /// library: its list told nothing that is unknown there, and it is one recording by that or
+    /// the user has changed nothing in it that is not changed there.
+    fn is_earlier(&self, later: &Self) -> bool {
+        use crate::imports::RecordingEvidence;
+        let (told, known) = (
+            RecordingEvidence::of(&self.told),
+            RecordingEvidence::of(&later.told),
+        );
+        (told.code.is_none() || told.code == known.code || later.wrote_over("isrc"))
+            && (told.seconds.is_none()
+                || told.seconds == known.seconds
+                || later.wrote_over("durationSeconds"))
+            && (told.strength() > 0 && told == known
+                || self
+                    .manual
+                    .keys()
+                    .all(|field| later.manual.contains_key(field)))
+    }
+
+    /// Whether this song of a backup is not the one with its ID here.
+    fn is_other_than(&self, here: &Self) -> bool {
+        self.told_apart(here)
+            || self.conflicting_corrections(here)
+            || self.differs(here) && !self.is_earlier(here)
+    }
+}
+
+// A copied backup can contain a previous correction to the very same playlist entry.
+// Require every occurrence and membership to be accounted for before keeping the local correction.
+fn already_restored_entries(
+    source: &Connection,
+    target: &Connection,
+    id: &str,
+    recording: &str,
+) -> Result<bool> {
+    if !table_columns(source, "playlist_ordered_entries")?.contains("occurrence_id") {
+        return Ok(false);
+    }
+    let mut entries = source
+        .prepare_cached(
+            "SELECT collection_id, occurrence_id FROM playlist_ordered_entries WHERE listing_id=?1",
+        )
+        .map_err(err)?;
+    let mut rows = entries.query([id]).map_err(err)?;
+    let mut found = false;
+    while let Some(row) = rows.next().map_err(err)? {
+        let collection: String = row.get(0).map_err(err)?;
+        let occurrence: Option<String> = row.get(1).map_err(err)?;
+        found = target
+            .query_row(
+                "SELECT EXISTS(SELECT 1 FROM playlist_ordered_entries
+             WHERE collection_id=?1 AND occurrence_id=?2 AND listing_id=?3)",
+                params![collection, occurrence, id],
+                |row| row.get(0),
+            )
+            .map_err(err)?;
+        if !found {
+            return Ok(false);
+        }
+    }
+    if !found || !table_exists(source, "collection_members")? {
+        return Ok(false);
+    }
+    // A unique import into an unopened playlist can have only a membership row.
+    let mut memberships = source
+        .prepare_cached("SELECT collection_id FROM collection_members WHERE recording_id=?1")
+        .map_err(err)?;
+    let mut rows = memberships.query([recording]).map_err(err)?;
+    while let Some(row) = rows.next().map_err(err)? {
+        let collection: String = row.get(0).map_err(err)?;
+        let present: bool = target
+            .query_row(
+                "SELECT EXISTS(SELECT 1 FROM collection_members m
+                 JOIN catalog_listings l ON l.recording_id=m.recording_id
+                 WHERE m.collection_id=?1 AND l.id=?2)",
+                params![collection, id],
+                |row| row.get(0),
+            )
+            .map_err(err)?;
+        if !present {
+            return Ok(false);
+        }
+    }
+    Ok(true)
+}
+
+fn other_imported_songs(source: &Connection, target: &Connection) -> Result<OtherSongs> {
+    let mut found = OtherSongs::default();
+    for row in read_rows(
+        source,
+        "catalog_listings",
+        &["id", "provider", "recording_id"],
+    )? {
+        let (Some(id), Some(recording)) = (text(&row, "id"), text(&row, "recording_id")) else {
+            continue;
+        };
+        let Some(names_id) = id.strip_prefix("import:") else {
+            continue;
+        };
+        let (Some(incoming), Some(existing)) = (
+            ImportedSong::read(source, id)?,
+            ImportedSong::read(target, id)?,
+        ) else {
+            continue;
+        };
+        if !incoming.is_other_than(&existing)
+            || (!incoming.told_apart(&existing)
+                && incoming.is_earlier(&existing)
+                && already_restored_entries(source, target, id, recording)?)
+        {
+            continue;
+        }
+        let mut attempt = 0;
+        let own_id = loop {
+            let own_id = crate::imports::own_import_id(&incoming.now, names_id, attempt);
+            let own_id = format!("import:{own_id}");
+            // The same song may have this ID already, here from an earlier merge.
+            let taken = ImportedSong::read(source, &own_id)?
+                .is_some_and(|known| incoming.told_apart(&known) || incoming.differs(&known))
+                || ImportedSong::read(target, &own_id)?
+                    .is_some_and(|known| incoming.is_other_than(&known));
+            if !taken {
+                break own_id;
+            }
+            attempt += 1;
+        };
+        let recording_exists: bool = target
+            .query_row(
+                "SELECT EXISTS(SELECT 1 FROM recordings WHERE id=?1)",
+                [recording],
+                |row| row.get(0),
+            )
+            .map_err(err)?;
+        if recording_exists {
+            found
+                .recordings
+                .entry(recording.clone())
+                .or_insert_with(|| own_id.clone());
+        }
+        found.listings.insert(id.clone(), own_id);
+    }
+    Ok(found)
+}
+
+/// Give the data of an imported song another ID.
+fn name_import(track: &mut Value, id: &str) {
+    track["id"] = Value::String(id.to_owned());
+    track["providerId"] = Value::String(id["import:".len()..].to_owned());
+}
+
 fn merge_recordings(
     source: &Connection,
     target: &rusqlite::Transaction<'_>,
+    other_songs: &HashMap<String, String>,
     summary: &mut RestoreStateSummary,
 ) -> Result<()> {
-    for row in read_rows(source, "recordings", LIBRARY_TABLES[1].columns)? {
-        let id = text(&row, "id").ok_or("Recording ID is missing")?.clone();
+    for mut row in read_rows(source, "recordings", LIBRARY_TABLES[1].columns)? {
+        let mut id = text(&row, "id").ok_or("Recording ID is missing")?.clone();
+        if let Some(own_id) = other_songs.get(&id) {
+            id.clone_from(own_id);
+            row.insert("id".into(), SqlValue::Text(id.clone()));
+        }
         let exists: bool = target
             .query_row(
                 "SELECT EXISTS(SELECT 1 FROM recordings WHERE id=?1)",
@@ -3383,6 +3656,7 @@ fn merge_assets(
     target: &rusqlite::Transaction<'_>,
     options: &RestoreStateOptions,
     recording_mapping: &HashMap<String, String>,
+    other_songs: &HashMap<String, String>,
     asset_map: &mut HashMap<String, String>,
     summary: &mut RestoreStateSummary,
 ) -> Result<()> {
@@ -3516,13 +3790,19 @@ fn merge_assets(
         let resolved_path = text(&row, "path")
             .cloned()
             .ok_or("Restored asset path is missing")?;
-        let payload = materialize_restored_asset_payload(
+        let mut payload = materialize_restored_asset_payload(
             payload,
             &id,
             &recording_id,
             &expected_hash,
             &resolved_path,
         )?;
+        let own_id = payload["track"]["id"]
+            .as_str()
+            .and_then(|id| other_songs.get(id));
+        if let Some(own_id) = own_id {
+            name_import(&mut payload["track"], own_id);
+        }
         row.insert(
             "payload".into(),
             SqlValue::Text(serde_json::to_string(&payload).map_err(err)?),
@@ -4201,6 +4481,7 @@ fn merge_history(
     source_path: &Path,
     target_path: &Path,
     target_library: &Path,
+    listing_id_mapping: &HashMap<String, String>,
     summary: &mut RestoreStateSummary,
 ) -> Result<()> {
     let source = open_archive_db(source_path)?;
@@ -4269,7 +4550,16 @@ fn merge_history(
                 .and_then(sql_text)
                 .ok_or("History track is missing")?,
         )?;
-        let track = sanitize_track_value(&track);
+        let mut track = sanitize_track_value(&track);
+        // An imported song that got another ID in the library has it here too.
+        let own_id = track["id"]
+            .as_str()
+            .filter(|id| id.starts_with("import:"))
+            .and_then(|id| listing_id_mapping.get(id))
+            .filter(|id| id.starts_with("import:"));
+        if let Some(own_id) = own_id {
+            name_import(&mut track, own_id);
+        }
         let track = serde_json::to_string(&track).map_err(err)?;
         let chapter = row
             .get("chapter_json")
@@ -4561,7 +4851,11 @@ fn merge_playback_component(
                 .and_then(|source_id| listing_id_mapping.get(source_id))
                 .cloned()
             {
-                track["id"] = Value::String(mapped_id);
+                if track["provider"] == "import" && mapped_id.starts_with("import:") {
+                    name_import(&mut track, &mapped_id);
+                } else {
+                    track["id"] = Value::String(mapped_id);
+                }
             }
             materialize_restored_queue_track_asset(tx, &mut track, asset_mapping)?;
             Ok(track)
@@ -7687,6 +7981,400 @@ mod tests {
         for store in [&f, &b] {
             assert_eq!(store.beat_correction("song").unwrap(), None);
         }
+    }
+
+    #[test]
+    fn songs_of_one_name_imported_on_two_devices_survive_a_backup_merge() {
+        let rows = ["USABC2400001,180", "USABC2400002,245", ",400"];
+        for (here, there) in [(0, 1), (1, 0), (0, 2), (2, 0)] {
+            let library = |row: &str, name: &str, favorite: bool| {
+                let directory = tempfile::tempdir().unwrap();
+                let path = directory.path().join("burrata.sqlite");
+                let store = crate::storage_open::open_store(&path).unwrap();
+                let text = format!("artist,title,isrc,duration\nExample,Song,{row}\n");
+                let song = crate::imports::parse(&text, "csv").unwrap();
+                let song = store.name_imported_songs(song).unwrap();
+                let list = store.create_collection(name).unwrap().id;
+                store.append_import_entries(&list, &song).unwrap();
+                let audio = directory.path().join(format!("{name}.wav"));
+                std::fs::write(&audio, name).unwrap();
+                let hash = format!("{:x}", Sha256::digest(name.as_bytes()));
+                store
+                    .save_asset(&crate::models::LocalAsset {
+                        id: format!("file-{name}"),
+                        recording_id: song[0].id.clone(),
+                        path: audio.to_string_lossy().into_owned(),
+                        hash,
+                        track: song[0].clone(),
+                        source_codec: "wav".into(),
+                        final_codec: "wav".into(),
+                        source_bitrate: None,
+                        final_bitrate: None,
+                        sample_rate: None,
+                        channels: None,
+                        bit_depth: None,
+                        duration_seconds: song[0].duration_seconds,
+                        size_bytes: None,
+                        bitrate_origin: None,
+                        processing: "existing-local-file".into(),
+                    })
+                    .unwrap();
+                store.set_favorite(&song[0], favorite).unwrap();
+                (directory, path, list, song[0].id.clone())
+            };
+            let (_source, source_path, source_list, id) = library(rows[there], "There", true);
+            let (target, target_path, target_list, same_id) = library(rows[here], "Here", false);
+            assert_eq!(id, same_id);
+            sanitize_library_snapshot(&source_path, Uuid::new_v4()).unwrap();
+            let mut seen = Vec::new();
+            for _ in 0..2 {
+                reconstruct_staged(
+                    Some(&source_path),
+                    None,
+                    None,
+                    None,
+                    target.path(),
+                    &RestoreStateOptions {
+                        mode: RestoreMode::Merge,
+                        include_library: true,
+                        snapshot_id: Uuid::new_v4().to_string(),
+                        ..Default::default()
+                    },
+                )
+                .unwrap();
+                let merged = crate::storage_open::open_store(&target_path).unwrap();
+                let song = |list: &str| {
+                    let mut songs = merged.list_tracks("collection", Some(list)).unwrap();
+                    assert_eq!(songs.len(), 1);
+                    let song = songs.remove(0);
+                    // Only the other device had it among its favorites.
+                    assert_eq!(song.favorite, list == source_list);
+                    let isrc = song.isrc.clone().unwrap_or_default();
+                    let seconds = song.duration_seconds.unwrap_or_default();
+                    (song.id, format!("{isrc},{seconds}"))
+                };
+                let (ours, theirs) = (song(&target_list), song(&source_list));
+                assert_eq!(
+                    (ours.0.as_str(), ours.1.as_str()),
+                    (id.as_str(), rows[here])
+                );
+                assert_eq!(theirs.1, rows[there]);
+                assert_ne!(ours.0, theirs.0);
+                // Each file stays with its own song.
+                let mut files = merged
+                    .list_assets()
+                    .unwrap()
+                    .into_iter()
+                    .map(|asset| (asset.id, asset.track.id, asset.recording_id))
+                    .collect::<Vec<_>>();
+                files.sort();
+                assert_eq!(
+                    files,
+                    [
+                        ("file-Here".to_owned(), ours.0.clone(), ours.0.clone()),
+                        ("file-There".to_owned(), theirs.0.clone(), theirs.0.clone()),
+                    ]
+                );
+                seen.push((ours, theirs));
+            }
+            assert_eq!(seen[0], seen[1]);
+        }
+    }
+
+    /// A library with one imported song in a playlist and one play of it.
+    fn imported_library(row: &str, name: &str) -> (tempfile::TempDir, String, String) {
+        let directory = tempfile::tempdir().unwrap();
+        let store =
+            crate::storage_open::open_store(&directory.path().join("burrata.sqlite")).unwrap();
+        let text = format!("artist,title,isrc,duration\nExample,Song,{row}\n");
+        let song = crate::imports::parse(&text, "csv").unwrap();
+        let song = store.name_imported_songs(song).unwrap();
+        let list = store.create_collection(name).unwrap().id;
+        store.append_import_entries(&list, &song).unwrap();
+        let history = directory.path().join("playback-history.sqlite");
+        crate::playback_history::PlaybackHistory::open(&history)
+            .unwrap()
+            .record(name, "import", &song[0], None)
+            .unwrap();
+        (directory, list, song[0].id.clone())
+    }
+
+    fn correct_by_hand(library: &Path, id: &str, title: &str, isrc: &str) {
+        let store = crate::storage_open::open_store(&library.join("burrata.sqlite")).unwrap();
+        let mut song = store.get_track(id).unwrap().unwrap();
+        song.title = title.into();
+        song.isrc = Some(isrc.into());
+        store.update_track(&song).unwrap();
+    }
+
+    fn merge_library_and_history(source: &Path, target: &Path) {
+        reconstruct_staged(
+            Some(&source.join("burrata.sqlite")),
+            Some(&source.join("playback-history.sqlite")),
+            None,
+            None,
+            target,
+            &RestoreStateOptions {
+                mode: RestoreMode::Merge,
+                include_library: true,
+                include_history: true,
+                snapshot_id: Uuid::new_v4().to_string(),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    }
+
+    #[test]
+    fn a_song_corrected_to_another_one_is_not_joined_by_a_backup_merge() {
+        check_corrected_merge("USABC2400001,180", ",", |_, second| {
+            second.title = "Another Song".into();
+            second.isrc = Some("USABC2400002".into());
+        });
+        for row in [",", "USABC2400003,180"] {
+            check_corrected_merge(row, row, |first, second| {
+                first.title = "First Recording".into();
+                second.title = "Second Recording".into();
+                first.isrc = Some("USABC2400001".into());
+                second.isrc = Some("USABC2400002".into());
+            });
+        }
+        check_corrected_merge(",", ",", |first, second| {
+            first.title = "First Recording".into();
+            second.title = "Second Recording".into();
+            first.artist = "First Artist".into();
+            second.artist = "Second Artist".into();
+        });
+        check_corrected_merge(",", ",", |first, second| {
+            first.title = "First Recording".into();
+            second.title = "Second Recording".into();
+            first.duration_seconds = Some(180.0);
+            second.duration_seconds = Some(240.0);
+        });
+    }
+
+    fn check_corrected_merge(
+        first_row: &str,
+        second_row: &str,
+        edit: impl Fn(&mut crate::models::Track, &mut crate::models::Track),
+    ) {
+        let fields = |song: &crate::models::Track| {
+            (
+                song.title.clone(),
+                song.isrc.clone(),
+                song.artist.clone(),
+                song.duration_seconds,
+            )
+        };
+        for corrected_here in [true, false] {
+            let (full, full_list, id) = imported_library(first_row, "Full");
+            let (corrected, corrected_list, same_id) = imported_library(second_row, "Corrected");
+            assert_eq!(id, same_id);
+            let (first, second) = {
+                let open = |path: &Path| {
+                    crate::storage_open::open_store(&path.join("burrata.sqlite")).unwrap()
+                };
+                let a = open(full.path());
+                let b = open(corrected.path());
+                let mut first = a.get_track(&id).unwrap().unwrap();
+                let mut second = b.get_track(&id).unwrap().unwrap();
+                let before = fields(&first);
+                edit(&mut first, &mut second);
+                if fields(&first) != before {
+                    a.update_track(&first).unwrap();
+                }
+                b.update_track(&second).unwrap();
+                (fields(&first), fields(&second))
+            };
+            let (source, target) = if corrected_here {
+                (&full, &corrected)
+            } else {
+                (&corrected, &full)
+            };
+            sanitize_library_snapshot(&source.path().join("burrata.sqlite"), Uuid::new_v4())
+                .unwrap();
+            let mut seen = Vec::new();
+            for _ in 0..2 {
+                merge_library_and_history(source.path(), target.path());
+                let path = target.path().join("burrata.sqlite");
+                let merged = crate::storage_open::open_store(&path).unwrap();
+                let song = |list: &str| {
+                    let mut songs = merged.list_tracks("collection", Some(list)).unwrap();
+                    assert_eq!(songs.len(), 1);
+                    let song = songs.remove(0);
+                    (song.id.clone(), fields(&song))
+                };
+                let (full, corrected) = (song(&full_list), song(&corrected_list));
+                assert_eq!(full.1, first);
+                assert_eq!(corrected.1, second);
+                assert_ne!(full.0, corrected.0);
+                // Each play is one of its own song.
+                let history = target.path().join("playback-history.sqlite");
+                let mut plays = crate::playback_history::PlaybackHistory::open(&history)
+                    .unwrap()
+                    .list(10, 0)
+                    .unwrap()
+                    .into_iter()
+                    .map(|play| (play.session_id, play.track.id))
+                    .collect::<Vec<_>>();
+                plays.sort();
+                assert_eq!(
+                    plays,
+                    [
+                        ("Corrected".to_owned(), corrected.0.clone()),
+                        ("Full".to_owned(), full.0.clone())
+                    ]
+                );
+                seen.push((full, corrected));
+            }
+            assert_eq!(seen[0], seen[1]);
+        }
+    }
+
+    #[test]
+    fn a_membership_only_playlist_keeps_its_corrected_recording_across_merges() {
+        let first = ("First Recording", "USABC2400001");
+        let second = ("Second Recording", "USABC2400002");
+        for reverse in [false, true] {
+            let (original, shared, id) = imported_library(",", "Shared");
+            let copy = tempfile::tempdir().unwrap();
+            for file in ["burrata.sqlite", "playback-history.sqlite"] {
+                online_backup(&original.path().join(file), &copy.path().join(file)).unwrap();
+            }
+            let (source, target, incoming, local) = if reverse {
+                (copy.path(), original.path(), second, first)
+            } else {
+                (original.path(), copy.path(), first, second)
+            };
+            let path = source.join("burrata.sqlite");
+            let extra = {
+                let store = crate::storage_open::open_store(&path).unwrap();
+                let song = store.get_track(&id).unwrap().unwrap();
+                let list = store.create_collection("Extra").unwrap().id;
+                store.add_imports_to_collection(&list, &[song]).unwrap();
+                list
+            };
+            correct_by_hand(source, &id, incoming.0, incoming.1);
+            correct_by_hand(target, &id, local.0, local.1);
+            let counts: (i64, i64) = Connection::open(&path)
+                .unwrap()
+                .query_row(
+                    "SELECT (SELECT COUNT(*) FROM collection_members WHERE collection_id=?1),
+                            (SELECT COUNT(*) FROM playlist_ordered_entries WHERE collection_id=?1)",
+                    [&extra],
+                    |row| Ok((row.get(0)?, row.get(1)?)),
+                )
+                .unwrap();
+            assert_eq!(counts, (1, 0));
+            sanitize_library_snapshot(&path, Uuid::new_v4()).unwrap();
+            let mut seen = Vec::new();
+            for _ in 0..2 {
+                merge_library_and_history(source, target);
+                let merged =
+                    crate::storage_open::open_store(&target.join("burrata.sqlite")).unwrap();
+                let recording = |list: &str, expected: (&str, &str)| {
+                    let songs = merged.list_tracks("collection", Some(list)).unwrap();
+                    assert_eq!(songs.len(), 1);
+                    assert_eq!(songs[0].title, expected.0);
+                    assert_eq!(songs[0].isrc.as_deref(), Some(expected.1));
+                    merged.recording_id(&songs[0].id).unwrap()
+                };
+                let ours = recording(&shared, local);
+                let theirs = recording(&extra, incoming);
+                assert_ne!(ours, theirs);
+                seen.push((ours, theirs));
+            }
+            assert_eq!(seen[0], seen[1]);
+        }
+    }
+
+    #[test]
+    fn an_older_backup_of_the_library_finds_a_song_corrected_since() {
+        for row in ["USABC2400001,180", ","] {
+            for corrected_before in [false, true] {
+                let (library, _, id) = imported_library(row, "Set");
+                if corrected_before {
+                    correct_by_hand(library.path(), &id, "First Guess", "USABC2400002");
+                }
+                let backup = tempfile::tempdir().unwrap();
+                for file in ["burrata.sqlite", "playback-history.sqlite"] {
+                    online_backup(&library.path().join(file), &backup.path().join(file)).unwrap();
+                }
+                sanitize_library_snapshot(&backup.path().join("burrata.sqlite"), Uuid::new_v4())
+                    .unwrap();
+                correct_by_hand(library.path(), &id, "Corrected Song", "USABC2400003");
+                merge_library_and_history(backup.path(), library.path());
+                let path = library.path().join("burrata.sqlite");
+                let song = crate::storage_open::open_store(&path)
+                    .unwrap()
+                    .get_track(&id)
+                    .unwrap()
+                    .unwrap();
+                assert_eq!(song.title, "Corrected Song", "{row} {corrected_before}");
+                assert_eq!(song.isrc.as_deref(), Some("USABC2400003"));
+                let songs: i64 = Connection::open(&path)
+                    .unwrap()
+                    .query_row(
+                        "SELECT COUNT(*) FROM catalog_listings WHERE provider='import'",
+                        [],
+                        |row| row.get(0),
+                    )
+                    .unwrap();
+                assert_eq!(songs, 1, "{row} {corrected_before}");
+            }
+        }
+    }
+
+    #[test]
+    fn two_imported_recordings_of_one_name_survive_a_backup_merge() {
+        let bare = crate::imports::parse("Example - Song", "tracklist").unwrap();
+        let text = "artist,title,isrc,duration\nExample,Song,USABC2400001,180\n\
+            Example,Song,USABC2400002,245\n";
+        let source = tempfile::tempdir().unwrap();
+        let path = source.path().join("burrata.sqlite");
+        let store = crate::storage_open::open_store(&path).unwrap();
+        store.save_track(&bare[0]).unwrap();
+        let songs = crate::imports::parse(text, "csv").unwrap();
+        let songs = store.name_imported_songs(songs).unwrap();
+        let list = store.create_collection("Set").unwrap().id;
+        store.append_playlist_entries(&list, &songs).unwrap();
+        drop(store);
+        sanitize_library_snapshot(&path, Uuid::new_v4()).unwrap();
+        // The library it is merged into knows the names only.
+        let target = tempfile::tempdir().unwrap();
+        let target_path = target.path().join("burrata.sqlite");
+        crate::storage_open::open_store(&target_path)
+            .unwrap()
+            .save_track(&bare[0])
+            .unwrap();
+        reconstruct_staged(
+            Some(&path),
+            None,
+            None,
+            None,
+            target.path(),
+            &RestoreStateOptions {
+                mode: RestoreMode::Merge,
+                include_library: true,
+                snapshot_id: Uuid::new_v4().to_string(),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        let merged = crate::storage_open::open_store(&target_path).unwrap();
+        let members = merged.list_tracks("collection", Some(&list)).unwrap();
+        let told = members
+            .iter()
+            .map(|track| (track.isrc.as_deref(), track.duration_seconds))
+            .collect::<Vec<_>>();
+        assert_eq!(
+            told,
+            [
+                (Some("USABC2400001"), Some(180.0)),
+                (Some("USABC2400002"), Some(245.0))
+            ]
+        );
+        assert_ne!(members[0].id, members[1].id);
     }
 
     #[test]

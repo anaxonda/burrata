@@ -2090,6 +2090,86 @@ mod tests {
     }
 
     #[test]
+    fn a_deezer_or_apple_song_plays_by_its_looked_up_names_and_nothing_else_does() {
+        let directory = tempfile::tempdir().unwrap();
+        for (provider, id, artist, length) in [
+            ("deezer", "2956451511", "CHO YONG PIL", 327.0),
+            ("itunes", "1763978494", "Cho Yong-pil", 327.027),
+        ] {
+            let path = directory.path().join(format!("{provider}.sqlite"));
+            let store = crate::test_support::open_store(&path).unwrap();
+            let song = Track {
+                id: format!("{provider}:{id}"),
+                provider: provider.into(),
+                provider_id: id.into(),
+                artist: artist.into(),
+                title: "Red Dragonfly".into(),
+                album: Some("30th Anniversary Greatest Hits, Pt. 2".into()),
+                duration_seconds: Some(length),
+                provenance: json!({"catalog":{"verified":true,"provider":provider,
+                    "providerId":id}}),
+                ..Track::default()
+            };
+            let upload = |artist: &str, title: &str, seconds: f64| Candidate {
+                provider: "youtube".into(),
+                id: "youtube:gGIxqajS4Zk".into(),
+                title: title.into(),
+                uploader: Some(format!("{artist} - Topic")),
+                duration_seconds: Some(seconds),
+                source_metadata: Some(json!({
+                    "provider":"youtube", "artist":artist, "artists":[artist], "track":title,
+                    "duration":seconds, "resolvedProviderId":"gGIxqajS4Zk",
+                    "sourceMetadataOrigin":"ytDlpFullInfo"
+                })),
+                ..Candidate::default()
+            };
+            let run = |song: &Track, upload: &Candidate, level, stage| {
+                assess_for_playback(&store, song, upload, level, stage)
+            };
+            let right = upload("조용필", "고추잠자리 (Red Dragonfly)", 328.0);
+            let (level, opened) = (MatchLevel::Balanced, MatchStage::Resolved);
+            let before = run(&song, &right, level, opened);
+            assert_ne!(before.action, MatchAction::Accept, "{before:#?}");
+            crate::native_names::remember_for_test(&store, &song, &["고추잠자리"], &["조용필"]);
+            for right in [&right, &upload("조용필", "고추잠자리", 327.0)] {
+                for stage in [MatchStage::Search, opened] {
+                    let found = run(&song, right, level, stage);
+                    assert_eq!(found.action, accepted_at(stage), "{provider} {found:#?}");
+                    assert_eq!(found.relationship, MatchRelationship::Probable);
+                }
+                let found = run(&song, right, level, opened);
+                assert!(found.playback_only);
+                let exact = run(&song, right, MatchLevel::Exact, opened);
+                assert_ne!(exact.action, MatchAction::Accept, "{exact:#?}");
+            }
+            for (artist, title, seconds) in [
+                ("서도", "고추잠자리", 327.0),
+                ("조용필, 아이유", "고추잠자리", 327.0),
+                ("조용필", "나는 너 좋아", 327.0),
+                ("조용필", "고추잠자리 (Live)", 327.0),
+                ("조용필", "고추잠자리 (라이브)", 327.0),
+                ("조용필", "고추잠자리 (Remix)", 327.0),
+                ("조용필", "고추잠자리 (Karaoke Version)", 327.0),
+                ("조용필", "고추잠자리", 248.0),
+                ("조용필", "고추잠자리", 332.0),
+            ] {
+                let found = run(&song, &upload(artist, title, seconds), level, opened);
+                let told = format!("{provider} {artist} {title} {seconds}");
+                assert_ne!(found.action, MatchAction::Accept, "{told}");
+            }
+            // A request for another version, or with names the user wrote.
+            let mut live = song.clone();
+            live.title = "Red Dragonfly (Live)".into();
+            let mut corrected = song.clone();
+            corrected.provenance = json!({"manualFields":{"title":true,"artist":true}});
+            for request in [live, corrected] {
+                let found = run(&request, &right, level, opened);
+                assert_ne!(found.action, MatchAction::Accept, "{}", request.title);
+            }
+        }
+    }
+
+    #[test]
     fn only_a_looked_up_name_connects_an_artist_written_in_another_script() {
         let directory = tempfile::tempdir().unwrap();
         let store = crate::test_support::open_store(&directory.path().join("rel.sqlite")).unwrap();

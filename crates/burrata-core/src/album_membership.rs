@@ -143,6 +143,16 @@ fn guests_differ(request: &Track, member: &Track) -> bool {
     !wanted.is_empty() && !found.is_empty() && wanted.is_disjoint(&found)
 }
 
+/// One title is written in another script and the recording code says that it is the same song.
+/// The caller still compares version and length.
+fn translated_title(request: &Track, member: &Track, wanted: &str, found: &str) -> bool {
+    let code = |track: &Track| {
+        crate::recording_identity::normalize_isrc(track.isrc.as_deref().unwrap_or_default())
+    };
+    code(request).is_some_and(|wanted| code(member) == Some(wanted))
+        && crate::text_fold::in_different_scripts(wanted, found)
+}
+
 /// A matching display title alone never proves membership in a release.
 pub fn recording_member(request: &Track, tracks: &[Track]) -> bool {
     if request.title.trim().is_empty()
@@ -155,7 +165,8 @@ pub fn recording_member(request: &Track, tracks: &[Track]) -> bool {
         .filter(|member| {
             let title = crate::recording_identity::parse_title(&request.title);
             let actual = crate::recording_identity::parse_title(&member.title);
-            key(&title.title) == key(&actual.title)
+            (key(&title.title) == key(&actual.title)
+                || translated_title(request, member, &title.title, &actual.title))
                 && !guests_differ(request, member)
                 && title.version.as_deref().map(key) == actual.version.as_deref().map(key)
                 && version_key(request.version.as_deref()) == version_key(member.version.as_deref())
@@ -174,4 +185,39 @@ pub fn recording_member(request: &Track, tracks: &[Track]) -> bool {
         })
         .count();
     matches == 1
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_recording_code_bridges_a_translated_title_and_nothing_else() {
+        let song = |title: &str, isrc: Option<&str>, seconds: f64| Track {
+            title: title.into(),
+            artist: "Cho Yong Pil".into(),
+            isrc: isrc.map(str::to_owned),
+            duration_seconds: Some(seconds),
+            ..Track::default()
+        };
+        let code = Some("KRB819900149");
+        let request = song("Red Dragonfly", code, 327.0);
+        let member = |member: Track| recording_member(&request, &[member]);
+        assert!(member(song("고추잠자리", Some("KR-B81-99-00149"), 327.0)));
+        for other in [
+            song("고추잠자리", None, 327.0),
+            song("고추잠자리", Some("KRB819900150"), 327.0),
+            song("고추잠자리", code, 331.0),
+            song("고추잠자리 (Live)", code, 327.0),
+            song("Blue Dragonfly", code, 327.0),
+        ] {
+            let told = format!("{other:?}");
+            assert!(!member(other), "{told}");
+        }
+        let same = song("고추잠자리", code, 327.0);
+        let mut live = request.clone();
+        live.version = Some("Live".into());
+        assert!(!recording_member(&live, &[same.clone()]));
+        assert!(!recording_member(&request, &[same.clone(), same]));
+    }
 }

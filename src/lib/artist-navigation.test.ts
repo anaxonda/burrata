@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
-import { exactSpotifyArtistCandidates, resolveSpotifyTrackCredits, savedAlbumArtistRef } from "./artist-navigation";
+import { exactSpotifyArtistCandidates, resolveSpotifyTrackCredits, savedAlbumArtistRef, trackCreditArtistRef } from "./artist-navigation";
 import { bandcampReleaseArtist } from "./artist-catalog";
 import type { Track } from "./types";
 
@@ -77,4 +77,24 @@ it("uses only complete track-bound structured playlist credits without fetching 
     expect(await resolveSpotifyTrackCredits(invalid, read)).toEqual([]);
     expect(read).toHaveBeenCalledWith(invalid);
   }
+});
+
+describe("the artist behind a credit", () => {
+  const credited = (...names: string[]) => ({
+    ...track, provider: "catalog",
+    provenance: { catalog: { artists: names.map(name => ({ provider: "musicbrainz", id: name, name })) } },
+  }) as Track;
+  it("keeps names apart that differ in a letter-changing mark", () => {
+    for (const [wantedName, other] of [["が", "か"], ["か", "が"], ["कला", "कल"], ["कल", "कला"], ["й", "и"], ["أمل", "امل"]] as const) {
+      expect(trackCreditArtistRef(credited(other), wantedName), wantedName).toBeNull();
+      expect(trackCreditArtistRef(credited(other, wantedName), wantedName)?.id).toBe(wantedName);
+      expect(trackCreditArtistRef(credited(wantedName), wantedName.normalize("NFD"))?.id).toBe(wantedName);
+    }
+  });
+  it("forgives a missing accent but prefers the name as it is written", () => {
+    expect(trackCreditArtistRef(credited("Beyoncé"), "Beyonce")?.id).toBe("Beyoncé");
+    expect(trackCreditArtistRef(credited("Ελλάδα"), "Ελλαδα")?.id).toBe("Ελλάδα");
+    expect(trackCreditArtistRef(credited("Rosé", "Rose"), "Rose")?.id).toBe("Rose");
+    expect(trackCreditArtistRef(credited("Rosé", "Rosè"), "Rose")).toBeNull();
+  });
 });

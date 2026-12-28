@@ -3211,7 +3211,27 @@ fn portable_identity_matches(
     local: &Track,
 ) -> bool {
     let normalized = |value: &str| value.trim().to_lowercase();
-    if normalized(&portable.title) != normalized(&local.title)
+    // The same recording code and length: names in another script are a translation then.
+    let same_recording = portable
+        .isrc
+        .as_deref()
+        .and_then(crate::recording_identity::normalize_isrc)
+        .is_some_and(|code| {
+            local
+                .isrc
+                .as_deref()
+                .and_then(crate::recording_identity::normalize_isrc)
+                == Some(code)
+        })
+        && portable
+            .duration_seconds
+            .zip(local.duration_seconds)
+            .is_some_and(|(remote, saved)| (remote - saved).abs() <= 2.0);
+    let translated = |remote: &str, saved: &str| {
+        same_recording && burrata_core::text_fold::in_different_scripts(remote, saved)
+    };
+    let title_differs = normalized(&portable.title) != normalized(&local.title);
+    if title_differs && !translated(&portable.title, &local.title)
         || normalized(portable.version.as_deref().unwrap_or_default())
             != normalized(local.version.as_deref().unwrap_or_default())
     {
@@ -3236,8 +3256,42 @@ fn portable_identity_matches(
         .first()
         .map(|artist| normalized(&artist.name))
         .unwrap_or_default();
-    if normalized(&artist) != normalized(&local.artist) && primary != normalized(&local.artist) {
+    let artist_differs =
+        normalized(&artist) != normalized(&local.artist) && primary != normalized(&local.artist);
+    if artist_differs && !translated(&artist, &local.artist) {
         return false;
+    }
+    if title_differs || artist_differs {
+        // A recording code can be wrong, so nothing else may speak against it, and with no name
+        // left in common something else must agree: a catalog's own id, or one of the performers.
+        // Unrelated albums share a name such as "Greatest Hits".
+        let local = crate::portable_playlist::PortableTrack::from_track(local);
+        let own = recording_keys(portable);
+        let saved = recording_keys(&local);
+        let catalog = |keys: &[(&'static str, String)]| {
+            keys.iter()
+                .filter(|(kind, _)| *kind != "isrc")
+                .cloned()
+                .collect::<Vec<_>>()
+        };
+        let (own, saved) = (catalog(&own), catalog(&saved));
+        let shared = own.iter().any(|key| saved.contains(key));
+        let conflict = own.iter().any(|(kind, _)| {
+            let of_kind = |key: &&(&'static str, String)| key.0 == *kind;
+            saved.iter().any(|key| of_kind(&key))
+                && !own.iter().filter(of_kind).any(|key| saved.contains(key))
+        });
+        let same_performer = portable.artists.iter().any(|credit| {
+            let name = normalized(&credit.name);
+            !name.is_empty()
+                && local
+                    .artists
+                    .iter()
+                    .any(|other| normalized(&other.name) == name)
+        });
+        if conflict || title_differs && artist_differs && !shared && !same_performer {
+            return false;
+        }
     }
     if let (Some(remote), Some(saved)) = (portable.isrc.as_deref(), local.isrc.as_deref()) {
         if crate::recording_identity::normalize_isrc(remote)
@@ -7032,8 +7086,27 @@ impl SongEvidence {
         if new.keys.is_empty() {
             new.link.as_ref().is_some_and(|link| self.has_link_to(link))
         } else {
-            new.keys.iter().any(|key| self.keys.contains(key)) && !self.other_recording(&new.keys)
+            new.keys.iter().any(|key| self.keys.contains(key))
+                && !self.other_recording(&new.keys)
+                && !self.only_shares_a_code(new)
         }
+    }
+
+    /// Nothing but the recording code is the same, and the lengths are not: one code is sometimes
+    /// used for two recordings. A catalog id or a link stands for one song, whatever its length.
+    fn only_shares_a_code(&self, new: &NewSong) -> bool {
+        let shares = |code: bool| {
+            new.keys
+                .iter()
+                .any(|key| (key.0 == "isrc") == code && self.keys.contains(key))
+        };
+        shares(true)
+            && !shares(false)
+            && !new.link.as_ref().is_some_and(|link| self.has_link_to(link))
+            && self
+                .duration
+                .zip(known_duration(&new.track))
+                .is_some_and(|(own, other)| !close_durations(own, other))
     }
 
     /// Both have an identifier of one kind, and not the same.
@@ -7311,7 +7384,10 @@ impl CurrentSongs {
             link: link.map(|link| NewLink::new(link.text.clone(), link.exists)),
         };
         if !found.is_empty() {
-            found.retain(|index| !self.songs[*index].evidence.other_recording(&new.keys));
+            found.retain(|index| {
+                let evidence = &self.songs[*index].evidence;
+                !evidence.other_recording(&new.keys) && !evidence.only_shares_a_code(&new)
+            });
             if found.is_empty() {
                 return Ok(Pick::New(Box::new(new)));
             }
@@ -10801,6 +10877,226 @@ mod tests {
         )
         .unwrap();
         assert!(named.iter().all(|track| track.id == song.id));
+    }
+
+    #[test]
+    fn songs_told_apart_by_an_older_version_keep_their_ids() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("db.sqlite");
+        let song = |isrc: &str, seconds: f64| {
+            let track = Track {
+                title: "Ｓｏｎｇ".into(),
+                artist: "ＡＢＣ".into(),
+                isrc: Some(isrc.into()),
+                duration_seconds: Some(seconds),
+                ..Track::default()
+            };
+            crate::portable_playlist::PortableTrack::from_track(&track).to_track()
+        };
+        let read = || [song("USABC2400001", 180.0), song("USABC2400002", 245.0)];
+        // The ids as every version so far has written them.
+        let plain = format!("import:{}", digest("ａｂｃ\nｓｏｎｇ\n".as_bytes()));
+        let own = digest(format!("{plain}\nisrc:USABC2400002").as_bytes());
+        let ids = [plain, format!("import:{own}")];
+        let named = |store: &Store, songs: Vec<Track>| {
+            let songs = songs.into_iter().map(ReadSong::New).collect();
+            let named = name_read_songs(store, songs).unwrap();
+            named.into_iter().map(|track| track.id).collect::<Vec<_>>()
+        };
+        {
+            let store = crate::storage_open::open_store(&path).unwrap();
+            assert_eq!(named(&store, read().to_vec()), ids);
+            for (mut track, id) in read().into_iter().zip(&ids) {
+                track.id = id.clone();
+                track.provider_id = id["import:".len()..].to_owned();
+                store.save_track(&track).unwrap();
+            }
+        }
+        let store = crate::storage_open::open_store(&path).unwrap();
+        let [first, second] = read();
+        assert_eq!(named(&store, vec![first.clone(), second.clone()]), ids);
+        assert_eq!(
+            named(&store, vec![second.clone(), first.clone()]),
+            [ids[1].clone(), ids[0].clone()]
+        );
+        assert_eq!(named(&store, vec![second]), [ids[1].clone()]);
+        assert_eq!(named(&store, vec![first]), [ids[0].clone()]);
+    }
+
+    #[test]
+    fn an_edited_file_with_another_length_for_one_code_means_another_song() {
+        let song = |seconds: f64| {
+            let text = format!("artist,title,isrc,duration\nExample,Song,USABC2400001,{seconds}\n");
+            crate::imports::parse(&text, "csv").unwrap().remove(0)
+        };
+        for (own, other) in [(180.0, 245.0), (245.0, 180.0)] {
+            let dir = tempfile::tempdir().unwrap();
+            let store = crate::storage_open::open_store(&dir.path().join("db.sqlite")).unwrap();
+            let file = dir.path().join("case.m3u8");
+            let resolve = |entries: &[&Track], current: &[Track]| {
+                let entries = entries.iter().map(|track| file_entry(track, None));
+                write_playlist(&file, entries.collect());
+                let text = fs::read_to_string(&file).unwrap();
+                resolve_mirror_edit(&store, &text, dir.path(), current, None)
+                    .unwrap()
+                    .0
+            };
+            let here = store.save_track(&song(own)).unwrap();
+            let edited = resolve(&[&song(other)], std::slice::from_ref(&here));
+            assert_eq!(edited.len(), 1);
+            assert_ne!(edited[0].id, here.id, "{own} {other}");
+            assert_eq!(edited[0].duration_seconds, Some(other));
+            // With both there, each entry is its own song in either order.
+            let there = store.save_track(&edited[0]).unwrap();
+            let both = [here.clone(), there.clone()];
+            for order in [[&here, &there], [&there, &here]] {
+                let read = resolve(&order, &both);
+                assert_eq!(read.len(), 2);
+                for (read, expected) in read.iter().zip(order) {
+                    assert_eq!(read.id, expected.id, "{own} {other}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn an_equal_catalog_id_is_one_song_whatever_its_length() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = crate::storage_open::open_store(&dir.path().join("db.sqlite")).unwrap();
+        let read = |seconds: f64| {
+            let track = Track {
+                id: "spotify:4uLU6hMCjMI75M1A2tKUQC".into(),
+                provider: "spotify".into(),
+                provider_id: "4uLU6hMCjMI75M1A2tKUQC".into(),
+                source_url: "https://open.spotify.com/track/4uLU6hMCjMI75M1A2tKUQC".into(),
+                isrc: Some("USABC2400001".into()),
+                duration_seconds: Some(seconds),
+                ..streamed(1)
+            };
+            crate::portable_playlist::PortableTrack::from_track(&track).to_track()
+        };
+        let first = read(180.0);
+        assert!(SongEvidence::of(&first)
+            .keys
+            .iter()
+            .any(|key| key.0 == "spotify.track"));
+        store.save_track(&first).unwrap();
+        for seconds in [186.0, 245.0] {
+            let named = name_read_songs(&store, vec![ReadSong::New(read(seconds))]).unwrap();
+            assert_eq!(named[0].id, first.id, "{seconds}");
+        }
+    }
+
+    #[test]
+    fn two_recordings_of_one_name_reach_another_device_as_two() {
+        for code in ["USABC2400002", "USABC2400001"] {
+            two_recordings_reach_another_device(code);
+        }
+    }
+
+    fn two_recordings_reach_another_device(second_code: &str) {
+        let text = format!(
+            "artist,title,isrc,duration\nExample,Song,,\n\
+            Example,Song,USABC2400001,180\nExample,Song,{second_code},245\n"
+        );
+        let bare = crate::imports::parse("Example - Song", "tracklist").unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let open = |name: &str| {
+            let store = crate::storage_open::open_store(&dir.path().join(name)).unwrap();
+            store.save_track(&bare[0]).unwrap();
+            store
+        };
+        let (here, there) = (open("here.sqlite"), open("there.sqlite"));
+        let songs = crate::imports::parse(&text, "csv").unwrap();
+        let songs = here.name_imported_songs(songs).unwrap();
+        let list = here.create_collection("Set").unwrap().id;
+        here.append_playlist_entries(&list, &songs).unwrap();
+        let members = here.list_tracks("collection", Some(&list)).unwrap();
+        let input = crate::portable_playlist::PlaylistInput::from_tracks("Set", &members);
+        let file = crate::portable_playlist::serialize(&input, &Default::default()).unwrap();
+        let input = crate::portable_playlist::parse(&file).unwrap();
+        let list = there.create_collection("Set").unwrap().id;
+        for _ in 0..2 {
+            let received = resolve_portable_import_tracks(&there, &input).unwrap().0;
+            there.replace_playlist_entries(&list, &received).unwrap();
+            let received = there.list_tracks("collection", Some(&list)).unwrap();
+            let told = |tracks: &[Track]| {
+                let tell =
+                    |track: &Track| (track.id.clone(), track.isrc.clone(), track.duration_seconds);
+                tracks.iter().map(tell).collect::<Vec<_>>()
+            };
+            if second_code != "USABC2400001" {
+                assert_eq!(told(&received), told(&members));
+            }
+            let lengths = received.iter().map(|track| track.duration_seconds);
+            assert_eq!(lengths.collect::<Vec<_>>(), [Some(180.0), Some(245.0)]);
+            assert_ne!(received[0].id, received[1].id);
+        }
+    }
+
+    #[test]
+    fn a_translated_song_is_the_one_in_the_library_only_by_its_recording_code() {
+        let code = Some("KRB819900149");
+        let local = |title: &str, artist: &str, isrc: Option<&str>, seconds: f64| Track {
+            title: title.into(),
+            artist: artist.into(),
+            isrc: isrc.map(str::to_owned),
+            duration_seconds: Some(seconds),
+            ..Track::default()
+        };
+        let request = local("Red Dragonfly", "Cho Yong Pil", code, 327.0);
+        let portable = crate::portable_playlist::PortableTrack::from_track(&request);
+        let same = |song: Track| portable_identity_matches(&portable, &song);
+        assert!(same(local("고추잠자리", "Cho Yong Pil", code, 327.0)));
+        assert!(same(local("Red Dragonfly", "조용필", code, 328.0)));
+        // With no name in common the code alone does not do.
+        assert!(!same(local("고추잠자리", "조용필", code, 327.0)));
+        let with = |mut song: Track, album: &str, recording: &str| {
+            song.album = Some(album.into());
+            song.source_url = format!("https://musicbrainz.org/recording/{recording}");
+            song
+        };
+        let (one, two) = (
+            "0000004d-0183-49b0-beff-4f1c8b6b0b4a",
+            "0000004e-0183-49b0-beff-4f1c8b6b0b4a",
+        );
+        let request = with(request.clone(), "30th Anniversary", one);
+        let portable = crate::portable_playlist::PortableTrack::from_track(&request);
+        assert_eq!(recording_keys(&portable).len(), 2);
+        let same_as = |song: Track| portable_identity_matches(&portable, &song);
+        let both = || local("고추잠자리", "조용필", code, 327.0);
+        assert!(same_as(with(both(), "Another Album", one)));
+        assert!(!same_as(with(both(), "30th Anniversary", two)));
+        assert!(!same_as(with(
+            local("고추잠자리", "Cho Yong Pil", code, 327.0),
+            "30th Anniversary",
+            two
+        )));
+        // The name of the album says nothing, but a performer both name does.
+        let mut no_page = with(both(), "30th Anniversary", one);
+        no_page.source_url.clear();
+        assert!(!same_as(no_page.clone()));
+        no_page.provenance = serde_json::json!({"artistCredits":[{"name":"조용필"},
+            {"name":"Cho Yong Pil"}]});
+        assert!(same_as(no_page));
+        for other in [
+            local("고추잠자리", "Cho Yong Pil", None, 327.0),
+            local("고추잠자리", "Cho Yong Pil", Some("KRB819900150"), 327.0),
+            local("고추잠자리", "Cho Yong Pil", code, 331.0),
+            local("Blue Dragonfly", "Cho Yong Pil", code, 327.0),
+            local("Red Dragonfly", "Someone Else", code, 327.0),
+            Track {
+                version: Some("Live".into()),
+                ..local("고추잠자리", "Cho Yong Pil", code, 327.0)
+            },
+            Track {
+                duration_seconds: None,
+                ..local("고추잠자리", "Cho Yong Pil", code, 327.0)
+            },
+        ] {
+            let told = format!("{} {} {:?}", other.title, other.artist, other.isrc);
+            assert!(!same(other), "{told}");
+        }
     }
 
     /// A song that is there is not another one of its name with a clearly different length.

@@ -802,7 +802,11 @@ async fn run(ctx: &ServiceCtx, name: &str, a: Value) -> Result<Value, CommandErr
         "preview_import_tracks" => {
             let text = str_arg(&a, "text", 4_000_000)?;
             let kind = str_arg(&a, "kind", 32)?;
-            let tracks = blocking(move || burrata_core::imports::parse(&text, &kind)).await?;
+            let store = ctx.store.clone();
+            let tracks = blocking(move || {
+                store.name_imported_songs(burrata_core::imports::parse(&text, &kind)?)
+            })
+            .await?;
             let mut value = serde_json::to_value(tracks).map_err(failed)?;
             crate::tracks::strip_file_fields_for(ctx.caller, &mut value);
             Ok(value)

@@ -851,6 +851,8 @@ pub fn native_title_match(
         .iter()
         .filter(|r| normalized(&r.track_name) == normalized(&best.track_name))
         .filter(|r| normalized(&r.artist_name) == normalized(&best.artist_name))
+        // Lyrics timed for a longer or shorter version do not fit this one.
+        .filter(|r| !r.instrumental && (r.duration - request.duration_seconds).abs() <= 2.0)
         .filter(|r| {
             r.synced_lyrics
                 .as_deref()
@@ -2812,6 +2814,35 @@ mod tests {
         let result = classify_record(&variant, record);
         assert_eq!(result.status, "synced");
         assert_eq!(result.matched.unwrap().duration_seconds, 327.0);
+    }
+
+    #[test]
+    fn timed_lyrics_of_another_length_do_not_replace_plain_ones() {
+        let names = vec!["조용필".to_owned()];
+        let mut plain = native_fixture()
+            .into_iter()
+            .find(|row| row.track_name == "고추잠자리" && row.duration == 327.0)
+            .unwrap();
+        plain.artist_name = "조용필".into();
+        plain.synced_lyrics = None;
+        plain.plain_lyrics = Some("가사".into());
+        let timed = |duration: f64| ApiRecord {
+            duration,
+            synced_lyrics: Some("[00:01.00] 시간".into()),
+            ..plain.clone()
+        };
+        let choose = |other: ApiRecord| {
+            let rows = [plain.clone(), other];
+            native_title_match(&dragonfly(327.0), &names, &rows)
+                .unwrap()
+                .1
+        };
+        for seconds in [380.0, 300.0, f64::NAN] {
+            let chosen = choose(timed(seconds));
+            assert_eq!(chosen.duration, 327.0);
+            assert!(chosen.synced_lyrics.is_none());
+        }
+        assert!(choose(timed(328.0)).synced_lyrics.is_some());
     }
 
     #[test]

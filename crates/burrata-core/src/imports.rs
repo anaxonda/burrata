@@ -1,7 +1,7 @@
 //! User imports preserve uncertainty: text names do not prove catalog identity.
 use crate::models::Track;
 use sha2::{Digest, Sha256};
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 pub fn parse(text: &str, kind: &str) -> Result<Vec<Track>, String> {
     if text.len() > 2 * 1024 * 1024 {
@@ -68,6 +68,174 @@ fn m3u_tracks(text: &str) -> Result<Vec<Track>, String> {
     }
     Ok(tracks)
 }
+fn names_hash(names: [String; 3]) -> String {
+    format!("{:x}", Sha256::digest(names.join("\n").as_bytes()))
+}
+
+fn known_duration(track: &Track) -> Option<f64> {
+    track
+        .duration_seconds
+        .filter(|value| value.is_finite() && *value > 0.0)
+}
+
+fn recording_code(track: &Track) -> Option<String> {
+    crate::recording_identity::normalize_isrc(track.isrc.as_deref()?)
+}
+
+/// What tells recordings of one name apart.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct RecordingEvidence {
+    pub code: Option<String>,
+    pub seconds: Option<f64>,
+}
+
+impl RecordingEvidence {
+    pub fn of(track: &Track) -> Self {
+        Self {
+            code: recording_code(track),
+            seconds: known_duration(track),
+        }
+    }
+
+    /// Not the same recording: another code, or a clearly different length. One code is
+    /// sometimes used for two recordings.
+    pub fn contradicts(&self, other: &Self) -> bool {
+        if let (Some(left), Some(right)) = (&self.code, &other.code) {
+            if left != right {
+                return true;
+            }
+        }
+        self.seconds
+            .zip(other.seconds)
+            .is_some_and(|(left, right)| (left - right).abs() > 5.0_f64.max(left.max(right) * 0.02))
+    }
+
+    /// The same recording by its code, and nothing against it.
+    pub fn is_same(&self, other: &Self) -> bool {
+        self.code.is_some()
+            && self.code == other.code
+            && self
+                .seconds
+                .zip(other.seconds)
+                .is_some_and(|(left, right)| (left - right).abs() <= 2.0)
+    }
+
+    /// Take over what the same song says elsewhere, so that a third one is compared with both.
+    pub fn fill(&mut self, other: &Self) {
+        if self.code.is_none() {
+            self.code.clone_from(&other.code);
+        }
+        self.seconds = self.seconds.or(other.seconds);
+    }
+
+    /// A code says more than a length, and a length more than nothing.
+    pub fn strength(&self) -> u8 {
+        2 * u8::from(self.code.is_some()) + u8::from(self.seconds.is_some())
+    }
+}
+
+/// The rows of one file without those that only repeat another one. Rows of one name are compared
+/// from the one that says most to the one that says least, so that a row with names alone never
+/// stands for two recordings. A recording keeps the place of its first row.
+fn without_repeats(mut rows: Vec<Track>) -> Vec<Track> {
+    let mut groups = HashMap::<String, Vec<usize>>::new();
+    for (index, row) in rows.iter().enumerate() {
+        groups.entry(row.id.clone()).or_default().push(index);
+    }
+    // The place in the list, the row that says most, and what all rows of the recording say.
+    let mut kept = Vec::<(usize, usize, RecordingEvidence)>::new();
+    for mut group in groups.into_values() {
+        if rows[group[0]].provider != "import" {
+            kept.push((group[0], group[0], RecordingEvidence::default()));
+            continue;
+        }
+        let from = kept.len();
+        group.sort_by_key(|index| {
+            std::cmp::Reverse(RecordingEvidence::of(&rows[*index]).strength())
+        });
+        for index in group {
+            let evidence = RecordingEvidence::of(&rows[index]);
+            let fitting = (from..kept.len())
+                .filter(|known| !kept[*known].2.contradicts(&evidence))
+                .collect::<Vec<_>>();
+            match fitting[..] {
+                [] => kept.push((index, index, evidence)),
+                [known] => {
+                    kept[known].0 = kept[known].0.min(index);
+                    kept[known].2.fill(&evidence);
+                }
+                // It could be any of them and adds nothing.
+                _ => {}
+            }
+        }
+    }
+    kept.sort_by_key(|(place, ..)| *place);
+    kept.into_iter()
+        .map(|(_, row, evidence)| {
+            let mut track = std::mem::take(&mut rows[row]);
+            if track.isrc.is_none() {
+                track.isrc = evidence.code;
+            }
+            if track.duration_seconds.is_none() {
+                track.duration_seconds = evidence.seconds;
+            }
+            track
+        })
+        .collect()
+}
+
+/// The provider id of an imported song that needs one of its own, because another recording has
+/// the id made of the names. Playlist files make the same one. `attempt` counts further ones.
+pub fn own_import_id(track: &Track, names_id: &str, attempt: usize) -> String {
+    let mut says = match recording_code(track) {
+        Some(code) => format!("isrc:{code}"),
+        None => {
+            let seconds =
+                known_duration(track).map_or(String::new(), |value| format!("{value:.0}"));
+            format!("\nduration:{seconds}")
+        }
+    };
+    if attempt > 0 {
+        says.push_str(&format!("\n{attempt}"));
+    }
+    format!(
+        "{:x}",
+        Sha256::digest(format!("import:{names_id}\n{says}").as_bytes())
+    )
+}
+
+/// Whether a song still has the names of another one, as the id of an import is made of them.
+pub fn same_names(left: &Track, right: &Track) -> bool {
+    let names = |track: &Track| {
+        let version = track.version.as_deref().unwrap_or_default();
+        [track.artist.as_str(), track.title.as_str(), version]
+            .map(|name| name.trim().to_lowercase())
+    };
+    names(left) == names(right)
+}
+
+/// One key for names that differ in width or composition only ("ＡＢＣ", "é" as two characters).
+/// Other compatibility characters stay what they are: "②" is not "2". Only a place to look:
+/// equal names prove nothing.
+pub fn names_key(track: &Track) -> String {
+    let nfkc = icu_normalizer::ComposingNormalizerBorrowed::new_nfkc();
+    let nfc = icu_normalizer::ComposingNormalizerBorrowed::new_nfc();
+    let one_width = |name: &str| {
+        let mut text = String::with_capacity(name.len());
+        for c in name.chars() {
+            match c {
+                '\u{3000}' | '\u{ff01}'..='\u{ff5e}' | '\u{ff61}'..='\u{ff9f}' => {
+                    text.push_str(&nfkc.normalize(c.encode_utf8(&mut [0; 4])));
+                }
+                _ => text.push(c),
+            }
+        }
+        nfc.normalize(&text).to_lowercase()
+    };
+    let version = track.version.as_deref().unwrap_or_default().trim();
+    names_hash([track.artist.as_str(), track.title.as_str(), version].map(one_width))
+}
+
 fn make_track(artist: &str, title: &str, version: Option<String>) -> Result<Track, String> {
     make_track_with_missing_artist(artist, title, version, false)
 }
@@ -201,8 +369,7 @@ fn csv_tracks(text: &str) -> Result<Vec<Track>, String> {
     let key = column(&["key"]);
     let duration = column(&["duration", "duration_seconds"]);
     let url = column(&["url", "source_url", "sourceurl"]);
-    let mut result = Vec::new();
-    let mut ids = HashSet::new();
+    let mut result = Vec::<Track>::new();
     for (n, row) in reader.records().enumerate() {
         let row = row.map_err(|e| format!("CSV row {}: {e}", n + 2))?;
         let value = |idx: Option<usize>| {
@@ -313,12 +480,13 @@ fn csv_tracks(text: &str) -> Result<Vec<Track>, String> {
                 t.source_url = v;
             }
         }
-        if ids.insert(t.id.clone()) {
-            result.push(t)
-        }
-        if result.len() > 10000 {
-            return Err("Import is limited to 10,000 tracks".into());
-        }
+        result.push(t);
+    }
+    // Different recordings of one name still share its id here. They are given their own ones
+    // where they are compared with the library.
+    let result = without_repeats(result);
+    if result.len() > 10000 {
+        return Err("Import is limited to 10,000 tracks".into());
     }
     if result.is_empty() {
         return Err("CSV contains no tracks".into());
@@ -365,6 +533,81 @@ fn spotify_track_id(reference: &str) -> Result<Option<String>, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn csv_rows_of_one_name_are_dropped_only_as_the_same_recording() {
+        let read = |rows: &str| {
+            parse(&format!("artist,title,isrc,duration\n{rows}"), "csv")
+                .unwrap()
+                .into_iter()
+                .map(|track| (track.title, track.isrc.unwrap_or_default()))
+                .collect::<Vec<_>>()
+        };
+        let pair = |title: &str, isrc: &str| (title.to_owned(), isrc.to_owned());
+        let (one, two) = ("USABC2400001", "USABC2400002");
+        assert_eq!(
+            read(&format!("Example,2,{one},180\nExample,②,{two},245\n")),
+            [pair("2", one), pair("②", two)]
+        );
+        assert_eq!(
+            read(&format!("Example,②,{two},245\nExample,2,{one},180\n")),
+            [pair("②", two), pair("2", one)]
+        );
+        assert_eq!(
+            read(&format!("Example,2,{one},180\nExample,2,{two},180\n")),
+            [pair("2", one), pair("2", two)]
+        );
+        assert_eq!(read("Example,2,,180\nExample,2,,245\n").len(), 2);
+        // The same row twice, and one that says less.
+        assert_eq!(
+            read(&format!(
+                "Example,2,{one},180\nexample,2,{one},181\nExample,2,,\n"
+            )),
+            [pair("2", one)]
+        );
+        // Names alone stand for neither of two recordings, wherever they are.
+        let rows = [
+            "Example,2,,\n".to_owned(),
+            format!("Example,2,{one},180\n"),
+            format!("Example,2,{two},245\n"),
+        ];
+        for order in [
+            [0, 1, 2],
+            [0, 2, 1],
+            [1, 0, 2],
+            [1, 2, 0],
+            [2, 0, 1],
+            [2, 1, 0],
+        ] {
+            let mut found = read(&order.map(|row| rows[row].clone()).concat());
+            found.sort();
+            assert_eq!(found, [pair("2", one), pair("2", two)], "{order:?}");
+        }
+        // With one recording they are the same row, which says what both say.
+        assert_eq!(read(&(rows[0].clone() + &rows[1])), [pair("2", one)]);
+        // One code on two clearly different lengths.
+        let reused = format!("Example,2,{one},180\nExample,2,{one},245\n");
+        assert_eq!(read(&reused).len(), 2);
+        // A length joins a code only once.
+        let lengths = format!("Example,2,{one},\nExample,2,,180\nExample,2,,300\n");
+        assert_eq!(read(&lengths), [pair("2", one), pair("2", "")]);
+        // Width and composition are spelling, other compatibility characters are not.
+        let key = |line: &str| names_key(&parse(line, "tracklist").unwrap()[0]);
+        for (left, right) in [
+            ("ＡＢＣ - Ｓｏｎｇ　２", "abc - Song 2"),
+            ("ABC - ｶﾞｰﾙ", "ABC - ガール"),
+            ("ABC - Cafe\u{301}", "ABC - Café"),
+        ] {
+            assert_eq!(key(left), key(right), "{left}");
+        }
+        for (left, right) in [("ABC - 2", "ABC - ②"), ("ABC - x2", "ABC - x²")] {
+            assert_ne!(key(left), key(right), "{left}");
+        }
+        // The id made of the names is the one every version so far has written.
+        let track = parse("ＡＢＣ - Ｓｏｎｇ", "tracklist").unwrap().remove(0);
+        let id = format!("{:x}", Sha256::digest("ａｂｃ\nｓｏｎｇ\n".as_bytes()));
+        assert_eq!(track.provider_id, id);
+    }
     #[test]
     fn csv_splits_a_balanced_nested_main_version_without_inventing_duration() {
         let rows = parse(

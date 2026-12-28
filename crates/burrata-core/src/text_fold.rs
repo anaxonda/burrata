@@ -16,6 +16,8 @@ fn special(c: char) -> Option<&'static str> {
         'þ' | 'Þ' => "th",
         'ħ' | 'Ħ' => "h",
         'ı' => "i",
+        // The same letter at the end of a word.
+        'ς' => "σ",
         _ => return None,
     })
 }
@@ -28,6 +30,22 @@ fn is_combining_mark(c: char) -> bool {
 /// and CJK keep their identity (only lowercased) so that "й"≠"и" and "が"≠"か".
 fn decomposable(c: char) -> bool {
     matches!(c as u32, 0x00C0..=0x024F | 0x0370..=0x03FF | 0x1E00..=0x1FFF | 0xFB00..=0xFB06 | 0xFF01..=0xFF5E)
+}
+
+/// Whether one text is written in Latin letters only and the other one without any: then one can be
+/// the translation of the other, which different texts of one script never are.
+pub fn in_different_scripts(left: &str, right: &str) -> bool {
+    let latin = |text: &str| {
+        let mut letters = text
+            .chars()
+            .filter(|c| c.is_alphabetic())
+            .map(|c| matches!(c as u32, 0x0041..=0x024F | 0x1E00..=0x1EFF | 0xFF21..=0xFF5A));
+        let first = letters.next()?;
+        letters.all(|latin| latin == first).then_some(first)
+    };
+    latin(left)
+        .zip(latin(right))
+        .is_some_and(|(left, right)| left != right)
 }
 
 /// Lowercase, strip diacritics and expand special Latin letters ("Rosalía" -> "rosalia").
@@ -80,6 +98,34 @@ mod tests {
             ("Ελλάδα", "ελλαδα"),
         ] {
             assert_eq!(search_fold(input), expected, "{input}");
+        }
+    }
+
+    #[test]
+    fn agrees_with_the_frontend_on_the_shared_examples() {
+        let examples: serde_json::Value =
+            serde_json::from_str(include_str!("../fixtures/search-fold.json")).unwrap();
+        for (list, same) in [("same", true), ("different", false)] {
+            for pair in examples[list].as_array().unwrap() {
+                let [left, right] = [0, 1].map(|at| search_fold(pair[at].as_str().unwrap()));
+                assert_eq!(left == right, same, "{pair}: {left} {right}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_translation_is_written_in_another_script() {
+        use super::in_different_scripts;
+        assert!(in_different_scripts("Red Dragonfly", "고추잠자리"));
+        assert!(in_different_scripts("周杰倫", "Jay Chou"));
+        for (left, right) in [
+            ("Red Dragonfly", "Blue Dragonfly"),
+            ("고추잠자리", "나는 너 좋아"),
+            ("Red Dragonfly", "고추잠자리 (Live)"),
+            ("Red Dragonfly", "1999"),
+            ("", "고추잠자리"),
+        ] {
+            assert!(!in_different_scripts(left, right), "{left} {right}");
         }
     }
 
