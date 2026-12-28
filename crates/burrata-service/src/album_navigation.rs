@@ -574,6 +574,49 @@ fn bracketed_edition(album: &str) -> Option<String> {
         .then(|| key(&format!("{base} {edition}")))
 }
 
+/// The recording a version label names: "(Radio Edit - feat. Someone)" is a "radio edit". `None`
+/// for guests alone, for a label of the release, such as a remaster, and for any other words.
+fn stated_version(label: &str) -> Option<String> {
+    use burrata_core::recording_identity::{
+        canonical_version_key, is_release_version, parse_title, version_categories,
+    };
+    let guests = |label: &str| {
+        parse_title(&format!("Song ({label})"))
+            .featured_credit
+            .is_some()
+    };
+    let label = label.trim();
+    let label = label
+        .strip_prefix('(')
+        .and_then(|label| label.strip_suffix(')'))
+        .unwrap_or(label);
+    let label = match label.split_once(" - ") {
+        Some((version, rest)) if guests(rest) => version,
+        _ => label,
+    };
+    let is_version = parse_title(&format!("Song ({label})")).version.is_some()
+        || version_categories(label).known();
+    if !is_version || guests(label) || is_release_version(label) {
+        return None;
+    }
+    Some(key(&canonical_version_key(label)))
+        .filter(|version| !version.is_empty() && version != "album version")
+}
+
+/// The versions MusicBrainz states for a recording, in its title or in the note beside it.
+fn recording_versions(recording: &serde_json::Value) -> Vec<String> {
+    let title = recording["title"].as_str().unwrap_or_default();
+    let title = burrata_core::recording_identity::parse_title(title);
+    [
+        title.version.as_deref(),
+        recording["disambiguation"].as_str(),
+    ]
+    .into_iter()
+    .flatten()
+    .filter_map(stated_version)
+    .collect()
+}
+
 /// Editions of one album with the whole requested name that contain the recording with this
 /// code. MusicBrainz often keeps the edition as a note beside the title.
 fn named_editions(
@@ -590,6 +633,18 @@ fn named_editions(
     if response["count"].as_u64() != Some(recordings.len() as u64) {
         return None;
     }
+    // The version the track names, in its title or beside it.
+    let mut wanted = burrata_core::matching::split_balanced_trailing_parenthetical(&track.title)
+        .map(|(_, label)| label)
+        .into_iter()
+        .chain(track.version.as_deref())
+        .filter_map(stated_version)
+        .collect::<Vec<_>>();
+    wanted.dedup();
+    if wanted.len() > 1 {
+        return None;
+    }
+    let wanted = wanted.pop();
     let by_artist = |row: &serde_json::Value| {
         row["artist-credit"][0]["name"]
             .as_str()
@@ -618,7 +673,13 @@ fn named_editions(
         ) else {
             continue;
         };
-        if !same_recording {
+        // A recording code is sometimes used for another version too.
+        let versions = recording_versions(recording);
+        if !same_recording
+            || versions
+                .iter()
+                .any(|version| Some(version) != wanted.as_ref())
+        {
             continue;
         }
         let artist = ArtistRef {
@@ -635,7 +696,13 @@ fn named_editions(
             else {
                 continue;
             };
-            if !named || release["status"] != "Official" || !by_artist(release) {
+            // A version that the recording does not state must be the one its release is named after.
+            let version_known = !versions.is_empty()
+                || wanted.as_ref().is_none_or(|version| {
+                    format!(" {} ", key(&format!("{name} {note}")))
+                        .contains(&format!(" {version} "))
+                });
+            if !named || !version_known || release["status"] != "Official" || !by_artist(release) {
                 continue;
             }
             if let Some(parsed) =
@@ -1773,6 +1840,47 @@ mod tests {
         ] {
             let found = run(anniversary.clone(), search, vec![tenth.clone()]).await;
             assert_eq!(found, None);
+        }
+        // The code of another version: live, remix and studio do not stand for each other.
+        let titled = |title: &str, note: &str| {
+            let mut search = answer(code, 369000, vec![tenth.clone()]);
+            search["recordings"][0]["title"] = json!(title);
+            search["recordings"][0]["disambiguation"] = json!(note);
+            search
+        };
+        let versioned = |label: &str| Track {
+            title: format!("Get Lucky ({label})"),
+            version: Some(label.into()),
+            ..anniversary.clone()
+        };
+        let studio = anniversary.clone();
+        for (track, title, note, same) in [
+            (studio.clone(), "Get Lucky", "explicit", true),
+            (studio.clone(), "Get Lucky", "album version", true),
+            (studio.clone(), "Get Lucky (live)", "", false),
+            (
+                studio.clone(),
+                "Get Lucky",
+                "live, 2014-01-26: Los Angeles",
+                false,
+            ),
+            (studio, "Get Lucky (Daft Punk remix)", "", false),
+            (versioned("Live"), "Get Lucky (live)", "", true),
+            (versioned("Live"), "Get Lucky", "", false),
+            (versioned("Live"), "Get Lucky (Daft Punk remix)", "", false),
+            (
+                versioned("Daft Punk Remix"),
+                "Get Lucky (Daft Punk remix)",
+                "",
+                true,
+            ),
+            (versioned("Daft Punk Remix"), "Get Lucky (live)", "", false),
+            (versioned("Daft Punk Remix"), "Get Lucky", "", false),
+            (versioned("2023 Remaster"), "Get Lucky", "", true),
+        ] {
+            let told = format!("{} / {title} / {note}", track.title);
+            let found = run(track, titled(title, note), vec![tenth.clone()]).await;
+            assert_eq!(found, same.then(|| mbid(2)), "{told}");
         }
         // An edition by someone else, and a bootleg.
         twin["artist-credit"][0]["name"] = json!("Tribute Band");
