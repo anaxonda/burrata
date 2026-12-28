@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
-import { GuestStore, HISTORY_LIMIT, downloadToThisDevice } from "./guest-store";
+import { GuestStore, HISTORY_LIMIT, downloadToThisDevice, storedTrack } from "./guest-store";
+import type { Track } from "./types";
 
 const memory = () => {
   const map = new Map<string, string>();
@@ -11,6 +12,11 @@ const memory = () => {
   };
 };
 
+const song = (id: string, extra: Partial<Track> = {}): Track => ({
+  id, provider: "youtube", providerId: id, sourceUrl: `https://www.youtube.com/watch?v=${id}`,
+  artist: "Artist", title: `Song ${id}`, favorite: false, provenance: {}, ...extra,
+});
+
 describe("GuestStore", () => {
   it("keeps queue, history, likes and notes in browser storage only", () => {
     const storage = memory();
@@ -19,19 +25,19 @@ describe("GuestStore", () => {
     store.enqueue("a");
     store.enqueue("b");
     store.dequeue(0);
-    store.recordPlay("a");
-    store.setLiked("a", true);
-    store.setLiked("a", true);
+    store.recordPlay(song("a"));
+    store.setLiked(song("a"), true);
+    store.setLiked(song("a"), true);
     store.setNote("track:a", "great");
     const data = store.read();
     expect(data.queue.map((item) => item.trackId)).toEqual(["b"]);
     expect(data.history[0].trackId).toBe("a");
-    expect(data.likes).toEqual(["a"]);
+    expect(data.likes.map((like) => like.trackId)).toEqual(["a"]);
     expect(store.isLiked("a")).toBe(true);
     expect(data.notes[0]).toMatchObject({ targetKey: "track:a", body: "great" });
     expect([...storage.map.keys()]).toEqual(["burrata.guest.v1"]);
     store.setNote("track:a", " ");
-    store.setLiked("a", false);
+    store.setLiked(song("a"), false);
     expect(store.read().notes).toEqual([]);
     expect(JSON.parse(store.exportJson()).likes).toEqual([]);
   });
@@ -39,7 +45,7 @@ describe("GuestStore", () => {
   it("bounds history and survives corrupt storage", () => {
     const storage = memory();
     const store = new GuestStore(storage);
-    for (let i = 0; i < HISTORY_LIMIT + 5; i++) store.recordPlay(`t${i}`);
+    for (let i = 0; i < HISTORY_LIMIT + 5; i++) store.recordPlay(song(`t${i}`));
     expect(store.read().history).toHaveLength(HISTORY_LIMIT);
     storage.setItem("burrata.guest.v1", "{not json");
     expect(store.read().queue).toEqual([]);

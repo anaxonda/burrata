@@ -1,3 +1,6 @@
+import type { Track } from "./types";
+import { randomUuid } from "./uuid";
+
 /**
  * Personal data for guest browser sessions (step U1).
  *
@@ -13,6 +16,14 @@ export interface GuestQueueItem {
 export interface GuestHistoryItem {
   trackId: string;
   playedAt: number;
+  /** Absent in records written by 0.1.67 and older, which are not shown. */
+  sessionId?: string;
+  track?: Track;
+}
+export interface GuestLike {
+  trackId: string;
+  likedAt: number;
+  track: Track;
 }
 export interface GuestNote {
   /** Same target keys the server-side notes use (`track:<id>`, ...). */
@@ -24,11 +35,12 @@ export interface GuestData {
   version: 1;
   queue: GuestQueueItem[];
   history: GuestHistoryItem[];
-  likes: string[];
+  likes: GuestLike[];
   notes: GuestNote[];
 }
 
-const KEY = "burrata.guest.v1";
+export const GUEST_DATA_KEY = "burrata.guest.v1";
+const KEY = GUEST_DATA_KEY;
 export const HISTORY_LIMIT = 500;
 export const QUEUE_LIMIT = 1000;
 
@@ -48,7 +60,7 @@ export class GuestStore {
           version: 1,
           queue: Array.isArray(parsed.queue) ? parsed.queue : [],
           history: Array.isArray(parsed.history) ? parsed.history : [],
-          likes: Array.isArray(parsed.likes) ? parsed.likes : [],
+          likes: Array.isArray(parsed.likes) ? parsed.likes.filter((like: GuestLike | null) => like?.track?.id) : [],
           notes: Array.isArray(parsed.notes) ? parsed.notes : [],
         };
       }
@@ -81,21 +93,51 @@ export class GuestStore {
     return this.write(data);
   }
 
-  recordPlay(trackId: string): GuestData {
+  /** Never throws: full or blocked storage must not disturb playback. */
+  recordPlay(track: Track): void {
     const data = this.read();
-    data.history = [{ trackId, playedAt: this.now() }, ...data.history].slice(0, HISTORY_LIMIT);
-    return this.write(data);
+    const item = { trackId: track.id, playedAt: this.now(), sessionId: `guest-${randomUuid()}`, track: storedTrack(track) };
+    // Old id-only records cannot be shown, so they make room.
+    data.history = [item, ...data.history.filter((entry) => entry.track)].slice(0, HISTORY_LIMIT);
+    if (this.tryWrite(data)) return;
+    data.history = data.history.slice(0, Math.ceil(data.history.length / 2));
+    this.tryWrite(data);
   }
 
-  setLiked(trackId: string, liked: boolean): GuestData {
+  removePlay(sessionId: string): void {
     const data = this.read();
-    const rest = data.likes.filter((id) => id !== trackId);
-    data.likes = liked ? [...rest, trackId] : rest;
-    return this.write(data);
+    data.history = data.history.filter((entry) => entry.sessionId !== sessionId);
+    this.tryWrite(data);
+  }
+
+  clearHistory(): void {
+    const data = this.read();
+    data.history = [];
+    this.tryWrite(data);
+  }
+
+  /** Does not throw: a like that could not be kept is simply not there on the next read. */
+  setLiked(track: Track, liked: boolean): void {
+    const data = this.read();
+    const kept = data.likes.find((like) => like.trackId === track.id);
+    if (liked === Boolean(kept)) return;
+    data.likes = liked
+      ? [...data.likes, { trackId: track.id, likedAt: this.now(), track: storedTrack(track) }]
+      : data.likes.filter((like) => like.trackId !== track.id);
+    this.tryWrite(data);
   }
 
   isLiked(trackId: string): boolean {
-    return this.read().likes.includes(trackId);
+    return this.read().likes.some((like) => like.trackId === trackId);
+  }
+
+  private tryWrite(data: GuestData): boolean {
+    try {
+      this.write(data);
+      return true;
+    } catch {
+      return false;
+    }
   }
 
   setNote(targetKey: string, body: string): GuestData {
@@ -112,6 +154,39 @@ export class GuestStore {
   clear(): void {
     this.storage.removeItem(KEY);
   }
+}
+
+const TRACK_FIELDS = [
+  "id", "provider", "providerId", "sourceUrl", "artist", "title", "version", "album", "albumArtist", "recordingDate", "trackNumber",
+  "trackTotal", "discNumber", "discTotal", "remixers", "playbackRange", "label", "genre", "normalizedGenre", "durationSeconds", "bpm",
+  "key", "releaseDate", "dateAdded", "artworkUrl", "isrc", "catalogNumber", "provenance",
+] as const;
+const SECRET_NAME = /token|secret|passw|cookie|credential|signature|^sig$|^auth$|authorization|api_?key|session|path$|(preview|stream|download)url/i;
+const SIGNED_QUERY = /[?&](sig|signature|token|access_token|auth|api_?key|key|expires|exp|hmac|jwt|password|x-amz-[a-z-]+|x-goog-[a-z-]+)=/i;
+
+/** Signed links, media-server links with a login in them and file paths are not kept in the browser. */
+function kept(value: unknown, depth = 0): unknown {
+  if (typeof value === "string") {
+    const private_ = SIGNED_QUERY.test(value) || /\/v1\/stream\/|\/rest\/[^?]*\?|^(file:|\/|[a-z]:\\)|^[a-z]+:\/\/[^/?#]*@/i.test(value);
+    return private_ ? undefined : value.slice(0, 2000);
+  }
+  if (typeof value === "number" || typeof value === "boolean" || value === null) return value;
+  if (depth >= 4 || typeof value !== "object") return undefined;
+  if (Array.isArray(value)) return value.slice(0, 20).map((item) => kept(item, depth + 1)).filter((item) => item !== undefined);
+  return Object.fromEntries(Object.entries(value).flatMap(([name, item]) => {
+    const clean = SECRET_NAME.test(name) ? undefined : kept(item, depth + 1);
+    return clean === undefined ? [] : [[name, clean]];
+  }));
+}
+
+/** What is kept of a song to show and replay it; the server checks the permission again on every play. */
+export function storedTrack(track: Track): Track {
+  const source = track as unknown as Record<string, unknown>;
+  const clean = Object.fromEntries(TRACK_FIELDS.flatMap((name) => {
+    const value = kept(source[name]);
+    return value === undefined ? [] : [[name, value]];
+  }));
+  return { sourceUrl: "", ...clean, favorite: false, provenance: clean.provenance ?? {} } as unknown as Track;
 }
 
 /** A finished download iOS wants a fresh tap for: a sheet to show. False: it failed again, the file is still there. */

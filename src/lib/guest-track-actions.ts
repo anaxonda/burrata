@@ -24,8 +24,9 @@ export function limitToGuest(handlers: ActionHandlers, allowed: Allowed): Action
     searchYouTube: allowed.youtube !== "off",
     download: allowed.downloadOnServer,
     deviceDownload: allowed.saveToDevice,
-    // Host-only: the host's liked songs, notes, files and external opener.
-    like: false,
+    // The guest's own like, kept in this browser.
+    like: listens,
+    // Host-only: notes, files and external opener.
     note: false,
     bookmarks: false,
     share: false,

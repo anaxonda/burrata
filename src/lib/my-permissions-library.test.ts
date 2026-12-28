@@ -6,7 +6,7 @@ it("lets a guest who was only given a media server play and queue on their own d
   const me = { kind: "guest", permissions: { library: { mode: "none" }, libraryAccess: { jellyfin: true }, searchOnline: false, playback: "none",
     editPlaylists: { mode: "none" } } } as unknown as MyPermissions;
   const run = () => {};
-  expect(Object.keys(limitToGuest({ play: run, next: run, queue: run, like: run }, allowedFrom(me)))).toEqual(["play", "next", "queue"]);
+  expect(Object.keys(limitToGuest({ play: run, next: run, queue: run, like: run }, allowedFrom(me)))).toEqual(["play", "next", "queue", "like"]);
   me.permissions!.libraryAccess = {};
   expect(Object.keys(limitToGuest({ play: run, next: run, queue: run }, allowedFrom(me)))).toEqual([]);
 });
