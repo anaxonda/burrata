@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import { HttpTransport } from "./http-transport";
-import { GUEST_TOOL_LISTS, LIBRARY_READ_TOOLS, NAMED_TRACK_TOOLS, SHARED_LIBRARY_TOOLS, refusedLocally } from "./guest-gate";
+import { GUEST_TOOL_LISTS, LIBRARY_READ_TOOLS, NAMED_TRACK_TOOLS, NO_ARTIST_ALBUM, NO_ARTIST_LYRICS, SHARED_LIBRARY_TOOLS, refusedLocally } from "./guest-gate";
 import { cleanErrorText, isSilentRefusal, NOT_SHARED_ACTION, NOT_SHARED_BACKGROUND } from "./not-shared";
 import type { GuestSwitches } from "./my-permissions";
 
@@ -71,6 +71,21 @@ describe("guest library gate", () => {
     const http = new HttpTransport({ fetch: fetchMock, guest: true });
     const action = (await http.callTool("save_library_tracks", {}).catch(error => error)) as Error;
     expect(action.message).toBe(NOT_SHARED_ACTION);
+  });
+  it("does not ask for the album or lyrics of a song without an artist, and says why", async () => {
+    const fetchMock = vi.fn(async () => new Response(JSON.stringify({ structuredContent: { result: {} } })));
+    const http = new HttpTransport({ fetch: fetchMock as never, guest: true });
+    http.setGuestPermissions(jellyfinOnly);
+    const message = async (command: string, args: Record<string, unknown>) => ((await http.call(command, args).catch(error => error)) as Error).message;
+    expect(await message("resolve_track_album", { track: { id: "youtube:x", title: "T", artist: " " } })).toBe(NO_ARTIST_ALBUM);
+    for (const command of ["get_current_track_lyrics", "search_current_track_lyric_candidates"]) {
+      expect(await message(command, { visibleTrack: { trackName: "T", artistName: "", durationSeconds: 1 } })).toBe(NO_ARTIST_LYRICS);
+    }
+    expect(fetchMock).not.toHaveBeenCalled();
+    // The host says the same.
+    for (const text of [NO_ARTIST_ALBUM, NO_ARTIST_LYRICS]) expect(source("guest_access")).toContain(`"${text}"`);
+    await http.call("resolve_track_album", { track: { id: "youtube:x", title: "T", artist: "A" } });
+    expect(fetchMock).toHaveBeenCalledTimes(1);
   });
   it("strips class prefixes from any shown error", () => {
     expect(cleanErrorText("WebCallError: Nope")).toBe("Nope");

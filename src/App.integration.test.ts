@@ -11577,6 +11577,21 @@ describe("native playback frontend", () => {
     expect(document.querySelector(".shared-track-list")?.textContent).toContain(savedTrack.title);
   });
 
+  it("tells a guest that a song without an artist has no album lookup, and asks the host nothing", async () => {
+    const { webDevice } = await import("./lib/web-device.svelte");
+    webDevice.active = { player: {} as never, http: {} as never, guest: true };
+    webDevice.me = { kind: "guest", permissions: { library: { mode: "none" }, searchOnline: true, playback: "none", browserPlaylists: false, savePlaylistsOnServer: false, exportPlaylists: false, editPlaylists: { mode: "none" }, saveToDevice: false, downloadOnServer: false } };
+    try {
+      const track = { ...savedTrack, provider: "youtube", artist: "", albumArtist: "Someone", album: "Some Album" };
+      mountNative(makeNativeSnapshot({ status: "playing", trackId: track.id, track, queue: [track], currentIndex: 0, paused: false }));
+      await settle();
+      document.querySelector<HTMLButtonElement>('.player [title="Open album: Some Album"]')!.click();
+      await settle(); await settle();
+      expect(document.body.textContent).toContain("This song has no artist, so its album can't be looked up.");
+      expect(mocks.call.mock.calls.filter(([name]) => name === "resolve_track_album")).toEqual([]);
+    } finally { webDevice.active = null; webDevice.me = null; }
+  });
+
   it.each([true, false])("offers to connect Jellyfin after an empty filter to the owner only (guest: %s)", async guest => {
     const { webDevice } = await import("./lib/web-device.svelte");
     const original = mocks.call.getMockImplementation()!;

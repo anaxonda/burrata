@@ -364,7 +364,7 @@ describe("LyricsPanel", () => {
 
   it("says what is missing when a server refuses a song without an artist", async () => {
     const refused = vi.fn(async () => { throw new Error("The host has not shared this with guests"); });
-    for (const [artist, expected] of [["", "This track is missing one of them"], ["Synthetic Artist", "The host has not shared this with guests"]] as const) {
+    for (const [artist, expected] of [["", "This song has no artist, so its lyrics can't be looked up."], ["Synthetic Artist", "The host has not shared this with guests"]] as const) {
       destroy?.(); destroy = undefined; document.body.innerHTML = "";
       const { target } = render({ status: "notFound", provider: "lrclib" }, 0, { loadLyrics: refused }, { ...track, artist });
       await settle(); target.querySelector<HTMLButtonElement>(".lyrics-open")!.click(); await settle();

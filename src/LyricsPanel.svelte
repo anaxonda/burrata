@@ -3,6 +3,8 @@
   import MenuIcon from "./MenuIcon.svelte";
   import { topModal } from "./lib/modal-stack";
   import { dismissDetails, escapeLayerInside } from "./lib/dismiss";
+  import { NO_ARTIST_LYRICS } from "./lib/guest-gate";
+  import { cleanErrorText } from "./lib/not-shared";
   import { scrollByApp } from "./lib/scroll-away";
   import SortMenu from "./SortMenu.svelte";
   import { tick, untrack, onDestroy, onMount } from "svelte";
@@ -430,7 +432,7 @@
       if (scope !== expected || epoch !== requestEpoch) return;
       candidatePage = result;
       if (!result.candidates.length) candidateMessage = result.status === "providerUnavailable" ? "Lyric search is temporarily unavailable. Try again." : "No other lyric results found.";
-    } catch (error) { if (scope === expected) candidateMessage = String(error); }
+    } catch (error) { if (scope === expected) candidateMessage = cleanErrorText(String(error)); }
     finally { if (scope === expected) candidatesBusy = false; }
   }
   async function selectCandidate(id: string) {
@@ -657,7 +659,7 @@
     {:else if lyrics?.status === "instrumental"}<p class="lyrics-status" role="status">This recording is marked instrumental.</p>
     {:else if lyrics?.status === "notFound"}<p class="lyrics-status" role="status">No lyrics were found for this track.</p>
     {:else if lyrics?.status === "noCurrentTrack"}<p class="lyrics-status" role="status">{#if ["radio","radioparadise","internet-radio"].includes(track.provider)}Waiting for the current radio song to be identified.{:else}No current full-track metadata is available for lyrics. Start playback of a track with a title, artist, and duration; excerpts are not matched as full songs.{/if}</p>
-    {:else if lyrics?.status === "invalidRequest"}<p class="lyrics-status" role="status">Lyrics can only be looked up with a title, artist and length. This track is missing one of them.</p>
+    {:else if lyrics?.status === "invalidRequest"}<p class="lyrics-status" role="status">{track.artist?.trim() ? "Lyrics can only be looked up with a title, artist and length. This track is missing one of them." : NO_ARTIST_LYRICS}</p>
     {:else if lyrics?.status === "providerUnavailable"}<p class="lyrics-status" role="status">Lyrics are temporarily unavailable. <button type="button" onclick={retry}>Retry</button></p>
     {:else if lyrics?.status === "unavailable"}<p class="lyrics-status" role="status">Lyrics are currently unavailable.</p>
     {:else if lyrics?.status === "unsynced"}
