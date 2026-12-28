@@ -6,9 +6,11 @@ use serde_json::{json, Value};
 
 /// `library.` records are never evicted with the ordinary provider caches.
 const NAMESPACE: &str = "library.ai-match.v1";
-const GUEST_SONGS: &str = "ai.guest-songs.v1";
+/// Who queued a song and what was spent are no caches: cleaning up must not reset them.
+const GUEST_SONGS: &str = "library.ai-guest-songs.v1";
+const GUEST_SONG_DAYS: i64 = 30;
 const NOTHING: &str = "playback.ai-match-nothing.v1";
-const REQUESTS: &str = "ai.requests.v1";
+const REQUESTS: &str = "library.ai-requests.v1";
 const PERMANENT: &str = "9999-12-31T23:59:59Z";
 const MAX_REJECTED: usize = 20;
 
@@ -114,9 +116,17 @@ impl Store {
     /// These songs were put in the host's queue by a guest: playing them asks no AI service, which
     /// the host pays for.
     pub fn remember_guest_songs<'a>(&self, ids: impl IntoIterator<Item = &'a str>) -> Result<()> {
-        let expires = (chrono::Utc::now() + chrono::Duration::days(2)).to_rfc3339();
+        let now = chrono::Utc::now();
+        let expires = (now + chrono::Duration::days(GUEST_SONG_DAYS)).to_rfc3339();
         let mut conn = self.lock_connection()?;
         let transaction = conn.transaction().map_err(err)?;
+        // Nobody else removes the old ones.
+        transaction
+            .execute(
+                "DELETE FROM provider_cache WHERE namespace=?1 AND expires_at<?2",
+                params![GUEST_SONGS, now.to_rfc3339()],
+            )
+            .map_err(err)?;
         for id in ids {
             transaction
                 .execute(
@@ -135,11 +145,17 @@ impl Store {
 
     /// Count one automatic request of `task` against today's maximum; false when it is used up.
     pub fn spend_ai_request(&self, task: &str, maximum: u32) -> Result<bool> {
-        let day = format!("{task} {}", chrono::Utc::now().format("%Y-%m-%d"));
-        let expires = (chrono::Utc::now() + chrono::Duration::days(2)).to_rfc3339();
+        let now = chrono::Utc::now();
+        let day = format!("{task} {}", now.format("%Y-%m-%d"));
+        let expires = (now + chrono::Duration::days(2)).to_rfc3339();
         // One statement, so two songs at once cannot both take the last request.
-        let changed = self
-            .lock_connection()?
+        let conn = self.lock_connection()?;
+        conn.execute(
+            "DELETE FROM provider_cache WHERE namespace=?1 AND expires_at<?2",
+            params![REQUESTS, now.to_rfc3339()],
+        )
+        .map_err(err)?;
+        let changed = conn
             .execute(
                 "INSERT INTO provider_cache(namespace,key,payload,expires_at) SELECT ?1,?2,'1',?3 WHERE ?4>0
                  ON CONFLICT(namespace,key) DO UPDATE SET payload=CAST(CAST(payload AS INTEGER)+1 AS TEXT)
@@ -287,6 +303,27 @@ mod tests {
         assert!(store.spend_ai_request("a", 2).unwrap());
         assert!(!store.spend_ai_request("a", 2).unwrap());
         assert!(store.spend_ai_request("b", 2).unwrap());
+    }
+
+    #[test]
+    fn cleaning_up_and_restarting_reset_neither_the_limit_nor_a_guests_songs() {
+        let (directory, store) = store();
+        assert!(store.spend_ai_request("a", 1).unwrap());
+        store.remember_guest_songs(["spotify:1"]).unwrap();
+        store
+            .remember_ai_match_nothing("spotify:1", "x", 60)
+            .unwrap();
+        store.prune_provider_cache(1).unwrap();
+        // The prune did take what is only a cache.
+        assert!(!store.ai_match_found_nothing("spotify:1", "x").unwrap());
+        drop(store);
+        let store = Store::open(
+            &directory.path().join("ai.sqlite"),
+            std::sync::Arc::new(crate::hooks::NoopStoreHooks),
+        )
+        .unwrap();
+        assert!(!store.spend_ai_request("a", 1).unwrap());
+        assert!(store.is_guest_song("spotify:1").unwrap());
     }
 
     #[test]

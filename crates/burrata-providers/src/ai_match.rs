@@ -1126,7 +1126,7 @@ async fn open(
 
 /// Played, but proof of nothing: `playbackOnly` keeps it from being saved as the song's verified
 /// source and from giving the song a tempo or key.
-fn mark(candidate: &mut Candidate) {
+pub(super) fn mark(candidate: &mut Candidate) {
     crate::radio_song::mark_unverified(candidate);
     if let Some(metadata) = candidate.source_metadata.as_mut() {
         metadata["aiMatched"] = json!(true);

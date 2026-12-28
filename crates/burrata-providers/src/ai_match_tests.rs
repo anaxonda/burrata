@@ -839,6 +839,10 @@ fn an_ai_match_is_marked_and_never_verified() {
         .remember_ai_match(&track.id, &candidate.id, &json!({"id":candidate.id}))
         .unwrap();
     assert!(is_remembered(&store, &track, &candidate));
+    // Reading the upload again replaces its metadata; the marks come back.
+    candidate.source_metadata = Some(json!({"channel":"x"}));
+    mark(&mut candidate);
+    assert!(is_ai_match(&candidate) && crate::radio_song::is_playback_only(&candidate));
     let source = ResolvedSource {
         origin: ResolvedSourceOrigin::Existing,
         source: AudioSource {

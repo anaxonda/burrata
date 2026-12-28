@@ -14514,8 +14514,9 @@ async fn recover_inner(
         )
         .await;
     }
+    let ai_choice = ai_match::is_remembered(store, track, candidate);
     let pinned = !strict_recording_verification
-        || ai_match::is_remembered(store, track, candidate)
+        || ai_choice
         || source_resolution_is_pinned(track, false, &settings, true);
     // Recovery has a new request-scoped trace. Re-read contributor roles for
     // automatic Spotify requests alongside extraction; prior matching evidence
@@ -14597,6 +14598,10 @@ async fn recover_inner(
     );
     if proof.is_none() {
         return Err("The refreshed audio source identity does not match this recording".into());
+    }
+    if ai_choice {
+        // Reading the upload again replaced what was known about it, but proved nothing.
+        ai_match::mark(&mut candidate);
     }
     let audio = if direct_validated {
         audio
