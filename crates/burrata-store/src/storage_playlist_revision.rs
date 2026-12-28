@@ -401,7 +401,7 @@ mod tests {
 
     fn track(id: &str) -> Track {
         Track {
-            id: id.into(),
+            id: format!("fixture:{id}"),
             provider: "fixture".into(),
             provider_id: id.into(),
             title: id.into(),
@@ -424,7 +424,7 @@ mod tests {
             let store = Store::open_for_test(&dir.path().join("library.sqlite")).unwrap();
             let id = store.create_collection("Long").unwrap().id;
             let tracks = (0..length)
-                .map(|index| track(&format!("fixture:{index}")))
+                .map(|index| track(&index.to_string()))
                 .collect::<Vec<_>>();
             store.replace_playlist_entries(&id, &tracks).unwrap();
             for entry in &store.list_playlist_occurrences(&id).unwrap()[..3] {
@@ -452,7 +452,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let store = Store::open_for_test(&dir.path().join("library.sqlite")).unwrap();
         let id = store.create_collection("Mix").unwrap().id;
-        let [a, b] = ["fixture:a", "fixture:b"].map(track);
+        let [a, b] = ["a", "b"].map(track);
         store
             .replace_playlist_entries(&id, &[a.clone(), b.clone()])
             .unwrap();
