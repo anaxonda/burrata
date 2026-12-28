@@ -512,6 +512,178 @@ async fn resolve_recording_albums(
     select_verified_albums(choices, group_count == 1 && best < 2)
 }
 
+/// "… (10th Anniversary Edition)" and "… (Radio Edit - feat. Someone)" name an edition: its text
+/// without the brackets and guests. `None` when the album is not named like that.
+fn bracketed_edition(album: &str) -> Option<String> {
+    use burrata_core::{matching::split_balanced_trailing_parenthetical, recording_identity};
+    let guests = |label: &str| {
+        recording_identity::parse_title(&format!("Song ({label})"))
+            .featured_credit
+            .is_some()
+    };
+    let (base, label) = split_balanced_trailing_parenthetical(album)?;
+    let edition = match label.split_once(" - ") {
+        Some((edition, rest)) if guests(rest) => edition,
+        _ => label,
+    };
+    (!guests(edition) && !key(base).is_empty() && !key(edition).is_empty())
+        .then(|| key(&format!("{base} {edition}")))
+}
+
+/// Editions of one album with the whole requested name that contain the recording with this
+/// code. MusicBrainz often keeps the edition as a note beside the title.
+fn named_editions(
+    track: &Track,
+    edition: &str,
+    artist: &str,
+    title: &str,
+    isrc: &str,
+    response: &serde_json::Value,
+) -> Option<Vec<(String, String, ArtistReleaseRef, ArtistRef)>> {
+    use burrata_core::recording_identity::{normalize_isrc, parse_title};
+    use burrata_store::spotify_mb_crosswalk::valid_mbid;
+    let recordings = response["recordings"].as_array()?;
+    if response["count"].as_u64() != Some(recordings.len() as u64) {
+        return None;
+    }
+    let by_artist = |row: &serde_json::Value| {
+        row["artist-credit"][0]["name"]
+            .as_str()
+            .is_some_and(|name| key(name) == key(artist))
+    };
+    let mut found = Vec::new();
+    for recording in recordings {
+        let same_recording = by_artist(recording)
+            && recording["title"]
+                .as_str()
+                .is_some_and(|name| key(&parse_title(name).title) == key(title))
+            && recording["isrcs"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .any(|code| code.as_str().and_then(normalize_isrc).as_deref() == Some(isrc))
+            && recording["length"]
+                .as_f64()
+                .zip(track.duration_seconds)
+                .is_some_and(|(ms, wanted)| (ms / 1000.0 - wanted).abs() <= 2.0);
+        let (Some(recording_id), Some(artist_id)) = (
+            recording["id"].as_str().filter(|id| valid_mbid(id)),
+            recording["artist-credit"][0]["artist"]["id"]
+                .as_str()
+                .filter(|id| valid_mbid(id)),
+        ) else {
+            continue;
+        };
+        if !same_recording {
+            continue;
+        }
+        let artist = ArtistRef {
+            provider: "musicbrainz".into(),
+            id: artist_id.to_owned(),
+        };
+        for release in recording["releases"].as_array().into_iter().flatten() {
+            let name = release["title"].as_str().unwrap_or_default();
+            let note = release["disambiguation"].as_str().unwrap_or_default();
+            let named = key(name) == edition || key(&format!("{name} {note}")) == edition;
+            let Some(group) = release["release-group"]["id"]
+                .as_str()
+                .filter(|id| valid_mbid(id))
+            else {
+                continue;
+            };
+            if !named || release["status"] != "Official" || !by_artist(release) {
+                continue;
+            }
+            if let Some(parsed) =
+                burrata_providers::artists::parse_musicbrainz_release(release, &artist)
+                    .filter(|parsed| valid_mbid(&parsed.release.id))
+            {
+                found.push((
+                    group.to_owned(),
+                    recording_id.to_owned(),
+                    parsed,
+                    artist.clone(),
+                ));
+            }
+        }
+    }
+    found.sort_by_key(|(_, _, release, _)| {
+        (
+            release.release_date.clone().unwrap_or("9999".into()),
+            // Of the same day, the one with the track order of a CD or download.
+            release
+                .format
+                .as_deref()
+                .is_some_and(|format| format.contains("Vinyl")),
+            release.release.id.clone(),
+        )
+    });
+    found.dedup_by(|a, b| a.2.release == b.2.release && a.1 == b.1);
+    let one_album = found.iter().all(|(group, ..)| *group == found[0].0);
+    one_album.then_some(found)
+}
+
+/// The edition named by the track's album, found through the recording code. The plain title
+/// lookups compare the whole name and miss it, and its guests are written differently everywhere.
+async fn resolve_named_edition(
+    artists: &burrata_providers::artists::ArtistService,
+    credentials: &burrata_providers::artists::ArtistCredentials,
+    track: &Track,
+    album: &str,
+    artist: &str,
+) -> Option<AlbumResolution> {
+    use burrata_core::{
+        matching::split_balanced_trailing_parenthetical,
+        recording_identity::{normalize_isrc, RecordingIdentity},
+    };
+    let edition = bracketed_edition(album)?;
+    let isrc = normalize_isrc(track.isrc.as_deref()?)?;
+    if track.playback_range.is_some() || RecordingIdentity::from_track(track).identifier_conflict {
+        return None;
+    }
+    let title = split_balanced_trailing_parenthetical(&track.title)
+        .map_or(track.title.as_str(), |(base, _)| base)
+        .trim();
+    if [title, artist]
+        .iter()
+        .any(|text| key(text).is_empty() || text.chars().count() > 120)
+    {
+        return None;
+    }
+    let response = artists
+        .album_recording_search(title, &[artist.to_owned()], Some(&isrc))
+        .await
+        .ok()?;
+    let editions = named_editions(track, &edition, artist, title, &isrc, &response)?;
+    for (group, recording, release, artist) in editions.into_iter().take(3) {
+        let Ok(tracks) = artists
+            .get_release_tracks(&release, &artist, credentials)
+            .await
+        else {
+            continue;
+        };
+        let holds_recording = tracks
+            .iter()
+            .filter(|member| member.provenance["recordingId"] == recording)
+            .count()
+            == 1;
+        if !holds_recording || !verified_edition_tracks(&release, &group, &tracks) {
+            continue;
+        }
+        if let Some(release) = fetched_edition(release, &tracks) {
+            return Some(AlbumResolution::Resolved {
+                destination: AlbumChoice {
+                    release,
+                    artist,
+                    reason: "The recording code appears on the edition the track names".into(),
+                    evidence: AlbumMembershipEvidence::RecordingOccurrence,
+                },
+            });
+        }
+    }
+    None
+}
+
 fn complete_primary_discography(page: &ArtistReleasePage, artist: &ArtistRef) -> bool {
     let coverage = page
         .source_coverage
@@ -1392,6 +1564,140 @@ mod tests {
             .await
             .is_none());
     }
+    /// "Get Lucky" as Deezer lists it, against what MusicBrainz knows of the same recordings.
+    #[tokio::test]
+    async fn a_named_edition_is_found_by_the_recording_code() {
+        use serde_json::json;
+        let feat = "feat. Pharrell Williams and Nile Rodgers";
+        let song = |title: String, album: &str, isrc: &str, seconds: f64| Track {
+            id: "deezer:1".into(),
+            provider: "deezer".into(),
+            provider_id: "1".into(),
+            version: title.strip_prefix("Get Lucky ").map(str::to_owned),
+            title,
+            artist: "Daft Punk".into(),
+            album: Some(album.into()),
+            isrc: Some(isrc.into()),
+            duration_seconds: Some(seconds),
+            ..Track::default()
+        };
+        let edit = format!("Get Lucky (Radio Edit - {feat})");
+        let radio = song(edit.clone(), &edit, "USQX91300809", 248.0);
+        let anniversary = song(
+            format!("Get Lucky ({feat})"),
+            "Random Access Memories (10th Anniversary Edition)",
+            "USQX91300108",
+            369.0,
+        );
+        assert_eq!(
+            bracketed_edition(&edit).as_deref(),
+            Some("get lucky radio edit")
+        );
+        for plain in [
+            "Random Access Memories",
+            "Get Lucky (feat. Pharrell Williams)",
+        ] {
+            assert_eq!(bracketed_edition(plain), None);
+        }
+        let punk = "056e4f3e-d505-4dad-8ec1-d04f521cbb56";
+        let mbid = |n: u32| format!("{n:08x}-0183-49b0-beff-4f1c8b6b0b4a");
+        let credits = json!([{"name":"Daft Punk","joinphrase":" feat. ","artist":{"id":punk}},
+            {"name":"Pharrell Williams","artist":{"id":mbid(90)}}]);
+        let release = |n: u32, title: &str, note: &str, group: u32| {
+            json!({"id":mbid(n),"title":title,"disambiguation":note,"status":"Official",
+                "date":"2013","artist-credit":[{"name":"Daft Punk","artist":{"id":punk}}],
+                "release-group":{"id":mbid(group),"primary-type":"Album"}})
+        };
+        let memories = "Random Access Memories";
+        let tenth = release(2, memories, "10th anniversary edition", 50);
+        let single = release(5, "Get Lucky (radio edit)", "", 51);
+        let answer = |isrc: &str, ms: u32, releases: Vec<serde_json::Value>| {
+            json!({"count":1,"offset":0,"recordings":[{"id":mbid(70),"title":"Get Lucky",
+                "length":ms,"isrcs":[isrc],"artist-credit":credits,"releases":releases}]})
+        };
+        let plain = release(1, memories, "", 50);
+        let hits = release(6, "Hits (10th Anniversary Edition)", "", 52);
+        let run = |track: Track, search: serde_json::Value, held: Vec<serde_json::Value>| {
+            let credits = credits.clone();
+            let recording = mbid(70);
+            async move {
+                let temp = tempfile::tempdir().unwrap();
+                let path = temp.path().join("edition.sqlite");
+                let store =
+                    std::sync::Arc::new(burrata_engine::storage_open::open_store(&path).unwrap());
+                let isrc = track.isrc.clone().unwrap();
+                let query =
+                    format!("recording:\"Get Lucky\" AND artist:\"Daft Punk\" AND isrc:\"{isrc}\"");
+                let cache = "navigation.recording-search.musicbrainz.v1";
+                store
+                    .set_provider_cache(cache, &query, &search, 60)
+                    .unwrap();
+                for mut detail in held {
+                    let id = detail["id"].as_str().unwrap().to_owned();
+                    detail["media"] = json!([{"position":1,"track-count":1,"tracks":[{"position":1,
+                        "title":"Get Lucky","recording":{"id":recording,"artist-credit":credits}}]}]);
+                    store
+                        .set_provider_cache("artists.release-tracks.musicbrainz", &id, &detail, 60)
+                        .unwrap();
+                }
+                let artists =
+                    burrata_providers::artists::ArtistService::new(store.clone()).unwrap();
+                let album = track.album.clone().unwrap();
+                let found = resolve_named_edition(
+                    &artists,
+                    &Default::default(),
+                    &track,
+                    &album,
+                    "Daft Punk",
+                )
+                .await;
+                match found {
+                    Some(AlbumResolution::Resolved { destination }) => {
+                        Some(destination.release.release.id)
+                    }
+                    _ => None,
+                }
+            }
+        };
+        let code = "USQX91300108";
+        let editions = vec![plain.clone(), hits.clone(), tenth.clone()];
+        let search = answer(code, 369000, editions);
+        let found = run(anniversary.clone(), search, vec![tenth.clone()]).await;
+        assert_eq!(found, Some(mbid(2)));
+        let search = answer("USQX91300809", 248000, vec![single.clone()]);
+        assert_eq!(run(radio, search, vec![single]).await, Some(mbid(5)));
+        // Only other editions, another recording code, another length, or two different albums.
+        let mut twin = release(7, memories, "10th anniversary edition", 53);
+        for search in [
+            answer(code, 369000, vec![plain, hits]),
+            answer("USQX91300809", 369000, vec![tenth.clone()]),
+            answer(code, 248000, vec![tenth.clone()]),
+            answer(code, 369000, vec![tenth.clone(), twin.clone()]),
+        ] {
+            let found = run(anniversary.clone(), search, vec![tenth.clone()]).await;
+            assert_eq!(found, None);
+        }
+        // An edition by someone else, and a bootleg.
+        twin["artist-credit"][0]["name"] = json!("Tribute Band");
+        let mut bootleg = tenth.clone();
+        bootleg["status"] = json!("Bootleg");
+        for other in [twin, bootleg] {
+            let search = answer(code, 369000, vec![other.clone()]);
+            assert_eq!(run(anniversary.clone(), search, vec![other]).await, None);
+        }
+        // Without a recording code nothing is looked up.
+        let artists_store = tempfile::tempdir().unwrap();
+        let path = artists_store.path().join("none.sqlite");
+        let store = std::sync::Arc::new(burrata_engine::storage_open::open_store(&path).unwrap());
+        let artists = burrata_providers::artists::ArtistService::new(store).unwrap();
+        let mut unknown = anniversary;
+        unknown.isrc = None;
+        let album = unknown.album.clone().unwrap();
+        let credentials = Default::default();
+        let found = resolve_named_edition(&artists, &credentials, &unknown, &album, "Daft Punk");
+        assert!(found.await.is_none());
+    }
+
     #[test]
     fn invalid_identifiers_do_not_prove_membership() {
         let mut request = track();
@@ -2028,6 +2334,12 @@ async fn resolve_from_catalogs(
         if let Some(result) =
             resolve_single_credited_edition(&state.artists, &credentials, track, album, &artist)
                 .await
+        {
+            return cache_resolution(&state.store, membership_key, result);
+        }
+        let lead = artist_parts.first().unwrap_or(&artist);
+        if let Some(result) =
+            resolve_named_edition(&state.artists, &credentials, track, album, lead).await
         {
             return cache_resolution(&state.store, membership_key, result);
         }
