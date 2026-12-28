@@ -8,7 +8,11 @@ use serde_json::{json, Value};
 const NAMESPACE: &str = "library.ai-match.v1";
 /// Who queued a song and what was spent are no caches: cleaning up must not reset them.
 const GUEST_SONGS: &str = "library.ai-guest-songs.v1";
+/// At least this long, and for as long as the song stands in the saved queue.
 const GUEST_SONG_DAYS: i64 = 30;
+const STILL_QUEUED: &str =
+    "EXISTS(SELECT 1 FROM settings WHERE settings.key='nativePlaybackQueue.v1'
+    AND instr(settings.value,json_quote(provider_cache.key))>0)";
 const NOTHING: &str = "playback.ai-match-nothing.v1";
 const REQUESTS: &str = "library.ai-requests.v1";
 const PERMANENT: &str = "9999-12-31T23:59:59Z";
@@ -123,7 +127,9 @@ impl Store {
         // Nobody else removes the old ones.
         transaction
             .execute(
-                "DELETE FROM provider_cache WHERE namespace=?1 AND expires_at<?2",
+                &format!(
+                    "DELETE FROM provider_cache WHERE namespace=?1 AND expires_at<?2 AND NOT {STILL_QUEUED}"
+                ),
                 params![GUEST_SONGS, now.to_rfc3339()],
             )
             .map_err(err)?;
@@ -140,7 +146,54 @@ impl Store {
     }
 
     pub fn is_guest_song(&self, track_id: &str) -> Result<bool> {
-        Ok(self.get_provider_cache(GUEST_SONGS, track_id)?.is_some())
+        // Not `get_provider_cache`: that one drops a row whose time is over.
+        self.lock_read_connection()?
+            .query_row(
+                &format!(
+                    "SELECT EXISTS(SELECT 1 FROM provider_cache WHERE namespace=?1 AND key=?2
+                     AND (expires_at>?3 OR {STILL_QUEUED}))"
+                ),
+                params![GUEST_SONGS, track_id, chrono::Utc::now().to_rfc3339()],
+                |row| row.get(0),
+            )
+            .map_err(err)
+    }
+
+    /// A profile restored on this device goes on with what was spent today and with the songs
+    /// guests queued: a backup holds neither.
+    pub fn carry_ai_limits_into(&self, restored: &Store) -> Result<()> {
+        let rows = {
+            let conn = self.lock_read_connection()?;
+            let mut statement = conn
+                .prepare(
+                    "SELECT namespace,key,payload,expires_at FROM provider_cache WHERE namespace IN (?1,?2)",
+                )
+                .map_err(err)?;
+            let rows = statement
+                .query_map(params![REQUESTS, GUEST_SONGS], |row| {
+                    Ok((
+                        row.get::<_, String>(0)?,
+                        row.get::<_, String>(1)?,
+                        row.get::<_, String>(2)?,
+                        row.get::<_, String>(3)?,
+                    ))
+                })
+                .map_err(err)?
+                .collect::<std::result::Result<Vec<_>, _>>()
+                .map_err(err)?;
+            rows
+        };
+        let mut conn = restored.lock_connection()?;
+        let transaction = conn.transaction().map_err(err)?;
+        for (namespace, key, payload, expires) in rows {
+            transaction
+                .execute(
+                    "INSERT OR REPLACE INTO provider_cache(namespace,key,payload,expires_at) VALUES(?1,?2,?3,?4)",
+                    params![namespace, key, payload, expires],
+                )
+                .map_err(err)?;
+        }
+        transaction.commit().map_err(err)
     }
 
     /// Count one automatic request of `task` against today's maximum; false when it is used up.
@@ -324,6 +377,38 @@ mod tests {
         .unwrap();
         assert!(!store.spend_ai_request("a", 1).unwrap());
         assert!(store.is_guest_song("spotify:1").unwrap());
+    }
+
+    #[test]
+    fn a_guests_song_stays_one_for_as_long_as_it_is_queued() {
+        let (_directory, store) = store();
+        store
+            .remember_guest_songs(["spotify:1", "spotify:2"])
+            .unwrap();
+        store
+            .lock_connection()
+            .unwrap()
+            .execute(
+                "UPDATE provider_cache SET expires_at='2020-01-01T00:00:00Z' WHERE namespace=?1",
+                [GUEST_SONGS],
+            )
+            .unwrap();
+        let queue = |ids: &[&str]| {
+            let tracks = ids.iter().map(|id| json!({"id":id})).collect::<Vec<_>>();
+            store
+                .set_json_preference("nativePlaybackQueue.v1", &json!({"tracks":tracks}))
+                .unwrap();
+        };
+        queue(&["spotify:1", "spotify:22"]);
+        assert!(store.is_guest_song("spotify:1").unwrap());
+        assert!(!store.is_guest_song("spotify:2").unwrap());
+        // Clearing out old ones leaves it alone, and a clean-up does too.
+        store.remember_guest_songs(["spotify:3"]).unwrap();
+        store.prune_provider_cache(1).unwrap();
+        assert!(store.is_guest_song("spotify:1").unwrap());
+        queue(&[]);
+        assert!(!store.is_guest_song("spotify:1").unwrap());
+        assert!(store.is_guest_song("spotify:3").unwrap());
     }
 
     #[test]
