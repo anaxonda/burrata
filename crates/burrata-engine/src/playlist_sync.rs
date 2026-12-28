@@ -120,9 +120,13 @@ struct SyncState {
     mirror_snapshot_refs: HashMap<String, Vec<SnapshotReference>>,
     #[serde(default)]
     protected_copies: HashMap<String, String>,
-    /// What each personal copy held when a file edit of its original was last put into it.
+    /// The revision of each personal copy when it was made, or last given a file edit of its original.
     #[serde(default, skip_serializing_if = "HashMap::is_empty")]
     personal_baselines: HashMap<String, String>,
+    /// The revision of each playlist when its own mirror file was last written or accepted. A file edit replaces a
+    /// playlist only while it still has the revision stored for that file.
+    #[serde(default, skip_serializing_if = "HashMap::is_empty")]
+    mirror_revisions: HashMap<String, String>,
     /// Full-backup source/mirror history is deliberately inert after restore.
     /// It contains only portable snapshots and basename relink hints; keeping it
     /// here prevents ordinary runtime state writes from discarding it.
@@ -381,8 +385,8 @@ fn reconcile_scan(
             state_started.elapsed().as_millis()
         );
     }
-    if !state.personal_baselines.is_empty() {
-        // A deleted playlist can be restored, so it keeps its baseline.
+    if !state.personal_baselines.is_empty() || !state.mirror_revisions.is_empty() {
+        // A deleted playlist can be restored, so it keeps its revisions.
         let kept = store
             .list_collections()?
             .into_iter()
@@ -390,6 +394,7 @@ fn reconcile_scan(
             .map(|collection| collection.id)
             .collect::<HashSet<_>>();
         state.personal_baselines.retain(|id, _| kept.contains(id));
+        state.mirror_revisions.retain(|id, _| kept.contains(id));
     }
     let migration_started = std::time::Instant::now();
     status.migrated_generated_imports = migrate_generated_imports(store, settings, &mut state)?;
@@ -3991,7 +3996,10 @@ fn editable_collection(store: &Store, collection_id: &str) -> Result<(String, Op
     store.copy_guest_playlist_entries(collection_id, &copy.id)?;
     store.replace_playlist_entries(&copy.id, &tracks)?;
     crate::playlist_hierarchy::copy_layout(store, collection_id, &copy.id)?;
-    let revision = store.playlist_revision(&copy.id)?.revision;
+    let revision = store.playlist_revision(&copy.id)?;
+    state
+        .personal_baselines
+        .insert(copy.id.clone(), revision.clone());
     if let Some(path) = binding_path {
         if let Some(binding) = state.sources.get_mut(&path) {
             binding.personal_collection_id = Some(copy.id.clone());
@@ -5356,7 +5364,7 @@ fn write_mirrors(
         let mirror_render_options =
             effective_render_options(settings, state, &collection.id, &mirror_options)?;
         // Before the songs are read: an edit of the file may only replace what was read.
-        let entries_read = store.playlist_contents(&collection.id)?;
+        let read = store.playlist_revision(&collection.id)?;
         let browser_snapshots = mirror_browser_snapshots(store, &collection.id, &dir)?;
         let tracks =
             current_collection_tracks_from_snapshots(store, &collection.id, &browser_snapshots)?;
@@ -5397,7 +5405,7 @@ fn write_mirrors(
             original_path,
             &dir,
             &tracks,
-            &entries_read,
+            &read,
             warnings,
             &mirror_render_options,
         )?;
@@ -5442,6 +5450,12 @@ fn write_mirrors(
         }
         let target_render_options =
             effective_render_options(settings, state, &target_id, &target_mirror_options)?;
+        // Before the songs are read, like `read`.
+        let target_revision = if target_id == collection.id && !edit.original_collection_changed {
+            read
+        } else {
+            store.playlist_revision(&target_id)?
+        };
         let target_tracks = if target_id == collection.id {
             if edit.original_collection_changed {
                 current_collection_tracks(store, &collection.id)?
@@ -5532,8 +5546,25 @@ fn write_mirrors(
                 archive_mirror(state, &dir, &target_group, &target_id, previous)?;
             }
         }
-        if previous_target.as_deref() != Some(&target_body) {
+        // Writing the file, or accepting what it holds, is an exchange with it. A file left as it was is none: what
+        // changed only in Burrata since then stays protected.
+        let rewritten = previous_target.as_deref() != Some(&target_body);
+        let exchanged = rewritten || (target_id == collection.id && edit.accepted.is_some());
+        if rewritten {
+            if state
+                .mirror_revisions
+                .get(&target_id)
+                .is_some_and(|stored| *stored != target_revision)
+            {
+                state.mirror_revisions.remove(&target_id);
+                persist_state(store, state)?;
+            }
             atomic_write(&target_path, target_body.as_bytes())?;
+        }
+        if exchanged || !state.mirror_revisions.contains_key(&target_id) {
+            state
+                .mirror_revisions
+                .insert(target_id.clone(), target_revision);
         }
         if target_id == collection.id && original_path != target_path && original_path.exists() {
             archive_mirror(
@@ -6168,31 +6199,6 @@ fn playlist_name(base: &str, suffix: &str) -> String {
     format!("{}{suffix}", base.trim_end())
 }
 
-/// Whether a file edit of `original` may replace what is in its personal copy, which was read as `copy`. With a
-/// baseline, the copy must still hold what the last such edit put there. Only a copy that never had one is compared
-/// with the original instead: it must still be a plain copy of it.
-fn personal_copy_is_untouched(
-    store: &Store,
-    state: &SyncState,
-    copy: &burrata_store::storage::PlaylistRevision,
-    original: &crate::models::Collection,
-    original_tracks: &[Track],
-    copy_id: &str,
-) -> Result<bool> {
-    if let Some(baseline) = state.personal_baselines.get(copy_id) {
-        return Ok(baseline == &copy.revision);
-    }
-    Ok(!copy.has_entry_notes
-        && (copy.name == original.name
-            || copy.name == playlist_name(&original.name, " (Personal copy)"))
-        && store
-            .list_tracks("collection", Some(copy_id))?
-            .iter()
-            .map(|track| &track.id)
-            .eq(original_tracks.iter().map(|track| &track.id))
-        && copy.layout == store.playlist_revision(&original.id)?.layout)
-}
-
 /// The edited file's version as a playlist of its own, for when it may not replace what Burrata holds.
 #[allow(clippy::too_many_arguments)]
 fn keep_mirror_edit_as_conflict(
@@ -6225,28 +6231,6 @@ fn keep_mirror_edit_as_conflict(
     Ok(MirrorEditOutcome::default())
 }
 
-fn apply_mirror_edit(
-    store: &Store,
-    state: &mut SyncState,
-    collection_id: &str,
-    path: &Path,
-    mirror_root: &Path,
-    current_tracks: &[Track],
-    warnings: &mut Vec<String>,
-) -> Result<MirrorEditOutcome> {
-    apply_mirror_edit_with_options(
-        store,
-        state,
-        collection_id,
-        path,
-        mirror_root,
-        current_tracks,
-        &store.playlist_contents(collection_id)?,
-        warnings,
-        &crate::playlist_mirror_options::PlaylistMirrorOptions::default(),
-    )
-}
-
 fn apply_mirror_edit_with_options(
     store: &Store,
     state: &mut SyncState,
@@ -6254,7 +6238,8 @@ fn apply_mirror_edit_with_options(
     path: &Path,
     mirror_root: &Path,
     current_tracks: &[Track],
-    entries_read: &[String],
+    // The playlist's revision from before its songs were read.
+    read: &str,
     warnings: &mut Vec<String>,
     mirror_options: &crate::playlist_mirror_options::PlaylistMirrorOptions,
 ) -> Result<MirrorEditOutcome> {
@@ -6397,69 +6382,85 @@ fn apply_mirror_edit_with_options(
         .filter(|name| *name != collection.name)
         .map(|name| playlist_name(&name, ""));
     let (target_id, created) = editable_collection(store, collection_id)?;
-    if target_id == collection_id {
-        if !replace_mirror_entries_if_unchanged(
-            store,
-            collection_id,
-            &tracks,
-            portable_sections.as_ref(),
-            entries_read,
-        )? {
-            return Ok(MirrorEditOutcome {
-                playlist_changed_meanwhile: true,
-                ..Default::default()
-            });
-        }
-        if let Some(name) = &title {
-            store.rename_collection(collection_id, name)?;
-        }
+    // The playlist's own file, or the file of the protected original whose edits go to its personal copy.
+    let own_file = target_id == collection_id;
+    let current = if own_file {
+        read.to_owned()
     } else {
         remember_personal_copy(store, state, collection_id, &target_id)?;
-        // A copy that was already there, however it got there, is replaced only while untouched.
-        let revision = match created {
-            Some(revision) => revision,
-            None => {
-                let copy = store.playlist_revision(&target_id)?;
-                if !personal_copy_is_untouched(
-                    store,
-                    state,
-                    &copy,
-                    &collection,
-                    current_tracks,
-                    &target_id,
-                )? {
-                    return keep_mirror_edit_as_conflict(
-                        store,
-                        state,
-                        &collection,
-                        path,
-                        &contents,
-                        &tracks,
-                        portable_sections.as_ref(),
-                        warnings,
-                    );
-                }
-                copy.revision
-            }
+        store.playlist_revision(&target_id)?
+    };
+    // What proves that the playlist is as it was at the last exchange with this file.
+    let stored = match created {
+        Some(revision) => Some(revision),
+        None if own_file => state.mirror_revisions.get(collection_id).cloned(),
+        None => state.personal_baselines.get(&target_id).cloned(),
+    };
+    if stored.as_ref() != Some(&current) {
+        let target_songs = if own_file {
+            current_tracks
+                .iter()
+                .map(|track| track.id.clone())
+                .collect::<Vec<_>>()
+        } else {
+            store
+                .list_tracks("collection", Some(&target_id))?
+                .into_iter()
+                .map(|track| track.id)
+                .collect()
         };
-        let Some(committed) = store.replace_playlist_if_revision(
-            &target_id,
-            &tracks,
-            portable_sections.as_ref().map(|sections| {
-                (
-                    sections.sections.as_slice(),
-                    sections.entry_sections.as_slice(),
-                )
-            }),
-            title.as_deref(),
-            &revision,
-        )?
-        else {
+        // Nothing stored yet and the same songs: nothing to take over and nothing to lose.
+        if stored.is_none() && tracks.iter().map(|track| &track.id).eq(target_songs.iter()) {
+            let revisions = if own_file {
+                &mut state.mirror_revisions
+            } else {
+                &mut state.personal_baselines
+            };
+            revisions.insert(target_id, current);
             return Ok(MirrorEditOutcome {
-                playlist_changed_meanwhile: true,
+                accepted,
                 ..Default::default()
             });
-        };
+        }
+        return keep_mirror_edit_as_conflict(
+            store,
+            state,
+            &collection,
+            path,
+            &contents,
+            &tracks,
+            portable_sections.as_ref(),
+            warnings,
+        );
+    }
+    // Dropped before the change: an interrupted pass leaves no revision rather than an outdated one.
+    if own_file {
+        state.mirror_revisions.remove(&target_id);
+    } else {
+        state.personal_baselines.remove(&target_id);
+    }
+    persist_state(store, state)?;
+    let Some(committed) = store.replace_playlist_if_revision(
+        &target_id,
+        &tracks,
+        portable_sections.as_ref().map(|sections| {
+            (
+                sections.sections.as_slice(),
+                sections.entry_sections.as_slice(),
+            )
+        }),
+        title.as_deref(),
+        &current,
+    )?
+    else {
+        return Ok(MirrorEditOutcome {
+            playlist_changed_meanwhile: true,
+            ..Default::default()
+        });
+    };
+    if own_file {
+        state.mirror_revisions.insert(target_id.clone(), committed);
+    } else {
         state
             .personal_baselines
             .insert(target_id.clone(), committed);
@@ -6554,6 +6555,7 @@ struct ResolvedMirrorSections {
     entry_sections: Vec<Option<String>>,
 }
 
+#[cfg(test)]
 fn replace_mirror_entries_if_unchanged(
     store: &Store,
     collection_id: &str,

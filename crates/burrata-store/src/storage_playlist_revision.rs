@@ -3,22 +3,9 @@
 use super::*;
 use sha2::{Digest, Sha256};
 
-/// A playlist as it was at one moment.
-#[derive(Debug, Clone, PartialEq)]
-pub struct PlaylistRevision {
-    /// The section names, and by entry position what is written on each entry in the playlist's layout. No ids, so
-    /// that a copy of a playlist can be compared with it.
-    pub layout: String,
-    pub has_entry_notes: bool,
-    pub name: String,
-    /// Covers the name, the songs in order, the layout and the entry notes.
-    pub revision: String,
-}
-
-pub(super) fn playlist_revision(
-    conn: &Connection,
-    collection_id: &str,
-) -> Result<PlaylistRevision> {
+/// Everything of a playlist that replacing it could take: its name, the songs in order, the sections, what is written
+/// on each entry and the entry notes. Takes the same few queries for a playlist of any length.
+pub(super) fn playlist_revision(conn: &Connection, collection_id: &str) -> Result<String> {
     let name: String = conn
         .query_row(
             "SELECT name FROM collections WHERE id=?1 AND deleted_at IS NULL",
@@ -56,67 +43,73 @@ pub(super) fn playlist_revision(
         .find(|playlist| playlist.collection_id == collection_id);
     let mut sections = placement.map_or_else(Vec::new, |placement| placement.sections.clone());
     sections.sort_by_key(|section| section.position);
+    let section_index = sections
+        .iter()
+        .enumerate()
+        .map(|(index, section)| (section.id.as_str(), index))
+        .collect::<HashMap<_, _>>();
+    let metadata = placement
+        .map(|placement| placement.occurrences.as_slice())
+        .unwrap_or_default()
+        .iter()
+        .map(|occurrence| (occurrence.id.as_str(), occurrence))
+        .collect::<HashMap<_, _>>();
+    // Every entry note of this playlist at once: the keys are `<playlist>/<occurrence>`, and `0` follows `/`.
+    let mut notes_by_key = conn
+        .prepare(
+            "SELECT target_key,body,position_seconds FROM notes
+             WHERE target_kind='playlist_entry' AND target_key>=?1 AND target_key<?2",
+        )
+        .map_err(err)?
+        .query_map(
+            [format!("{collection_id}/"), format!("{collection_id}0")],
+            |row| {
+                let note = (row.get::<_, String>(1)?, row.get::<_, Option<f64>>(2)?);
+                Ok((row.get::<_, String>(0)?, note))
+            },
+        )
+        .map_err(err)?
+        .collect::<rusqlite::Result<HashMap<String, (String, Option<f64>)>>>()
+        .map_err(err)?;
     let mut annotations = Vec::new();
     let mut notes = Vec::new();
-    let mut note = conn
-        .prepare(
-            "SELECT body,position_seconds FROM notes WHERE target_kind='playlist_entry' AND target_key=?1",
-        )
-        .map_err(err)?;
     for (index, row) in rows.iter().enumerate() {
-        let metadata = placement.and_then(|placement| {
-            placement
-                .occurrences
-                .iter()
-                .find(|occurrence| occurrence.id == row.occurrence_id)
-        });
-        if let Some(metadata) = metadata {
-            let section = metadata
+        if let Some(entry) = metadata.get(row.occurrence_id.as_str()) {
+            let section = entry
                 .section_id
-                .as_ref()
-                .and_then(|id| sections.iter().position(|section| &section.id == id));
+                .as_deref()
+                .and_then(|id| section_index.get(id));
             if section.is_some()
-                || metadata.note.is_some()
-                || !metadata.cue_points.is_empty()
-                || metadata.playback_range.is_some()
+                || entry.note.is_some()
+                || !entry.cue_points.is_empty()
+                || entry.playback_range.is_some()
             {
                 annotations.push((
                     index,
                     section,
-                    &metadata.note,
-                    &metadata.cue_points,
-                    &metadata.playback_range,
+                    &entry.note,
+                    &entry.cue_points,
+                    &entry.playback_range,
                 ));
             }
         }
-        let key = format!("{collection_id}/{}", row.occurrence_id);
-        let entry_note: Option<(String, Option<f64>)> = note
-            .query_row([key], |row| Ok((row.get(0)?, row.get(1)?)))
-            .optional()
-            .map_err(err)?;
-        if let Some(entry_note) = entry_note {
-            notes.push((index, entry_note));
+        if let Some(note) = notes_by_key.remove(&format!("{collection_id}/{}", row.occurrence_id)) {
+            notes.push((index, note));
         }
     }
     let section_names = sections
         .iter()
         .map(|section| section.name.as_str())
         .collect::<Vec<_>>();
-    let layout = json(&(section_names, annotations))?;
-    let revision = Sha256::digest(json(&(&name, songs, &layout, &notes))?.as_bytes())
+    let value = json(&(name, songs, section_names, annotations, notes))?;
+    Ok(Sha256::digest(value.as_bytes())
         .iter()
         .map(|byte| format!("{byte:02x}"))
-        .collect();
-    Ok(PlaylistRevision {
-        layout,
-        has_entry_notes: !notes.is_empty(),
-        name,
-        revision,
-    })
+        .collect())
 }
 
 impl Store {
-    pub fn playlist_revision(&self, collection_id: &str) -> Result<PlaylistRevision> {
+    pub fn playlist_revision(&self, collection_id: &str) -> Result<String> {
         let mut conn = self.lock_connection()?;
         let tx = conn.transaction().map_err(err)?;
         playlist_revision(&tx, collection_id)
@@ -173,7 +166,7 @@ impl ReplaceGuard<'_> {
             return Ok(false);
         }
         match self.revision {
-            Some(expected) => Ok(playlist_revision(conn, collection_id)?.revision == expected),
+            Some(expected) => Ok(playlist_revision(conn, collection_id)? == expected),
             None => Ok(true),
         }
     }
@@ -194,7 +187,7 @@ impl ReplaceGuard<'_> {
         if self.revision.is_none() {
             return Ok(String::new());
         }
-        Ok(playlist_revision(conn, collection_id)?.revision)
+        playlist_revision(conn, collection_id)
     }
 }
 
@@ -283,18 +276,21 @@ mod tests {
         store
             .set_note("playlist_entry", &format!("{id}/{entry}"), "", "keep", None)
             .unwrap();
-        assert_eq!(replace(&read.revision), None);
+        assert_eq!(replace(&read), None);
         let read = store.playlist_revision(&id).unwrap();
-        assert!(read.has_entry_notes);
         store.rename_collection(&id, "Other").unwrap();
-        assert_eq!(replace(&read.revision), None);
+        assert_eq!(replace(&read), None);
         assert_eq!(store.list_playlist_occurrences(&id).unwrap().len(), 2);
 
         let read = store.playlist_revision(&id).unwrap();
-        let committed = replace(&read.revision).unwrap();
+        let committed = replace(&read).unwrap();
         let after = store.playlist_revision(&id).unwrap();
-        assert_eq!(after.revision, committed);
-        assert_eq!(after.name, "Mine");
+        assert_eq!(after, committed);
+        assert!(store
+            .list_collections()
+            .unwrap()
+            .iter()
+            .any(|collection| collection.name == "Mine"));
         assert_eq!(store.list_playlist_occurrences(&id).unwrap().len(), 1);
     }
 }

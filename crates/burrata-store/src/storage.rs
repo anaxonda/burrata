@@ -20,7 +20,6 @@ use tokio::sync::{OwnedRwLockReadGuard, OwnedRwLockWriteGuard, RwLock};
 
 #[path = "storage_playlist_revision.rs"]
 mod playlist_revision;
-pub use playlist_revision::PlaylistRevision;
 use playlist_revision::ReplaceGuard;
 
 #[path = "storage_artist_links.rs"]
