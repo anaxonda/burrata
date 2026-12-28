@@ -23,7 +23,7 @@ function secondsOptions(listed: readonly number[], limit: number, value: number 
 
 export function askOptions(value: AiMatching, limit: number) {
   const times = secondsOptions(ASK_SECONDS, limit, value.ask === "afterSeconds" ? value.askAfterSeconds : null);
-  return [{ value: "asNeeded", label: "Right away if nothing fits (default)" }, ...times.slice(0, -1), { value: "onlyWhenNothingMatches", label: "Only after the normal search has failed" }, times.at(-1)!];
+  return [{ value: "asNeeded", label: "Right away if nothing fits (default)" }, ...times.slice(0, -1), { value: "onlyWhenNothingMatches", label: "Only after the normal search has failed" }, times[times.length - 1]];
 }
 export function playOptions(value: AiMatching, limit: number) {
   return secondsOptions(PLAY_SECONDS, limit, value.playAfterSeconds, 10);

@@ -15,7 +15,7 @@ describe("AI matching settings", () => {
     expect(playOptions(defaultAiMatching, 25).map(option => option.value)).toEqual(["3", "5", "8", "10", "15", "20", "custom"]);
     expect(askOptions(defaultAiMatching, 15).map(option => option.value)).not.toContain("20");
     expect(askChoice(at(1, 10), 25)).toBe("1");
-    expect(askOptions(at(7, 10), 25).at(-1)).toEqual({ value: "custom", label: "Custom: after 7 seconds" });
+    expect(askOptions(at(7, 10), 25).pop()).toEqual({ value: "custom", label: "Custom: after 7 seconds" });
     expect(askChoice(at(7, 10), 25)).toBe("custom");
     expect(withinLimit(at(20, 20), 15)).toEqual(at(15, 15));
   });
