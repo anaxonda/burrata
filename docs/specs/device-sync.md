@@ -204,7 +204,8 @@ Whole-song beats and tap corrections travel in their own `exchange_v4` request, 
 A hub says `"beats": true` in its ordinary answers; one without it is never sent the request. The protocol number stays.
 
 - **When:** only on links where both devices share the library. Every device's ordinary exchange comes first, then one
-  page per device in turn, for at most 20 s; what is left waits for the next run, which starts at once.
+  page per device in turn, for at most 20 s; what is left waits for the next run, which starts at once. A device that does not answer
+  within 10 s is left out until the next run.
   A page holds at most 400 items or 128 KB. A failure is logged and never fails the sync.
 - **Exact audio only:** a file's hash, a server's song ID, or a stream whose encoding is known. A tap made where the
   encoding is not known stays on its device, because equally long encodes can start at different moments.

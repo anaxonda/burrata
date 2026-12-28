@@ -123,7 +123,8 @@ check (`pageCapabilities().beats`); party guests never have it.
   and any change to that guest (switches, scope, pause, removal) ends the ticket. A change made during a song
   applies to its beats from the next song loaded.
 * **Songs the host shares with this guest** (the check made for playing them, repeated before the store is read): the
-  host's saved beats of exactly that audio answer the first poll. Tapped beats and tempo edits stay host-only.
+  host's saved beats of exactly that audio answer the first poll. Such lookups read one file at a time, for at most 10 s;
+  a file that has not changed is not read again. Tapped beats and tempo edits stay host-only.
 * **Any other song: nothing of the host's is read.** The answer comes from an analysis of the audio the guest is served,
   or from the guests' cache: results computed for guests only, in memory (512 songs, 7 days, gone at a restart), keyed
   by source, encoding, duration and conversion, and only where the encoding is known. A public-source play therefore

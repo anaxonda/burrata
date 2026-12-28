@@ -1424,6 +1424,51 @@ mod tests {
     }
 
     #[test]
+    fn an_unchanged_file_is_read_once_and_reading_can_be_ended() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("song");
+        std::fs::write(&path, vec![7; 200_000]).unwrap();
+        let hash = format!("{:x}", Sha256::digest(vec![7; 200_000]));
+        let check = |go: bool| checked_file(&path, &hash, &|| go);
+        assert_eq!(check(false), None, "ended before it was read");
+        assert_eq!(check(true), Some(()));
+        assert_eq!(check(false), Some(()), "not read again");
+        std::fs::write(&path, vec![8; 200_001]).unwrap();
+        assert_eq!(check(false), None);
+        assert_eq!(check(true), None, "other content");
+    }
+
+    #[test]
+    fn a_grid_without_levels_does_not_hide_those_of_this_device() {
+        let grid = |version, levels: Option<&str>| BeatGridMeasurement {
+            method: Some(BeatGridMeasurement::MODEL.into()),
+            version,
+            first_beat_ms: 140.,
+            beats_per_bar: 4,
+            downbeat_offset_ms: None,
+            downbeat_confidence: 0.,
+            beat_count: 2,
+            sections: vec![],
+            beat_deltas_ms: vec![500],
+            levels: levels.map(|values| burrata_core::analysis_model::BeatLevels {
+                start_ms: 0.,
+                values: values.into(),
+            }),
+        };
+        let own = grid(3, Some("#[#"));
+        for grids in [
+            [own.clone(), grid(3, None)],
+            [grid(3, None), own.clone()],
+            [own.clone(), grid(2, None)],
+        ] {
+            assert_eq!(best_saved_grid(grids), Some(own.clone()));
+        }
+        let better = grid(4, Some("#[#"));
+        assert_eq!(best_saved_grid([own, grid(4, None)]), Some(better));
+        assert_eq!(best_saved_grid([]), None);
+    }
+
+    #[test]
     fn stream_ahead_cancelled_grid_cannot_publish_a_record() {
         let samples = vec![0.25; BPM_PCM_RATE as usize * 32];
         let mut capture = WholeTrackCapture::new_with_waveform(4, resource(), 32., 0.).unwrap();
@@ -2385,6 +2430,66 @@ fn file_matches(path: &Path, hash: &str, active: &dyn Fn() -> bool) -> Option<()
     None
 }
 
+/// Files whose content was checked, with what the file system said of them then.
+type FileState = (u64, std::time::SystemTime, i64, i64);
+static CHECKED_FILES: std::sync::Mutex<std::collections::VecDeque<(PathBuf, String, FileState)>> =
+    std::sync::Mutex::new(std::collections::VecDeque::new());
+
+fn file_state(path: &Path) -> Option<FileState> {
+    let meta = burrata_core::local_source::open(path)
+        .ok()?
+        .metadata()
+        .ok()?;
+    #[cfg(unix)]
+    let changed = {
+        use std::os::unix::fs::MetadataExt;
+        (meta.ctime(), meta.ctime_nsec())
+    };
+    #[cfg(not(unix))]
+    let changed = (0, 0);
+    Some((meta.len(), meta.modified().ok()?, changed.0, changed.1))
+}
+
+/// As `file_matches`, but an unchanged file is read once.
+fn checked_file(path: &Path, hash: &str, active: &dyn Fn() -> bool) -> Option<()> {
+    let state = file_state(path)?;
+    let known = |(p, h, s): &(PathBuf, String, FileState)| p == path && h == hash && *s == state;
+    if CHECKED_FILES.lock().ok()?.iter().any(known) {
+        return Some(());
+    }
+    file_matches(path, hash, active)?;
+    // Changed while it was read: this check says nothing about it now.
+    if file_state(path)? != state {
+        return None;
+    }
+    let mut files = CHECKED_FILES.lock().ok()?;
+    files.retain(|(p, _, _)| p != path);
+    files.push_back((path.into(), hash.into(), state));
+    if files.len() > 256 {
+        files.pop_front();
+    }
+    Some(())
+}
+
+/// The grid with the longest context. The levels belong to the same audio, so they
+/// are kept whichever grid has them: beats of another device come without.
+pub fn best_saved_grid(
+    grids: impl IntoIterator<Item = BeatGridMeasurement>,
+) -> Option<BeatGridMeasurement> {
+    let mut levels = None;
+    let mut best: Option<BeatGridMeasurement> = None;
+    for mut grid in grids {
+        levels = levels.or(grid.levels.take());
+        if best
+            .as_ref()
+            .is_none_or(|b| grid.model_frames() > b.model_frames())
+        {
+            best = Some(grid);
+        }
+    }
+    best.map(|grid| BeatGridMeasurement { levels, ..grid })
+}
+
 /// Beats another device of the owner found in a file with these bytes.
 fn synced_file_grid(
     store: &burrata_store::storage::Store,
@@ -2403,10 +2508,12 @@ fn synced_file_grid(
 }
 
 /// The saved beats of a registered file that still holds those bytes. Never analyses.
+/// Reading the file ends when `active` does.
 pub fn saved_registered_grid(
     store: &burrata_store::storage::Store,
     asset_id: &str,
     file_hash: &str,
+    active: &dyn Fn() -> bool,
 ) -> Option<BeatGridMeasurement> {
     let asset = store.get_asset_by_id(asset_id).ok()??;
     if asset.hash != file_hash || asset.track.playback_range.is_some() {
@@ -2415,15 +2522,12 @@ pub fn saved_registered_grid(
     let own = read_asset_cache(store, asset_id, file_hash)
         .ok()?
         .and_then(|r| r.beat_grid);
-    let grid = own
-        .into_iter()
-        .chain(synced_file_grid(store, &asset))
-        .max_by_key(BeatGridMeasurement::model_frames)?;
+    let grid = best_saved_grid(own.into_iter().chain(synced_file_grid(store, &asset)))?;
     let path = Path::new(&asset.path);
     if !burrata_core::local_source::is_saf(path) {
         verified_asset_path(&asset.path).ok()?;
     }
-    file_matches(path, file_hash, &|| true)?;
+    checked_file(path, file_hash, active)?;
     Some(grid)
 }
 

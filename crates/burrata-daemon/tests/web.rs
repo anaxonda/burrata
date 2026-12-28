@@ -2075,7 +2075,12 @@ async fn guest_beats_follow_the_switch_and_the_shared_songs() {
     let (_, body) = w.call(&guest, "get_stream_beats", saved).await;
     let answer = &body["structuredContent"]["result"];
     assert_eq!(answer["done"], true, "{body}");
-    assert_eq!(answer["beatGrid"], grid, "{body}");
+    // Better than what the first ticket left in the guests' cache, and with the
+    // levels of the file, which its analysis record does not hold.
+    let mut found = answer["beatGrid"].clone();
+    let levels = found.as_object_mut().unwrap().remove("levels");
+    assert!(levels.is_some_and(|l| l["values"].is_string()), "{body}");
+    assert_eq!(found, grid, "{body}");
     // Off again while the page is open: the old ticket is dead at once, and
     // stays dead when the switch returns.
     set(json!({"libraryAccess": library}));

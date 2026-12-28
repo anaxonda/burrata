@@ -7546,6 +7546,64 @@ mod tests {
         }
     }
 
+    /// Removed before any sync saw the correction: only the backup still knows it.
+    #[test]
+    fn a_beat_correction_no_sync_ever_saw_stays_removed_after_a_restore() {
+        use crate::storage::beat_corrections::BeatCorrection;
+        let dirs: [_; 3] = std::array::from_fn(|_| tempfile::tempdir().unwrap());
+        let [home, second, copy] = &dirs;
+        let open = |dir: &tempfile::TempDir| {
+            crate::storage_open::open_store(&dir.path().join("burrata.sqlite")).unwrap()
+        };
+        let pull = |from: &crate::storage::Store, to: &crate::storage::Store| {
+            let id = from.sync_device_id().unwrap();
+            let have = to.beat_sync_position(&id).unwrap();
+            let page = from
+                .beat_sync_page(&to.sync_device_id().unwrap(), &have)
+                .unwrap();
+            to.beat_sync_apply(&id, &page).unwrap();
+        };
+        let (a, b) = (open(home), open(second));
+        a.set_beat_correction(
+            "song",
+            Some(BeatCorrection {
+                reference_ms: 900.,
+                period_ms: 468.75,
+            }),
+        )
+        .unwrap();
+        a.share_beat_correction("song").unwrap();
+        let backup = copy.path().join("backup.sqlite");
+        a.lock_connection()
+            .unwrap()
+            .execute("VACUUM INTO ?1", [backup.to_str().unwrap()])
+            .unwrap();
+        sanitize_library_snapshot(&backup, Uuid::new_v4()).unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(5));
+        a.set_beat_correction("song", None).unwrap();
+        pull(&a, &b);
+        drop(a);
+        reconstruct_staged(
+            Some(&backup),
+            None,
+            None,
+            None,
+            home.path(),
+            &RestoreStateOptions {
+                mode: RestoreMode::Merge,
+                include_library: true,
+                snapshot_id: Uuid::new_v4().to_string(),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        let a = open(home);
+        pull(&a, &b);
+        for store in [&a, &b] {
+            assert_eq!(store.beat_correction("song").unwrap(), None);
+        }
+    }
+
     #[test]
     fn restoring_does_not_bring_back_a_removed_beat_correction() {
         use crate::storage::beat_corrections::BeatCorrection;

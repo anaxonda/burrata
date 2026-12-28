@@ -109,6 +109,17 @@ impl GuestCache {
     }
 }
 
+/// A guest's song is analysed for the guests when the lookup takes longer.
+const LOOKUP_TIME: Duration = Duration::from_secs(10);
+
+/// Ends the work of a request that is gone.
+struct EndOnDrop(Arc<std::sync::atomic::AtomicBool>);
+impl Drop for EndOnDrop {
+    fn drop(&mut self) {
+        self.0.store(true, std::sync::atomic::Ordering::Relaxed);
+    }
+}
+
 /// Guests never get the longest model context.
 fn guest_context(mode: Mode) -> Option<usize> {
     let (limit, cap) = mode.model_context().zip(Mode::Balanced.model_context())?;
@@ -294,6 +305,8 @@ pub(crate) struct Jobs {
     budget: Arc<tokio::sync::Semaphore>,
     /// Guests never take the memory the host's own captures need.
     guest_budget: Arc<tokio::sync::Semaphore>,
+    /// Guests' lookups of saved beats that read a file, one at a time.
+    lookups: Arc<tokio::sync::Semaphore>,
     /// Captures without a lease: the host's, then the guests'.
     idle_budgets: [Arc<tokio::sync::Semaphore>; 2],
     spool: Option<Arc<SpoolLimit>>,
@@ -304,6 +317,7 @@ impl Default for Jobs {
             state: Default::default(),
             budget: Arc::new(tokio::sync::Semaphore::new(CAPTURE_BUDGET)),
             guest_budget: Arc::new(tokio::sync::Semaphore::new(CAPTURE_BUDGET)),
+            lookups: Arc::new(tokio::sync::Semaphore::new(1)),
             idle_budgets: std::array::from_fn(|_| {
                 Arc::new(tokio::sync::Semaphore::new(IDLE_BUDGET))
             }),
@@ -405,7 +419,7 @@ impl Jobs {
             return;
         }
         let view = (req.client_id, req.mode);
-        let (song, shared, allowed) = {
+        let (song, shared, allowed, cached) = {
             let Ok(mut s) = self.state.lock() else { return };
             let State {
                 offers,
@@ -428,26 +442,45 @@ impl Jobs {
                 return;
             };
             offer.looked.push(view);
-            if let Some(grid) = guest_cache.get(&offer.song, req.mode) {
-                offer.ready = Some((view.0, view.1, Some(grid)));
-                return;
+            let cached = guest_cache.get(&offer.song, req.mode);
+            if let Some(grid) = &cached {
+                offer.ready = Some((view.0, view.1, Some(grid.clone())));
             }
             let Some(shared) = offer.shared.clone() else {
                 return;
             };
-            (offer.song.clone(), shared, allowed)
+            (offer.song.clone(), shared, allowed, cached)
         };
+        // For a shared song the host can have a better one than the guests' cache.
         if !shared().await {
             return;
         }
-        let (store, mode) = (store.clone(), req.mode);
+        let started = Instant::now();
+        let wait = self.lookups.clone().acquire_owned();
+        let Ok(Ok(permit)) = tokio::time::timeout(LOOKUP_TIME, wait).await else {
+            return;
+        };
+        let (store, mode, may) = (store.clone(), req.mode, allowed.clone());
+        let ended = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let _end = EndOnDrop(ended.clone());
         let found = tokio::task::spawn_blocking(move || {
-            saved(&store, &song).filter(|grid| serves_guest(grid, mode))
+            // Held until the file is let go, also when nobody waits any more.
+            let _permit = permit;
+            let active = || {
+                !ended.load(std::sync::atomic::Ordering::Relaxed)
+                    && started.elapsed() < LOOKUP_TIME
+                    && may()
+            };
+            active()
+                .then(|| saved(&store, &song, &active))
+                .flatten()
+                .filter(|grid| serves_guest(grid, mode))
+                .filter(|grid| cached.is_none_or(|c| grid.model_frames() >= c.model_frames()))
         })
         .await;
         // The share can have ended while the store was read.
         let Ok(Some(grid)) = found else { return };
-        if !allowed() {
+        if !allowed() || !shared().await {
             return;
         }
         if let Ok(mut s) = self.state.lock() {
@@ -1021,6 +1054,7 @@ fn analyze_guest(song: &Song, input: Input, mode: Mode, active: &dyn Fn() -> boo
         Some(limit) => beat_detection::whole_grid(&pcm, limit, active),
         None => burrata_providers::media::beat_grid_while(&pcm, active),
     }?;
+    grid.levels = burrata_engine::beat_levels::curve(&pcm);
     // A converted file starts later by the encoder's priming, as for devices.
     if song.aac && source {
         shift(&mut grid, 1024. * 1000. / 48000.)
@@ -1031,7 +1065,7 @@ fn analyze_guest(song: &Song, input: Input, mode: Mode, active: &dyn Fn() -> boo
 
 /// The host's best saved beats of exactly this audio, on the clock of what the
 /// browser gets. Computes nothing.
-fn saved(store: &Store, song: &Song) -> Option<Grid> {
+fn saved(store: &Store, song: &Song, active: &dyn Fn() -> bool) -> Option<Grid> {
     let served = |mut grid: Grid| {
         if song.aac {
             shift(&mut grid, 1024. * 1000. / 48000.)
@@ -1043,7 +1077,10 @@ fn saved(store: &Store, song: &Song) -> Option<Grid> {
             asset_id,
             file_hash,
             ..
-        } => return stream_analysis::saved_registered_grid(store, asset_id, file_hash).map(served),
+        } => {
+            return stream_analysis::saved_registered_grid(store, asset_id, file_hash, active)
+                .map(served)
+        }
         Source::Stream { .. } => song.source.cache_identity().ok()?,
     };
     let read = |ns, key| store.read_analysis_cache_record(ns, key).ok().flatten();
@@ -1063,10 +1100,7 @@ fn saved(store: &Store, song: &Song) -> Option<Grid> {
     let synced = store
         .synced_beats(&song.source, |found| (found - song.duration).abs() < 0.1)
         .map(served);
-    [native, web, synced]
-        .into_iter()
-        .flatten()
-        .max_by_key(Grid::model_frames)
+    stream_analysis::best_saved_grid([native, web, synced].into_iter().flatten())
 }
 
 fn analyze(
@@ -1093,7 +1127,7 @@ fn analyze(
         return Some(grid);
     }
     let _slot = beat_detection::song_slot(active)?;
-    let best = saved(store, song);
+    let best = saved(store, song, active);
     if best
         .as_ref()
         .is_some_and(|g| model.is_none_or(|n| beat_detection::sufficient(g, n)))
@@ -1761,6 +1795,69 @@ mod tests {
             ask(&jobs, &store, "guest", key, Mode::Light),
             Err(StatusCode::NOT_FOUND)
         );
+    }
+
+    #[tokio::test]
+    async fn lookups_for_guests_are_one_at_a_time_and_take_the_hosts_better_beats() {
+        let (_dir, store) = test_store();
+        let on = Arc::new(AtomicBool::new(true));
+        let mut plan = fixture();
+        if let Some(Source::Stream {
+            audio_variant_sha256,
+            ..
+        }) = &mut plan.beats
+        {
+            *audio_variant_sha256 = Some("b".repeat(64));
+        }
+        let song = Song::from_plan(&plan, Format::Auto).unwrap();
+        let jobs = Arc::new(Jobs::default());
+        jobs.state
+            .lock()
+            .unwrap()
+            .guest_cache
+            .put(&song, &planted(2));
+        store
+            .write_analysis_cache_record(CACHE, &song.key, &json!(planted(3)), None)
+            .unwrap();
+        let ticket = |shared: bool| {
+            let guard = on.clone();
+            let key = jobs
+                .offer(
+                    "guest".into(),
+                    song.clone(),
+                    Some(Arc::new(move || guard.load(SeqCst))),
+                )
+                .unwrap();
+            if shared {
+                jobs.share(key, Arc::new(|| Box::pin(std::future::ready(true))));
+            }
+            key
+        };
+        // Not shared: the guests' own result, no sign of the host's.
+        let answer = guest_poll(&jobs, &store, ticket(false), Mode::Light).await;
+        assert_eq!(answer["beatGrid"], json!(planted(2)));
+        let answer = guest_poll(&jobs, &store, ticket(true), Mode::Light).await;
+        assert_eq!(answer["beatGrid"], json!(planted(3)));
+
+        // While one lookup works the next one waits, and it ends with its request.
+        let busy = jobs.lookups.clone().acquire_owned().await.unwrap();
+        let key = ticket(true);
+        let request = Request {
+            key,
+            client_id: key,
+            mode: Mode::Light,
+        };
+        let grid = |jobs: &Jobs| {
+            let s = jobs.state.lock().unwrap();
+            s.offers[&key].ready.as_ref().and_then(|r| r.2.clone())
+        };
+        let waiting = jobs.find_guest_answer("guest", &request, &store);
+        assert!(tokio::time::timeout(Duration::from_millis(200), waiting)
+            .await
+            .is_err());
+        assert_eq!(grid(&jobs), Some(planted(2)));
+        drop(busy);
+        assert_eq!(jobs.lookups.available_permits(), 1);
     }
 
     #[tokio::test]

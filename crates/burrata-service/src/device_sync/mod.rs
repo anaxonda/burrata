@@ -708,6 +708,31 @@ struct BeatTurn {
 /// every device had its ordinary exchange again.
 const BEATS_BUDGET: Duration = Duration::from_secs(20);
 
+/// Give each of `turns` a step in turn until it has nothing left (`None`) or `budget`
+/// is spent. A step that does not answer in half of it is dropped, so that one device
+/// cannot use up the time of the others. Returns whether others were left waiting.
+async fn take_turns<T, F>(mut turns: Vec<T>, budget: Duration, step: impl Fn(T) -> F) -> bool
+where
+    F: std::future::Future<Output = Option<T>>,
+{
+    let started = Instant::now();
+    while !turns.is_empty() {
+        let mut left = Vec::new();
+        for turn in turns {
+            let time = budget.saturating_sub(started.elapsed());
+            if time.is_zero() {
+                return true;
+            }
+            match tokio::time::timeout(time.min(budget / 2), step(turn)).await {
+                Ok(next) => left.extend(next),
+                Err(_) => eprintln!("device sync: a device did not answer in time for beats"),
+            }
+        }
+        turns = left;
+    }
+    false
+}
+
 fn apply_beats(store: &Store, peer: &str, theirs: &Value) -> Result<(), String> {
     if theirs["items"].is_array() {
         store.beat_sync_apply(peer, theirs)?;
@@ -3218,25 +3243,22 @@ impl DeviceSyncService {
     /// Beats, after every device had its ordinary exchange: one page per device and
     /// round, until all are done or the time is up. Beats can be computed again, so a
     /// failure ends that device's turns without failing its sync.
-    async fn exchange_beats(&self, mut turns: Vec<BeatTurn>, budget: Duration) {
-        let started = Instant::now();
-        while !turns.is_empty() {
-            let mut left = Vec::new();
-            for mut turn in turns {
-                if started.elapsed() >= budget {
-                    self.wake.notify_one();
-                    return;
-                }
-                match self.beat_turn(&mut turn).await {
-                    Ok(true) => left.push(turn),
-                    Ok(false) => {}
-                    Err(error) => eprintln!(
+    async fn exchange_beats(&self, turns: Vec<BeatTurn>, budget: Duration) {
+        let waiting = take_turns(turns, budget, |mut turn| async move {
+            match self.beat_turn(&mut turn).await {
+                Ok(more) => more.then_some(turn),
+                Err(error) => {
+                    eprintln!(
                         "device sync: beats with {} stopped: {}",
                         turn.link.name, error.message
-                    ),
+                    );
+                    None
                 }
             }
-            turns = left;
+        })
+        .await;
+        if waiting {
+            self.wake.notify_one();
         }
     }
 
@@ -4278,5 +4300,36 @@ mod exchange_tests {
             blocked_reason("responder", "stopped", None, true).is_none(),
             "a stopped link is not blocked"
         );
+    }
+}
+
+#[cfg(test)]
+mod beat_turn_tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn a_device_that_does_not_answer_cannot_hold_up_the_others() {
+        let budget = Duration::from_millis(400);
+        let done = std::sync::Mutex::new(Vec::new());
+        let step = |(name, pages): (&'static str, u32)| {
+            let done = &done;
+            async move {
+                if name == "stalled" {
+                    std::future::pending::<()>().await;
+                }
+                done.lock().unwrap().push(name);
+                (pages > 1).then_some((name, pages - 1))
+            }
+        };
+        let started = Instant::now();
+        let waiting = take_turns(vec![("stalled", 9), ("one", 2), ("two", 1)], budget, step).await;
+        assert!(!waiting, "the stalled one does not start the next run");
+        assert_eq!(*done.lock().unwrap(), ["one", "two", "one"]);
+        assert!(started.elapsed() < Duration::from_secs(5));
+        // Two that stall use up the time; the third is told apart.
+        done.lock().unwrap().clear();
+        let turns = vec![("stalled", 1), ("stalled", 1), ("one", 1)];
+        assert!(take_turns(turns, budget, step).await);
+        assert!(done.lock().unwrap().is_empty());
     }
 }

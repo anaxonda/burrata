@@ -228,7 +228,7 @@ async fn beats_and_their_corrections_follow_the_library() {
     });
     let found = |node: &Node| node.store().synced_beats(&song("elsewhere"), |d| d == 200.);
     // The library goes first and the beats follow in the same sync.
-    let pid = desktop.store().create_collection("Mix").unwrap();
+    let pid = desktop.store().create_collection("Mix").unwrap().id;
     desktop
         .store()
         .append_playlist_entries(&pid, &[desktop.track("one")])
@@ -313,7 +313,7 @@ async fn many_beats_wait_until_every_device_has_the_other_changes() {
     for n in 0..songs {
         desktop.store().offer_beats(&song(n), 200., &grid).unwrap();
     }
-    let pid = desktop.store().create_collection("Mix").unwrap();
+    let pid = desktop.store().create_collection("Mix").unwrap().id;
     let has = |node: &Node, n| node.store().synced_beats(&song(n), |_| true).is_some();
     let sync = desktop.sync();
     let running = tokio::spawn(async move { sync.sync_now(None).await.unwrap() });

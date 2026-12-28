@@ -249,12 +249,9 @@ fn tap_note(conn: &Connection, me: &str, key: &str, noted: i64) -> Result<()> {
             serde_json::to_vec(&(reference, period)).map_err(err)?,
             timestamp_ms(at),
         ),
-        // Removed before any other device could have heard of it.
-        None if known.is_none() => {
-            conn.execute("DELETE FROM beat_tap_shared WHERE source_key=?1", [key])
-                .map_err(err)?;
-            return Ok(());
-        }
+        // Nothing was ever here. A removal is kept even when no device heard of the
+        // correction: a backup can hold it.
+        None if known.is_none() && noted == 0 => return Ok(()),
         None => (Vec::new(), noted),
     };
     let at = match &known {
@@ -473,7 +470,11 @@ impl Store {
         grid: &BeatGridMeasurement,
     ) -> Result<()> {
         match resource.shared_beat_key() {
-            Some(key) => put_own(&*self.lock_connection()?, &key, duration, grid),
+            Some(key) => {
+                let conn = self.lock_connection()?;
+                put_own(&conn, &key, duration, grid)?;
+                trim(&conn, MAX_RESULTS)
+            }
             None => Ok(()),
         }
     }
@@ -554,6 +555,15 @@ impl Store {
         ) else {
             return Ok(0);
         };
+        // As `beat_sync_page` counts; one item alone may be larger.
+        let bytes: usize = items
+            .iter()
+            .filter_map(|item| item[4].as_str())
+            .map(|packed| packed.len() * 3 / 4)
+            .sum();
+        if items.len() > 1 && bytes > PAGE_BYTES {
+            return Err("The page of beats is too large.".into());
+        }
         let have = format!("{epoch}:{upto}");
         if items.is_empty() && self.beat_sync_position(peer)? == have {
             return Ok(0);
@@ -915,6 +925,21 @@ mod tests {
         assert_eq!(a.beat_sync_apply("peer", &flood).unwrap(), 0);
         assert_eq!(a.beat_sync_position("peer").unwrap(), "e1:9");
 
+        // Each item is acceptable, all together are not.
+        let large = "A".repeat(MAX_ITEM_BYTES * 4 / 3);
+        let mut heavy = vec![json!([0, "0".repeat(32), level, "", large]); 5];
+        heavy.push(json!([
+            1,
+            "song",
+            5,
+            "dev",
+            STANDARD_NO_PAD.encode("[1.0,500.0]")
+        ]));
+        let heavy = json!({"epoch":"e2","upto":1,"items":heavy});
+        assert!(a.beat_sync_apply("peer", &heavy).is_err());
+        assert_eq!(a.beat_sync_position("peer").unwrap(), "e1:9");
+        assert_eq!(a.beat_correction("song").unwrap(), None);
+
         // A position in another numbering, or past the end, reads from the start.
         save(&b, &song(2, "x", Some("c")), 250., grid(3, 100));
         for have in ["", "other:1", "junk"] {
@@ -986,6 +1011,28 @@ mod tests {
         assert!(beats(&a, &song(5, "x", Some("e"))).is_none());
         assert!(beats(&a, &song(6, "x", Some("e"))).is_some());
         assert_eq!(a.beat_sync_page("b", "").unwrap()["items"][0][1], "song");
+
+        // Also where nothing is ever collected or received.
+        a.lock_connection()
+            .unwrap()
+            .execute(
+                "WITH RECURSIVE n(i) AS (SELECT 100 UNION ALL SELECT i+1 FROM n WHERE i<?1+99)
+                 INSERT INTO beat_sync(kind,key,seq,rank,payload) SELECT 0,printf('%032x',i),i,1,x'' FROM n",
+                [MAX_RESULTS],
+            )
+            .unwrap();
+        a.offer_beats(&song(20, "x", Some("e")), 250., &grid(3, 100))
+            .unwrap();
+        let rows: i64 = a
+            .lock_connection()
+            .unwrap()
+            .query_row("SELECT COUNT(*) FROM beat_sync WHERE kind=0", [], |r| {
+                r.get(0)
+            })
+            .unwrap();
+        assert_eq!(rows, MAX_RESULTS);
+        assert!(beats(&a, &song(20, "x", Some("e"))).is_some());
+        assert_eq!(a.beat_correction("song").unwrap(), Some(tap(900.)));
     }
 
     /// Prints what a first sync costs. `cargo test -- --ignored --nocapture first_sync`.
