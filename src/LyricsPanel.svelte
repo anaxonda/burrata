@@ -926,7 +926,7 @@
   .lyrics-timing{display:grid;gap:.6rem;padding:.65rem .15rem 0;color:var(--muted,#b5beb8);font-size:.8rem}.lyrics-timing-stepper{display:grid;grid-template-columns:auto minmax(0,1fr) auto;align-items:center;gap:.5rem}.lyrics-timing-stepper span{text-align:center;font-variant-numeric:tabular-nums}.lyrics-timing button{padding:.4rem .5rem}.lyrics-timing button:disabled{opacity:.5;cursor:default}.lyrics-timing .lyrics-reset{justify-self:end}
   /* Over the line's seek button, so that words can be pressed and selected. */
   .word-lookup .lyrics-line-row p{position:relative;z-index:2;cursor:pointer}.word-lookup .lyric-word{border-radius:4px}.word-press .lyric-word{cursor:help}.word-press .lyric-word:hover,.word-lookup .lyric-word:global(.word-cursor),.word-lookup :global(.held){background:color-mix(in srgb,var(--accent) 22%,transparent)}
-  .word-lookup .lyric-word:global(.asked){color:var(--text,#f0f4f1);background:color-mix(in srgb,var(--accent) 45%,transparent);box-shadow:0 2px 0 var(--accent)}
+  .word-lookup .lyric-word:global(.asked){color:var(--accent-ink);background:var(--accent)}
   @media (hover:none){.word-press .lyric-word:not(:global(.word-cursor),:global(.held)):hover{background:none}}
   .word-lookup:focus-visible{outline:2px solid var(--accent);outline-offset:-2px}
   .lyrics-error{color:var(--danger,#ff8c8c)}.lyrics-error button{margin-left:.4rem}

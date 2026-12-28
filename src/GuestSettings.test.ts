@@ -11,12 +11,21 @@ beforeEach(() => vi.stubGlobal("localStorage", { getItem: (k: string) => store.g
 let cleanup = () => {};
 afterEach(() => { cleanup(); document.body.innerHTML = ""; store.clear(); vi.unstubAllGlobals(); });
 
-it("offers only theme, animations and device name and keeps them in this browser", async () => {
+it("offers only theme, animations, device name and looking up words in lyrics and keeps them in this browser", async () => {
   const onTheme = vi.fn();
   const instance = mount(GuestSettings, { target: document.body, props: { theme: "system", onTheme } });
   cleanup = () => { void unmount(instance); };
   await tick();
-  expect(document.querySelectorAll("select, input").length).toBe(3);
+  expect(document.querySelectorAll("select, input").length).toBe(4);
+  // Dictionaries of the host are not a guest's to add or remove.
+  const lookup = document.querySelector<HTMLInputElement>('[aria-label="Look up words in lyrics"]')!;
+  expect(lookup.checked).toBe(false);
+  lookup.click(); await tick();
+  expect(localStorage.getItem("burrata.lyrics-lookup.v1")).toBe("1");
+  expect(document.querySelector('[aria-label="Click or tap in lyrics"]')).not.toBeNull();
+  expect(document.querySelector('[aria-label="Dictionary to download"]')).toBeNull();
+  expect(document.querySelectorAll("button[aria-label^='Remove the']").length).toBe(0);
+  lookup.click(); await tick();
   const select = document.querySelector<HTMLSelectElement>("select")!;
   select.value = "light";
   select.dispatchEvent(new Event("change", { bubbles: true }));
