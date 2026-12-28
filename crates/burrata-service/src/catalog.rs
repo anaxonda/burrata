@@ -99,7 +99,7 @@ mod tests {
         for spec in registry().list() {
             *counts.entry(spec.scope.as_str()).or_default() += 1;
         }
-        assert_eq!(counts["read"], 243);
+        assert_eq!(counts["read"], 244);
         assert_eq!(counts["control"], 137);
         assert_eq!(counts["manage"], 123);
     }

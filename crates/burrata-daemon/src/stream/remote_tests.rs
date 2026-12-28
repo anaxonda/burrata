@@ -3416,6 +3416,99 @@ async fn an_unverified_choice_is_heard_but_not_downloaded() {
     guest.daemon.shutdown().await;
 }
 
+/// The owner's page over HTTP: making the next song ready is not listening, and a link made for
+/// one source does not serve another under its name.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_page_prepares_without_the_ai_and_hears_only_the_source_it_was_told() {
+    use burrata_core::models::Candidate;
+    let guest = Guest::new().await;
+    let service = &guest.daemon.service;
+    let Some(_) = wav(guest.dir.path()) else {
+        return;
+    };
+    // Its own file is gone, so a new lookup finds nothing and asks no site.
+    let id = "local:gone";
+    let track = Track {
+        id: id.into(),
+        provider: "local".into(),
+        provider_id: "gone".into(),
+        title: "Blue Paper Boat".into(),
+        artist: "Han Seo-Bin".into(),
+        ..Track::default()
+    };
+    service
+        .ctx
+        .store
+        .cache_missing_tracks(std::slice::from_ref(&track))
+        .unwrap();
+    let (_, owner) = guest
+        .daemon
+        .devices
+        .create("phone", crate::tokens::Tier::Control)
+        .unwrap();
+    let client = reqwest::Client::new();
+    let base = format!("http://{}", guest.daemon.addr);
+    let sign = |preload: bool| {
+        let request = client
+            .post(format!("{base}/v1/stream/sign"))
+            .bearer_auth(&owner)
+            .json(&serde_json::json!({"trackId":id,"probe":true,"preload":preload}));
+        async move {
+            let answer = request.send().await.unwrap();
+            assert_eq!(answer.status(), StatusCode::OK);
+            answer.json::<serde_json::Value>().await.unwrap()
+        }
+    };
+    let get = |url: String| {
+        let request = client.get(format!("{base}{url}"));
+        async move { request.send().await.unwrap() }
+    };
+    let link = |signed: &serde_json::Value| signed["url"].as_str().unwrap().to_owned();
+    let looked_up_for = || std::mem::take(&mut *service.stream.purposes.lock().unwrap());
+
+    let ready = sign(true).await;
+    assert_eq!(ready["probeError"]["status"], 404, "{ready}");
+    let ahead = get(link(&ready)).await;
+    assert_eq!(ahead.status(), StatusCode::NOT_FOUND);
+    assert_eq!(looked_up_for(), [Purpose::OwnerWithoutAsking; 2]);
+    // It is really played now. The link itself asks nothing: it can be passed on.
+    let played = get(link(&sign(false).await)).await;
+    assert_eq!(played.status(), StatusCode::NOT_FOUND);
+    let both = [Purpose::OwnerListens, Purpose::OwnerWithoutAsking];
+    assert_eq!(looked_up_for(), both);
+
+    let mut chosen = plan(song("http://127.0.0.1:1/"));
+    chosen.origin = Origin::File(guest.dir.path().join("tones.wav"));
+    chosen.duration = Some(12.);
+    chosen.candidate = Some(Arc::new(Candidate {
+        id: "youtube:bbbbbbbbbbb".into(),
+        provider: "youtube".into(),
+        source_metadata: Some(serde_json::json!({"aiMatched":true,"playbackOnly":true})),
+        ..Candidate::default()
+    }));
+    let mut verified = chosen.clone();
+    verified.candidate = Some(Arc::new(Candidate::default()));
+    let track = service.ctx.store.get_track(id).unwrap().unwrap();
+    let key = format!("false:{id}");
+    let found = |plan: &Plan| service.stream.remember_plan(&key, &track, plan, None);
+
+    found(&chosen);
+    let by_ai = sign(false).await;
+    assert_eq!(by_ai["info"]["unverified"]["id"], "youtube:bbbbbbbbbbb");
+    assert_eq!(get(link(&by_ai)).await.status(), StatusCode::OK);
+    // A verified source took its place, and then the other way round.
+    found(&verified);
+    let replaced = get(link(&by_ai)).await;
+    assert_eq!(replaced.status(), StatusCode::CONFLICT);
+    let by_rules = sign(false).await;
+    assert!(by_rules["info"].get("unverified").is_none(), "{by_rules}");
+    assert_eq!(get(link(&by_rules)).await.status(), StatusCode::OK);
+    found(&chosen);
+    let replaced = get(link(&by_rules)).await;
+    assert_eq!(replaced.status(), StatusCode::CONFLICT);
+    guest.daemon.shutdown().await;
+}
+
 #[test]
 fn a_page_learns_which_upload_is_not_verified_and_who_found_it() {
     use burrata_core::models::Candidate;

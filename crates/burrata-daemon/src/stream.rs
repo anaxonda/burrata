@@ -261,6 +261,9 @@ pub struct StreamLimits {
     /// How long a fixture's lookup takes, and how many were begun and finished.
     #[cfg(test)]
     slow: Mutex<(Duration, usize, usize)>,
+    /// What each real lookup was for.
+    #[cfg(test)]
+    purposes: Mutex<Vec<Purpose>>,
     /// Stations the directory did not know a moment ago.
     missing_stations: Mutex<HashMap<String, Instant>>,
     /// The public directory of a test, and how often it was asked.
@@ -309,6 +312,8 @@ impl StreamLimits {
             lookups: Default::default(),
             #[cfg(test)]
             slow: Default::default(),
+            #[cfg(test)]
+            purposes: Default::default(),
             missing_stations: Default::default(),
             #[cfg(test)]
             directory: Default::default(),
@@ -591,6 +596,8 @@ struct StreamQuery {
     tags: Option<String>,
     /// A download: make the file ready and say so, instead of sending it.
     prepare: Option<String>,
+    /// Which kind of source the page was told about (`source_tag`): nothing else is sent.
+    src: Option<String>,
     /// A song for a zip file; never from a request.
     #[serde(skip)]
     zip: bool,
@@ -894,6 +901,15 @@ impl Plan {
                 url, radio: false, ..
             }) => Some(url),
             _ => None,
+        }
+    }
+
+    /// What a page is told about the source: the unverified upload, or that it is no such one.
+    fn source_tag(&self) -> String {
+        let unverified = |c: &&Arc<burrata_core::models::Candidate>| unverified_facts(c).is_some();
+        match self.candidate.as_ref().filter(unverified) {
+            Some(chosen) => format!("{:x}", Sha256::digest(chosen.id.as_bytes()))[..16].to_owned(),
+            None => "rules".into(),
         }
     }
 
@@ -1676,7 +1692,8 @@ impl Lookup {
                         .await
                         .ok()?;
                     // In the middle of a file only the very same kind of audio can go on.
-                    let same = plan.direct == found.direct
+                    let same = plan.source_tag() == found.source_tag()
+                        && plan.direct == found.direct
                         && plan.range == found.range
                         && plan.analysis_source_id == found.analysis_source_id;
                     match plan.origin {
@@ -1723,6 +1740,8 @@ pub struct StreamProbe {
     pub mime_type: &'static str,
     /// The upload that plays without being verified as the song, and who found it.
     pub unverified: Option<serde_json::Value>,
+    /// Goes into the link, so that another source is not played under this one's name.
+    pub source_tag: String,
 }
 
 pub(crate) async fn probe(
@@ -1776,6 +1795,7 @@ pub(crate) async fn probe(
         duration: plan.duration,
         mime_type,
         unverified: plan.candidate.as_deref().and_then(unverified_facts),
+        source_tag: plan.source_tag(),
     })
 }
 
@@ -1967,9 +1987,12 @@ async fn plan_uncached(
     }
     let attempts = Arc::new(Mutex::new(Vec::new()));
     let purpose = match purpose {
-        Purpose::OwnerListens if guest || public_only => Purpose::Other,
+        Purpose::Download => Purpose::Download,
+        _ if guest || public_only => Purpose::Other,
         purpose => purpose,
     };
+    #[cfg(test)]
+    service.stream.purposes.lock().unwrap().push(purpose);
     let resolved = tokio::time::timeout(
         budget.unwrap_or(RESOLVE_TIMEOUT),
         burrata_providers::playback_sources::resolve_for_stream(
@@ -2503,8 +2526,10 @@ async fn serve_authorized(
         patient: download && (query.preparing() || query.zip),
         purpose: match download {
             true => Purpose::Download,
-            false if caller.owner_diagnostics => Purpose::OwnerListens,
-            false => Purpose::Other,
+            false => Purpose::of_listener(
+                caller.owner_diagnostics || caller.device.as_ref().is_some_and(owner_diagnostics),
+                caller.owner_diagnostics,
+            ),
         },
         aac: download && format.ranged(),
     };
@@ -2543,6 +2568,7 @@ async fn serve_authorized(
         download,
         preparing,
         zip: query.zip,
+        source: query.src.as_deref(),
     };
     let began = Instant::now();
     let renewable = lookup.renewable(&service, plan.clone());
@@ -2599,6 +2625,8 @@ struct Request<'a> {
     preparing: bool,
     /// The song goes into a zip file.
     zip: bool,
+    /// What the page was told about the source.
+    source: Option<&'a str>,
 }
 
 async fn respond(request: &Request<'_>, track: Track, plan: Plan) -> Response<Body> {
@@ -2615,6 +2643,7 @@ async fn respond(request: &Request<'_>, track: Track, plan: Plan) -> Response<Bo
         download,
         preparing,
         zip,
+        source,
     } = request;
     if zip && is_station(&plan) {
         return conversion_failure(converted::Failure::Live);
@@ -2622,6 +2651,15 @@ async fn respond(request: &Request<'_>, track: Track, plan: Plan) -> Response<Bo
     // Checked where the file is made as well, whatever way the plan came.
     if download && plan.playback_only() {
         return not_verified().response();
+    }
+    // The page would go on naming the source it asked for: it gets a new link instead.
+    if !download && source.is_some_and(|told| told != plan.source_tag()) {
+        return PlanError::new(
+            StatusCode::CONFLICT,
+            "SOURCE_CHANGED",
+            "This track plays from another source now; ask for a new link",
+        )
+        .response();
     }
     // A guest's copy is not named or tagged with an address the host imported.
     let mut track = track;

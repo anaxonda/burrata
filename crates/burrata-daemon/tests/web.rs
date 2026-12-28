@@ -1953,12 +1953,23 @@ async fn only_an_owners_device_has_an_artist_text_written() {
         .unwrap();
     let reader = w.pair("owner", json!({"tier": "read"})).await;
     let guest = w.pair("guest", json!({})).await;
+    let devices = &w.daemon.devices;
+    let id = devices
+        .list()
+        .unwrap()
+        .into_iter()
+        .find(|d| d.name.starts_with("guest-"))
+        .unwrap()
+        .id;
+    let online = serde_json::from_value(json!({"searchOnline": true})).unwrap();
+    devices.set_guest_permissions(&id, online).unwrap();
     let owner = w.pair("owner", json!({})).await;
     let song = json!({"track": {"title": "Paper Lantern", "artist": "Annelise"}});
     let read = |cookie: String| {
         let (w, song) = (&w, song.clone());
         async move {
             let (_, body) = w.call(&cookie, "get_artist_ai_text", song).await;
+            assert_eq!(body["isError"], false, "{body}");
             body["structuredContent"]["result"]["text"].clone()
         }
     };
@@ -1967,8 +1978,10 @@ async fn only_an_owners_device_has_an_artist_text_written() {
     }
     assert_eq!(asked.load(Ordering::SeqCst), 0);
     assert_eq!(read(owner).await, text);
-    // Once it is written, a reader gets it too.
-    assert_eq!(read(reader).await, text);
+    // Once it is written, everybody may read it.
+    for cookie in [&reader, &guest] {
+        assert_eq!(read(cookie.clone()).await, text);
+    }
     assert_eq!(asked.load(Ordering::SeqCst), 1);
     w.daemon.shutdown().await;
 }

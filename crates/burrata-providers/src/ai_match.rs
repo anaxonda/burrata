@@ -1174,7 +1174,7 @@ fn eligible(
     settings: &Settings,
 ) -> bool {
     // Never for a guest, in the background or for a download.
-    Purpose::current() == Some(Purpose::OwnerListens)
+    Purpose::owner()
         && settings.ai_matching.enabled
         && settings.ai_matching.validate().is_ok()
         && !selected
@@ -1300,7 +1300,7 @@ async fn ask_for_playback(
     until: Clock,
     normal_finished: Arc<AtomicBool>,
 ) -> Help<ResolvedSource> {
-    // The same song may still be asked about for its preparation: use that answer.
+    // Another lookup may still be asking about the same song: use that answer.
     let asking = loop {
         match Asking::begin(&track.id) {
             Some(asking) => break asking,
@@ -1355,6 +1355,9 @@ async fn ask_for_playback(
             .await
             .map_or(Help::Nothing, Help::Chosen);
         }
+    }
+    if Purpose::current() != Some(Purpose::OwnerListens) {
+        return Help::Nothing;
     }
     let Ok(connection) = run_store_on_blocking_worker(|| {
         acquisition

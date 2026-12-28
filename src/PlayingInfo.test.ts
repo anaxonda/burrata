@@ -956,7 +956,8 @@ it("names the album playlist a song plays from and can refuse it", async () => {
   const target = render({ ...radioTrack, id: "musicbrainz:1", provider: "musicbrainz", sourceUrl: "", provenance: {} }, { candidate, onOpenPlaylistOrigin, onRefuseAlbumSource });
   await settle();
   const click = (text: string) => [...target.querySelectorAll<HTMLButtonElement>("button")].find(node => node.textContent?.trim() === text)!.click();
-  expect(target.textContent).toContain("Matched by album, not verified");
+  // The same row as for a match by AI.
+  expect(target.querySelector('[data-testid="match-note"]')?.textContent).toContain("Matched by album, not verified");
   click("YouTube playlist: Green LP");
   expect(onOpenPlaylistOrigin).toHaveBeenCalledWith({ kind: "remote", provider: "youtube", url: "https://www.youtube.com/playlist?list=PLabcdefghijkl" });
   click("Not the right song"); await settle();

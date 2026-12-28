@@ -438,6 +438,15 @@ pub enum PreloadResolution {
 }
 
 impl PreloadResolution {
+    /// The next song in the queue may be skipped or removed before its turn; one the listener
+    /// asked for plays now.
+    fn purpose(self) -> Purpose {
+        match self {
+            Self::Scheduled { .. } => Purpose::OwnerWithoutAsking,
+            Self::ManualNext { .. } | Self::ManualSelection { .. } => Purpose::OwnerListens,
+        }
+    }
+
     pub fn deadline(self) -> tokio::time::Instant {
         match self {
             Self::Scheduled { handoff } => handoff,
@@ -2011,7 +2020,7 @@ pub async fn resolve_for_preload_until(
     let deadline = PlaybackDeadline::at(preparation.deadline());
     within_shared_deadline(
         deadline,
-        Box::pin(Purpose::OwnerListens.scope(
+        Box::pin(preparation.purpose().scope(
             resolve_with_trace_context_excluding_until_attempt_limit_with_handoff(
                 store,
                 acquisition,
