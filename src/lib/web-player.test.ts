@@ -1,5 +1,6 @@
 // @vitest-environment jsdom
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { GuestStore } from "./guest-store";
 import { HttpTransport } from "./http-transport";
 import { onPlaybackTakeover } from "./playback-claim";
 import { QUEUE_SAVE_ERROR } from "./playback-queue";
@@ -102,6 +103,43 @@ describe("installWebPlayer", () => {
       await installWebPlayer(http as never, { guest, storage: new MemoryStorage() as never });
       expect(http.setGuestPersonal).toHaveBeenCalledTimes(guest ? 1 : 0);
     }
+  });
+
+  it("restores guest records without AbortSignal.timeout and recovers after cancellation", async () => {
+    vi.stubGlobal("Audio", FakeAudio);
+    vi.stubGlobal("AbortSignal", {});
+    vi.useFakeTimers();
+    const storage = new MemoryStorage();
+    const store = new GuestStore(storage, "one");
+    const song = { ...track, provenance: {} };
+    store.recordPlay(song);
+    store.setLiked(song, true);
+    storage.setItem("burrata.guest.session.v1.one", JSON.stringify({
+      queue: [song], index: 0, position: 7, repeat: "off", shuffle: false, volume: 1,
+    }));
+    const signals: AbortSignal[] = [];
+    let stall = false;
+    const http = new HttpTransport({ guest: true, fetch: async (url, init) => {
+      expect(String(url)).toContain("/records/visible");
+      const signal = init!.signal!;
+      signals.push(signal);
+      if (stall) return new Promise<Response>((_, reject) => {
+        signal.addEventListener("abort", () => reject(new Error("cancelled")));
+      });
+      return Response.json({ visible: [song.id], tracks: [] });
+    } });
+    const player = await installWebPlayer(http, { guest: true, hostId: "one", storage });
+    expect(player.backend.snapshot()).toMatchObject({ trackId: song.id, position: 7 });
+    expect(await http.call("search_playback_history")).toMatchObject({ items: [{ track: { id: song.id } }] });
+    expect(await http.call("list_tracks_page", { view: "favorites" })).toMatchObject({ tracks: [{ id: song.id }] });
+    stall = true;
+    const timedOut = expect(http.call("list_favorite_track_ids")).rejects.toThrow("cancelled");
+    await vi.advanceTimersByTimeAsync(15_000);
+    await timedOut;
+    expect(signals.map(signal => signal.aborted)).toEqual([false, false, false, true]);
+    stall = false;
+    expect(await http.call("list_favorite_track_ids")).toEqual([song.id]);
+    player.disconnect();
   });
 
   it("drops a revoked preload and its signed link, and skips a refused current stream", async () => {

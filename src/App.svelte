@@ -3967,6 +3967,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
     }
   }
   function persistNativeQueueCheckpoint(snapshot: NativePlaybackSnapshot) {
+    if (capabilities().guest) return;
     // The host owns durable manifest queues. Never checkpoint a single page as the whole queue.
     if ((snapshot.queueTotal ?? snapshot.queue.length) > snapshot.queue.length) return;
     if (snapshot.engine !== "native" ||
@@ -3998,7 +3999,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
     };
   }
   function persistNativePositionBookmark(snapshot: NativePlaybackSnapshot, previous: NativePlaybackSnapshot | null = nativeSnapshot) {
-    if (snapshot.engine !== "native" || !snapshot.track || playingRadioStation || snapshot.radioNowPlaying ||
+    if (capabilities().guest || snapshot.engine !== "native" || !snapshot.track || playingRadioStation || snapshot.radioNowPlaying ||
         typeof snapshot.entryId !== "string" || !snapshot.entryId) return;
     const track = snapshot.track;
     // Native chapter positions are relative to their chapter; the WebView
@@ -5543,7 +5544,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
     repeatMode = playbackQueue.repeat;
     playbackQueueGeneration++;
     resetTrackFailureHistoryForQueue(automationQueueProjection.revision, automationQueueProjection.sourceKey);
-    playbackQueueSaveError = savePlaybackQueue(playbackQueue)
+    playbackQueueSaveError = capabilities().guest || savePlaybackQueue(playbackQueue)
       ? ""
       : QUEUE_SAVE_ERROR;
   }
@@ -7255,11 +7256,15 @@ import { radioMarking } from "./lib/radio-marking.svelte";
       }),
     ]);
   }
-  async function refreshFavorites() {
+  async function refreshFavorites(retryGuestRead = true): Promise<void> {
     const request = ++favoriteReadRequest;
     const revision = favoriteWriteRevision;
     const isCurrent = () => request === favoriteReadRequest && revision === favoriteWriteRevision;
     const ids = await call<string[]>("list_favorite_track_ids");
+    // Guest writes update one heart locally. Recover the other hearts if a write overtook this read.
+    if (retryGuestRead && webDevice.active?.guest && request === favoriteReadRequest && revision !== favoriteWriteRevision) {
+      return refreshFavorites(false);
+    }
     if (!isCurrent()) return;
     savedFavoriteIds = new Set(ids);
     // Liking changes none of a guest's playlists.
@@ -11181,9 +11186,11 @@ import { radioMarking } from "./lib/radio-marking.svelte";
     let disposed = false;
     // Restore local playback state first, then start native playback restore
     // before any other startup reads: it is the only IPC the shell waits on.
-    const restored = loadPlaybackQueue(backupStartupReadStorage);
+    // Guest queues and positions come only from the host-scoped, visibility-checked web session.
+    const guest = capabilities().guest;
+    const restored = guest ? null : loadPlaybackQueue(backupStartupReadStorage);
     if (restored) { playbackQueue.restore(restored.snapshot()); repeatMode = playbackQueue.repeat; refreshQueue(); playingTrack = playbackQueue.current; }
-    restorePlaybackPosition();
+    if (!guest) restorePlaybackPosition();
     try {
       const controls = consumeStartupPlaybackControls(backupStartupReadStorage);
       if (controls) { volume = controls.volume; shuffleEnabled = controls.shuffle; }

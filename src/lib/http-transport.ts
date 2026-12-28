@@ -289,22 +289,28 @@ export class HttpTransport implements Transport {
 
   /** Which of a guest's remembered songs the host would still let it hear. */
   async visibleRecords(trackIds: string[]): Promise<{ visible: string[]; tracks: Track[] }> {
-    const response = await this.fetchImpl(`${this.base}/v1/web/records/visible`, {
-      method: "POST",
-      credentials: "same-origin",
-      headers: { "Content-Type": "application/json", [CSRF_HEADER]: "1" },
-      signal: AbortSignal.timeout(15_000),
-      body: JSON.stringify({ trackIds }),
-    });
-    if (response.status === 401) this.options.onUnauthorized?.();
-    if (!response.ok) {
-      if (await sharingClosed(response)) {
-        this.options.onSharingClosed?.();
-        throw new WebCallError(SHARING_CLOSED_TEXT, SHARING_CLOSED, response.status);
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 15_000);
+    try {
+      const response = await this.fetchImpl(`${this.base}/v1/web/records/visible`, {
+        method: "POST",
+        credentials: "same-origin",
+        headers: { "Content-Type": "application/json", [CSRF_HEADER]: "1" },
+        signal: controller.signal,
+        body: JSON.stringify({ trackIds }),
+      });
+      if (response.status === 401) this.options.onUnauthorized?.();
+      if (!response.ok) {
+        if (await sharingClosed(response)) {
+          this.options.onSharingClosed?.();
+          throw new WebCallError(SHARING_CLOSED_TEXT, SHARING_CLOSED, response.status);
+        }
+        throw new WebCallError("Could not load your history and likes.", "FAILED", response.status);
       }
-      throw new WebCallError("Could not load your history and likes.", "FAILED", response.status);
+      return (await response.json()) as { visible: string[]; tracks: Track[] };
+    } finally {
+      clearTimeout(timer);
     }
-    return (await response.json()) as { visible: string[]; tracks: Track[] };
   }
 
   /**
