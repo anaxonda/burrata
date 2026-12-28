@@ -25,6 +25,7 @@ vi.mock("./lib/transport", () => ({ transport: () => ({ assetUrl: (key: string) 
 import PartyGuest from "./PartyGuest.svelte";
 import { chooseSort } from "./test-list-controls";
 import { pushLayer } from "./lib/back-stack";
+import { answerConfirm, confirmDialog } from "./lib/confirm.svelte";
 
 let destroy: (() => void) | undefined;
 beforeEach(() => {
@@ -261,6 +262,18 @@ describe("PartyGuest", () => {
     await settle();
     expect(calls.some((c) => c.command === "party_add_to_queue")).toBe(false);
     expect(target.querySelector("[data-testid=party-notice]")!.textContent).toBe("You can add again in 12 s");
+  });
+
+  it("asks inside the page, where its colours and buttons are defined", async () => {
+    handlers = { get_party_state: () => base };
+    const target = render();
+    await settle();
+    const answer = confirmDialog("They leave now.", { title: "Block Ben?" });
+    await settle();
+    const dialog = [...target.querySelectorAll("dialog")].find((d) => d.textContent?.includes("Block Ben?"));
+    expect(dialog?.closest(".party-guest")).toBeTruthy();
+    answerConfirm(false);
+    expect(await answer).toBe(false);
   });
 
   it("the Added confirmation disappears after a few seconds", async () => {

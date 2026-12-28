@@ -316,8 +316,9 @@
   </nav>
   {/if}
   </div>
+  <!-- Inside: the colours and buttons of this page are defined on .party-guest. -->
+  <ConfirmHost />
 </main>
-<ConfirmHost />
 
 <style>
   .party-guest { position: fixed; inset: 0; display: flex; flex-direction: column; box-sizing: border-box; max-width: 32rem; margin: 0 auto; color: var(--text); background: var(--base); }
