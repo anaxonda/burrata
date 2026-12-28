@@ -238,7 +238,9 @@ pub(super) fn call<'a>(
                 .map_err(failed)?
                 .ok_or_else(|| {
                     CommandError::failed("Lyrics translation is disabled in Connections")
-                })?;
+                })?
+                .into_language(super::dictionaries::target_language(&a)?.as_deref())
+                .map_err(CommandError::invalid_argument)?;
                 let response = match (start, end) {
                     (None, None) => {
                         lyrics_translation::translate_current_document(

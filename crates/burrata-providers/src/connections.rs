@@ -331,8 +331,27 @@ pub struct LyricsTranslationSettings {
     pub base_url: String,
     #[serde(default)]
     pub model: String,
+    /// What lyrics are translated into.
     #[serde(default)]
     pub target_language: String,
+    /// What songs that are in that language already are translated into; none: the last one used.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub second_language: Option<String>,
+    /// The last other language that was chosen for a song.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_language: Option<String>,
+}
+
+/// A code such as fr or pt-BR.
+fn is_language_code(language: &str) -> bool {
+    let mut parts = language.split('-');
+    let first = parts.next().unwrap_or_default();
+    language.len() <= 35
+        && (2..=3).contains(&first.len())
+        && first.bytes().all(|c| c.is_ascii_alphabetic())
+        && parts.all(|part| {
+            (2..=8).contains(&part.len()) && part.bytes().all(|c| c.is_ascii_alphanumeric())
+        })
 }
 
 impl Default for LyricsTranslationSettings {
@@ -343,6 +362,8 @@ impl Default for LyricsTranslationSettings {
             base_url: "https://openrouter.ai/api/v1".into(),
             model: "openai/gpt-6-luna".into(),
             target_language: "en".into(),
+            second_language: None,
+            last_language: None,
         }
     }
 }
@@ -866,6 +887,19 @@ pub struct LyricsTranslationConnection {
     pub api_key: String,
 }
 
+impl LyricsTranslationConnection {
+    /// For one request into another language than the one in the settings.
+    pub fn into_language(mut self, language: Option<&str>) -> Result<Self, String> {
+        if let Some(language) = language {
+            if !is_language_code(language) {
+                return Err("targetLanguage must be a language code such as fr or pt-BR".into());
+            }
+            self.target_language = language.to_owned();
+        }
+        Ok(self)
+    }
+}
+
 impl ConnectionSettings {
     pub fn validate_lyrics_translation(&self) -> Result<(), String> {
         self.lyrics_translation.validate()
@@ -886,18 +920,18 @@ impl LyricsTranslationSettings {
         {
             return Err("Lyrics translation settings exceed their limits".into());
         }
+        if [&self.second_language, &self.last_language]
+            .into_iter()
+            .flatten()
+            .any(|language| !is_language_code(language))
+        {
+            return Err("Choose the second translation language from the list".into());
+        }
         if matches!(
             self.provider,
             LyricsTranslationProvider::GoogleFree | LyricsTranslationProvider::Auto
         ) {
-            let mut parts = language.split('-');
-            let first = parts.next().unwrap_or_default();
-            let valid = (2..=3).contains(&first.len())
-                && first.bytes().all(|c| c.is_ascii_alphabetic())
-                && parts.all(|part| {
-                    (2..=8).contains(&part.len()) && part.bytes().all(|c| c.is_ascii_alphanumeric())
-                });
-            if self.enabled && !valid {
+            if self.enabled && !is_language_code(language) {
                 return Err(
                     "For Google Translate, use a language code such as en, fr, es, or pt-BR".into(),
                 );
@@ -1240,6 +1274,7 @@ mod tests {
             base_url: "https://api.example.test/v1".into(),
             model: "translate-model".into(),
             target_language: "fr".into(),
+            ..Default::default()
         };
         let status = manager
             .update(ConnectionUpdate {
@@ -1284,6 +1319,7 @@ mod tests {
                 base_url: "https://api.example.test/v1".into(),
                 model: "context-model".into(),
                 target_language: "en".into(),
+                ..Default::default()
             },
             ..ConnectionSettings::default()
         };
@@ -1375,6 +1411,21 @@ mod tests {
         assert!(free.validate().is_err());
         free.target_language = "pt-BR".into();
         assert!(free.validate().is_ok());
+        // Settings from before there was a second language stay as they were.
+        assert_eq!(
+            (&legacy.second_language, &legacy.last_language),
+            (&None, &None)
+        );
+        let kept = serde_json::to_value(&legacy).unwrap();
+        assert!(kept.get("secondLanguage").is_none() && kept.get("lastLanguage").is_none());
+        free.second_language = Some("sv".into());
+        free.last_language = Some("fr".into());
+        assert!(free.validate().is_ok());
+        let kept: LyricsTranslationSettings =
+            serde_json::from_value(serde_json::to_value(&free).unwrap()).unwrap();
+        assert_eq!(kept, free);
+        free.last_language = Some("fr\nx".into());
+        assert!(free.validate().is_err());
     }
 
     #[test]
@@ -1391,6 +1442,7 @@ mod tests {
             base_url: "https://api.example/v1".into(),
             model: "configured-model".into(),
             target_language: "en".into(),
+            ..Default::default()
         };
         manager
             .update(ConnectionUpdate {
@@ -1434,6 +1486,7 @@ mod tests {
                 base_url: base_url.into(),
                 model: "model".into(),
                 target_language: "en".into(),
+                ..Default::default()
             };
             assert!(settings.validate().is_ok(), "{base_url}");
         }
@@ -1449,6 +1502,7 @@ mod tests {
                 base_url: base_url.into(),
                 model: "model".into(),
                 target_language: "en".into(),
+                ..Default::default()
             };
             assert!(settings.validate().is_err(), "{base_url}");
         }

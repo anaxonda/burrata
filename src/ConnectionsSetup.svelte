@@ -1,11 +1,12 @@
 <script lang="ts">
   import SettingsDisclosure from "./SettingsDisclosure.svelte";
   import LanguagePicker from "./LanguagePicker.svelte";
+  import { languageName } from "./lib/languages";
   import InfoPopover from "./InfoPopover.svelte";
   import SettingRow from "./SettingRow.svelte";
   import { onMount, onDestroy } from "svelte";
   import { call, desktop } from "./lib/api";
-  interface LyricsTranslationConfig { provider?: "openaiCompatible" | "googleFree" | "auto"; enabled: boolean; baseUrl: string; model: string; targetLanguage: string }
+  interface LyricsTranslationConfig { provider?: "openaiCompatible" | "googleFree" | "auto"; enabled: boolean; baseUrl: string; model: string; targetLanguage: string; /** For songs in that language; none: the last one used. */ secondLanguage?: string; lastLanguage?: string }
   interface Config { slskd: { enabled: boolean; baseUrl: string; downloadsPath: string; downloadSubfolder: string }; discogsEnabled: boolean; lastfmEnabled: boolean; acoustidEnabled?: boolean; lyricsTranslation?: LyricsTranslationConfig }
   interface Credential { present: boolean; sessionOnly: boolean; error?: string | null }
   interface Status { settings: Config; slskdCredential: Credential; discogsCredential: Credential; lastfmCredential: Credential; acoustidCredential?: Credential; acoustidBuiltinKeyAvailable?: boolean; lyricsTranslationCredential?: Credential; contextLookupAvailable?: boolean }
@@ -156,7 +157,8 @@
       <SettingRow label="Translate lyrics"><input type="checkbox" class="setting-switch" role="switch" bind:checked={config.lyricsTranslation!.enabled} /></SettingRow>
       <label>Service<select aria-label="Lyrics translation service" value={config.lyricsTranslation!.provider ?? "openaiCompatible"} onchange={(event) => { config.lyricsTranslation!.provider = event.currentTarget.value as "openaiCompatible" | "googleFree" | "auto"; }}><option value="auto">Free first · AI fallback</option><option value="googleFree">Google Translate · free</option><option value="openaiCompatible">AI · shared connection</option></select></label>
       <small>{config.lyricsTranslation!.provider === "googleFree" ? "No API key required. The free service may be rate limited." : "Uses the AI connection above. Starts when you choose Show translation."}</small>
-      <LanguagePicker value={config.lyricsTranslation!.targetLanguage} onChange={language=>{config.lyricsTranslation!.targetLanguage=language;}} />
+      <LanguagePicker label="Translate into" value={config.lyricsTranslation!.targetLanguage} onChange={language=>{config.lyricsTranslation!.targetLanguage=language;}} />
+      <LanguagePicker label="Songs already in that language" value={config.lyricsTranslation!.secondLanguage ?? ""} extra={config.lyricsTranslation!.lastLanguage ? `Last used (${languageName(config.lyricsTranslation!.lastLanguage)})` : "Last used"} onChange={language=>{config.lyricsTranslation!.secondLanguage=language || undefined;}} />
     </div>
   </details>
   <details id="soulseek-connection" ontoggle={(event) => { slskdOpen = event.currentTarget.open; if (slskdOpen && status) { void loadShares(); void loadDownloadSettings(); void loadShareMode(); } }}>

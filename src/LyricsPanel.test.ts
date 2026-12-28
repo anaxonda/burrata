@@ -13,7 +13,7 @@ import {lyricsTranslationChoice} from "./lib/lyrics-translation-choice.svelte";
 
 let destroy: (() => void) | undefined;
 let savedStorageDescriptor:PropertyDescriptor|undefined;
-afterEach(() => { destroy?.(); destroy = undefined; document.body.innerHTML = ""; lyricsTiming.clear();lyricsTranslationChoice.set(false);if(savedStorageDescriptor){Object.defineProperty(window,"localStorage",savedStorageDescriptor);savedStorageDescriptor=undefined;}vi.restoreAllMocks(); });
+afterEach(() => { destroy?.(); destroy = undefined; document.body.innerHTML = ""; lyricsTiming.clear();lyricsTranslationChoice.set(false);localStorage.removeItem("burrata.lyrics-song-languages.v1");if(savedStorageDescriptor){Object.defineProperty(window,"localStorage",savedStorageDescriptor);savedStorageDescriptor=undefined;}vi.restoreAllMocks(); });
 async function settle() { for (let i = 0; i < 8; i++) await Promise.resolve(); await tick(); await new Promise(resolve => setTimeout(resolve, 0)); await tick(); }
 const track = { id: "synthetic-song", provider: "youtube", providerId: "synthetic", sourceUrl: "https://youtube.test/watch?v=synthetic", title: "Synthetic Song", artist: "Synthetic Artist", album: "Synthetic Album", durationSeconds: 180, favorite: false, provenance: {} };
 function render(result: CurrentTrackLyrics, absolutePosition = 0, extra: Record<string, unknown> = {}, trackValue: typeof track & {localPath?:string} = track) {

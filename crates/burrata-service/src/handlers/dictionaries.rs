@@ -50,6 +50,11 @@ pub(super) fn song_language(a: &Value, key: &str) -> Result<Option<&'static str>
         .transpose()
 }
 
+/// The language to translate into, when it is not the one in the settings.
+pub(super) fn target_language(a: &Value) -> Result<Option<String>, CommandError> {
+    optional_str_arg(a, "targetLanguage", 35)
+}
+
 async fn on_disk<T: Send + 'static>(
     run: impl FnOnce() -> Result<T, String> + Send + 'static,
 ) -> Result<T, CommandError> {
@@ -144,7 +149,9 @@ pub(super) fn call<'a>(
                     .await?
                     .ok_or_else(|| {
                         CommandError::failed("Lyrics translation is disabled in Connections")
-                    })?;
+                    })?
+                    .into_language(target_language(&a)?.as_deref())
+                    .map_err(CommandError::invalid_argument)?;
                 // A word is also asked for without a press of a button; that must not cost anything.
                 if meanings && connection.provider == LyricsTranslationProvider::Auto {
                     connection.provider = LyricsTranslationProvider::GoogleFree;
@@ -177,7 +184,10 @@ pub(super) fn call<'a>(
                 };
                 let (before, after) = (near("before")?, near("after")?);
                 let manager = ctx.connections.clone();
-                let connection = on_disk(move || word_explanation_connection(&manager)).await?;
+                let connection = on_disk(move || word_explanation_connection(&manager))
+                    .await?
+                    .into_language(target_language(&a)?.as_deref())
+                    .map_err(CommandError::invalid_argument)?;
                 let told = lyrics_translation::explain_word(
                     &connection,
                     &word,

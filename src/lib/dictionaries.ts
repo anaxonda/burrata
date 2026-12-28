@@ -23,13 +23,13 @@ export const lookupWordOnline = (language: string, word: string, longer: string[
   call("lookup_word_online", { language, word, ...(longer.length ? { longer } : {}), ...(startsLine ? { startsLine } : {}) });
 export const removeDictionary = (language: string): Promise<unknown> => call("remove_dictionary", { language });
 export type PhraseAnswer = { text: string; targetLanguage: string; provider: string; model?: string; meanings?: { kind: string; words: string[] }[] };
-/** `meanings` also asks what a single word can mean otherwise. */
-export const translatePhrase = (text: string, context: string, language: string | null, meanings = false): Promise<PhraseAnswer> =>
-  call("translate_lyrics_phrase", { text, ...(context ? { context } : {}), ...(language ? { language } : {}), ...(meanings ? { meanings } : {}) });
+/** `meanings` also asks what a single word can mean otherwise. `into`: another language than the main one of the host. */
+export const translatePhrase = (text: string, context: string, language: string | null, into?: string, meanings = false): Promise<PhraseAnswer> =>
+  call("translate_lyrics_phrase", { text, ...(context ? { context } : {}), ...(language ? { language } : {}), ...(into ? { targetLanguage: into } : {}), ...(meanings ? { meanings } : {}) });
 export type WordExplanation = { meaning: string; base: string; grammar: string; idiom: string; model: string };
 /** Asks the configured AI model about a word; it gets these lines and nothing else about the song. */
-export const explainWord = (word: string, lines: { line: string; before: string[]; after: string[] }, language: string | null): Promise<WordExplanation> =>
-  call("explain_lyrics_word", { word, ...lines, ...(language ? { language } : {}) });
+export const explainWord = (word: string, lines: { line: string; before: string[]; after: string[] }, language: string | null, into?: string): Promise<WordExplanation> =>
+  call("explain_lyrics_word", { word, ...lines, ...(language ? { language } : {}), ...(into ? { targetLanguage: into } : {}) });
 
 const pause = (ms: number) => new Promise<void>(done => setTimeout(done, ms));
 /** Downloads a dictionary and tells how far it is (0 to 1). It goes on in the host when `signal` ends the waiting. */

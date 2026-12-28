@@ -8581,6 +8581,7 @@ async fn translate_current_track_lyrics(
     line_end: Option<usize>,
     use_fallback: Option<bool>,
     source_language: Option<String>,
+    target_language: Option<String>,
 ) -> Result<lyrics_translation::LyricsTranslationResponse> {
     service_typed(
         &state,
@@ -8588,7 +8589,7 @@ async fn translate_current_track_lyrics(
         serde_json::json!({
             "sourceHash": source_hash, "lines": lines, "visibleTrack": visible_track,
             "lineStart": line_start, "lineEnd": line_end, "useFallback": use_fallback,
-            "sourceLanguage": source_language
+            "sourceLanguage": source_language, "targetLanguage": target_language
         }),
     )
     .await

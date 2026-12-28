@@ -137,6 +137,20 @@ const sureLatin = (text: string) => {
   const best = latinScores(text);
   return best && best.different > 3 && best.share >= 0.2 && best.lead >= 1.4 && (PLAIN.has(best.language) || /[^\p{ASCII}\p{P}\p{S}\s]/u.test(text)) ? best.language : null;
 };
+/** A sign of one of these says about as much as this many Latin letters. */
+const WEIGHT: Partial<Record<Script, number>> = { cjk: 2.5, hangul: 2 };
+/**
+ * The language that most of a song is in, to choose what it is translated into; null as language when it is not certain.
+ * `whole`: hardly anything in it is in other letters.
+ */
+export function mainLanguage(lines: readonly string[]): { script: Script; language: string | null; whole: boolean } | null {
+  const text = [...new Set(lines.map(line => line.trim()).filter(Boolean))].join("\n");
+  const letters = SCRIPTS.map(([script, one]) => [script, (text.match(new RegExp(one.source, "gu")) ?? []).length * (WEIGHT[script] ?? 1)] as const).sort((a, b) => b[1] - a[1]);
+  const [script, most] = letters[0]!, all = letters.reduce((sum, [, count]) => sum + count, 0);
+  if (all < 20) return null;
+  const language = script === "latin" ? sureLatin(text.replace(/[^\p{Script=Latin}\p{M}\p{P}\s]/gu, " ")) : detectLanguages(text)[script] ?? null;
+  return { script, language: most / all < 0.6 ? null : language, whole: most / all >= 0.9 };
+}
 const RUN = 4;
 /**
  * The one language of a song, to tell a translation service; null when it is not certain or when the song mixes

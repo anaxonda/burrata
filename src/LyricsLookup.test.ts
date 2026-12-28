@@ -43,7 +43,7 @@ beforeEach(() => {
   call.mockReset();
   call.mockImplementation(async (name: string, args: never) => { if (!answers[name]) throw new Error(`no answer for ${name}`); return answers[name](args); });
 });
-afterEach(() => { destroy?.(); destroy = undefined; document.body.innerHTML = ""; lyricsLookup.set(false); window.getSelection()?.removeAllRanges(); });
+afterEach(() => { destroy?.(); destroy = undefined; document.body.innerHTML = ""; localStorage.removeItem("burrata.lyrics-song-languages.v1"); lyricsTranslationChoice.set(false); lyricsLookup.set(false); window.getSelection()?.removeAllRanges(); });
 
 async function show(props: Record<string, unknown> = {}, lyrics: Record<string, unknown> = { status: "synced", lines: LINES }) {
   const target = document.createElement("div"); document.body.append(target);
@@ -292,6 +292,89 @@ describe("looking up words in lyrics", () => {
     await click(link);
     expect(popup()!.textContent).toContain("love, like");
     expect(button(/^Google Translate$/)).toBeUndefined();
+  });
+
+  const ENGLISH = { status: "synced", lines: ["I was walking in the rain and you were there", "All that we have is the road and the light", "Do not tell me what you want"].map((text, index) => ({ id: `e${index}`, timeSeconds: 10 + index * 10, text })) };
+  const choose = (name: string) => click([...popup()!.querySelectorAll<HTMLElement>("[role=option]")].find(node => node.textContent!.includes(name))!);
+
+  it("shows both languages and lets the target be changed for this song", async () => {
+    lyricsLookup.set(true);
+    const changeTranslationLanguage = vi.fn(async () => {});
+    await show({ changeTranslationLanguage });
+    await click(word("sais"));
+    const header = () => popup()!.querySelector<HTMLElement>(".lookup-language")!;
+    expect(header().textContent).toContain("French → English");
+    expect(popup()!.querySelector("[role=listbox]")).toBeNull();
+    expect(asked()).not.toContain("translate_lyrics_phrase");
+    await click(header()); await choose("Swedish");
+    expect(changeTranslationLanguage).toHaveBeenCalledWith("sv");
+    expect(header().textContent).toContain("French → Swedish");
+    expect(popup()!.querySelector("[role=listbox]")).toBeNull();
+    // The dictionary is in English: the translation comes first, and the meanings say so.
+    expect(call).toHaveBeenCalledWith("translate_lyrics_phrase", { text: "sais", context: LINES[0]!.text, language: "fr", targetLanguage: "sv", meanings: true });
+    const text = popup()!.querySelector(".lookup")!.textContent!;
+    expect(text.indexOf("I love you")).toBeLessThan(text.indexOf("In English"));
+    expect(text.indexOf("In English")).toBeLessThan(text.indexOf("to love"));
+    await click(button(/^Explain with AI$/));
+    expect(call).toHaveBeenCalledWith("explain_lyrics_word", expect.objectContaining({ targetLanguage: "sv" }));
+    // Remembered for the song.
+    destroy!(); document.body.innerHTML = "";
+    await show(); await click(word("sais"));
+    expect(header().textContent).toContain("French → Swedish");
+  });
+
+  it("corrects the language of the song below the target", async () => {
+    lyricsLookup.set(true);
+    await show();
+    await click(word("sais")); await click(popup()!.querySelector<HTMLElement>(".lookup-language")!);
+    const select = popup()!.querySelector<HTMLSelectElement>("select[aria-label='Language of the lyrics']")!;
+    expect(select.compareDocumentPosition(popup()!.querySelector("[role=listbox]")!) & Node.DOCUMENT_POSITION_PRECEDING).toBeTruthy();
+    select.value = "es"; select.dispatchEvent(new Event("change", { bubbles: true })); await settle();
+    expect(lookups().slice(-1)[0]!.language).toBe("es");
+    expect(popup()!.querySelector(".lookup-language")!.textContent).toContain("Spanish → English");
+  });
+
+  it("asks once what a phrase of a song in the main language is translated into", async () => {
+    lyricsLookup.set(true);
+    const changeTranslationLanguage = vi.fn(async () => {});
+    await show({ changeTranslationLanguage }, ENGLISH);
+    window.getSelection()!.selectAllChildren(document.querySelector("[data-lyric-line]")!);
+    document.dispatchEvent(new Event("selectionchange")); await rest(350); await settle();
+    expect(asked()).not.toContain("translate_lyrics_phrase");
+    await choose("French");
+    expect(changeTranslationLanguage).toHaveBeenCalledWith("fr");
+    expect(call).toHaveBeenCalledWith("translate_lyrics_phrase", expect.objectContaining({ language: "en", targetLanguage: "fr" }));
+    expect(popup()!.textContent).toContain("I love you");
+  });
+
+  it("uses the second language for songs in the main one, and never one a guest cannot use", async () => {
+    lyricsLookup.set(true);
+    await show({ translationOthers: { last: "fr" } }, ENGLISH);
+    await click(word("rain"));
+    expect(popup()!.querySelector(".lookup-language")!.textContent).toContain("English → French");
+    expect(call).toHaveBeenCalledWith("translate_lyrics_phrase", expect.objectContaining({ text: "rain", targetLanguage: "fr" }));
+    destroy!(); document.body.innerHTML = ""; call.mockClear();
+    await show({ wordLookup: { manage: false, translate: false }, translateLyrics: null }, ENGLISH);
+    await click(word("rain"));
+    expect(popup()!.querySelector(".lookup-language")!.textContent).not.toContain("→");
+    await click(popup()!.querySelector<HTMLElement>(".lookup-language")!);
+    expect(popup()!.querySelector("[role=listbox]")).toBeNull();
+    expect(asked()).not.toContain("translate_lyrics_phrase");
+  });
+
+  it("translates the whole song by the same rule", async () => {
+    const translateLyrics = vi.fn(async (sourceHash: string, lines: { id: string }[], _progress: unknown, _signal: unknown, options?: { targetLanguage?: string }) => ({ sourceHash, targetLanguage: options?.targetLanguage ?? "en", provider: "googleFree", fallbackUsed: false, lines: lines.map((line, index) => ({ id: line.id, text: `rad ${index + 1}` })) }));
+    const changeTranslationLanguage = vi.fn(async () => {});
+    const { target } = await show({ translateLyrics, changeTranslationLanguage }, ENGLISH);
+    window.dispatchEvent(new Event("burrata:toggle-lyrics-translation")); await settle();
+    expect(translateLyrics).not.toHaveBeenCalled();
+    expect(target.querySelector(".same-language")!.textContent).toBe("These lyrics are already in English.");
+    await click(target.querySelector<HTMLElement>("[aria-label='Translate into']")!);
+    await click([...target.querySelectorAll<HTMLElement>("[role=option]")].find(node => node.textContent!.includes("Swedish"))!);
+    expect(changeTranslationLanguage).toHaveBeenCalledWith("sv");
+    expect(translateLyrics).toHaveBeenCalledTimes(1);
+    expect(translateLyrics.mock.calls[0]![4]).toEqual({ targetLanguage: "sv" });
+    expect(target.textContent).toContain("rad 1");
   });
 
   it("jumps on a click and looks up on hold, or the other way round", async () => {
