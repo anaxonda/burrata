@@ -121,9 +121,15 @@ pub enum Replacement {
 }
 
 impl Store {
-    /// The playlist for the version of `source`'s file that has this `digest`: the one already recorded for it, or
-    /// a new, empty one named `name`, made and recorded in one transaction. An interrupted pass finds it again.
-    pub fn conflict_playlist(&self, source: &str, digest: &str, name: &str) -> Result<String> {
+    /// Return only a conflict that needs filling. Bind a new or replacement playlist
+    /// in its creation transaction so a retry finds the same unfinished collection.
+    pub fn conflict_playlist(
+        &self,
+        source: &str,
+        digest: &str,
+        name: &str,
+        tracks: &[Track],
+    ) -> Result<Option<String>> {
         let key = format!("playlistMirrorConflict.v1.{source}");
         let mut conn = self.lock_connection()?;
         let tx = conn.transaction().map_err(err)?;
@@ -133,9 +139,17 @@ impl Store {
             })
             .optional()
             .map_err(err)?;
-        if let Some((recorded_digest, id)) =
-            recorded.and_then(|value| serde_json::from_str::<(String, String)>(&value).ok())
-        {
+        // Only an explicitly unfinished, still empty playlist may be filled on retry.
+        // Old records cannot distinguish an interrupted creation from a deliberate clear.
+        if let Some((recorded_digest, id, complete)) = recorded.and_then(|value| {
+            serde_json::from_str::<(String, String, bool)>(&value)
+                .ok()
+                .or_else(|| {
+                    serde_json::from_str::<(String, String)>(&value)
+                        .ok()
+                        .map(|(hash, id)| (hash, id, true))
+                })
+        }) {
             let exists: bool = tx
                 .query_row(
                     "SELECT EXISTS(SELECT 1 FROM collections WHERE id=?1 AND deleted_at IS NULL)",
@@ -144,7 +158,18 @@ impl Store {
                 )
                 .map_err(err)?;
             if exists && recorded_digest == digest {
-                return Ok(id);
+                let held = playlist_contents(&tx, &id)?;
+                let mut songs = held
+                    .iter()
+                    .filter(|line| !line.starts_with("section ") && !line.starts_with("entry "))
+                    .peekable();
+                if songs.peek().is_none() {
+                    return Ok((!complete && held.is_empty()).then_some(id));
+                }
+                if songs.eq(tracks.iter().map(|track| &track.id)) {
+                    return Ok(None);
+                }
+                // Keep an edited conflict and atomically bind its replacement below.
             }
         }
         let id = uuid::Uuid::new_v4().to_string();
@@ -155,11 +180,32 @@ impl Store {
         .map_err(err)?;
         tx.execute(
             "INSERT INTO settings(key,value) VALUES(?1,?2) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
-            params![key, json(&(digest, &id))?],
+            params![key, json(&(digest, &id, false))?],
         )
         .map_err(err)?;
         tx.commit().map_err(err)?;
-        Ok(id)
+        Ok(Some(id))
+    }
+
+    pub fn fill_mirror_conflict(
+        &self,
+        source: &str,
+        digest: &str,
+        id: &str,
+        tracks: &[Track],
+        sections: Option<(
+            &[burrata_core::portable_playlist::NamedItem],
+            &[Option<String>],
+        )>,
+    ) -> Result<bool> {
+        self.copy_guest_playlist_entries(source, id)?;
+        let guard = ReplaceGuard {
+            contents: Some(&[]),
+            conflict: Some((source, digest)),
+            ..Default::default()
+        };
+        let result = self.replace_guarded(id, tracks, sections, guard)?;
+        Ok(matches!(result, Replacement::Committed(_)))
     }
 
     pub fn playlist_revision(&self, collection_id: &str) -> Result<String> {
@@ -182,11 +228,25 @@ impl Store {
         expected: &str,
     ) -> Result<Replacement> {
         let guard = ReplaceGuard {
+            conflict: None,
             contents: None,
             revision: Some(expected),
             rename,
             keep_annotated: true,
         };
+        self.replace_guarded(collection_id, tracks, sections, guard)
+    }
+
+    fn replace_guarded(
+        &self,
+        collection_id: &str,
+        tracks: &[Track],
+        sections: Option<(
+            &[burrata_core::portable_playlist::NamedItem],
+            &[Option<String>],
+        )>,
+        guard: ReplaceGuard<'_>,
+    ) -> Result<Replacement> {
         match sections {
             Some((sections, assignments)) => self.replace_playlist_sections_inner(
                 collection_id,
@@ -205,6 +265,7 @@ impl Store {
 /// What must still hold for a playlist to be replaced, and the name it is given with it.
 #[derive(Default, Clone, Copy)]
 pub(super) struct ReplaceGuard<'a> {
+    pub(super) conflict: Option<(&'a str, &'a str)>,
     pub(super) contents: Option<&'a [String]>,
     pub(super) revision: Option<&'a str>,
     pub(super) rename: Option<&'a str>,
@@ -219,6 +280,20 @@ impl ReplaceGuard<'_> {
             .is_some_and(|ids| playlist_contents(conn, collection_id).as_deref() != Ok(ids))
         {
             return Ok(false);
+        }
+        if let Some((source, digest)) = self.conflict {
+            // Both callers roll back this transaction unless the entries commit too.
+            let updated = conn
+                .execute(
+                    "UPDATE settings SET value=?1 WHERE key=?2 AND value=?3",
+                    params![
+                        json(&(digest, collection_id, true))?,
+                        format!("playlistMirrorConflict.v1.{source}"),
+                        json(&(digest, collection_id, false))?
+                    ],
+                )
+                .map_err(err)?;
+            return Ok(updated == 1);
         }
         match self.revision {
             Some(expected) => Ok(playlist_revision(conn, collection_id)? == expected),
@@ -237,14 +312,21 @@ impl ReplaceGuard<'_> {
             return Ok(false);
         }
         let kept = kept.iter().map(String::as_str).collect::<HashSet<_>>();
-        let gone = ordered_occurrence_rows(conn, collection_id)?
-            .into_iter()
-            .map(|row| row.occurrence_id)
-            .filter(|id| !kept.contains(id.as_str()))
+        // FIFO reuse cannot tell which duplicate the editor removed.
+        let rows = ordered_occurrence_rows(conn, collection_id)?;
+        let reduced = rows
+            .iter()
+            .filter(|row| !kept.contains(row.occurrence_id.as_str()))
+            .map(|row| row.listing_id.as_str())
             .collect::<HashSet<_>>();
-        if gone.is_empty() {
+        if reduced.is_empty() {
             return Ok(false);
         }
+        let at_risk = rows
+            .iter()
+            .filter(|row| reduced.contains(row.listing_id.as_str()))
+            .map(|row| row.occurrence_id.as_str())
+            .collect::<HashSet<_>>();
         let noted = conn
             .prepare(
                 "SELECT target_key FROM notes WHERE target_kind='playlist_entry' AND target_key>=?1 AND target_key<?2",
@@ -259,7 +341,7 @@ impl ReplaceGuard<'_> {
             .map_err(err)?;
         if noted.iter().any(|key| {
             key.rsplit_once('/')
-                .is_some_and(|(_, id)| gone.contains(id))
+                .is_some_and(|(_, id)| at_risk.contains(id))
         }) {
             return Ok(true);
         }
@@ -282,7 +364,7 @@ impl ReplaceGuard<'_> {
             .filter(|playlist| playlist.collection_id == collection_id)
             .flat_map(|playlist| &playlist.occurrences)
             .any(|entry| {
-                gone.contains(&entry.id)
+                at_risk.contains(entry.id.as_str())
                     && (entry.note.is_some()
                         || !entry.cue_points.is_empty()
                         || entry.playback_range.is_some())

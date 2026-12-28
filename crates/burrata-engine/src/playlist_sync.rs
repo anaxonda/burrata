@@ -5338,6 +5338,7 @@ fn write_mirrors(
         .iter()
         .map(|collection| (collection.id.clone(), collection.name.clone()))
         .collect::<HashMap<_, _>>();
+    let mut publication_index = Publications::new(&dir, store.playlist_snapshot_retention());
     for collection in collections {
         std::thread::yield_now();
         let mirror_options = mirror_policy
@@ -5358,6 +5359,23 @@ fn write_mirrors(
             // Honor the destination's exclusion before reading or applying the origin file.
             continue;
         }
+        let prior_path = state.mirror_paths.get(&collection.id).map(PathBuf::from);
+        let Ok(publications) = publication_index.as_mut() else {
+            keep_file(
+                state,
+                warnings,
+                &collection.id,
+                prior_path.as_deref().unwrap_or(&dir),
+                CHANGED_WHILE_WRITING,
+            );
+            continue;
+        };
+        if let Some(path) = prior_path.as_deref() {
+            if publications.recover(state, &collection.id, path).is_err() {
+                keep_file(state, warnings, &collection.id, path, CHANGED_WHILE_WRITING);
+                continue;
+            }
+        }
         let stamp = mirror_stamp(store, state, &collection.id, settings)?;
         if mirror_is_clean(store, &collection.id, &stamp)? {
             continue;
@@ -5375,9 +5393,21 @@ fn write_mirrors(
         fs::create_dir_all(&group_dir)
             .map_err(|e| format!("Cannot create playlist mirrors: {e}"))?;
         let expected_path = group_dir.join(format!("{}.m3u8", collection.id));
-        let prior_path = state.mirror_paths.get(&collection.id).map(PathBuf::from);
         let original_path = prior_path.as_deref().unwrap_or(&expected_path);
-        recover_displaced(state, &dir, &original_group, &collection.id, original_path)?;
+        if prior_path.is_none()
+            && publications
+                .recover(state, &collection.id, original_path)
+                .is_err()
+        {
+            keep_file(
+                state,
+                warnings,
+                &collection.id,
+                original_path,
+                CHANGED_WHILE_WRITING,
+            );
+            continue;
+        }
         if prior_path.as_deref().is_some_and(|prior| !prior.exists()) {
             state.paused_mirrors.insert(collection.id.clone());
             state.preserve_mirrors.insert(collection.id.clone());
@@ -5401,6 +5431,7 @@ fn write_mirrors(
             continue;
         }
         let edit = apply_mirror_edit_with_options(
+            publications,
             store,
             state,
             &collection.id,
@@ -5562,7 +5593,16 @@ fn write_mirrors(
                 archive_mirror(state, &dir, &target_group, &target_id, previous)?;
             }
         }
-        if rewritten && !publish_mirror(&target_path, target_body.as_bytes(), &known)? {
+        if rewritten
+            && publications
+                .publish(
+                    &target_id,
+                    &target_path,
+                    Some(target_body.as_bytes()),
+                    &known,
+                )
+                .is_err()
+        {
             keep_file(
                 state,
                 warnings,
@@ -5585,8 +5625,19 @@ fn write_mirrors(
                 &collection.id,
                 &fs::read_to_string(original_path).unwrap_or_default(),
             )?;
-            fs::remove_file(&original_path)
-                .map_err(|e| format!("Cannot retire prior playlist mirror: {e}"))?;
+            if publications
+                .publish(&target_id, original_path, None, &known)
+                .is_err()
+            {
+                keep_file(
+                    state,
+                    warnings,
+                    &target_id,
+                    original_path,
+                    CHANGED_WHILE_WRITING,
+                );
+                continue;
+            }
         }
         state
             .mirror_hashes
@@ -6105,27 +6156,21 @@ fn mirror_component(value: &str) -> String {
     result.chars().take(100).collect()
 }
 
-fn archive_mirror(
-    state: &mut SyncState,
-    root: &Path,
-    group: &str,
-    id: &str,
-    contents: &str,
-) -> Result<()> {
+fn snapshot_mirror(state: &mut SyncState, id: &str, contents: &str) -> Option<(String, String)> {
     let revision = digest(contents.as_bytes());
     if state
         .mirror_snapshot_refs
         .get(id)
         .is_some_and(|refs| refs.iter().any(|reference| reference.revision == revision))
     {
-        return Ok(());
+        return None;
     }
     let snapshots = state.mirror_snapshots.entry(id.to_owned()).or_default();
     if snapshots
         .iter()
         .any(|snapshot| snapshot.revision == revision)
     {
-        return Ok(());
+        return None;
     }
     let captured_at = chrono::Utc::now().to_rfc3339();
     snapshots.push(SourceSnapshot {
@@ -6133,6 +6178,19 @@ fn archive_mirror(
         captured_at: captured_at.clone(),
         contents: contents.to_owned(),
     });
+    Some((revision, captured_at))
+}
+
+fn archive_mirror(
+    state: &mut SyncState,
+    root: &Path,
+    group: &str,
+    id: &str,
+    contents: &str,
+) -> Result<()> {
+    let Some((revision, captured_at)) = snapshot_mirror(state, id, contents) else {
+        return Ok(());
+    };
     let dir = root.join("Archives").join(group).join(id);
     fs::create_dir_all(&dir).map_err(|e| format!("Cannot create playlist archive: {e}"))?;
     let stamp = captured_at
@@ -6228,24 +6286,28 @@ fn keep_mirror_edit_as_conflict(
         &format!(" (conflict {})", chrono::Utc::now().format("%Y%m%d-%H%M%S")),
     );
     let consumed = digest(contents.as_bytes());
-    let mut conflict = store.conflict_playlist(&collection.id, &consumed, &conflict_name)?;
-    // An interrupted pass may have made it, and even filled it.
-    let held = store.list_tracks("collection", Some(&conflict))?;
-    if !held
-        .iter()
-        .map(|track| &track.id)
-        .eq(tracks.iter().map(|track| &track.id))
+    if let Some(conflict) =
+        store.conflict_playlist(&collection.id, &consumed, &conflict_name, tracks)?
     {
-        if !held.is_empty() {
-            // Changed since it was made: it stays as it is.
-            conflict = store.create_collection(&conflict_name)?.id;
+        if !store.fill_mirror_conflict(
+            &collection.id,
+            &consumed,
+            &conflict,
+            tracks,
+            sections.map(|sections| {
+                (
+                    sections.sections.as_slice(),
+                    sections.entry_sections.as_slice(),
+                )
+            }),
+        )? {
+            return Ok(MirrorEditOutcome {
+                playlist_changed_meanwhile: true,
+                ..Default::default()
+            });
         }
-        store.copy_guest_playlist_entries(&collection.id, &conflict)?;
-        replace_mirror_entries(store, &conflict, tracks, sections)?;
     }
-    state
-        .mirror_hashes
-        .insert(collection.id.clone(), digest(contents.as_bytes()));
+    state.mirror_hashes.insert(collection.id.clone(), consumed);
     state.preserve_mirrors.insert(collection.id.clone());
     warnings.push(format!(
         "{}: app and mirror both changed; preserved the mirror edit in {}",
@@ -6256,6 +6318,7 @@ fn keep_mirror_edit_as_conflict(
 }
 
 fn apply_mirror_edit_with_options(
+    publications: &mut Publications,
     store: &Store,
     state: &mut SyncState,
     collection_id: &str,
@@ -6503,7 +6566,10 @@ fn apply_mirror_edit_with_options(
             keep_file(state, warnings, collection_id, path, &reason);
             return Ok(MirrorEditOutcome::default());
         }
-        if !publish_mirror(path, generated.as_bytes(), &known)? {
+        if publications
+            .publish(collection_id, path, Some(generated.as_bytes()), &known)
+            .is_err()
+        {
             keep_file(state, warnings, collection_id, path, CHANGED_WHILE_WRITING);
             return Ok(MirrorEditOutcome::default());
         }
@@ -6596,6 +6662,7 @@ fn replace_mirror_entries_if_unchanged(
     }
 }
 
+#[cfg(test)]
 fn replace_mirror_entries(
     store: &Store,
     collection_id: &str,
@@ -8199,91 +8266,273 @@ const CHANGED_WHILE_WRITING: &str = "it was changed while Burrata was writing it
 /// Follows a mirror's file name while the file waits beside its successor. Not a playlist by its name.
 const DISPLACED: &str = ".displaced-";
 
-/// Moves `from` to `to` only while nothing is there. `from` may remain as a second name of the file.
-fn place(from: &Path, to: &Path) -> std::io::Result<bool> {
-    match fs::hard_link(from, to) {
-        Ok(()) => Ok(true),
-        Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => Ok(false),
-        // No hard links on this file system.
-        Err(_) if !to.exists() => fs::rename(from, to).map(|()| true),
-        Err(_) => Ok(false),
-    }
+#[cfg(test)]
+thread_local! {
+    // A writer runs after verification, just before the exclusive open on a volume without links.
+    static BEFORE_COPY: std::cell::RefCell<Option<Box<dyn FnOnce(&Path)>>> = Default::default();
 }
 
-/// Put a mirror file in place without losing what another program saves there meanwhile. The file that was there is
-/// moved aside and only dropped once its digest is one of `known`; whatever stops this, every version stays complete
-/// on disk. False when the file was not the expected one: it is left in place for the next pass.
-fn publish_mirror(path: &Path, body: &[u8], known: &[String]) -> Result<bool> {
-    let name = path
-        .file_name()
-        .ok_or("Invalid playlist mirror path")?
-        .to_string_lossy();
-    let held = path.with_file_name(format!("{name}{DISPLACED}{}", uuid::Uuid::new_v4()));
-    let temp = path.with_extension(format!("{}.tmp", uuid::Uuid::new_v4()));
-    let result = (|| -> std::io::Result<bool> {
-        let mut file = fs::File::create(&temp)?;
-        file.write_all(body)?;
-        file.sync_all()?;
-        drop(file);
-        let displaced = match fs::rename(path, &held) {
-            Ok(()) => true,
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => false,
-            Err(error) => return Err(error),
-        };
-        if displaced
-            && !fs::read(&held).is_ok_and(|bytes| bytes == body || known.contains(&digest(&bytes)))
-        {
-            if place(&held, path)? {
-                let _ = fs::remove_file(&held);
+fn place(from: &Path, to: &Path) -> std::io::Result<()> {
+    #[cfg(test)]
+    let hook = BEFORE_COPY.with(|slot| slot.borrow_mut().take());
+    #[cfg(test)]
+    let link = if hook.is_some() {
+        Err(std::io::ErrorKind::Unsupported.into())
+    } else {
+        fs::hard_link(from, to)
+    };
+    #[cfg(not(test))]
+    let link = fs::hard_link(from, to);
+    match link {
+        Ok(()) => return Ok(()),
+        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => return Err(e),
+        Err(_) => {}
+    }
+    let mut input = fs::File::open(from)?;
+    #[cfg(test)]
+    if let Some(hook) = hook {
+        hook(to);
+    }
+    // Even on a short write, never unlink the destination: another writer may already own it.
+    let mut output = fs::File::create_new(to)?;
+    std::io::copy(&mut input, &mut output)?;
+    output.sync_all()
+}
+
+const HOLD_DAY: i64 = 86_400_000;
+
+#[derive(Serialize, Deserialize)]
+struct Receipt {
+    revision: String,
+    published_ms: i64,
+    external: bool,
+}
+
+fn record_hold(slot: &Path, revision: String, external: bool) -> std::io::Result<()> {
+    let receipt = Receipt {
+        revision,
+        published_ms: chrono::Utc::now().timestamp_millis(),
+        external,
+    };
+    let mut file = fs::File::create_new(slot.join("receipt"))?;
+    file.write_all(&serde_json::to_vec(&receipt).map_err(std::io::Error::other)?)?;
+    file.sync_all()
+}
+
+/// One index per pass. Only directories reserved by this publisher contain our temporary files.
+/// Neither the original inode nor its temporary successor has a playlist extension.
+struct Publications {
+    dir: PathBuf,
+    slots: HashMap<String, Vec<PathBuf>>,
+    legacy: HashMap<PathBuf, HashMap<String, Vec<PathBuf>>>,
+    evictable: HashMap<String, (PathBuf, String)>,
+    limit: usize,
+}
+
+impl Publications {
+    fn new(root: &Path, limit: usize) -> std::io::Result<Self> {
+        let dir = root.join(".burrata-holds");
+        if dir.is_symlink() {
+            return Err(std::io::ErrorKind::InvalidInput.into());
+        }
+        let mut slots = HashMap::<String, Vec<PathBuf>>::new();
+        match fs::read_dir(&dir) {
+            Ok(entries) => {
+                for entry in entries {
+                    let entry = entry?;
+                    let name = entry.file_name();
+                    if let Some((id, token)) = name.to_string_lossy().rsplit_once('.') {
+                        if uuid::Uuid::parse_str(token).is_ok() && entry.file_type()?.is_dir() {
+                            slots.entry(id.to_owned()).or_default().push(entry.path());
+                        }
+                    }
+                }
             }
-            return Ok(false);
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e) => return Err(e),
         }
-        let placed = place(&temp, path)?;
-        if displaced {
-            let _ = fs::remove_file(&held);
-        }
-        Ok(placed)
-    })();
-    let _ = fs::remove_file(&temp);
-    result.map_err(|error| format!("Cannot write playlist mirror: {error}"))
-}
-
-/// Takes up what an interrupted publication left beside `path`: back into its place when that is empty, the newest
-/// first, and into the archive otherwise.
-fn recover_displaced(
-    state: &mut SyncState,
-    root: &Path,
-    group: &str,
-    id: &str,
-    path: &Path,
-) -> Result<()> {
-    let (Some(parent), Some(name)) = (path.parent(), path.file_name()) else {
-        return Ok(());
-    };
-    let prefix = format!("{}{DISPLACED}", name.to_string_lossy());
-    let Ok(entries) = fs::read_dir(parent) else {
-        return Ok(());
-    };
-    let mut held = entries
-        .flatten()
-        .filter(|entry| entry.file_name().to_string_lossy().starts_with(&prefix))
-        .map(|entry| {
-            let modified = entry.metadata().and_then(|data| data.modified()).ok();
-            (modified, entry.path())
+        Ok(Self {
+            dir,
+            slots,
+            legacy: HashMap::new(),
+            evictable: HashMap::new(),
+            limit,
         })
-        .collect::<Vec<_>>();
-    held.sort_by(|a, b| b.cmp(a));
-    for (_, held) in held {
-        if !path.exists()
-            && place(&held, path).map_err(|error| format!("Cannot restore playlist: {error}"))?
-        {
-            let _ = fs::remove_file(&held);
-        } else if let Ok(contents) = fs::read_to_string(&held) {
-            archive_mirror(state, root, group, id, &contents)?;
-            fs::remove_file(&held).map_err(|error| error.to_string())?;
-        }
     }
-    Ok(())
+
+    fn reserve(&mut self, id: &str) -> std::io::Result<PathBuf> {
+        let slots = self.slots.entry(id.to_owned()).or_default();
+        // Never evict a young original to make room for another rewrite.
+        if slots.len() >= self.limit {
+            if let Some((slot, revision)) = self.evictable.remove(id) {
+                Self::retire(&slot, &revision)?;
+                slots.retain(|other| other != &slot);
+            }
+            if slots.len() >= self.limit {
+                return Err(std::io::ErrorKind::WouldBlock.into());
+            }
+        }
+        self.new_slot(id)
+    }
+
+    fn new_slot(&mut self, id: &str) -> std::io::Result<PathBuf> {
+        fs::create_dir_all(&self.dir)?;
+        let slot = self.dir.join(format!("{id}.{}", uuid::Uuid::new_v4()));
+        if slot.parent() != Some(self.dir.as_path()) {
+            return Err(std::io::ErrorKind::InvalidInput.into());
+        }
+        fs::create_dir(&slot)?;
+        self.slots
+            .entry(id.to_owned())
+            .or_default()
+            .push(slot.clone());
+        Ok(slot)
+    }
+
+    /// The only rename is into a fresh private directory. A missing successor retires a moved mirror.
+    fn publish(
+        &mut self,
+        id: &str,
+        path: &Path,
+        body: Option<&[u8]>,
+        known: &[String],
+    ) -> std::io::Result<()> {
+        let slot = self.reserve(id)?;
+        let held = slot.join("original");
+        let temp = slot.join("writing");
+        if let Some(bytes) = body {
+            let mut file = fs::File::create_new(&temp)?;
+            file.write_all(bytes)?;
+            file.sync_all()?;
+        }
+        let revision = match fs::rename(path, &held) {
+            Ok(()) => {
+                let bytes = fs::read(&held)?;
+                let revision = digest(&bytes);
+                if Some(bytes.as_slice()) != body && !known.contains(&revision) {
+                    place(&held, path)?;
+                    return Err(std::io::ErrorKind::AlreadyExists.into());
+                }
+                Some(revision)
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+            Err(e) => return Err(e),
+        };
+        if body.is_some() {
+            place(&temp, path)?;
+            let _ = fs::remove_file(temp);
+        }
+        if let Some(revision) = revision {
+            record_hold(&slot, revision, false)?;
+        } else {
+            fs::remove_dir(slot)?;
+            self.slots.get_mut(id).unwrap().pop();
+        }
+        Ok(())
+    }
+
+    fn recover(&mut self, state: &mut SyncState, id: &str, path: &Path) -> std::io::Result<()> {
+        // Earlier versions left displaced files beside the mirror. Never guess ownership of unrelated .tmp files.
+        if let (Some(parent), Some(name)) = (path.parent(), path.file_name()) {
+            let index = self.legacy.entry(parent.to_owned()).or_insert_with(|| {
+                let mut index = HashMap::<String, Vec<PathBuf>>::new();
+                if let Ok(entries) = fs::read_dir(parent) {
+                    for entry in entries.flatten() {
+                        if let Some((name, token)) =
+                            entry.file_name().to_string_lossy().split_once(DISPLACED)
+                        {
+                            if uuid::Uuid::parse_str(token).is_ok()
+                                && entry.file_type().is_ok_and(|t| t.is_file())
+                            {
+                                index.entry(name.to_owned()).or_default().push(entry.path());
+                            }
+                        }
+                    }
+                }
+                index
+            });
+            for old in index
+                .remove(name.to_string_lossy().as_ref())
+                .unwrap_or_default()
+            {
+                // Moving an existing original adds no new version. Recover even at capacity.
+                let slot = self.new_slot(id)?;
+                fs::rename(old, slot.join("original"))?;
+            }
+        }
+        let Some(slots) = self.slots.get_mut(id) else {
+            return Ok(());
+        };
+        slots.sort_by_cached_key(|slot| {
+            std::cmp::Reverse(
+                fs::metadata(slot.join("original"))
+                    .and_then(|m| m.modified())
+                    .ok(),
+            )
+        });
+        let now = chrono::Utc::now().timestamp_millis();
+        let mut expired = Vec::new();
+        for slot in slots.iter() {
+            let temp = slot.join("writing");
+            let held = slot.join("original");
+            let record = slot.join("receipt");
+            if !held.try_exists()? {
+                let _ = fs::remove_file(temp);
+                let _ = fs::remove_file(record);
+                fs::remove_dir(slot)?;
+                continue;
+            }
+            let receipt = fs::read(&record)
+                .ok()
+                .and_then(|bytes| serde_json::from_slice::<Receipt>(&bytes).ok());
+            if receipt.is_none() && !path.try_exists()? {
+                place(&held, path)?;
+            }
+            let _ = fs::remove_file(temp);
+            let bytes = fs::read(&held)?;
+            let revision = digest(&bytes);
+            if let Some(receipt) = receipt.filter(|r| r.revision == revision) {
+                if now.saturating_sub(receipt.published_ms) > HOLD_DAY {
+                    if receipt.external {
+                        expired.push((receipt.published_ms, slot.clone(), revision));
+                    } else {
+                        Self::retire(slot, &revision)?;
+                    }
+                }
+                continue;
+            }
+            // Keep the raw external version, even for malformed text. Also expose readable versions in history.
+            if let Ok(text) = std::str::from_utf8(&bytes) {
+                snapshot_mirror(state, id, text);
+            }
+            if record.try_exists()? {
+                fs::remove_file(record)?;
+            }
+            record_hold(slot, revision, true)?;
+        }
+        slots.retain(|slot| slot.exists());
+        expired.sort();
+        for (_, slot, revision) in expired {
+            if slots.len() <= self.limit {
+                // Keep the oldest external version until a publication actually needs its space.
+                self.evictable.insert(id.to_owned(), (slot, revision));
+                break;
+            }
+            Self::retire(&slot, &revision)?;
+            slots.retain(|other| other != &slot);
+        }
+        Ok(())
+    }
+
+    fn retire(slot: &Path, revision: &str) -> std::io::Result<()> {
+        let held = slot.join("original");
+        if digest(&fs::read(&held)?) != revision {
+            return Err(std::io::ErrorKind::WouldBlock.into());
+        }
+        fs::remove_file(held)?;
+        fs::remove_file(slot.join("receipt"))?;
+        fs::remove_dir(slot)
+    }
 }
 
 fn atomic_write(path: &Path, bytes: &[u8]) -> Result<()> {
@@ -12731,16 +12980,20 @@ mod tests {
                 hierarchy.playlists.len() - 1
             });
             let placement = &mut hierarchy.playlists[position];
+            let section_id = placement.sections.first().map(|s| s.id.clone());
             placement.occurrences = rows
                 .iter()
                 .enumerate()
                 .map(|(row_index, row)| {
                     let mut entry = crate::playlist_hierarchy::OccurrenceMetadata {
                         id: row.occurrence_id.clone(),
+                        section_id: section_id.clone(),
                         ..Default::default()
                     };
                     if row_index == index {
-                        if what == "cue points" {
+                        if what == "hierarchy note" {
+                            entry.note = Some("keep me".into());
+                        } else if what == "cue points" {
                             entry.cue_points = vec![12.0];
                         } else {
                             entry.playback_range = Some(crate::portable_playlist::PlaybackRange {
@@ -13220,10 +13473,294 @@ mod tests {
         assert!(fixture.conflicts().is_empty());
     }
 
+    #[test]
+    fn reducing_either_annotated_duplicate_preserves_both_occurrences() {
+        for annotated in [1, 3] {
+            for removed in [1, 3] {
+                for kind in [
+                    "entry note",
+                    "hierarchy note",
+                    "playback range",
+                    "cue points",
+                ] {
+                    let mut fixture = Guarded::new();
+                    let id = fixture.store.create_collection("Mine").unwrap().id;
+                    fixture.set(&id, &["A", "B", "C", "B"]);
+                    add_section(&fixture.store, &id);
+                    fixture.sync();
+                    fixture.annotate(&id, annotated, kind);
+                    fixture.store.rename_collection(&id, "Renamed").unwrap();
+                    fixture.sync();
+                    let before = fixture.kept(&id);
+                    let entries = |f: &Guarded| {
+                        let tracks = f.store.list_tracks("collection", Some(&id)).unwrap();
+                        crate::playlist_hierarchy::portable_entries(&f.store, &id, &tracks).unwrap()
+                    };
+                    let original = entries(&fixture);
+                    assert!(original[annotated].section_id.is_some());
+                    if kind == "playback range" {
+                        assert!(original[annotated].playback_range.is_some());
+                        assert!(original[4 - annotated].playback_range.is_none());
+                    }
+                    let path = fixture.mirror_of(&id);
+                    let text = fs::read_to_string(&path).unwrap();
+                    let mut lines = text.lines().collect::<Vec<_>>();
+                    let start = lines
+                        .iter()
+                        .enumerate()
+                        .filter(|(_, line)| line.starts_with("#BURRATA-TRACK:"))
+                        .nth(removed)
+                        .unwrap()
+                        .0;
+                    lines.drain(start..start + 4);
+                    fs::write(path, format!("{}\n", lines.join("\n"))).unwrap();
+                    fixture.sync();
+                    fixture.restart();
+                    fixture.sync();
+                    assert_eq!(fixture.kept(&id), before);
+                    assert_eq!(entries(&fixture), original);
+                    let conflicts = fixture.conflicts();
+                    assert_eq!(conflicts.len(), 1);
+                    assert_eq!(
+                        fixture.songs(&conflicts[0]),
+                        if removed == 1 { "ACB" } else { "ABC" }
+                    );
+                }
+            }
+        }
+    }
+
+    fn before_copy(action: impl FnOnce(&Path) + 'static) {
+        BEFORE_COPY.with(|hook| *hook.borrow_mut() = Some(Box::new(action)));
+    }
+
+    #[test]
+    fn exclusive_copy_loses_to_an_external_save_in_all_three_paths() {
+        for mode in ["publish", "restore", "restart", "copy"] {
+            let dir = tempfile::tempdir().unwrap();
+            let path = dir.path().join("list.m3u8");
+            fs::write(&path, b"old").unwrap();
+            let mut files = Publications::new(dir.path(), 2).unwrap();
+            before_copy(move |to| {
+                if mode != "copy" {
+                    fs::write(to, b"third").unwrap();
+                }
+            });
+            let result = if mode == "restart" {
+                let slot = files.reserve("list").unwrap();
+                fs::rename(&path, slot.join("original")).unwrap();
+                files = Publications::new(dir.path(), 2).unwrap();
+                files.recover(&mut SyncState::default(), "list", &path)
+            } else {
+                let known = if mode == "restore" {
+                    vec![]
+                } else {
+                    vec![digest(b"old")]
+                };
+                files.publish("list", &path, Some(b"new"), &known)
+            };
+            assert_eq!(result.is_ok(), mode == "copy");
+            assert_eq!(
+                fs::read(&path).unwrap(),
+                if mode == "copy" {
+                    &b"new"[..]
+                } else {
+                    &b"third"[..]
+                }
+            );
+            assert_eq!(
+                fs::read(files.slots["list"][0].join("original")).unwrap(),
+                b"old"
+            );
+        }
+    }
+
+    #[test]
+    fn a_competing_save_pauses_only_its_mirror() {
+        let fixture = Guarded::new();
+        let id = fixture.store.create_collection("Mine").unwrap().id;
+        fixture.set(&id, &["A"]);
+        fixture.sync();
+        let path = fixture.mirror_of(&id);
+        fixture.set(&id, &["A", "C"]);
+        let expected = path.clone();
+        before_copy(move |to| {
+            assert_eq!(to, expected.as_path());
+            fs::write(to, b"third").unwrap();
+        });
+        let status = sync_playlists(&fixture.store, &fixture.settings).unwrap();
+        assert!(status
+            .warnings
+            .iter()
+            .any(|w| w.contains(CHANGED_WHILE_WRITING)));
+        assert_eq!(fs::read(&path).unwrap(), b"third");
+        assert_eq!(status.paused_mirrors, [id]);
+    }
+
+    fn age_hold(slot: &Path) {
+        let record = slot.join("receipt");
+        let mut receipt: Receipt = serde_json::from_slice(&fs::read(&record).unwrap()).unwrap();
+        receipt.published_ms -= HOLD_DAY + 1;
+        fs::write(record, serde_json::to_vec(&receipt).unwrap()).unwrap();
+    }
+
+    #[test]
+    fn writes_through_the_old_descriptor_survive_restart_and_retirement() {
+        for delayed in [false, true] {
+            let mut fixture = Guarded::new();
+            let id = fixture.store.create_collection("Mine").unwrap().id;
+            fixture.set(&id, &["A"]);
+            fixture.sync();
+            let path = fixture.mirror_of(&id);
+            let root = mirrors_dir(&fixture.settings).unwrap();
+            let mut writer = fs::OpenOptions::new().write(true).open(&path).unwrap();
+            let external = b"#EXTM3U\n# saved externally\n";
+            let save = move || {
+                writer.set_len(0).unwrap();
+                writer.write_all(external).unwrap();
+                writer.sync_all().unwrap();
+                drop(writer);
+            };
+            let mut save = Some(save);
+            if !delayed {
+                let during = save.take().unwrap();
+                before_copy(move |_| during());
+            }
+            fixture.set(&id, &["A", "B"]);
+            fixture.sync();
+            if let Some(after) = save {
+                after();
+            }
+            let files = Publications::new(&root, 20).unwrap();
+            let slot = &files.slots[&id][0];
+            let held = slot.join("original");
+            assert_eq!(fs::read(&held).unwrap(), external);
+            age_hold(slot);
+            fixture.restart();
+            fixture.sync();
+            assert_eq!(fs::read(&held).unwrap(), external);
+            assert!(list_mirror_snapshots(&fixture.store, &id)
+                .unwrap()
+                .iter()
+                .any(|s| s.contents.as_bytes() == external));
+            let mut settings = fixture.settings.clone();
+            settings.playlist_directories = vec![files.dir.to_string_lossy().into_owned()];
+            assert!(!playlist_files::list_local_playlists(&settings)
+                .unwrap()
+                .iter()
+                .any(|f| Path::new(&f.path).starts_with(&files.dir)));
+        }
+    }
+
+    #[test]
+    fn recovery_bounds_holds_and_cleans_only_owned_temporary_files() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let path = root.join("list.m3u8");
+        fs::write(&path, b"old").unwrap();
+        let mut files = Publications::new(root, 1).unwrap();
+        files
+            .publish("list", &path, Some(b"new"), &[digest(b"old")])
+            .unwrap();
+        let slot = files.slots["list"][0].clone();
+        let interrupted = files.reserve("other").unwrap();
+        fs::write(interrupted.join("writing"), b"unfinished").unwrap();
+        let unrelated = root.join("other.tmp");
+        fs::write(&unrelated, b"mine").unwrap();
+        fs::write(displaced(&root.join("raw.m3u8")), [0xff]).unwrap();
+        fs::write(root.join("raw.m3u8"), b"latest").unwrap();
+        let mut files = Publications::new(root, 1).unwrap();
+        let mut state = SyncState::default();
+        let late = displaced(&root.join("late.m3u8"));
+        files.recover(&mut state, "list", &path).unwrap();
+        fs::write(&late, b"after directory scan").unwrap();
+        for id in ["other", "raw", "late"] {
+            files
+                .recover(&mut state, id, &root.join(format!("{id}.m3u8")))
+                .unwrap();
+        }
+        assert!(
+            late.exists(),
+            "a second scan would have moved the late arrival"
+        );
+        assert!(!interrupted.exists());
+        assert!(unrelated.exists());
+        assert_eq!(
+            fs::read(files.slots["raw"][0].join("original")).unwrap(),
+            [0xff]
+        );
+        assert!(files
+            .publish("list", &path, Some(b"next"), &[digest(b"new")])
+            .is_err());
+        assert_eq!(fs::read(&path).unwrap(), b"new");
+        age_hold(&slot);
+        files.recover(&mut state, "list", &path).unwrap();
+        assert!(!slot.exists());
+        files
+            .publish("list", &path, Some(b"next"), &[digest(b"new")])
+            .unwrap();
+    }
+
+    #[test]
+    fn retry_keeps_an_emptied_conflict_and_records_one_replacement_for_an_edited_one() {
+        for stop in ["empty", "created", "copied", "filled"] {
+            let mut fixture = Guarded::new();
+            fixture.set(&fixture.copy, &["A", "B", "C"]);
+            let state = fixture.store.playlist_sync_state().unwrap().unwrap();
+            fixture.edit_mirror(&["A", "E"]);
+            let edited = fs::read(&fixture.mirror).unwrap();
+            fixture.sync();
+            let first = fixture.conflicts()[0].clone();
+            if stop == "empty" {
+                fixture.set(&first, &[]);
+            } else {
+                fixture.set(&first, &["D"]);
+                if stop != "filled" {
+                    let tracks = [fixture.tracks["A"].clone(), fixture.tracks["E"].clone()];
+                    let next = fixture
+                        .store
+                        .conflict_playlist(
+                            &fixture.original,
+                            &digest(&edited),
+                            "Set (conflict retry)",
+                            &tracks,
+                        )
+                        .unwrap()
+                        .unwrap();
+                    assert_ne!(first, next);
+                    if stop == "copied" {
+                        fixture
+                            .store
+                            .copy_guest_playlist_entries(&fixture.original, &next)
+                            .unwrap();
+                    }
+                }
+            }
+            for _ in 0..2 {
+                fixture.store.save_playlist_sync_state(&state).unwrap();
+                fs::write(&fixture.mirror, &edited).unwrap();
+                fixture.restart();
+                fixture.sync();
+                let ids = fixture.conflicts();
+                if stop == "empty" {
+                    assert_eq!(ids, [first.clone()]);
+                    assert_eq!(fixture.songs(&first), "");
+                } else {
+                    assert_eq!(ids.len(), 2);
+                    assert_eq!(fixture.songs(&first), "D");
+                    let next = ids.iter().find(|id| **id != first).unwrap();
+                    assert_eq!(fixture.songs(next), "AE");
+                }
+            }
+        }
+    }
+
     /// Where a mirror file waits while its successor is put in place.
     fn displaced(path: &Path) -> PathBuf {
         let name = path.file_name().unwrap().to_string_lossy();
-        path.with_file_name(format!("{name}.displaced-test"))
+        path.with_file_name(format!(
+            "{name}.displaced-00000000-0000-4000-8000-000000000001"
+        ))
     }
 
     #[test]
@@ -13232,18 +13769,27 @@ mod tests {
         let path = dir.path().join("list.m3u8");
         fs::write(&path, "saved by another program").unwrap();
         let known = [digest(b"what Burrata wrote")];
-        assert!(!publish_mirror(&path, b"new", &known).unwrap());
+        let mut publications = Publications::new(dir.path(), 20).unwrap();
+        assert!(publications
+            .publish("list", &path, Some(b"new"), &known)
+            .is_err());
         assert_eq!(
             fs::read_to_string(&path).unwrap(),
             "saved by another program"
         );
         let known = [digest(b"saved by another program")];
-        assert!(publish_mirror(&path, b"new", &known).unwrap());
+        publications
+            .publish("list", &path, Some(b"new"), &known)
+            .unwrap();
         assert_eq!(fs::read_to_string(&path).unwrap(), "new");
-        // Nothing is left beside it.
-        assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 1);
+        assert_eq!(
+            fs::read(publications.slots["list"][1].join("original")).unwrap(),
+            b"saved by another program"
+        );
         fs::remove_file(&path).unwrap();
-        assert!(publish_mirror(&path, b"again", &[]).unwrap());
+        publications
+            .publish("list", &path, Some(b"again"), &[])
+            .unwrap();
         assert_eq!(fs::read_to_string(&path).unwrap(), "again");
     }
 
