@@ -4366,6 +4366,86 @@ describe("saved recording navigation", () => {
     expect(mocks.call.mock.calls.some(([command])=>["apply_remote_playlist_sync_preview","create_verification_playlist","connect_remote_playlist_provider"].includes(command))).toBe(false);
   });
 
+  it("shows another device's change in an open playlist and keeps the selection, but not under a drag", async () => {
+    delayedBrowserImports = Promise.resolve([]);
+    const row = (id: string, title: string, playlistPosition: number) => ({ ...collectionTrack, id, title, provenance: { playlistPosition } });
+    const added = row("synced", "Synced Song", 1);
+    mockCollectionRows = [row("one", "First Song", 1), row("two", "Second Song", 2)];
+    automationTrackLookup = [...mockCollectionRows, added];
+    const instance = mount(App, { target: document.body });
+    unmountApp = () => { void unmount(instance); };
+    await settle();
+    collectionCard().click(); await settle();
+    document.querySelector<HTMLButtonElement>('[aria-label="Select playlist tracks"]')!.click(); await settle();
+    document.querySelector<HTMLInputElement>('[aria-label^="Select occurrence 2:"]')!.click(); await settle();
+    const titles = () => [...document.querySelectorAll(".desktop-track-list .track-title")].map(item => item.textContent?.trim());
+    const picked = () => [...document.querySelectorAll<HTMLInputElement>(".desktop-track-list .select-track")].map(input => input.checked);
+    expect(picked()).toEqual([false, true]);
+    const handle = document.querySelector<HTMLButtonElement>('[aria-label^="Reorder First Song at position 1;"]')!;
+    const start = new Event("dragstart", { bubbles: true, cancelable: true });
+    Object.defineProperty(start, "dataTransfer", { value: { setData: vi.fn(), effectAllowed: "", dropEffect: "" } });
+    handle.dispatchEvent(start); await settle();
+    mockCollectionRows = [added, row("one", "First Song", 2), row("two", "Second Song", 3)];
+    mocks.call.mockClear();
+    const reads = () => mocks.call.mock.calls.filter(([command]) => command === "list_track_prefix").length;
+    for (let id = 1; id < 4; id++) eventHandlers.get("automation-library-changed")!({ event: "automation-library-changed", id, payload: { source: "sync" } });
+    await settle();
+    expect(reads()).toBe(0);
+    expect(titles()).toEqual(["First Song", "Second Song"]);
+    handle.dispatchEvent(new Event("dragend", { bubbles: true })); await settle();
+    await vi.waitFor(() => expect(titles()).toContain("Synced Song"), { timeout: 3_000 });
+    await settle();
+    // Three changes, one reload: the second read makes room for the added row.
+    expect(reads()).toBe(2);
+    const at = titles().indexOf("Second Song");
+    expect(picked()[at]).toBe(true);
+    expect(picked().filter(Boolean)).toHaveLength(1);
+  });
+
+  it("keeps the selection when a server connection reads an open playlist again", async () => {
+    delayedBrowserImports = Promise.resolve([]);
+    const row = (id: string, title: string, playlistPosition: number) => ({ ...collectionTrack, id, title, provenance: { playlistPosition } });
+    mockCollectionRows = [row("one", "First Song", 1), row("two", "Second Song", 2)];
+    const instance = mount(App, { target: document.body });
+    unmountApp = () => { void unmount(instance); };
+    await settle();
+    collectionCard().click(); await settle();
+    document.querySelector<HTMLButtonElement>('[aria-label="Select playlist tracks"]')!.click(); await settle();
+    document.querySelector<HTMLInputElement>('[aria-label^="Select occurrence 2:"]')!.click(); await settle();
+    const server = vi.spyOn(downloads, "serverClient").mockReturnValue(new HttpTransport({ fetch: async () => Response.json({}) }));
+    try {
+      mockCollectionRows = [row("synced", "Synced Song", 1), row("one", "First Song", 2), row("two", "Second Song", 3)];
+      mocks.call.mockClear();
+      eventHandlers.get("automation-library-changed")!({ event: "automation-library-changed", id: 1, payload: { source: "sync" } });
+      await settle(); await settle();
+      expect(mocks.call.mock.calls.filter(([command]) => command === "list_track_prefix")).toHaveLength(0);
+      const titles = [...document.querySelectorAll(".desktop-track-list .track-title")].map(item => item.textContent?.trim());
+      expect(titles).toContain("Synced Song");
+      const picked = [...document.querySelectorAll<HTMLInputElement>(".desktop-track-list .select-track")].map(input => input.checked);
+      expect(picked.filter(Boolean)).toHaveLength(1);
+      expect(picked[titles.indexOf("Second Song")]).toBe(true);
+    } finally { server.mockRestore(); }
+  });
+
+  it("shows plays from another device in the open history without closing older pages", async () => {
+    const play = (n: number) => ({ id: `h${n}`, track: { ...savedTrack, id: `played-${n}`, title: `Played ${n}` }, provider: "youtube", sessionId: `s${n}`, playedAt: new Date(Date.UTC(2026, 0, 1) + n * 60_000).toISOString() });
+    historyEntries = Array.from({ length: 250 }, (_, n) => play(n));
+    const instance = mount(App, { target: document.body });
+    unmountApp = () => { void unmount(instance); };
+    await settle();
+    eventHandlers.get("automation-ui-navigation")?.({ event: "automation-ui-navigation", id: 1, payload: { requestId: "open-history", target: { kind: "view", view: "history" } } });
+    await settle(); await settle();
+    [...document.querySelectorAll<HTMLButtonElement>("button")].find(button => button.textContent?.includes("Show earlier plays"))!.click();
+    await settle();
+    expect(document.body.textContent).not.toContain("Show earlier plays");
+    historyEntries = [...historyEntries, play(300)];
+    eventHandlers.get("play-history-changed")!({ event: "play-history-changed", id: 2, payload: { source: "sync" } });
+    await settle(); await settle();
+    expect(document.querySelector(".history-page")?.textContent).toContain("Played 300");
+    expect(document.querySelector(".history-count")?.textContent).toContain("251");
+    expect(document.body.textContent).not.toContain("Show earlier plays");
+  });
+
   it("hides playlist reorder controls under title sorting and filtering", async () => {
     delayedBrowserImports = Promise.resolve([]);
     mockCollectionRows = [

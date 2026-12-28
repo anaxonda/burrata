@@ -340,16 +340,20 @@
     if (source === '__saved__' || source === 'none' || source.split(',').every(id => ['saved', 'jellyfin', 'subsonic'].includes(id))) return source;
     return null;
   }
-  async function load(snapshot: LibraryBrowserState, append = false, key = queryKey) {
+  /** A quiet reading was overtaken by "load more" before its rows were shown. */
+  let staleRows = false;
+  /** `quiet` reads the loaded rows again and keeps them, and the scroll position, until the new ones are here. */
+  async function load(snapshot: LibraryBrowserState, append = false, key = queryKey, quiet = false) {
     const request = ++generation;
     const isCurrent = () => request === generation && key === queryKey;
     if (!isCurrent()) return;
-    loading = true; error = '';
-    if (!append) { items = []; tracks = []; total = 0; }
+    if (quiet) staleRows = true; else loading = true;
+    error = '';
+    if (!append && !quiet) { items = []; tracks = []; total = 0; }
     try {
       const offset = append ? (trackView ? tracks.length : items.length) : 0;
       const limit = 200;
-      const wanted = append ? offset + limit : Math.max(limit, snapshot.loadedCount);
+      const wanted = append ? offset + limit : Math.max(limit, snapshot.loadedCount, quiet ? items.length + tracks.length : 0);
       const nextItems: LibraryEntity[] = append ? [...items] : [];
       const nextTracks: Track[] = append ? [...tracks] : [];
       let nextTotal = 0;
@@ -382,10 +386,11 @@
       }
       if (!isCurrent()) return;
       items = nextItems; tracks = nextTracks; total = nextTotal;
+      if (!append) staleRows = false;
       await tick();
-      if (!append && isCurrent() && scrollElement) setScrollTop(scrollElement, snapshot.scroll);
+      if (!append && !quiet && isCurrent() && scrollElement) setScrollTop(scrollElement, snapshot.scroll);
     } catch (reason) { if (isCurrent()) error = reason instanceof Error ? reason.message : String(reason); }
-    finally { if (isCurrent()) loading = false; }
+    finally { if (isCurrent()) { loading = false; if (append && staleRows) void load({ ...browserState }, false, queryKey, true); } }
   }
   async function readAllMatchingTracks(snapshot: LibraryBrowserState, isCurrent: () => boolean): Promise<Track[] | null> {
     if (!snapshot.entity || (snapshot.entity.kind !== 'album' && snapshot.section !== 'tracks')) {
@@ -548,7 +553,12 @@
     });
   });
   onMount(() => {
-    const refresh = () => { if (worksView || bookmarksView || notesView) return; scopeRevision++; trackActionGeneration++; trackActionPending = ''; trackActionError = ''; resetListedAlbums(); void load({ ...browserState }); };
+    const refresh = (event: Event) => {
+      if (worksView || bookmarksView || notesView) return;
+      // Another device's change: the page stays as it is until the new rows are here.
+      if ((event as CustomEvent<{ quiet?: boolean } | null>).detail?.quiet && (items.length || tracks.length)) { scopeRevision++; listedSavedCounts = {}; void load({ ...browserState }, false, queryKey, true); return; }
+      scopeRevision++; trackActionGeneration++; trackActionPending = ''; trackActionError = ''; resetListedAlbums(); void load({ ...browserState });
+    };
     window.addEventListener('library-changed', refresh);
     // The backend rebuilt stale artists/albums in the background; show the new projection.
     window.addEventListener('library-entities-refreshed', refresh);

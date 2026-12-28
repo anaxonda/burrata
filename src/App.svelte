@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { keepPlace } from "./lib/keep-place";
   import { coveredBottom, editing, getScrollTop, flowsInPage, offsetWithin, onPageScroll, pageScrollOn, pageScrollTo, pageTop, setOffsetWithin, setScrollTop, viewportHeightOf, viewportTopOf } from "./lib/page-scroll";
   import { releaseYear } from "./lib/release-year";
   import EmptyState from "./EmptyState.svelte";
@@ -4302,6 +4303,42 @@ import { radioMarking } from "./lib/radio-marking.svelte";
     for (const track of updated) if (!localPrefixUpdatedTracks.has(track.id)) localPrefixUpdatedTracks.set(track.id, track);
     localPrefixRefreshAll ||= refreshAll;
   }
+  /** Put refreshed rows in place without moving the visible ones or dropping the selection. */
+  async function showRefreshedRows(rows: Track[], total: number) {
+    await keepPlace(table, () => virtualized ? startRow : 0, () => localOccurrenceRows.map(row => row.key), () => { tracks = rows; localPageTotal = total; });
+    if (view === "collections" && selectedLocalOccurrences.length) {
+      const present = new Set(localOccurrenceRows.map(row => row.key));
+      if (selectedLocalOccurrences.some(key => !present.has(key))) selectedLocalOccurrences = selectedLocalOccurrences.filter(key => present.has(key));
+    }
+  }
+  /** Read the rows already loaded again, page by page, and show them together. */
+  async function reloadLoadedPages(options: ReturnType<typeof localPageOptions>) {
+    const wanted = tracks.length, context = activeContext, signature = JSON.stringify(options);
+    const request = ++localPageRequest;
+    if (!wanted) { await loadLocalPage(false, options); return; }
+    const isCurrent = () => request === localPageRequest && activeContext === context && JSON.stringify(localPageOptions()) === signature;
+    localPageLoading = true;
+    try {
+      const rows: Track[] = [];
+      let total = 0;
+      do {
+        const result = await requestLocalTrackPage<Track>(args => call<LocalTrackPage<Track>>("list_tracks_page", args), options, rows.length, isCurrent);
+        // Another page load took over: refresh again after it.
+        if (result.kind === "stale") { if (activeContext === context) { await Promise.allSettled([...localPageReads.values()].map(read => read.promise)); localPrefixRefreshRevision++; } return; }
+        if (result.kind !== "ready") return;
+        rows.push(...result.page.tracks);
+        total = result.page.total;
+        if (!result.page.tracks.length) break;
+      } while (rows.length < wanted && rows.length < total);
+      await showRefreshedRows(rows, total);
+      if (selected) selected = tracks.find(track => sameTrack(track, selected!)) ?? selected;
+      void (async () => { for (let at = 0; at < rows.length && isCurrent(); at += 200) await loadAssetFilesForTracks(rows.slice(at, at + 200), true, isCurrent); })().catch(() => {});
+    } catch (failure) {
+      if (isCurrent()) error = String(failure);
+    } finally {
+      if (request === localPageRequest) { localPageLoading = false; localPageAnswered = true; }
+    }
+  }
   function requestLocalPrefixRefresh(updated?: Track, refreshCachedRows = false) {
     if (updated) localPrefixUpdatedTracks.set(updated.id, updated);
     localPrefixRefreshAll ||= refreshCachedRows;
@@ -4317,7 +4354,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
         localPrefixRefreshHandled = revision;
         const options = localPageOptions();
         // A web guest has no prefix read: reload the page, or a removed row stays on screen.
-        if (!hostTools && options.view === "collections") { localPageRequest++; await loadLocalPage(false, options); continue; }
+        if (!hostTools && options.view === "collections") { await reloadLoadedPages(options); continue; }
         if (!desktop() || !["library", "favorites", "collections"].includes(options.view)) continue;
         const signature = JSON.stringify(options), context = activeContext, pageRequest = localPageRequest;
         const count = tracks.length;
@@ -4326,8 +4363,8 @@ import { radioMarking } from "./lib/radio-marking.svelte";
         const refreshAll = localPrefixRefreshAll;
         localPrefixRefreshAll = false;
         if (count === 0) { localPageRequest++; await loadLocalPage(false, options); continue; }
-        // The prefix refresh is a desktop-only read; a server connection reloads the page instead.
-        if (serverClient()) { localPageRequest++; await loadLocalPage(false, options); continue; }
+        // The prefix refresh is a desktop-only read; a server connection reads the loaded pages again instead.
+        if (serverClient()) { await reloadLoadedPages(options); continue; }
         if (localPageReads.size) {
           carryLocalPrefixRefresh(updated, refreshAll);
           await Promise.allSettled([...localPageReads.values()].map(read => read.promise));
@@ -4338,7 +4375,11 @@ import { radioMarking } from "./lib/radio-marking.svelte";
         const isCurrent = () => revision === localPrefixRefreshRevision && pageRequest === localPageRequest
           && JSON.stringify(localPageOptions()) === signature && activeContext === context;
         try {
-          const prefix = await call<{rows:{listingId:string;playlistPosition:number|null}[];total:number}>("list_track_prefix", {...options,limit:count});
+          const readPrefix = (limit: number) => call<{rows:{listingId:string;playlistPosition:number|null}[];total:number}>("list_track_prefix", {...options,limit});
+          const total = localPageTotal;
+          let prefix = await readPrefix(count);
+          // Rows added above must not push the last loaded (perhaps selected) ones out.
+          if (refreshAll && isCurrent() && Array.isArray(prefix?.rows) && prefix.total > total && prefix.rows.length === count) prefix = await readPrefix(count + prefix.total - total);
           if (revision !== localPrefixRefreshRevision) { carryLocalPrefixRefresh(updated, refreshAll); continue; }
           if (pageRequest !== localPageRequest) {
             carryLocalPrefixRefresh(updated, refreshAll);
@@ -4383,14 +4424,14 @@ import { radioMarking } from "./lib/radio-marking.svelte";
             missingRetryCount = 0;
             continue;
           }
-          tracks = prefix.rows.map(row => {
+          const refreshed = prefix.rows.map(row => {
             const track = refreshedById.get(row.listingId) ?? cache.get(row.listingId)!;
             const provenance: Record<string, unknown> = track.provenance && typeof track.provenance === "object" ? {...track.provenance as Record<string, unknown>} : {};
             if (row.playlistPosition == null) delete provenance.playlistPosition;
             else provenance.playlistPosition = row.playlistPosition;
             return {...track, provenance};
           });
-          localPageTotal = prefix.total;
+          await showRefreshedRows(refreshed, prefix.total);
           missingRetryCount = 0;
           if (selected) {
             const selectedPosition = view === "collections" ? playlistPosition(selected) : null;
@@ -7275,6 +7316,20 @@ import { radioMarking } from "./lib/radio-marking.svelte";
       if(request===historyRequest){ if(historyItems.length)error=String(failure); else historyError=String(failure); }
     }
     finally {if(request===historyRequest)historyBusy=false;}
+  }
+  /** Another device's plays arrived: read the loaded plays again without moving the page. */
+  async function refreshHistoryRows() {
+    if (view !== "history" || historyBusy || historyOptionsPending || !historyItems.length) { if (view === "history" && !historyBusy && !historyOptionsPending) await loadHistory(); return; }
+    const request = ++historyRequest, wanted = historyItems.length, options = historySearchOptions();
+    const rows: typeof historyItems = [];
+    let last: { items: typeof historyItems; total: number; hasMore: boolean };
+    do {
+      last = await call<typeof last>("search_playback_history", { options: { ...options, limit: 200, offset: rows.length } });
+      if (request !== historyRequest || view !== "history") return;
+      rows.push(...last.items);
+    } while (last.hasMore && last.items.length && rows.length < wanted);
+    const { total, hasMore } = last;
+    await keepPlace(phone ? mainElement : historyPage, () => 0, () => displayedHistoryItems.map(item => item.sessionId), () => { historyItems = rows; historyTotal = total; historyHasMore = hasMore; });
   }
   // Apply the History filter while typing, like the library filter: after a short pause, at once when cleared.
   let historyTypingTimer: ReturnType<typeof setTimeout> | undefined;
@@ -11876,7 +11931,25 @@ import { radioMarking } from "./lib/radio-marking.svelte";
       register<unknown>("automation-ui-control", () => setNotice("An agent is controlling the app"));
       // Changes come in bursts, and on a phone one sync takes seconds during which other changes wait.
       const syncMirrorsAfterChange = coalesce(() => runPeriodicPlaylistSyncFallback(() => call<boolean>("playlist_watcher_running"), async () => { await syncMirrors(false, true); }), 30_000);
-      register<unknown>("automation-library-changed", () => { void refreshPlaylistOrganization(); void refreshRemotePlaylistBindings(); void call<typeof browserImports>("list_browser_imports").then(value => browserImports = value).catch(() => {}); void refreshFavorites().catch(()=>{}); syncMirrorsAfterChange(); requestLocalPrefixRefresh(undefined, true); });
+      const libraryChanged = () => { void refreshPlaylistOrganization(); void refreshRemotePlaylistBindings(); void call<typeof browserImports>("list_browser_imports").then(value => browserImports = value).catch(() => {}); void refreshFavorites().catch(()=>{}); syncMirrorsAfterChange(); requestLocalPrefixRefresh(undefined, true); };
+      // Rows must not move under a drag, an open row menu or a move that is being saved.
+      const listInUse = () => playlistReordering || Boolean(actionTrack) || Boolean(document.querySelector(".touch-dragging, .playlist-drop-target"));
+      let syncedLibrary = false, syncedHistory = false, syncedTimer: ReturnType<typeof setTimeout> | undefined;
+      const showSynced = () => {
+        syncedTimer = undefined;
+        if (disposed) return;
+        if (listInUse()) { syncedTimer = setTimeout(showSynced, 500); return; }
+        const library = syncedLibrary, history = syncedHistory;
+        syncedLibrary = syncedHistory = false;
+        if (library) { libraryChanged(); window.dispatchEvent(new CustomEvent("library-changed", { detail: { quiet: true } })); }
+        if (history) void refreshHistoryRows().catch(() => {});
+      };
+      const synced = (change: "library" | "history") => {
+        if (change === "library") syncedLibrary = true; else syncedHistory = true;
+        if (syncedTimer === undefined) showSynced();
+      };
+      register<{ source?: string } | null>("automation-library-changed", change => { if (change?.source === "sync") synced("library"); else libraryChanged(); });
+      register<unknown>("play-history-changed", () => synced("history"));
       deferred(() => void (supports("get_automation_status") ? call<{permissions: {control: boolean; manage: boolean; uiControl?: boolean}}>("get_automation_status").then((status) => { if (status?.permissions) automationPermissions = { ...automationPermissions, ...status.permissions }; }).catch(() => {}) : undefined));
 
       register<{ assetId: string; inputHash?: string; version?: number; status: string; bpm?: number | null; key?: string | null; error?: string; payload?: Record<string, unknown> | null }>("analysis-progress", (status) => {
