@@ -216,6 +216,44 @@ mod tests {
         }
     }
 
+    thread_local! {
+        static STATEMENTS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    }
+
+    fn count_statement(_: &str) {
+        STATEMENTS.with(|count| count.set(count.get() + 1));
+    }
+
+    #[test]
+    fn a_revision_takes_the_same_few_queries_for_any_length() {
+        let counts = [1_000, 10_000].map(|length| {
+            let dir = tempfile::tempdir().unwrap();
+            let store = Store::open_for_test(&dir.path().join("library.sqlite")).unwrap();
+            let id = store.create_collection("Long").unwrap().id;
+            let tracks = (0..length)
+                .map(|index| track(&format!("fixture:{index}")))
+                .collect::<Vec<_>>();
+            store.replace_playlist_entries(&id, &tracks).unwrap();
+            for entry in &store.list_playlist_occurrences(&id).unwrap()[..3] {
+                let key = format!("{id}/{}", entry.occurrence_id);
+                store
+                    .set_note("playlist_entry", &key, "", "note", None)
+                    .unwrap();
+            }
+            store
+                .lock_connection()
+                .unwrap()
+                .trace(Some(count_statement));
+            STATEMENTS.with(|count| count.set(0));
+            store.playlist_revision(&id).unwrap();
+            let count = STATEMENTS.with(std::cell::Cell::get);
+            store.lock_connection().unwrap().trace(None);
+            count
+        });
+        assert_eq!(counts[0], counts[1]);
+        assert!(counts[0] < 16, "{counts:?}");
+    }
+
     #[test]
     fn a_replacement_needs_the_revision_it_was_decided_on() {
         let dir = tempfile::tempdir().unwrap();

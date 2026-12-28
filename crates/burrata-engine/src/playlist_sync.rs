@@ -12430,6 +12430,16 @@ mod tests {
         );
     }
 
+    type Kept = (
+        Vec<String>,
+        Vec<String>,
+        Vec<(
+            usize,
+            Vec<f64>,
+            Option<crate::portable_playlist::PlaybackRange>,
+        )>,
+    );
+
     /// A protected original (songs A, B) with its personal copy, as after the first edit in Burrata.
     struct Guarded {
         dir: tempfile::TempDir,
@@ -12520,12 +12530,117 @@ mod tests {
         }
 
         /// Everything a replacement could take from a playlist.
-        fn kept(&self, collection: &str) -> (Vec<String>, Vec<String>) {
+        fn kept(&self, collection: &str) -> Kept {
             let notes = self.store.list_playlist_entry_notes(collection).unwrap();
+            let annotations = crate::playlist_hierarchy::load(&self.store)
+                .unwrap()
+                .playlists
+                .into_iter()
+                .filter(|playlist| playlist.collection_id == collection)
+                .flat_map(|playlist| playlist.occurrences)
+                .enumerate()
+                .filter(|(_, entry)| !entry.cue_points.is_empty() || entry.playback_range.is_some())
+                .map(|(index, entry)| (index, entry.cue_points, entry.playback_range))
+                .collect();
             (
                 self.store.playlist_contents(collection).unwrap(),
                 notes.into_iter().map(|note| note.body).collect(),
+                annotations,
             )
+        }
+
+        /// The fixture with a playlist imported from a browser as the original instead.
+        fn browser() -> Self {
+            let mut fixture = Guarded::new();
+            let chart = crate::models::Chart {
+                id: "snapshot-one".into(),
+                provider: "spotify".into(),
+                title: "Set".into(),
+                source_url: "https://open.spotify.com/playlist/fixture".into(),
+                fetched_at: "2026-10-24T12:00:00Z".into(),
+                tracks: vec![fixture.tracks["A"].clone(), fixture.tracks["B"].clone()],
+                stale: false,
+                warning: None,
+            };
+            let snapshot = serde_json::from_value(serde_json::json!({
+                "schemaVersion": 1, "provider": "spotify", "kind": "playlist", "title": "Set",
+                "sourceUrl": chart.source_url, "capturedAt": chart.fetched_at, "complete": true,
+                "expectedTotal": 0, "warnings": [], "entries": [],
+            }))
+            .unwrap();
+            fixture.original = fixture
+                .store
+                .import_browser_chart(&chart, &snapshot)
+                .unwrap()
+                .collection_id;
+            fixture.sync();
+            fixture.mirror = fixture.mirror_of(&fixture.original);
+            fixture.copy = ensure_editable_collection(&fixture.store, &fixture.original).unwrap();
+            assert_ne!(fixture.copy, fixture.original);
+            fixture
+        }
+
+        fn mirror_of(&self, collection: &str) -> PathBuf {
+            PathBuf::from(&read_state(&self.store).unwrap().mirror_paths[collection])
+        }
+
+        /// As after an upgrade: nothing was stored yet about any exchange with a file.
+        fn forget_revisions(&self) {
+            let mut state = self.store.playlist_sync_state().unwrap().unwrap();
+            let fields = state.as_object_mut().unwrap();
+            fields.remove("personalBaselines");
+            fields.remove("mirrorRevisions");
+            self.store.save_playlist_sync_state(&state).unwrap();
+        }
+
+        /// Write something on one entry that only Burrata holds.
+        fn annotate(&self, collection: &str, index: usize, what: &str) {
+            let rows = self.store.list_playlist_occurrences(collection).unwrap();
+            if what == "entry note" {
+                let key = format!("{collection}/{}", rows[index].occurrence_id);
+                self.store
+                    .set_note("playlist_entry", &key, "", "keep me", None)
+                    .unwrap();
+                return;
+            }
+            let mut hierarchy = crate::playlist_hierarchy::load(&self.store).unwrap();
+            let position = hierarchy
+                .playlists
+                .iter()
+                .position(|playlist| playlist.collection_id == collection);
+            let position = position.unwrap_or_else(|| {
+                hierarchy
+                    .playlists
+                    .push(crate::playlist_hierarchy::PlaylistPlacement {
+                        collection_id: collection.to_owned(),
+                        ..Default::default()
+                    });
+                hierarchy.playlists.len() - 1
+            });
+            let placement = &mut hierarchy.playlists[position];
+            placement.occurrences = rows
+                .iter()
+                .enumerate()
+                .map(|(row_index, row)| {
+                    let mut entry = crate::playlist_hierarchy::OccurrenceMetadata {
+                        id: row.occurrence_id.clone(),
+                        ..Default::default()
+                    };
+                    if row_index == index {
+                        if what == "cue points" {
+                            entry.cue_points = vec![12.0];
+                        } else {
+                            entry.playback_range = Some(crate::portable_playlist::PlaybackRange {
+                                start_seconds: 1.0,
+                                end_seconds: 9.0,
+                                ..Default::default()
+                            });
+                        }
+                    }
+                    entry
+                })
+                .collect();
+            crate::playlist_hierarchy::save(&self.store, &hierarchy).unwrap();
         }
 
         fn edit_mirror(&self, names: &[&str]) {
@@ -12762,6 +12877,136 @@ mod tests {
         let copy = ensure_editable_collection(&fixture.store, &fixture.original).unwrap();
         let name = fixture.name(&copy);
         assert!(name.ends_with(" (Personal copy)") && name.chars().count() == 120);
+    }
+
+    #[test]
+    fn an_edit_of_a_playlists_own_file_keeps_what_was_only_written_in_burrata() {
+        for of_copy in [false, true] {
+            // The last value: a pass runs between the change in Burrata and the file edit.
+            for (what, seen) in [
+                ("entry note", false),
+                ("entry note", true),
+                ("note on a duplicate", true),
+                ("cue points", false),
+                ("playback range", false),
+            ] {
+                let case = format!("{what}, copy: {of_copy}, seen: {seen}");
+                let mut fixture = Guarded::new();
+                let id = if of_copy {
+                    fixture.copy.clone()
+                } else {
+                    fixture.store.create_collection("Mine").unwrap().id
+                };
+                let duplicate = what == "note on a duplicate";
+                let (songs, edited): (&[&str], &[&str]) = if duplicate {
+                    (&["A", "B", "C", "B"], &["A", "B", "C"])
+                } else {
+                    (&["A", "B", "C"], &["A", "C"])
+                };
+                fixture.set(&id, songs);
+                fixture.sync();
+                fixture.sync();
+                let kind = if duplicate { "entry note" } else { what };
+                fixture.annotate(&id, if duplicate { 3 } else { 1 }, kind);
+                if seen {
+                    fixture.restart();
+                    fixture.sync();
+                }
+                let before = fixture.kept(&id);
+                fs::write(
+                    fixture.mirror_of(&id),
+                    Guarded::file(&fixture.tracks, edited),
+                )
+                .unwrap();
+                fixture.restart();
+                fixture.sync();
+                assert_eq!(fixture.kept(&id), before, "{case}");
+                let conflicts = fixture.conflicts();
+                assert_eq!(conflicts.len(), 1, "{case}");
+                assert_eq!(fixture.songs(&conflicts[0]), edited.concat(), "{case}");
+                fixture.sync();
+                fixture.restart();
+                fixture.sync();
+                assert_eq!(fixture.kept(&id), before, "{case}");
+                assert_eq!(fixture.conflicts(), conflicts, "{case}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_copy_without_a_proven_exchange_is_never_replaced() {
+        for case in ["changed back", "nothing stored", "browser original"] {
+            let mut fixture = if case == "browser original" {
+                Guarded::browser()
+            } else {
+                Guarded::new()
+            };
+            let copy = fixture.copy.clone();
+            if case == "nothing stored" {
+                fixture.forget_revisions();
+            } else {
+                fixture.set(&copy, &["A", "B", "C"]);
+                fixture.set(&copy, &["A", "B"]);
+                let name = fixture.name(&fixture.original);
+                fixture.store.rename_collection(&copy, &name).unwrap();
+            }
+            let before = (fixture.name(&copy), fixture.kept(&copy));
+            fixture.restart();
+            let text = Guarded::file(&fixture.tracks, &["A", "E"]);
+            let text = text.replacen("#EXTM3U\n", "#EXTM3U\n#PLAYLIST:Evening\n", 1);
+            fs::write(&fixture.mirror, text).unwrap();
+            fixture.sync();
+            assert_eq!((fixture.name(&copy), fixture.kept(&copy)), before, "{case}");
+            let conflicts = fixture.conflicts();
+            assert_eq!(conflicts.len(), 1, "{case}");
+            assert_eq!(fixture.songs(&conflicts[0]), "AE", "{case}");
+            fixture.sync();
+            fixture.restart();
+            fixture.sync();
+            assert_eq!((fixture.name(&copy), fixture.kept(&copy)), before, "{case}");
+            assert_eq!(fixture.conflicts(), conflicts, "{case}");
+        }
+    }
+
+    #[test]
+    fn a_first_exchange_without_a_difference_in_songs_is_no_conflict() {
+        for of_copy in [false, true] {
+            let mut fixture = Guarded::new();
+            let (id, file) = if of_copy {
+                (fixture.copy.clone(), fixture.mirror.clone())
+            } else {
+                let id = fixture.store.create_collection("Mine").unwrap().id;
+                fixture.set(&id, &["A", "B"]);
+                fixture.sync();
+                let file = fixture.mirror_of(&id);
+                (id, file)
+            };
+            fixture.sync();
+
+            // The file differs from what Burrata writes, but lists the same songs.
+            fixture.forget_revisions();
+            fs::write(&file, Guarded::file(&fixture.tracks, &["A", "B"])).unwrap();
+            fixture.restart();
+            fixture.sync();
+            assert!(fixture.conflicts().is_empty(), "copy: {of_copy}");
+            fixture.restart();
+            fs::write(&file, Guarded::file(&fixture.tracks, &["A", "E"])).unwrap();
+            fixture.sync();
+            assert!(fixture.conflicts().is_empty(), "copy: {of_copy}");
+            assert_eq!(fixture.songs(&id), "AE", "copy: {of_copy}");
+
+            // An untouched file is enough to store what a later edit is compared with.
+            fixture.sync();
+            if !of_copy {
+                fixture.forget_revisions();
+                fixture.restart();
+                fixture.sync();
+                fs::write(&file, Guarded::file(&fixture.tracks, &["A", "F"])).unwrap();
+                fixture.sync();
+                assert!(fixture.conflicts().is_empty());
+                assert_eq!(fixture.songs(&id), "AF");
+            }
+        }
     }
 
     #[test]
