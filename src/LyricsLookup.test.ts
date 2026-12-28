@@ -11,7 +11,8 @@ import LyricsLookupPopup from "./LyricsLookupPopup.svelte";
 import LyricsPanel from "./LyricsPanel.svelte";
 import LyricsLookupSettings from "./LyricsLookupSettings.svelte";
 import { lyricsLookup, phraseModelsKey, setLyricsHost, type PhraseModel } from "./lib/lyrics-lookup.svelte";
-import { lyricsTranslationChoice } from "./lib/lyrics-translation-choice.svelte";
+import { translateLyricsInChunks, type TranslationProgress } from "./lib/lyrics-translation-progress";
+import { lyricsTranslationChoice, lyricsTranslationOnKey } from "./lib/lyrics-translation-choice.svelte";
 
 const track = { id: "s", provider: "youtube", providerId: "s", sourceUrl: "https://youtube.test/s", title: "Song", artist: "Artist", album: "Album", durationSeconds: 180, favorite: false, provenance: {} };
 const LINES = ["Je t'aime et tu le sais", "Non, rien de rien, je ne suis pas là"].map((text, index) => ({ id: `l${index}`, timeSeconds: 10 + index * 10, text }));
@@ -328,6 +329,24 @@ describe("looking up words in lyrics", () => {
     } finally { window.removeEventListener("storage", delay, true); }
   });
 
+  it("keeps an open phrase actionable when another tab grants permission", async () => {
+    lyricsLookup.set(true);
+    lyricsLookup.allowModel(DIRECT, true);
+    const grant = localStorage.getItem(phraseModelsKey)!;
+    lyricsLookup.allowModel(DIRECT, false);
+    await show({ wordLookup: { manage: true, translate: true, words: false, ai: DIRECT } });
+    await select(document.querySelector("[data-lyric-line]")!);
+    expect(button(/^Translate with AI$/)).toBeDefined();
+    const frame = document.createElement("iframe");
+    document.body.append(frame);
+    frame.contentWindow!.localStorage.setItem(phraseModelsKey, grant);
+    await settle();
+    expect(phrases()).toEqual([]);
+    await click(button(/^Translate with AI$/));
+    expect(phrases()).toEqual([expect.objectContaining({ allowModel: DIRECT })]);
+    expect(popup()!.textContent).toContain("I love you");
+  });
+
   it("asks an AI model for a phrase only on the button", async () => {
     lyricsLookup.set(true);
     await show({ wordLookup: { manage: true, translate: true, words: false, ai: DIRECT } });
@@ -384,6 +403,59 @@ describe("looking up words in lyrics", () => {
     await open(FALLBACK, { reload });
     expect(reload).toHaveBeenCalledTimes(1); expect(phrases()).toHaveLength(1);
     expect(localStorage.getItem(phraseModelsKey)).not.toContain("key");
+  });
+
+  it.each(["enabled", "revoked", "delayed"])("never sends the song from the lookup picker with whole-song translation %s", async state => {
+    lyricsLookup.set(true);
+    lyricsTranslationChoice.set(true);
+    let connection = DIRECT;
+    const translateLyrics = vi.fn(async (sourceHash: string) => ({ sourceHash, targetLanguage: "en", provider: "openRouter", model: connection.model, fallbackUsed: false, lines: LINES }));
+    const props = { translateLyrics, changeTranslationLanguage: vi.fn(async () => {}), wordLookup: { manage: true, translate: true, words: false, ai: DIRECT } };
+    const { target } = await show(props);
+    expect(translateLyrics).toHaveBeenCalledOnce();
+    translateLyrics.mockClear();
+    await click(word("sais"));
+    const frame = document.createElement("iframe");
+    document.body.append(frame);
+    const delay = (event: StorageEvent) => event.stopImmediatePropagation();
+    if (state === "delayed") window.addEventListener("storage", delay, true);
+    try {
+      if (state !== "enabled") {
+        frame.contentWindow!.localStorage.setItem(lyricsTranslationOnKey, "0");
+        connection = { ...DIRECT, model: "dearer" };
+        await settle();
+      }
+      expect(target.querySelector("[aria-label='Show translation']")!.getAttribute("aria-pressed")).toBe(state === "revoked" ? "false" : "true");
+      await click(popup()!.querySelector<HTMLElement>(".lookup-language")!);
+      await choose("Swedish");
+      expect(popup()!.querySelector(".lookup-language")!.textContent).toContain("Swedish");
+      expect(translateLyrics).not.toHaveBeenCalled();
+      expect(phrases()).toEqual([]);
+      if (state === "delayed") {
+        destroy!(); document.body.innerHTML = "";
+        await show({ ...props, track: { ...track, id: "next", title: "Next" }, wordLookup: { ...props.wordLookup, ai: connection } });
+        expect(translateLyrics).not.toHaveBeenCalled();
+      }
+    } finally { window.removeEventListener("storage", delay, true); }
+  });
+
+  it("stops before the next whole-song batch even before the revocation event", async () => {
+    lyricsTranslationChoice.set(true);
+    const lines = Array.from({ length: 30 }, (_, i) => ({ id: String(i), text: LINES[0]!.text, timeSeconds: i }));
+    let release!: () => void;
+    const pending = new Promise<void>(resolve => { release = resolve; });
+    const request = vi.fn(async (start: number, end: number) => {
+      await pending;
+      return { sourceHash: "h", targetLanguage: "en", lines: lines.slice(start, end) };
+    });
+    const translateLyrics = (hash: string, source: typeof lines, progress: TranslationProgress, signal: AbortSignal) =>
+      translateLyricsInChunks(hash, source, request, progress, signal);
+    await show({ translateLyrics }, { status: "synced", lines });
+    expect(request).toHaveBeenCalledTimes(2);
+    localStorage.setItem(lyricsTranslationOnKey, "0");
+    release();
+    await settle();
+    expect(request).toHaveBeenCalledTimes(2);
   });
 
   it("does not translate a bilingual song when only the target changes", async () => {

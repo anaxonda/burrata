@@ -230,14 +230,21 @@
   const target = $derived(translationTarget(songTongue, { main: translationLanguage, ...translationOthers }, songChoice.target));
   const firstLanguages = $derived([translationLanguage, translationOthers.last, translationOthers.second].filter((code): code is string => Boolean(code)));
   function chooseSource(script: Script, language: string) { songChoice = { ...songChoice, source: { ...songChoice.source, [script]: language } }; rememberSongLanguages(track, songChoice); }
-  async function chooseTarget(language: string) {
+  function clearTranslation() {
+    translationAbort?.abort(); translationEpoch++; translation = null; translationMessage = ""; translating = false;
+  }
+  async function chooseTarget(language: string, from: "song" | "lookup" = "song") {
     const expectedScope = scope, expectedHash = lyrics?.sourceHash;
     if (!sameTongue(language, translationLanguage)) await changeTranslationLanguage?.(language);
     if (scope !== expectedScope) return;
     songChoice = { ...songChoice, target: language }; rememberSongLanguages(track, songChoice);
     if (lyrics?.sourceHash !== expectedHash) return;
-    translationAbort?.abort(); translationEpoch++; translation = null; translationMessage = ""; translating = false;
-    // A translation that came with the lyrics stays as it is: only who switched translation on asked for the whole song.
+    clearTranslation();
+    // The lookup picker remembers the same language, but never requests the song.
+    if (from === "lookup") {
+      if (showTranslation && !(pairAlternatingLines && sourceTranslationEnabled)) translationMessage = "Translation language changed. Retry translation.";
+      return;
+    }
     if (!lyricsTranslationChoice.on) return;
     sourceTranslationEnabled = false;
     if (showTranslation) void translateLoadedLyrics();
@@ -707,7 +714,13 @@
   let translationAppliedTo = "";
   $effect(() => {
     const current = lyrics, key = `${scope}\0${current?.sourceHash ?? ""}`;
-    if (!lyricsTranslationChoice.on || transcriptOpen || !translateLyrics || !translationEnabled || !translationCredentialPresent) { translationAppliedTo = ""; return; }
+    if (!lyricsTranslationChoice.on) {
+      // Leave supplied bilingual lines alone unless the whole-song toggle was active.
+      if (translationAppliedTo === key) showTranslation = false;
+      translationAppliedTo = "";
+      return;
+    }
+    if (transcriptOpen || !translateLyrics || !translationEnabled || !translationCredentialPresent) { translationAppliedTo = ""; return; }
     if (!current?.sourceHash || (current.status !== "synced" && current.status !== "unsynced") || translationAppliedTo === key) return;
     translationAppliedTo = key;
     untrack(() => {
@@ -749,7 +762,10 @@
     const options = useFallback || wanted !== translationLanguage || corrected ? { ...(useFallback ? { useFallback } : {}), ...(wanted !== translationLanguage ? { targetLanguage: wanted } : {}), ...(corrected ? { sourceLanguage: corrected } : {}) } : undefined;
     try {
       const result = await translateLyrics(sourceHash, lines, partial=>{
-        if(!current() || partial.targetLanguage.trim().toLowerCase()!==expectedLanguage)return;
+        if (!current()) return;
+        // Each worker reports progress immediately before requesting another batch.
+        if (!lyricsTranslationChoice.on && partial.lines.length < lines.length) { clearTranslation(); return; }
+        if (partial.targetLanguage.trim().toLowerCase() !== expectedLanguage) return;
         const checked=validateLyricsTranslationProgress(sourceHash,lines,partial);if(checked)translation=checked;
       }, controller.signal, options);
       if (epoch !== translationEpoch || expectedScope !== scope || lyrics?.sourceHash !== sourceHash) return;
@@ -919,7 +935,7 @@
 {#if lookup}
   {@const wanted = lookup}
   {@const word = wanted.kind === "word" ? wanted.word : wanted.text}
-  <LyricsLookupPopup request={wanted} language={languageOf(word)} target={target} main={translationLanguage} last={translationOthers.last} onTarget={chooseTarget} onLanguage={language=>{chooseSource(scriptOf(word)??"other",language);}} manage={wordLookup?.manage} translate={wordLookup?.translate} explain={wordLookup?.explain} machineWords={wordLookup?.words} ai={wordLookup?.ai} reload={wordLookup?.reload} playerHeight={bottomInset} translationReady={!translationSetupMissing} {openTranslationSettings} onSeek={seekToLyricLine} onClose={()=>{lookup=null;raised=false;}} />
+  <LyricsLookupPopup request={wanted} language={languageOf(word)} target={target} main={translationLanguage} last={translationOthers.last} onTarget={language => chooseTarget(language, "lookup")} onLanguage={language=>{chooseSource(scriptOf(word)??"other",language);}} manage={wordLookup?.manage} translate={wordLookup?.translate} explain={wordLookup?.explain} machineWords={wordLookup?.words} ai={wordLookup?.ai} reload={wordLookup?.reload} playerHeight={bottomInset} translationReady={!translationSetupMissing} {openTranslationSettings} onSeek={seekToLyricLine} onClose={()=>{lookup=null;raised=false;}} />
 {/if}
 
 <style>

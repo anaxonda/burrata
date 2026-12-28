@@ -242,7 +242,7 @@
       {:else if !target}{@render targetChoice(false)}
       {:else if translated}<p class="translation">{translated.text}</p>
         <p class="credit">{language ? `${nameOf(language)} to ${nameOf(translated.targetLanguage)}` : `To ${nameOf(translated.targetLanguage)}`} · Machine translation by {service(translated)}</p>
-      {:else if !machineWords && !lyricsLookup.allowsModel(ai)}{@render allowModel()}
+      {:else if !machineWords && ((!busy && !failure) || !lyricsLookup.allowsModel(ai))}{@render allowModel()}
       {:else if busy}<p class="quiet">Translating…</p>
       {:else if failure}<p role="alert">{failure}</p><button type="button" class="lookup-button" onclick={() => void look()}>Retry</button>
         {#if explain && ai?.use === "fallback" && !lyricsLookup.allowsModel(ai)}{@render allowModel()}{/if}{/if}
