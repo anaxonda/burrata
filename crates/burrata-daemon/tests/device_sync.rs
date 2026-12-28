@@ -4214,10 +4214,18 @@ fn meta(node: &Node, key: &str) -> Option<String> {
 #[tokio::test(flavor = "multi_thread")]
 async fn a_fresh_pairing_does_not_replace_a_pinned_identity() {
     let (server, phone) = (node("Home server", true).await, node("Phone", false).await);
-    phone.pair_to(&server, Tier::Manage);
+    let (dir, token) = phone.pair_to_with_token(&server, Tier::Manage);
     phone.sync().join_group(&server.name).await.unwrap();
     let id = phone.sync().device_id().unwrap();
     let pinned = meta(&server, &format!("member:{id}")).unwrap();
+    // Leave an exchange on the old connection waiting for a reply as the
+    // replacement is confirmed. It must end without using the revoked token again.
+    let mut old = relay(&server, &token).await;
+    dial_through(&phone, &dir, &old.address);
+    old.hold.send_replace(true);
+    let sync = phone.sync();
+    let exchange = tokio::spawn(async move { sync.sync_now(None).await.unwrap() });
+    within(30, old.holding.wait_for(|n| *n > 0)).await.unwrap();
     lose_sync_key(&phone);
     let (again, _) = phone.pair_as("Phone (2)", &server, Tier::Manage);
     let joined = phone.sync().join_group(&again).await.unwrap();
@@ -4249,7 +4257,11 @@ async fn a_fresh_pairing_does_not_replace_a_pinned_identity() {
         .as_str()
         .unwrap()
         .to_owned();
-    phone.sync().confirm(&again, &code).await.unwrap();
+    within(60, phone.sync().confirm(&again, &code))
+        .await
+        .unwrap();
+    within(10, exchange).await.unwrap();
+    old.hold.send_replace(false);
     let keys = keys_of(&phone);
     let now = meta(&server, &format!("member:{id}")).unwrap();
     assert!(now.starts_with(&format!(
@@ -4270,7 +4282,9 @@ async fn a_fresh_pairing_does_not_replace_a_pinned_identity() {
         .store()
         .set_note("artist", "name:after", "After", "still syncs", None)
         .unwrap();
-    sync_all(&[&phone]).await;
+    let report = phone.sync().sync_now(None).await.unwrap();
+    assert_eq!(report["peers"][0]["ok"], true, "{report}");
+    assert_eq!(report["peers"][0]["complete"], true, "{report}");
     assert!(server
         .store()
         .get_note("artist", "name:after")
@@ -4691,7 +4705,7 @@ async fn an_exchange_over_the_page_limit_goes_on_by_itself_() {
         Some(phone.daemon.bus.last_seq()),
         burrata_service::events::NameFilter::parse(Some("automation-library-changed")),
     );
-    // The first page asks for permissions only, so each exchange moves one page.
+    // The first request uploads nothing, but both replies can carry a page.
     phone.sync().set_max_rounds(2);
     phone
         .sync()
@@ -4716,7 +4730,7 @@ async fn an_exchange_over_the_page_limit_goes_on_by_itself_() {
         if !incomplete && lists.iter().all(|pid| phone.playlist_ids(pid).len() == 120) {
             break;
         }
-        // At least five exchanges: 150 s and more if each waited for the timer.
+        // Bound convergence independently of the relay test for immediate continuation.
         assert!(
             started.elapsed() < std::time::Duration::from_secs(120),
             "the exchange did not go on by itself"
@@ -4735,9 +4749,10 @@ async fn an_exchange_over_the_page_limit_goes_on_by_itself_() {
     phone.sync().set_max_rounds(200);
     let count = |sub: burrata_service::events::Subscription| async move {
         let (mut sub, mut seen) = (sub, 0);
-        while let Ok(Some(message)) =
-            tokio::time::timeout(std::time::Duration::from_secs(2), sub.next()).await
-        {
+        // Library and history share a coalescer with a maximum 16-second gap.
+        // Observe the whole window, including late duplicates and quiet syncs.
+        let until = tokio::time::Instant::now() + std::time::Duration::from_secs(18);
+        while let Ok(Some(message)) = tokio::time::timeout_at(until, sub.next()).await {
             let message = message.to_json();
             assert_eq!(message["payload"]["source"], "sync", "{message}");
             assert!(
@@ -4748,7 +4763,6 @@ async fn an_exchange_over_the_page_limit_goes_on_by_itself_() {
         }
         (sub, seen)
     };
-    tokio::time::sleep(std::time::Duration::from_secs(17)).await;
     let (sub, seen) = count(told).await;
     assert!(
         (1..=10).contains(&seen),
@@ -4758,6 +4772,15 @@ async fn an_exchange_over_the_page_limit_goes_on_by_itself_() {
     phone.sync().sync_now(None).await.unwrap();
     let (sub, seen) = count(told).await;
     assert_eq!(seen, 0, "a sync without changes reloads nothing");
+    // An interrupted entry rebuild is retried in the initiator's preparation,
+    // before the first reply. With no new records that is the only notification.
+    let marker = format!("unmat:entries|{}", lists[0]);
+    phone.store().sync_set_meta(&marker, "1").unwrap();
+    let report = phone.sync().sync_now(None).await.unwrap();
+    assert_eq!(report["peers"][0]["complete"], true, "{report}");
+    assert!(meta(&phone, &marker).is_none());
+    let (sub, seen) = count(sub).await;
+    assert_eq!(seen, 1, "the successful retry refreshes the open playlist");
     store
         .add_to_collection(&lists[0], &[desktop.track("late")])
         .unwrap();

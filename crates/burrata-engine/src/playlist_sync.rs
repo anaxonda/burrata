@@ -3932,8 +3932,16 @@ pub fn existing_editable_collection(store: &Store, collection_id: &str) -> Resul
 /// Source imports are protected originals. Before a collection mutation, callers use this
 /// helper to get a personal collection to edit. Repeated edits keep returning the same copy.
 pub fn ensure_editable_collection(store: &Store, collection_id: &str) -> Result<String> {
+    editable_collection_entries(store, collection_id).map(|(id, _)| id)
+}
+
+/// The translation exists only for the operation which creates the copy.
+pub fn editable_collection_entries(
+    store: &Store,
+    collection_id: &str,
+) -> Result<(String, HashMap<String, String>)> {
     if let Some(existing) = existing_editable_collection(store, collection_id)? {
-        return Ok(existing);
+        return Ok((existing, HashMap::new()));
     }
     let mut state = read_state(store)?;
     let binding_path = state
@@ -3943,7 +3951,7 @@ pub fn ensure_editable_collection(store: &Store, collection_id: &str) -> Result<
         .map(|(path, _)| path.clone());
     let is_browser = store.is_browser_source_collection(collection_id)?;
     if binding_path.is_none() && !is_browser {
-        return Ok(collection_id.to_owned());
+        return Ok((collection_id.to_owned(), HashMap::new()));
     }
     let existing_copy = binding_path
         .as_ref()
@@ -3960,7 +3968,7 @@ pub fn ensure_editable_collection(store: &Store, collection_id: &str) -> Result<
             .iter()
             .any(|collection| collection.id == personal_id)
         {
-            return Ok(personal_id);
+            return Ok((personal_id, HashMap::new()));
         }
     }
     let original = store
@@ -3971,7 +3979,7 @@ pub fn ensure_editable_collection(store: &Store, collection_id: &str) -> Result<
     let tracks = current_collection_tracks(store, collection_id)?;
     let copy = store.create_collection(&format!("{} (Personal copy)", original.name))?;
     store.copy_guest_playlist_entries(collection_id, &copy.id)?;
-    store.replace_playlist_entries(&copy.id, &tracks)?;
+    let ids = store.populate_personal_copy(collection_id, &copy.id, &tracks)?;
     crate::playlist_hierarchy::copy_layout(store, collection_id, &copy.id)?;
     if let Some(path) = binding_path {
         if let Some(binding) = state.sources.get_mut(&path) {
@@ -3983,7 +3991,7 @@ pub fn ensure_editable_collection(store: &Store, collection_id: &str) -> Result<
             .insert(collection_id.to_owned(), copy.id.clone());
     }
     persist_state(store, &state)?;
-    Ok(copy.id)
+    Ok((copy.id, ids))
 }
 
 fn read_playlist(path: &Path) -> Result<String> {

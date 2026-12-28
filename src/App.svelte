@@ -645,7 +645,7 @@ import { ObservedWaveformCache, prepareObservedWaveformBinding, type PreparedObs
   import { coalesce } from "./lib/coalesce";
   import { choosePreviewCandidate, isLinkedAudioSearchCandidate } from "./lib/preview-source";
   import { playlistPosition, withDetails } from "./lib/source-position";
-  import { entryToRemove, keptSelection, occurrenceRows } from "./lib/playlist-rows";
+  import { consistentPlaylistRows, entryToRemove, keptSelection, occurrenceRows, removeEntryBatches } from "./lib/playlist-rows";
   import PlaylistOriginLine from "./PlaylistOriginLine.svelte";
   import { playlistOrigin, rememberRemoteOrigins, type PlaylistOriginTarget, type RemoteOrigins } from "./lib/playlist-origin";
   import { openNoteEditor } from "./lib/note-editor";
@@ -4324,9 +4324,9 @@ import { radioMarking } from "./lib/radio-marking.svelte";
     }
   }
   /** Read the rows already loaded again, page by page, and show them together. */
-  async function reloadLoadedPages(options: ReturnType<typeof localPageOptions>) {
+  async function reloadLoadedPages(options: ReturnType<typeof localPageOptions>, count = tracks.length, retry = true): Promise<void> {
     const context = activeContext, signature = JSON.stringify(options), hadTotal = localPageTotal, quiet = localPrefixRefreshQuiet;
-    let wanted = tracks.length;
+    let wanted = count;
     const request = ++localPageRequest;
     if (!wanted) { await loadLocalPage(false, options); return; }
     const isCurrent = () => request === localPageRequest && activeContext === context && JSON.stringify(localPageOptions()) === signature;
@@ -4336,15 +4336,25 @@ import { radioMarking } from "./lib/radio-marking.svelte";
       let total = 0;
       do {
         const result = await requestLocalTrackPage<Track>(args => call<LocalTrackPage<Track>>("list_tracks_page", args), options, rows.length, isCurrent);
-        // Another page load took over: refresh again after it.
-        if (result.kind === "stale") { if (activeContext === context) { await Promise.allSettled([...localPageReads.values()].map(read => read.promise)); localPrefixRefreshRevision++; } return; }
+        // Only wait for newer reads. An append retry can itself be running inside an older read.
+        if (result.kind === "stale") {
+          if (activeContext === context) {
+            await Promise.allSettled([...localPageReads.values()].filter(read => read.request > request).map(read => read.promise));
+            localPrefixRefreshRevision++;
+          }
+          return;
+        }
         if (result.kind !== "ready") return;
         rows.push(...result.page.tracks);
         // Rows added above must not push the last loaded (perhaps selected) ones out.
-        if (!total) wanted += Math.max(0, result.page.total - hadTotal);
+        if (!total && hadTotal) wanted += Math.max(0, result.page.total - hadTotal);
         total = result.page.total;
         if (!result.page.tracks.length) break;
       } while (rows.length < wanted && rows.length < total);
+      if (options.view === "collections" && !consistentPlaylistRows(rows)) {
+        if (retry) await reloadLoadedPages(options, count, false);
+        return;
+      }
       if (quiet && listInUse()) {
         localPageLoading = false;
         await untilListFree(isCurrent);
@@ -4845,6 +4855,10 @@ import { radioMarking } from "./lib/radio-marking.svelte";
       const page = result.page;
       localPageError = "";
       const applied = applyLocalTrackPage(tracks, localPageTotal, page, append);
+      if (options.view === "collections" && !consistentPlaylistRows(applied.tracks)) {
+        await reloadLoadedPages(options, applied.tracks.length);
+        return;
+      }
       localSortPending = false;
       tracks = applied.tracks;
       localPageTotal = applied.total;
@@ -10735,7 +10749,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
     // The Downloads playlist is virtual and lists each file once, so removing the recording is exactly one entry.
     if (collectionId === DOWNLOADS_PLAYLIST_ID) { await removePlaylistRecordingOccurrences(track); return; }
     const row = track.playlistEntryId ? localOccurrenceRows.find(item => item.entryId === track.playlistEntryId) : localOccurrenceRows[absoluteIndex];
-    const entry = row?.track.id === track.id ? entryToRemove(row) : null;
+    const entry = row?.track.id === track.id && row.track.playlistEntryId === track.playlistEntryId ? entryToRemove(row) : null;
     // Never widen to every copy of the recording when this exact entry cannot be resolved.
     if (!entry) { setNotice("Could not tell which entry to remove. Nothing was removed; reload the playlist and try again."); return; }
     const targetId = collectionId, targetContext = activeContext;
@@ -10750,7 +10764,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
         localPageTotal = 0;
       } else if (stillCurrent) requestLocalPrefixRefresh(undefined, true);
       if (stillCurrent) selectedLocalOccurrences = [];
-      setNotice(result.removed.length ? "Removed from the playlist." : "That entry was already gone.");
+      setNotice(result.removed.length ? "Removed from the playlist." : result.playlistId !== targetId ? "Select the entry in your personal copy." : "That entry was already gone.");
     });
   }
   /** Removes exactly the selected playlist entries (by occurrence key), leaving other copies of the same recording. */
@@ -10768,21 +10782,15 @@ import { radioMarking } from "./lib/radio-marking.svelte";
     rows.sort((a, b) => (b.ordinal ?? 0) - (a.ordinal ?? 0));
     const targetId = collectionId, targetContext = activeContext;
     await run(async () => {
-      let currentId = targetId, removed = 0;
-      for (let at = 0; at < rows.length; at += 500) {
-        // The first removal may have made a personal copy of the playlist; its entries have other ids.
-        const entries = rows.slice(at, at + 500).map(row => currentId === targetId ? entryToRemove(row)! : { trackId: row.track.id, ordinal: row.ordinal ?? undefined });
-        if (entries.some(entry => !("entryId" in entry) && entry.ordinal === undefined)) { error = "Not all entries were removed. Select the rest in the personal copy."; break; }
-        const result = await call<{ playlistId: string; removed: unknown[] }>("remove_playlist_entries", { playlistId: currentId, entries });
-        removed += result.removed.length;
-        currentId = result.playlistId;
-      }
+      const { currentId, removed, stopped } = await removeEntryBatches(targetId, rows, entries =>
+        call<{ playlistId: string; removed: unknown[] }>("remove_playlist_entries", { playlistId: targetId, entries }));
+      if (stopped && removed) error = "Not all entries were removed. Select the rest in the personal copy.";
       collections = await call<Collection[]>("list_collections");
       const stillCurrent = view === "collections" && collectionId === targetId && activeContext === targetContext;
       if (stillCurrent && currentId !== targetId) { collectionId = currentId; activeContext = contextKey(); tracks = []; localPageTotal = 0; }
       else if (stillCurrent) requestLocalPrefixRefresh(undefined, true);
       if (stillCurrent) { selectedLocalOccurrences = []; localPlaylistSelectionMode = false; }
-      setNotice(removed ? `Removed ${removed} ${removed === 1 ? "entry" : "entries"} from the playlist.` : "Those entries were already gone.");
+      setNotice(removed ? `Removed ${removed} ${removed === 1 ? "entry" : "entries"} from the playlist.` : currentId !== targetId ? "Select the entries in your personal copy." : "Those entries were already gone.");
     });
   }
   async function removePlaylistRecordingOccurrences(track: Track) {

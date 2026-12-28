@@ -703,7 +703,7 @@ pub(super) fn call<'a>(
                 }
                 let (tracks, total, availability, sort_pending) = ctx
                     .store
-                    .list_tracks_page_filtered(
+                    .track_page_rows_filtered(
                         view_name(&args.view),
                         args.collection_id.as_deref(),
                         limit,
@@ -717,6 +717,9 @@ pub(super) fn call<'a>(
                         args.provider.as_deref(),
                         args.added_from.as_deref(),
                         args.has_note.unwrap_or(false),
+                        true,
+                        args.offset.unwrap_or(0) == 0 && view_name(&args.view) != "works",
+                        true,
                     )
                     .map_err(failed)?;
                 let pending = matches!(
@@ -736,15 +739,16 @@ pub(super) fn call<'a>(
                 }
                 let mut sort_availability = to_json(sort_availability)?;
                 strip_file_fields_for(ctx.caller, &mut sort_availability);
-                let places: Vec<_> = tracks
-                    .iter()
-                    .map(|t| (t.id.clone(), t.provenance["playlistPosition"].as_i64()))
+                let tracks: Vec<_> = tracks
+                    .into_iter()
+                    .filter_map(|row| {
+                        let mut track = track_for(ctx.caller, row.track?);
+                        if let Some(id) = row.playlist_entry_id {
+                            track["playlistEntryId"] = json!(id);
+                        }
+                        Some(track)
+                    })
                     .collect();
-                let mut tracks = json!(tracks_json(ctx, tracks));
-                if let (Some(id), Some(rows)) = (&args.collection_id, tracks.as_array_mut()) {
-                    crate::shared::add_playlist_entry_ids(&ctx.store, id, &places, rows)
-                        .map_err(failed)?;
-                }
                 Ok(json!({
                     "tracks": tracks, "total": total, "offset": args.offset.unwrap_or(0),
                     "limit": limit, "sortAvailability": sort_availability,

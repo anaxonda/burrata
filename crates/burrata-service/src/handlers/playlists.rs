@@ -327,7 +327,7 @@ pub(super) fn call<'a>(
                         &id,
                         &entries,
                         dry_run,
-                        |store, id| edit.ensure_editable_collection(store, id),
+                        |store, id| edit.editable_collection_entries(store, id),
                     )
                     .map_err(playlist_error)?;
                     return if dry_run {

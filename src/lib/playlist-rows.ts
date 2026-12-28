@@ -4,6 +4,12 @@ import type { Track } from "./types";
 /** A row of the open list. `entryId` names one playlist entry for good; `ordinal` only as long as the list stays the same. */
 export type OccurrenceRow = { key: string; track: Track; ordinal: number | null; entryId: string | null };
 
+/** Offset pages can overlap when another device inserts an entry above them. */
+export function consistentPlaylistRows(tracks: Track[]): boolean {
+  const ids = tracks.map(track => track.playlistEntryId).filter(Boolean);
+  return !ids.length || new Set(ids).size === tracks.length;
+}
+
 export function occurrenceRows(tracks: Track[], playlist: boolean, displayIsStored: boolean): OccurrenceRow[] {
   // Ordinals are the n-th copy in STORED playlist order (what the server resolves), never the sorted/filtered display order.
   const stored = playlist ? storedPlaylistOrdinals(tracks, displayIsStored) : tracks.map(() => null);
@@ -12,7 +18,8 @@ export function occurrenceRows(tracks: Track[], playlist: boolean, displayIsStor
   return tracks.map((track, index) => {
     const shown = counts.get(track.id) ?? 0;
     counts.set(track.id, shown + 1);
-    const ordinal = stored[index] ?? null, id = track.playlistEntryId;
+    const id = track.playlistEntryId;
+    const ordinal = uses.size && (!id || uses.get(id) !== 1) ? null : stored[index] ?? null;
     const entryId = playlist && id && uses.get(id) === 1 ? id : null;
     return { key: entryId ? `entry:${entryId}` : JSON.stringify([track.id, ordinal ?? `d${shown}`]), track, ordinal, entryId };
   });
@@ -31,4 +38,19 @@ export function keptSelection(selected: string[], before: OccurrenceRow[], after
 export function entryToRemove(row: OccurrenceRow | undefined): { trackId: string; entryId?: string; ordinal?: number } | null {
   if (row?.entryId) return { trackId: row.track.id, entryId: row.entryId };
   return row && row.ordinal !== null ? { trackId: row.track.id, ordinal: row.ordinal } : null;
+}
+
+/** Only the request that creates a copy can translate the original ids. */
+export async function removeEntryBatches(
+  targetId: string, rows: OccurrenceRow[],
+  remove: (entries: NonNullable<ReturnType<typeof entryToRemove>>[]) => Promise<{ playlistId: string; removed: unknown[] }>,
+) {
+  let removed = 0;
+  for (let at = 0; at < rows.length; at += 500) {
+    const entries = rows.slice(at, at + 500).map(row => entryToRemove(row)!);
+    const result = await remove(entries);
+    removed += result.removed.length;
+    if (result.playlistId !== targetId) return { currentId: result.playlistId, removed, stopped: at + 500 < rows.length };
+  }
+  return { currentId: targetId, removed, stopped: false };
 }

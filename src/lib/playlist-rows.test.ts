@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { entryToRemove, keptSelection, occurrenceRows } from "./playlist-rows";
+import { consistentPlaylistRows, entryToRemove, keptSelection, occurrenceRows, removeEntryBatches } from "./playlist-rows";
 import { withDetails } from "./source-position";
 import type { Track } from "./types";
 
@@ -31,6 +31,29 @@ describe("selected playlist entries", () => {
     expect(keptSelection(key, old, rows([row("a", 1), row("a", 2)]))).toEqual(key);
     expect(keptSelection(key, old, rows([row("a", 1), row("a", 2), row("a", 3)]))).toEqual([]);
     expect(entryToRemove(rows([row("a", 5)], false)[0])).toBeNull();
+  });
+  it("refuses single and batch ordinal fallback until overlapping pages are read again", () => {
+    const first = [row("a", 1, "one"), row("b", 2, "b")];
+    const next = [row("b", 3, "b"), row("a", 4, "two")];
+    const mixed = [...first, ...next];
+    expect(consistentPlaylistRows(mixed)).toBe(false);
+    expect(rows(mixed).slice(1, 3).map(entryToRemove)).toEqual([null, null]);
+    const missing = [...first, row("a", 3)];
+    expect(consistentPlaylistRows(missing)).toBe(false);
+    expect(entryToRemove(rows(missing)[2])).toBeNull();
+    const fresh = [row("a", 1, "new"), row("a", 2, "one"), ...next];
+    expect(consistentPlaylistRows(fresh)).toBe(true);
+    expect(removes(rows(fresh))).toEqual([{ trackId: "a", entryId: "two" }]);
+  });
+  it("never sends the remaining batch by ordinal to a personal copy", async () => {
+    const picked = rows(Array.from({ length: 501 }, (_, i) => row("a", i + 1, String(i))));
+    const sent: unknown[][] = [];
+    const result = await removeEntryBatches("source", picked, async entries => {
+      sent.push(entries);
+      return { playlistId: "copy", removed: entries };
+    });
+    expect(sent).toEqual([picked.slice(0, 500).map(entryToRemove)]);
+    expect(result).toEqual({ currentId: "copy", removed: 500, stopped: true });
   });
   it("never share an id: details of one copy leave the other's alone", () => {
     const [one, two] = [row("a", 1, "one"), row("a", 2, "two")];

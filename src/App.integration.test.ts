@@ -4415,9 +4415,22 @@ describe("saved recording navigation", () => {
     const server = vi.spyOn(downloads, "serverClient").mockReturnValue(new HttpTransport({ fetch: async () => Response.json({}) }));
     try {
       mockCollectionRows = [row("synced", "Synced Song", 1), row("one", "First Song", 2), row("two", "Second Song", 3)];
+      // A concurrent insertion pushes the boundary occurrence onto both pages.
+      // The server's next read sees the settled list from the beginning.
+      const original = mocks.call.getMockImplementation()!;
+      let reads = 0;
+      mocks.call.mockImplementation(async (command, args) => {
+        if (command === "list_tracks_page" && args?.collectionId === "collection-full") {
+          reads++;
+          if (reads === 1) return { tracks: mockCollectionRows!.slice(1), total: 3 };
+          if (reads === 2) return { tracks: mockCollectionRows!.slice(2), total: 3 };
+        }
+        return original(command, args);
+      });
       mocks.call.mockClear();
       eventHandlers.get("automation-library-changed")!({ event: "automation-library-changed", id: 1, payload: { source: "sync" } });
       await settle(); await settle();
+      expect(reads).toBeGreaterThanOrEqual(3);
       expect(mocks.call.mock.calls.filter(([command]) => command === "list_track_prefix")).toHaveLength(0);
       const titles = [...document.querySelectorAll(".desktop-track-list .track-title")].map(item => item.textContent?.trim());
       expect(titles).toContain("Synced Song");

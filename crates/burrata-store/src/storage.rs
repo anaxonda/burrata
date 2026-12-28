@@ -145,10 +145,15 @@ pub enum SortAvailabilityState {
     Pending,
     Ready(std::collections::BTreeMap<String, bool>),
 }
-struct TrackPageRow {
-    listing_id: String,
-    playlist_position: Option<i64>,
-    track: Option<Track>,
+#[derive(serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TrackPageRow {
+    pub listing_id: String,
+    pub playlist_position: Option<i64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub playlist_entry_id: Option<String>,
+    #[serde(skip)]
+    pub track: Option<Track>,
 }
 
 /// Expand immutable snapshot references for runtime and portable backup readers.
@@ -4931,7 +4936,7 @@ impl Store {
             allow_sort_pending,
         )
     }
-    fn track_page_rows_filtered(
+    pub fn track_page_rows_filtered(
         &self,
         view: &str,
         collection_id: Option<&str>,
@@ -5852,6 +5857,9 @@ impl Store {
             has_page_effective_metadata,
             bpm_projection_coverage,
         );
+        // Carry the occurrence through both sorts in the same statement as the listing.
+        let ordered = position_expr == "e.position";
+        let occurrence = if ordered { "e.occurrence_id" } else { "NULL" };
         let page_sql = if use_bpm_projection_index {
             indexed_bpm_page_sql(
                 metadata_projection,
@@ -5888,14 +5896,14 @@ impl Store {
             });
             let name_order: &str = name_order;
             format!(
-                "WITH page_candidates AS MATERIALIZED (SELECT l.rowid AS page_rowid,{position_expr} AS playlist_position,{sort_expr} AS sort_value,{name_projection}{tie_projection} {from_sql} WHERE {where_sql}), page_ids AS (SELECT page_rowid,playlist_position,ROW_NUMBER() OVER (ORDER BY (sort_value IS NULL) ASC,sort_value {direction},{name_order}{tie_order}) AS page_rank FROM page_candidates ORDER BY page_rank LIMIT ? OFFSET ?) SELECT l.id,{metadata_projection},page_ids.playlist_position FROM page_ids JOIN catalog_listings l ON l.rowid=page_ids.page_rowid ORDER BY page_ids.page_rank"
+                "WITH page_candidates AS MATERIALIZED (SELECT l.rowid AS page_rowid,{position_expr} AS playlist_position,{occurrence} AS entry_id,{sort_expr} AS sort_value,{name_projection}{tie_projection} {from_sql} WHERE {where_sql}), page_ids AS (SELECT page_rowid,playlist_position,entry_id,ROW_NUMBER() OVER (ORDER BY (sort_value IS NULL) ASC,sort_value {direction},{name_order}{tie_order}) AS page_rank FROM page_candidates ORDER BY page_rank LIMIT ? OFFSET ?) SELECT l.id,{metadata_projection},page_ids.playlist_position,page_ids.entry_id FROM page_ids JOIN catalog_listings l ON l.rowid=page_ids.page_rowid ORDER BY page_ids.page_rank"
             )
         } else {
             // Order and cut the page using only row IDs, then read metadata for
             // the returned rows. Sorting with the metadata column attached made
             // SQLite read every matching row's JSON to return one page.
             format!(
-                "WITH page_ids AS (SELECT l.rowid AS page_rowid,{position_expr} AS playlist_position,ROW_NUMBER() OVER (ORDER BY {order}) AS page_rank {from_sql} WHERE {where_sql} ORDER BY page_rank LIMIT ? OFFSET ?) SELECT l.id,{metadata_projection},page_ids.playlist_position FROM page_ids JOIN catalog_listings l ON l.rowid=page_ids.page_rowid ORDER BY page_ids.page_rank"
+                "WITH page_ids AS (SELECT l.rowid AS page_rowid,{position_expr} AS playlist_position,{occurrence} AS entry_id,ROW_NUMBER() OVER (ORDER BY {order}) AS page_rank {from_sql} WHERE {where_sql} ORDER BY page_rank LIMIT ? OFFSET ?) SELECT l.id,{metadata_projection},page_ids.playlist_position,page_ids.entry_id FROM page_ids JOIN catalog_listings l ON l.rowid=page_ids.page_rowid ORDER BY page_ids.page_rank"
             )
         };
         #[cfg(test)]
@@ -5909,6 +5917,11 @@ impl Store {
                     r.get::<_, String>(0)?,
                     r.get::<_, Option<String>>(1)?,
                     r.get::<_, Option<i64>>(2).unwrap_or(None),
+                    if ordered {
+                        Some(r.get::<_, String>(3)?)
+                    } else {
+                        None
+                    },
                 ))
             })
             .map_err(err)?
@@ -5944,7 +5957,7 @@ impl Store {
         let mut hydrated = if hydrate_tracks && batch_hydration {
             let tracks = raw
                 .iter()
-                .map(|(_, metadata, _)| {
+                .map(|(_, metadata, _, _)| {
                     decode(
                         metadata
                             .clone()
@@ -5961,7 +5974,7 @@ impl Store {
         };
         let rows = raw
             .into_iter()
-            .map(|(listing_id, raw, position)| {
+            .map(|(listing_id, raw, position, playlist_entry_id)| {
                 let playlist_position = position.map(|position| position + 1);
                 let track = if hydrate_tracks {
                     let mut track = if let Some(hydrated) = hydrated.as_mut() {
@@ -5981,6 +5994,7 @@ impl Store {
                     None
                 };
                 Ok(TrackPageRow {
+                    playlist_entry_id,
                     listing_id,
                     playlist_position,
                     track,
@@ -7052,47 +7066,7 @@ impl Store {
         &self,
         collection_id: &str,
     ) -> Result<Vec<OrderedPlaylistOccurrence>> {
-        let conn = self.lock_connection()?;
-        let mut statement = conn.prepare(
-            "SELECT occurrence_id,listing_id,position FROM playlist_ordered_entries WHERE collection_id=?1 ORDER BY position",
-        ).map_err(err)?;
-        let rows = statement
-            .query_map([collection_id], |row| {
-                Ok(OrderedPlaylistOccurrence {
-                    occurrence_id: row.get(0)?,
-                    listing_id: row.get(1)?,
-                    position: row.get(2)?,
-                })
-            })
-            .map_err(err)?
-            .collect::<std::result::Result<Vec<_>, _>>()
-            .map_err(err)?;
-        Ok(rows)
-    }
-
-    /// The lasting id of the playlist entry at each `(track, position)`, position counted
-    /// from 0. None where the list has no such entry (any more) or keeps no entry ids.
-    pub fn playlist_entry_ids(
-        &self,
-        collection_id: &str,
-        entries: &[(String, i64)],
-    ) -> Result<Vec<Option<String>>> {
-        let conn = self.lock_read_connection()?;
-        let mut statement = conn
-            .prepare_cached(
-                "SELECT occurrence_id FROM playlist_ordered_entries
-                 WHERE collection_id=?1 AND position=?2 AND listing_id=?3",
-            )
-            .map_err(err)?;
-        entries
-            .iter()
-            .map(|(track, position)| {
-                statement
-                    .query_row(params![collection_id, position, track], |row| row.get(0))
-                    .optional()
-                    .map_err(err)
-            })
-            .collect()
+        ordered_occurrence_rows(&*self.lock_connection()?, collection_id)
     }
 
     /// Establish occurrence identities for an existing membership-only playlist.
@@ -7478,7 +7452,7 @@ impl Store {
         tracks: &[Track],
         reviewed_sources: &HashMap<usize, serde_json::Value>,
     ) -> Result<()> {
-        self.replace_playlist_entries_inner(collection_id, tracks, reviewed_sources, None)
+        self.replace_playlist_entries_inner(collection_id, tracks, reviewed_sources, None, None)
             .map(|_| ())
     }
     /// The songs and sections of a playlist, to compare with later.
@@ -7493,14 +7467,39 @@ impl Store {
         tracks: &[Track],
         expected: &[String],
     ) -> Result<bool> {
-        self.replace_playlist_entries_inner(collection_id, tracks, &HashMap::new(), Some(expected))
+        self.replace_playlist_entries_inner(
+            collection_id,
+            tracks,
+            &HashMap::new(),
+            Some(expected),
+            None,
+        )
     }
+    /// Only the creator of a personal copy may translate source entry ids.
+    pub fn populate_personal_copy(
+        &self,
+        source: &str,
+        target: &str,
+        tracks: &[Track],
+    ) -> Result<HashMap<String, String>> {
+        let mut ids = HashMap::new();
+        self.replace_playlist_entries_inner(
+            target,
+            tracks,
+            &HashMap::new(),
+            None,
+            Some((source, &mut ids)),
+        )?;
+        Ok(ids)
+    }
+
     fn replace_playlist_entries_inner(
         &self,
         collection_id: &str,
         tracks: &[Track],
         reviewed_sources: &HashMap<usize, serde_json::Value>,
         expected: Option<&[String]>,
+        copy: Option<(&str, &mut HashMap<String, String>)>,
     ) -> Result<bool> {
         validate_reviewed_portable_sources(tracks, reviewed_sources)?;
         let mut conn = self.lock_connection()?;
@@ -7537,6 +7536,23 @@ impl Store {
                 .zip(&occurrence_ids)
                 .map(|(track, occurrence)| (track.id.as_str(), occurrence.as_str())),
         )?;
+        if let Some((source, ids)) = copy {
+            // The new rows have no independent history. Bind their generated ids
+            // to the source order in this transaction, never to a later read.
+            let original = ordered_occurrence_rows(&tx, source)?;
+            if original
+                .iter()
+                .map(|row| &row.listing_id)
+                .eq(tracks.iter().map(|track| &track.id))
+            {
+                ids.extend(
+                    original
+                        .into_iter()
+                        .map(|row| row.occurrence_id)
+                        .zip(occurrence_ids),
+                );
+            }
+        }
         tx.commit().map_err(err)?;
         Ok(true)
     }

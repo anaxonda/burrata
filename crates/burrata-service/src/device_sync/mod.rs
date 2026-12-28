@@ -2944,7 +2944,11 @@ impl DeviceSyncService {
             )
             .await
             .map_err(remote_error)?;
+        // A reply on the old, now revoked token must not stop the new link.
+        // Publish the new directory and activation together between exchange steps.
+        let gate = Arc::clone(&self.gate).lock_owned().await;
         self.accept_confirm_reply(&peer_id, &proven, &reply, replacing)?;
+        self.stops.raise(&peer_id);
         let agreed: Vec<String> =
             serde_json::from_value(reply["categories"].clone()).unwrap_or(categories);
         if let Some(group) = reply["groupId"].as_str() {
@@ -2954,6 +2958,7 @@ impl DeviceSyncService {
             .sync_peer_activate(&peer_id, &name, &agreed, "initiator")
             .map_err(fail)?;
         self.use_directory(&peer_id, &dir_id)?;
+        drop(gate);
         if let Ok(mut inner) = self.inner.lock() {
             inner.outgoing.remove(&peer_id);
         }
@@ -3425,17 +3430,21 @@ impl DeviceSyncService {
                 let pv = peer_vv.clone();
                 let send = peer_categories(link, &pv, permissions);
                 let running = running.clone();
+                let shown = self.shown.get().cloned();
                 let (result, _gate) = on_store_gated(&self.store, gate, move |s| {
                     running.step(s)?;
                     #[cfg(all(target_os = "android", debug_assertions))]
                     let _sync_io = android_sync_io::sample_initiator(first);
-                    s.sync_apply_peer_with(
+                    let outcome = s.sync_apply_peer_with(
                         &peer,
                         permissions.connections,
                         &[],
                         &send,
                         first && library_negotiated,
                     )?;
+                    if let Some(shown) = &shown {
+                        shown.note(outcome.shown);
+                    }
                     // Always refresh remote permissions and receipts before uploading,
                     // including on a migrated, reset or reactivated link.
                     let (ops, more) = if first {

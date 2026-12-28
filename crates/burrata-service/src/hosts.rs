@@ -208,6 +208,14 @@ pub trait PlaylistEditHost: Send + Sync {
         store: &burrata_store::storage::Store,
         playlist_id: &str,
     ) -> Result<String, String>;
+    fn editable_collection_entries(
+        &self,
+        store: &burrata_store::storage::Store,
+        playlist_id: &str,
+    ) -> Result<(String, std::collections::HashMap<String, String>), String> {
+        self.ensure_editable_collection(store, playlist_id)
+            .map(|id| (id, Default::default()))
+    }
 }
 
 /// The rule both the app and the server use: a synced or protected playlist is edited through its personal copy.
@@ -227,6 +235,13 @@ impl PlaylistEditHost for PlaylistEdit {
         playlist_id: &str,
     ) -> Result<String, String> {
         burrata_engine::playlist_sync::ensure_editable_collection(store, playlist_id)
+    }
+    fn editable_collection_entries(
+        &self,
+        store: &burrata_store::storage::Store,
+        playlist_id: &str,
+    ) -> Result<(String, std::collections::HashMap<String, String>), String> {
+        burrata_engine::playlist_sync::editable_collection_entries(store, playlist_id)
     }
 }
 
