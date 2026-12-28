@@ -3475,8 +3475,13 @@ impl ImportedSong {
 }
 
 // A copied backup can contain a previous correction to the very same playlist entry.
-// Require every occurrence to be accounted for before keeping the local correction.
-fn already_restored_entries(source: &Connection, target: &Connection, id: &str) -> Result<bool> {
+// Require every occurrence and membership to be accounted for before keeping the local correction.
+fn already_restored_entries(
+    source: &Connection,
+    target: &Connection,
+    id: &str,
+    recording: &str,
+) -> Result<bool> {
     if !table_columns(source, "playlist_ordered_entries")?.contains("occurrence_id") {
         return Ok(false);
     }
@@ -3502,7 +3507,30 @@ fn already_restored_entries(source: &Connection, target: &Connection, id: &str) 
             return Ok(false);
         }
     }
-    Ok(found)
+    if !found || !table_exists(source, "collection_members")? {
+        return Ok(false);
+    }
+    // A unique import into an unopened playlist can have only a membership row.
+    let mut memberships = source
+        .prepare_cached("SELECT collection_id FROM collection_members WHERE recording_id=?1")
+        .map_err(err)?;
+    let mut rows = memberships.query([recording]).map_err(err)?;
+    while let Some(row) = rows.next().map_err(err)? {
+        let collection: String = row.get(0).map_err(err)?;
+        let present: bool = target
+            .query_row(
+                "SELECT EXISTS(SELECT 1 FROM collection_members m
+                 JOIN catalog_listings l ON l.recording_id=m.recording_id
+                 WHERE m.collection_id=?1 AND l.id=?2)",
+                params![collection, id],
+                |row| row.get(0),
+            )
+            .map_err(err)?;
+        if !present {
+            return Ok(false);
+        }
+    }
+    Ok(true)
 }
 
 fn other_imported_songs(source: &Connection, target: &Connection) -> Result<OtherSongs> {
@@ -3527,7 +3555,7 @@ fn other_imported_songs(source: &Connection, target: &Connection) -> Result<Othe
         if !incoming.is_other_than(&existing)
             || (!incoming.told_apart(&existing)
                 && incoming.is_earlier(&existing)
-                && already_restored_entries(source, target, id)?)
+                && already_restored_entries(source, target, id, recording)?)
         {
             continue;
         }
@@ -8050,6 +8078,63 @@ mod tests {
                     ]
                 );
                 seen.push((full, corrected));
+            }
+            assert_eq!(seen[0], seen[1]);
+        }
+    }
+
+    #[test]
+    fn a_membership_only_playlist_keeps_its_corrected_recording_across_merges() {
+        let first = ("First Recording", "USABC2400001");
+        let second = ("Second Recording", "USABC2400002");
+        for reverse in [false, true] {
+            let (original, shared, id) = imported_library(",", "Shared");
+            let copy = tempfile::tempdir().unwrap();
+            for file in ["burrata.sqlite", "playback-history.sqlite"] {
+                online_backup(&original.path().join(file), &copy.path().join(file)).unwrap();
+            }
+            let (source, target, incoming, local) = if reverse {
+                (copy.path(), original.path(), second, first)
+            } else {
+                (original.path(), copy.path(), first, second)
+            };
+            let path = source.join("burrata.sqlite");
+            let extra = {
+                let store = crate::storage_open::open_store(&path).unwrap();
+                let song = store.get_track(&id).unwrap().unwrap();
+                let list = store.create_collection("Extra").unwrap().id;
+                store.add_imports_to_collection(&list, &[song]).unwrap();
+                list
+            };
+            correct_by_hand(source, &id, incoming.0, incoming.1);
+            correct_by_hand(target, &id, local.0, local.1);
+            let counts: (i64, i64) = Connection::open(&path)
+                .unwrap()
+                .query_row(
+                    "SELECT (SELECT COUNT(*) FROM collection_members WHERE collection_id=?1),
+                            (SELECT COUNT(*) FROM playlist_ordered_entries WHERE collection_id=?1)",
+                    [&extra],
+                    |row| Ok((row.get(0)?, row.get(1)?)),
+                )
+                .unwrap();
+            assert_eq!(counts, (1, 0));
+            sanitize_library_snapshot(&path, Uuid::new_v4()).unwrap();
+            let mut seen = Vec::new();
+            for _ in 0..2 {
+                merge_library_and_history(source, target);
+                let merged =
+                    crate::storage_open::open_store(&target.join("burrata.sqlite")).unwrap();
+                let recording = |list: &str, expected: (&str, &str)| {
+                    let songs = merged.list_tracks("collection", Some(list)).unwrap();
+                    assert_eq!(songs.len(), 1);
+                    assert_eq!(songs[0].title, expected.0);
+                    assert_eq!(songs[0].isrc.as_deref(), Some(expected.1));
+                    merged.recording_id(&songs[0].id).unwrap()
+                };
+                let ours = recording(&shared, local);
+                let theirs = recording(&extra, incoming);
+                assert_ne!(ours, theirs);
+                seen.push((ours, theirs));
             }
             assert_eq!(seen[0], seen[1]);
         }
