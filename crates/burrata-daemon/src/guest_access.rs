@@ -783,7 +783,11 @@ pub fn gate(
                 "The host has not allowed this guest to start a Party",
             ));
         }
-        if !args.as_object().is_some_and(|args| args.is_empty()) {
+        // Besides settings, a browser may name itself, so that a block holds.
+        if !args
+            .as_object()
+            .is_some_and(|args| args.keys().all(|key| key == "client"))
+        {
             return Err(denied(
                 "Guests can start a Party only with the host’s saved settings",
             ));

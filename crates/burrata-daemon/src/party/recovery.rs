@@ -510,7 +510,10 @@ mod starter_tests {
         let device = b.devices.authenticate(&token).unwrap();
         let ctx = &host.service.ctx;
         CALLER
-            .scope(device.clone(), p.tool(ctx, "party_start", &json!({})))
+            .scope(
+                device.clone(),
+                p.tool(ctx, "party_start", &json!({"client":"client-starter"})),
+            )
             .await
             .unwrap();
         (device, token)
@@ -540,6 +543,18 @@ mod starter_tests {
         assert!(p.join_redeemed(&old, Some(&id), None, None).is_err());
         let new = p.lock().as_ref().unwrap().code.clone();
         assert_eq!(b.web.invites.redeem(&new).unwrap(), Role::Party);
+        // The same browser stays out, by the new link and by starting again.
+        let join = |client: &str| p.join_redeemed(&new, Some(&id), Some("Lee"), Some(client));
+        assert!(join("client-starter").is_err());
+        assert!(CALLER
+            .scope(
+                device.clone(),
+                p.tool(ctx, "party_start", &json!({"client":"client-starter"})),
+            )
+            .await
+            .is_err());
+        join("client-another").unwrap();
+        assert!(p.checkpoint(p.lock().as_ref().unwrap()).is_ok());
         host.shutdown().await;
     }
 

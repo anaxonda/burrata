@@ -1,3 +1,4 @@
+use super::output::{other_queue, Output};
 use super::*;
 
 const SERVER: &str = "server";
@@ -71,8 +72,8 @@ impl Active {
         self.votes.remove(id);
         if self.starter.as_deref() == Some(id) {
             if block {
-                // A listening session has no party browser id. Invalidate its
-                // link, including joins between redemption and registration.
+                // They know the link. Invalidate it, including joins between
+                // redemption and registration.
                 bound.web.invites.revoke_role(Role::Party);
                 let left = self.code_expires_at.saturating_sub(now_unix());
                 self.code = bound
@@ -264,6 +265,9 @@ impl Party {
         let mut view = a.roles(actor);
         if let Some(ctx) = ctx {
             view["playback"] = self.queue_view(ctx, a, false)?;
+            if let (SERVER, Some(entry)) = (actor, a.output.as_ref().and_then(Output::entry)) {
+                view["output"]["otherQueue"] = json!(other_queue(engine(ctx)?, entry));
+            }
         }
         if a.host.as_deref() == Some(actor) {
             view["link"] = self.link(&bound.web, a)?;

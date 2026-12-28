@@ -1077,6 +1077,41 @@ fn err(code: ErrorCode, message: impl Into<String>) -> CommandError {
     CommandError::new(code, message)
 }
 
+fn removed() -> CommandError {
+    err(
+        ErrorCode::PermissionDenied,
+        "You were removed from this party",
+    )
+}
+
+/// Stop the server's own playback and take every song out of its queue.
+async fn empty_queue(
+    playback: &burrata_engine::playback::PlaybackService,
+) -> Result<(), CommandError> {
+    let entries = playback.queue_position().0;
+    if entries.is_empty() {
+        return Ok(());
+    }
+    playback
+        .execute(json!({"action": "stop"}))
+        .await
+        .map_err(CommandError::failed)?;
+    // An idle queue drops its head one occurrence at a time.
+    for _ in 0..entries.len() {
+        let (left, index, _) = playback.queue_position();
+        let Some(entry) = left.get(index) else { break };
+        playback
+            .execute(json!({
+                "action": "remove_many",
+                "indices": [index],
+                "expectedEntryId": entry,
+            }))
+            .await
+            .map_err(CommandError::failed)?;
+    }
+    Ok(())
+}
+
 fn no_party() -> CommandError {
     err(ErrorCode::NotFound, "There is no party right now")
 }
@@ -1260,10 +1295,7 @@ impl Party {
             .ok_or_else(|| err(ErrorCode::NotFound, "The party has ended"))?;
         self.prune(active);
         if sanitize_client(client).is_some_and(|c| active.blocked_clients.contains(&c)) {
-            return Err(err(
-                ErrorCode::PermissionDenied,
-                "You were removed from this party",
-            ));
+            return Err(removed());
         }
         if active.guests.len() >= MAX_GUESTS {
             return Err(err(ErrorCode::Busy, "This party is full"));
@@ -1740,6 +1772,8 @@ impl Party {
         let mut allowed = SETTING_KEYS.to_vec();
         allowed.push("settings");
         allowed.push("startWith");
+        // Only a listening guest's own start uses it.
+        allowed.push("client");
         let map = object(arguments, &allowed)?;
         let start_with = map
             .get("startWith")
@@ -1758,7 +1792,7 @@ impl Party {
         }
         let direct: Map<String, Value> = map
             .iter()
-            .filter(|(key, _)| !matches!(key.as_str(), "settings" | "startWith"))
+            .filter(|(key, _)| !matches!(key.as_str(), "settings" | "startWith" | "client"))
             .map(|(k, v)| (k.clone(), v.clone()))
             .collect();
         settings.apply(&direct)?;
@@ -1766,26 +1800,7 @@ impl Party {
         self.save_sharing(ctx, &before, &settings)?;
         // Only a party that is not running yet may reset the queue.
         if start_with == StartWith::Empty && !self.is_active() {
-            let entries = playback.queue_position().0;
-            if !entries.is_empty() {
-                playback
-                    .execute(json!({"action": "stop"}))
-                    .await
-                    .map_err(CommandError::failed)?;
-                // An idle queue drops its head one occurrence at a time.
-                for _ in 0..entries.len() {
-                    let (left, index, _) = playback.queue_position();
-                    let Some(entry) = left.get(index) else { break };
-                    playback
-                        .execute(json!({
-                            "action": "remove_many",
-                            "indices": [index],
-                            "expectedEntryId": entry,
-                        }))
-                        .await
-                        .map_err(CommandError::failed)?;
-                }
-            }
+            empty_queue(playback).await?;
         }
         self.open(ctx, bound, settings, None)
     }
@@ -1796,7 +1811,8 @@ impl Party {
         arguments: &Value,
         guest: &Device,
     ) -> Result<Value, CommandError> {
-        object(arguments, &[])?;
+        object(arguments, &["client"])?;
+        let client = sanitize_client(arguments["client"].as_str());
         let bound = self.bound()?;
         // The request may have waited for this gate while the host revoked access.
         if guest.is_party_guest()
@@ -1810,7 +1826,7 @@ impl Party {
                 "The host has not allowed this guest to start a Party",
             ));
         }
-        self.open(ctx, bound, load_settings(ctx)?, Some(&guest.id))
+        self.open(ctx, bound, load_settings(ctx)?, Some((&guest.id, client)))
     }
 
     fn open(
@@ -1818,15 +1834,19 @@ impl Party {
         ctx: &ServiceCtx,
         bound: &Bound,
         settings: PartySettings,
-        starter: Option<&str>,
+        starter: Option<(&str, Option<String>)>,
     ) -> Result<Value, CommandError> {
         let mut state = self.lock();
         if self.retired.get().is_some() {
             return Err(no_party());
         }
         if let Some(active) = state.as_mut() {
-            return if starter.is_some() {
-                Ok(json!({"active": true}))
+            return if let Some((_, client)) = starter {
+                if client.is_some_and(|c| active.blocked_clients.contains(&c)) {
+                    Err(removed())
+                } else {
+                    Ok(json!({"active": true}))
+                }
             } else {
                 active.rules = settings.clone();
                 active.revision += 1;
@@ -1851,7 +1871,8 @@ impl Party {
             started_at: now_unix(),
             ..Active::default()
         };
-        let result = if let Some(id) = starter {
+        let owner = starter.is_none();
+        let result = if let Some((id, client)) = starter {
             active.starter = Some(id.into());
             active.host = active.starter.clone();
             active.speaker = active.starter.clone();
@@ -1860,7 +1881,7 @@ impl Party {
                 id.into(),
                 GuestRec {
                     name: "Guest".into(),
-                    client: None,
+                    client,
                     joined: Instant::now(),
                     joined_at: now_unix(),
                     last_seen: Instant::now(),
@@ -1879,7 +1900,7 @@ impl Party {
             Ok(view)
         });
         if result.is_ok() {
-            if starter.is_none() {
+            if owner {
                 if let Ok(mut log) = active.log.lock() {
                     log.earlier.clone_from(&active.earlier);
                 }

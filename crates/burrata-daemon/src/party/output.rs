@@ -16,7 +16,7 @@ pub(super) struct Transfer {
 }
 
 impl Output {
-    fn entry(&self) -> Option<&str> {
+    pub(super) fn entry(&self) -> Option<&str> {
         self.rows.front()?["entryId"].as_str()
     }
     fn status(&self) -> &'static str {
@@ -183,6 +183,13 @@ impl Active {
     }
 }
 
+/// Whether the server's own queue is something else than this party song.
+pub(super) fn other_queue(engine: &burrata_engine::playback::PlaybackService, entry: &str) -> bool {
+    let (entries, index, status) = engine.queue_position();
+    !entries.is_empty()
+        && (status != "paused" || entries.get(index).map(String::as_str) != Some(entry))
+}
+
 fn unavailable() -> CommandError {
     err(
         ErrorCode::PermissionDenied,
@@ -304,6 +311,24 @@ impl Party {
     ) -> Result<Value, CommandError> {
         let engine = engine(ctx)?;
         let entry = args["entryId"].as_str().ok_or_else(unavailable)?;
+        // The owner agreed to lose the other queue. Every refusal comes first.
+        let clear = args["clearQueue"] == true;
+        if clear {
+            let mut state = self.lock();
+            let a = self.checked_member(&mut state, actor)?;
+            a.check_revision(args)?;
+            if args["action"] != "move"
+                || actor != "server"
+                || args["target"] != "server"
+                || a.transfer.is_some()
+                || a.output.as_ref().and_then(Output::entry) != Some(entry)
+            {
+                return Err(unavailable());
+            }
+        }
+        if clear && other_queue(engine, entry) {
+            empty_queue(engine).await?;
+        }
         let (rows, position, paused) = {
             let mut state = self.lock();
             let a = self.checked_member(&mut state, actor)?;
@@ -317,13 +342,10 @@ impl Party {
                 if actor != "server" || args["target"] != "server" || a.transfer.is_some() {
                     return Err(unavailable());
                 }
-                let (entries, index, status) = engine.queue_position();
-                if !entries.is_empty()
-                    && (status != "paused" || entries.get(index).map(String::as_str) != Some(entry))
-                {
+                if other_queue(engine, entry) {
                     return Err(err(
                         ErrorCode::Busy,
-                        "The server has another queue. Clear it before moving the party.",
+                        "The server has another queue. Press Use server speakers again to clear it.",
                     ));
                 }
                 a.output_error = None;
@@ -593,6 +615,77 @@ mod tests {
             .scope(d, p.tool(ctx, "party_control", &command("report", 4)))
             .await
             .is_err());
+        host.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn moving_to_the_server_clears_its_other_queue_only_when_the_owner_says_so() {
+        let dir = tempfile::tempdir().unwrap();
+        let host = test_host(dir.path()).await;
+        let p = &host.service.party;
+        let ctx = &host.service.ctx;
+        let id = p.generation().unwrap();
+        let d = p.join(Some(&id), Some("Browser"), None).unwrap().0 .0;
+        let playback = engine(ctx).unwrap();
+        let track = |id: &str| Track {
+            id: format!("deezer:{id}"),
+            provider: "deezer".into(),
+            provider_id: id.into(),
+            title: "Song".into(),
+            duration_seconds: Some(180.),
+            ..Default::default()
+        };
+        playback
+            .prepare_party_output(
+                vec![("a".into(), track("1")), ("b".into(), track("2"))],
+                0.,
+                true,
+            )
+            .unwrap()
+            .commit();
+        {
+            let mut state = p.lock();
+            let a = state.as_mut().unwrap();
+            a.speaker = Some(d.id.clone());
+            a.host = Some(d.id.clone());
+            a.output = Some(Output {
+                rows: VecDeque::from([json!({"entryId":"first","track":{"id":"deezer:3"}})]),
+                position: 1.,
+                paused: true,
+            });
+        }
+        let state = p
+            .tool(ctx, "party_control", &json!({"action":"state"}))
+            .await
+            .unwrap();
+        assert_eq!(state["output"]["otherQueue"], true);
+        let member = CALLER
+            .scope(
+                d.clone(),
+                p.tool(ctx, "party_control", &json!({"action":"state"})),
+            )
+            .await
+            .unwrap();
+        assert!(member["output"].get("otherQueue").is_none());
+        let command = |clear: bool, revision: u64| json!({"action":"move","partyId":id,"revision":revision,"target":"server","entryId":"first","clearQueue":clear});
+        assert!(p
+            .tool(ctx, "party_control", &command(false, 0))
+            .await
+            .is_err());
+        // Neither the guest host nor an outdated request clears anything.
+        assert!(CALLER
+            .scope(d.clone(), p.tool(ctx, "party_control", &command(true, 0)))
+            .await
+            .is_err());
+        assert!(p
+            .tool(ctx, "party_control", &command(true, 9))
+            .await
+            .is_err());
+        assert_eq!(playback.queue_position().0, ["a", "b"]);
+        p.tool(ctx, "party_control", &command(true, 0))
+            .await
+            .unwrap();
+        assert!(playback.queue_position().0.is_empty());
         host.shutdown().await;
     }
 

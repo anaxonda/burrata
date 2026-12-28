@@ -1221,8 +1221,8 @@ async fn listening_guest_can_only_start_a_party_with_the_hosts_opt_in() {
         assert!(refused(status, &body), "{body}");
     }
     assert_eq!(host.status()["party"], false);
-    for _ in 0..2 {
-        let (_, body) = net.cookie_call(cookie, "party_start", json!({})).await;
+    for args in [json!({"client": "client-starter"}), json!({})] {
+        let (_, body) = net.cookie_call(cookie, "party_start", args).await;
         assert_eq!(result(&body), &json!({"active": true}));
     }
     let party = net.owner(&owner, "get_party", json!({})).await;

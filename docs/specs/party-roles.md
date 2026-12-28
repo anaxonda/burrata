@@ -44,8 +44,9 @@ Guest occurrences retain guest provenance across parties, even after removal.
 - After 60 seconds without contact, choose the longest connected member,
   leave the seat open to anyone, or end according to policy. Local server
   presence lasts while running. Losing the speaker leaves playback stopped.
-  Revoke removed sessions and stop open responses. Blocking a listening
-  guest who started the party replaces the invitation code.
+  Revoke removed sessions and stop open responses. A block holds for
+  the browser: starting a party records the listening guest's random browser
+  id like a join does. Blocking that guest also replaces the invitation code.
 - Names are labels. Reject Host and Server ignoring case and invisible characters. Suffix duplicate
   names within 24 characters, including on rename. Compute each queue row’s
   `own` flag from the authenticated session and occurrence.
@@ -53,7 +54,8 @@ Guest occurrences retain guest provenance across parties, even after removal.
   occurrence without changing outputs. Dropping the playing entry skips it.
 - Browser takeover stays hidden and disabled. A guest starter can tap Play
   party on their own device. Only the owner may move this queue to the
-  server. Refuse to displace another native queue. Require the previous
+  server. Refuse to displace another native queue, unless the owner confirms
+  clearing it in the same step. Require the previous
   speaker to pause and acknowledge release with its final position. Keep
   the old assignment until the native player accepts the occurrence, or
   reports playing for a running song. Roll back on failure. After a lost
