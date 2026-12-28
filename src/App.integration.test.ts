@@ -2352,7 +2352,7 @@ describe("directory browser navigation and playback", () => {
     const instance=mount(App,{target:document.body});unmountApp=()=>{void unmount(instance);};await settle();
     let request=0;
     const go=async(target:unknown)=>{eventHandlers.get("automation-ui-navigation")?.({event:"automation-ui-navigation",id:1,payload:{requestId:`snapshot-${++request}`,target}});await settle();await settle();};
-    const discography=async()=>{[...document.querySelectorAll<HTMLButtonElement>('[aria-label="Artist sections"] button')].find(button=>button.textContent==="Discography")!.click();await settle();};
+    const discography=async()=>{const tab=()=>[...document.querySelectorAll<HTMLButtonElement>('[aria-label="Artist sections"] button')].find(button=>button.textContent==="Discography");await vi.waitFor(()=>expect(tab()).toBeDefined(),{timeout:15_000});tab()!.click();await settle();};
     const releaseSort=()=>sortOf("Release date");
     const setSort=async(value:string)=>{pickSortIn("Release date",value);await settle();};
     await go({kind:"spotify_artist",spotifyArtistId:id});await discography();

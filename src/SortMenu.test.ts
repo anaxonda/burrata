@@ -36,6 +36,30 @@ describe("SortMenu", () => {
     });
   }
 
+  it("a click outside closes the sort or filter menu without reaching the row underneath", async () => {
+    vi.spyOn(phoneLayout, "isPhone").mockReturnValue(false);
+    const row = document.createElement("button"); document.body.append(row);
+    const played = vi.fn(); row.addEventListener("click", played);
+    const press = async (el: Element) => { el.dispatchEvent(new Event("pointerdown", { bubbles: true })); (el as HTMLElement).click(); await tick(); };
+    const sort = mount(SortMenu, { target: document.body, props: { options, field: "recent", dir: "desc", defaultField: "title", onchange: () => {} } });
+    const header = mount(ListHeader, { target: document.body, props: { options: (() => {}) as never, noun: "track" } });
+    for (const button of document.querySelectorAll<HTMLButtonElement>(".sort-menu-button, .list-header-options")) {
+      played.mockClear();
+      await press(button);
+      expect(button.getAttribute("aria-expanded")).toBe("true");
+      await press(row);
+      expect(button.getAttribute("aria-expanded")).toBe("false");
+      expect(played).not.toHaveBeenCalled();
+      await press(row);
+      expect(played).toHaveBeenCalledTimes(1);
+      // Its own button closes it too, and does not open it again with the same click.
+      await press(button); await press(button);
+      expect(button.getAttribute("aria-expanded")).toBe("false");
+    }
+    expect(document.querySelectorAll(".sort-menu-button, .list-header-options").length).toBe(2);
+    void unmount(sort); void unmount(header);
+  });
+
   it("writes the current order beside the icon where the page asks for it", () => {
     const show = (props: Record<string, unknown>) => mount(SortMenu, { target: document.body, props: { options, field: "recent", dir: "desc", defaultField: "title", onchange: () => {}, ...props } as never });
     const plain = show({});
