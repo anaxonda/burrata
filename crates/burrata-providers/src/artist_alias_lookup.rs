@@ -122,6 +122,11 @@ fn has_known_names(store: &Store, track: &Track, trace: &TraceHandle) -> bool {
         || !known.tracks().is_empty()
 }
 
+/// A verified artist name says nothing about the title, which may still be a translation.
+fn names_complete(store: &Store, track: &Track, known: bool) -> bool {
+    known && !crate::native_names::title_unknown(store, track)
+}
+
 /// `last_resort` starts only when the alias lookup is over and left nothing to use, and it ends at
 /// `until`. Without a time it never starts.
 async fn unless_known(
@@ -294,7 +299,7 @@ async fn lookup_names(
                     let native = crate::native_names::discover(&store, &track).await;
                     worker_trace.event("native_names_end",&track.provider,json!({"ok":native.is_ok()}));
                 };
-                unless_known(known_names, || has_known_names(&store, &track, &worker_trace), original_names_until, original_names).await
+                unless_known(known_names, || names_complete(&store, &track, has_known_names(&store, &track, &worker_trace)), original_names_until, original_names).await
                 }).await;
                 worker_trace.event("alias_discovery_work",&track.provider,json!({"metadataRequests":stats.requests,"bytes":stats.bytes,"queueMs":stats.queue_ms,"httpMs":stats.http_ms,"lastStatus":stats.last_status,"ok":result.is_ok()}));
                 result
@@ -783,6 +788,47 @@ mod tests {
             negative_cache_key(&original, &original),
             negative_cache_key(&original, &changed)
         );
+    }
+
+    #[tokio::test]
+    async fn a_known_artist_does_not_keep_a_song_from_its_original_title() {
+        let directory = tempfile::tempdir().unwrap();
+        let store = crate::test_support::open_store(&directory.path().join("n.sqlite")).unwrap();
+        for provider in ["spotify", "deezer", "itunes"] {
+            let song = Track {
+                id: format!("{provider}:2956451511"),
+                provider: provider.into(),
+                provider_id: "2956451511".into(),
+                title: "Red Dragonfly".into(),
+                artist: "Cho Yong Pil".into(),
+                duration_seconds: Some(327.0),
+                ..Track::default()
+            };
+            let asks = |song: Track| {
+                let store = &store;
+                async move {
+                    let started = std::cell::Cell::new(false);
+                    let soon = Some(tokio::time::Instant::now() + Duration::from_secs(5));
+                    let known = || names_complete(store, &song, true);
+                    let titles = async { started.set(true) };
+                    unless_known(async { Ok(()) }, known, soon, titles)
+                        .await
+                        .unwrap();
+                    started.get()
+                }
+            };
+            assert!(asks(song.clone()).await, "{provider}");
+            // Its title is an original one, or the user's own.
+            let mut native = song.clone();
+            native.title = "고추잠자리".into();
+            assert!(!asks(native).await);
+            let mut edited = song.clone();
+            edited.provenance = json!({"manualFields":{"title":true}});
+            assert!(!asks(edited).await);
+            // Asked for once, found or not.
+            crate::native_names::remember_for_test(&store, &song, &[], &[]);
+            assert!(!asks(song).await);
+        }
     }
 
     #[test]

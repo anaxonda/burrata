@@ -20,6 +20,9 @@ const LANGUAGES: [&str; 3] = ["ko", "ja", "zh-TW"];
 /// The same three languages as Apple's stores: country and language of the answer.
 const APPLE_STORES: [(&str, &str); 3] = [("kr", "ko_kr"), ("jp", "ja_jp"), ("tw", "zh_tw")];
 const TIME_LIMIT: Duration = Duration::from_secs(8);
+/// The most rows Apple gives for one search. It drops a few of a full answer afterwards.
+const SEARCH_ROWS: usize = 200;
+const CUT_OFF_ROWS: usize = SEARCH_ROWS - SEARCH_ROWS / 20;
 /// Of [`TIME_LIMIT`], what finding a Deezer song at Apple may use.
 const COUNTERPART_TIME_LIMIT: Duration = Duration::from_secs(4);
 const FOUND_TTL: u64 = 30 * 24 * 60 * 60;
@@ -135,6 +138,11 @@ fn compact(name: &str) -> String {
         .collect()
 }
 
+/// Lowercase words without accents and punctuation: "A Way" is not "Away".
+fn words(name: &str) -> String {
+    burrata_core::recording_identity::search_fold(name)
+}
+
 /// The one artist of the search result whose official Latin spelling is the requested one and
 /// whose own name is in another script.
 fn native_artist(requested: &str, search: &Value) -> Option<String> {
@@ -218,28 +226,31 @@ fn apple_counterpart(track: &Track, search: &Value) -> Result<Option<u64>, Strin
     let rows = search["results"]
         .as_array()
         .ok_or("Apple returned an invalid search result")?;
-    let title = compact(&track.title);
+    let title = words(&track.title);
     let artist = compact(&track.artist);
-    let album = compact(track.album.as_deref().unwrap_or_default());
+    let album = words(track.album.as_deref().unwrap_or_default());
     // Deezer repeats a version in the title. One that is missing there cannot be compared.
-    let version = compact(track.version.as_deref().unwrap_or_default());
-    if title.is_empty() || artist.is_empty() || album.is_empty() || !title.contains(&version) {
+    let version = words(track.version.as_deref().unwrap_or_default());
+    let has_version = format!(" {title} ").contains(&format!(" {version} ").replace("  ", " "));
+    if title.is_empty() || artist.is_empty() || album.is_empty() || !has_version {
         return Ok(None);
     }
-    let is = |value: &Value, wanted: &str| value.as_str().is_some_and(|v| compact(v) == wanted);
+    let is = |value: &Value, wanted: &str| value.as_str().is_some_and(|v| words(v) == wanted);
     let same_album = |value: &Value| {
         // Apple's own label for a short release, which no other catalog writes.
         let bare = value
             .as_str()
             .and_then(|v| v.strip_suffix(" - Single").or(v.strip_suffix(" - EP")));
-        is(value, &album) || bare.is_some_and(|bare| compact(bare) == album)
+        is(value, &album) || bare.is_some_and(|bare| words(bare) == album)
     };
     let found = rows
         .iter()
         .filter(|row| {
             row["kind"] == "song"
                 && is(&row["trackName"], &title)
-                && is(&row["artistName"], &artist)
+                && row["artistName"]
+                    .as_str()
+                    .is_some_and(|name| compact(name) == artist)
                 && same_album(&row["collectionName"])
                 && row["trackTimeMillis"]
                     .as_f64()
@@ -288,7 +299,8 @@ where
 }
 
 /// [`apple_names`] of a Deezer song, once Apple is known to have the same one. No such song, or
-/// more than one, is an answer too.
+/// more than one, is an answer too; a song that cannot be compared, or a search that was cut off,
+/// is not.
 async fn deezer_names<F, Fut>(
     track: &Track,
     until: tokio::time::Instant,
@@ -298,6 +310,23 @@ where
     F: Fn(&'static str, Vec<(&'static str, String)>) -> Fut,
     Fut: std::future::Future<Output = Result<Value, String>>,
 {
+    let unknown_yet = || Ok((NativeNames::default(), false));
+    // What the user wrote does not describe Deezer's song, and it is not sent anywhere.
+    let manual = &track.provenance["manualFields"];
+    let edited = [
+        "title",
+        "artist",
+        "artistCredits",
+        "album",
+        "version",
+        "durationSeconds",
+    ]
+    .iter()
+    .any(|field| manual[*field] == true);
+    let album = track.album.as_deref().unwrap_or_default();
+    if edited || words(album).is_empty() {
+        return unknown_yet();
+    }
     let term = format!("{} {}", track.title.trim(), track.artist.trim());
     if term.len() > 400 || term.chars().any(char::is_control) {
         return Ok((NativeNames::default(), true));
@@ -310,14 +339,19 @@ where
             ("media", "music".into()),
             ("entity", "song".into()),
             ("country", "us".into()),
-            ("limit", "50".into()),
+            ("limit", SEARCH_ROWS.to_string()),
         ],
     );
     let search_until = until.min(tokio::time::Instant::now() + COUNTERPART_TIME_LIMIT);
     let found = tokio::time::timeout_at(search_until, search)
         .await
         .unwrap_or_else(|_| Err("Finding the song at Apple took too long".into()))?;
-    match apple_counterpart(track, &found)? {
+    let counterpart = apple_counterpart(track, &found)?;
+    let rows = found["results"].as_array().map_or(0, Vec::len);
+    if rows >= CUT_OFF_ROWS {
+        return unknown_yet();
+    }
+    match counterpart {
         Some(id) => apple_names(track, id, until, fetch).await,
         None => Ok((NativeNames::default(), true)),
     }
@@ -375,6 +409,16 @@ pub(crate) fn unknown(store: &Store, track: &Track) -> bool {
             && (wants_title(track) || wants_artist(track))
             && matches!(store.get_provider_cache(CACHE, &id), Ok(None))
     })
+}
+
+/// Whether the original title could help and was not looked up yet, whatever is known of the artist.
+pub(crate) fn title_unknown(store: &Store, track: &Track) -> bool {
+    wants_title(track)
+        && unknown(store, track)
+        && !crate::lyrics_aliases::cached_playback_titles(store, track)
+            .titles()
+            .iter()
+            .any(|title| has_native_script(title))
 }
 
 /// What one source did not answer must not lose what the other one did; it is asked again soon.
@@ -862,6 +906,13 @@ mod tests {
             let rows = vec![apple_row(7, title, artist, album, ms)];
             assert_eq!(found(&deezer, rows), None, "{title} {artist} {album} {ms}");
         }
+        // Words count in a title and an album; a performer's name may be joined differently.
+        let mut away = deezer.clone();
+        away.title = "A Way".into();
+        for (title, wanted) in [("Away", None), ("A-Way", Some(7)), ("A Way", Some(7))] {
+            let rows = vec![apple_row(7, title, "Cho Yongpil", ALBUM, 327000)];
+            assert_eq!(found(&away, rows), wanted, "{title}");
+        }
         // Two songs that both agree are ambiguous; the same row twice is not.
         let row = |id| apple_row(id, "Red Dragonfly", "Cho Yong-pil", ALBUM, 327027);
         assert_eq!(found(&deezer, vec![row(7), row(8)]), None);
@@ -879,6 +930,52 @@ mod tests {
             None
         );
         assert!(apple_counterpart(&deezer, &json!({"errorMessage":"busy"})).is_err());
+    }
+
+    #[tokio::test]
+    async fn what_apple_could_not_tell_is_not_remembered_as_nothing() {
+        let deezer = dragonfly("deezer", "2956451511", "CHO YONG PIL", 327.0);
+        let asked = std::cell::Cell::new(0);
+        let run = |track: Track, rows: Vec<Value>| {
+            let asked = &asked;
+            async move {
+                asked.set(0);
+                let answer = deezer_names(&track, soon(), |path, params: Params| {
+                    asked.set(asked.get() + 1);
+                    let answer = match path {
+                        "search" => json!({"results":rows}),
+                        _ => apple_store(&param(&params, "country")),
+                    };
+                    async move { Ok(answer) }
+                })
+                .await
+                .unwrap();
+                (answer, asked.get())
+            }
+        };
+        let nothing = |complete| (NativeNames::default(), complete);
+        // Apple does not have it: that is an answer.
+        assert_eq!(run(deezer.clone(), vec![]).await, (nothing(true), 1));
+        // Cut off: neither "no such song" nor "only one" is certain.
+        let other = || apple_row(9, "Another Song", "Someone", "Else", 1000);
+        let mut full = apple_search();
+        full.resize_with(198, other);
+        assert_eq!(run(deezer.clone(), full).await, (nothing(false), 1));
+        // Without an album there is nothing to compare yet. Text the user wrote is never sent.
+        let mut no_album = deezer.clone();
+        no_album.album = None;
+        let run_offline = |track| run(track, apple_search());
+        assert_eq!(run_offline(no_album).await, (nothing(false), 0));
+        for field in ["title", "artist", "artistCredits", "album"] {
+            let mut edited = deezer.clone();
+            edited.provenance = json!({"manualFields":{field:true}});
+            assert_eq!(run_offline(edited).await, (nothing(false), 0), "{field}");
+        }
+        // The artist MusicBrainz knows still counts, for a short time.
+        let artist = || Ok(vec!["조용필".to_owned()]);
+        let (names, ttl) = combine(Ok(nothing(false)), artist()).unwrap();
+        assert_eq!((names.artists, ttl), (vec!["조용필".into()], PARTIAL_TTL));
+        assert!(combine(Ok(nothing(false)), Ok(vec![])).is_err());
     }
 
     #[test]
