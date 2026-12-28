@@ -236,6 +236,24 @@ impl burrata_service::device_sync::TokenMinter for OwnerMinter {
         Ok((info.id, token))
     }
 
+    fn wait_permissions(&self, token_id: &str) -> Option<(u8, SyncPermissions)> {
+        use crate::tokens::{can_hold_sync, Tier};
+        let token = self.0.list().ok()?.into_iter().find(|t| t.id == token_id)?;
+        if !can_hold_sync(token.tier, &token.name)
+            || (token.tier < Tier::Manage && !token.sync_allowed)
+            || token.expires_at.is_some_and(|at| at <= chrono::Utc::now())
+        {
+            return None;
+        }
+        Some((
+            token.tier as u8,
+            SyncPermissions {
+                library: token.permissions.sync_library,
+                connections: token.permissions.sync_connections,
+            },
+        ))
+    }
+
     fn sync_permissions(&self, token_id: &str) -> SyncPermissions {
         self.0
             .list()

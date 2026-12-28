@@ -159,6 +159,7 @@ const NETWORK_ROUTES: &[Row] = &[
         [401, 200, 200],
     ),
     ("GET", "/v1/tools", "/v1/tools", [401, 200, 200]),
+    // device_sync_peer wait uses this authenticated call. It has no guest or events route.
     ("POST", "/v1/call", "/v1/call", [401, 200, 200]),
     ("GET", "/v1/commands", "/v1/commands", [401, 200, 200]),
     ("GET", "/v1/events", "/v1/events", [401, 200, 200]),
@@ -1648,4 +1649,21 @@ fn desktop_binds_one_loopback_listener_and_every_route_of_it_is_inventoried() {
         }
     }
     assert_eq!(handlers, 9);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn sync_wait_refuses_guests_readers_and_unlinked_controls() {
+    let n = net().await;
+    let reader = n.daemon.devices.create("read-sync", Tier::Read).unwrap().1;
+    for token in [&n.guest, &reader, &n.control] {
+        let (_, body) = n
+            .live(
+                token,
+                "device_sync_peer",
+                json!({"op":"wait","from":"unknown","seen":""}),
+            )
+            .await;
+        assert!(error_code(&body).is_some(), "{body}");
+        assert!(body["structuredContent"]["result"].is_null());
+    }
 }

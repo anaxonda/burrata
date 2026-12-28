@@ -45,6 +45,7 @@ pub struct RemoteState {
     budgets: Arc<budget::Budgets>,
     saves: Arc<saves::Saves>,
     lan_guests: bool,
+    shutdown: Option<tokio::sync::watch::Receiver<bool>>,
 }
 
 impl RemoteState {
@@ -63,6 +64,7 @@ impl RemoteState {
             budgets: Arc::default(),
             saves: Arc::default(),
             lan_guests: false,
+            shutdown: None,
         }
     }
 
@@ -112,6 +114,8 @@ pub fn router_with_shutdown(
     state: RemoteState,
     shutdown: Option<tokio::sync::watch::Receiver<bool>>,
 ) -> Router {
+    let mut state = state;
+    state.shutdown = shutdown.clone();
     let events_state = state.clone();
     // Streaming accepts device tokens, cookie sessions and signed links.
     let stream_service = state.service.clone();
@@ -1543,6 +1547,24 @@ pub async fn call_response(
     // device is a person at that device; a bearer manage token is a remote client.
     let local = bearer(headers).is_none() || device.tier >= Tier::Admin;
     let mut slot = None;
+    let wait = name == "device_sync_peer" && call.arguments["op"] == "wait";
+    if wait
+        && (!call.confirmation_token.is_null()
+            || key.is_some()
+            || dry_run
+            || call.arguments.as_object().map(|a| a.len()) != Some(3)
+            || ["seen", "from"]
+                .iter()
+                .any(|k| call.arguments[*k].as_str().is_none_or(|v| v.len() > 128)))
+    {
+        return (
+            StatusCode::OK,
+            Json(envelope::command_error_response(
+                &CommandError::invalid_argument("Invalid sync wait."),
+                Some(&name),
+            )),
+        );
+    }
     let outcome = gated_call(
         &mut slot,
         &state,
@@ -1552,8 +1574,16 @@ pub async fn call_response(
         key,
         local,
         loopback && !state.lan_guests,
-    )
-    .await;
+    );
+    let outcome = if let Some(mut shutdown) = state.shutdown.clone().filter(|_| wait) {
+        tokio::select! {
+            biased;
+            _=shutdown.wait_for(|stop|*stop)=>Err(CommandError::new(ErrorCode::RemoteForbidden,"Sync server stopped.")),
+            reply=outcome=>reply,
+        }
+    } else {
+        outcome.await
+    };
     if outcome.as_ref().is_err_and(|e| {
         matches!(
             e.code,

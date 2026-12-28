@@ -162,3 +162,16 @@ The script rejects paths resolving under `/tmp/claude-*`. Linux CI includes
 `SIZES.txt` in the SHA-256 manifest. Each file must match its byte count and digest
 before publication. Older artifacts without size metadata must be nonempty and
 pass all SHA-256 checks.
+
+### Measuring device sync in CI
+
+Run both ignored measurements in the same job with synthetic data and one test at a time.
+
+```bash
+export TMPDIR="$PWD/.cache/tmp"
+mkdir -p "$TMPDIR"
+BURRATA_SYNC_FIXTURE_TRACE=1 BURRATA_DB_METRICS=1 BURRATA_SYNC_SAMPLES=20 \
+  cargo test -p burrata-daemon --test device_sync -- measure_ --ignored --nocapture --test-threads=1
+```
+
+To measure one case, replace `measure_` with `measure_edit_delay_and_idle_calls` or `measure_first_sync_of_a_large_playlist`. The first prints direct and relayed median, p95 and maximum delay. Count `phase=request start` lines between the idle markers for idle exchange calls. The second prints the first sync time for a 10,000-entry playlist.

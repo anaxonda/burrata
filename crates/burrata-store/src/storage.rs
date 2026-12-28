@@ -301,6 +301,9 @@ pub struct Store {
     sync_domains: Mutex<Vec<Arc<dyn device_sync::SyncDomain>>>,
     sync_verifier: Mutex<Option<device_sync::RecordVerifier>>,
     sync_flips: Mutex<device_sync::FlipWatch>,
+    sync_deferred: Mutex<device_sync::Deferred>,
+    sync_flush: Mutex<()>,
+    sync_epoch: tokio::sync::watch::Sender<u64>,
     /// Last fully compared saved-track revision, external data version and schema version.
     sync_saved_tracks_clean: Mutex<Option<(i64, i64, i64)>>,
     sync_playlist_entries_clean: Mutex<device_sync::PlaylistEntrySnapshotState>,
@@ -2074,6 +2077,9 @@ impl Store {
             sync_domains: Mutex::new(Vec::new()),
             sync_verifier: Mutex::new(None),
             sync_flips: Mutex::new(Default::default()),
+            sync_deferred: Default::default(),
+            sync_flush: Default::default(),
+            sync_epoch: tokio::sync::watch::channel(0).0,
             sync_saved_tracks_clean: Mutex::new(None),
             sync_playlist_entries_clean: Mutex::new(Default::default()),
             sync_history_clean: Mutex::new(None),
@@ -2147,6 +2153,8 @@ impl Store {
             return Err("Restore permit belongs to another library profile".into());
         }
         let connection = self.lock_connection()?;
+        self.sync_epoch.send_modify(|epoch| *epoch += 1);
+        self.sync_deferred.lock().map_err(err)?.reset();
         // A SQLite restore can replace pages without firing row triggers.
         *self.sync_saved_tracks_clean.lock().map_err(err)? = None;
         *self.sync_history_clean.lock().map_err(err)? = None;
@@ -6811,6 +6819,7 @@ impl Store {
         Ok(c)
     }
     pub fn rename_collection(&self, collection_id: &str, name: &str) -> Result<Collection> {
+        self.before_playlist_edit(collection_id)?;
         let name = name.trim();
         if name.is_empty() || name.chars().count() > 120 {
             return Err("Collection name must contain 1–120 characters".into());
@@ -6870,6 +6879,7 @@ impl Store {
     }
     /// Soft-delete a collection without removing its entries, source bindings, or audio assets.
     pub fn delete_collection(&self, collection_id: &str) -> Result<Collection> {
+        self.before_playlist_edit(collection_id)?;
         let conn = self.lock_connection()?;
         let changed = conn
             .execute(
@@ -6895,6 +6905,7 @@ impl Store {
     }
     /// Restore a soft-deleted collection under the same stable ID and ordered entries.
     pub fn restore_collection(&self, collection_id: &str) -> Result<Collection> {
+        self.before_playlist_edit(collection_id)?;
         let conn = self.lock_connection()?;
         let changed = conn
             .execute(
@@ -6938,6 +6949,7 @@ impl Store {
         self.active_collection(&conn, DOWNLOADS_COLLECTION_ID)
     }
     pub fn add_to_collection(&self, collection_id: &str, tracks: &[Track]) -> Result<()> {
+        self.before_playlist_edit(collection_id)?;
         let mut conn = self.lock_connection()?;
         let tx = conn.transaction().map_err(err)?;
         let mut ordered_changed = false;
@@ -6982,6 +6994,7 @@ impl Store {
         tracks: &[Track],
         reviewed_sources: &HashMap<usize, serde_json::Value>,
     ) -> Result<()> {
+        self.before_playlist_edit(collection_id)?;
         if tracks.len() > 100_000 {
             return Err("A playlist append is limited to 100000 occurrences".into());
         }
@@ -7375,6 +7388,7 @@ impl Store {
         from: usize,
         to: usize,
     ) -> Result<bool> {
+        self.before_playlist_edit(collection_id)?;
         let mut conn = self.lock_connection()?;
         let tx = conn.transaction().map_err(err)?;
         let mut rows = ordered_occurrence_rows(&tx, collection_id)?;
@@ -7426,6 +7440,7 @@ impl Store {
         collection_id: &str,
         occurrence_ids: &[String],
     ) -> Result<Vec<String>> {
+        self.before_playlist_edit(collection_id)?;
         let mut conn = self.lock_connection()?;
         let tx = conn.transaction().map_err(err)?;
         let rows = ordered_occurrence_rows(&tx, collection_id)?;
@@ -7502,6 +7517,7 @@ impl Store {
         reviewed_sources: &HashMap<usize, serde_json::Value>,
         expected: Option<&[String]>,
     ) -> Result<bool> {
+        self.before_playlist_edit(collection_id)?;
         validate_reviewed_portable_sources(tracks, reviewed_sources)?;
         let mut conn = self.lock_connection()?;
         let tx = conn.transaction().map_err(err)?;
@@ -7568,6 +7584,7 @@ impl Store {
         assignments: &[Option<String>],
         expected: Option<&[String]>,
     ) -> Result<bool> {
+        self.before_playlist_edit(collection_id)?;
         const MAX_SECTIONS: usize = 256;
         if sections.len() > MAX_SECTIONS
             || assignments.len() != tracks.len()
@@ -7695,6 +7712,7 @@ impl Store {
     /// Remove selected recordings from one collection while preserving their catalog entries
     /// and memberships in every other collection.
     pub fn remove_from_collection(&self, collection_id: &str, track_ids: &[String]) -> Result<()> {
+        self.before_playlist_edit(collection_id)?;
         let mut conn = self.lock_connection()?;
         let tx = conn.transaction().map_err(err)?;
         let exists: bool = tx

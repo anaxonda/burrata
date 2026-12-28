@@ -4550,7 +4550,8 @@ async fn measure_edit_delay_and_idle_calls() {
     let samples: usize = std::env::var("BURRATA_SYNC_SAMPLES")
         .ok()
         .and_then(|n| n.parse().ok())
-        .unwrap_or(8);
+        .unwrap_or(20)
+        .max(1);
     let (desktop, hub, phone) = (
         node("Desktop", false).await,
         node("Hub", true).await,
@@ -4597,9 +4598,10 @@ async fn measure_edit_delay_and_idle_calls() {
     for (label, mut all) in [("desktop to hub", direct), ("desktop to phone", relayed)] {
         all.sort_by(f64::total_cmp);
         eprintln!(
-            "[measure] {label}: mean {:.2}s, median {:.2}s, max {:.2}s",
+            "[measure] {label}: mean {:.2}s, median {:.2}s, p95 {:.2}s, max {:.2}s",
             all.iter().sum::<f64>() / all.len() as f64,
             all[all.len() / 2],
+            all[(95 * all.len()).div_ceil(100) - 1],
             all[all.len() - 1]
         );
     }
@@ -4855,6 +4857,10 @@ struct Relay {
 }
 
 async fn relay(server: &Node, token: &str) -> Relay {
+    relay_version(server, token, false).await
+}
+
+async fn relay_version(server: &Node, token: &str, old: bool) -> Relay {
     use std::sync::atomic::{AtomicUsize, Ordering};
     let client = Arc::new(remote_client(server, token));
     let (hold, held) = tokio::sync::watch::channel(false);
@@ -4868,7 +4874,10 @@ async fn relay(server: &Node, token: &str) -> Relay {
         let (holding, pages, seen) = (holding_tx.clone(), pages.clone(), seen.clone());
         async move {
             let request: Value = serde_json::from_slice(&body).unwrap();
-            let op = request["arguments"]["op"].as_str().unwrap().to_owned();
+            let op = request["arguments"]["op"]
+                .as_str()
+                .unwrap_or_default()
+                .to_owned();
             seen.lock().unwrap().push(op.clone());
             let reply = client
                 .fetch("POST", "/v1/call", Some(body.to_vec()))
@@ -4876,6 +4885,13 @@ async fn relay(server: &Node, token: &str) -> Relay {
                 .unwrap();
             let mut value: Value = serde_json::from_slice(&reply.body).unwrap();
             if op == "exchange_v4" {
+                if old {
+                    let result = value["structuredContent"]["result"]
+                        .as_object_mut()
+                        .unwrap();
+                    result.remove("wait");
+                    result.remove("at");
+                }
                 if *held.borrow() {
                     holding.send_modify(|n| *n += 1);
                     let _ = held.wait_for(|hold| !*hold).await;
@@ -5097,6 +5113,311 @@ async fn an_unlink_ends_an_exchange_on_the_other_device_too() {
             phone.sync().sync_now(Some(&id)).await.unwrap();
             assert_eq!(peer_state(&desktop, "Phone"), "active", "{ms} ms");
         }
+    })
+    .await;
+}
+
+// One end speaks the wire protocol directly so the normal client cannot
+// race the fixture for the server's single wait slot.
+async fn wait_fixture() -> (Node, burrata_remote::RemoteClient, Value) {
+    let server = node("Server", true).await;
+    let (client, args) = wait_link(&server, "fixture-reader", "Reader").await;
+    (server, client, args)
+}
+
+async fn wait_link(server: &Node, id: &str, name: &str) -> (burrata_remote::RemoteClient, Value) {
+    let (info, token) = server.daemon.devices.create(name, Tier::Manage).unwrap();
+    let store = server.store();
+    store
+        .sync_peer_activate(id, name, &cats(all()), "responder")
+        .unwrap();
+    store
+        .sync_set_meta(&format!("link:{id}"), &info.id)
+        .unwrap();
+    let client = remote_client(&server, &token);
+    let reply = client
+        .call_tool(
+            "device_sync_peer",
+            json!({
+                "op":"exchange_v4","protocol":4,"from":id,"continue":true,
+                "vv":{"@library-enabled":"~1"},"ops":[]
+            }),
+        )
+        .await
+        .unwrap();
+    assert_eq!(reply["wait"], true, "{reply}");
+    let args = json!({"op":"wait","from":id,"seen":reply["at"]});
+    (client, args)
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn held_wait_refuses_a_second_waiter_and_rechecks_rights_stop_unlink_and_shutdown() {
+    use std::time::Duration;
+    for action in [
+        "permissions",
+        "removed",
+        "rebound",
+        "revoke",
+        "narrow",
+        "stop",
+        "unlink",
+        "shutdown",
+        "change",
+    ] {
+        within(20, async {
+            let (server, client, args) = wait_fixture().await;
+            let call = client.call_tool("device_sync_peer", args.clone());
+            tokio::pin!(call);
+            assert!(tokio::time::timeout(Duration::from_millis(200), &mut call)
+                .await
+                .is_err());
+            let busy = within(3, client.call_tool("device_sync_peer", args.clone()))
+                .await
+                .unwrap_err();
+            assert!(busy.to_string().contains("busy"), "{busy}");
+            match action {
+                "permissions" => set_peer_sync_permissions(&server, "Reader", false, true),
+                "removed" => server
+                    .store()
+                    .sync_set_meta("removed:fixture-reader", "1")
+                    .unwrap(),
+                "rebound" => server
+                    .store()
+                    .sync_set_meta("link:fixture-reader", "another")
+                    .unwrap(),
+                "revoke" => {
+                    server.daemon.devices.revoke("Reader").unwrap();
+                }
+                "narrow" => server
+                    .store()
+                    .sync_peer_activate(
+                        "fixture-reader",
+                        "Reader",
+                        &cats(json!(["history"])),
+                        "responder",
+                    )
+                    .unwrap(),
+                "stop" => {
+                    server.sync().stop("fixture-reader").await.unwrap();
+                }
+                "unlink" => {
+                    client
+                        .call_tool(
+                            "device_sync_peer",
+                            json!({"op":"unlink","deviceId":"fixture-reader"}),
+                        )
+                        .await
+                        .unwrap();
+                }
+                "shutdown" => server.daemon.request_shutdown(),
+                _ => {
+                    server.store().create_collection("New").unwrap();
+                }
+            }
+            let result = within(4, &mut call).await;
+            if action == "change" {
+                let reply = result.unwrap();
+                assert_eq!(reply.as_object().unwrap().len(), 2);
+                assert_eq!(reply["changed"], true);
+                assert_ne!(reply["at"], args["seen"]);
+                // A change before the next subscription must not be lost.
+                let again = within(2, client.call_tool("device_sync_peer", args))
+                    .await
+                    .unwrap();
+                assert_eq!(again, reply);
+            } else {
+                assert!(result.is_err(), "{action}: {result:?}");
+            }
+        })
+        .await;
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn wait_rejects_extra_fields_foreign_links_and_unbounded_cursors() {
+    within(15, async {
+        let (_server, client, mut args) = wait_fixture().await;
+        for (key, value) in [
+            ("from", "foreign".to_owned()),
+            ("seen", "x".repeat(129)),
+            ("ops", "".to_owned()),
+        ] {
+            let mut invalid = args.clone();
+            invalid[key] = json!(value);
+            assert!(client.call_tool("device_sync_peer", invalid).await.is_err());
+        }
+        args["seen"] = json!("previous-process");
+        let reply = client.call_tool("device_sync_peer", args).await.unwrap();
+        assert_eq!(reply["changed"], true);
+    })
+    .await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_awake_hub_relays_an_edit_without_manual_sync_or_a_timer() {
+    within(60, async {
+        let (a, hub, b) = (
+            node("Writer", false).await,
+            node("Hub", true).await,
+            node("Reader", false).await,
+        );
+        for peer in [&a, &b] {
+            peer.pair_to(&hub, Tier::Manage);
+            join(peer, &hub, all()).await;
+        }
+        sync_all(&[&a, &b]).await;
+        tokio::time::sleep(std::time::Duration::from_secs(1)).await;
+        let id = a.store().create_collection("Relayed").unwrap().id;
+        for peer in [&hub, &b] {
+            within(2, async {
+                while !peer
+                    .store()
+                    .list_collections()
+                    .unwrap()
+                    .iter()
+                    .any(|c| c.id == id)
+                {
+                    tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+                }
+            })
+            .await;
+        }
+    })
+    .await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_held_batch_does_not_hold_the_other_exchange() {
+    within(60, async {
+        let (a, slow, quick) = (
+            node("Writer", false).await,
+            node("A slow", false).await,
+            node("Z quick", false).await,
+        );
+        let (dir, token) = a.pair_to_with_token(&slow, Tier::Manage);
+        join(&a, &slow, all()).await;
+        a.pair_to(&quick, Tier::Manage);
+        join(&a, &quick, all()).await;
+        let mut proxy = relay(&slow, &token).await;
+        dial_through(&a, &dir, &proxy.address);
+        proxy.hold.send_replace(true);
+        let id = a.store().create_collection("Independent").unwrap().id;
+        let sync = a.sync();
+        let run = tokio::spawn(async move { sync.sync_now(None).await });
+        within(8, proxy.holding.wait_for(|n| *n > 0)).await.unwrap();
+        within(8, async {
+            while !quick
+                .store()
+                .list_collections()
+                .unwrap()
+                .iter()
+                .any(|c| c.id == id)
+            {
+                tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+            }
+        })
+        .await;
+        assert!(!run.is_finished());
+        proxy.hold.send_replace(false);
+        run.await.unwrap().unwrap();
+    })
+    .await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn old_v4_peer_without_wait_still_gets_local_edits() {
+    within(40, async {
+        let (a, b) = (node("Writer", false).await, node("Old", false).await);
+        let (dir, token) = a.pair_to_with_token(&b, Tier::Manage);
+        let proxy = relay_version(&b, &token, true).await;
+        dial_through(&a, &dir, &proxy.address);
+        join(&a, &b, all()).await;
+        let id = a.store().create_collection("For old device").unwrap().id;
+        within(5, async {
+            while !b
+                .store()
+                .list_collections()
+                .unwrap()
+                .iter()
+                .any(|c| c.id == id)
+            {
+                tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+            }
+        })
+        .await;
+        let calls = proxy.asked.lock().unwrap();
+        assert!(calls.iter().any(|op| op == "exchange_v4"));
+        assert!(!calls.iter().any(|op| op == "wait"));
+    })
+    .await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn held_wait_limit_leaves_room_for_normal_calls() {
+    within(40, async {
+        let server = node("Server", true).await;
+        let mut held = Vec::new();
+        for n in 0..32 {
+            let (client, args) =
+                wait_link(&server, &format!("link-{n}"), &format!("Reader{n}")).await;
+            held.push(tokio::spawn(async move {
+                client.call_tool("device_sync_peer", args).await
+            }));
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+        // This includes an ordinary exchange while all wait slots are in use.
+        let (client, args) = within(5, wait_link(&server, "extra", "Extra")).await;
+        let err = within(3, client.call_tool("device_sync_peer", args))
+            .await
+            .unwrap_err();
+        assert!(err.to_string().contains("busy"), "{err}");
+        assert!(held.iter().all(|task| !task.is_finished()));
+        server.daemon.request_shutdown();
+        for task in held {
+            assert!(task.await.unwrap().is_err());
+        }
+    })
+    .await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_missing_final_page_cannot_hide_entries_past_the_first_deadline() {
+    within(30, async {
+        let (sender, server) = (node("Writer", false).await, node("Server", true).await);
+        let id = sender.sync().device_id().unwrap();
+        let (client, _) = wait_link(&server, &id, "Writer").await;
+        let store = sender.store();
+        let pid = store.create_collection("Deferred").unwrap().id;
+        store
+            .replace_playlist_entries(&pid, &[sender.track("a"), sender.track("a")])
+            .unwrap();
+        store.sync_collect().unwrap();
+        let (ops, more) = store
+            .sync_ops_for(&Default::default(), &cats(all()), 500)
+            .unwrap();
+        assert!(!more);
+        let page = json!({"op":"exchange_v4","protocol":4,"from":id,"continue":true,"more":true,
+            "vv":{"@library-enabled":"~1"},"ops":ops});
+        client
+            .call_tool("device_sync_peer", page.clone())
+            .await
+            .unwrap();
+        let deadline = server.store().sync_next_rebuild().unwrap();
+        assert!(server.playlist_ids(&pid).is_empty());
+        tokio::time::sleep(std::time::Duration::from_secs(1)).await;
+        client.call_tool("device_sync_peer", page).await.unwrap();
+        assert_eq!(server.store().sync_next_rebuild(), Some(deadline));
+        within(5, async {
+            while server.playlist_ids(&pid).len() != 2 {
+                tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+            }
+        })
+        .await;
+        assert!(server
+            .store()
+            .sync_meta(&format!("unmat:entries|{pid}"))
+            .unwrap()
+            .is_none());
     })
     .await;
 }

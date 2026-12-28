@@ -339,6 +339,13 @@ impl Store {
         body: &str,
         position_seconds: Option<f64>,
     ) -> Result<Note> {
+        if kind == "playlist_entry" {
+            if let Some((pid, _)) = split_entry_key(key) {
+                self.before_playlist_edit(pid)?;
+            }
+        } else if kind == "playlist" {
+            self.before_playlist_edit(key)?;
+        }
         validate_target(kind, key)?;
         let body = clean_body(body);
         if body.chars().count() > MAX_NOTE_BODY_CHARS {
@@ -461,6 +468,13 @@ impl Store {
     }
 
     pub fn delete_note(&self, kind: &str, key: &str) -> Result<bool> {
+        if kind == "playlist_entry" {
+            if let Some((pid, _)) = split_entry_key(key) {
+                self.before_playlist_edit(pid)?;
+            }
+        } else if kind == "playlist" {
+            self.before_playlist_edit(key)?;
+        }
         let conn = self.lock_connection()?;
         let changed = conn
             .execute(

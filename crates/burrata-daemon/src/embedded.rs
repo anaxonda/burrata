@@ -1980,9 +1980,18 @@ impl ShareManager {
             urls.push(format!("https://127.0.0.1:{}", bound.port()));
         }
         self.web.set_urls(urls);
-        let app = remote_http::router(self.bus.clone(), self.remote_state.clone()).merge(
-            web::router(self.web.clone(), self.remote_state.clone(), None, true),
-        );
+        let (stop_tx, stop_rx) = watch::channel(false);
+        let app = remote_http::router_with_shutdown(
+            self.bus.clone(),
+            self.remote_state.clone(),
+            Some(stop_rx.clone()),
+        )
+        .merge(web::router(
+            self.web.clone(),
+            self.remote_state.clone(),
+            None,
+            true,
+        ));
         let env = Arc::new(chain::Env {
             data_dir: self.data_dir.clone(),
             tailscale: Arc::new(tailscale::TailscaleCli),
@@ -2002,7 +2011,6 @@ impl ShareManager {
             None,
             Arc::new(move |status| publisher.set_setup(status)),
         ));
-        let (stop_tx, stop_rx) = watch::channel(false);
         let extra_servers =
             serve_extra(extra_listeners, &app, &identity.acceptor(), &stop_rx, true);
         let server = tokio::spawn(serve_lan(network, app, identity.acceptor(), stop_rx, true));
