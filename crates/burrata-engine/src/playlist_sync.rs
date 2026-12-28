@@ -12296,6 +12296,222 @@ mod tests {
         );
     }
 
+    /// A protected original (songs A, B) with its personal copy, as after the first edit in Burrata.
+    struct Guarded {
+        dir: tempfile::TempDir,
+        store: Store,
+        settings: Settings,
+        source: PathBuf,
+        mirror: PathBuf,
+        original: String,
+        copy: String,
+        tracks: HashMap<&'static str, Track>,
+    }
+
+    impl Guarded {
+        fn new() -> Self {
+            let dir = tempfile::tempdir().unwrap();
+            let music = dir.path().join("Music");
+            let playlists = dir.path().join("source-playlists");
+            fs::create_dir_all(&music).unwrap();
+            fs::create_dir_all(&playlists).unwrap();
+            let store = crate::storage_open::open_store(&dir.path().join("db.sqlite")).unwrap();
+            let tracks = ["A", "B", "C", "D", "E", "F"]
+                .into_iter()
+                .map(|name| {
+                    let audio = music.join(format!("{name}.mp3"));
+                    (name, save_local(&store, &audio, name, "Artist", name))
+                })
+                .collect::<HashMap<_, _>>();
+            let source = playlists.join("Set.m3u8");
+            let settings = Settings {
+                music_directory: music.to_string_lossy().into_owned(),
+                playlist_directories: vec![playlists.to_string_lossy().into_owned()],
+                ..Settings::default()
+            };
+            fs::write(&source, Self::file(&tracks, &["A", "B"])).unwrap();
+            let original = import_discovered_playlist(&store, &settings, &source.to_string_lossy())
+                .unwrap()
+                .collection
+                .id;
+            sync_playlists(&store, &settings).unwrap();
+            let mirror = PathBuf::from(&read_state(&store).unwrap().mirror_paths[&original]);
+            let copy = ensure_editable_collection(&store, &original).unwrap();
+            assert_ne!(copy, original);
+            Guarded {
+                dir,
+                store,
+                settings,
+                source,
+                mirror,
+                original,
+                copy,
+                tracks,
+            }
+        }
+
+        fn file(tracks: &HashMap<&'static str, Track>, names: &[&str]) -> String {
+            names.iter().fold("#EXTM3U\n".to_owned(), |text, name| {
+                let path = tracks[name].local_path.as_ref().unwrap();
+                format!("{text}#EXTINF:180,Artist - {name}\n{path}\n")
+            })
+        }
+
+        fn set(&self, collection: &str, names: &[&str]) {
+            let tracks = names
+                .iter()
+                .map(|name| self.tracks[name].clone())
+                .collect::<Vec<_>>();
+            self.store
+                .replace_playlist_entries(collection, &tracks)
+                .unwrap();
+        }
+
+        fn songs(&self, collection: &str) -> String {
+            self.store
+                .list_tracks("collection", Some(collection))
+                .unwrap()
+                .iter()
+                .map(|track| track.title.as_str())
+                .collect()
+        }
+
+        /// Everything a replacement could take from a playlist.
+        fn kept(&self, collection: &str) -> (Vec<String>, Vec<String>) {
+            let notes = self.store.list_playlist_entry_notes(collection).unwrap();
+            (
+                self.store.playlist_contents(collection).unwrap(),
+                notes.into_iter().map(|note| note.body).collect(),
+            )
+        }
+
+        fn edit_mirror(&self, names: &[&str]) {
+            fs::write(&self.mirror, Self::file(&self.tracks, names)).unwrap();
+        }
+
+        fn restart(&mut self) {
+            self.store =
+                crate::storage_open::open_store(&self.dir.path().join("db.sqlite")).unwrap();
+        }
+
+        fn sync(&self) {
+            sync_playlists(&self.store, &self.settings).unwrap();
+        }
+
+        fn conflicts(&self) -> Vec<String> {
+            self.store
+                .list_collections()
+                .unwrap()
+                .into_iter()
+                .filter(|collection| collection.name.contains("(conflict "))
+                .map(|collection| collection.id)
+                .collect()
+        }
+    }
+
+    #[test]
+    fn edited_original_mirror_does_not_overwrite_an_edited_personal_copy() {
+        for change in ["songs", "duplicate", "entry note", "section"] {
+            let mut fixture = Guarded::new();
+            let copy = fixture.copy.clone();
+            match change {
+                "songs" => fixture.set(&copy, &["A", "B", "C", "D"]),
+                "duplicate" => fixture.set(&copy, &["A", "B", "A"]),
+                "entry note" => {
+                    let entry = &fixture.store.list_playlist_occurrences(&copy).unwrap()[1];
+                    let key = format!("{copy}/{}", entry.occurrence_id);
+                    fixture
+                        .store
+                        .set_note("playlist_entry", &key, "", "keep me", None)
+                        .unwrap();
+                }
+                _ => fixture
+                    .store
+                    .replace_playlist_entries_with_portable_sections(
+                        &copy,
+                        &[fixture.tracks["A"].clone(), fixture.tracks["B"].clone()],
+                        &[crate::portable_playlist::NamedItem {
+                            id: "s1".into(),
+                            name: "Late".into(),
+                            ..Default::default()
+                        }],
+                        &[None, Some("s1".into())],
+                    )
+                    .unwrap(),
+            }
+            let before = fixture.kept(&copy);
+            fixture.restart();
+            fixture.edit_mirror(&["A", "E"]);
+            fixture.sync();
+            assert_eq!(fixture.kept(&copy), before, "{change}");
+            let conflicts = fixture.conflicts();
+            assert_eq!(conflicts.len(), 1, "{change}");
+            assert_eq!(fixture.songs(&conflicts[0]), "AE", "{change}");
+            assert_eq!(fixture.songs(&fixture.original), "AB", "{change}");
+            fixture.restart();
+            fixture.sync();
+            fixture.sync();
+            assert_eq!(fixture.kept(&copy), before, "{change}");
+            assert_eq!(fixture.conflicts(), conflicts, "{change}");
+        }
+    }
+
+    #[test]
+    fn edited_original_mirror_keeps_updating_an_untouched_personal_copy() {
+        let mut fixture = Guarded::new();
+        for names in [&["A", "E"][..], &["A", "B", "F", "F"][..]] {
+            fixture.restart();
+            fixture.edit_mirror(names);
+            fixture.sync();
+            fixture.sync();
+            assert_eq!(fixture.songs(&fixture.copy), names.concat());
+            assert_eq!(fixture.songs(&fixture.original), "AB");
+        }
+        assert!(fixture.conflicts().is_empty());
+    }
+
+    #[test]
+    fn source_and_mirror_edits_together_only_replace_an_untouched_personal_copy() {
+        for edited in [false, true] {
+            let mut fixture = Guarded::new();
+            // An earlier file edit is what the copy was last given.
+            fixture.edit_mirror(&["A", "E"]);
+            fixture.sync();
+            fixture.sync();
+            if edited {
+                fixture.set(&fixture.copy, &["A", "E", "C", "D"]);
+            }
+            // The source file changes, the original changes in the library and its mirror is edited.
+            let source = Guarded::file(&fixture.tracks, &["A", "B"]);
+            fs::write(&fixture.source, format!("{source}# changed\n")).unwrap();
+            fixture.set(&fixture.original, &["A", "B", "F"]);
+            fixture.restart();
+            fixture.edit_mirror(&["A", "C"]);
+            let status = sync_playlists(&fixture.store, &fixture.settings).unwrap();
+            let conflicts = fixture.conflicts();
+            assert_eq!(fixture.songs(&fixture.original), "ABF");
+            if edited {
+                assert_eq!(fixture.songs(&fixture.copy), "AECD");
+                assert_eq!(conflicts.len(), 1);
+                assert_eq!(fixture.songs(&conflicts[0]), "AC");
+            } else {
+                assert!(status.warnings.iter().any(|warning| {
+                    warning.contains("preserved the mirror edit in a personal copy")
+                }));
+                assert_eq!(fixture.songs(&fixture.copy), "AC");
+                assert!(conflicts.is_empty());
+            }
+            fixture.restart();
+            fixture.sync();
+            fixture.sync();
+            assert_eq!(fixture.conflicts(), conflicts);
+            assert_eq!(
+                fixture.songs(&fixture.copy),
+                if edited { "AECD" } else { "AC" }
+            );
+        }
+    }
+
     #[test]
     fn mirror_addition_with_extinf_keeps_unregistered_streaming_entry() {
         let dir = tempfile::tempdir().unwrap();
