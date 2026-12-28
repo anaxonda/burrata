@@ -766,6 +766,7 @@ impl NextPreparationInfo {
     }
 }
 
+#[derive(Clone)]
 struct PreloadPreparationOwner {
     generation: u64,
     index: usize,
@@ -1335,6 +1336,22 @@ fn preload_preparation_is_current(state: &State, owner: &PreloadPreparationOwner
             .preload_cancel
             .as_ref()
             .is_some_and(|current| current.same_channel(&owner.cancel))
+}
+
+// Recheck at dispatch: a search can outlive a pause, seek or queue edit.
+fn may_ask_for_next(state: &State, owner: &PreloadPreparationOwner, id: &str) -> bool {
+    preload_preparation_is_current(state, owner)
+        && state.manual_fade.is_none()
+        && state.station.is_none()
+        && state.crossfade_transition.is_none()
+        && state.duration > 0.
+        && (0.0..=30.0).contains(&(state.duration - state.position))
+        && owner.index != state.index
+        && queue_next(state.queue.len(), state.index, &state.repeat, 1, true) == Some(owner.index)
+        && state
+            .queue
+            .get(owner.index)
+            .is_some_and(|track| track.id == id)
 }
 
 /// Called under the ownership lock after asynchronous resolution. In particular,
@@ -9215,6 +9232,17 @@ impl PlaybackService {
             };
             let handoff = preparation.deadline();
             let automatic_source = candidate.is_none();
+            let still_next = {
+                let service = service.clone();
+                let owner = owner.clone();
+                Arc::new(move |id: &str| {
+                    service
+                        .inner
+                        .state
+                        .lock()
+                        .is_ok_and(|state| may_ask_for_next(&state, &owner, id))
+                })
+            };
             let mut resolved = burrata_providers::playback_sources::resolve_for_preload_until(
                 &service.inner.store,
                 &service.inner.acquisition,
@@ -9223,6 +9251,7 @@ impl PlaybackService {
                 cancel.clone(),
                 operation_id.clone(),
                 preparation,
+                still_next.clone(),
             )
             .await;
             // One position-triggered retry of a transient scheduled failure,
@@ -9253,6 +9282,7 @@ impl PlaybackService {
                             cancel.clone(),
                             format!("{operation_id}:retry"),
                             preparation,
+                            still_next,
                         )
                         .await;
                     }
@@ -15636,6 +15666,40 @@ mod tests {
             cancel,
         };
         (state, owner, receiver)
+    }
+
+    #[test]
+    fn only_the_playing_queues_immediate_next_song_can_ask_in_the_last_thirty_seconds() {
+        let (mut state, owner, _receiver) = preparation_fixture();
+        state.queue[1].id = "next".into();
+        state.queue.push(Track {
+            id: "third".into(),
+            ..Track::default()
+        });
+        state.entries.push("third-entry".into());
+        state.duration = 180.;
+        state.position = 149.9;
+        assert!(!may_ask_for_next(&state, &owner, "next"));
+        state.position = 150.;
+        assert!(may_ask_for_next(&state, &owner, "next"));
+        let third = PreloadPreparationOwner {
+            index: 2,
+            entry: state.entries[2].clone(),
+            ..owner.clone()
+        };
+        assert!(!may_ask_for_next(&state, &third, "third"));
+        state.status = "paused".into();
+        assert!(!may_ask_for_next(&state, &owner, "next"));
+        state.status = "playing".into();
+        state.position = 0.;
+        state.duration = 19.;
+        assert!(may_ask_for_next(&state, &owner, "next"));
+        state.duration = 0.;
+        assert!(!may_ask_for_next(&state, &owner, "next"));
+        state.duration = 19.;
+        state.queue.swap(1, 2);
+        state.entries.swap(1, 2);
+        assert!(!may_ask_for_next(&state, &owner, "next"));
     }
 
     fn replace_preparation(state: &mut State) -> PreloadPreparationOwner {

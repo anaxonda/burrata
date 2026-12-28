@@ -23,7 +23,7 @@
   }
 </script>
 
-<SettingRow label="Ask AI when a song isn't found" hint="When the normal search finds no verified match, or takes long." infoLabel="About asking AI for a match"
+<SettingRow label="Ask AI when a song isn't found" hint="If the search finds no clear match or takes too long, Burrata can send song details to your AI service. This may cost money. During native playback, it can also ask once about the next song in the last 30 seconds if there’s no clear match. Each request counts toward 50 a day." infoLabel="About asking AI for a match"
   info="Burrata’s own search always runs and wins. If nothing fits, the song’s details, neighbouring album tracks and the uploads found (titles, channels, lengths) go to your AI service. A match Burrata can confirm plays at once. Others are marked “Matched by AI”, can be wrong and are never used for downloads. Another length, or a title that says live, cover or remix, is refused.">
   <input type="checkbox" class="setting-switch" role="switch" id="ai-matching-setting" checked={value.enabled && connected} disabled={!connected && !value.enabled} onchange={(event) => onchange({ ...value, enabled: event.currentTarget.checked })} />
 </SettingRow>

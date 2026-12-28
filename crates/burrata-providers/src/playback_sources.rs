@@ -439,9 +439,9 @@ pub enum PreloadResolution {
 impl PreloadResolution {
     /// The next song in the queue may be skipped or removed before its turn; one the listener
     /// asked for plays now.
-    fn ai_use(self) -> ai_match::AiUse {
+    fn ai_use(self, still_next: ai_match::StillNext) -> ai_match::AiUse {
         match self {
-            Self::Scheduled { .. } => ai_match::AiUse::Remembered,
+            Self::Scheduled { .. } => ai_match::AiUse::Next(still_next),
             Self::ManualNext { .. } | Self::ManualSelection { .. } => ai_match::AiUse::Ask,
         }
     }
@@ -2015,12 +2015,13 @@ pub async fn resolve_for_preload_until(
     cancel: watch::Receiver<bool>,
     native_operation_id: String,
     preparation: PreloadResolution,
+    still_next: ai_match::StillNext,
 ) -> Result<ResolvedSource, String> {
     let deadline = PlaybackDeadline::at(preparation.deadline());
     within_shared_deadline(
         deadline,
         Box::pin(ai_match::allowing(
-            preparation.ai_use(),
+            preparation.ai_use(still_next),
             resolve_with_trace_context_excluding_until_attempt_limit_with_handoff(
                 store,
                 acquisition,

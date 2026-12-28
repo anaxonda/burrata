@@ -263,7 +263,7 @@ async fn service() -> (String, Arc<AtomicUsize>) {
 }
 
 #[tokio::test]
-async fn preparing_the_next_song_asks_nothing_and_playing_it_does() {
+async fn native_next_asks_once_only_while_authorized_and_skipping_still_asks() {
     use crate::connections::{ConnectionManager, ConnectionSettings, ConnectionUpdate};
     let (_directory, store) = store();
     let (address, asked) = service().await;
@@ -282,18 +282,25 @@ async fn preparing_the_next_song_asks_nothing_and_playing_it_does() {
     let manager = AcquisitionManager::new_for_playback_test(store.clone(), connections);
     let mut settings = Settings::default();
     settings.ai_matching.enabled = true;
-    let track = named("prepared");
+    store.remember_guest_songs(["spotify:guest"]).unwrap();
     let trace = SourceTrace::new(None, None, None);
     let now = Clock::now();
     let next = PreloadResolution::Scheduled { handoff: now };
     let skipped_to = PreloadResolution::ManualNext {
         startup_deadline: now,
     };
-    for (ai, requests) in [
-        (AiUse::Nothing, 0),
-        (next.ai_use(), 0),
-        (skipped_to.ai_use(), 1),
+    let ready = next.ai_use(Arc::new(|_| true));
+    for (id, ai, requests) in [
+        ("prepared", AiUse::Nothing, 0),
+        ("prepared", AiUse::Remembered, 0),
+        ("prepared", next.ai_use(Arc::new(|_| false)), 0),
+        ("guest", ready.clone(), 0),
+        ("prepared", ready.clone(), 1),
+        ("prepared", ready, 1),
+        ("prepared", AiUse::Ask, 1),
+        ("skipped", skipped_to.ai_use(Arc::new(|_| false)), 2),
     ] {
+        let track = named(id);
         let (_stop, cancel) = watch::channel(false);
         let limit = Duration::from_secs(30);
         let helped = ask_for_playback(
@@ -308,7 +315,7 @@ async fn preparing_the_next_song_asks_nothing_and_playing_it_does() {
             Arc::new(AtomicBool::new(true)),
         );
         assert!(matches!(allowing(ai, helped).await, Help::Nothing));
-        assert_eq!(asked.load(Ordering::SeqCst), requests, "{ai:?}");
+        assert_eq!(asked.load(Ordering::SeqCst), requests, "{id}");
     }
 }
 
@@ -578,6 +585,7 @@ fn asker(store: &Arc<Store>, ai: Arc<FakeAi>, track: Track) -> Arc<Asker> {
         neighbours: Vec::new(),
         fitness: fitness(&track),
         normal_finished: Arc::new(AtomicBool::new(true)),
+        still_next: None,
         _asking: Asking::begin(&track.id).unwrap(),
         track,
     })
@@ -707,6 +715,22 @@ async fn a_title_that_gives_orders_changes_nothing() {
 }
 
 #[tokio::test]
+async fn scheduled_original_names_cost_one_request_from_the_shared_daily_limit() {
+    let (_directory, store) = store();
+    let ai = FakeAi::new(&[r#"{"match":0,"title":"파란 종이배","artist":"한서빈"}"#]);
+    let mut next = Arc::into_inner(asker(&store, ai.clone(), named("next-names"))).unwrap();
+    next.still_next = Some(Arc::new(|_| true));
+    assert!(next.ask(&[], true).await.unwrap().names.is_some());
+    assert!(next.ask(&[right()], false).await.unwrap().choice.is_none());
+    assert_eq!(ai.calls.load(Ordering::SeqCst), 1);
+    assert!(store
+        .ai_match_found_nothing(&next.track.id, &service_identity(&next.connection))
+        .unwrap());
+    assert!(!store.spend_ai_request("song-matching", 1).unwrap());
+    assert!(store.spend_ai_request("song-matching", 2).unwrap());
+}
+
+#[tokio::test]
 async fn the_daily_maximum_stops_requests() {
     let (_directory, store) = store();
     while store
@@ -728,7 +752,7 @@ async fn a_skip_stops_the_request_and_a_late_answer_is_kept_for_next_time() {
         let asker = asker(&store, ai.clone(), track.clone());
         let request = Request {
             task: tokio::spawn(async move { asker.ask(&[right()], true).await }),
-            until: Clock::now() + Duration::from_secs(5),
+            abort_before: Some(Clock::now() + Duration::from_secs(5)),
         };
         tokio::time::sleep(Duration::from_secs(dropped_at)).await;
         assert!(
