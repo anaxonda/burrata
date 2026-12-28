@@ -14108,7 +14108,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
                       : "Save recordings or import local files to build your library."}
                 </span>
                 {#if listFiltered && (view !== "collections" || collectionId)}<button type="button" class="link-button" onclick={clearListFilter}>Clear filter</button>{/if}
-                {#if view === "library" && appliedFilter.trim() && !jellyfinStatus?.endpoint}
+                {#if hostTools && view === "library" && appliedFilter.trim() && !jellyfinStatus?.endpoint}
                   <p class="jellyfin-empty-hint" data-testid="jellyfin-not-connected">Jellyfin isn't connected on this device · <button type="button" class="link-button" onclick={() => phone ? void phoneSettings("connections") : void navigate("settings").then(() => openSettingsCategory("connections"))}>Connect</button></p>
                 {/if}
               </EmptyState>{/if}
