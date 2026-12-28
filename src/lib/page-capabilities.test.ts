@@ -29,6 +29,10 @@ describe("pageCapabilities", () => {
     expect(lists.editsPlaylist("a")).toBe(true);
     expect(lists.editsPlaylist("b")).toBe(false);
   });
+  it("offers Radio only while the host allows online search", () => {
+    expect(pageCapabilities(true, guest({ searchOnline: true })).views).toEqual(["radio"]);
+    expect(pageCapabilities(true, guest({ searchOnline: false, libraryAccess: { savedLibrary: true } })).views).not.toContain("radio");
+  });
   it("gives beats to a guest only with the host's switch, and never to a party guest", () => {
     expect(pageCapabilities(false, null).beats).toBe(true);
     expect(pageCapabilities(true, null).beats).toBe(false);

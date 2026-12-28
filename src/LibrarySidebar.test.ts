@@ -46,6 +46,23 @@ function deferred<T>() {
 }
 const recoveredImage = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+/3S8AAAAASUVORK5CYII=";
 
+describe("LibrarySidebar for a guest", () => {
+  it("has a Radio entry only when it is offered, and never the host's stations", async () => {
+    const onNavigate = vi.fn();
+    const radioStations = [{ id: "main", name: "Host station", streamUrl: "https://radio.example/a", sourceUrl: "" }];
+    let target = render({ restrictedLibrary: true, showRadio: true, radioStations, onNavigate });
+    await settle();
+    target.querySelector<HTMLButtonElement>('.library-primary [aria-label="Radio"]')!.click();
+    expect(onNavigate).toHaveBeenCalledWith("radio");
+    expect(target.textContent).not.toContain("Host station");
+    expect(target.textContent).not.toContain("Add station");
+    destroy?.(); document.body.innerHTML = "";
+    target = render({ restrictedLibrary: true });
+    await settle();
+    expect(target.querySelector('.library-primary [aria-label="Radio"]')).toBeNull();
+  });
+});
+
 describe("LibrarySidebar provider presets", () => {
   it("collapses open groups and folders while leaving each group independently expandable", async () => {
     const target = render({

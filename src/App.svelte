@@ -238,6 +238,7 @@ import { ObservedWaveformCache, prepareObservedWaveformBinding, type PreparedObs
   import {playlistTitle} from "./lib/playlist-title";
   import { runPeriodicPlaylistSyncFallback } from "./lib/playlist-sync-fallback";
   import type { RadioStation, RadioTrackMetadata } from "./RadioView.svelte";
+  import type { StationSearchState } from "./StationSearch.svelte";
   import PlaybackQuality from "./PlaybackQuality.svelte";
   import { topModal } from "./lib/modal-stack";
   import PlayerOverflowMenu, { type OverflowItem } from "./PlayerOverflowMenu.svelte";
@@ -270,9 +271,10 @@ import { ObservedWaveformCache, prepareObservedWaveformBinding, type PreparedObs
   $effect(() => {
     if (!guestGrant) return;
     untrack(() => {
-      const views = page.views ?? [];
+      const views = page.views ? pageViews.map(section => section.id) : [];
       if (view === "library" && !libraryBrowser.entity && views.length && !views.includes(libraryBrowser.tab as SectionId)) switchLibraryTab(views[0] as LibraryBrowserState["tab"]);
       else if (!page.library && libraryBrowser.entity) switchLibraryTab("tracks");
+      if (view === "radio" && !page.views?.includes("radio")) void navigate("library", false);
       tracks = [];
       localPageTotal = 0;
       forgetLibraryFirstPage(typeof localStorage === "undefined" ? undefined : localStorage);
@@ -376,7 +378,9 @@ import { ObservedWaveformCache, prepareObservedWaveformBinding, type PreparedObs
   let playlistOrganization = $state<PlaylistOrganization>({ folders: [], playlists: [] });
   let sidebarLayout=$state<{sections:PlaylistSection[];assignments:Record<string,string>;names?:Record<string,string>;showAccountPlaylists?:{spotify?:boolean;youtube?:boolean}}>({sections:[],assignments:{}});
   let radioStations=$state<RadioStation[]>([]);
-  let selectedRadioStationId=$state("main");
+  let selectedRadioStationId=$state(capabilities().guest ? "" : "main");
+  /** A guest's directory search, kept for Back. */
+  let stationSearch=$state.raw<StationSearchState>({query:"",country:"",tag:"",found:null});
   let showAddRadio=$state(false);
   let remoteOwner=$state("");let remotePlaylistUrl=$state("");
   /** The name a search row showed for the playlist it opens. */
@@ -2943,7 +2947,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
   type RecognitionTimingAnchor = { shazamMatchOffsetSeconds:number; capturedAudioStartPositionSeconds:number; capturedAudioDurationSeconds:number; sourceGeneration:number; seekSerial:number; trackId:string; entryId:string };
   type PlayingTrackIdentification = { trackId:string; title?:string|null; artist?:string|null; note?:string; timingAnchor?:RecognitionTimingAnchor|null };
   /** The server listens to its own player: a song that plays in this browser cannot be identified there. Radio has its own path. */
-  const canIdentifyPlaying = $derived.by(() => !capabilities().browserAudio || Boolean(playingRadioStation));
+  const canIdentifyPlaying = $derived.by(() => !capabilities().browserAudio || (Boolean(playingRadioStation) && !capabilities().guest));
   async function identifyPlayingTrack(): Promise<PlayingTrackIdentification|null> {
     if (playingRadioStation) { await identifyPlayingRadio(); return null; }
     if (!playingTrack || radioRecognizing) return null;
@@ -10387,7 +10391,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
     const station = playingRadioStation;
     // Resolved whenever a station plays: full screen uses it as the cover and the
     // mini player falls back to it when the listed favicon fails.
-    if (!station) return;
+    if (!station || capabilities().guest) return;
     if (untrack(() => radioLargeArtwork?.stationId === station.id)) return;
     const stationId = station.id;
     radioLargeArtwork = { stationId, url: null };
@@ -10422,7 +10426,26 @@ import { radioMarking } from "./lib/radio-marking.svelte";
       provenance: { stationId: station.id, radioStreamUrl: station.streamUrl, sourceKind: "radio" },
     };
   }
+  // A guest's page returned with a station playing: its page and name still work.
+  $effect(() => {
+    if (!capabilities().guest || !liveRadioPlayback || !playingTrack || playingRadioStation) return;
+    const track = playingTrack, streamUrl = (track.provenance as { radioStreamUrl?: string } | null)?.radioStreamUrl ?? "";
+    const station: RadioStation = { id: playingRadioStationId, name: track.title, streamUrl, sourceUrl: track.sourceUrl, homepageUrl: track.sourceUrl || null, faviconUrl: track.artworkUrl };
+    untrack(() => { radioStations = [...radioStations, station]; });
+  });
+  /** The guest's Radio page: the directory search. */
+  async function openRadioDirectory() {
+    if (view !== "radio") { selectedRadioStationId = ""; await navigate("radio"); return; }
+    if (!selectedRadioStationId) return;
+    rememberRoute();
+    selectedRadioStationId = "";
+  }
   function openRadioStation(station: RadioStation) {
+    if (!hostTools && view === "radio") {
+      // From the results to a station: Back returns to the results.
+      if (selectedRadioStationId !== station.id) { rememberRoute(); selectedRadioStationId = station.id; }
+      return;
+    }
     showAddRadio = false;
     selectedRadioStationId = station.id;
     void navigate("radio");
@@ -11134,7 +11157,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
     void refreshPlaylistOrganization().then(() => refreshFavorites()).catch(() => {});
     deferred(() => {
       if (supports("get_radio_history_setting")) void call<boolean>("get_radio_history_setting").then(value=>includeRadioHistory=value).catch(()=>{});
-      void call<RadioStation[]>("get_radio_stations").then(stations=>{radioStations=stations??[];}).catch(()=>{});
+      if (!capabilities().guest) void call<RadioStation[]>("get_radio_stations").then(stations=>{radioStations=stations??[];}).catch(()=>{});
       if (desktop()) {
         void refreshSearchSources();
         void call<LibraryFilesCheckReport | null>("check_library_files")
@@ -12113,6 +12136,14 @@ import { radioMarking } from "./lib/radio-marking.svelte";
     onInfoChapter: (parent: Track, candidate: Candidate, chapter: Chapter) => { const virtual = virtualChapterTrack(parent, candidate, chapter); if (virtual) searchMoreInfo(virtual, candidate, chapter.title); },
   });
   const radioViewProps = $derived({
+    directory: hostTools ? undefined : {
+      search: stationSearch, onOpen: openRadioStation,
+      onSearch: (search: StationSearchState) => {
+        const found = search.found ?? [];
+        stationSearch = search;
+        radioStations = [...found, ...radioStations.filter(station => !found.some(item => item.id === station.id))];
+      },
+    },
     onAddSelectedToPlaylist: addTracksToPlaylist, onTrackAlbum: (track: Track) => void openTrackAlbum(track),
     currentStationMetadata: (playingTrack?.provenance as { radioMetadata?: RadioTrackMetadata } | undefined)?.radioMetadata ?? null,
     onIdentifyPlayingStation: () => identifyPlayingRadio(), identifyingPlayingStation: radioRecognizing,
@@ -12307,7 +12338,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
   const phonePage = $derived.by((): PhoneTab | null => {
     if (showQueue) return { id: "queue", label: "Queue" };
     if (phoneRoot) return { id: phoneRoot, label: sections[phoneRoot] };
-    if (view === "radio" && selectedRadioStationId) return { id: "station:" + selectedRadioStationId, label: activeWorkspaceLabel };
+    if (view === "radio" && hostTools && selectedRadioStationId) return { id: "station:" + selectedRadioStationId, label: activeWorkspaceLabel };
     if (view === "library" && libraryBrowser.entity?.id) return { id: (libraryBrowser.entity.kind === "album" ? "album:" : "artist:library:") + libraryBrowser.entity.id, label: libraryBrowser.entity.name };
     if (view === "artist" && activeArtistRef && !spotifyAlbumId && !spotifyArtistId) return { id: `artist:${activeArtistRef.provider}:${activeArtistRef.id}`, label: activeArtistName || "Artist" };
     if (view === "favorites" || view === "collections" || (view === "charts" && activeBrowserImport)) return { id: "playlist:" + (view === "favorites" ? "favorites" : view === "charts" ? activeBrowserImport!.collectionId : collectionId), label: pageHeading };
@@ -12363,6 +12394,11 @@ import { radioMarking } from "./lib/radio-marking.svelte";
     if (remember) {
       phoneSection = id;
       savePreference(sectionKey, id);
+    }
+    if (id === "radio" && !hostTools) {
+      if (leaveHome) { const opening = openRadioDirectory(); if (phone) phoneHome = false; await opening; return; }
+      // Restored behind the Library list, which only a library page can stand behind.
+      id = "tracks";
     }
     if (id === "folders" || id === "history") {
       if (id === "folders") directoryBrowserVisited = true;
@@ -13068,10 +13104,10 @@ import { radioMarking } from "./lib/radio-marking.svelte";
 <div class:light={settings.theme === "light" || settings.theme === "system" && systemLight} class:has-player-panel={showPlayingInfo || showQueue} class:phone class:phone-small={phone && (isSmallPhone() || phoneNowPlaying && isShortPhone())} class:tabs-away={tabsAway} class:phone-np={phoneNowPlaying} class:np-idle={npControlsHidden} class:np-immersed={immersedNowPlaying && !playerRevealed && !showQueue && !showPlayingInfo} style:--np-idle-shift={npIdleLayout ? `${npIdleLayout.shift}px` : null} class:np-open={showFullNowPlaying} class:np-gridbar={npGridMode} class:np-across={npGridMode && npGridPlacement === "across"} class:np-side={npGridMode && !npNoLyrics && sideBySideActive(npSideLyrics, phone, screenWidth)} class:np-gbar={npGridMode && npGridPlacement === "bar"} class:np-gvtop={npGridMode && npGridPlacement === "full" && npGridVertical === "top"} class:np-gflow={npGridMode && (npGridPlacement === "bar" || (npGridPlacement === "full" && npGridVertical === "bottom"))} class:np-reveal={npRevealed} class:phone-art-full={phone && immersedNowPlaying} class:phone-landscape={phone && isPhoneLandscape()} class:seek-top={phone && landscapeSeek === "top"} class:seek-full={phone && landscapeSeekFull} class:np-expanded={phoneNowPlaying && Boolean(phonePanel)} class:np-bar-away={npBarAway} class:phone-more={phone && phoneMoreOpen} class:server-offline={serverUnreachable} class="app-shell" inert={startupPending} aria-busy={startupPending} style={`--player-height: ${playerHeight}px; --library-sidebar-width:${sidebarLayoutWidth}px; --info-panel-width:clamp(280px, calc(${screenWidth - MAIN_PANE_KEEP_WIDTH}px - var(--library-sidebar-width)), ${infoPanelWidth}px)`}>
   {#if serverUnreachable}<div class="server-offline-notice" role="status"><span>{location.host}</span><span>&nbsp;not reachable — retrying…</span></div>{/if}
   {#if !showFullNowPlaying}<a class="skip-navigation" href="#main-content" onclick={() => { mainElement?.setAttribute("data-skipped", ""); }}>Skip to main content</a>{/if}
-  <LibrarySidebar bind:drawerRequested={phoneMoreOpen} sheetMode={phoneSheetMode} restrictedLibrary={!hostTools} hideSearch={Boolean(webDevice.active?.guest) && !webDevice.allowed.search} onSettingsCategory={(category) => void phoneSettings(category)} inert={showFullNowPlaying} call={!hostTools || (startupPending && !startupError) ? undefined : call} signedInSources={signedInSidebarSources} showAccountPlaylists={sidebarAccountPlaylists} onRemotePlaylist={(source,url) => void openRemotePlaylist(source,url)} compact={sidebarCompact} drawerMode={sidebarNarrow} onToggleCollapsed={toggleSidebarCollapsed} favoritesPlaylistId={playlistPreferences.favoritesPlaylistId} playlistNames={sidebarLayout.names??{}} onRadioContext={(station,event)=>radioActions={station,anchor:{x:event.clientX,y:event.clientY}}} {radioStations} activeRadioStationId={selectedRadioStationId} {playingRadioStationId} radioPaused={paused} onRadioStation={selectRadioStation} onAddRadio={()=>{showAddRadio=true;}} width={sidebarWidth} onWidthChange={(width)=>saveLayoutWidth("sidebar",width)} {view} collections={namedCollections} organization={playlistOrganization} browserImports={sidebarImports} {localPlaylistIds} activeSource="all" activeCollectionId={view === "collections" || view === "charts" ? collectionId : ""}
+  <LibrarySidebar bind:drawerRequested={phoneMoreOpen} sheetMode={phoneSheetMode} restrictedLibrary={!hostTools} hideSearch={Boolean(webDevice.active?.guest) && !webDevice.allowed.search} showRadio={!hostTools && page.views!.includes("radio")} onSettingsCategory={(category) => void phoneSettings(category)} inert={showFullNowPlaying} call={!hostTools || (startupPending && !startupError) ? undefined : call} signedInSources={signedInSidebarSources} showAccountPlaylists={sidebarAccountPlaylists} onRemotePlaylist={(source,url) => void openRemotePlaylist(source,url)} compact={sidebarCompact} drawerMode={sidebarNarrow} onToggleCollapsed={toggleSidebarCollapsed} favoritesPlaylistId={playlistPreferences.favoritesPlaylistId} playlistNames={sidebarLayout.names??{}} onRadioContext={(station,event)=>radioActions={station,anchor:{x:event.clientX,y:event.clientY}}} {radioStations} activeRadioStationId={selectedRadioStationId} {playingRadioStationId} radioPaused={paused} onRadioStation={selectRadioStation} onAddRadio={()=>{showAddRadio=true;}} width={sidebarWidth} onWidthChange={(width)=>saveLayoutWidth("sidebar",width)} {view} collections={namedCollections} organization={playlistOrganization} browserImports={sidebarImports} {localPlaylistIds} activeSource="all" activeCollectionId={view === "collections" || view === "charts" ? collectionId : ""}
     onDirectoryBrowser={() => { directoryBrowserVisited = true; if (view !== "directory-browser") void navigate("directory-browser"); }}
     selectedFolder={view === "directory-browser" ? directoryLocation : null} rootsRevision={directoryRootsRevision} onSelectFolder={browseFolder} onRootsChanged={() => directoryRootsRevision++}
-    onNavigate={(next) => { if (next === "library") { if (view === "library" && (libraryBrowser.tab !== "tracks" || libraryBrowser.entity)) navigateLibraryBrowser(initialLibraryBrowserState()); if (view !== "library" || librarySource !== "all") void chooseLibrarySource("all"); } else if (view !== next || (next === "search" && searchRelease)) void navigate(next as View); }}
+    onNavigate={(next) => { if (next === "radio") void openRadioDirectory(); else if (next === "library") { if (view === "library" && (libraryBrowser.tab !== "tracks" || libraryBrowser.entity)) navigateLibraryBrowser(initialLibraryBrowserState()); if (view !== "library" || librarySource !== "all") void chooseLibrarySource("all"); } else if (view !== next || (next === "search" && searchRelease)) void navigate(next as View); }}
     onPlaylist={(id) => { if (id === DOWNLOADS_PLAYLIST_ID && (webDownloads || phone)) { openPlayerPanel("downloads"); void refreshJobs(); } else void phoneOpen("library", () => openPlaylist(id)); }} onPlaylistContext={(id, event) => { const collection = namedCollections.find(item => item.id === id)??(["favorites","history"].includes(id)?{id,name:sidebarLayout.names?.[id]??(id==="favorites"?"Liked Songs":"History"),trackCount:0}:null); if (collection) playlistActions = { collection, anchor: { x: event.clientX, y: event.clientY } }; }} onSource={(source) => source === "spotify" || source === "youtube" ? void searchProviderPlaylists(source) : void browseProviderCharts(source)}
     sections={sidebarLayout.sections} assignments={sidebarLayout.assignments} onCreateSection={createSection} onRenameSection={renameSection} onDeleteSection={deleteSection} onMovePlaylist={movePlaylistToSection} onCreatePlaylist={(sectionId)=>void createNewPlaylist(sectionId)}
     onImport={() => void createNewPlaylist()} onSettings={() => phone ? void phoneSettings() : void phoneOpen("settings", () => navigate("settings"))} settingsBadge={ytSupportBadge} onDownloads={() => { openPlayerPanel("downloads"); void refreshJobs(); }}

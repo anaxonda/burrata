@@ -57,6 +57,8 @@ export function pageCapabilities(guest: boolean, me: MyPermissions | null | unde
     views: [
       ...(library ? ["tracks", "artists", "albums"] as const : []),
       ...(hostPlaylists || browserPlaylists ? ["playlists"] as const : []),
+      // Stations of the public directory.
+      ...(switches?.searchOnline ? ["radio"] as const : []),
     ],
     trackSorts: GUEST_TRACK_SORTS,
     entitySorts: GUEST_ENTITY_SORTS,
