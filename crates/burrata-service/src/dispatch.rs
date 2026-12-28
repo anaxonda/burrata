@@ -50,7 +50,7 @@ impl Principal {
 }
 
 tokio::task_local! {
-    static CALLER: Principal;
+    pub(crate) static CALLER: Principal;
 }
 
 /// Whether this call may spend the owner's money on an outside service: not a guest's, and not

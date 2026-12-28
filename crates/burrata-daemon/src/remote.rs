@@ -251,10 +251,6 @@ impl RemotePolicy {
         {
             return Ok(Verdict::Allow);
         }
-        // Whoever hears what the AI chose may also refuse it: this one changes nothing but that choice.
-        if spec.name == "reject_ai_match" && crate::stream::owner_diagnostics(device) {
-            return Ok(Verdict::Allow);
-        }
         // The app's own embedded session is the person holding this device: like the desktop app, its ordinary deletions need
         // no remote two-step. Catastrophic tools classify separately and stay refused; paired, LAN and token clients are unchanged.
         if device.is_embedded() && classify(spec) == Class::Deletion {

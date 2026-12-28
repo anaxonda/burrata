@@ -114,6 +114,20 @@ impl Web {
         cookie_pair(&cookie.unwrap())
     }
 
+    // Owner invitations always mint at the server's owner tier.
+    fn reader_cookie(&self) -> String {
+        let (info, token) = self
+            .daemon
+            .devices
+            .create("reader", burrata_daemon::tokens::Tier::Read)
+            .unwrap();
+        self.daemon
+            .devices
+            .set_device_type(&info.id, burrata_daemon::device_access::DeviceType::Browser)
+            .unwrap();
+        format!("burrata_session={token}")
+    }
+
     async fn call(&self, cookie: &str, name: &str, arguments: Value) -> (StatusCode, Value) {
         let response = self
             .browser_post("/v1/call", Some(cookie))
@@ -1951,7 +1965,7 @@ async fn only_an_owners_device_has_an_artist_text_written() {
             ..ConnectionUpdate::default()
         })
         .unwrap();
-    let reader = w.pair("owner", json!({"tier": "read"})).await;
+    let reader = w.reader_cookie();
     let guest = w.pair("guest", json!({})).await;
     let devices = &w.daemon.devices;
     let id = devices
@@ -1996,7 +2010,7 @@ async fn an_owners_browser_may_refuse_the_ais_choice_without_remote_manage() {
         .remember_ai_match("spotify:1", upload, &json!({"id": upload}))
         .unwrap();
     let refuse = json!({"trackId": "spotify:1", "candidateId": upload});
-    let reader = w.pair("owner", json!({"tier": "read"})).await;
+    let reader = w.reader_cookie();
     let guest = w.pair("guest", json!({})).await;
     for cookie in [&reader, &guest] {
         let (_, body) = w.call(cookie, "reject_ai_match", refuse.clone()).await;
@@ -2007,6 +2021,18 @@ async fn an_owners_browser_may_refuse_the_ais_choice_without_remote_manage() {
         upload
     );
     let owner = w.pair("owner", json!({})).await;
+    // A browser token presented as a bearer has no browser-session exception.
+    let denied: Value = w
+        .req(Method::POST, "/v1/call")
+        .bearer_auth(owner.strip_prefix("burrata_session=").unwrap())
+        .json(&json!({"name":"reject_ai_match","arguments":refuse}))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(error_code(&denied), "TOKEN_SCOPE_DENIED", "{denied}");
     let (_, body) = w.call(&owner, "reject_ai_match", refuse).await;
     assert_eq!(body["isError"], false, "{body}");
     let record = store.ai_match_record("spotify:1").unwrap();

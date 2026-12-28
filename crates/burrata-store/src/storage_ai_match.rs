@@ -14,6 +14,7 @@ const STILL_QUEUED: &str =
     "EXISTS(SELECT 1 FROM settings WHERE settings.key='nativePlaybackQueue.v1'
     AND instr(settings.value,json_quote(provider_cache.key))>0)";
 const NOTHING: &str = "playback.ai-match-nothing.v1";
+const NEXT_REQUESTS: &str = "library.ai-next-requests.v1";
 const REQUESTS: &str = "library.ai-requests.v1";
 const PERMANENT: &str = "9999-12-31T23:59:59Z";
 const MAX_REJECTED: usize = 20;
@@ -198,11 +199,65 @@ impl Store {
 
     /// Count one automatic request of `task` against today's maximum; false when it is used up.
     pub fn spend_ai_request(&self, task: &str, maximum: u32) -> Result<bool> {
+        let conn = self.lock_connection()?;
+        Self::debit_ai_request(&conn, task, maximum)
+    }
+
+    /// Recheck the saved opt-in and reserve the request in one transaction. A scheduled
+    /// request covers later playback too, even if the upload fails verification.
+    /// None means no question is needed, Some(false) means the daily limit was reached.
+    pub fn spend_ai_match_request(
+        &self,
+        track_id: &str,
+        service: &str,
+        scheduled: bool,
+        maximum: u32,
+    ) -> Result<Option<bool>> {
+        use sha2::{Digest, Sha256};
+        let key = format!("{:x}:{}", Sha256::digest(service.as_bytes()), track_id);
+        let mut conn = self.lock_connection()?;
+        let tx = conn.transaction().map_err(err)?;
+        let raw: Option<String> = tx
+            .query_row(
+                "SELECT value FROM settings WHERE key='application'",
+                [],
+                |row| row.get(0),
+            )
+            .optional()
+            .map_err(err)?;
+        let Some(raw) = raw else { return Ok(None) };
+        let ai =
+            burrata_core::models::Settings::from_persisted_value(super::decode(raw)?)?.ai_matching;
+        if !ai.enabled || ai.validate().is_err() {
+            return Ok(None);
+        }
+        let asked: bool = tx
+            .query_row(
+                "SELECT EXISTS(SELECT 1 FROM provider_cache WHERE namespace=?1 AND key=?2)",
+                params![NEXT_REQUESTS, key],
+                |row| row.get(0),
+            )
+            .map_err(err)?;
+        if asked {
+            return Ok(None);
+        }
+        let spent = Self::debit_ai_request(&tx, "song-matching", maximum)?;
+        if scheduled && spent {
+            tx.execute(
+                "INSERT INTO provider_cache(namespace,key,payload,expires_at) VALUES(?1,?2,'1',?3)",
+                params![NEXT_REQUESTS, key, PERMANENT],
+            )
+            .map_err(err)?;
+        }
+        tx.commit().map_err(err)?;
+        Ok(Some(spent))
+    }
+
+    fn debit_ai_request(conn: &rusqlite::Connection, task: &str, maximum: u32) -> Result<bool> {
         let now = chrono::Utc::now();
         let day = format!("{task} {}", now.format("%Y-%m-%d"));
         let expires = (now + chrono::Duration::days(2)).to_rfc3339();
         // One statement, so two songs at once cannot both take the last request.
-        let conn = self.lock_connection()?;
         conn.execute(
             "DELETE FROM provider_cache WHERE namespace=?1 AND expires_at<?2",
             params![REQUESTS, now.to_rfc3339()],
@@ -346,6 +401,34 @@ mod tests {
             .unwrap()
             .is_none());
         assert!(store.verified_source_record("spotify:1").unwrap().is_none());
+    }
+
+    #[test]
+    fn scheduled_requests_are_service_specific_and_need_readable_settings() {
+        let (_directory, store) = store();
+        let spend = |service: &str, scheduled| {
+            store.spend_ai_match_request("spotify:1", service, scheduled, 2)
+        };
+        assert_eq!(spend("a", true).unwrap(), None);
+        let mut settings = store.settings().unwrap();
+        settings.ai_matching.enabled = true;
+        store.save_settings(&settings).unwrap();
+        assert_eq!(spend("a", true).unwrap(), Some(true));
+        store.prune_provider_cache(1).unwrap();
+        assert_eq!(spend("a", false).unwrap(), None);
+        store
+            .lock_connection()
+            .unwrap()
+            .execute(
+                "UPDATE settings SET value='broken' WHERE key='application'",
+                [],
+            )
+            .unwrap();
+        assert!(spend("b", true).is_err());
+        store.save_settings(&settings).unwrap();
+        assert_eq!(spend("b", true).unwrap(), Some(true));
+        assert_eq!(spend("a", true).unwrap(), None);
+        assert_eq!(spend("c", true).unwrap(), Some(false));
     }
 
     #[test]

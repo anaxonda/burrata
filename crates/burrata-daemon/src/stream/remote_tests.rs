@@ -3402,7 +3402,9 @@ async fn a_page_prepares_without_the_ai_and_hears_only_the_source_it_was_told() 
     let sign = |preload: bool| {
         let request = client
             .post(format!("{base}/v1/stream/sign"))
-            .bearer_auth(&owner)
+            .header("cookie", format!("burrata_session={owner}"))
+            .header("origin", &base[..])
+            .header("x-burrata-request", "1")
             .json(&serde_json::json!({"trackId":id,"probe":true,"preload":preload}));
         async move {
             let answer = request.send().await.unwrap();

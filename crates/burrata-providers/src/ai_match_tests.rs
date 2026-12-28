@@ -38,6 +38,9 @@ fn right() -> Candidate {
 fn store() -> (tempfile::TempDir, Arc<Store>) {
     let directory = tempfile::tempdir().unwrap();
     let store = crate::test_support::open_store(&directory.path().join("ai.sqlite")).unwrap();
+    let mut settings = Settings::default();
+    settings.ai_matching.enabled = true;
+    store.save_settings(&settings).unwrap();
     (directory, Arc::new(store))
 }
 
@@ -248,13 +251,15 @@ async fn only_the_owners_playback_with_the_setting_on_may_ask() {
     );
 }
 
-/// A stand-in for the AI service that says nothing fits: its address, and how often it was asked.
-async fn service() -> (String, Arc<AtomicUsize>) {
+/// A stand-in for the AI service with a scripted answer: its address, and how often it was asked.
+async fn service(answer: Value) -> (String, Arc<AtomicUsize>) {
     let asked = Arc::new(AtomicUsize::new(0));
     let count = asked.clone();
+    let body = json!({"choices":[{"message":{"content":answer.to_string()}}]});
     let app = axum::Router::new().fallback(move || {
         count.fetch_add(1, Ordering::SeqCst);
-        async { r#"{"choices":[{"message":{"content":"{\"match\":0}"}}]}"# }
+        let body = body.clone();
+        async move { axum::Json(body) }
     });
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let address = format!("http://{}/v1", listener.local_addr().unwrap());
@@ -262,11 +267,8 @@ async fn service() -> (String, Arc<AtomicUsize>) {
     (address, asked)
 }
 
-#[tokio::test]
-async fn native_next_asks_once_only_while_authorized_and_skipping_still_asks() {
+fn playback_manager(store: &Arc<Store>, address: String) -> AcquisitionManager {
     use crate::connections::{ConnectionManager, ConnectionSettings, ConnectionUpdate};
-    let (_directory, store) = store();
-    let (address, asked) = service().await;
     let credentials = crate::connections::MemoryCredentialStore::new();
     let connections = Arc::new(ConnectionManager::with_keyring(store.clone(), credentials));
     let mut saved = ConnectionSettings::default();
@@ -279,9 +281,15 @@ async fn native_next_asks_once_only_while_authorized_and_skipping_still_asks() {
             ..ConnectionUpdate::default()
         })
         .unwrap();
-    let manager = AcquisitionManager::new_for_playback_test(store.clone(), connections);
-    let mut settings = Settings::default();
-    settings.ai_matching.enabled = true;
+    AcquisitionManager::new_for_playback_test(store.clone(), connections)
+}
+
+#[tokio::test]
+async fn native_next_asks_once_only_while_authorized_and_skipping_still_asks() {
+    let (_directory, store) = store();
+    let (address, asked) = service(json!({"match":0})).await;
+    let manager = playback_manager(&store, address);
+    let settings = store.settings().unwrap();
     store.remember_guest_songs(["spotify:guest"]).unwrap();
     let trace = SourceTrace::new(None, None, None);
     let now = Clock::now();
@@ -317,6 +325,106 @@ async fn native_next_asks_once_only_while_authorized_and_skipping_still_asks() {
         assert!(matches!(allowing(ai, helped).await, Help::Nothing));
         assert_eq!(asked.load(Ordering::SeqCst), requests, "{id}");
     }
+}
+
+#[tokio::test]
+async fn disabling_matching_during_search_prevents_dispatch_and_debit() {
+    let (_directory, store) = store();
+    let (address, asked) = service(json!({"match":0})).await;
+    let manager = playback_manager(&store, address);
+    let settings = store.settings().unwrap();
+    let track = named("disabled-during-search");
+    let trace = SourceTrace::new(None, None, None);
+    let (_stop, cancel) = watch::channel(false);
+    let finished = Arc::new(AtomicBool::new(false));
+    let barrier = tokio::sync::Barrier::new(2);
+    let deadline = PlaybackDeadline::after(Duration::from_secs(30));
+    let lookup = beside(
+        async {
+            barrier.wait().await;
+            barrier.wait().await;
+            Err(SOURCE_NO_RESULTS.to_owned())
+        },
+        helps_with,
+        || {
+            ask_for_playback(
+                &store,
+                &manager,
+                &track,
+                &settings,
+                cancel,
+                &trace,
+                deadline,
+                deadline.instant(),
+                finished.clone(),
+            )
+        },
+        &finished,
+        std::future::pending(),
+        deadline.instant(),
+        deadline.instant(),
+    );
+    let disable = async {
+        barrier.wait().await;
+        let mut changed = settings.clone();
+        changed.ai_matching.enabled = false;
+        store.save_settings(&changed).unwrap();
+        barrier.wait().await;
+    };
+    let (result, ()) = tokio::join!(allowing(AiUse::Next(Arc::new(|_| true)), lookup), disable);
+    assert_eq!(result.err().as_deref(), Some(SOURCE_NO_RESULTS));
+    assert_eq!(asked.load(Ordering::SeqCst), 0);
+    assert!(store.spend_ai_request("song-matching", 1).unwrap());
+}
+
+#[tokio::test]
+async fn a_rejected_next_upload_is_never_paid_for_twice() {
+    let (directory, initial) = store();
+    let (address, asked) = service(json!({"match":1,"artist":"한서빈"})).await;
+    let mut settings = initial.settings().unwrap();
+    settings.yt_dlp_path = "/unused-recovery-fixture".into();
+    initial.save_settings(&settings).unwrap();
+    let track = named("wrong-length");
+    let next = AiUse::Next(Arc::new(|_| true));
+    let mut store = initial;
+    for restart in [false, true] {
+        if restart {
+            drop(store);
+            store = Arc::new(
+                crate::test_support::open_store(&directory.path().join("ai.sqlite")).unwrap(),
+            );
+        }
+        let deadline = PlaybackDeadline::after(Duration::from_secs(30));
+        let fixture = extraction(&track, deadline, 500.);
+        let manager = playback_manager(&store, address.clone())
+            .with_recovery_fixture_for_test(fixture.clone());
+        let trace = SourceTrace::new(None, None, None);
+        trace.remember_found_uploads(&[right()]);
+        for ai in [next.clone(), next.clone(), AiUse::Ask] {
+            let (_stop, cancel) = watch::channel(false);
+            let lookup = ask_for_playback(
+                &store,
+                &manager,
+                &track,
+                &settings,
+                cancel,
+                &trace,
+                deadline,
+                deadline.instant(),
+                Arc::new(AtomicBool::new(true)),
+            );
+            assert!(matches!(allowing(ai, lookup).await, Help::Nothing));
+            let record = store.ai_match_record(&track.id).unwrap();
+            assert!(record["match"].is_null(), "{record}");
+            assert_eq!(record["rejected"], json!([right().id]));
+            assert_eq!(asked.load(Ordering::SeqCst), 1);
+        }
+        if !restart {
+            assert!(fixture.extractions.load(Ordering::SeqCst) > 0);
+        }
+    }
+    assert!(!store.spend_ai_request("song-matching", 1).unwrap());
+    assert!(store.spend_ai_request("song-matching", 2).unwrap());
 }
 
 // --- answers --------------------------------------------------------------------------------
@@ -940,24 +1048,18 @@ fn an_ai_match_is_marked_and_never_verified() {
     assert!(!crate::verified_source::qualifies(&source));
 }
 
-/// The address of the AI's choice stops working and the upload is read again: it goes on playing,
-/// still as unconfirmed.
-#[tokio::test]
-async fn a_recovered_ai_match_stays_marked() {
-    let (_directory, store) = store();
-    let mut settings = store.settings().unwrap();
-    // The injected extractor is used, whatever is installed.
-    settings.yt_dlp_path = "/unused-recovery-fixture".into();
-    store.save_settings(&settings).unwrap();
-    let track = named("recovered");
-    let deadline = PlaybackDeadline::after(Duration::from_secs(20));
-    let fixture = Arc::new(acquisition::RecoveryAcquisitionFixture {
+fn extraction(
+    track: &Track,
+    deadline: PlaybackDeadline,
+    seconds: f64,
+) -> Arc<acquisition::RecoveryAcquisitionFixture> {
+    Arc::new(acquisition::RecoveryAcquisitionFixture {
         audio: acquisition::PreviewAudio {
             url: "https://fixture.invalid/again.webm".into(),
             mime_type: "audio/webm".into(),
             codec: None,
             bitrate_kbps: None,
-            duration_seconds: Some(229.),
+            duration_seconds: Some(seconds),
             source_metadata: Some(json!({"channel":"x"})),
             resolved_title: Some(right().title),
             resolved_provider_id: Some("aaaaaaaaaaa".into()),
@@ -977,7 +1079,21 @@ async fn a_recovered_ai_match_stays_marked() {
         validations: Default::default(),
         hold_extraction: false,
         extraction_started: Default::default(),
-    });
+    })
+}
+
+/// The address of the AI's choice stops working and the upload is read again: it goes on playing,
+/// still as unconfirmed.
+#[tokio::test]
+async fn a_recovered_ai_match_stays_marked() {
+    let (_directory, store) = store();
+    let mut settings = store.settings().unwrap();
+    // The injected extractor is used, whatever is installed.
+    settings.yt_dlp_path = "/unused-recovery-fixture".into();
+    store.save_settings(&settings).unwrap();
+    let track = named("recovered");
+    let deadline = PlaybackDeadline::after(Duration::from_secs(20));
+    let fixture = extraction(&track, deadline, 229.);
     let connections = Arc::new(crate::connections::ConnectionManager::with_keyring(
         store.clone(),
         crate::connections::MemoryCredentialStore::new(),

@@ -757,9 +757,18 @@ impl Asker {
                 return Ok(Judged::default());
             }
         }
-        if !run_store_on_blocking_worker(|| {
-            self.store.spend_ai_request("song-matching", DAILY_MAXIMUM)
-        })? {
+        let Some(spent) = run_store_on_blocking_worker(|| {
+            self.store.spend_ai_match_request(
+                &self.track.id,
+                &service,
+                self.still_next.is_some(),
+                DAILY_MAXIMUM,
+            )
+        })?
+        else {
+            return Ok(Judged::default());
+        };
+        if !spent {
             return Err("The daily maximum of AI matching requests is used up".into());
         }
         let nothing = |seconds: u64| {

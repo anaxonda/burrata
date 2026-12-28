@@ -242,6 +242,18 @@ impl Handler for DaemonService {
                 spec.name
             )));
         }
+        if spec.name == "reject_ai_match"
+            && crate::party::CALLER
+                .try_with(|device| {
+                    let local = burrata_service::device_sync::CALLER
+                        .try_with(|caller| caller.local)
+                        .unwrap_or(false);
+                    crate::remote_http::browser_rejection(local, device, &spec.name)
+                })
+                .unwrap_or(false)
+        {
+            return self.permissions()?.check(burrata_service::Scope::Control);
+        }
         self.permissions()?.check(spec.scope)
     }
 
