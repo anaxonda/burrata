@@ -2268,7 +2268,8 @@ impl Store {
         }
         let left = self.sync_unmaterialized()?;
         let mut shown = ShownChange::default();
-        for marker in waiting.iter().filter(|marker| !left.contains(marker)) {
+        let still: HashSet<&String> = left.iter().collect();
+        for marker in waiting.iter().filter(|marker| !still.contains(marker)) {
             if let Some((kind, key)) = marker.trim_start_matches("unmat:").split_once('|') {
                 shown.add(kind, key);
             }

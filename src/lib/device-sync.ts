@@ -107,7 +107,7 @@ export function unfinishedLine(peer: SyncPeerRow): string {
 /** Received changes this device could not apply. Records of a running sync wait too, but only for a moment. */
 export function unappliedLine(status: DeviceSyncStatus | null): string {
   const waiting = status?.unappliedChanges ?? 0;
-  if (!waiting || status!.peers.some((peer) => peer.incomplete || (peer.syncing?.received ?? 0) > 0)) return "";
+  if (!waiting || status!.peers.some((peer) => peer.syncing?.active && (peer.syncing.received ?? 0) > 0)) return "";
   return `${waiting.toLocaleString("en-US")} received change${waiting === 1 ? "" : "s"} not applied yet · tries again at every sync`;
 }
 

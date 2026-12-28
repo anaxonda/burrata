@@ -119,7 +119,7 @@ function noteUnfinished(rows: DeviceRow[], sync: DeviceSyncStatus | null): Devic
   for (const row of rows) if (row.peer) row.unfinished = unfinishedLine(row.peer) || undefined;
   const line = unappliedLine(sync), linked = rows.filter((row) => row.peer?.state === "active" || row.peer?.state === "offline");
   const shown = linked.find((row) => row.peer!.hub) ?? linked[0];
-  if (line && shown) shown.unfinished ??= line;
+  if (line && shown) shown.unfinished = [shown.unfinished, line].filter(Boolean).join(" · ");
   return rows;
 }
 

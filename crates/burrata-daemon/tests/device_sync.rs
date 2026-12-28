@@ -4411,6 +4411,13 @@ async fn sync_by_a_shared_name_never_resumes_a_stopped_link() {
 /// exchange leaves no trace on the link after `stop` has returned.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_running_exchange_does_not_touch_a_link_that_was_stopped() {
+    within(
+        300,
+        a_running_exchange_does_not_touch_a_link_that_was_stopped_(),
+    )
+    .await;
+}
+async fn a_running_exchange_does_not_touch_a_link_that_was_stopped_() {
     let (desktop, phone) = (node("Desktop", false).await, node("Phone", false).await);
     desktop.pair_to(&phone, Tier::Manage);
     join(&desktop, &phone, all()).await;
@@ -4664,6 +4671,9 @@ async fn measure_first_sync_of_a_large_playlist() {
 /// timer, and tells the open pages about it only a few times.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn an_exchange_over_the_page_limit_goes_on_by_itself() {
+    within(300, an_exchange_over_the_page_limit_goes_on_by_itself_()).await;
+}
+async fn an_exchange_over_the_page_limit_goes_on_by_itself_() {
     let (desktop, phone) = (node("Desktop", false).await, node("Phone", false).await);
     phone.pair_to(&desktop, Tier::Manage);
     let store = desktop.store();
@@ -4776,6 +4786,9 @@ async fn an_exchange_over_the_page_limit_goes_on_by_itself() {
 /// arrives, the link stays as the stop left it, and naming it finishes the rest.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_stop_ends_an_exchange_that_goes_on_by_itself() {
+    within(300, a_stop_ends_an_exchange_that_goes_on_by_itself_()).await;
+}
+async fn a_stop_ends_an_exchange_that_goes_on_by_itself_() {
     let (desktop, phone) = (node("Desktop", false).await, node("Phone", false).await);
     phone.pair_to(&desktop, Tier::Manage);
     join(&phone, &desktop, all()).await;
@@ -4822,4 +4835,268 @@ async fn a_stop_ends_an_exchange_that_goes_on_by_itself() {
     let report = phone.sync().sync_now(Some(&id)).await.unwrap();
     assert_eq!(report["peers"][0]["complete"], true, "{report}");
     assert_eq!(arrived(), 3_600);
+}
+
+/// A sync that waits for itself must fail a test, not hang it.
+async fn within<T>(seconds: u64, work: impl std::future::Future<Output = T>) -> T {
+    tokio::time::timeout(std::time::Duration::from_secs(seconds), work)
+        .await
+        .expect("this never ended")
+}
+
+/// Stands between a device and the one it dials. It can hold the replies of exchanges
+/// back, and claim after a real reply that there is more to come.
+struct Relay {
+    address: String,
+    hold: tokio::sync::watch::Sender<bool>,
+    holding: tokio::sync::watch::Receiver<usize>,
+    more: Arc<std::sync::atomic::AtomicUsize>,
+    asked: Arc<Mutex<Vec<String>>>,
+}
+
+async fn relay(server: &Node, token: &str) -> Relay {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    let client = Arc::new(remote_client(server, token));
+    let (hold, held) = tokio::sync::watch::channel(false);
+    let (holding_tx, holding) = tokio::sync::watch::channel(0);
+    let holding_tx = Arc::new(holding_tx);
+    let more = Arc::new(AtomicUsize::new(0));
+    let asked = Arc::new(Mutex::new(Vec::new()));
+    let (pages, seen) = (more.clone(), asked.clone());
+    let router = axum::Router::new().fallback(move |body: axum::body::Bytes| {
+        let (client, mut held) = (client.clone(), held.clone());
+        let (holding, pages, seen) = (holding_tx.clone(), pages.clone(), seen.clone());
+        async move {
+            let request: Value = serde_json::from_slice(&body).unwrap();
+            let op = request["arguments"]["op"].as_str().unwrap().to_owned();
+            seen.lock().unwrap().push(op.clone());
+            let reply = client
+                .fetch("POST", "/v1/call", Some(body.to_vec()))
+                .await
+                .unwrap();
+            let mut value: Value = serde_json::from_slice(&reply.body).unwrap();
+            if op == "exchange_v4" {
+                if *held.borrow() {
+                    holding.send_modify(|n| *n += 1);
+                    let _ = held.wait_for(|hold| !*hold).await;
+                }
+                let left = pages
+                    .fetch_update(Ordering::SeqCst, Ordering::SeqCst, |n| n.checked_sub(1))
+                    .unwrap_or(0);
+                if left > 0 {
+                    let result = &mut value["structuredContent"]["result"];
+                    result["more"] = json!(true);
+                    result["vv"]["page"] = json!(left.to_string());
+                }
+            }
+            (
+                axum::http::StatusCode::from_u16(reply.status).unwrap(),
+                axum::Json(value),
+            )
+        }
+    });
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = format!("http://{}", listener.local_addr().unwrap());
+    tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+    Relay {
+        address,
+        hold,
+        holding,
+        more,
+        asked,
+    }
+}
+
+fn dial_through(node: &Node, dir: &str, address: &str) {
+    StoredPeerDirectory::new(node.dir.path(), node.keyring.clone())
+        .set_address(dir, address)
+        .unwrap();
+}
+
+/// `count` lists of 400 songs each.
+fn fill(node: &Node, count: usize) -> Vec<String> {
+    (0..count)
+        .map(|p| {
+            let name = format!("{} {p}", node.name);
+            let pid = node.store().create_collection(&name).unwrap().id;
+            let tracks: Vec<Track> = (0..400)
+                .map(|i| node.track(&format!("{name}-{i}")))
+                .collect();
+            node.store()
+                .replace_playlist_entries(&pid, &tracks)
+                .unwrap();
+            pid
+        })
+        .collect()
+}
+
+/// Several pages each way with the normal page limit: everything arrives, the store is
+/// free again and another device gets its turn.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn several_pages_each_way_do_not_block_the_store() {
+    within(300, async {
+        let (phone, desktop, tablet) = (
+            node("Phone", false).await,
+            node("Desktop", false).await,
+            node("Tablet", false).await,
+        );
+        for other in [&desktop, &tablet] {
+            phone.pair_to(other, Tier::Manage);
+            join(&phone, other, all()).await;
+        }
+        let (mine, theirs) = (fill(&phone, 2), fill(&desktop, 3));
+        let report = within(240, phone.sync().sync_now(None)).await.unwrap();
+        for peer in report["peers"].as_array().unwrap() {
+            assert_eq!(peer["ok"], true, "{report}");
+            assert_eq!(peer["complete"], true, "{report}");
+        }
+        within(10, phone.sync().wait_for_store_idle()).await;
+        let has = |node: &Node, lists: &[String]| {
+            lists.iter().all(|pid| node.playlist_ids(pid).len() == 400)
+        };
+        assert!(has(&phone, &theirs) && has(&desktop, &mine) && has(&tablet, &mine));
+        assert_eq!(peer_field(&phone, "Desktop", "incomplete"), false);
+        // A second sync has nothing left to move.
+        within(60, phone.sync().sync_now(None)).await.unwrap();
+        assert_eq!(peer_field(&phone, "Desktop", "pendingLocal"), 0);
+    })
+    .await;
+}
+
+/// More pages than one exchange moves: it says so, and the background loop goes on.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn more_than_two_hundred_pages_go_on_in_the_next_exchange() {
+    within(300, async {
+        use std::sync::atomic::Ordering;
+        let (phone, desktop) = (node("Phone", false).await, node("Desktop", false).await);
+        let (dir, token) = phone.pair_to_with_token(&desktop, Tier::Manage);
+        join(&phone, &desktop, all()).await;
+        let relay = relay(&desktop, &token).await;
+        dial_through(&phone, &dir, &relay.address);
+        relay.more.store(210, Ordering::SeqCst);
+        let report = within(150, phone.sync().sync_now(None)).await.unwrap();
+        assert_eq!(report["peers"][0]["ok"], true, "{report}");
+        assert_eq!(report["peers"][0]["complete"], false, "{report}");
+        let started = std::time::Instant::now();
+        while relay.more.load(Ordering::SeqCst) > 0
+            || peer_field(&phone, "Desktop", "incomplete") == true
+        {
+            assert!(
+                started.elapsed() < std::time::Duration::from_secs(25),
+                "it waited for the timer"
+            );
+            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        }
+        within(10, phone.sync().wait_for_store_idle()).await;
+    })
+    .await;
+}
+
+/// Stopping again while a stopped link is being resumed: the reply that was on its way
+/// changes nothing, and nothing more is asked of the other device.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_stop_during_a_resume_is_final() {
+    within(300, async {
+        let (phone, desktop) = (node("Phone", false).await, node("Desktop", false).await);
+        let (dir, token) = phone.pair_to_with_token(&desktop, Tier::Manage);
+        join(&phone, &desktop, all()).await;
+        let relay = relay(&desktop, &token).await;
+        dial_through(&phone, &dir, &relay.address);
+        let id = phone.store().sync_peers().unwrap()[0].peer_id.clone();
+        let phone_id = phone.sync().device_id().unwrap();
+        let lists = fill(&desktop, 3);
+        // On an active link and on one that is being resumed, at the first and a later page.
+        for (resume, skip) in [(false, 0), (true, 0), (true, 1)] {
+            if resume {
+                phone.sync().stop(&id).await.unwrap();
+            }
+            let mut holding = relay.holding.clone();
+            let already = *holding.borrow_and_update();
+            relay.hold.send_replace(skip == 0);
+            let sync = phone.sync();
+            let named = id.clone();
+            let running = tokio::spawn(async move { sync.sync_now(Some(&named)).await.unwrap() });
+            if skip > 0 {
+                let asked = relay.asked.clone();
+                let before = asked.lock().unwrap().len();
+                while asked.lock().unwrap().len() <= before {
+                    tokio::task::yield_now().await;
+                }
+                relay.hold.send_replace(true);
+            }
+            within(60, holding.wait_for(|n| *n > already))
+                .await
+                .unwrap();
+            within(60, phone.sync().stop(&id)).await.unwrap();
+            let state = || {
+                let of = |node: &Node, peer: &str| {
+                    let store = node.store();
+                    let row = store.sync_peer(peer).unwrap().unwrap();
+                    let marker = store.sync_meta(&format!("incomplete:{peer}")).unwrap();
+                    (row, marker, store.sync_vv_for(peer).unwrap())
+                };
+                let arrived: usize = lists.iter().map(|l| phone.playlist_ids(l).len()).sum();
+                let asked = relay.asked.lock().unwrap().len();
+                (of(&phone, &id), of(&desktop, &phone_id), arrived, asked)
+            };
+            let before = state();
+            assert_eq!(before.0 .0.state, "stopped");
+            assert_eq!(before.1 .0.state, "stopped");
+            relay.hold.send_replace(false);
+            let report = within(60, running).await.unwrap();
+            assert_eq!(report["peers"][0]["ok"], false, "{report}");
+            tokio::time::sleep(std::time::Duration::from_secs(1)).await;
+            assert_eq!(state(), before, "resume {resume}, page {skip}");
+        }
+        // Naming it takes it up again, also when the other device never heard of the stop.
+        dial_through(&phone, &dir, &vacated_address());
+        phone.sync().stop(&id).await.unwrap();
+        dial_through(&phone, &dir, &relay.address);
+        for _ in 0..2 {
+            let report = within(120, phone.sync().sync_now(Some(&id))).await.unwrap();
+            assert_eq!(report["peers"][0]["complete"], true, "{report}");
+        }
+        assert_eq!(peer_state(&phone, "Desktop"), "active");
+        assert_eq!(peer_state(&desktop, "Phone"), "active");
+        assert!(lists.iter().all(|l| phone.playlist_ids(l).len() == 400));
+    })
+    .await;
+}
+
+/// The other side of the same: once it has confirmed an unlink, an exchange that was
+/// already with it leaves nothing behind.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_unlink_ends_an_exchange_on_the_other_device_too() {
+    within(300, async {
+        let (phone, desktop) = (node("Phone", false).await, node("Desktop", false).await);
+        phone.pair_to(&desktop, Tier::Manage);
+        join(&phone, &desktop, all()).await;
+        let id = phone.store().sync_peers().unwrap()[0].peer_id.clone();
+        let phone_id = phone.sync().device_id().unwrap();
+        for ms in [0, 2, 5, 10, 20, 40, 80] {
+            phone
+                .store()
+                .create_collection(&format!("After {ms}"))
+                .unwrap();
+            let (sync, named) = (phone.sync(), id.clone());
+            let running = tokio::spawn(async move { sync.sync_now(Some(&named)).await });
+            tokio::time::sleep(std::time::Duration::from_millis(ms)).await;
+            phone.sync().stop(&id).await.unwrap();
+            let state = || {
+                let store = desktop.store();
+                (
+                    store.sync_peer(&phone_id).unwrap(),
+                    store.sync_vv_for(&phone_id).unwrap(),
+                )
+            };
+            let before = state();
+            assert_eq!(before.0.as_ref().unwrap().state, "stopped", "{ms} ms");
+            running.await.unwrap().unwrap();
+            tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+            assert_eq!(state(), before, "{ms} ms");
+            phone.sync().sync_now(Some(&id)).await.unwrap();
+            assert_eq!(peer_state(&desktop, "Phone"), "active", "{ms} ms");
+        }
+    })
+    .await;
 }
