@@ -55,13 +55,22 @@ impl Store {
         let mut conn = self.lock_connection()?;
         let tx = conn.transaction().map_err(err)?;
         for listing in listing_ids {
-            tx.execute(
-                "UPDATE playlist_guest_entries SET guest=0 WHERE collection_id=?1 AND listing_id=?2",
-                params![collection_id, listing],
-            )
-            .map_err(err)?;
+            Self::clear_guest_entry_in(&tx, collection_id, listing)?;
         }
         tx.commit().map_err(err)
+    }
+
+    pub(super) fn clear_guest_entry_in(
+        tx: &Connection,
+        collection_id: &str,
+        listing: &str,
+    ) -> Result<()> {
+        tx.execute(
+            "UPDATE playlist_guest_entries SET guest=0 WHERE collection_id=?1 AND listing_id=?2",
+            params![collection_id, listing],
+        )
+        .map_err(err)?;
+        Ok(())
     }
 
     /// A copy of a playlist keeps who added what. Call before filling the copy.
@@ -93,6 +102,50 @@ mod tests {
 
     fn granted(store: &Store, id: &str) -> bool {
         store.track_in_shared_playlists(id, None).unwrap()
+    }
+
+    #[test]
+    fn failed_host_origin_update_rolls_back_membership_and_guest_flags() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open_for_test(&dir.path().join("library.sqlite")).unwrap();
+        let playlist = store.create_collection("Mix").unwrap().id;
+        let tracks = ["fixture:first", "fixture:second"].map(track);
+        let ids = tracks.each_ref().map(|track| track.id.clone());
+        store.mark_guest_playlist_entries(&playlist, &ids).unwrap();
+        store
+            .lock_connection()
+            .unwrap()
+            .execute_batch(
+                "CREATE TEMP TRIGGER refuse_origin BEFORE UPDATE ON playlist_guest_entries
+             WHEN NEW.listing_id='fixture:second' BEGIN SELECT RAISE(ABORT,'origin failed'); END;",
+            )
+            .unwrap();
+        for unique in [false, true] {
+            let result = if unique {
+                store.add_imports_to_collection(&playlist, &tracks)
+            } else {
+                store.append_import_entries(&playlist, &tracks)
+            };
+            assert!(result.unwrap_err().contains("origin failed"));
+            assert!(store
+                .list_playlist_occurrences(&playlist)
+                .unwrap()
+                .is_empty());
+            assert_eq!(
+                store.guest_playlist_entry_ids(&playlist).unwrap(),
+                HashSet::from(ids.clone())
+            );
+            let count: i64 = store
+                .lock_connection()
+                .unwrap()
+                .query_row(
+                    "SELECT count(*) FROM collection_members WHERE collection_id=?1",
+                    [&playlist],
+                    |row| row.get(0),
+                )
+                .unwrap();
+            assert_eq!(count, 0);
+        }
     }
 
     #[test]

@@ -127,10 +127,6 @@ pub fn edit_collection_entries(
     } else {
         store.append_import_entries(&target, tracks)?;
     }
-    // Only once they are there: a refused list changes nothing.
-    if !guest {
-        record_entry_origin(store, &target, tracks)?;
-    }
     Ok(target)
 }
 

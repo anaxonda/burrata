@@ -7046,6 +7046,9 @@ impl Store {
                     ordered_changed = true;
                 }
             }
+            if fill_evidence {
+                Self::clear_guest_entry_in(&tx, collection_id, &track.id)?;
+            }
         }
         if ordered_changed {
             let rows = ordered_occurrence_rows(&tx, collection_id)?;
@@ -7143,6 +7146,9 @@ impl Store {
                 params![collection_id, position, track.id],
             )
             .map_err(err)?;
+            if fill_evidence {
+                Self::clear_guest_entry_in(&tx, collection_id, &track.id)?;
+            }
         }
         let occurrences = ordered_occurrence_rows(&tx, collection_id)?;
         sync_hierarchy_occurrences(&tx, collection_id, &occurrences)?;

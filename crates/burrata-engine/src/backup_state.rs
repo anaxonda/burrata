@@ -3431,6 +3431,21 @@ impl ImportedSong {
             || RecordingEvidence::of(&self.now).contradicts(&RecordingEvidence::of(&other.now))
     }
 
+    // Matching manual keys alone cannot establish that one correction replaced the other.
+    fn conflicting_corrections(&self, other: &Self) -> bool {
+        use crate::imports::RecordingEvidence;
+        let both =
+            |field: &str| self.manual.contains_key(field) && other.manual.contains_key(field);
+        if both("isrc") {
+            let left = RecordingEvidence::of(&self.now);
+            let right = RecordingEvidence::of(&other.now);
+            if left.code.is_some() && right.code.is_some() && left.code != right.code {
+                return true;
+            }
+        }
+        both("title") && (both("artist") || both("durationSeconds")) && self.differs(other)
+    }
+
     /// Whether this can be an earlier state of the other one, as in an older backup of the same
     /// library: its list told nothing that is unknown there, and it is one recording by that or
     /// the user has changed nothing in it that is not changed there.
@@ -3453,8 +3468,41 @@ impl ImportedSong {
 
     /// Whether this song of a backup is not the one with its ID here.
     fn is_other_than(&self, here: &Self) -> bool {
-        self.told_apart(here) || self.differs(here) && !self.is_earlier(here)
+        self.told_apart(here)
+            || self.conflicting_corrections(here)
+            || self.differs(here) && !self.is_earlier(here)
     }
+}
+
+// A copied backup can contain a previous correction to the very same playlist entry.
+// Require every occurrence to be accounted for before keeping the local correction.
+fn already_restored_entries(source: &Connection, target: &Connection, id: &str) -> Result<bool> {
+    if !table_columns(source, "playlist_ordered_entries")?.contains("occurrence_id") {
+        return Ok(false);
+    }
+    let mut entries = source
+        .prepare_cached(
+            "SELECT collection_id, occurrence_id FROM playlist_ordered_entries WHERE listing_id=?1",
+        )
+        .map_err(err)?;
+    let mut rows = entries.query([id]).map_err(err)?;
+    let mut found = false;
+    while let Some(row) = rows.next().map_err(err)? {
+        let collection: String = row.get(0).map_err(err)?;
+        let occurrence: Option<String> = row.get(1).map_err(err)?;
+        found = target
+            .query_row(
+                "SELECT EXISTS(SELECT 1 FROM playlist_ordered_entries
+             WHERE collection_id=?1 AND occurrence_id=?2 AND listing_id=?3)",
+                params![collection, occurrence, id],
+                |row| row.get(0),
+            )
+            .map_err(err)?;
+        if !found {
+            return Ok(false);
+        }
+    }
+    Ok(found)
 }
 
 fn other_imported_songs(source: &Connection, target: &Connection) -> Result<OtherSongs> {
@@ -3476,7 +3524,11 @@ fn other_imported_songs(source: &Connection, target: &Connection) -> Result<Othe
         ) else {
             continue;
         };
-        if !incoming.is_other_than(&existing) {
+        if !incoming.is_other_than(&existing)
+            || (!incoming.told_apart(&existing)
+                && incoming.is_earlier(&existing)
+                && already_restored_entries(source, target, id)?)
+        {
             continue;
         }
         let mut attempt = 0;
@@ -7899,11 +7951,65 @@ mod tests {
 
     #[test]
     fn a_song_corrected_to_another_one_is_not_joined_by_a_backup_merge() {
+        check_corrected_merge("USABC2400001,180", ",", |_, second| {
+            second.title = "Another Song".into();
+            second.isrc = Some("USABC2400002".into());
+        });
+        for row in [",", "USABC2400003,180"] {
+            check_corrected_merge(row, row, |first, second| {
+                first.title = "First Recording".into();
+                second.title = "Second Recording".into();
+                first.isrc = Some("USABC2400001".into());
+                second.isrc = Some("USABC2400002".into());
+            });
+        }
+        check_corrected_merge(",", ",", |first, second| {
+            first.title = "First Recording".into();
+            second.title = "Second Recording".into();
+            first.artist = "First Artist".into();
+            second.artist = "Second Artist".into();
+        });
+        check_corrected_merge(",", ",", |first, second| {
+            first.title = "First Recording".into();
+            second.title = "Second Recording".into();
+            first.duration_seconds = Some(180.0);
+            second.duration_seconds = Some(240.0);
+        });
+    }
+
+    fn check_corrected_merge(
+        first_row: &str,
+        second_row: &str,
+        edit: impl Fn(&mut crate::models::Track, &mut crate::models::Track),
+    ) {
+        let fields = |song: &crate::models::Track| {
+            (
+                song.title.clone(),
+                song.isrc.clone(),
+                song.artist.clone(),
+                song.duration_seconds,
+            )
+        };
         for corrected_here in [true, false] {
-            let (full, full_list, id) = imported_library("USABC2400001,180", "Full");
-            let (corrected, corrected_list, same_id) = imported_library(",", "Corrected");
+            let (full, full_list, id) = imported_library(first_row, "Full");
+            let (corrected, corrected_list, same_id) = imported_library(second_row, "Corrected");
             assert_eq!(id, same_id);
-            correct_by_hand(corrected.path(), &id, "Another Song", "USABC2400002");
+            let (first, second) = {
+                let open = |path: &Path| {
+                    crate::storage_open::open_store(&path.join("burrata.sqlite")).unwrap()
+                };
+                let a = open(full.path());
+                let b = open(corrected.path());
+                let mut first = a.get_track(&id).unwrap().unwrap();
+                let mut second = b.get_track(&id).unwrap().unwrap();
+                let before = fields(&first);
+                edit(&mut first, &mut second);
+                if fields(&first) != before {
+                    a.update_track(&first).unwrap();
+                }
+                b.update_track(&second).unwrap();
+                (fields(&first), fields(&second))
+            };
             let (source, target) = if corrected_here {
                 (&full, &corrected)
             } else {
@@ -7920,14 +8026,11 @@ mod tests {
                     let mut songs = merged.list_tracks("collection", Some(list)).unwrap();
                     assert_eq!(songs.len(), 1);
                     let song = songs.remove(0);
-                    (song.id, song.title, song.isrc.unwrap_or_default())
+                    (song.id.clone(), fields(&song))
                 };
                 let (full, corrected) = (song(&full_list), song(&corrected_list));
-                assert_eq!((full.1.as_str(), full.2.as_str()), ("Song", "USABC2400001"));
-                assert_eq!(
-                    (corrected.1.as_str(), corrected.2.as_str()),
-                    ("Another Song", "USABC2400002")
-                );
+                assert_eq!(full.1, first);
+                assert_eq!(corrected.1, second);
                 assert_ne!(full.0, corrected.0);
                 // Each play is one of its own song.
                 let history = target.path().join("playback-history.sqlite");
