@@ -1742,7 +1742,10 @@ async fn a_station_link_is_planned_from_the_directory_and_ends_with_search() {
         let (id, listener) = (id.to_owned(), listener.to_owned());
         async move {
             let track = Some(directory_station_track(&id));
-            let planned = plan_for(service, &id, false, track, true, true, &listener, false).await;
+            let planned = plan_for(
+                service, &id, false, track, true, true, &listener, false, false,
+            )
+            .await;
             planned.map_err(|refusal| refusal.response().status().as_u16())
         }
     };
@@ -3239,4 +3242,33 @@ async fn a_lookup_nobody_wants_any_more_stops() {
         .await;
     assert_eq!(stream.lookups.running(), 0);
     guest.daemon.shutdown().await;
+}
+
+/// A song found through its album only is there to listen to. A download asks again, by the
+/// ordinary rules, and does not get the plan playback left behind.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_download_never_uses_the_album_match_playback_kept() {
+    let guest = Guest::new().await;
+    let service = &guest.daemon.service;
+    let mut album = online("https://media.example/album", Container::WebmOpus);
+    let marked = serde_json::json!({"albumSongSource": {"kind": "playlist", "id": "list"}});
+    album.candidate = Some(Arc::new(burrata_core::models::Candidate {
+        source_metadata: Some(marked),
+        ..Default::default()
+    }));
+    let track = &guest.track;
+    let plan = |download: bool| async move {
+        let track = Some(track.clone());
+        let planned = plan_for(
+            service, SONG, false, track, true, true, "me", false, download,
+        );
+        let (_, plan) = planned.await.ok().unwrap();
+        plan.address().unwrap().to_owned()
+    };
+    guest.knows(&album);
+    guest.finds(&online("https://media.example/own", Container::WebmOpus));
+    assert_eq!(plan(false).await, "https://media.example/album");
+    assert_eq!(plan(true).await, "https://media.example/own");
+    // What the download found is good for playback too.
+    assert_eq!(plan(false).await, "https://media.example/own");
 }

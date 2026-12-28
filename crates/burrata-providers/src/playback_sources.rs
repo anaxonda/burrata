@@ -1977,7 +1977,7 @@ pub async fn resolve_for_preload_until(
     let deadline = PlaybackDeadline::at(preparation.deadline());
     within_shared_deadline(
         deadline,
-        Box::pin(
+        Box::pin(crate::album_fallback::for_playback(
             resolve_with_trace_context_excluding_until_attempt_limit_with_handoff(
                 store,
                 acquisition,
@@ -1994,7 +1994,7 @@ pub async fn resolve_for_preload_until(
                 false,
                 None,
             ),
-        ),
+        )),
     )
     .await
 }
@@ -2042,25 +2042,27 @@ pub async fn resolve_excluding_with_failure_collectors(
     native_startup: Option<NativeStartupResolution>,
 ) -> Result<ResolvedSource, String> {
     let user_chose = selected.is_some();
-    let resolved = resolve_with_trace_context_excluding_until_attempt_limit_collecting(
-        store,
-        acquisition,
-        track,
-        selected,
-        cancel,
-        native_operation_id,
-        native_seek_operation_id,
-        webview_generation,
-        failed,
-        deadline,
-        2,
-        None,
-        false,
-        Some(provider_attempts),
-        Some(failed_sources),
-        Some(startup_evidence),
-        native_startup,
-    )
+    let resolved = crate::album_fallback::for_playback(Box::pin(
+        resolve_with_trace_context_excluding_until_attempt_limit_collecting(
+            store,
+            acquisition,
+            track,
+            selected,
+            cancel,
+            native_operation_id,
+            native_seek_operation_id,
+            webview_generation,
+            failed,
+            deadline,
+            2,
+            None,
+            false,
+            Some(provider_attempts),
+            Some(failed_sources),
+            Some(startup_evidence),
+            native_startup,
+        ),
+    ))
     .await?;
     if !user_chose {
         refuse_lower_quality(&resolved, burrata_core::audio_quality::current_target())?;
@@ -2237,7 +2239,7 @@ async fn resolve_with_trace_context_excluding_until_attempt_limit_collecting(
     let result = tokio::select! {
         biased;
         _ = wait_for_cancellation(cancel.clone()) => Err("Cancelled".into()),
-        result = Box::pin(resolve_inner(store, acquisition, track, selected, cancel.clone(), &trace, failed, deadline, attempt_limit, bypass_local)) => result,
+        result = Box::pin(resolve_with_album(store, acquisition, track, selected, cancel.clone(), &trace, failed, deadline, attempt_limit, bypass_local)) => result,
     };
     if let Some(evidence) = trace
         .startup_evidence
@@ -3188,6 +3190,144 @@ fn saved_source_eligible(track: &Track, selected: &Option<Candidate>, bypass_loc
         )
 }
 
+/// The owner's own copy of a streamed song, when they prefer it.
+async fn library_copy_of(
+    store: &Store,
+    acquisition: &AcquisitionManager,
+    track: &Track,
+    cancel: watch::Receiver<bool>,
+    trace: &SourceTrace,
+    failed: &[FailedPlaybackCandidate],
+    deadline: PlaybackDeadline,
+    bypass_local: bool,
+) -> Option<ResolvedSource> {
+    let settings = store_settings_blocking(store).ok()?;
+    if !crate::library_copy::eligible(track, &settings, failed, bypass_local)
+        || user_chosen_candidate(store, track).is_some()
+    {
+        return None;
+    }
+    crate::library_copy::resolve_preferred_copy(
+        store,
+        acquisition,
+        track,
+        &settings,
+        cancel,
+        trace,
+        deadline,
+    )
+    .await
+}
+
+/// The ordinary rules, and for a song they refuse a playlist or video of its whole album.
+async fn resolve_with_album(
+    store: &Store,
+    acquisition: &AcquisitionManager,
+    track: &Track,
+    selected: Option<Candidate>,
+    cancel: watch::Receiver<bool>,
+    trace: &SourceTrace,
+    failed: &[FailedPlaybackCandidate],
+    deadline: PlaybackDeadline,
+    attempt_limit: usize,
+    bypass_local: bool,
+) -> Result<ResolvedSource, String> {
+    use crate::album_fallback;
+    let eligible =
+        album_fallback::is_for_playback() && saved_source_eligible(track, &selected, bypass_local);
+    let from_album = |candidate: Candidate| {
+        let cancel = cancel.clone();
+        async move {
+            trace.event("album_fallback", &track.provider, json!({"selected":true}));
+            let mut result = Box::pin(resolve_inner_core(
+                store,
+                acquisition,
+                track,
+                Some(candidate.clone()),
+                cancel,
+                trace,
+                failed,
+                deadline,
+                attempt_limit,
+                bypass_local,
+            ))
+            .await;
+            if let Ok(source) = result.as_mut() {
+                album_fallback::mark(source.candidate.as_mut(), &candidate);
+            }
+            result
+        }
+    };
+    let untried = |candidate: &Candidate| {
+        !failed
+            .iter()
+            .any(|known| known.provider == candidate.provider && known.id == candidate.id)
+    };
+    let mut tried = false;
+    if eligible
+        && user_chosen_candidate(store, track).is_none()
+        && crate::verified_source::replay_candidate(store, track).is_none()
+    {
+        if let Some(candidate) = album_fallback::remembered(store, track).filter(&untried) {
+            tried = true;
+            let own = library_copy_of(
+                store,
+                acquisition,
+                track,
+                cancel.clone(),
+                trace,
+                failed,
+                deadline,
+                bypass_local,
+            );
+            if let Some(source) = own.await {
+                return Ok(source);
+            }
+            match from_album(candidate).await {
+                Ok(source) => return Ok(source),
+                Err(error) if *cancel.borrow() || error == "Cancelled" => return Err(error),
+                Err(_) => {}
+            }
+        }
+    }
+    let result = Box::pin(resolve_inner(
+        store,
+        acquisition,
+        track,
+        selected,
+        cancel.clone(),
+        trace,
+        failed,
+        deadline,
+        attempt_limit,
+        bypass_local,
+    ))
+    .await;
+    // Songs prepared because they are on a page or in a station are not worth a look.
+    let speculative = trace.native_operation_id.as_deref().is_some_and(|id| {
+        id.starts_with("preparation:search-result") || id.starts_with("preparation:radio-source")
+    });
+    if !eligible
+        || tried
+        || speculative
+        || *cancel.borrow()
+        || !matches!(&result, Err(error) if album_fallback::refused(error))
+    {
+        return result;
+    }
+    let Some((shared, lookup)) = acquisition.album_lookup() else {
+        return result;
+    };
+    match album_fallback::find(&shared, lookup, track, deadline.remaining())
+        .await
+        .filter(&untried)
+    {
+        // The refusal is the better explanation when the album's source fails too.
+        Some(candidate) => from_album(candidate).await.or(result),
+        None => result,
+    }
+}
+
 pub async fn resolve_inner(
     store: &Store,
     acquisition: &AcquisitionManager,
@@ -3201,24 +3341,19 @@ pub async fn resolve_inner(
     bypass_local: bool,
 ) -> Result<ResolvedSource, String> {
     if selected.is_none() {
-        if let Ok(settings) = store_settings_blocking(store) {
-            if crate::library_copy::eligible(track, &settings, failed, bypass_local)
-                && user_chosen_candidate(store, track).is_none()
-            {
-                if let Some(source) = crate::library_copy::resolve_preferred_copy(
-                    store,
-                    acquisition,
-                    track,
-                    &settings,
-                    cancel.clone(),
-                    trace,
-                    deadline,
-                )
-                .await
-                {
-                    return Ok(source);
-                }
-            }
+        if let Some(source) = library_copy_of(
+            store,
+            acquisition,
+            track,
+            cancel.clone(),
+            trace,
+            failed,
+            deadline,
+            bypass_local,
+        )
+        .await
+        {
+            return Ok(source);
         }
     }
     let eligible = saved_source_eligible(track, &selected, bypass_local);
@@ -14471,6 +14606,7 @@ async fn recover_inner(
         .await;
     }
     let pinned = !strict_recording_verification
+        || crate::album_fallback::is_source_of(store, track, candidate)
         || source_resolution_is_pinned(track, false, &settings, true);
     // Recovery has a new request-scoped trace. Re-read contributor roles for
     // automatic Spotify requests alongside extraction; prior matching evidence
@@ -29599,3 +29735,7 @@ impl From<SourceTrace> for crate::trace_sink::TraceHandle {
 #[cfg(test)]
 #[path = "lower_quality_tests.rs"]
 mod lower_quality_tests;
+
+#[cfg(test)]
+#[path = "album_fallback_playback_tests.rs"]
+mod album_fallback_playback_tests;

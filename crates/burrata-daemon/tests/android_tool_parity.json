@@ -412,6 +412,10 @@
       "reason": "",
       "status": "supported"
     },
+    "find_album_sources": {
+      "reason": "",
+      "status": "supported"
+    },
     "find_download_candidates": {
       "reason": "",
       "status": "supported"
@@ -1697,6 +1701,10 @@
       "status": "supported"
     },
     "session_save": {
+      "reason": "",
+      "status": "supported"
+    },
+    "set_album_source": {
       "reason": "",
       "status": "supported"
     },

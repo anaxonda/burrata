@@ -134,10 +134,14 @@ pub fn request_for(track: &Track) -> Option<AlbumRequest> {
 }
 
 fn album_key(request: &AlbumRequest) -> String {
+    names_key(&request.album, &request.artist)
+}
+
+pub(crate) fn names_key(album: &str, artist: &str) -> String {
     format!(
         "album:{}|{}",
-        crate::matching::normalize(&request.album),
-        crate::source_fallback::normalize_artist_credit(&request.artist)
+        crate::matching::normalize(album),
+        crate::source_fallback::normalize_artist_credit(artist)
     )
 }
 

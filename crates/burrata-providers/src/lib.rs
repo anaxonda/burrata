@@ -38,6 +38,7 @@ pub mod youtube_public_catalog;
 pub mod youtube_upload_date;
 pub mod youtube_web_search;
 
+pub mod album_fallback;
 pub mod artist_alias_discovery;
 pub mod artist_alias_lookup;
 pub mod artist_credit_aliases;

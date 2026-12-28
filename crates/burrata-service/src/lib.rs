@@ -78,5 +78,6 @@ pub use hosts::{
 };
 pub use registry::{Registry, RegistryError};
 pub use spec::{CommandSpec, Scope, Surfaces, DEFAULT_TIMEOUT_MS, UI_CONTROL_PREFIX};
+pub mod album_fallback;
 pub mod album_navigation;
 pub mod catalog_artist_navigation;

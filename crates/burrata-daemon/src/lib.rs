@@ -968,6 +968,14 @@ pub async fn start(config: DaemonConfig) -> Result<RunningDaemon, String> {
         enable_manage_permission(&ctx.store)?;
     }
     let service = DaemonService::new(ctx, bus.clone(), &data_dir);
+    {
+        let host = Arc::downgrade(&service);
+        service.ctx.acquisition.set_album_lookup(Arc::new(
+            burrata_service::album_fallback::Lookup::new(move || {
+                host.upgrade().map(|service| service.ctx.clone())
+            }),
+        ));
+    }
     slice_host.bind(&service);
     let tokens = discovery::load_or_create_tokens(&data_dir);
     let devices = Arc::new(tokens::TokenStore::open(&data_dir)?);

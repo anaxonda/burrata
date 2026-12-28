@@ -1,0 +1,721 @@
+//! The last resort for a song the ordinary rules refused or did not find: an ordinary YouTube
+//! playlist of its album, or one video of the whole album.
+//!
+//! The album is looked up once, beside nothing and before nothing, and kept like the mapping of
+//! `youtube_music_album_crosswalk`: song to video. What plays from here is not verified. It is
+//! marked, never downloaded, and never evidence for anything else.
+use crate::{
+    models::{Candidate, Track},
+    playback_util::PlaybackDeadline,
+    search_names,
+    youtube_music_album_crosswalk::{self as crosswalk, CACHE},
+    Store,
+};
+use burrata_core::{
+    album_alignment::{
+        mentions, names_other_version, same_song, songs_in_playlist, AlbumSong, ListedVideo,
+        PlaylistText, MAX_VIDEOS,
+    },
+    album_in_video::{album_starts, length_fits, names_album, TimeMark},
+    models::PlaybackRange,
+    playback_failure::{classify, FailureCategory},
+};
+use futures_util::future::BoxFuture;
+use serde::{Deserialize, Serialize};
+use serde_json::{json, Value};
+use std::{
+    collections::HashSet,
+    sync::{Arc, Mutex, OnceLock},
+    time::Duration,
+};
+
+const DAY: u64 = 24 * 60 * 60;
+/// How long found sources are used, and how long a refused song skips the ordinary search.
+const FOUND_TTL: u64 = 30 * DAY;
+const NOTHING_TTL: u64 = 3 * DAY;
+/// The user's word stays.
+const DECIDED_TTL: u64 = 3650 * DAY;
+/// One look at an album. The song that led here has given up waiting long before.
+const BUDGET: Duration = Duration::from_secs(90);
+/// Left for getting the audio once the album has been found.
+const EXTRACTION_RESERVE: Duration = Duration::from_secs(8);
+const MAX_PLAYLISTS: usize = 3;
+const MAX_ALBUM_VIDEOS: usize = 3;
+/// A song asked for by another catalog may be this much longer or shorter than the album's.
+const SAME_SONG_SECONDS: f64 = 4.0;
+const METADATA: &str = "albumSongSource";
+/// Marks the range of a queued song that came from here, not from a chapter the user picked.
+const SECTION: &str = "album-section:";
+
+/// An album as the catalogs know it.
+pub struct AlbumFacts {
+    pub title: String,
+    pub artists: Vec<String>,
+    pub songs: Vec<Track>,
+}
+
+/// Knows the album of a song. Set by the host, which has the catalogs.
+pub trait AlbumLookup: Send + Sync {
+    fn album_of(&self, track: Track) -> BoxFuture<'static, Result<Option<AlbumFacts>, String>>;
+}
+
+/// Where one song of an album plays from.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SongSource {
+    /// Place on the album, from 0.
+    pub song: usize,
+    pub sure: bool,
+    pub video_id: String,
+    pub video_title: String,
+    pub video_owner: Option<String>,
+    pub video_seconds: Option<f64>,
+    /// Start and end inside a video of the whole album.
+    pub section: Option<(f64, f64)>,
+}
+
+/// A playlist, or a video of the whole album.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AlbumSource {
+    /// `playlist` or `video`.
+    pub kind: String,
+    pub id: String,
+    pub title: String,
+    pub owner: Option<String>,
+    pub songs: Vec<SongSource>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Album {
+    pub title: String,
+    pub artist: String,
+    /// ID, title and length of every song.
+    pub songs: Vec<(String, String, Option<f64>)>,
+    /// Best first.
+    pub sources: Vec<AlbumSource>,
+}
+
+#[derive(Default, Serialize, Deserialize)]
+struct Decided {
+    chosen: Option<String>,
+    refused: Vec<String>,
+}
+
+fn album_key(track: &Track) -> Option<String> {
+    let artist = track
+        .album_artist
+        .as_deref()
+        .filter(|name| !name.trim().is_empty())
+        .unwrap_or(&track.artist);
+    let album = track.album.as_deref()?;
+    (!album.trim().is_empty() && !artist.trim().is_empty())
+        .then(|| crosswalk::names_key(album, artist))
+}
+
+fn found_key(store: &Store, track: &Track) -> Option<String> {
+    let allowed = store.settings().ok()?.album_playlist_lengths;
+    Some(format!("fallback:{allowed:?}:{}", album_key(track)?))
+}
+
+fn read<T: serde::de::DeserializeOwned>(store: &Store, key: &str) -> Option<T> {
+    let value = store.get_provider_cache(CACHE, key).ok().flatten()?;
+    serde_json::from_value(value).ok()
+}
+
+fn decided(store: &Store, track: &Track) -> Decided {
+    album_key(track)
+        .and_then(|key| read(store, &format!("decided:{key}")))
+        .unwrap_or_default()
+}
+
+/// What is known about the album of a song; `None` when nobody has looked.
+pub fn known_album(store: &Store, track: &Track) -> Option<Album> {
+    read(store, &found_key(store, track)?)
+}
+
+/// Which song of the album this is, when there is no doubt.
+fn place(album: &Album, track: &Track) -> Option<usize> {
+    if let Some(place) = album.songs.iter().position(|song| song.0 == track.id) {
+        return Some(place);
+    }
+    let mut same = album.songs.iter().enumerate().filter(|(_, song)| {
+        same_song(&track.title, &song.1)
+            && !names_other_version(&track.title, &song.1, &album.title)
+            && !names_other_version(&song.1, &track.title, &album.title)
+            && match (track.duration_seconds, song.2) {
+                (Some(left), Some(right)) => (left - right).abs() <= SAME_SONG_SECONDS,
+                _ => false,
+            }
+    });
+    let (place, _) = same.next()?;
+    same.next().is_none().then_some(place)
+}
+
+/// The sources that have this song, for the user to choose from.
+pub fn sources_of(store: &Store, track: &Track, album: &Album) -> Value {
+    let decided = decided(store, track);
+    let place = place(album, track);
+    let used = chosen_source(store, track).map(|(source, _)| source.id);
+    let rows: Vec<Value> = album
+        .sources
+        .iter()
+        .filter(|source| !decided.refused.contains(&source.id))
+        .map(|source| {
+            let song = place.and_then(|place| source.songs.iter().find(|s| s.song == place));
+            json!({
+                "kind": source.kind, "id": source.id, "title": source.title, "owner": source.owner,
+                "sure": source.songs.iter().any(|song| song.sure),
+                "matched": source.songs.len(),
+                "songVideo": song.map(|song| &song.video_title),
+            })
+        })
+        .collect();
+    json!({
+        "title": album.title, "artist": album.artist, "songs": album.songs.len(),
+        "sources": rows, "used": used, "chosen": decided.chosen,
+    })
+}
+
+/// The user's choice for the album, or else the first certain source.
+fn chosen_source(store: &Store, track: &Track) -> Option<(AlbumSource, SongSource)> {
+    let album = known_album(store, track)?;
+    let place = place(&album, track)?;
+    let decided = decided(store, track);
+    let song = |source: &AlbumSource| source.songs.iter().find(|s| s.song == place).cloned();
+    let chosen = album
+        .sources
+        .iter()
+        .filter(|source| decided.chosen.as_ref() == Some(&source.id))
+        .find_map(|source| Some((source.clone(), song(source)?)));
+    chosen.or_else(|| {
+        album
+            .sources
+            .iter()
+            .filter(|source| !decided.refused.contains(&source.id))
+            .find_map(|source| Some((source.clone(), song(source).filter(|song| song.sure)?)))
+    })
+}
+
+/// Whether only the user can tell: there are sources with this song, but none is certain.
+fn unsure(store: &Store, track: &Track) -> bool {
+    let Some(album) = known_album(store, track) else {
+        return false;
+    };
+    let refused = decided(store, track).refused;
+    chosen_source(store, track).is_none()
+        && place(&album, track).is_some_and(|place| {
+            album
+                .sources
+                .iter()
+                .filter(|source| !refused.contains(&source.id))
+                .any(|source| source.songs.iter().any(|song| song.song == place))
+        })
+}
+
+/// `choose` a source for the songs of this album that have none, `refuse` it ("Not the right
+/// song"), or `clear` either.
+pub fn decide(store: &Store, track: &Track, id: &str, decision: &str) -> Result<(), String> {
+    let key = album_key(track).ok_or("This song has no album")?;
+    let mut decided = decided(store, track);
+    let known = known_album(store, track)
+        .is_some_and(|album| album.sources.iter().any(|source| source.id == id));
+    if !known && decision != "clear" {
+        return Err("This source is no longer offered. Look for the album again.".into());
+    }
+    decided.refused.retain(|refused| refused != id);
+    decided.chosen.take_if(|chosen| chosen == id);
+    match decision {
+        "choose" => decided.chosen = Some(id.to_owned()),
+        "refuse" => decided.refused.push(id.to_owned()),
+        "clear" => {}
+        _ => return Err("decision must be choose, refuse or clear".into()),
+    }
+    store.set_provider_cache(
+        CACHE,
+        &format!("decided:{key}"),
+        &json!(decided),
+        DECIDED_TTL,
+    )
+}
+
+fn candidate(source: &AlbumSource, song: &SongSource) -> Candidate {
+    Candidate {
+        id: format!("youtube:{}", song.video_id),
+        provider: "youtube".into(),
+        url: format!("https://www.youtube.com/watch?v={}", song.video_id),
+        title: song.video_title.clone(),
+        uploader: song.video_owner.clone(),
+        duration_seconds: song.video_seconds,
+        permission: "unknown".into(),
+        confidence: "review".into(),
+        source_metadata: Some(json!({ METADATA: {
+            "kind": source.kind, "id": source.id, "title": source.title, "owner": source.owner,
+            "videoId": song.video_id, "section": song.section,
+        }})),
+        ..Candidate::default()
+    }
+}
+
+// ---------------------------------------------------------------------------------------------
+// Playback
+
+tokio::task_local! {
+    static PLAYING: ();
+}
+
+/// Marks a lookup as made to listen to the song. Without it nothing here takes part, so a
+/// download, a measurement or an analysis only ever gets what the ordinary rules accept.
+pub async fn for_playback<F: std::future::Future>(lookup: F) -> F::Output {
+    PLAYING.scope((), lookup).await
+}
+
+pub(crate) fn is_for_playback() -> bool {
+    PLAYING.try_with(|_| ()).is_ok()
+}
+
+/// Whether a candidate came from here: not verified, and nothing to download.
+pub fn is_unverified(candidate: &Candidate) -> bool {
+    candidate
+        .source_metadata
+        .as_ref()
+        .is_some_and(|metadata| metadata[METADATA].is_object())
+}
+
+fn refused_key(track: &Track) -> String {
+    format!("refused:{}", track.id)
+}
+
+/// The source of a song that the ordinary rules refused not long ago, so that they need not run
+/// again first.
+pub(crate) fn remembered(store: &Store, track: &Track) -> Option<Candidate> {
+    read::<bool>(store, &refused_key(track))?;
+    chosen_source(store, track).map(|(source, song)| candidate(&source, &song))
+}
+
+/// The same, as text that changes with the source.
+pub fn playing_from(store: &Store, track: &Track) -> Option<String> {
+    remembered(store, track).and_then(|source| serde_json::to_string(&source.source_metadata).ok())
+}
+
+/// Only "nothing fits" leads here; a lost connection or a timeout says nothing about the song.
+pub(crate) fn refused(error: &str) -> bool {
+    matches!(
+        classify(error).category,
+        FailureCategory::NoMatch | FailureCategory::RecordingIdentityMismatch
+    )
+}
+
+/// The source to play a refused song from. The look goes on after the song has given up, so that
+/// the next try and the other songs of the album find the answer.
+pub(crate) async fn find(
+    store: &Arc<Store>,
+    lookup: Arc<dyn AlbumLookup>,
+    track: &Track,
+    remaining: Duration,
+) -> Option<Candidate> {
+    let _ = store.set_provider_cache(CACHE, &refused_key(track), &json!(true), FOUND_TTL);
+    if known_album(store, track).is_none() {
+        let (store, track) = (store.clone(), track.clone());
+        let look = burrata_core::rt::spawn(async move { look(&store, lookup, &track).await });
+        let patience = remaining.saturating_sub(EXTRACTION_RESERVE);
+        tokio::time::timeout(patience, look)
+            .await
+            .ok()?
+            .ok()?
+            .ok()?;
+    }
+    note_unsure(&track.id, unsure(store, track));
+    remembered(store, track)
+}
+
+fn unsure_songs() -> &'static Mutex<HashSet<String>> {
+    static SONGS: OnceLock<Mutex<HashSet<String>>> = OnceLock::new();
+    SONGS.get_or_init(Default::default)
+}
+
+fn note_unsure(track_id: &str, unsure: bool) {
+    let Ok(mut songs) = unsure_songs().lock() else {
+        return;
+    };
+    songs.remove(track_id);
+    if unsure {
+        if songs.len() >= 200 {
+            songs.clear();
+        }
+        songs.insert(track_id.to_owned());
+    }
+}
+
+/// Whether a song that just failed has sources for the user to judge.
+pub fn left_to_the_user(track_id: &str) -> bool {
+    unsure_songs()
+        .lock()
+        .is_ok_and(|songs| songs.contains(track_id))
+}
+
+/// Extraction replaces what is known about a candidate; keep where this one came from.
+pub(crate) fn mark(candidate: Option<&mut Candidate>, chosen: &Candidate) {
+    let (Some(candidate), Some(source)) = (candidate, chosen.source_metadata.as_ref()) else {
+        return;
+    };
+    let metadata = candidate.source_metadata.get_or_insert_with(|| json!({}));
+    if !metadata.is_object() {
+        *metadata = json!({});
+    }
+    metadata[METADATA] = source[METADATA].clone();
+}
+
+/// Whether this is what the song plays from here, so that a refreshed address needs no proof that
+/// it is the recording. The mark alone may come from outside.
+pub(crate) fn is_source_of(store: &Store, track: &Track, candidate: &Candidate) -> bool {
+    chosen_source(store, track)
+        .is_some_and(|(_, song)| candidate.id == format!("youtube:{}", song.video_id))
+}
+
+/// The song itself, without the part of a video it was last played from.
+pub fn take_section(track: &mut Track) -> Option<PlaybackRange> {
+    track
+        .playback_range
+        .take_if(|range| range.chapter_id.starts_with(SECTION))
+}
+
+/// The part of the video that is the song. A fresh address of the same video says nothing about
+/// parts: `last` is the one it had.
+pub fn section_range(
+    candidate: Option<&Candidate>,
+    last: Option<PlaybackRange>,
+) -> Option<PlaybackRange> {
+    let candidate = candidate?;
+    let Some(source) = candidate
+        .source_metadata
+        .as_ref()
+        .and_then(|metadata| metadata.get(METADATA))
+    else {
+        return last.filter(|last| last.parent_track_id == candidate.id);
+    };
+    let (start_time, end_time) = serde_json::from_value(source["section"].clone()).ok()?;
+    Some(PlaybackRange {
+        parent_track_id: candidate.id.clone(),
+        chapter_id: format!("{SECTION}{}", source["videoId"].as_str()?),
+        source_url: candidate.url.clone(),
+        start_time,
+        end_time,
+        parent_title: source["title"].as_str()?.to_owned(),
+        parent_duration_seconds: candidate.duration_seconds,
+    })
+}
+
+// ---------------------------------------------------------------------------------------------
+// The look for an album
+
+/// Look for the album of a song, once, and keep the answer. An incomplete look that found nothing
+/// is no answer.
+pub async fn look(
+    store: &Store,
+    lookup: Arc<dyn AlbumLookup>,
+    track: &Track,
+) -> Result<Album, String> {
+    // One at a time: the second song of an album finds the answer of the first.
+    static ONE: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+    let _one = ONE.lock().await;
+    if let Some(album) = known_album(store, track) {
+        return Ok(album);
+    }
+    let key = found_key(store, track).ok_or("This song has no album")?;
+    let look = async {
+        let Some(facts) = lookup.album_of(track.clone()).await? else {
+            return Ok((Album::default(), true));
+        };
+        let names = known_names(store, &facts, track);
+        let songs = songs_of(&facts.songs);
+        let mut album = Album {
+            title: facts.title.clone(),
+            artist: facts.artists.first().cloned().unwrap_or_default(),
+            songs: std::iter::zip(&facts.songs, &songs)
+                .map(|(track, song)| (track.id.clone(), song.title.clone(), song.seconds))
+                .collect(),
+            sources: Vec::new(),
+        };
+        if names.artists.is_empty() || place(&album, track).is_none() {
+            return Ok((album, true));
+        }
+        // The certain playlist comes first; the video is only needed for songs it does not have.
+        let playlists = playlists(store, &names, &songs).await;
+        let mut complete = playlists.is_ok();
+        album.sources = playlists.unwrap_or_default();
+        let certain = |song| {
+            let mut all = album.sources.iter().flat_map(|source| &source.songs);
+            all.any(|found: &SongSource| found.sure && found.song == song)
+        };
+        if !(0..songs.len()).all(certain) {
+            match video(store, &names, &songs).await {
+                Ok(found) => album.sources.extend(found),
+                Err(_) => complete = false,
+            }
+        }
+        Ok::<_, String>((album, complete))
+    };
+    let (album, complete) = tokio::time::timeout(BUDGET, look)
+        .await
+        .map_err(|_| "Looking for the album on YouTube took too long".to_owned())??;
+    if album.sources.is_empty() && !complete {
+        return Err("YouTube could not be searched for the album".into());
+    }
+    let keep = if album.sources.is_empty() || !complete {
+        NOTHING_TTL
+    } else {
+        FOUND_TTL
+    };
+    store.set_provider_cache(CACHE, &key, &json!(album), keep)?;
+    Ok(album)
+}
+
+/// Every known spelling of the artist and of the album title.
+struct Names {
+    artists: Vec<String>,
+    albums: Vec<String>,
+}
+
+fn refs(names: &[String]) -> Vec<&str> {
+    names.iter().map(String::as_str).collect()
+}
+
+fn known_names(store: &Store, facts: &AlbumFacts, track: &Track) -> Names {
+    let credited = track.album_artist.as_deref().unwrap_or(&track.artist);
+    let mut names = facts.artists.clone();
+    names.extend(
+        search_names::cached_track_artist_names(store, track, credited)
+            .into_iter()
+            .map(|name| name.name),
+    );
+    let mut artists: Vec<String> = Vec::new();
+    for name in names.iter().flat_map(|name| search_names::spellings(name)) {
+        // "Various Artists" names nobody.
+        if name.chars().filter(|c| c.is_alphanumeric()).count() >= 2
+            && !name.to_lowercase().starts_with("various")
+            && !artists.contains(&name)
+            && artists.len() < 24
+        {
+            artists.push(name);
+        }
+    }
+    Names {
+        artists,
+        albums: search_names::spellings(&facts.title),
+    }
+}
+
+fn songs_of(tracks: &[Track]) -> Vec<AlbumSong> {
+    tracks
+        .iter()
+        .map(|track| AlbumSong {
+            title: match track.version.as_deref().filter(|v| !v.trim().is_empty()) {
+                Some(version) if !track.title.contains(version) => {
+                    format!("{} ({version})", track.title)
+                }
+                _ => track.title.clone(),
+            },
+            seconds: track.duration_seconds.filter(|s| s.is_finite() && *s > 0.0),
+        })
+        .collect()
+}
+
+fn query(names: &Names) -> String {
+    format!("{} {}", names.artists[0], names.albums[0])
+        .chars()
+        .take(100)
+        .collect()
+}
+
+async fn playlists(
+    store: &Store,
+    names: &Names,
+    songs: &[AlbumSong],
+) -> Result<Vec<AlbumSource>, String> {
+    let found = crate::youtube_public_catalog::search(&query(names), "playlist").await?;
+    let settings = store.settings()?;
+    let mut sources: Vec<(f64, AlbumSource)> = Vec::new();
+    let named = found["items"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|item| {
+            let (id, title) = (item["id"].as_str()?, item["title"].as_str()?);
+            let caption = format!("{title} {}", item["subtitle"].as_str().unwrap_or_default());
+            let named = names.artists.iter().chain(&names.albums);
+            (named.into_iter().any(|name| mentions(&caption, name))
+                && !names_other_version(title, "", &names.albums[0]))
+            .then_some(id)
+        });
+    for id in named.take(MAX_PLAYLISTS) {
+        // A playlist that cannot be read is passed over.
+        let Ok((text, videos)) = read_playlist(id, &settings).await else {
+            continue;
+        };
+        let Some((bits, source)) = playlist_source(id, &text, &videos, names, songs, &settings)
+        else {
+            continue;
+        };
+        let whole = source.songs.iter().filter(|song| song.sure).count() == songs.len();
+        sources.push((bits, source));
+        if whole {
+            break;
+        }
+    }
+    sources.sort_by(|left, right| right.0.total_cmp(&left.0));
+    Ok(sources.into_iter().map(|(_, source)| source).collect())
+}
+
+/// The first [`MAX_VIDEOS`] entries of a playlist.
+async fn read_playlist(
+    id: &str,
+    settings: &crate::models::Settings,
+) -> Result<(PlaylistText, Vec<Track>), String> {
+    let mut text = PlaylistText::default();
+    let mut videos = Vec::new();
+    let mut cursor = None;
+    loop {
+        let page =
+            crate::youtube_channel::browse_public_youtube_playlist(id, cursor.as_deref(), settings)
+                .await?;
+        if cursor.is_none() {
+            text.title = page.title.unwrap_or_default();
+            text.owner = page.owner_name.unwrap_or_default();
+        }
+        videos.extend(page.tracks);
+        cursor = page.next_cursor;
+        if cursor.is_none() || videos.len() >= MAX_VIDEOS {
+            videos.truncate(MAX_VIDEOS);
+            return Ok((text, videos));
+        }
+    }
+}
+
+fn playlist_source(
+    id: &str,
+    text: &PlaylistText,
+    videos: &[Track],
+    names: &Names,
+    songs: &[AlbumSong],
+    settings: &crate::models::Settings,
+) -> Option<(f64, AlbumSource)> {
+    let listed: Vec<ListedVideo> = videos
+        .iter()
+        .map(|video| ListedVideo {
+            title: video.title.clone(),
+            channel: video.provenance["channelName"]
+                .as_str()
+                .unwrap_or(&video.artist)
+                .to_owned(),
+            seconds: video.duration_seconds,
+        })
+        .collect();
+    let found = songs_in_playlist(
+        songs,
+        &listed,
+        text,
+        &refs(&names.artists),
+        &refs(&names.albums),
+        settings.album_playlist_lengths,
+    );
+    let bits = found.iter().map(|pair| pair.bits).fold(0.0, f64::max);
+    let songs = found
+        .iter()
+        .map(|pair| SongSource {
+            song: pair.song,
+            sure: pair.sure,
+            video_id: videos[pair.video].provider_id.clone(),
+            video_title: listed[pair.video].title.clone(),
+            video_owner: Some(listed[pair.video].channel.clone()),
+            video_seconds: listed[pair.video].seconds,
+            section: None,
+        })
+        .filter(|song| crate::playback_sources::valid_youtube_video_id(&song.video_id))
+        .collect::<Vec<_>>();
+    (!songs.is_empty()).then(|| {
+        let source = AlbumSource {
+            kind: "playlist".into(),
+            id: id.to_owned(),
+            title: text.title.clone(),
+            owner: Some(text.owner.clone()).filter(|owner| !owner.is_empty()),
+            songs,
+        };
+        (bits, source)
+    })
+}
+
+/// A video of the whole album that states when its songs start.
+async fn video(
+    store: &Store,
+    names: &Names,
+    songs: &[AlbumSong],
+) -> Result<Option<AlbumSource>, String> {
+    let (_keep, cancel) = tokio::sync::watch::channel(false);
+    let found = crate::youtube_web_search::search_candidates(
+        &format!("{} full album", query(names)),
+        cancel,
+        PlaybackDeadline::after(Duration::from_secs(15)),
+    )
+    .await
+    .map_err(str::to_owned)?;
+    let (artists, albums) = (refs(&names.artists), refs(&names.albums));
+    let fitting = found.into_iter().filter(|video| {
+        let channel = video.uploader.as_deref().unwrap_or_default();
+        video
+            .duration_seconds
+            .is_some_and(|seconds| length_fits(songs, f64::from(seconds)))
+            && names_album(&video.title, channel, &artists, &albums)
+    });
+    for video in fitting.take(MAX_ALBUM_VIDEOS) {
+        let url = format!("https://www.youtube.com/watch?v={}", video.video_id);
+        if let Ok(candidate) = crate::ui_gaps::inspect_source(store, &url).await {
+            if let Some(source) = video_source(&video.video_id, &candidate, songs) {
+                return Ok(Some(source));
+            }
+        }
+    }
+    Ok(None)
+}
+
+fn video_source(id: &str, video: &Candidate, songs: &[AlbumSong]) -> Option<AlbumSource> {
+    let marks: Vec<TimeMark> = video
+        .chapters
+        .iter()
+        .flatten()
+        .map(|chapter| TimeMark {
+            seconds: chapter.start_seconds,
+            title: chapter.title.clone(),
+        })
+        .collect();
+    let description = video
+        .source_metadata
+        .as_ref()
+        .and_then(|source| source["description"].as_str())
+        .unwrap_or_default();
+    let starts = album_starts(songs, video.duration_seconds?, &marks, description)?;
+    Some(AlbumSource {
+        kind: "video".into(),
+        id: id.to_owned(),
+        title: video.title.clone(),
+        owner: video.uploader.clone(),
+        songs: starts
+            .into_iter()
+            .enumerate()
+            .map(|(song, section)| SongSource {
+                song,
+                sure: true,
+                video_id: id.to_owned(),
+                video_title: video.title.clone(),
+                video_owner: video.uploader.clone(),
+                video_seconds: video.duration_seconds,
+                section: Some(section),
+            })
+            .collect(),
+    })
+}
+
+#[cfg(test)]
+#[path = "album_fallback_tests.rs"]
+pub(crate) mod tests;

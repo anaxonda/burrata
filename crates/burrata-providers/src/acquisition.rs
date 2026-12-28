@@ -9125,6 +9125,7 @@ pub struct Inner {
     /// keyed by concrete type. Per manager; never process-global.
     app_services: Mutex<HashMap<std::any::TypeId, Arc<dyn std::any::Any + Send + Sync>>>,
     remote_playlists: Mutex<Option<Arc<crate::remote_playlists::RemotePlaylistService>>>,
+    album_sources: std::sync::OnceLock<Arc<dyn crate::album_fallback::AlbumLookup>>,
     slskd_searches: Mutex<HashMap<String, SlskdSearchSession>>,
     slskd_completed: Mutex<HashMap<String, (Instant, SlskdSearchPoll)>>,
     active: Mutex<HashMap<String, JobStop>>,
@@ -9504,6 +9505,7 @@ impl AcquisitionManager {
                 connections,
                 app_services: Mutex::new(HashMap::new()),
                 remote_playlists: Mutex::new(None),
+                album_sources: Default::default(),
                 slskd_searches: Mutex::new(HashMap::new()),
                 slskd_completed: Mutex::new(HashMap::new()),
                 active: Mutex::new(HashMap::new()),
@@ -9765,6 +9767,20 @@ impl AcquisitionManager {
         if let Ok(mut slot) = self.inner.remote_playlists.lock() {
             *slot = Some(service);
         }
+    }
+    /// Who looks for the whole album of a song that has no source of its own.
+    pub fn set_album_lookup(&self, finder: Arc<dyn crate::album_fallback::AlbumLookup>) {
+        let _ = self.inner.album_sources.set(finder);
+    }
+    /// Never for a guest: such a look uses the host's catalogs and is remembered.
+    pub(crate) fn album_lookup(
+        &self,
+    ) -> Option<(Arc<Store>, Arc<dyn crate::album_fallback::AlbumLookup>)> {
+        if self.withhold_accounts || burrata_store::storage::is_guest_call() {
+            return None;
+        }
+        let finder = self.inner.album_sources.get()?.clone();
+        Some((self.inner.store.clone(), finder))
     }
     /// The same manager for a guest's work: the signed-in services are absent, as on a host
     /// where nobody signed in. Task-local guest marks do not follow spawned work; this does.
@@ -12008,6 +12024,9 @@ impl AcquisitionManager {
         mut request: DownloadRequest,
         settings: Settings,
     ) -> Result<DownloadJob, String> {
+        if crate::album_fallback::is_unverified(&request.candidate) {
+            return Err("This source was only matched by its album and is not downloaded".into());
+        }
         // Reserve the profile before validation or queue writes. The owned
         // lease moves to the worker and covers resolver, transfer, temp stage,
         // publication, tagging/artwork, Store commit, and journal ack.

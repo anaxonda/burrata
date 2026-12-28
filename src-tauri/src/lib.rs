@@ -10408,6 +10408,10 @@ pub fn run() {
             acquisition.set_remote_playlist_service(remote_playlists.clone());
             discovery.set_remote_service(remote_playlists.clone());
             automation.set_remote_service(remote_playlists.clone());
+            {
+                let host = Arc::downgrade(&automation);
+                acquisition.set_album_lookup(Arc::new(burrata_service::album_fallback::Lookup::new(move || host.upgrade().map(|automation| automation.service_ctx()))));
+            }
             startup_mark("automation_endpoint.begin");
             // The listener is already bound. Writing the owner-only discovery files
             // is fsync-bound (~1 s on a loaded disk), so it runs off the setup

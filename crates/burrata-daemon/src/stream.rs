@@ -864,6 +864,12 @@ struct Plan {
 }
 
 impl Plan {
+    /// Found through the song's album only: to listen to, not to keep.
+    fn is_unverified(&self) -> bool {
+        let unverified = burrata_providers::album_fallback::is_unverified;
+        self.candidate.as_deref().is_some_and(unverified)
+    }
+
     /// The plan for the source's AAC version, where it has one and the song is whole.
     fn as_aac(mut self) -> Self {
         let playable = direct_for_format(self.direct, Format::Safari).is_some();
@@ -1085,6 +1091,9 @@ async fn source_stamp(service: &Arc<DaemonService>, id: &str, public_only: bool)
             quality,
             store.playback_settings().ok()?,
             store.user_chosen_playback_source(&id).ok()?,
+            track
+                .as_ref()
+                .and_then(|t| burrata_providers::album_fallback::playing_from(store, t)),
             sessions,
             track.map(|t| serde_json::json!([
                 t.provider,
@@ -1434,6 +1443,7 @@ async fn plan_for(
     guest: bool,
     listener: &str,
     patient: bool,
+    download: bool,
 ) -> Result<(Track, Plan), PlanError> {
     if public_only && entitled_track.is_none() {
         return Err(unavailable());
@@ -1447,7 +1457,9 @@ async fn plan_for(
     );
     let entitled = entitled_track.as_ref();
     if let Some(hit) = kept_plan(service, &key, id, entitled, public_only).await {
-        return Ok(hit);
+        if !download || !hit.1.is_unverified() {
+            return Ok(hit);
+        }
     }
     if let Some(station) = crate::guest_access::directory_station(id).filter(|_| public_only) {
         if service.stream.missing_stations().contains_key(station) {
@@ -1491,7 +1503,7 @@ async fn plan_for(
     let shared = budget.is_some().then(|| {
         // Everything the result depends on, and who may be told what about a failure.
         let entitled = serde_json::to_string(&entitled_track).unwrap_or_default();
-        let parts = serde_json::json!([key, owner, guest, entitled, before]);
+        let parts = serde_json::json!([key, owner, guest, entitled, before, download]);
         format!("{:x}", Sha256::digest(parts.to_string()))
     });
     let lookup = {
@@ -1505,6 +1517,7 @@ async fn plan_for(
                 public_only,
                 guest,
                 budget,
+                download,
             ))
             .await?;
             let stamp = if planned.1.address().is_some() {
@@ -1564,6 +1577,8 @@ struct Lookup {
     listener: String,
     /// The request can stay open for as long as a lookup may take.
     patient: bool,
+    /// A copy to keep: only of a source the ordinary rules accept.
+    download: bool,
     /// A copy for Apple's apps: the song's own AAC version instead of its Opus one.
     aac: bool,
 }
@@ -1579,6 +1594,7 @@ impl Lookup {
             self.guest,
             &self.listener,
             self.patient,
+            self.download,
         ))
         .await?;
         Ok((track, if self.aac { plan.as_aac() } else { plan }))
@@ -1681,6 +1697,7 @@ pub async fn probe(
         guest,
         listener,
         false,
+        false,
     ))
     .await
     .map_err(PlanError::response)?;
@@ -1747,6 +1764,7 @@ async fn plan_uncached(
     public_only: bool,
     guest: bool,
     budget: Option<Duration>,
+    download: bool,
 ) -> Result<(Track, Plan), PlanError> {
     let ctx = &service.ctx;
     let store = ctx.store.clone();
@@ -1868,28 +1886,33 @@ async fn plan_uncached(
         );
     }
     let attempts = Arc::new(Mutex::new(Vec::new()));
-    let resolved = tokio::time::timeout(
-        budget.unwrap_or(RESOLVE_TIMEOUT),
-        burrata_providers::playback_sources::resolve_for_stream(
-            resolver_store,
-            acquisition,
-            &track,
-            cancel,
-            (!public_only && DIRECT_YOUTUBE_STREAMS.load(std::sync::atomic::Ordering::Relaxed))
-                .then(|| format!("daemon-stream:{id}")),
-            attempts.clone(),
-            public_only,
-            // It ends by itself shortly before it is stopped, and then says why.
-            budget.map(|budget| budget.saturating_sub(Duration::from_secs(3))),
-        ),
-    )
-    .await
-    .map_err(|_| FailureCategory::Timeout)
-    .and_then(|result| result.map_err(|reason| playback_failure::classify(&reason).category))
-    .map_err(|reason| {
-        let attempts = attempts.lock().unwrap_or_else(|e| e.into_inner());
-        resolution_error(owner, reason, &attempts)
-    })?;
+    let resolving = burrata_providers::playback_sources::resolve_for_stream(
+        resolver_store,
+        acquisition,
+        &track,
+        cancel,
+        (!public_only && DIRECT_YOUTUBE_STREAMS.load(std::sync::atomic::Ordering::Relaxed))
+            .then(|| format!("daemon-stream:{id}")),
+        attempts.clone(),
+        public_only,
+        // It ends by itself shortly before it is stopped, and then says why.
+        budget.map(|budget| budget.saturating_sub(Duration::from_secs(3))),
+    );
+    let resolving = async {
+        if download {
+            resolving.await
+        } else {
+            burrata_providers::album_fallback::for_playback(resolving).await
+        }
+    };
+    let resolved = tokio::time::timeout(budget.unwrap_or(RESOLVE_TIMEOUT), resolving)
+        .await
+        .map_err(|_| FailureCategory::Timeout)
+        .and_then(|result| result.map_err(|reason| playback_failure::classify(&reason).category))
+        .map_err(|reason| {
+            let attempts = attempts.lock().unwrap_or_else(|e| e.into_inner());
+            resolution_error(owner, reason, &attempts)
+        })?;
     if public_only
         && (!resolved.source.is_http()
             || resolved.origin
@@ -1916,7 +1939,12 @@ async fn plan_uncached(
     let mut range = track
         .playback_range
         .as_ref()
-        .map(|range| (range.start_time, range.end_time));
+        .map(|range| (range.start_time, range.end_time))
+        // A song that plays from its part of a full-album video.
+        .or_else(|| {
+            burrata_providers::album_fallback::section_range(resolved.candidate.as_ref(), None)
+                .map(|range| (range.start_time, range.end_time))
+        });
     let asset_id = resolved.quality["assetId"].as_str().map(str::to_owned);
     let mut gain_db = None;
     let mut asset_resource = None;
@@ -2386,6 +2414,7 @@ async fn serve_authorized(
         guest: caller.device.as_ref().is_some_and(Device::is_guest),
         listener: caller.key.clone(),
         patient: download && (query.preparing() || query.zip),
+        download,
         aac: download && format.ranged(),
     };
     let (mut track, mut plan) = match lookup.plan(&service).await {
@@ -3251,6 +3280,7 @@ pub(crate) async fn capture_slice(
         false,
         guest.is_some(),
         "detection",
+        false,
         false,
     ))
     .await
