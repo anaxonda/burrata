@@ -92,6 +92,8 @@ const settings: Setting[] = [
   { category: "connections", label: "Subsonic", target: "subsonic-settings", keywords: "navidrome strawberry server music library sign in login refresh fallback" },
   { category: "connections", label: "Jellyfin", target: "jellyfin-settings", keywords: "server music library sign in login show visibility refresh catalog fallback" },
   { category: "connections", label: "AI summaries & translation", target: "ai-connection", keywords: "services api key endpoint model openai openrouter" },
+  { category: "connections", label: "Models for other tasks", target: "ai-task-models", keywords: "ai model lyrics translation word explanations song matching artist information" },
+  { category: "connections", label: "Write missing artist information with AI", target: "ai-artist-texts", keywords: "biography about the artist unknown automatic" },
   { category: "connections", label: "Lyrics translation", target: "lyrics-translation-connection", keywords: "language translate google ai" },
   { category: "connections", label: "Soulseek / slskd", target: "soulseek-connection", keywords: "server api key shared folder slots downloads" },
   { category: "connections", label: "Discogs", target: "discogs-connection", keywords: "personal token api key catalog onetagger metadata" },

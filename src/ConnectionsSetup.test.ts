@@ -65,6 +65,31 @@ describe("ConnectionsSetup Soulseek shares", () => {
     expect(save?.[1].update.settings.slskd.downloadSubfolder).toBe("test/albums");
   });
 
+  it("keeps a model per task under the one AI connection", async () => {
+    let saveUpdate: any;
+    const configured = { ...status, contextLookupAvailable: true, lyricsTranslationCredential: { present: true, sessionOnly: false },
+      settings: { ...status.settings, lyricsTranslation: { enabled: false, baseUrl: "https://ai.example/v1", model: "main", targetLanguage: "en",
+        taskModels: { lyricsTranslation: "", wordExplanations: "", songMatching: "", information: "" }, artistTexts: "auto" } } };
+    callMock.mockImplementation(async (command: string, args?: any) => {
+      if (command === "get_connections") return configured;
+      if (command === "save_connections") { saveUpdate = args.update; return { ...configured, settings: saveUpdate.settings }; }
+      return undefined;
+    });
+    const target = render(); await settle();
+    expect(target.querySelector("#ai-task-models summary")!.textContent).toBe("Models for other tasks");
+    const matching = target.querySelector<HTMLInputElement>('[aria-label="Model for song matching"]')!;
+    expect(matching.placeholder).toBe("Same as main model");
+    matching.value = "openai/gpt-6.2-sol"; matching.dispatchEvent(new Event("input", { bubbles: true }));
+    // On because a connection exists; switching it off is remembered.
+    const texts = target.querySelector<HTMLInputElement>("#ai-artist-texts input")!;
+    expect(texts.checked).toBe(true);
+    texts.click(); await settle();
+    target.querySelector<HTMLButtonElement>(".detail-actions button.primary")!.click(); await settle();
+    expect(saveUpdate.settings.lyricsTranslation).toMatchObject({ model: "main", artistTexts: "off",
+      taskModels: { lyricsTranslation: "", wordExplanations: "", songMatching: "openai/gpt-6.2-sol", information: "" } });
+    expect(target.querySelector("#ai-task-models summary")!.textContent).toBe("Models for other tasks · 1 set");
+  });
+
   it("stores translation configuration separately from the key and supports session-only credentials", async () => {
     const configured = {
       ...status,
