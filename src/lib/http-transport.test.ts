@@ -206,6 +206,15 @@ describe("HttpTransport browser playback", () => {
     expect(fetchMock).not.toHaveBeenCalled();
   });
 
+  it("says when a song is only made ready", async () => {
+    const fetchMock = vi.fn(async () => reply({ url: "/a", downloadUrl: "/b", expiresInSeconds: 3600 }));
+    const http = new HttpTransport({ fetch: fetchMock as never, base: "" });
+    await http.signStream("t", { probe: true, preload: true });
+    await http.signStream("t", { probe: true });
+    const sent = (fetchMock.mock.calls as unknown as [string, { body: string }][]).map(([, init]) => JSON.parse(init.body));
+    expect(sent).toEqual([{ trackId: "t", probe: true, preload: true }, { trackId: "t", probe: true }]);
+  });
+
   it("mints signed stream URLs with the CSRF header, and signed artwork URLs", async () => {
     const fetchMock = vi.fn()
       .mockResolvedValueOnce(reply({ url: "/v1/stream/t?dev=d&exp=1&sig=s", downloadUrl: "/v1/stream/t/download?dev=d&exp=1&sig=s", expiresInSeconds: 3600 }))

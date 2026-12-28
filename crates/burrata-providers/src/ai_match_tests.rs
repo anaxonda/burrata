@@ -209,7 +209,9 @@ async fn only_the_owners_playback_with_the_setting_on_may_ask() {
     let track = song();
     let may = |track: &Track, settings: &Settings| {
         let (track, settings) = (track.clone(), settings.clone());
-        for_owner_playback(async move { eligible(&track, false, &[], &settings) })
+        allowing(AiUse::Ask, async move {
+            eligible(&track, false, &[], &settings)
+        })
     };
     assert!(!may(&track, &settings).await);
     settings.ai_matching.enabled = true;
@@ -218,7 +220,9 @@ async fn only_the_owners_playback_with_the_setting_on_may_ask() {
     assert!(!eligible(&track, false, &[], &settings));
     let owner = |selected: bool, failed: Vec<FailedPlaybackCandidate>| {
         let (track, settings) = (track.clone(), settings.clone());
-        for_owner_playback(async move { eligible(&track, selected, &failed, &settings) })
+        allowing(AiUse::Ask, async move {
+            eligible(&track, selected, &failed, &settings)
+        })
     };
     assert!(!owner(true, vec![]).await);
     let failed = FailedPlaybackCandidate {
@@ -242,6 +246,70 @@ async fn only_the_owners_playback_with_the_setting_on_may_ask() {
         !may(&track, &settings).await,
         "the match may not play before the question"
     );
+}
+
+/// A stand-in for the AI service that says nothing fits: its address, and how often it was asked.
+async fn service() -> (String, Arc<AtomicUsize>) {
+    let asked = Arc::new(AtomicUsize::new(0));
+    let count = asked.clone();
+    let app = axum::Router::new().fallback(move || {
+        count.fetch_add(1, Ordering::SeqCst);
+        async { r#"{"choices":[{"message":{"content":"{\"match\":0}"}}]}"# }
+    });
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = format!("http://{}/v1", listener.local_addr().unwrap());
+    tokio::spawn(async move { axum::serve(listener, app).await });
+    (address, asked)
+}
+
+#[tokio::test]
+async fn preparing_the_next_song_asks_nothing_and_playing_it_does() {
+    use crate::connections::{ConnectionManager, ConnectionSettings, ConnectionUpdate};
+    let (_directory, store) = store();
+    let (address, asked) = service().await;
+    let credentials = crate::connections::MemoryCredentialStore::new();
+    let connections = Arc::new(ConnectionManager::with_keyring(store.clone(), credentials));
+    let mut saved = ConnectionSettings::default();
+    saved.lyrics_translation.base_url = address;
+    saved.lyrics_translation.model = "test/model".into();
+    connections
+        .update(ConnectionUpdate {
+            settings: saved,
+            lyrics_translation_api_key: Some("key".into()),
+            ..ConnectionUpdate::default()
+        })
+        .unwrap();
+    let manager = AcquisitionManager::new_for_playback_test(store.clone(), connections);
+    let mut settings = Settings::default();
+    settings.ai_matching.enabled = true;
+    let track = named("prepared");
+    let trace = SourceTrace::new(None, None, None);
+    let now = Clock::now();
+    let next = PreloadResolution::Scheduled { handoff: now };
+    let skipped_to = PreloadResolution::ManualNext {
+        startup_deadline: now,
+    };
+    for (ai, requests) in [
+        (AiUse::Nothing, 0),
+        (next.ai_use(), 0),
+        (skipped_to.ai_use(), 1),
+    ] {
+        let (_stop, cancel) = watch::channel(false);
+        let limit = Duration::from_secs(30);
+        let helped = ask_for_playback(
+            &store,
+            &manager,
+            &track,
+            &settings,
+            cancel,
+            &trace,
+            PlaybackDeadline::after(limit),
+            now + limit,
+            Arc::new(AtomicBool::new(true)),
+        );
+        assert!(matches!(allowing(ai, helped).await, Help::Nothing));
+        assert_eq!(asked.load(Ordering::SeqCst), requests, "{ai:?}");
+    }
 }
 
 // --- answers --------------------------------------------------------------------------------

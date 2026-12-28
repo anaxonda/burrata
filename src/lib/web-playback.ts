@@ -26,7 +26,7 @@ export type BeatRequest = { key: string; clientId: string; mode: "off" | "light"
 export interface WebPlaybackDeps {
   streamBeats?(request: BeatRequest): Promise<BeatReply>;
   stationDetails?(stationId: string): Promise<{ nowPlaying?: RadioTrackMetadata | null }>;
-  signStream(trackId: string, options?: { probe?: boolean; format?: string }, signal?: AbortSignal): Promise<SignedStream>;
+  signStream(trackId: string, options?: { probe?: boolean; format?: string; preload?: boolean }, signal?: AbortSignal): Promise<SignedStream>;
   /** A URL the OS media controls can load for this track's artwork, when any. */
   artworkUrl?(track: Track): Promise<string | null> | string | null;
   /** Safari cannot play Opus in WebM: ask the daemon for AAC instead. */
@@ -949,14 +949,14 @@ export class WebPlaybackBackend implements PlaybackBackend {
     });
   }
 
-  private async urlsFor(track: Track, ended: AbortSignal): Promise<SignedStream & { expiresAt: number }> {
+  private async urlsFor(track: Track, ended: AbortSignal, preload = false): Promise<SignedStream & { expiresAt: number }> {
     const cached = this.signed.get(track.id);
     if (cached && cached.expiresAt - this.now() > SIGN_REFRESH_MARGIN_MS) return cached;
     const format = this.formatFor(track.id);
     // The link's life starts when the server signs it, which is before its probe: count from the request.
     const asked = this.now();
     const fresh = await this.bounded(ended, SIGN_TIMEOUT_MS, (signal) =>
-      this.deps.signStream(track.id, { probe: true, ...(format ? { format } : {}) }, signal));
+      this.deps.signStream(track.id, { probe: true, ...(format ? { format } : {}), ...(preload ? { preload } : {}) }, signal));
     const entry = { ...fresh, expiresAt: asked + fresh.expiresInSeconds * 1000 };
     if (fresh.probeError) return entry; // a refusal is not cached: the next attempt asks again
     this.signed.delete(track.id);
@@ -998,15 +998,15 @@ export class WebPlaybackBackend implements PlaybackBackend {
   }
 
   /** Resolve the claimed slot: signed URL, then a HEAD for range support and duration. False when the claim ended. */
-  private async prepare(claim: Claim, track: Track): Promise<boolean> {
+  private async prepare(claim: Claim, track: Track, preload = false): Promise<boolean> {
     const { slot } = claim;
     slot.format = this.formatFor(track.id);
-    let urls = await this.urlsFor(track, claim.abort.signal);
+    let urls = await this.urlsFor(track, claim.abort.signal, preload);
     for (let tries = 0; this.owns(claim) && urls.probeError?.status === 503
       && tries < (urls.probeError.code === LOOKUP_TIMEOUT ? LOOKUP_RETRIES : BUSY_RETRIES); tries++) {
       await new Promise((resolve) => setTimeout(resolve, BUSY_RETRY_MS));
       if (!this.owns(claim)) return false;
-      urls = await this.urlsFor(track, claim.abort.signal);
+      urls = await this.urlsFor(track, claim.abort.signal, preload);
     }
     if (!this.owns(claim)) return false;
     if (urls.probeError) throw new StreamRefusal(urls.probeError.status, urls.probeError.code);
@@ -1031,7 +1031,7 @@ export class WebPlaybackBackend implements PlaybackBackend {
     const slot = this.standby;
     const claim = this.claim(slot, planned);
     try {
-      if (!(await this.prepare(claim, this.queue[index]))) return;
+      if (!(await this.prepare(claim, this.queue[index], true))) return;
       // A station is live: opened early it would only hold a conversion on the server.
       if (isStationPlaybackTrack(this.queue[index])) { this.release(slot); return; }
       slot.audio.src = this.streamUrl(slot.baseUrl, 0, slot.format);
@@ -1237,9 +1237,13 @@ export class WebPlaybackBackend implements PlaybackBackend {
       }
       // Safari's converted files are ranged (not `transcoded`) but can meet a busy server too.
       const converts = slot.info?.transcoded || this.deps.preferAac;
-      const { status, code } = converts && !(slot.audio.currentTime > 0) ? await this.streamStatus(src, claim.abort.signal) : { status: 0, code: null };
+      const asks = converts && !(slot.audio.currentTime > 0);
+      // A link that names its source is refused once the song has another one, also in the middle of it.
+      const named = renewable && /[?&]src=/.test(src);
+      const answer = asks || named ? await this.streamStatus(src, claim.abort.signal) : null;
+      const { status, code } = asks && answer ? answer : { status: 0, code: null };
       if (stale()) return;
-      if (status === 403 && renewable) {
+      if (renewable && (status === 403 || (named && (answer?.status === 409 || answer?.status === 404)))) {
         this.renewedEntry = claim.entryId;
         await this.renew(this.position());
         return;

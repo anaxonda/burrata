@@ -249,7 +249,8 @@ export class HttpTransport implements Transport {
   /** Mint signed stream/download URLs for a track (`<audio src>` cannot send headers). */
   async signStream(
     trackId: string,
-    options: { probe?: boolean; format?: string } = {},
+    /** `preload`: the song may never play, so nothing that costs money is asked for it. */
+    options: { probe?: boolean; format?: string; preload?: boolean } = {},
     signal?: AbortSignal,
   ): Promise<{ url: string; downloadUrl: string; expiresInSeconds: number; info?: { aiMatch?: { id: string; provider: string; title: string; uploader?: string | null; url: string }; transcoded: boolean; duration: number | null; mimeType: string | null }; probeError?: { status: number; code?: string } }> {
     const response = await this.fetchImpl(`${this.base}/v1/stream/sign`, {
@@ -257,7 +258,7 @@ export class HttpTransport implements Transport {
       credentials: "same-origin",
       headers: { "Content-Type": "application/json", [CSRF_HEADER]: "1" },
       signal,
-      body: JSON.stringify(options.probe ? { trackId, probe: true, ...(options.format ? { format: options.format } : {}) } : { trackId }),
+      body: JSON.stringify(options.probe ? { trackId, probe: true, ...(options.format ? { format: options.format } : {}), ...(options.preload ? { preload: true } : {}) } : { trackId }),
     });
     if (response.status === 401) this.options.onUnauthorized?.();
     if (!response.ok) {

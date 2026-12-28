@@ -437,6 +437,15 @@ pub enum PreloadResolution {
 }
 
 impl PreloadResolution {
+    /// The next song in the queue may be skipped or removed before its turn; one the listener
+    /// asked for plays now.
+    fn ai_use(self) -> ai_match::AiUse {
+        match self {
+            Self::Scheduled { .. } => ai_match::AiUse::Remembered,
+            Self::ManualNext { .. } | Self::ManualSelection { .. } => ai_match::AiUse::Ask,
+        }
+    }
+
     pub fn deadline(self) -> tokio::time::Instant {
         match self {
             Self::Scheduled { handoff } => handoff,
@@ -1700,7 +1709,7 @@ where
 /// Resolve audio without exposing any short-lived stream URL through the returned candidate.
 /// Same budget and selection policy as ordinary resolution. The caller keeps
 /// the bounded, classified attempts even if an outer timeout drops the future.
-/// `owners_own`: the owner listens themselves, so the AI may be asked when nothing is found.
+/// `ai`: what the AI may do when nothing is found.
 /// `patience`: a longer budget, for a lookup that outlives its request.
 pub async fn resolve_for_stream(
     store: &Store,
@@ -1710,7 +1719,7 @@ pub async fn resolve_for_stream(
     trace_label: Option<String>,
     attempts: Arc<std::sync::Mutex<Vec<crate::playback_failure::ProviderAttemptSummary>>>,
     bypass_local: bool,
-    owners_own: bool,
+    ai: ai_match::AiUse,
     patience: Option<Duration>,
 ) -> Result<ResolvedSource, String> {
     let configured = store_settings_blocking(store)?.playback_startup_timeout();
@@ -1739,13 +1748,7 @@ pub async fn resolve_for_stream(
             ),
         ),
     );
-    let resolving = async {
-        if owners_own {
-            ai_match::for_owner_playback(resolving).await
-        } else {
-            resolving.await
-        }
-    };
+    let resolving = ai_match::allowing(ai, resolving);
     if patience.is_some() {
         PATIENT.scope((), resolving).await
     } else {
@@ -2016,7 +2019,8 @@ pub async fn resolve_for_preload_until(
     let deadline = PlaybackDeadline::at(preparation.deadline());
     within_shared_deadline(
         deadline,
-        Box::pin(ai_match::for_owner_playback(
+        Box::pin(ai_match::allowing(
+            preparation.ai_use(),
             resolve_with_trace_context_excluding_until_attempt_limit_with_handoff(
                 store,
                 acquisition,
@@ -2081,27 +2085,30 @@ pub async fn resolve_excluding_with_failure_collectors(
     native_startup: Option<NativeStartupResolution>,
 ) -> Result<ResolvedSource, String> {
     let user_chose = selected.is_some();
-    let resolved = ai_match::for_owner_playback(Box::pin(
-        resolve_with_trace_context_excluding_until_attempt_limit_collecting(
-            store,
-            acquisition,
-            track,
-            selected,
-            cancel,
-            native_operation_id,
-            native_seek_operation_id,
-            webview_generation,
-            failed,
-            deadline,
-            2,
-            None,
-            false,
-            Some(provider_attempts),
-            Some(failed_sources),
-            Some(startup_evidence),
-            native_startup,
+    let resolved = ai_match::allowing(
+        ai_match::AiUse::Ask,
+        Box::pin(
+            resolve_with_trace_context_excluding_until_attempt_limit_collecting(
+                store,
+                acquisition,
+                track,
+                selected,
+                cancel,
+                native_operation_id,
+                native_seek_operation_id,
+                webview_generation,
+                failed,
+                deadline,
+                2,
+                None,
+                false,
+                Some(provider_attempts),
+                Some(failed_sources),
+                Some(startup_evidence),
+                native_startup,
+            ),
         ),
-    ))
+    )
     .await?;
     if !user_chose {
         refuse_lower_quality(&resolved, burrata_core::audio_quality::current_target())?;
