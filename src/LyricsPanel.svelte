@@ -731,6 +731,12 @@
   /** The translation toggle: header button here, and "Translate lyrics" in the Now Playing menu (window event). */
   function toggleTranslation() {
     showTranslation = !showTranslation;
+    if (!showTranslation && translating) {
+      // Stop further batches. A complete response already in flight can still be cached.
+      translationAbort?.abort();
+      translation = null;
+      translating = false;
+    }
     lyricsTranslationChoice.set(showTranslation);
     translationAppliedTo = `${scope}\0${lyrics?.sourceHash ?? ""}`;
     // The translation in the lyrics is English; the language may have been changed since.
@@ -762,9 +768,10 @@
     const options = useFallback || wanted !== translationLanguage || corrected ? { ...(useFallback ? { useFallback } : {}), ...(wanted !== translationLanguage ? { targetLanguage: wanted } : {}), ...(corrected ? { sourceLanguage: corrected } : {}) } : undefined;
     try {
       const result = await translateLyrics(sourceHash, lines, partial=>{
-        if (!current()) return;
-        // Each worker reports progress immediately before requesting another batch.
+        // Workers can request another batch even while the transcript hides the song.
+        if (epoch !== translationEpoch) return;
         if (!lyricsTranslationChoice.on && partial.lines.length < lines.length) { clearTranslation(); return; }
+        if (!current()) return;
         if (partial.targetLanguage.trim().toLowerCase() !== expectedLanguage) return;
         const checked=validateLyricsTranslationProgress(sourceHash,lines,partial);if(checked)translation=checked;
       }, controller.signal, options);
@@ -776,7 +783,7 @@
       translation = checked;
       translationMessage = `Translated to ${checked.targetLanguage}${checked.model ? ` · ${checked.provider === "openRouter" ? "OpenRouter · " : ""}${checked.model}` : checked.provider === "googleFree" ? " · Google Translate" : ""}${checked.fallbackUsed ? " · API fallback" : ""}.`;
     } catch (error) {
-      if (epoch === translationEpoch && expectedScope === scope) { translationFailed=true; translationMessage = (error instanceof Error ? error.message : typeof error === "string" ? error : "Translation failed. Check the provider settings and try again.").slice(0,400); }
+      if (!controller.signal.aborted && epoch === translationEpoch && expectedScope === scope) { translationFailed=true; translationMessage = (error instanceof Error ? error.message : typeof error === "string" ? error : "Translation failed. Check the provider settings and try again.").slice(0,400); }
     } finally {
       if (epoch === translationEpoch) translating = false;
     }

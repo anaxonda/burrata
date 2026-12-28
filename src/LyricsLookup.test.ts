@@ -439,8 +439,11 @@ describe("looking up words in lyrics", () => {
     } finally { window.removeEventListener("storage", delay, true); }
   });
 
-  it("stops before the next whole-song batch even before the revocation event", async () => {
-    lyricsTranslationChoice.set(true);
+  it.each([
+    { revoke: "storage", transcript: false },
+    { revoke: "switch", transcript: true },
+    { revoke: "storage", transcript: true },
+  ])("stops whole-song batches after revocation via $revoke (transcript: $transcript)", async ({ revoke, transcript }) => {
     const lines = Array.from({ length: 30 }, (_, i) => ({ id: String(i), text: LINES[0]!.text, timeSeconds: i }));
     let release!: () => void;
     const pending = new Promise<void>(resolve => { release = resolve; });
@@ -448,11 +451,30 @@ describe("looking up words in lyrics", () => {
       await pending;
       return { sourceHash: "h", targetLanguage: "en", lines: lines.slice(start, end) };
     });
-    const translateLyrics = (hash: string, source: typeof lines, progress: TranslationProgress, signal: AbortSignal) =>
-      translateLyricsInChunks(hash, source, request, progress, signal);
-    await show({ translateLyrics }, { status: "synced", lines });
+    let translationSignal!: AbortSignal;
+    const translateLyrics = (hash: string, source: typeof lines, progress: TranslationProgress, signal: AbortSignal) => {
+      translationSignal = signal;
+      return translateLyricsInChunks(hash, source, request, progress, signal);
+    };
+    const captions = vi.fn(() => ({ language: "fr", lines: LINES }));
+    answers.get_current_youtube_transcript = captions;
+    const { target } = await show({ translateLyrics, track: { ...track, providerId: "abcdefghijk" } }, { status: "synced", lines });
+    const toggle = () => click(target.querySelector<HTMLButtonElement>("[aria-label='Show translation']")!);
+    if (transcript) {
+      await click(button(/^Show YouTube transcript$/));
+      await click(button(/^Show song lyrics$/));
+    }
+    await toggle();
     expect(request).toHaveBeenCalledTimes(2);
-    localStorage.setItem(lyricsTranslationOnKey, "0");
+    if (revoke === "switch") {
+      await toggle();
+      expect(translationSignal.aborted).toBe(true);
+    } else localStorage.setItem(lyricsTranslationOnKey, "0");
+    if (transcript) {
+      await click(button(/^Show YouTube transcript$/));
+      expect(target.querySelector("h2")?.textContent).toBe("YouTube transcript");
+      expect(captions).toHaveBeenCalledOnce();
+    }
     release();
     await settle();
     expect(request).toHaveBeenCalledTimes(2);
