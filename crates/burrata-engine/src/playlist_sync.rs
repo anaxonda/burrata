@@ -3211,8 +3211,8 @@ fn portable_identity_matches(
     let translated = |remote: &str, saved: &str| {
         same_recording && burrata_core::text_fold::in_different_scripts(remote, saved)
     };
-    if normalized(&portable.title) != normalized(&local.title)
-        && !translated(&portable.title, &local.title)
+    let title_differs = normalized(&portable.title) != normalized(&local.title);
+    if title_differs && !translated(&portable.title, &local.title)
         || normalized(portable.version.as_deref().unwrap_or_default())
             != normalized(local.version.as_deref().unwrap_or_default())
     {
@@ -3237,11 +3237,35 @@ fn portable_identity_matches(
         .first()
         .map(|artist| normalized(&artist.name))
         .unwrap_or_default();
-    if normalized(&artist) != normalized(&local.artist)
-        && primary != normalized(&local.artist)
-        && !translated(&artist, &local.artist)
-    {
+    let artist_differs =
+        normalized(&artist) != normalized(&local.artist) && primary != normalized(&local.artist);
+    if artist_differs && !translated(&artist, &local.artist) {
         return false;
+    }
+    if title_differs || artist_differs {
+        // A recording code can be wrong, so nothing else may speak against it, and with no name
+        // left in common something else must agree: a catalog's own id, or the album.
+        let own = recording_keys(portable);
+        let saved = recording_keys(&crate::portable_playlist::PortableTrack::from_track(local));
+        let catalog = |keys: &[(&'static str, String)]| {
+            keys.iter()
+                .filter(|(kind, _)| *kind != "isrc")
+                .cloned()
+                .collect::<Vec<_>>()
+        };
+        let (own, saved) = (catalog(&own), catalog(&saved));
+        let shared = own.iter().any(|key| saved.contains(key));
+        let conflict = own.iter().any(|(kind, _)| {
+            let of_kind = |key: &&(&'static str, String)| key.0 == *kind;
+            saved.iter().any(|key| of_kind(&key))
+                && !own.iter().filter(of_kind).any(|key| saved.contains(key))
+        });
+        let album = |album: Option<&str>| album.map(normalized).filter(|name| !name.is_empty());
+        let same_album = album(portable.album.as_deref())
+            .is_some_and(|name| album(local.album.as_deref()) == Some(name));
+        if conflict || title_differs && artist_differs && !shared && !same_album {
+            return false;
+        }
     }
     if let (Some(remote), Some(saved)) = (portable.isrc.as_deref(), local.isrc.as_deref()) {
         if crate::recording_identity::normalize_isrc(remote)
@@ -10387,21 +10411,49 @@ mod tests {
         let request = local("Red Dragonfly", "Cho Yong Pil", code, 327.0);
         let portable = crate::portable_playlist::PortableTrack::from_track(&request);
         let same = |song: Track| portable_identity_matches(&portable, &song);
-        assert!(same(local("고추잠자리", "조용필", code, 328.0)));
         assert!(same(local("고추잠자리", "Cho Yong Pil", code, 327.0)));
+        assert!(same(local("Red Dragonfly", "조용필", code, 328.0)));
+        // With no name in common the code alone does not do.
+        assert!(!same(local("고추잠자리", "조용필", code, 327.0)));
+        let with = |mut song: Track, album: &str, recording: &str| {
+            song.album = Some(album.into());
+            song.source_url = format!("https://musicbrainz.org/recording/{recording}");
+            song
+        };
+        let (one, two) = (
+            "0000004d-0183-49b0-beff-4f1c8b6b0b4a",
+            "0000004e-0183-49b0-beff-4f1c8b6b0b4a",
+        );
+        let request = with(request.clone(), "30th Anniversary", one);
+        let portable = crate::portable_playlist::PortableTrack::from_track(&request);
+        assert_eq!(recording_keys(&portable).len(), 2);
+        let same_as = |song: Track| portable_identity_matches(&portable, &song);
+        let both = || local("고추잠자리", "조용필", code, 327.0);
+        assert!(same_as(with(both(), "Another Album", one)));
+        assert!(!same_as(with(both(), "30th Anniversary", two)));
+        assert!(!same_as(with(
+            local("고추잠자리", "Cho Yong Pil", code, 327.0),
+            "30th Anniversary",
+            two
+        )));
+        let mut no_page = with(both(), "30th anniversary", one);
+        no_page.source_url.clear();
+        assert!(same_as(no_page.clone()));
+        no_page.album = Some("Another Album".into());
+        assert!(!same_as(no_page));
         for other in [
-            local("고추잠자리", "조용필", None, 327.0),
-            local("고추잠자리", "조용필", Some("KRB819900150"), 327.0),
-            local("고추잠자리", "조용필", code, 331.0),
+            local("고추잠자리", "Cho Yong Pil", None, 327.0),
+            local("고추잠자리", "Cho Yong Pil", Some("KRB819900150"), 327.0),
+            local("고추잠자리", "Cho Yong Pil", code, 331.0),
             local("Blue Dragonfly", "Cho Yong Pil", code, 327.0),
             local("Red Dragonfly", "Someone Else", code, 327.0),
             Track {
                 version: Some("Live".into()),
-                ..local("고추잠자리", "조용필", code, 327.0)
+                ..local("고추잠자리", "Cho Yong Pil", code, 327.0)
             },
             Track {
                 duration_seconds: None,
-                ..local("고추잠자리", "조용필", code, 327.0)
+                ..local("고추잠자리", "Cho Yong Pil", code, 327.0)
             },
         ] {
             let told = format!("{} {} {:?}", other.title, other.artist, other.isrc);
