@@ -2805,12 +2805,40 @@ fn merge_library(
     let mut recording_mapping = HashMap::<String, String>::new();
 
     merge_simple_table(source, target, "works", &LIBRARY_TABLES[0], &[], summary)?;
-    merge_recordings(source, target, summary)?;
-    let listing_rows = read_rows(source, "catalog_listings", LIBRARY_TABLES[2].columns)?;
-    for row in listing_rows {
+    let other_songs = other_imported_songs(source, target)?;
+    merge_recordings(source, target, &other_songs.recordings, summary)?;
+    let mut listing_rows = read_rows(source, "catalog_listings", LIBRARY_TABLES[2].columns)?;
+    // A recording that moves to another ID leads the listings it has to that one.
+    listing_rows.sort_by_key(|row| {
+        !text(row, "id").is_some_and(|id| other_songs.listings.contains_key(id))
+    });
+    for mut row in listing_rows {
         let source_id = text(&row, "id")
             .ok_or("Catalog listing ID is missing")?
             .clone();
+        let source_recording = text(&row, "recording_id")
+            .ok_or("Catalog listing recording ID is missing")?
+            .clone();
+        if let Some(own_id) = other_songs.listings.get(&source_id) {
+            let mut metadata = parse_bounded_json(
+                text(&row, "metadata").ok_or("Catalog listing metadata is missing")?,
+            )?;
+            name_import(&mut metadata, own_id);
+            for (column, value) in [
+                ("id", own_id.clone()),
+                ("provider_id", own_id["import:".len()..].to_owned()),
+                ("metadata", serde_json::to_string(&metadata).map_err(err)?),
+            ] {
+                row.insert(column.into(), SqlValue::Text(value));
+            }
+        }
+        let new_recording = other_songs
+            .recordings
+            .get(&source_recording)
+            .unwrap_or(&source_recording)
+            .clone();
+        row.insert("recording_id".into(), SqlValue::Text(new_recording.clone()));
+        let new_id = text(&row, "id").cloned().unwrap_or_default();
         let provider = text(&row, "provider")
             .map(String::as_str)
             .unwrap_or("")
@@ -2819,10 +2847,7 @@ fn merge_library(
             .map(String::as_str)
             .unwrap_or("")
             .to_owned();
-        let source_recording = text(&row, "recording_id")
-            .ok_or("Catalog listing recording ID is missing")?
-            .clone();
-        let existing = target.query_row("SELECT id,recording_id FROM catalog_listings WHERE id=?1 OR (provider=?2 AND provider_id=?3) ORDER BY CASE WHEN id=?1 THEN 0 ELSE 1 END LIMIT 1", params![source_id,provider,provider_id], |r| Ok((r.get::<_,String>(0)?,r.get::<_,String>(1)?))).optional().map_err(err)?;
+        let existing = target.query_row("SELECT id,recording_id FROM catalog_listings WHERE id=?1 OR (provider=?2 AND provider_id=?3) ORDER BY CASE WHEN id=?1 THEN 0 ELSE 1 END LIMIT 1", params![new_id,provider,provider_id], |r| Ok((r.get::<_,String>(0)?,r.get::<_,String>(1)?))).optional().map_err(err)?;
         let (dest_id, dest_recording) = if let Some(pair) = existing {
             summary.skipped_conflicts += 1;
             pair
@@ -2835,7 +2860,7 @@ fn merge_library(
                 .collect::<Vec<_>>();
             insert_values(target, "catalog_listings", &cols, &row, false)?;
             summary.imported_catalog_listings += 1;
-            (source_id.clone(), source_recording.clone())
+            (new_id, new_recording)
         };
         listing_id_mapping.insert(source_id, dest_id);
         recording_mapping
@@ -3198,6 +3223,7 @@ fn merge_library(
         target,
         options,
         &recording_mapping,
+        &other_songs.listings,
         asset_id_mapping,
         summary,
     )?;
@@ -3329,13 +3355,106 @@ fn merge_simple_table(
     Ok(())
 }
 
+/// The imported songs of a backup whose ID belongs to another recording here, with the IDs they
+/// get instead. Two devices give one ID to two recordings of the same names when each of them has
+/// imported only one.
+#[derive(Default)]
+struct OtherSongs {
+    listings: HashMap<String, String>,
+    recordings: HashMap<String, String>,
+}
+
+fn other_imported_songs(source: &Connection, target: &Connection) -> Result<OtherSongs> {
+    use crate::imports::{own_import_id, RecordingEvidence};
+    // What the listing itself says. What the user wrote about a song makes it no other one.
+    let song = |library: &Connection, id: &str| -> Result<Option<crate::models::Track>> {
+        let metadata: Option<String> = library
+            .query_row(
+                "SELECT metadata FROM catalog_listings WHERE id=?1",
+                [id],
+                |row| row.get(0),
+            )
+            .optional()
+            .map_err(err)?;
+        Ok(metadata.and_then(|metadata| serde_json::from_str(&metadata).ok()))
+    };
+    let edited = |track: &crate::models::Track| {
+        let fields = &track.provenance["manualFields"];
+        fields["isrc"] == true || fields["durationSeconds"] == true
+    };
+    let mut found = OtherSongs::default();
+    for row in read_rows(
+        source,
+        "catalog_listings",
+        &["id", "provider", "recording_id"],
+    )? {
+        let (Some(id), Some(recording)) = (text(&row, "id"), text(&row, "recording_id")) else {
+            continue;
+        };
+        let Some(names_id) = id.strip_prefix("import:") else {
+            continue;
+        };
+        let (Some(incoming), Some(existing)) = (song(source, id)?, song(target, id)?) else {
+            continue;
+        };
+        let says = RecordingEvidence::of(&incoming);
+        if edited(&incoming)
+            || edited(&existing)
+            || !says.contradicts(&RecordingEvidence::of(&existing))
+        {
+            continue;
+        }
+        let mut attempt = 0;
+        let own_id = loop {
+            let own_id = format!("import:{}", own_import_id(&incoming, names_id, attempt));
+            // The same song may have this ID already, here from an earlier merge.
+            let mut free = true;
+            for library in [source, target] {
+                if let Some(known) = song(library, &own_id)? {
+                    free &= !says.contradicts(&RecordingEvidence::of(&known));
+                }
+            }
+            if free {
+                break own_id;
+            }
+            attempt += 1;
+        };
+        let recording_exists: bool = target
+            .query_row(
+                "SELECT EXISTS(SELECT 1 FROM recordings WHERE id=?1)",
+                [recording],
+                |row| row.get(0),
+            )
+            .map_err(err)?;
+        if recording_exists {
+            found
+                .recordings
+                .entry(recording.clone())
+                .or_insert_with(|| own_id.clone());
+        }
+        found.listings.insert(id.clone(), own_id);
+    }
+    Ok(found)
+}
+
+/// Give the data of an imported song another ID.
+fn name_import(track: &mut Value, id: &str) {
+    track["id"] = Value::String(id.to_owned());
+    track["providerId"] = Value::String(id["import:".len()..].to_owned());
+}
+
 fn merge_recordings(
     source: &Connection,
     target: &rusqlite::Transaction<'_>,
+    other_songs: &HashMap<String, String>,
     summary: &mut RestoreStateSummary,
 ) -> Result<()> {
-    for row in read_rows(source, "recordings", LIBRARY_TABLES[1].columns)? {
-        let id = text(&row, "id").ok_or("Recording ID is missing")?.clone();
+    for mut row in read_rows(source, "recordings", LIBRARY_TABLES[1].columns)? {
+        let mut id = text(&row, "id").ok_or("Recording ID is missing")?.clone();
+        if let Some(own_id) = other_songs.get(&id) {
+            id.clone_from(own_id);
+            row.insert("id".into(), SqlValue::Text(id.clone()));
+        }
         let exists: bool = target
             .query_row(
                 "SELECT EXISTS(SELECT 1 FROM recordings WHERE id=?1)",
@@ -3375,6 +3494,7 @@ fn merge_assets(
     target: &rusqlite::Transaction<'_>,
     options: &RestoreStateOptions,
     recording_mapping: &HashMap<String, String>,
+    other_songs: &HashMap<String, String>,
     asset_map: &mut HashMap<String, String>,
     summary: &mut RestoreStateSummary,
 ) -> Result<()> {
@@ -3508,13 +3628,19 @@ fn merge_assets(
         let resolved_path = text(&row, "path")
             .cloned()
             .ok_or("Restored asset path is missing")?;
-        let payload = materialize_restored_asset_payload(
+        let mut payload = materialize_restored_asset_payload(
             payload,
             &id,
             &recording_id,
             &expected_hash,
             &resolved_path,
         )?;
+        let own_id = payload["track"]["id"]
+            .as_str()
+            .and_then(|id| other_songs.get(id));
+        if let Some(own_id) = own_id {
+            name_import(&mut payload["track"], own_id);
+        }
         row.insert(
             "payload".into(),
             SqlValue::Text(serde_json::to_string(&payload).map_err(err)?),
@@ -4553,7 +4679,11 @@ fn merge_playback_component(
                 .and_then(|source_id| listing_id_mapping.get(source_id))
                 .cloned()
             {
-                track["id"] = Value::String(mapped_id);
+                if track["provider"] == "import" && mapped_id.starts_with("import:") {
+                    name_import(&mut track, &mapped_id);
+                } else {
+                    track["id"] = Value::String(mapped_id);
+                }
             }
             materialize_restored_queue_track_asset(tx, &mut track, asset_mapping)?;
             Ok(track)
@@ -7538,6 +7668,104 @@ mod tests {
                 Some(tapped(if merge { 900.0 } else { 100.0 }))
             );
             assert_eq!(restored.beat_correction("damaged").unwrap(), None);
+        }
+    }
+
+    #[test]
+    fn songs_of_one_name_imported_on_two_devices_survive_a_backup_merge() {
+        let rows = ["USABC2400001,180", "USABC2400002,245", ",400"];
+        for (here, there) in [(0, 1), (1, 0), (0, 2), (2, 0)] {
+            let library = |row: &str, name: &str, favorite: bool| {
+                let directory = tempfile::tempdir().unwrap();
+                let path = directory.path().join("burrata.sqlite");
+                let store = crate::storage_open::open_store(&path).unwrap();
+                let text = format!("artist,title,isrc,duration\nExample,Song,{row}\n");
+                let song = crate::imports::parse(&text, "csv").unwrap();
+                let song = store.name_imported_songs(song).unwrap();
+                let list = store.create_collection(name).unwrap().id;
+                store.append_import_entries(&list, &song).unwrap();
+                let audio = directory.path().join(format!("{name}.wav"));
+                std::fs::write(&audio, name).unwrap();
+                let hash = format!("{:x}", Sha256::digest(name.as_bytes()));
+                store
+                    .save_asset(&crate::models::LocalAsset {
+                        id: format!("file-{name}"),
+                        recording_id: song[0].id.clone(),
+                        path: audio.to_string_lossy().into_owned(),
+                        hash,
+                        track: song[0].clone(),
+                        source_codec: "wav".into(),
+                        final_codec: "wav".into(),
+                        source_bitrate: None,
+                        final_bitrate: None,
+                        sample_rate: None,
+                        channels: None,
+                        bit_depth: None,
+                        duration_seconds: song[0].duration_seconds,
+                        size_bytes: None,
+                        bitrate_origin: None,
+                        processing: "existing-local-file".into(),
+                    })
+                    .unwrap();
+                store.set_favorite(&song[0], favorite).unwrap();
+                (directory, path, list, song[0].id.clone())
+            };
+            let (_source, source_path, source_list, id) = library(rows[there], "There", true);
+            let (target, target_path, target_list, same_id) = library(rows[here], "Here", false);
+            assert_eq!(id, same_id);
+            sanitize_library_snapshot(&source_path, Uuid::new_v4()).unwrap();
+            let mut seen = Vec::new();
+            for _ in 0..2 {
+                reconstruct_staged(
+                    Some(&source_path),
+                    None,
+                    None,
+                    None,
+                    target.path(),
+                    &RestoreStateOptions {
+                        mode: RestoreMode::Merge,
+                        include_library: true,
+                        snapshot_id: Uuid::new_v4().to_string(),
+                        ..Default::default()
+                    },
+                )
+                .unwrap();
+                let merged = crate::storage_open::open_store(&target_path).unwrap();
+                let song = |list: &str| {
+                    let mut songs = merged.list_tracks("collection", Some(list)).unwrap();
+                    assert_eq!(songs.len(), 1);
+                    let song = songs.remove(0);
+                    // Only the other device had it among its favorites.
+                    assert_eq!(song.favorite, list == source_list);
+                    let isrc = song.isrc.clone().unwrap_or_default();
+                    let seconds = song.duration_seconds.unwrap_or_default();
+                    (song.id, format!("{isrc},{seconds}"))
+                };
+                let (ours, theirs) = (song(&target_list), song(&source_list));
+                assert_eq!(
+                    (ours.0.as_str(), ours.1.as_str()),
+                    (id.as_str(), rows[here])
+                );
+                assert_eq!(theirs.1, rows[there]);
+                assert_ne!(ours.0, theirs.0);
+                // Each file stays with its own song.
+                let mut files = merged
+                    .list_assets()
+                    .unwrap()
+                    .into_iter()
+                    .map(|asset| (asset.id, asset.track.id, asset.recording_id))
+                    .collect::<Vec<_>>();
+                files.sort();
+                assert_eq!(
+                    files,
+                    [
+                        ("file-Here".to_owned(), ours.0.clone(), ours.0.clone()),
+                        ("file-There".to_owned(), theirs.0.clone(), theirs.0.clone()),
+                    ]
+                );
+                seen.push((ours, theirs));
+            }
+            assert_eq!(seen[0], seen[1]);
         }
     }
 
