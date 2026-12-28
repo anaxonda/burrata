@@ -35,7 +35,7 @@ futures-util = "0.3"
 hyper = { version = "1", features = ["server", "http1", "http2"] }
 hyper-util = { version = "0.1", features = ["tokio", "service", "server-auto", "http1", "http2"] }
 tower-http = { version = "0.6", default-features = false, features = ["compression-gzip", "compression-br"] }
-regex = "1"
+regex = "=1.13.1"
 qrcode = { version = "0.14", default-features = false }
 rcgen = { version = "0.13", default-features = false, features = ["crypto", "ring", "pem", "x509-parser"] }
 rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }

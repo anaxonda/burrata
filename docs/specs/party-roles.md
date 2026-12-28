@@ -67,6 +67,8 @@ Guest occurrences retain guest provenance across parties, even after removal.
   history, votes for the same occurrence, queue, host and speaker. Restore
   paused, cancel pending moves and requests, advance the revision and give
   returning sessions the normal heartbeat window. Never autoplay.
+  Switching sharing off and on counts as a planned restart: the party is
+  unreachable while sharing is off and returns when it starts again.
 - Keep a private authenticated checkpoint separate from saved defaults.
   Match native occurrence and listing IDs against the engine’s saved queue.
   Retain the independent guest queue separately. Validate lengths, roles,
