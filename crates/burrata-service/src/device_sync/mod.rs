@@ -325,7 +325,9 @@ impl ShownChanges {
                 return;
             }
             let since = state.last.map(|at| at.elapsed());
-            if since.is_none_or(|since| since >= state.gap * 2) {
+            // After a full quiet interval, a new burst starts at the minimum
+            // gap even if the previous large sync reached the maximum.
+            if since.is_none_or(|since| since >= (state.gap * 2).min(SHOWN_GAP_MAX)) {
                 state.gap = Duration::ZERO;
             }
             let wait = since.map_or(Duration::ZERO, |since| state.gap.saturating_sub(since));
@@ -3297,18 +3299,21 @@ impl DeviceSyncService {
             return Ok((report, None, false));
         }
         let queue = self.fast.queue(&p.peer_id);
-        let Ok(queued) = queue.next.try_lock() else {
-            return Ok((
-                Some(
-                    json!({"peerId":p.peer_id,"ok":false,"error":"This device is still syncing."}),
-                ),
-                None,
-                false,
-            ));
-        };
-        // The queued turn is the dirty bit. It selects from current receipts,
-        // so another request before it starts needs no additional permit.
         let mut count = asked.count.clone();
+        // A queued turn will read current receipts, so automatic wakes can
+        // coalesce. Explicit and pairing callers need their own result (and
+        // may be resuming a link). Wait here before claiming a global permit.
+        let queued = if matches!(origin, "background" | "signal") {
+            let Ok(queued) = queue.next.try_lock() else {
+                return Ok((None, None, false));
+            };
+            queued
+        } else {
+            tokio::select! {
+                _ = count.wait_for(|n| *n != asked.admitted) => return Ok((None,None,false)),
+                queued = queue.next.lock() => queued,
+            }
+        };
         let _turn = tokio::select! {
             _ = count.wait_for(|n| *n != asked.admitted) => return Ok((None,None,false)),
             turn = queue.turn.lock() => turn,

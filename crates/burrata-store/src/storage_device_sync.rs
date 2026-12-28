@@ -2,8 +2,9 @@
 //!
 //! Per-record last-writer-wins with hybrid logical clocks and tombstones. Local
 //! changes are found by diffing the live tables against the last synced state
-//! (`sync_collect`), so no existing write path is hooked. Remote changes are
-//! merged into `sync_records` and then materialised into the live tables.
+//! (`sync_collect`). Replicated playlist renames also publish at write time.
+//! Remote changes are merged into `sync_records` and then materialised into
+//! the live tables.
 //! Every accepted op is appended to an oplog that peers pull by cursor.
 //!
 //! The tables are additive schema created on open; `user_version` is unchanged.
@@ -2973,9 +2974,10 @@ impl Store {
                             let base =
                                 serde_json::to_string(&local_entry_list(&tx, pid)?).map_err(err)?;
                             meta_set(&tx, &format!("entries-base|{pid}"), &base)?;
+                            let state = if self.postponed(pid) { "deferred" } else { "1" };
+                            meta_set(&tx, &marker, state)?;
                         }
-                    }
-                    if matches!(op.kind.as_str(), KIND_NOTE | KIND_BOOKMARK) {
+                    } else if matches!(op.kind.as_str(), KIND_NOTE | KIND_BOOKMARK) {
                         Self::schedule_text(&tx, &op.kind, &op.key, &op.payload)?;
                     } else {
                         meta_set(&tx, &marker, "1")?;
@@ -3838,6 +3840,10 @@ fn still_present(
             .map_err(err)
     };
     match kind.as_str() {
+        KIND_PLAYLIST => exists(
+            "SELECT EXISTS(SELECT 1 FROM collections WHERE id=?1 AND deleted_at IS NULL AND name=?2)",
+            &[key, payload["name"].as_str().unwrap_or_default()],
+        ),
         KIND_SAVED_TRACK => exists(
             "SELECT EXISTS(SELECT 1 FROM catalog_listings WHERE id=?1 AND id=recording_id AND in_library=1 AND provider<>'local')",
             &[key],
@@ -4346,6 +4352,23 @@ impl Store {
                 collection,
             })
             .collect())
+    }
+
+    // Publish a rename of a replicated playlist in the same transaction as
+    // the live edit. A reply selected before the edit can arrive at any time.
+    pub(super) fn record_playlist_rename(conn: &Connection, id: &str, name: &str) -> Result<()> {
+        let payload = json!({"name": name});
+        let fp = fingerprint(KIND_PLAYLIST, &payload);
+        let changed: bool = conn.query_row(
+            "SELECT EXISTS(SELECT 1 FROM sync_records WHERE kind=?1 AND key=?2 AND (deleted<>0 OR fp<>?3))",
+            params![KIND_PLAYLIST, id, fp], |r| r.get(0),
+        ).map_err(err)?;
+        if changed {
+            let device = sync_device_id_in(conn)?;
+            let hlc = Self::next_hlc(conn, &device)?;
+            write_record(conn, KIND_PLAYLIST, id, &hlc, &device, false, &fp, &payload)?;
+        }
+        Ok(())
     }
 
     fn snapshot_playlists(&self, snap: &mut Snapshot, skip_entries: bool) -> Result<()> {
@@ -5819,17 +5842,22 @@ impl Store {
             .take(120)
             .collect::<String>();
         let conn = self.lock_connection()?;
+        // The batch was read before acquiring this writer. Only apply the
+        // selected version if a rename hasn't superseded it in the meantime.
         if dead {
             conn.execute(
-                "UPDATE collections SET deleted_at=COALESCE(deleted_at,?1) WHERE id=?2",
-                params![chrono::Utc::now().to_rfc3339(), id],
+                "UPDATE collections SET deleted_at=COALESCE(deleted_at,?1) WHERE id=?2
+                 AND EXISTS(SELECT 1 FROM sync_records WHERE kind=?3 AND key=?2 AND deleted=1)",
+                params![chrono::Utc::now().to_rfc3339(), id, KIND_PLAYLIST],
             )
             .map_err(err)?;
             return Ok(());
         }
         conn.execute(
-            "INSERT INTO collections(id,name) VALUES(?1,?2) ON CONFLICT(id) DO UPDATE SET name=?2,deleted_at=NULL",
-            params![id, name],
+            "INSERT INTO collections(id,name)
+             SELECT key,?2 FROM sync_records WHERE kind=?3 AND key=?1 AND deleted=0 AND fp=?4
+             ON CONFLICT(id) DO UPDATE SET name=?2,deleted_at=NULL",
+            params![id, name, KIND_PLAYLIST, fingerprint(KIND_PLAYLIST, p)],
         )
         .map_err(err)?;
         Ok(())
@@ -6349,6 +6377,12 @@ mod tests {
         b.sync_apply_page(&peer, true, &ops, &all(), true, true)
             .unwrap();
         let end = b.sync_next_rebuild().unwrap();
+        assert_eq!(
+            b.sync_meta(&format!("unmat:entries|{new}"))
+                .unwrap()
+                .as_deref(),
+            Some("deferred")
+        );
         b.sync_collect().unwrap();
         b.sync_compact().unwrap();
         b.sync_retry_unmaterialized().unwrap();
@@ -7764,6 +7798,28 @@ mod tests {
         // And it travels back to the peer.
         settle(&a, &b);
         assert_eq!(entry_titles(&b, &pid).len(), 5);
+    }
+
+    #[test]
+    fn a_rename_survives_a_stale_materialization_and_collection_snapshot() {
+        let (_da, a, _db, b, pid) = synced_playlist_pair();
+        b.rename_collection(&pid, "Incoming").unwrap();
+        let (ops, _) = b.sync_ops_for(&a.sync_vv().unwrap(), &all(), 100).unwrap();
+        let (_, touched) = a.sync_apply_records(&ops, &all(), false).unwrap();
+        let (_, selected) = a.sync_record(KIND_PLAYLIST, &pid).unwrap().unwrap();
+        assert_eq!(selected["name"], "Incoming");
+        a.rename_collection(&pid, "Local").unwrap();
+        a.apply_playlist(&pid, false, &selected).unwrap();
+        assert_eq!(a.list_collections().unwrap()[0].name, "Local");
+        assert!(!still_present(
+            &a.lock_connection().unwrap(),
+            &(KIND_PLAYLIST.to_owned(), pid.clone()),
+            &selected
+        )
+        .unwrap());
+        a.sync_materialize(&touched).unwrap();
+        settle(&a, &b);
+        assert_eq!(b.list_collections().unwrap()[0].name, "Local");
     }
 
     #[test]

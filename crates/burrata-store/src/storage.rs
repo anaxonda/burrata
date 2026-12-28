@@ -6824,7 +6824,8 @@ impl Store {
         if name.is_empty() || name.chars().count() > 120 {
             return Err("Collection name must contain 1–120 characters".into());
         }
-        let conn = self.lock_connection()?;
+        let mut writer = self.lock_connection()?;
+        let conn = writer.transaction().map_err(err)?;
         let changed = conn
             .execute(
                 "UPDATE collections SET name=?1 WHERE id=?2 AND deleted_at IS NULL",
@@ -6841,6 +6842,8 @@ impl Store {
                 |row| row.get(0),
             )
             .map_err(err)?;
+        Self::record_playlist_rename(&conn, collection_id, name)?;
+        conn.commit().map_err(err)?;
         Ok(Collection {
             id: collection_id.into(),
             name: name.into(),

@@ -198,7 +198,9 @@ impl Store {
             .lists
             .remove(pid)
             .is_some()
-            || self.sync_meta(&format!("unmat:entries|{pid}"))?.is_some()
+            // Ordinary pending merges have a baseline for concurrent edits.
+            // Only a postponed first build must finish before the edit.
+            || self.sync_meta(&format!("unmat:entries|{pid}"))?.as_deref() == Some("deferred")
         {
             self.rebuild_playlist_entries(pid)?;
             self.materialize_playlist_section_assignments(Some(pid))?;

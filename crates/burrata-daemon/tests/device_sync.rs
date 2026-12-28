@@ -2114,16 +2114,27 @@ async fn a_replayed_older_record_does_not_widen_what_is_shared() {
         .unwrap()
         .unwrap()
         .1;
-    desktop
-        .store()
-        .sync_delete_local("sealed_secret", &format!("slskd/{phone_id}"))
-        .unwrap();
     // The phone narrows itself; the desktop learns the newer record.
     phone
         .sync()
         .use_connections(vec!["spotify".into()])
         .unwrap();
     sync_all(&[&desktop, &phone]).await;
+    // Keep the control envelope until the restriction is known. Otherwise
+    // a background exchange can legitimately replace it under the old grant.
+    let narrow = desktop
+        .store()
+        .sync_record("device", &phone_id)
+        .unwrap()
+        .unwrap()
+        .1;
+    assert_eq!(narrow["connectionProviders"], json!(["spotify"]));
+    assert!(narrow["seq"].as_u64().unwrap() > old["seq"].as_u64().unwrap());
+    desktop
+        .store()
+        .sync_delete_local("sealed_secret", &format!("slskd/{phone_id}"))
+        .unwrap();
+    assert!(!sealed_for(&desktop, "slskd", &phone_id));
     // A relay replays the old (wider) record with a newer clock.
     desktop
         .store()
@@ -3346,11 +3357,13 @@ async fn a_second_sync_request_during_a_running_sync_is_not_an_error() {
             .unwrap();
     }
     let service = desktop.sync();
-    let (a, b) = tokio::join!(
+    // One running turn and one queued turn must still admit a third caller.
+    let (a, b, c) = tokio::join!(
+        service.sync_now(Some("Phone")),
         service.sync_now(Some("Phone")),
         service.sync_now(Some("Phone"))
     );
-    for report in [a.unwrap(), b.unwrap()] {
+    for report in [a.unwrap(), b.unwrap(), c.unwrap()] {
         assert_eq!(report["peers"][0]["ok"], true, "{report}");
     }
     assert!(service.already_syncing(Some("Phone")).is_empty());
@@ -5330,8 +5343,7 @@ async fn queued_peer_collects_a_local_rename_before_merging_an_older_one() {
     use burrata_store::{hooks::NoopStoreHooks, storage::Store};
 
     within(60, async {
-        // No background task on the initiator. Only exchange preparation can
-        // publish its rename, as on a phone without accelerated collection.
+        // No background collector on the initiator, as on a metered phone.
         let dir = tempfile::tempdir().unwrap();
         let keys = Arc::new(MemoryKeyring::default());
         let directory = Arc::new(StoredPeerDirectory::new(dir.path(), keys.clone()));
@@ -5351,6 +5363,7 @@ async fn queued_peer_collects_a_local_rename_before_merging_an_older_one() {
         };
         let (store, sync) = open();
         let id = store.create_collection("Original").unwrap().id;
+        let in_flight = store.create_collection("Second").unwrap().id;
         let a = node("A", false).await;
         let b = node("B", false).await;
         let queued = node("C", false).await;
@@ -5365,6 +5378,22 @@ async fn queued_peer_collects_a_local_rename_before_merging_an_older_one() {
             proxies.push(proxy);
         }
         sync.sync_now(None).await.unwrap();
+        b.store().rename_collection(&in_flight, "Older B").unwrap();
+        b.store().sync_collect().unwrap();
+        let older = b
+            .store()
+            .sync_record("playlist", &in_flight)
+            .unwrap()
+            .unwrap();
+        assert_eq!(older.1["name"], "Older B");
+        assert!(
+            older.0
+                > store
+                    .sync_record("playlist", &in_flight)
+                    .unwrap()
+                    .unwrap()
+                    .0
+        );
         queued.store().rename_collection(&id, "Earlier").unwrap();
         queued.store().sync_collect().unwrap();
         let record = |s: &Store| s.sync_record("playlist", &id).unwrap().unwrap();
@@ -5384,20 +5413,43 @@ async fn queued_peer_collects_a_local_rename_before_merging_an_older_one() {
             within(8, proxy.holding.wait_for(|n| *n > 0)).await.unwrap();
         }
         assert!(proxies[2].asked.lock().unwrap().is_empty());
-        store.rename_collection(&id, "Latest").unwrap();
         assert_eq!(record(&store).1["name"], "Original");
-        proxies[0].hold.send_replace(false);
+        // A new list still needs collection by C even though renames of
+        // existing lists now publish in the edit transaction.
+        let fresh = store.create_collection("Just created").unwrap().id;
+        assert!(store.sync_record("playlist", &fresh).unwrap().is_none());
+        store.rename_collection(&id, "Latest").unwrap();
+        store.rename_collection(&in_flight, "Latest B").unwrap();
+        let check_b = |s: &Store| {
+            assert_eq!(
+                s.sync_record("playlist", &in_flight).unwrap().unwrap().1["name"],
+                "Latest B"
+            );
+            assert!(s
+                .list_collections()
+                .unwrap()
+                .iter()
+                .any(|c| c.id == in_flight && c.name == "Latest B"));
+        };
+        check_b(&store);
+        // B has already selected its earlier rename. It must finish before C
+        // can collect, while A's reply stays held.
+        proxies[1].hold.send_replace(false);
         within(8, proxies[2].holding.wait_for(|n| *n > 0))
             .await
             .unwrap();
-        // The new name must already be in the log before C's reply can merge.
+        // C's first collection has run, but its reply cannot yet merge.
+        assert!(store.sync_record("playlist", &fresh).unwrap().is_some());
         assert_eq!(record(&store).1["name"], "Latest");
-        for proxy in &proxies[1..] {
+        check_b(&store);
+        for proxy in &proxies {
             proxy.hold.send_replace(false);
         }
         let report = run.await.unwrap().unwrap();
         assert_eq!(report["peers"][2]["ok"], true, "{report}");
+        assert_eq!(report["peers"][1]["ok"], true, "{report}");
         let check = |s: &Store| {
+            check_b(s);
             assert_eq!(record(s).1["name"], "Latest");
             assert!(s
                 .list_collections()
