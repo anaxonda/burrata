@@ -3351,8 +3351,8 @@ import { radioMarking } from "./lib/radio-marking.svelte";
   /** Something on screen follows the beat and has no saved grid to read. */
   const beatView = $derived.by(() => beatDetectionOn && Boolean(playingTrack) && (showFullNowPlaying &&
     (npGridMode || npBeatPulse !== "off" || npBeatRing !== "off" || npArtworkStyle === "record" && (npSpinSpeed === "bars2" || npSpinSpeed === "bar" || npSpinSpeed === "beat"))
-    // A guest has no saved BPM: Track info of the playing song asks for it.
-    || capabilities().guest === true && showPlayingInfo && (!infoTrack || infoTrack.id === playingTrack?.id)));
+    // A guest has no saved BPM: Track info of the playing song asks for it. On radio the live BPM number there is a beat view too.
+    || (capabilities().guest === true || liveRadioPlayback && beatModel && settings.liveBpmEnabled === true) && showPlayingInfo && (!infoTrack || infoTrack.id === playingTrack?.id)));
   /** A file's beats came from the shorter context (version 2), and the engine has not said that Accurate gets no more here. */
   const localBeatsUpgrade = $derived.by(() => beatDetectionMode === "accurate" && selectedModel?.version === 2
     && nativeSnapshot?.quality?.sourceKind === "localAsset" && !playingTrack?.playbackRange

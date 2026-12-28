@@ -19,7 +19,8 @@ impl LiveDemand {
     }
 }
 
-/// `beats` says a beat view is open. The BPM number alone uses the light method.
+/// `beats` says a beat view is open; the visible BPM number of a radio station counts as one. Any other BPM number
+/// alone uses the light method.
 pub fn live_demand(settings: &Settings, beats: bool) -> LiveDemand {
     let mode = settings.beat_detection_mode;
     let tempo = if beats && mode != BeatDetectionMode::Off {
@@ -128,6 +129,9 @@ mod tests {
         assert_eq!(demand(false, false, Light, true), (Some(Light), false));
         assert_eq!(Balanced.model_context(), Some(600));
         assert_eq!(Light.model_context(), None);
+        // The number on radio is asked for like a beat view: it gets the chosen method, and Light stays light.
+        assert_eq!(demand(true, false, Balanced, true), (Some(Balanced), false));
+        assert_eq!(demand(true, false, Light, true), (Some(Light), false));
         // Off: a beat view adds nothing, the BPM number still works.
         assert_eq!(demand(false, false, Off, true), (None, false));
         assert_eq!(demand(true, false, Off, true), (Some(Light), false));
