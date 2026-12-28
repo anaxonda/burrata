@@ -578,6 +578,20 @@ async fn control_token_is_refused_manage_deletion_and_catastrophic_commands_at_d
     for (name, scope) in registry() {
         let spec = specs.lookup(&name).unwrap();
         let class = burrata_daemon::remote::classify(spec);
+        if name == "reject_ai_match" {
+            // Only owners with Control or above may reach the dry-run check.
+            assert_eq!(scope, "manage");
+            let reader = net.daemon.devices.create("reader", Tier::Read).unwrap().1;
+            let (status, body) = net.call(&reader, &name, json!({})).await;
+            assert!(policy_denied(status, &body), "{body}");
+            let (status, body) = net.call(&net.control, &name, json!({})).await;
+            assert_eq!(
+                (status, error_code(&body)),
+                (200, Some("UNSUPPORTED")),
+                "{body}"
+            );
+            continue;
+        }
         let must_refuse = scope == "manage"
             || is_catastrophic(&name)
             || class != burrata_daemon::remote::Class::Normal;

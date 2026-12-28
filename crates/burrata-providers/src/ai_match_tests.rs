@@ -278,6 +278,37 @@ async fn preparing_the_next_song_asks_nothing_and_playing_it_does() {
     let manager = AcquisitionManager::new_for_playback_test(store.clone(), connections);
     let mut settings = Settings::default();
     settings.ai_matching.enabled = true;
+    settings.preferred_streaming_source = "youtube".into();
+    settings.streaming_fallback_enabled = false;
+    settings.yt_dlp_path = "/unused-recovery-fixture".into();
+    store.save_settings(&settings).unwrap();
+
+    // A due recheck outlives the listening scope (skip, stop or failed startup).
+    let album_track = crate::album_fallback::tests::song("deezer:prepared", "Low Tide", 214.);
+    crate::album_fallback::remember_for_test(&store, &album_track, "abcdefg0000");
+    crate::album_fallback::tests::note_refused(&store, &album_track, 25);
+    manager
+        .seed_empty_playback_search_for_test(&album_track, &settings)
+        .await;
+    let (done, finished) = tokio::sync::oneshot::channel();
+    tokio::time::pause();
+    Purpose::OwnerListens
+        .scope(async {
+            assert!(eligible(&album_track, false, &[], &settings));
+            let search = search_again(store.clone(), manager.clone(), album_track.clone());
+            crate::album_fallback::recheck(&store, &album_track, async move {
+                search.await;
+                done.send(()).unwrap();
+            });
+        })
+        .await;
+    tokio::task::yield_now().await;
+    tokio::time::advance(Duration::from_secs(21)).await;
+    tokio::time::resume();
+    finished.await.unwrap();
+    assert_eq!(asked.load(Ordering::SeqCst), 0);
+    assert!(store.spend_ai_request("song-matching", 1).unwrap());
+
     let track = named("prepared");
     let trace = SourceTrace::new(None, None, None);
     let now = Clock::now();
@@ -983,4 +1014,9 @@ async fn a_recovered_ai_match_stays_marked() {
     let candidate = again.candidate.as_ref().unwrap();
     assert!(is_ai_match(candidate) && crate::radio_song::is_playback_only(candidate));
     assert!(!crate::verified_source::qualifies(&again));
+    reject(&store, &track.id, &candidate.id).unwrap();
+    assert_eq!(
+        store.ai_match_record(&track.id).unwrap()["rejectedByUser"],
+        json!([candidate.id])
+    );
 }

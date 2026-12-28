@@ -3271,14 +3271,13 @@ fn album_source_first(store: &Store, track: &Track) -> Option<Candidate> {
     .flatten()
 }
 
-/// The ordinary search, with the AI if it is on, for a song that plays from its album. A source it
-/// verifies is saved like any other; everything else is dropped.
+/// The listener may have stopped before this runs. Never carry permission to ask the AI.
 fn search_again(
     store: Arc<Store>,
     acquisition: AcquisitionManager,
     track: Track,
 ) -> futures_util::future::BoxFuture<'static, ()> {
-    let purpose = Purpose::current();
+    let purpose = Purpose::of_listener(Purpose::owner(), false);
     Box::pin(async move {
         let (_keep, cancel) = watch::channel(false);
         let trace = SourceTrace::new(Some("preparation:album-recheck".into()), None, None);
@@ -3294,10 +3293,7 @@ fn search_again(
             2,
             false,
         ));
-        let found = match purpose {
-            Some(purpose) => purpose.scope(search).await,
-            None => search.await,
-        };
+        let found = purpose.scope(search).await;
         trace.event(
             "album_fallback_recheck",
             &track.provider,
@@ -3345,13 +3341,9 @@ async fn resolve_with_album(
             result
         }
     };
-    let left_out = if eligible {
-        ai_match::without_rejected(store, track, failed)
-    } else {
-        Vec::new()
-    };
+    // Discovery can restore mappings for older, source-only refusals.
     let untried = |candidate: &Candidate| {
-        !left_out
+        !ai_match::without_rejected(store, track, failed)
             .iter()
             .any(|known| known.provider == candidate.provider && known.id == candidate.id)
     };
@@ -14796,7 +14788,9 @@ async fn recover_inner(
     if let Some(source) = &album_source {
         crate::album_fallback::mark(Some(&mut candidate), source);
     }
-    if ai_choice {}
+    if ai_choice {
+        ai_match::mark(&mut candidate);
+    }
     let audio = if direct_validated {
         audio
     } else {

@@ -542,6 +542,7 @@ pub(super) async fn key(id: &str, public_only: bool, job: &Job) -> String {
         plan.range,
         plan.duration,
         plan.analysis_source_id,
+        plan.source_tag(),
         plan.beats,
         file,
         save.as_ref().map(|s| (

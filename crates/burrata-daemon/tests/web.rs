@@ -103,6 +103,16 @@ impl Web {
         (status, cookie, response.json().await.unwrap_or(Value::Null))
     }
 
+    // Owner invitations always use the server's owner tier.
+    fn reader_cookie(&self) -> String {
+        let (_, token) = self
+            .daemon
+            .devices
+            .create("reader", burrata_daemon::tokens::Tier::Read)
+            .unwrap();
+        format!("burrata_session={token}")
+    }
+
     async fn pair(&self, role: &str, extra: Value) -> String {
         let mut body = json!({"role": role});
         body.as_object_mut()
@@ -1951,7 +1961,7 @@ async fn only_an_owners_device_has_an_artist_text_written() {
             ..ConnectionUpdate::default()
         })
         .unwrap();
-    let reader = w.pair("owner", json!({"tier": "read"})).await;
+    let reader = w.reader_cookie();
     let guest = w.pair("guest", json!({})).await;
     let devices = &w.daemon.devices;
     let id = devices
@@ -1996,7 +2006,7 @@ async fn an_owners_browser_may_refuse_the_ais_choice_without_remote_manage() {
         .remember_ai_match("spotify:1", upload, &json!({"id": upload}))
         .unwrap();
     let refuse = json!({"trackId": "spotify:1", "candidateId": upload});
-    let reader = w.pair("owner", json!({"tier": "read"})).await;
+    let reader = w.reader_cookie();
     let guest = w.pair("guest", json!({})).await;
     for cookie in [&reader, &guest] {
         let (_, body) = w.call(cookie, "reject_ai_match", refuse.clone()).await;

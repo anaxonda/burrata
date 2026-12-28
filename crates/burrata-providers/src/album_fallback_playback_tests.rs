@@ -5,17 +5,21 @@ use std::sync::atomic::Ordering;
 
 const VIDEO: &str = "abcdefg0000";
 
-#[tokio::test]
-async fn only_playback_uses_an_album_match_and_nothing_records_it_as_verified() {
-    let (_dir, store) = album::store(vec![album::source("playlist", "abcdefg", &[(0, true)])]);
+fn playback_fixture(
+    store: &Arc<Store>,
+    track: &Track,
+) -> (
+    Settings,
+    PlaybackDeadline,
+    Arc<acquisition::RecoveryAcquisitionFixture>,
+    AcquisitionManager,
+) {
     let mut settings = store.settings().unwrap();
     settings.preferred_streaming_source = "youtube".into();
     settings.streaming_fallback_enabled = false;
     // The injected extractor is used, whatever is installed.
     settings.yt_dlp_path = "/unused-recovery-fixture".into();
     store.save_settings(&settings).unwrap();
-    let track = album::song("deezer:1", "Low Tide", 214.0);
-    album::note_refused(&store, &track, 1);
     let deadline = PlaybackDeadline::after(Duration::from_secs(20));
     let fixture = Arc::new(acquisition::RecoveryAcquisitionFixture {
         audio: acquisition::PreviewAudio {
@@ -48,6 +52,15 @@ async fn only_playback_uses_an_album_match_and_nothing_records_it_as_verified() 
     let manager =
         crate::acquisition::AcquisitionManager::new_for_playback_test(store.clone(), connections)
             .with_recovery_fixture_for_test(fixture.clone());
+    (settings, deadline, fixture, manager)
+}
+
+#[tokio::test]
+async fn only_playback_uses_an_album_match_and_nothing_records_it_as_verified() {
+    let (_dir, store) = album::store(vec![album::source("playlist", "abcdefg", &[(0, true)])]);
+    let track = album::song("deezer:1", "Low Tide", 214.0);
+    album::note_refused(&store, &track, 1);
+    let (settings, deadline, fixture, manager) = playback_fixture(&store, &track);
     let (_keep, cancel) = watch::channel(false);
     let trace = SourceTrace::new(None, None, None);
     let resolve = |deadline| {
@@ -128,4 +141,55 @@ fn a_source_verified_since_comes_before_the_remembered_one() {
     // The play that is running stays with its own video.
     assert!(album_fallback::still_used(&store, &track, &playing));
     assert!(album_fallback::is_source_of(&store, &track, &playing));
+}
+
+#[tokio::test]
+async fn a_second_playlist_cannot_replay_a_rejected_upload_after_maintenance() {
+    let (dir, store) = album::store(vec![album::source("playlist", "abcdefg", &[(0, true)])]);
+    let track = album::song("deezer:1", "Low Tide", 214.0);
+    album_fallback::decide(&store, &track, "abcdefg", "refuse").unwrap();
+    store.prune_provider_cache(0).unwrap();
+    let key = "albumSourceDecisions.v1";
+    let saved =
+        album_fallback::clean_decisions(store.get_json_preference(key).unwrap().unwrap()).unwrap();
+    let (_fresh, restored) = album::store(vec![]);
+    restored.prune_provider_cache(0).unwrap();
+    restored.set_json_preference(key, &saved).unwrap();
+
+    async fn replay(store: &Arc<Store>, track: &Track) {
+        assert!(album_fallback::known_album(store, track).is_none());
+        let excluded = ai_match::without_rejected(store, track, &[]);
+        assert!(excluded
+            .iter()
+            .any(|row| row.id == format!("youtube:{VIDEO}")));
+        // Only a different playlist containing the same upload is rediscovered.
+        let duplicate = album_fallback::remember_for_test(store, track, VIDEO);
+        assert!(!album_fallback::still_used(store, track, &duplicate));
+        let (settings, deadline, fixture, manager) = playback_fixture(store, track);
+        manager
+            .seed_empty_playback_search_for_test(track, &settings)
+            .await;
+        let (_keep, cancel) = watch::channel(false);
+        let trace = SourceTrace::new(None, None, None);
+        let play = Box::pin(resolve_with_album(
+            store,
+            &manager,
+            track,
+            None,
+            cancel,
+            &trace,
+            &[],
+            deadline,
+            2,
+            false,
+        ));
+        assert!(Purpose::OwnerListens.scope(play).await.is_err());
+        assert_eq!(fixture.extractions.load(Ordering::SeqCst), 0);
+    }
+    replay(&store, &track).await;
+    store.prune_provider_cache(0).unwrap();
+    drop(store);
+    let reopened = Arc::new(crate::test_support::open_store(&dir.path().join("s.sqlite")).unwrap());
+    replay(&reopened, &track).await;
+    replay(&restored, &track).await;
 }

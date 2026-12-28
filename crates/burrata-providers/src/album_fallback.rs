@@ -113,6 +113,16 @@ pub struct Album {
 struct Decided {
     chosen: Option<String>,
     refused: Vec<String>,
+    // Keep the song mapping even when the discovery cache expires. A full
+    // video can represent several songs, so a global video blacklist won't do.
+    #[serde(skip_serializing_if = "HashMap::is_empty")]
+    recordings: HashMap<String, Vec<RefusedRecording>>,
+}
+
+#[derive(Serialize, Deserialize)]
+struct RefusedRecording {
+    song: (String, String, Option<f64>),
+    video: String,
 }
 
 /// The ordinary rules refused a song, last at `checked` (Unix seconds).
@@ -169,6 +179,22 @@ pub fn clean_decisions(value: Value) -> Option<Value> {
             decided.chosen = decided.chosen.filter(id);
             decided.refused.retain(id);
             decided.refused.truncate(MAX_REFUSED);
+            decided.recordings.retain(|source, rows| {
+                rows.truncate(MAX_VIDEOS);
+                rows.retain(|row| {
+                    id(&row.video)
+                        && row.video.len() == 11
+                        && row.song.0.len() <= 300
+                        && row.song.1.len() <= 1024
+                        && !row
+                            .song
+                            .0
+                            .chars()
+                            .chain(row.song.1.chars())
+                            .any(char::is_control)
+                });
+                decided.refused.contains(source) && !rows.is_empty()
+            });
             Some((key.clone(), json!(decided)))
         })
         .collect();
@@ -182,13 +208,21 @@ pub fn known_album(store: &Store, track: &Track) -> Option<Album> {
 
 /// Which song of the album this is, when there is no doubt.
 fn place(album: &Album, track: &Track) -> Option<usize> {
-    if let Some(place) = album.songs.iter().position(|song| song.0 == track.id) {
+    song_index(album.songs.iter(), &album.title, track)
+}
+
+fn song_index<'a>(
+    songs: impl Iterator<Item = &'a (String, String, Option<f64>)> + Clone,
+    album: &str,
+    track: &Track,
+) -> Option<usize> {
+    if let Some(place) = songs.clone().position(|song| song.0 == track.id) {
         return Some(place);
     }
-    let mut same = album.songs.iter().enumerate().filter(|(_, song)| {
+    let mut same = songs.enumerate().filter(|(_, song)| {
         same_song(&track.title, &song.1)
-            && !names_other_version(&track.title, &song.1, &album.title)
-            && !names_other_version(&song.1, &track.title, &album.title)
+            && !names_other_version(&track.title, &song.1, album)
+            && !names_other_version(&song.1, &track.title, album)
             && match (track.duration_seconds, song.2) {
                 (Some(left), Some(right)) => (left - right).abs() <= SAME_SONG_SECONDS,
                 _ => false,
@@ -266,21 +300,44 @@ pub fn decide(store: &Store, track: &Track, id: &str, decision: &str) -> Result<
     let key = album_key(track).ok_or("This song has no album")?;
     let _writing = WRITING.lock().unwrap_or_else(|e| e.into_inner());
     let mut decided = decided(store, track);
-    let known = known_album(store, track)
-        .is_some_and(|album| album.sources.iter().any(|source| source.id == id));
-    if !known && decision != "clear" {
+    let album = known_album(store, track);
+    let known = album.as_ref().and_then(|album| {
+        album
+            .sources
+            .iter()
+            .find(|source| source.id == id)
+            .map(|source| (album, source))
+    });
+    if known.is_none() && decision != "clear" {
         return Err("This source is no longer offered. Look for the album again.".into());
     }
     decided.refused.retain(|refused| refused != id);
     decided.chosen.take_if(|chosen| chosen == id);
     match decision {
         "choose" => decided.chosen = Some(id.to_owned()),
-        "refuse" => decided.refused.push(id.to_owned()),
+        "refuse" => {
+            let (album, source) = known.unwrap();
+            let rows = source
+                .songs
+                .iter()
+                .filter_map(|song| {
+                    Some(RefusedRecording {
+                        song: album.songs.get(song.song)?.clone(),
+                        video: song.video_id.clone(),
+                    })
+                })
+                .collect();
+            decided.recordings.insert(id.to_owned(), rows);
+            decided.refused.push(id.to_owned());
+        }
         "clear" => {}
         _ => return Err("decision must be choose, refuse or clear".into()),
     }
     let extra = decided.refused.len().saturating_sub(MAX_REFUSED);
     decided.refused.drain(..extra);
+    decided
+        .recordings
+        .retain(|source, _| decided.refused.contains(source));
     let mut all = match store.get_json_preference(DECISIONS)? {
         Some(Value::Object(all)) => all,
         _ => Default::default(),
@@ -333,22 +390,35 @@ pub fn is_album_match(candidate: &Candidate) -> bool {
 /// The videos of this song in the sources the user refused for its album: nothing that searches
 /// by itself takes those for this song, whoever finds them.
 pub(crate) fn refused_videos(store: &Store, track: &Track) -> Vec<String> {
-    let refused = decided(store, track).refused;
-    if refused.is_empty() {
+    let decision = decided(store, track);
+    if decision.refused.is_empty() {
         return Vec::new();
     }
-    let Some(album) = known_album(store, track) else {
-        return Vec::new();
-    };
-    let place = place(&album, track);
-    album
-        .sources
-        .iter()
-        .filter(|source| refused.contains(&source.id))
-        .flat_map(|source| &source.songs)
-        .filter(|song| Some(song.song) == place)
-        .map(|song| format!("youtube:{}", song.video_id))
-        .collect()
+    let mut videos = HashSet::new();
+    for rows in decision.recordings.values() {
+        if let Some(index) = song_index(
+            rows.iter().map(|row| &row.song),
+            track.album.as_deref().unwrap_or_default(),
+            track,
+        ) {
+            videos.insert(format!("youtube:{}", rows[index].video));
+        }
+    }
+    // Older decisions only have source IDs. Also exclude any replacements
+    // discovered in those playlists since the decision.
+    if let Some(album) = known_album(store, track) {
+        let place = place(&album, track);
+        videos.extend(
+            album
+                .sources
+                .iter()
+                .filter(|source| decision.refused.contains(&source.id))
+                .flat_map(|source| &source.songs)
+                .filter(|song| Some(song.song) == place)
+                .map(|song| format!("youtube:{}", song.video_id)),
+        );
+    }
+    videos.into_iter().collect()
 }
 
 fn refused_key(track: &Track) -> String {
@@ -491,6 +561,7 @@ pub fn still_used(store: &Store, track: &Track, candidate: &Candidate) -> bool {
 /// it is the recording. The mark alone may come from outside.
 pub(crate) fn is_source_of(store: &Store, track: &Track, candidate: &Candidate) -> bool {
     source_of(store, track, &candidate.id).is_some()
+        && !refused_videos(store, track).contains(&candidate.id)
 }
 
 /// The playlist or video this upload plays from for the song, if it does.

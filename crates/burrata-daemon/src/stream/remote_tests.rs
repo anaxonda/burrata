@@ -3335,8 +3335,15 @@ async fn a_kept_album_match_ends_with_a_refusal_and_changes_only_between_plays()
     forget_outdated(service, &key, SONG, false).await;
     assert!(!kept().await, "the next one gets the better source");
 
-    keep().await;
-    // Kept without a stamp too, as after a first lookup.
+    service.stream.remember_plan(&key, &track, &album, None);
+    assert!(kept().await);
+    forget_outdated(service, &key, SONG, false).await;
+    assert!(
+        !kept().await,
+        "an unstamped plan must be checked on a new play"
+    );
+
+    // Refusal also stops an unstamped plan during playback.
     service.stream.remember_plan(&key, &track, &album, None);
     assert!(kept().await);
     album_fallback::decide(store, &track, "test-list", "refuse").unwrap();
@@ -3482,7 +3489,9 @@ async fn a_page_prepares_without_the_ai_and_hears_only_the_source_it_was_told() 
     let sign = |preload: bool| {
         let request = client
             .post(format!("{base}/v1/stream/sign"))
-            .bearer_auth(&owner)
+            .header("cookie", format!("burrata_session={owner}"))
+            .header("origin", &base)
+            .header("x-burrata-request", "1")
             .json(&serde_json::json!({"trackId":id,"probe":true,"preload":preload}));
         async move {
             let answer = request.send().await.unwrap();
@@ -3566,6 +3575,30 @@ fn a_page_learns_which_upload_is_not_verified_and_who_found_it() {
     assert_eq!(
         marks,
         serde_json::json!({"albumSongSource":source,"playbackOnly":true})
+    );
+}
+
+#[tokio::test]
+async fn equal_sections_of_different_album_uploads_do_not_share_converted_audio() {
+    let job = |id: &str| {
+        let mut plan = online(&format!("https://media.example/{id}"), Container::WebmOpus);
+        plan.range = Some((10., 130.));
+        plan.candidate = Some(Arc::new(burrata_core::models::Candidate {
+            id: format!("youtube:{id}"),
+            source_metadata: Some(
+                serde_json::json!({"albumSongSource":{"kind":"video","id":id},"playbackOnly":true}),
+            ),
+            ..Default::default()
+        }));
+        converted::Job {
+            plan,
+            start: 0.,
+            save: None,
+        }
+    };
+    assert_ne!(
+        converted::key(SONG, false, &job("aaaaaaaaaaa")).await,
+        converted::key(SONG, false, &job("bbbbbbbbbbb")).await
     );
 }
 

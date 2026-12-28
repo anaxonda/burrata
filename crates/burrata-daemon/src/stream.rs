@@ -1506,8 +1506,7 @@ async fn forget_outdated(service: &Arc<DaemonService>, key: &str, id: &str, publ
         return;
     };
     if kept.plan.from_album()
-        && kept.stamp.is_some()
-        && kept.stamp != source_stamp(service, id, public_only).await
+        && (kept.stamp.is_none() || kept.stamp != source_stamp(service, id, public_only).await)
     {
         service.stream.plans(key).remove(key);
     }

@@ -242,10 +242,17 @@ fn a_decision_is_no_cache_and_travels_in_a_backup() {
     assert!(known_album(&store, &track).is_none());
     assert_eq!(decided(&store, &track).refused, ["abcdefg"]);
 
+    assert_eq!(refused_videos(&store, &track), ["youtube:abcdefg0000"]);
+    assert!(refused_videos(&store, &song("dz:2", "Nine Lamps", 305.0)).is_empty());
     let saved = store.get_json_preference(DECISIONS).unwrap().unwrap();
     assert_eq!(clean_decisions(saved.clone()), Some(saved.clone()));
     let mut foreign = saved.clone();
     foreign["other"] = json!({"chosen": "abc"});
+    let key = album_key(&track).unwrap();
+    foreign[&key]["recordings"]["abcdefg"][0]["video"] = json!("bad/video");
+    assert!(clean_decisions(foreign.clone()).unwrap()[&key]
+        .get("recordings")
+        .is_none());
     foreign["album:x|y"] = json!({"chosen": "https://a.example/", "refused": ["ok_id", "a b"]});
     let clean = clean_decisions(foreign).unwrap();
     assert!(clean.get("other").is_none());
@@ -395,7 +402,8 @@ async fn empty_pages_end_the_reading_too() {
 fn not_the_right_song_refuses_what_really_plays() {
     use crate::playback_sources::ai_match::reject;
     let (_dir, store) = store(vec![source("playlist", "abcdefg", &[(0, true)])]);
-    let track = song("dz:1", "Low Tide", 214.0);
+    let mut track = song("deezer:1", "Low Tide", 214.0);
+    track.provider_id = "1".into();
     store.save_track(&track).unwrap();
     let video = "youtube:abcdefg0000";
     store

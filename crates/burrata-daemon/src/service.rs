@@ -242,7 +242,17 @@ impl Handler for DaemonService {
                 spec.name
             )));
         }
-        self.permissions()?.check(spec.scope)
+        // Match the remote policy's owner-only playback control exception.
+        let permissions = self.permissions()?;
+        if spec.name == "reject_ai_match"
+            && !permissions.manage
+            && crate::party::CALLER
+                .try_with(crate::stream::owner_diagnostics)
+                .unwrap_or(false)
+        {
+            return permissions.check(burrata_service::Scope::Control);
+        }
+        permissions.check(spec.scope)
     }
 
     fn call<'a>(
