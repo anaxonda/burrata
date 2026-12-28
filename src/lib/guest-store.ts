@@ -4,27 +4,31 @@ import { randomUuid } from "./uuid";
 /**
  * A web guest's listening history and likes, kept in this browser. The server keeps none of it.
  *
- * Each guest identity has its own records (`burrata.guest.v2.<id>.…`), so the next guest in the same
- * browser neither sees nor clears them. Every play and every like is its own key: two tabs never
- * overwrite each other. The record of older versions (`burrata.guest.v1`) does not say whose it was,
- * so it is left exactly as it is and shown to nobody.
+ * The records belong to this browser and this host: a guest who joins again, under a new session,
+ * continues them. Every play and every like is its own key, so two tabs never overwrite each other.
+ * Records of older versions are moved here. A record can lack its `track` (the oldest ones kept only
+ * ids); the host's answer about what may still be shown fills it in.
  */
 export interface GuestHistoryItem {
   trackId: string;
   playedAt: number;
   sessionId: string;
-  track: Track;
+  track?: Track;
 }
 export interface GuestLike {
   trackId: string;
   likedAt: number;
-  track: Track;
+  track?: Track;
 }
 
-const PREFIX = "burrata.guest.v2.";
+const PREFIX = "burrata.guest.v3.";
+/** One shared record, up to 0.1.67. */
+const OLD_KEY = "burrata.guest.v1";
+/** One set of records per guest session; never released. */
+const SESSION_PREFIX = "burrata.guest.v2.";
 export const HISTORY_LIMIT = 500;
 
-/** Whether a `storage` event's key is some guest's history or likes. */
+/** Whether a `storage` event's key is a guest's history or likes. */
 export const isGuestDataKey = (key: string | null) => Boolean(key?.startsWith(PREFIX));
 
 export type GuestStorage = Pick<Storage, "getItem" | "setItem" | "removeItem" | "key" | "length">;
@@ -36,12 +40,80 @@ export class GuestStore {
 
   constructor(
     private readonly storage: GuestStorage,
-    /** Who the records belong to: the guest session's device id. */
-    identity: string,
+    /** The host's own id: another host at the same address does not inherit the records. */
+    hostId: string,
     private readonly now: () => number = () => Date.now(),
     private readonly notify: (message: string) => void = () => {},
   ) {
-    this.prefix = `${PREFIX}${encodeURIComponent(identity).replaceAll(".", "%2E")}.`;
+    this.prefix = `${PREFIX}${encodeURIComponent(hostId).replaceAll(".", "%2E")}.`;
+    this.moveOldRecords();
+  }
+
+  /** Copies first and removes after, so a full storage loses nothing: the next visit tries again. */
+  private moveOldRecords(): void {
+    try {
+      const perSession: string[] = [];
+      for (let i = 0; i < this.storage.length; i++) {
+        const key = this.storage.key(i);
+        if (key?.startsWith(SESSION_PREFIX)) perSession.push(key);
+      }
+      for (const key of perSession) {
+        const name = /^[^.]*\.((?:play|like)\..+)$/s.exec(key.slice(SESSION_PREFIX.length))?.[1];
+        const value = this.storage.getItem(key);
+        if (name && value !== null) this.keep(name, value);
+        this.storage.removeItem(key);
+      }
+    } catch {
+      /* what is left is tried again next time */
+    }
+    const old = this.readOld();
+    if (!old) return;
+    try {
+      for (const play of old.history) {
+        const sessionId = oldSessionId(play);
+        this.keep(`play.${play.sessionId ?? sessionId}`, JSON.stringify({ ...play, sessionId: play.sessionId ?? sessionId }));
+      }
+      old.likes.forEach((like, order) => this.keep(`like.${like.trackId}`, JSON.stringify({ likedAt: order, ...like })));
+      this.writeOld({ ...old.data, history: [], likes: [] });
+    } catch {
+      /* the old record stays */
+    }
+  }
+
+  private keep(name: string, value: string): void {
+    if (this.storage.getItem(this.prefix + name) === null) this.storage.setItem(this.prefix + name, value);
+  }
+
+  private readOld() {
+    try {
+      const data = JSON.parse(this.storage.getItem(OLD_KEY) ?? "null") as Record<string, unknown> | null;
+      if (!data || data.version !== 1) return null;
+      const history = (Array.isArray(data.history) ? data.history : []).filter((play) => typeof play?.trackId === "string" && typeof play.playedAt === "number") as (Omit<GuestHistoryItem, "sessionId"> & { sessionId?: string })[];
+      // Likes were bare ids.
+      const likes = (Array.isArray(data.likes) ? data.likes : []).flatMap((like) =>
+        typeof like === "string" ? [{ trackId: like }] : typeof like?.trackId === "string" ? [like as GuestLike] : []);
+      return { data, history, likes };
+    } catch {
+      return null;
+    }
+  }
+
+  /** The old record goes once nothing is left in it. */
+  private writeOld(data: Record<string, unknown>): void {
+    const empty = ["queue", "history", "likes", "notes"].every((name) => !(data[name] as unknown[] | undefined)?.length);
+    if (empty) this.storage.removeItem(OLD_KEY);
+    else this.storage.setItem(OLD_KEY, JSON.stringify(data));
+  }
+
+  /** What could not be moved must not come back after it was removed. */
+  private forgetOld(part: "history" | "likes", matches: (entry: never) => boolean): void {
+    const old = this.readOld();
+    if (!old) return;
+    try {
+      this.writeOld({ ...old.data, [part]: (old[part] as never[]).filter((entry) => !matches(entry)) });
+    } catch {
+      /* blocked storage */
+    }
   }
 
   /** Newest first. */
@@ -67,16 +139,34 @@ export class GuestStore {
 
   removePlay(sessionId: string): void {
     this.remove(`${this.prefix}play.${sessionId}`);
+    this.forgetOld("history", (play: GuestHistoryItem) => (play.sessionId ?? oldSessionId(play)) === sessionId);
   }
 
   clearHistory(): void {
+    this.forgetOld("history", () => true);
     for (const key of this.keys("play.")) this.remove(key);
+  }
+
+  /** Keeps the listing the host gave for records that had only an id. */
+  fill(track: Track): void {
+    for (const key of [...this.keys("play."), this.prefix + `like.${track.id}`]) {
+      try {
+        const record = JSON.parse(this.storage.getItem(key) ?? "null") as GuestLike | null;
+        if (record?.trackId === track.id && !record.track) this.storage.setItem(key, JSON.stringify({ ...record, track: storedTrack(track) }));
+      } catch {
+        /* a full storage keeps the id; the host is asked again */
+      }
+    }
   }
 
   /** False: the like could not be kept. */
   setLiked(track: Track, liked: boolean): boolean {
     const key = `like.${track.id}`;
-    if (!liked) { this.remove(this.prefix + key); return true; }
+    if (!liked) {
+      this.forgetOld("likes", (like: GuestLike) => like.trackId === track.id);
+      this.remove(this.prefix + key);
+      return true;
+    }
     if (this.isLiked(track.id)) return true;
     return this.put(key, { trackId: track.id, likedAt: this.now(), track: storedTrack(track) } satisfies GuestLike);
   }
@@ -89,7 +179,7 @@ export class GuestStore {
     }
   }
 
-  /** Writes one record; a full storage gives up this guest's oldest plays, one at a time, until it fits. */
+  /** Writes one record; a full storage gives up the oldest plays, one at a time, until it fits. */
   private put(name: string, value: unknown): boolean {
     const key = this.prefix + name, text = JSON.stringify(value);
     let removed = 0;
@@ -113,7 +203,7 @@ export class GuestStore {
     this.notify(message);
   }
 
-  /** This guest's keys of one kind, sorted. */
+  /** The keys of one kind, sorted. */
   private keys(kind: "play." | "like."): string[] {
     const prefix = this.prefix + kind, found: string[] = [];
     try {
@@ -127,11 +217,11 @@ export class GuestStore {
     return found.sort();
   }
 
-  private records<T extends { track?: Track }>(kind: "play." | "like."): T[] {
+  private records<T extends { trackId: string }>(kind: "play." | "like."): T[] {
     return this.keys(kind).flatMap((key) => {
       try {
         const record = JSON.parse(this.storage.getItem(key) ?? "null") as T | null;
-        return record?.track?.id ? [record] : [];
+        return record?.trackId ? [record] : [];
       } catch {
         return [];
       }
@@ -146,6 +236,8 @@ export class GuestStore {
     }
   }
 }
+
+const oldSessionId = (play: { trackId: string; playedAt: number }) => `guest-${String(play.playedAt).padStart(15, "0")}-old-${play.trackId}`;
 
 const TRACK_FIELDS = [
   "id", "provider", "providerId", "sourceUrl", "artist", "title", "version", "album", "albumArtist", "recordingDate", "trackNumber",

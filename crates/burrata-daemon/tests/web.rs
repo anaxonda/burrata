@@ -475,7 +475,7 @@ async fn guests_read_but_cannot_change_the_server() {
         .await
         .unwrap();
     assert_eq!(session["role"], "guest");
-    // Each guest has its own id: the browser keeps that guest's history and likes under it.
+    // Every guest of this host is told the same id: the browser keeps history and likes under it.
     let other: Value = w
         .req(Method::GET, "/v1/web/session")
         .header(header::COOKIE, cookie_pair(&c2))
@@ -485,8 +485,22 @@ async fn guests_read_but_cannot_change_the_server() {
         .json()
         .await
         .unwrap();
-    assert!(!session["deviceId"].as_str().unwrap().is_empty());
-    assert_ne!(session["deviceId"], other["deviceId"]);
+    assert!(!session["hostId"].as_str().unwrap().is_empty());
+    assert_eq!(session["hostId"], other["hostId"]);
+
+    // What the browser remembers is shown only if this guest may still hear it.
+    let asked = |cookie: &str| {
+        w.req(Method::POST, "/v1/web/records/visible")
+            .header(header::COOKIE, cookie)
+            .header(header::ORIGIN, w.base.clone())
+            .header("X-Burrata-Request", "1")
+            .json(&json!({"trackIds":["local:gone"]}))
+            .send()
+    };
+    let answer: Value = asked(&cookie).await.unwrap().json().await.unwrap();
+    assert_eq!(answer, json!({"visible":[],"tracks":[]}));
+    let owner = w.pair("owner", json!({})).await;
+    assert_eq!(asked(&owner).await.unwrap().status(), 403);
 
     // Nothing is shared yet: the host's own counts are not a guest's to read.
     let (_, refused) = w.call(&cookie, "library_stats", json!({})).await;
@@ -1255,7 +1269,7 @@ async fn guests_never_use_the_server_speakers_and_owners_see_their_status() {
     let owner = w.pair("owner", json!({})).await;
     let guest = w.pair("guest", json!({})).await;
     for tool in ["speakers_status", "speakers_take", "speakers_release"] {
-        let (_, refused) = w.call(&guest, tool, json!({"deviceId":"g"})).await;
+        let (_, refused) = w.call(&guest, tool, json!({"hostId":"g"})).await;
         assert_eq!(refused["isError"], json!(true), "{tool}: {refused}");
         assert_eq!(
             refused["structuredContent"]["error"]["code"], "TOKEN_SCOPE_DENIED",
@@ -1280,7 +1294,7 @@ async fn owner_sessions_save_and_hand_over_between_devices() {
         .call(
             &owner,
             "session_save",
-            json!({"deviceId":"dev-a","deviceName":"Chrome on Linux","session":session}),
+            json!({"hostId":"dev-a","deviceName":"Chrome on Linux","session":session}),
         )
         .await;
     assert_eq!(status, StatusCode::OK, "{saved}");
@@ -1304,7 +1318,7 @@ async fn owner_sessions_save_and_hand_over_between_devices() {
         "{own_excluded}"
     );
     let (_, by_id) = w
-        .call(&owner, "session_get", json!({"deviceId":"dev-a"}))
+        .call(&owner, "session_get", json!({"hostId":"dev-a"}))
         .await;
     assert_eq!(by_id["structuredContent"]["result"]["session"]["index"], 0);
     // Oversized or malformed sessions are refused.
@@ -1312,7 +1326,7 @@ async fn owner_sessions_save_and_hand_over_between_devices() {
         .call(
             &owner,
             "session_save",
-            json!({"deviceId":"dev-a","session":{"queue":"no"}}),
+            json!({"hostId":"dev-a","session":{"queue":"no"}}),
         )
         .await;
     assert_eq!(bad["isError"], json!(true), "{bad}");
@@ -1321,7 +1335,7 @@ async fn owner_sessions_save_and_hand_over_between_devices() {
         .call(
             &guest,
             "session_save",
-            json!({"deviceId":"g","session":session}),
+            json!({"hostId":"g","session":session}),
         )
         .await;
     assert_eq!(refused["isError"], json!(true), "{refused}");
@@ -1340,26 +1354,26 @@ async fn position_saves_name_the_stored_queue_and_old_sessions_are_still_read() 
     let queue: Vec<Value> = (0..400)
         .map(|n| json!({"id":format!("local:{n}"),"title":"x".repeat(200),"artist":"B"}))
         .collect();
-    let old = json!([{"deviceId":"dev-old","deviceName":"Old","updatedAt":"2026-01-01T00:00:00.000Z",
+    let old = json!([{"hostId":"dev-old","deviceName":"Old","updatedAt":"2026-01-01T00:00:00.000Z",
         "session":{"queue":[{"id":"local:o","title":"O","artist":"B"}],"index":0,"position":3.0}}]);
     store
         .set_json_preference("clientSessions.v1", &old)
         .unwrap();
-    let get = |id: &str| json!({ "deviceId": id });
+    let get = |id: &str| json!({ "hostId": id });
     let (_, found) = w.call(&owner, "session_get", get("dev-old")).await;
     assert_eq!(
         found["structuredContent"]["result"]["session"]["queue"][0]["id"],
         "local:o"
     );
 
-    let update = |name: &str, position: f64| json!({"deviceId":"dev-a","session":{"queueRef":name,"index":1,"position":position,"volume":1}});
+    let update = |name: &str, position: f64| json!({"hostId":"dev-a","session":{"queueRef":name,"index":1,"position":position,"volume":1}});
     let (_, unknown) = w.call(&owner, "session_save", update("q1", 1.0)).await;
     assert_eq!(unknown["structuredContent"]["result"]["needQueue"], true);
     let (_, saved) = w
         .call(
             &owner,
             "session_save",
-            json!({"deviceId":"dev-a","session":{"queue":queue,"queueRef":"q1","index":0,"position":0.0,"volume":1,"gone":true}}),
+            json!({"hostId":"dev-a","session":{"queue":queue,"queueRef":"q1","index":0,"position":0.0,"volume":1,"gone":true}}),
         )
         .await;
     assert_eq!(
@@ -1405,10 +1419,10 @@ async fn a_session_save_older_than_the_stored_one_is_ignored() {
     let w = web(true, false).await;
     let owner = w.pair("owner", json!({})).await;
     let save = |revision: u64, id: &str, position: f64| {
-        json!({"deviceId":"dev-a","session":{"queue":[{"id":id,"title":"T","artist":"B"}],"queueRef":id,
+        json!({"hostId":"dev-a","session":{"queue":[{"id":id,"title":"T","artist":"B"}],"queueRef":id,
             "index":0,"position":position,"revision":revision}})
     };
-    let update = |revision: u64, name: &str, position: f64| json!({"deviceId":"dev-a","session":{"queueRef":name,"index":0,"position":position,"revision":revision}});
+    let update = |revision: u64, name: &str, position: f64| json!({"hostId":"dev-a","session":{"queueRef":name,"index":0,"position":position,"revision":revision}});
     let (_, _) = w
         .call(&owner, "session_save", save(20, "local:new", 1.0))
         .await;
@@ -1426,12 +1440,12 @@ async fn a_session_save_older_than_the_stored_one_is_ignored() {
         assert!(result["needQueue"].is_null(), "{answer}");
     }
     let stored = |answer: &Value| answer["structuredContent"]["result"]["session"].clone();
-    let get = || w.call(&owner, "session_get", json!({"deviceId":"dev-a"}));
+    let get = || w.call(&owner, "session_get", json!({"hostId":"dev-a"}));
     let session = stored(&get().await.1);
     assert_eq!(session["queue"][0]["id"], "local:new");
     assert_eq!(session["position"], 1.0);
     // A save without a number works as before and keeps the order known.
-    let plain = json!({"deviceId":"dev-a","session":{"queue":[{"id":"local:plain","title":"T","artist":"B"}],"index":0,"position":5.0}});
+    let plain = json!({"hostId":"dev-a","session":{"queue":[{"id":"local:plain","title":"T","artist":"B"}],"index":0,"position":5.0}});
     let (_, _) = w.call(&owner, "session_save", plain).await;
     let (_, late) = w
         .call(&owner, "session_save", save(19, "local:old", 2.0))
@@ -1452,7 +1466,7 @@ async fn sessions_are_last_writer_wins_per_device_and_bounded() {
             .call(
                 &owner,
                 "session_save",
-                json!({"deviceId":"dev-a","session":save(position)}),
+                json!({"hostId":"dev-a","session":save(position)}),
             )
             .await;
         assert_eq!(status, StatusCode::OK);
@@ -1462,15 +1476,15 @@ async fn sessions_are_last_writer_wins_per_device_and_bounded() {
         .call(
             &owner,
             "session_save",
-            json!({"deviceId":"dev-b","deviceName":"B","session":save(9.0)}),
+            json!({"hostId":"dev-b","deviceName":"B","session":save(9.0)}),
         )
         .await;
     let (_, latest) = w
         .call(&owner, "session_get", json!({"excludeDeviceId":"dev-c"}))
         .await;
-    assert_eq!(latest["structuredContent"]["result"]["deviceId"], "dev-b");
+    assert_eq!(latest["structuredContent"]["result"]["hostId"], "dev-b");
     let (_, a) = w
-        .call(&owner, "session_get", json!({"deviceId":"dev-a"}))
+        .call(&owner, "session_get", json!({"hostId":"dev-a"}))
         .await;
     assert_eq!(a["structuredContent"]["result"]["session"]["position"], 2.0);
     // Concurrent writers for one device never corrupt the store: one wins.
@@ -1479,7 +1493,7 @@ async fn sessions_are_last_writer_wins_per_device_and_bounded() {
             w.call(
                 &owner,
                 "session_save",
-                json!({"deviceId":"dev-race","session":save(f64::from(n))}),
+                json!({"hostId":"dev-race","session":save(f64::from(n))}),
             )
         })
         .collect();
@@ -1487,7 +1501,7 @@ async fn sessions_are_last_writer_wins_per_device_and_bounded() {
         assert_eq!(status, StatusCode::OK);
     }
     let (_, race) = w
-        .call(&owner, "session_get", json!({"deviceId":"dev-race"}))
+        .call(&owner, "session_get", json!({"hostId":"dev-race"}))
         .await;
     let position = race["structuredContent"]["result"]["session"]["position"]
         .as_f64()
@@ -1498,19 +1512,19 @@ async fn sessions_are_last_writer_wins_per_device_and_bounded() {
         w.call(
             &owner,
             "session_save",
-            json!({"deviceId":format!("many-{n}"),"session":save(0.0)}),
+            json!({"hostId":format!("many-{n}"),"session":save(0.0)}),
         )
         .await;
     }
     let (_, evicted) = w
-        .call(&owner, "session_get", json!({"deviceId":"dev-a"}))
+        .call(&owner, "session_get", json!({"hostId":"dev-a"}))
         .await;
     assert!(
         evicted["structuredContent"]["result"].is_null(),
         "{evicted}"
     );
     let (_, kept) = w
-        .call(&owner, "session_get", json!({"deviceId":"many-21"}))
+        .call(&owner, "session_get", json!({"hostId":"many-21"}))
         .await;
     assert!(!kept["structuredContent"]["result"].is_null(), "{kept}");
     w.daemon.shutdown().await;
@@ -1537,7 +1551,7 @@ async fn browser_owner_sessions_expire_with_their_cookie_but_native_devices_do_n
         .expect("the browser record carries its deadline");
     let days = (deadline - chrono::Utc::now()).num_days();
     assert!((29..=30).contains(&days), "{days}");
-    let app = listed.iter().find(|d| d.id == native["deviceId"]).unwrap();
+    let app = listed.iter().find(|d| d.id == native["hostId"]).unwrap();
     assert!(app.expires_at.is_none(), "native pairing stays durable");
     w.daemon.shutdown().await;
 }

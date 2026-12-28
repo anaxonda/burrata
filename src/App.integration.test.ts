@@ -8852,13 +8852,14 @@ describe("saved recording navigation", () => {
       sent.push((JSON.parse(String(init?.body ?? "{}")) as { name?: string }).name ?? "");
       return Response.json({ structuredContent: { result: {} } });
     } });
-    const store = new GuestStore(localStorage, "guest");
+    const store = new GuestStore(localStorage, "host");
     store.recordPlay({ ...savedTrack, id: "youtube:mine", title: "My own play" });
     store.setLiked({ ...savedTrack, id: "youtube:liked", title: "My liked song" }, true);
-    http.setGuestPersonal(new GuestPersonal(store));
+    const allowed = async (ids: string[]) => ({ visible: ids, tracks: [] });
+    http.setGuestPersonal(new GuestPersonal(store, allowed));
     mocks.http = http;
     const original = mocks.call.getMockImplementation()!;
-    const personal = new GuestPersonal(store);
+    const personal = new GuestPersonal(store, allowed);
     mocks.call.mockImplementation(async (command, args) => personal.handles(command, args) ? http.call(command, args) : original(command, args));
     webDevice.active = { player: {} as never, http, guest: true };
     webDevice.me = { kind: "guest", permissions: { library: { mode: "none" }, searchOnline: true, playback: "none", browserPlaylists: false, savePlaylistsOnServer: false, exportPlaylists: false, editPlaylists: { mode: "none" }, saveToDevice: false, downloadOnServer: false } };
@@ -8888,7 +8889,7 @@ describe("saved recording navigation", () => {
       expect(store.isLiked("youtube:liked")).toBe(false);
       // A like made in another tab reaches the open list, not only its count.
       store.setLiked({ ...savedTrack, id: "youtube:other", title: "Liked in another tab" }, true);
-      window.dispatchEvent(new StorageEvent("storage", { key: "burrata.guest.v2.guest.like.youtube:other" }));
+      window.dispatchEvent(new StorageEvent("storage", { key: "burrata.guest.v3.host.like.youtube:other" }));
       await waitFor(() => expect(document.querySelector(".track-area")?.textContent).toContain("Liked in another tab"));
       expect(sent.filter(name => /history|favorite/.test(name))).toEqual([]);
       expect(mocks.call).not.toHaveBeenCalledWith("record_playback", expect.anything());

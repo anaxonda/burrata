@@ -101,6 +101,14 @@ impl RemoteState {
     }
 }
 
+/// Track rows as a guest is given them: no file paths and none of the host's state.
+pub(crate) fn guest_track_rows(rows: Vec<Value>) -> Value {
+    let mut projected = json!({ "items": rows });
+    project_scoped_guest_library_response("list_tracks_page", &mut projected);
+    strip_host_track_state(&mut projected);
+    projected
+}
+
 pub fn router(bus: Arc<EventBus>, state: RemoteState) -> Router {
     router_with_shutdown(bus, state, None)
 }
@@ -832,9 +840,7 @@ async fn gated_call(
             .ok_or_else(|| CommandError::new(ErrorCode::TokenScopeDenied, "Track not shared"))?;
             rows.push(json!(track));
         }
-        let mut projected = json!({"items":rows});
-        project_scoped_guest_library_response("list_tracks_page", &mut projected);
-        strip_host_track_state(&mut projected);
+        let projected = guest_track_rows(rows);
         if state.devices.guest_permissions(&device.id).as_ref() != Some(perms) {
             return Err(CommandError::new(
                 ErrorCode::TokenScopeDenied,

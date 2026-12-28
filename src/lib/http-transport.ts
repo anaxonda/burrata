@@ -271,6 +271,25 @@ export class HttpTransport implements Transport {
     return { ...body, url: `${this.base}${body.url}`, downloadUrl: `${this.base}${body.downloadUrl}` };
   }
 
+  /** Which of a guest's remembered songs the host would still let it hear. */
+  async visibleRecords(trackIds: string[]): Promise<{ visible: string[]; tracks: Track[] }> {
+    const response = await this.fetchImpl(`${this.base}/v1/web/records/visible`, {
+      method: "POST",
+      credentials: "same-origin",
+      headers: { "Content-Type": "application/json", [CSRF_HEADER]: "1" },
+      body: JSON.stringify({ trackIds }),
+    });
+    if (response.status === 401) this.options.onUnauthorized?.();
+    if (!response.ok) {
+      if (await sharingClosed(response)) {
+        this.options.onSharingClosed?.();
+        throw new WebCallError(SHARING_CLOSED_TEXT, SHARING_CLOSED, response.status);
+      }
+      throw new WebCallError("Could not load your history and likes.", "FAILED", response.status);
+    }
+    return (await response.json()) as { visible: string[]; tracks: Track[] };
+  }
+
   /**
    * Have the server make the file behind a signed download link ready (converted if needed).
    * Rejects with a sentence to show. Aborting stops the work on the server.
@@ -761,7 +780,7 @@ export class HttpTransport implements Transport {
 export interface WebSession {
   role: "owner" | "guest";
   /** This session's own id (older servers do not send it). */
-  deviceId?: string;
+  hostId?: string;
   name: string;
   tier: string;
   remoteManage: boolean;

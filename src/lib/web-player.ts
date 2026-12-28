@@ -81,8 +81,8 @@ export async function installWebPlayer(
   http: HttpTransport,
   options: {
     guest: boolean;
-    /** A guest's session device id: whose history and likes this browser keeps. */
-    guestId?: string;
+    /** The host's id: a guest's history and likes in this browser belong to it. */
+    hostId?: string;
     storage?: Storage;
     /** Audio elements other than `new Audio()` (the desktop's native engine). */
     createAudio?: () => HTMLAudioElement;
@@ -97,9 +97,9 @@ export async function installWebPlayer(
   const storage = options.storage ?? localStorage;
   const deviceId = browserDeviceId(storage);
   const deviceName = options.deviceName ?? browserDeviceName();
-  const guestStore = new GuestStore(storage, options.guestId ?? "", undefined, options.onSaveError);
   // A guest's History and Liked Songs pages read this browser's own records. Party guests get no player here.
-  if (options.guest) http.setGuestPersonal(new GuestPersonal(guestStore));
+  const guestStore = options.guest ? new GuestStore(storage, options.hostId ?? "", undefined, options.onSaveError) : null;
+  if (guestStore) http.setGuestPersonal(new GuestPersonal(guestStore, (ids) => http.visibleRecords(ids)));
   const safari = options.preferAac ?? wantsAac();
   let timer: ReturnType<typeof setTimeout> | null = null;
   let latest: { session: ClientSession; entryId: string } | null = null;
@@ -217,7 +217,7 @@ export async function installWebPlayer(
     ...(options.createAudio ? { createAudio: options.createAudio } : isIos() ? { createSilence: createSilentTrack } : {}),
     ...(options.fetch ? { fetch: options.fetch } : {}),
     onPlayed: (track) => {
-      if (options.guest) { guestStore.recordPlay(track); return; }
+      if (options.guest) { guestStore?.recordPlay(track); return; }
       // The server's History and Recently played also show what a browser played.
       void http.callTool("record_playback", { sessionId: `web-${deviceId}-${Date.now()}`, provider: track.provider, track }).catch(() => {});
     },

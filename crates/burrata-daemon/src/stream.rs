@@ -1302,6 +1302,53 @@ fn directory_station_track(id: &str) -> Track {
     }
 }
 
+/// Which of the songs a guest's browser remembers (its history and likes) this guest may still hear,
+/// each with the listing when the host has one to give. None: not a listening guest.
+/// Only reads: nothing is resolved, fetched or counted.
+pub(crate) async fn guest_record_visibility(
+    ctx: &burrata_service::ServiceCtx,
+    devices: &TokenStore,
+    device: &Device,
+    ids: &[String],
+) -> Option<Vec<(String, Option<Track>)>> {
+    let switches = devices.listening_guest_permissions(&device.id)?;
+    let listing = |id: &str, public: bool| {
+        let store = ctx.store.clone();
+        let id = id.to_owned();
+        tokio::task::spawn_blocking(move || {
+            if public {
+                store.public_catalog_track(&id)
+            } else {
+                store.get_track(&id)
+            }
+            .ok()
+            .flatten()
+        })
+    };
+    let mut visible = Vec::new();
+    for id in ids {
+        let Some(perms) = &switches else {
+            // A guest without switches hears everything.
+            visible.push((id.clone(), listing(id, false).await.ok()?));
+            continue;
+        };
+        let server = id.split_once(':').map_or("", |(provider, _)| provider);
+        if perms.shares_media_server(server) {
+            // The server itself is not asked: that would be a request for every remembered song.
+            visible.push((id.clone(), listing(id, false).await.ok()?));
+        } else if let Ok(track) =
+            explicit_guest_stream_track(ctx, &explicit_scope(perms), id, false).await
+        {
+            visible.push((id.clone(), Some(track)));
+        } else if crate::guest_access::may_stream_station(perms, id, false)
+            || crate::guest_access::may_stream_online(perms, id, false)
+        {
+            visible.push((id.clone(), listing(id, true).await.ok()?));
+        }
+    }
+    (devices.listening_guest_permissions(&device.id)? == switches).then_some(visible)
+}
+
 /// Whether the host shared this exact listing with the guest (never a public
 /// online fallback). Resolves and fetches nothing.
 pub(crate) async fn guest_has_shared_listing(

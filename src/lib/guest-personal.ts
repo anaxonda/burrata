@@ -14,8 +14,11 @@ const COMMANDS: ReadonlySet<string> = new Set([
 const text = (value: unknown) => (typeof value === "string" ? value : "");
 const number = (value: unknown) => (typeof value === "number" ? value : undefined);
 
+/** The host's answer about remembered songs: the ids this guest may still be shown, and listings for some. */
+export type VisibleRecords = (ids: string[]) => Promise<{ visible: string[]; tracks: Track[] }>;
+
 export class GuestPersonal {
-  constructor(private readonly store: GuestStore) {}
+  constructor(private readonly store: GuestStore, private readonly visible: VisibleRecords) {}
 
   handles(command: string, args: Record<string, unknown> = {}): boolean {
     // Liked Songs is also read as a track list.
@@ -23,26 +26,47 @@ export class GuestPersonal {
     return COMMANDS.has(command);
   }
 
-  run(command: string, args: Record<string, unknown>): unknown {
+  /**
+   * The records this guest may still be shown, each with its song. The others stay stored, unseen.
+   * A song the host cannot be asked about is not shown: the question fails instead.
+   */
+  private async shown<T extends { trackId: string; track?: Track }>(records: T[]): Promise<(T & { track: Track })[]> {
+    const ids = [...new Set(records.map((record) => record.trackId))];
+    const allowed = new Set<string>(), listings = new Map<string, Track>();
+    for (let from = 0; from < ids.length; from += 500) {
+      const answer = await this.visible(ids.slice(from, from + 500));
+      answer.visible.forEach((id) => allowed.add(id));
+      answer.tracks.forEach((track) => listings.set(track.id, track));
+    }
+    return records.flatMap((record) => {
+      if (!allowed.has(record.trackId)) return [];
+      const track = record.track ?? listings.get(record.trackId);
+      if (!track) return [];
+      if (!record.track) this.store.fill(track);
+      return [{ ...record, track }];
+    });
+  }
+
+  async run(command: string, args: Record<string, unknown>): Promise<unknown> {
     switch (command) {
       case "search_playback_history": return this.history((args.options ?? {}) as Record<string, unknown>);
       case "remove_playback_history_entry": return void this.store.removePlay(text(args.sessionId));
       case "clear_playback_history": return void this.store.clearHistory();
-      case "list_favorite_track_ids": return this.store.likes().map((like) => like.trackId);
+      case "list_favorite_track_ids": return (await this.shown(this.store.likes())).map((like) => like.trackId);
       case "set_favorite":
         if (!this.store.setLiked(args.track as Track, args.value === true)) throw new Error("This browser's storage is full or blocked, so the like was not saved.");
         return;
-      case "list_tracks": return this.liked();
+      case "list_tracks": return await this.liked();
       case "list_tracks_page": {
-        const all = this.arranged(this.liked(), args, args.direction === "desc");
+        const all = this.arranged(await this.liked(), args, args.direction === "desc");
         const offset = Number(args.offset ?? 0);
         return { tracks: all.slice(offset, offset + Number(args.limit ?? all.length)), total: all.length };
       }
     }
   }
 
-  private liked(): Track[] {
-    return this.store.likes().map((like) => ({ ...like.track, favorite: true }));
+  private async liked(): Promise<Track[]> {
+    return (await this.shown(this.store.likes())).map((like) => ({ ...like.track, favorite: true }));
   }
 
   /** Text and length filters and the sorts, as the host applies them. "Play order" / "Original order" keep the given one. */
@@ -57,10 +81,10 @@ export class GuestPersonal {
     return sortTracks(found, field as TrackSortField, (options.direction ?? "asc") as SortDirection);
   }
 
-  private history(options: Record<string, unknown>) {
+  private async history(options: Record<string, unknown>) {
     const provider = text(options.provider), station = text(options.stationId);
     const from = Date.parse(text(options.from)), to = Date.parse(text(options.to));
-    const rows = this.store.history().flatMap((entry) => {
+    const rows = (await this.shown(this.store.history())).flatMap((entry) => {
       const track = entry.track;
       const provenance = (track.provenance ?? {}) as Record<string, unknown>;
       const radio = track.provider === "radio" || typeof provenance.radioStationName === "string";

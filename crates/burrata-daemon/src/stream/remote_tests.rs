@@ -1624,6 +1624,61 @@ async fn guest_album_page_rows_play_and_say_nothing_about_the_host() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_guests_remembered_songs_show_only_while_it_may_hear_them() {
+    use crate::{guest_access::GuestPermissions, tokens::Tier};
+    let dir = tempfile::tempdir().unwrap();
+    let mut config = crate::DaemonConfig::new(dir.path().join("data"));
+    config.start_playback = false;
+    config.use_memory_credentials();
+    let daemon = crate::start(config).await.unwrap();
+    let mine = Track {
+        id: "local:mine".into(),
+        provider: "local".into(),
+        provider_id: "mine".into(),
+        title: "Saved".into(),
+        ..Default::default()
+    };
+    daemon.service.ctx.store.save_track(&mine).unwrap();
+    let grant = |saved_library, search_online| GuestPermissions {
+        search_online,
+        library_access: Some(crate::guest_access::GuestLibraryAccess {
+            saved_library,
+            ..Default::default()
+        }),
+        ..Default::default()
+    };
+    let (record, token) = daemon
+        .devices
+        .create_guest("guest-records", Tier::Read, None, Some(grant(true, true)))
+        .unwrap();
+    let device = daemon.devices.authenticate(&token).unwrap();
+    let ids = ["local:mine", "youtube:x", "local:other"].map(String::from);
+    let visible = |permissions| {
+        daemon
+            .devices
+            .set_guest_permissions(&record.id, permissions)
+            .unwrap();
+        let (daemon, device, ids) = (&daemon, &device, &ids);
+        async move {
+            guest_record_visibility(&daemon.service.ctx, &daemon.devices, device, ids)
+                .await
+                .unwrap()
+                .into_iter()
+                .map(|(id, _)| id)
+                .collect::<Vec<_>>()
+        }
+    };
+    assert_eq!(
+        visible(grant(true, true)).await,
+        ["local:mine", "youtube:x"]
+    );
+    assert_eq!(visible(grant(false, true)).await, ["youtube:x"]);
+    assert!(visible(grant(false, false)).await.is_empty());
+    assert_eq!(visible(grant(true, false)).await, ["local:mine"]);
+    daemon.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_guest_hears_directory_stations_only_and_leaves_nothing_on_the_host() {
     use crate::{guest_access::GuestPermissions, tokens::Tier};
     use burrata_providers::radio;
