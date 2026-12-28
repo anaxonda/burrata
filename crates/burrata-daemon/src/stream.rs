@@ -873,8 +873,10 @@ struct Plan {
 impl Plan {
     /// Found through the song's album only.
     fn from_album(&self) -> bool {
-        let from_album = burrata_providers::album_fallback::is_album_match;
-        self.candidate.as_deref().is_some_and(from_album)
+        use burrata_providers::{album_fallback, playback_sources::ai_match};
+        self.candidate.as_deref().is_some_and(|candidate| {
+            album_fallback::is_album_match(candidate) && !ai_match::is_ai_match(candidate)
+        })
     }
 
     /// The plan for the source's AAC version, where it has one and the song is whole.
@@ -904,12 +906,23 @@ impl Plan {
         }
     }
 
-    /// What a page is told about the source: the unverified upload, or that it is no such one.
+    /// What a page is told about the source: the unverified upload, for a match by album with the
+    /// playlist or video and the part of it, or that it is no such one.
     fn source_tag(&self) -> String {
-        let unverified = |c: &&Arc<burrata_core::models::Candidate>| unverified_facts(c).is_some();
-        match self.candidate.as_ref().filter(unverified) {
-            Some(chosen) => format!("{:x}", Sha256::digest(chosen.id.as_bytes()))[..16].to_owned(),
-            None => "rules".into(),
+        use burrata_providers::album_fallback;
+        let Some(chosen) = self.candidate.as_deref() else {
+            return "rules".into();
+        };
+        if unverified_facts(chosen).is_none() {
+            return "rules".into();
+        }
+        let hash = |text: &str| format!("{:x}", Sha256::digest(text.as_bytes()))[..16].to_owned();
+        match album_fallback::album_source(chosen).filter(|_| self.from_album()) {
+            Some(source) => {
+                let part = serde_json::json!([chosen.id, source["id"], self.range]);
+                format!("album-{}", hash(&part.to_string()))
+            }
+            None => hash(&chosen.id),
         }
     }
 

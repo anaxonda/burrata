@@ -490,8 +490,14 @@ pub fn still_used(store: &Store, track: &Track, candidate: &Candidate) -> bool {
 /// Whether this is what the song plays from here, so that a refreshed address needs no proof that
 /// it is the recording. The mark alone may come from outside.
 pub(crate) fn is_source_of(store: &Store, track: &Track, candidate: &Candidate) -> bool {
+    source_of(store, track, &candidate.id).is_some()
+}
+
+/// The playlist or video this upload plays from for the song, if it does.
+pub(crate) fn source_of(store: &Store, track: &Track, candidate_id: &str) -> Option<String> {
     chosen_source(store, track)
-        .is_some_and(|(_, song)| candidate.id == format!("youtube:{}", song.video_id))
+        .filter(|(_, song)| candidate_id == format!("youtube:{}", song.video_id))
+        .map(|(source, _)| source.id)
 }
 
 /// The song itself, without the part of a video it was last played from.

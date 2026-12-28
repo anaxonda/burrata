@@ -891,20 +891,8 @@ async fn the_question_waits_for_the_first_results_and_keeps_the_possible_ones() 
 
 #[test]
 fn an_ai_match_is_marked_and_never_verified() {
-    let (_directory, store) = store();
-    let track = named("mark");
     let mut candidate = right();
     candidate.source_metadata = Some(json!({"matching":{"assessment":{"relationship":"exact"}}}));
-    mark(&mut candidate);
-    assert!(is_ai_match(&candidate) && crate::radio_song::is_playback_only(&candidate));
-    // Recovery trusts the remembered choice, not the mark alone.
-    assert!(!is_remembered(&store, &track, &candidate));
-    store
-        .remember_ai_match(&track.id, &candidate.id, &json!({"id":candidate.id}))
-        .unwrap();
-    assert!(is_remembered(&store, &track, &candidate));
-    // Reading the upload again replaces its metadata; the marks come back.
-    candidate.source_metadata = Some(json!({"channel":"x"}));
     mark(&mut candidate);
     assert!(is_ai_match(&candidate) && crate::radio_song::is_playback_only(&candidate));
     let source = ResolvedSource {
@@ -922,4 +910,77 @@ fn an_ai_match_is_marked_and_never_verified() {
         duration: None,
     };
     assert!(!crate::verified_source::qualifies(&source));
+}
+
+/// The address of the AI's choice stops working and the upload is read again: it goes on playing,
+/// still as unconfirmed.
+#[tokio::test]
+async fn a_recovered_ai_match_stays_marked() {
+    let (_directory, store) = store();
+    let mut settings = store.settings().unwrap();
+    // The injected extractor is used, whatever is installed.
+    settings.yt_dlp_path = "/unused-recovery-fixture".into();
+    store.save_settings(&settings).unwrap();
+    let track = named("recovered");
+    let deadline = PlaybackDeadline::after(Duration::from_secs(20));
+    let fixture = Arc::new(acquisition::RecoveryAcquisitionFixture {
+        audio: acquisition::PreviewAudio {
+            url: "https://fixture.invalid/again.webm".into(),
+            mime_type: "audio/webm".into(),
+            codec: None,
+            bitrate_kbps: None,
+            duration_seconds: Some(229.),
+            source_metadata: Some(json!({"channel":"x"})),
+            resolved_title: Some(right().title),
+            resolved_provider_id: Some("aaaaaaaaaaa".into()),
+            chapters: None,
+            selected_format_id: None,
+            selected_format_has_video: false,
+            expected_content_length: None,
+            provider_session: None,
+            headers: vec![],
+        },
+        roles: None,
+        request: track.clone(),
+        deadline: deadline.instant(),
+        allow_earlier_deadline: true,
+        role_reads: Default::default(),
+        extractions: Default::default(),
+        validations: Default::default(),
+        hold_extraction: false,
+        extraction_started: Default::default(),
+    });
+    let connections = Arc::new(crate::connections::ConnectionManager::with_keyring(
+        store.clone(),
+        crate::connections::MemoryCredentialStore::new(),
+    ));
+    let manager = AcquisitionManager::new_for_playback_test(store.clone(), connections)
+        .with_recovery_fixture_for_test(fixture);
+    let mut playing = right();
+    mark(&mut playing);
+    let (_stop, cancel) = watch::channel(false);
+    let recover = || {
+        Box::pin(recover_with_trace_context_until(
+            &store,
+            &manager,
+            &track,
+            &playing,
+            false,
+            cancel.clone(),
+            None,
+            None,
+            None,
+            deadline,
+            true,
+        ))
+    };
+    // The mark alone may come from outside: without the remembered choice the rules decide.
+    assert!(recover().await.is_err());
+    store
+        .remember_ai_match(&track.id, &playing.id, &json!({"id":playing.id}))
+        .unwrap();
+    let again = recover().await.unwrap();
+    let candidate = again.candidate.as_ref().unwrap();
+    assert!(is_ai_match(candidate) && crate::radio_song::is_playback_only(candidate));
+    assert!(!crate::verified_source::qualifies(&again));
 }

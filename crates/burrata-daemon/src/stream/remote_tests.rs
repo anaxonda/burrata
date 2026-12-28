@@ -3376,7 +3376,7 @@ async fn an_unverified_choice_is_heard_but_not_downloaded() {
         .create("phone", crate::tokens::Tier::Manage)
         .unwrap();
     let mut chosen = plan(song("http://127.0.0.1:1/"));
-    chosen.origin = Origin::File(wrong);
+    chosen.origin = Origin::File(wrong.clone());
     chosen.duration = Some(12.);
     chosen.candidate = Some(Arc::new(Candidate {
         id: "youtube:bbbbbbbbbbb".into(),
@@ -3385,8 +3385,6 @@ async fn an_unverified_choice_is_heard_but_not_downloaded() {
         source_metadata: Some(serde_json::json!({"aiMatched":true,"playbackOnly":true})),
         ..Candidate::default()
     }));
-    let mut verified = chosen.clone();
-    verified.candidate = Some(Arc::new(Candidate::default()));
     let base = guest.base.replace(SONG, id);
     let ask = |path: &str| {
         reqwest::Client::new()
@@ -3407,12 +3405,45 @@ async fn an_unverified_choice_is_heard_but_not_downloaded() {
         assert_ne!(refused["ok"], true, "{query}");
         assert!(refused["error"].is_object(), "{query} {status}");
     }
-    // It still plays, and a verified source downloads.
+    // It still plays. Once the song itself is there, the download finds that, although the
+    // choice is still remembered, and it takes the choice's place for listening too.
     assert_eq!(ask("").await.unwrap().status(), StatusCode::OK);
-    service.stream.remember_plan(&key, &track, &verified, None);
-    let saved = ask("/download?tags=1").await.unwrap();
-    assert_eq!(saved.status(), StatusCode::OK);
-    assert!(saved.bytes().await.unwrap().len() > 1000);
+    let own = guest.dir.path().join("own.wav");
+    std::fs::write(&own, std::fs::read(&wrong).unwrap()).unwrap();
+    let own = own.to_string_lossy().into_owned();
+    let mut saved = track.clone();
+    saved.local_path = Some(own.clone());
+    saved.local_availability = "available".into();
+    let store = &service.ctx.store;
+    store.save_track(&saved).unwrap();
+    store
+        .save_asset(&burrata_core::models::LocalAsset {
+            id: "asset-gone".into(),
+            recording_id: id.into(),
+            path: own.clone(),
+            hash: "own".into(),
+            source_codec: "wav".into(),
+            final_codec: "wav".into(),
+            source_bitrate: None,
+            final_bitrate: None,
+            sample_rate: None,
+            channels: None,
+            bit_depth: None,
+            duration_seconds: Some(12.),
+            size_bytes: None,
+            bitrate_origin: None,
+            processing: "none".into(),
+            track: saved,
+        })
+        .unwrap();
+    let kept = service.stream.cached_plan(&key).unwrap();
+    assert!(kept.plan.playback_only());
+    let file = ask("/download?tags=0").await.unwrap();
+    assert_eq!(file.status(), StatusCode::OK);
+    assert!(file.bytes().await.unwrap().len() > 1000);
+    let kept = service.stream.cached_plan(&key).unwrap();
+    assert!(!kept.plan.playback_only());
+    assert!(matches!(&kept.plan.origin, Origin::File(path) if path == FsPath::new(&own)));
     guest.daemon.shutdown().await;
 }
 
@@ -3536,4 +3567,32 @@ fn a_page_learns_which_upload_is_not_verified_and_who_found_it() {
         marks,
         serde_json::json!({"albumSongSource":source,"playbackOnly":true})
     );
+}
+
+/// A link names the album's playlist or video and the part of it, so that neither another source
+/// nor another part plays under its name.
+#[test]
+fn a_link_names_the_part_of_the_album_it_was_made_for() {
+    let by = |source: serde_json::Value, range: Option<(f64, f64)>| {
+        let mut plan = online("https://media.example/a", Container::WebmOpus);
+        plan.range = range;
+        plan.candidate = Some(Arc::new(burrata_core::models::Candidate {
+            id: "youtube:bbbbbbbbbbb".into(),
+            source_metadata: Some(source),
+            ..Default::default()
+        }));
+        plan.source_tag()
+    };
+    let album = |id: &str| serde_json::json!({"albumSongSource":{"kind":"video","id":id},"playbackOnly":true});
+    let first = by(album("a"), Some((0., 200.)));
+    assert!(first.starts_with("album-"));
+    assert_eq!(first, by(album("a"), Some((0., 200.))));
+    assert_ne!(first, by(album("a"), Some((200., 400.))));
+    assert_ne!(first, by(album("b"), Some((0., 200.))));
+    let ai = by(
+        serde_json::json!({"aiMatched":true,"playbackOnly":true}),
+        None,
+    );
+    assert!(ai != "rules" && !ai.starts_with("album-"));
+    assert_eq!(by(serde_json::json!({}), None), "rules");
 }

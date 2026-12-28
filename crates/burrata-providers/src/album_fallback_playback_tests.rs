@@ -11,6 +11,8 @@ async fn only_playback_uses_an_album_match_and_nothing_records_it_as_verified() 
     let mut settings = store.settings().unwrap();
     settings.preferred_streaming_source = "youtube".into();
     settings.streaming_fallback_enabled = false;
+    // The injected extractor is used, whatever is installed.
+    settings.yt_dlp_path = "/unused-recovery-fixture".into();
     store.save_settings(&settings).unwrap();
     let track = album::song("deezer:1", "Low Tide", 214.0);
     album::note_refused(&store, &track, 1);
@@ -84,6 +86,27 @@ async fn only_playback_uses_an_album_match_and_nothing_records_it_as_verified() 
     assert_eq!(fixture.extractions.load(Ordering::SeqCst), 1);
     assert!(crate::verified_source::replay_candidate(&store, &track).is_none());
     assert!(user_chosen_candidate(&store, &track).is_none());
+
+    // Its address stops working and the video is read again: it plays on, still not verified.
+    let recovered = Box::pin(recover_with_trace_context_until(
+        &store,
+        &manager,
+        &track,
+        &candidate,
+        false,
+        cancel.clone(),
+        None,
+        None,
+        None,
+        deadline,
+        true,
+    ))
+    .await
+    .unwrap();
+    let again = recovered.candidate.as_ref().unwrap();
+    assert!(album_fallback::is_album_match(again));
+    assert!(crate::radio_song::is_playback_only(again));
+    assert!(!crate::verified_source::qualifies(&recovered));
 }
 
 /// What the daily search verifies plays from the next time on.

@@ -251,7 +251,8 @@ impl RemotePolicy {
         {
             return Ok(Verdict::Allow);
         }
-        // Whoever hears what the AI chose may also refuse it: this one changes nothing but that choice.
+        // Whoever hears what the AI chose or the album gave may also refuse it: this one changes nothing
+        // but that.
         if spec.name == "reject_ai_match" && crate::stream::owner_diagnostics(device) {
             return Ok(Verdict::Allow);
         }

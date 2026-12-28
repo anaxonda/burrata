@@ -950,10 +950,10 @@ describe("PlayingInfo for a browser guest", () => {
 });
 
 it("names the album playlist a song plays from and can refuse it", async () => {
-  const onOpenPlaylistOrigin = vi.fn(), onRefuseAlbumSource = vi.fn(async () => {});
+  const onOpenPlaylistOrigin = vi.fn(), onRejectMatch = vi.fn(async () => {});
   const candidate = { id: "youtube:abcdefghijk", provider: "youtube", url: "https://www.youtube.com/watch?v=abcdefghijk", title: "A1 vinyl", formats: [],
     sourceMetadata: { albumSongSource: { kind: "playlist", id: "PLabcdefghijkl", title: "Green LP" } } };
-  const target = render({ ...radioTrack, id: "musicbrainz:1", provider: "musicbrainz", sourceUrl: "", provenance: {} }, { candidate, onOpenPlaylistOrigin, onRefuseAlbumSource });
+  const target = render({ ...radioTrack, id: "musicbrainz:1", provider: "musicbrainz", sourceUrl: "", provenance: {} }, { candidate, onOpenPlaylistOrigin, onRejectMatch });
   await settle();
   const click = (text: string) => [...target.querySelectorAll<HTMLButtonElement>("button")].find(node => node.textContent?.trim() === text)!.click();
   // The same row as for a match by AI.
@@ -961,20 +961,20 @@ it("names the album playlist a song plays from and can refuse it", async () => {
   click("YouTube playlist: Green LP");
   expect(onOpenPlaylistOrigin).toHaveBeenCalledWith({ kind: "remote", provider: "youtube", url: "https://www.youtube.com/playlist?list=PLabcdefghijkl" });
   click("Not the right song"); await settle();
-  expect(onRefuseAlbumSource).toHaveBeenCalledWith("PLabcdefghijkl");
+  expect(onRejectMatch).toHaveBeenCalledOnce();
 });
 
 it("marks a source the AI chose and lets the listener reject it", async () => {
   const song: Track = { ...radioTrack, id: "spotify:1", provider: "spotify", title: "Blue Paper Boat", artist: "Han Seo-Bin", provenance: {} };
   const candidate = { id: "youtube:aaaaaaaaaaa", provider: "youtube", url: "https://www.youtube.com/watch?v=aaaaaaaaaaa", title: "파란 종이배", formats: [], sourceMetadata: { aiMatched: true, playbackOnly: true } };
-  const onRejectAiMatch = vi.fn();
-  const target = render(song, { candidate, onRejectAiMatch });
+  const onRejectMatch = vi.fn();
+  const target = render(song, { candidate, onRejectMatch });
   await settle();
   expect(target.querySelector('[data-testid="match-note"]')?.textContent).toContain("Matched by AI");
   target.querySelector<HTMLButtonElement>('[data-testid="reject-match"]')!.click();
-  expect(onRejectAiMatch).toHaveBeenCalledOnce();
+  expect(onRejectMatch).toHaveBeenCalledOnce();
   destroy!();
-  const verified = render(song, { candidate: { ...candidate, sourceMetadata: {} }, onRejectAiMatch });
+  const verified = render(song, { candidate: { ...candidate, sourceMetadata: {} }, onRejectMatch });
   await settle();
   expect(verified.querySelector('[data-testid="match-note"]')).toBeNull();
 });

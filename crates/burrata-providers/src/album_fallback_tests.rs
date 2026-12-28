@@ -389,3 +389,21 @@ async fn empty_pages_end_the_reading_too() {
         (MAX_PAGES, "Whole album", 0)
     );
 }
+
+/// One "Not the right song" for both: it takes the album's source, or only the AI's choice.
+#[test]
+fn not_the_right_song_refuses_what_really_plays() {
+    use crate::playback_sources::ai_match::reject;
+    let (_dir, store) = store(vec![source("playlist", "abcdefg", &[(0, true)])]);
+    let track = song("dz:1", "Low Tide", 214.0);
+    store.save_track(&track).unwrap();
+    let video = "youtube:abcdefg0000";
+    store
+        .remember_ai_match(&track.id, video, &json!({"id": video}))
+        .unwrap();
+    reject(&store, &track.id, video).unwrap();
+    assert!(decided(&store, &track).refused.is_empty());
+    reject(&store, &track.id, video).unwrap();
+    assert_eq!(decided(&store, &track).refused, ["abcdefg"]);
+    assert!(chosen_source(&store, &track).is_none());
+}

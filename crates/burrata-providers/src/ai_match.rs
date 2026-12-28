@@ -54,13 +54,22 @@ pub(super) fn is_remembered(store: &Store, track: &Track, candidate: &Candidate)
             .is_ok_and(|record| record["match"]["id"] == candidate.id)
 }
 
-/// The user says the AI's choice is not this song.
+/// The user says the unverified upload that plays is not this song. The AI never chooses it for the
+/// song again; a playlist or video of the album is not used for the album again.
 pub fn reject(store: &Store, track_id: &str, candidate_id: &str) -> Result<(), String> {
     let known = candidate_id
         .split_once(':')
         .is_some_and(|(provider, id)| valid_source_id(provider, id));
     if !known {
         return Err("This source was not matched by AI".into());
+    }
+    if store.ai_match_record(track_id)?["match"]["id"] != candidate_id {
+        use crate::album_fallback::{decide, source_of};
+        if let Some(track) = store.get_track(track_id)? {
+            if let Some(source) = source_of(store, &track, candidate_id) {
+                return decide(store, &track, &source, "refuse");
+            }
+        }
     }
     store.reject_ai_match(track_id, candidate_id, true)
 }
