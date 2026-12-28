@@ -291,7 +291,13 @@ import { ObservedWaveformCache, prepareObservedWaveformBinding, type PreparedObs
     if (!webDevice.active?.guest) return;
     const load = () => untrack(() => void refreshFavorites().catch(() => {}));
     load();
-    const changed = (event: StorageEvent) => { if (event.key === GUEST_DATA_KEY) load(); };
+    // Plays share the record, so an open Liked Songs list reads again only when the likes differ.
+    const likes = () => untrack(() => [...savedFavoriteIds ?? []].join("\n"));
+    const changed = (event: StorageEvent) => {
+      if (event.key !== GUEST_DATA_KEY) return;
+      const before = likes();
+      void refreshFavorites().then(() => { if (likes() !== before) untrack(() => { if (view === "favorites") void loadLocalPage(); }); }).catch(() => {});
+    };
     window.addEventListener("storage", changed);
     return () => window.removeEventListener("storage", changed);
   });

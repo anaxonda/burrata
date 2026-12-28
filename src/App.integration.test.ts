@@ -8879,6 +8879,10 @@ describe("saved recording navigation", () => {
       document.querySelector<HTMLButtonElement>('.track-area [aria-label="Remove My liked song from favorites"]')!.click();
       await waitFor(() => expect(document.querySelector(".track-area")?.textContent).not.toContain("My liked song"));
       expect(store.isLiked("youtube:liked")).toBe(false);
+      // A like made in another tab reaches the open list, not only its count.
+      store.setLiked({ ...savedTrack, id: "youtube:other", title: "Liked in another tab" }, true);
+      window.dispatchEvent(new StorageEvent("storage", { key: "burrata.guest.v1" }));
+      await waitFor(() => expect(document.querySelector(".track-area")?.textContent).toContain("Liked in another tab"));
       expect(sent.filter(name => /history|favorite/.test(name))).toEqual([]);
       expect(mocks.call).not.toHaveBeenCalledWith("record_playback", expect.anything());
     } finally {
