@@ -236,6 +236,7 @@ async fn only_the_owners_playback_with_the_setting_on_may_ask() {
         change(&mut other);
         assert!(!may(&other, &settings).await);
     }
+    settings.ai_matching.ask = burrata_core::models::AskAi::AfterSeconds;
     settings.ai_matching.ask_after_seconds = 12;
     assert!(
         !may(&track, &settings).await,

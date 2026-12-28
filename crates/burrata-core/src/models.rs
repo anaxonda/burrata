@@ -688,15 +688,29 @@ impl ArtistLinkingSettings {
     }
 }
 
+/// "Start AI matching": when the AI is asked about a song.
+#[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub enum AskAi {
+    /// As soon as the first search results show nothing that could fit.
+    #[default]
+    AsNeeded,
+    /// After `ask_after_seconds` without a verified match.
+    AfterSeconds,
+    /// Only when the rules have refused everything.
+    OnlyWhenNothingMatches,
+}
+
 /// "Ask AI when a song isn't found": when the AI may be asked, and when its choice may play.
+/// Seconds count from pressing play.
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase", default)]
 pub struct AiMatchingSettings {
     pub enabled: bool,
-    /// Seconds without a verified match before the AI is asked. 1: as soon as the first search
-    /// results show nothing that could fit. 0: only when the rules have refused everything.
+    pub ask: AskAi,
+    /// Counts with [`AskAi::AfterSeconds`] only.
     pub ask_after_seconds: u8,
-    /// Seconds before the AI's choice may start while the normal search is still running.
+    /// Seconds before a choice the rules cannot verify may start while the search is running.
     pub play_after_seconds: u8,
 }
 
@@ -704,28 +718,69 @@ impl Default for AiMatchingSettings {
     fn default() -> Self {
         Self {
             enabled: false,
-            ask_after_seconds: Self::AS_NEEDED,
+            ask: AskAi::AsNeeded,
+            ask_after_seconds: 8,
             play_after_seconds: 10,
         }
     }
 }
 
 impl AiMatchingSettings {
-    pub const AS_NEEDED: u8 = 1;
+    /// A search ends after at most 30 seconds; an answer and the start of its song need five.
+    pub const MAX_SECONDS: u8 = 25;
 
     pub fn validate(&self) -> Result<(), String> {
-        if !matches!(self.ask_after_seconds, 0 | Self::AS_NEEDED | 3 | 5 | 8 | 12)
-            || !matches!(self.play_after_seconds, 8 | 10 | 15)
+        let allowed = 1..=Self::MAX_SECONDS;
+        if !allowed.contains(&self.ask_after_seconds) || !allowed.contains(&self.play_after_seconds)
         {
-            return Err(
-                "Ask AI as soon as needed, after 3, 5, 8 or 12 seconds or only when nothing matches, and play its match after 8, 10 or 15 seconds"
-                    .into(),
-            );
+            return Err(format!(
+                "AI matching times are whole seconds from 1 to {}",
+                Self::MAX_SECONDS
+            ));
         }
-        if self.play_after_seconds <= self.ask_after_seconds {
-            return Err("The AI's match can only play after the AI has been asked".into());
+        if self.ask == AskAi::AfterSeconds && self.play_after_seconds < self.ask_after_seconds {
+            return Err("An AI match can't play before AI matching starts".into());
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod ai_matching_tests {
+    use super::{AiMatchingSettings, AskAi};
+
+    #[test]
+    fn times_are_whole_seconds_that_can_take_effect() {
+        let valid = |ask, ask_after_seconds, play_after_seconds| {
+            AiMatchingSettings {
+                enabled: true,
+                ask,
+                ask_after_seconds,
+                play_after_seconds,
+            }
+            .validate()
+            .is_ok()
+        };
+        assert!(AiMatchingSettings::default().validate().is_ok());
+        assert!(valid(AskAi::AfterSeconds, 1, 1));
+        assert!(valid(AskAi::AfterSeconds, 25, 25));
+        assert!(!valid(AskAi::AfterSeconds, 0, 10));
+        assert!(!valid(AskAi::AfterSeconds, 8, 26));
+        assert!(!valid(AskAi::AfterSeconds, 12, 10));
+        // Without a set time the second number alone counts.
+        assert!(valid(AskAi::AsNeeded, 12, 3));
+        assert!(valid(AskAi::OnlyWhenNothingMatches, 12, 3));
+        assert!(!valid(AskAi::AsNeeded, 8, 0));
+    }
+
+    #[test]
+    fn missing_times_get_their_defaults() {
+        let read = |text| serde_json::from_str::<AiMatchingSettings>(text);
+        assert_eq!(read("{}").unwrap(), AiMatchingSettings::default());
+        let set = read(r#"{"enabled":true,"ask":"afterSeconds","askAfterSeconds":3}"#).unwrap();
+        assert_eq!((set.ask, set.ask_after_seconds), (AskAi::AfterSeconds, 3));
+        assert_eq!(set.play_after_seconds, 10);
+        assert!(read(r#"{"askAfterSeconds":-1}"#).is_err());
     }
 }
 

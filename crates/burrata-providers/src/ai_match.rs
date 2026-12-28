@@ -10,7 +10,7 @@ use crate::connections::{AiTask, LyricsTranslationConnection};
 use crate::lyrics_translation::{
     post_chat_completion_with_transport, ChatCompletionTransport, ReqwestChatCompletionTransport,
 };
-use burrata_core::models::AiMatchingSettings;
+use burrata_core::models::{AiMatchingSettings, AskAi};
 use burrata_core::recording_identity::search_fold;
 use serde::Serialize;
 use std::collections::BTreeSet;
@@ -123,6 +123,8 @@ pub(super) enum Help<T> {
 
 /// "As soon as needed" at the latest, in seconds: 1 of 108 recorded ordinary plays took longer.
 const NEEDED_AT_LATEST: u8 = 10;
+/// An answer and the start of its song need this long: no set time may leave less.
+const TIME_TO_START: Duration = Duration::from_secs(5);
 
 /// Whether the first checked search results held anything the rules could still accept.
 #[derive(Debug, Default)]
@@ -1225,8 +1227,13 @@ pub(super) async fn resolve(
         return normal.await;
     };
     let started = Clock::now();
-    let after = |seconds: u8| started + Duration::from_secs(u64::from(seconds));
+    let latest = deadline
+        .instant()
+        .checked_sub(TIME_TO_START)
+        .map_or(started, |latest| latest.max(started));
+    let after = |seconds: u8| (started + Duration::from_secs(u64::from(seconds))).min(latest);
     let AiMatchingSettings {
+        ask,
         ask_after_seconds,
         play_after_seconds,
         ..
@@ -1254,9 +1261,9 @@ pub(super) async fn resolve(
         },
         &normal_finished,
         async {
-            match ask_after_seconds {
-                0 => std::future::pending().await,
-                AiMatchingSettings::AS_NEEDED => {
+            match ask {
+                AskAi::OnlyWhenNothingMatches => std::future::pending().await,
+                AskAi::AsNeeded => {
                     // Something fitted at first, but it is still not playing: leave the AI and
                     // its choice time to start.
                     tokio::select! {
@@ -1264,7 +1271,7 @@ pub(super) async fn resolve(
                         () = tokio::time::sleep_until(after(NEEDED_AT_LATEST)) => {}
                     }
                 }
-                seconds => tokio::time::sleep_until(after(seconds)).await,
+                AskAi::AfterSeconds => tokio::time::sleep_until(after(ask_after_seconds)).await,
             }
         },
         after(play_after_seconds),

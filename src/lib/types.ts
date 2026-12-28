@@ -381,8 +381,10 @@ export interface ArtistLinkingSettings {
   distinctiveMinLetters?: number | null;
   autoUnlinkOnContradiction?: boolean | null;
 }
-/** "Ask AI when a song isn't found". `askAfterSeconds` 0: only when nothing matches. */
-export interface AiMatching { enabled: boolean; askAfterSeconds: number; playAfterSeconds: number }
+/** When AI may be asked; whatever is chosen, it is asked when the rules have refused everything. */
+export type AiMatchingAsk = "asNeeded" | "afterSeconds" | "onlyWhenNothingMatches";
+/** "Ask AI when a song isn't found". `askAfterSeconds` counts with `afterSeconds` only. */
+export interface AiMatching { enabled: boolean; ask: AiMatchingAsk; askAfterSeconds: number; playAfterSeconds: number }
 
 export interface Settings {
   musicDirectory: string;
