@@ -78,6 +78,14 @@ describe("PartyLayer", () => {
     expect(q((await open(partyState(), [1920, 1080])).target, "party-now")).toBeNull();
   }, 30_000);
 
+  it("draws a party song that has no artist", async () => {
+    const state = partyState();
+    delete (state.nowPlaying!.track as { artist?: string }).artist;
+    const { target } = await open(state, [1920, 1080], 60_000, { standalone: true });
+    await vi.waitFor(() => expect(q(target, "party-now")!.querySelector("h1")?.textContent).toBe("Big Song"), 20_000);
+    expect(q(target, "party-now")!.querySelector(".artist-caption")!.textContent).toBe("Artist unknown");
+  }, 30_000);
+
   it("shows the server's cover of a local song in Up next", async () => {
     h.caps = { web: true };
     const { target } = await open({ ...partyState(), queue: [{ entryId: "e1", track: { id: "local:q", title: "Next Song", artist: "Band", provider: "local" }, addedBy: "Maria" }] }, [1920, 1080]);

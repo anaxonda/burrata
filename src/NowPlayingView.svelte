@@ -272,7 +272,7 @@
   });
   const playerInset = $derived(Math.max(0, Number.isFinite(bottom) ? bottom : 0));
   const showSetArtwork = $derived(artworkMode !== "detected" || !detectedArtworkUrl);
-  const artistText = $derived(displayArtist ?? track.artist);
+  const artistText = $derived(displayArtist ?? track.artist ?? "");
   /** The album line is dropped when it only repeats the artist or the title (internet radio: station name as artist and album). */
   const showAlbum = $derived.by(() => {
     const norm = (value: string | null | undefined) => (value ?? "").trim().toLowerCase();
