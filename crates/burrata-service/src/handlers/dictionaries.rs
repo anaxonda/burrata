@@ -79,7 +79,7 @@ pub(super) fn call<'a>(
                 require_no_arguments(&a, name)?;
                 let host = dictionaries(ctx)?;
                 let list = on_disk(move || Ok(host.list())).await?;
-                Ok(json!({"dictionaries": list}))
+                Ok(json!({"total": list.len(), "hasMore": false, "items": list}))
             }
             "lookup_dictionary_word" => {
                 let &(code, name, bytes) = language_arg(&a)?;

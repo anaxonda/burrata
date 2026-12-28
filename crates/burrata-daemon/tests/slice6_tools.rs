@@ -516,7 +516,11 @@ async fn dictionaries_are_looked_up_previewed_and_removed_on_the_host() {
     let h = Harness::start().await;
     let list = h.read_only("list_dictionaries", json!({})).await.unwrap();
     no_paths(&list, &h);
-    let list = list["dictionaries"].as_array().unwrap();
+    assert_eq!(
+        (&list["total"], &list["hasMore"]),
+        (&json!(27), &json!(false))
+    );
+    let list = list["items"].as_array().unwrap();
     assert_eq!(list.len(), 27);
     assert!(list.iter().all(|one| one["installed"] == json!(false)));
     let word = json!({"language":"fr","word":"L’Amour"});
@@ -527,6 +531,15 @@ async fn dictionaries_are_looked_up_previewed_and_removed_on_the_host() {
     assert_eq!(missing["installed"], false);
 
     let folder = h.dir.path().join("data/dictionaries");
+    // A preview starts no download: nothing is on its way and no folder is made.
+    let plan = h
+        .dry("download_dictionary", json!({"language":"fr"}))
+        .await
+        .unwrap();
+    assert_eq!(plan["planned"]["installed"], false);
+    let after = h.read_only("list_dictionaries", json!({})).await.unwrap();
+    assert_eq!(after["items"].as_array().unwrap(), list);
+    assert!(!folder.exists());
     std::fs::create_dir(&folder).unwrap();
     let part = "amour\tNoun\t\tlove\tmasculine";
     // Deflate data that is only stored, not compressed.
@@ -540,7 +553,7 @@ async fn dictionaries_are_looked_up_previewed_and_removed_on_the_host() {
     let index = stored(&index.to_string());
     let length = (index.len() as u32).to_le_bytes();
     let file = [b"BTDICT1\n", &length[..], &index, &part].concat();
-    std::fs::write(folder.join("fr.dict"), file).unwrap();
+    std::fs::write(folder.join("fr.dict"), &file).unwrap();
     let found = h.read_only("lookup_dictionary_word", word).await.unwrap();
     assert_eq!(found["found"]["senses"][0]["meanings"], json!(["love"]));
     let nothing = json!({"language":"fr","word":"zzz"});
@@ -569,6 +582,7 @@ async fn dictionaries_are_looked_up_previewed_and_removed_on_the_host() {
         );
         let plan = h.dry(tool, french).await.unwrap();
         assert_eq!(plan["planned"]["installed"], true, "{tool}");
+        assert_eq!(std::fs::read(folder.join("fr.dict")).unwrap(), file);
     }
     // What is there is not downloaded again.
     let again = h

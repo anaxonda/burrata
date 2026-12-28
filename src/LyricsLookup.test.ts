@@ -32,7 +32,7 @@ beforeEach(() => {
   // Most tests press words to look them up; what a press does is tested by itself.
   lyricsLookup.setClick("word");
   answers = {
-    list_dictionaries: () => ({ dictionaries: [{ language: "fr", name: "French", bytes: 6_198_933, installed }, { language: "es", name: "Spanish", bytes: 10_616_231, installed: false }, { language: "en", name: "English", bytes: 38_732_230, installed: false }] }),
+    list_dictionaries: () => ({ total: 3, hasMore: false, items: [{ language: "fr", name: "French", bytes: 6_198_933, installed }, { language: "es", name: "Spanish", bytes: 10_616_231, installed: false }, { language: "en", name: "English", bytes: 38_732_230, installed: false }] }),
     lookup_dictionary_word: ({ language }: { language: string }) => ({ language, name: "French", installed, bytes: 6_198_933, found: installed ? found : null }),
     download_dictionary: () => { installed = true; return { started: true }; },
     remove_dictionary: () => { installed = false; return { removed: true }; },

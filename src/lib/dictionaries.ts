@@ -15,7 +15,7 @@ export type FoundWord = {
 };
 export type WordAnswer = { language: string; name: string; installed: boolean; bytes?: number; found: FoundWord | null };
 
-export const listDictionaries = async (): Promise<DictionaryListing[]> => (await call<{ dictionaries: DictionaryListing[] }>("list_dictionaries")).dictionaries;
+export const listDictionaries = async (): Promise<DictionaryListing[]> => (await call<{ items: DictionaryListing[] }>("list_dictionaries")).items;
 export const lookupWord = (language: string, word: string, longer: string[], startsLine: boolean): Promise<WordAnswer> =>
   call<WordAnswer>("lookup_dictionary_word", { language, word, ...(longer.length ? { longer } : {}), ...(startsLine ? { startsLine } : {}) });
 /** The same answer from English Wiktionary, asked by the host; without tables of forms. */

@@ -628,6 +628,8 @@ mod tests {
                 "repair_soulseek_metadata",
                 "export_mp3",
                 "export_lyrics",
+                "download_dictionary",
+                "remove_dictionary",
                 "start_loudness_analysis",
                 "start_waveform_analysis",
                 "start_selected_analysis",
