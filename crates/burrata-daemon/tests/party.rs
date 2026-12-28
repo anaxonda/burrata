@@ -785,6 +785,116 @@ async fn party_guests_and_links_survive_restart_until_owner_ends_it() {
     let (status, _, _) = net.join(&code, "Ann", "client-ann-00002").await;
     assert_ne!(status, 200);
     again.stop().await;
+    let engine = source.service.ctx.playback.as_ref().unwrap();
+    let track = Track {
+        id: "local:after-end".into(),
+        provider: "local".into(),
+        ..Default::default()
+    };
+    engine
+        .execute(json!({"action":"restore","tracks":[track]}))
+        .await
+        .unwrap();
+    tokio::task::yield_now().await;
+    assert!(!share_dir.path().join("party-v1.bin").exists());
+    source.shutdown().await;
+}
+
+#[tokio::test]
+async fn share_restart_pauses_playback_and_retired_watchers_cannot_undo_reclaim_or_block() {
+    let source_dir = tempfile::tempdir().unwrap();
+    let share_dir = tempfile::tempdir().unwrap();
+    let source = host_services(source_dir.path()).await;
+    let host = share(&source, share_dir.path()).await.unwrap();
+    let net = Net {
+        host: &host,
+        http: client(share_dir.path()),
+    };
+    let (_, owner, _) = host.web().mint_session(Role::Owner, "Browser").unwrap();
+    let started = net
+        .owner(
+            &owner,
+            "party_start",
+            json!({"hostControl":"everyone","takeover":"immediate"}),
+        )
+        .await;
+    let party = result(&started);
+    let code = party["link"]["code"].as_str().unwrap();
+    let (_, _, guest) = net.join(code, "Ann", "client-ann").await;
+    let (_, reply) = net.cookie_call(&guest, "party_control", json!({"action":"request","partyId":party["partyId"],"revision":party["roles"]["revision"]})).await;
+    let guest_id = result(&reply)["host"].as_str().unwrap();
+    assert_ne!(guest_id, "server");
+
+    let engine = source.service.ctx.playback.as_ref().unwrap();
+    let id = seed(&source, source_dir.path(), "restart", false);
+    let track = source.service.ctx.store.get_track(&id).unwrap().unwrap();
+    engine
+        .queue_tracks(vec![track; 2], "append", "userQueued")
+        .await
+        .unwrap();
+    let mut updates = engine.subscribe();
+    engine
+        .execute(json!({"action":"select","index":0}))
+        .await
+        .unwrap();
+    tokio::time::timeout(
+        Duration::from_secs(10),
+        updates.wait_for(|v| v["status"] == "buffering"),
+    )
+    .await
+    .unwrap()
+    .unwrap();
+    engine.report_output_started_for_tests().await;
+    assert_eq!(engine.queue_position().2, "playing");
+    let entries = engine.queue_position().0;
+    host.stop().await;
+    assert_eq!(engine.queue_position().2, "playing");
+    let again = share(&source, share_dir.path()).await.unwrap();
+    let net = Net {
+        host: &again,
+        http: client(share_dir.path()),
+    };
+    assert_eq!(engine.queue_position(), (entries, 0, "paused".to_owned()));
+    let state = net
+        .owner(&owner, "party_control", json!({"action":"state"}))
+        .await;
+    let view = result(&state);
+    assert_eq!(view["host"], guest_id);
+    result(
+        &net.owner(
+            &owner,
+            "party_control",
+            json!({"action":"reclaim","partyId":view["partyId"],"revision":view["revision"]}),
+        )
+        .await,
+    );
+    result(
+        &net.owner(&owner, "party_block_guest", json!({"guestId":guest_id}))
+            .await,
+    );
+    again.stop().await;
+
+    let path = share_dir.path().join("party-v1.bin");
+    let saved = std::fs::read(&path).unwrap();
+    engine
+        .execute(json!({"action":"select","index":1}))
+        .await
+        .unwrap();
+    engine.execute(json!({"action":"pause"})).await.unwrap();
+    tokio::task::yield_now().await;
+    assert!(std::fs::read(&path).unwrap() == saved);
+    let last = share(&source, share_dir.path()).await.unwrap();
+    let net = Net {
+        host: &last,
+        http: client(share_dir.path()),
+    };
+    let state = net
+        .owner(&owner, "party_control", json!({"action":"state"}))
+        .await;
+    assert_eq!(result(&state)["host"], "server");
+    assert_eq!(net.join(code, "Ann", "client-ann").await.0, 403);
+    assert_eq!(net.join(code, "Bob", "client-bob").await.0, 200);
+    last.stop().await;
     source.shutdown().await;
 }
 

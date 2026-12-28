@@ -150,7 +150,8 @@ the invitation and member list, never an owner token.
 
 - `give` names a member in `target`. `request` asks to take over. `approve`
   names the pending requester, `refuse` clears the request, and the owner
-  can `reclaim`. Missing host contact for 60 seconds triggers the departure
+  can `reclaim` to restore host-only takeover for this party.
+  Missing host contact for 60 seconds triggers the departure
   policy when the party is next checked. The local server remains present.
 - `settings` takes a party-only settings patch. `block` and `remove` take a
   member ID. `end` ends without saving a playlist. `drop` takes an entry ID.

@@ -40,11 +40,13 @@ Guest occurrences retain guest provenance across parties, even after removal.
 - Give host directly or request it. With ask, only the current host can
   approve or refuse the pending request. Immediate changes need no approval.
   Reclaim, removal or departure cancels outstanding requests.
+  Owner reclaim resets hostControl to host for this party only.
 - After 60 seconds without contact, choose the longest connected member,
   leave the seat open to anyone, or end according to policy. Local server
   presence lasts while running. Losing the speaker leaves playback stopped.
-  Revoke removed sessions and stop open responses.
-- Names are labels. Reject Host and Server ignoring case. Suffix duplicate
+  Revoke removed sessions and stop open responses. Blocking a listening
+  guest who started the party replaces the invitation code.
+- Names are labels. Reject Host and Server ignoring case and invisible characters. Suffix duplicate
   names within 24 characters, including on rename. Compute each queue row’s
   `own` flag from the authenticated session and occurrence.
 - A host can pause or resume the current entry and drop a queued or playing

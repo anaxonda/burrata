@@ -732,6 +732,7 @@ dependencies = [
  "libc",
  "qrcode",
  "rcgen 0.13.2",
+ "regex",
  "reqwest 0.12.28",
  "ring",
  "rustls",

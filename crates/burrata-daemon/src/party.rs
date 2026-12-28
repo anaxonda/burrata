@@ -733,10 +733,21 @@ pub fn is_explicit(track: &Track) -> bool {
         || track.version.as_deref().is_some_and(labelled)
 }
 
-/// A display name: control characters dropped, spaces collapsed, at most
+// Keep internal joiners for script shaping and emoji, but never use them
+// to distinguish names in a host prompt.
+fn name_key(name: &str) -> String {
+    name.replace(['\u{200c}', '\u{200d}'], "").to_lowercase()
+}
+
+/// A display name: controls and invisible formatting dropped, spaces collapsed, at most
 /// [`MAX_NAME_CHARS`] characters.
 pub fn sanitize_name(raw: &str) -> Option<String> {
-    let cleaned: String = raw
+    static INVISIBLE: OnceLock<regex::Regex> = OnceLock::new();
+    let invisible = INVISIBLE.get_or_init(|| {
+        regex::Regex::new(r"[\p{Cf}\p{Default_Ignorable_Code_Point}&&[^\u{200C}\u{200D}]]").unwrap()
+    });
+    let cleaned: String = invisible
+        .replace_all(raw, "")
         .chars()
         .filter(|c| !c.is_control())
         .collect::<String>()
@@ -744,7 +755,9 @@ pub fn sanitize_name(raw: &str) -> Option<String> {
         .collect::<Vec<_>>()
         .join(" ");
     let cleaned: String = cleaned.chars().take(MAX_NAME_CHARS).collect();
-    let cleaned = cleaned.trim().to_owned();
+    let cleaned = cleaned
+        .trim_matches(|c: char| c.is_whitespace() || matches!(c, '\u{200c}' | '\u{200d}'))
+        .to_owned();
     (!cleaned.is_empty()).then_some(cleaned)
 }
 
@@ -909,18 +922,21 @@ impl Active {
     }
 
     fn unique_name(&self, raw: &str, actor: Option<&str>) -> Result<String, CommandError> {
-        if raw.eq_ignore_ascii_case(HOST_ADDER) || raw.eq_ignore_ascii_case("Server") {
+        if matches!(name_key(raw).as_str(), "host" | "server") {
             return Err(CommandError::invalid_argument(
                 "Choose a different name. Host and Server are reserved.",
             ));
         }
         let mut name = raw.to_string();
         let mut n = 2;
-        while self.guests.iter().any(|(id, g)| {
-            Some(id.as_str()) != actor && g.name.to_lowercase() == name.to_lowercase()
-        }) || self.items.values().any(|i| {
-            Some(i.device_id.as_str()) != actor && i.name.to_lowercase() == name.to_lowercase()
-        }) {
+        while self
+            .guests
+            .iter()
+            .any(|(id, g)| Some(id.as_str()) != actor && name_key(&g.name) == name_key(&name))
+            || self.items.values().any(|i| {
+                Some(i.device_id.as_str()) != actor && name_key(&i.name) == name_key(&name)
+            })
+        {
             let suffix = format!(" ({n})");
             name = raw
                 .chars()
@@ -1050,6 +1066,7 @@ struct Bound {
 #[derive(Default)]
 pub struct Party {
     state: Mutex<Option<Active>>,
+    retired: OnceLock<()>,
     /// Serialises additions, votes and skips so limits cannot race.
     gate: tokio::sync::Mutex<()>,
     bound: OnceLock<Bound>,
@@ -1152,7 +1169,8 @@ impl Party {
 
     #[cfg(test)]
     fn bind(&self, web: Arc<Web>, devices: Arc<TokenStore>) {
-        self.bind_inner(web, devices, None);
+        assert!(self.bound.set(Bound { web, devices }).is_ok());
+        self.revoke_orphans();
     }
 
     fn lock(&self) -> std::sync::MutexGuard<'_, Option<Active>> {
@@ -1211,10 +1229,26 @@ impl Party {
         true
     }
 
+    #[cfg(test)]
+    fn join(
+        &self,
+        generation: Option<&str>,
+        name: Option<&str>,
+        client: Option<&str>,
+    ) -> Result<((Device, String, u64), String), CommandError> {
+        let code = self
+            .lock()
+            .as_ref()
+            .map(|a| a.code.clone())
+            .unwrap_or_default();
+        self.join_redeemed(&code, generation, name, client)
+    }
+
     // Validate and mint under the same lock as registration. A refused join
     // cannot leave a provisional token or evict another browser session.
-    pub(crate) fn join(
+    pub(crate) fn join_redeemed(
         &self,
+        code: &str,
         generation: Option<&str>,
         name: Option<&str>,
         client: Option<&str>,
@@ -1222,7 +1256,7 @@ impl Party {
         let mut state = self.lock();
         let active = state
             .as_mut()
-            .filter(|active| Some(active.id.as_str()) == generation)
+            .filter(|active| Some(active.id.as_str()) == generation && active.code == code)
             .ok_or_else(|| err(ErrorCode::NotFound, "The party has ended"))?;
         self.prune(active);
         if sanitize_client(client).is_some_and(|c| active.blocked_clients.contains(&c)) {
@@ -1256,7 +1290,11 @@ impl Party {
                 adds: 0,
             },
         );
-        self.checkpoint(active)?;
+        if let Err(error) = self.checkpoint(active) {
+            active.guests.remove(&session.0.id);
+            let _ = self.bound()?.devices.revoke_id(&session.0.id);
+            return Err(error);
+        }
         Ok((session, name))
     }
 
@@ -1322,7 +1360,9 @@ impl Party {
             let (code, ttl) = web.invites.issue(Role::Party, LINK_TTL, true);
             active.code = code;
             active.code_expires_at = now + ttl.as_secs();
-            self.checkpoint(active)?;
+            // Refreshing an expired link can also happen while rendering
+            // the response to an already committed change.
+            let _ = self.checkpoint(active);
         }
         let (base, pending, plain) = web.party_endpoint();
         let link = base
@@ -1603,7 +1643,8 @@ impl Party {
             && !(name == "party_control" && arguments["action"] == "state")
         {
             if let Some(active) = self.lock().as_ref() {
-                self.checkpoint(active)?;
+                // Dispatch already committed. A retry could apply it twice.
+                let _ = self.checkpoint(active);
             }
         }
         result
@@ -1780,6 +1821,9 @@ impl Party {
         starter: Option<&str>,
     ) -> Result<Value, CommandError> {
         let mut state = self.lock();
+        if self.retired.get().is_some() {
+            return Err(no_party());
+        }
         if let Some(active) = state.as_mut() {
             return if starter.is_some() {
                 Ok(json!({"active": true}))
@@ -1830,6 +1874,10 @@ impl Party {
         } else {
             self.active_host_view(ctx, &mut active, settings)
         };
+        let result = result.and_then(|view| {
+            self.checkpoint(&active)?;
+            Ok(view)
+        });
         if result.is_ok() {
             if starter.is_none() {
                 if let Ok(mut log) = active.log.lock() {
@@ -1837,7 +1885,6 @@ impl Party {
                 }
                 watch_playback(playback.clone(), &active.log);
             }
-            self.checkpoint(&active)?;
             *state = Some(active);
         } else {
             bound.web.invites.revoke_role(Role::Party);
@@ -2514,7 +2561,7 @@ impl Party {
         let (name, entries) = {
             let mut state = self.lock();
             let active = state.as_mut().ok_or_else(no_party)?;
-            let guest = active.remove_member(&bound.devices, &id, true)?;
+            let guest = active.remove_member(bound, &id, true)?;
             active.revision += 1;
             let entries: Vec<String> = active
                 .items
@@ -3497,9 +3544,19 @@ mod tests {
         let ctx = &host.service.ctx;
         let join = |name| p.join(p.generation().as_deref(), Some(name), None);
         assert!(join(" hOsT ").is_err());
+        assert!(join("Host\u{200b}").is_err());
+        assert!(join("S\u{202e}er\u{200d}ver").is_err());
+        assert_eq!(join("می\u{200c}نا").unwrap().1, "می\u{200c}نا");
+        assert_eq!(join("مینا").unwrap().1, "مینا (2)");
+        assert_eq!(join("👩‍💻").unwrap().1, "👩‍💻");
         let ((one, _, _), first) = join("Ann").unwrap();
         let ((two, _, _), second) = join("Ann").unwrap();
         assert_ne!(first, second);
+        assert_eq!(join("Ann\u{200b}").unwrap().1, "Ann (3)");
+        assert!(CALLER
+            .scope(two.clone(), p.rename_self(&json!({"name":"Ho\u{2066}st"})))
+            .await
+            .is_err());
         assert!(CALLER
             .scope(two.clone(), p.rename_self(&json!({"name":"Host"})))
             .await

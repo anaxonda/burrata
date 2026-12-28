@@ -985,7 +985,8 @@ pub async fn start(config: DaemonConfig) -> Result<RunningDaemon, String> {
     );
     service
         .party
-        .bind_server(web.clone(), devices.clone(), &service.ctx);
+        .bind_server(web.clone(), devices.clone(), &service.ctx)
+        .await;
     if let Some(identity) = config.tailnet_identity.clone() {
         web.set_tailnet_identity(identity);
     }

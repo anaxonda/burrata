@@ -8134,6 +8134,20 @@ impl PlaybackService {
         drop(s);
         self.publish();
     }
+    /// Deliver the first-audio event the isolated command sink never emits.
+    #[cfg(feature = "test-isolation")]
+    pub async fn report_output_started_for_tests(&self) {
+        self.output_event(OutputEvent::Started {
+            generation: self.generation(),
+            first_pcm_at: None,
+            duration: None,
+            sample_rate: 8000,
+            channels: 1,
+            decoder: None,
+        })
+        .await;
+    }
+
     async fn output_event(&self, event: OutputEvent) {
         let _command = self.inner.commands.lock().await;
         let mut sampled_at = None;

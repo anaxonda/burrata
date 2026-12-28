@@ -53,10 +53,11 @@ impl Active {
 
     pub(super) fn remove_member(
         &mut self,
-        devices: &TokenStore,
+        bound: &Bound,
         id: &str,
         block: bool,
     ) -> Result<GuestRec, CommandError> {
+        let devices = &bound.devices;
         let guest = self
             .guests
             .remove(id)
@@ -69,6 +70,18 @@ impl Active {
         }
         self.votes.remove(id);
         if self.starter.as_deref() == Some(id) {
+            if block {
+                // A listening session has no party browser id. Invalidate its
+                // link, including joins between redemption and registration.
+                bound.web.invites.revoke_role(Role::Party);
+                let left = self.code_expires_at.saturating_sub(now_unix());
+                self.code = bound
+                    .web
+                    .invites
+                    .issue(Role::Party, Duration::from_secs(left), true)
+                    .0;
+                self.qr_cache = None;
+            }
             self.starter = None;
             devices.set_party_starter(id, false);
             devices.end_party_streams(id);
@@ -78,19 +91,17 @@ impl Active {
         Ok(guest)
     }
 
-    fn change(
-        &mut self,
-        actor: &str,
-        args: &Value,
-        devices: &TokenStore,
-    ) -> Result<bool, CommandError> {
+    fn change(&mut self, actor: &str, args: &Value, bound: &Bound) -> Result<bool, CommandError> {
         self.check_revision(args)?;
         let host = self.host.as_deref() == Some(actor);
         let target = args["target"].as_str().unwrap_or("");
         let action = args["action"].as_str().unwrap_or("");
         let mut next = None;
         match action {
-            "reclaim" if actor == SERVER => next = Some(SERVER.to_string()),
+            "reclaim" if actor == SERVER => {
+                self.rules.host_control = PauseControl::Host;
+                next = Some(SERVER.to_string());
+            }
             "give" if host && self.present(target) => next = Some(target.to_owned()),
             "request"
                 if !host
@@ -123,7 +134,7 @@ impl Active {
                 self.request = None;
             }
             "block" | "remove" if host && target != actor => {
-                self.remove_member(devices, target, action == "block")?;
+                self.remove_member(bound, target, action == "block")?;
                 self.departures();
             }
             _ => return Err(denied()),
@@ -247,7 +258,7 @@ impl Party {
         let actor = actor.as_str();
         let mut state = self.lock();
         let a = self.checked_member(&mut state, actor)?;
-        if args["action"] != "state" && a.change(actor, args, &bound.devices)? {
+        if args["action"] != "state" && a.change(actor, args, bound)? {
             return self.finish(state.take().unwrap(), None, false);
         }
         let mut view = a.roles(actor);
@@ -352,6 +363,15 @@ mod tests {
             )
             .unwrap()["host"],
             SERVER
+        );
+        let retry = json!({"action":"request","revision":5,"partyId":"first"});
+        assert!(CALLER
+            .scope(two, async { p.control(None, &retry) })
+            .await
+            .is_err());
+        assert_eq!(
+            p.lock().as_ref().unwrap().rules.host_control,
+            PauseControl::Host
         );
     }
 

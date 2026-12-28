@@ -162,7 +162,8 @@ See [Party roles](party-roles.md) for the authority table and handoff protocol.
 A listening guest with `canStartParty` can open an empty party on this server.
 The starter keeps their listening session and its original permissions. Ending
 the party removes the additional party access. Starting again while a party
-is active neither joins it nor changes who controls it.
+is active neither joins it nor changes who controls it. Blocking the starter
+replaces the party link. Connected guests keep their sessions.
 
 A party host uses `party_control` with the current party ID and revision.
 Only the server owner can change `libraryAccess` or its older spelling

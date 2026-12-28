@@ -1915,7 +1915,8 @@ async fn pair_inner(
         );
     }
     let ((device, token, max_age), display) = if role == Role::Party {
-        match party.join(
+        match party.join_redeemed(
+            &normalize_code(body.code.as_deref().unwrap_or_default()),
             generation.as_deref(),
             body.name.as_deref(),
             body.client.as_deref(),

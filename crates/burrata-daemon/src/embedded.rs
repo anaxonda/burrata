@@ -1361,6 +1361,7 @@ impl EmbeddedHost {
             let _ = server.await;
         }
         self.chain_task.abort();
+        self.inner.party.retire();
         self.inner.devices.flush();
     }
 
@@ -1589,7 +1590,8 @@ pub async fn start_embedded(
     }
     service
         .party
-        .bind_server(web.clone(), devices.clone(), &service.ctx);
+        .bind_server(web.clone(), devices.clone(), &service.ctx)
+        .await;
     let remote_state = RemoteState::new(
         service.clone(),
         devices.clone(),

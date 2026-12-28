@@ -105,7 +105,7 @@ impl Journal {
         write_atomic(&self.path, &bytes)
     }
 
-    fn read(&self, ctx: &ServiceCtx, b: &Bound) -> Option<Active> {
+    async fn read(&self, ctx: &ServiceCtx, b: &Bound) -> Option<Active> {
         use std::io::Read;
         let mut bytes = Vec::new();
         fs::File::open(&self.path)
@@ -126,8 +126,7 @@ impl Journal {
             || uuid::Uuid::parse_str(&a.id).is_err()
             || a.items.values().any(|i| {
                 sanitize_name(&i.name).as_ref() != Some(&i.name)
-                    || i.name.eq_ignore_ascii_case(HOST_ADDER)
-                    || i.name.eq_ignore_ascii_case("Server")
+                    || matches!(name_key(&i.name).as_str(), "host" | "server")
                     || a.guests.get(&i.device_id).is_some_and(|g| g.name != i.name)
             })
             || a.starter
@@ -158,9 +157,8 @@ impl Journal {
                 || g.joined_at > now
                 || g.adds == u32::MAX
                 || sanitize_name(&g.name).as_ref() != Some(&g.name)
-                || g.name.eq_ignore_ascii_case(HOST_ADDER)
-                || g.name.eq_ignore_ascii_case("Server")
-                || !names.insert(g.name.to_lowercase())
+                || matches!(name_key(&g.name).as_str(), "host" | "server")
+                || !names.insert(name_key(&g.name))
                 || sanitize_client(g.client.as_deref()) != g.client
             {
                 return None;
@@ -203,13 +201,30 @@ impl Journal {
                 }
             }
             out.paused = true;
-        } else if self.engine.party_queue_identity() != queue
-            || !matches!(
-                self.engine.queue_position().2.as_str(),
-                "idle" | "stopped" | "paused" | "ended"
-            )
-        {
-            return None;
+        } else {
+            let generation = self.engine.generation();
+            if self.engine.party_queue_identity() != queue {
+                return None;
+            }
+            let (entries, index, status) = self.engine.queue_position();
+            match status.as_str() {
+                "playing" | "buffering" | "resolving" => {
+                    self.engine
+                        .execute(json!({
+                            "action":"pause", "expectedEntryId":entries.get(index)?,
+                            "expectedStatus":status, "unchangedSince":generation
+                        }))
+                        .await
+                        .ok()?;
+                    if self.engine.party_queue_identity() != queue
+                        || self.engine.queue_position().2 != "paused"
+                    {
+                        return None;
+                    }
+                }
+                "idle" | "stopped" | "paused" | "ended" => {}
+                _ => return None,
+            }
         }
         let (entries, index, status) = a.position(ctx).ok()?;
         let current = entries
@@ -232,13 +247,46 @@ impl Journal {
 }
 
 impl Party {
-    pub(crate) fn bind_server(
+    // The embedded service may outlive its listeners. Serialize the final
+    // save with the watcher and prevent a late start on the old service.
+    pub(crate) fn retire(&self) {
+        let mut state = self.lock();
+        if let Some(active) = state.take() {
+            let _ = self.checkpoint(&active);
+        }
+        let _ = self.retired.set(());
+    }
+
+    pub(crate) async fn bind_server(
         self: &Arc<Self>,
         web: Arc<Web>,
         devices: Arc<TokenStore>,
         ctx: &ServiceCtx,
     ) {
-        self.bind_inner(web, devices, Some(ctx));
+        if self.bound.set(Bound { web, devices }).is_err() {
+            return;
+        }
+        let b = self.bound.get().unwrap();
+        let journal = ctx.playback.clone().and_then(|e| Journal::open(&b.web, e));
+        let recovered = match &journal {
+            Some(j) => j.read(ctx, b).await,
+            None => None,
+        };
+        let mut state = self.lock();
+        *state = recovered;
+        if let Some(j) = journal {
+            if let Some(a) = state.as_ref().filter(|a| a.output.is_none()) {
+                watch_playback(j.engine.clone(), &a.log);
+            }
+            let _ = self.recovery.set(j);
+            if let Some(a) = state.as_ref() {
+                let _ = self.checkpoint(a);
+            } else {
+                self.clear_checkpoint();
+            }
+        }
+        drop(state);
+        self.revoke_orphans();
         let Some(j) = self.recovery.get() else { return };
         let mut changes = j.engine.subscribe();
         let party = Arc::downgrade(self);
@@ -247,6 +295,9 @@ impl Party {
             while changes.changed().await.is_ok() {
                 let Some(p) = party.upgrade() else { break };
                 let state = p.lock();
+                if p.retired.get().is_some() {
+                    break;
+                }
                 let Some(a) = state
                     .as_ref()
                     .filter(|a| a.output.is_none() && a.adding.is_none())
@@ -263,31 +314,9 @@ impl Party {
         });
     }
 
-    pub(super) fn bind_inner(
-        &self,
-        web: Arc<Web>,
-        devices: Arc<TokenStore>,
-        ctx: Option<&ServiceCtx>,
-    ) {
-        if self.bound.set(Bound { web, devices }).is_err() {
-            return;
-        }
+    pub(super) fn revoke_orphans(&self) {
         let b = self.bound.get().unwrap();
-        let mut state = self.lock();
-        if let Some(ctx) = ctx {
-            if let Some(j) = ctx.playback.clone().and_then(|e| Journal::open(&b.web, e)) {
-                *state = j.read(ctx, b);
-                if let Some(a) = state.as_ref().filter(|a| a.output.is_none()) {
-                    watch_playback(j.engine.clone(), &a.log);
-                }
-                let _ = self.recovery.set(j);
-                if let Some(a) = state.as_ref() {
-                    let _ = self.checkpoint(a);
-                } else {
-                    self.clear_checkpoint();
-                }
-            }
-        }
+        let state = self.lock();
         for info in b.devices.list().unwrap_or_default() {
             if info.name.starts_with(PARTY_GUEST_PREFIX)
                 && !state
@@ -400,6 +429,31 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn checkpoint_failure_keeps_committed_changes_but_rolls_back_failed_joins() {
+        let dir = tempfile::tempdir().unwrap();
+        let host = test_host(dir.path()).await;
+        let p = &host.service.party;
+        let id = p.generation().unwrap();
+        let devices = &p.bound().unwrap().devices;
+        let path = &p.recovery.get().unwrap().path;
+        fs::remove_file(path).unwrap();
+        fs::create_dir(path).unwrap();
+        let before = devices.list().unwrap().len();
+        assert!(p.join(Some(&id), Some("Ann"), None).is_err());
+        assert!(p.lock().as_ref().unwrap().guests.is_empty());
+        assert_eq!(devices.list().unwrap().len(), before);
+        p.lock().as_mut().unwrap().code_expires_at = 0;
+        let args = json!({"action":"settings","partyId":id,"revision":0,"settings":{"hostControl":"everyone"}});
+        let view = p
+            .tool(&host.service.ctx, "party_control", &args)
+            .await
+            .unwrap();
+        assert_eq!(view["settings"]["hostControl"], "everyone");
+        assert_eq!(view["revision"], 1);
+        host.shutdown().await;
+    }
+
+    #[tokio::test]
     async fn invalid_party_checkpoints_fail_closed() {
         let dir = tempfile::tempdir().unwrap();
         let host = test_host(dir.path()).await;
@@ -413,23 +467,23 @@ mod tests {
         let mut bytes = fs::read(&j.path).unwrap();
         bytes[4] ^= 1;
         fs::write(&j.path, bytes).unwrap();
-        assert!(read().is_none());
+        assert!(read().await.is_none());
         let code = a.code.clone();
         a.code = "bad".into();
         j.save(&a).unwrap();
-        assert!(read().is_none());
+        assert!(read().await.is_none());
         a.code = code;
         a.rules.library_access.saved_library = true;
         j.save(&a).unwrap();
-        assert!(read().is_none());
+        assert!(read().await.is_none());
         a.rules.library_access.saved_library = false;
         a.host = Some("unknown".into());
         j.save(&a).unwrap();
-        assert!(read().is_none());
+        assert!(read().await.is_none());
         a.host = Some("server".into());
         a.code_expires_at = now_unix() - 1;
         j.save(&a).unwrap();
-        assert!(read().is_none());
+        assert!(read().await.is_none());
         host.shutdown().await;
     }
 }
@@ -438,16 +492,7 @@ mod tests {
 mod starter_tests {
     use super::*;
 
-    #[tokio::test]
-    async fn restarting_a_guest_party_never_reopens_listening_access() {
-        let dir = tempfile::tempdir().unwrap();
-        let start = || {
-            let mut config = crate::DaemonConfig::new(dir.path().to_owned());
-            config.use_memory_credentials();
-            crate::start(config)
-        };
-        burrata_engine::native_output::use_null_output_for_tests();
-        let host = start().await.unwrap();
+    async fn start_guest_party(host: &crate::RunningDaemon) -> (Device, String) {
         let p = &host.service.party;
         let b = p.bound().unwrap();
         let (_, token) = b
@@ -468,6 +513,49 @@ mod starter_tests {
             .scope(device.clone(), p.tool(ctx, "party_start", &json!({})))
             .await
             .unwrap();
+        (device, token)
+    }
+
+    #[tokio::test]
+    async fn blocking_a_starter_invalidates_their_link_even_after_redemption() {
+        let dir = tempfile::tempdir().unwrap();
+        let start = || {
+            let mut config = crate::DaemonConfig::new(dir.path().to_owned());
+            config.use_memory_credentials();
+            crate::start(config)
+        };
+        burrata_engine::native_output::use_null_output_for_tests();
+        let host = start().await.unwrap();
+        let p = &host.service.party;
+        let b = p.bound().unwrap();
+        let (device, _) = start_guest_party(&host).await;
+        let ctx = &host.service.ctx;
+        let id = p.generation().unwrap();
+        let old = p.lock().as_ref().unwrap().code.clone();
+        assert_eq!(b.web.invites.redeem(&old).unwrap(), Role::Party);
+        p.tool(ctx, "party_block_guest", &json!({"guestId":device.id}))
+            .await
+            .unwrap();
+        assert!(b.web.invites.redeem(&old).is_err());
+        assert!(p.join_redeemed(&old, Some(&id), None, None).is_err());
+        let new = p.lock().as_ref().unwrap().code.clone();
+        assert_eq!(b.web.invites.redeem(&new).unwrap(), Role::Party);
+        host.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn restarting_a_guest_party_never_reopens_listening_access() {
+        let dir = tempfile::tempdir().unwrap();
+        let start = || {
+            let mut config = crate::DaemonConfig::new(dir.path().to_owned());
+            config.use_memory_credentials();
+            crate::start(config)
+        };
+        burrata_engine::native_output::use_null_output_for_tests();
+        let host = start().await.unwrap();
+        let p = &host.service.party;
+        let (device, token) = start_guest_party(&host).await;
+        let ctx = &host.service.ctx;
         let track = Track {
             id: "deezer:123".into(),
             provider: "deezer".into(),
