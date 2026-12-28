@@ -25202,6 +25202,14 @@ mod tests {
         radio.provider_id = "x".into();
         radio.album = None;
         radio.provenance = json!({"playbackRadioLead":{"provider":"musicbrainz","id":"a"}});
+        let mut deezer = song("CHO YONG PIL", "Red Dragonfly", "Greatest Hits", 327.0);
+        deezer.id = "deezer:2956451511".into();
+        deezer.provider = "deezer".into();
+        deezer.provider_id = "2956451511".into();
+        let mut apple = song("Cho Yong-pil", "Red Dragonfly", "Greatest Hits", 327.027);
+        apple.id = "itunes:1763978494".into();
+        apple.provider = "itunes".into();
+        apple.provider_id = "1763978494".into();
         let one = |name: &str| vec![name.to_owned()];
         let essay = "An Essay with a Guitar";
         let daffodil = "양현경 - 수선화";
@@ -25212,6 +25220,22 @@ mod tests {
                 one("조용필 (CHO YONG PIL)"),
                 "고추잠자리 (Red Dragonfly)",
                 "Greatest Hits",
+                328.0,
+            ),
+            (
+                deezer,
+                Some((vec!["고추잠자리"], vec!["조용필"])),
+                one("조용필"),
+                "고추잠자리 (Red Dragonfly)",
+                "30주년 기념 음반, Pt. 2",
+                328.0,
+            ),
+            (
+                apple,
+                Some((vec!["고추잠자리"], vec!["조용필"])),
+                one("조용필"),
+                "고추잠자리 (Red Dragonfly)",
+                "30주년 기념 음반, Pt. 2",
                 328.0,
             ),
             (

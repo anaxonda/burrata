@@ -1,9 +1,10 @@
-//! The original names of a Spotify song that is only known by its Latin ones.
+//! The original names of a catalog song that is only known by its Latin ones.
 //!
 //! Spotify shows a song's original title when its public page is asked in the song's own language
-//! ("Let's Walk On" is "그래 걷자" in Korean), and MusicBrainz lists artists under their native
-//! name with the official Latin spelling ("김창완", "Kim, Chang-Wan"). Nothing is transliterated
-//! here. The names find and play an upload of the same length; they never prove a recording, so a
+//! ("Let's Walk On" is "그래 걷자" in Korean), Apple does in the store of that country, and
+//! MusicBrainz lists artists under their native name with the official Latin spelling ("김창완",
+//! "Kim, Chang-Wan"). Deezer has only the Latin names, so its songs are first found at Apple.
+//! Nothing is transliterated here. The names find and play an upload of the same length; they never prove a recording, so a
 //! match by them is not remembered as verified.
 use crate::{
     models::Track,
@@ -13,9 +14,14 @@ use crate::{
 use serde_json::{json, Value};
 use std::time::Duration;
 
+/// Named after its first user; songs of other catalogs have their provider in the key.
 const CACHE: &str = "spotify.native-names.v1";
 const LANGUAGES: [&str; 3] = ["ko", "ja", "zh-TW"];
+/// The same three languages as Apple's stores: country and language of the answer.
+const APPLE_STORES: [(&str, &str); 3] = [("kr", "ko_kr"), ("jp", "ja_jp"), ("tw", "zh_tw")];
 const TIME_LIMIT: Duration = Duration::from_secs(8);
+/// Of [`TIME_LIMIT`], what finding a Deezer song at Apple may use.
+const COUNTERPART_TIME_LIMIT: Duration = Duration::from_secs(4);
 const FOUND_TTL: u64 = 30 * 24 * 60 * 60;
 const NOTHING_TTL: u64 = 7 * 24 * 60 * 60;
 const PARTIAL_TTL: u64 = 5 * 60;
@@ -32,6 +38,30 @@ impl NativeNames {
     pub(crate) fn is_empty(&self) -> bool {
         self.titles.is_empty() && self.artists.is_empty()
     }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Catalog {
+    Spotify,
+    Apple,
+    Deezer,
+}
+
+fn catalog(track: &Track) -> Option<Catalog> {
+    let numeric = track.provider_id.parse::<u64>().is_ok_and(|id| id > 0);
+    match track.provider.as_str() {
+        "spotify" => Some(Catalog::Spotify),
+        "itunes" if numeric => Some(Catalog::Apple),
+        "deezer" if numeric => Some(Catalog::Deezer),
+        _ => None,
+    }
+}
+
+fn cache_id(track: &Track) -> Option<String> {
+    Some(match catalog(track)? {
+        Catalog::Spotify => track.provider_id.clone(),
+        Catalog::Apple | Catalog::Deezer => format!("{}:{}", track.provider, track.provider_id),
+    })
 }
 
 fn wants_title(track: &Track) -> bool {
@@ -51,13 +81,8 @@ fn wants_artist(track: &Track) -> bool {
 
 /// Known original names, from the cache only. A name the user corrected is never replaced.
 pub(crate) fn cached(store: &Store, track: &Track) -> NativeNames {
-    if track.provider != "spotify" {
-        return NativeNames::default();
-    }
-    let Some(saved) = store
-        .get_provider_cache(CACHE, &track.provider_id)
-        .ok()
-        .flatten()
+    let Some(saved) =
+        cache_id(track).and_then(|id| store.get_provider_cache(CACHE, &id).ok().flatten())
     else {
         return NativeNames::default();
     };
@@ -164,18 +189,157 @@ fn page_artist(track: &Track, entity: &Value) -> Option<String> {
     .then(|| name.to_owned())
 }
 
-/// The original title and performer of `track` on its own pages. Each page counts towards the
-/// shared request budget. The flag tells whether every page answered.
-async fn page_names<F, Fut>(track: &Track, fetch: F) -> Result<(NativeNames, bool), String>
+/// One store's row of the Apple song `id`, in the form of a Spotify page. A store that does not
+/// sell the song has answered, with nothing.
+fn apple_page(id: u64, answer: &Value) -> Result<Value, String> {
+    let rows = answer["results"]
+        .as_array()
+        .ok_or("Apple returned an invalid song")?;
+    let Some(row) = rows
+        .iter()
+        .find(|row| row["kind"] == "song" && row["trackId"].as_u64() == Some(id))
+    else {
+        return Ok(Value::Null);
+    };
+    // Apple joins several performers in one text.
+    let artists = row["artistName"]
+        .as_str()
+        .filter(|name| !name.contains([',', '&', '/', ';', '+', '、', '，', '＆', '×']))
+        .map(|name| json!({"name":name}));
+    Ok(json!({
+        "title":row["trackName"],
+        "duration":row["trackTimeMillis"],
+        "artists":artists.into_iter().collect::<Vec<_>>(),
+    }))
+}
+
+/// The one Apple song with the title, artist, album and length of a Deezer song.
+fn apple_counterpart(track: &Track, search: &Value) -> Result<Option<u64>, String> {
+    let rows = search["results"]
+        .as_array()
+        .ok_or("Apple returned an invalid search result")?;
+    let title = compact(&track.title);
+    let artist = compact(&track.artist);
+    let album = compact(track.album.as_deref().unwrap_or_default());
+    // Deezer repeats a version in the title. One that is missing there cannot be compared.
+    let version = compact(track.version.as_deref().unwrap_or_default());
+    if title.is_empty() || artist.is_empty() || album.is_empty() || !title.contains(&version) {
+        return Ok(None);
+    }
+    let is = |value: &Value, wanted: &str| value.as_str().is_some_and(|v| compact(v) == wanted);
+    let same_album = |value: &Value| {
+        // Apple's own label for a short release, which no other catalog writes.
+        let bare = value
+            .as_str()
+            .and_then(|v| v.strip_suffix(" - Single").or(v.strip_suffix(" - EP")));
+        is(value, &album) || bare.is_some_and(|bare| compact(bare) == album)
+    };
+    let found = rows
+        .iter()
+        .filter(|row| {
+            row["kind"] == "song"
+                && is(&row["trackName"], &title)
+                && is(&row["artistName"], &artist)
+                && same_album(&row["collectionName"])
+                && row["trackTimeMillis"]
+                    .as_f64()
+                    .zip(track.duration_seconds)
+                    .is_some_and(|(ms, wanted)| (ms / 1000.0 - wanted).abs() <= 1.0)
+        })
+        .filter_map(|row| row["trackId"].as_u64().filter(|id| *id > 0))
+        .collect::<std::collections::BTreeSet<_>>();
+    Ok(match found.len() {
+        1 => found.first().copied(),
+        _ => None,
+    })
+}
+
+async fn apple(path: &str, params: &[(&str, String)]) -> Result<Value, String> {
+    // Dropping the lookup cancels the request.
+    let (_running, cancel) = tokio::sync::watch::channel(false);
+    let url = crate::playback_util::apple_endpoint(path, params)?;
+    crate::diagnostic_metrics::record_http_send_attempt();
+    crate::playback_util::apple_json(url, cancel).await
+}
+
+/// [`page_names`] of the Apple song `id` in the stores that name songs in their own script.
+async fn apple_names<F, Fut>(
+    track: &Track,
+    id: u64,
+    until: tokio::time::Instant,
+    fetch: F,
+) -> Result<(NativeNames, bool), String>
 where
-    F: Fn(&'static str) -> Fut,
+    F: Fn(&'static str, Vec<(&'static str, String)>) -> Fut,
     Fut: std::future::Future<Output = Result<Value, String>>,
 {
-    let pages = futures_util::future::join_all(LANGUAGES.map(|language| {
-        let page = crate::artist_alias_discovery::charge_request_budget().map(|()| fetch(language));
+    page_names(track, APPLE_STORES, until, |(country, language)| {
+        let answer = fetch(
+            "lookup",
+            vec![
+                ("id", id.to_string()),
+                ("country", country.into()),
+                ("lang", language.into()),
+            ],
+        );
+        async move { apple_page(id, &answer.await?) }
+    })
+    .await
+}
+
+/// [`apple_names`] of a Deezer song, once Apple is known to have the same one. No such song, or
+/// more than one, is an answer too.
+async fn deezer_names<F, Fut>(
+    track: &Track,
+    until: tokio::time::Instant,
+    fetch: F,
+) -> Result<(NativeNames, bool), String>
+where
+    F: Fn(&'static str, Vec<(&'static str, String)>) -> Fut,
+    Fut: std::future::Future<Output = Result<Value, String>>,
+{
+    let term = format!("{} {}", track.title.trim(), track.artist.trim());
+    if term.len() > 400 || term.chars().any(char::is_control) {
+        return Ok((NativeNames::default(), true));
+    }
+    crate::artist_alias_discovery::charge_request_budget()?;
+    let search = fetch(
+        "search",
+        vec![
+            ("term", term),
+            ("media", "music".into()),
+            ("entity", "song".into()),
+            ("country", "us".into()),
+            ("limit", "50".into()),
+        ],
+    );
+    let search_until = until.min(tokio::time::Instant::now() + COUNTERPART_TIME_LIMIT);
+    let found = tokio::time::timeout_at(search_until, search)
+        .await
+        .unwrap_or_else(|_| Err("Finding the song at Apple took too long".into()))?;
+    match apple_counterpart(track, &found)? {
+        Some(id) => apple_names(track, id, until, fetch).await,
+        None => Ok((NativeNames::default(), true)),
+    }
+}
+
+/// The original title and performer of `track` on its own pages. Each page counts towards the
+/// shared request budget. The flag tells whether every page answered.
+async fn page_names<P, F, Fut>(
+    track: &Track,
+    pages: [P; 3],
+    until: tokio::time::Instant,
+    fetch: F,
+) -> Result<(NativeNames, bool), String>
+where
+    F: Fn(P) -> Fut,
+    Fut: std::future::Future<Output = Result<Value, String>>,
+{
+    let pages = futures_util::future::join_all(pages.map(|page| {
+        let page = crate::artist_alias_discovery::charge_request_budget().map(|()| fetch(page));
         async move {
             // One page that hangs must not cost the answers of the others.
-            tokio::time::timeout(TIME_LIMIT, page?)
+            tokio::time::timeout_at(until, page?)
                 .await
                 .unwrap_or_else(|_| Err("Original titles took too long".into()))
         }
@@ -206,13 +370,11 @@ fn may_work_again(error: &str) -> bool {
 
 /// Whether the original names of this song could help and were not looked up yet.
 pub(crate) fn unknown(store: &Store, track: &Track) -> bool {
-    track.provider == "spotify"
-        && track.duration_seconds.is_some()
-        && (wants_title(track) || wants_artist(track))
-        && matches!(
-            store.get_provider_cache(CACHE, &track.provider_id),
-            Ok(None)
-        )
+    cache_id(track).is_some_and(|id| {
+        track.duration_seconds.is_some()
+            && (wants_title(track) || wants_artist(track))
+            && matches!(store.get_provider_cache(CACHE, &id), Ok(None))
+    })
 }
 
 /// What one source did not answer must not lose what the other one did; it is asked again soon.
@@ -244,12 +406,35 @@ fn combine(
 }
 
 pub(crate) async fn discover(store: &Store, track: &Track) -> Result<(), String> {
+    let (Some(catalog), Some(id)) = (catalog(track), cache_id(track)) else {
+        return Ok(());
+    };
     if !unknown(store, track) {
         return Ok(());
     }
-    let pages = page_names(track, |language| {
-        crate::remote_playlists::anonymous_spotify_embed_track(&track.provider_id, language)
-    });
+    let until = tokio::time::Instant::now() + TIME_LIMIT;
+    let ask_apple = |path, params: Vec<_>| async move { apple(path, &params).await };
+    let pages = async {
+        match catalog {
+            Catalog::Spotify => {
+                page_names(track, LANGUAGES, until, |language| {
+                    crate::remote_playlists::anonymous_spotify_embed_track(
+                        &track.provider_id,
+                        language,
+                    )
+                })
+                .await
+            }
+            Catalog::Apple => {
+                let id = track
+                    .provider_id
+                    .parse()
+                    .map_err(|_| "Invalid Apple song")?;
+                apple_names(track, id, until, ask_apple).await
+            }
+            Catalog::Deezer => deezer_names(track, until, ask_apple).await,
+        }
+    };
     let artists = async {
         if !wants_artist(track) {
             return Ok(Vec::new());
@@ -281,14 +466,14 @@ pub(crate) async fn discover(store: &Store, track: &Track) -> Result<(), String>
         Ok(native_artist(name, &search).into_iter().collect::<Vec<_>>())
     };
     let (pages, artists) = tokio::join!(pages, async {
-        tokio::time::timeout(TIME_LIMIT, artists)
+        tokio::time::timeout_at(until, artists)
             .await
             .unwrap_or_else(|_| Err("Original artist names took too long".into()))
     },);
     let (names, ttl) = combine(pages, artists)?;
     store.set_provider_cache(
         CACHE,
-        &track.provider_id,
+        &id,
         &json!({"titles":names.titles,"artists":names.artists,"artist":track.artist.trim()}),
         ttl as _,
     )?;
@@ -300,7 +485,7 @@ pub(crate) fn remember_for_test(store: &Store, track: &Track, titles: &[&str], a
     store
         .set_provider_cache(
             CACHE,
-            &track.provider_id,
+            &cache_id(track).unwrap(),
             &json!({"titles":titles,"artists":artists,"artist":track.artist}),
             60,
         )
@@ -323,15 +508,29 @@ mod tests {
         }
     }
 
+    fn soon() -> tokio::time::Instant {
+        tokio::time::Instant::now() + TIME_LIMIT
+    }
+
     #[test]
     fn a_refused_song_asks_for_its_original_names_once() {
         let directory = tempfile::tempdir().unwrap();
         let store = crate::test_support::open_store(&directory.path().join("n.sqlite")).unwrap();
         let latin = song();
         assert!(unknown(&store, &latin));
-        let mut deezer = latin.clone();
-        deezer.provider = "deezer".into();
-        assert!(!unknown(&store, &deezer));
+        for provider in ["deezer", "itunes"] {
+            // The page of another catalog has another id; only a real one is asked for.
+            let mut other = latin.clone();
+            other.provider = provider.into();
+            assert!(!unknown(&store, &other));
+            other.provider_id = "2956451511".into();
+            assert!(unknown(&store, &other));
+        }
+        for provider in ["youtube", "catalog", "local"] {
+            let mut other = latin.clone();
+            (other.provider, other.provider_id) = (provider.into(), "2956451511".into());
+            assert!(!unknown(&store, &other), "{provider}");
+        }
         let mut no_length = latin.clone();
         no_length.duration_seconds = None;
         assert!(!unknown(&store, &no_length));
@@ -383,7 +582,7 @@ mod tests {
             let asked = std::cell::Cell::new(0);
             let song = &song;
             async move {
-                page_names(song, |_| {
+                page_names(song, LANGUAGES, soon(), |_| {
                     asked.set(asked.get() + 1);
                     let silent = asked.get() <= silent;
                     async move {
@@ -410,7 +609,7 @@ mod tests {
     async fn a_hanging_page_does_not_lose_the_other_pages() {
         let song = song();
         let asked = std::cell::Cell::new(0);
-        let pages = page_names(&song, |_| {
+        let pages = page_names(&song, LANGUAGES, soon(), |_| {
             asked.set(asked.get() + 1);
             let hangs = asked.get() == 2;
             async move {
@@ -500,7 +699,7 @@ mod tests {
         let fetched = std::cell::Cell::new(0);
         let song = song();
         let titles = || {
-            page_names(&song, |_| {
+            page_names(&song, LANGUAGES, soon(), |_| {
                 fetched.set(fetched.get() + 1);
                 async { Ok(json!({"title":"그래 걷자","duration":228893})) }
             })
@@ -539,5 +738,223 @@ mod tests {
         let mut renamed = song();
         renamed.artist = "Someone Else".into();
         assert!(cached(&store, &renamed).artists.is_empty());
+    }
+
+    fn dragonfly(provider: &str, id: &str, artist: &str, seconds: f64) -> Track {
+        Track {
+            id: format!("{provider}:{id}"),
+            provider: provider.into(),
+            provider_id: id.into(),
+            title: "Red Dragonfly".into(),
+            artist: artist.into(),
+            album: Some("30th Anniversary Greatest Hits, Pt. 2".into()),
+            duration_seconds: Some(seconds),
+            ..Track::default()
+        }
+    }
+
+    fn apple_row(id: u64, title: &str, artist: &str, album: &str, ms: u64) -> Value {
+        json!({"kind":"song","trackId":id,"trackName":title,"artistName":artist,
+            "collectionName":album,"trackTimeMillis":ms})
+    }
+
+    const ALBUM: &str = "30th Anniversary Greatest Hits, Pt. 2";
+
+    /// What Apple's search answers for "Red Dragonfly Cho Yong Pil".
+    fn apple_search() -> Vec<Value> {
+        let singer = "Cho Yong-pil";
+        vec![
+            apple_row(1763978494, "Red Dragonfly", singer, ALBUM, 327027),
+            apple_row(1764059254, "Red Dragonfly", singer, "Best 2", 330400),
+            apple_row(
+                1764204242,
+                "Red Dragonfly (Live)",
+                singer,
+                "The History / The 40th Anniversary Live Concert (Live)",
+                247067,
+            ),
+        ]
+    }
+
+    fn apple_store(country: &str) -> Value {
+        let (title, artist) = match country {
+            "kr" => ("고추잠자리", "조용필"),
+            "jp" => ("Red Dragonfly", "チョー・ヨンピル"),
+            _ => ("Red Dragonfly", "Yong Pil Cho"),
+        };
+        json!({"results":[apple_row(1763978494, title, artist, ALBUM, 327027)]})
+    }
+
+    type Params = Vec<(&'static str, String)>;
+
+    fn param(params: &Params, key: &str) -> String {
+        let found = params.iter().find(|(name, _)| *name == key);
+        found.map(|(_, value)| value.clone()).unwrap_or_default()
+    }
+
+    #[tokio::test]
+    async fn apple_and_deezer_songs_get_their_original_names_from_apples_stores() {
+        let asked = std::cell::RefCell::new(Vec::new());
+        let fetch = |path: &'static str, params: Params| {
+            asked
+                .borrow_mut()
+                .push((path, param(&params, "id"), param(&params, "country")));
+            let answer = match path {
+                "search" => json!({"results":apple_search()}),
+                _ => apple_store(&param(&params, "country")),
+            };
+            async move { Ok(answer) }
+        };
+        let apple = dragonfly("itunes", "1763978494", "Cho Yong-pil", 327.027);
+        let (names, complete) = apple_names(&apple, 1763978494, soon(), fetch)
+            .await
+            .unwrap();
+        assert!(complete);
+        assert_eq!(names.titles, ["고추잠자리"]);
+        assert_eq!(names.artists, ["조용필", "チョー・ヨンピル"]);
+        assert_eq!(asked.borrow().len(), 3);
+        asked.borrow_mut().clear();
+        let deezer = dragonfly("deezer", "2956451511", "CHO YONG PIL", 327.0);
+        let (found, stats) = crate::artist_alias_discovery::with_discovery_budget(deezer_names(
+            &deezer,
+            soon(),
+            fetch,
+        ))
+        .await;
+        assert_eq!(found.unwrap(), (names, true));
+        assert_eq!(stats.requests, 4);
+        let lookup = |country: &str| ("lookup", "1763978494".to_owned(), country.to_owned());
+        assert_eq!(
+            *asked.borrow(),
+            [
+                ("search", String::new(), "us".into()),
+                lookup("kr"),
+                lookup("jp"),
+                lookup("tw")
+            ]
+        );
+    }
+
+    #[test]
+    fn a_deezer_song_is_the_only_apple_song_that_agrees_in_everything() {
+        let deezer = dragonfly("deezer", "2956451511", "CHO YONG PIL", 327.0);
+        let found = |track: &Track, rows: Vec<Value>| {
+            apple_counterpart(track, &json!({"results":rows})).unwrap()
+        };
+        assert_eq!(found(&deezer, apple_search()), Some(1763978494));
+        let single = |album: &str| {
+            let rows = vec![apple_row(7, "Red Dragonfly", "Cho Yong-pil", album, 327000)];
+            let mut track = deezer.clone();
+            track.album = Some("Red Dragonfly".into());
+            found(&track, rows)
+        };
+        assert_eq!(single("Red Dragonfly - Single"), Some(7));
+        assert_eq!(single("Red Dragonfly (Live)"), None);
+        // One thing differs: the version, performer, album or length.
+        for (title, artist, album, ms) in [
+            ("Red Dragonfly (Live)", "Cho Yong-pil", ALBUM, 327027),
+            ("Red Dragonfly (Remix)", "Cho Yong-pil", ALBUM, 327027),
+            ("Red Dragonfly", "Seodo", ALBUM, 327027),
+            ("Red Dragonfly", "Cho Yong-pil & IU", ALBUM, 327027),
+            ("Red Dragonfly", "Cho Yong-pil", "Best 2", 327027),
+            ("Red Dragonfly", "Cho Yong-pil", ALBUM, 330400),
+        ] {
+            let rows = vec![apple_row(7, title, artist, album, ms)];
+            assert_eq!(found(&deezer, rows), None, "{title} {artist} {album} {ms}");
+        }
+        // Two songs that both agree are ambiguous; the same row twice is not.
+        let row = |id| apple_row(id, "Red Dragonfly", "Cho Yong-pil", ALBUM, 327027);
+        assert_eq!(found(&deezer, vec![row(7), row(8)]), None);
+        assert_eq!(found(&deezer, vec![row(7), row(7)]), Some(7));
+        let changed = |change: fn(&mut Track)| {
+            let mut track = deezer.clone();
+            change(&mut track);
+            found(&track, apple_search())
+        };
+        assert_eq!(changed(|track| track.album = None), None);
+        assert_eq!(changed(|track| track.duration_seconds = None), None);
+        assert_eq!(changed(|track| track.version = Some("Live".into())), None);
+        assert_eq!(
+            changed(|track| track.title = "Red Dragonfly (Live)".into()),
+            None
+        );
+        assert!(apple_counterpart(&deezer, &json!({"errorMessage":"busy"})).is_err());
+    }
+
+    #[test]
+    fn a_store_answers_only_for_the_song_that_was_asked_for() {
+        let song = dragonfly("itunes", "1763978494", "Cho Yong-pil", 327.027);
+        let page = |row: Value| apple_page(1763978494, &json!({"results":[row]})).unwrap();
+        let row = |title: &str, artist: &str, ms| apple_row(1763978494, title, artist, ALBUM, ms);
+        let names = |page: &Value| (native_title(&song, page), page_artist(&song, page));
+        assert_eq!(
+            names(&page(row("고추잠자리", "조용필", 327027))),
+            (Some("고추잠자리".into()), Some("조용필".into()))
+        );
+        for (title, artist, ms) in [
+            ("고추잠자리", "조용필", 330400),
+            ("고추잠자리 (Live)", "조용필 & 아이유", 327027),
+            ("고추잠자리 (Remix)", "조용필, 아이유", 327027),
+            ("Red Dragonfly", "Cho Yong-pil", 327027),
+        ] {
+            let page = page(row(title, artist, ms));
+            assert_eq!(names(&page), (None, None), "{title} {artist} {ms}");
+        }
+        // Not sold there, or a row of another song.
+        let none = apple_page(1763978494, &json!({"results":[]})).unwrap();
+        let other = page(apple_row(1764059254, "고추잠자리", "조용필", ALBUM, 327027));
+        assert_eq!((none, other), (Value::Null, Value::Null));
+        assert!(apple_page(1763978494, &json!({})).is_err());
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_deezer_song_costs_no_more_time_than_the_others() {
+        let deezer = dragonfly("deezer", "2956451511", "CHO YONG PIL", 327.0);
+        let run = |search_seconds: u64, hanging: &'static str| {
+            let deezer = &deezer;
+            async move {
+                let started = tokio::time::Instant::now();
+                let found = deezer_names(deezer, soon(), |path, params: Params| async move {
+                    let country = param(&params, "country");
+                    if path == "search" {
+                        tokio::time::sleep(Duration::from_secs(search_seconds)).await;
+                        return Ok(json!({"results":apple_search()}));
+                    }
+                    if country == hanging {
+                        std::future::pending::<()>().await;
+                    }
+                    Ok(apple_store(&country))
+                })
+                .await;
+                assert!(started.elapsed() <= TIME_LIMIT + Duration::from_millis(5));
+                found
+            }
+        };
+        let (names, complete) = run(3, "tw").await.unwrap();
+        assert_eq!((names.titles.len(), complete), (1, false));
+        // Without an answer to the search nothing is known, and nothing is remembered.
+        assert!(run(5, "").await.is_err());
+    }
+
+    #[test]
+    fn every_catalog_keeps_its_own_names() {
+        let directory = tempfile::tempdir().unwrap();
+        let store = crate::test_support::open_store(&directory.path().join("n.sqlite")).unwrap();
+        // An entry written before other catalogs were asked.
+        let entry = json!({"titles":["그래 걷자"],"artists":["김창완"],"artist":"Kim Chang-Wan"});
+        store
+            .set_provider_cache(CACHE, "2U1Eu386dNyt83f3kXTWMu", &entry, 60)
+            .unwrap();
+        assert_eq!(cached(&store, &song()).titles, ["그래 걷자"]);
+        let deezer = dragonfly("deezer", "2956451511", "CHO YONG PIL", 327.0);
+        let apple = dragonfly("itunes", "2956451511", "CHO YONG PIL", 327.0);
+        remember_for_test(&store, &deezer, &["고추잠자리"], &["조용필"]);
+        assert_eq!(cached(&store, &deezer).artists, ["조용필"]);
+        assert!(!unknown(&store, &deezer));
+        assert!(cached(&store, &apple).is_empty());
+        assert!(unknown(&store, &apple));
+        let mut corrected = deezer.clone();
+        corrected.provenance = json!({"manualFields":{"title":true,"artist":true}});
+        assert!(cached(&store, &corrected).is_empty());
     }
 }

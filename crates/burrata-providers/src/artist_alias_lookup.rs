@@ -145,6 +145,16 @@ fn original_names_until(deadline: PlaybackDeadline, elapsed: Duration) -> tokio:
     deadline.cap(crate::playback_sources::PLAYBACK_RESOLUTION_DEADLINE.saturating_sub(elapsed))
 }
 
+/// An earlier "no other names" is about verified names only. It must not end a lookup that could
+/// still ask for the original ones, for example because their source was busy at the time.
+fn original_names_missing(
+    store: &Store,
+    track: &Track,
+    until: Option<tokio::time::Instant>,
+) -> bool {
+    until.is_some() && crate::native_names::unknown(store, track)
+}
+
 /// Find the other names of a track that is about to be played.
 pub async fn lookup(
     acquisition: &AcquisitionManager,
@@ -173,6 +183,7 @@ async fn lookup_names(
     // Non-Spotify sources already have complete source identity at this point.
     // Spotify must hydrate before consulting a negative cache entry.
     if track.provider != "spotify"
+        && !original_names_missing(&store, track, original_names_until)
         && store
             .get_provider_cache(NEGATIVE_CACHE_NAMESPACE, &hash)?
             .is_some()
@@ -772,6 +783,28 @@ mod tests {
             negative_cache_key(&original, &original),
             negative_cache_key(&original, &changed)
         );
+    }
+
+    #[test]
+    fn an_earlier_miss_does_not_keep_a_deezer_song_from_its_original_names() {
+        let directory = tempfile::tempdir().unwrap();
+        let store = crate::test_support::open_store(&directory.path().join("n.sqlite")).unwrap();
+        let song = Track {
+            id: "deezer:2956451511".into(),
+            provider: "deezer".into(),
+            provider_id: "2956451511".into(),
+            title: "Red Dragonfly".into(),
+            artist: "CHO YONG PIL".into(),
+            duration_seconds: Some(327.0),
+            ..Track::default()
+        };
+        let until = Some(tokio::time::Instant::now());
+        assert!(original_names_missing(&store, &song, until));
+        // A download cannot use them, so the earlier answer stands.
+        assert!(!original_names_missing(&store, &song, None));
+        // Once they were asked for, it stands for a playback as well.
+        crate::native_names::remember_for_test(&store, &song, &[], &[]);
+        assert!(!original_names_missing(&store, &song, until));
     }
 
     #[test]
